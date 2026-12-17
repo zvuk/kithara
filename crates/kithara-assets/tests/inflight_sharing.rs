@@ -1,18 +1,15 @@
+mod disk;
+mod memory;
+mod pending;
 mod support;
-#[path = "support/disk.rs"]
-mod support_disk;
-#[path = "support/memory.rs"]
-mod support_memory;
-#[path = "support/pending.rs"]
-mod support_pending;
 
+use disk::disk_store;
 use kithara_assets::{ReadSide, RequestIdentity, WriteSide};
 use kithara_storage::ResourceStatus;
 use kithara_test_utils::kithara;
+use memory::memory_store;
+use pending::pending;
 use support::{Test, resource, source};
-use support_disk::disk_store;
-use support_memory::memory_store;
-use support_pending::pending;
 use tempfile::tempdir;
 
 /// A reader opened elsewhere must not see the pending write: the open either

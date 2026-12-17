@@ -1,7 +1,7 @@
 use std::num::NonZeroU64;
 
 use kithara_bufpool::{RingCons, SampleBuffer};
-use kithara_output::{FormatChange, FormatQueue, is_stereo_channels, pop_stereo_scratch};
+use kithara_pcm_intake::{FormatChange, FormatQueue, is_stereo_channels, pop_stereo_scratch};
 use kithara_platform::sync::{Arc, atomic::Ordering};
 use kithara_worker::{Task, TickResult};
 use ringbuf::{HeapCons, traits::Observer};

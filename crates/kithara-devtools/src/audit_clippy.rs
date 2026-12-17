@@ -261,10 +261,11 @@ mod tests {
         process::Command,
     };
 
+    use kithara_devtools_context::common::libtest::args_of;
     use tempfile::tempdir;
 
     use super::*;
-    use crate::{common::project::ProjectConfig, consts, testing::args_of};
+    use crate::{common::project::ProjectConfig, consts};
 
     fn command_env(command: &Command, key: &str) -> Option<Option<String>> {
         command.get_envs().find_map(|(name, value)| {

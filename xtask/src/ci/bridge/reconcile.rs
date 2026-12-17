@@ -5,7 +5,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use kithara_devtools::lock::{FileLock, Wait};
+use kithara_devtools::{
+    io::remove_file_if_exists,
+    lock::{FileLock, Wait},
+};
 use tracing::{info, warn};
 
 use super::{
@@ -453,14 +456,13 @@ fn run_with_log_rotation(
 ) -> Result<()> {
     let _lock = ReconcileLock::acquire(state_dir)?;
     let rotation = log.map(|(path, limit_bytes)| {
-        log_rotation::rotate_log(path, limit_bytes, log_rotation::remove_file_if_exists)
-            .inspect_err(|error| {
-                warn!(
-                    path = %path.display(),
-                    error = %format_args!("{error:#}"),
-                    "bridge log rotation failed; continuing reconciliation"
-                );
-            })
+        log_rotation::rotate_log(path, limit_bytes, remove_file_if_exists).inspect_err(|error| {
+            warn!(
+                path = %path.display(),
+                error = %format_args!("{error:#}"),
+                "bridge log rotation failed; continuing reconciliation"
+            );
+        })
     });
     reconcile()?;
     if let Some(result) = rotation {

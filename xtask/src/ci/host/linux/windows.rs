@@ -17,9 +17,10 @@ use super::{
 use crate::{
     ci::{
         config::CiPins,
-        process::{Process, file_sha256, path_text},
+        process::{Process, path_text},
     },
     consts,
+    digest::file_sha256,
 };
 
 /// What the guest needs to register itself, written to the volume it reads its

@@ -1,6 +1,6 @@
-use crate::{
-    common::scope::{Scope, Tool},
-    util::owned_cmd_args,
+use crate::common::{
+    process::owned_cmd_args,
+    scope::{Scope, Tool},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

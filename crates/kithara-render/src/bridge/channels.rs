@@ -1,5 +1,6 @@
 use kithara_command::{LevelInbox, ScopeId};
-use kithara_output::{LiveOutput, push_stereo_interleaved};
+use kithara_output::LiveOutput;
+use kithara_pcm_intake::push_stereo_interleaved;
 use kithara_platform::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},

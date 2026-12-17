@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use kithara_devtools_context::util::owned_cmd_args;
+use kithara_devtools_context::common::process::owned_cmd_args;
 
 use super::manifest::Tool;
 use crate::consts;

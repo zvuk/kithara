@@ -1,4 +1,4 @@
-use crate::common::tokio::backend_mirror::delegate_rwlock;
+use crate::backend::locks::delegate_rwlock;
 
 type BackendReadGuard<'a, T> = parking_lot::RwLockReadGuard<'a, T>;
 type BackendRwLock<T> = parking_lot::RwLock<T>;

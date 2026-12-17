@@ -37,7 +37,12 @@ crates = [
 [[layer]]
 index = 3
 name = "services"
-crates = ["kithara-abr", "kithara-storage", "kithara-test-utils"]
+crates = [
+  "kithara-abr",
+  "kithara-pcm-intake",
+  "kithara-storage",
+  "kithara-test-utils",
+]
 
 [[layer]]
 index = 4

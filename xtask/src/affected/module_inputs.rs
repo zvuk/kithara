@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use kithara_devtools::util::normalize_lexical_path;
+use kithara_devtools::io::normalize_lexical_path;
 use syn::{
     Attribute, Expr, ExprLit, ItemMod, Lit, Macro, Meta, Token,
     parse::Parser,

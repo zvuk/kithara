@@ -465,10 +465,6 @@ fn default_roots(metadata: &Metadata, excluded: &[String], include_tests: bool) 
     out
 }
 
-pub(crate) fn count_f64(count: usize) -> f64 {
-    u32::try_from(count).map_or_else(|_| f64::from(u32::MAX), f64::from)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

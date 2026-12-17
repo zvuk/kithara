@@ -1171,6 +1171,21 @@ pub(crate) struct DocgenSymbol {
     pub(crate) rust: String,
 }
 
+/// The trimmed `value` of `ext.{section}.{key}`, or an error pointing at the
+/// config section to fill in when it is blank.
+///
+/// # Errors
+/// Returns an error when `value` is empty or whitespace.
+pub(crate) fn require_ext_str<'a>(section: &str, value: &'a str, key: &str) -> Result<&'a str> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        bail!(
+            "ext.{section}.{key} is not set; fill in the [ext.{section}] section of .config/xtask.toml"
+        );
+    }
+    Ok(trimmed)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;

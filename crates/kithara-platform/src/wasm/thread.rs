@@ -9,13 +9,13 @@ use wasm_bindgen::JsCast;
 use wasm_safe_thread::Builder as WasmThreadBuilder;
 
 use super::sync::OnceLock;
+use crate::common::{
+    gate::backend::thread_gate_backend,
+    thread_id::{counted, thread_id_hash},
+};
 pub use crate::common::{
     thread_class::{ThreadClass, set_current_class},
     thread_id::active_named_thread_count,
-};
-use crate::common::{
-    thread_id::{counted, thread_id_hash},
-    tokio::backend_mirror::thread_gate_backend,
 };
 
 /// Process-wide cell for the wasm-bindgen JS shim filename (without `.js`)

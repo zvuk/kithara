@@ -9,6 +9,7 @@ use std::{
 use jni::{Env, objects::JString, sys::jint};
 use kithara::{
     assets::StorageBackend,
+    encode::pcm_f32_wav_header,
     events::{EventReceiver, TrackId},
     host::{HostConfig, HostSettings},
     output::{OfflineRenderRequest, OfflineRenderer, RenderSink, RenderSinkError},
@@ -19,7 +20,6 @@ use kithara::{
     play::{CrossfadeLength, CrossfadeSettings, PlayWorkerConfig, ResourcePrep, ResourceSrc},
     queue::{QueueConfig, QueueEvent, QueueSettings, TrackStatus},
     signal::AudioSpec,
-    stream::pcm_f32_wav_header,
 };
 use kithara_config::Configure;
 use thiserror::Error;

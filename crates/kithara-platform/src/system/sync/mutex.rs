@@ -1,7 +1,7 @@
 use parking_lot::lock_api::MutexGuard as LockApiGuard;
 
+use crate::backend::locks::delegate_mutex;
 pub use crate::common::error::NotAvailable;
-use crate::common::tokio::backend_mirror::delegate_mutex;
 
 type BackendGuard<'a, T> = parking_lot::MutexGuard<'a, T>;
 type BackendMutex<T> = parking_lot::Mutex<T>;

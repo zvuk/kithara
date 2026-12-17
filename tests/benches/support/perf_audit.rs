@@ -1,3 +1,5 @@
+use kithara_integration_tests::benchmark::observe_allocator_identity;
+
 struct NativeWork<F> {
     action: F,
     case: usize,
@@ -17,110 +19,129 @@ fn backend(index: usize) -> StretchKind {
     StretchKind::all()[index]
 }
 
-include!("observations.rs");
-
 fn observe_stretch_prepare<F>(work: NativeWork<F>) {
-    observe_allocator_identity(&format!(
-        "{AUDIT_STRETCH_PREPARE}/{}",
-        ["signalsmith", "bungee"][work.case]
-    ));
+    observe_allocator_identity(
+        &format!(
+            "{AUDIT_STRETCH_PREPARE}/{}",
+            ["signalsmith", "bungee"][work.case]
+        ),
+        ALLOCATOR_POLICY,
+    );
     drop(work);
 }
 
 fn observe_stretch_prime<F>(work: NativeWork<F>) {
-    observe_allocator_identity(&format!(
-        "{AUDIT_STRETCH_PRIME}/{}",
-        ["signalsmith", "bungee"][work.case]
-    ));
+    observe_allocator_identity(
+        &format!(
+            "{AUDIT_STRETCH_PRIME}/{}",
+            ["signalsmith", "bungee"][work.case]
+        ),
+        ALLOCATOR_POLICY,
+    );
     drop(work);
 }
 
 fn observe_stretch_steady<F>(work: NativeWork<F>) {
-    observe_allocator_identity(&format!(
-        "{AUDIT_STRETCH_STEADY}/{}",
-        ["signalsmith", "bungee"][work.case]
-    ));
+    observe_allocator_identity(
+        &format!(
+            "{AUDIT_STRETCH_STEADY}/{}",
+            ["signalsmith", "bungee"][work.case]
+        ),
+        ALLOCATOR_POLICY,
+    );
     drop(work);
 }
 
 fn observe_stretch_control<F>(work: NativeWork<F>) {
-    observe_allocator_identity(&format!(
-        "{AUDIT_STRETCH_CONTROL}/{}",
-        ["signalsmith", "bungee"][work.case]
-    ));
+    observe_allocator_identity(
+        &format!(
+            "{AUDIT_STRETCH_CONTROL}/{}",
+            ["signalsmith", "bungee"][work.case]
+        ),
+        ALLOCATOR_POLICY,
+    );
     drop(work);
 }
 
 fn observe_stretch_process<F>(work: NativeWork<F>) {
-    observe_allocator_identity(&format!(
-        "{AUDIT_STRETCH_PROCESS}/{}",
-        ["signalsmith_ratio_1_25", "bungee_ratio_1_25"][work.case]
-    ));
+    observe_allocator_identity(
+        &format!(
+            "{AUDIT_STRETCH_PROCESS}/{}",
+            ["signalsmith_ratio_1_25", "bungee_ratio_1_25"][work.case]
+        ),
+        ALLOCATOR_POLICY,
+    );
     drop(work);
 }
 
 fn observe_limiter<F>(work: NativeWork<F>) {
-    observe_allocator_identity(&format!(
-        "{AUDIT_LIMITER}/{}",
-        [
-            "quiet_1",
-            "overloaded_1",
-            "quiet_7",
-            "overloaded_7",
-            "quiet_128",
-            "overloaded_128",
-            "quiet_255",
-            "overloaded_255",
-            "quiet_256",
-            "overloaded_256",
-            "quiet_257",
-            "overloaded_257",
-            "quiet_257_tail_7",
-            "overloaded_257_tail_7",
-            "quiet_600",
-            "overloaded_600"
-        ][work.case]
-    ));
+    observe_allocator_identity(
+        &format!(
+            "{AUDIT_LIMITER}/{}",
+            [
+                "quiet_1",
+                "overloaded_1",
+                "quiet_7",
+                "overloaded_7",
+                "quiet_128",
+                "overloaded_128",
+                "quiet_255",
+                "overloaded_255",
+                "quiet_256",
+                "overloaded_256",
+                "quiet_257",
+                "overloaded_257",
+                "quiet_257_tail_7",
+                "overloaded_257_tail_7",
+                "quiet_600",
+                "overloaded_600"
+            ][work.case]
+        ),
+        ALLOCATOR_POLICY,
+    );
     drop(work);
 }
 
 fn observe_source_window<F>(work: NativeWork<F>) {
-    observe_allocator_identity(&format!(
-        "{AUDIT_SOURCE_WINDOW}/{}",
-        [
-            "fractional_short",
-            "fractional_chunk",
-            "fractional_tail",
-            "downsampled_short",
-            "downsampled_chunk",
-            "downsampled_tail"
-        ][work.case]
-    ));
+    observe_allocator_identity(
+        &format!(
+            "{AUDIT_SOURCE_WINDOW}/{}",
+            [
+                "fractional_short",
+                "fractional_chunk",
+                "fractional_tail",
+                "downsampled_short",
+                "downsampled_chunk",
+                "downsampled_tail"
+            ][work.case]
+        ),
+        ALLOCATOR_POLICY,
+    );
     drop(work);
 }
 
 fn observe_gapless(work: GaplessWork) {
-    observe_allocator_identity(&format!("{AUDIT_GAPLESS}"));
+    observe_allocator_identity(&format!("{AUDIT_GAPLESS}"), ALLOCATOR_POLICY);
     drop(work);
 }
 
 fn observe_analysis(work: AnalysisFixture) {
-    observe_allocator_identity(&format!("{AUDIT_ANALYSIS}"));
+    observe_allocator_identity(&format!("{AUDIT_ANALYSIS}"), ALLOCATOR_POLICY);
     drop(work);
 }
 
 fn observe_checkpoint(work: AnalysisCheckpointWork) {
-    observe_allocator_identity(&format!("{AUDIT_CHECKPOINT}"));
+    observe_allocator_identity(&format!("{AUDIT_CHECKPOINT}"), ALLOCATOR_POLICY);
     drop(work);
 }
 
 fn observe_quality(work: QualitySwitchWork) {
-    observe_allocator_identity(&format!("{AUDIT_QUALITY}"));
+    observe_allocator_identity(&format!("{AUDIT_QUALITY}"), ALLOCATOR_POLICY);
     drop(work);
 }
 
 fn observe_warp(work: WarpTransitionWork) {
-    observe_allocator_identity(&format!("{AUDIT_WARP}"));
+    observe_allocator_identity(&format!("{AUDIT_WARP}"), ALLOCATOR_POLICY);
     drop(work);
 }
 

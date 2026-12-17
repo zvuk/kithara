@@ -5,13 +5,11 @@ use std::{
 
 use anyhow::Result;
 use clap::{Args, Subcommand, ValueEnum};
-use kithara_devtools_context::{
-    Ctx, callback_tail::LabProfileOutcome, consts as context_consts, io, lock::FileLock,
-};
+use kithara_devtools_context::{Ctx, consts as context_consts, io, lock::FileLock};
 
 use super::{
     config::QualityLabConfig,
-    manifest::{CallbackTailRunner, Profile, Tool},
+    manifest::{CallbackTailRunner, LabProfileOutcome, Profile, Tool},
     orchestrator,
 };
 

@@ -1,8 +1,9 @@
 use std::num::NonZeroU32;
 
 use kithara_bufpool::{HasPool, RingProd, SampleBuffer};
-use kithara_output::{
-    LiveIntakeControl, LiveOutput, ReconfigurePolicy, STEREO_CHANNELS, push_stereo_interleaved,
+use kithara_output::LiveOutput;
+use kithara_pcm_intake::{
+    LiveIntakeControl, ReconfigurePolicy, STEREO_CHANNELS, push_stereo_interleaved,
     stereo_sample_capacities,
 };
 use kithara_platform::{
@@ -29,7 +30,7 @@ mod consts {
     pub(super) const CHANNELS: u16 = 2;
 }
 
-pub(crate) use kithara_output::FormatChange;
+pub(crate) use kithara_pcm_intake::FormatChange;
 
 /// Current public state of a broadcast.
 #[derive(Debug, Clone)]
@@ -94,16 +95,27 @@ impl BroadcastOutput {
 
 impl LiveOutput for BroadcastOutput {
     fn reconfigure(&mut self, spec: AudioSpec) {
-        kithara_output::live_output_reconfigure!(
-            self,
+        let Some(spec) = self.control.intake.format_boundary(self.spec, spec) else {
+            return;
+        };
+        let change = FormatChange {
             spec,
-            ReconfigurePolicy::Finish,
-            self.written_frames
-        );
+            frame: self.written_frames,
+        };
+        if self
+            .control
+            .intake
+            .reconfigure(&mut self.formats, change, ReconfigurePolicy::Finish)
+        {
+            self.spec = spec;
+        }
+        self.wake.defer();
     }
 
     fn write_stereo(&mut self, frames: usize, left: &[f32], right: &[f32]) {
-        let guard = kithara_output::live_output_write_enter!(self, frames);
+        let Some(guard) = self.control.intake.try_begin_write(frames) else {
+            return;
+        };
         let (pushed, dropped) = push_stereo_interleaved(&mut self.pcm, frames, left, right);
         if dropped > 0 {
             self.report_drop(dropped);

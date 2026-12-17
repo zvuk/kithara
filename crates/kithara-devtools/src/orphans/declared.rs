@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context, Result};
 use syn::visit::{self, Visit};
 
-use crate::{common::exclude::module_paths, util::normalize_lexical_path};
+use crate::{common::exclude::module_paths, io::normalize_lexical_path};
 
 /// Every file some `mod` declaration names, whatever gates it.
 ///

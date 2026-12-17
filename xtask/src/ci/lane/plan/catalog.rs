@@ -10,9 +10,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
-    ci::{process::sha256_hex, run::Lane},
+    ci::run::Lane,
     config::{CiCheckKind, CiCheckSemantics, CiExtraCheck, CiLaneConfig, CiProjectConfig},
     consts,
+    digest::sha256_hex,
 };
 
 #[derive(Serialize)]

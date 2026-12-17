@@ -1,4 +1,4 @@
-mod check;
+pub mod check;
 pub mod declaration_index;
 pub mod indexes;
 pub mod struct_index;
@@ -11,7 +11,6 @@ pub use check::{
 pub use indexes::SharedIndexes;
 
 pub mod baseline;
-pub mod command;
 pub mod exclude;
 pub mod execution;
 pub mod fix;

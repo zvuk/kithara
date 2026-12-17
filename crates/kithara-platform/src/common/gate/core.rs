@@ -1,5 +1,3 @@
-#![forbid(unsafe_code)]
-
 use arc_swap::ArcSwapOption;
 
 use crate::{

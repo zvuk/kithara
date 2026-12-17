@@ -14,8 +14,8 @@ use regex::Regex;
 use super::demo;
 use crate::{
     apple_docgen,
-    ci::process::{Process, require_ext_str},
-    config::{AppleConfig, KitharaExt, ReleaseConfig},
+    ci::process::Process,
+    config::{AppleConfig, KitharaExt, ReleaseConfig, require_ext_str},
     consts,
 };
 

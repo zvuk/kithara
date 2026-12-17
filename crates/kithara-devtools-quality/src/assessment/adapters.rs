@@ -1,13 +1,12 @@
 use std::{fs, path::Path};
 
 use anyhow::{Context, Result};
-use kithara_devtools_context::Ctx;
+use kithara_devtools_context::{Ctx, io::relative_display_path as relative};
 use kithara_devtools_ratchet::source_identity::SourceStamp;
 
 use super::{
     AssessArgs, AssessmentProfile,
     model::{CoverageStatus, Finding, Signal, StageEvidence, StageStatus},
-    path::relative,
 };
 
 #[derive(Default)]

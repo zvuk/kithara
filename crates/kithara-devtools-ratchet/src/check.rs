@@ -123,33 +123,6 @@ impl<'a, C> CheckContext<'a, C> {
         Ok((source, file))
     }
 
-    /// Isolate the fix pass and rescan its writes before reporting.
-    ///
-    /// # Errors
-    /// Stops on a failed fix or check.
-    pub fn with_fixes<F, K>(&self, enabled: bool, fix: F, check: K) -> Result<()>
-    where
-        F: FnOnce(&CheckContext<'_, C>) -> Result<()>,
-        K: FnOnce(&CheckContext<'_, C>) -> Result<()>,
-    {
-        if !enabled {
-            return check(self);
-        }
-        self.with_fresh_sources(fix)?;
-        self.with_fresh_sources(check)
-    }
-
-    fn with_fresh_sources(
-        &self,
-        visit: impl FnOnce(&CheckContext<'_, C>) -> Result<()>,
-    ) -> Result<()> {
-        visit(&CheckContext {
-            scan: &Scan::new(self.workspace_root),
-            indexes: &SharedIndexes::default(),
-            ..*self
-        })
-    }
-
     /// Use the same workspace snapshot with another configuration owner.
     #[must_use]
     pub fn with_config<'b, D>(&'b self, config: &'b D) -> CheckContext<'b, D> {
@@ -255,4 +228,18 @@ pub fn run_check<C: CheckConfig>(
     cache.verdicts(check.id(), ctx.scan, &files, |scan| {
         check.run(&CheckContext { scan, ..*ctx })
     })
+}
+
+/// Return no findings when a check is disabled.
+///
+/// # Errors
+/// Propagates collection errors when enabled.
+pub fn gated<F>(enabled: bool, collect: F) -> Result<Vec<Violation>>
+where
+    F: FnOnce() -> Result<Vec<Violation>>,
+{
+    if !enabled {
+        return Ok(Vec::new());
+    }
+    collect()
 }

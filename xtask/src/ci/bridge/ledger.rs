@@ -7,13 +7,14 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use kithara_devtools::{
+    common::timestamp::unix_time_secs,
     lock::{FileLock, Wait},
     publication::replace_file,
 };
 use serde::{Deserialize, Serialize};
 
 use super::model::{Scope, VerificationState};
-use crate::{affected::DisjointCheck, ci::process::unix_time_secs};
+use crate::affected::DisjointCheck;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

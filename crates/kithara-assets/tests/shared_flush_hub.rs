@@ -1,20 +1,17 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+mod commit;
+mod hub;
+mod pending;
 mod support;
-#[path = "support/commit.rs"]
-mod support_commit;
-#[path = "support/hub.rs"]
-mod support_hub;
-#[path = "support/pending.rs"]
-mod support_pending;
 
+use commit::write_commit;
+use hub::disk_store_with_hub;
 use kithara_assets::{AssetsError, FlushHub, FlushPolicy};
 use kithara_platform::CancelToken;
 use kithara_test_utils::kithara;
+use pending::pending;
 use support::{Test, resource, source};
-use support_commit::write_commit;
-use support_hub::disk_store_with_hub;
-use support_pending::pending;
 use tempfile::tempdir;
 
 #[kithara::test(native, timeout(Long))]

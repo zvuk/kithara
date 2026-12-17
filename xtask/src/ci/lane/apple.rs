@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use kithara_devtools::{
-    common::tools::ToolsConfig,
+    common::{git::is_valid_git_sha, tools::ToolsConfig},
     junit::parse_junit,
     test::{NextestAction, ResolvedLane},
     verdict::ChildFailure,
@@ -20,12 +20,7 @@ use super::{nextest, tools as job_tools};
 use crate::{
     apple::{ios_deployment_target, require_local_framework, set_simulator_bindgen_args},
     child,
-    ci::{
-        build_cache,
-        config::CiConfig,
-        process::{Process, is_git_sha},
-        verdict, xcresult,
-    },
+    ci::{build_cache, config::CiConfig, process::Process, verdict, xcresult},
     consts,
     test_server::TestServer,
 };
@@ -525,7 +520,7 @@ fn publish_ios_build(process: &Process, archive: &Path) -> Result<()> {
     let source =
         utf8_var(process, "CI_COMMIT_SHA").context("the iOS archive needs CI_COMMIT_SHA")?;
     ensure!(
-        is_git_sha(&source),
+        is_valid_git_sha(&source),
         "CI_COMMIT_SHA `{source}` is not the commit that compiled the iOS suite"
     );
     let checkout = process

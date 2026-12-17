@@ -360,11 +360,11 @@ impl Manifest {
 
     fn validate_invariants(&self) -> Result<()> {
         ensure!(
-            kithara_devtools_context::util::is_valid_git_sha(&self.controller.sha),
+            kithara_devtools_context::common::git::is_valid_git_sha(&self.controller.sha),
             "manifest controller SHA is invalid"
         );
         ensure!(
-            kithara_devtools_context::util::is_valid_git_sha(&self.subject.sha),
+            kithara_devtools_context::common::git::is_valid_git_sha(&self.subject.sha),
             "manifest subject SHA is invalid"
         );
         ensure!(!self.mode.trim().is_empty(), "manifest mode is empty");

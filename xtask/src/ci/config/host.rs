@@ -8,7 +8,8 @@ use anyhow::{Context, Result, bail};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
-use crate::{ci::process::is_simple_token, consts};
+use super::is_simple_token;
+use crate::consts;
 
 /// Machine profile of one CI host: volumes, accounts, and installed roots.
 /// It is provisioned per machine and never tracked in the repository; the

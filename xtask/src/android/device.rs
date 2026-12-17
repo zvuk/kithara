@@ -14,7 +14,11 @@ use anyhow::{Context, Result, bail};
 use kithara_devtools::lock::FileLock;
 use sha2::{Digest, Sha256};
 
-use crate::{child, ci::process::require_ext_str, config::AndroidConfig, consts};
+use crate::{
+    child,
+    config::{AndroidConfig, require_ext_str},
+    consts,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Screen {

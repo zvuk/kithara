@@ -1,6 +1,11 @@
 use core::num::NonZeroUsize;
 pub use std::convert::identity as wrap_pool_task;
 
+use crate::{
+    backend::blocking::loom_thread_mirror,
+    common::{gate::backend::thread_gate_backend, thread_id::counted},
+    loom::thread as backend,
+};
 pub use crate::{
     common::{
         thread_class::{ThreadClass, set_current_class},
@@ -8,13 +13,6 @@ pub use crate::{
         time::Duration,
     },
     loom::thread::JoinHandle,
-};
-use crate::{
-    common::{
-        thread_id::counted,
-        tokio::backend_mirror::{loom_thread_mirror, thread_gate_backend},
-    },
-    loom::thread as backend,
 };
 
 pub type Thread = ::loom::thread::Thread;

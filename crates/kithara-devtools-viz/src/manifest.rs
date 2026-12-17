@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use kithara_devtools_context::{common::project::ArchitectureRenderBudgets, util::write_text_file};
+use kithara_devtools_context::{common::project::ArchitectureRenderBudgets, io::write_text_file};
 use kithara_devtools_ratchet::source_identity::{SourceDrift, SourceStamp};
 use serde::Serialize;
 

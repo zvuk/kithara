@@ -2,8 +2,34 @@ use std::{fs, path::Path, time::Duration};
 
 use anyhow::{Context, Result};
 use clap::ValueEnum;
-use kithara_devtools_context::{callback_tail::LabProfileOutcome, lock::FileLock};
+use kithara_devtools_context::lock::FileLock;
 use serde::{Deserialize, Serialize};
+
+/// Result of one callback-tail lab profile attempt.
+///
+/// External consumers must reject unknown variants rather than infer success.
+/// Callers that publish a native report hold [`FileLock`] from
+/// [`kithara_devtools_context::io::lock_publication`] until the Quality Lab
+/// summary write completes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum LabProfileOutcome {
+    Pass {
+        attempt_id: String,
+        duration_ms: u64,
+        note: Option<String>,
+    },
+    Fail {
+        attempt_id: String,
+        duration_ms: u64,
+        note: String,
+    },
+    Unavailable {
+        attempt_id: String,
+        duration_ms: u64,
+        note: String,
+    },
+}
 
 pub type CallbackTailRunner<'a> =
     &'a dyn Fn(&Path, &Path, &str, Duration) -> Result<(LabProfileOutcome, FileLock)>;

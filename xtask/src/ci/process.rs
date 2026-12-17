@@ -2,11 +2,11 @@ use std::{
     collections::BTreeMap,
     env,
     ffi::{OsStr, OsString},
-    io::{self, Read as _, Seek as _},
+    io::{Read, Seek},
     path::{Path as FsPath, PathBuf},
     process::{Child, Command, Output},
     sync::Mutex,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -622,22 +622,6 @@ pub(crate) fn require_os(expected: &[String], label: &str) -> Result<()> {
     Ok(())
 }
 
-/// Refuse to continue when this process is not running on `os`.
-pub(crate) fn require_platform(os: &str, message: &str) -> Result<()> {
-    if env::consts::OS != os {
-        bail!("{message}");
-    }
-    Ok(())
-}
-
-pub(crate) fn remove_file_if_exists(path: &FsPath) -> Result<()> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).with_context(|| format!("removing {}", path.display())),
-    }
-}
-
 fn executable_extensions(vars: &BTreeMap<OsString, OsString>) -> Vec<String> {
     if cfg!(windows) {
         vars.get(OsStr::new("PATHEXT"))
@@ -689,91 +673,6 @@ fn output_text(output: Output, label: &str) -> Result<String> {
 pub(crate) fn path_text(path: &FsPath) -> Result<&str> {
     path.to_str()
         .with_context(|| format!("path is not UTF-8: {}", path.display()))
-}
-
-/// Streaming hex SHA-256 of the file at `path`.
-pub(crate) fn file_sha256(path: &FsPath) -> Result<String> {
-    use sha2::{Digest, Sha256};
-
-    let mut file =
-        std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .with_context(|| format!("hashing {}", path.display()))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hex::encode(hasher.finalize()))
-}
-
-/// The trimmed `value` of `ext.{section}.{key}`, or an error pointing at the
-/// config section to fill in when it is blank.
-pub(crate) fn require_ext_str<'a>(section: &str, value: &'a str, key: &str) -> Result<&'a str> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        bail!(
-            "ext.{section}.{key} is not set; fill in the [ext.{section}] section of .config/xtask.toml"
-        );
-    }
-    Ok(trimmed)
-}
-
-/// True when `value` is a 40-character lowercase/uppercase hex Git object name.
-#[must_use]
-pub(crate) fn is_git_sha(value: &str) -> bool {
-    kithara_devtools::util::is_valid_git_sha(value)
-}
-
-/// # Errors
-///
-/// Returns an error when the current user is not root.
-pub(crate) fn require_root_uid(process: &Process) -> Result<()> {
-    let uid = process.capture("/usr/bin/id", &["-u"], "current user id")?;
-    if uid != "0" {
-        bail!("run this command with sudo");
-    }
-    Ok(())
-}
-
-/// True when `value` is a 64-character lowercase/uppercase hex SHA-256 digest.
-#[must_use]
-pub(crate) fn is_sha256_hex(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-/// True when `value` is a non-empty ASCII token of letters, digits, `-`, `_`, or `.`.
-#[must_use]
-pub(crate) fn is_simple_token(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-}
-
-pub(crate) fn rooted(root: &FsPath, path: &FsPath) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        root.join(path)
-    }
-}
-
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-
-    hex::encode(Sha256::digest(bytes))
-}
-
-pub(crate) fn unix_time_secs() -> Result<u64> {
-    Ok(SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("system clock is before Unix epoch")?
-        .as_secs())
 }
 
 #[cfg(test)]
@@ -1090,41 +989,5 @@ mod tests {
             error.to_string(),
             format!("path is not UTF-8: {}", path.display())
         );
-    }
-
-    #[test]
-    fn is_simple_token_accepts_account_safe_names() {
-        assert!(is_simple_token("kithara-ci"));
-        assert!(is_simple_token("owner.name_1"));
-        assert!(!is_simple_token(""));
-        assert!(!is_simple_token("../root"));
-        assert!(!is_simple_token("ci user"));
-    }
-
-    #[test]
-    fn is_git_sha_requires_forty_hex_digits() {
-        assert!(is_git_sha(&"a".repeat(40)));
-        assert!(!is_git_sha(&"a".repeat(39)));
-        assert!(!is_git_sha(&format!("{}g", "a".repeat(39))));
-    }
-
-    #[test]
-    fn file_sha256_hashes_file_bytes() {
-        let directory = tempfile::tempdir().expect("temp dir");
-        let path = directory.path().join("payload");
-        std::fs::write(&path, b"abc").expect("write payload");
-
-        let digest = file_sha256(&path).expect("hash payload");
-
-        assert_eq!(
-            digest,
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
-
-    #[test]
-    fn require_platform_keeps_the_caller_message() {
-        let error = require_platform("not-this-os", "custom host message").expect_err("wrong os");
-        assert_eq!(error.to_string(), "custom host message");
     }
 }

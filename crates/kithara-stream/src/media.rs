@@ -1,4 +1,5 @@
 use bon::Builder;
+use kithara_platform::time::Duration;
 
 /// Container format type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -417,6 +418,35 @@ pub fn id3v2_tag_len(header: &[u8]) -> Option<u64> {
     Some(10 + size + footer)
 }
 
+/// Playlist or container metadata resolved before playback starts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, fieldwork::Fieldwork)]
+#[non_exhaustive]
+#[fieldwork(get)]
+pub struct ResourceMetadata {
+    #[field(get(copy))]
+    duration: Option<Duration>,
+    #[field(get(copy))]
+    has_protected_content: bool,
+    #[field(get(copy))]
+    is_live: bool,
+}
+
+impl ResourceMetadata {
+    /// Build resource metadata from probe facts.
+    #[must_use]
+    pub const fn new(
+        duration: Option<Duration>,
+        has_protected_content: bool,
+        is_live: bool,
+    ) -> Self {
+        Self {
+            duration,
+            has_protected_content,
+            is_live,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
@@ -796,5 +826,14 @@ mod tests {
     #[case::sync_word_without_framing(&[0xFF, 0x00, 0x00, 0x00])]
     fn try_from_unknown_magic_errors(#[case] bytes: &[u8]) {
         assert_eq!(AudioCodec::try_from(bytes), Err(CodecMagicError::Unknown));
+    }
+
+    #[kithara::test]
+    fn metadata_exposes_probed_properties() {
+        let duration = Some(Duration::from_secs(12));
+        let metadata = ResourceMetadata::new(duration, true, false);
+        assert_eq!(metadata.duration(), duration);
+        assert!(metadata.has_protected_content());
+        assert!(!metadata.is_live());
     }
 }

@@ -752,8 +752,8 @@ fn matched_fields(
 }
 
 fn coverage_weighted(sum: f64, matched: usize, universe: usize) -> f64 {
-    let average = sum / crate::count_f64(matched);
-    let coverage = crate::count_f64(matched) / crate::count_f64(universe);
+    let average = sum / crate::score::count_f64(matched);
+    let coverage = crate::score::count_f64(matched) / crate::score::count_f64(universe);
     average * 0.5f64.mul_add(coverage, 0.5)
 }
 
@@ -767,7 +767,7 @@ fn identifier_similarity(left: &str, right: &str) -> f64 {
         return 0.0;
     }
     let common = left.iter().filter(|token| right.contains(token)).count();
-    2.0 * crate::count_f64(common) / crate::count_f64(left.len() + right.len())
+    crate::score::dice(common, left.len(), right.len())
 }
 
 fn identifier_tokens(identifier: &str) -> Vec<String> {

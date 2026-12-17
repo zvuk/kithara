@@ -5,7 +5,7 @@ use kithara_devtools::common::tools::ToolsConfig;
 use serde::{Deserialize, Serialize};
 use toml::Value;
 
-use crate::ci::process::is_sha256_hex;
+use crate::digest::is_sha256_hex;
 
 /// Reviewed build contract: everything a CI job installs, pulls, or pins.
 /// Machine-specific paths and accounts live in [`super::CiHost`].

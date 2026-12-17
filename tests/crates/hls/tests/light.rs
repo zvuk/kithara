@@ -5,7 +5,6 @@
 use kithara_test_dylib as _;
 
 mod common;
-#[path = "common/stores.rs"]
 mod stores;
 
 mod abr_integration;

@@ -4,13 +4,15 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use kithara_devtools::io::remove_file_if_exists;
 use tracing::{info, warn};
 
 use crate::{
     ci::{
         bridge,
         config::{CiConfig, StagedToml},
-        process::{Process, path_text, remove_file_if_exists, require_platform, require_root_uid},
+        host::{require_platform, require_root_uid},
+        process::{Process, path_text},
     },
     consts,
 };

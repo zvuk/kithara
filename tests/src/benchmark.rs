@@ -1,4 +1,8 @@
-fn observe_allocator_identity(identity: &str) {
+/// Append one JSON line naming the allocator behind `identity`.
+///
+/// `policy` and `inner_backend` both carry `allocator_policy` (`system` or
+/// `mimalloc`). The record is skipped when `KITHARA_BENCH_OBSERVATIONS` is unset.
+pub fn observe_allocator_identity(identity: &str, allocator_policy: &str) {
     use std::{env, fs::OpenOptions, io::Write};
 
     let Some(path) = env::var_os("KITHARA_BENCH_OBSERVATIONS") else {
@@ -15,8 +19,8 @@ fn observe_allocator_identity(identity: &str) {
             "identity": identity,
             "observation": {
                 "timing": {
-                    "policy": ALLOCATOR_POLICY,
-                    "inner_backend": ALLOCATOR_POLICY,
+                    "policy": allocator_policy,
+                    "inner_backend": allocator_policy,
                 }
             }
         }),

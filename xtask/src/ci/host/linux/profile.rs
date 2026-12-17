@@ -12,10 +12,9 @@ use crate::ci::{
     cache::scope_bucket,
     config::{
         default_build_cache_size, default_cleanup_deadline_seconds, default_job_room_wait_seconds,
-        is_whole_gigabytes, parse_build_cache_size,
+        is_simple_token, is_whole_gigabytes, parse_build_cache_size,
     },
     environment::CacheTrust,
-    process::is_simple_token,
 };
 
 /// Machine profile of one Linux CI host: the runners it serves and what each of

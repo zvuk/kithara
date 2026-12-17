@@ -5222,6 +5222,7 @@ dependencies = [
  "kithara-derive",
  "kithara-encode",
  "kithara-output",
+ "kithara-pcm-intake",
  "kithara-platform",
  "kithara-resampler",
  "kithara-signal",
@@ -5530,6 +5531,7 @@ dependencies = [
  "clap",
  "hex",
  "kithara-devtools-context",
+ "kithara-devtools-quality",
  "kithara-devtools-stress",
  "kithara-devtools-test",
  "num-traits",
@@ -6463,7 +6465,6 @@ dependencies = [
  "kithara-signal",
  "kithara-test-utils",
  "kithara-workspace-hack",
- "ringbuf",
  "thiserror 2.0.21",
 ]
 
@@ -6478,6 +6479,17 @@ dependencies = [
  "tar",
  "thiserror 2.0.21",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "kithara-pcm-intake"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara-platform",
+ "kithara-signal",
+ "kithara-test-utils",
+ "kithara-workspace-hack",
+ "ringbuf",
 ]
 
 [[package]]
@@ -6546,6 +6558,7 @@ dependencies = [
  "kithara-drm",
  "kithara-dsp",
  "kithara-effects",
+ "kithara-encode",
  "kithara-events",
  "kithara-file",
  "kithara-hls",
@@ -6757,6 +6770,7 @@ dependencies = [
  "kithara-config",
  "kithara-encode",
  "kithara-output",
+ "kithara-pcm-intake",
  "kithara-platform",
  "kithara-signal",
  "kithara-test-fixtures",
@@ -6793,6 +6807,7 @@ dependencies = [
  "kithara-events",
  "kithara-file",
  "kithara-output",
+ "kithara-pcm-intake",
  "kithara-platform",
  "kithara-render",
  "kithara-signal",

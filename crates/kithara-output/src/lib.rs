@@ -2,15 +2,10 @@
 
 //! Neutral master-output and finite offline-rendering protocols.
 
-mod intake;
 mod live;
 mod offline;
 
-pub use intake::{
-    FormatChange, FormatQueue, LiveIntakeControl, ReconfigurePolicy, WriteGuard,
-    is_stereo_channels, pop_stereo_scratch, push_stereo_interleaved, stereo_sample_capacities,
-};
-pub use live::{LiveOutput, OutputGroup, STEREO_CHANNELS};
+pub use live::{LiveOutput, OutputGroup};
 pub use offline::{
     OfflineRenderError, OfflineRenderReport, OfflineRenderRequest, OfflineRenderer, RenderSink,
     RenderSinkError,

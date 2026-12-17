@@ -11,6 +11,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand};
 use kithara_devtools::{
     common::project::TestCommandConfig,
+    io::remove_file_if_exists,
     junit::{CaseTiming, parse_junit},
     lock::{FileLock, Wait},
     publication::replace_file,
@@ -21,7 +22,6 @@ use tracing::{info, warn};
 
 use super::{environment::process_var, partial, run::PipelineKind};
 use crate::{
-    ci::process::remove_file_if_exists,
     config::{AfterDraft, CiProjectConfig},
     consts,
 };

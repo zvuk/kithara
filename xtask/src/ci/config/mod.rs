@@ -2,6 +2,7 @@ mod host;
 mod pins;
 mod profile;
 mod staged;
+mod token;
 
 #[cfg(test)]
 pub(crate) use host::MacosGuest;
@@ -15,3 +16,4 @@ pub(crate) use profile::CiConfig;
 #[cfg(test)]
 pub(crate) use profile::fixture;
 pub(crate) use staged::{StagedToml, stage_toml};
+pub(crate) use token::is_simple_token;

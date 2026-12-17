@@ -21,8 +21,8 @@ use tracing::info;
 use super::{current_client_environment, require_success};
 use crate::{
     child::{self, Cancel},
-    ci::process::file_sha256,
     consts,
+    digest::file_sha256,
 };
 
 struct Snapshot;

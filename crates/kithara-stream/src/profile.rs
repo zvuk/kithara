@@ -1,7 +1,5 @@
 use std::num::NonZeroU64;
 
-use kithara_platform::time::Duration;
-
 /// The shape of input a reader needs before it can be constructed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -67,35 +65,6 @@ impl ReaderProfile {
     }
 }
 
-/// Playlist or container metadata resolved before playback starts.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, fieldwork::Fieldwork)]
-#[non_exhaustive]
-#[fieldwork(get)]
-pub struct ResourceMetadata {
-    #[field(get(copy))]
-    duration: Option<Duration>,
-    #[field(get(copy))]
-    has_protected_content: bool,
-    #[field(get(copy))]
-    is_live: bool,
-}
-
-impl ResourceMetadata {
-    /// Build resource metadata from probe facts.
-    #[must_use]
-    pub const fn new(
-        duration: Option<Duration>,
-        has_protected_content: bool,
-        is_live: bool,
-    ) -> Self {
-        Self {
-            duration,
-            has_protected_content,
-            is_live,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
@@ -123,14 +92,5 @@ mod tests {
         );
         assert_eq!(profile.warmup().max_bytes(), Some(warmup_bytes));
         assert_eq!(profile.read_ahead_bytes(), read_ahead_bytes);
-    }
-
-    #[kithara::test]
-    fn metadata_exposes_probed_properties() {
-        let duration = Some(Duration::from_secs(12));
-        let metadata = ResourceMetadata::new(duration, true, false);
-        assert_eq!(metadata.duration(), duration);
-        assert!(metadata.has_protected_content());
-        assert!(!metadata.is_live());
     }
 }

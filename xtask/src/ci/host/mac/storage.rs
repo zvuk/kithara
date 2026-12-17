@@ -11,6 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use kithara_devtools::common::timestamp::unix_time_secs;
 #[cfg(unix)]
 use kithara_devtools::lock::FileLock;
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,7 @@ use crate::{
         config::CiConfig,
         environment::{CacheTrust, scratch_root},
         kache, log_rotation,
-        process::{Process, unix_time_secs},
+        process::Process,
     },
     consts,
 };

@@ -1,11 +1,13 @@
 #![forbid(unsafe_code)]
 
-include!("support/pattern.rs");
+mod pattern;
 
 use std::num::NonZeroU32;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use kithara_dsp::{filter::AllPassCascade, routes::allpass_cascade_pair};
+
+use crate::pattern::tone;
 
 const RATE: u32 = 48_000;
 const FEEDBACK: f64 = 0.5;

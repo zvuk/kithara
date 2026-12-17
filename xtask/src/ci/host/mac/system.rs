@@ -5,7 +5,8 @@ use tracing::info;
 
 use crate::ci::{
     config::CiConfig,
-    process::{Process, path_text, require_platform, require_root_uid},
+    host::{require_platform, require_root_uid},
+    process::{Process, path_text},
 };
 
 pub(super) struct SystemSetup<'a> {

@@ -13,7 +13,7 @@ use super::{
     digest::TreeDigest,
     layout::{self, validate_relative},
 };
-use crate::{ci::process::is_sha256_hex, config::XtaskCacheConfig, consts};
+use crate::{config::XtaskCacheConfig, consts, digest::is_sha256_hex};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

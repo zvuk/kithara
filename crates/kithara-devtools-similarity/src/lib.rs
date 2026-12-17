@@ -7,7 +7,8 @@ mod config;
 mod consts;
 mod dependencies;
 mod report;
+mod score;
 mod shape;
 
-pub(crate) use config::{Direction, SimilarityConfig, Substitution, TypeRelationConfig, count_f64};
+pub(crate) use config::{Direction, SimilarityConfig, Substitution, TypeRelationConfig};
 pub use config::{Profile, SimilarityArgs, run};

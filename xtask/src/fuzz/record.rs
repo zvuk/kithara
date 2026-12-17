@@ -13,11 +13,9 @@ use super::{
     invoke::Classification,
     policy::{Inventory, ResolvedPolicy, Target},
 };
-pub(crate) use crate::ci::process::{file_sha256 as sha256_file, sha256_hex};
-
 pub(crate) fn canonical_json_sha256<T: Serialize>(value: &T) -> Result<String> {
     let value = canonicalize_value(serde_json::to_value(value)?);
-    Ok(sha256_hex(&serde_json::to_vec(&value)?))
+    Ok(crate::digest::sha256_hex(&serde_json::to_vec(&value)?))
 }
 
 fn canonicalize_value(value: Value) -> Value {

@@ -10,6 +10,7 @@ use glob::Pattern;
 use kithara_devtools_context::{
     Ctx,
     common::{project::QualityAssessmentToolPolicyConfig, scope::Scope as RatchetScope},
+    io::relative_display_path as relative,
 };
 use kithara_devtools_ratchet::{
     baseline::Baseline,
@@ -25,7 +26,6 @@ use super::{
         StageEvidence, StageStatus, Summary, ToolCoverage, Verdict,
     },
     orchestrator::{self, DepthScope, ToolExpectation},
-    path::relative,
 };
 use crate::consts;
 

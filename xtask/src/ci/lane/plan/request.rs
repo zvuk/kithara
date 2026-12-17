@@ -4,9 +4,10 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
+use kithara_devtools::common::git::is_valid_git_sha;
 use serde::{Deserialize, Serialize};
 
-use crate::ci::{lane::select::Fleet, process::is_git_sha, run::PipelineKind};
+use crate::ci::{lane::select::Fleet, run::PipelineKind};
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -67,13 +68,16 @@ impl VerificationIdentity {
         );
         for revision in [&self.head, &self.base, &self.policy_revision] {
             ensure!(
-                is_git_sha(revision),
+                is_valid_git_sha(revision),
                 "plan requires full immutable Git identities"
             );
         }
         ensure!(
             !self.expected_trees.is_empty()
-                && self.expected_trees.values().all(|tree| is_git_sha(tree)),
+                && self
+                    .expected_trees
+                    .values()
+                    .all(|tree| is_valid_git_sha(tree)),
             "plan requires expected execution trees"
         );
         Ok(())
@@ -187,7 +191,7 @@ pub(crate) struct PlanningPolicy {
 impl PlanningPolicy {
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
-            is_git_sha(&self.revision),
+            is_valid_git_sha(&self.revision),
             "placement requires an immutable trusted revision"
         );
         ensure!(

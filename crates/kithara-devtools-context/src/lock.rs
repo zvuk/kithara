@@ -90,7 +90,7 @@ impl FileLock {
         write!(
             file,
             "holder={holder}\nsince={}\n",
-            crate::util::unix_now_secs()
+            crate::common::timestamp::unix_now_secs()
         )
     }
 
@@ -267,7 +267,7 @@ fn holder_of(file: &File) -> String {
                 |(holder, since)| {
                     format!(
                         "{holder} for {} s",
-                        crate::util::unix_now_secs().saturating_sub(since)
+                        crate::common::timestamp::unix_now_secs().saturating_sub(since)
                     )
                 },
             )

@@ -166,7 +166,7 @@ pub(crate) fn verify(envelope: &Path, manifest: &CustodyManifest) -> Result<()> 
             entry.path
         );
         ensure!(
-            record::sha256_file(&full)? == entry.sha256,
+            crate::digest::file_sha256(&full)? == entry.sha256,
             "member `{}` misses its checksum",
             entry.path
         );
@@ -343,7 +343,7 @@ fn member(envelope: &Path, relative: &str, role: MemberRole) -> Result<Member> {
         path: relative.to_owned(),
         role,
         bytes: fs::metadata(&full)?.len(),
-        sha256: record::sha256_file(&full)?,
+        sha256: crate::digest::file_sha256(&full)?,
     })
 }
 
@@ -418,7 +418,7 @@ fn origin() -> Origin {
 }
 
 fn now_secs() -> u64 {
-    kithara_devtools::util::unix_now_secs()
+    kithara_devtools::common::timestamp::unix_now_secs()
 }
 
 #[cfg(test)]

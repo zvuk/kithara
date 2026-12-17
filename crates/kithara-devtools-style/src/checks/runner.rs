@@ -5,7 +5,8 @@ use std::{
 };
 
 use anyhow::Result;
-pub(crate) use kithara_devtools_ratchet::command::{gated, relative_path, sort_by_key};
+pub(crate) use kithara_devtools_context::io::relative_display_path as relative_path;
+pub(crate) use kithara_devtools_ratchet::{check::gated, violation::sort_by_key};
 use kithara_devtools_ratchet::{
     fix::{BlockRange, ExpansionError, FixOutcome, SourceRewriter, expand_blocks},
     violation::Violation,

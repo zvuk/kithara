@@ -1,7 +1,7 @@
 use arc_swap::ArcSwap;
 use kithara_bufpool::{RingCons, SampleBuffer};
 use kithara_encode::{StreamBackend, StreamEncoder};
-use kithara_output::{FormatQueue, is_stereo_channels, pop_stereo_scratch};
+use kithara_pcm_intake::{FormatQueue, is_stereo_channels, pop_stereo_scratch};
 use kithara_platform::sync::{Arc, atomic::Ordering, mpsc::Sender};
 use kithara_worker::{Task, TickResult};
 use ringbuf::{HeapCons, traits::Observer};

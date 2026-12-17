@@ -1,5 +1,5 @@
 use kithara_ui::{
-    builtin, mock,
+    builtin,
     registry::{EndpointCategory, EndpointDesc, EndpointRegistry, MapEndpoints, ValueKind},
 };
 
@@ -160,12 +160,11 @@ fn insert_pivot_endpoints(registry: &mut MapEndpoints) {
 pub fn registry() -> impl EndpointRegistry {
     let mut registry = MapEndpoints::default();
     insert_deck_endpoints(&mut registry);
-    mock::insert_clock_endpoints(&mut registry);
+    builtin::endpoints::insert_builtin_endpoints(&mut registry);
     insert_pivot_endpoints(&mut registry);
     mixer::insert_endpoints(&mut registry);
     stress::insert_endpoints(&mut registry);
     insert_output_levels(&mut registry);
-    mock::insert_bar_endpoints(&mut registry);
     registry.insert(
         EndpointCategory::Command,
         "demo.cells.select",
@@ -198,7 +197,6 @@ pub fn registry() -> impl EndpointRegistry {
     }
     insert_library_endpoints(&mut registry);
     insert_menu_endpoints(&mut registry);
-    mock::insert_stream_endpoints(&mut registry);
     insert_page_endpoints(&mut registry);
     for id in [
         "deck.view.zoom",
@@ -395,7 +393,6 @@ fn insert_table_endpoints(registry: &mut MapEndpoints) {
 }
 
 fn insert_menu_endpoints(registry: &mut MapEndpoints) {
-    mock::insert_menu_endpoints(registry);
     registry.insert(
         EndpointCategory::Model,
         "gallery.menu.action",

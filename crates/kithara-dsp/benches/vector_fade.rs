@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-include!("support/signal.rs");
+mod signal;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use kithara_dsp::{
@@ -13,6 +13,8 @@ use kithara_dsp::{
     },
 };
 use num_traits::ToPrimitive;
+
+use crate::signal::{SIZES, tone};
 
 fn vector(c: &mut Criterion) {
     let mut group = c.benchmark_group("vector");

@@ -528,7 +528,7 @@ fn multiset_dice(left: &BTreeMap<String, usize>, right: &BTreeMap<String, usize>
                 .map_or(0, |right_count| (*left_count).min(*right_count))
         })
         .sum::<usize>();
-    2.0 * crate::count_f64(common) / crate::count_f64(left_total + right_total)
+    crate::score::dice(common, left_total, right_total)
 }
 
 fn add_hashes(fingerprint: &mut BTreeMap<String, usize>, round: usize, hashes: &[u64]) {

@@ -1,27 +1,23 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+mod commit;
+mod disk;
+mod hub;
+mod pending;
 mod support;
-#[path = "support/commit.rs"]
-mod support_commit;
-#[path = "support/disk.rs"]
-mod support_disk;
-#[path = "support/hub.rs"]
-mod support_hub;
-#[path = "support/pending.rs"]
-mod support_pending;
 
 use std::{fs, path::Path};
 
+use commit::write_commit;
+use disk::disk_store;
+use hub::disk_store_with_hub;
 use kithara_assets::{
     AcquisitionResult, AssetScope, FlushHub, FlushPolicy, ResourceKey, WriteSide,
 };
 use kithara_platform::CancelToken;
 use kithara_test_utils::{bufpool::TestPools, kithara};
+use pending::pending;
 use support::{Test, resource, source};
-use support_commit::write_commit;
-use support_disk::disk_store;
-use support_hub::disk_store_with_hub;
-use support_pending::pending;
 use tempfile::tempdir;
 
 mod consts {

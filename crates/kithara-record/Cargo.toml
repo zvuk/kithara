@@ -24,6 +24,7 @@ kithara-bufpool = { workspace = true }
 kithara-config = { workspace = true }
 kithara-encode = { workspace = true, default-features = false }
 kithara-output = { workspace = true }
+kithara-pcm-intake = { workspace = true }
 kithara-platform = { workspace = true }
 kithara-signal = { workspace = true }
 kithara-worker = { workspace = true }

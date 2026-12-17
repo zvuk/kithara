@@ -5,7 +5,6 @@ mod command;
 pub(crate) mod lcom;
 mod model;
 mod orchestrator;
-mod path;
 mod summary;
 
 pub use command::{AssessArgs, AssessmentDepth, AssessmentProfile, run};

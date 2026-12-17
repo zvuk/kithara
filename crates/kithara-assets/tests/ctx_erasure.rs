@@ -2,17 +2,17 @@
 //! `ctx = Some(ProcessCtx)` (per-acquire processing): covers chunk chaining and
 //! per-acquire application of the processor.
 
+mod commit;
+mod disk;
 mod support;
-#[path = "support/commit.rs"]
-mod support_commit;
-#[path = "support/disk.rs"]
-mod support_disk;
 
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
+use commit::write_commit;
+use disk::disk_store;
 use kithara_assets::{AssetStore, ChunkSink, ProcessCtx, ReadSide, ResourceProcessor};
 use kithara_platform::sync::Arc;
 use kithara_test_utils::{
@@ -20,8 +20,6 @@ use kithara_test_utils::{
     kithara,
 };
 use support::{Test, resource, source};
-use support_commit::write_commit;
-use support_disk::disk_store;
 use tempfile::tempdir;
 
 /// Processing chunk size (64KB); a larger payload spans multiple chunks.

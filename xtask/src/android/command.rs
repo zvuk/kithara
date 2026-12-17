@@ -23,8 +23,8 @@ use super::{
 };
 use crate::{
     BuildProfile, child,
-    ci::process::{Process, require_ext_str},
-    config::{AndroidConfig, KitharaExt},
+    ci::process::Process,
+    config::{AndroidConfig, KitharaExt, require_ext_str},
     consts,
     test_server::TestServer,
 };

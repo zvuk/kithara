@@ -11,11 +11,15 @@ use kithara_devtools::common::tools::ToolsConfig;
 use reqwest::blocking::Client;
 use tracing::info;
 
-use crate::ci::{
-    cache::client_environment,
-    config::CiConfig,
-    kache::{self, KacheJob},
-    process::{Process, file_sha256, path_text, require_platform},
+use crate::{
+    ci::{
+        cache::client_environment,
+        config::CiConfig,
+        host::require_platform,
+        kache::{self, KacheJob},
+        process::{Process, path_text},
+    },
+    digest::file_sha256,
 };
 
 pub(super) struct ToolchainInstaller<'a> {

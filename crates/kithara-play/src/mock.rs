@@ -23,6 +23,7 @@ use kithara_command::{
     Batch, ChannelConfig, Inbox, OpenError, Outcome, Port, Receipt, ScopeId, ScopedConfig,
     ScopedInbox, ScopedReceipt, ScopedSender, Sender, When, channel, scoped_channel,
 };
+use kithara_encode::pcm_f32_wav_header;
 use kithara_events::TryRecvError;
 use kithara_platform::{
     time::{Duration, timeout},
@@ -38,7 +39,6 @@ use kithara_render::{
     },
 };
 use kithara_signal::{AudioSpec, FrameCount, OutputContext, SegmentId, SessionEpoch, SessionFrame};
-use kithara_stream::pcm_f32_wav_header;
 use kithara_sync::{SessionBeat, Tempo, TempoStep, TempoTrajectory};
 use kithara_test_utils::kithara;
 use kithara_worker::Task;

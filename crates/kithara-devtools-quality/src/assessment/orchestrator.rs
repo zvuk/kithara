@@ -11,6 +11,7 @@ use glob::Pattern;
 use kithara_devtools_context::{
     Ctx,
     common::project::QualityAssessmentStageConfig,
+    io::relative_display_path as relative,
     stages::{SharedStage, StageCommand},
 };
 use kithara_devtools_ratchet::source_identity::{SourceDrift, SourceStamp};
@@ -18,7 +19,6 @@ use kithara_devtools_ratchet::source_identity::{SourceDrift, SourceStamp};
 use super::{
     AssessArgs, AssessmentDepth, AssessmentProfile,
     model::{StageEvidence, StageStatus},
-    path::relative,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

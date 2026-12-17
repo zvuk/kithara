@@ -1,12 +1,10 @@
 use std::path::Path;
 
 use anyhow::Result;
+use kithara_devtools::common::git::is_valid_git_sha;
 use serde::{Deserialize, Serialize};
 
-use crate::ci::{
-    process::{is_git_sha, is_simple_token},
-    run::PipelineKind,
-};
+use crate::ci::{config::is_simple_token, run::PipelineKind};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Direction {
@@ -163,7 +161,7 @@ pub(super) struct Branches<'a> {
 }
 
 pub(super) fn validate_sha(value: &str) -> bool {
-    is_git_sha(value)
+    is_valid_git_sha(value)
 }
 
 pub(super) fn simple_branch(value: &str) -> bool {

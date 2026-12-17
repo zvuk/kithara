@@ -4,19 +4,18 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+mod commit;
+mod disk;
+mod memory;
 mod support;
-#[path = "support/commit.rs"]
-mod support_commit;
-#[path = "support/disk.rs"]
-mod support_disk;
-#[path = "support/memory.rs"]
-mod support_memory;
 
 use aes::Aes128;
 use cbc::{
     Encryptor,
     cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7},
 };
+use commit::write_commit;
+use disk::disk_store;
 use kithara_assets::{
     AcquisitionResult, AssetStore, ChunkSink, ProcessCtx, ReadSide, ResourceProcessor,
     StorageBackend, WriteSide, mock::xor_processor,
@@ -28,10 +27,8 @@ use kithara_test_utils::{
     bufpool::{TestPools, pools},
     kithara,
 };
+use memory::memory_store;
 use support::{Test, resource, source};
-use support_commit::write_commit;
-use support_disk::disk_store;
-use support_memory::memory_store;
 use tempfile::tempdir;
 
 const ROOT: &str = "processed-asset";

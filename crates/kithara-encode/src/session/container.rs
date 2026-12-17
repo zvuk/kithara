@@ -1,8 +1,11 @@
 use std::mem::size_of;
 
-use kithara_stream::{ContainerFormat, WAV_HEADER_BYTES, pcm_f32_wav_header};
+use kithara_stream::ContainerFormat;
 
-use crate::{EncodeConfig, EncodeError, EncodeResult, EncodedAccessUnit};
+use crate::{
+    EncodeConfig, EncodeError, EncodeResult, EncodedAccessUnit,
+    wav::{WAV_HEADER_BYTES, pcm_f32_wav_header},
+};
 
 /// One container write at an absolute byte offset.
 #[derive(Debug, PartialEq, Eq)]

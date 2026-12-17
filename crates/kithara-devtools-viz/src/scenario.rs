@@ -7,7 +7,7 @@ use kithara_devtools_context::{
         process::{ProcessRequest, run_process_with_env},
         project::{ArchitectureConfig, RuntimeScenarioConfig},
     },
-    util::relative_display_path,
+    io::relative_display_path,
 };
 use serde::Serialize;
 

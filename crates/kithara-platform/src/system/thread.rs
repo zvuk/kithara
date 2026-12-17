@@ -6,9 +6,12 @@ pub use crate::common::{
     thread_class::{ThreadClass, set_current_class},
     thread_id::active_named_thread_count,
 };
-use crate::common::{
-    thread_id::{counted, thread_id_hash},
-    tokio::backend_mirror::{std_thread_blockers, thread_gate_backend},
+use crate::{
+    backend::blocking::std_thread_blockers,
+    common::{
+        gate::backend::thread_gate_backend,
+        thread_id::{counted, thread_id_hash},
+    },
 };
 
 pub type Thread = std::thread::Thread;

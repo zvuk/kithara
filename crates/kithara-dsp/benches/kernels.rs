@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
-include!("support/signal.rs");
-include!("support/ids.rs");
+mod signal;
+
 include!("support/crossover_biquad.rs");
 
 use std::{
@@ -26,6 +26,23 @@ use kithara_test_utils::bufpool::pools;
 use num_traits::{AsPrimitive, ToPrimitive};
 use realfft::{RealToComplex, RealToComplexEven};
 use rustfft::FftPlanner;
+
+use crate::signal::{SIZES, tone};
+
+fn canonical_id(value: impl std::fmt::Display) -> String {
+    let suffix: String = value
+        .to_string()
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("case_{}", suffix.to_ascii_lowercase())
+}
 
 fn loud_scalar(samples: &[f32], limit: f32) -> Option<usize> {
     samples.iter().rposition(|sample| sample.abs() > limit)

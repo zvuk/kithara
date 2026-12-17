@@ -13,10 +13,7 @@ use cargo_metadata::{Metadata, MetadataCommand};
 use clap::Args;
 
 use super::declared::declared_files;
-use crate::{
-    Ctx, consts,
-    util::{check_tool, normalize_lexical_path},
-};
+use crate::{Ctx, consts, io::normalize_lexical_path, util::check_tool};
 
 #[derive(Debug, Args)]
 pub struct OrphansArgs {

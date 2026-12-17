@@ -9,7 +9,7 @@ use clap::Subcommand;
 use kithara_devtools_context::{
     Ctx,
     common::{project::ProjectConfig, timestamp::utc_timestamp},
-    util::relative_display_path,
+    io::relative_display_path,
     verdict::NotClean,
 };
 use kithara_devtools_ratchet::walker::walk_rs_files;

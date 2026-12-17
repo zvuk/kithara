@@ -11,11 +11,11 @@ use anyhow::{Context, Result, bail, ensure};
 use cargo_metadata::{Message, TargetKind};
 use clap::{Args, Subcommand};
 use kithara_devtools_context::{
-    callback_tail::LabProfileOutcome,
     common::process::{ProcessError, ProcessRequest, run_process},
     consts as context_consts, io,
     lock::FileLock,
 };
+use kithara_devtools_quality::lab::LabProfileOutcome;
 use serde::Deserialize;
 use tempfile::TempDir;
 

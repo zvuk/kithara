@@ -1,12 +1,15 @@
 //! The native backend this build selects: the standard library, loom, or the
 //! flash scheduler over either. Each variant exposes the same module set.
 
+pub(crate) mod blocking;
 #[cfg(feature = "flash")]
 mod flash;
 #[cfg(all(feature = "flash", feature = "loom"))]
 mod flash_loom;
 #[cfg(all(feature = "flash", not(feature = "loom")))]
 mod flash_system;
+#[cfg(not(all(feature = "flash", feature = "loom")))]
+pub(crate) mod locks;
 #[cfg(all(feature = "loom", not(feature = "flash")))]
 mod loom;
 
