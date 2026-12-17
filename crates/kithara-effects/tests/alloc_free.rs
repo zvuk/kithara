@@ -280,7 +280,7 @@ fn saturator_process_set_retune_reset_silence_and_tail_retirement_never_allocate
         }
         for value in [Drive::MIN, Drive::DEFAULT, Drive::MAX] {
             saturator
-                .set(kithara_effects::FxParamChange {
+                .set(FxParamChange {
                     index: 0,
                     value: f64::from(value),
                 })
