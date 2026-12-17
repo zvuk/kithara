@@ -229,7 +229,39 @@ fn glue_compressor_partitions_shapes_and_silence_follow_the_effect_contract() {
     let silence = [0.0; 100];
     let output = render(&mut whole, [&silence, &silence], 37);
     assert!(output.iter().flatten().all(|sample| *sample == 0.0));
-    assert!(whole.tail_exhausted());
+    assert!(!whole.tail_exhausted());
+}
+
+#[kithara::test]
+fn glue_compressor_tail_reports_pending_decay_and_silence_settles_before_resume() {
+    let loud = [1.0_f32; 8000];
+    let silence = [0.0_f32; 64];
+    let resume = [0.5_f32; 800];
+    let mut reference = compressor(8000, 1.0);
+    let mut gated = compressor(8000, 1.0);
+    render(&mut reference, [&loud, &loud], 64);
+    render(&mut gated, [&loud, &loud], 64);
+    assert!(
+        !gated.tail_exhausted(),
+        "a loud second leaves poles and make-up to decay"
+    );
+    let mut skipped = 0;
+    for _ in 0..4200 {
+        render(&mut reference, [&silence, &silence], 64);
+        if gated.tail_exhausted() {
+            skipped += 1;
+        } else {
+            render(&mut gated, [&silence, &silence], 64);
+        }
+    }
+    assert!(skipped > 0, "the tail must retire during the silence");
+    assert!(gated.tail_exhausted());
+    let expected = render(&mut reference, [&resume, &resume], 64);
+    let actual = render(&mut gated, [&resume, &resume], 64);
+    assert_eq!(
+        actual, expected,
+        "resumed audio must not inherit stale gain"
+    );
 }
 
 #[kithara::test]
@@ -294,5 +326,7 @@ fn glue_compressor_reset_settles_target_and_clears_history_deterministically() {
         render(&mut used, [&burst, &burst], 127),
         render(&mut fresh, [&burst, &burst], 37)
     );
+    assert!(!used.tail_exhausted());
+    used.reset();
     assert!(used.tail_exhausted());
 }

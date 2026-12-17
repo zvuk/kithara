@@ -13,6 +13,7 @@ use crate::consts;
 pub(super) struct Dynamics {
     reduction: AttackPoles,
     makeup: OnePoleLowPass<1>,
+    makeup_at_rest: bool,
 }
 
 impl Dynamics {
@@ -20,6 +21,7 @@ impl Dynamics {
         let mut state = Self {
             reduction: AttackPoles::new(0.0, 0.0),
             makeup: OnePoleLowPass::new(makeup_coefficient(rate))?,
+            makeup_at_rest: true,
         };
         state.retune(rate)?;
         Ok(state)
@@ -40,6 +42,13 @@ impl Dynamics {
     pub(super) fn reset(&mut self) {
         self.reduction.reset();
         self.makeup.reset();
+        self.makeup_at_rest = true;
+    }
+
+    /// Whether silent input leaves no gain history: both poles and the make-up
+    /// average have decayed to exact zero, so a skipped silent block is not stale.
+    pub(super) fn tail_exhausted(&self) -> bool {
+        self.reduction.is_reset() && self.makeup_at_rest
     }
 
     /// `None` marks settled neutral gain, allowing the owner to reset and copy input bits.
@@ -50,7 +59,15 @@ impl Dynamics {
         let mut makeup = [applied.to_f32().expect("reduction is bounded to 0..=6 dB")];
         self.makeup.process(&mut [&mut makeup[..]], 0..1)?;
         let makeup = f64::from(makeup[0]).clamp(0.0, consts::GLUE_MAX_REDUCTION_DB);
-        if amount == 0.0 && applied < 0.01 && makeup < 0.01 {
+        let makeup = if makeup < consts::GLUE_FLUSH_DB {
+            self.makeup.reset();
+            self.makeup_at_rest = true;
+            0.0
+        } else {
+            self.makeup_at_rest = false;
+            makeup
+        };
+        if amount == 0.0 && applied < consts::GLUE_SETTLED_DB && makeup < consts::GLUE_SETTLED_DB {
             return Ok(None);
         }
         Ok(Some(db_gain(makeup - applied)))
@@ -164,5 +181,24 @@ mod tests {
             let actual_db = 20.0 * f64::from(gain).log10();
             assert!((actual_db - (average - applied)).abs() < 0.0001);
         }
+    }
+
+    #[kithara::test]
+    fn active_amount_silence_flushes_poles_and_makeup_without_subnormals() {
+        let mut state = Dynamics::new(NonZeroU32::new(1000).unwrap()).unwrap();
+        for _ in 0..2000 {
+            let _ = state.gain(1.0, 1.0).unwrap();
+        }
+        assert!(!state.tail_exhausted());
+        for _ in 0..60_000 {
+            let gain = state.gain(0.0, 1.0).unwrap().expect("active Amount");
+            let applied = state.reduction.applied();
+            let makeup = 20.0 * f64::from(gain).log10() + applied;
+            assert!(!applied.is_subnormal() && !makeup.is_subnormal());
+        }
+        assert_eq!(state.reduction.applied().to_bits(), 0.0_f64.to_bits());
+        let gain = state.gain(0.0, 1.0).unwrap().expect("active Amount");
+        assert_eq!(gain.to_bits(), 1.0_f32.to_bits());
+        assert!(state.tail_exhausted());
     }
 }

@@ -101,3 +101,5 @@ pub(crate) const GLUE_ATTACK_POLE_FACTOR: f64 = 2.146_193_220_620_583;
 pub(crate) const GLUE_RELEASE_SECONDS: f64 = 0.250;
 pub(crate) const GLUE_MAKEUP_SECONDS: f64 = 1.0;
 pub(crate) const GLUE_KNEE_DB: f64 = 6.0;
+pub(crate) const GLUE_SETTLED_DB: f64 = 0.01;
+pub(crate) const GLUE_FLUSH_DB: f64 = 1e-12;

@@ -191,7 +191,7 @@ impl DeckEffect for GlueCompressor {
     }
 
     fn tail_exhausted(&self) -> bool {
-        true
+        self.dynamics.tail_exhausted()
     }
 
     fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
