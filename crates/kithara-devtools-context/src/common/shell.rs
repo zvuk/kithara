@@ -1,4 +1,4 @@
-/// Whether `token` matches a POSIX `NAME=VALUE` shell environment assignment.
+/// Whether `token` matches an ASCII `NAME=VALUE` shell environment assignment.
 #[must_use]
 pub fn is_env_assignment(token: &str) -> bool {
     let Some((name, _)) = token.split_once('=') else {
@@ -8,7 +8,6 @@ pub fn is_env_assignment(token: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
-        && !name.as_bytes()[0].is_ascii_digit()
 }
 
 #[cfg(test)]
@@ -16,14 +15,14 @@ mod tests {
     use super::is_env_assignment;
 
     #[test]
-    fn accepts_posix_env_assignments() {
+    fn accepts_env_assignments() {
         assert!(is_env_assignment("FOO=1"));
         assert!(is_env_assignment("_BAR=x"));
+        assert!(is_env_assignment("1BAD=1"));
     }
 
     #[test]
     fn rejects_non_assignments() {
-        assert!(!is_env_assignment("1BAD=1"));
         assert!(!is_env_assignment("foo/bar=1"));
         assert!(!is_env_assignment("-F=1"));
         assert!(!is_env_assignment("=1"));
