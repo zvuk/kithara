@@ -96,6 +96,10 @@ pub(super) fn lookback_buckets(lookback_ms: f32) -> usize {
     (lookback_ms / BUCKET_MS).round().as_()
 }
 
+/// Folds one bar to its peak and to its steady level, the lowest height over the
+/// bar's buckets and the lookback before them. A bar wider than the lookback
+/// that holds one height throughout has held it for longer than the lookback,
+/// so its steady level is that height and not whatever came before it.
 pub(super) fn fold_bucket_range(
     buckets: &[WaveBucket],
     range: Range<usize>,
@@ -108,36 +112,39 @@ pub(super) fn fold_bucket_range(
         left: band_levels(bucket.left, bands),
         right: band_levels(bucket.right, bands),
     };
-    let peak = bar_slice
+    let first = map_bucket(first);
+    let (peak, low) = bar_slice
         .iter()
         .copied()
         .skip(1)
-        .fold(map_bucket(first), |acc, raw| {
+        .fold((first, first), |(peak, low), raw| {
             let mapped = map_bucket(raw);
-            WaveBucket {
-                left: std::array::from_fn(|i| acc.left[i].max(mapped.left[i])),
-                right: std::array::from_fn(|i| acc.right[i].max(mapped.right[i])),
-            }
+            (
+                WaveBucket {
+                    left: std::array::from_fn(|i| peak.left[i].max(mapped.left[i])),
+                    right: std::array::from_fn(|i| peak.right[i].max(mapped.right[i])),
+                },
+                WaveBucket {
+                    left: std::array::from_fn(|i| low.left[i].min(mapped.left[i])),
+                    right: std::array::from_fn(|i| low.right[i].min(mapped.right[i])),
+                },
+            )
         });
-    let span = range.end.saturating_sub(range.start);
-    let floor_start = if span > lookback {
-        range.start
+    let floor = if range.end.saturating_sub(range.start) > lookback && low == peak {
+        peak
     } else {
-        range.start.saturating_sub(lookback)
+        buckets
+            .get(range.start.saturating_sub(lookback)..range.start)?
+            .iter()
+            .copied()
+            .fold(low, |low, raw| {
+                let mapped = map_bucket(raw);
+                WaveBucket {
+                    left: std::array::from_fn(|i| low.left[i].min(mapped.left[i])),
+                    right: std::array::from_fn(|i| low.right[i].min(mapped.right[i])),
+                }
+            })
     };
-    let floor_slice = buckets.get(floor_start..range.end)?;
-    let floor_first = floor_slice.first().copied()?;
-    let floor = floor_slice
-        .iter()
-        .copied()
-        .skip(1)
-        .fold(map_bucket(floor_first), |acc, raw| {
-            let mapped = map_bucket(raw);
-            WaveBucket {
-                left: std::array::from_fn(|i| acc.left[i].min(mapped.left[i])),
-                right: std::array::from_fn(|i| acc.right[i].min(mapped.right[i])),
-            }
-        });
     Some(FoldedBar { floor, peak })
 }
 
@@ -390,6 +397,32 @@ mod tests {
             .expect("wide bar folds");
         assert_eq!(folded.peak.left, [204, 204, 204, 204]);
         assert_eq!(folded.floor.left, [204, 204, 204, 204]);
+    }
+
+    #[kithara::test]
+    fn wide_bar_varying_after_silence_takes_the_silence_as_its_floor() {
+        let lookback = lookback_buckets(60.0);
+        let span = lookback + 20;
+        let mut buckets = vec![
+            WaveBucket {
+                left: [51, 51, 51, 51],
+                right: [51, 51, 51, 51],
+            };
+            span
+        ];
+        buckets.extend((0..span).map(|index| {
+            let level = u8::try_from(160 + index % 31).unwrap();
+            WaveBucket {
+                left: [level; 4],
+                right: [level; 4],
+            }
+        }));
+
+        let folded = fold_bucket_range(&buckets, span..span * 2, lookback, WaveBands::Four)
+            .expect("wide bar folds");
+        assert_eq!(folded.peak.left, [190, 190, 190, 190]);
+        assert_eq!(folded.floor.left, [51, 51, 51, 51]);
+        assert_eq!(folded.floor.right, [51, 51, 51, 51]);
     }
 
     #[kithara::test]

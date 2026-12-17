@@ -417,6 +417,37 @@ fn wide_bar_holding_one_height_throughout_has_no_hit_line() {
 }
 
 #[kithara::test]
+fn wide_bar_varying_after_silence_draws_hit_line_to_its_peak() {
+    let tones = distinct_tones();
+    let metrics = builtin::skin().wave;
+    let per_bar = lookback_buckets(metrics.attack_lookback_ms) + 20;
+    let mut buckets = vec![mono_low(51); per_bar];
+    buckets.extend((0..per_bar).map(|index| mono_low(u8::try_from(160 + index % 31).unwrap())));
+
+    let bounds = bounds_for_columns(2, metrics);
+    assert_eq!(bars::columns(bounds, metrics), 2);
+    let mut list = DrawListBuilder::default();
+    layers::draw_overview(
+        &mut list,
+        bounds,
+        OverviewWave {
+            metrics,
+            tones,
+            bands: WaveBands::Three,
+            buckets: &buckets,
+            played: None,
+        },
+    );
+
+    let hits = hit_rects(&list.finish(), &tones);
+    assert_eq!(hits.len(), 2);
+    for (rect, color) in hits {
+        assert_eq!(color, tones[0].hit);
+        assert!((rect.h - 190.0).abs() < 1e-4);
+    }
+}
+
+#[kithara::test]
 fn scrolling_by_whole_bars_preserves_shape_heights_peak_lines_and_hit_lines() {
     let tones = distinct_tones();
     let metrics = builtin::skin().wave;
