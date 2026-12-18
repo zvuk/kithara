@@ -128,11 +128,13 @@ impl<N: Net> Client<N> {
             .execute(&self.net, token, &operation, json!({}))
             .await?;
         let tracks: Vec<Track> = decode(&data, "/paginatedCollection/tracks/items")?;
-        let total = decode_count(&data, "/collectionCount/tracks")?.or_else(|| {
-            (data.pointer("/paginatedCollection/tracks/page/hasNextPage")
-                == Some(&Value::Bool(false)))
-            .then_some(tracks.len())
-        });
+        let total =
+            decode_optional_pointer(&data, "/collectionCount/tracks", "invalid catalogue total")?
+                .or_else(|| {
+                    (data.pointer("/paginatedCollection/tracks/page/hasNextPage")
+                        == Some(&Value::Bool(false)))
+                    .then_some(tracks.len())
+                });
         Ok(TrackPage { tracks, total })
     }
 
@@ -164,7 +166,11 @@ impl<N: Net> Client<N> {
         }
         Ok(TrackPage {
             tracks: decode(&playlists[0], "/tracks")?,
-            total: decode_count(&playlists[0], "/trackCount")?,
+            total: decode_optional_pointer(
+                &playlists[0],
+                "/trackCount",
+                "invalid catalogue total",
+            )?,
         })
     }
 
@@ -352,8 +358,16 @@ fn search_page<T: DeserializeOwned>(data: &Value, field: &str) -> Result<SearchP
     let root = format!("/search/{field}");
     Ok(SearchPage {
         items: decode(data, &format!("{root}/items"))?,
-        total: decode_count(data, &format!("{root}/page/total"))?,
-        cursor: decode_cursor(data, &format!("{root}/page/cursor"))?,
+        total: decode_optional_pointer(
+            data,
+            &format!("{root}/page/total"),
+            "invalid catalogue total",
+        )?,
+        cursor: decode_optional_pointer(
+            data,
+            &format!("{root}/page/cursor"),
+            "invalid operation result",
+        )?,
     })
 }
 
@@ -428,22 +442,13 @@ fn decode<T: DeserializeOwned>(data: &Value, pointer: &str) -> Result<T, Error> 
     serde_json::from_value(value.clone()).map_err(|_| Error::Protocol("invalid operation result"))
 }
 
-fn decode_cursor(data: &Value, pointer: &str) -> Result<Option<String>, Error> {
+fn decode_optional_pointer<T: DeserializeOwned>(
+    data: &Value,
+    pointer: &str,
+    err: &'static str,
+) -> Result<Option<T>, Error> {
     data.pointer(pointer)
         .filter(|value| !value.is_null())
-        .map(|value| {
-            serde_json::from_value(value.clone())
-                .map_err(|_| Error::Protocol("invalid operation result"))
-        })
-        .transpose()
-}
-
-fn decode_count(data: &Value, pointer: &str) -> Result<Option<usize>, Error> {
-    data.pointer(pointer)
-        .filter(|value| !value.is_null())
-        .map(|value| {
-            serde_json::from_value(value.clone())
-                .map_err(|_| Error::Protocol("invalid catalogue total"))
-        })
+        .map(|value| serde_json::from_value(value.clone()).map_err(|_| Error::Protocol(err)))
         .transpose()
 }

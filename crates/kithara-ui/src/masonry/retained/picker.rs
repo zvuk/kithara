@@ -27,6 +27,7 @@ use crate::{
         event::engine_value,
         hosted::{MasonryHostedState, SearchProjection, TableProjection, TreeProjection},
         paint::tree::Drawn as TreeDrawn,
+        widgets::draw_rect,
     },
     render::{Published, document::Ctx},
 };
@@ -356,14 +357,8 @@ impl HostedEngine {
     fn targets<'a>(&'a self, engine: &Engine, point: Option<Pt>) -> Vec<Target<'a>> {
         let mut targets = Vec::new();
         for target in self.standing() {
-            let area = target.area.get();
             target.plan.append_targets(
-                Rect {
-                    x: area.x0.as_(),
-                    y: area.y0.as_(),
-                    w: area.width().as_(),
-                    h: area.height().as_(),
-                },
+                draw_rect(target.area.get()),
                 point,
                 Some(engine),
                 &mut targets,
@@ -389,7 +384,7 @@ struct EngineProjection {
 impl TableProjection for EngineProjection {
     fn project(&self, plan: &TablePlan<MasonryHostedState>) -> Option<Drawn> {
         let engine = self.engine.borrow();
-        plan.view(&engine, self.pointer.get(), bounds(self.area.get()))
+        plan.view(&engine, self.pointer.get(), draw_rect(self.area.get()))
     }
 
     fn reconcile(&self) {
@@ -410,7 +405,7 @@ impl SearchProjection for EngineProjection {
 impl TreeProjection for EngineProjection {
     fn project(&self, plan: &TreePlan<MasonryHostedState>) -> Option<TreeDrawn> {
         let engine = self.engine.borrow();
-        plan.view(&engine, self.pointer.get(), bounds(self.area.get()))
+        plan.view(&engine, self.pointer.get(), draw_rect(self.area.get()))
     }
 
     fn reconcile(&self) {
@@ -440,16 +435,7 @@ fn menu_changed(before: &[Face], after: &[Face]) -> bool {
 }
 
 fn target_bounds(target: &EngineTarget) -> Rect {
-    bounds(target.area.get())
-}
-
-fn bounds(area: MasonryRect) -> Rect {
-    Rect {
-        x: area.x0.as_(),
-        y: area.y0.as_(),
-        w: area.width().as_(),
-        h: area.height().as_(),
-    }
+    draw_rect(target.area.get())
 }
 
 pub(crate) fn sync_ime_area(ctx: &mut EventCtx<'_>, engine: &HostedEngine) {

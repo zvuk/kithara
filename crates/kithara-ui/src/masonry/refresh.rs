@@ -60,14 +60,20 @@ impl Refresh for Wave<'_> {
     }
 }
 
-impl NodeControl for Wave<'_> {
-    fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
-    where
-        A: std::fmt::Debug + Send + 'static,
-    {
-        refreshing(self, host, cx)
-    }
+macro_rules! refreshing_control {
+    ($ty:ty) => {
+        impl NodeControl for $ty {
+            fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
+            where
+                A: std::fmt::Debug + Send + 'static,
+            {
+                refreshing(self, host, cx)
+            }
+        }
+    };
 }
+
+refreshing_control!(Wave<'_>);
 
 impl Refresh for Preset {
     fn refresh(
@@ -79,44 +85,40 @@ impl Refresh for Preset {
     }
 }
 
-impl NodeControl for Preset {
-    fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
-    where
-        A: std::fmt::Debug + Send + 'static,
-    {
-        refreshing(self, host, cx)
-    }
-}
+refreshing_control!(Preset);
 
 fn refresh(data: &mut PresetData, ctx: Ctx<'_, '_>) -> bool {
     let active = Preset::active(data.items, ctx);
-    std::mem::replace(&mut data.active, active) != active
+    replace_if_changed(&mut data.active, active)
+}
+
+fn replace_if_changed<T: PartialEq>(slot: &mut T, next: T) -> bool {
+    if next == *slot {
+        return false;
+    }
+    *slot = next;
+    true
 }
 
 impl Refresh for Summary {
     fn refresh(&self, read: Reading<'_>, _endpoint: Option<&str>) -> Option<DataRefresh<Loaded>> {
         let scope = read.scope.to_owned();
         Some(Box::new(move |data, ctx| {
-            let next = snapshot(None, &ctx, &scope);
-            std::mem::replace(data, next) != *data
+            replace_if_changed(data, snapshot(None, &ctx, &scope))
         }))
     }
 }
 
-impl NodeControl for Summary {
-    fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
-    where
-        A: std::fmt::Debug + Send + 'static,
-    {
-        refreshing(self, host, cx)
-    }
-}
+refreshing_control!(Summary);
 
 mod lottie {
-    use super::{DataRefresh, Reading, Refresh};
+    use super::{DataRefresh, Reading, Refresh, replace_if_changed};
     use crate::{
         atoms::picture::lottie::Standing,
-        mount::panel::lottie::host::{Lottie, flagged, seconds, standing},
+        mount::panel::{
+            lottie::host::{Lottie, flagged, standing},
+            motion::seconds,
+        },
     };
 
     impl Refresh for Lottie<'_> {
@@ -144,22 +146,23 @@ mod lottie {
                     .filter(|_| flag.as_deref().is_some_and(|flag| flagged(ctx.get(flag))))
                     .cloned()
                     .or_else(|| artwork.clone());
-                let next = standing(showing, pass, seconds(ctx.get(&endpoint).as_ref()));
-                if next == *data {
-                    return false;
-                }
-                *data = next;
-                true
+                replace_if_changed(
+                    data,
+                    standing(showing, pass, seconds(ctx.get(&endpoint).as_ref())),
+                )
             }))
         }
     }
 }
 
 mod sprite {
-    use super::{DataRefresh, Reading, Refresh};
+    use super::{DataRefresh, Reading, Refresh, replace_if_changed};
     use crate::{
         draw::Image,
-        mount::panel::sprite::host::{Sprite, frame, seconds},
+        mount::panel::{
+            motion::seconds,
+            sprite::host::{Sprite, frame},
+        },
     };
 
     impl Refresh for Sprite {
@@ -179,30 +182,14 @@ mod sprite {
                 if next.as_ref().map(Image::id) == data.as_ref().map(Image::id) {
                     return false;
                 }
-                *data = next;
-                true
+                replace_if_changed(data, next)
             }))
         }
     }
 }
 
-impl NodeControl for Lottie<'_> {
-    fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
-    where
-        A: std::fmt::Debug + Send + 'static,
-    {
-        refreshing(self, host, cx)
-    }
-}
-
-impl NodeControl for Sprite {
-    fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
-    where
-        A: std::fmt::Debug + Send + 'static,
-    {
-        refreshing(self, host, cx)
-    }
-}
+refreshing_control!(Lottie<'_>);
+refreshing_control!(Sprite);
 
 impl Refresh for Glyph<'_> {
     fn refresh(
@@ -220,7 +207,7 @@ impl Refresh for Glyph<'_> {
                 ctx.color_role(color.as_ref()),
                 &palette,
             );
-            std::mem::replace(data, next) != *data
+            replace_if_changed(data, next)
         }))
     }
 }

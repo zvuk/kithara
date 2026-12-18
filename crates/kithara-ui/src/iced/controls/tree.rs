@@ -2,7 +2,7 @@ use std::cell::RefCell;
 
 use iced::{
     Element, Event, Rectangle, Renderer, Theme,
-    advanced::widget::{Id, Operation},
+    advanced::widget::Operation,
     mouse::{Cursor, Interaction},
     widget::canvas::{self, Action, Geometry},
 };
@@ -18,7 +18,7 @@ use crate::{
         ScrollConfig,
         component::{item::ItemComponent, retained::Component, scroll::ScrollState},
     },
-    iced::tree::index,
+    iced::tree::{index, widget_state_sync},
     interact::{Hit, ScrollAxis, iced as iced_interact},
     render::{InputOwner, Published},
     shaping::{TextContext, TextResources},
@@ -55,24 +55,7 @@ pub(crate) fn tree_rows<'a>(
 }
 
 pub(crate) fn sync_tree_scroll(path: &str, offset: f32) -> impl Operation + '_ {
-    struct Sync<'a> {
-        offset: f32,
-        path: &'a str,
-    }
-
-    impl Operation for Sync<'_> {
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-            operate(self);
-        }
-
-        fn custom(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn std::any::Any) {
-            if let Some(state) = state.downcast_mut::<TreeState>() {
-                state.sync(self.path, self.offset);
-            }
-        }
-    }
-
-    Sync { offset, path }
+    widget_state_sync(path, offset, TreeState::sync)
 }
 
 struct TreeProgram {

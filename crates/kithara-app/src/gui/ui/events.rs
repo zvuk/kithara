@@ -14,7 +14,7 @@ use num_traits::{ToPrimitive, cast::AsPrimitive};
 use super::cache::{DeckLayout, ViewCache};
 use crate::{
     deck::{EqMode, TempoPercent},
-    engine::{AppCmd, Command, MixCmd},
+    engine::{AppCmd, Command, DeckSnapshot, MixCmd},
     gui::{
         app::Kithara,
         deck::{DeckMsg, consts::TEMPO_STEP},
@@ -37,6 +37,10 @@ fn write(state: &mut Kithara, key: &str, value: WriteValue) -> Option<Message> {
     match id.split_once('.')?.0 {
         "deck" => deck_write(state, id, scope, value),
         "mix" | "mixer" | "player" => mixer_write(state, id, scope, &value),
+        "source" => {
+            source_write(state, id, scope, &value);
+            None
+        }
         "ui" => ui_write(&mut state.ui.cache, id, scope, &value),
         "broadcast" => broadcast_write(id, &value),
         "clock" => clock_write(id, &value),
@@ -45,9 +49,12 @@ fn write(state: &mut Kithara, key: &str, value: WriteValue) -> Option<Message> {
             library_write(state, id, &value);
             None
         }
-        "source" => source_write(state, id, scope, &value),
         _ => None,
     }
+}
+
+fn deck_snapshot<'a>(state: &'a Kithara, scope: Scope<'_>) -> Option<&'a DeckSnapshot> {
+    state.snapshot.lettered(scope.get("deck")?)
 }
 
 fn deck_write(
@@ -56,7 +63,7 @@ fn deck_write(
     scope: Scope<'_>,
     value: WriteValue,
 ) -> Option<Message> {
-    let shown = state.snapshot.lettered(scope.get("deck")?)?;
+    let shown = deck_snapshot(state, scope)?;
     let (deck, letter, synced) = (shown.id, shown.letter, shown.synced);
 
     match id {
@@ -256,13 +263,12 @@ fn mixer_write(state: &Kithara, id: &str, scope: Scope<'_>, value: &WriteValue) 
             MixCmd::CrossfadeDuration(step_crossfade_value(current, *steps)?)
         }
         ("mixer.gain", WriteValue::Scalar(knob)) => MixCmd::Gain(
-            state.snapshot.lettered(scope.get("deck")?)?.id,
+            deck_snapshot(state, scope)?.id,
             MixStrip::gain_at_knob(*knob),
         ),
-        ("mixer.fader", WriteValue::Scalar(fader)) => MixCmd::Fader(
-            state.snapshot.lettered(scope.get("deck")?)?.id,
-            fader.clamp(0.0, 1.0).as_(),
-        ),
+        ("mixer.fader", WriteValue::Scalar(fader)) => {
+            MixCmd::Fader(deck_snapshot(state, scope)?.id, fader.clamp(0.0, 1.0).as_())
+        }
         _ => return None,
     };
 

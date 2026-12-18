@@ -4,15 +4,17 @@ use iced::{
     Element, Length, Rectangle,
     mouse::Cursor,
     wgpu,
-    wgpu::{
-        BindingType, BufferBindingType, BufferUsages, ColorWrites, MultisampleState,
-        PipelineCompilationOptions, PrimitiveState, PrimitiveTopology, ShaderSource, ShaderStages,
-    },
     widget::{Space, shader, shader::Shader},
 };
 
 use crate::{
-    hosts::vis::{SHADER, Uniforms, VisFrame},
+    hosts::{
+        shader::{
+            UniformSlot, UniformSlotLabels, WgslPipelineConfig, fragment_uniform_layout,
+            uniform_buffer_slot, wgsl_render_pipeline,
+        },
+        vis::{SHADER, Uniforms, VisFrame},
+    },
     render::{Published, ReadValue, document::Ctx},
 };
 
@@ -77,9 +79,17 @@ impl shader::Primitive for Primitive {
         let index = pipeline.prepared;
         pipeline.prepared += 1;
         if index == pipeline.slots.len() {
-            pipeline
-                .slots
-                .push(UniformSlot::new(device, &pipeline.bind_group_layout));
+            let (buffer, bind_group) = uniform_buffer_slot!(
+                wgpu,
+                device,
+                &pipeline.bind_group_layout,
+                Uniforms::BUFFER_SIZE,
+                UniformSlotLabels {
+                    bind_group: "kithara_ui.vis.bind_group",
+                    buffer: "kithara_ui.vis.uniforms",
+                }
+            );
+            pipeline.slots.push(UniformSlot { bind_group, buffer });
         }
         let Some(slot) = pipeline.slots.get(index) else {
             return;
@@ -98,62 +108,29 @@ impl shader::Primitive for Primitive {
 struct Pipeline {
     bind_group_layout: wgpu::BindGroupLayout,
     render_pipeline: wgpu::RenderPipeline,
-    slots: Vec<UniformSlot>,
+    slots: Vec<UniformSlot<wgpu::BindGroup, wgpu::Buffer>>,
     prepared: usize,
 }
 
 impl shader::Pipeline for Pipeline {
     fn new(device: &wgpu::Device, _queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("kithara_ui.vis.bind_group_layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("kithara_ui.vis.pipeline_layout"),
-            bind_group_layouts: &[&bind_group_layout],
-            push_constant_ranges: &[],
-        });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("kithara_ui.vis.shader"),
-            source: ShaderSource::Wgsl(SHADER.into()),
-        });
-        let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("kithara_ui.vis.pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: PipelineCompilationOptions::default(),
-                buffers: &[],
-            },
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleList,
-                ..PrimitiveState::default()
-            },
-            depth_stencil: None,
-            multisample: MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
-            }),
-            multiview: None,
-            cache: None,
-        });
+        let bind_group_layout =
+            fragment_uniform_layout!(wgpu, device, "kithara_ui.vis.bind_group_layout");
+        let render_pipeline = wgsl_render_pipeline!(
+            wgpu,
+            device,
+            &bind_group_layout,
+            format,
+            WgslPipelineConfig {
+                alpha_blend: false,
+                labels: [
+                    "kithara_ui.vis.pipeline_layout",
+                    "kithara_ui.vis.shader",
+                    "kithara_ui.vis.pipeline",
+                ],
+                source: SHADER,
+            }
+        );
         Self {
             bind_group_layout,
             render_pipeline,
@@ -164,31 +141,6 @@ impl shader::Pipeline for Pipeline {
 
     fn trim(&mut self) {
         self.prepared = 0;
-    }
-}
-
-struct UniformSlot {
-    bind_group: wgpu::BindGroup,
-    buffer: wgpu::Buffer,
-}
-
-impl UniformSlot {
-    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> Self {
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("kithara_ui.vis.uniforms"),
-            size: Uniforms::BUFFER_SIZE,
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            layout,
-            label: Some("kithara_ui.vis.bind_group"),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            }],
-        });
-        Self { bind_group, buffer }
     }
 }
 
@@ -213,7 +165,7 @@ mod tests {
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("kithara_ui.vis.test.uniforms"),
             contents: &uniforms.bytes(),
-            usage: BufferUsages::UNIFORM,
+            usage: wgpu::BufferUsages::UNIFORM,
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("kithara_ui.vis.test.bind_group"),
@@ -242,7 +194,7 @@ mod tests {
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("kithara_ui.vis.test.readback"),
             size: u64::from(ROW_BYTES * SIDE),
-            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
 

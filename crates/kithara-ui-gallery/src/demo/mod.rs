@@ -4,6 +4,7 @@ mod endpoints;
 mod pages;
 pub mod quality;
 pub mod reads;
+mod static_reads;
 
 pub use endpoints::registry;
 pub use kithara_ui::registry::MapEndpoints;

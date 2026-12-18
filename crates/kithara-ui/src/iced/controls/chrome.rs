@@ -282,22 +282,22 @@ impl canvas::Program<Published> for ChevronPaint<'_> {
 #[cfg(test)]
 mod tests {
     use iced::{
-        Pixels, Point,
+        Point,
         advanced::{layout::Limits, widget::Tree},
         alignment::Vertical,
         event, mouse,
         widget::container,
         window::RedrawRequest,
     };
-    use iced_renderer::fallback::Renderer as FallbackRenderer;
-    use iced_tiny_skia::Renderer as TinySkiaRenderer;
     use kithara_test_utils::kithara;
 
     use super::*;
     use crate::{
         builtin,
         draw::DrawCmd,
-        iced::{controls::painted::picture_tests, fonts, skin::IcedSkin},
+        iced::{
+            controls::painted::picture_tests, fonts, skin::IcedSkin, testing::headless_renderer,
+        },
         render::ControlAction,
         shaping::FontId,
         skin::FontWeight,
@@ -307,12 +307,6 @@ mod tests {
     /// measured: shaped the way every string this toolkit sets is shaped.
     fn shaped(content: &'static str) -> iced::widget::Text<'static> {
         iced::widget::Text::new(content).shaping(iced::widget::text::Shaping::Advanced)
-    }
-
-    fn headless_renderer() -> Renderer {
-        fonts::load_once().expect("load toolkit fonts");
-
-        FallbackRenderer::Secondary(TinySkiaRenderer::new(fonts::SANS, Pixels(14.0)))
     }
 
     fn measured_size(mut element: Element<'_, Published>, renderer: &Renderer) -> Size {

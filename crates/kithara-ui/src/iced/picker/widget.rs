@@ -1,13 +1,13 @@
-use std::{any::Any, cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 use iced::{
     Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{
         Clipboard, Shell, Widget as IcedWidget,
-        layout::{self, Layout},
+        layout::Layout,
         mouse, overlay, renderer,
         widget::{
-            self, Operation, Tree,
+            Operation, Tree,
             tree::{State, Tag},
         },
     },
@@ -20,7 +20,10 @@ use crate::{
     draw::Rect,
     engine::{Descriptor, Engine, PickerSnapshot, Target},
     hosts::picker::picker_selected_index,
-    iced::{picker::paint::PickerPaint, tree::engine as engine_event},
+    iced::{
+        picker::paint::PickerPaint,
+        tree::{engine as engine_event, widget_state_sync},
+    },
     interact::iced as iced_interact,
     render::{InputOwner, Published, ReadValue, Skin},
     shaping::TextContext,
@@ -52,24 +55,7 @@ pub(crate) fn scope_picker<'a>(
 }
 
 pub(crate) fn sync_picker(path: &str, snapshot: PickerSnapshot) -> impl Operation + '_ {
-    struct Sync<'a> {
-        path: &'a str,
-        snapshot: PickerSnapshot,
-    }
-
-    impl Operation for Sync<'_> {
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-            operate(self);
-        }
-
-        fn custom(&mut self, _id: Option<&widget::Id>, _bounds: Rectangle, state: &mut dyn Any) {
-            if let Some(state) = state.downcast_mut::<PickerState>() {
-                state.sync(self.path, self.snapshot);
-            }
-        }
-    }
-
-    Sync { path, snapshot }
+    widget_state_sync(path, snapshot, PickerState::sync)
 }
 
 struct PickerWidget<'a> {
@@ -133,55 +119,6 @@ impl IcedWidget<Published, Theme, Renderer> for PickerWidget<'_> {
             self.paint.selected(),
             self.owner,
         );
-    }
-
-    fn draw(
-        &self,
-        tree: &Tree,
-        renderer: &mut Renderer,
-        theme: &Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        self.anchor.as_widget().draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            style,
-            layout,
-            cursor,
-            viewport,
-        );
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        self.anchor
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        renderer: &Renderer,
-    ) -> mouse::Interaction {
-        self.anchor.as_widget().mouse_interaction(
-            &tree.children[0],
-            layout,
-            cursor,
-            viewport,
-            renderer,
-        )
     }
 
     fn operate(
@@ -273,6 +210,8 @@ impl IcedWidget<Published, Theme, Renderer> for PickerWidget<'_> {
             fn size_hint(&self) -> Size<Length>;
         }
     }
+
+    crate::iced::forward_anchor_widget!();
 }
 
 #[derive(fieldwork::Fieldwork)]
@@ -403,7 +342,7 @@ mod tests {
         Element, Event, Length, Pixels, Point, Rectangle, Renderer, Size, Vector,
         advanced::{
             Shell, clipboard,
-            layout::{Layout, Limits},
+            layout::{self, Layout, Limits},
             mouse, overlay,
             widget::Tree,
         },

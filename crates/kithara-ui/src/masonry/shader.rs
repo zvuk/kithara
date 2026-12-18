@@ -5,16 +5,18 @@ use masonry::vello::{
     Renderer,
     peniko::ImageData,
     wgpu,
-    wgpu::{
-        BindingType, BufferBindingType, BufferUsages, Color, ColorWrites, LoadOp, MultisampleState,
-        Origin3d, PipelineCompilationOptions, PrimitiveState, PrimitiveTopology, ShaderSource,
-        ShaderStages, StoreOp, TextureAspect, TextureDimension, TextureFormat, TextureUsages,
-        TextureViewDescriptor,
-    },
+    wgpu::{Origin3d, TextureAspect, TextureUsages, TextureViewDescriptor},
 };
 use num_traits::cast::AsPrimitive as _;
 
-use crate::{draw::ImageId, hosts::shader::ShaderFrame};
+use crate::{
+    draw::ImageId,
+    hosts::shader::{
+        ShaderFrame, UniformSlotLabels, WgslPipelineConfig, fragment_uniform_layout,
+        pipeline::{fullscreen_triangle_pass, rgba8_texture},
+        uniform_buffer_slot, wgsl_render_pipeline,
+    },
+};
 
 /// One retained shader image referenced by the Vello scene for this frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -50,7 +52,11 @@ impl ShaderPass {
             programs: BTreeMap::new(),
             slots: BTreeMap::new(),
             stale: Vec::new(),
-            uniform_layout: uniform_layout(device),
+            uniform_layout: fragment_uniform_layout!(
+                wgpu,
+                device,
+                "kithara_ui.shader.retained.uniform_layout"
+            ),
         }
     }
 
@@ -102,7 +108,21 @@ impl ShaderPass {
             if !self.programs.contains_key(source) {
                 self.programs.insert(
                     source.clone(),
-                    program_pipeline(device, &self.uniform_layout, source),
+                    wgsl_render_pipeline!(
+                        wgpu,
+                        device,
+                        &self.uniform_layout,
+                        wgpu::TextureFormat::Rgba8Unorm,
+                        WgslPipelineConfig {
+                            source,
+                            alpha_blend: false,
+                            labels: [
+                                "kithara_ui.shader.retained.layout",
+                                "kithara_ui.shader.retained.module",
+                                "kithara_ui.shader.retained.pipeline",
+                            ],
+                        }
+                    ),
                 );
             }
             let slot = self.slots.entry(frame.image().clone()).or_insert_with(|| {
@@ -150,26 +170,14 @@ impl ShaderPass {
             let Some(program) = self.programs.get(source) else {
                 continue;
             };
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("kithara_ui.shader.retained.pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &slot.view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: LoadOp::Clear(Color::TRANSPARENT),
-                            store: StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
-                pass.set_pipeline(program);
-                pass.set_bind_group(0, &slot.uniform_bind_group, &[]);
-                pass.draw(0..3, 0..1);
-            }
+            fullscreen_triangle_pass!(
+                wgpu,
+                encoder,
+                &slot.view,
+                program,
+                &slot.uniform_bind_group,
+                "kithara_ui.shader.retained.pass"
+            );
             drew = true;
         }
         if drew {
@@ -199,34 +207,23 @@ impl Slot {
         uniform_size: usize,
         size: [u32; 2],
     ) -> Self {
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("kithara_ui.shader.retained.uniforms"),
-            size: uniform_size.as_(),
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("kithara_ui.shader.retained.uniform_bind_group"),
-            layout: uniform_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
-        });
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("kithara_ui.shader.retained.image"),
-            size: wgpu::Extent3d {
-                width: size[0],
-                height: size[1],
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba8Unorm,
-            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
+        let (uniform_buffer, uniform_bind_group) = uniform_buffer_slot!(
+            wgpu,
+            device,
+            uniform_layout,
+            uniform_size.as_(),
+            UniformSlotLabels {
+                bind_group: "kithara_ui.shader.retained.uniform_bind_group",
+                buffer: "kithara_ui.shader.retained.uniforms",
+            }
+        );
+        let texture = rgba8_texture!(
+            wgpu,
+            device,
+            size,
+            TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            "kithara_ui.shader.retained.image"
+        );
         let view = texture.create_view(&TextureViewDescriptor::default());
         Self {
             image: None,
@@ -240,64 +237,4 @@ impl Slot {
             view,
         }
     }
-}
-
-fn uniform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("kithara_ui.shader.retained.uniform_layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: ShaderStages::FRAGMENT,
-            ty: BindingType::Buffer {
-                ty: BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        }],
-    })
-}
-
-fn program_pipeline(
-    device: &wgpu::Device,
-    uniform_layout: &wgpu::BindGroupLayout,
-    source: &str,
-) -> wgpu::RenderPipeline {
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("kithara_ui.shader.retained.layout"),
-        bind_group_layouts: &[uniform_layout],
-        push_constant_ranges: &[],
-    });
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("kithara_ui.shader.retained.module"),
-        source: ShaderSource::Wgsl(source.into()),
-    });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("kithara_ui.shader.retained.pipeline"),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            compilation_options: PipelineCompilationOptions::default(),
-            buffers: &[],
-        },
-        primitive: PrimitiveState {
-            topology: PrimitiveTopology::TriangleList,
-            ..PrimitiveState::default()
-        },
-        depth_stencil: None,
-        multisample: MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: TextureFormat::Rgba8Unorm,
-                blend: None,
-                write_mask: ColorWrites::ALL,
-            })],
-        }),
-        multiview: None,
-        cache: None,
-    })
 }
