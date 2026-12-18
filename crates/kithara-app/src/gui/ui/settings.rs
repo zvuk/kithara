@@ -397,8 +397,8 @@ fn reset_clears_one_section_only_and_disables_itself() {
     });
 }
 
-/// The rows of a section scroll inside the fixed header and footer, and the
-/// list holds more sections than its viewport shows.
+/// The header and footer stay where they are while both scroll containers hold
+/// more than their viewport shows.
 #[kithara::test(native)]
 fn the_list_and_the_rows_scroll_between_a_fixed_header_and_footer() {
     const PLUGINS: [&str; 12] = [
@@ -408,31 +408,34 @@ fn the_list_and_the_rows_scroll_between_a_fixed_header_and_footer() {
         .iter()
         .map(|id| Probe::section(id, "PLUGIN").0)
         .collect();
-    studio(plugins, TALL, |ui| {
-        open(ui, "bar");
-        let header = laid(ui, "bar/settings/title").expect("the header stands");
-        let footer = laid(ui, "bar/settings/done-label").expect("the footer stands");
-        let rows = laid(ui, "bar/settings/detail/audio/heading").expect("the rows stand");
+    studio(plugins, (1280, 480), |ui| {
+        open(ui, "micro-bar");
+        let header = laid(ui, "micro-bar/settings/title").expect("the header stands");
+        let footer = laid(ui, "micro-bar/settings/done-label").expect("the footer stands");
+        let list = laid(ui, "micro-bar/settings/nav/audio/item").expect("the list stands");
+        let rows = laid(ui, "micro-bar/settings/detail/audio/heading").expect("the rows stand");
+        let last = laid(ui, "micro-bar/settings/nav/p11/item").expect("the last section stands");
+
         assert!(
-            header.y + header.h <= rows.y,
-            "the rows start under the header"
+            header.y + header.h <= list.y,
+            "the list starts under the header"
         );
         assert!(rows.y < footer.y, "the rows end over the footer");
-
-        let list = laid(ui, &nav("bar", "audio")).expect("the list stands");
-        let last = laid(ui, &nav("bar", "p11")).expect("the last section stands");
         assert!(
             last.y + last.h > list.y + 280.0,
             "the list holds more sections than its viewport shows"
         );
 
+        ui.frame(Duration::from_millis(16));
         assert_eq!(
-            laid(ui, "bar/settings/title").expect("the header stands").y,
+            laid(ui, "micro-bar/settings/title")
+                .expect("the header stands")
+                .y,
             header.y,
             "the header stays where it was"
         );
         assert_eq!(
-            laid(ui, "bar/settings/done-label")
+            laid(ui, "micro-bar/settings/done-label")
                 .expect("the footer stands")
                 .y,
             footer.y,

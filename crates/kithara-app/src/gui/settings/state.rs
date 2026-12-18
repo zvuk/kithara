@@ -25,8 +25,9 @@ use crate::{
 pub(crate) struct Settings {
     /// The document the app was configured with, before any preference.
     base: Value,
-    /// What the preferences owner has acknowledged.
-    committed: Value,
+    /// What the preferences owner last confirmed for a key, with the sequence
+    /// that confirmed it.
+    confirmed: BTreeMap<&'static str, (u64, Option<Value>)>,
     /// What the window has written, ahead of the owner's answer.
     patch: Value,
     /// What each admitted key read as when the app started, which is what the
@@ -53,7 +54,7 @@ impl Settings {
     pub(crate) fn new(source: SettingsSource, writer: Writer) -> Self {
         let mut settings = Self {
             base: source.base,
-            committed: source.patch.clone(),
+            confirmed: BTreeMap::new(),
             patch: source.patch,
             startup: BTreeMap::new(),
             texts: BTreeMap::new(),
@@ -64,6 +65,12 @@ impl Settings {
             plugin_head: None,
             writer,
         };
+        settings.confirmed = admitted_keys()
+            .filter_map(|admitted| {
+                let value = read_path(&settings.patch, admitted)?.clone();
+                Some((admitted, (0, Some(value))))
+            })
+            .collect();
         settings.startup = admitted_keys()
             .filter_map(|admitted| {
                 let value = settings.configured(admitted)?;
@@ -90,20 +97,26 @@ impl Settings {
     /// and an answer older than the newest edit of its key is stale.
     pub(in crate::gui) fn reconcile(&mut self) {
         for outcome in self.writer.drain() {
-            if self.issued.get(outcome.key) != Some(&outcome.issued) {
-                continue;
-            }
             match (outcome.edit, outcome.refused) {
                 (edit, None) => {
                     let written = match edit {
                         Edit::Set(value) => Some(value),
                         Edit::Clear => None,
                     };
-                    edit_path(&mut self.committed, outcome.key, written);
-                    self.refusals.remove(outcome.key);
+                    let known = self.confirmed.get(outcome.key).map(|(seq, _)| *seq);
+                    if known.is_none_or(|seq| seq < outcome.issued) {
+                        self.confirmed
+                            .insert(outcome.key, (outcome.issued, written));
+                    }
                 }
                 (_, Some(reason)) => {
-                    let accepted = read_path(&self.committed, outcome.key).cloned();
+                    if self.issued.get(outcome.key) != Some(&outcome.issued) {
+                        continue;
+                    }
+                    let accepted = self
+                        .confirmed
+                        .get(outcome.key)
+                        .and_then(|(_, value)| value.clone());
                     edit_path(&mut self.patch, outcome.key, accepted);
                     self.refusals.insert(outcome.key, reason);
                 }
