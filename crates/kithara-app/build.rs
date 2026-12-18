@@ -2,19 +2,24 @@
 //! references resolved to at build time. The application parses the same text
 //! at startup, so the build decides nothing about what a field means.
 //!
+//! When the `zvuk` feature is enabled, `app.zvuk.yaml` is passed as a bake
+//! overlay so the internal Zvuk sections layer over the base document on
+//! non-wasm32 targets.
+//!
 //! Reference resolution order for a given name, at run time:
 //! 1. The process environment.
 //! 2. This table, emitted as `crate::baked::baked_env`.
-//! 3. Nothing — the application refuses to start and names what is unset.
+//! 3. Nothing: the application refuses to start and names what is unset.
 //!
-//! Values read from an environment reference are emitted as `obfstr!("…")` so
+//! Values read from an environment reference are emitted as `obfstr!("...")` so
 //! a shipped secret is not a plain run of bytes in `strings` output.
 //!
 //! Lanes that build against a real key server set `KITHARA_DRM_REQUIRE` (any
 //! non-empty value): an upfront pass then validates every reference in
 //! `app.yaml` and fails the build listing all missing variables.
 //!
-//! `app.yaml`, `app.web.yaml` and an existing `.env` are `rerun-if-changed`.
+//! `app.yaml`, `app.web.yaml`, `app.zvuk.yaml` and an existing `.env` are
+//! `rerun-if-changed`.
 
 use std::{
     collections::HashMap,
@@ -39,15 +44,24 @@ fn main() {
 
     let web_yaml_path = manifest_dir.join("app.web.yaml");
     println!("cargo:rerun-if-changed={}", web_yaml_path.display());
+    let zvuk_yaml_path = manifest_dir.join("app.zvuk.yaml");
+    println!("cargo:rerun-if-changed={}", zvuk_yaml_path.display());
     let yaml_src = fs::read_to_string(&app_yaml_path)
         .unwrap_or_else(|e| panic!("read {}: {e}", app_yaml_path.display()));
     let web_src = fs::read_to_string(&web_yaml_path)
         .unwrap_or_else(|e| panic!("read {}: {e}", web_yaml_path.display()));
 
+    let zvuk_enabled = env::var_os("CARGO_FEATURE_ZVUK").is_some();
+    let zvuk_src = zvuk_enabled.then(|| {
+        fs::read_to_string(&zvuk_yaml_path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", zvuk_yaml_path.display()))
+    });
+    let overlays: Vec<&str> = zvuk_src.as_deref().into_iter().collect();
+
     let env_map = load_env(&dotenv_path);
     let target_arch =
         env::var("CARGO_CFG_TARGET_ARCH").expect("CARGO_CFG_TARGET_ARCH is set by cargo");
-    let baked = kithara_app_document::bake(&target_arch, &yaml_src, &web_src, &env_map)
+    let baked = kithara_app_document::bake(&target_arch, &yaml_src, &web_src, &overlays, &env_map)
         .unwrap_or_else(|e| panic!("bake the configuration document: {e}"));
     println!("cargo:rerun-if-env-changed=KITHARA_DRM_REQUIRE");
 

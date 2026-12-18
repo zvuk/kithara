@@ -37,14 +37,20 @@ fn the_shipped_document_configures_the_application() {
     let config =
         Config::load(Some(&path), None).expect("the baked document, overlaid with a neutral DRM");
 
+    #[cfg(feature = "zvuk")]
     assert!(
         !config.tracks().is_empty(),
         "the shipped playlist reaches the application"
     );
+    #[cfg(not(feature = "zvuk"))]
+    assert!(
+        config.tracks().is_empty(),
+        "the public document ships an empty playlist"
+    );
     assert_eq!(
         config.net().is_insecure,
-        Some(true),
-        "the shipped document accepts test-server certificates"
+        Some(false),
+        "the shipped document verifies TLS certificates by default"
     );
     config
         .drm_policy(&[])
@@ -64,7 +70,7 @@ fn a_file_changes_the_playlist_without_touching_the_rest() {
     assert_eq!(config.tracks(), ["https://example.test/one.mp3"]);
     assert_eq!(
         config.net().is_insecure,
-        Some(true),
+        Some(false),
         "a field the overlay never names keeps its baked value"
     );
 }
@@ -189,4 +195,70 @@ fn explicit_preferences_path_loads_above_the_overlay() {
 
     assert_eq!(config.app().eq_bands, Some(4));
     assert_eq!(config.preferences_path(), Some(preferences.as_path()));
+}
+
+#[kithara::test(tokio, native, timeout(Quick))]
+async fn explicit_overlay_and_cli_flag_can_enable_insecure_tls() {
+    let dir = tempdir();
+    let path = write(&dir, "net:\n  is_insecure: true\n");
+    let overlay = Config::load(Some(&path), None).expect("the overlay loads");
+    assert_eq!(
+        overlay.net().is_insecure,
+        Some(true),
+        "an overlay can enable insecure TLS"
+    );
+
+    let dir = tempdir();
+    let path = write(&dir, NEUTRAL_DRM);
+    let config = Config::load(Some(&path), None).expect("the baked document loads");
+    assert_eq!(
+        config.net().is_insecure,
+        Some(false),
+        "the shipped document verifies TLS certificates by default"
+    );
+    let cancel = kithara_test_utils::cancel_token();
+    let pools = pools::build(&config.pools()).expect("document pools");
+    let _net = AppConfig::client(&config, &pools, &cancel, true);
+    cancel.cancel();
+}
+
+#[kithara::test(tokio, native, timeout(Quick))]
+async fn public_offline_cold_start_completes_without_network_requests() {
+    let dir = tempdir();
+    let path = write(
+        &dir,
+        concat!(
+            "drm:\n  providers: []\n",
+            "playlist:\n  tracks: []\n",
+            "sources:\n  zvuk: null\n",
+            "assets:\n  cache_identity: []\n",
+        ),
+    );
+    let empty_prefs = dir.path().join("preferences.yaml");
+    fs::write(&empty_prefs, "{}\n").expect("write empty preferences");
+
+    let config =
+        Config::load_at(Some(&path), None, &empty_prefs).expect("the public profile loads");
+
+    assert_eq!(config.net().is_insecure, Some(false));
+    assert!(config.tracks().is_empty());
+    assert!(config.disabled_providers().is_empty());
+
+    let cancel = kithara_test_utils::cancel_token();
+    let pools = pools::build(&config.pools()).expect("document pools");
+    let net = AppConfig::client(&config, &pools, &cancel, false);
+    let app = AppConfig::assemble()
+        .document(&config)
+        .pools(pools)
+        .net(net)
+        .grants(&[])
+        .shutdown(cancel.clone())
+        .runtime(Handle::current())
+        .call()
+        .expect("assemble the public profile");
+    assert!(
+        app.tracks.is_empty(),
+        "the public profile assembles with no initial tracks"
+    );
+    cancel.cancel();
 }
