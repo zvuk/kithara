@@ -29,7 +29,6 @@ impl Writer {
         }
     }
 
-    /// The writer a host without an owner has, which records nothing.
     pub(crate) fn detached() -> Self {
         Self {
             attached: None,
@@ -86,7 +85,6 @@ impl Writer {
         }
     }
 
-    /// The answers the owner has sent since the window last asked.
     pub(crate) fn drain(&self) -> Vec<Outcome> {
         self.answers
             .lock()
@@ -105,7 +103,10 @@ mod tests {
     use crate::{document::Config, engine::EngineSnapshot, gui::settings::Settings};
 
     #[kithara::test(native)]
-    fn an_accepted_a_while_b_is_in_flight_is_restored_when_b_fails() {
+    #[case::success_first(1, false)]
+    #[case::failure_first(2, false)]
+    #[case::newer_write_pending(2, true)]
+    fn an_accepted_a_is_restored_when_b_fails(#[case] first: u64, #[case] newer: bool) {
         let key = "app.waveform_fold";
         let writer = Writer::detached();
         let answers = Arc::clone(&writer.answers);
@@ -115,36 +116,31 @@ mod tests {
             .settings_source();
         let mut settings = Settings::new(source, writer);
         let snapshot = EngineSnapshot::unpublished();
-        let answer = |issued, value, refused| {
+        assert_eq!(settings.shown(key, &snapshot), Some(Value::from(1)));
+        settings.write(key, &WriteValue::Scalar(2.0), &snapshot);
+        settings.write(key, &WriteValue::Scalar(3.0), &snapshot);
+        for issued in [first, 3 - first] {
             answers
                 .lock()
                 .expect("the test owns the queue")
                 .push_back(Outcome {
                     key,
                     issued,
-                    edit: Edit::Set(Value::from(value)),
-                    refused,
+                    edit: Edit::Set(Value::from(issued + 1)),
+                    refused: (issued == 2).then(|| "B failed".to_owned()),
                 });
-        };
-        assert_eq!(settings.shown(key, &snapshot), Some(Value::from(1)));
-        settings.write(key, &WriteValue::Scalar(2.0), &snapshot);
-        settings.write(key, &WriteValue::Scalar(3.0), &snapshot);
-        answer(1, 2, None);
-        settings.reconcile();
-        assert_eq!(
-            settings.shown(key, &snapshot),
-            Some(Value::from(3)),
-            "B stays optimistic"
-        );
-        answer(2, 3, Some("B failed".to_owned()));
-        settings.reconcile();
-        assert_eq!(
-            settings.shown(key, &snapshot),
-            Some(Value::from(2)),
-            "restore A, not the startup value"
-        );
-        assert_eq!(settings.text(key), Some("2"));
+            settings.reconcile();
+            if issued == first {
+                assert_eq!(settings.text(key), Some(if first == 1 { "3" } else { "1" }));
+                if newer {
+                    settings.write(key, &WriteValue::Scalar(4.0), &snapshot);
+                }
+            }
+        }
+        let expected = if newer { 4 } else { 2 };
+        assert_eq!(settings.shown(key, &snapshot), Some(Value::from(expected)));
+        assert_eq!(settings.text(key), Some(if newer { "4" } else { "2" }));
         assert!(settings.pending(key));
-        assert_eq!(settings.refusal(key), "B failed");
+        assert_eq!(settings.refusal(key), if newer { "" } else { "B failed" });
     }
 }

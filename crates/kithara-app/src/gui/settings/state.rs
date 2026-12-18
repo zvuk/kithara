@@ -18,7 +18,6 @@ use crate::{
     gui::{message::Message, settings::sections::Section},
 };
 
-/// Settings rows and their optimistic preferences.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, vis = "pub(in crate::gui)")]
 pub(crate) struct Settings {
@@ -33,7 +32,7 @@ pub(crate) struct Settings {
     refusals: BTreeMap<&'static str, String>,
     #[field(get, vis = "pub(in crate::gui)")]
     selected: String,
-    /// Newest issued sequence per key.
+    /// Newest edit awaiting acknowledgement, per key.
     issued: BTreeMap<&'static str, u64>,
     #[field(with)]
     plugin_head: Option<String>,
@@ -80,10 +79,14 @@ impl Settings {
         self.selected.push_str(section);
     }
 
-    /// Records successful answers even while newer edits are in flight.
+    /// Successful answers repair the patch unless a newer edit awaits its answer.
     /// Only the newest refusal rolls back to the last confirmed value.
     pub(in crate::gui) fn reconcile(&mut self) {
         for outcome in self.writer.drain() {
+            let latest = self.issued.get(outcome.key) == Some(&outcome.issued);
+            if latest {
+                self.issued.remove(outcome.key);
+            }
             match (outcome.edit, outcome.refused) {
                 (edit, None) => {
                     let written = match edit {
@@ -92,12 +95,15 @@ impl Settings {
                     };
                     let known = self.confirmed.get(outcome.key).map(|(seq, _)| *seq);
                     if known.is_none_or(|seq| seq < outcome.issued) {
+                        if !self.issued.contains_key(outcome.key) {
+                            edit_path(&mut self.patch, outcome.key, written.clone());
+                        }
                         self.confirmed
                             .insert(outcome.key, (outcome.issued, written));
                     }
                 }
                 (_, Some(reason)) => {
-                    if self.issued.get(outcome.key) != Some(&outcome.issued) {
+                    if !latest {
                         continue;
                     }
                     let accepted = self
