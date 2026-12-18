@@ -96,12 +96,8 @@ class NetworkPolicyTest {
     }
 
     private fun awaitAdvance(player: KitharaPlayer): String? {
-        val start = player.currentTime
-        val deadline = System.currentTimeMillis() + ADVANCE_TIMEOUT_MS
-        while (System.currentTimeMillis() < deadline) {
-            if (player.currentTime > start) return null
-            Thread.sleep(ADVANCE_POLL_MS)
-        }
+        val result = PositionWait.awaitAdvance(ADVANCE_TIMEOUT_MS, ADVANCE_POLL_MS) { player.currentTime }
+        if (result != null) return null
         return "the position stayed at ${player.currentTime}s"
     }
 }
