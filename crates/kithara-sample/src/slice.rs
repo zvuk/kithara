@@ -308,7 +308,7 @@ fn validate_saturating_gain<T: FloatSample, P: SamplePolicy<T>>(
 ) -> Result<(), SliceError> {
     P::validate().map_err(|source| SliceError::InvalidPolicy { source })?;
     if len > 0 {
-        T::try_from_raw(gain).map_err(|source| SliceError::InvalidElement { index: 0, source })?;
+        T::try_from_raw(gain).map_err(|source| SliceError::InvalidElement { source, index: 0 })?;
     }
     Ok(())
 }
