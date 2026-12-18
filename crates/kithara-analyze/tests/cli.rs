@@ -308,7 +308,7 @@ fn usage_errors_write_no_records_and_do_not_create_the_output_directory() {
     assert!(output.stdout.is_empty());
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), timeout(Long))]
 fn binary_records_are_analysis_documents_with_every_selected_artifact() {
     let rhythm = assets::rhythm_wav_deck_a_120bpm_48k()
         .path()
@@ -348,7 +348,7 @@ fn binary_records_are_analysis_documents_with_every_selected_artifact() {
     assert_eq!(document(&directory, "two").token().as_str(), "two");
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), timeout(Long))]
 fn a_beat_and_key_binary_record_has_no_waveform() {
     let rhythm = assets::rhythm_wav_deck_a_120bpm_48k()
         .path()
@@ -599,7 +599,7 @@ async fn sigint_writes_the_inflight_cancellation_and_exits_one() {
     assert_eq!(records[2]["status"], "cancelled");
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), timeout(Long))]
 fn a_failed_publication_leaves_no_partial_or_temporary_record() {
     let directory = TestTempDir::new();
     std::fs::create_dir(directory.path().join("one.json")).expect("conflicting directory");

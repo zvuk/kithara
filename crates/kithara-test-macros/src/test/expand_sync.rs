@@ -4,7 +4,7 @@ use quote::quote;
 use syn::{Attribute, Ident, ReturnType};
 
 use super::{
-    expand_async::{emit_async_runtime_test, emit_async_timeout_test},
+    expand_async::emit_async_timeout_test,
     fixture_args::Preamble,
     shared::{
         finalize_body, make_ambient_stmt, make_serial_attr, make_test_setup,
@@ -19,7 +19,6 @@ pub(crate) fn emit_one_test(
     vis: &syn::Visibility,
     ret_type: &ReturnType,
     remaining_attrs: &[&Attribute],
-    test_attrs: &TokenStream2,
     is_async: bool,
     preamble: &Preamble,
     body_stmts: &[syn::Stmt],
@@ -42,7 +41,7 @@ pub(crate) fn emit_one_test(
     let serial_attr = make_serial_attr(args);
     let wasm_serial_guard = make_wasm_serial_guard(args);
 
-    if is_async && args.timeout().is_some() {
+    if is_async {
         let mut output = emit_async_timeout_test(
             fn_name,
             vis,
@@ -66,81 +65,27 @@ pub(crate) fn emit_one_test(
         return output;
     }
 
-    if is_async {
-        let mut output = emit_async_runtime_test(
-            fn_name,
-            vis,
-            ret_type,
-            remaining_attrs,
-            &full_plain,
-            args,
-            &serial_attr,
-        );
-        let braced = quote! { { #full_held } };
-        let wasm_wrapped = finalize_body(&braced, args, fn_name, true, false);
-        output.extend(quote! {
-            #(#remaining_attrs)*
-            #[cfg(target_arch = "wasm32")]
-            #[wasm_bindgen_test::wasm_bindgen_test]
-            #vis async fn #fn_name() #ret_type {
-                #wasm_serial_guard
-                #wasm_wrapped
-            }
-        });
-        return output;
-    }
-
     let modeled = wrap_with_model(&full_held, args, fn_name);
-    if args.timeout().is_some() {
-        let wrapped = sync_test_body(&modeled, args, fn_name, ret_type, remaining_attrs);
-        let wasm_async = args
-            .flags()
-            .contains(TestFlags::SERIAL)
-            .then(|| quote! { async });
-
-        return quote! {
-            #(#remaining_attrs)*
-            #serial_attr
-            #[cfg(not(target_arch = "wasm32"))]
-            #[test]
-            #vis fn #fn_name() #wrapped
-
-            #(#remaining_attrs)*
-            #[cfg(target_arch = "wasm32")]
-            #[wasm_bindgen_test::wasm_bindgen_test]
-            #vis #wasm_async fn #fn_name() #ret_type {
-                #wasm_serial_guard
-                #wrapped
-            }
-        };
-    }
-
-    let with_timeout = wrap_with_timeout(&modeled, args, false, fn_name, ret_type);
-    let wrapped = finalize_body(&with_timeout, args, fn_name, false, false);
-
-    if args.flags().contains(TestFlags::SERIAL) {
-        return quote! {
-            #(#remaining_attrs)*
-            #[cfg(not(target_arch = "wasm32"))]
-            #serial_attr
-            #[test]
-            #vis fn #fn_name() #ret_type #wrapped
-
-            #(#remaining_attrs)*
-            #[cfg(target_arch = "wasm32")]
-            #[wasm_bindgen_test::wasm_bindgen_test]
-            #vis async fn #fn_name() #ret_type {
-                #wasm_serial_guard
-                #wrapped
-            }
-        };
-    }
+    let wrapped = sync_test_body(&modeled, args, fn_name, ret_type, remaining_attrs);
+    let wasm_async = args
+        .flags()
+        .contains(TestFlags::SERIAL)
+        .then(|| quote! { async });
 
     quote! {
         #(#remaining_attrs)*
         #serial_attr
-        #test_attrs
-        #vis fn #fn_name() #ret_type #wrapped
+        #[cfg(not(target_arch = "wasm32"))]
+        #[test]
+        #vis fn #fn_name() #wrapped
+
+        #(#remaining_attrs)*
+        #[cfg(target_arch = "wasm32")]
+        #[wasm_bindgen_test::wasm_bindgen_test]
+        #vis #wasm_async fn #fn_name() #ret_type {
+            #wasm_serial_guard
+            #wrapped
+        }
     }
 }
 
@@ -160,7 +105,7 @@ pub(crate) fn emit_native_only_one(
     let ret_type = ctx.ret_type;
     let args = ctx.args;
 
-    if native_is_async && args.timeout().is_some() {
+    if native_is_async {
         return emit_async_timeout_test(
             name,
             vis,
@@ -171,35 +116,13 @@ pub(crate) fn emit_native_only_one(
             serial_attr,
         );
     }
-    if native_is_async {
-        return emit_async_runtime_test(
-            name,
-            vis,
-            ret_type,
-            remaining_attrs,
-            full_plain,
-            args,
-            serial_attr,
-        );
-    }
     let modeled = wrap_with_model(full_held, args, name);
-    if args.timeout().is_some() {
-        let wrapped = sync_test_body(&modeled, args, name, ret_type, remaining_attrs);
-        return quote! {
-            #(#remaining_attrs)*
-            #serial_attr
-            #[cfg(not(target_arch = "wasm32"))]
-            #[test]
-            #vis fn #name() #wrapped
-        };
-    }
-    let with_timeout = wrap_with_timeout(&modeled, args, false, name, ret_type);
-    let wrapped = finalize_body(&with_timeout, args, name, false, false);
+    let wrapped = sync_test_body(&modeled, args, name, ret_type, remaining_attrs);
     quote! {
         #(#remaining_attrs)*
         #serial_attr
         #[cfg(not(target_arch = "wasm32"))]
         #[test]
-        #vis fn #name() #ret_type #wrapped
+        #vis fn #name() #wrapped
     }
 }

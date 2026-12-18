@@ -1360,7 +1360,7 @@ async fn stress_seek_pcm_window_after_seek_must_not_loop_fragment(
     run_seek_pcm_window_check(create_pipeline_with_url(url).await).await;
 }
 
-#[kithara::test(wasm, serial, timeout(Duration::from_secs(90)), hang_timeout_secs(1))]
+#[kithara::test(wasm, serial, timeout(Heavy), hang_timeout_secs(1))]
 async fn stress_seek_pcm_window_after_seek_must_not_loop_fragment_jitter(
     #[future(awt)] jitter_source: (TestServerHelper, Url),
 ) {

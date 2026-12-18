@@ -751,7 +751,7 @@ fn starvation_rejects_pre_boundary_producer_lag() {
     );
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(60)))]
+#[kithara::test(tokio, multi_thread, timeout(Heavy))]
 async fn a_queue_item_recovers_from_three_withheld_segments_and_keeps_its_transport(
     cancel_token: CancelToken,
 ) {

@@ -264,7 +264,7 @@ async fn autoplay_items_wake_a_suspended_host(#[case] replace: bool) {
     owner.close().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Long))]
 #[case::select(false)]
 #[case::play(true)]
 async fn an_unloaded_queue_target_wakes_a_suspended_host(#[case] play: bool) {
@@ -582,7 +582,7 @@ enum WakeTrack {
     Unready,
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Long))]
 #[case::ended(WakeTrack::Ended)]
 #[case::paused_resume(WakeTrack::PausedResume)]
 #[case::unready(WakeTrack::Unready)]

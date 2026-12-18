@@ -75,7 +75,9 @@ async fn audio_server(hls_header_thirty: Vec<u8>, hls_pcm_thirty: Vec<u8>) -> Cr
     serial,
     timeout(Long),
     hang_timeout_secs(3),
-    tracing("kithara_abr=debug,kithara_audio=debug,kithara_hls=debug,kithara_stream=debug")
+    tracing("kithara_abr=debug,kithara_audio=debug,kithara_hls=debug,kithara_stream=debug"),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 async fn abr_auto_switch_during_playback(
     #[future(awt)] audio_server: CreatedHls,

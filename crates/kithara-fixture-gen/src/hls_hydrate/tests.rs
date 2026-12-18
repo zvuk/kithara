@@ -406,7 +406,7 @@ fn remote_file_rejects_truncation_corruption_and_missing_content() {
     assert_eq!(srv.finish().len(), 4);
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), timeout(Long))]
 #[case::resumes_range(
     b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nabc",
     b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/6\r\nConnection: close\r\n\r\ndef",
@@ -566,7 +566,7 @@ fn transfer_rejects_changed_etag_or_total_across_resume(
     assert!(matches!(err, TransferError::Changed { .. }), "{err}");
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), timeout(Long))]
 fn transfer_completes_slow_progressing_non_resumable_body_longer_than_stall() {
     let srv = LoopbackServer::spawn_raw(|s, _, _| {
         write_stall(s, "", 28, b"");
@@ -1016,7 +1016,7 @@ enum SegResumeMode {
     NoValidator,
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), timeout(Long))]
 #[case::strong_etag(
     "ETag: \"seg-v1\"\r\n",
     "\"seg-v1\"",
@@ -1205,7 +1205,7 @@ fn transfer_rejects_chunked_body_truncated_before_final_chunk() {
     assert!(matches!(err, TransferError::Request { .. }), "{err}");
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), timeout(Long))]
 fn transfer_retries_stalled_non_resumable_body_and_honors_overall_deadline() {
     let mut attempts = 0usize;
     let retry = LoopbackServer::spawn_raw(move |s, _, _| {

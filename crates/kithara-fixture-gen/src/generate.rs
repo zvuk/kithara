@@ -853,7 +853,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native, flash(false), timeout(Long))]
     fn diagnostic_records_preserve_partial_resume_with_bounded_output() {
         child_payload();
         let fetch = recorded_test(
@@ -996,7 +996,7 @@ mod tests {
         ));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native, flash(false), timeout(Long))]
     fn diagnostic_records_redact_success_and_failure() {
         child_payload();
         let output = recorded_test(

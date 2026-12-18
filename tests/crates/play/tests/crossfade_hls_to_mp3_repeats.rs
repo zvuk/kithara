@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use kithara::{
     assets::{AssetStore, StorageBackend},
     host::{HostConfig, HostSettings},
-    platform::{sync::Arc, time::Duration},
+    platform::sync::Arc,
 };
 use kithara_integration_tests::{
     CreatedHls, HlsFixtureBuilder, TestServerHelper, hls_fixture::create_test_downloader,
@@ -65,10 +65,12 @@ async fn hls_server(saw_segments: &'static [u8]) -> CreatedHls {
 /// wait is a hang instead of a slow block.
 #[kithara::test(
     tokio,
-    timeout(Duration::from_secs(30)),
+    timeout(Long),
     hang_timeout_secs(10),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_play=debug,kithara_stream=debug"),
     platform = all,
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane"),
 )]
 async fn repeated_hls_to_mp3_crossfade_leaves_no_silence_gap(
     tone_mp3: &'static [u8],

@@ -441,7 +441,7 @@ mod tests {
         asked
     }
 
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn a_press_leaves_as_the_event_the_registry_maps_it_to() {
         let (messages, _) = press(&kinds(Repaint::None));
 
@@ -463,7 +463,7 @@ mod tests {
         );
     }
 
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn an_extension_that_asks_for_nothing_lets_the_loop_sleep() {
         assert_ne!(
             after_a_frame(&kinds(Repaint::None)),

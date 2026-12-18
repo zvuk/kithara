@@ -13,7 +13,7 @@ pub mod usdt;
 
 #[cfg(target_arch = "wasm32")]
 pub use browser_output::OutputStartupProbe;
-pub use budget::{TestBudget, timeout_for_clock};
+pub use budget::{TestBudget, timeout_for_clock, within_budget};
 pub use clock_measurement::ClockMeasurement;
 #[cfg(all(target_os = "linux", not(miri)))]
 pub use resident::make_binary_resident;

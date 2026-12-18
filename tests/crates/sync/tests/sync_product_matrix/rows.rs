@@ -2,7 +2,15 @@ use kithara::{audio::DecoderBackend as EventDecoderBackend, decode::DecoderBacke
 
 use super::{cases::*, harness::*, imports::*, providers::*};
 
-#[kithara::test(native, tokio, multi_thread, serial)]
+#[kithara::test(
+    native,
+    tokio,
+    multi_thread,
+    serial,
+    timeout(Long),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::synthetic(synthetic_sources().await, CUE)]
 #[case::mp3_distinct(source_mp3_distinct().await, CUE)]
 #[case::hls_plain(source_hls_same_plain().await, CUE)]
@@ -346,7 +354,7 @@ async fn run_with_decoder(
     );
 }
 
-#[kithara::test(native, tokio, multi_thread, serial, timeout(Duration::from_secs(60)))]
+#[kithara::test(native, tokio, multi_thread, serial, timeout(Heavy))]
 #[case::mp3(source_mp3_same().await)]
 #[case::drm(source_hls_same_drm().await)]
 async fn encoded_rhythmic_controls_reach_the_pcm_oracle(#[case] prepared: PreparedSources) {
@@ -369,7 +377,15 @@ async fn encoded_rhythmic_controls_reach_the_pcm_oracle(#[case] prepared: Prepar
     drop(harness);
 }
 
-#[kithara::test(native, tokio, multi_thread, serial, timeout(Duration::from_secs(600)))]
+#[kithara::test(
+    native,
+    tokio,
+    multi_thread,
+    serial,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::play_sync_seek(PLAY_SYNC_SEEK, source_synthetic().await)]
 #[case::play_seek_sync(PLAY_SEEK_SYNC, source_synthetic().await)]
 #[case::seek_play_sync(SEEK_PLAY_SYNC, source_synthetic().await)]
@@ -397,11 +413,9 @@ async fn wav_product_rows_reach_the_pcm_oracle(
     tokio,
     multi_thread,
     serial,
-    timeout(if cfg!(target_os = "android") {
-        Duration::from_secs(600)
-    } else {
-        Duration::from_secs(60)
-    })
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::hls_mp3_sync_seek_play(source_hls_mp3_plain().await, SYNC_SEEK_PLAY)]
 #[case::hls_mp3_tempo_down_30hz(source_hls_mp3_plain().await, TEMPO_DOWN_30)]
@@ -414,7 +428,15 @@ async fn supplied_grid_product_rows_reach_the_pcm_oracle(
     run(case, provider, CUE).await;
 }
 
-#[kithara::test(native, tokio, multi_thread, serial, timeout(Duration::from_secs(600)))]
+#[kithara::test(
+    native,
+    tokio,
+    multi_thread,
+    serial,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::hls_same_play_sync_seek(source_hls_same_plain().await, PLAY_SYNC_SEEK)]
 #[case::hls_same_play_seek_sync(source_hls_same_plain().await, PLAY_SEEK_SYNC)]
 #[case::hls_same_seek_play_sync(source_hls_same_plain().await, SEEK_PLAY_SYNC)]
@@ -484,7 +506,15 @@ async fn real_media_product_rows_reach_the_pcm_oracle(
     run(case, provider, CUE).await;
 }
 
-#[kithara::test(native, tokio, multi_thread, serial, timeout(Duration::from_secs(600)))]
+#[kithara::test(
+    native,
+    tokio,
+    multi_thread,
+    serial,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::tunnel_play_sync_seek(tunnel_sources().await, TUNNEL_CUE, PLAY_SYNC_SEEK.gridded())]
 #[case::tunnel_play_seek_sync(tunnel_sources().await, TUNNEL_CUE, PLAY_SEEK_SYNC.gridded())]
 #[case::tunnel_seek_play_sync(tunnel_sources().await, TUNNEL_CUE, SEEK_PLAY_SYNC.gridded())]
@@ -601,8 +631,10 @@ pub(crate) async fn zvuk_176114086_sources() -> PreparedSources {
     tokio,
     multi_thread,
     serial,
-    timeout(Duration::from_secs(60)),
-    tracing("info")
+    timeout(Heavy),
+    tracing("info"),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::paused_sync_then_play(PAUSED_SYNC)]
 #[case::play_sync_seek(PLAY_SYNC_SEEK)]
@@ -681,7 +713,7 @@ mod paused_preparation {
         assert_eq!(report, expected);
     }
 
-    #[kithara::test(native, tokio, multi_thread, serial)]
+    #[kithara::test(native, tokio, multi_thread, serial, timeout(Long))]
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
     async fn a_paused_seek_waits_for_its_source_without_running_the_output_clock() {
         let mut prepared = prepared_sources(Provider::HlsMp3(HlsProtection::Plain)).await;

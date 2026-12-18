@@ -4073,11 +4073,14 @@ async fn capture_music(
 }
 
 #[kithara::test(
+    timeout(Long),
     native,
     tokio,
     multi_thread,
     serial,
-    tracing("kithara_test::sync::queue321=info")
+    tracing("kithara_test::sync::queue321=info"),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 async fn one_queue_crossfades_five_music_tracks_and_retargets_host_during_overlap() {
     capture_music(
@@ -4096,11 +4099,14 @@ async fn one_queue_crossfades_five_music_tracks_and_retargets_host_during_overla
 }
 
 #[kithara::test(
+    timeout(Long),
     native,
     tokio,
     multi_thread,
     serial,
-    tracing("kithara_test::sync::queue321=info")
+    tracing("kithara_test::sync::queue321=info"),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::rate_from_start(false, &[
     ("library_flac_48k_zvuk_48087747", Start::Seconds(0.0)),

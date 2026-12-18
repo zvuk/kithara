@@ -166,7 +166,7 @@ fn expected(mut pcm: Vec<f32>, kind: Effects, rate: u32, block: usize) -> Vec<f3
     pcm
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(60)))]
+#[kithara::test(native, tokio, timeout(Heavy))]
 #[case::delay_cd_small(Effects::Delay, 44_100, 64)]
 #[case::delay_render_large(Effects::Delay, 48_000, 512)]
 #[case::reverb_cd_large(Effects::Reverb, 44_100, 512)]

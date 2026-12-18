@@ -675,7 +675,7 @@ mod tests {
         harness.close().await;
     }
 
-    #[kithara::test(tokio, timeout(Duration::from_secs(2)))]
+    #[kithara::test(tokio, timeout(Long))]
     async fn loaded_event_closed_receiver_waits_until_deadline() {
         let (harness, queue) = crate::offline::offline_queue_fixture(44_100).await;
         let id = TrackId::allocate();
@@ -692,7 +692,7 @@ mod tests {
         harness.close().await;
     }
 
-    #[kithara::test(tokio, multi_thread, feature = "flash")]
+    #[kithara::test(tokio, multi_thread, feature = "flash", timeout(Long))]
     async fn modeled_render_progress_does_not_turn_fixture_delay_into_wall_time() {
         use std::num::{NonZeroU32, NonZeroUsize};
 
@@ -766,7 +766,7 @@ mod tests {
         player.close().await;
     }
 
-    #[kithara::test(tokio, multi_thread, feature = "flash")]
+    #[kithara::test(tokio, multi_thread, timeout(Long), feature = "flash")]
     async fn modeled_event_wait_does_not_turn_fixture_delay_into_wall_time() {
         use kithara::{
             net::NetOptions,

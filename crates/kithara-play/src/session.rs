@@ -196,7 +196,7 @@ mod tests {
         NonZeroU32::new(48_000).expect("fixture sample rate is non-zero")
     }
 
-    #[kithara::test(native, tokio)]
+    #[kithara::test(native, tokio, timeout(Long))]
     async fn a_view_reads_what_its_session_publishes_after_it_was_taken() {
         let output = SessionOutputView::new(sample_rate());
         let view = output.clone();
@@ -227,7 +227,7 @@ mod tests {
         .expect("session-prepared lane renders off the bus");
     }
 
-    #[kithara::test(native, tokio)]
+    #[kithara::test(native, tokio, timeout(Long))]
     async fn session_handle_delegates_explicit_consumer_wake_mode() {
         let view = SessionOutputView::new(sample_rate());
         assert_session_render_off_bus(&view).await;

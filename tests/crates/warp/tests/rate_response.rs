@@ -486,13 +486,7 @@ fn unrendered_frames_counts_exactly_the_output_no_span_covers() {
 /// boundary and holds the engine only to what it owns once that backlog is
 /// spent: the parameter ramp, and the window the tone detector needs to call the
 /// new rate dominant.
-#[kithara::test(
-    tokio,
-    multi_thread,
-    serial,
-    timeout(Duration::from_secs(60)),
-    hang_timeout_secs(5)
-)]
+#[kithara::test(tokio, multi_thread, serial, timeout(Heavy), hang_timeout_secs(5))]
 #[case::signalsmith_minimum(StretchKind::Signalsmith, response_backends(), MINIMUM)]
 #[case::signalsmith_product(StretchKind::Signalsmith, response_backends(), PRODUCT)]
 #[case::signalsmith_extreme(StretchKind::Signalsmith, response_backends(), EXTREME)]
@@ -669,13 +663,7 @@ async fn run_strict_case(
     hang_tick!();
 }
 
-#[kithara::test(
-    tokio,
-    multi_thread,
-    serial,
-    timeout(Duration::from_secs(60)),
-    hang_timeout_secs(5)
-)]
+#[kithara::test(tokio, multi_thread, serial, timeout(Heavy), hang_timeout_secs(5))]
 #[case::signalsmith_default_quantum(
     StretchKind::Signalsmith,
     response_backends(),

@@ -101,8 +101,10 @@ fn run_rapid_random_seeks(
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(120)),
-    hang_timeout_secs(3)
+    timeout(Heavy),
+    hang_timeout_secs(3),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::hls("HLS", mixed_plain().await)]
 #[case::drm("DRM", mixed_encrypted().await)]

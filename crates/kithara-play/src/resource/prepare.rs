@@ -415,7 +415,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, tokio)]
+    #[kithara::test(native, tokio, timeout(Long))]
     async fn prepare_config_carries_the_sessions_rate_and_wake_mode() {
         let prep = prep(WarpConfig::builder().build());
         let (prepared, _load) = prep

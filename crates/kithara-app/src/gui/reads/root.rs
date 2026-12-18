@@ -397,7 +397,7 @@ mod tests {
         );
     }
 
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn fault_reads_preserve_category_cooldown_and_recovery() {
         use kithara_app_library::{RefusalReason, SourceFault};
 

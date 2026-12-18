@@ -288,7 +288,7 @@ fn measure_cochlea(samples: &[f32]) -> (CochleaMetric, Vec<f64>) {
     (metric, onsets.times_ms)
 }
 
-#[kithara::test(native)]
+#[kithara::test(native, timeout(Long))]
 fn focused_measurements_match_full_cochlea(quality_control_a: Vec<f32>) {
     let audio = ProbeAudio {
         samples: quality_control_a.clone(),
@@ -568,8 +568,10 @@ fn the_two_baseline_oracle_still_rejects_a_click_at_the_join(
     multi_thread,
     native,
     serial,
-    timeout(Duration::from_secs(25)),
-    hang_timeout_secs(3)
+    timeout(Long),
+    hang_timeout_secs(3),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::android(platform = android, DecoderBackend::default())]

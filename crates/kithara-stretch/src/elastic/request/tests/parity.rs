@@ -224,7 +224,7 @@ fn misplaced_kicks(backend: StretchKind, name: &str, profile: Profile) -> Vec<St
         .collect()
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 #[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]

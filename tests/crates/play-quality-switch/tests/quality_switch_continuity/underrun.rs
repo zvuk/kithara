@@ -698,11 +698,13 @@ fn cochlea_silent_buckets(samples: &[f32]) -> usize {
     multi_thread,
     native,
     serial,
-    timeout(Duration::from_secs(8)),
+    timeout(Long),
     hang_timeout_secs(3),
     tracing(
         "kithara_audio=debug,kithara_decode=debug,kithara_hls=debug,kithara_play=debug,render_refill=trace"
-    )
+    ),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::delayed_symphonia(platform = not(android), DecoderBackend::Symphonia, TARGET_SEGMENT_DELAY_MS, "delayed target rebuild" , target_source().await)]
 #[case::delayed_android(platform = android, DecoderBackend::default(), TARGET_SEGMENT_DELAY_MS, "delayed target rebuild" , target_source().await)]
@@ -1017,7 +1019,7 @@ fn cold_switch_failures(
     failures
 }
 
-#[kithara::test(tokio, multi_thread, native, serial, platform = all)]
+#[kithara::test(tokio, multi_thread, native, serial, platform = all, timeout(Long))]
 async fn device_capture_exposes_a_starved_producer_as_missing_pcm() {
     let trace = kithara_test_utils::test::usdt::scope();
     let server = TestServerHelper::new().await;

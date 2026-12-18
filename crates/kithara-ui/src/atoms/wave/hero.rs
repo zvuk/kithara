@@ -664,7 +664,7 @@ mod tests {
 
     /// Every bar in a strip shares the exact device-pixel pitch derived from
     /// the skin and display scale, regardless of the wave box width.
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn retina_hero_images_fit_synchronous_upload_and_atlas_limits() {
         for scale in [2.0, 3.0] {
             for height in [253.0, 320.0, 720.0, 1100.0] {
@@ -845,7 +845,7 @@ mod tests {
     }
 
     #[cfg(feature = "masonry")]
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn tiled_hero_matches_unsplit_strip_under_fractional_translation() {
         use vello::{Scene, kurbo::Affine, peniko::color::palette::css::BLACK};
 

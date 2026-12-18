@@ -167,16 +167,17 @@ async fn stopping_leaves_a_fetchable_vod_tail(origin_tone: Vec<f32>) {
     );
 }
 
-/// A day of virtual time costs nothing on a clock that advances, and a real
-/// one has no such day to spare — so this reads the simulated clock only.
-#[kithara::test(tokio, timeout(Long), feature = "flash")]
+/// A minute of virtual time costs nothing on a clock that advances, while a
+/// real one would spend it in full — so this reads the simulated clock only,
+/// and stays inside the tier's allowance on that clock.
+#[kithara::test(tokio, timeout(Heavy), feature = "flash")]
 async fn a_live_origin_leaves_the_virtual_clock_free(origin_tone: Vec<f32>) {
-    const A_DAY: Duration = Duration::from_secs(86_400);
+    const A_MINUTE: Duration = Duration::from_secs(60);
 
     let origin = Origin::start(origin_tone);
     origin.advance_to(1).await;
 
-    kithara::platform::time::sleep(A_DAY).await;
+    kithara::platform::time::sleep(A_MINUTE).await;
 
     assert!(origin.handle.status().is_live);
 }

@@ -243,7 +243,7 @@ async fn replay_same_item_does_not_re_emit_current_item_changed(
     dir.finish().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Long))]
 async fn a_selected_resource_adopts_the_session_wake_mode(#[by_ref] worker_owner: &WorkerOwner) {
     use kithara_render::{LoadRequest, ServiceClass};
 

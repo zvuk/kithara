@@ -402,7 +402,8 @@ fn wait_failed_drop(rig: &mut Rig, source: &str) {
 #[kithara::test(
     native,
     tokio,
-    tracing("kithara_app=debug,kithara_queue=debug,kithara_play=debug")
+    tracing("kithara_app=debug,kithara_queue=debug,kithara_play=debug"),
+    timeout(Long)
 )]
 #[case(false, false)]
 #[case(true, false)]
@@ -576,7 +577,8 @@ async fn repeated_pointer_drops_replace_the_same_deck(
 #[kithara::test(
     native,
     tokio,
-    tracing("kithara_app=debug,kithara_queue=debug,kithara_play=debug")
+    tracing("kithara_app=debug,kithara_queue=debug,kithara_play=debug"),
+    timeout(Long)
 )]
 async fn failed_pointer_drop_does_not_block_subsequent_pointer_drops() {
     let server = PrivateTestServer::start().await;

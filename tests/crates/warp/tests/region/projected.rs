@@ -2,7 +2,7 @@ use ::kithara::warp::{Pitch, WarpControls};
 
 use super::*;
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 fn rendered_clicks_follow_the_integral_of_the_tempo_ramp(
@@ -169,7 +169,7 @@ fn an_unmarked_span_renders_at_the_projected_rate(
 /// The Host grid stands at `HOST_BPM`, and every case names an asset tempo the
 /// acceptance queue carries, so a rate derived from the wrong member's tempo
 /// moves the interval away from its case by more than the shared tolerance.
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 fn host_sync_stretches_each_asset_tempo_onto_the_host_grid(

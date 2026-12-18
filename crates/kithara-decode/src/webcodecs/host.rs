@@ -693,7 +693,7 @@ mod tests {
         (cmd, out)
     }
 
-    #[kithara::test(wasm, timeout(Duration::from_secs(30)))]
+    #[kithara::test(wasm, timeout(Long))]
     async fn host_flushes_empty_configured_decoder() {
         let (cmd, out) = open_host();
         cmd.send(HostCmd::Configure {
@@ -727,7 +727,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(wasm, timeout(Duration::from_secs(30)))]
+    #[kithara::test(wasm, timeout(Long))]
     async fn host_replies_error_to_garbage_configure() {
         let (cmd, out) = open_host();
         cmd.send(HostCmd::Configure {

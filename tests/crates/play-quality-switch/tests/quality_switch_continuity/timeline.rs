@@ -1,7 +1,4 @@
-use kithara::{
-    decode::DecoderBackend,
-    platform::{time::Duration, tokio::join},
-};
+use kithara::{decode::DecoderBackend, platform::tokio::join};
 use kithara_integration_tests::{CreatedHls, TestServerHelper, fixture_protocol::PackagedSignal};
 use num_traits::ToPrimitive;
 use rustfft::{FftPlanner, num_complex::Complex};
@@ -192,8 +189,10 @@ fn best_lag_correlation(switched: &[f32], source: &[f32], start_frame: usize) ->
     multi_thread,
     native,
     serial,
-    timeout(Duration::from_secs(20)),
-    hang_timeout_secs(3)
+    timeout(Long),
+    hang_timeout_secs(3),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::symphonia_pair_0(platform = not(android), DecoderBackend::Symphonia, 0..2)]
 #[case::symphonia_pair_1(platform = not(android), DecoderBackend::Symphonia, 2..4)]

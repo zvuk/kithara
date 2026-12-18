@@ -439,7 +439,7 @@ fn a_selection_of_no_fill_draws_the_default() {
     }
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn a_selection_needs_the_room_of_its_largest_fill() {
     let room = |shows: &str, heights: &[f32]| {
         let mut resolver = MemResolver::default();
@@ -509,7 +509,7 @@ fn a_slot_with_both_each_and_select_fails_loading() {
     ));
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn a_fill_named_by_path_is_read_through_the_package() {
     let path = "pages/shared.kmodule.ron";
     let mut lower = documents_in(PICKER, ONE, ITEM, &[]);
@@ -543,7 +543,7 @@ fn a_fill_named_by_path_is_read_through_the_package() {
     );
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn a_fill_receives_only_the_parameters_it_declares() {
     for rack in [RACK, PICKER] {
         let mut resolver = documents_in(rack, ONE, ITEM, &[]);
@@ -684,7 +684,7 @@ fn a_parsed_fill_is_named_by_the_origin_it_was_parsed_with() {
     }
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn a_parsed_fill_owns_its_origin_alone() {
     let origin = SourceUri("alpha.kmodule.ron".to_owned());
     let parsed = |text: &str| {
@@ -952,7 +952,7 @@ fn a_fill_that_cannot_stand_fails_loading_naming_why() {
     }
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn an_item_template_receives_each_fills_item_values() {
     let resolver = with_items(
         &valued(r#""title""#),

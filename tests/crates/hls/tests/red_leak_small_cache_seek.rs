@@ -99,7 +99,14 @@ async fn stable_live_thread_baseline(hls: &CreatedHls) -> usize {
     last.unwrap_or_else(thread_probe::live_thread_count)
 }
 
-#[kithara::test(native, tokio, timeout(Long), hang_timeout_secs(5))]
+#[kithara::test(
+    native,
+    tokio,
+    timeout(Long),
+    hang_timeout_secs(5),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 async fn red_small_cache_seek_stress_does_not_leak_threads(
     #[future(awt)] test_pattern_hls: CreatedHls,
 ) -> Result<(), Box<dyn StdError + Send + Sync>> {

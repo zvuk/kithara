@@ -562,7 +562,7 @@ mod probed {
         receive_chunks(&trace, &handle, &mut pop_a, 64).await;
     }
 
-    #[kithara::test(tokio, flash(false))]
+    #[kithara::test(tokio, flash(false), timeout(Long))]
     #[case::instant_step(Duration::ZERO)]
     #[case::sync_blocking_step(Duration::from_millis(10))]
     #[kithara::hang_watchdog]

@@ -216,7 +216,7 @@ async fn build_resource(
     (cfg, events)
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
+#[kithara::test(tokio, multi_thread, timeout(Heavy))]
 #[case::symphonia_auto(platform = not(android), DecoderBackend::Symphonia, AbrMode::Auto(None))]
 #[case::symphonia_locked_low(platform = not(android), DecoderBackend::Symphonia, AbrMode::manual(0))]
 #[case::default_locked_low_android(platform = android, DecoderBackend::default(), AbrMode::manual(0))]

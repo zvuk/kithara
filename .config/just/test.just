@@ -97,6 +97,19 @@ ui:
     #!/usr/bin/env bash
     set -euo pipefail
     dir="$PWD/target/parity"
+    if [ -f /etc/fonts/fonts.conf ]; then
+        # fontconfig creates a missing cache directory, and on a cold runner
+        # the first wave of test processes raced to create it and stalled past
+        # their wall budget. The directory exists and its cache is filled here,
+        # before the first process starts. Where /etc/fonts holds no system
+        # configuration, fontconfig keeps its defaults.
+        fontconfig="$PWD/target/fontconfig"
+        mkdir -p "$fontconfig/cache"
+        sed "s|@cache@|$fontconfig/cache|" "$PWD/.config/fontconfig-tests.conf" \
+            > "$fontconfig/fonts.conf"
+        export FONTCONFIG_FILE="$fontconfig/fonts.conf"
+        fc-cache -v
+    fi
     rm -rf "$dir/scenario"
     KITHARA_UI_SCENARIO_CAPTURE="$dir/scenario" just test run --lane=ui
     just test run --lane=ui-doc

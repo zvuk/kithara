@@ -1033,7 +1033,15 @@ async fn two_sounding_tracks_share_one_tempo_frontier(#[case] block: usize) {
     );
 }
 
-#[kithara::test(native, tokio, multi_thread, serial, timeout(Duration::from_secs(180)))]
+#[kithara::test(
+    native,
+    tokio,
+    multi_thread,
+    serial,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
 async fn key_lock_shared_tempo_keeps_native_pitch_on_both_lanes() {
     let sources = prepared_sources(CROSS_STYLE_PROVIDER).await;
@@ -2195,7 +2203,15 @@ async fn seek_refused_while_tempo_receipt_is_pending_can_retry_after_receipt() {
     closing.await;
 }
 
-#[kithara::test(native, tokio, multi_thread, serial, timeout(Duration::from_secs(180)))]
+#[kithara::test(
+    native,
+    tokio,
+    multi_thread,
+    serial,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 async fn shared_tempo_control_pcm_stays_clean_under_partition_variance() {
     let sources = super::synthetic_sources().await;
     let case = SyncCase {

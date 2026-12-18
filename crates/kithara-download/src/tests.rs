@@ -37,7 +37,6 @@ use super::{
 use crate::DownloaderEvent;
 
 const FLOOD_BATCH_SIZE: usize = 10;
-const PORT_STRESS_TIMEOUT_SECS: u64 = 60;
 
 struct MockPeer {
     cancel: CancelToken,
@@ -1076,7 +1075,12 @@ fn measure_paced_delay(delay: Duration) -> (Duration, Duration) {
     )
 }
 
-#[kithara::test(tokio, timeout(Long))]
+#[kithara::test(
+    tokio,
+    timeout(Long),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 async fn completed_request_duration_excludes_real_time_spent_before_it() {
     const RUN_AHEAD: Duration = Duration::from_millis(500);
     const EVENT_BUS_CAPACITY: usize = 16;
@@ -1624,7 +1628,12 @@ async fn probe_less_commands_saturate_max_concurrent() {
 /// A regression that reverts to a per-Downloader client multiplies the opened
 /// connection count by `WAVES`, immediately tripping the assertion.
 #[cfg(not(target_os = "android"))]
-#[kithara::test(tokio, timeout(Duration::from_secs(PORT_STRESS_TIMEOUT_SECS)))]
+#[kithara::test(
+    tokio,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 async fn shared_client_keepalive_bounds_connection_count() {
     const PARALLEL_DLS: usize = 8;
     const WAVES: usize = 25;
@@ -1744,7 +1753,12 @@ async fn load_slow_seen(rx: &mut EventReceiver<TestEvent>) -> bool {
 /// End-to-end: a slow HTTP response fires `DownloaderEvent::LoadSlow`
 /// on the peer's bus, and a subscriber on that bus (as
 /// `kithara_queue::Loader` would set up) receives it.
-#[kithara::test(tokio, timeout(Long))]
+#[kithara::test(
+    tokio,
+    timeout(Long),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 async fn soft_timeout_publishes_load_slow_on_peer_bus() {
     const SLOW_SERVER_DELAY_MS: u64 = 500;
     const SOFT_TIMEOUT_MS: u64 = 50;
@@ -1777,7 +1791,12 @@ async fn soft_timeout_publishes_load_slow_on_peer_bus() {
     );
 }
 
-#[kithara::test(tokio, timeout(Long))]
+#[kithara::test(
+    tokio,
+    timeout(Long),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 async fn soft_timeout_covers_response_body() {
     const SLOW_BODY_DELAY_MS: u64 = 500;
     const SOFT_TIMEOUT_MS: u64 = 50;
@@ -2199,7 +2218,12 @@ async fn stalled_body_publishes_resume_and_exhaustion_events() {
 /// Active peer (PLAYING=true from the start) must finish its batch
 /// ahead of a preload peer (PLAYING=false) when both share the same
 /// limited `max_concurrent` pool.
-#[kithara::test(tokio, timeout(Long))]
+#[kithara::test(
+    tokio,
+    timeout(Long),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 async fn active_peer_completes_before_preload_under_contention() {
     const CMDS_PER_PEER: usize = 20;
     const MAX_CONCURRENT: usize = 2;
@@ -2343,7 +2367,12 @@ async fn run_one_batch(dl: &Downloader, gate: &Arc<CompletionGate>, batch: Vec<F
 /// walk it past urgent work stamped after it — otherwise the audible
 /// track starves behind an entire construction window (the
 /// `UrgentDownSwitch` hang: v0's demanded bytes queued behind all of v1).
-#[kithara::test(tokio, timeout(Long))]
+#[kithara::test(
+    tokio,
+    timeout(Long),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 async fn a_demanded_prefetch_overtakes_later_stamped_urgent_work() {
     let (dl, server) = one_slot_downloader().await;
     let url = server.url("/data");
@@ -2390,7 +2419,12 @@ async fn a_demanded_prefetch_overtakes_later_stamped_urgent_work() {
 /// One scheduler pass can demote and escalate through the same slot. The
 /// command whose demand dropped yields to the queue, and the newly
 /// demanded one takes the front — neither may be confused for the other.
-#[kithara::test(tokio, timeout(Long))]
+#[kithara::test(
+    tokio,
+    timeout(Long),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 async fn a_dropped_demand_yields_to_a_newly_demanded_command() {
     let (dl, server) = one_slot_downloader().await;
     let url = server.url("/data");

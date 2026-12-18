@@ -5,7 +5,7 @@ use super::{
     ScrollHarness, WaveBands, WaveBucket,
 };
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::iced_1x(HostBackend::Iced, 1)]
 #[case::iced_2x(HostBackend::Iced, 2)]
 #[case::vello_1x(HostBackend::Vello, 1)]

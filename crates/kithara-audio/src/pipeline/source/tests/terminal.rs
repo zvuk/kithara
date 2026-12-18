@@ -351,7 +351,7 @@ async fn decode_error_precedes_track_failure_on_event_bus() {
     ));
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Long))]
 async fn rebuild_factory_panic_fails_track_without_hang() {
     let mut source = test_source(1).await.source;
     source.factory = DecoderFactory::new(|_, _, _| panic!("decoder construction blew up"), None);

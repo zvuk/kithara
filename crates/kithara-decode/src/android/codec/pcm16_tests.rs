@@ -32,7 +32,7 @@ fn pcm16_append_refusal_preserves_admitted_samples() {
     assert_eq!(&*output, before);
 }
 
-#[kithara::test(native, platform = android)]
+#[kithara::test(native, platform = android, timeout(Long))]
 fn pcm16_admission_failure_releases_native_output(aac_init: Vec<u8>, aac_segment: Vec<u8>) {
     let region = pools();
     let init = parse_init(&aac_init, &region).unwrap();

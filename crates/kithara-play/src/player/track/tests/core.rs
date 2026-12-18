@@ -3627,7 +3627,7 @@ fn repeat_wav_load(
     (worker, item)
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Long))]
 #[case::short(441)]
 #[case::long(66_150)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]

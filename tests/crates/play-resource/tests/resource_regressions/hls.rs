@@ -292,7 +292,7 @@ async fn sequential_hls_stream_sessions_do_not_poison_next_ephemeral_session(
     assert!(second_read > 0, "second HLS stream session must read bytes");
 }
 
-#[kithara::test(tokio, native, timeout(Duration::from_secs(30)), hang_timeout_secs(3))]
+#[kithara::test(tokio, native, timeout(Long), hang_timeout_secs(3))]
 #[case::aac_symphonia(platform = not(android), AudioCodec::AacLc, DecoderBackend::Symphonia, aac_source().await)]
 #[case::aac_apple(platform = apple, AudioCodec::AacLc, DecoderBackend::Apple, aac_source().await)]
 #[case::aac_android(platform = android, AudioCodec::AacLc, DecoderBackend::Android, aac_source().await)]

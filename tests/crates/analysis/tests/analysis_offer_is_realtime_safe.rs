@@ -27,7 +27,7 @@ fn offer_under_rt(
     producer.offer(pcm, info)
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::mono(1)]
 #[case::stereo(2)]
 #[case::six_channels(6)]

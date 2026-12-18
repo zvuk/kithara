@@ -5,7 +5,6 @@
 use std::num::{NonZero, NonZeroU32};
 
 use kithara::{
-    platform::time::Duration,
     play::WarpControls,
     signal::{AudioSpec, ChannelLayout, FrameCount, InterleavedView, SessionEpoch, SessionFrame},
     stretch::StretchKind,
@@ -429,7 +428,11 @@ const ZVUK_176114086_PHRASE: Start = Start::Beat(64);
 /// An entry on the second beat of Tunnel's first bar.
 const WEAK_BEAT: Start = Start::Bar { bar: 0, beat: 1 };
 
-#[kithara::test(timeout(Duration::from_secs(600)))]
+#[kithara::test(
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::tunnel_signalsmith_fixed(TUNNEL, Start::bar(0), StretchKind::Signalsmith, FIXED; cfg(feature = "stretch-signalsmith"))]
 #[case::tunnel_signalsmith_rise(TUNNEL, Start::bar(0), StretchKind::Signalsmith, RISE; cfg(feature = "stretch-signalsmith"))]
 #[case::tunnel_signalsmith_ride(TUNNEL, Start::bar(0), StretchKind::Signalsmith, RIDE; cfg(feature = "stretch-signalsmith"))]

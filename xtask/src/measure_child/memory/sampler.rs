@@ -321,7 +321,7 @@ mod tests {
         assert!(Sampler::create(&path, Duration::from_millis(1), &[]).is_ok());
     }
 
-    #[kithara::test(platform = apple, native, flash(false), timeout(Duration::from_secs(20)))]
+    #[kithara::test(platform = apple, native, flash(false), timeout(Long))]
     #[kithara::hang_watchdog(timeout = Duration::from_secs(20))]
     #[case::success(0)]
     #[case::nonzero(7)]

@@ -1,6 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use kithara::{platform::time::Duration, warp::StretchKind};
+use kithara::warp::StretchKind;
 use kithara_integration_tests::kithara;
 use kithara_test_fixtures::integration_fixtures::shifted_pitch;
 use kithara_warp_tests::mock::{
@@ -73,7 +73,7 @@ async fn no_sync_active_keylock_scales_rate_markers(
     run_active_stretch_rate(marked_source_pcm, Some(backend)).await;
 }
 
-#[kithara::test(tokio, serial, timeout(Duration::from_secs(60)), hang_timeout_secs(5))]
+#[kithara::test(tokio, serial, timeout(Heavy), hang_timeout_secs(5))]
 #[case(StretchKind::Signalsmith)]
 #[case(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 #[ignore = "writes opt-in listening artifacts; run explicitly with KITHARA_AUDIO_ARTIFACT_DIR"]
@@ -84,7 +84,7 @@ async fn record_no_sync_unity_playback_artifacts(
     run_no_sync_passthrough(source_pcm, backend, true).await;
 }
 
-#[kithara::test(tokio, serial, timeout(Duration::from_secs(60)), hang_timeout_secs(5))]
+#[kithara::test(tokio, serial, timeout(Heavy), hang_timeout_secs(5))]
 #[case(StretchKind::Signalsmith)]
 #[case(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 #[ignore = "writes opt-in listening artifacts; run explicitly with KITHARA_AUDIO_ARTIFACT_DIR"]

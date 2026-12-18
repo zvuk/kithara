@@ -350,7 +350,7 @@ fn beat_failures(onsets: &[Onset]) -> Vec<String> {
     failures
 }
 
-#[kithara::test(tokio, serial, timeout(Duration::from_secs(120)), hang_timeout_secs(5))]
+#[kithara::test(tokio, serial, timeout(Heavy), hang_timeout_secs(5))]
 #[case::signalsmith(StretchKind::Signalsmith, true)]
 #[case::bungee(StretchKind::Bungee, true; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 #[case::varispeed(StretchKind::Signalsmith, false)]

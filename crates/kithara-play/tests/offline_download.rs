@@ -238,7 +238,7 @@ fn request(source: Url) -> OfflinePinRequest {
     }
 }
 
-#[kithara::test(tokio, native)]
+#[kithara::test(tokio, native, timeout(Long))]
 async fn pin_then_unpin_does_not_restore_the_row() {
     let wav = assets::fixed_constant_wav_cd_half_4096().bytes().to_vec();
     let gate = Arc::new(Gate {
@@ -286,7 +286,7 @@ async fn pin_then_unpin_does_not_restore_the_row() {
     ));
 }
 
-#[kithara::test(tokio, native)]
+#[kithara::test(tokio, native, timeout(Heavy))]
 async fn progressive_resume_fetches_only_the_missing_range() {
     let wav = assets::fixed_constant_wav_cd_half_4096().bytes().to_vec();
     let gate = Arc::new(Gate {
@@ -319,7 +319,7 @@ async fn progressive_resume_fetches_only_the_missing_range() {
     assert_eq!(starts_at(&gate, "/audio.wav", 0), 1);
 }
 
-#[kithara::test(tokio, native)]
+#[kithara::test(tokio, native, timeout(Heavy))]
 async fn hls_resume_skips_a_committed_segment() {
     let wav = assets::fixed_constant_wav_cd_half_1024().bytes().to_vec();
     let middle = 44 + (wav.len() - 44) / 2;
@@ -384,7 +384,7 @@ async fn hls_resume_skips_a_committed_segment() {
     assert_eq!(gate.hits.lock().expect("hit log").len(), hits);
 }
 
-#[kithara::test(tokio, native)]
+#[kithara::test(tokio, native, timeout(Heavy))]
 #[case::reopen(false)]
 #[case::remove_and_repin(true)]
 async fn hls_pin_caches_every_variant_playlist_but_only_selected_media(#[case] remove: bool) {
@@ -503,7 +503,7 @@ async fn hls_pin_caches_every_variant_playlist_but_only_selected_media(#[case] r
     );
 }
 
-#[kithara::test(tokio, native)]
+#[kithara::test(tokio, native, timeout(Long))]
 async fn refreshed_query_token_decodes_offline_with_the_network_refusing() {
     let wav = assets::fixed_constant_wav_cd_half_4096().bytes().to_vec();
     let gate = Arc::new(Gate {
@@ -564,7 +564,7 @@ fn copy_store_snapshot(root: &std::path::Path, snapshot: &std::path::Path) {
     }
 }
 
-#[kithara::test(tokio, native)]
+#[kithara::test(tokio, native, timeout(Long))]
 async fn hls_short_partial_fails_without_committing_the_segment() {
     let wav = assets::fixed_constant_wav_cd_half_1024().bytes().to_vec();
     let middle = 44 + (wav.len() - 44) / 2;

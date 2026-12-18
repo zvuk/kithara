@@ -23,7 +23,7 @@ use crate::{
 type RingSetup =
     Box<dyn FnOnce(&mut SessionGraph) -> Result<(), RingSessionError> + Send + 'static>;
 
-#[kithara::test(native, tokio)]
+#[kithara::test(native, tokio, timeout(Long))]
 async fn ring_binding_keeps_resource_events_off_the_render_thread() {
     let session = ManualRingSession::start(ManualRingConfig::new(
         kithara_play::mock::SAMPLE_RATE,

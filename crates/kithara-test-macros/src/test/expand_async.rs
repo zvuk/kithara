@@ -1,6 +1,6 @@
 use kithara_test_args::{TestArgs, TestFlags};
 use proc_macro2::TokenStream as TokenStream2;
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::{Attribute, Ident, ReturnType};
 
 use super::{
@@ -8,95 +8,11 @@ use super::{
     shared::{
         finalize_body, make_ambient_stmt, make_binary_resident_stmt, make_clock_measurement_stmt,
         make_dedicated_worker_config, make_hang_budget, make_hard_timeout_watchdog,
-        make_prekill_guard, make_runtime_builder, make_selenium_attrs, make_serial_attr,
-        make_test_setup, make_wasm_serial_guard, sync_test_body, wrap_with_model,
+        make_runtime_builder, make_selenium_attrs, make_serial_attr, make_test_setup,
+        make_timeout_diagnostic, make_wasm_serial_guard, sync_test_body, wrap_with_model,
         wrap_with_soft_fail, wrap_with_timeout,
     },
 };
-
-/// Emit a native async test with a **manual tokio runtime** (no timeout).
-///
-/// Generates a sync `#[test]` fn that creates a `current_thread` runtime via
-/// `kithara_platform::tokio::runtime::Builder` and calls `block_on`.
-///
-/// This avoids depending on `#[tokio::test]` so consumer crates do not need
-/// `tokio` as a direct dependency.
-pub(crate) fn emit_async_runtime_test(
-    fn_name: &Ident,
-    vis: &syn::Visibility,
-    ret_type: &ReturnType,
-    remaining_attrs: &[&Attribute],
-    body: &Preamble,
-    args: &TestArgs,
-    serial_attr: &TokenStream2,
-) -> TokenStream2 {
-    let hang_budget = make_hang_budget(args.hang_timeout_secs());
-    let prekill_guard = make_prekill_guard(fn_name);
-    let selenium_attr = make_selenium_attrs(args);
-    let runtime_builder = make_runtime_builder(args);
-    let flash = args.flash().unwrap_or(true);
-    let fn_name_str = fn_name.to_string();
-    let scoped = body.scoped(true);
-    let body = &body.body;
-    let inner_body = if !args.soft_fail_patterns().is_empty() {
-        wrap_with_soft_fail(
-            &quote! { { #body } },
-            fn_name,
-            true,
-            args.soft_fail_patterns(),
-            false,
-        )
-    } else {
-        quote! { { #body } }
-    };
-
-    // Installing the subscriber parses filter directives and allocates. The
-    // real-time sanitizer checks every poll of the test future, and the first
-    // test to reach this — whichever it happens to be — was reported as an
-    // unsafe `malloc` in a real-time context. Process-wide setup belongs
-    // before the future exists.
-    let test_setup = make_test_setup(args, remaining_attrs);
-    let clock_measurement = make_clock_measurement_stmt(args, fn_name);
-    let runtime_body = quote! {
-        {
-            #test_setup
-            let __rt = #runtime_builder;
-            #scoped
-            __rt.block_on(
-                ::kithara_test_utils::kithara_platform::flash::participate(
-                    ::kithara_test_utils::kithara_platform::flash::with_ambient(
-                        #flash,
-                        ::kithara_test_utils::kithara_platform::flash::dynamic(
-                            #flash,
-                            ::kithara_test_utils::no_block::watch_root(
-                                #fn_name_str,
-                                async {
-                                    #inner_body
-                                },
-                            ),
-                        ),
-                    ),
-                    ::core::panic::Location::caller(),
-                ),
-            )
-        }
-    };
-    let runtime_body = wrap_with_model(&runtime_body, args, fn_name);
-
-    quote! {
-        #(#remaining_attrs)*
-        #serial_attr
-        #selenium_attr
-        #[cfg(not(target_arch = "wasm32"))]
-        #[test]
-        #vis fn #fn_name() #ret_type {
-            #hang_budget
-            #prekill_guard
-            #clock_measurement
-            #runtime_body
-        }
-    }
-}
 
 /// Emit a native async test with a timeout using a **manual tokio runtime**.
 ///
@@ -108,7 +24,8 @@ pub(crate) fn emit_async_runtime_test(
 /// This function generates a **sync** `#[test]` fn that:
 /// 1. Spawns a watchdog thread **outside** the tokio runtime.
 /// 2. Creates the runtime manually.
-/// 3. Runs the async body inside `block_on` with `tokio::time::timeout`.
+/// 3. Runs the async body inside `block_on` under a wall deadline and a
+///    scenario budget.
 /// 4. Catches panics via `catch_unwind` so we can call `shutdown_timeout`
 ///    before re-raising.
 /// 5. Calls `runtime.shutdown_timeout(100ms)` — never blocks on zombies.
@@ -123,9 +40,13 @@ pub(crate) fn emit_async_timeout_test(
     args: &TestArgs,
     serial_attr: &TokenStream2,
 ) -> TokenStream2 {
-    let dur = super::timeout::resolve(args)
-        .expect("BUG: caller checks `args.timeout().is_some()` before this fn");
+    let dur = super::timeout::resolve(args);
+    let wall = super::timeout::resolve_wall(args);
     let fn_name_str = fn_name.to_string();
+    let wall_budget = format_ident!("__wall_dur");
+    let scenario_budget = format_ident!("__timeout_dur");
+    let wall_timeout = make_timeout_diagnostic(&fn_name_str, &wall_budget, "wall-timeout");
+    let scenario_timeout = make_timeout_diagnostic(&fn_name_str, &scenario_budget, "wall-timeout");
     let scoped = body.scoped(true);
     let body = &body.body;
     let timeout_panic_arm = if args.soft_fail_patterns().is_empty() {
@@ -177,6 +98,10 @@ pub(crate) fn emit_async_timeout_test(
     let test_setup = make_test_setup(args, remaining_attrs);
     let clock_measurement = make_clock_measurement_stmt(args, fn_name);
     let resident = make_binary_resident_stmt();
+    // The body future is boxed where it enters the chain. Every wrapper
+    // above would otherwise store the whole body again, and a body that
+    // joins several large futures then overflows the libtest thread's two
+    // megabytes of stack.
     let runtime_body = quote! {
         {
             #test_setup
@@ -187,33 +112,41 @@ pub(crate) fn emit_async_timeout_test(
                     __rt.block_on(
                         ::kithara_test_utils::kithara_platform::flash::participate(
                             async {
+                                let __wall_started =
+                                    ::kithara_test_utils::kithara_platform::time::WallInstant::now();
+                                // Two deadlines on two clocks. The wall deadline is
+                                // polled outside the Flash scopes, so it takes a
+                                // real timer and cuts a hung body off at the wall
+                                // budget. The scenario budget runs inside them,
+                                // read off the test's own clock, virtual under
+                                // Flash. It is never armed there: an armed
+                                // deadline would be the engine's next event as
+                                // soon as every participant parks.
+                                let __outcome =
                                     ::kithara_test_utils::kithara_platform::time::timeout(
-                                        __timeout_dur,
+                                        __wall_dur,
                                         ::kithara_test_utils::kithara_platform::flash::with_ambient(
                                             #flash,
                                             ::kithara_test_utils::kithara_platform::flash::dynamic(
                                                 #flash,
-                                                ::kithara_test_utils::no_block::watch_root(
-                                                    #fn_name_str,
-                                                    async {
-                                                        #inner_body
-                                                    },
+                                                ::kithara_test_utils::test::within_budget(
+                                                    __timeout_dur,
+                                                    ::kithara_test_utils::no_block::watch_root(
+                                                        #fn_name_str,
+                                                        ::std::boxed::Box::pin(async {
+                                                            #inner_body
+                                                        }),
+                                                    ),
                                                 ),
                                             ),
                                         ),
                                     )
-                                    .await
-                                    .unwrap_or_else(|_| {
-                                        let __timeout_diagnostic = format!(
-                                            "test `{}` timed out after {:?}",
-                                            #fn_name_str, __timeout_dur,
-                                        );
-                                        ::kithara_test_utils::hang::record_test_hang(
-                                            "wall-timeout",
-                                            &__timeout_diagnostic,
-                                        );
-                                        panic!("{}", __timeout_diagnostic)
-                                    })
+                                    .await;
+                                match __outcome {
+                                    Ok(Ok(__v)) if __wall_started.elapsed() <= __wall_dur => __v,
+                                    Ok(Ok(_)) | Err(_) => #wall_timeout,
+                                    Ok(Err(_)) => #scenario_timeout,
+                                }
                             },
                             ::core::panic::Location::caller(),
                         ),
@@ -242,6 +175,7 @@ pub(crate) fn emit_async_timeout_test(
             #hang_budget
 
             let __timeout_dur: ::std::time::Duration = #dur;
+            let __wall_dur: ::std::time::Duration = #wall;
 
             let __done = ::kithara_test_utils::kithara_platform::sync::Arc::new(
                 ::std::sync::atomic::AtomicBool::new(false),
@@ -314,21 +248,11 @@ pub(crate) fn emit_browser_test(
         let native_is_async = is_async || args.flags().contains(TestFlags::TOKIO);
         // Plain body for the async-native branches: their sole ambient holder
         // is the per-poll `with_ambient` inside the emitted runtime wrapper.
-        // Tracing is not set up here — see `emit_async_runtime_test`.
+        // Tracing setup belongs to the native timeout emitter.
         let native_body = preamble.with_body(body_stmts);
 
-        if native_is_async && args.timeout().is_some() {
+        if native_is_async {
             output.extend(emit_async_timeout_test(
-                fn_name,
-                vis,
-                ret_type,
-                remaining_attrs,
-                &native_body,
-                args,
-                &serial_attr,
-            ));
-        } else if native_is_async {
-            output.extend(emit_async_runtime_test(
                 fn_name,
                 vis,
                 ret_type,
@@ -341,29 +265,15 @@ pub(crate) fn emit_browser_test(
             let sync_body =
                 super::shared::wrap_with_sync_participation(&quote! { #(#body_stmts)* }, args);
             let native_body_held = quote! { #test_setup #scoped #bindings #ambient #sync_body };
-            if args.timeout().is_some() {
-                let native_wrapped =
-                    sync_test_body(&native_body_held, args, fn_name, ret_type, remaining_attrs);
-                output.extend(quote! {
-                    #(#remaining_attrs)*
-                    #serial_attr
-                    #[cfg(not(target_arch = "wasm32"))]
-                    #[test]
-                    #vis fn #fn_name() #native_wrapped
-                });
-            } else {
-                let native_with_timeout =
-                    wrap_with_timeout(&native_body_held, args, false, fn_name, ret_type);
-                let native_wrapped =
-                    finalize_body(&native_with_timeout, args, fn_name, false, false);
-                output.extend(quote! {
-                    #(#remaining_attrs)*
-                    #serial_attr
-                    #[cfg(not(target_arch = "wasm32"))]
-                    #[test]
-                    #vis fn #fn_name() #ret_type #native_wrapped
-                });
-            }
+            let native_wrapped =
+                sync_test_body(&native_body_held, args, fn_name, ret_type, remaining_attrs);
+            output.extend(quote! {
+                #(#remaining_attrs)*
+                #serial_attr
+                #[cfg(not(target_arch = "wasm32"))]
+                #[test]
+                #vis fn #fn_name() #native_wrapped
+            });
         }
     }
 
@@ -445,6 +355,100 @@ mod tests {
                 "residency must precede {deadline}: {expanded}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn native_timeout_emitter_checks_wall_elapsed_after_completion() -> syn::Result<()> {
+        let args = syn::parse_str::<TestArgs>("tokio, timeout(Quick)")?;
+        let name: Ident = parse_quote!(single_slow_poll);
+        let expanded = emit_async_timeout_test(
+            &name,
+            &Visibility::Inherited,
+            &ReturnType::Default,
+            &[],
+            &make_preamble(&[], None),
+            &args,
+            &TokenStream2::new(),
+        )
+        .to_string();
+
+        assert!(expanded.contains("WallInstant :: now ()"));
+        // The scenario budget is read off the clock, never armed as a timer.
+        assert!(expanded.contains("within_budget (__timeout_dur ,"));
+        assert!(!expanded.contains("time :: timeout (__timeout_dur ,"));
+        // Real time is cut off at the wall budget, not only checked afterwards.
+        assert!(expanded.contains("time :: timeout (__wall_dur ,"));
+        assert!(expanded.contains("__wall_started . elapsed () <= __wall_dur"));
+        assert!(
+            !expanded.contains("elapsed () <= __timeout_dur"),
+            "{expanded}"
+        );
+        // The backstop counts real seconds, so it follows the wall budget.
+        assert!(expanded.contains("__wall_dur + :: std :: time :: Duration :: from_secs (3)"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_native_async_body_is_boxed_where_it_enters_the_chain() -> syn::Result<()> {
+        let args = syn::parse_str::<TestArgs>("tokio, timeout(Long)")?;
+        let name: Ident = parse_quote!(joined_body);
+        let expanded = emit_async_timeout_test(
+            &name,
+            &Visibility::Inherited,
+            &ReturnType::Default,
+            &[],
+            &make_preamble(&[], None),
+            &args,
+            &TokenStream2::new(),
+        )
+        .to_string();
+
+        let watched = expanded
+            .find("no_block :: watch_root (")
+            .expect("body watcher");
+        let body = watched + expanded[watched..].find("async {").expect("body future");
+        assert!(expanded[..body].ends_with("Box :: pin ("), "{expanded}");
+        Ok(())
+    }
+
+    #[test]
+    fn native_timeout_emitter_reads_the_budget_inside_the_flash_scopes() -> syn::Result<()> {
+        let args = syn::parse_str::<TestArgs>("tokio, timeout(Long)")?;
+        let name: Ident = parse_quote!(long_scenario);
+        let expanded = emit_async_timeout_test(
+            &name,
+            &Visibility::Inherited,
+            &ReturnType::Default,
+            &[],
+            &make_preamble(&[], None),
+            &args,
+            &TokenStream2::new(),
+        )
+        .to_string();
+
+        // The wall deadline is armed as a timer outside the Flash scopes and
+        // counts real time. The scenario budget sits inside them: it reads the
+        // test's own clock, virtual under Flash, and arms nothing there.
+        let wall = expanded
+            .find("time :: timeout (__wall_dur ,")
+            .expect("wall deadline");
+        let ambient = expanded
+            .find("flash :: with_ambient (")
+            .expect("ambient scope");
+        let dynamic = expanded.find("flash :: dynamic (").expect("dynamic scope");
+        let budget = expanded
+            .find("within_budget (__timeout_dur ,")
+            .expect("scenario budget");
+        let body = expanded.find("no_block :: watch_root (").expect("body");
+        assert!(
+            wall < ambient && ambient < dynamic && dynamic < budget && budget < body,
+            "{expanded}"
+        );
+        assert!(
+            !expanded.contains("time :: timeout (__timeout_dur ,"),
+            "{expanded}"
+        );
         Ok(())
     }
 }

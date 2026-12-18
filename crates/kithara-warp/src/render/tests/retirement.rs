@@ -231,7 +231,7 @@ fn assert_continuous(tone: &[f32], scenario: &Scenario, twins: &mut SteadyTwins)
 /// without a click: keylock toggles both ways, a press and its release
 /// inside the fade, keylock off inside a speed change's fade, and entry to
 /// and exit from keylocked unity.
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn retirement_keeps_the_tone_continuous(#[case] backend: StretchKind, warp_sine: Vec<f32>) {
@@ -241,7 +241,7 @@ fn retirement_keeps_the_tone_continuous(#[case] backend: StretchKind, warp_sine:
     }
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::signalsmith_unity(StretchKind::Signalsmith, 1.0; cfg(feature = "stretch-signalsmith"))]
 #[case::signalsmith_active(StretchKind::Signalsmith, 1.05; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee_unity(StretchKind::Bungee, 1.0; cfg(feature = "stretch-bungee"))]

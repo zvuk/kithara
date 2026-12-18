@@ -94,7 +94,7 @@ fn assert_monotonic_nondecreasing(samples: &[f64], url: &str) {
 /// Live DRM uses production keyserver credentials; plain HLS uses a prepared
 /// decrypted snapshot whose cold preparation needs those credentials.
 // flash(false): real-CDN e2e; sleeps are wall-clock gain windows racing real sockets.
-#[kithara::test(tokio)]
+#[kithara::test(tokio, flash(false), timeout(Network))]
 #[case::zvuk_160997949_mp3_symphonia(
     "https://cdn-edge.zvq.me/track/streamhq?id=160997949",
     42,
@@ -335,7 +335,12 @@ where
 /// so DRM regressions surface as a list instead of killing the whole
 /// test at the first bad entry.
 // flash(false): real-CDN e2e; sleeps are wall-clock pause/gain windows racing real sockets.
-#[kithara::test(tokio, tracing("kithara_test::playlist_progress=info"))]
+#[kithara::test(
+    tokio,
+    flash(false),
+    timeout(Network),
+    tracing("kithara_test::playlist_progress=info")
+)]
 #[case::symphonia(DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[case::android(platform = android, DecoderBackend::Android)]
@@ -587,7 +592,7 @@ async fn queue_playlist_behavior(#[case] backend: DecoderBackend) {
 /// on-device startup is ~4.5s, dominated by serialized variant-playlist
 /// fetches.
 // flash(false): real zvuk prod CDN/keyserver e2e; wall-clock latency IS the assertion.
-#[kithara::test(tokio, platform = apple)]
+#[kithara::test(tokio, flash(false), timeout(Network), platform = apple)]
 #[kithara_test_utils::kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn prod_tracks_sequential_startup_latency() {
@@ -783,7 +788,7 @@ async fn seam_out_of(
 /// of a track lands far short of it, and the failure names the second it
 /// happened on.
 // flash(false): HTTP playback; the outgoing track is played through in wall clock.
-#[kithara::test(tokio)]
+#[kithara::test(tokio, flash(false), timeout(Network))]
 #[case::symphonia(DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[case::android(platform = android, DecoderBackend::Android)]

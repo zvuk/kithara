@@ -91,7 +91,7 @@ pub(super) fn wait_for_demand(wake: &Wake, baseline: u64) {
     }
 }
 
-#[kithara::test(native, tokio)]
+#[kithara::test(native, tokio, timeout(Long))]
 #[kithara::hang_watchdog]
 #[case::blocking_offline(true)]
 #[case::paced_nonblocking(false)]

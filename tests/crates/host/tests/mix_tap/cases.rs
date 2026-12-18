@@ -22,7 +22,7 @@ pub(super) const SAMPLE_RATE: u32 = 44_100;
 pub(super) const BLOCK_FRAMES: usize = 512;
 const BLOCKS: usize = 20;
 
-#[kithara::test(tokio, platform = all)]
+#[kithara::test(tokio, platform = all, timeout(Long))]
 async fn deck_eq_processes_the_crossfade_sum() {
     /// Bands of the deck's default equalizer layout.
     const DECK_EQ_BANDS: usize = 10;

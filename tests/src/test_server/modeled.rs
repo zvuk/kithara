@@ -244,7 +244,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(tokio, feature = "flash")]
+    #[kithara::test(tokio, timeout(Long), feature = "flash")]
     #[case::completes(Duration::from_secs(3), false)]
     #[case::times_out(Duration::from_millis(500), true)]
     async fn router_delay_obeys_virtual_inactivity(
@@ -434,7 +434,7 @@ mod tests {
         assert_eq!(gate.requested(), 1);
     }
 
-    #[kithara::test(tokio, feature = "flash")]
+    #[kithara::test(tokio, timeout(Long), feature = "flash")]
     #[case::real_first(true)]
     #[case::modeled_first(false)]
     async fn pending_real_body_keeps_shared_clock_pacing(#[case] real_first: bool) {
@@ -482,7 +482,7 @@ mod tests {
     }
 
     #[cfg(all(feature = "all", feature = "flash"))]
-    #[kithara::test(tokio, flash(true))]
+    #[kithara::test(tokio, timeout(Long), flash(true))]
     #[case::real_first_complete(true, false)]
     #[case::modeled_first_complete(false, false)]
     #[case::real_first_cancel(true, true)]

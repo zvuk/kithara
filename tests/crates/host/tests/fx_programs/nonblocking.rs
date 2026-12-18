@@ -100,7 +100,7 @@ async fn false_mode(
     run_withheld_windows(harness, config, &withheld, setup, on_window).await;
 }
 
-#[kithara::test(tokio, multi_thread)]
+#[kithara::test(tokio, multi_thread, timeout(Long))]
 async fn a_route_program_callback_returns_while_its_segment_gate_is_closed(
     cancel_token: CancelToken,
 ) {
@@ -126,7 +126,7 @@ async fn a_route_program_callback_returns_while_its_segment_gate_is_closed(
     .await;
 }
 
-#[kithara::test(tokio, multi_thread)]
+#[kithara::test(tokio, multi_thread, timeout(Long))]
 async fn an_effect_parameter_program_callback_returns_while_its_segment_gate_is_closed(
     cancel_token: CancelToken,
 ) {
@@ -152,7 +152,7 @@ async fn an_effect_parameter_program_callback_returns_while_its_segment_gate_is_
     .await;
 }
 
-#[kithara::test(tokio, multi_thread)]
+#[kithara::test(tokio, multi_thread, timeout(Long))]
 async fn a_trim_program_callback_returns_while_its_segment_gate_is_closed(
     cancel_token: CancelToken,
 ) {
@@ -261,7 +261,7 @@ async fn blocked_control(
 }
 
 /// `Scope::wait_for` requires real time while the render owner is blocked.
-#[kithara::test(tokio, multi_thread, flash(false))]
+#[kithara::test(tokio, multi_thread, flash(false), timeout(Long))]
 async fn blocked_underrun_observes_its_pcm_wait(cancel_token: CancelToken) {
     let observed = blocked_control(cancel_token, |events| {
         events.iter().any(|event| event.probe == "pcm_wait_started")
@@ -275,7 +275,7 @@ async fn blocked_underrun_observes_its_pcm_wait(cancel_token: CancelToken) {
 }
 
 /// An observer panic still releases input and joins the blocked render.
-#[kithara::test(tokio, multi_thread, flash(false))]
+#[kithara::test(tokio, multi_thread, flash(false), timeout(Long))]
 async fn a_failed_pcm_wait_observer_still_releases_and_joins_render(cancel_token: CancelToken) {
     struct ObservationFailure;
 

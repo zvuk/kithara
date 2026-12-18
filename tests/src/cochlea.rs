@@ -1251,7 +1251,12 @@ mod tests {
         assert_oracle_load_bearing(&control, channels, sample_rate, 512);
     }
 
-    #[kithara::test(native)]
+    #[kithara::test(
+        native,
+        timeout(Long),
+        flash(false),
+        ignore(flash, "real-clock CPU work; runs in real-clock lane")
+    )]
     fn report_fields_match_the_cochlea_probe(
         cochlea_loudness: Vec<f32>,
         cochlea_control: Vec<f32>,

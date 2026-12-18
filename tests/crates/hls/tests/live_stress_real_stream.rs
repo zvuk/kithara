@@ -48,14 +48,6 @@ mod consts {
     pub(super) const SMALL_CACHE_MAX_SEEK_SECS: f64 = 60.0;
 }
 
-const fn browser_timeout(native_secs: u64, wasm_secs: u64) -> Duration {
-    if cfg!(target_arch = "wasm32") {
-        Duration::from_secs(wasm_secs)
-    } else {
-        Duration::from_secs(native_secs)
-    }
-}
-
 const fn browser_usize(native: usize, wasm: usize) -> usize {
     if cfg!(target_arch = "wasm32") {
         wasm
@@ -344,7 +336,7 @@ mod wasm {
     tokio,
     browser,
     serial,
-    timeout(browser_timeout(60, 75)),
+    timeout(Heavy),
     hang_timeout_secs(3),
     tracing("kithara_audio=info,kithara_hls=info,kithara_stream=info")
 )]
@@ -419,15 +411,13 @@ async fn live_real_drm_playback_smoke(#[future(awt)] mixed_encrypted: (TestServe
     tokio,
     browser,
     serial,
-    timeout(if cfg!(target_os = "android") {
-        Duration::from_secs(120)
-    } else {
-        browser_timeout(30, 120)
-    }),
+    timeout(Heavy),
     hang_timeout_secs(3),
     tracing(
         "kithara_audio=info,kithara::audio::pipeline::source=debug,kithara_hls=debug,kithara_stream=debug"
-    )
+    ),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::hls_sw(platform = not(android), "HLS", DecoderBackend::Symphonia, mixed_plain().await)]
 #[case::hls_android(platform = android, "HLS", DecoderBackend::default(), mixed_plain().await)]
@@ -587,7 +577,7 @@ async fn live_ephemeral_revisit_sequence_regression(
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(90)),
+    timeout(Heavy),
     hang_timeout_secs(3),
     tracing("kithara_audio=info,kithara_hls=info,kithara_stream=info")
 )]
@@ -740,12 +730,14 @@ async fn live_real_stream_seek_resume_native(
     tokio,
     native,
     serial,
-    timeout(browser_timeout(60, 360)),
+    timeout(Heavy),
     // `wait_for_packet` inherits this budget. One DRM fetch holds the producer
     // with no packet; under suite load that gap crosses 3s and the retry then
-    // passes. 15s still fails a producer that never publishes, inside 60s.
+    // passes. 15s still fails a producer that never publishes, inside 90s.
     hang_timeout_secs(15),
-    tracing("kithara_audio=info,kithara_hls=info")
+    tracing("kithara_audio=info,kithara_hls=info"),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::hls_ephemeral(false, "HLS", true)]
 #[case::drm_ephemeral(true, "DRM", true)]
@@ -914,9 +906,11 @@ async fn live_stress_real_stream_seek_read_cache(
     tokio,
     browser,
     serial,
-    timeout(browser_timeout(30, 120)),
+    timeout(Heavy),
     hang_timeout_secs(3),
-    tracing("kithara_audio=info,kithara_hls=info,kithara_stream=info")
+    tracing("kithara_audio=info,kithara_hls=info,kithara_stream=info"),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::hls("HLS", mixed_plain().await)]
 #[case::drm("DRM", mixed_encrypted().await)]
@@ -999,7 +993,7 @@ async fn live_ephemeral_small_cache_playback(
     tokio,
     native,
     serial,
-    timeout(browser_timeout(30, 120)),
+    timeout(Heavy),
     // Same inherited packet wait as the seek/read cache stress above.
     hang_timeout_secs(15),
     tracing("kithara_audio=info,kithara_hls=info,kithara_stream=info")

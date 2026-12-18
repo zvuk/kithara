@@ -1,6 +1,6 @@
 use proc_macro2::{Span, TokenStream};
 use syn::{
-    Error, Expr, Ident, Token,
+    Error, Ident, Token,
     parse::{Parse, ParseStream},
 };
 
@@ -27,36 +27,6 @@ bitflags::bitflags! {
     }
 }
 
-/// Timeout specification parsed from `timeout(...)` in `#[kithara::test]`.
-#[derive(Clone)]
-#[non_exhaustive]
-pub enum TestTimeout {
-    /// Named `TestBudget` tier (`Quick`, `Long`, `Heavy`, or `Network`).
-    Budget(Ident),
-    /// Explicit duration expression kept during the workspace budget migration.
-    Legacy(Expr),
-}
-
-impl TestTimeout {
-    /// Returns the named budget identifier when a `TestBudget` tier was specified.
-    #[must_use]
-    pub fn budget(&self) -> Option<&Ident> {
-        match self {
-            Self::Budget(ident) => Some(ident),
-            Self::Legacy(_) => None,
-        }
-    }
-
-    /// Returns the legacy duration expression when an explicit duration was parsed.
-    #[must_use]
-    pub fn legacy(&self) -> Option<&Expr> {
-        match self {
-            Self::Budget(_) => None,
-            Self::Legacy(expr) => Some(expr),
-        }
-    }
-}
-
 /// Arguments accepted by the shared Kithara test attribute.
 #[derive(Clone, Default, fieldwork::Fieldwork)]
 #[fieldwork(get, set)]
@@ -65,7 +35,7 @@ pub struct TestArgs {
     flags: TestFlags,
     hang_timeout_secs: Option<u64>,
     #[field(get(option_borrow_inner = false))]
-    timeout: Option<TestTimeout>,
+    timeout: Option<Ident>,
     tracing_filter: Option<String>,
     soft_fail_patterns: Vec<String>,
     /// The target variants emitted for each case unless that case overrides them.
@@ -121,7 +91,7 @@ impl TestArgs {
             "timeout" => {
                 let content;
                 syn::parenthesized!(content in input);
-                self.set_timeout(Some(Self::parse_timeout(&content)?));
+                self.set_timeout(Some(Self::parse_budget(&content)?));
             }
             "flash" => {
                 let content;
@@ -168,18 +138,6 @@ impl TestArgs {
             }
         }
         Ok(())
-    }
-
-    fn parse_timeout(input: ParseStream<'_>) -> syn::Result<TestTimeout> {
-        let fork = input.fork();
-        if fork.parse::<Ident>().is_ok() && fork.is_empty() {
-            return Self::parse_budget(input).map(TestTimeout::Budget);
-        }
-        let expr: Expr = input.parse()?;
-        if !input.is_empty() {
-            return Err(input.error("unexpected tokens after timeout expression"));
-        }
-        Ok(TestTimeout::Legacy(expr))
     }
 
     fn validate(&mut self) -> syn::Result<()> {
@@ -356,29 +314,15 @@ fn parse_soft_fail(input: ParseStream<'_>, ident: &Ident) -> syn::Result<Vec<Str
 
 #[cfg(test)]
 mod tests {
-    use super::{TestArgs, TestTimeout};
+    use super::TestArgs;
 
     #[test]
-    fn timeout_accepts_every_named_tier_and_legacy_expressions() -> syn::Result<()> {
+    fn timeout_accepts_every_named_tier() -> syn::Result<()> {
         for tier in ["Quick", "Long", "Heavy", "Network"] {
             let args = syn::parse_str::<TestArgs>(&format!("timeout({tier})"))?;
             assert_eq!(
-                args.timeout()
-                    .as_ref()
-                    .and_then(TestTimeout::budget)
-                    .map(ToString::to_string)
-                    .as_deref(),
+                args.timeout().as_ref().map(ToString::to_string).as_deref(),
                 Some(tier)
-            );
-        }
-        for legacy in ["Duration::from_secs(5)", "browser_timeout(5, 30)"] {
-            let args = syn::parse_str::<TestArgs>(&format!("timeout({legacy})"))?;
-            assert!(
-                args.timeout()
-                    .as_ref()
-                    .and_then(TestTimeout::legacy)
-                    .is_some(),
-                "{legacy}"
             );
         }
         Ok(())
@@ -387,6 +331,11 @@ mod tests {
     #[test]
     fn timeout_rejects_removed_and_unknown_tier_names() {
         for invalid in [
+            "timeout(Duration::from_secs(5))",
+            "timeout(browser_timeout(5, 30))",
+            "timeout(::std::time::Duration::from_secs(1))",
+            "timeout(5)",
+            "timeout({ Long })",
             "timeout(Short)",
             "timeout(Medium)",
             "timeout(Unknown)",

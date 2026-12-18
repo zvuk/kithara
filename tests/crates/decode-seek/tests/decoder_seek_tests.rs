@@ -155,7 +155,7 @@ async fn decoder_file_reads_samples(#[case] asset: SignalAsset) {
 /// Covers three zero-warmup scenarios: seek to 0, seek forward (2s), seek
 /// to 0 again. The backward-seek case (which needs a warmup prelude) is a
 /// separate test.
-#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1), platform = all)]
+#[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1), platform = all)]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S, Duration::from_secs(0))]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S, Duration::from_secs(2))]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT,

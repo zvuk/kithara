@@ -321,7 +321,7 @@ async fn run_case_paced(
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(25)),
+    timeout(Long),
     hang_timeout_secs(1),
     tracing(
         "info,kithara_render::lane=debug,render_refill=trace,kithara_hls=debug,kithara_decode=debug"

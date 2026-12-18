@@ -1031,7 +1031,7 @@ async fn cf_nonzero_queue_tick_crossfades_to_second_track_audio() {
 /// queue starts it that long before the outgoing track's end on the session clock:
 /// at speed 2 a 1.5 s track ends 0.75 s after its onset, and the incoming track
 /// rises from 0.75 s − d on, not from where `d` media seconds remain.
-#[kithara::test(tokio, platform = all)]
+#[kithara::test(tokio, platform = all, timeout(Long))]
 async fn a_crossfade_at_double_speed_starts_its_duration_before_the_outgoing_end() {
     const TRACK_SECS: f64 = 1.5;
     const SPEED: f32 = 2.0;
@@ -1148,7 +1148,7 @@ async fn queue_tick_pumps_audio_thread_notifications_to_bus() {
 /// that time passes on the session clock: at double speed a consumed
 /// successor reloads when the outgoing track has `lead` session seconds
 /// left, which is twice the lead in media seconds.
-#[kithara::test(tokio, platform = all)]
+#[kithara::test(tokio, platform = all, timeout(Long))]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_consumed_successor_reloads_its_lead_in_session_time_before_the_end() {
     const TRACK_SECS: f64 = 1.5;
@@ -1461,6 +1461,7 @@ async fn autoplay_queue(
     tokio,
     tracing("kithara_queue=debug,kithara_file=debug,kithara_storage=debug"),
     platform = all,
+    timeout(Long),
 )]
 async fn autoplay_first_appended_track_plays_first_even_when_loaded_last() {
     const TRACK_SECS: f64 = 0.4;

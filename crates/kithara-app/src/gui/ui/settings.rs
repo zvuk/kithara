@@ -60,7 +60,7 @@ fn standing(ui: &mut Ui<'_, Studio>) -> Vec<&'static str> {
 /// Each bar opens one window at the first section, its nav turns the
 /// section, a section's write reaches only its plugin, and each closer
 /// but a press on the scrim shuts the window.
-#[kithara::test(native)]
+#[kithara::test(native, timeout(Long))]
 fn each_bar_opens_one_window_that_turns_routes_writes_and_closes() {
     const SHORT: (u32, u32) = (1280, 480);
     for (size, bar) in [(TALL, "bar"), (SHORT, "micro-bar")] {

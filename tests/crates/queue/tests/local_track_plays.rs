@@ -203,7 +203,13 @@ fn assert_monotonic_nondecreasing(samples: &[f64], label: &str) {
     }
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
+#[kithara::test(
+    tokio,
+    multi_thread,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::mp3_symphonia(platform = not(android), local_mp3().await, 42, DecoderBackend::Symphonia, AbrMode::Auto(None))]
 #[case::mp3_apple(platform = apple, local_mp3().await, 42, DecoderBackend::Apple, AbrMode::Auto(None))]
 #[case::mp3_android(platform = android, local_mp3().await, 42, DecoderBackend::Android, AbrMode::Auto(None))]
@@ -483,7 +489,13 @@ fn playlist_snapshot(queue: &QueueControl<TestPools>, ids: &[TrackId]) -> String
 /// collapses real time. `wait_for_loader_done` accepts `Loaded |
 /// Consumed` (the loader flips straight to `Consumed` when a
 /// `pending_select` was queued for the same track).
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(45)))]
+#[kithara::test(
+    tokio,
+    multi_thread,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[case::android(platform = android, DecoderBackend::Android)]
@@ -725,11 +737,7 @@ async fn local_queue_playlist_behavior(
     queue.close().await;
 }
 
-// `timeout(Long)` collapses to 1s on the flash clock, the same instant as this
-// wait's hang watchdog. The body deadline is armed first, so a jump that
-// reaches both polls the body before the spawned wait and the test times out.
-// The literal stays later than the watchdog. The leap assertion is unchanged.
-#[kithara::test(tokio, timeout(Duration::from_secs(30)), feature = "flash")]
+#[kithara::test(tokio, timeout(Long), feature = "flash")]
 async fn queue_event_watchdog_keeps_a_virtual_deadline() {
     let (harness, control) =
         kithara_integration_tests::offline::offline_queue_fixture(44_100).await;

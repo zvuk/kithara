@@ -417,7 +417,7 @@ fn loudness_matches_sequential_arrival_for_reversed_and_shuffled_chunks() {
     assert_same(&shuffled, sequential, "every third chunk first");
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn loudness_takes_chunks_of_one_to_fourteen_frames() {
     let level = seconds(1) / 2;
     let pcm = steps(level);

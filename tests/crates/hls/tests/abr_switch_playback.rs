@@ -18,9 +18,11 @@ async fn abr_switch_on_production_ladder_does_not_hang(
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(30)),
+    timeout(Long),
     hang_timeout_secs(3),
-    tracing("kithara_abr=debug,kithara_audio=debug,kithara_hls=debug,kithara_stream=debug")
+    tracing("kithara_abr=debug,kithara_audio=debug,kithara_hls=debug,kithara_stream=debug"),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 async fn packaged_abr_switch_keeps_player_continuity(
     temp_dir: TestTempDir,
@@ -59,13 +61,7 @@ async fn manual_cross_codec_switch_sustains_post_switch_playback(
     packaged::manual_cross_codec_switch_sustains_post_switch_playback(temp_dir, mixed_plain).await;
 }
 
-#[kithara::test(
-    tokio,
-    native,
-    serial,
-    timeout(Duration::from_secs(30)),
-    hang_timeout_secs(5)
-)]
+#[kithara::test(tokio, native, serial, timeout(Long), hang_timeout_secs(5))]
 #[case::drm_abr_auto_sw(platform = not(android), true, true, DecoderBackend::Symphonia, mixed_encrypted().await)]
 #[case::drm_abr_auto_android(platform = android, true, true, DecoderBackend::default(), mixed_encrypted().await)]
 #[case::drm_abr_auto_hw(platform = apple, true, true, DecoderBackend::Apple, mixed_encrypted().await)]
@@ -128,17 +124,21 @@ async fn mp3_stream_continues_after_seek(
     serial,
     timeout(Long),
     hang_timeout_secs(3),
-    tracing("kithara_abr=debug,kithara_abr_seek=debug,kithara_audio=info,kithara_hls=info")
+    tracing("kithara_abr=debug,kithara_abr_seek=debug,kithara_audio=info,kithara_hls=info"),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 async fn abr_frozen_during_seek_resumes_after(temp_dir: TestTempDir) {
     seek::abr_frozen_during_seek_resumes_after(temp_dir, false).await;
 }
 
+// The joined worker must delay the next PCM read by over one second of wall time.
 #[kithara::test(
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(20)),
+    flash(false),
+    timeout(Long),
     hang_timeout_secs(3),
     tracing("kithara_abr=debug,kithara_abr_seek=debug,kithara_audio=info,kithara_hls=info")
 )]

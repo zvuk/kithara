@@ -226,7 +226,7 @@ async fn public_knob_turns_programs_and_takeover_reach_the_host(#[case] phase: u
     harness.close().await;
 }
 
-#[kithara::test(tokio, platform = all)]
+#[kithara::test(tokio, platform = all, timeout(Long))]
 async fn filter_tail_and_programme_outlive_source_eof_and_close_while_owned() {
     let (harness, mut underruns) =
         loaded_filter_source(asset_source(&assets::fixed_constant_wav_cd_half_4410())).await;

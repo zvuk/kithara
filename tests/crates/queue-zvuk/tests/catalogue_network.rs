@@ -70,7 +70,7 @@ fn register(document: &Config, net: HttpClient, shutdown: &CancelToken) -> Regis
         .expect("the real source registers")
 }
 
-#[kithara::test(native, tokio, tracing("off"))]
+#[kithara::test(native, tokio, timeout(Network), tracing("off"))]
 async fn playlist_resolution_plays_drm2_and_streamhq_through_the_app_catalogue() {
     let cache = TestTempDir::new();
     let overlay = cache.path().join("app.yaml");
@@ -173,7 +173,7 @@ async fn playlist_resolution_plays_drm2_and_streamhq_through_the_app_catalogue()
     queue.close().await;
 }
 
-#[kithara::test(native, tokio, tracing("off"))]
+#[kithara::test(native, tokio, timeout(Network), tracing("off"))]
 async fn shipped_zvuk_startup_tracks_decrypt_and_render() {
     let cache = TestTempDir::new();
     let overlay = cache.path().join("app.yaml");
