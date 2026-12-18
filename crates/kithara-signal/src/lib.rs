@@ -29,6 +29,11 @@ pub use coverage::{FrameCoverage, FrameSpan};
 pub use error::SignalError;
 pub use fader::FaderValue;
 pub use frame_pair::FramePair;
+pub use kithara_sample::{
+    BoundSpec, Bounded, Finite, FloatSample, FullScale, I24, IntOffset, IntSample, RatioBound,
+    Sample, SampleDomain, SampleError, SampleMath, SamplePolicy, SampleRepr, SampleSlice,
+    SampleSliceMut, SliceError, U24,
+};
 pub use revision::Revision;
 pub use sample::sanitize_sample;
 pub use session::{Bound, OutputContext, SessionEpoch, SessionFrame, TransportRevision};

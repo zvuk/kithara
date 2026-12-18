@@ -1,0 +1,27 @@
+[package]
+name = "kithara-sample"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Scalar PCM sample representations, range policies, and borrowed sample-set primitives."
+keywords = ["audio", "pcm", "sample", "dsp"]
+categories = ["multimedia::audio"]
+
+[dependencies]
+ordered-float = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+kithara-test-utils = { features = ["test"], workspace = true }
+
+assert_no_alloc = { workspace = true }
+criterion = { workspace = true }
+
+[[bench]]
+name = "sample_math"
+harness = false
+
+[lints]
+workspace = true

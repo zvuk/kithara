@@ -5153,6 +5153,7 @@ test_packages = [
   "kithara-events",
   "kithara-queue",
   "kithara-ring",
+  "kithara-sample",
   "kithara-stream",
 ]
 cache_group = "linux"

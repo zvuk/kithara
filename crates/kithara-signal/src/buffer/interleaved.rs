@@ -1,8 +1,13 @@
 use std::ops::Range;
 
+use kithara_sample::{Finite, SamplePolicy, SampleSlice, SliceError};
+
 use crate::{AudioSpec, FrameCount, SignalError};
 
 /// Checked borrowed view over frame-major interleaved samples.
+///
+/// Current views stay raw `f32`; the storage successor will generalize `Chunk<T, P>`
+/// and `Planar<T, P>` with `EQUILIBRIUM` pool initialization and concrete `f32` aliases.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct InterleavedView<'a> {
@@ -88,6 +93,22 @@ impl<'a> InterleavedView<'a> {
     pub const fn spec(&self) -> AudioSpec {
         self.spec
     }
+
+    /// Strictly admit all samples in this view as a validated `SampleSlice<f32, Finite>`.
+    /// # Errors
+    /// Returns [`SliceError::InvalidElement`] at the first non-finite sample.
+    pub fn try_as_samples(&self) -> Result<SampleSlice<'a, f32, Finite>, SliceError> {
+        self.try_as_samples_with::<Finite>()
+    }
+
+    /// Strictly admit all samples in this view under an explicit float policy `P`.
+    /// # Errors
+    /// Returns [`SliceError::InvalidPolicy`] or [`SliceError::InvalidElement`].
+    pub fn try_as_samples_with<P: SamplePolicy<f32>>(
+        &self,
+    ) -> Result<SampleSlice<'a, f32, P>, SliceError> {
+        SampleSlice::try_from_raw(self.samples)
+    }
 }
 
 #[cfg(test)]
@@ -126,5 +147,42 @@ mod tests {
                 frames: 2,
             })
         );
+    }
+
+    #[kithara::test]
+    fn typed_projection_range_reuse_and_numerical_boundary() {
+        use kithara_sample::{Bounded, RatioBound, SampleError, SampleSliceMut};
+
+        type Unit = Bounded<RatioBound<1>>;
+        let bad = [0.5_f32, -0.25, f32::NAN, 0.75];
+        let bad_v = InterleavedView::new(&bad, spec(2), FrameCount::new(2)).expect("shape");
+        let err = Err(SliceError::InvalidElement {
+            index: 2,
+            source: SampleError::NonFinite,
+        });
+        assert_eq!(bad_v.try_as_samples(), err);
+        let good = [1.0_f32, 1.0, 1.0, 3.0, 0.9, -1.0];
+        let view = InterleavedView::new(&good, spec(2), FrameCount::new(3)).expect("shape");
+        let typed = view.range(0..2).expect("r").try_as_samples().expect("fin");
+        let (f0, f1) = (
+            typed.subslice(0..2).expect("0"),
+            typed.subslice(2..4).expect("1"),
+        );
+        assert_eq!((f0[0].get() + f0[1].get()) * 0.5, 1.0);
+        assert_eq!((f1[0].get() + f1[1].get()) * 0.5, 2.0);
+        let mut scratch = [0.0_f32; 4];
+        let mut dst = SampleSliceMut::<f32, Finite>::try_from_raw_mut(&mut scratch).expect("d");
+        dst.copy_from(typed).expect("len");
+        dst.checked_scale(2.0).expect("headroom");
+        assert_eq!(dst.as_raw(), &[2.0, 2.0, 2.0, 6.0]);
+        let tail = view
+            .range(2..3)
+            .expect("t")
+            .try_as_samples_with::<Unit>()
+            .expect("u");
+        assert!((tail[0].checked_mul_add(2.0, tail[1]).expect("fma").get() - 0.8).abs() < 1e-6);
+        for s in [-0.0_f32, f32::from_bits(1), f32::NAN] {
+            assert_eq!(crate::sanitize_sample(s).to_bits(), 0.0_f32.to_bits());
+        }
     }
 }

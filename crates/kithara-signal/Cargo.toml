@@ -13,6 +13,7 @@ categories = ["multimedia::audio"]
 kithara-bufpool = { workspace = true }
 kithara-derive = { workspace = true, features = ["ranged"] }
 kithara-platform = { workspace = true }
+kithara-sample = { workspace = true }
 
 bitflags = { workspace = true }
 delegate = { workspace = true }
@@ -31,7 +32,13 @@ kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspac
 kithara-bufpool = { workspace = true }
 kithara-core-test-fixtures = { workspace = true }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "client-reqwest", "tls-rustls"] }
+
+criterion = { workspace = true }
 proptest = { workspace = true }
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "sample_path"
+harness = false

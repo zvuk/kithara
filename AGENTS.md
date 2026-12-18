@@ -55,9 +55,10 @@ Every fact below has one owner. Link to the owner; do not restate it.
 - Place new shared types by the first rule that matches: reuse stdlib or an
   existing dependency; place it in the crate owning its invariant; or create a
   small mechanism crate named after that mechanism (never `common`, `core`, or
-  `utils`). `kithara-stream` owns `AudioCodec`, `ContainerFormat`, and
-  `MediaInfo`; `kithara-signal` owns decoded signal types and pure sample/time
-  math.
+  `utils`). `kithara-stream` owns `AudioCodec`, `ContainerFormat`, and `MediaInfo`;
+  `kithara-sample` owns scalar PCM representation, sample-set invariants, and
+  domain sample math across float, integer, and extensible types;
+  `kithara-signal` owns decoded signal format, layout, and time math.
 - Relays forward owner types directly rather than mirroring fields in a
   per-field API, preventing schema drift and duplicate state.
 - Avoid `Arc<...>` / `Arc<Atomic*>` as ownership glue, globals, god objects, and
