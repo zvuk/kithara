@@ -12,12 +12,14 @@ use kithara_warp::{BeatGrid, BeatGridId};
 #[cfg(feature = "offline")]
 use super::offline::OfflineRuntime;
 use super::{
-    HostConfig, HostSettings, HostSettingsChange, RealtimeStreamConfig,
+    HostConfig,
     platform::{Platform, PlatformResult},
 };
 use crate::{
-    DeckControl, DeckId, HostCommand, HostCore, HostOwner, HostRegistration,
+    DeckControl, DeckId, HostCommand, HostCore, HostOwner, HostRegistration, HostSettings,
+    HostSettingsChange,
     api::Tap,
+    output_device::RealtimeStreamConfig,
     session::{HostDispatcher, HostRoot, RootView, SessionError, SessionSampleRate, ask},
 };
 

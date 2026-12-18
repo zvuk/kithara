@@ -18,6 +18,7 @@ mod metadata;
 mod mp4;
 #[cfg(any(android_backend, all(test, feature = "android", feature = "symphonia")))]
 mod pcm;
+mod probe;
 mod resampled;
 #[cfg(symphonia_demuxer)]
 mod symphonia;

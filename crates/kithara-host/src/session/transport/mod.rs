@@ -17,6 +17,4 @@ pub use event::TransportEvent;
 pub(crate) use inbox::OfflineInbox;
 pub(crate) use inbox::SessionInboxReturnNode;
 pub(crate) use node::{install, install_fx};
-pub(crate) use process::{Span, TransportState, applied_spans};
-#[cfg(test)]
-pub(crate) use tests::{proc_extra, proc_info_at, settings_store};
+pub(crate) use process::TransportState;

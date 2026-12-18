@@ -7,12 +7,9 @@ use kithara_resampler::ResamplerBackend;
 use kithara_waveform::AnalyzerError;
 use rangemap::RangeSet;
 
-use super::{
-    AnalysisDemand, AnalysisFingerprint, AnalysisToken, config::BeatAnalysisConfig,
-    session::TrackAnalyzers,
-};
+use super::{AnalysisDemand, AnalysisFingerprint, AnalysisToken, session::TrackAnalyzers};
 use crate::{
-    AnalysisParams, AnalysisProgress, BlobError,
+    AnalysisParams, AnalysisProgress, BeatAnalysisConfig, BlobError,
     progress::ResumeShape,
     slots::{
         beat::{self, Config, Slot},

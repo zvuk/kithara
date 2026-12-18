@@ -1,19 +1,16 @@
 use std::{num::NonZeroUsize, task::Context};
 
 use kithara_bufpool::HasPool;
-use kithara_command::{Publication, PublicationState, Rejection, Seq, When};
+use kithara_command::{Publication, PublicationState, Rejection, When};
 use kithara_play::{HostedDeck, PlayError, TempoBounds, TempoProposal};
 use kithara_signal::{SessionEpoch, SessionFrame};
 
-use super::{
-    HostCore, HostOwner,
-    tempo::{Prepared, Request},
-};
+use super::{HostCore, HostOwner};
 use crate::{
     HostSettingsChange,
     session::{
         decks::{DeckMsg, DeckWake},
-        state::SessionState,
+        tempo::{Prepared, Request, accept_published},
     },
 };
 
@@ -124,42 +121,5 @@ where
             decision,
             placement,
         })
-    }
-}
-
-/// Records a published shared tempo in the settings and the accepted map.
-fn accept_published<T, S>(
-    session: &mut SessionState<T, S>,
-    request: &Request,
-    prepared: &Prepared,
-) {
-    let change = HostSettingsChange::Tempo(request.value);
-    session
-        .settings
-        .track(prepared.seq, When::At(prepared.at), change);
-    session.timeline.accept(
-        Some(request.caller),
-        prepared.seq,
-        change,
-        request.when == When::Next,
-        Some(request.epoch),
-        &prepared.placement,
-    );
-    session.tempo_admission.adopted = true;
-}
-
-/// Accepts the pending shared tempo whose root answers `seq` once its votes
-/// published it, before that receipt settles against the accepted map.
-pub(crate) fn adopt_published<T, S>(session: &mut SessionState<T, S>, seq: Seq) {
-    let Some(index) = session.tempo_admission.requests.iter().position(|request| {
-        request.prepared.as_ref().is_some_and(|prepared| {
-            prepared.seq == seq && prepared.decision.state() == PublicationState::Published
-        })
-    }) else {
-        return;
-    };
-    let mut request = session.tempo_admission.requests.remove(index);
-    if let Some(prepared) = request.prepared.take() {
-        accept_published(session, &request, &prepared);
     }
 }

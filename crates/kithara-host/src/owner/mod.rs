@@ -1,11 +1,13 @@
 mod base;
-mod contract;
 pub(crate) mod publication;
 pub(crate) mod tempo;
 
 pub use base::HostCore;
-pub use contract::{DeckId, HostCommand, HostOwner, HostRegistration, HostSettled, PassClock};
 pub use kithara_play::DeckControl;
+
+pub use crate::contract::{
+    DeckId, HostCommand, HostOwner, HostRegistration, HostSettled, PassClock,
+};
 
 #[cfg(all(
     test,

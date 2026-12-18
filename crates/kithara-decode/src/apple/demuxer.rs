@@ -339,7 +339,7 @@ impl AppleAudioFileDemuxer {
             && hint == Some(consts::FILE_WAVE_TYPE)
             && open_mode != SourceOpenMode::Complete
         {
-            let data = crate::factory::wav_data_range(source)?;
+            let data = crate::probe::wav_data_range(source)?;
             if let SourceOpenMode::Segmented(end) = open_mode
                 && data.end > end
             {

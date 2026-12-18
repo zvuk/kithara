@@ -60,14 +60,14 @@ where
     let mut source: crate::traits::BoxedSource = Box::new(source);
     let metadata = crate::metadata::extract(&mut *source, pools)?;
     let origin = source.stream_position()?;
-    let audio_start = crate::factory::skip_id3_tags(&mut source, origin)?;
+    let audio_start = crate::probe::skip_id3_tags(&mut source, origin)?;
     let start_time = if container == ContainerFormat::Adts {
-        crate::factory::adts_source_start(config.byte_map.as_deref(), audio_start)?
+        crate::symphonia::adts::source_start(config.byte_map.as_deref(), audio_start)?
     } else {
         Duration::ZERO
     };
     let wav_block_align = if container == ContainerFormat::Wav {
-        Some(crate::factory::sniff_wav_format(&mut source)?.1)
+        Some(crate::probe::sniff_wav_format(&mut source)?.1)
     } else {
         None
     };
@@ -125,13 +125,12 @@ where
 {
     let mut source: crate::traits::BoxedSource = Box::new(source);
     let metadata = crate::metadata::extract(&mut *source, pools)?;
-    let wav_block_align = if crate::factory::sniff_container_from_source(&mut source)?
-        == Some(ContainerFormat::Wav)
-    {
-        Some(crate::factory::sniff_wav_format(&mut source)?.1)
-    } else {
-        None
-    };
+    let wav_block_align =
+        if crate::probe::sniff_container_from_source(&mut source)? == Some(ContainerFormat::Wav) {
+            Some(crate::probe::sniff_wav_format(&mut source)?.1)
+        } else {
+            None
+        };
     let mut adapter = ReadSeekAdapter::new(
         source,
         config.byte_len_handle.as_ref().map(Arc::clone),
@@ -214,7 +213,7 @@ fn create_reader_for_container(
             Ok(Box::new(reader))
         }
         ContainerFormat::Adts => {
-            let reader = crate::factory::AdtsFraming::open(mss, start_time, format_opts)
+            let reader = crate::symphonia::adts::AdtsFraming::open(mss, start_time, format_opts)
                 .map_err(DecodeError::backend)?
                 .with_source(segment_source);
             Ok(Box::new(reader))

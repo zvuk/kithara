@@ -247,7 +247,7 @@ fn device_output_without_cpal_is_refused_without_activating_output() {
     let client = super::spawn::<TestPools, RigOwner>(
         root,
         view.clone(),
-        crate::host::RealtimeStreamConfig {
+        crate::output_device::RealtimeStreamConfig {
             output_device: crate::OutputDeviceSelection::default(),
             output: crate::RealtimeOutput::Device,
             output_block_frames: None,
@@ -262,7 +262,7 @@ fn device_output_without_cpal_is_refused_without_activating_output() {
         )
         .expect("fixture output"),
         Live::new(HostSettings::builder().sample_rate(rate).build()).expect("settings"),
-        RigOwner,
+        |state, inbox| RigOwner(HostCore::new(state, inbox)),
     );
     let (id, deck, _seen) = probe();
     let result = dispatch(&*client, Command::Host(HostCommand::Register { id, deck }))

@@ -11,27 +11,9 @@ use {
 };
 
 use crate::{
-    HostSettings, PlayError, consts,
+    HostSettings, PlayError, RealtimeOutput, consts,
     rt::{FxRack, SessionOutput},
 };
-
-/// Output backend selected for a realtime `Host` session.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum RealtimeOutput {
-    /// Platform audio output device. Native output requires the `backend-cpal` feature.
-    #[default]
-    Device,
-    /// Device-free realtime pacer that pulls audio blocks on a steady clock and discards samples.
-    Null,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct RealtimeStreamConfig {
-    pub(crate) output: RealtimeOutput,
-    pub(crate) output_device: crate::OutputDeviceSelection,
-    pub(crate) output_block_frames: Option<NonZeroU32>,
-}
 
 /// Configuration for the shared output session owned by `Host`.
 #[cfg_attr(not(feature = "offline"), derive_where::derive_where(Clone))]

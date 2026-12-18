@@ -1,5 +1,7 @@
 #[cfg(feature = "analysis-beat")]
 pub(crate) mod beat;
+#[cfg(feature = "analysis-energy")]
+mod energy;
 mod intake;
 pub(crate) mod key;
 #[cfg(feature = "analysis-loudness")]

@@ -1,6 +1,26 @@
 //! Off-thread output identity, discovery, and route diagnostics.
 
+use std::num::NonZeroU32;
+
 use serde::{Deserialize, Serialize};
+
+/// Output backend selected for a realtime `Host` session.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum RealtimeOutput {
+    /// Platform audio output device. Native output requires the `backend-cpal` feature.
+    #[default]
+    Device,
+    /// Device-free realtime pacer that pulls audio blocks on a steady clock and discards samples.
+    Null,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct RealtimeStreamConfig {
+    pub(crate) output: RealtimeOutput,
+    pub(crate) output_device: OutputDeviceSelection,
+    pub(crate) output_block_frames: Option<NonZeroU32>,
+}
 
 /// Durable platform hardware identity, independent of the display name.
 #[derive(

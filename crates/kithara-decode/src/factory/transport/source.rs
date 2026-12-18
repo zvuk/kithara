@@ -142,7 +142,7 @@ impl TransportAudio {
         }
         let mut header = [0; 7];
         header.copy_from_slice(&self.context.payload[..7]);
-        super::super::probe::audio_specific_config(header)
+        crate::probe::audio_specific_config(header)
     }
 }
 

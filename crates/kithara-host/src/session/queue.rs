@@ -21,7 +21,7 @@ use super::{
 use crate::{
     HostSettled,
     api::{Tempo, TransportRevision},
-    host::{HostSettingsChange, HostSettingsExec},
+    settings::{HostSettingsChange, HostSettingsExec},
 };
 
 /// One command the session transport applies.
@@ -299,7 +299,7 @@ pub(crate) fn settle_receipt<T, S>(
     receipt: &Receipt<HostProtocol>,
     moved: &mut Vec<Moved>,
 ) {
-    crate::owner::publication::adopt_published(state, receipt.seq());
+    super::tempo::adopt_published(state, receipt.seq());
     if state.tempo_admission.receipt(receipt) {
         return;
     }

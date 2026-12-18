@@ -23,7 +23,7 @@ use super::{
     backend::{BackendConfig, OfflineStream},
 };
 use crate::{
-    HostCore, HostOwner, HostSettings,
+    HostOwner, HostSettings,
     rt::SessionOutput,
     session::{
         context::SessionGraph,
@@ -31,7 +31,9 @@ use crate::{
         dispatch::OwnerPosts,
         protocol::HostMailbox,
         queue::HostProtocol,
-        state::{HostRoot, RootView, SessionBufferConfig, SessionState, SessionStream},
+        state::{
+            DeviceBackend, HostRoot, RootView, SessionBufferConfig, SessionState, SessionStream,
+        },
     },
 };
 
@@ -150,7 +152,9 @@ pub(crate) fn spawn<S, O>(
     root: HostRoot,
     root_view: RootView,
     config: OfflineTaskConfig<S>,
-    layer: impl FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
+    make_owner: impl FnOnce(SessionState<DeviceBackend, S>, Arc<dyn DeckInbox>) -> O
+    + MaybeSend
+    + 'static,
 ) -> Result<StartedOfflineTask<O::Command>, PlayError>
 where
     S: HasPool<f32> + Send + Sync + 'static,
@@ -212,7 +216,7 @@ where
         OfflineSessionTask {
             cmd_rx,
             mailbox,
-            owner: layer(HostCore::new(state, inbox)),
+            owner: make_owner(state, inbox),
             position,
             shutdown_completion: None,
             posts: OwnerPosts::new(),

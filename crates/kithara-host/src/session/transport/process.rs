@@ -1,4 +1,4 @@
-use std::{iter, num::NonZeroU32, ops::Range};
+use std::{num::NonZeroU32, ops::Range};
 
 use firewheel::node::{ProcInfo, ProcStore};
 use kithara_command::{Due, LevelInbox, Protocol, ScopeId, ScopedInbox};
@@ -20,11 +20,12 @@ use super::{
 };
 use crate::{
     api::{SessionTransportSnapshot, Tempo, TransportRevision},
-    host::{HostSettings, HostSettingsChange},
+    rt::{AppliedSpans, Span, put_applied_spans, take_applied_spans},
     session::{
         activity::OutputActivity,
         queue::{HostPart, HostProtocol},
     },
+    settings::{HostSettings, HostSettingsChange},
 };
 
 #[derive(Debug)]
@@ -40,32 +41,12 @@ pub(super) struct TransportFrame {
 pub(crate) struct TransportState {
     inbox: Option<ScopedInbox<HostProtocol, DeckProtocol>>,
     inbox_exchange: Option<InboxExchange>,
-    /// The spans of the block rendering now that end where a later one
-    /// starts, in frame order. Storage holds one per batch the inbox can have
-    /// in flight, so the audio thread never grows it.
-    closed: Vec<Span>,
-    /// The span the block rendering now ends in; the next block starts in it.
-    current: Span,
     boundary: Option<SessionFrame>,
     reanchor_beat: Option<SessionBeat>,
     revision: TransportRevision,
     snapshot: Option<SessionTransportSnapshot>,
     session_grid: SessionGridGeneration,
     activity: Option<OutputActivity>,
-}
-
-/// The settings and the beat anchor the render graph applies from one frame
-/// of a block on.
-#[derive(Clone, Copy, Debug, fieldwork::Fieldwork)]
-#[fieldwork(opt_in, vis = "pub(crate)")]
-pub(crate) struct Span {
-    /// Frames from the block start to the span's first frame.
-    offset: usize,
-    #[field(get(copy))]
-    settings: HostSettings,
-    /// None until the transport anchors the beats on a stream.
-    #[field(get(copy))]
-    anchor: Option<SessionAnchor>,
 }
 
 /// What one due batch leaves behind once every command of it applied.
@@ -96,11 +77,12 @@ pub(super) fn process_transport(
     store: &mut ProcStore,
 ) -> Result<TransportFrame, TransportProcessError> {
     let mut fx = take_fx_slots(store);
-    let result = store
-        .try_get_mut::<TransportState>()
-        .map_or(Err(TransportProcessError::MissingState), |transport| {
-            transport.process(info, fx.as_mut())
-        });
+    let mut spans = take_applied_spans(store);
+    let result = match (store.try_get_mut::<TransportState>(), spans.as_mut()) {
+        (Some(transport), Some(spans)) => transport.process(info, spans, fx.as_mut()),
+        _ => Err(TransportProcessError::MissingState),
+    };
+    put_applied_spans(store, spans);
     if let Some(fx) = fx {
         put_fx_slots(store, fx);
     }
@@ -109,10 +91,12 @@ pub(super) fn process_transport(
 }
 
 pub(crate) fn restart_transport(store: &mut ProcStore) -> Result<(), TransportProcessError> {
-    let result = store
-        .try_get_mut::<TransportState>()
-        .ok_or(TransportProcessError::MissingState)?
-        .restart();
+    let mut spans = take_applied_spans(store);
+    let result = match (store.try_get_mut::<TransportState>(), spans.as_mut()) {
+        (Some(transport), Some(spans)) => transport.restart(spans),
+        _ => Err(TransportProcessError::MissingState),
+    };
+    put_applied_spans(store, spans);
     publish_observation(store)?;
     result
 }
@@ -122,33 +106,14 @@ pub(crate) fn converge_transport_restart(
     settings: HostSettings,
     target: SessionGridGeneration,
 ) -> Result<SessionGridGeneration, TransportProcessError> {
-    let result = store
-        .try_get_mut::<TransportState>()
-        .ok_or(TransportProcessError::MissingState)?
-        .converge_restart(settings, target);
+    let mut spans = take_applied_spans(store);
+    let result = match (store.try_get_mut::<TransportState>(), spans.as_mut()) {
+        (Some(transport), Some(spans)) => transport.converge_restart(spans, settings, target),
+        _ => Err(TransportProcessError::MissingState),
+    };
+    put_applied_spans(store, spans);
     publish_observation(store)?;
     result
-}
-
-/// Every span of the block of `frames` frames rendering now, in frame order,
-/// with the block frames it covers; none until the transport is installed.
-pub(crate) fn applied_spans(
-    store: &ProcStore,
-    frames: usize,
-) -> Option<impl Iterator<Item = (Range<usize>, Span)> + Clone + '_> {
-    store.try_get::<TransportState>().map(move |state| {
-        let spans = state
-            .closed
-            .iter()
-            .copied()
-            .chain(iter::once(state.current));
-        let ends = spans
-            .clone()
-            .skip(1)
-            .map(|span| span.offset)
-            .chain(iter::once(frames));
-        spans.zip(ends).map(|(span, end)| (span.offset..end, span))
-    })
 }
 
 fn publish_observation(store: &mut ProcStore) -> Result<(), TransportProcessError> {
@@ -171,20 +136,12 @@ impl TransportState {
     /// A transport whose inbox holds up to `capacity` batches in flight.
     pub(crate) fn new(
         inbox: ScopedInbox<HostProtocol, DeckProtocol>,
-        settings: HostSettings,
         session_grid: SessionGridGeneration,
-        capacity: usize,
     ) -> Self {
         Self {
             inbox: Some(inbox),
             inbox_exchange: None,
             session_grid,
-            closed: Vec::with_capacity(capacity),
-            current: Span {
-                offset: 0,
-                settings,
-                anchor: None,
-            },
             boundary: None,
             reanchor_beat: None,
             revision: TransportRevision::first(),
@@ -209,8 +166,12 @@ impl TransportState {
 
     /// Puts the beat anchor on the first block of a stream: session beat 0 on
     /// a fresh transport, the beat a restart stopped on otherwise.
-    fn anchor_block(&mut self, info: &ProcInfo) -> Result<(), TransportProcessError> {
-        if self.current.anchor.is_some() {
+    fn anchor_block(
+        &mut self,
+        info: &ProcInfo,
+        spans: &mut AppliedSpans,
+    ) -> Result<(), TransportProcessError> {
+        if spans.current.anchor.is_some() {
             return Ok(());
         }
         let beat = match self.reanchor_beat {
@@ -220,11 +181,11 @@ impl TransportState {
         let anchor = Self::build_anchor(
             SessionFrame::new(info.clock_samples.0),
             beat,
-            self.current.settings.tempo(),
+            spans.current.settings.tempo(),
             info.sample_rate,
         )?;
         let revision = self.session_grid.next_revision()?;
-        self.current.anchor = Some(anchor);
+        spans.current.anchor = Some(anchor);
         self.reanchor_beat = None;
         self.boundary = None;
         self.session_grid.commit_revision(revision);
@@ -242,17 +203,17 @@ impl TransportState {
     fn apply_due(
         &mut self,
         info: &ProcInfo,
+        spans: &mut AppliedSpans,
         continuity: Result<(), TransportProcessError>,
         mut fx: Option<&mut FxSlotStore>,
     ) -> Result<(), TransportProcessError> {
         let Self {
             inbox,
-            closed,
-            current,
             revision,
             session_grid,
             ..
         } = self;
+        let AppliedSpans { closed, current } = spans;
         let mut root = inbox
             .as_mut()
             .ok_or(TransportProcessError::MissingState)?
@@ -332,6 +293,7 @@ impl TransportState {
     /// Moves the session grid to the restart `target` with the owner's settled settings.
     fn converge_restart(
         &mut self,
+        spans: &mut AppliedSpans,
         settings: HostSettings,
         target: SessionGridGeneration,
     ) -> Result<SessionGridGeneration, TransportProcessError> {
@@ -340,14 +302,14 @@ impl TransportState {
         if current_stamp.grid_id() != target_stamp.grid_id() {
             return Err(TransportProcessError::SessionGridGenerationMismatch);
         }
-        self.current.settings = settings;
+        spans.current.settings = settings;
         if self.session_grid.epoch() < target.epoch() {
             let mut successor = self.session_grid;
             successor.advance_restart()?;
             if successor.epoch() != target.epoch() {
                 return Err(TransportProcessError::SessionGridGenerationMismatch);
             }
-            self.restart()?;
+            self.restart(spans)?;
         } else if self.session_grid.epoch() > target.epoch() {
             return Err(TransportProcessError::SessionGridGenerationMismatch);
         } else {
@@ -387,6 +349,7 @@ impl TransportState {
     fn process(
         &mut self,
         info: &ProcInfo,
+        spans: &mut AppliedSpans,
         mut fx: Option<&mut FxSlotStore>,
     ) -> Result<TransportFrame, TransportProcessError> {
         self.acquire_inbox()?;
@@ -397,19 +360,18 @@ impl TransportState {
         if let Some(fx) = fx.as_deref_mut() {
             fx.begin_block();
         }
-        self.closed.clear();
-        self.current.offset = 0;
-        let anchor = self.anchor_block(info);
-        let continuity = anchor.and_then(|_| self.validate_frame(info));
+        spans.begin_block();
+        let anchor = self.anchor_block(info, spans);
+        let continuity = anchor.and_then(|_| self.validate_frame(info, spans));
         super::inbox::prepare_root(
             self.inbox.as_mut(),
             SessionFrame::new(info.clock_samples.0),
             self.session_grid.epoch(),
             continuity,
         );
-        self.apply_due(info, continuity, fx)?;
+        self.apply_due(info, spans, continuity, fx)?;
         continuity?;
-        let anchor = self
+        let anchor = spans
             .current
             .anchor
             .ok_or(TransportProcessError::InvalidBeatRange)?;
@@ -417,7 +379,7 @@ impl TransportState {
         self.boundary = Some(frames.end);
         self.snapshot = Some(SessionTransportSnapshot::new(
             beats.end,
-            self.current.settings.tempo(),
+            spans.current.settings.tempo(),
             self.revision,
             anchor,
             self.session_grid.stamp()?,
@@ -460,7 +422,7 @@ impl TransportState {
     /// Ends the stream's frame axis: refuses every change waiting for a frame
     /// on it, keeps the ones for the next block, and leaves the beat it
     /// stopped on for the next stream to anchor.
-    fn restart(&mut self) -> Result<(), TransportProcessError> {
+    fn restart(&mut self, spans: &mut AppliedSpans) -> Result<(), TransportProcessError> {
         self.refuse_ended_axis()?;
         if let Some(snapshot) = self.snapshot.take() {
             self.reanchor_beat = Some(snapshot.position());
@@ -469,7 +431,7 @@ impl TransportState {
         if generation.is_err() {
             self.reanchor_beat = None;
         }
-        self.current.anchor = None;
+        spans.current.anchor = None;
         self.boundary = None;
         self.activity = None;
         generation
@@ -549,8 +511,12 @@ impl TransportState {
         Ok(staged)
     }
 
-    fn validate_frame(&self, info: &ProcInfo) -> Result<(), TransportProcessError> {
-        if let Some(anchor) = self.current.anchor
+    fn validate_frame(
+        &self,
+        info: &ProcInfo,
+        spans: &AppliedSpans,
+    ) -> Result<(), TransportProcessError> {
+        if let Some(anchor) = spans.current.anchor
             && anchor.sample_rate() != info.sample_rate
         {
             return Err(TransportProcessError::FrameDiscontinuity);

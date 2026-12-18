@@ -24,14 +24,14 @@ use num_traits::cast::ToPrimitive;
 use super::{
     super::{
         AnalysisDemand,
-        analyzer::{AnalyzerBuilder, BeatAnalysisConfig, TrackAnalysis},
+        analyzer::{AnalyzerBuilder, TrackAnalysis},
         producer::{AnalysisProducer, ring},
         worker::Job,
     },
     fixtures::{self, chunk, sine_from, spec},
     node::NodeHarness,
 };
-use crate::{AnalysisCompletion, AnalysisOutcome, AnalysisProgress};
+use crate::{AnalysisCompletion, AnalysisOutcome, AnalysisProgress, BeatAnalysisConfig};
 
 mod consts {
     pub(super) const SCHEDULE_EXTENT: u64 = 4 * 44_100;

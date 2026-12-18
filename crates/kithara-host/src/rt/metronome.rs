@@ -23,11 +23,8 @@ use kithara_sync::{SessionAnchor, SessionBeat};
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
-use crate::{
-    PlayError,
-    api::SESSION_BEATS_PER_BAR,
-    session::{Span, applied_spans},
-};
+use super::spans::{Span, applied_spans};
+use crate::{PlayError, api::SESSION_BEATS_PER_BAR};
 
 mod consts {
     use core::num::NonZeroUsize;
@@ -748,8 +745,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        host::HostSettingsChange,
-        session::transport::{proc_extra, proc_info_at, settings_store},
+        rt::spans::test_helpers::{empty_proc_extra, proc_info_at, settings_store},
+        settings::HostSettingsChange,
     };
 
     fn rate() -> NonZeroU32 {
@@ -1144,8 +1141,10 @@ mod tests {
         processor.retune(NonZeroU32::new(96_000).expect("rate"));
         let low = Ceiling::try_from(0.25).expect("ceiling");
         let info = proc_info_at(0);
-        let (mut extra, ..) = proc_extra();
-        extra.store = settings_store(&[(0, HostSettingsChange::LimiterCeiling(low))], info.frames);
+        let mut extra = empty_proc_extra(settings_store(&[(
+            0,
+            HostSettingsChange::LimiterCeiling(low),
+        )]));
         let silence = vec![0.0; info.frames];
         let (mut left, mut right) = (silence.clone(), silence.clone());
         let status = processor.process(
