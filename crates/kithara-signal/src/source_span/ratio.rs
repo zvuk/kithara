@@ -1,10 +1,10 @@
 use std::{cmp::Ordering, num::NonZeroU128};
 
-use num_traits::float::FloatCore;
+use num_traits::{ToPrimitive, float::FloatCore};
 
 /// A nonnegative fraction with coprime numerator and denominator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct Ratio {
+pub struct Ratio {
     pub(super) numerator: u128,
     pub(super) denominator: NonZeroU128,
 }
@@ -45,7 +45,15 @@ fn quotient(numerator: u128, denominator: NonZeroU128) -> u128 {
 }
 
 impl Ratio {
-    pub(super) fn new(numerator: u128, denominator: NonZeroU128) -> Option<Self> {
+    /// Unit ratio `1/1`.
+    pub const ONE: Self = Self {
+        numerator: 1,
+        denominator: NonZeroU128::MIN,
+    };
+
+    /// Builds a reduced nonnegative ratio.
+    #[must_use]
+    pub fn new(numerator: u128, denominator: NonZeroU128) -> Option<Self> {
         let common = NonZeroU128::new(divisor(numerator, denominator.get()))?;
         Some(Self {
             numerator: quotient(numerator, common),
@@ -53,7 +61,25 @@ impl Ratio {
         })
     }
 
-    pub(super) fn add(self, other: Self) -> Option<Self> {
+    /// Converts both parts to `f64` when they fit.
+    #[must_use]
+    pub fn as_f64(self) -> Option<f64> {
+        Some(self.numerator.to_f64()? / self.denominator.get().to_f64()?)
+    }
+
+    /// Scales this ratio onto `denominator` when it divides evenly.
+    #[must_use]
+    pub fn at(self, denominator: NonZeroU128) -> Option<u128> {
+        if !denominator.get().is_multiple_of(self.denominator.get()) {
+            return None;
+        }
+        self.numerator
+            .checked_mul(quotient(denominator.get(), self.denominator))
+    }
+
+    /// Adds two ratios over a shared reduced denominator.
+    #[must_use]
+    pub fn checked_add(self, other: Self) -> Option<Self> {
         if other.numerator == 0 {
             return Some(self);
         }
@@ -63,9 +89,53 @@ impl Ratio {
         self.combine(other, u128::checked_add)
     }
 
-    pub(super) fn at(self, denominator: NonZeroU128) -> Option<u128> {
-        self.numerator
-            .checked_mul(quotient(denominator.get(), self.denominator))
+    /// Multiplies two ratios with exact cancellation before widening.
+    #[must_use]
+    pub fn checked_mul(self, other: Self) -> Option<Self> {
+        if self.numerator == 0 || other.numerator == 0 {
+            return Self::new(0, NonZeroU128::MIN);
+        }
+        if self.numerator == self.denominator.get() {
+            return Some(other);
+        }
+        if other.numerator == other.denominator.get() {
+            return Some(self);
+        }
+        let first_den = self.denominator.get();
+        let other_den = other.denominator.get();
+        if first_den.is_power_of_two() && other_den.is_power_of_two() {
+            let first_bits = first_den.trailing_zeros();
+            let other_bits = other_den.trailing_zeros();
+            let cancel_first = self.numerator.trailing_zeros().min(other_bits);
+            let cancel_other = other.numerator.trailing_zeros().min(first_bits);
+            let exp = (first_bits - cancel_other) + (other_bits - cancel_first);
+            if exp >= u128::BITS {
+                return None;
+            }
+            return Some(Self {
+                numerator: (self.numerator >> cancel_first)
+                    .checked_mul(other.numerator >> cancel_other)?,
+                denominator: NonZeroU128::new(1u128 << exp)?,
+            });
+        }
+        let first = NonZeroU128::new(divisor(self.numerator, other_den))?;
+        let second = NonZeroU128::new(divisor(other.numerator, first_den))?;
+        Some(Self {
+            numerator: quotient(self.numerator, first)
+                .checked_mul(quotient(other.numerator, second))?,
+            denominator: NonZeroU128::new(
+                quotient(first_den, second).checked_mul(quotient(other_den, first))?,
+            )?,
+        })
+    }
+
+    /// Subtracts two ratios over a shared reduced denominator.
+    #[must_use]
+    pub fn checked_sub(self, other: Self) -> Option<Self> {
+        if other.numerator == 0 {
+            return Some(self);
+        }
+        self.combine(other, u128::checked_sub)
     }
 
     /// Combines coprime fractions over their least common denominator. Only the
@@ -155,13 +225,16 @@ impl Ratio {
         })
     }
 
-    pub(super) fn common(first: NonZeroU128, second: NonZeroU128) -> Option<NonZeroU128> {
+    /// Least common multiple of two positive denominators.
+    #[must_use]
+    pub fn common(first: NonZeroU128, second: NonZeroU128) -> Option<NonZeroU128> {
         let common = NonZeroU128::new(divisor(first.get(), second.get()))?;
         NonZeroU128::new(quotient(first.get(), common).checked_mul(second.get())?)
     }
 
     /// Exact order by continued-fraction terms: no cross product can overflow.
-    pub(super) fn compare(self, other: Self) -> Ordering {
+    #[must_use]
+    pub fn compare(self, other: Self) -> Ordering {
         let mut first = (self.numerator, self.denominator.get());
         let mut second = (other.numerator, other.denominator.get());
         let mut reversed = false;
@@ -184,45 +257,15 @@ impl Ratio {
         }
     }
 
-    pub(super) fn mul(self, other: Self) -> Option<Self> {
-        if self.numerator == 0 || other.numerator == 0 {
-            return Self::new(0, NonZeroU128::MIN);
-        }
-        if self.numerator == self.denominator.get() {
-            return Some(other);
-        }
-        if other.numerator == other.denominator.get() {
-            return Some(self);
-        }
-        let first_den = self.denominator.get();
-        let other_den = other.denominator.get();
-        if first_den.is_power_of_two() && other_den.is_power_of_two() {
-            let first_bits = first_den.trailing_zeros();
-            let other_bits = other_den.trailing_zeros();
-            let cancel_first = self.numerator.trailing_zeros().min(other_bits);
-            let cancel_other = other.numerator.trailing_zeros().min(first_bits);
-            let exp = (first_bits - cancel_other) + (other_bits - cancel_first);
-            if exp >= u128::BITS {
-                return None;
-            }
-            return Some(Self {
-                numerator: (self.numerator >> cancel_first)
-                    .checked_mul(other.numerator >> cancel_other)?,
-                denominator: NonZeroU128::new(1u128 << exp)?,
-            });
-        }
-        let first = NonZeroU128::new(divisor(self.numerator, other_den))?;
-        let second = NonZeroU128::new(divisor(other.numerator, first_den))?;
-        Some(Self {
-            numerator: quotient(self.numerator, first)
-                .checked_mul(quotient(other.numerator, second))?,
-            denominator: NonZeroU128::new(
-                quotient(first_den, second).checked_mul(quotient(other_den, first))?,
-            )?,
-        })
+    /// Returns the reduced denominator.
+    #[must_use]
+    pub const fn denominator(self) -> NonZeroU128 {
+        self.denominator
     }
 
-    pub(super) fn nearest_q32(self) -> Option<Self> {
+    /// Rounds to the nearest Q32 fixed-point ratio.
+    #[must_use]
+    pub fn nearest_q32(self) -> Option<Self> {
         let denominator = self.denominator.get();
         let units = 1u128 << 32;
         let numerator = if denominator.is_power_of_two() {
@@ -255,15 +298,16 @@ impl Ratio {
         Self::new(numerator, NonZeroU128::new(units)?)
     }
 
-    pub(super) fn source_frame(self) -> Option<u64> {
-        u64::try_from(quotient(self.numerator, self.denominator)).ok()
+    /// Returns the reduced numerator.
+    #[must_use]
+    pub const fn numerator(self) -> u128 {
+        self.numerator
     }
 
-    pub(super) fn sub(self, other: Self) -> Option<Self> {
-        if other.numerator == 0 {
-            return Some(self);
-        }
-        self.combine(other, u128::checked_sub)
+    /// Truncated whole source frames when the quotient fits in `u64`.
+    #[must_use]
+    pub fn source_frame(self) -> Option<u64> {
+        u64::try_from(quotient(self.numerator, self.denominator)).ok()
     }
 }
 
@@ -449,9 +493,9 @@ mod tests {
             for &second in &ratios {
                 for add in [true, false] {
                     let combined = if add {
-                        first.add(second)
+                        first.checked_add(second)
                     } else {
-                        first.sub(second)
+                        first.checked_sub(second)
                     };
                     if let Some(expected) = reference(first, second, add) {
                         assert_eq!(combined, Some(expected), "{first:?} {second:?} add={add}");
@@ -479,7 +523,8 @@ mod tests {
                         let expected =
                             ratio(first * second, first_denominator * second_denominator);
                         assert_eq!(
-                            ratio(first, first_denominator).mul(ratio(second, second_denominator)),
+                            ratio(first, first_denominator)
+                                .checked_mul(ratio(second, second_denominator)),
                             Some(expected),
                         );
                     }
@@ -488,18 +533,18 @@ mod tests {
         }
         let zero = ratio(0, 1);
         let full_width = ratio(u128::MAX, u128::MAX - 1);
-        assert_eq!(zero.mul(full_width), Some(zero));
-        assert_eq!(full_width.mul(zero), Some(zero));
+        assert_eq!(zero.checked_mul(full_width), Some(zero));
+        assert_eq!(full_width.checked_mul(zero), Some(zero));
         assert_eq!(
-            full_width.mul(ratio(u128::MAX - 1, u128::MAX)),
+            full_width.checked_mul(ratio(u128::MAX - 1, u128::MAX)),
             Some(ratio(1, 1)),
         );
         assert_eq!(
-            ratio(u128::MAX, 2).mul(ratio(2, u128::MAX)),
+            ratio(u128::MAX, 2).checked_mul(ratio(2, u128::MAX)),
             Some(ratio(1, 1)),
         );
-        assert_eq!(ratio(u128::MAX, 1).mul(ratio(2, 1)), None);
-        assert_eq!(ratio(1, u128::MAX).mul(ratio(1, 2)), None);
+        assert_eq!(ratio(u128::MAX, 1).checked_mul(ratio(2, 1)), None);
+        assert_eq!(ratio(1, u128::MAX).checked_mul(ratio(1, 2)), None);
     }
 
     #[kithara::test]
@@ -516,8 +561,8 @@ mod tests {
         ] {
             let ratio = Ratio::try_from(value).expect("representable float ratio");
             assert_eq!(divisor(ratio.numerator, ratio.denominator.get()), 1);
-            assert_eq!(ratio.mul(one), Some(ratio));
-            assert_eq!(one.mul(ratio), Some(ratio));
+            assert_eq!(ratio.checked_mul(one), Some(ratio));
+            assert_eq!(one.checked_mul(ratio), Some(ratio));
         }
         for value in [
             f64::NAN,
@@ -550,18 +595,51 @@ mod tests {
             ratio(1, u128::MAX),
             Ratio::try_from(0.1).expect("finite dyadic ratio"),
         ] {
-            assert_eq!(zero.add(value), Some(value));
-            assert_eq!(value.add(zero), Some(value));
-            assert_eq!(value.sub(zero), Some(value));
-            assert_eq!(unit.mul(value), Some(value));
-            assert_eq!(value.mul(unit), Some(value));
+            assert_eq!(zero.checked_add(value), Some(value));
+            assert_eq!(value.checked_add(zero), Some(value));
+            assert_eq!(value.checked_sub(zero), Some(value));
+            assert_eq!(unit.checked_mul(value), Some(value));
+            assert_eq!(value.checked_mul(unit), Some(value));
         }
-        assert_eq!(zero.sub(unit), None);
-        assert_eq!(ratio(u128::MAX, 1).add(unit), None);
+        assert_eq!(zero.checked_sub(unit), None);
+        assert_eq!(ratio(u128::MAX, 1).checked_add(unit), None);
         let first = ratio(1, u128::MAX);
         let second = ratio(1, u128::MAX - 1);
-        assert_eq!(first.add(second), None);
-        assert_eq!(first.sub(second), None);
-        assert_eq!(second.sub(first), None);
+        assert_eq!(first.checked_add(second), None);
+        assert_eq!(first.checked_sub(second), None);
+        assert_eq!(second.checked_sub(first), None);
+    }
+
+    #[kithara::test]
+    fn as_f64_matches_component_quotients_for_finite_parts() {
+        let half = Ratio::new(1, NonZeroU128::new(2).expect("two")).expect("half");
+        assert_eq!(half.as_f64(), Some(0.5));
+        assert_eq!(half.at(NonZeroU128::new(3).expect("three")), None);
+        assert_eq!(Ratio::ONE.as_f64(), Some(1.0));
+        let wide = Ratio::new(3, NonZeroU128::new(4).expect("four")).expect("three quarters");
+        assert_eq!(wide.as_f64(), Some(0.75));
+        assert_eq!(half.numerator(), 1);
+        assert_eq!(half.denominator().get(), 2);
+    }
+
+    #[kithara::test]
+    fn nearest_q32_rounds_half_units_toward_the_next_frame() {
+        let half = Ratio::new(1, NonZeroU128::new(1u128 << 33).expect("unit")).expect("half");
+        let rounded = half.nearest_q32().expect("Q32");
+        assert_eq!(rounded.numerator(), 1);
+        assert_eq!(rounded.denominator().get(), 1u128 << 32);
+        let exact = Ratio::new(3, NonZeroU128::new(1u128 << 32).expect("Q32")).expect("exact");
+        assert_eq!(exact.nearest_q32(), Some(exact));
+    }
+
+    #[kithara::test]
+    fn try_from_f32_speeds_keep_exact_dyadic_values() {
+        for speed in [0.5_f32, 1.0, 1.25, 2.0, 4.0] {
+            let ratio = Ratio::try_from(f64::from(speed)).expect("representable speed");
+            assert_eq!(divisor(ratio.numerator, ratio.denominator.get()), 1);
+            assert_eq!(ratio.as_f64(), Some(f64::from(speed)));
+            let direct = Ratio::try_from(f64::from(speed)).expect("f64 path");
+            assert_eq!(ratio, direct);
+        }
     }
 }

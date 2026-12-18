@@ -151,6 +151,68 @@ impl AudioChunk {
     pub const fn spec(&self) -> AudioSpec {
         self.meta.spec
     }
+
+    /// Drop leading frames and advance timeline metadata without mutating on failure.
+    pub fn trim_start(&mut self, drop_frames: usize) -> Option<()> {
+        let channels = usize::from(self.meta.spec.channels().max(1));
+        let len = self.samples.len();
+        let drop_samples = drop_frames.checked_mul(channels)?;
+        if drop_samples > len {
+            return None;
+        }
+        let total_frames = u64::try_from(len / channels).ok()?;
+        let drop_u64 = u64::try_from(drop_frames).ok()?;
+        let original_offset = self.meta.frame_offset;
+        let frame_offset = original_offset.checked_add(drop_u64)?;
+        let (source_span, timestamp, end_timestamp) = if let Some(span) = self.meta.source_span {
+            let (span, timestamp, end_timestamp) =
+                trim_mapped_timeline(span, drop_u64, total_frames, self.meta.frames)?;
+            (Some(span), timestamp, end_timestamp)
+        } else {
+            let timestamp = trim_unmapped_timestamp(
+                self.meta.spec,
+                self.meta.timestamp,
+                original_offset,
+                frame_offset,
+            )?;
+            (None, timestamp, self.meta.end_timestamp)
+        };
+        let remaining_frames = u32::try_from((len - drop_samples) / channels).ok()?;
+        self.samples.copy_within(drop_samples..len, 0);
+        self.samples.truncate(len - drop_samples);
+        self.meta.frame_offset = frame_offset;
+        self.meta.timestamp = timestamp;
+        self.meta.end_timestamp = end_timestamp;
+        self.meta.source_span = source_span;
+        self.meta.frames = remaining_frames;
+        Some(())
+    }
+}
+
+fn trim_mapped_timeline(
+    span: SourceSpan,
+    drop_frames: u64,
+    total_frames: u64,
+    expected_frames: u32,
+) -> Option<(SourceSpan, Duration, Duration)> {
+    if span.output_frames() != total_frames || u64::from(expected_frames) != total_frames {
+        return None;
+    }
+    let span = span.for_output_range(drop_frames..total_frames)?;
+    let timestamp = span.position_at(0)?;
+    let end_timestamp = span.position_at(span.output_frames())?;
+    Some((span, timestamp, end_timestamp))
+}
+
+fn trim_unmapped_timestamp(
+    spec: AudioSpec,
+    timestamp: Duration,
+    original_offset: u64,
+    new_offset: u64,
+) -> Option<Duration> {
+    let original = spec.duration_for(original_offset).ok()?;
+    let elapsed = spec.duration_for(new_offset).ok()?.checked_sub(original)?;
+    timestamp.checked_add(elapsed)
 }
 
 impl AsRef<[f32]> for AudioChunk {
@@ -221,5 +283,101 @@ mod tests {
         assert_eq!(info.frame_offset, 0);
         assert_eq!(info.timestamp, Duration::ZERO);
         assert_eq!(info.media_end, None);
+    }
+
+    #[kithara::test]
+    fn trim_start_advances_unmapped_chunk() {
+        let pools = pools();
+        let spec = audio_spec(2, 48_000);
+        let samples = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+        let mut chunk = AudioChunk::new(
+            AudioChunkInfo {
+                spec,
+                end_timestamp: spec.duration_for(14).expect("end"),
+                timestamp: spec.duration_for(10).expect("start"),
+                frames: 4,
+                frame_offset: 10,
+                ..AudioChunkInfo::default()
+            },
+            sample_buffer(&pools, &samples),
+        );
+        assert_eq!(chunk.trim_start(1), Some(()));
+        assert_eq!(chunk.samples.as_ref(), &samples[2..]);
+        assert_eq!(chunk.meta.frame_offset, 11);
+        assert_eq!(chunk.meta.frames, 3);
+        assert_eq!(
+            chunk.meta.timestamp,
+            spec.duration_for(11).expect("trimmed")
+        );
+        assert_eq!(
+            chunk.meta.end_timestamp,
+            spec.duration_for(14).expect("end")
+        );
+        assert_eq!(chunk.meta.source_span, None);
+    }
+
+    #[kithara::test]
+    fn trim_start_slices_mapped_chunk() {
+        let pools = pools();
+        let spec = audio_spec(2, 48_000);
+        let samples = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+        let span = SourceSpan::new(0, 4, spec.sample_rate, 4).expect("span");
+        let mut chunk = AudioChunk::new(
+            AudioChunkInfo {
+                spec,
+                end_timestamp: span.position_at(4).expect("end"),
+                source_span: Some(span),
+                frames: 4,
+                ..AudioChunkInfo::default()
+            },
+            sample_buffer(&pools, &samples),
+        );
+        assert_eq!(chunk.trim_start(1), Some(()));
+        assert_eq!(chunk.samples.as_ref(), &samples[2..]);
+        assert_eq!(chunk.meta.frame_offset, 1);
+        assert_eq!(chunk.meta.frames, 3);
+        assert_eq!(chunk.meta.timestamp, span.position_at(1).expect("start"));
+        assert_eq!(chunk.meta.end_timestamp, span.position_at(4).expect("end"));
+        assert_eq!(chunk.meta.source_span, span.for_output_range(1..4));
+    }
+
+    #[kithara::test]
+    fn trim_start_rejects_without_mutating() {
+        let pools = pools();
+        let spec = audio_spec(2, 48_000);
+        let samples = [0.0, 1.0, 2.0, 3.0];
+        let span = SourceSpan::new(0, 2, spec.sample_rate, 2).expect("span");
+        let mut chunk = AudioChunk::new(
+            AudioChunkInfo {
+                spec,
+                end_timestamp: Duration::from_millis(2),
+                timestamp: Duration::from_millis(1),
+                source_span: Some(span),
+                frames: 2,
+                frame_offset: 7,
+                ..AudioChunkInfo::default()
+            },
+            sample_buffer(&pools, &samples),
+        );
+        let before = (
+            chunk.samples.to_vec(),
+            chunk.meta.frame_offset,
+            chunk.meta.frames,
+            chunk.meta.timestamp,
+            chunk.meta.end_timestamp,
+            chunk.meta.source_span,
+        );
+        assert_eq!(chunk.trim_start(3), None);
+        assert_eq!(chunk.samples.as_ref(), before.0.as_slice());
+        assert_eq!(chunk.meta.frame_offset, before.1);
+        assert_eq!(chunk.meta.frames, before.2);
+        assert_eq!(chunk.meta.timestamp, before.3);
+        assert_eq!(chunk.meta.end_timestamp, before.4);
+        assert_eq!(chunk.meta.source_span, before.5);
+        chunk.meta.frames = 1;
+        assert_eq!(chunk.trim_start(1), None);
+        assert_eq!(chunk.samples.as_ref(), before.0.as_slice());
+        assert_eq!(chunk.meta.frames, 1);
+        assert_eq!(chunk.meta.source_span, before.5);
     }
 }

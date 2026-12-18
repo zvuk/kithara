@@ -130,11 +130,9 @@ impl Chorus {
     /// [`ChorusError::Shape`] when frame counts differ; no signal or state is
     /// modified on refusal.
     pub fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) -> Result<(), ChorusError> {
+        let frames =
+            crate::deck_effect::stereo_frame_count(input, &wet).ok_or(ChorusError::Shape)?;
         let [first, second] = input;
-        let frames = first.len();
-        if second.len() != frames || wet.iter().any(|plane| plane.len() != frames) {
-            return Err(ChorusError::Shape);
-        }
         let [left, right] = wet;
         let mut cursor = 0;
         while cursor < frames {
@@ -260,34 +258,7 @@ impl Chorus {
     }
 }
 
-impl DeckEffect for Chorus {
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        Self::parameters(self)
-    }
-
-    /// Silences `wet` when the planes disagree in length.
-    fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
-        let [left, right] = wet;
-        if Self::process(self, input, [&mut *left, &mut *right]).is_err() {
-            left.fill(0.0);
-            right.fill(0.0);
-        }
-    }
-
-    /// Keeps the current value when `change` lies outside the declared domains.
-    fn set(&mut self, change: FxParamChange) {
-        let _ = Self::set(self, change);
-    }
-
-    fn tail_exhausted(&self) -> bool {
-        Self::tail_exhausted(self)
-    }
-
-    /// Keeps the current tuning when `sample_rate` exceeds the prepared maximum.
-    fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
-        let _ = self.retune(sample_rate);
-    }
-}
+crate::deck_effect::impl_deck_effect!(Chorus);
 
 fn active_span(voice: math::TapVoice, cross: Option<Cross>, cross_frames: NonZeroUsize) -> usize {
     let base = voice.geom.span.get();

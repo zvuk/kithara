@@ -1,10 +1,23 @@
 use std::num::NonZeroUsize;
 
+use num_traits::cast::ToPrimitive;
+
 use crate::{RatioGlide, ResamplerCapabilities, ResamplerError, ResamplerMode};
 
 pub enum ResamplerProcessTag {}
 
 pub type ResamplerProcess = kithara_signal::FramePair<ResamplerProcessTag>;
+
+/// Ceil a scaled frame count to `usize`, saturating at `usize::MAX`.
+///
+/// Non-finite or non-positive values become `0`.
+pub(crate) fn ceil_to_frames(scaled: f64) -> usize {
+    let frames = scaled.ceil();
+    if !frames.is_finite() || frames <= 0.0 {
+        return 0;
+    }
+    frames.to_usize().unwrap_or(usize::MAX)
+}
 
 /// Standalone planar audio resampler.
 pub trait Resampler: Send + 'static {
@@ -92,4 +105,30 @@ pub trait ResamplerControl: Resampler {
     /// Returns [`ResamplerError`] when the backend does not support the ratio
     /// or the ratio is outside its configured range.
     fn set_ratio(&mut self, ratio: f64) -> Result<(), ResamplerError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::ceil_to_frames;
+
+    #[kithara::test(native)]
+    fn ceil_to_frames_ceils_finite_positives() {
+        assert_eq!(ceil_to_frames(1.1), 2);
+        assert_eq!(ceil_to_frames(2.0), 2);
+    }
+
+    #[kithara::test(native)]
+    fn ceil_to_frames_rejects_non_positive_and_non_finite() {
+        assert_eq!(ceil_to_frames(0.0), 0);
+        assert_eq!(ceil_to_frames(-1.0), 0);
+        assert_eq!(ceil_to_frames(f64::NAN), 0);
+        assert_eq!(ceil_to_frames(f64::INFINITY), 0);
+    }
+
+    #[kithara::test(native)]
+    fn ceil_to_frames_saturates_at_usize_max() {
+        assert_eq!(ceil_to_frames(f64::MAX), usize::MAX);
+    }
 }

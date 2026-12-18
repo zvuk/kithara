@@ -124,6 +124,44 @@ fn fractional_nanos(numerator: u128, denominator: NonZeroU128) -> u32 {
     nanos
 }
 
+fn midpoint(low: SourceElapsed, high: SourceElapsed) -> Option<Ratio> {
+    let half = Ratio::new(1, NonZeroU128::new(2)?)?;
+    low.0
+        .checked_add(high.0.checked_sub(low.0)?.checked_mul(half)?)
+}
+
+fn output_reaching(
+    span: SourceSpan,
+    from: u64,
+    origin: Duration,
+    elapsed: SourceElapsed,
+) -> Option<u64> {
+    let (mut reached, mut past) = (from, span.output_frames.checked_add(1)?);
+    while reached < past {
+        let mid = reached + (past - reached) / 2;
+        if span.elapsed_at(mid, origin)? < elapsed {
+            reached = mid + 1;
+        } else {
+            past = mid;
+        }
+    }
+    Some(reached)
+}
+
+fn rounds_before(
+    span: SourceSpan,
+    from: u64,
+    origin: Duration,
+    elapsed: SourceElapsed,
+) -> Option<bool> {
+    let first = span.elapsed_at(from, origin)?;
+    let step = midpoint(first, span.elapsed_at(from + 1, origin)?)?.checked_sub(first.0)?;
+    Some(
+        step.compare(first.0) != Ordering::Greater
+            && elapsed.0.compare(first.0.checked_sub(step)?) == Ordering::Less,
+    )
+}
+
 impl SourceSpan {
     /// Creates a mapping for a nonempty physical output interval.
     #[must_use]
@@ -223,12 +261,12 @@ impl SourceSpan {
         let (numerator, denominator) = self.source_ratio_at(output_frame)?;
         let position = Ratio::new(numerator, denominator)?;
         let frames = if position.compare(origin) == Ordering::Greater {
-            position.sub(origin)?
+            position.checked_sub(origin)?
         } else {
             Ratio::new(0, NonZeroU128::MIN)?
         };
         Some(SourceElapsed(
-            frames.mul(Ratio::new(1, NonZeroU128::new(rate)?)?)?,
+            frames.checked_mul(Ratio::new(1, NonZeroU128::new(rate)?)?)?,
         ))
     }
 
@@ -306,18 +344,13 @@ impl SourceSpan {
             u128::from(span.sample_rate.get()),
             NonZeroU128::from(self.sample_rate),
         )?;
-        let origin = origin.mul(rate)?;
-        let step = step.mul(rate)?;
+        let origin = origin.checked_mul(rate)?;
+        let step = step.checked_mul(rate)?;
         span.scaled_from(
             (u128::from(output_origin), NonZeroU128::MIN),
             (origin.numerator, origin.denominator),
             (step.numerator, step.denominator),
         )
-    }
-
-    fn midpoint(low: SourceElapsed, high: SourceElapsed) -> Option<Ratio> {
-        let half = Ratio::new(1, NonZeroU128::new(2)?)?;
-        low.0.add(high.0.sub(low.0)?.mul(half)?)
     }
 
     /// The output boundary in `[from, output_frames]` whose
@@ -339,10 +372,10 @@ impl SourceSpan {
         if from >= self.output_frames {
             return None;
         }
-        if self.rounds_before(from, origin, elapsed)? {
+        if rounds_before(self, from, origin, elapsed)? {
             return Some(None);
         }
-        let reached = self.output_reaching(from, origin, elapsed)?;
+        let reached = output_reaching(self, from, origin, elapsed)?;
         if reached == from {
             return Some(Some(from));
         }
@@ -350,12 +383,12 @@ impl SourceSpan {
         if reached <= self.output_frames
             && elapsed
                 .0
-                .compare(Self::midpoint(below, self.elapsed_at(reached, origin)?)?)
+                .compare(midpoint(below, self.elapsed_at(reached, origin)?)?)
                 == Ordering::Greater
         {
             return Some(Some(reached));
         }
-        self.output_reaching(from, origin, below).map(Some)
+        output_reaching(self, from, origin, below).map(Some)
     }
 
     /// Inverts an affine source coordinate around its physical output origin.
@@ -368,21 +401,6 @@ impl SourceSpan {
         position: (u128, NonZeroU128),
     ) -> Option<(u128, NonZeroU128)> {
         self.source_inverse(output_origin)?.output_at(position)
-    }
-
-    /// The first output boundary in `[from, output_frames]` whose elapsed
-    /// time reaches `elapsed`, or `output_frames + 1` when none does.
-    fn output_reaching(self, from: u64, origin: Duration, elapsed: SourceElapsed) -> Option<u64> {
-        let (mut reached, mut past) = (from, self.output_frames.checked_add(1)?);
-        while reached < past {
-            let mid = reached + (past - reached) / 2;
-            if self.elapsed_at(mid, origin)? < elapsed {
-                reached = mid + 1;
-            } else {
-                past = mid;
-            }
-        }
-        Some(reached)
     }
 
     /// Source position at an output boundary, retaining rational phase.
@@ -410,30 +428,19 @@ impl SourceSpan {
     #[must_use]
     pub fn rebase_output(self, previous: u64, next: u64) -> Option<Self> {
         let (origin, step) = self.affine_basis()?;
-        let advance = step.mul(Ratio::new(
+        let advance = step.checked_mul(Ratio::new(
             u128::from(previous.abs_diff(next)),
             NonZeroU128::MIN,
         )?)?;
         let position = if next < previous {
-            origin.sub(advance)?
+            origin.checked_sub(advance)?
         } else {
-            origin.add(advance)?
+            origin.checked_add(advance)?
         };
         self.scaled_from(
             (origin.numerator, origin.denominator),
             (position.numerator, position.denominator),
             (1, NonZeroU128::MIN),
-        )
-    }
-
-    /// Whether `elapsed` lies before the half step that boundary `from` owns
-    /// ahead of itself, sized by its first output frame.
-    fn rounds_before(self, from: u64, origin: Duration, elapsed: SourceElapsed) -> Option<bool> {
-        let first = self.elapsed_at(from, origin)?;
-        let step = Self::midpoint(first, self.elapsed_at(from + 1, origin)?)?.sub(first.0)?;
-        Some(
-            step.compare(first.0) != Ordering::Greater
-                && elapsed.0.compare(first.0.sub(step)?) == Ordering::Less,
         )
     }
 
@@ -763,7 +770,7 @@ mod tests {
                             NonZeroU128::new(advance.numerator).expect("positive advance"),
                         )
                         .expect("reciprocal");
-                        assert_eq!(origin.mul(reciprocal), Ratio::new(numerator, step));
+                        assert_eq!(origin.checked_mul(reciprocal), Ratio::new(numerator, step));
                     }
                     for output_origin in [0, u64::MAX] {
                         let inverse = span.source_inverse(output_origin);
@@ -901,19 +908,29 @@ mod tests {
         .expect("instant");
         let midpoints = elapsed.windows(2).map(|pair| {
             pair[0]
-                .add(pair[1].sub(pair[0]).expect("step").mul(half).expect("half"))
+                .checked_add(
+                    pair[1]
+                        .checked_sub(pair[0])
+                        .expect("step")
+                        .checked_mul(half)
+                        .expect("half"),
+                )
                 .expect("midpoint")
         });
         let probes = elapsed.iter().copied().chain(midpoints).flat_map(|time| {
-            [time.sub(instant), Some(time), time.add(instant)]
-                .into_iter()
-                .flatten()
+            [
+                time.checked_sub(instant),
+                Some(time),
+                time.checked_add(instant),
+            ]
+            .into_iter()
+            .flatten()
         });
         let distance = |first: Ratio, second: Ratio| {
             if first.compare(second) == Ordering::Less {
-                second.sub(first)
+                second.checked_sub(first)
             } else {
-                first.sub(second)
+                first.checked_sub(second)
             }
             .expect("distance")
         };
@@ -932,11 +949,12 @@ mod tests {
             let rank_at = |frame: u64| ranks[usize::try_from(frame).expect("frame")];
             for from in 0..frames {
                 let reach = at(from + 1)
-                    .sub(at(from))
+                    .checked_sub(at(from))
                     .expect("step")
-                    .mul(half)
+                    .checked_mul(half)
                     .expect("half step");
-                let before = probe.add(reach).expect("reach").compare(at(from)) == Ordering::Less;
+                let before =
+                    probe.checked_add(reach).expect("reach").compare(at(from)) == Ordering::Less;
                 let expected = (!before).then(|| {
                     (from..=frames)
                         .min_by_key(|&frame| rank_at(frame))
@@ -1324,10 +1342,12 @@ mod tests {
             let (numerator, denominator) = span.source_ratio_at(frame).expect("source ratio");
             Ratio::new(numerator, denominator).expect("ratio")
         };
-        let lead = at(course, entered).sub(origin).expect("course lead");
+        let lead = at(course, entered)
+            .checked_sub(origin)
+            .expect("course lead");
         for frame in 0..=tail {
             assert_eq!(
-                at(resumed, frame).add(lead),
+                at(resumed, frame).checked_add(lead),
                 Some(at(course, entered + frame)),
                 "frame {frame}"
             );

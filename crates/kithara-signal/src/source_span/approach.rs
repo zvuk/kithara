@@ -20,13 +20,13 @@ impl Approach {
     pub(super) fn advance_at(self, elapsed: u64) -> Option<Ratio> {
         let linear = Ratio::try_from(self.curve.target())
             .ok()?
-            .mul(Ratio::new(u128::from(elapsed), NonZeroU128::MIN)?)?;
+            .checked_mul(Ratio::new(u128::from(elapsed), NonZeroU128::MIN)?)?;
         let transient = self.curve.transient_advance(elapsed.to_f64()?)?;
         let correction = Ratio::try_from(transient.abs()).ok()?;
         if transient < 0.0 {
-            linear.sub(correction)?.nearest_q32()
+            linear.checked_sub(correction)?.nearest_q32()
         } else {
-            linear.add(correction)?.nearest_q32()
+            linear.checked_add(correction)?.nearest_q32()
         }
     }
 
@@ -44,7 +44,7 @@ impl Approach {
     pub(super) fn ratio_at(self, frame: u64) -> Option<Ratio> {
         let elapsed = self.elapsed.checked_add(frame)?;
         self.affine
-            .apply(self.origin.add(self.advance_at(elapsed)?)?)
+            .apply(self.origin.checked_add(self.advance_at(elapsed)?)?)
     }
 
     pub(super) fn sliced(self, start: u64) -> Option<Self> {

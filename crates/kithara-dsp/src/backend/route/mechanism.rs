@@ -106,24 +106,9 @@ macro_rules! routes {
         $(platform: $platform:path;)?
         entry: $entry:expr;
         targets: [$apple:ident, $x86:ident, $other:ident];
-    })+) => {$(
-        #[doc = concat!("Execution forms for `", stringify!($name), "`.")]
-        pub mod $name {
-            /// Function signature shared by this kernel's measured forms.
-            pub type Kernel = $crate::backend::route::table::$name::Kernel;
-
-            /// Route selected for this target by the route table.
-            #[must_use]
-            pub const fn selected() -> &'static str {
-                $crate::backend::route::table::$name::selected()
-            }
-
-            /// Enumerate available forms and the public entry without allocation.
-            pub fn routes() -> impl Iterator<Item = (&'static str, Kernel)> {
-                $crate::backend::route::table::$name::routes()
-            }
-        }
-    )+};
+    })+) => {
+        $crate::backend::route::dispatch::route_measured_public! { $($name),+ }
+    };
     (@public $($name:ident[$($generic:tt)+]($($argument:ident: $ty:ty),* $(,)?) -> $result:ty {
         simd: $simd:path;
         scalar: $scalar:path;
@@ -164,10 +149,11 @@ macro_rules! routes {
         ROUTE.form_available(has_platform, has_simd, has_scalar)
     }};
     (@dispatch_form ($($argument:ident: $ty:ty),*) ; $simd:path ; $scalar:path ; $platform:path) => {{
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        if let Route::Platform = ROUTE {
-            return $platform($($argument),*);
-        }
+        $crate::backend::route::dispatch::dispatch_platform_first!(
+            ROUTE,
+            $platform,
+            $($argument),*
+        );
         if let Route::Simd = ROUTE {
             $simd($($argument),*)
         } else {

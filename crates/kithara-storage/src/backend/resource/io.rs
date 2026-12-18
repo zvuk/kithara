@@ -31,25 +31,7 @@ impl<D: DriverIo> ResourceCore<D> {
             }
         }
 
-        self.check_health()?;
-
-        let effective_len = {
-            let final_len = self.inner.gate.lock().final_len;
-            let storage_len = self.inner.driver.storage_len();
-            let data_len = final_len.unwrap_or(storage_len);
-            data_len.min(storage_len)
-        };
-
-        if offset >= effective_len {
-            return Ok(0);
-        }
-
-        let available = usize::try_from(effective_len - offset).unwrap_or(usize::MAX);
-        let to_read = buf.len().min(available);
-
-        self.inner
-            .driver
-            .read_at(offset, &mut buf[..to_read], effective_len)
+        self.read_inflight_at(offset, buf)
     }
 
     /// Read the **active working storage**, bypassing the lock-free committed

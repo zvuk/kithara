@@ -1,9 +1,13 @@
 #![forbid(unsafe_code)]
 
+mod pattern;
+
 use std::num::NonZeroU32;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use kithara_dsp::{filter::AllPassCascade, routes::allpass_cascade_pair};
+
+use crate::pattern::tone;
 
 const RATE: u32 = 48_000;
 const FEEDBACK: f64 = 0.5;
@@ -28,11 +32,7 @@ fn sweep(frames: usize, offset: f64) -> Vec<f64> {
 
 fn prepare(index: usize) -> Prepared {
     let frames = [128_usize, 512][index % 2];
-    let signal: Vec<f32> = [0.25, -0.125, 0.375, -0.5, 0.0625, 0.75, -0.25]
-        .into_iter()
-        .cycle()
-        .take(frames)
-        .collect();
+    let signal = tone(frames);
     Prepared {
         cascade: AllPassCascade::new(),
         left: signal.clone(),

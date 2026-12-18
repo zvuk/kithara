@@ -3,14 +3,16 @@
 use std::path::PathBuf;
 
 use kithara_bufpool::ByteBuffer;
-use kithara_platform::sync::{Arc, Mutex};
+use kithara_platform::sync::Mutex;
 use rkyv::rancor::Error;
 
 use super::{core::LruIndex, state::LruState};
 use crate::{
     error::AssetsResult,
     index::{
-        persistence::{IndexCell, IndexFile, read_archived, schema::LruIndexFile, write_record},
+        persistence::{
+            IndexFile, hydrate_index_cell, read_archived, schema::LruIndexFile, write_record,
+        },
         schema::ArchivedLruIndexFile,
     },
 };
@@ -22,15 +24,12 @@ impl LruIndex {
     /// disk file is **not** materialised — it appears on the first
     /// [`LruIndex::touch`] or [`LruIndex::remove`].
     pub(crate) fn with_persist_at(path: PathBuf, mut buffer: ByteBuffer) -> Self {
-        let file = IndexFile::new(path);
-        let initial = read_state(&file, &mut buffer).unwrap_or_else(|e| {
-            tracing::debug!("read existing lru.bin failed: {e}");
-            LruState::default()
-        });
-        let inner = IndexCell::new(Mutex::new(initial));
-        inner.persist_to(file, write_state);
         Self {
-            inner: Arc::new(inner),
+            inner: hydrate_index_cell(
+                path,
+                |file| Ok(Mutex::new(read_state(file, &mut buffer)?)),
+                write_state,
+            ),
         }
     }
 }

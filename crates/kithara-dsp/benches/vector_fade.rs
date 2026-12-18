@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod signal;
+
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use kithara_dsp::{
     envelope::AttackRelease,
@@ -12,21 +14,11 @@ use kithara_dsp::{
 };
 use num_traits::ToPrimitive;
 
-mod consts {
-    pub(super) const SIZES: [usize; 6] = [64, 128, 256, 512, 1024, 4096];
-    pub(super) const TONE_STEP: f32 = 0.05;
-}
-
-fn tone(len: usize) -> Vec<f32> {
-    std::iter::successors(Some(0.0_f32), |phase| Some(phase + consts::TONE_STEP))
-        .map(f32::sin)
-        .take(len)
-        .collect()
-}
+use crate::signal::{SIZES, tone};
 
 fn vector(c: &mut Criterion) {
     let mut group = c.benchmark_group("vector");
-    for size in consts::SIZES {
+    for size in SIZES {
         group.throughput(Throughput::Elements(
             u64::try_from(size).expect("size fits u64"),
         ));
@@ -121,7 +113,7 @@ fn vector(c: &mut Criterion) {
 
 fn fade_gains(c: &mut Criterion) {
     let mut group = c.benchmark_group("fade_gains");
-    for size in consts::SIZES {
+    for size in SIZES {
         group.throughput(Throughput::Elements(
             u64::try_from(size).expect("size fits u64"),
         ));
@@ -599,13 +591,13 @@ struct FadePrepared {
 }
 
 fn fade_prepare(index: usize) -> FadePrepared {
-    let size = consts::SIZES[index % consts::SIZES.len()];
+    let size = SIZES[index % SIZES.len()];
     let curve = [
         FadeCurve::EqualPower3dB,
         FadeCurve::EqualPower6dB,
         FadeCurve::SquareRoot,
         FadeCurve::Linear,
-    ][index / consts::SIZES.len()];
+    ][index / SIZES.len()];
     let mut positions = vec![0.0_f32; size];
     kithara_dsp::ramp(&mut positions, 0.0, 1.0);
     kithara_dsp::div(&mut positions, size.to_f32().expect("size is finite"));

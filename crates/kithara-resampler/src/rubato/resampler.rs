@@ -79,12 +79,7 @@ impl Resampler for RubatoResampler {
         let Some(input_frames) = input_frames.to_f64() else {
             return usize::MAX;
         };
-        let frames = (input_frames * self.ratio()).ceil();
-        if !frames.is_finite() || frames <= 0.0 {
-            return 0;
-        }
-
-        frames.to_usize().unwrap_or(usize::MAX)
+        crate::traits::ceil_to_frames(input_frames * self.ratio())
     }
 
     fn process_into_buffer(

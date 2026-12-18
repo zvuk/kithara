@@ -10,7 +10,10 @@ use kithara_dsp::{
 use num_traits::ToPrimitive;
 
 use super::{Damping, Decay, ReverbConfig, Width, parameters::ReverbParam};
-use crate::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, consts};
+use crate::{
+    DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, consts,
+    deck_effect::checked_domains,
+};
 
 /// Why a reverb could not be prepared or a buffer shape was refused.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -320,13 +323,9 @@ impl Reverb {
     /// [`ReverbError::Shape`] when frame counts differ; no signal or state is
     /// changed on shape refusal. DSP errors propagate without a bypass path.
     pub fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) -> Result<(), ReverbError> {
+        let frames =
+            crate::deck_effect::stereo_frame_count(input, &wet).ok_or(ReverbError::Shape)?;
         let [first, second] = input;
-        let frames = first.len();
-        if input.iter().any(|plane| plane.len() != frames)
-            || wet.iter().any(|plane| plane.len() != frames)
-        {
-            return Err(ReverbError::Shape);
-        }
         let [left, right] = wet;
         let mut cursor = 0;
         while cursor < frames {
@@ -497,37 +496,10 @@ impl Reverb {
     }
 }
 
-impl DeckEffect for Reverb {
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        Self::parameters(self)
-    }
-
-    /// Silences `wet` when the planes disagree in length.
-    fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
-        let [left, right] = wet;
-        if Self::process(self, input, [&mut *left, &mut *right]).is_err() {
-            left.fill(0.0);
-            right.fill(0.0);
-        }
-    }
-
-    /// Keeps the current value when `change` lies outside the declared domains.
-    fn set(&mut self, change: FxParamChange) {
-        let _ = Self::set(self, change);
-    }
-
-    fn tail_exhausted(&self) -> bool {
-        Self::tail_exhausted(self)
-    }
-
-    /// Keeps the current tuning when `sample_rate` exceeds the prepared maximum.
-    fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
-        let _ = self.retune(sample_rate);
-    }
-}
+crate::deck_effect::impl_deck_effect!(Reverb);
 
 fn parameter_domains() -> Result<[FxParamDescriptor; 3], ReverbError> {
-    let domains = [
+    checked_domains([
         (
             f64::from(Decay::MIN)..=f64::from(Decay::MAX),
             FxParamUnit::Seconds,
@@ -543,12 +515,8 @@ fn parameter_domains() -> Result<[FxParamDescriptor; 3], ReverbError> {
             FxParamUnit::Ratio,
             FxParamMapping::Linear,
         ),
-    ]
-    .map(|(range, unit, mapping)| FxParamDescriptor::checked(range, unit, Some(mapping)));
-    let [Some(decay), Some(damping), Some(width)] = domains else {
-        return Err(ReverbError::ParameterDomain);
-    };
-    Ok([decay, damping, width])
+    ])
+    .ok_or(ReverbError::ParameterDomain)
 }
 
 fn damping_coefficient(damping: Damping) -> Option<f32> {

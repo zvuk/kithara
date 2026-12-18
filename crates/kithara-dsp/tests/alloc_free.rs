@@ -61,6 +61,7 @@ fn typed_layout_operations_reuse_preallocated_signal_storage() {
 const TWO: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
 const SIX: NonZeroUsize = NonZeroUsize::MIN.saturating_add(5);
 const TWELVE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(11);
+const CHANNELS_TO_TWELVE: [NonZeroUsize; 4] = [NonZeroUsize::MIN, TWO, SIX, TWELVE];
 const PLANE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(FRAMES + 7);
 const WINDOW: NonZeroUsize = NonZeroUsize::MIN.saturating_add(299);
 #[cfg(feature = "spectrum")]
@@ -111,7 +112,7 @@ fn layout_and_sanitize_never_allocate() {
 
 #[kithara::test(native)]
 fn channel_major_layout_never_allocates_at_any_channel_count() {
-    let counts = [NonZeroUsize::MIN, TWO, SIX, TWELVE];
+    let counts = CHANNELS_TO_TWELVE;
     let mut planes = counts.map(|channels| {
         let spec = AudioSpec::new(
             ChannelLayout::unspecified(u16::try_from(channels.get()).unwrap()),
@@ -394,7 +395,7 @@ fn downmix_never_allocates_at_any_channel_count() {
     let interleaved = vec![0.25_f32; TWELVE.get() * FRAMES];
     let mut mono = vec![0.0_f32; FRAMES];
     assert_no_alloc(|| {
-        for channels in [NonZeroUsize::MIN, TWO, SIX, TWELVE] {
+        for channels in CHANNELS_TO_TWELVE {
             assert_eq!(
                 kithara_dsp::downmix(&interleaved, channels, &mut mono),
                 FRAMES
