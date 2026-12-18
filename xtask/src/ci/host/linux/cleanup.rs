@@ -212,7 +212,7 @@ fn load_image_inventory(process: &Process) -> Result<ImageInventory> {
                 RawRepoTags::Missing => {
                     bail!("incomplete Docker image inventory: missing RepoTags for image {id}");
                 }
-                RawRepoTags::Present(tags) => normalized_repo_tags(tags),
+                RawRepoTags::Present(tags) => normalized_repo_tags(tags, &id)?,
             };
             let labels = entry
                 .config
@@ -377,12 +377,19 @@ fn required_metadata(value: Option<String>, what: &str) -> Result<String> {
     Ok(token.to_owned())
 }
 
-fn normalized_repo_tags(tags: Option<Vec<String>>) -> Vec<String> {
-    tags.into_iter()
-        .flatten()
-        .map(|tag| tag.trim().to_owned())
-        .filter(|tag| !tag.is_empty() && tag != "<none>:<none>")
-        .collect()
+fn normalized_repo_tags(tags: Option<Vec<String>>, id: &str) -> Result<Vec<String>> {
+    let mut normalized = Vec::new();
+    for tag in tags.into_iter().flatten() {
+        let trimmed = tag.trim();
+        ensure!(
+            !trimmed.is_empty(),
+            "incomplete Docker image inventory: blank RepoTags entry for image {id}"
+        );
+        if trimmed != "<none>:<none>" {
+            normalized.push(trimmed.to_owned());
+        }
+    }
+    Ok(normalized)
 }
 
 fn label_ownership(labels: &BTreeMap<String, String>, key: &str, value: &str) -> Ownership {
@@ -1316,6 +1323,15 @@ mod tests {
                         r#"[{"Id":"sha256:bad-tags","RepoTags":"not-an-array","Config":{"Labels":{"kithara.project":"kithara"}}}]"#,
                     ),
                 "malformed image inspect output",
+            ),
+            (
+                Recording::default()
+                    .with_reply(&["docker", "image", "ls"], "sha256:blank-tag\n")
+                    .with_reply(
+                        &["docker", "image", "inspect"],
+                        r#"[{"Id":"sha256:blank-tag","RepoTags":[""],"Config":{"Labels":{"kithara.project":"kithara"}}}]"#,
+                    ),
+                "blank RepoTags entry for image sha256:blank-tag",
             ),
             (
                 Recording::default()
