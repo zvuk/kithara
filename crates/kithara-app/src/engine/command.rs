@@ -34,10 +34,12 @@ pub(crate) enum Command {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum DeckCmd {
     TogglePlay,
+    Play,
     Pause,
     Next,
     Prev,
     SeekFraction(f64),
+    SeekSeconds(f64),
     SetEqGain {
         layout: EqMode,
         band: usize,

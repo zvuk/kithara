@@ -82,6 +82,12 @@ pub(crate) struct Boot {
     pub(super) ui_config: UiConfig,
     pub(super) commands: UnboundedSender<Envelope>,
     pub(super) config_path: String,
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
+    pub(super) ui_wake: crate::media_session::UiWake,
 }
 
 #[bon::bon]
@@ -100,14 +106,14 @@ impl Boot {
         settings: super::settings::Settings,
         config_path: Option<&Path>,
     ) -> Result<Self, FrontendError> {
+        let mut registered = vec![StartupSource::registered(tracks)];
         #[cfg(not(target_arch = "wasm32"))]
-        let (explorer, picker) =
-            super::library::Explorer::registered(std::env::home_dir(), runtime.clone());
-        let registered = vec![
-            StartupSource::registered(tracks),
-            #[cfg(not(target_arch = "wasm32"))]
-            explorer,
-        ];
+        let picker = {
+            let (explorer, picker) =
+                super::library::Explorer::registered(std::env::home_dir(), runtime.clone());
+            registered.push(explorer);
+            picker
+        };
         let registered: Vec<_> = registered.into_iter().chain(plugins).collect();
         let plugin_head = registered
             .iter()
@@ -139,6 +145,12 @@ impl Boot {
             ui_config: ui_config.clone(),
             config_path: config_path
                 .map_or_else(Default::default, |path| path.display().to_string()),
+            #[cfg(all(
+                not(target_arch = "wasm32"),
+                not(target_os = "ios"),
+                not(target_os = "android")
+            ))]
+            ui_wake: crate::media_session::UiWake::new(),
         })
     }
 }

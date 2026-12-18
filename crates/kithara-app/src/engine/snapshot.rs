@@ -43,6 +43,7 @@ pub struct EngineSnapshot {
     /// Durable offline entries and their currently projected status.
     pub offline: Vec<OfflinePinView>,
     pub(crate) applied_seq: u64,
+    pub(crate) remote_seq: u64,
 }
 
 impl EngineSnapshot {
@@ -67,6 +68,7 @@ impl EngineSnapshot {
             track_facts: Arc::new(BTreeMap::new()),
             offline: Vec::new(),
             applied_seq: 0,
+            remote_seq: 0,
         }
     }
 }
@@ -130,6 +132,8 @@ pub(crate) struct DeckSnapshot {
     pub(crate) duration: f64,
     pub(crate) position: f64,
     pub(crate) catalogue: Option<kithara_app_library::Playable>,
+    pub(crate) queue_rev: u64,
+    pub(crate) seek_seq: u64,
 }
 
 #[derive(Clone)]
@@ -169,6 +173,8 @@ impl DeckSnapshot {
         #[builder(default)] warp_controls_available: bool,
         state: &UiState,
         catalogue: Option<&kithara_app_library::Playable>,
+        #[builder(default)] queue_rev: u64,
+        #[builder(default)] seek_seq: u64,
     ) -> Self {
         Self {
             id,
@@ -190,6 +196,8 @@ impl DeckSnapshot {
             position: state.position,
             playing: state.playing,
             catalogue: catalogue.cloned(),
+            queue_rev,
+            seek_seq,
         }
     }
 }

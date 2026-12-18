@@ -34,6 +34,8 @@ pub struct DeckRecord {
     tempo: TempoPercent,
     synced: bool,
     pub(super) catalogue: Catalog,
+    queue_rev: u64,
+    seek_seq: u64,
 }
 
 impl DeckRecord {
@@ -65,7 +67,13 @@ impl DeckRecord {
     ) -> Result<(), CatalogError> {
         let queue = self.queue.control().clone();
         self.catalogue
-            .load_onto_resolved(&queue, track, resolved, config)
+            .load_onto_resolved(&queue, track, resolved, config)?;
+        self.bump_queue_rev();
+        Ok(())
+    }
+
+    pub(crate) fn bump_queue_rev(&mut self) {
+        self.queue_rev = self.queue_rev.wrapping_add(1);
     }
 
     /// Registers a new queue with the Host.
@@ -133,6 +141,8 @@ impl DeckRecord {
             tempo: TempoPercent::DEFAULT,
             synced: false,
             catalogue: Catalog::default(),
+            queue_rev: 0,
+            seek_seq: 0,
         })
     }
 
@@ -141,18 +151,35 @@ impl DeckRecord {
     }
 
     /// Seeks by the queue's own duration: the UI copy lags a tick behind.
-    pub(super) fn seek(&self, fraction: f64) {
-        let queue = self.queue();
-        let Some(duration) = queue.duration_seconds() else {
+    pub(super) fn seek(&mut self, fraction: f64) {
+        let Some(duration) = self.queue().duration_seconds() else {
             debug!(fraction, "seek dropped: the track has no duration yet");
             return;
         };
 
         let target = fraction.clamp(0.0, 1.0) * duration.max(0.0);
 
-        if let Err(e) = queue.seek(target) {
+        if let Err(e) = self.queue().seek(target) {
             error!("seek failed: {e:?}");
         }
+        self.seek_seq = self.seek_seq.wrapping_add(1);
+    }
+
+    /// Absolute seek in seconds. A known duration clamps the target; otherwise a
+    /// finite non-negative position is used.
+    pub(super) fn seek_seconds(&mut self, seconds: f64) {
+        let target = if let Some(duration) = self.queue().duration_seconds() {
+            seconds.clamp(0.0, duration.max(0.0))
+        } else if seconds.is_finite() && seconds >= 0.0 {
+            seconds
+        } else {
+            return;
+        };
+
+        if let Err(e) = self.queue().seek(target) {
+            error!("seek failed: {e:?}");
+        }
+        self.seek_seq = self.seek_seq.wrapping_add(1);
     }
 
     pub(super) fn set_eq_gain(&mut self, band: usize, gain: GainDb) {
@@ -249,6 +276,8 @@ impl DeckRecord {
                         .and_then(|index| state.tracks.get(index))
                         .and_then(|track| self.catalogue.get(track.id)),
                 )
+                .queue_rev(self.queue_rev)
+                .seek_seq(self.seek_seq)
                 .build()
         })
     }
