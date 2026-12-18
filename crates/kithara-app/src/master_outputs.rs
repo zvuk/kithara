@@ -3,12 +3,12 @@ use std::mem;
 use kithara::{
     host::Tap,
     output::{LiveOutput, OutputGroup},
-    play::PlayError,
+    play::{PlayError, SessionError},
     signal::AudioSpec,
 };
 use ringbuf::{
     HeapCons, HeapProd, HeapRb,
-    traits::{Consumer, Producer, Split},
+    traits::{Consumer, Observer, Producer, Split},
 };
 
 use crate::pools::AppHost;
@@ -32,7 +32,10 @@ pub(crate) struct MasterOutputs {
 
 impl MasterOutputs {
     fn drain_commands(&mut self) {
-        while let Some((slot, mut next)) = self.commands.try_pop() {
+        while self.retired.vacant_len() > 0 {
+            let Some((slot, mut next)) = self.commands.try_pop() else {
+                break;
+            };
             if let (Some(out), Some(spec)) = (next.as_mut(), self.last_spec) {
                 out.reconfigure(spec);
             }
@@ -47,26 +50,30 @@ impl LiveOutput for MasterOutputs {
     fn reconfigure(&mut self, spec: AudioSpec) {
         self.last_spec = Some(spec);
         self.drain_commands();
-        for out in self.slots.iter_mut().flatten() {
-            out.reconfigure(spec);
+        for o in self.slots.iter_mut().flatten() {
+            o.reconfigure(spec);
         }
     }
 
     fn write_stereo(&mut self, frames: usize, left: &[f32], right: &[f32]) {
         self.drain_commands();
-        for out in self.slots.iter_mut().flatten() {
-            out.write_stereo(frames, left, right);
+        for o in self.slots.iter_mut().flatten() {
+            o.write_stereo(frames, left, right);
         }
     }
 }
 
 pub(crate) struct MasterOutputsHandle {
     channel: Option<(HeapProd<SlotCmd>, HeapCons<Box<dyn LiveOutput>>)>,
+    pending_clears: [bool; 2],
 }
 
 impl MasterOutputsHandle {
     pub(crate) fn new() -> Self {
-        Self { channel: None }
+        Self {
+            channel: None,
+            pending_clears: [false; 2],
+        }
     }
 
     pub(crate) fn set_slot(
@@ -76,15 +83,17 @@ impl MasterOutputsHandle {
         output: Option<Box<dyn LiveOutput>>,
     ) -> Result<(), PlayError> {
         if output.is_some() && self.channel.is_none() {
-            let (outputs, tx, rx) = open_pair();
+            let (out, tx, rx) = open_pair();
             let mut group = OutputGroup::new();
-            group.push(outputs);
+            group.push(out);
             host.attach_outputs(Tap::Master, group)?;
             self.channel = Some((tx, rx));
         }
         self.drain_retired();
         if let Some((tx, _)) = self.channel.as_mut() {
-            let _ = tx.try_push((slot, output));
+            tx.try_push((slot, output))
+                .map_err(|_| PlayError::Session(SessionError::TapActive))?;
+            self.pending_clears[slot as usize] = false;
         }
         Ok(())
     }
@@ -92,13 +101,19 @@ impl MasterOutputsHandle {
     pub(crate) fn clear_slot(&mut self, slot: MasterSlot) {
         self.drain_retired();
         if let Some((tx, _)) = self.channel.as_mut() {
-            let _ = tx.try_push((slot, None));
+            self.pending_clears[slot as usize] = tx.try_push((slot, None)).is_err();
         }
     }
 
     pub(crate) fn drain_retired(&mut self) {
-        if let Some((_, rx)) = self.channel.as_mut() {
-            while rx.try_pop().is_some() {}
+        let Some((tx, rx)) = self.channel.as_mut() else {
+            return;
+        };
+        while rx.try_pop().is_some() {}
+        for slot in [MasterSlot::Recording, MasterSlot::Broadcast] {
+            if self.pending_clears[slot as usize] && tx.try_push((slot, None)).is_ok() {
+                self.pending_clears[slot as usize] = false;
+            }
         }
     }
 
@@ -107,7 +122,7 @@ impl MasterOutputsHandle {
         self.clear_slot(MasterSlot::Broadcast);
         let _ = host.detach_outputs(Tap::Master);
         self.drain_retired();
-        self.channel = None;
+        (self.channel, self.pending_clears) = (None, [false; 2]);
     }
 }
 
@@ -116,15 +131,17 @@ fn open_pair() -> (
     HeapProd<SlotCmd>,
     HeapCons<Box<dyn LiveOutput>>,
 ) {
-    let (cmd_tx, cmd_rx) = HeapRb::new(RING_CAP).split();
-    let (ret_tx, ret_rx) = HeapRb::new(RING_CAP).split();
-    let outputs = MasterOutputs {
-        slots: [None, None],
-        last_spec: None,
-        commands: cmd_rx,
-        retired: ret_tx,
-    };
-    (outputs, cmd_tx, ret_rx)
+    let ((ct, cr), (rt, rr)) = (HeapRb::new(RING_CAP).split(), HeapRb::new(RING_CAP).split());
+    (
+        MasterOutputs {
+            slots: [None, None],
+            last_spec: None,
+            commands: cr,
+            retired: rt,
+        },
+        ct,
+        rr,
+    )
 }
 
 #[cfg(test)]
@@ -140,64 +157,55 @@ mod tests {
     use super::*;
 
     struct Probe(Arc<AtomicUsize>, Arc<AtomicBool>);
-
     impl LiveOutput for Probe {
-        fn reconfigure(&mut self, _spec: AudioSpec) {}
-        fn write_stereo(&mut self, _frames: usize, _left: &[f32], _right: &[f32]) {
+        fn reconfigure(&mut self, _: AudioSpec) {}
+        fn write_stereo(&mut self, _: usize, _: &[f32], _: &[f32]) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
     }
-
     impl Drop for Probe {
         fn drop(&mut self) {
             self.1.store(true, Ordering::Release);
         }
     }
 
-    fn probe() -> (Box<dyn LiveOutput>, Arc<AtomicUsize>, Arc<AtomicBool>) {
-        let (b, d) = (
-            Arc::new(AtomicUsize::new(0)),
-            Arc::new(AtomicBool::new(false)),
-        );
-        (Box::new(Probe(Arc::clone(&b), Arc::clone(&d))), b, d)
-    }
-
-    fn check(keep: MasterSlot, other: MasterSlot) {
-        let (mut outputs, mut tx, mut rx) = open_pair();
-        outputs.reconfigure(AudioSpec::new(
-            ChannelLayout::Stereo,
-            NonZeroU32::new(48_000).expect("rate"),
-        ));
-        let (kept, kb, _) = probe();
-        let _ = tx.try_push((keep, Some(kept)));
-        for _ in 0..3 {
-            outputs.write_stereo(2, &[0.1, 0.2], &[-0.1, -0.2]);
-        }
-        let (peer, pb, pd) = probe();
-        let _ = tx.try_push((other, Some(peer)));
-        for _ in 0..4 {
-            outputs.write_stereo(2, &[0.1, 0.2], &[-0.1, -0.2]);
-        }
-        assert_eq!(
-            (kb.load(Ordering::Relaxed), pb.load(Ordering::Relaxed)),
-            (7, 4)
-        );
-        let _ = tx.try_push((other, None));
-        for _ in 0..5 {
-            outputs.write_stereo(2, &[0.1, 0.2], &[-0.1, -0.2]);
-        }
-        assert_eq!(
-            (kb.load(Ordering::Relaxed), pb.load(Ordering::Relaxed)),
-            (12, 4)
-        );
-        assert!(!pd.load(Ordering::Acquire));
-        drop(rx.try_pop().expect("retired off-RT"));
-        assert!(pd.load(Ordering::Acquire) && rx.try_pop().is_none());
-    }
-
     #[kithara::test(native)]
     fn recording_and_broadcast_slots_coexist_without_drops_or_rt_drops() {
-        check(MasterSlot::Recording, MasterSlot::Broadcast);
-        check(MasterSlot::Broadcast, MasterSlot::Recording);
+        let spec = AudioSpec::new(
+            ChannelLayout::Stereo,
+            NonZeroU32::new(48_000).expect("rate"),
+        );
+        for (keep, other) in [
+            (MasterSlot::Recording, MasterSlot::Broadcast),
+            (MasterSlot::Broadcast, MasterSlot::Recording),
+        ] {
+            let (mut out, mut tx, mut rx) = open_pair();
+            out.reconfigure(spec);
+            let (kb, pb, pd) = (
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            let kept: Box<dyn LiveOutput> =
+                Box::new(Probe(Arc::clone(&kb), Arc::new(AtomicBool::new(false))));
+            let peer: Box<dyn LiveOutput> = Box::new(Probe(Arc::clone(&pb), Arc::clone(&pd)));
+            for (cmd, n) in [
+                ((keep, Some(kept)), 3),
+                ((other, Some(peer)), 4),
+                ((other, None), 5),
+            ] {
+                assert!(tx.try_push(cmd).is_ok());
+                for _ in 0..n {
+                    out.write_stereo(2, &[0.1, 0.2], &[-0.1, -0.2]);
+                }
+            }
+            assert_eq!(
+                (kb.load(Ordering::Relaxed), pb.load(Ordering::Relaxed)),
+                (12, 4)
+            );
+            assert!(!pd.load(Ordering::Acquire));
+            drop(rx.try_pop().expect("retired off-RT"));
+            assert!(pd.load(Ordering::Acquire) && rx.try_pop().is_none());
+        }
     }
 }

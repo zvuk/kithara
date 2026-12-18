@@ -1,6 +1,6 @@
 use super::{
     BroadcastBindMode,
-    state::{BroadcastResult, BroadcastTelemetry, Packager},
+    state::{BroadcastResult, Packager},
 };
 use crate::{config::AppBroadcastConfig, master_outputs::MasterOutputsHandle, pools::AppHost};
 
@@ -35,10 +35,6 @@ impl Packager for Backend {
 
     fn stop(live: Stream) {
         match live {}
-    }
-
-    fn telemetry(live: &Stream) -> BroadcastTelemetry {
-        match *live {}
     }
 
     fn url(live: &Stream) -> &str {

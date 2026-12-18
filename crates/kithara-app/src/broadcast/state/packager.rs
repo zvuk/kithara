@@ -41,7 +41,9 @@ pub(crate) trait Packager: 'static {
     /// Drains the stream and shuts it down. Blocking.
     fn stop(live: Self::Live);
 
-    fn telemetry(live: &Self::Live) -> BroadcastTelemetry;
+    fn telemetry(_live: &Self::Live) -> BroadcastTelemetry {
+        BroadcastTelemetry::default()
+    }
 
     fn url(live: &Self::Live) -> &str;
 }
@@ -175,25 +177,39 @@ mod tests {
     }
 
     #[kithara::test]
-    fn bind_mode_defaults_to_loopback_and_records_lan_and_errors() {
-        let mut bar = broadcaster::<Ready>();
+    fn bind_mode_defaults_to_loopback_and_rebinds_on_mode_change() {
+        let (mut bar, host, mut master) = (broadcaster::<Ready>(), host(), master());
         assert_eq!(bar.bind_mode(), BroadcastBindMode::Loopback);
         assert_eq!(
-            BroadcastBindMode::Loopback.socket_addr(),
-            SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
+            (
+                BroadcastBindMode::Loopback.socket_addr(),
+                BroadcastBindMode::Lan.socket_addr()
+            ),
+            (
+                SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
+            )
         );
-        bar.set_bind_mode(BroadcastBindMode::Lan);
+        assert!(
+            bar.set_bind_mode(&mut master, BroadcastBindMode::Lan)
+                .is_none()
+        );
         assert_eq!(bar.bind_mode(), BroadcastBindMode::Lan);
-        assert_eq!(
-            BroadcastBindMode::Lan.socket_addr(),
-            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
-        );
+        bar.toggle(&mut master);
+        bar.poll(&host, &mut master);
+        let stop = bar
+            .set_bind_mode(&mut master, BroadcastBindMode::Loopback)
+            .expect("rebind");
+        Ready::stop(stop.0);
+        bar.complete_stop();
+        assert!(matches!(bar.phase, Phase::Requested));
 
         let mut absent = broadcaster::<Absent>();
-        let (host, mut master) = (host(), master());
         absent.toggle(&mut master);
         absent.poll(&host, &mut master);
-        assert!(matches!(absent.phase, Phase::Off));
-        assert_eq!(absent.last_error(), Some("no packager in this build"));
+        assert!(
+            matches!(absent.phase, Phase::Off)
+                && absent.last_error() == Some("no packager in this build")
+        );
     }
 }

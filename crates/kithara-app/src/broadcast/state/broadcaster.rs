@@ -13,6 +13,7 @@ pub(crate) struct Broadcaster<P: Packager> {
     bind_mode: BroadcastBindMode,
     config: P::Config,
     last_error: Option<String>,
+    restart_after_stop: bool,
 }
 
 pub(super) enum Phase<P: Packager> {
@@ -32,6 +33,7 @@ impl<P: Packager> Broadcaster<P> {
             config,
             last_error: None,
             phase: Phase::Off,
+            restart_after_stop: false,
         }
     }
 
@@ -41,7 +43,11 @@ impl<P: Packager> Broadcaster<P> {
 
     pub(crate) fn complete_stop(&mut self) {
         if matches!(self.phase, Phase::Stopping) {
-            self.phase = Phase::Off;
+            self.phase = if mem::take(&mut self.restart_after_stop) {
+                Phase::Requested
+            } else {
+                Phase::Off
+            };
         }
     }
 
@@ -64,14 +70,13 @@ impl<P: Packager> Broadcaster<P> {
 
     pub(crate) fn poll(&mut self, host: &AppHost, master: &mut MasterOutputsHandle) {
         if let Phase::Running { live } = &self.phase {
+            self.last_error = P::telemetry(live).last_error;
             if !P::is_live(live) {
                 if let Err(error) = P::release(master) {
                     tracing::error!(%error, "failed to release stopped broadcast output group");
                 }
                 self.phase = Phase::Off;
-                return;
             }
-            self.last_error = P::telemetry(live).last_error;
             return;
         }
         if !matches!(self.phase, Phase::Requested) {
@@ -100,14 +105,32 @@ impl<P: Packager> Broadcaster<P> {
         }
     }
 
-    pub(crate) fn set_bind_mode(&mut self, mode: BroadcastBindMode) {
+    pub(crate) fn set_bind_mode(
+        &mut self,
+        master: &mut MasterOutputsHandle,
+        mode: BroadcastBindMode,
+    ) -> Option<BroadcastStop<P>> {
+        if self.bind_mode == mode {
+            return None;
+        }
         self.bind_mode = mode;
+        match mem::replace(&mut self.phase, Phase::Off) {
+            Phase::Running { live } => {
+                self.restart_after_stop = true;
+                Some(self.stop(master, live))
+            }
+            other => {
+                self.phase = other;
+                None
+            }
+        }
     }
 
     pub(crate) fn shut_down(
         &mut self,
         master: &mut MasterOutputsHandle,
     ) -> Option<BroadcastStop<P>> {
+        self.restart_after_stop = false;
         match mem::replace(&mut self.phase, Phase::Off) {
             Phase::Off | Phase::Requested => None,
             Phase::Running { live } => Some(self.stop(master, live)),
@@ -137,6 +160,7 @@ impl<P: Packager> Broadcaster<P> {
     }
 
     pub(crate) fn toggle(&mut self, master: &mut MasterOutputsHandle) -> Option<BroadcastStop<P>> {
+        self.restart_after_stop = false;
         match mem::replace(&mut self.phase, Phase::Off) {
             Phase::Off => {
                 self.last_error = None;

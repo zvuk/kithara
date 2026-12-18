@@ -1,6 +1,36 @@
 use std::path::PathBuf;
+#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, ErrorKind, Seek, SeekFrom, Write},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
 
+#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
+use kithara::platform::{
+    thread,
+    time::{Duration, WallInstant},
+    tokio::task,
+};
 pub use kithara_record::assets::{AssetPartSink, AssetPartSinkError};
+#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
+use kithara_record::{
+    LiveRecorder, LiveRecordingConfig, LiveRecordingHandle, PartSinkFactory, RecordingConfig,
+    RecordingSink,
+};
+
+#[cfg(feature = "gui")]
+use crate::{
+    master_outputs::{MasterOutputsHandle, MasterSlot},
+    pools::{AppHost, Pools},
+};
+
+#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
+static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordingPhase {
@@ -39,418 +69,315 @@ pub fn format_elapsed(frames: u64, sample_rate: u32) -> String {
 }
 
 #[cfg(feature = "gui")]
-mod controller {
-    use std::path::PathBuf;
-    #[cfg(not(target_arch = "wasm32"))]
-    use std::{
-        fs::{self, File, OpenOptions},
-        io::{self, Seek, SeekFrom, Write},
-        sync::mpsc::{self, Receiver, Sender},
-        time::{SystemTime, UNIX_EPOCH},
-    };
+pub(crate) struct RecordingStopOutcome {
+    pub(crate) committed_files: Vec<PathBuf>,
+    pub(crate) error: Option<String>,
+}
 
-    #[cfg(not(target_arch = "wasm32"))]
-    use kithara::platform::{
-        thread,
-        time::{Duration, WallInstant},
-        tokio::task,
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    use kithara_record::{
-        LiveRecorder, LiveRecordingConfig, LiveRecordingHandle, PartSinkFactory, RecordingConfig,
-        RecordingSink,
-    };
+#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
+pub(crate) struct FilePartSink(Option<File>, PathBuf, PathBuf, Sender<PathBuf>);
 
-    use super::{RecordingPhase, format_elapsed};
-    use crate::{
-        master_outputs::{MasterOutputsHandle, MasterSlot},
-        pools::AppHost,
-    };
+#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
+impl RecordingSink for FilePartSink {
+    type Error = io::Error;
+    type Output = PathBuf;
 
-    const DEFAULT_SAMPLE_RATE: u32 = 48_000;
-
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    enum Phase {
-        Idle,
-        Recording,
-        Stopping,
+    fn abort(&mut self) {
+        self.0.take();
+        let _ = fs::remove_file(&self.1);
     }
 
-    pub(crate) struct RecordingStopOutcome {
-        pub(crate) committed_files: Vec<PathBuf>,
-        pub(crate) error: Option<String>,
+    fn commit(&mut self, final_len: u64) -> Result<Self::Output, Self::Error> {
+        let mut f = self.0.take().ok_or_else(|| io::Error::other("closed"))?;
+        f.set_len(final_len)?;
+        f.flush()?;
+        drop(f);
+        match fs::hard_link(&self.1, &self.2) {
+            Ok(()) => drop(fs::remove_file(&self.1)),
+            Err(e) if e.kind() == ErrorKind::Unsupported && !self.2.exists() => {
+                fs::rename(&self.1, &self.2)?;
+            }
+            Err(e) if e.kind() == ErrorKind::Unsupported => {
+                return Err(io::Error::new(ErrorKind::AlreadyExists, "exists"));
+            }
+            Err(e) => return Err(e),
+        }
+        let _ = self.3.send(self.2.clone());
+        Ok(self.2.clone())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) struct FilePartSink {
-        file: Option<File>,
-        tmp_path: PathBuf,
-        final_path: PathBuf,
-        committed_tx: Sender<PathBuf>,
+    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Self::Error> {
+        let f = self.0.as_mut().ok_or_else(|| io::Error::other("closed"))?;
+        f.seek(SeekFrom::Start(offset))?;
+        f.write_all(bytes)
     }
+}
 
-    #[cfg(not(target_arch = "wasm32"))]
-    impl RecordingSink for FilePartSink {
-        type Error = io::Error;
-        type Output = PathBuf;
-
-        fn abort(&mut self) {
-            self.file.take();
-            let _ = fs::remove_file(&self.tmp_path);
-        }
-
-        fn commit(&mut self, final_len: u64) -> Result<Self::Output, Self::Error> {
-            let mut file = self.file.take().ok_or_else(|| io::Error::other("closed"))?;
-            file.set_len(final_len)?;
-            file.flush()?;
-            drop(file);
-            fs::rename(&self.tmp_path, &self.final_path)?;
-            let _ = self.committed_tx.send(self.final_path.clone());
-            Ok(self.final_path.clone())
-        }
-
-        fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Self::Error> {
-            let file = self
-                .file
-                .as_mut()
-                .ok_or_else(|| io::Error::other("closed"))?;
-            file.seek(SeekFrom::Start(offset))?;
-            file.write_all(bytes)
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    impl Drop for FilePartSink {
-        fn drop(&mut self) {
-            if self.file.is_some() {
-                self.abort();
-            }
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) struct FilePartSinkFactory {
-        dir: PathBuf,
-        prefix: String,
-        unix_secs: u64,
-        committed_tx: Sender<PathBuf>,
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    impl FilePartSinkFactory {
-        pub(crate) fn new(dir: PathBuf, prefix: String, committed_tx: Sender<PathBuf>) -> Self {
-            let unix_secs = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
-            Self {
-                dir,
-                prefix,
-                unix_secs,
-                committed_tx,
-            }
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    impl PartSinkFactory for FilePartSinkFactory {
-        type Sink = FilePartSink;
-
-        fn open(&mut self, part: u64) -> Result<Self::Sink, io::Error> {
-            fs::create_dir_all(&self.dir)?;
-            let stem = format!("{}_{}", self.prefix, self.unix_secs);
-            let final_path = if part <= 1 {
-                self.dir.join(format!("{stem}.wav"))
-            } else {
-                self.dir.join(format!("{stem}-part{part:03}.wav"))
-            };
-            let mut tmp = final_path.as_os_str().to_os_string();
-            tmp.push(".tmp");
-            let tmp_path = PathBuf::from(tmp);
-            let file = OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .open(&tmp_path)?;
-            Ok(FilePartSink {
-                file: Some(file),
-                tmp_path,
-                final_path,
-                committed_tx: self.committed_tx.clone(),
-            })
-        }
-    }
-
-    pub(crate) struct RecordingStop {
-        #[cfg(not(target_arch = "wasm32"))]
-        handle: LiveRecordingHandle,
-        #[cfg(not(target_arch = "wasm32"))]
-        committed_rx: Receiver<PathBuf>,
-    }
-
-    impl RecordingStop {
-        pub(crate) fn drain(self) -> RecordingStopOutcome {
-            #[cfg(target_arch = "wasm32")]
-            {
-                RecordingStopOutcome {
-                    committed_files: Vec::new(),
-                    error: Some("live recording is unavailable on wasm".to_string()),
-                }
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let deadline = WallInstant::now() + Duration::from_secs(5);
-                let mut error = None;
-                loop {
-                    if let Some(result) = self.handle.finish() {
-                        error = result.err().map(|failure| failure.to_string());
-                        break;
-                    }
-                    if WallInstant::now() >= deadline {
-                        error = Some("live recording did not finish".to_string());
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(5));
-                }
-                RecordingStopOutcome {
-                    committed_files: self.committed_rx.try_iter().collect(),
-                    error,
-                }
-            }
-        }
-
-        pub(crate) async fn run(self) -> RecordingStopOutcome {
-            #[cfg(target_arch = "wasm32")]
-            {
-                self.drain()
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                match task::spawn_blocking(move || self.drain()).await {
-                    Ok(outcome) => outcome,
-                    Err(error) => RecordingStopOutcome {
-                        committed_files: Vec::new(),
-                        error: Some(error.to_string()),
-                    },
-                }
-            }
-        }
-    }
-
-    pub(crate) struct RecordingController {
-        dir: PathBuf,
-        pre_gain: f32,
-        last_error: Option<String>,
-        committed_files: Vec<PathBuf>,
-        phase: Phase,
-        #[cfg(not(target_arch = "wasm32"))]
-        pools: crate::pools::Pools,
-        #[cfg(not(target_arch = "wasm32"))]
-        worker: kithara::worker::Worker,
-        #[cfg(not(target_arch = "wasm32"))]
-        handle: Option<LiveRecordingHandle>,
-        #[cfg(not(target_arch = "wasm32"))]
-        committed_rx: Option<Receiver<PathBuf>>,
-    }
-
-    impl RecordingController {
-        pub(crate) fn new(
-            dir: PathBuf,
-            pools: crate::pools::Pools,
-            worker: kithara::worker::Worker,
-        ) -> Self {
-            #[cfg(target_arch = "wasm32")]
-            let _ = (pools, worker);
-            Self {
-                dir,
-                pre_gain: 1.0,
-                last_error: None,
-                committed_files: Vec::new(),
-                phase: Phase::Idle,
-                #[cfg(not(target_arch = "wasm32"))]
-                pools,
-                #[cfg(not(target_arch = "wasm32"))]
-                worker,
-                #[cfg(not(target_arch = "wasm32"))]
-                handle: None,
-                #[cfg(not(target_arch = "wasm32"))]
-                committed_rx: None,
-            }
-        }
-
-        pub(crate) fn default_dir() -> PathBuf {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                dirs_next::audio_dir()
-                    .or_else(dirs_next::data_local_dir)
-                    .unwrap_or_else(std::env::temp_dir)
-                    .join("kithara-recordings")
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                PathBuf::from("recordings")
-            }
-        }
-
-        pub(crate) fn start(&mut self, host: &AppHost, master: &mut MasterOutputsHandle) -> bool {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let _ = (host, master, &self.dir);
-                self.last_error = Some("live recording is unavailable on wasm".to_string());
-                false
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                if self.phase != Phase::Idle {
-                    return false;
-                }
-                let sample_rate = host
-                    .output_sample_rate()
-                    .measured
-                    .filter(|rate| *rate > 0)
-                    .unwrap_or(DEFAULT_SAMPLE_RATE);
-                let (committed_tx, committed_rx) = mpsc::channel();
-                let factory =
-                    FilePartSinkFactory::new(self.dir.clone(), "kithara".to_string(), committed_tx);
-                let mut encode = RecordingConfig::builder().build().encode().clone();
-                encode.sample_rate = sample_rate;
-                let config =
-                    LiveRecordingConfig::builder(self.worker.clone(), self.pools.clone(), factory)
-                        .recording(RecordingConfig::builder().encode(encode).build())
-                        .build();
-                let (output, handle) = match LiveRecorder::start(config) {
-                    Ok(started) => started,
-                    Err(error) => {
-                        self.last_error = Some(error.to_string());
-                        return false;
-                    }
-                };
-                handle.set_pre_gain(self.pre_gain);
-                if let Err(error) =
-                    master.set_slot(host, MasterSlot::Recording, Some(Box::new(output)))
-                {
-                    let _ = handle.finish();
-                    self.last_error = Some(error.to_string());
-                    return false;
-                }
-                self.handle = Some(handle);
-                self.committed_rx = Some(committed_rx);
-                self.last_error = None;
-                self.phase = Phase::Recording;
-                true
-            }
-        }
-
-        pub(crate) fn stop(&mut self, master: &mut MasterOutputsHandle) -> Option<RecordingStop> {
-            #[cfg(target_arch = "wasm32")]
-            {
-                master.clear_slot(MasterSlot::Recording);
-                None
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                if self.phase != Phase::Recording {
-                    return None;
-                }
-                master.clear_slot(MasterSlot::Recording);
-                master.drain_retired();
-                let handle = self.handle.take()?;
-                let committed_rx = self.committed_rx.take()?;
-                self.phase = Phase::Stopping;
-                Some(RecordingStop {
-                    handle,
-                    committed_rx,
-                })
-            }
-        }
-
-        pub(crate) fn cut(&mut self) {
-            #[cfg(not(target_arch = "wasm32"))]
-            if self.phase == Phase::Recording
-                && let Some(handle) = self.handle.as_ref()
-            {
-                handle.cut();
-            }
-        }
-
-        pub(crate) fn set_pre_gain(&mut self, linear: f32) {
-            if linear.is_finite() {
-                self.pre_gain = linear.max(0.0);
-                #[cfg(not(target_arch = "wasm32"))]
-                if self.phase == Phase::Recording
-                    && let Some(handle) = self.handle.as_ref()
-                {
-                    handle.set_pre_gain(self.pre_gain);
-                }
-            }
-        }
-
-        pub(crate) fn clear_clip(&mut self) {
-            #[cfg(not(target_arch = "wasm32"))]
-            if self.phase == Phase::Recording
-                && let Some(handle) = self.handle.as_ref()
-            {
-                handle.clear_clip();
-            }
-        }
-
-        pub(crate) fn poll(&mut self) {
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(committed_rx) = self.committed_rx.as_ref() {
-                self.committed_files.extend(committed_rx.try_iter());
-            }
-        }
-
-        pub(crate) fn complete_stop(&mut self, outcome: RecordingStopOutcome) {
-            for path in outcome.committed_files {
-                if !self.committed_files.contains(&path) {
-                    self.committed_files.push(path);
-                }
-            }
-            if outcome.error.is_some() {
-                self.last_error = outcome.error;
-            }
-            if self.phase == Phase::Stopping {
-                self.phase = Phase::Idle;
-            }
-        }
-
-        pub(crate) fn shut_down(
-            &mut self,
-            master: &mut MasterOutputsHandle,
-        ) -> Option<RecordingStop> {
-            self.stop(master)
-        }
-
-        pub(crate) fn is_active(&self) -> bool {
-            matches!(self.phase, Phase::Recording | Phase::Stopping)
-        }
-
-        pub(crate) fn snapshot(&self) -> RecordingPhase {
-            let mut phase = RecordingPhase {
-                is_recording: self.phase == Phase::Recording,
-                pre_gain: self.pre_gain,
-                last_error: self.last_error.clone(),
-                committed_files: self.committed_files.clone(),
-                ..RecordingPhase::default()
-            };
-            #[cfg(not(target_arch = "wasm32"))]
-            if self.phase == Phase::Recording
-                && let Some(handle) = self.handle.as_ref()
-            {
-                let status = handle.status();
-                phase.elapsed = format_elapsed(status.frames, status.sample_rate);
-                phase.bytes_written = status.bytes_written;
-                phase.parts = status.parts;
-                phase.clipped = status.clipped;
-                phase.is_recording = status.is_recording;
-            }
-            phase
+#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
+impl Drop for FilePartSink {
+    fn drop(&mut self) {
+        if self.0.is_some() {
+            self.abort();
         }
     }
 }
 
+#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
+pub(crate) struct FilePartSinkFactory(PathBuf, String, Sender<PathBuf>);
+
+#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
+impl FilePartSinkFactory {
+    pub(crate) fn new(dir: PathBuf, prefix: &str, tx: Sender<PathBuf>) -> Self {
+        let ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let seq = SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
+        Self(dir, format!("{prefix}_{ms}_{seq}"), tx)
+    }
+}
+
+#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
+impl PartSinkFactory for FilePartSinkFactory {
+    type Sink = FilePartSink;
+
+    fn open(&mut self, part: u64) -> Result<Self::Sink, io::Error> {
+        fs::create_dir_all(&self.0)?;
+        let dst = self.0.join(if part <= 1 {
+            format!("{}.wav", self.1)
+        } else {
+            format!("{}-part{part:03}.wav", self.1)
+        });
+        let mut tmp = dst.as_os_str().to_os_string();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        let file = OpenOptions::new().create_new(true).write(true).open(&tmp)?;
+        Ok(FilePartSink(Some(file), tmp, dst, self.2.clone()))
+    }
+}
+
+#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
+pub(crate) struct RecordingStop(LiveRecordingHandle, Receiver<PathBuf>);
+#[cfg(all(feature = "gui", target_arch = "wasm32"))]
+pub(crate) enum RecordingStop {}
+
 #[cfg(feature = "gui")]
-pub(crate) use controller::{RecordingController, RecordingStopOutcome};
+impl RecordingStop {
+    pub(crate) fn drain(self) -> RecordingStopOutcome {
+        #[cfg(target_arch = "wasm32")]
+        match self {}
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let deadline = WallInstant::now() + Duration::from_secs(5);
+            let error = loop {
+                if let Some(res) = self.0.finish() {
+                    break res.err().map(|e| e.to_string());
+                }
+                if WallInstant::now() >= deadline {
+                    break Some("live recording did not finish".into());
+                }
+                thread::sleep(Duration::from_millis(5));
+            };
+            RecordingStopOutcome {
+                committed_files: self.1.try_iter().collect(),
+                error,
+            }
+        }
+    }
+
+    pub(crate) async fn run(self) -> RecordingStopOutcome {
+        #[cfg(target_arch = "wasm32")]
+        match self {}
+        #[cfg(not(target_arch = "wasm32"))]
+        task::spawn_blocking(move || self.drain())
+            .await
+            .unwrap_or_else(|e| RecordingStopOutcome {
+                committed_files: Vec::new(),
+                error: Some(e.to_string()),
+            })
+    }
+}
+
+#[cfg(feature = "gui")]
+enum State {
+    Idle,
+    #[cfg(not(target_arch = "wasm32"))]
+    Recording(LiveRecordingHandle, Receiver<PathBuf>),
+    Stopping,
+}
+
+#[cfg(feature = "gui")]
+pub(crate) struct RecordingController {
+    dir: PathBuf,
+    pools: Pools,
+    worker: kithara::worker::Worker,
+    pre_gain: f32,
+    last_error: Option<String>,
+    committed_files: Vec<PathBuf>,
+    state: State,
+}
+
+#[cfg(feature = "gui")]
+impl RecordingController {
+    pub(crate) fn new(dir: PathBuf, pools: Pools, worker: kithara::worker::Worker) -> Self {
+        Self {
+            dir,
+            pools,
+            worker,
+            pre_gain: 1.0,
+            last_error: None,
+            committed_files: Vec::new(),
+            state: State::Idle,
+        }
+    }
+
+    pub(crate) fn default_dir() -> PathBuf {
+        #[cfg(target_arch = "wasm32")]
+        return PathBuf::from("recordings");
+        #[cfg(not(target_arch = "wasm32"))]
+        dirs_next::audio_dir()
+            .or_else(dirs_next::data_local_dir)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("kithara-recordings")
+    }
+
+    pub(crate) fn start(&mut self, host: &AppHost, master: &mut MasterOutputsHandle) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (host, master, &self.dir, &self.pools, &self.worker);
+            self.last_error = Some("live recording is unavailable on wasm".into());
+            return false;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !matches!(self.state, State::Idle) {
+                return false;
+            }
+            let (tx, rx) = mpsc::channel();
+            let mut enc = RecordingConfig::builder().build().encode().clone();
+            enc.sample_rate = host
+                .output_sample_rate()
+                .measured
+                .filter(|&r| r > 0)
+                .unwrap_or(48_000);
+            let f = FilePartSinkFactory::new(self.dir.clone(), "kithara", tx);
+            let cfg = LiveRecordingConfig::builder(self.worker.clone(), self.pools.clone(), f)
+                .recording(RecordingConfig::builder().encode(enc).build())
+                .build();
+            let (out, h) = match LiveRecorder::start(cfg) {
+                Ok(p) => p,
+                Err(e) => {
+                    self.last_error = Some(e.to_string());
+                    return false;
+                }
+            };
+            h.set_pre_gain(self.pre_gain);
+            if let Err(e) = master.set_slot(host, MasterSlot::Recording, Some(Box::new(out))) {
+                let _ = h.finish();
+                self.last_error = Some(e.to_string());
+                return false;
+            }
+            (self.last_error, self.state) = (None, State::Recording(h, rx));
+            true
+        }
+    }
+
+    pub(crate) fn stop(&mut self, master: &mut MasterOutputsHandle) -> Option<RecordingStop> {
+        match std::mem::replace(&mut self.state, State::Idle) {
+            #[cfg(not(target_arch = "wasm32"))]
+            State::Recording(h, rx) => {
+                self.state = State::Stopping;
+                master.clear_slot(MasterSlot::Recording);
+                master.drain_retired();
+                Some(RecordingStop(h, rx))
+            }
+            other => {
+                #[cfg(target_arch = "wasm32")]
+                master.clear_slot(MasterSlot::Recording);
+                self.state = other;
+                None
+            }
+        }
+    }
+
+    pub(crate) fn cut(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let State::Recording(h, _) = &self.state {
+            h.cut();
+        }
+    }
+
+    pub(crate) fn clear_clip(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let State::Recording(h, _) = &self.state {
+            h.clear_clip();
+        }
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        !matches!(self.state, State::Idle)
+    }
+
+    pub(crate) fn set_pre_gain(&mut self, linear: f32) {
+        if linear.is_finite() {
+            self.pre_gain = linear.max(0.0);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let State::Recording(h, _) = &self.state {
+                h.set_pre_gain(self.pre_gain);
+            }
+        }
+    }
+
+    pub(crate) fn poll(&mut self, master: &mut MasterOutputsHandle) {
+        #[cfg(target_arch = "wasm32")]
+        let _ = master;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let State::Recording(h, rx) = &self.state {
+            self.committed_files.extend(rx.try_iter());
+            if let Some(res) = h.take_result() {
+                master.clear_slot(MasterSlot::Recording);
+                if let Err(e) = res {
+                    self.last_error = Some(e.to_string());
+                }
+                self.state = State::Idle;
+            }
+        }
+    }
+
+    pub(crate) fn complete_stop(&mut self, outcome: RecordingStopOutcome) {
+        for p in outcome.committed_files {
+            if !self.committed_files.contains(&p) {
+                self.committed_files.push(p);
+            }
+        }
+        if outcome.error.is_some() {
+            self.last_error = outcome.error;
+        }
+        if matches!(self.state, State::Stopping) {
+            self.state = State::Idle;
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> RecordingPhase {
+        let mut phase = RecordingPhase {
+            pre_gain: self.pre_gain,
+            last_error: self.last_error.clone(),
+            committed_files: self.committed_files.clone(),
+            ..RecordingPhase::default()
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let State::Recording(h, _) = &self.state {
+            let s = h.status();
+            phase.elapsed = format_elapsed(s.frames, s.sample_rate);
+            (
+                phase.bytes_written,
+                phase.parts,
+                phase.clipped,
+                phase.is_recording,
+            ) = (s.bytes_written, s.parts, s.clipped, s.is_recording);
+        }
+        phase
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -522,7 +449,7 @@ mod tests {
 
     #[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
     #[kithara::test(native)]
-    fn file_part_sink_factory_commits_sequential_wavs_on_cut_and_finish() {
+    fn file_part_sink_factory_commits_collision_safe_sequential_wavs() {
         use std::{fs, sync::mpsc};
 
         use kithara::{
@@ -537,45 +464,37 @@ mod tests {
 
         assert_eq!(super::format_elapsed(0, 0), "00:00:00");
         assert_eq!(super::format_elapsed(48_000 * 3_661, 48_000), "01:01:01");
-        let dir = tempfile::tempdir().expect("temp dir");
-        let (tx, rx) = mpsc::channel();
-        let factory = super::controller::FilePartSinkFactory::new(
-            dir.path().to_path_buf(),
-            "session".into(),
-            tx,
-        );
-        let config = LiveRecordingConfig::builder(
-            Worker::new(WorkerConfig::new()),
-            pools::build(&pools::PoolsSection::default()).expect("app pools"),
-            factory,
-        )
-        .build();
-        let (mut output, handle) = LiveRecorder::start(config).expect("start");
-        output.write_stereo(4, &[0.1, 0.2, 0.3, 0.4], &[-0.1, -0.2, -0.3, -0.4]);
-        handle.cut();
-        output.write_stereo(4, &[0.1, 0.2, 0.3, 0.4], &[-0.1, -0.2, -0.3, -0.4]);
+        let (dir, (tx, rx)) = (tempfile::tempdir().expect("temp"), mpsc::channel());
+        let pools = pools::build(&pools::PoolsSection::default()).expect("pools");
         let deadline = WallInstant::now() + Duration::from_secs(5);
-        let report = loop {
-            if let Some(result) = handle.finish() {
-                break result.expect("finish");
+        for cuts in [true, false] {
+            let f =
+                super::FilePartSinkFactory::new(dir.path().to_path_buf(), "session", tx.clone());
+            let cfg =
+                LiveRecordingConfig::builder(Worker::new(WorkerConfig::new()), pools.clone(), f)
+                    .build();
+            let (mut out, h) = LiveRecorder::start(cfg).expect("start");
+            out.write_stereo(4, &[0.1, 0.2, 0.3, 0.4], &[-0.1, -0.2, -0.3, -0.4]);
+            if cuts {
+                h.cut();
+                out.write_stereo(4, &[0.1, 0.2, 0.3, 0.4], &[-0.1, -0.2, -0.3, -0.4]);
             }
-            assert!(WallInstant::now() < deadline, "recorder did not finish");
-            thread::sleep(Duration::from_millis(5));
-        };
-        assert_eq!(report.parts, 2);
-        let committed: Vec<_> = rx.try_iter().collect();
-        assert_eq!(committed.len(), 2);
-        let stem = committed[0]
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .expect("stem");
+            while h.finish().is_none() {
+                assert!(WallInstant::now() < deadline, "timeout");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let c: Vec<_> = rx.try_iter().collect();
+        let stem = c[0].file_stem().and_then(|s| s.to_str()).expect("stem");
+        assert_eq!(c.len(), 3);
         assert_eq!(
-            committed[1].file_name().and_then(|n| n.to_str()),
+            c[1].file_name().and_then(|n| n.to_str()),
             Some(format!("{stem}-part002.wav").as_str())
         );
-        for path in &committed {
-            let bytes = fs::read(path).expect("read wav");
-            assert_eq!((&bytes[0..4], &bytes[8..12]), (&b"RIFF"[..], &b"WAVE"[..]));
-        }
+        assert_ne!(c[0], c[2]);
+        assert!(c.iter().all(|p| {
+            let b = fs::read(p).expect("wav");
+            &b[0..4] == b"RIFF" && &b[8..12] == b"WAVE"
+        }));
     }
 }

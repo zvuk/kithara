@@ -1,4 +1,4 @@
-use super::{BroadcastResult, BroadcastTelemetry, Packager, fixture::Stream};
+use super::{BroadcastResult, Packager, fixture::Stream};
 use crate::{broadcast::BroadcastBindMode, master_outputs::MasterOutputsHandle, pools::AppHost};
 
 pub(super) struct Unmeasured;
@@ -27,10 +27,6 @@ impl Packager for Unmeasured {
     }
 
     fn stop(_live: Stream) {}
-
-    fn telemetry(_live: &Stream) -> BroadcastTelemetry {
-        BroadcastTelemetry::default()
-    }
 
     fn url(live: &Stream) -> &str {
         &live.0

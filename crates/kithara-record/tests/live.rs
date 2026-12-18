@@ -376,9 +376,9 @@ fn double_cut_during_continuous_tone_produces_seamless_parts_and_telemetry() {
 
     write(&mut output, &input[..8]);
     handle.cut();
+    handle.cut();
     write(&mut output, &input[8..16]);
     wait_parts(&handle, 1);
-    handle.cut();
     write(&mut output, &input[16..24]);
     wait_parts(&handle, 2);
 

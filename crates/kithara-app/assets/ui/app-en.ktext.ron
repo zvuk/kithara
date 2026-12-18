@@ -26,6 +26,7 @@
         "menu.record": "Record",
         "menu.record_cut": "Cut",
         "menu.record_clip": "Clear clip",
+        "menu.record_gain": "Gain",
         "menu.broadcast_lan": "LAN",
         "menu.broadcast_copy": "Copy URL",
         "library.source.collection": "Collection",

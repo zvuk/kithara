@@ -274,6 +274,15 @@
                             Text(id: "record-clip-label", size: (w: Fill, h: Fill), style: Mono, label: "@menu.record_clip"),
                             Text(id: "record-bytes", style: MicroLabel, read: Telemetry(id: "recording.bytes")),
                         ])),
+                        Row(id: "record-gain", size: (w: Fill, h: Fixed(26.0)), pad_x: 10.0, gap: 8.0, children: [
+                            Text(id: "record-gain-label", size: (w: Fill, h: Fill), style: Mono, label: "@menu.record_gain"),
+                            Column(id: "record-gain-ctrl", size: (w: Fixed(56.0), h: Fill), write: Command(id: "recording.gain.set"), children: [
+                                Scalar(id: "record-gain-value", size: (w: Fill, h: Fill), framed: false, read: Telemetry(id: "recording.gain")),
+                            ]),
+                        ]),
+                        Row(id: "record-error-row", size: (w: Fill, h: Shrink), pad_x: 10.0, gap: 0.0, children: [
+                            Text(id: "record-error", size: (w: Fill, h: Shrink), style: MicroLabel, read: Telemetry(id: "recording.last_error")),
+                        ]),
                     ],
                 ),
                 Optional(
@@ -340,6 +349,17 @@
                                 Text(id: "cast-copy-label", size: (w: Fill, h: Fill), style: Mono, label: "@menu.broadcast_copy"),
                                 Text(id: "cast-copy-url", style: MicroLabel, read: Telemetry(id: "broadcast.url")),
                             ])),
+                            Row(id: "cast-stats", size: (w: Fill, h: Fixed(22.0)), pad_x: 10.0, gap: 8.0, children: [
+                                Text(id: "cast-listeners", style: MicroLabel, read: Telemetry(id: "broadcast.active_listeners")),
+                                Text(id: "cast-segments", style: MicroLabel, read: Telemetry(id: "broadcast.segments")),
+                                Text(id: "cast-drops", style: MicroLabel, read: Telemetry(id: "broadcast.dropped_samples")),
+                            ]),
+                            Row(id: "cast-error-row", size: (w: Fill, h: Shrink), pad_x: 10.0, gap: 0.0, children: [
+                                Text(id: "cast-error", size: (w: Fill, h: Shrink), style: MicroLabel, read: Telemetry(id: "broadcast.last_error")),
+                            ]),
+                            Row(id: "cast-qr-row", size: (w: Fill, h: Shrink), pad_x: 10.0, gap: 0.0, children: [
+                                Text(id: "cast-qr", size: (w: Fill, h: Shrink), style: Mono, read: Telemetry(id: "broadcast.qr")),
+                            ]),
                         ],
                     ),
                 ),

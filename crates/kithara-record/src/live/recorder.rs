@@ -35,11 +35,8 @@ type ResultSlot = Arc<Mutex<Option<Result<LiveRecordingReport, LiveRecordingErro
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct PartCommitted {
-    /// Part counter value before this commit.
     pub part: u64,
-    /// Complete stereo frames in the part.
     pub frames: u64,
-    /// Committed container length in bytes.
     pub bytes: u64,
 }
 
@@ -50,29 +47,23 @@ pub type PartCommittedCallback = Arc<dyn Fn(PartCommitted) + Send + Sync>;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct LiveRecordingStatus {
-    /// Whether the intake still accepts PCM.
     pub is_recording: bool,
-    /// Stereo frames accepted on the real-time path.
     pub frames: u64,
-    /// Sample rate of the active recording.
     pub sample_rate: u32,
-    /// Parts committed so far.
     pub parts: u64,
-    /// Bytes committed, including the open part's accepted writes.
     pub bytes_written: u64,
-    /// Whether pre-gain drove a sample to full scale since the last clear.
     pub clipped: bool,
-    /// Whether the PCM ring overflowed.
     pub overflowed: bool,
 }
 
+#[derive(Default)]
 pub(super) struct Control {
     pub(super) cut_at: AtomicU64,
     pub(super) result: ResultSlot,
     pub(super) intake: LiveIntakeControl,
     pub(super) overflowed: AtomicBool,
     written_frames: AtomicU64,
-    cut_requested: AtomicBool,
+    pending_cuts: AtomicU64,
     pre_gain_bits: AtomicU32,
     clipped: AtomicBool,
     pub(super) sample_rate: AtomicU32,
@@ -84,16 +75,10 @@ impl Control {
     fn new(sample_rate: u32) -> Self {
         Self {
             cut_at: AtomicU64::new(consts::NO_CUT),
-            result: Arc::new(Mutex::new(None)),
             intake: LiveIntakeControl::new(),
-            overflowed: AtomicBool::new(false),
-            written_frames: AtomicU64::new(0),
-            cut_requested: AtomicBool::new(false),
             pre_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
-            clipped: AtomicBool::new(false),
             sample_rate: AtomicU32::new(sample_rate),
-            parts: AtomicU64::new(0),
-            bytes_written: AtomicU64::new(0),
+            ..Self::default()
         }
     }
 }
@@ -149,15 +134,15 @@ impl LiveOutput for RecordingOutput {
             return;
         }
 
-        if self.control.cut_requested.swap(false, Ordering::AcqRel) {
+        if self.control.pending_cuts.load(Ordering::Acquire) > 0 {
             let at = self.control.written_frames.load(Ordering::Acquire);
             if self
                 .control
                 .cut_at
                 .compare_exchange(consts::NO_CUT, at, Ordering::Release, Ordering::Relaxed)
-                .is_err()
+                .is_ok()
             {
-                self.control.cut_requested.store(true, Ordering::Release);
+                self.control.pending_cuts.fetch_sub(1, Ordering::AcqRel);
             }
         }
 
@@ -228,7 +213,7 @@ impl LiveRecordingHandle {
     /// Request a part boundary before the next observable audio block.
     pub fn cut(&self) {
         if self.control.intake.is_accepting() {
-            self.control.cut_requested.store(true, Ordering::Release);
+            self.control.pending_cuts.fetch_add(1, Ordering::AcqRel);
         }
     }
 
@@ -266,6 +251,12 @@ impl LiveRecordingHandle {
             clipped: self.control.clipped.load(Ordering::Acquire),
             overflowed: self.control.overflowed.load(Ordering::Acquire),
         }
+    }
+
+    /// Take the terminal result if the worker has already finished or failed.
+    #[must_use]
+    pub fn take_result(&self) -> Option<Result<LiveRecordingReport, LiveRecordingError>> {
+        self.control.result.lock().take()
     }
 
     /// Stop accepting PCM and take the terminal result when it is ready.

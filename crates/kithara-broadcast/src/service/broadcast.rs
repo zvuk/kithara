@@ -221,7 +221,16 @@ impl Broadcast {
                 return Err(error);
             }
         };
-        let url_addr = server::reachable_url_addr(bind_addr, server::resolve_lan_ip());
+        let Some(url_addr) = server::reachable_url_addr(bind_addr, server::resolve_lan_ip()) else {
+            scope.cancel();
+            return Err(BroadcastError::Bind {
+                addr: bind_addr,
+                source: std::io::Error::new(
+                    std::io::ErrorKind::AddrNotAvailable,
+                    "no reachable LAN interface found",
+                ),
+            });
+        };
         let url: Arc<str> = Arc::from(server::format_master_url(url_addr));
         let task = match dispatcher.register(task_config, move |_| task) {
             Ok(task) => task,
@@ -283,8 +292,8 @@ impl BroadcastHandle {
         BroadcastStatus {
             url: Arc::clone(&self.url),
             is_live: !snapshot.is_finished,
-            segments: self.counters.segments.load(Ordering::Relaxed),
             dropped_samples: self.counters.dropped.load(Ordering::Relaxed),
+            segments: self.counters.segments.load(Ordering::Relaxed),
             encoder_delay_frames: snapshot.encoder_delay_frames,
             bind_addr: self.bind_addr,
             active_listeners: self.origin.active_listeners(),
@@ -378,31 +387,6 @@ mod tests {
 
     fn start() -> (BroadcastOutput, BroadcastHandle) {
         Broadcast::start(config()).expect("on air")
-    }
-
-    fn read_origin(stream: &mut TcpStream) -> Vec<u8> {
-        let mut response = Vec::new();
-        let mut buf = [0; 1024];
-        loop {
-            match stream.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    response.extend_from_slice(&buf[..n]);
-                    if response.windows(7).any(|window| window == b"#EXTM3U") {
-                        break;
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::WouldBlock
-                        || error.kind() == std::io::ErrorKind::TimedOut =>
-                {
-                    break;
-                }
-                Err(error) => panic!("read origin response: {error}"),
-            }
-        }
-        response
     }
 
     #[kithara::test(native)]
@@ -501,31 +485,28 @@ mod tests {
 
     #[kithara::test(native, timeout(Long))]
     fn origin_defaults_to_loopback_and_lan_bind_counts_requests() {
-        let (_output, loopback) = start();
-        let lb_status = loopback.status();
-        assert!(lb_status.bind_addr.ip().is_loopback());
-        assert!(lb_status.url.starts_with("http://127.0.0.1:"));
-        assert_eq!(loopback.bind_addr(), lb_status.bind_addr);
+        let (_out, lb) = start();
+        let lb_s = lb.status();
+        assert!(lb_s.bind_addr.ip().is_loopback() && lb_s.url.starts_with("http://127.0.0.1:"));
+        assert_eq!(lb.bind_addr(), lb_s.bind_addr);
 
-        let config = BroadcastConfig::builder(Worker::new(WorkerConfig::new()), pools())
+        let cfg = BroadcastConfig::builder(Worker::new(WorkerConfig::new()), pools())
             .bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
             .build();
-        let (_lan_out, handle) = Broadcast::start(config).expect("on air");
-        let bound = handle.bind_addr();
-        assert!(bound.ip().is_unspecified());
-        assert_eq!(handle.status().served_requests, 0);
-
+        let (_lan_out, h) = Broadcast::start(cfg).expect("on air");
+        let bound = h.bind_addr();
+        assert!(bound.ip().is_unspecified() && h.status().served_requests == 0);
         let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, bound.port())).expect("connect");
         stream
             .set_read_timeout(Some(TestBudget::Long.timeout(false)))
-            .expect("read timeout");
+            .expect("timeout");
         stream
             .write_all(b"GET /master.m3u8 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
             .expect("write");
-        let response = read_origin(&mut stream);
-        assert!(response.starts_with(b"HTTP/1.1 200"));
-        assert!(response.windows(7).any(|window| window == b"#EXTM3U"));
-        let status = handle.status();
-        assert!(status.served_requests >= 1 && status.active_listeners >= 1);
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).expect("read");
+        assert!(resp.starts_with(b"HTTP/1.1 200") && resp.windows(7).any(|w| w == b"#EXTM3U"));
+        let s = h.status();
+        assert!(s.served_requests >= 1 && s.active_listeners >= 1);
     }
 }

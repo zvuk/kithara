@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use kithara::host::HostConfig;
 
 use super::{
-    BroadcastResult, BroadcastTelemetry, Packager,
+    BroadcastResult, Packager,
     broadcaster::{Broadcaster, Phase},
     fixture::Stream,
 };
@@ -51,10 +51,6 @@ impl Packager for Ready {
     }
 
     fn stop(_live: Stream) {}
-
-    fn telemetry(_live: &Stream) -> BroadcastTelemetry {
-        BroadcastTelemetry::default()
-    }
 
     fn url(live: &Stream) -> &str {
         &live.0

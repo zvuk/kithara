@@ -51,25 +51,21 @@ pub(crate) fn update(state: &mut Kithara, message: Message) -> Task<Message> {
                 clipboard::write(url)
             }
         }
-        Message::RecordingToggle => {
-            let command = if state.snapshot.recording.is_recording {
-                AppCmd::StopRecording
-            } else {
-                AppCmd::StartRecording
+        Message::RecordingToggle
+        | Message::RecordingCut
+        | Message::RecordingClearClip
+        | Message::RecordingSetGain(_) => {
+            let cmd = match message {
+                Message::RecordingToggle if state.snapshot.recording.is_recording => {
+                    AppCmd::StopRecording
+                }
+                Message::RecordingToggle => AppCmd::StartRecording,
+                Message::RecordingCut => AppCmd::CutRecording,
+                Message::RecordingClearClip => AppCmd::ClearRecordingClip,
+                Message::RecordingSetGain(gain) => AppCmd::SetRecordingGain(gain),
+                _ => return Task::none(),
             };
-            state.send(Command::App(command));
-            Task::none()
-        }
-        Message::RecordingCut => {
-            state.send(Command::App(AppCmd::CutRecording));
-            Task::none()
-        }
-        Message::RecordingClearClip => {
-            state.send(Command::App(AppCmd::ClearRecordingClip));
-            Task::none()
-        }
-        Message::RecordingSetGain(gain) => {
-            state.send(Command::App(AppCmd::SetRecordingGain(gain)));
+            state.send(Command::App(cmd));
             Task::none()
         }
         Message::Settings(SettingsMsg::Write { key, value }) => {

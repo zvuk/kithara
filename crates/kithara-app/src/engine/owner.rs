@@ -130,7 +130,7 @@ impl Engine {
             AppCmd::SetTempo(tempo) => self.set_tempo(tempo),
             AppCmd::StepTempo(steps) => self.step_tempo(steps),
             AppCmd::BroadcastToggle => self.toggle_broadcast(),
-            AppCmd::SetBroadcastBindMode(mode) => self.broadcast.set_bind_mode(mode),
+            AppCmd::SetBroadcastBindMode(mode) => self.set_broadcast_bind_mode(mode),
             AppCmd::StartRecording => {
                 self.recording
                     .start(self.session.host(), &mut self.master_outputs);
@@ -213,19 +213,16 @@ impl Engine {
     }
 
     fn finish_recording_drain(&mut self) {
-        let Some(drain) = self.recording_drain.as_mut() else {
-            return;
-        };
-        let outcome = match drain.try_recv() {
-            Err(TryRecvError::Empty) => return,
-            Ok(outcome) => outcome,
-            Err(TryRecvError::Disconnected) => {
-                self.recording_drain = None;
-                return;
+        if let Some(drain) = self.recording_drain.as_mut() {
+            match drain.try_recv() {
+                Err(TryRecvError::Empty) => {}
+                Ok(outcome) => {
+                    self.recording_drain = None;
+                    self.recording.complete_stop(outcome);
+                }
+                Err(TryRecvError::Disconnected) => self.recording_drain = None,
             }
-        };
-        self.recording_drain = None;
-        self.recording.complete_stop(outcome);
+        }
     }
 
     fn load(&mut self, id: DeckId, track: &Playable, resolved: Option<ResolvedStream>) {
@@ -294,7 +291,7 @@ impl Engine {
             let elapsed = stop.drain();
             self.complete_stop(Some(elapsed));
         }
-        if let Some(stop) = self.recording.shut_down(&mut self.master_outputs) {
+        if let Some(stop) = self.recording.stop(&mut self.master_outputs) {
             self.recording.complete_stop(stop.drain());
         }
         self.finish_recording_drain();
@@ -365,7 +362,7 @@ impl Engine {
         self.broadcast
             .poll(self.session.host(), &mut self.master_outputs);
         self.finish_drain();
-        self.recording.poll();
+        self.recording.poll(&mut self.master_outputs);
         self.finish_recording_drain();
 
         for record in self.session.records() {
@@ -373,22 +370,31 @@ impl Engine {
         }
     }
 
+    fn set_broadcast_bind_mode(&mut self, mode: crate::broadcast::BroadcastBindMode) {
+        if let Some(stop) = self.broadcast.set_bind_mode(&mut self.master_outputs, mode) {
+            let (done, drain) = mpsc::unbounded_channel();
+            task::spawn(async move {
+                let _ = done.send(stop.run().await);
+            });
+            self.drain = Some(drain);
+        }
+    }
+
     fn toggle_broadcast(&mut self) {
-        let Some(stop) = self.broadcast.toggle(&mut self.master_outputs) else {
-            return;
-        };
-        let (done, drain) = mpsc::unbounded_channel();
-        task::spawn(async move {
-            let _ = done.send(stop.run().await);
-        });
-        self.drain = Some(drain);
+        if let Some(stop) = self.broadcast.toggle(&mut self.master_outputs) {
+            let (done, drain) = mpsc::unbounded_channel();
+            task::spawn(async move {
+                let _ = done.send(stop.run().await);
+            });
+            self.drain = Some(drain);
+        }
     }
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
         self.finish_recording_drain();
-        if let Some(stop) = self.recording.shut_down(&mut self.master_outputs) {
+        if let Some(stop) = self.recording.stop(&mut self.master_outputs) {
             self.recording.complete_stop(stop.drain());
         }
         self.broadcast.release(&mut self.master_outputs);

@@ -16,13 +16,7 @@ pub(crate) struct QrMatrix {
 impl QrMatrix {
     #[must_use]
     pub(crate) fn get(&self, x: usize, y: usize) -> bool {
-        x < self.size
-            && y < self.size
-            && self
-                .modules
-                .get(y * self.size + x)
-                .copied()
-                .unwrap_or(false)
+        x < self.size && y < self.size && self.modules[y * self.size + x]
     }
 
     #[must_use]
@@ -47,34 +41,53 @@ pub(crate) fn encode(payload: &str) -> QrMatrix {
         };
     }
     let bytes = &payload.as_bytes()[..payload.len().min(MAX_BYTES)];
-    let index = VERSIONS
+    let idx = VERSIONS
         .iter()
-        .position(|row| bytes.len() <= row.3)
+        .position(|r| bytes.len() <= r.3)
         .unwrap_or(3);
-    let (size, data_cw, ecc_cw, _) = VERSIONS[index];
-    paint(index + 1, size, &codewords(bytes, data_cw, ecc_cw))
+    let (s, data_cw, ecc_cw, _) = VERSIONS[idx];
+    let (mut m, mut r) = (vec![false; s * s], vec![false; s * s]);
+    paint_finders(s, &mut m, &mut r);
+    paint_fixed(idx + 1, s, &mut m, &mut r);
+    let words = codewords(bytes, data_cw, ecc_cw);
+    let bits: Vec<bool> = words
+        .iter()
+        .flat_map(|&b| (0..8).rev().map(move |k| (b >> k) & 1 == 1))
+        .collect();
+    for (i, (x, y)) in data_coords(s, &r).into_iter().enumerate() {
+        m[y * s + x] = bits.get(i).copied().unwrap_or(false) ^ ((x + y) % 2 == 0);
+    }
+    for i in 0..15 {
+        let bit = (FORMAT_MASK0_L >> i) & 1 == 1;
+        let ((x1, y1), (x2, y2)) = fmt_coords(s, i);
+        (m[y1 * s + x1], m[y2 * s + x2]) = (bit, bit);
+    }
+    QrMatrix {
+        size: s,
+        modules: m,
+    }
 }
 
 fn codewords(bytes: &[u8], data_cw: usize, ecc_cw: usize) -> Vec<u8> {
-    let mut bits = Vec::new();
-    push_bits(&mut bits, 0b0100, 4);
-    push_bits(&mut bits, u8::try_from(bytes.len()).unwrap_or(u8::MAX), 8);
-    for &byte in bytes {
-        push_bits(&mut bits, byte, 8);
+    let mut bits = Vec::with_capacity(data_cw * 8);
+    for (v, w) in [
+        (0b0100_u8, 4),
+        (u8::try_from(bytes.len()).unwrap_or(u8::MAX), 8),
+    ] {
+        bits.extend((0..w).rev().map(|k| (v >> k) & 1 == 1));
     }
-    bits.extend(std::iter::repeat_n(
-        false,
-        4.min((data_cw * 8).saturating_sub(bits.len())),
-    ));
-    while bits.len() % 8 != 0 {
-        bits.push(false);
-    }
+    bits.extend(
+        bytes
+            .iter()
+            .flat_map(|&b| (0..8).rev().map(move |k| (b >> k) & 1 == 1)),
+    );
+    bits.resize((bits.len() + 4).min(data_cw * 8).next_multiple_of(8), false);
     let mut data: Vec<u8> = bits
         .chunks(8)
         .map(|c| {
             c.iter()
                 .enumerate()
-                .fold(0, |b, (i, &s)| b | (u8::from(s) << (7 - i)))
+                .fold(0, |v, (i, &s)| v | (u8::from(s) << (7 - i)))
         })
         .collect();
     let mut pad = 0xec_u8;
@@ -83,157 +96,154 @@ fn codewords(bytes: &[u8], data_cw: usize, ecc_cw: usize) -> Vec<u8> {
         pad ^= 0xfd;
     }
     data.truncate(data_cw);
-    let ecc = rs(&data, ecc_cw);
-    data.extend(ecc);
+    data.extend(rs(&data, ecc_cw));
     data
 }
 
-fn paint(version: usize, size: usize, words: &[u8]) -> QrMatrix {
-    let mut modules = vec![false; size * size];
-    let mut reserved = vec![false; size * size];
-    let mut put = |x: usize, y: usize, dark: bool| {
-        modules[y * size + x] = dark;
-        reserved[y * size + x] = true;
-    };
-    for (ox, oy) in [(0, 0), (size - 7, 0), (0, size - 7)] {
+fn paint_finders(s: usize, m: &mut [bool], r: &mut [bool]) {
+    let b = s.cast_signed();
+    for (ox, oy) in [(0, 0), (s - 7, 0), (0, s - 7)] {
         for dy in -1_isize..=7 {
             for dx in -1_isize..=7 {
                 let (x, y) = (ox.cast_signed() + dx, oy.cast_signed() + dy);
-                if (0..size.cast_signed()).contains(&x) && (0..size.cast_signed()).contains(&y) {
-                    let dark = (0..=6).contains(&dx)
-                        && (0..=6).contains(&dy)
-                        && (dx == 0
-                            || dx == 6
-                            || dy == 0
-                            || dy == 6
-                            || ((2..=4).contains(&dx) && (2..=4).contains(&dy)));
-                    put(x.cast_unsigned(), y.cast_unsigned(), dark);
+                if (0..b).contains(&x) && (0..b).contains(&y) {
+                    let i = y.cast_unsigned() * s + x.cast_unsigned();
+                    let ring = dx == 0 || dx == 6 || dy == 0 || dy == 6;
+                    let core = (2..=4).contains(&dx) && (2..=4).contains(&dy);
+                    let dark = (0..=6).contains(&dx) && (0..=6).contains(&dy) && (ring || core);
+                    (m[i], r[i]) = (dark, true);
                 }
             }
         }
     }
-    for i in 8..size - 8 {
-        put(i, 6, i % 2 == 0);
-        put(6, i, i % 2 == 0);
+}
+
+fn paint_fixed(ver: usize, s: usize, m: &mut [bool], r: &mut [bool]) {
+    for i in 8..s - 8 {
+        (m[6 * s + i], r[6 * s + i], m[i * s + 6], r[i * s + 6]) =
+            (i % 2 == 0, true, i % 2 == 0, true);
     }
-    if let Some(&c) = [0, 18, 22, 26].get(version - 1)
+    if let Some(&c) = [0, 18, 22, 26].get(ver - 1)
         && c != 0
     {
         for dy in 0..5 {
             for dx in 0..5 {
-                put(
-                    c + dx - 2,
-                    c + dy - 2,
+                let i = (c + dy - 2) * s + (c + dx - 2);
+                (m[i], r[i]) = (
                     dx == 0 || dx == 4 || dy == 0 || dy == 4 || (dx == 2 && dy == 2),
+                    true,
                 );
             }
         }
     }
-    put(8, size - 8, true);
+    (m[(s - 8) * s + 8], r[(s - 8) * s + 8]) = (true, true);
     for i in 0..9 {
-        reserved[i * size + 8] = true;
-        reserved[8 * size + i] = true;
-    }
-    for i in 0..8 {
-        reserved[8 * size + size - 1 - i] = true;
-        reserved[(size - 1 - i) * size + 8] = true;
-    }
-    let mut bits = Vec::new();
-    for &byte in words {
-        push_bits(&mut bits, byte, 8);
-    }
-    let (mut index, mut col, mut upward) = (0, size - 1, true);
-    while col > 0 {
-        if col == 6 {
-            col -= 1;
+        (r[i * s + 8], r[8 * s + i]) = (true, true);
+        if i < 8 {
+            (r[8 * s + s - 1 - i], r[(s - 1 - i) * s + 8]) = (true, true);
         }
-        for step in 0..size {
-            let y = if upward { size - 1 - step } else { step };
+    }
+}
+
+fn data_coords(s: usize, r: &[bool]) -> Vec<(usize, usize)> {
+    let (mut out, mut col, mut up) = (Vec::new(), s - 1, true);
+    while col > 0 {
+        col -= usize::from(col == 6);
+        for step in 0..s {
+            let y = if up { s - 1 - step } else { step };
             for x in [col, col - 1] {
-                if !reserved[y * size + x] {
-                    let dark = bits.get(index).copied().unwrap_or(false) ^ ((x + y) % 2 == 0);
-                    index += 1;
-                    modules[y * size + x] = dark;
+                if !r[y * s + x] {
+                    out.push((x, y));
                 }
             }
         }
-        upward = !upward;
-        col = col.saturating_sub(2);
+        (up, col) = (!up, col.saturating_sub(2));
     }
-    for i in 0..15 {
-        let bit = (FORMAT_MASK0_L >> (14 - i)) & 1 == 1;
-        let (x, y) = if i < 6 {
-            (8, i)
-        } else if i == 6 {
-            (8, 7)
-        } else if i == 7 {
-            (8, 8)
-        } else if i == 8 {
-            (7, 8)
-        } else {
-            (14 - i, 8)
-        };
-        modules[y * size + x] = bit;
-        if i < 8 {
-            modules[8 * size + size - 1 - i] = bit;
-        } else {
-            modules[(size - 15 + i) * size + 8] = bit;
-        }
-    }
-    QrMatrix { size, modules }
+    out
+}
+
+fn fmt_coords(s: usize, i: usize) -> ((usize, usize), (usize, usize)) {
+    let p1 = match i {
+        0..=5 => (8, i),
+        6 => (8, 7),
+        7 => (8, 8),
+        8 => (7, 8),
+        _ => (14 - i, 8),
+    };
+    let p2 = if i < 8 {
+        (s - 1 - i, 8)
+    } else {
+        (8, s - 15 + i)
+    };
+    (p1, p2)
 }
 
 fn rs(data: &[u8], degree: usize) -> Vec<u8> {
-    let mut generator = vec![1_u8];
-    for power in 0..degree {
-        let mut next = vec![0_u8; generator.len() + 1];
-        let root = (0..power).fold(1_u8, |v, _| gf_mul(v, 2));
-        for (j, &coef) in generator.iter().enumerate() {
-            next[j] ^= coef;
-            next[j + 1] ^= gf_mul(coef, root);
+    let mut g = vec![1_u8];
+    for p in 0..degree {
+        let (mut next, root) = (
+            vec![0_u8; g.len() + 1],
+            (0..p).fold(1_u8, |v, _| gf_mul(v, 2)),
+        );
+        for (j, &c) in g.iter().enumerate() {
+            (next[j], next[j + 1]) = (next[j] ^ c, next[j + 1] ^ gf_mul(c, root));
         }
-        generator = next;
+        g = next;
     }
-    let mut work = data.to_vec();
-    work.resize(data.len() + degree, 0);
+    let mut w = data.to_vec();
+    w.resize(data.len() + degree, 0);
     for i in 0..data.len() {
-        let factor = work[i];
-        if factor != 0 {
-            for (j, &coef) in generator.iter().enumerate() {
-                work[i + j] ^= gf_mul(coef, factor);
-            }
+        let f = w[i];
+        if f != 0 {
+            g.iter()
+                .enumerate()
+                .for_each(|(j, &c)| w[i + j] ^= gf_mul(c, f));
         }
     }
-    work.split_off(data.len())
+    w.split_off(data.len())
 }
 
 fn gf_mul(mut a: u8, mut b: u8) -> u8 {
-    let mut product = 0_u8;
-    for _ in 0..8 {
+    (0..8).fold(0_u8, |mut p, _| {
         if b & 1 != 0 {
-            product ^= a;
+            p ^= a;
         }
-        a = (a << 1) ^ if a & 0x80 != 0 { 0x1d } else { 0 };
-        b >>= 1;
-    }
-    product
-}
-
-fn push_bits(bits: &mut Vec<bool>, value: u8, width: usize) {
-    for shift in (0..width).rev() {
-        bits.push((value >> shift) & 1 == 1);
-    }
+        (a, b) = ((a << 1) ^ if a & 0x80 != 0 { 0x1d } else { 0 }, b >> 1);
+        p
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::encode;
+    use super::*;
 
     #[kithara::test]
-    fn a_lan_playlist_url_encodes_to_a_square_matrix_with_finders() {
-        let matrix = encode("http://192.168.1.10:8080/master.m3u8");
-        assert_eq!(matrix.modules.len(), matrix.size * matrix.size);
-        assert!(matrix.get(0, 0) && matrix.get(3, 3) && !matrix.get(1, 1));
-        assert!(!matrix.to_ascii().is_empty());
+    fn lan_url_encodes_valid_format_info_and_roundtrips_payload() {
+        let url = "http://192.168.1.10:8080/master.m3u8";
+        let m = encode(url);
+        let (f1, f2) = (0..15).fold((0_u16, 0_u16), |(a, b), i| {
+            let ((x1, y1), (x2, y2)) = fmt_coords(m.size, i);
+            (
+                a | (u16::from(m.get(x1, y1)) << i),
+                b | (u16::from(m.get(x2, y2)) << i),
+            )
+        });
+        assert_eq!((f1, f2), (FORMAT_MASK0_L, FORMAT_MASK0_L));
+        let (mut r, mut s) = (vec![false; m.size * m.size], vec![false; m.size * m.size]);
+        paint_finders(m.size, &mut s, &mut r);
+        paint_fixed((m.size - 17) / 4, m.size, &mut s, &mut r);
+        let bits: Vec<bool> = data_coords(m.size, &r)
+            .into_iter()
+            .map(|(x, y)| m.get(x, y) ^ ((x + y) % 2 == 0))
+            .collect();
+        let read = |o: usize, n: usize| (0..n).fold(0_u8, |v, i| (v << 1) | u8::from(bits[o + i]));
+        assert_eq!(read(0, 4), 0b0100);
+        assert_eq!(
+            (0..usize::from(read(4, 8)))
+                .map(|i| read(12 + i * 8, 8))
+                .collect::<Vec<_>>(),
+            url.as_bytes()
+        );
+        assert!(!m.to_ascii().is_empty());
     }
 }

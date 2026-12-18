@@ -4379,40 +4379,40 @@ mod stage_visibility {
     #[kithara::test(native)]
     fn recording_and_lan_broadcast_writes_translate_cleanly() {
         let mut rig = Rig::offline();
-        let state = &mut rig.ui;
+        let s = &mut rig.ui;
         assert!(matches!(
-            press(state, "recording.toggle"),
+            press(s, "recording.toggle"),
             Some(Message::RecordingToggle)
         ));
         assert!(matches!(
-            press(state, "recording.cut"),
+            press(s, "recording.cut"),
             Some(Message::RecordingCut)
         ));
         assert!(matches!(
-            press(state, "recording.clear_clip"),
+            press(s, "recording.clear_clip"),
             Some(Message::RecordingClearClip)
         ));
         assert!(matches!(
-            write(state, "recording.gain.set", WriteValue::Scalar(0.5)),
+            write(s, "recording.gain.set", WriteValue::Scalar(0.5)),
             Some(Message::RecordingSetGain(g)) if (g - 0.5).abs() < f32::EPSILON
         ));
         assert!(matches!(
-            press(state, "broadcast.toggle_lan"),
+            press(s, "broadcast.toggle_lan"),
             Some(Message::BroadcastToggleLan)
         ));
         assert!(matches!(
-            press(state, "broadcast.copy_url"),
+            press(s, "broadcast.copy_url"),
             Some(Message::BroadcastCopyUrl)
         ));
     }
 }
 
 #[kithara::test]
-fn the_app_menu_carries_recording_and_lan_broadcast_controls() {
+fn app_menu_recording_lan_and_library_registration_work() {
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();
         let pressed = pressables(&ui);
-        for pair in [
+        for p in [
             ("bar/menu/record", "recording.toggle"),
             ("bar/menu/record-cut", "recording.cut"),
             ("bar/menu/record-clip", "recording.clear_clip"),
@@ -4420,21 +4420,16 @@ fn the_app_menu_carries_recording_and_lan_broadcast_controls() {
             ("bar/menu/cast-copy", "broadcast.copy_url"),
             ("bar/menu/cast", "broadcast.toggle"),
         ] {
-            assert!(pressed.contains(&pair), "{layout:?}: missing {pair:?}");
+            assert!(pressed.contains(&p), "{layout:?}: missing {p:?}");
         }
         let guarded = guarded_by(&ui, "broadcast.hidden");
         assert!(!guarded.contains(&"bar/menu/record"));
         assert!(guarded.contains(&"bar/menu/cast-lan") && guarded.contains(&"bar/menu/cast-copy"));
     }
-}
-
-#[kithara::test]
-fn register_recording_lists_a_committed_wav_once() {
-    let (_, mut library) =
+    let (_, mut lib) =
         test_fixture::mount(None, vec![StartupSource::registered(Vec::new())]).expect("mount");
     let path = Path::new("/tmp/kithara-take.wav");
-    assert!(library.register_recording(path) && !library.register_recording(path));
-    let at = library.index_of("startup").expect("startup");
-    let rows = library.source(at).expect("page").rows(None);
-    assert_eq!(rows.len(), 1);
+    assert!(lib.register_recording(path) && !lib.register_recording(path));
+    let at = lib.index_of("startup").expect("startup");
+    assert_eq!(lib.source(at).expect("page").rows(None).len(), 1);
 }

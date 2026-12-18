@@ -317,21 +317,20 @@ impl Library {
         if url.is_empty() {
             return false;
         }
-        let before = self.startup_count();
+        let count = |this: &Self| {
+            this.index_of(super::startup::StartupSource::ID)
+                .and_then(|at| this.sources.get(at))
+                .and_then(|m| m.source.branch().children.first())
+                .and_then(|c| c.count)
+                .unwrap_or(0)
+        };
+        let before = count(self);
         self.write(
             super::startup::StartupSource::ID,
             "add",
             &WriteValue::Text(url),
         );
-        self.startup_count() > before
-    }
-
-    fn startup_count(&self) -> u32 {
-        self.index_of(super::startup::StartupSource::ID)
-            .and_then(|at| self.sources.get(at))
-            .and_then(|mounted| mounted.source.branch().children.first())
-            .and_then(|child| child.count)
-            .unwrap_or(0)
+        count(self) > before
     }
 
     pub(in crate::gui) fn toggle(&mut self, row: usize) {

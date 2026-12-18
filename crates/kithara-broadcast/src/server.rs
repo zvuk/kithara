@@ -37,19 +37,14 @@ impl ListenerTracker {
 
     fn record(&mut self, ip: IpAddr, now: WallInstant) {
         self.prune(now);
-        if let Some((_, seen)) = self.peers.iter_mut().find(|(peer, _)| *peer == ip) {
+        if let Some((_, seen)) = self.peers.iter_mut().find(|(p, _)| *p == ip) {
             *seen = now;
             return;
         }
         if self.peers.len() >= MAX_TRACKED_PEERS
-            && let Some(oldest) = self
-                .peers
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, (_, seen))| *seen)
-                .map(|(index, _)| index)
+            && let Some((idx, _)) = self.peers.iter().enumerate().min_by_key(|(_, (_, s))| *s)
         {
-            self.peers.swap_remove(oldest);
+            self.peers.swap_remove(idx);
         }
         self.peers.push((ip, now));
     }
@@ -60,33 +55,27 @@ impl ListenerTracker {
     }
 }
 
-/// Local address the kernel would use to reach a documentation-range peer.
-///
-/// Connecting a UDP socket selects a route and does not transmit a datagram.
 pub(crate) fn resolve_lan_ip() -> Option<IpAddr> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    let primary = SocketAddr::from(([192, 0, 2, 1], 80));
-    let fallback = SocketAddr::from(([10, 255, 255, 255], 1));
-    if socket.connect(primary).is_err() && socket.connect(fallback).is_err() {
+    if socket
+        .connect(SocketAddr::from(([192, 0, 2, 1], 80)))
+        .is_err()
+        && socket
+            .connect(SocketAddr::from(([10, 255, 255, 255], 1)))
+            .is_err()
+    {
         return None;
     }
     let ip = socket.local_addr().ok()?.ip();
     (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
 }
 
-pub(crate) fn reachable_url_addr(
-    bind_addr: SocketAddr,
-    resolved_lan: Option<IpAddr>,
-) -> SocketAddr {
-    if !bind_addr.ip().is_unspecified() {
-        return bind_addr;
+pub(crate) fn reachable_url_addr(bind: SocketAddr, lan: Option<IpAddr>) -> Option<SocketAddr> {
+    if !bind.ip().is_unspecified() {
+        return Some(bind);
     }
-    match resolved_lan {
-        Some(lan) if !lan.is_loopback() && !lan.is_unspecified() => {
-            SocketAddr::new(lan, bind_addr.port())
-        }
-        _ => bind_addr,
-    }
+    lan.filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+        .map(|ip| SocketAddr::new(ip, bind.port()))
 }
 
 pub(crate) fn format_master_url(addr: SocketAddr) -> String {
@@ -279,14 +268,16 @@ mod tests {
     #[kithara::test(native)]
     fn reachable_url_and_listener_tracker_enforce_bounds() {
         let lan = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 42));
-        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 8080));
-        let unspecified = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 8080));
-        assert_eq!(reachable_url_addr(loopback, Some(lan)), loopback);
-        assert_eq!(
-            reachable_url_addr(unspecified, Some(lan)),
-            SocketAddr::new(lan, 8080)
+        let (lb, unspec) = (
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 8080)),
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 8080)),
         );
-        assert_eq!(reachable_url_addr(unspecified, None), unspecified);
+        assert_eq!(reachable_url_addr(lb, Some(lan)), Some(lb));
+        assert_eq!(
+            reachable_url_addr(unspec, Some(lan)),
+            Some(SocketAddr::new(lan, 8080))
+        );
+        assert_eq!(reachable_url_addr(unspec, None), None);
         assert_eq!(
             format_master_url(SocketAddr::new(lan, 8080)),
             "http://192.168.1.42:8080/master.m3u8"
@@ -296,10 +287,9 @@ mod tests {
             "http://[2001:db8::1]:8080/master.m3u8"
         );
 
-        let now = WallInstant::now();
-        let mut tracker = ListenerTracker::default();
-        tracker.record(peer(0), now);
+        let (now, mut tracker) = (WallInstant::now(), ListenerTracker::default());
         let refreshed = now + Duration::from_secs(10);
+        tracker.record(peer(0), now);
         tracker.record(peer(0), refreshed);
         tracker.record(peer(1), refreshed);
         assert_eq!(tracker.active_count(refreshed + LISTENER_WINDOW), 2);
