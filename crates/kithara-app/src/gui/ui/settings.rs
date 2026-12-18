@@ -4,8 +4,8 @@ use ::kithara::{
     platform::time::Duration,
     ui::{
         app::{App, Ui},
-        draw::Pt,
-        interact::{Input, Key, Modifiers, Scroll},
+        draw::{Pt, Rect},
+        interact::{Input, Key, MOUSE, Modifiers, PointerInput, PointerPhase, Scroll},
         render::ReadValue,
     },
 };
@@ -20,8 +20,7 @@ use crate::{
         test_fixture::{
             Calls, Probe,
             retained::{
-                click, laid, press, studio, studio_with_preferences, studio_with_preferences_in,
-                studio_with_snapshot,
+                click, laid, press, studio, studio_with_preferences_in, studio_with_snapshot,
             },
         },
     },
@@ -65,7 +64,6 @@ fn nav(bar: &str, section: &str) -> String {
     format!("{bar}/settings/nav/{section}/item")
 }
 
-/// The number a plain endpoint answers.
 fn plain(ui: &Ui<'_, Studio>, endpoint: &str) -> f64 {
     ui.app().reads(|reads| match reads.get(endpoint) {
         Some(ReadValue::Scalar(value)) => value,
@@ -73,25 +71,27 @@ fn plain(ui: &Ui<'_, Studio>, endpoint: &str) -> f64 {
     })
 }
 
-/// The number a keyed settings endpoint answers.
-fn scalar(ui: &Ui<'_, Studio>, endpoint: &str, key: &str) -> f64 {
-    let id = format!("{endpoint}@key={key}");
-    ui.app().reads(|reads| match reads.get(&id) {
-        Some(ReadValue::Scalar(value)) => value,
-        other => panic!("{id}: {other:?}"),
-    })
+fn scalar(ui: &Ui<'_, Studio>, key: &str) -> f64 {
+    let id = format!("settings.value.{key}@key={key}");
+    plain(ui, &id)
 }
 
-/// Whether a keyed settings endpoint answers true.
 fn flag(ui: &Ui<'_, Studio>, endpoint: &str, key: &str) -> bool {
-    let id = format!("{endpoint}@key={key}");
+    let id = if key.is_empty() {
+        endpoint.to_owned()
+    } else {
+        format!("{endpoint}@key={key}")
+    };
     ui.app().reads(|reads| match reads.get(&id) {
         Some(ReadValue::Bool(on)) => on,
         other => panic!("{id}: {other:?}"),
     })
 }
 
-/// The words a keyed settings endpoint answers.
+fn pending(ui: &Ui<'_, Studio>, key: &str) -> bool {
+    !flag(ui, "settings.restart_pending_hidden", key)
+}
+
 fn words(ui: &Ui<'_, Studio>, endpoint: &str, key: &str) -> String {
     let id = format!("{endpoint}@key={key}");
     ui.app().reads(|reads| match reads.get(&id) {
@@ -100,9 +100,35 @@ fn words(ui: &Ui<'_, Studio>, endpoint: &str, key: &str) -> String {
     })
 }
 
-/// Each bar opens one window at the first core section, its nav turns the
-/// section, a section's write reaches only its plugin, and each closer but a
-/// press on the scrim shuts the window.
+fn rect(ui: &mut Ui<'_, Studio>, path: &str) -> Rect {
+    laid(ui, path).unwrap_or_else(|| panic!("{path} must be laid out"))
+}
+
+fn wheel(ui: &mut Ui<'_, Studio>, viewport: Rect) {
+    ui.input(Input::Pointer(PointerInput::new(
+        MOUSE,
+        None,
+        PointerPhase::Move,
+        Some(Pt {
+            x: viewport.x + 5.0,
+            y: viewport.y + 5.0,
+        }),
+        1,
+    )));
+    ui.input(Input::Wheel(Scroll::lines(-2.0)));
+    ui.frame(Duration::from_millis(16));
+}
+
+fn choose(ui: &mut Ui<'_, Studio>, row: Rect, fraction: f32) {
+    click(
+        ui,
+        Pt {
+            x: row.x + row.w * fraction,
+            y: row.y + row.h / 2.0,
+        },
+    );
+}
+
 #[kithara::test(native, timeout(Long))]
 fn each_bar_opens_one_window_that_turns_routes_writes_and_closes() {
     const SHORT: (u32, u32) = (1280, 480);
@@ -142,8 +168,6 @@ fn each_bar_opens_one_window_that_turns_routes_writes_and_closes() {
     }
 }
 
-/// Core sections stand first, in the order the window seats them, and the
-/// plugins follow under a label; a section with no row is not listed.
 #[kithara::test(native)]
 fn the_core_sections_stand_ahead_of_the_plugins_under_a_label() {
     let (plugins, _, _) = sections();
@@ -177,27 +201,15 @@ fn the_core_sections_stand_ahead_of_the_plugins_under_a_label() {
                 "`{absent}` seats no row"
             );
         }
-        let label = laid(ui, "bar/settings/nav/alpha/plugin-label-text")
-            .expect("the plugin block is labelled");
-        let mixer = laid(ui, &nav("bar", "settings-mixer")).expect("mixer stands");
-        let alpha = laid(ui, &nav("bar", "alpha")).expect("alpha stands");
-        assert!(
-            label.y > mixer.y,
-            "the label stands under the core sections"
-        );
-        assert!(
-            label.y < alpha.y,
-            "the label stands over the plugin sections"
-        );
-        assert!(
-            laid(ui, "bar/settings/nav/audio/plugin-label-text").is_none(),
-            "a core section carries no plugin label"
-        );
+        let label = rect(ui, "bar/settings/nav/alpha/plugin-label-text");
+        let mixer = rect(ui, &nav("bar", "settings-mixer"));
+        let alpha = rect(ui, &nav("bar", "alpha"));
+        assert!(label.y > mixer.y);
+        assert!(label.y < alpha.y);
+        assert!(laid(ui, "bar/settings/nav/audio/plugin-label-text").is_none());
     });
 }
 
-/// A row shows what the app is configured with: the preference, then the
-/// lower layers, then what the key's owner applies while no layer names it.
 #[kithara::test(native)]
 fn a_row_shows_the_value_the_app_is_configured_with() {
     for (preferences, expected) in [
@@ -207,22 +219,16 @@ fn a_row_shows_the_value_the_app_is_configured_with() {
             250.0,
         ),
     ] {
-        studio_with_preferences(
+        studio_with_preferences_in(
             Vec::new(),
             TALL,
             EngineSnapshot::unpublished(),
             preferences,
+            true,
             |ui| {
                 open(ui, "bar");
                 press(ui, &nav("bar", "settings-queue"));
-                assert_eq!(
-                    scalar(
-                        ui,
-                        "settings.value.queue.max_history_size",
-                        "queue.max_history_size"
-                    ),
-                    expected
-                );
+                assert_eq!(scalar(ui, "queue.max_history_size"), expected);
                 assert_eq!(
                     words(
                         ui,
@@ -236,83 +242,39 @@ fn a_row_shows_the_value_the_app_is_configured_with() {
     }
 }
 
-/// A value the document refuses leaves the row at its previous value and says
-/// why: `app.waveform_fold` is a non-zero number, and a step down from one
-/// lands on zero.
 #[kithara::test(native)]
 fn a_refused_write_restores_the_row_and_says_why() {
     studio(Vec::new(), TALL, |ui| {
         open(ui, "bar");
         press(ui, &nav("bar", "settings-decks"));
-        let value =
-            laid(ui, "bar/settings/detail/settings-decks/fold/value").expect("the fold row stands");
-        assert_eq!(
-            scalar(ui, "settings.value.app.waveform_fold", "app.waveform_fold"),
-            1.0
-        );
-        click(
-            ui,
-            Pt {
-                x: value.x + value.w / 2.0,
-                y: value.y + value.h / 2.0,
-            },
-        );
+        assert_eq!(scalar(ui, "app.waveform_fold"), 1.0);
+        press(ui, "bar/settings/detail/settings-decks/fold/value");
         ui.input(Input::Wheel(Scroll::lines(1.0)));
-        assert_eq!(
-            scalar(ui, "settings.value.app.waveform_fold", "app.waveform_fold"),
-            1.0,
-            "the refused write leaves the row where it was"
-        );
-        assert!(
-            !words(ui, "settings.refusal", "app.waveform_fold").is_empty(),
-            "the row says why the write was refused"
-        );
+        assert_eq!(scalar(ui, "app.waveform_fold"), 1.0);
+        assert!(!words(ui, "settings.refusal", "app.waveform_fold").is_empty());
     });
 }
 
-/// A key that takes effect at the next start shows the notice once it is
-/// written, and the notice clears with the preference.
 #[kithara::test(native)]
 fn a_next_start_row_says_when_its_value_waits_for_a_restart() {
+    let key = "queue.settings.gapless";
     studio(Vec::new(), TALL, |ui| {
         open(ui, "bar");
         press(ui, &nav("bar", "settings-transport"));
-        let control = laid(ui, "bar/settings/detail/settings-transport/gapless/control")
-            .expect("the gapless row stands");
-        assert!(flag(
-            ui,
-            "settings.restart_pending_hidden",
-            "queue.settings.gapless"
-        ));
-        click(
-            ui,
-            Pt {
-                x: control.x + control.w / 2.0,
-                y: control.y + control.h / 2.0,
-            },
-        );
-        assert!(flag(
-            ui,
-            "settings.value.queue.settings.gapless",
-            "queue.settings.gapless"
-        ));
-        assert!(!flag(
-            ui,
-            "settings.restart_pending_hidden",
-            "queue.settings.gapless"
-        ));
+        assert!(!pending(ui, key));
+        press(ui, "bar/settings/detail/settings-transport/gapless/control");
+        assert!(flag(ui, "settings.value.queue.settings.gapless", key));
+        assert!(pending(ui, key));
         assert!(
             laid(
                 ui,
                 "bar/settings/detail/settings-transport/gapless/notice-text"
             )
-            .is_some(),
-            "the row shows the restart notice"
+            .is_some()
         );
     });
 }
 
-/// A key the app changes at run time moves at once and shows no notice.
 #[kithara::test(native)]
 fn a_now_row_shows_the_value_in_force_and_no_notice() {
     let mut snapshot = EngineSnapshot::unpublished();
@@ -320,85 +282,37 @@ fn a_now_row_shows_the_value_in_force_and_no_notice() {
     studio_with_snapshot(Vec::new(), TALL, snapshot, |ui| {
         open(ui, "bar");
         press(ui, &nav("bar", "settings-mixer"));
-        assert_eq!(
-            scalar(ui, "settings.value.app.eq_bands", "app.eq_bands"),
-            1.0
-        );
-        assert!(flag(ui, "settings.restart_pending_hidden", "app.eq_bands"));
+        assert_eq!(scalar(ui, "app.eq_bands"), 1.0);
+        assert!(!pending(ui, "app.eq_bands"));
     });
 }
 
-/// RESET clears the preferences of the section the window stands on, leaves
-/// every other section alone, and disables itself once nothing is left.
 #[kithara::test(native)]
 fn reset_clears_one_section_only_and_disables_itself() {
     studio(Vec::new(), TALL, |ui| {
         open(ui, "bar");
         press(ui, &nav("bar", "settings-transport"));
-        let gapless = laid(ui, "bar/settings/detail/settings-transport/gapless/control")
-            .expect("the gapless row stands");
-        click(
-            ui,
-            Pt {
-                x: gapless.x + gapless.w / 2.0,
-                y: gapless.y + gapless.h / 2.0,
-            },
-        );
+        press(ui, "bar/settings/detail/settings-transport/gapless/control");
 
         press(ui, &nav("bar", "settings-decks"));
-        let fold =
-            laid(ui, "bar/settings/detail/settings-decks/fold/value").expect("the fold row stands");
-        click(
-            ui,
-            Pt {
-                x: fold.x + fold.w / 2.0,
-                y: fold.y + fold.h / 2.0,
-            },
-        );
+        press(ui, "bar/settings/detail/settings-decks/fold/value");
         ui.input(Input::Wheel(Scroll::lines(-1.0)));
-        assert_eq!(
-            scalar(ui, "settings.value.app.waveform_fold", "app.waveform_fold"),
-            2.0
-        );
+        assert_eq!(scalar(ui, "app.waveform_fold"), 2.0);
 
         press(ui, &nav("bar", "settings-transport"));
-        assert_eq!(
-            ui.app().reads(|reads| matches!(
-                reads.get("settings.reset_enabled"),
-                Some(ReadValue::Bool(true))
-            )),
-            true,
-            "RESET is enabled while the section holds a preference"
-        );
+        assert!(flag(ui, "settings.reset_enabled", ""));
         press(ui, "bar/settings/reset-label");
         assert!(!flag(
             ui,
             "settings.value.queue.settings.gapless",
             "queue.settings.gapless"
         ));
-        assert!(flag(
-            ui,
-            "settings.restart_pending_hidden",
-            "queue.settings.gapless"
-        ));
-        assert_eq!(
-            scalar(ui, "settings.value.app.waveform_fold", "app.waveform_fold"),
-            2.0,
-            "the other section keeps its preference"
-        );
-        assert_eq!(
-            ui.app().reads(|reads| matches!(
-                reads.get("settings.reset_enabled"),
-                Some(ReadValue::Bool(false))
-            )),
-            true,
-            "RESET disables itself once the section holds nothing"
-        );
+        assert!(!pending(ui, "queue.settings.gapless"));
+        assert_eq!(scalar(ui, "app.waveform_fold"), 2.0);
+        assert!(!flag(ui, "settings.reset_enabled", ""));
     });
 }
 
-/// The header and footer stay where they are while both scroll containers hold
-/// more than their viewport shows.
 #[kithara::test(native)]
 fn the_list_and_the_rows_scroll_between_a_fixed_header_and_footer() {
     const PLUGINS: [&str; 12] = [
@@ -410,133 +324,78 @@ fn the_list_and_the_rows_scroll_between_a_fixed_header_and_footer() {
         .collect();
     studio(plugins, (1280, 480), |ui| {
         open(ui, "micro-bar");
-        let header = laid(ui, "micro-bar/settings/title").expect("the header stands");
-        let footer = laid(ui, "micro-bar/settings/done-label").expect("the footer stands");
-        let list = laid(ui, "micro-bar/settings/nav/audio/item").expect("the list stands");
-        let rows = laid(ui, "micro-bar/settings/detail/audio/heading").expect("the rows stand");
-        let last = laid(ui, "micro-bar/settings/nav/p11/item").expect("the last section stands");
+        let header = rect(ui, "micro-bar/settings/title");
+        let footer = rect(ui, "micro-bar/settings/done-label");
+        let list = rect(ui, "micro-bar/settings/nav/audio/item");
+        let rows = rect(ui, "micro-bar/settings/detail/audio/heading");
+        let last = rect(ui, "micro-bar/settings/nav/p11/item");
 
-        assert!(
-            header.y + header.h <= list.y,
-            "the list starts under the header"
-        );
-        assert!(rows.y < footer.y, "the rows end over the footer");
-        assert!(
-            last.y + last.h > list.y + 280.0,
-            "the list holds more sections than its viewport shows"
-        );
+        assert!(header.y + header.h <= list.y);
+        assert!(rows.y < footer.y);
+        assert!(last.y + last.h > list.y + 280.0);
 
-        ui.frame(Duration::from_millis(16));
+        wheel(ui, list);
+        let moved = rect(ui, "micro-bar/settings/nav/audio/item");
+        let moved_last = rect(ui, "micro-bar/settings/nav/p11/item");
+        let offset = list.y - moved.y;
+        assert!(offset > 0.0, "wheel advances the scroll offset");
+        assert_eq!(last.y - moved_last.y, offset, "same displacement");
         assert_eq!(
-            laid(ui, "micro-bar/settings/title")
-                .expect("the header stands")
-                .y,
-            header.y,
-            "the header stays where it was"
+            laid(ui, "micro-bar/settings/detail/audio/heading"),
+            Some(rows)
         );
+        let refresh = rect(ui, "micro-bar/settings/detail/audio/refresh-label");
+        wheel(ui, rows);
+        let offset = rows.y - rect(ui, "micro-bar/settings/detail/audio/heading").y;
+        assert!(offset > 0.0, "detail scroll advances");
         assert_eq!(
-            laid(ui, "micro-bar/settings/done-label")
-                .expect("the footer stands")
-                .y,
-            footer.y,
-            "the footer stays where it was"
+            refresh.y - rect(ui, "micro-bar/settings/detail/audio/refresh-label").y,
+            offset
         );
+        assert_eq!(rect(ui, "micro-bar/settings/nav/audio/item"), moved);
+        assert_eq!(rect(ui, "micro-bar/settings/title"), header);
+        assert_eq!(rect(ui, "micro-bar/settings/done-label"), footer);
     });
 }
 
-/// A row says nothing about a restart while it shows the value the app
-/// started with, whatever the window wrote on the way there.
 #[kithara::test(native)]
 fn a_row_that_returns_to_its_startup_value_asks_for_no_restart() {
+    let key = "queue.playback_order";
     studio(Vec::new(), TALL, |ui| {
         open(ui, "bar");
         press(ui, &nav("bar", "settings-queue"));
-        let order = laid(ui, "bar/settings/detail/settings-queue/order/control")
-            .expect("the playback order row stands");
-        let at = |ui: &Ui<'_, Studio>| {
-            scalar(
-                ui,
-                "settings.value.queue.playback_order",
-                "queue.playback_order",
-            )
-        };
-        let hidden = |ui: &Ui<'_, Studio>| {
-            flag(
-                ui,
-                "settings.restart_pending_hidden",
-                "queue.playback_order",
-            )
-        };
-        assert_eq!(at(ui), 0.0, "the app started in order");
-        assert!(hidden(ui), "the startup value waits for nothing");
+        let order = rect(ui, "bar/settings/detail/settings-queue/order/control");
+        assert_eq!(scalar(ui, key), 0.0);
+        assert!(!pending(ui, key));
 
-        let half = order.w / 2.0;
-        click(
-            ui,
-            Pt {
-                x: order.x + half * 1.5,
-                y: order.y + order.h / 2.0,
-            },
-        );
-        assert_eq!(at(ui), 1.0, "shuffle stands at the second option");
-        assert!(!hidden(ui), "a changed value waits for a restart");
+        choose(ui, order, 1.5 / 2.0);
+        assert_eq!(scalar(ui, key), 1.0);
+        assert!(pending(ui, key));
 
         ui.frame(Duration::from_millis(16));
-        let order = laid(ui, "bar/settings/detail/settings-queue/order/control")
-            .expect("the playback order row stands");
-        let half = order.w / 2.0;
-        click(
-            ui,
-            Pt {
-                x: order.x + half * 0.5,
-                y: order.y + order.h / 2.0,
-            },
-        );
-        assert_eq!(at(ui), 0.0, "the row is back at the startup value");
-        assert!(hidden(ui), "the startup value waits for nothing");
+        let order = rect(ui, "bar/settings/detail/settings-queue/order/control");
+
+        choose(ui, order, 0.5 / 2.0);
+        assert_eq!(scalar(ui, key), 0.0);
+        assert!(!pending(ui, key));
     });
 }
 
-/// A row whose key the document leaves unset shows the owner's own default,
-/// and writing that option back leaves the key unset.
 #[kithara::test(native)]
 fn the_block_size_row_shows_the_backend_default_and_can_return_to_it() {
     studio(Vec::new(), TALL, |ui| {
         open(ui, "bar");
-        let block =
-            laid(ui, "bar/settings/detail/audio/block/control").expect("the block size row stands");
-        let at = |ui: &Ui<'_, Studio>| {
-            scalar(
-                ui,
-                "settings.value.app.output_block_frames",
-                "app.output_block_frames",
-            )
-        };
-        assert_eq!(at(ui), 0.0, "the document names no block size");
+        let block = rect(ui, "bar/settings/detail/audio/block/control");
+        assert_eq!(scalar(ui, "app.output_block_frames"), 0.0);
 
-        let quarter = block.w / 6.0;
-        click(
-            ui,
-            Pt {
-                x: block.x + quarter * 1.5,
-                y: block.y + block.h / 2.0,
-            },
-        );
-        assert_eq!(at(ui), 1.0, "an explicit block size stands at its option");
+        choose(ui, block, 1.5 / 6.0);
+        assert_eq!(scalar(ui, "app.output_block_frames"), 1.0);
 
-        click(
-            ui,
-            Pt {
-                x: block.x + quarter * 0.5,
-                y: block.y + block.h / 2.0,
-            },
-        );
-        assert_eq!(at(ui), 0.0, "the backend default is back");
+        choose(ui, block, 0.5 / 6.0);
+        assert_eq!(scalar(ui, "app.output_block_frames"), 0.0);
     });
 }
 
-/// A write the preferences owner cannot persist leaves the row at the value it
-/// had and says why.
 #[kithara::test(native)]
 fn a_write_the_owner_cannot_persist_returns_the_row_and_says_why() {
     studio_with_preferences_in(
@@ -548,41 +407,15 @@ fn a_write_the_owner_cannot_persist_returns_the_row_and_says_why() {
         |ui| {
             open(ui, "bar");
             press(ui, &nav("bar", "settings-queue"));
-            let order = laid(ui, "bar/settings/detail/settings-queue/order/control")
-                .expect("the playback order row stands");
-            let half = order.w / 2.0;
-            click(
-                ui,
-                Pt {
-                    x: order.x + half * 1.5,
-                    y: order.y + order.h / 2.0,
-                },
-            );
-            assert_eq!(
-                scalar(
-                    ui,
-                    "settings.value.queue.playback_order",
-                    "queue.playback_order"
-                ),
-                1.0,
-                "the row shows what it wrote"
-            );
+            let order = rect(ui, "bar/settings/detail/settings-queue/order/control");
+
+            choose(ui, order, 1.5 / 2.0);
+            assert_eq!(scalar(ui, "queue.playback_order"), 1.0);
 
             ::kithara::platform::thread::sleep(Duration::from_millis(250));
             ui.frame(Duration::from_millis(16));
-            assert_eq!(
-                scalar(
-                    ui,
-                    "settings.value.queue.playback_order",
-                    "queue.playback_order"
-                ),
-                0.0,
-                "the row is back at the value it had"
-            );
-            assert!(
-                !words(ui, "settings.refusal", "queue.playback_order").is_empty(),
-                "the row says why"
-            );
+            assert_eq!(scalar(ui, "queue.playback_order"), 0.0);
+            assert!(!words(ui, "settings.refusal", "queue.playback_order").is_empty());
         },
     );
 }

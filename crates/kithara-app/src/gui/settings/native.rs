@@ -12,8 +12,7 @@ use tracing::error;
 use super::Outcome;
 use crate::document::preferences::{Edit, PreferenceWriter};
 
-/// The one owner a settings row hands its preferences to, and the answers it
-/// has sent back since the window last looked.
+/// Preference writer and queued answers for settings rows.
 pub(crate) struct Writer {
     attached: Option<(PreferenceWriter, Handle)>,
     answers: Arc<Mutex<VecDeque<Outcome>>>,
@@ -21,8 +20,7 @@ pub(crate) struct Writer {
 }
 
 impl Writer {
-    /// The writer a running application has, bound to the runtime its owner
-    /// works on.
+    /// Attaches preferences to their runtime.
     pub(crate) fn attached(owner: PreferenceWriter, runtime: Handle) -> Self {
         Self {
             attached: Some((owner, runtime)),
@@ -40,8 +38,7 @@ impl Writer {
         }
     }
 
-    /// Hands the owner an edit the document has already admitted, under the
-    /// sequence the window will match its answer against.
+    /// Issues an admitted edit under a sequence matched by the window.
     pub(crate) fn edit(&self, key: &'static str, edit: Edit) -> u64 {
         let issued = self.issued.fetch_add(1, Ordering::Relaxed) + 1;
         let Some((owner, runtime)) = &self.attached else {
@@ -95,5 +92,59 @@ impl Writer {
             .lock()
             .map(|mut queue| queue.drain(..).collect())
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ::kithara::ui::render::WriteValue;
+    use kithara_test_utils::kithara;
+    use serde_yaml_ng::Value;
+
+    use super::*;
+    use crate::{document::Config, engine::EngineSnapshot, gui::settings::Settings};
+
+    #[kithara::test(native)]
+    fn an_accepted_a_while_b_is_in_flight_is_restored_when_b_fails() {
+        let key = "app.waveform_fold";
+        let writer = Writer::detached();
+        let answers = Arc::clone(&writer.answers);
+        let directory = tempfile::tempdir().expect("private preferences");
+        let source = Config::load_at(None, None, &directory.path().join("preferences.yaml"))
+            .expect("baked configuration")
+            .settings_source();
+        let mut settings = Settings::new(source, writer);
+        let snapshot = EngineSnapshot::unpublished();
+        let answer = |issued, value, refused| {
+            answers
+                .lock()
+                .expect("the test owns the queue")
+                .push_back(Outcome {
+                    key,
+                    issued,
+                    edit: Edit::Set(Value::from(value)),
+                    refused,
+                });
+        };
+        assert_eq!(settings.shown(key, &snapshot), Some(Value::from(1)));
+        settings.write(key, &WriteValue::Scalar(2.0), &snapshot);
+        settings.write(key, &WriteValue::Scalar(3.0), &snapshot);
+        answer(1, 2, None);
+        settings.reconcile();
+        assert_eq!(
+            settings.shown(key, &snapshot),
+            Some(Value::from(3)),
+            "B stays optimistic"
+        );
+        answer(2, 3, Some("B failed".to_owned()));
+        settings.reconcile();
+        assert_eq!(
+            settings.shown(key, &snapshot),
+            Some(Value::from(2)),
+            "restore A, not the startup value"
+        );
+        assert_eq!(settings.text(key), Some("2"));
+        assert!(settings.pending(key));
+        assert_eq!(settings.refusal(key), "B failed");
     }
 }

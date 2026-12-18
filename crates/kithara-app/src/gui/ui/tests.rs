@@ -1453,7 +1453,14 @@ fn published_decks(deck_a_playing: bool, deck_b_playing: bool) -> PublishedDecks
         .collect();
     let snapshots = Arc::new(ArcSwap::from_pointee(snapshot));
     let (commands, inbox) = mpsc::unbounded_channel();
-    let boot = test_fixture::boot(runtime.handle(), &config, snapshots, commands, Vec::new());
+    let boot = test_fixture::boot(
+        runtime.handle(),
+        &config,
+        snapshots,
+        commands,
+        Vec::new(),
+        test_fixture::bare_settings(),
+    );
     PublishedDecks {
         state: Kithara::mounted(boot, Id::unique()),
         inbox,

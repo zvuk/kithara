@@ -1,23 +1,13 @@
 (
-    schema: "kithara.module",
-    version: 1,
-    id: "settings-number",
-    chrome: Plain,
+    schema: "kithara.module", version: 1, id: "settings-number", chrome: Plain,
     parameters: ["key", "label", "unit"],
     root: Row(
-        id: "row",
-        size: (w: Fill, h: Fixed(36.0)),
-        gap: 8.0,
-        pad_x: 16.0,
-        frame: (top: false, right: false, bottom: true, left: false),
-        frame_color: LineInner,
+        id: "row", size: (w: Fill, h: Fixed(36.0)), gap: 8.0, pad_x: 16.0,
+        frame: (top: false, right: false, bottom: true, left: false), frame_color: LineInner,
         children: [
             Text(id: "label", style: Body, color: TextDim, label: "$label"),
             Text(
-                id: "reason",
-                style: MicroLabel,
-                color: Danger,
-                size: (w: Shrink, h: Fill),
+                id: "reason", style: MicroLabel, color: Danger, size: (w: Shrink, h: Fill),
                 read: Model(id: "settings.refusal", with: { "key": "$key" }),
             ),
             Spacer(id: "gap", size: (w: Fill, h: Fill)),
@@ -27,26 +17,18 @@
                 child: Text(id: "notice-text", style: MicroLabel, color: Warning, label: "@settings.restart"),
             ),
             Column(
-                id: "control",
-                size: (w: Fixed(96.0), h: Fill),
+                id: "control", size: (w: Fixed(96.0), h: Fill),
                 entry: Telemetry(id: "settings.text.$key", with: { "key": "$key" }),
                 write: Command(id: "settings.set.$key", with: { "key": "$key" }),
                 children: [
                     Scalar(
-                        id: "value",
-                        size: (w: Fill, h: Fill),
+                        id: "value", size: (w: Fill, h: Fill),
                         framed: false,
                         read: Model(id: "settings.value.$key", with: { "key": "$key" }),
                     ),
                 ],
             ),
-            Text(
-                id: "unit",
-                style: MicroLabel,
-                color: Muted,
-                label: "$unit",
-                size: (w: Shrink, h: Fill),
-            ),
+            Text(id: "unit", style: MicroLabel, color: Muted, label: "$unit", size: (w: Shrink, h: Fill),),
         ],
     ),
 )

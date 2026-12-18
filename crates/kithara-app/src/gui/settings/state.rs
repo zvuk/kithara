@@ -18,33 +18,23 @@ use crate::{
     gui::{message::Message, settings::sections::Section},
 };
 
-/// The core sections of the settings window and the preferences their rows
-/// write.
+/// Settings rows and their optimistic preferences.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, vis = "pub(in crate::gui)")]
 pub(crate) struct Settings {
-    /// The document the app was configured with, before any preference.
     base: Value,
-    /// What the preferences owner last confirmed for a key, with the sequence
-    /// that confirmed it.
+    /// Last confirmed edit per key, ordered by sequence.
     confirmed: BTreeMap<&'static str, (u64, Option<Value>)>,
-    /// What the window has written, ahead of the owner's answer.
     patch: Value,
-    /// What each admitted key read as when the app started, which is what the
-    /// app is running with and what RESET returns to.
+    /// Startup values, restored by RESET for live keys.
     startup: BTreeMap<&'static str, Value>,
-    /// What each admitted key reads as text, kept so a row's entry seeds itself.
     texts: BTreeMap<&'static str, String>,
-    /// Keys whose value differs from the one the app started with.
     pending: BTreeSet<&'static str>,
-    /// Why the last write to a key was refused.
     refusals: BTreeMap<&'static str, String>,
-    /// The section the window stands on, which its RESET acts on.
     #[field(get, vis = "pub(in crate::gui)")]
     selected: String,
-    /// The newest edit the window handed the owner, per key.
+    /// Newest issued sequence per key.
     issued: BTreeMap<&'static str, u64>,
-    /// The first plugin section, which the list labels.
     #[field(with)]
     plugin_head: Option<String>,
     writer: Writer,
@@ -81,9 +71,7 @@ impl Settings {
         settings
     }
 
-    /// The section the window stands on, which the host learns from the state
-    /// the document turned for itself. A host that keeps no state of its own
-    /// says nothing, and the one that does has already said it.
+    /// Tracks the document-owned selected section for RESET.
     pub(in crate::gui) fn stand(&mut self, section: &str) {
         if self.selected == section {
             return;
@@ -92,9 +80,8 @@ impl Settings {
         self.selected.push_str(section);
     }
 
-    /// Folds what the preferences owner answered back into what the window
-    /// shows: a refused edit goes back to the value the owner last accepted,
-    /// and an answer older than the newest edit of its key is stale.
+    /// Records successful answers even while newer edits are in flight.
+    /// Only the newest refusal rolls back to the last confirmed value.
     pub(in crate::gui) fn reconcile(&mut self) {
         for outcome in self.writer.drain() {
             match (outcome.edit, outcome.refused) {
@@ -125,8 +112,7 @@ impl Settings {
         self.refresh();
     }
 
-    /// The value a row shows: the one in force where the app changes the key
-    /// while it runs, the configured one everywhere else.
+    /// Live values for runtime keys; configured values for restart keys.
     pub(in crate::gui) fn shown(
         &self,
         key: &'static str,
@@ -135,7 +121,6 @@ impl Settings {
         live(key, snapshot).or_else(|| self.configured(key))
     }
 
-    /// What the window reads for a key, in the shape its row binds.
     pub(in crate::gui) fn read(
         &self,
         key: &'static str,
@@ -144,29 +129,22 @@ impl Settings {
         decode(admitted(key)?, &self.shown(key, snapshot)?)
     }
 
-    /// What the window reads for a key as text, which is always the configured
-    /// value rather than the one in force.
     pub(in crate::gui) fn text(&self, key: &str) -> Option<&str> {
         self.texts.get(key).map(String::as_str)
     }
 
-    /// Why the last write to a key was refused, or nothing while it stands.
     pub(in crate::gui) fn refusal(&self, key: &str) -> &str {
         self.refusals.get(key).map_or("", String::as_str)
     }
 
-    /// Whether a written value waits for the next start.
     pub(in crate::gui) fn pending(&self, key: &str) -> bool {
         self.pending.contains(key)
     }
 
-    /// Whether the list labels this section as the head of the plugin block.
     pub(in crate::gui) fn plugin_head(&self, key: &str) -> bool {
         self.plugin_head.as_deref() == Some(key)
     }
 
-    /// Whether the section the window stands on holds an override, and so may
-    /// be reset.
     pub(in crate::gui) fn resettable(&self, snapshot: &EngineSnapshot) -> bool {
         Self::section(&self.selected).is_some_and(|section| {
             section
@@ -176,8 +154,6 @@ impl Settings {
         })
     }
 
-    /// Whether a key holds an override over the lower layers: a preference the
-    /// store admits, or a value the app itself recorded while it ran.
     fn overridden(&self, key: &'static str, snapshot: &EngineSnapshot) -> bool {
         if read_path(&self.patch, key).is_some() {
             return true;
@@ -188,7 +164,6 @@ impl Settings {
         }
     }
 
-    /// Records what a row wrote and answers what the app must put in force.
     pub(in crate::gui) fn write(
         &mut self,
         key: &'static str,
@@ -225,8 +200,6 @@ impl Settings {
         None
     }
 
-    /// Clears every preference the section's rows have written and answers what
-    /// the app must put back in force.
     pub(in crate::gui) fn reset(
         &mut self,
         section: &str,
@@ -256,8 +229,6 @@ impl Settings {
         SECTIONS.iter().find(|section| section.id == id)
     }
 
-    /// The value the app is configured with: the preference, then the lower
-    /// layers, then what the key's owner applies while no layer names it.
     fn configured(&self, key: &'static str) -> Option<Value> {
         read_path(&self.patch, key)
             .or_else(|| read_path(&self.base, key))
@@ -281,25 +252,20 @@ fn admitted_keys() -> impl Iterator<Item = &'static str> {
         .map(|admitted| admitted.key)
 }
 
-/// Whether an edit puts a value in force the way a row asks for it, or the
-/// way RESET returns it to what the app started with.
+/// Whether to apply a live edit or restore startup without recording it.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Mode {
     Ordinary,
     Reset,
 }
 
-/// The value a key the app changes while it runs holds right now.
-///
-/// A key is `Now` only where the app already changes it at run time, so this
-/// answers for the one such key today and nothing else.
+/// Current value of the only runtime preference.
 fn live(key: &str, snapshot: &EngineSnapshot) -> Option<Value> {
     let bands: u64 = snapshot.eq_mode.bands().len().as_();
     (key == "app.eq_bands").then(|| Value::from(bands))
 }
 
-/// The message that puts a value of a key the app changes while it runs in
-/// force. A reset asks for the startup value without recording it again.
+/// Applies a live value; RESET avoids recording the restored startup value.
 fn apply(key: &str, value: &Value, mode: Mode) -> Option<Message> {
     let bands = value
         .as_u64()
@@ -320,8 +286,7 @@ fn decode(admitted: &Key, value: &Value) -> Option<ReadValue<'static>> {
     }
 }
 
-/// What a row wrote, which is a value the document holds or no value at all
-/// when the option leaves the key to its owner.
+/// Explicit override or return to the key owner's default.
 enum Written {
     Value(Value),
     Clear,
@@ -345,8 +310,7 @@ fn encode(admitted: &Key, value: &WriteValue, shown: Option<&Value>) -> Option<W
     }
 }
 
-/// A whole number as the document spells it, keeping a number the schema will
-/// refuse so the row can say why.
+/// Keeps invalid numbers intact so schema refusals can explain them.
 fn integer(number: f64) -> Value {
     number
         .to_u64()

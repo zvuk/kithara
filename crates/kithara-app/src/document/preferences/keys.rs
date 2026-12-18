@@ -1,14 +1,10 @@
 use super::ApplyClass;
 
-/// What a document key's value looks like. It decides which control a row
-/// binds and how a write is spelled into the document.
+/// Row shape and encoding for an admitted document key.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Shape {
-    /// A boolean a switch row toggles.
     Switch,
-    /// One of these values, offered by a segmented row in this order.
     Choice(&'static [Leaf]),
-    /// A whole number a number row steps and types.
     Integer,
 }
 
@@ -34,7 +30,6 @@ impl From<Leaf> for serde_yaml_ng::Value {
 }
 
 impl Leaf {
-    /// Whether a document value is this one.
     pub(crate) fn holds(self, value: &serde_yaml_ng::Value) -> bool {
         match self {
             Self::Text(text) => value.as_str() == Some(text),
@@ -45,16 +40,13 @@ impl Leaf {
     }
 }
 
-/// An admitted document key, the shape of its value, what the app is
-/// configured with when no layer names it, and when a write to it takes
-/// effect.
+/// An admitted preference, its default, encoding and apply class.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Key {
     pub(crate) key: &'static str,
     pub(crate) class: ApplyClass,
     pub(crate) shape: Shape,
-    /// What the owner of the key applies while the document names none. A
-    /// test keeps it the owner's own default.
+    /// The key owner's default, verified against the owner.
     pub(crate) default: Leaf,
 }
 
@@ -66,7 +58,6 @@ pub(crate) fn admitted(key: &str) -> Option<&'static Key> {
 }
 
 impl Key {
-    /// The option a segmented row stands at.
     pub(crate) fn leaf_at(self, index: usize) -> Option<Leaf> {
         let Shape::Choice(leaves) = self.shape else {
             return None;
@@ -74,7 +65,6 @@ impl Key {
         leaves.get(index).copied()
     }
 
-    /// Which option of a segmented row a document value stands at.
     pub(crate) fn leaf_index(self, value: &serde_yaml_ng::Value) -> Option<usize> {
         let Shape::Choice(leaves) = self.shape else {
             return None;

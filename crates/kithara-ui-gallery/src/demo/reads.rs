@@ -564,9 +564,6 @@ impl Reads for DemoReads {
         {
             return Some(ReadValue::Scalar(f64::from(index)));
         }
-        if endpoint.starts_with("settings.") {
-            return self.settings_get(endpoint, scope);
-        }
         if let Some(name) = endpoint.strip_prefix("gallery.table.columns.") {
             let index = consts::table_columns()
                 .iter()
@@ -574,6 +571,7 @@ impl Reads for DemoReads {
             return Some(ReadValue::Bool(self.table_columns[index]));
         }
         let value = match endpoint {
+            _ if endpoint.starts_with("settings.") => return self.settings_get(endpoint, scope),
             "gallery.motion.phase" => ReadValue::Scalar(f64::from(self.motion_phase)),
             "gallery.motion.clock" => ReadValue::Scalar(f64::from(self.motion_clock)),
             "gallery.sprite.scrub" => ReadValue::Scalar(f64::from(self.sprite_scrub)),

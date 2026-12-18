@@ -398,19 +398,7 @@ pub(super) mod retained {
         snapshot: EngineSnapshot,
         check: impl FnOnce(&mut Ui<'_, Studio>),
     ) {
-        studio_with_preferences(plugins, size, snapshot, "", check);
-    }
-
-    /// Runs the retained studio over an explicitly published engine snapshot
-    /// and the preferences file a settings test wants.
-    pub(in crate::gui) fn studio_with_preferences(
-        plugins: Vec<Registration>,
-        size: (u32, u32),
-        snapshot: EngineSnapshot,
-        preferences: &str,
-        check: impl FnOnce(&mut Ui<'_, Studio>),
-    ) {
-        studio_with_preferences_in(plugins, size, snapshot, preferences, true, check);
+        studio_with_preferences_in(plugins, size, snapshot, "", true, check);
     }
 
     /// Runs the retained studio over an explicitly published engine snapshot
