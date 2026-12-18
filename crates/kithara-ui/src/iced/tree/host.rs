@@ -159,7 +159,7 @@ impl Host<'_> {
             return Captured::default();
         };
         let event = emission.outcome.is_captured();
-        let thumb_moved = matches!(input, Input::Pointer(_)) && emission.outcome.value().is_none();
+        let thumb_moved = matches!(input, Input::Pointer(_)) && !emission.outcome.has_value();
         let scroll = event
             && (matches!(input, Input::Wheel(_)) || thumb_moved)
             && engine.scroll_offset(&emission.path).is_some();

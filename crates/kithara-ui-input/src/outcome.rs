@@ -92,6 +92,12 @@ impl<T> Outcome<T> {
         }
     }
 
+    /// Whether the component produced a typed value, without taking it.
+    #[must_use]
+    pub const fn has_value(&self) -> bool {
+        self.value.is_some()
+    }
+
     /// Takes the typed value, if the component produced one.
     #[must_use]
     pub fn value(self) -> Option<T> {
