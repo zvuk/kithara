@@ -5,10 +5,9 @@ use std::{
     ops::Range,
 };
 
-use kithara_blob::{BlobError, Writer};
+use kithara_blob::{BlobError, CoverageWrite, Writer};
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 use kithara_dsp::filter::FilterError;
-use kithara_signal::CoverageWrite;
 use rangemap::RangeSet;
 
 use super::{BandPower, envelope::Envelope, power::PowerSink};

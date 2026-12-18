@@ -1,11 +1,13 @@
+#![cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
+
 //! Timing parity: every engine, in the geometry the product builds, lands a
 //! kick at the output frame its source advance names, so two engines fed one
 //! plan place every beat alike.
 
+use kithara_stretch::{ElasticBackendConfig, ElasticConfig, ElasticRequest, StretchKind};
 use kithara_test_utils::{bufpool::pools as default_pools, kithara};
+use kithara_warp::build_engine;
 use num_traits::ToPrimitive;
-
-use crate::{ElasticBackendConfig, ElasticConfig, ElasticRequest, StretchKind, build_engine};
 
 const CHANNELS: usize = 2;
 const CONTROL_QUANTUM: usize = 64;

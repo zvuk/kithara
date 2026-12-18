@@ -1,8 +1,9 @@
 use kithara_stretch::{
     ElasticCapabilities, ElasticConfig, ElasticCursor, ElasticError, ElasticSpan,
-    ElasticSpanConfig, ElasticSpanPlan, build_engine,
+    ElasticSpanConfig, ElasticSpanPlan,
 };
 use kithara_test_utils::{bufpool::pools as default_pools, kithara};
+use kithara_warp::build_engine;
 
 const CONTINUITY_EPSILON: f64 = 1.0e-6;
 const MAX_OUTPUT_FRAMES: usize = 480;

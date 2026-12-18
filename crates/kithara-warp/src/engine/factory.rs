@@ -1,8 +1,20 @@
 use kithara_bufpool::HasPool;
-
-use crate::{
-    ElasticCapabilities, ElasticConfig, ElasticEngine, ElasticError, StretchKind, backends,
+#[cfg(any(
+    all(feature = "stretch-signalsmith", not(target_arch = "wasm32")),
+    all(feature = "stretch-bungee", not(target_arch = "wasm32")),
+    feature = "stretch-identity"
+))]
+use kithara_stretch::backends;
+use kithara_stretch::{
+    ElasticCapabilities, ElasticConfig, ElasticEngine, ElasticError, StretchKind,
 };
+
+#[cfg(any(
+    feature = "stretch-signalsmith",
+    feature = "stretch-bungee",
+    feature = "stretch-glide"
+))]
+use super::VarispeedElastic;
 
 macro_rules! dispatch_backend {
     ($kind:expr, $signalsmith:expr, $bungee:expr, $glide:expr, $identity:expr $(,)?) => {
@@ -15,6 +27,9 @@ macro_rules! dispatch_backend {
             StretchKind::Glide => $glide,
             #[cfg(feature = "stretch-identity")]
             StretchKind::Identity => $identity,
+            _ => Err(ElasticError::EnginePreparation(
+                "unsupported stretch backend",
+            )),
         }
     };
 }
@@ -34,8 +49,8 @@ where
     dispatch_backend!(
         config.backend(),
         backends::SignalsmithElastic::capabilities_for(config),
-        backends::BungeeElastic::prepare_from_config(config).map(|engine| engine.capabilities()),
-        backends::VarispeedElastic::capabilities_for(config),
+        backends::BungeeElastic::capabilities_for(config),
+        VarispeedElastic::capabilities_for(config),
         Ok(backends::IdentityElastic::capabilities_for(config)),
     )
 }
@@ -55,8 +70,7 @@ where
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
         backends::BungeeElastic::prepare(config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
-        backends::VarispeedElastic::prepare(config)
-            .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
+        VarispeedElastic::prepare(config).map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
         backends::IdentityElastic::prepare(config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
     )
@@ -81,8 +95,16 @@ where
             feature = "stretch-bungee",
             feature = "stretch-glide"
         ))]
-        _ => backends::VarispeedElastic::prepare(config)
+        _ => VarispeedElastic::prepare(config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
+        #[cfg(not(any(
+            feature = "stretch-signalsmith",
+            feature = "stretch-bungee",
+            feature = "stretch-glide"
+        )))]
+        _ => Err(ElasticError::EnginePreparation(
+            "unsupported stretch backend",
+        )),
     }
 }
 

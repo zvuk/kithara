@@ -5,6 +5,7 @@ use std::{
 };
 
 use criterion::{BatchSize, BenchmarkId, Criterion, SamplingMode, Throughput};
+use kithara::warp::build_engine;
 use kithara::{
     abr::{AbrEvent, AbrReason},
     analysis::{
@@ -30,7 +31,7 @@ use kithara::{
     },
     signal::{AudioChunk, AudioChunkInfo, AudioSpec},
     stream::{AudioCodec, ContainerFormat, MediaInfo},
-    stretch::{ElasticConfig, ElasticEngine, ElasticRequest, StretchKind, build_engine},
+    stretch::{ElasticConfig, ElasticEngine, ElasticRequest, StretchKind},
     sync::SpeedCurve,
     warp::{Pitch, Warp, WarpConfig, WarpRenderer},
 };

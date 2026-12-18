@@ -5,12 +5,11 @@ use kithara_resampler::{
     Resampler, ResamplerBackend, ResamplerMode, ResamplerOptions, ResamplerSettings,
     glide::{GlideBackend, GlideResampler},
 };
-use smallvec::SmallVec;
-
-use crate::{
+use kithara_stretch::{
     BackendCapabilities, ElasticCapabilities, ElasticConfig, ElasticDrain, ElasticEngine,
     ElasticError, ElasticLatency, ElasticRequest,
 };
+use smallvec::SmallVec;
 
 pub(crate) struct VarispeedElastic {
     capabilities: ElasticCapabilities,
@@ -25,8 +24,8 @@ impl VarispeedElastic {
     ) -> Result<ElasticCapabilities, ElasticError> {
         NonZeroUsize::new(config.channels()).ok_or(ElasticError::InvalidChannelCount)?;
         NonZeroU32::new(config.sample_rate()).ok_or(ElasticError::InvalidSampleRate)?;
-        Ok(ElasticCapabilities::new(
-            config.shape(),
+        Ok(ElasticCapabilities::from_config(
+            config,
             ElasticLatency::new(0, 0),
             BackendCapabilities::RATE,
         ))

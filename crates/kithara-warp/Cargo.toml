@@ -20,9 +20,9 @@ default = []
 mock = []
 usdt = ["kithara-test-utils/usdt"]
 render = ["dep:kithara-bufpool", "dep:kithara-dsp", "dep:kithara-stretch"]
-stretch-signalsmith = ["kithara-stretch/stretch-signalsmith", "render"]
-stretch-bungee = ["kithara-stretch/stretch-bungee", "render"]
-stretch-glide = ["kithara-stretch/stretch-glide", "render"]
+stretch-signalsmith = ["dep:kithara-resampler", "dep:smallvec", "kithara-stretch/stretch-signalsmith", "render"]
+stretch-bungee = ["dep:kithara-resampler", "dep:smallvec", "kithara-stretch/stretch-bungee", "render"]
+stretch-glide = ["dep:kithara-resampler", "dep:smallvec", "kithara-stretch/stretch-glide", "render"]
 stretch-identity = ["kithara-stretch/stretch-identity", "render"]
 
 [dependencies]
@@ -32,6 +32,7 @@ kithara-config = { workspace = true }
 kithara-derive = { workspace = true, features = ["patch", "ranged"] }
 kithara-dsp = { workspace = true, optional = true }
 kithara-platform = { workspace = true }
+kithara-resampler = { workspace = true, optional = true, features = ["resample-glide"] }
 kithara-signal = { workspace = true }
 kithara-stretch = { workspace = true, optional = true, default-features = false }
 kithara-sync = { workspace = true }
@@ -45,6 +46,7 @@ fieldwork = { workspace = true }
 num-traits = { workspace = true }
 portable-atomic = { workspace = true }
 serde = { workspace = true }
+smallvec = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 

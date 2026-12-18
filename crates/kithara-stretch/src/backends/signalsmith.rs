@@ -49,7 +49,7 @@ enum TerminalState {
 /// Exact-span Signalsmith engine, prepared for fixed maximum source and output
 /// blocks.
 #[derive(derive_more::Debug)]
-pub(crate) struct SignalsmithElastic {
+pub struct SignalsmithElastic {
     capabilities: ElasticCapabilities,
     #[debug(skip)]
     prime_input: SampleBuffer,
@@ -60,7 +60,11 @@ pub(crate) struct SignalsmithElastic {
 }
 
 impl SignalsmithElastic {
-    pub(crate) fn capabilities_for<S>(
+    /// Reports capabilities for the configured native engine.
+    ///
+    /// # Errors
+    /// Returns an error if native preparation fails.
+    pub fn capabilities_for<S>(
         config: &ElasticConfig<S>,
     ) -> Result<ElasticCapabilities, ElasticError> {
         Self::prepare_stretch(config).map(|(_, capabilities)| capabilities)

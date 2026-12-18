@@ -9,7 +9,7 @@ use crate::{
 
 /// Exact-span Bungee engine.
 #[derive(derive_more::Debug)]
-pub(crate) struct BungeeElastic {
+pub struct BungeeElastic {
     capabilities: ElasticCapabilities,
     #[debug(skip)]
     last_request: Option<ElasticRequest>,
@@ -26,6 +26,16 @@ pub(crate) struct BungeeElastic {
 }
 
 impl BungeeElastic {
+    /// Reports capabilities using the native engine's prepared geometry.
+    ///
+    /// # Errors
+    /// Returns an error when the engine cannot prepare the configured shape.
+    pub fn capabilities_for<S: HasPool<f32>>(
+        config: &ElasticConfig<S>,
+    ) -> Result<ElasticCapabilities, ElasticError> {
+        Self::prepare_from_config(config).map(|engine| engine.capabilities())
+    }
+
     fn exact_tail_frames(&self, request: ElasticRequest) -> Result<usize, ElasticError> {
         let latency = self.capabilities.latency();
         let source = Self::frame_count(self.rendered_source_frames(request))?;
@@ -94,7 +104,7 @@ impl BungeeElastic {
         Ok(())
     }
 
-    pub(crate) fn prepare_from_config<S>(config: &ElasticConfig<S>) -> Result<Self, ElasticError>
+    fn prepare_from_config<S>(config: &ElasticConfig<S>) -> Result<Self, ElasticError>
     where
         S: HasPool<f32>,
     {

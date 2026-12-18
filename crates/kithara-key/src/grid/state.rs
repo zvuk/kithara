@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
-use kithara_blob::{BlobError, Reader, Writer};
+use kithara_blob::{BlobError, CoverageRead, CoverageWrite, Reader, Writer};
 use kithara_bufpool::{HasPool, PoolRegion};
-use kithara_signal::{CoverageRead, CoverageWrite};
 use rangemap::RangeSet;
 
 use super::frames::{FrameGrid, Pending, frame_len, frame_size};

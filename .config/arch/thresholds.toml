@@ -595,3 +595,13 @@ selection_patterns = [
   "platform::",
   "as platform",
 ]
+
+# Signal math and stretch engines stay independent of storage framing and
+# resampler assembly. Warp owns the combined elastic/resampling pipeline.
+[[dep_boundaries.rules]]
+crates = ["kithara-signal"]
+forbidden = ["kithara-blob"]
+
+[[dep_boundaries.rules]]
+crates = ["kithara-stretch"]
+forbidden = ["kithara-resampler"]

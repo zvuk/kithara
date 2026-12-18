@@ -7,6 +7,10 @@ mod context;
 mod controls;
 mod coordinate;
 #[cfg(feature = "render")]
+mod engine;
+#[cfg(feature = "render")]
+pub use engine::{backend_capabilities, build_engine, build_varispeed_engine};
+#[cfg(feature = "render")]
 mod render;
 mod segment;
 #[cfg(all(test, feature = "render"))]

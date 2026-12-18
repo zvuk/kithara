@@ -1,5 +1,4 @@
-use kithara_blob::{BlobError, Reader};
-use kithara_signal::CoverageRead;
+use kithara_blob::{BlobError, CoverageRead, Reader};
 use rangemap::RangeSet;
 
 pub(crate) type Columns = [[u8; 8]; crate::consts::COLUMNS];

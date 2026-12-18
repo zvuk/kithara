@@ -10,7 +10,6 @@ keywords = ["audio", "buffer", "frames", "samples", "signal"]
 categories = ["multimedia::audio"]
 
 [dependencies]
-kithara-blob = { workspace = true }
 kithara-bufpool = { workspace = true }
 kithara-derive = { workspace = true, features = ["ranged"] }
 kithara-platform = { workspace = true }

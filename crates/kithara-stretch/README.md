@@ -21,17 +21,17 @@ capabilities rather than a library name.
 
 - `stretch-signalsmith` (default) — Signalsmith Stretch, key lock, native only.
 - `stretch-bungee` — Bungee, key lock, native only.
-- `stretch-glide` — pure-Rust varispeed (pitch follows tempo), also on wasm.
+- `stretch-glide` — selector for Warp's pure-Rust varispeed adapter, also on wasm.
 - `stretch-identity` — copies samples at unity rate.
 
-With key lock off, `build_varispeed_engine` changes duration and pitch together
-through the Glide resampler.
+`kithara-warp` owns engine selection and the Glide resampler adapter. With key
+lock off, its `build_varispeed_engine` changes duration and pitch together.
 
 ## Usage
 
 ```rust
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
-use kithara_stretch::{ElasticConfig, ElasticRequest, build_engine};
+use kithara_stretch::{ElasticConfig, ElasticEngine, ElasticRequest, backends::SignalsmithElastic};
 
 #[derive(Pool)]
 struct StretchPools {
@@ -42,7 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pools = StretchPools::builder(OverallBudget(8 * 1024 * 1024)).samples(PoolConfig::builder().max_buffers(16).build()).build()?;
     let config = ElasticConfig::builder()
         .pools(pools).sample_rate(48_000).channels(2).max_source_frames(512).max_output_frames(512).build()?;
-    let mut engine = build_engine(config)?;
+    let mut engine = SignalsmithElastic::prepare(config)?;
 
     // Feed 128 stereo frames (256 samples) stretched across 256 output frames (512 samples).
     let source: Vec<f32> = (0..128).flat_map(|i| { let s = (i as f32 * 0.1).sin(); [s, s] }).collect();
