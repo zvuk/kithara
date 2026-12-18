@@ -1186,9 +1186,11 @@ mod tests {
         kind_name: &str,
         steps: &[Step],
         ci_config: &CiConfig,
-        just_program: &str,
+        tools: &ToolsConfig,
     ) {
         let is_msrv_lane = matches!(name, "apple-msrv" | "linux-msrv");
+        let just_program = tools.program("just");
+        let xcodebuild_program = tools.program("xcodebuild");
         let mut has_command_step = false;
         let mut has_msrv_check_step = false;
         for step in steps {
@@ -1197,9 +1199,10 @@ mod tests {
             }
             has_command_step = true;
             let toolchain = step.env.get("RUSTUP_TOOLCHAIN");
+            let is_apple_prereq = name == "apple-msrv" && step.program == xcodebuild_program;
             let is_just_check = step.program == just_program
                 && step.args.first().map(String::as_str) == Some("check");
-            let expected_toolchain = if is_msrv_lane && (name == "linux-msrv" || is_just_check) {
+            let expected_toolchain = if is_msrv_lane && !is_apple_prereq {
                 if is_just_check {
                     has_msrv_check_step = true;
                 }
@@ -1311,13 +1314,7 @@ mod tests {
                     continue;
                 }
                 assert!(outcome.is_ok(), "{name} / {kind_name}: {outcome:?}");
-                assert_lane_steps_pinned(
-                    &name,
-                    &kind_name,
-                    steps,
-                    &ci_config,
-                    project.tools.program("just"),
-                );
+                assert_lane_steps_pinned(&name, &kind_name, steps, &ci_config, &project.tools);
             }
         }
     }
