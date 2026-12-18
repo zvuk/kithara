@@ -724,7 +724,7 @@ fn every_channel_strip_carries_the_supported_control_set() {
     let paths = control_paths(&ui);
     for letter in ["a", "b"] {
         let controls = strip_controls(&paths, letter);
-        for name in EQ_KNOBS.into_iter().chain(["volume"]) {
+        for name in EQ_KNOBS.into_iter().chain(["gain", "volume"]) {
             assert!(
                 controls.contains(&name),
                 "missing control `mixer/{letter}/{name}`"
@@ -868,7 +868,7 @@ fn hosted_studio_controls_claimed_by_the_engine_keep_descriptor_shapes() {
         ("overview/a/wave", "wave"),
     ];
 
-    const DUAL_HOSTED_CLAIMS: [(&str, &str); 33] = [
+    const DUAL_HOSTED_CLAIMS: [(&str, &str); 35] = [
         ("deck-a/next", "activation"),
         ("deck-a/play", "activation"),
         ("deck-a/prev", "activation"),
@@ -887,6 +887,7 @@ fn hosted_studio_controls_claimed_by_the_engine_keep_descriptor_shapes() {
         ("mixer/a/four-band/high-mid-4", "knob"),
         ("mixer/a/four-band/low-4", "knob"),
         ("mixer/a/four-band/low-mid-4", "knob"),
+        ("mixer/a/gain", "knob"),
         ("mixer/a/three-band/high-3", "knob"),
         ("mixer/a/three-band/low-3", "knob"),
         ("mixer/a/three-band/mid-3", "knob"),
@@ -895,6 +896,7 @@ fn hosted_studio_controls_claimed_by_the_engine_keep_descriptor_shapes() {
         ("mixer/b/four-band/high-mid-4", "knob"),
         ("mixer/b/four-band/low-4", "knob"),
         ("mixer/b/four-band/low-mid-4", "knob"),
+        ("mixer/b/gain", "knob"),
         ("mixer/b/three-band/high-3", "knob"),
         ("mixer/b/three-band/low-3", "knob"),
         ("mixer/b/three-band/mid-3", "knob"),
@@ -1106,7 +1108,7 @@ fn tempo_and_volume_controls_bind_to_the_deck_they_address() {
     for letter in ["a", "b"] {
         for (want, endpoint) in [
             (format!("deck-{letter}/tempo"), "deck.tempo.rate"),
-            (format!("mixer/{letter}/volume"), "mixer.trim"),
+            (format!("mixer/{letter}/volume"), "mixer.fader"),
         ] {
             let (_, keys) = controls
                 .iter()
@@ -2561,8 +2563,11 @@ mod answered {
             "mix.crossfade_duration_unit" | "mix.crossfade_duration_value" => {
                 matches!(answer, Some(Message::Mix(MixCmd::CrossfadeDuration(_))))
             }
-            "mixer.trim" => {
-                matches!(answer, Some(Message::Mix(MixCmd::Trim(id, _))) if Some(id) == deck_id)
+            "mixer.fader" => {
+                matches!(answer, Some(Message::Mix(MixCmd::Fader(id, _))) if Some(id) == deck_id)
+            }
+            "mixer.gain" => {
+                matches!(answer, Some(Message::Mix(MixCmd::Gain(id, _))) if Some(id) == deck_id)
             }
             "library.select" => {
                 answer.is_none()
@@ -2826,44 +2831,63 @@ fn strip_knobs_inherit_the_28px_skin_size_without_document_overrides() {
             seen += 1;
         }
     });
-    assert_eq!(seen, layout.letters().len() * EQ_KNOBS.len(), "{layout:?}");
+    assert_eq!(
+        seen,
+        layout.letters().len() * (EQ_KNOBS.len() + 1),
+        "{layout:?}: EQ knobs plus the gain knob"
+    );
 }
 
 #[kithara::test]
-fn strip_seats_only_working_controls_and_binds_trim_once_per_deck() {
+fn strip_seats_a_gain_knob_and_binds_the_fader_once_per_deck() {
     // The mixer strip stands only where both decks are laid out.
     let layout = DeckLayout::Dual;
     let ui = compile_ui(layout).unwrap();
     let paths = control_paths(&ui);
+    let controls = controls(&ui);
     for letter in layout.letters() {
-        for absent in ["gain", "filter", "fltr", "cue"] {
+        for absent in ["filter", "fltr", "cue"] {
             let candidate = format!("mixer/{letter}/{absent}");
             assert!(
                 !paths.contains(&candidate.as_str()),
                 "{layout:?}: unbacked control `{candidate}` must not be seated"
             );
         }
-        let trim_key = format!("mixer.trim@deck={letter}");
+        let gain = format!("mixer/{letter}/gain");
+        let gain_key = format!("mixer.gain@deck={letter}");
+        assert!(
+            paths.contains(&gain.as_str()),
+            "{layout:?}: `{gain}` must be seated"
+        );
+        let (_, keys) = controls
+            .iter()
+            .find(|(path, _)| **path == gain)
+            .unwrap_or_else(|| panic!("{layout:?}: missing control `{gain}`"));
+        assert!(
+            keys.contains(&gain_key.as_str()),
+            "{layout:?}: `{gain}` must bind `{gain_key}`, got {keys:?}"
+        );
+        let fader_key = format!("mixer.fader@deck={letter}");
         let strip = format!("mixer/{letter}/");
-        let mut trim_writers = Vec::new();
+        let mut fader_writers = Vec::new();
         each_node(&ui, &mut |node| {
             if let ExpandedNode::Control {
                 path,
                 write: Some(write),
                 ..
             } = node
-                && ui.resolve(write.key) == trim_key
+                && ui.resolve(write.key) == fader_key
             {
                 let path = ui.resolve(*path);
                 if path.starts_with(&strip) {
-                    trim_writers.push(path);
+                    fader_writers.push(path);
                 }
             }
         });
         assert_eq!(
-            trim_writers,
+            fader_writers,
             [format!("mixer/{letter}/volume").as_str()],
-            "{layout:?}: `{trim_key}` on the strip is its volume control"
+            "{layout:?}: `{fader_key}` on the strip is its fader"
         );
     }
 }
@@ -2909,6 +2933,9 @@ mod strip_geometry {
                     r: 0.58,
                     volume: 0.75,
                 }));
+            }
+            if endpoint.starts_with("mixer.gain@") {
+                return Some(ReadValue::Scalar(0.5));
             }
             if endpoint == "mix.crossfader"
                 || endpoint.starts_with("deck.eq.high")

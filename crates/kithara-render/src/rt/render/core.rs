@@ -550,6 +550,108 @@ mod tests {
         }
     }
 
+    /// A constant wet signal recording the first sample each block sends it.
+    struct Heard(Arc<Mutex<Vec<f32>>>, f32);
+
+    impl DeckEffect for Heard {
+        fn parameters(&self) -> &[FxParamDescriptor] {
+            &[]
+        }
+
+        fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
+            if let Some(first) = input[0].first() {
+                self.0.lock().push(*first);
+            }
+            for wet in wet {
+                wet.fill(self.1);
+            }
+        }
+
+        fn set(&mut self, _: FxParamChange) {}
+
+        fn tail_exhausted(&self) -> bool {
+            true
+        }
+
+        fn update_sample_rate(&mut self, _: NonZeroU32) {}
+    }
+
+    /// A deck chain at `trim`, with no equaliser band, effect or filter move.
+    fn chain(trim: Trim) -> RenderPass {
+        let rate = NonZeroU32::new(48_000).expect("rate");
+        let mix = DeckMixSettings::builder().trim(trim).build();
+        RenderPass::new(
+            &pools(),
+            StreamShape::new(NonZeroU32::new(16).expect("block"), rate),
+            DeckMixerConfig::builder().eq_bands(0).mix(mix).build(),
+        )
+        .expect("deck chain")
+    }
+
+    #[kithara::test]
+    fn a_trim_above_unity_scales_the_summed_slot_output() {
+        let amplitude = f32::from(Trim::at_db(6.0).expect("+6 dB"));
+        let mut render = chain(Trim::at_db(6.0).expect("+6 dB"));
+        let mut left = [0.25_f32; 16];
+        let mut right = [0.5_f32; 16];
+
+        render.run(&mut left, &mut right, None).expect("a block");
+
+        assert_eq!(left, [0.25 * amplitude; 16], "left");
+        assert_eq!(right, [0.5 * amplitude; 16], "right");
+    }
+
+    #[kithara::test]
+    fn a_trim_above_unity_reaches_the_effects_behind_the_equaliser() {
+        let rate = NonZeroU32::new(48_000).expect("rate");
+        let amplitude = f32::from(Trim::at_db(6.0).expect("+6 dB"));
+        let heard = |trim: Trim| {
+            let mix = DeckMixSettings::builder().trim(trim).build();
+            let mut render = RenderPass::new(
+                &pools(),
+                StreamShape::new(NonZeroU32::new(16).expect("block"), rate),
+                DeckMixerConfig::builder().eq_bands(1).mix(mix).build(),
+            )
+            .expect("deck chain");
+            let samples = Arc::new(Mutex::new(Vec::new()));
+            render.hold_fx(vec![Box::new(Heard(Arc::clone(&samples), 0.0))], rate);
+            render.change_fx(&DeckFxChange::Route {
+                unit: 0,
+                value: RouteKnob::MAX,
+            });
+
+            let mut left = [0.25_f32; 16];
+            let mut right = [0.5_f32; 16];
+            for _ in 0..=240_usize.div_ceil(16) {
+                render.run(&mut left, &mut right, None).expect("a block");
+                left = [0.25_f32; 16];
+                right = [0.5_f32; 16];
+            }
+
+            let heard = samples.lock();
+            heard.last().copied().expect("the effect heard its deck")
+        };
+
+        let unity = heard(Trim::DEFAULT);
+        let louder = heard(Trim::at_db(6.0).expect("+6 dB"));
+        assert!(
+            (louder / unity - amplitude).abs() < 1e-4,
+            "+6 dB scales what the effect hears by {amplitude}: {unity} -> {louder}"
+        );
+    }
+
+    #[kithara::test]
+    fn a_neutral_chain_leaves_the_slot_sum_bit_identical() {
+        let mut render = chain(Trim::DEFAULT);
+        let mut left = [0.25_f32; 16];
+        let mut right = [0.5_f32; 16];
+
+        render.run(&mut left, &mut right, None).expect("a block");
+
+        assert_eq!(left, [0.25_f32; 16], "left");
+        assert_eq!(right, [0.5_f32; 16], "right");
+    }
+
     #[kithara::test]
     fn a_held_effect_runs_at_the_deck_sample_rate() {
         let rate = |hz| NonZeroU32::new(hz).expect("rate");

@@ -20,6 +20,7 @@ use crate::{
         deck::{DeckMsg, consts::TEMPO_STEP},
         message::Message,
     },
+    mix::MixStrip,
 };
 
 pub(crate) fn translate(state: &mut Kithara, event: UiEvent) -> Option<Message> {
@@ -261,8 +262,12 @@ fn mixer_write(state: &Kithara, id: &str, scope: Scope<'_>, value: &WriteValue) 
         ("mix.crossfade_duration_value", WriteValue::Step(steps)) => {
             MixCmd::CrossfadeDuration(step_crossfade_value(current, *steps)?)
         }
-        ("mixer.trim", WriteValue::Scalar(trim)) => {
-            MixCmd::Trim(deck_snapshot(state, scope)?.id, trim.clamp(0.0, 1.0).as_())
+        ("mixer.gain", WriteValue::Scalar(knob)) => MixCmd::Gain(
+            deck_snapshot(state, scope)?.id,
+            MixStrip::gain_at_knob(*knob),
+        ),
+        ("mixer.fader", WriteValue::Scalar(fader)) => {
+            MixCmd::Fader(deck_snapshot(state, scope)?.id, fader.clamp(0.0, 1.0).as_())
         }
         _ => return None,
     };
@@ -563,9 +568,14 @@ mod tests {
                     if id == a && tempo == TempoPercent::DEFAULT
             ));
             assert!(matches!(
-                write(state, "mixer.trim@deck=a", WriteValue::Scalar(2.0)),
-                Some(Message::Mix(MixCmd::Trim(id, trim)))
-                    if id == a && (trim - 1.0).abs() < f32::EPSILON
+                write(state, "mixer.fader@deck=a", WriteValue::Scalar(2.0)),
+                Some(Message::Mix(MixCmd::Fader(id, fader)))
+                    if id == a && (fader - 1.0).abs() < f32::EPSILON
+            ));
+            assert!(matches!(
+                write(state, "mixer.gain@deck=a", WriteValue::Scalar(1.0)),
+                Some(Message::Mix(MixCmd::Gain(id, gain)))
+                    if id == a && (gain - 12.0).abs() < f32::EPSILON
             ));
             assert!(matches!(
                 press(state, "broadcast.toggle"),

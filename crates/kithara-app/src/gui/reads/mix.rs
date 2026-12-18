@@ -120,9 +120,10 @@ impl_child_node!(StripsNode<'a>, |this, segment, scope| {
 
     let value = match segment {
         "muted" => ReadValue::Bool(strip.muted),
-        "trim" => ReadValue::Scalar(f64::from(strip.trim)),
+        "gain" => ReadValue::Scalar(strip.gain_knob()),
+        "fader" => ReadValue::Scalar(f64::from(strip.fader)),
         "volume" => ReadValue::Stereo(StereoLevels {
-            volume: strip.trim,
+            volume: strip.fader,
             ..StereoLevels::default()
         }),
         _ => return None,

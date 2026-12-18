@@ -157,10 +157,13 @@ impl DeckSet {
         }
 
         for record in &self.records {
-            let (trim, crossfader) = mix.gains(edit(record))?;
+            let (trim, fader, crossfader) = mix.gains(edit(record))?;
             record
                 .queue
                 .mix(When::Next, DeckMixSettingsChange::Trim(trim))?;
+            record
+                .queue
+                .mix(When::Next, DeckMixSettingsChange::Volume(fader))?;
             record
                 .queue
                 .mix(When::Next, DeckMixSettingsChange::Crossfader(crossfader))?;
@@ -263,15 +266,32 @@ impl DeckSet {
         )
     }
 
-    /// The deck's output fader: session-input gain, never content volume.
+    /// The deck's trim before its EQ, in decibels.
     ///
     /// # Errors
     /// Returns [`QueueError`] when the mix is invalid or a deck refuses its level.
-    pub fn set_trim(&mut self, id: DeckId, trim: f32) -> Result<(), QueueError> {
+    pub fn set_gain(&mut self, id: DeckId, gain: f32) -> Result<(), QueueError> {
         self.commit(self.mix, |record| {
             if record.id() == id {
                 MixStrip {
-                    trim,
+                    gain,
+                    ..record.strip
+                }
+            } else {
+                record.strip
+            }
+        })
+    }
+
+    /// The deck's output fader after its FX units, `0.0..=1.0`.
+    ///
+    /// # Errors
+    /// Returns [`QueueError`] when the mix is invalid or a deck refuses its level.
+    pub fn set_fader(&mut self, id: DeckId, fader: f32) -> Result<(), QueueError> {
+        self.commit(self.mix, |record| {
+            if record.id() == id {
+                MixStrip {
+                    fader,
                     ..record.strip
                 }
             } else {
@@ -318,7 +338,7 @@ mod tests {
             thread,
             time::{Duration, WallInstant},
         },
-        play::PlayError,
+        play::{PlayError, Trim},
         queue::{QueueError, Transition},
     };
     use kithara_test_utils::off_thread::OffThread;
@@ -480,8 +500,8 @@ mod tests {
             let deck = id(set, "b");
             let strip = set.record_mut(deck).map(|record| record.strip);
             let err = set
-                .set_trim(deck, f32::NAN)
-                .expect_err("a trim that is not a number");
+                .set_gain(deck, f32::NAN)
+                .expect_err("a gain that is not a number");
             assert!(matches!(err, QueueError::Play(PlayError::MixLevel { .. })));
             assert_eq!(set.record_mut(deck).map(|record| record.strip), strip);
         })
@@ -597,28 +617,32 @@ mod tests {
     }
 
     #[kithara::test(native, tokio)]
-    async fn a_trim_scales_its_deck_alone_and_leaves_its_content_volume(
+    async fn a_gain_scales_its_deck_alone_and_leaves_its_content_volume(
         constant_fifth_wav: String,
         constant_tenth_wav: String,
     ) {
         /// The share of a bus the crossfader centre passes: -3 dB.
         const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
+        /// -12 dB, the bottom of the gain knob.
+        const GAIN: f32 = -12.0;
+        // The linear trim `Trim::at_db` sends for `GAIN`.
+        let amplitude = f32::from(Trim::at_db(GAIN).expect("the knob's bottom"));
 
         let decks = playing(constant_fifth_wav, constant_tenth_wav).await;
         decks
-            .call(|decks| {
+            .call(move |decks| {
                 decks
                     .set
-                    .set_trim(id(&decks.set, "b"), 0.25)
-                    .expect("trim deck b");
+                    .set_gain(id(&decks.set, "b"), GAIN)
+                    .expect("gain deck b");
                 decks.sounds(
-                    "deck b trimmed at the crossfader centre",
-                    CENTRE * (DECK_A + 0.25 * DECK_B),
+                    "deck b gained at the crossfader centre",
+                    CENTRE * (DECK_A + amplitude * DECK_B),
                     &[
                         DECK_A + DECK_B,
                         CENTRE * (DECK_A + DECK_B),
-                        CENTRE * (0.25 * DECK_A + DECK_B),
-                        CENTRE * 0.25 * (DECK_A + DECK_B),
+                        CENTRE * (amplitude * DECK_A + DECK_B),
+                        CENTRE * amplitude * (DECK_A + DECK_B),
                     ],
                 );
 
