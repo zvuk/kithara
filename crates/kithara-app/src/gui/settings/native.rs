@@ -88,8 +88,7 @@ impl Writer {
     pub(crate) fn drain(&self) -> Vec<Outcome> {
         self.answers
             .lock()
-            .map(|mut queue| queue.drain(..).collect())
-            .unwrap_or_default()
+            .map_or_else(|_| Vec::new(), |mut queue| queue.drain(..).collect())
     }
 }
 
