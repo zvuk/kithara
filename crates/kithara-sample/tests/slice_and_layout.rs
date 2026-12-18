@@ -28,35 +28,29 @@ fn layout_invariants_across_1_2_4_8_byte_elements() {
     chk!(u32 => 4, I24 => 4, U24 => 4, f64 => 8, i64 => 8, u64 => 8);
 }
 
+fn inv<T>(index: usize, source: E) -> Result<T, SE> {
+    Err(SE::InvalidElement { index, source })
+}
+
 #[kithara::test(native)]
 fn raw_admission_first_failing_index_and_zero_copy_views() {
     let raw_u8 = [0_u8, 128, 255];
     let v = Sl::<u8, FullScale>::try_from_raw(&raw_u8).expect("valid");
-    assert_eq!(v.as_raw().as_ptr(), raw_u8.as_ptr());
-    assert_eq!(v.as_raw(), &raw_u8);
-    let e_f32 = Sl::<f32, Finite>::try_from_raw(&[0.25, -0.5, f32::NAN, f32::INFINITY]);
     assert_eq!(
-        e_f32,
-        Err(SE::InvalidElement {
-            index: 2,
-            source: E::NonFinite
-        })
+        (v.as_raw().as_ptr(), v.as_raw()),
+        (raw_u8.as_ptr(), raw_u8.as_slice())
     );
-    let e_i24 = Sl::<I24, FullScale>::try_from_raw(&[0, I24::MAX, I24::MAX + 1, I24::MIN - 1]);
     assert_eq!(
-        e_i24,
-        Err(SE::InvalidElement {
-            index: 2,
-            source: E::InvalidRawCarrier
-        })
+        Sl::<f32, Finite>::try_from_raw(&[0.25, -0.5, f32::NAN, f32::INFINITY]),
+        inv(2, E::NonFinite)
     );
-    let e_u8 = Sl::<u8, Bounded<IntOffset<20>>>::try_from_raw(&[128, 138, 250]);
     assert_eq!(
-        e_u8,
-        Err(SE::InvalidElement {
-            index: 2,
-            source: E::OutOfRange
-        })
+        Sl::<I24, FullScale>::try_from_raw(&[0, I24::MAX, I24::MAX + 1, I24::MIN - 1]),
+        inv(2, E::InvalidRawCarrier)
+    );
+    assert_eq!(
+        Sl::<u8, Bounded<IntOffset<20>>>::try_from_raw(&[128, 138, 250]),
+        inv(2, E::OutOfRange)
     );
     let empty = Sl::<f32, Finite>::try_from_raw(&[]).expect("empty");
     assert!(empty.is_empty() && empty.split_at(0) == Some((empty, empty)));
@@ -99,26 +93,14 @@ fn block_math_atomicity_parity_odd_tails_and_guard_regions() {
     let err = SlM::<f32, Unit>::try_from_raw_mut(&mut backing[2..5])
         .expect("m")
         .checked_add(rhs);
-    assert_eq!(
-        err,
-        Err(SE::InvalidElement {
-            index: 2,
-            source: E::OutOfRange
-        })
-    );
+    assert_eq!(err, inv(2, E::OutOfRange));
     assert_eq!(backing, [0.25_f32, 0.2, 0.3, 0.4, 0.8, 0.99]);
     let mut dst_raw = [0.0_f32; 5];
     let dirty = [f32::NAN, -0.0, f32::from_bits(1), 0.5, 2.5];
     let add = Sl::<f32, Unit>::try_from_raw(&[0.1, -0.2, 0.3, 0.4, 0.5]).expect("add");
     let mut dst = SlM::<f32, Unit>::try_from_raw_mut(&mut dst_raw).expect("dst");
     dst.sanitize_from(&dirty).expect("sanitize");
-    assert_eq!(
-        dst.as_raw()[..3]
-            .iter()
-            .map(|x| x.to_bits())
-            .collect::<Vec<_>>(),
-        vec![0; 3]
-    );
+    assert!(dst.as_raw()[..3].iter().all(|x| x.to_bits() == 0));
     assert_eq!((dst.as_raw()[3], dst.as_raw()[4]), (0.5, 1.0));
     let before: [Sample<f32, Unit>; 5] = (*dst).try_into().expect("len 5");
     dst.saturating_mul_add(0.5, add).expect("fma");
@@ -127,13 +109,7 @@ fn block_math_atomicity_parity_odd_tails_and_guard_regions() {
     }
     let mut int_buf = [10_i16, -20, 30, i16::MIN];
     let mut iv = SlM::<i16, FullScale>::try_from_raw_mut(&mut int_buf).expect("i16");
-    assert_eq!(
-        iv.checked_neg(),
-        Err(SE::InvalidElement {
-            index: 3,
-            source: E::ArithmeticOverflow
-        })
-    );
+    assert_eq!(iv.checked_neg(), inv(3, E::ArithmeticOverflow));
     assert_eq!(iv.as_raw(), &[10, -20, 30, i16::MIN]);
     iv.saturating_neg().expect("sat neg");
     assert_eq!(iv.as_raw(), &[-10, 20, -30, i16::MAX]);

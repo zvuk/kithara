@@ -4,5 +4,5 @@
 #[must_use]
 #[inline]
 pub fn sanitize_sample(sample: f32) -> f32 {
-    kithara_sample::sanitize_f32(sample)
+    kithara_sample::sanitize::<f32>(sample)
 }

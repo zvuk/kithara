@@ -9,7 +9,6 @@ use core::{
 use crate::{
     error::{SampleError, SliceError},
     float::FloatSample,
-    int::IntSample,
     policy::SamplePolicy,
     repr::{RawLayoutRepr, SampleRepr},
     sample::{Sample, SampleMath},
@@ -172,6 +171,21 @@ impl<'a, T: SampleRepr, P: SamplePolicy<T>> SampleSliceMut<'a, T, P> {
         self.0.copy_from_slice(src.0);
         Ok(())
     }
+
+    /// Sanitize `raw` elements into `self` via `T::sanitize_raw` and clip into `P`.
+    /// # Errors
+    /// Returns [`SliceError::LengthMismatch`] or [`SliceError::InvalidPolicy`].
+    pub fn sanitize_from(&mut self, raw: &[T::Raw]) -> Result<(), SliceError> {
+        check_equal_len(self.0.len(), raw.len())?;
+        P::validate().map_err(|source| SliceError::InvalidPolicy { source })?;
+        for (dst, &src) in self.0.iter_mut().zip(raw.iter()) {
+            *dst = Sample::from_validated(
+                P::clip(T::sanitize_raw(src))
+                    .map_err(|source| SliceError::InvalidPolicy { source })?,
+            );
+        }
+        Ok(())
+    }
 }
 
 impl<'a, T: RawLayoutRepr, P: SamplePolicy<T>> SampleSliceMut<'a, T, P> {
@@ -204,49 +218,52 @@ impl<T: SampleMath, P: SamplePolicy<T>> SampleSliceMut<'_, T, P> {
     /// # Errors
     /// Returns [`SliceError::LengthMismatch`] or [`SliceError::InvalidElement`].
     pub fn checked_add(&mut self, rhs: SampleSlice<'_, T, P>) -> Result<(), SliceError> {
-        apply_zip(self.0, rhs.0, true, Sample::checked_add)
+        apply_zip::<true, _, _, _>(self.0, rhs.0, Sample::checked_add)
     }
 
     /// Checked element-wise subtraction; leaves `self` unchanged on error.
     /// # Errors
     /// Returns [`SliceError::LengthMismatch`] or [`SliceError::InvalidElement`].
     pub fn checked_sub(&mut self, rhs: SampleSlice<'_, T, P>) -> Result<(), SliceError> {
-        apply_zip(self.0, rhs.0, true, Sample::checked_sub)
+        apply_zip::<true, _, _, _>(self.0, rhs.0, Sample::checked_sub)
     }
 
     /// Saturating element-wise addition clamped to `P`.
     /// # Errors
     /// Returns [`SliceError::LengthMismatch`] or [`SliceError::InvalidElement`].
     pub fn saturating_add(&mut self, rhs: SampleSlice<'_, T, P>) -> Result<(), SliceError> {
-        apply_zip(self.0, rhs.0, false, Sample::saturating_add)
+        apply_zip::<false, _, _, _>(self.0, rhs.0, Sample::saturating_add)
     }
 
     /// Saturating element-wise subtraction clamped to `P`.
     /// # Errors
     /// Returns [`SliceError::LengthMismatch`] or [`SliceError::InvalidElement`].
     pub fn saturating_sub(&mut self, rhs: SampleSlice<'_, T, P>) -> Result<(), SliceError> {
-        apply_zip(self.0, rhs.0, false, Sample::saturating_sub)
+        apply_zip::<false, _, _, _>(self.0, rhs.0, Sample::saturating_sub)
+    }
+
+    /// Checked domain negation; atomic on error.
+    /// # Errors
+    /// Returns [`SliceError::InvalidElement`] at the first failing element.
+    pub fn checked_neg(&mut self) -> Result<(), SliceError> {
+        apply_map::<true, _, _, _>(self.0, Sample::checked_neg)
+    }
+
+    /// Saturating domain negation clamped to `P` in a single pass.
+    /// # Errors
+    /// Returns [`SliceError::InvalidPolicy`] or [`SliceError::InvalidElement`].
+    pub fn saturating_neg(&mut self) -> Result<(), SliceError> {
+        P::validate().map_err(|source| SliceError::InvalidPolicy { source })?;
+        apply_map::<false, _, _, _>(self.0, Sample::saturating_neg)
     }
 }
 
 impl<T: FloatSample, P: SamplePolicy<T>> SampleSliceMut<'_, T, P> {
-    /// Sanitize `raw` elements into `self` (non-finite, subnormal, `-0.0` -> `+0.0`, then clip).
-    /// # Errors
-    /// Returns [`SliceError::LengthMismatch`] or [`SliceError::InvalidPolicy`].
-    pub fn sanitize_from(&mut self, raw: &[T]) -> Result<(), SliceError> {
-        check_equal_len(self.0.len(), raw.len())?;
-        P::validate().map_err(|source| SliceError::InvalidPolicy { source })?;
-        for (dst, &src) in self.0.iter_mut().zip(raw.iter()) {
-            *dst = Sample::sanitize(src).map_err(|source| SliceError::InvalidPolicy { source })?;
-        }
-        Ok(())
-    }
-
     /// Checked element-wise scaling `self[i] *= gain`; atomic on error.
     /// # Errors
     /// Returns [`SliceError::InvalidElement`] at the first failing index.
     pub fn checked_scale(&mut self, gain: T) -> Result<(), SliceError> {
-        apply_map(self.0, true, |s| s.checked_scale(gain))
+        apply_map::<true, _, _, _>(self.0, |s| s.checked_scale(gain))
     }
 
     /// Checked fused multiply-add; atomic on error.
@@ -257,53 +274,53 @@ impl<T: FloatSample, P: SamplePolicy<T>> SampleSliceMut<'_, T, P> {
         gain: T,
         add: SampleSlice<'_, T, P>,
     ) -> Result<(), SliceError> {
-        apply_zip(self.0, add.0, true, |s, a| s.checked_mul_add(gain, a))
+        apply_zip::<true, _, _, _>(self.0, add.0, |s, a| s.checked_mul_add(gain, a))
     }
 
-    /// Saturating element-wise scaling clamped to `P`.
+    /// Saturating element-wise scaling clamped to `P` in a single pass.
     /// # Errors
-    /// Returns [`SliceError::InvalidElement`] if `gain` is non-finite.
+    /// Returns [`SliceError::InvalidPolicy`] or [`SliceError::InvalidElement`].
     pub fn saturating_scale(&mut self, gain: T) -> Result<(), SliceError> {
-        apply_map(self.0, true, |s| s.saturating_scale(gain))
+        validate_saturating_gain::<T, P>(self.0.len(), gain)?;
+        apply_map::<false, _, _, _>(self.0, |s| s.saturating_scale_validated(gain))
     }
 
-    /// Saturating fused multiply-add clamped to `P`.
+    /// Saturating fused multiply-add clamped to `P` in a single pass.
     /// # Errors
-    /// Returns [`SliceError::LengthMismatch`] or [`SliceError::InvalidElement`].
+    /// Returns [`SliceError::LengthMismatch`], [`SliceError::InvalidPolicy`], or [`SliceError::InvalidElement`].
     pub fn saturating_mul_add(
         &mut self,
         gain: T,
         add: SampleSlice<'_, T, P>,
     ) -> Result<(), SliceError> {
-        apply_zip(self.0, add.0, true, |s, a| s.saturating_mul_add(gain, a))
+        check_equal_len(self.0.len(), add.0.len())?;
+        validate_saturating_gain::<T, P>(self.0.len(), gain)?;
+        apply_zip::<false, _, _, _>(self.0, add.0, |s, a| {
+            s.saturating_mul_add_validated(gain, a)
+        })
     }
 }
 
-impl<T: IntSample, P: SamplePolicy<T>> SampleSliceMut<'_, T, P> {
-    /// Checked equilibrium-centered negation; atomic on error.
-    /// # Errors
-    /// Returns [`SliceError::InvalidElement`] at the first overflowing element.
-    pub fn checked_neg(&mut self) -> Result<(), SliceError> {
-        apply_map(self.0, true, Sample::checked_neg)
+#[inline]
+fn validate_saturating_gain<T: FloatSample, P: SamplePolicy<T>>(
+    len: usize,
+    gain: T,
+) -> Result<(), SliceError> {
+    P::validate().map_err(|source| SliceError::InvalidPolicy { source })?;
+    if len > 0 {
+        T::try_from_raw(gain).map_err(|source| SliceError::InvalidElement { index: 0, source })?;
     }
-
-    /// Saturating equilibrium-centered negation clamped to `P`.
-    /// # Errors
-    /// Returns [`SliceError::InvalidElement`] or [`SliceError::InvalidPolicy`].
-    pub fn saturating_neg(&mut self) -> Result<(), SliceError> {
-        apply_map(self.0, false, Sample::saturating_neg)
-    }
+    Ok(())
 }
 
-fn apply_map<T: SampleRepr, P: Copy, F>(
+fn apply_map<const ATOMIC: bool, T: SampleRepr, P: Copy, F>(
     dst: &mut [Sample<T, P>],
-    atomic: bool,
     mut op: F,
 ) -> Result<(), SliceError>
 where
     F: FnMut(Sample<T, P>) -> Result<Sample<T, P>, SampleError>,
 {
-    if atomic {
+    if ATOMIC {
         for (index, &s) in dst.iter().enumerate() {
             op(s).map_err(|source| SliceError::InvalidElement { index, source })?;
         }
@@ -314,17 +331,16 @@ where
     Ok(())
 }
 
-fn apply_zip<T: SampleRepr, P: Copy, F>(
+fn apply_zip<const ATOMIC: bool, T: SampleRepr, P: Copy, F>(
     dst: &mut [Sample<T, P>],
     rhs: &[Sample<T, P>],
-    atomic: bool,
     mut op: F,
 ) -> Result<(), SliceError>
 where
     F: FnMut(Sample<T, P>, Sample<T, P>) -> Result<Sample<T, P>, SampleError>,
 {
     check_equal_len(dst.len(), rhs.len())?;
-    if atomic {
+    if ATOMIC {
         for (index, (&a, &b)) in dst.iter().zip(rhs.iter()).enumerate() {
             op(a, b).map_err(|source| SliceError::InvalidElement { index, source })?;
         }

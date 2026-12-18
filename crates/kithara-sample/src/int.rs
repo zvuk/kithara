@@ -5,7 +5,7 @@ use crate::{
     pcm24::{I24, U24},
     policy::{BoundSpec, FullScale, IntOffset, SamplePolicy},
     repr::SampleRepr,
-    sample::{Sample, SampleMath},
+    sample::SampleMath,
 };
 
 /// Linear integer PCM representation supporting widened equilibrium-centered arithmetic.
@@ -28,37 +28,33 @@ pub trait IntSample: SampleRepr {
     fn from_i128_checked(value: i128) -> Result<Self::Storage, SampleError>;
 }
 
+macro_rules! imath {
+    ($fn:ident, $sign:expr, $chk:literal) => {
+        #[inline]
+        fn $fn<P: SamplePolicy<Self>>(
+            l: Self::Storage,
+            r: Self::Storage,
+        ) -> Result<Self::Storage, SampleError> {
+            int_binop::<Self, P, $chk>(l, r, $sign)
+        }
+    };
+    ($fn:ident, $chk:literal) => {
+        #[inline]
+        fn $fn<P: SamplePolicy<Self>>(s: Self::Storage) -> Result<Self::Storage, SampleError> {
+            int_neg::<Self, P, $chk>(s)
+        }
+    };
+}
+
 macro_rules! impl_int_sample_math {
     ($ty:ty) => {
         impl SampleMath for $ty {
-            #[inline]
-            fn checked_add_storage<P: SamplePolicy<Self>>(
-                l: Self::Storage,
-                r: Self::Storage,
-            ) -> Result<Self::Storage, SampleError> {
-                int_binop::<Self, P>(l, r, 1, true)
-            }
-            #[inline]
-            fn checked_sub_storage<P: SamplePolicy<Self>>(
-                l: Self::Storage,
-                r: Self::Storage,
-            ) -> Result<Self::Storage, SampleError> {
-                int_binop::<Self, P>(l, r, -1, true)
-            }
-            #[inline]
-            fn saturating_add_storage<P: SamplePolicy<Self>>(
-                l: Self::Storage,
-                r: Self::Storage,
-            ) -> Result<Self::Storage, SampleError> {
-                int_binop::<Self, P>(l, r, 1, false)
-            }
-            #[inline]
-            fn saturating_sub_storage<P: SamplePolicy<Self>>(
-                l: Self::Storage,
-                r: Self::Storage,
-            ) -> Result<Self::Storage, SampleError> {
-                int_binop::<Self, P>(l, r, -1, false)
-            }
+            imath!(checked_add_storage, 1, true);
+            imath!(checked_sub_storage, -1, true);
+            imath!(saturating_add_storage, 1, false);
+            imath!(saturating_sub_storage, -1, false);
+            imath!(checked_neg_storage, true);
+            imath!(saturating_neg_storage, false);
         }
     };
 }
@@ -165,47 +161,31 @@ impl<T: IntSample, const LIMIT: u64> BoundSpec<T> for IntOffset<LIMIT> {
     }
 }
 
-impl<T: IntSample, P: SamplePolicy<T>> Sample<T, P> {
-    /// Checked equilibrium-centered integer negation `eq - (self - eq)`.
-    /// # Errors
-    /// Returns [`SampleError`] on invalid policy, overflow, or out-of-range.
-    #[inline]
-    pub fn checked_neg(self) -> Result<Self, SampleError> {
-        let eq = T::EQUILIBRIUM_I128;
-        finish_int::<T, P>(eq - (T::to_i128(self.into_storage()) - eq), true)
-            .map(Self::from_validated)
-    }
-
-    /// Saturating equilibrium-centered integer negation clamped to `P`.
-    /// # Errors
-    /// Returns [`SampleError::InvalidPolicy`] if `P` is invalid.
-    #[inline]
-    pub fn saturating_neg(self) -> Result<Self, SampleError> {
-        let eq = T::EQUILIBRIUM_I128;
-        finish_int::<T, P>(eq - (T::to_i128(self.into_storage()) - eq), false)
-            .map(Self::from_validated)
-    }
+#[inline]
+fn int_neg<T: IntSample, P: SamplePolicy<T>, const CHECKED: bool>(
+    s: T::Storage,
+) -> Result<T::Storage, SampleError> {
+    let eq = T::EQUILIBRIUM_I128;
+    finish_int::<T, P, CHECKED>(eq - (T::to_i128(s) - eq))
 }
 
 #[inline]
-fn int_binop<T: IntSample, P: SamplePolicy<T>>(
+fn int_binop<T: IntSample, P: SamplePolicy<T>, const CHECKED: bool>(
     l: T::Storage,
     r: T::Storage,
     sign: i128,
-    checked: bool,
 ) -> Result<T::Storage, SampleError> {
     let eq = T::EQUILIBRIUM_I128;
     let raw = eq + (T::to_i128(l) - eq) + sign * (T::to_i128(r) - eq);
-    finish_int::<T, P>(raw, checked)
+    finish_int::<T, P, CHECKED>(raw)
 }
 
 #[inline]
-fn finish_int<T: IntSample, P: SamplePolicy<T>>(
+fn finish_int<T: IntSample, P: SamplePolicy<T>, const CHECKED: bool>(
     raw: i128,
-    checked: bool,
 ) -> Result<T::Storage, SampleError> {
     P::validate()?;
-    if checked {
+    if CHECKED {
         let storage = T::from_i128_checked(raw)?;
         P::check(storage)?;
         Ok(storage)

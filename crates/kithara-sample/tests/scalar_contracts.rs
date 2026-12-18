@@ -1,9 +1,8 @@
 #![forbid(unsafe_code)]
 
 use kithara_sample::{
-    BoundSpec, Bounded, FullScale, I24, IntOffset, RatioBound, Sample, SampleDomain, SampleError,
-    SamplePolicy, SampleRepr, SampleSlice, SampleSliceMut, U24, check_float_bound,
-    clip_float_bound, sanitize_f32, sanitize_f64, validate_float_bound,
+    Bounded, FullScale, I24, IntOffset, RatioBound, Sample, SampleDomain, SampleError,
+    SamplePolicy, SampleRepr, SampleSlice, SampleSliceMut, U24, sanitize,
 };
 use kithara_test_utils::kithara;
 
@@ -12,28 +11,6 @@ type S<T, P = <T as SampleRepr>::DefaultPolicy> = Sample<T, P>;
 type H8 = Bounded<RatioBound<8>>;
 type Unit = Bounded<RatioBound<1>>;
 type U8B50 = Bounded<IntOffset<50>>;
-
-macro_rules! def_fb {
-    ($name:ident, $ty:ty, $val:expr) => {
-        #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-        struct $name;
-        impl BoundSpec<$ty> for $name {
-            fn validate() -> Result<(), E> {
-                validate_float_bound::<$ty>($val)
-            }
-            fn check(s: <$ty as SampleRepr>::Storage) -> Result<(), E> {
-                check_float_bound(s, $val)
-            }
-            fn clip(s: <$ty as SampleRepr>::Storage) -> Result<<$ty as SampleRepr>::Storage, E> {
-                clip_float_bound(s, $val)
-            }
-        }
-    };
-}
-
-def_fb!(NanBound, f32, f32::NAN);
-def_fb!(InfBound, f64, f64::INFINITY);
-def_fb!(NegBound, f32, -1.0);
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct I20 {
@@ -61,6 +38,12 @@ impl SampleRepr for I20 {
 
     fn to_raw(s: Self) -> i32 {
         s.raw
+    }
+
+    fn sanitize_raw(raw: i32) -> Self {
+        Self {
+            raw: raw.clamp(Self::MIN, Self::MAX),
+        }
     }
 }
 
@@ -126,9 +109,6 @@ fn float_strict_admission_and_invalid_policy_bounds() {
         S::<f32>::new(f32::from_bits(1)).map(|s| s.get().to_bits()),
         Ok(1)
     );
-    bad_pol::<f32, Bounded<NanBound>>();
-    bad_pol::<f64, Bounded<InfBound>>();
-    bad_pol::<f32, Bounded<NegBound>>();
     bad_pol::<f32, Bounded<RatioBound<0>>>();
     bad_pol::<f32, Bounded<RatioBound<1, 0>>>();
     bad_pol::<i8, Bounded<IntOffset<0>>>();
@@ -161,13 +141,10 @@ fn pcm24_upper_bit_rejection_and_wire_roundtrips() {
         assert_eq!(U24::from_le_bytes(v.to_le_bytes()), v);
         assert_eq!(U24::from_be_bytes(v.to_be_bytes()), v);
     }
+    let u = U24::try_new(0x12_3456).expect("v");
     assert_eq!(
-        U24::try_new(0x12_3456).expect("v").to_le_bytes(),
-        [0x56, 0x34, 0x12]
-    );
-    assert_eq!(
-        U24::try_new(0x12_3456).expect("v").to_be_bytes(),
-        [0x12, 0x34, 0x56]
+        (u.to_le_bytes(), u.to_be_bytes()),
+        ([0x56, 0x34, 0x12], [0x12, 0x34, 0x56])
     );
 }
 
@@ -183,7 +160,7 @@ fn float_sanitation_clipping_and_headroom_bits() {
         -f32::from_bits(1),
     ];
     for bad in b32 {
-        assert_eq!(sanitize_f32(bad).to_bits(), z32);
+        assert_eq!(sanitize::<f32>(bad).to_bits(), z32);
         assert_eq!(S::<f32>::sanitize(bad).expect("f").get().to_bits(), z32);
     }
     for bad in [
@@ -193,13 +170,15 @@ fn float_sanitation_clipping_and_headroom_bits() {
         -0.0,
         f64::from_bits(1),
     ] {
-        assert_eq!(sanitize_f64(bad).to_bits(), z64);
+        assert_eq!(sanitize::<f64>(bad).to_bits(), z64);
     }
+    let mp = f32::MIN_POSITIVE;
+    assert_eq!(sanitize::<f32>(mp).to_bits(), mp.to_bits());
+    assert_eq!(sanitize::<f32>(-0.25_f32).to_bits(), (-0.25_f32).to_bits());
     assert_eq!(
-        sanitize_f32(f32::MIN_POSITIVE).to_bits(),
-        f32::MIN_POSITIVE.to_bits()
+        (sanitize::<I24>(I24::MAX + 10), sanitize::<u8>(200)),
+        (I24::MAX, 200)
     );
-    assert_eq!(sanitize_f32(-0.25).to_bits(), (-0.25_f32).to_bits());
     assert_eq!(S::<f32, H8>::new(7.5).map(Sample::get), Ok(7.5));
     assert_eq!(S::<f32, H8>::new(8.5), Err(E::OutOfRange));
     assert_eq!(S::<f32, H8>::clipped(12.0).map(Sample::get), Ok(8.0));
@@ -226,6 +205,8 @@ fn float_checked_and_saturating_arithmetic() {
     assert_eq!(max_f.saturating_add(max_f).map(Sample::get), Ok(f32::MAX));
     assert_eq!(a.saturating_scale(f32::MAX).map(Sample::get), Ok(1.0));
     assert_eq!(b.saturating_mul_add(10.0, a).map(Sample::get), Ok(-1.0));
+    assert_eq!(a.checked_neg().map(Sample::get), Ok(-0.9));
+    assert_eq!(b.saturating_neg().map(Sample::get), Ok(1.0));
 }
 
 #[kithara::test(native)]
@@ -240,21 +221,19 @@ fn integer_equilibrium_centered_arithmetic_and_custom_i20() {
     let min16 = S::<i16>::new(i16::MIN).expect("min");
     assert_eq!(min16.checked_neg(), Err(E::ArithmeticOverflow));
     assert_eq!(min16.saturating_neg().map(Sample::get), Ok(i16::MAX));
-    let i24_max = S::<I24>::new(I24::MAX).expect("max");
-    let i24_one = S::<I24>::new(1).expect("one");
-    assert_eq!(i24_max.checked_add(i24_one), Err(E::ArithmeticOverflow));
-    assert_eq!(
-        i24_max.saturating_add(i24_one).map(Sample::get),
-        Ok(I24::MAX)
+    let (i24_m, i24_1) = (
+        S::<I24>::new(I24::MAX).expect("m"),
+        S::<I24>::new(1).expect("1"),
     );
-    let u24_eq = S::<U24>::silence().expect("eq");
-    let u24_max = S::<U24>::new(U24::MAX).expect("max");
-    assert_eq!(u24_eq.checked_add(u24_eq), Ok(u24_eq));
-    assert_eq!(u24_max.checked_add(u24_max), Err(E::ArithmeticOverflow));
-    assert_eq!(
-        u24_max.saturating_add(u24_max).map(Sample::get),
-        Ok(U24::MAX)
+    assert_eq!(i24_m.checked_add(i24_1), Err(E::ArithmeticOverflow));
+    assert_eq!(i24_m.saturating_add(i24_1).map(Sample::get), Ok(I24::MAX));
+    let (u24_e, u24_m) = (
+        S::<U24>::silence().expect("e"),
+        S::<U24>::new(U24::MAX).expect("m"),
     );
+    assert_eq!(u24_e.checked_add(u24_e), Ok(u24_e));
+    assert_eq!(u24_m.checked_add(u24_m), Err(E::ArithmeticOverflow));
+    assert_eq!(u24_m.saturating_add(u24_m).map(Sample::get), Ok(U24::MAX));
     let mut storage = [S::<I20>::new(10).expect("i20"); 3];
     let mut view = SampleSliceMut::try_from_samples_mut(&mut storage).expect("valid");
     view.fill_silence().expect("silence");
@@ -264,7 +243,7 @@ fn integer_equilibrium_centered_arithmetic_and_custom_i20() {
         S::<I20>::new(-5).expect("n"),
         S::<I20>::new(5).expect("p"),
     ];
-    view.copy_from(SampleSlice::try_from_samples(&src).expect("s"))
-        .expect("len");
+    let sv = SampleSlice::try_from_samples(&src).expect("s");
+    view.copy_from(sv).expect("len");
     assert_eq!(&*view, &src);
 }

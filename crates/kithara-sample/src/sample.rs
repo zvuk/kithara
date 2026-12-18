@@ -45,6 +45,15 @@ impl<T: SampleRepr, P: SamplePolicy<T>> Sample<T, P> {
         Ok(Self::from_validated(T::EQUILIBRIUM))
     }
 
+    /// Sanitize `raw` via `T::sanitize_raw` and clip into policy `P`.
+    /// # Errors
+    /// Returns [`SampleError::InvalidPolicy`] if `P` is invalid.
+    #[inline]
+    pub fn sanitize(raw: T::Raw) -> Result<Self, SampleError> {
+        P::validate()?;
+        P::clip(T::sanitize_raw(raw)).map(Self::from_validated)
+    }
+
     /// Return the external raw value.
     #[must_use]
     #[inline]
@@ -120,6 +129,20 @@ pub trait SampleMath: SampleRepr {
         lhs: Self::Storage,
         rhs: Self::Storage,
     ) -> Result<Self::Storage, SampleError>;
+
+    /// Checked domain negation.
+    /// # Errors
+    /// Returns [`SampleError`] on invalid policy, overflow, or out-of-range.
+    fn checked_neg_storage<P: SamplePolicy<Self>>(
+        value: Self::Storage,
+    ) -> Result<Self::Storage, SampleError>;
+
+    /// Saturating domain negation clamped to `P`.
+    /// # Errors
+    /// Returns [`SampleError::InvalidPolicy`] or [`SampleError::NonFinite`].
+    fn saturating_neg_storage<P: SamplePolicy<Self>>(
+        value: Self::Storage,
+    ) -> Result<Self::Storage, SampleError>;
 }
 
 impl<T: SampleMath, P: SamplePolicy<T>> Sample<T, P> {
@@ -153,5 +176,21 @@ impl<T: SampleMath, P: SamplePolicy<T>> Sample<T, P> {
     #[inline]
     pub fn saturating_sub(self, rhs: Self) -> Result<Self, SampleError> {
         T::saturating_sub_storage::<P>(self.value, rhs.value).map(Self::from_validated)
+    }
+
+    /// Checked domain negation (`-self` for floats; equilibrium-centered for integers).
+    /// # Errors
+    /// Returns [`SampleError`] on invalid policy, overflow, or out-of-range.
+    #[inline]
+    pub fn checked_neg(self) -> Result<Self, SampleError> {
+        T::checked_neg_storage::<P>(self.value).map(Self::from_validated)
+    }
+
+    /// Saturating domain negation clamped to policy `P`.
+    /// # Errors
+    /// Returns [`SampleError::InvalidPolicy`] or [`SampleError::NonFinite`].
+    #[inline]
+    pub fn saturating_neg(self) -> Result<Self, SampleError> {
+        T::saturating_neg_storage::<P>(self.value).map(Self::from_validated)
     }
 }

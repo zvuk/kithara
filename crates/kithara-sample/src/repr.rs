@@ -53,6 +53,16 @@ pub trait SampleRepr: Sized + Copy + 'static {
 
     /// Extract the raw value from a validated storage carrier.
     fn to_raw(storage: Self::Storage) -> Self::Raw;
+
+    /// Sanitize an arbitrary raw value into a valid storage carrier without failing.
+    fn sanitize_raw(raw: Self::Raw) -> Self::Storage;
+}
+
+/// Sanitize a raw sample value for representation `T`.
+#[must_use]
+#[inline]
+pub fn sanitize<T: SampleRepr>(raw: T::Raw) -> T::Raw {
+    T::to_raw(T::sanitize_raw(raw))
 }
 
 /// Sealed marker proving `Self::Storage` has identical layout and bit validity to `Self::Raw`.
@@ -88,6 +98,11 @@ macro_rules! impl_float_repr {
             fn to_raw(storage: NotNan<$ty>) -> $ty {
                 storage.into_inner()
             }
+            #[inline]
+            fn sanitize_raw(raw: $ty) -> NotNan<$ty> {
+                let clean = if raw.is_normal() { raw } else { 0.0 };
+                NotNan::new(clean).unwrap_or(Self::EQUILIBRIUM)
+            }
         }
         // SAFETY: `NotNan<T>` is `#[repr(transparent)]` over `T`, and `try_from_raw` rejects `NaN`.
         unsafe impl RawLayoutRepr for $ty {}
@@ -115,6 +130,10 @@ macro_rules! impl_native_int_repr {
             #[inline]
             fn to_raw(storage: $ty) -> $ty {
                 storage
+            }
+            #[inline]
+            fn sanitize_raw(raw: $ty) -> $ty {
+                raw
             }
         }
         // SAFETY: `Self::Storage` is `Self::Raw` (`Self`).

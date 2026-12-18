@@ -9,32 +9,8 @@ use crate::{
     sample::{Sample, SampleMath},
 };
 
-/// Sanitize a raw `f32` sample by replacing non-finite, subnormal, and `-0.0` with `+0.0`.
-#[must_use]
-#[inline]
-pub fn sanitize_f32(sample: f32) -> f32 {
-    if !sample.is_finite() || sample.abs() < f32::MIN_POSITIVE {
-        return 0.0;
-    }
-    sample
-}
-
-/// Sanitize a raw `f64` sample by replacing non-finite, subnormal, and `-0.0` with `+0.0`.
-#[must_use]
-#[inline]
-pub fn sanitize_f64(sample: f64) -> f64 {
-    if !sample.is_finite() || sample.abs() < f64::MIN_POSITIVE {
-        return 0.0;
-    }
-    sample
-}
-
 /// Floating-point PCM representation (`f32` or `f64`).
 pub trait FloatSample: SampleRepr<Raw = Self, Storage = NotNan<Self>> {
-    /// Sanitize non-finite, subnormal, and `-0.0` values to `+0.0`.
-    #[must_use]
-    fn sanitize_raw(self) -> Self;
-
     /// Losslessly promote `self` to `f64` for range comparisons.
     #[must_use]
     fn to_f64(self) -> f64;
@@ -49,14 +25,12 @@ pub trait FloatSample: SampleRepr<Raw = Self, Storage = NotNan<Self>> {
     fn saturate_to_finite(self) -> Result<Self, SampleError>;
 
     /// Evaluate `self * gain` in raw `Self`, preserving IEEE 754 signed zero.
-    /// # Errors
-    /// Returns [`SampleError::NonFinite`] if `gain` is non-finite.
-    fn raw_mul(self, gain: Self) -> Result<Self, SampleError>;
+    #[must_use]
+    fn mul_raw(self, gain: Self) -> Self;
 
     /// Evaluate `self.mul_add(gain, addend)` in raw `Self`.
-    /// # Errors
-    /// Returns [`SampleError::NonFinite`] if `gain` is non-finite.
-    fn raw_mul_add(self, gain: Self, addend: Self) -> Result<Self, SampleError>;
+    #[must_use]
+    fn mul_add_raw(self, gain: Self, addend: Self) -> Self;
 
     /// Evaluate `self / divisor` in raw `Self`.
     /// # Errors
@@ -68,13 +42,24 @@ pub trait FloatSample: SampleRepr<Raw = Self, Storage = NotNan<Self>> {
     fn from_ratio(num: u16, den: u16) -> Self;
 }
 
+macro_rules! fmath {
+    ($fn:ident, $chk:literal, $op:tt) => {
+        #[inline]
+        fn $fn<P: SamplePolicy<Self>>(l: NotNan<Self>, r: NotNan<Self>) -> Result<NotNan<Self>, SampleError> {
+            finish_float::<Self, P, $chk>(l.into_inner() $op r.into_inner())
+        }
+    };
+    ($fn:ident, $chk:literal) => {
+        #[inline]
+        fn $fn<P: SamplePolicy<Self>>(s: NotNan<Self>) -> Result<NotNan<Self>, SampleError> {
+            finish_float::<Self, P, $chk>(-s.into_inner())
+        }
+    };
+}
+
 macro_rules! impl_float_sample {
-    ($ty:ty, $sanitize:ident) => {
+    ($ty:ty) => {
         impl FloatSample for $ty {
-            #[inline]
-            fn sanitize_raw(self) -> Self {
-                $sanitize(self)
-            }
             #[inline]
             fn to_f64(self) -> f64 {
                 f64::from(self)
@@ -91,16 +76,12 @@ macro_rules! impl_float_sample {
                 Ok(self.clamp(-Self::MAX, Self::MAX))
             }
             #[inline]
-            fn raw_mul(self, g: Self) -> Result<Self, SampleError> {
-                g.is_finite()
-                    .then_some(self * g)
-                    .ok_or(SampleError::NonFinite)
+            fn mul_raw(self, g: Self) -> Self {
+                self * g
             }
             #[inline]
-            fn raw_mul_add(self, g: Self, a: Self) -> Result<Self, SampleError> {
-                g.is_finite()
-                    .then(|| self.mul_add(g, a))
-                    .ok_or(SampleError::NonFinite)
+            fn mul_add_raw(self, g: Self, a: Self) -> Self {
+                self.mul_add(g, a)
             }
             #[inline]
             fn raw_div(self, d: Self) -> Result<Self, SampleError> {
@@ -122,40 +103,18 @@ macro_rules! impl_float_sample {
             }
         }
         impl SampleMath for $ty {
-            #[inline]
-            fn checked_add_storage<P: SamplePolicy<Self>>(
-                l: NotNan<Self>,
-                r: NotNan<Self>,
-            ) -> Result<NotNan<Self>, SampleError> {
-                finish_float::<Self, P>(l.into_inner() + r.into_inner(), true)
-            }
-            #[inline]
-            fn checked_sub_storage<P: SamplePolicy<Self>>(
-                l: NotNan<Self>,
-                r: NotNan<Self>,
-            ) -> Result<NotNan<Self>, SampleError> {
-                finish_float::<Self, P>(l.into_inner() - r.into_inner(), true)
-            }
-            #[inline]
-            fn saturating_add_storage<P: SamplePolicy<Self>>(
-                l: NotNan<Self>,
-                r: NotNan<Self>,
-            ) -> Result<NotNan<Self>, SampleError> {
-                finish_float::<Self, P>(l.into_inner() + r.into_inner(), false)
-            }
-            #[inline]
-            fn saturating_sub_storage<P: SamplePolicy<Self>>(
-                l: NotNan<Self>,
-                r: NotNan<Self>,
-            ) -> Result<NotNan<Self>, SampleError> {
-                finish_float::<Self, P>(l.into_inner() - r.into_inner(), false)
-            }
+            fmath!(checked_add_storage, true, +);
+            fmath!(checked_sub_storage, true, -);
+            fmath!(saturating_add_storage, false, +);
+            fmath!(saturating_sub_storage, false, -);
+            fmath!(checked_neg_storage, true);
+            fmath!(saturating_neg_storage, false);
         }
     };
 }
 
-impl_float_sample!(f32, sanitize_f32);
-impl_float_sample!(f64, sanitize_f64);
+impl_float_sample!(f32);
+impl_float_sample!(f64);
 
 impl<T: FloatSample, const NUM: u16, const DEN: u16> BoundSpec<T> for RatioBound<NUM, DEN> {
     #[inline]
@@ -194,11 +153,8 @@ impl<T: FloatSample> SamplePolicy<T> for Finite {
     }
 }
 
-/// Validate a floating-point symmetric bound limit (`finite && > 0.0`).
-/// # Errors
-/// Returns [`SampleError::InvalidPolicy`] if `limit` is non-finite or `<= 0.0`.
 #[inline]
-pub fn validate_float_bound<T: FloatSample>(limit: T) -> Result<(), SampleError> {
+fn validate_float_bound<T: FloatSample>(limit: T) -> Result<(), SampleError> {
     let lim = limit.to_f64();
     if lim.is_finite() && lim > 0.0 {
         Ok(())
@@ -207,11 +163,8 @@ pub fn validate_float_bound<T: FloatSample>(limit: T) -> Result<(), SampleError>
     }
 }
 
-/// Check `storage` against symmetric float bound `[-limit, +limit]`.
-/// # Errors
-/// Returns [`SampleError::InvalidPolicy`], [`SampleError::NonFinite`], or [`SampleError::OutOfRange`].
 #[inline]
-pub fn check_float_bound<T: FloatSample>(storage: NotNan<T>, limit: T) -> Result<(), SampleError> {
+fn check_float_bound<T: FloatSample>(storage: NotNan<T>, limit: T) -> Result<(), SampleError> {
     validate_float_bound(limit)?;
     let val = T::to_raw(T::try_from_raw(storage.into_inner())?).to_f64();
     let lim = limit.to_f64();
@@ -222,11 +175,8 @@ pub fn check_float_bound<T: FloatSample>(storage: NotNan<T>, limit: T) -> Result
     }
 }
 
-/// Clamp `storage` into symmetric float bound `[-limit, +limit]`.
-/// # Errors
-/// Returns [`SampleError::InvalidPolicy`] or [`SampleError::NonFinite`].
 #[inline]
-pub fn clip_float_bound<T: FloatSample>(
+fn clip_float_bound<T: FloatSample>(
     storage: NotNan<T>,
     limit: T,
 ) -> Result<NotNan<T>, SampleError> {
@@ -236,15 +186,6 @@ pub fn clip_float_bound<T: FloatSample>(
 }
 
 impl<T: FloatSample, P: SamplePolicy<T>> Sample<T, P> {
-    /// Sanitize `raw` (non-finite, subnormal, `-0.0` -> `+0.0`) and clip into `P`.
-    /// # Errors
-    /// Returns [`SampleError::InvalidPolicy`] if `P` is invalid.
-    #[inline]
-    pub fn sanitize(raw: T) -> Result<Self, SampleError> {
-        P::validate()?;
-        P::clip(T::try_from_raw(raw.sanitize_raw())?).map(Self::from_validated)
-    }
-
     /// Reject non-finite `raw` and clip finite values into policy `P`.
     /// # Errors
     /// Returns [`SampleError::InvalidPolicy`] or [`SampleError::NonFinite`].
@@ -259,7 +200,8 @@ impl<T: FloatSample, P: SamplePolicy<T>> Sample<T, P> {
     /// Returns [`SampleError`] on invalid policy, non-finite gain, overflow, or out-of-range.
     #[inline]
     pub fn checked_scale(self, gain: T) -> Result<Self, SampleError> {
-        finish_float::<T, P>(self.get().raw_mul(gain)?, true).map(Self::from_validated)
+        let g = T::to_raw(T::try_from_raw(gain)?);
+        finish_float::<T, P, true>(self.get().mul_raw(g)).map(Self::from_validated)
     }
 
     /// Checked float division `self / divisor` evaluated in raw `T`.
@@ -267,7 +209,7 @@ impl<T: FloatSample, P: SamplePolicy<T>> Sample<T, P> {
     /// Returns [`SampleError`] on invalid policy, zero/non-finite divisor, overflow, or out-of-range.
     #[inline]
     pub fn checked_div(self, divisor: T) -> Result<Self, SampleError> {
-        finish_float::<T, P>(self.get().raw_div(divisor)?, true).map(Self::from_validated)
+        finish_float::<T, P, true>(self.get().raw_div(divisor)?).map(Self::from_validated)
     }
 
     /// Checked fused multiply-add `self.mul_add(gain, addend)` with one final check.
@@ -275,7 +217,8 @@ impl<T: FloatSample, P: SamplePolicy<T>> Sample<T, P> {
     /// Returns [`SampleError`] on invalid policy, non-finite gain, overflow, or out-of-range.
     #[inline]
     pub fn checked_mul_add(self, gain: T, addend: Self) -> Result<Self, SampleError> {
-        finish_float::<T, P>(self.get().raw_mul_add(gain, addend.get())?, true)
+        let g = T::to_raw(T::try_from_raw(gain)?);
+        finish_float::<T, P, true>(self.get().mul_add_raw(g, addend.get()))
             .map(Self::from_validated)
     }
 
@@ -284,7 +227,8 @@ impl<T: FloatSample, P: SamplePolicy<T>> Sample<T, P> {
     /// Returns [`SampleError::InvalidPolicy`] or [`SampleError::NonFinite`].
     #[inline]
     pub fn saturating_scale(self, gain: T) -> Result<Self, SampleError> {
-        finish_float::<T, P>(self.get().raw_mul(gain)?, false).map(Self::from_validated)
+        let g = T::to_raw(T::try_from_raw(gain)?);
+        finish_float::<T, P, false>(self.get().mul_raw(g)).map(Self::from_validated)
     }
 
     /// Saturating fused multiply-add `self.mul_add(gain, addend)` with one final clip.
@@ -292,22 +236,64 @@ impl<T: FloatSample, P: SamplePolicy<T>> Sample<T, P> {
     /// Returns [`SampleError::InvalidPolicy`] or [`SampleError::NonFinite`].
     #[inline]
     pub fn saturating_mul_add(self, gain: T, addend: Self) -> Result<Self, SampleError> {
-        finish_float::<T, P>(self.get().raw_mul_add(gain, addend.get())?, false)
+        let g = T::to_raw(T::try_from_raw(gain)?);
+        finish_float::<T, P, false>(self.get().mul_add_raw(g, addend.get()))
             .map(Self::from_validated)
+    }
+
+    #[inline]
+    pub(crate) fn saturating_scale_validated(self, gain: T) -> Result<Self, SampleError> {
+        finish_saturating_validated::<T, P>(self.get().mul_raw(gain))
+    }
+
+    #[inline]
+    pub(crate) fn saturating_mul_add_validated(
+        self,
+        gain: T,
+        addend: Self,
+    ) -> Result<Self, SampleError> {
+        finish_saturating_validated::<T, P>(self.get().mul_add_raw(gain, addend.get()))
     }
 }
 
 #[inline]
-fn finish_float<T: FloatSample, P: SamplePolicy<T>>(
+fn finish_saturating_validated<T: FloatSample, P: SamplePolicy<T>>(
     raw: T,
-    checked: bool,
+) -> Result<Sample<T, P>, SampleError> {
+    P::clip(T::try_from_raw(raw.saturate_to_finite()?)?).map(Sample::from_validated)
+}
+
+#[inline]
+fn finish_float<T: FloatSample, P: SamplePolicy<T>, const CHECKED: bool>(
+    raw: T,
 ) -> Result<NotNan<T>, SampleError> {
     P::validate()?;
-    if checked {
+    if CHECKED {
         let storage = T::try_from_raw(raw).map_err(|_| SampleError::ArithmeticOverflow)?;
         P::check(storage)?;
         Ok(storage)
     } else {
         P::clip(T::try_from_raw(raw.saturate_to_finite()?)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test(native)]
+    fn invalid_float_bounds_rejected() {
+        let err = Err(SampleError::InvalidPolicy);
+        assert_eq!(validate_float_bound(f32::NAN), err);
+        assert_eq!(validate_float_bound(f64::INFINITY), err);
+        assert_eq!(validate_float_bound(-1.0_f32), err);
+        let ok = f32::try_from_raw(0.5).expect("finite");
+        assert_eq!(check_float_bound(ok, -1.0_f32), err);
+        assert_eq!(
+            clip_float_bound(ok, f32::NAN),
+            Err(SampleError::InvalidPolicy)
+        );
     }
 }

@@ -47,6 +47,12 @@ macro_rules! impl_pcm24_core {
             fn to_raw(storage: Self) -> $raw {
                 storage.raw
             }
+            #[inline]
+            fn sanitize_raw(raw: $raw) -> Self {
+                Self {
+                    raw: raw.clamp(Self::MIN, Self::MAX),
+                }
+            }
         }
         // SAFETY: `$ty` is `#[repr(transparent)]` over `$raw` (`Self::Raw`).
         unsafe impl RawLayoutRepr for $ty {}

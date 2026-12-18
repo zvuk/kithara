@@ -41,13 +41,10 @@ mod sample;
 mod slice;
 
 pub use error::{SampleError, SliceError};
-pub use float::{
-    FloatSample, check_float_bound, clip_float_bound, sanitize_f32, sanitize_f64,
-    validate_float_bound,
-};
+pub use float::FloatSample;
 pub use int::IntSample;
 pub use pcm24::{I24, U24};
 pub use policy::{BoundSpec, Bounded, Finite, FullScale, IntOffset, RatioBound, SamplePolicy};
-pub use repr::{RawLayoutRepr, SampleDomain, SampleRepr};
+pub use repr::{RawLayoutRepr, SampleDomain, SampleRepr, sanitize};
 pub use sample::{Sample, SampleMath};
 pub use slice::{SampleSlice, SampleSliceMut, SplitMut};

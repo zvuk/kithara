@@ -3,7 +3,7 @@ use std::hint::black_box;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use kithara_sample::{
     Bounded, Finite, FullScale, I24, RatioBound, Sample, SampleRepr, SampleSlice, SampleSliceMut,
-    sanitize_f32,
+    sanitize,
 };
 
 type Unit = Bounded<RatioBound<1>>;
@@ -46,7 +46,7 @@ fn bench_float_ops(c: &mut Criterion) {
         g.bench_with_input(bid("f32_raw_sanitize_ctrl", len), &len, |b, _| {
             b.iter(|| {
                 for (d, &s) in raw_dst.iter_mut().zip(black_box(&lhs).iter()) {
-                    *d = sanitize_f32(s).clamp(-8.0, 8.0);
+                    *d = sanitize::<f32>(s).clamp(-8.0, 8.0);
                 }
                 black_box(raw_dst.last().copied())
             });
@@ -64,11 +64,12 @@ fn bench_float_ops(c: &mut Criterion) {
             b.iter(|| {
                 raw_dst.copy_from_slice(&lhs);
                 let rhs_b = black_box(&rhs);
-                let ok = raw_dst
-                    .iter()
-                    .zip(rhs_b)
-                    .all(|(&d, &r)| d.mul_add(0.5, r).is_finite());
-                assert!(ok);
+                assert!(
+                    raw_dst
+                        .iter()
+                        .zip(rhs_b)
+                        .all(|(&d, &r)| d.mul_add(0.5, r).is_finite())
+                );
                 for (d, &r) in raw_dst.iter_mut().zip(rhs_b) {
                     *d = d.mul_add(0.5, r);
                 }
@@ -79,8 +80,7 @@ fn bench_float_ops(c: &mut Criterion) {
     let off = vec![0.25_f32; 520];
     g.bench_function("f32_offset_subslice_admit", |b| {
         b.iter(|| {
-            let v = Sl::<f32, Unit>::try_from_raw(black_box(&off[3..516])).expect("sub");
-            black_box(v.as_raw().last().copied())
+            Sl::<f32, Unit>::try_from_raw(black_box(&off[3..516])).map(|v| v.last().copied())
         });
     });
     let llc: Vec<Vec<f32>> = (0..LLC_SLOTS).map(|_| vec![0.12_f32; LLC_LEN]).collect();
@@ -89,8 +89,7 @@ fn bench_float_ops(c: &mut Criterion) {
         b.iter(|| {
             let cur = &llc[slot % LLC_SLOTS];
             slot = slot.wrapping_add(1);
-            let v = Sl::<f32>::try_from_raw(black_box(cur)).expect("llc");
-            black_box(v.as_raw().last().copied())
+            Sl::<f32>::try_from_raw(black_box(cur)).map(|v| v.last().copied())
         });
     });
     let a = Sample::<f64, Finite>::new(0.25).expect("a");

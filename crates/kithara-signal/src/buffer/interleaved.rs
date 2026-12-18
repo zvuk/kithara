@@ -98,7 +98,7 @@ impl<'a> InterleavedView<'a> {
     /// # Errors
     /// Returns [`SliceError::InvalidElement`] at the first non-finite sample.
     pub fn try_as_samples(&self) -> Result<SampleSlice<'a, f32, Finite>, SliceError> {
-        SampleSlice::try_from_raw(self.samples)
+        self.try_as_samples_with::<Finite>()
     }
 
     /// Strictly admit all samples in this view under an explicit float policy `P`.
