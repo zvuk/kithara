@@ -1181,19 +1181,36 @@ mod tests {
         }));
     }
 
-    fn assert_lane_steps_pinned(name: &str, kind_name: &str, steps: &[Step], ci_config: &CiConfig) {
+    fn assert_lane_steps_pinned(
+        name: &str,
+        kind_name: &str,
+        steps: &[Step],
+        ci_config: &CiConfig,
+        just_program: &str,
+    ) {
+        let is_msrv_lane = matches!(name, "apple-msrv" | "linux-msrv");
         let mut has_command_step = false;
+        let mut has_msrv_check_step = false;
         for step in steps {
             if step.program.starts_with("<require ") {
                 continue;
             }
             has_command_step = true;
             let toolchain = step.env.get("RUSTUP_TOOLCHAIN");
-            assert!(
-                toolchain == Some(&ci_config.pins.stable_toolchain)
-                    || (matches!(name, "apple-msrv" | "linux-msrv")
-                        && toolchain == Some(&ci_config.pins.msrv_toolchain)),
-                "{name} / {kind_name}: {} has no lane toolchain pin: {toolchain:?}",
+            let is_just_check = step.program == just_program
+                && step.args.first().map(String::as_str) == Some("check");
+            let expected_toolchain = if is_msrv_lane && (name == "linux-msrv" || is_just_check) {
+                if is_just_check {
+                    has_msrv_check_step = true;
+                }
+                &ci_config.pins.msrv_toolchain
+            } else {
+                &ci_config.pins.stable_toolchain
+            };
+            assert_eq!(
+                toolchain,
+                Some(expected_toolchain),
+                "{name} / {kind_name}: {} has unexpected toolchain pin",
                 step.label
             );
             for arg in &step.args {
@@ -1214,6 +1231,12 @@ mod tests {
             has_command_step,
             "{name} / {kind_name}: expected at least one command step"
         );
+        if is_msrv_lane {
+            assert!(
+                has_msrv_check_step,
+                "{name} / {kind_name}: expected at least one MSRV `just check` step"
+            );
+        }
     }
 
     #[test]
@@ -1288,7 +1311,13 @@ mod tests {
                     continue;
                 }
                 assert!(outcome.is_ok(), "{name} / {kind_name}: {outcome:?}");
-                assert_lane_steps_pinned(&name, &kind_name, steps, &ci_config);
+                assert_lane_steps_pinned(
+                    &name,
+                    &kind_name,
+                    steps,
+                    &ci_config,
+                    project.tools.program("just"),
+                );
             }
         }
     }
