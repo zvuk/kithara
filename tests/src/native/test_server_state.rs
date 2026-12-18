@@ -111,16 +111,18 @@ impl Gate {
         self.requested.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub(crate) fn pending(&self) -> usize {
-        self.released.receiver_count()
+    delegate::delegate! {
+        to self.released {
+            #[call(receiver_count)]
+            pub(crate) fn pending(&self) -> usize;
+            #[expr(*$)]
+            #[call(borrow)]
+            pub(crate) fn is_released(&self) -> bool;
+        }
     }
 
     pub(crate) fn reached(&self) -> u64 {
         self.reached.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn is_released(&self) -> bool {
-        *self.released.borrow()
     }
 
     pub(crate) fn release(&self) {
