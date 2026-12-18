@@ -1,5 +1,5 @@
 use super::{BindingRef, ControlNode, Measure};
-use crate::size::SizeSpec;
+use crate::{ids::NodeId, size::SizeSpec};
 
 impl ControlNode {
     pub(crate) const fn bindings(&self) -> (Option<&BindingRef>, Option<&BindingRef>) {
@@ -69,6 +69,74 @@ impl ControlNode {
         }
     }
 
+    /// Id of a leaf control that expands and validates as a single painted node.
+    ///
+    /// Structural hosts (row, column, stage, slot, ...) return `None`; the expand
+    /// and validate walks match those hosts on their own arms.
+    pub(crate) const fn leaf_id(&self) -> Option<&NodeId> {
+        match self {
+            Self::DeckSummary { id, .. }
+            | Self::Brand { id, .. }
+            | Self::Spacer { id, .. }
+            | Self::Meter { id, .. }
+            | Self::Divider { id, .. }
+            | Self::PresetSelector { id, .. }
+            | Self::SettingsButton { id, .. }
+            | Self::WindowDrag { id, .. }
+            | Self::TitleBar { id, .. }
+            | Self::WindowControls { id, .. }
+            | Self::Text { id, .. }
+            | Self::Glyph { id, .. }
+            | Self::NavItem { id, .. }
+            | Self::TabLarge { id, .. }
+            | Self::Button { id, .. }
+            | Self::Bpm { id, .. }
+            | Self::Time { id, .. }
+            | Self::Scalar { id, .. }
+            | Self::Crossfader { id, .. }
+            | Self::Fader { id, .. }
+            | Self::Wave { id, .. }
+            | Self::Vis { id, .. }
+            | Self::Lottie { id, .. }
+            | Self::Sprite { id, .. }
+            | Self::Shader { id, .. }
+            | Self::Custom { id, .. }
+            | Self::PortalMap { id, .. }
+            | Self::Range { id, .. }
+            | Self::Table { id, .. }
+            | Self::Search { id, .. }
+            | Self::Tree { id, .. }
+            | Self::ContextBar { id, .. }
+            | Self::Toggle { id, .. }
+            | Self::Checkbox { id, .. }
+            | Self::Segmented { id, .. }
+            | Self::Select { id, .. }
+            | Self::StatusDot { id, .. }
+            | Self::Swatch { id, .. }
+            | Self::DeckTag { id, .. }
+            | Self::Cell { id, .. }
+            | Self::Readout { id, .. }
+            | Self::Chip { id, .. }
+            | Self::Knob { id, .. }
+            | Self::VuStereo { id, .. }
+            | Self::VuVertical { id, .. } => Some(id),
+            Self::Row { .. }
+            | Self::Column { .. }
+            | Self::Reveal { .. }
+            | Self::Include { .. }
+            | Self::Adaptive { .. }
+            | Self::Optional { .. }
+            | Self::Popover { .. }
+            | Self::Modal { .. }
+            | Self::Pressable { .. }
+            | Self::Scroll { .. }
+            | Self::Object { .. }
+            | Self::Stage { .. }
+            | Self::Placed { .. }
+            | Self::Slot { .. } => None,
+        }
+    }
+
     pub(crate) const fn size(&self) -> Option<&SizeSpec> {
         match self {
             Self::Include { .. }
@@ -131,5 +199,31 @@ impl ControlNode {
             | Self::VuStereo { size, .. }
             | Self::VuVertical { size, .. } => size.as_ref(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::ControlNode;
+    use crate::ids::NodeId;
+
+    #[kithara::test]
+    fn leaf_id_names_painted_controls_only() {
+        let spacer = ControlNode::Spacer {
+            id: NodeId("gap".into()),
+            size: None,
+            read: None,
+            write: None,
+        };
+        assert_eq!(spacer.leaf_id().map(|id| id.0.as_str()), Some("gap"));
+
+        let stage = ControlNode::Stage {
+            id: NodeId("scene".into()),
+            size: None,
+            children: Vec::new(),
+        };
+        assert!(stage.leaf_id().is_none());
     }
 }

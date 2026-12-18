@@ -1,4 +1,3 @@
-mod access;
 mod binding;
 mod color;
 mod doc;
