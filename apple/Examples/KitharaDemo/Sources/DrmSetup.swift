@@ -37,45 +37,52 @@ struct DrmProvider {
 func bundledDrmProviders() -> [DrmProvider] {
     var providers: [DrmProvider] = []
 
-    let prodKey = GeneratedSecrets.prodCipherKey
-    if !prodKey.isEmpty {
-        var headers: [String: String] = [
-            "User-Agent": "OpenPlay - com.zvooq.openplay/4.30.0 (iPhone; iOS 17.5; Scale/3.00)"
-        ]
-        let auth = GeneratedSecrets.prodAuthToken
-        if !auth.isEmpty { headers["X-Auth-Token"] = auth }
-        let spZv = GeneratedSecrets.prodSpZvToken
-        if !spZv.isEmpty { headers["X-SP-ZV"] = spZv }
-        providers.append(
-            DrmProvider(
-                name: "zvuk-prod",
-                domains: ["zvuk.com", "*.zvuk.com"],
-                cipherKey: prodKey,
-                salt: drmLowercaseHexSalt(),
-                headers: headers
-            )
-        )
+    if let prod = makeDrmProvider(
+        name: "zvuk-prod",
+        domains: ["zvuk.com", "*.zvuk.com"],
+        cipherKey: GeneratedSecrets.prodCipherKey,
+        salt: drmLowercaseHexSalt(),
+        authToken: GeneratedSecrets.prodAuthToken,
+        spZvToken: GeneratedSecrets.prodSpZvToken
+    ) {
+        providers.append(prod)
     }
 
-    let stageKey = GeneratedSecrets.stageCipherKey
-    if !stageKey.isEmpty {
-        var headers: [String: String] = [
-            "User-Agent": "OpenPlay - com.zvooq.openplay/4.30.0 (iPhone; iOS 17.5; Scale/3.00)"
-        ]
-        let auth = GeneratedSecrets.stageAuthToken
-        if !auth.isEmpty { headers["X-Auth-Token"] = auth }
-        providers.append(
-            DrmProvider(
-                name: "zvuk-stage",
-                domains: ["zvq.me", "*.zvq.me"],
-                cipherKey: stageKey,
-                salt: drmAsciiAlphanumericSalt(),
-                headers: headers
-            )
-        )
+    if let stage = makeDrmProvider(
+        name: "zvuk-stage",
+        domains: ["zvq.me", "*.zvq.me"],
+        cipherKey: GeneratedSecrets.stageCipherKey,
+        salt: drmAsciiAlphanumericSalt(),
+        authToken: GeneratedSecrets.stageAuthToken
+    ) {
+        providers.append(stage)
     }
 
     return providers
+}
+
+/// Build a provider when `cipherKey` is non-empty; omit optional headers that are empty.
+private func makeDrmProvider(
+    name: String,
+    domains: [String],
+    cipherKey: String,
+    salt: @autoclosure () -> String,
+    authToken: String,
+    spZvToken: String = ""
+) -> DrmProvider? {
+    guard !cipherKey.isEmpty else { return nil }
+    var headers: [String: String] = [
+        "User-Agent": "OpenPlay - com.zvooq.openplay/4.30.0 (iPhone; iOS 17.5; Scale/3.00)"
+    ]
+    if !authToken.isEmpty { headers["X-Auth-Token"] = authToken }
+    if !spZvToken.isEmpty { headers["X-SP-ZV"] = spZvToken }
+    return DrmProvider(
+        name: name,
+        domains: domains,
+        cipherKey: cipherKey,
+        salt: salt(),
+        headers: headers
+    )
 }
 
 // MARK: - KeyProcessor closure adapter

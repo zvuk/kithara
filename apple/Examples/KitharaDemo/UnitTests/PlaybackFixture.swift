@@ -1,3 +1,4 @@
+import AVFAudio
 import Foundation
 import Kithara
 import Testing
@@ -69,6 +70,91 @@ extension IntegrationRegressionsIOS {
             }
             try await Task.sleep(for: .milliseconds(20))
         }
+    }
+
+    /// Runs `body` over a muted cache-backed player while the playback session
+    /// is active and the test server restores connectivity on the way out.
+    ///
+    /// The body obtains its paced URL and subscribes there. Its sink
+    /// cancellation is deferred, so teardown is: cancel sinks, stop the player,
+    /// remove the cache, deactivate the session, then restore connectivity.
+    func withOutagePlayback(
+        cacheName: String,
+        body: (PlaybackFixture) async throws -> Void
+    ) async throws {
+        try await TestServerFixture.withRestoredNetwork {
+            let audioSession = AVAudioSession.sharedInstance()
+            try audioSession.setCategory(.playback)
+            try audioSession.setActive(true)
+            defer {
+                try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
+            }
+
+            try await withPlaybackFixture(
+                cacheName: cacheName,
+                prepare: { _ in () }
+            ) { fixture, _ in
+                try await body(fixture)
+            }
+        }
+    }
+
+    /// Waits for an outage `condition` on a 20 millisecond poll. Cancellation is
+    /// checked before the condition, so a cancelled wait does not report
+    /// success. The default budget is 75 seconds; callers pass the shorter
+    /// recovery windows themselves.
+    func waitForOutageFact(
+        description: String,
+        timeout: Duration = .seconds(75),
+        timeoutError: (String) -> Error,
+        condition: () -> Bool
+    ) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while true {
+            try Task.checkCancellation()
+            if condition() {
+                return
+            }
+            guard clock.now < deadline else {
+                throw timeoutError(description)
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+}
+
+/// The outage reached playback when the download layer spent a request's
+/// budget and gave up.
+///
+/// Deliberately not keyed on the track being marked failed: that verdict is
+/// the defect under test, so a precondition resting on it would evaporate
+/// with the fix. Each test builds a fresh instance.
+final class RetryExhaustionObservation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var downloadGaveUp = false
+
+    var sawDownloadGiveUp: Bool {
+        lock.withLock { downloadGaveUp }
+    }
+
+    func record(_ event: ItemEvent) {
+        lock.withLock {
+            switch event {
+            case .downloadRetryExhausted:
+                downloadGaveUp = true
+            default:
+                break
+            }
+        }
+    }
+}
+
+struct OutageFactTimeout: Error, CustomStringConvertible {
+    let description: String
+
+    init(_ description: String) {
+        self.description = "Timed out waiting for \(description)"
     }
 }
 

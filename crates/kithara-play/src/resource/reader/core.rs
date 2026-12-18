@@ -32,6 +32,21 @@ use super::super::{
 };
 use crate::{PlayError, PlayWorker};
 
+/// Failure opening a directly owned resource and preparing its first input.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ResourceOpenError {
+    /// The cancel token was already cancelled before open started.
+    #[error("resource open cancelled")]
+    Cancelled,
+    /// Source detection, configuration, or decoder initialization failed.
+    #[error("resource open failed: {0}")]
+    Open(#[from] DecodeError),
+    /// The opened reader could not prepare its first input.
+    #[error("preload failed: {0}")]
+    Preload(#[from] AudioReadError),
+}
+
 /// Playlist or container metadata resolved before playback starts.
 #[derive(Debug, Clone, PartialEq, Builder)]
 #[builder(crate = ::kithara_config::bon)]
@@ -120,6 +135,31 @@ impl Resource {
                 )
             }
         })
+    }
+
+    /// Opens a decoded source and prepares its first input under `cancel`.
+    ///
+    /// # Errors
+    /// Returns [`ResourceOpenError::Cancelled`] when `cancel` is already
+    /// cancelled, open failures as [`ResourceOpenError::Open`], and preload
+    /// failures as [`ResourceOpenError::Preload`].
+    pub async fn open_preloaded<S, B>(
+        mut config: ResourceConfig<S, B>,
+        cancel: &CancelToken,
+        wake: kithara_worker::Wake,
+        pools: PoolRegion<S>,
+    ) -> Result<Self, ResourceOpenError>
+    where
+        B: Default + ResamplerBackend,
+        S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    {
+        if cancel.is_cancelled() {
+            return Err(ResourceOpenError::Cancelled);
+        }
+        config.set_cancel(cancel.child());
+        let mut resource = Self::open(config, wake, pools).await?;
+        resource.preload().await?;
+        Ok(resource)
     }
 
     /// Prepares input on the reader's owning thread without a producer gate.

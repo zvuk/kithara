@@ -48,7 +48,7 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
 
     // MARK: - Event stream
 
-    private let _eventSubject = PassthroughSubject<ItemEvent, Never>()
+    private let _eventSubject: PassthroughSubject<ItemEvent, Never>
     private let _statusSubject: CurrentValueSubject<FfiItemStatus, Never>
     private let _loadedRangesSubject: CurrentValueSubject<[ItemLoadedRange], Never>
 
@@ -248,47 +248,71 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
             preferredPeakBitrate: preferredPeakBitrate,
             preferredPeakBitrateExpensive: preferredPeakBitrateForExpensiveNetworks
         )
-        self._inner = AudioPlayerItem(config: config)
-        self.ffiTrackId = _inner.queueId()
-        self.audioId = TrackId(ffi: _inner.audioId())
-        self.url = Self.sourceURL(url) ?? URL(string: url) ?? URL(fileURLWithPath: url)
-
-        let initialState = _inner.state()
-        self._statusSubject = CurrentValueSubject(initialState.status)
-        self._loadedRangesSubject = CurrentValueSubject(
-            initialState.loadedRanges.map(ItemLoadedRange.init(ffi:))
-        )
-
-        let observer = ItemObserverBridge(
-            eventSubject: _eventSubject,
-            statusSubject: _statusSubject,
-            loadedRangesSubject: _loadedRangesSubject
-        )
-        self._observerId = _inner.addObserver(observer: observer)
+        let inner = AudioPlayerItem(config: config)
+        let state = Self.prepare(inner: inner, urlString: url, synchronizeObserver: false)
+        self._inner = inner
+        self.ffiTrackId = state.ffiTrackId
+        self.audioId = state.audioId
+        self.url = state.url
+        self._eventSubject = state.eventSubject
+        self._statusSubject = state.statusSubject
+        self._loadedRangesSubject = state.loadedRangesSubject
+        self._observerId = state.observerId
     }
 
     /// Internal init wrapping an existing FFI item (used by ``KitharaPlayer/items``).
     init(inner: AudioPlayerItem) {
+        let state = Self.prepare(inner: inner, urlString: inner.url(), synchronizeObserver: true)
         self._inner = inner
-        self.ffiTrackId = inner.queueId()
-        self.audioId = TrackId(ffi: inner.audioId())
-        let urlString = inner.url()
-        self.url = Self.sourceURL(urlString) ?? URL(string: urlString) ?? URL(fileURLWithPath: urlString)
+        self.ffiTrackId = state.ffiTrackId
+        self.audioId = state.audioId
+        self.url = state.url
+        self._eventSubject = state.eventSubject
+        self._statusSubject = state.statusSubject
+        self._loadedRangesSubject = state.loadedRangesSubject
+        self._observerId = state.observerId
+    }
 
+    private struct PreparedItemState {
+        let ffiTrackId: KitharaFFI.TrackId
+        let audioId: TrackId
+        let url: URL
+        let eventSubject: PassthroughSubject<ItemEvent, Never>
+        let statusSubject: CurrentValueSubject<FfiItemStatus, Never>
+        let loadedRangesSubject: CurrentValueSubject<[ItemLoadedRange], Never>
+        let observerId: UInt64
+    }
+
+    private static func prepare(
+        inner: AudioPlayerItem,
+        urlString: String,
+        synchronizeObserver: Bool
+    ) -> PreparedItemState {
+        let resolvedUrl = Self.sourceURL(urlString) ?? URL(string: urlString) ?? URL(fileURLWithPath: urlString)
         let initialState = inner.state()
-        self._statusSubject = CurrentValueSubject(initialState.status)
-        self._loadedRangesSubject = CurrentValueSubject(
+        let eventSubject = PassthroughSubject<ItemEvent, Never>()
+        let statusSubject = CurrentValueSubject<FfiItemStatus, Never>(initialState.status)
+        let loadedRangesSubject = CurrentValueSubject<[ItemLoadedRange], Never>(
             initialState.loadedRanges.map(ItemLoadedRange.init(ffi:))
         )
-
         let observer = ItemObserverBridge(
-            eventSubject: _eventSubject,
-            statusSubject: _statusSubject,
-            loadedRangesSubject: _loadedRangesSubject
+            eventSubject: eventSubject,
+            statusSubject: statusSubject,
+            loadedRangesSubject: loadedRangesSubject
         )
-        self._observerId = inner.addObserver(observer: observer)
-
-        observer.synchronize(with: inner.state())
+        let observerId = inner.addObserver(observer: observer)
+        if synchronizeObserver {
+            observer.synchronize(with: inner.state())
+        }
+        return PreparedItemState(
+            ffiTrackId: inner.queueId(),
+            audioId: TrackId(ffi: inner.audioId()),
+            url: resolvedUrl,
+            eventSubject: eventSubject,
+            statusSubject: statusSubject,
+            loadedRangesSubject: loadedRangesSubject,
+            observerId: observerId
+        )
     }
 
     deinit {

@@ -522,7 +522,7 @@ pub(crate) fn panic_message(payload: Box<dyn Any + Send>) -> String {
 mod tests {
     use std::num::{NonZeroU32, NonZeroU128};
 
-    use kithara_abr::{AbrMode, AbrReason, AbrState, VariantIndex};
+    use kithara_abr::{AbrMode, AbrReason, AbrState, PendingAbrDecision, VariantIndex};
     use kithara_decode::DecoderSeekOutcome;
     use kithara_platform::time::Duration;
     use kithara_signal::{AudioChunkInfo, AudioSpec, SourceSpan};
@@ -564,6 +564,56 @@ mod tests {
     ) -> ActiveDecode {
         ActiveDecode::new(active, gapless_mode, observer, pools)
             .expect("blender scratch fits test pools")
+    }
+
+    fn manual_override_transition() -> (AbrState, PendingAbrDecision, VariantTransition) {
+        let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
+        abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
+        let claim = abr
+            .claim_pending_decision(VariantIndex::new(0))
+            .expect("test transition claim");
+        let transition = VariantTransition::new(
+            VariantTransitionId::new(claim.ticket()),
+            VariantIndex::new(0),
+            VariantIndex::new(1),
+        );
+        (abr, claim, transition)
+    }
+
+    fn priming_decode(
+        pools: &Pools,
+        spec: AudioSpec,
+        transition: VariantTransition,
+    ) -> ActiveDecode {
+        let active = generation(spec);
+        let incoming = generation(spec);
+        let mut decode = active_decode(pools, active, GaplessMode::Disabled);
+        decode.incoming = Some(IncomingDecode::Priming {
+            preparation:
+                crate::pipeline::decode::transition_promotion::preparation::fixtures::preparation_owner(),
+            transition,
+            generation: incoming,
+            frontier: OutgoingFrontier::Awaiting,
+        });
+        decode.prepare_incoming_profile(spec);
+        decode
+    }
+
+    fn four_frame_chunk(
+        pools: &Pools,
+        spec: AudioSpec,
+        offset: u64,
+        samples: &[f32],
+    ) -> AudioChunk {
+        AudioChunk::new(
+            AudioChunkInfo {
+                spec,
+                frame_offset: offset,
+                frames: 4,
+                ..Default::default()
+            },
+            sample_buffer(pools, &samples[..4 * usize::from(spec.channels())]),
+        )
     }
 
     #[kithara::test]
@@ -760,43 +810,13 @@ mod tests {
             .build();
         let pools = crate::test_pools::pools_with(1024 * 1024, config, config);
         let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
-        let active = generation(spec);
-        let incoming = generation(spec);
-        let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
-        abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
-        let claim = abr
-            .claim_pending_decision(VariantIndex::new(0))
-            .expect("test transition claim");
-        let transition = VariantTransition::new(
-            VariantTransitionId::new(claim.ticket()),
-            VariantIndex::new(0),
-            VariantIndex::new(1),
-        );
-        let mut decode = active_decode(&pools, active, GaplessMode::Disabled);
-        decode.incoming = Some(IncomingDecode::Priming {
-            preparation:
-                crate::pipeline::decode::transition_promotion::preparation::fixtures::preparation_owner(),
-            transition,
-            generation: incoming,
-            frontier: OutgoingFrontier::Awaiting,
-        });
-        decode.prepare_incoming_profile(spec);
-        let make_chunk = |offset| {
-            AudioChunk::new(
-                AudioChunkInfo {
-                    spec,
-                    frame_offset: offset,
-                    frames: 4,
-                    ..Default::default()
-                },
-                sample_buffer(&pools, &decode_quarter[..4 * usize::from(spec.channels())]),
-            )
-        };
+        let (_abr, _claim, transition) = manual_override_transition();
+        let mut decode = priming_decode(&pools, spec, transition);
         decode
-            .push(make_chunk(0))
+            .push(four_frame_chunk(&pools, spec, 0, &decode_quarter))
             .expect("first holdback chunk is valid");
 
-        let rejected = make_chunk(5);
+        let rejected = four_frame_chunk(&pools, spec, 5, &decode_quarter);
         let rejected_bytes = rejected.samples.capacity() * size_of::<f32>();
         let allocated_before = pools.stats().allocated_bytes;
         assert!(decode.push(rejected).is_err());
@@ -814,40 +834,10 @@ mod tests {
     async fn a_seek_retires_the_transition_join_it_invalidated(decode_quarter: Vec<f32>) {
         let pools = pools();
         let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
-        let active = generation(spec);
-        let incoming = generation(spec);
-        let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
-        abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
-        let claim = abr
-            .claim_pending_decision(VariantIndex::new(0))
-            .expect("test transition claim");
-        let transition = VariantTransition::new(
-            VariantTransitionId::new(claim.ticket()),
-            VariantIndex::new(0),
-            VariantIndex::new(1),
-        );
-        let mut decode = active_decode(&pools, active, GaplessMode::Disabled);
-        decode.incoming = Some(IncomingDecode::Priming {
-            preparation:
-                crate::pipeline::decode::transition_promotion::preparation::fixtures::preparation_owner(),
-            transition,
-            generation: incoming,
-            frontier: OutgoingFrontier::Awaiting,
-        });
-        decode.prepare_incoming_profile(spec);
-        let make_chunk = |offset| {
-            AudioChunk::new(
-                AudioChunkInfo {
-                    spec,
-                    frame_offset: offset,
-                    frames: 4,
-                    ..Default::default()
-                },
-                sample_buffer(&pools, &decode_quarter[..4 * usize::from(spec.channels())]),
-            )
-        };
+        let (_abr, _claim, transition) = manual_override_transition();
+        let mut decode = priming_decode(&pools, spec, transition);
         decode
-            .push(make_chunk(0))
+            .push(four_frame_chunk(&pools, spec, 0, &decode_quarter))
             .expect("first holdback chunk is valid");
 
         let invalidated = decode.notify_seek();
@@ -858,7 +848,7 @@ mod tests {
         );
         assert!(decode.incoming_transition().is_none());
         decode
-            .push(make_chunk(1_443_179))
+            .push(four_frame_chunk(&pools, spec, 1_443_179, &decode_quarter))
             .expect("PCM resumed by a seek must not be judged against a join the seek retired");
     }
 
@@ -875,38 +865,14 @@ mod tests {
         let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
         let mut active = generation(spec);
         active
-            .stage(AudioChunk::new(
-                AudioChunkInfo {
-                    spec,
-                    frames: 4,
-                    ..Default::default()
-                },
-                sample_buffer(&pools, &decode_quarter[..4 * usize::from(spec.channels())]),
-            ))
+            .stage(four_frame_chunk(&pools, spec, 0, &decode_quarter))
             .expect("valid gapless PCM");
-        let rejected = AudioChunk::new(
-            AudioChunkInfo {
-                spec,
-                frame_offset: 5,
-                frames: 4,
-                ..Default::default()
-            },
-            sample_buffer(&pools, &cursor_half[..4 * usize::from(spec.channels())]),
-        );
+        let rejected = four_frame_chunk(&pools, spec, 5, &cursor_half);
         let rejected_bytes = rejected.samples.capacity() * size_of::<f32>();
         active.stage(rejected).expect("valid gapless PCM");
 
         let incoming = generation(spec);
-        let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
-        abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
-        let claim = abr
-            .claim_pending_decision(VariantIndex::new(0))
-            .expect("test transition claim");
-        let transition = VariantTransition::new(
-            VariantTransitionId::new(claim.ticket()),
-            VariantIndex::new(0),
-            VariantIndex::new(1),
-        );
+        let (_abr, _claim, transition) = manual_override_transition();
         let mut decode = active_decode(&pools, active, GaplessMode::Disabled);
         decode.incoming = Some(IncomingDecode::Priming {
             preparation:
@@ -949,27 +915,8 @@ mod tests {
     async fn unheld_output_drains_pcm_parked_for_a_priming_join(decode_quarter: Vec<f32>) {
         let pools = pools();
         let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
-        let active = generation(spec);
-        let incoming = generation(spec);
-        let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
-        abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
-        let claim = abr
-            .claim_pending_decision(VariantIndex::new(0))
-            .expect("test transition claim");
-        let transition = VariantTransition::new(
-            VariantTransitionId::new(claim.ticket()),
-            VariantIndex::new(0),
-            VariantIndex::new(1),
-        );
-        let mut decode = active_decode(&pools, active, GaplessMode::Disabled);
-        decode.incoming = Some(IncomingDecode::Priming {
-            preparation:
-                crate::pipeline::decode::transition_promotion::preparation::fixtures::preparation_owner(),
-            transition,
-            generation: incoming,
-            frontier: OutgoingFrontier::Awaiting,
-        });
-        decode.prepare_incoming_profile(spec);
+        let (_abr, _claim, transition) = manual_override_transition();
+        let mut decode = priming_decode(&pools, spec, transition);
         let samples = decode_quarter[..128 * usize::from(spec.channels())].to_vec();
         decode
             .push(AudioChunk::new(
@@ -1156,16 +1103,7 @@ mod tests {
 
         let pools = pools();
         let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
-        let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
-        abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
-        let claim = abr
-            .claim_pending_decision(VariantIndex::new(0))
-            .expect("test transition claim");
-        let transition = VariantTransition::new(
-            VariantTransitionId::new(claim.ticket()),
-            VariantIndex::new(0),
-            VariantIndex::new(1),
-        );
+        let (_abr, _claim, transition) = manual_override_transition();
         let mut incoming = generation(spec);
         incoming
             .stage(AudioChunk::new(
@@ -1266,16 +1204,7 @@ mod tests {
 
         let pools = pools();
         let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
-        let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
-        abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
-        let claim = abr
-            .claim_pending_decision(VariantIndex::new(0))
-            .expect("test transition claim");
-        let transition = VariantTransition::new(
-            VariantTransitionId::new(claim.ticket()),
-            VariantIndex::new(0),
-            VariantIndex::new(1),
-        );
+        let (_abr, _claim, transition) = manual_override_transition();
         let make_chunk = |offset| {
             AudioChunk::new(
                 AudioChunkInfo {
@@ -1335,16 +1264,7 @@ mod tests {
 
         let pools = pools();
         let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
-        let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
-        abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
-        let claim = abr
-            .claim_pending_decision(VariantIndex::new(0))
-            .expect("test transition claim");
-        let transition = VariantTransition::new(
-            VariantTransitionId::new(claim.ticket()),
-            VariantIndex::new(0),
-            VariantIndex::new(1),
-        );
+        let (_abr, _claim, transition) = manual_override_transition();
         let aac_generation = || {
             DecoderGeneration::new(
                 Box::new(TerminalDecoder::new(spec, TerminalOutcome::Eof)),
@@ -1402,16 +1322,7 @@ mod tests {
     async fn incoming_variant_change_invalidates_the_stale_generation() {
         let pools = pools();
         let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
-        let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
-        abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
-        let claim = abr
-            .claim_pending_decision(VariantIndex::new(0))
-            .expect("test transition claim");
-        let transition = VariantTransition::new(
-            VariantTransitionId::new(claim.ticket()),
-            VariantIndex::new(0),
-            VariantIndex::new(1),
-        );
+        let (_abr, _claim, transition) = manual_override_transition();
         let incoming = DecoderGeneration::new(
             Box::new(TerminalDecoder::new(spec, TerminalOutcome::VariantChange)),
             None,
@@ -1464,16 +1375,7 @@ mod tests {
         let pools = pools();
         let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
         let mut incoming = generation(spec);
-        let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
-        abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
-        let claim = abr
-            .claim_pending_decision(VariantIndex::new(0))
-            .expect("test transition claim");
-        let transition = VariantTransition::new(
-            VariantTransitionId::new(claim.ticket()),
-            VariantIndex::new(0),
-            VariantIndex::new(1),
-        );
+        let (_abr, _claim, transition) = manual_override_transition();
         let mut decode = active_decode(&pools, generation(spec), GaplessMode::Disabled);
         let frames = u32::try_from(GaplessBlender::join_frame_count(decode.blender.spec()))
             .expect("test join fits u32");
@@ -1591,16 +1493,7 @@ mod tests {
         let trace = kithara_test_utils::test::usdt::scope();
         let pools = pools();
         let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
-        let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
-        abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
-        let claim = abr
-            .claim_pending_decision(VariantIndex::new(0))
-            .expect("transition claim");
-        let transition = VariantTransition::new(
-            VariantTransitionId::new(claim.ticket()),
-            VariantIndex::new(0),
-            VariantIndex::new(1),
-        );
+        let (_abr, _claim, transition) = manual_override_transition();
         let mut outgoing = generation(spec);
         outgoing.retain_visible_origin(Some(Duration::ZERO), None);
         let mut decode = active_decode(&pools, outgoing, GaplessMode::MediaOnly);
@@ -1703,16 +1596,7 @@ mod tests {
             .expect("frame count fits usize")
             .saturating_mul(usize::from(spec.channels()));
 
-        let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
-        abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
-        let claim = abr
-            .claim_pending_decision(VariantIndex::new(0))
-            .expect("transition claim");
-        let transition = VariantTransition::new(
-            VariantTransitionId::new(claim.ticket()),
-            VariantIndex::new(0),
-            VariantIndex::new(1),
-        );
+        let (_abr, _claim, transition) = manual_override_transition();
 
         let (outgoing_span, incoming_offset, incoming_ts, incoming_span) = match case {
             PromotionClockCase::MatchingClock => (
@@ -1827,16 +1711,7 @@ mod tests {
     fn latched_incoming_preparation_keeps_outgoing_pcm_running(decode_quarter: Vec<f32>) {
         let pools = pools();
         let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
-        let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
-        abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
-        let claim = abr
-            .claim_pending_decision(VariantIndex::new(0))
-            .expect("test transition claim");
-        let transition = VariantTransition::new(
-            VariantTransitionId::new(claim.ticket()),
-            VariantIndex::new(0),
-            VariantIndex::new(1),
-        );
+        let (_abr, _claim, transition) = manual_override_transition();
         let mut decode = active_decode(&pools, generation(spec), GaplessMode::Disabled);
         decode
             .active

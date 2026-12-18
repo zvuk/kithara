@@ -1,14 +1,12 @@
 use std::num::NonZeroU64;
 
 use kithara_bufpool::{RingCons, SampleBuffer};
+use kithara_pcm_intake::{FormatChange, FormatQueue, is_stereo_channels, pop_stereo_scratch};
 use kithara_platform::sync::{Arc, atomic::Ordering};
 use kithara_worker::{Task, TickResult};
-use ringbuf::{
-    HeapCons,
-    traits::{Consumer, Observer},
-};
+use ringbuf::{HeapCons, traits::Observer};
 
-use super::{FormatChange, LiveRecordingReport, recorder::Control};
+use super::{LiveRecordingReport, recorder::Control};
 use crate::{
     LiveRecordingConfig, LiveRecordingError, PartSinkFactory, RecordingConfig, RecordingCore,
     consts,
@@ -20,10 +18,9 @@ where
 {
     control: Arc<Control>,
     factory: F,
-    formats: HeapCons<FormatChange>,
+    formats: FormatQueue<HeapCons<FormatChange>>,
     pcm: RingCons<SampleBuffer>,
     core: Option<RecordingCore<F::Sink>>,
-    next_format: Option<FormatChange>,
     rotation_frames: Option<NonZeroU64>,
     scratch: Option<SampleBuffer>,
     config: RecordingConfig,
@@ -54,14 +51,13 @@ where
             buffer_frames,
             control,
             factory,
-            formats,
+            formats: FormatQueue::new(formats),
             generation_capacity,
             pcm,
             rotation_frames,
             config: recording,
             core: None,
             frames: 0,
-            next_format: None,
             part_frames: 0,
             parts: 0,
             scratch: Some(scratch),
@@ -69,12 +65,12 @@ where
     }
 
     fn apply_format(&mut self, change: FormatChange) -> Result<(), LiveRecordingError> {
-        if change.spec.channels() != consts::CHANNELS {
+        if !is_stereo_channels(change.spec.channels()) {
             return Err(LiveRecordingError::ChannelCount(change.spec.channels()));
         }
         self.finish_part()?;
         self.config.set_sample_rate(change.spec.sample_rate.get());
-        self.next_format = None;
+        self.formats.clear();
         Ok(())
     }
 
@@ -86,7 +82,7 @@ where
     }
 
     fn fail(&mut self, error: LiveRecordingError) -> TickResult {
-        self.control.accepting.store(false, Ordering::Release);
+        self.control.intake.stop_accepting();
         self.core.take();
         self.publish(Err(error));
         TickResult::Done
@@ -110,13 +106,6 @@ where
         self.parts = part;
         self.part_frames = 0;
         Ok(())
-    }
-
-    fn next_format(&mut self) -> Option<FormatChange> {
-        if self.next_format.is_none() {
-            self.next_format = self.formats.try_pop();
-        }
-        self.next_format
     }
 
     fn open_part(&mut self) -> Result<(), LiveRecordingError> {
@@ -147,14 +136,12 @@ where
     fn process(&mut self, samples: &[f32]) -> Result<(), LiveRecordingError> {
         let mut sample = 0;
         loop {
-            if let Some(change) = self.next_format()
-                && change.frame <= self.frames
-            {
+            if let Some(change) = self.formats.due_format(self.frames) {
                 self.apply_format(change)?;
                 continue;
             }
             let cut_at = self.control.cut_at.load(Ordering::Acquire);
-            if cut_at <= self.frames {
+            if cut_at != consts::NO_CUT && cut_at <= self.frames {
                 self.finish_part()?;
                 self.clear_cut(cut_at);
                 continue;
@@ -162,30 +149,23 @@ where
             if sample >= samples.len() {
                 break;
             }
-            let available_frames = (samples.len() - sample) / consts::STEREO;
-            let mut take = u64::try_from(available_frames)
-                .map_err(|_| LiveRecordingError::FrameCountOverflow)?;
-            if cut_at != consts::NO_CUT {
-                take = take.min(cut_at - self.frames);
-            }
-            if let Some(change) = self.next_format() {
-                take = take.min(change.frame - self.frames);
-            }
-            if let Some(rotation) = self.rotation_frames {
-                take = take.min(rotation.get() - self.part_frames);
-            }
-            let take = usize::try_from(take).map_err(|_| LiveRecordingError::FrameCountOverflow)?;
-            let end = sample
-                .checked_add(
-                    take.checked_mul(consts::STEREO)
-                        .ok_or(LiveRecordingError::FrameCountOverflow)?,
-                )
-                .ok_or(LiveRecordingError::FrameCountOverflow)?;
-            self.push(&samples[sample..end])?;
-            sample = end;
+            let cut_bound = (cut_at != consts::NO_CUT).then(|| cut_at - self.frames);
+            let rotation_bound = self
+                .rotation_frames
+                .map(|rotation| rotation.get() - self.part_frames);
+            let bound = cut_bound
+                .into_iter()
+                .chain(rotation_bound)
+                .min()
+                .and_then(NonZeroU64::new);
+            let span = self
+                .formats
+                .next_span(&samples[sample..], self.frames, bound);
+            self.push(span)?;
+            sample += span.len();
 
             let cut_at = self.control.cut_at.load(Ordering::Acquire);
-            if cut_at == self.frames {
+            if cut_at != consts::NO_CUT && cut_at == self.frames {
                 self.finish_part()?;
                 self.clear_cut(cut_at);
             } else if self
@@ -243,7 +223,7 @@ where
     }
 
     fn tick(&mut self) -> TickResult {
-        if self.control.generation_overflowed.load(Ordering::Acquire) {
+        if self.control.intake.is_generation_overflowed() {
             return self.fail(LiveRecordingError::GenerationQueueOverflow {
                 capacity: self.generation_capacity,
             });
@@ -257,19 +237,14 @@ where
         let Some(mut scratch) = self.scratch.take() else {
             return self.fail(LiveRecordingError::Cancelled);
         };
-        let samples = self.pcm.occupied_len().min(scratch.len());
-        let samples = samples - samples % consts::STEREO;
-        let taken = self.pcm.pop_slice(&mut scratch[..samples]);
+        let taken = pop_stereo_scratch(&mut self.pcm, &mut scratch);
         let processed = self.process(&scratch[..taken]);
         self.scratch = Some(scratch);
         if let Err(error) = processed {
             return self.fail(error);
         }
 
-        let finished = self.control.finish_requested.load(Ordering::Acquire)
-            && !self.control.writing.load(Ordering::Acquire)
-            && self.pcm.is_empty();
-        if finished {
+        if self.control.intake.is_finished(|| self.pcm.is_empty()) {
             if self.control.overflowed.load(Ordering::Acquire) {
                 return self.fail(LiveRecordingError::BufferOverflow {
                     buffer_frames: self.buffer_frames,

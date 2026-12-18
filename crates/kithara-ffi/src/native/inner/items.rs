@@ -3,7 +3,13 @@ use std::collections::HashSet;
 use kithara::{events::ScopeLabel, platform::sync::Arc, queue::QueueError};
 
 use super::NativeInner;
-use crate::{item::AudioPlayerItem, pools::FfiTrackSource, types::FfiError};
+use crate::{
+    core::inner::{checked_u32_count, collect_ordered_items, insert_track_ids},
+    item::AudioPlayerItem,
+    pools::FfiTrackSource,
+    types::FfiError,
+};
+
 struct Mutation<'a>(&'a NativeInner);
 
 impl Drop for Mutation<'_> {
@@ -77,8 +83,7 @@ impl NativeInner {
         item: &Arc<AudioPlayerItem>,
         after: Option<&Arc<AudioPlayerItem>>,
     ) -> Result<(), FfiError> {
-        let id = item.track_id();
-        let after_id = after.map(|i| i.track_id());
+        let (id, after_id) = insert_track_ids(item, after.map(Arc::as_ref));
 
         self.enqueue(item, |source| {
             self.queue
@@ -91,20 +96,15 @@ impl NativeInner {
     }
 
     pub(crate) fn item_count(&self) -> u32 {
-        let len = self.queue.len();
-        u32::try_from(len).unwrap_or_else(|_| {
-            tracing::error!(queue_len = len, "BUG: queue length exceeds u32::MAX");
-            0
-        })
+        checked_u32_count(self.queue.len(), "queue length")
     }
 
     pub(crate) fn items(&self) -> Vec<Arc<AudioPlayerItem>> {
         let tracks = self.queue.tracks();
         let items = self.items.lock();
-        tracks
-            .iter()
-            .filter_map(|t| items.get(&t.id).cloned())
-            .collect()
+        collect_ordered_items(tracks.iter().map(|track| track.id), |id| {
+            items.get(&id).cloned()
+        })
     }
 
     fn mutation(&self, item: Option<&Arc<AudioPlayerItem>>) -> Mutation<'_> {

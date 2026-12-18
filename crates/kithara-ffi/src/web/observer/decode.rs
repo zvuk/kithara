@@ -1,37 +1,25 @@
 use js_sys::{Array, Reflect};
 use wasm_bindgen::{JsCast, JsValue};
 
-use super::marshal::{
-    consts::FAILURE, crossfade_length, discriminant, get_bool, get_f64, get_failure, get_id_req,
-    get_opt_id, get_str, narrow_f32,
+use super::{
+    enums::{
+        decode_action_at_item_end, decode_advance_reason, decode_crossfade_curve,
+        decode_evict_reason, decode_playback_order, decode_repeat_mode, decode_route_change_reason,
+        decode_stretch_backend_kind, decode_sync_status,
+    },
+    marshal::{
+        consts::FAILURE, crossfade_length, discriminant, get_bool, get_f64, get_failure,
+        get_id_req, get_opt_id, get_str, narrow_f32,
+    },
 };
 use crate::types::{
-    FfiActionAtItemEnd, FfiAdvanceReason, FfiCrossfadeCurve, FfiCrossfadeLength,
-    FfiCrossfadeSettings, FfiEvictReason, FfiPlaybackOrder, FfiPlayerEvent, FfiPlayerStatus,
-    FfiRepeatMode, FfiRouteChangeReason, FfiSourceFailure, FfiSourceFailureKind,
-    FfiStretchBackendKind, FfiSyncSnapshot, FfiSyncStatus, FfiTimeControlStatus, FfiTrackStatus,
-    FfiTrackSync,
+    FfiCrossfadeLength, FfiCrossfadeSettings, FfiPlayerEvent, FfiPlayerStatus, FfiSourceFailure,
+    FfiSourceFailureKind, FfiSyncSnapshot, FfiTimeControlStatus, FfiTrackStatus, FfiTrackSync,
 };
 
 pub(crate) fn decode(data: &JsValue) -> Option<FfiPlayerEvent> {
     let kind = get_str(data, "kind")?;
-    for decoder in [
-        decode_playback_time_and_audio,
-        decode_playback_state,
-        decode_item_events,
-        decode_queue_indexed,
-        decode_mix_and_sync,
-        decode_dj_and_assets,
-    ] {
-        if let Some(event) = decoder(&kind, data) {
-            return Some(event);
-        }
-    }
-    None
-}
-
-fn decode_playback_time_and_audio(kind: &str, data: &JsValue) -> Option<FfiPlayerEvent> {
-    Some(match kind {
+    Some(match kind.as_str() {
         "TimeChanged" => FfiPlayerEvent::TimeChanged {
             seconds: get_f64(data, "seconds")?,
         },
@@ -50,12 +38,6 @@ fn decode_playback_time_and_audio(kind: &str, data: &JsValue) -> Option<FfiPlaye
         "MuteChanged" => FfiPlayerEvent::MuteChanged {
             muted: get_bool(data, "muted")?,
         },
-        _ => return None,
-    })
-}
-
-fn decode_playback_state(kind: &str, data: &JsValue) -> Option<FfiPlayerEvent> {
-    Some(match kind {
         "CurrentItemChanged" => FfiPlayerEvent::CurrentItemChanged {
             item_id: get_opt_id(data, "item_id"),
         },
@@ -74,12 +56,6 @@ fn decode_playback_state(kind: &str, data: &JsValue) -> Option<FfiPlayerEvent> {
         "AudioRouteChanged" => FfiPlayerEvent::AudioRouteChanged {
             reason: decode_route_change_reason(get_str(data, "reason")),
         },
-        _ => return None,
-    })
-}
-
-fn decode_item_events(kind: &str, data: &JsValue) -> Option<FfiPlayerEvent> {
-    Some(match kind {
         "ItemDidPlayToEnd" => FfiPlayerEvent::ItemDidPlayToEnd,
         "ItemDidFail" => FfiPlayerEvent::ItemDidFail {
             item_id: get_opt_id(data, "item_id"),
@@ -103,12 +79,6 @@ fn decode_item_events(kind: &str, data: &JsValue) -> Option<FfiPlayerEvent> {
             item_id: get_opt_id(data, "item_id"),
             reason: decode_advance_reason(get_str(data, "reason")),
         },
-        _ => return None,
-    })
-}
-
-fn decode_queue_indexed(kind: &str, data: &JsValue) -> Option<FfiPlayerEvent> {
-    Some(match kind {
         "PlaybackOrderChanged" => FfiPlayerEvent::PlaybackOrderChanged {
             order: decode_playback_order(get_str(data, "order")),
         },
@@ -128,12 +98,6 @@ fn decode_queue_indexed(kind: &str, data: &JsValue) -> Option<FfiPlayerEvent> {
             item_id: get_id_req(data, "item_id")?,
             index: num_traits::cast(get_f64(data, "index")?).unwrap_or(0),
         },
-        _ => return None,
-    })
-}
-
-fn decode_mix_and_sync(kind: &str, data: &JsValue) -> Option<FfiPlayerEvent> {
-    Some(match kind {
         "EngineStarted" => FfiPlayerEvent::EngineStarted,
         "EngineStopped" => FfiPlayerEvent::EngineStopped,
         "CrossfadeStarted" => FfiPlayerEvent::CrossfadeStarted {
@@ -150,12 +114,6 @@ fn decode_mix_and_sync(kind: &str, data: &JsValue) -> Option<FfiPlayerEvent> {
         "SessionTempoChanged" => FfiPlayerEvent::SessionTempoChanged {
             beats_per_minute: get_f64(data, "beats_per_minute")?,
         },
-        _ => return None,
-    })
-}
-
-fn decode_dj_and_assets(kind: &str, data: &JsValue) -> Option<FfiPlayerEvent> {
-    Some(match kind {
         "DjBpmDetected" => FfiPlayerEvent::DjBpmDetected {
             slot: num_traits::cast(get_f64(data, "slot")?).unwrap_or(0),
             bpm: get_f64(data, "bpm")?,
@@ -195,31 +153,6 @@ fn decode_crossfade_settings(data: &JsValue) -> Option<FfiCrossfadeSettings> {
     })
 }
 
-fn decode_crossfade_curve(value: Option<String>) -> FfiCrossfadeCurve {
-    match value.as_deref() {
-        Some("Linear") => FfiCrossfadeCurve::Linear,
-        Some("EqualPower") => FfiCrossfadeCurve::EqualPower,
-        _ => FfiCrossfadeCurve::Unknown,
-    }
-}
-
-fn decode_playback_order(value: Option<String>) -> FfiPlaybackOrder {
-    match value.as_deref() {
-        Some("Sequential") => FfiPlaybackOrder::Sequential,
-        Some("Shuffle") => FfiPlaybackOrder::Shuffle,
-        _ => FfiPlaybackOrder::Unknown,
-    }
-}
-
-fn decode_action_at_item_end(value: Option<String>) -> FfiActionAtItemEnd {
-    match value.as_deref() {
-        Some("Advance") => FfiActionAtItemEnd::Advance,
-        Some("Pause") => FfiActionAtItemEnd::Pause,
-        Some("None") => FfiActionAtItemEnd::None,
-        _ => FfiActionAtItemEnd::Unknown,
-    }
-}
-
 fn decode_player_status(code: f64) -> FfiPlayerStatus {
     match discriminant(code) {
         1 => FfiPlayerStatus::ReadyToPlay,
@@ -257,61 +190,6 @@ fn decode_track_status(data: &JsValue) -> FfiTrackStatus {
     }
 }
 
-fn decode_advance_reason(value: Option<String>) -> FfiAdvanceReason {
-    match value.as_deref() {
-        Some("InitialLoad") => FfiAdvanceReason::InitialLoad,
-        Some("NaturalEof") => FfiAdvanceReason::NaturalEof,
-        Some("CrossfadePreArm") => FfiAdvanceReason::CrossfadePreArm,
-        Some("UserSelect") => FfiAdvanceReason::UserSelect,
-        Some("UserNext") => FfiAdvanceReason::UserNext,
-        Some("UserPrev") => FfiAdvanceReason::UserPrev,
-        Some("TrackFailed") => FfiAdvanceReason::TrackFailed,
-        Some("RemovedCurrent") => FfiAdvanceReason::RemovedCurrent,
-        Some("Repeat") => FfiAdvanceReason::Repeat,
-        Some("Cancelled") => FfiAdvanceReason::Cancelled,
-        _ => FfiAdvanceReason::Unknown,
-    }
-}
-
-fn decode_repeat_mode(value: Option<String>) -> FfiRepeatMode {
-    match value.as_deref() {
-        Some("Off") => FfiRepeatMode::Off,
-        Some("One") => FfiRepeatMode::One,
-        Some("All") => FfiRepeatMode::All,
-        _ => FfiRepeatMode::Unknown,
-    }
-}
-
-fn decode_route_change_reason(value: Option<String>) -> FfiRouteChangeReason {
-    match value.as_deref() {
-        Some("NewDeviceAvailable") => FfiRouteChangeReason::NewDeviceAvailable,
-        Some("OldDeviceUnavailable") => FfiRouteChangeReason::OldDeviceUnavailable,
-        Some("CategoryChange") => FfiRouteChangeReason::CategoryChange,
-        Some("Override") => FfiRouteChangeReason::Override,
-        Some("WakeFromSleep") => FfiRouteChangeReason::WakeFromSleep,
-        Some("NoSuitableRouteForCategory") => FfiRouteChangeReason::NoSuitableRouteForCategory,
-        Some("RouteConfigurationChange") => FfiRouteChangeReason::RouteConfigurationChange,
-        _ => FfiRouteChangeReason::Unknown,
-    }
-}
-
-fn decode_stretch_backend_kind(value: Option<String>) -> FfiStretchBackendKind {
-    match value.as_deref() {
-        Some("Signalsmith") => FfiStretchBackendKind::Signalsmith,
-        Some("Bungee") => FfiStretchBackendKind::Bungee,
-        _ => FfiStretchBackendKind::Unknown,
-    }
-}
-
-fn decode_evict_reason(value: Option<String>) -> FfiEvictReason {
-    match value.as_deref() {
-        Some("QuotaBytes") => FfiEvictReason::QuotaBytes,
-        Some("QuotaAssets") => FfiEvictReason::QuotaAssets,
-        Some("Displaced") => FfiEvictReason::Displaced,
-        _ => FfiEvictReason::Unknown,
-    }
-}
-
 fn decode_crossfade_duration(data: &JsValue) -> Option<FfiCrossfadeLength> {
     crossfade_length(&Reflect::get(data, &"duration".into()).ok()?)
 }
@@ -334,14 +212,4 @@ fn decode_sync_snapshot(data: &JsValue) -> Option<FfiSyncSnapshot> {
         key_lock: get_bool(data, "key_lock"),
         tracks,
     })
-}
-
-fn decode_sync_status(value: Option<String>) -> FfiSyncStatus {
-    match value.as_deref() {
-        Some("On") => FfiSyncStatus::On,
-        Some("WaitingForGrid") => FfiSyncStatus::WaitingForGrid,
-        Some("Unsyncable") => FfiSyncStatus::Unsyncable,
-        Some("Correcting") => FfiSyncStatus::Correcting,
-        _ => FfiSyncStatus::Off,
-    }
 }

@@ -27,6 +27,7 @@ mod decode_item;
 mod decode_item_values;
 mod encode;
 mod encode_item;
+mod enums;
 mod marshal;
 
 mod types {

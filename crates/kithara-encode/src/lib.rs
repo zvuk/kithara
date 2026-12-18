@@ -16,6 +16,7 @@ mod test_pcm;
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 mod types;
+pub mod wav;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "fdk-aac"))]
 mod fdk;
@@ -37,6 +38,7 @@ pub use types::{
     BytesEncodeRequest, BytesEncodeTarget, EncodedAccessUnit, EncodedBytes, EncodedTrack,
     PackagedEncodeRequest, PcmSource,
 };
+pub use wav::{WAV_HEADER_BYTES, pcm_f32_wav_header};
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

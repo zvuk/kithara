@@ -292,11 +292,7 @@ fn assert_quiet_curve_projection(
         .expect("physical initial anchor");
     assert_eq!(initial, consumed.position);
     track.status = TrackStatus::Playing { since: frame(0) };
-    track.mark = Some(SlotMark {
-        session: frame(0),
-        lane: LaneFrame { segment, frame: 0 },
-        position: initial,
-    });
+    track.mark = Some(playing_mark(segment, initial));
     track.extent.duration = Some(spec.duration_for(endpoint).expect("native endpoint"));
     let mut physical_end = None;
     for (start, span) in spans {
@@ -376,17 +372,8 @@ fn public_media_target_is_translated_once_before_the_raw_segment(#[case] cue: bo
 #[case::jump(false)]
 #[case::align(true)]
 fn timed_media_target_is_translated_once_before_the_raw_lane_batch(#[case] align: bool) {
-    let (mut track, mut inbox) = prepared_track();
+    let (mut track, mut inbox) = playing_prepared(Duration::from_millis(576));
     track.extent.media_origin = Some(Duration::from_millis(576));
-    track.status = TrackStatus::Playing { since: frame(0) };
-    track.mark = Some(SlotMark {
-        session: frame(0),
-        lane: LaneFrame {
-            segment: track.segment.id,
-            frame: 0,
-        },
-        position: Duration::from_millis(576),
-    });
     let mut rig = rig();
     let target = Position::from_secs(2);
     let at = frame(8_000);
@@ -413,11 +400,7 @@ fn timed_media_target_is_translated_once_before_the_raw_lane_batch(#[case] align
     assert!(due.commands().iter().any(|command| {
         matches!(command, LaneCommand::Jump { to } if *to == Duration::from_millis(2_576))
     }));
-    due.apply(kithara_render::LaneApplied {
-        source_basis: None,
-        engine_latency: FrameCount::new(0),
-        ready: None,
-    });
+    due.apply(lane_applied(None, None));
 }
 
 #[kithara::test]
@@ -461,14 +444,8 @@ fn unknown_media_translation_refuses_commands_without_changing_the_snapshot(#[ca
 
 #[kithara::test]
 fn an_alignment_replaces_older_future_speeds_without_cancelling_keylock() {
-    let (mut track, mut inbox) = prepared_track();
+    let (mut track, mut inbox) = playing_prepared(Duration::ZERO);
     let segment = track.segment.id;
-    track.status = TrackStatus::Playing { since: frame(0) };
-    track.mark = Some(SlotMark {
-        session: frame(0),
-        lane: LaneFrame { segment, frame: 0 },
-        position: Duration::ZERO,
-    });
     let mut rig = rig();
     command_at_zero(
         &mut track,
@@ -544,11 +521,7 @@ fn an_alignment_replaces_older_future_speeds_without_cancelling_keylock() {
         .next_due(LaneFrame { segment, frame: 0 }, 8_001)
         .expect("earlier alignment");
     assert_eq!(due.seq(), aligned);
-    due.apply(kithara_render::LaneApplied {
-        source_basis: None,
-        engine_latency: FrameCount::new(0),
-        ready: None,
-    });
+    due.apply(lane_applied(None, None));
     track.settle_lane();
     let answers: Vec<_> = std::iter::from_fn(|| track.lane_receipt()).collect();
     assert!(answers.iter().any(|answer| matches!(answer, Settled::Rejected { seq, reason: Rejection::Stale } if *seq == obsolete)), "{answers:?}");
@@ -565,11 +538,7 @@ fn an_alignment_replaces_older_future_speeds_without_cancelling_keylock() {
     assert!(
         matches!(due.commands(), [LaneCommand::Warp(WarpControlsChange::Pitch(pitch))] if *pitch == Pitch::default())
     );
-    due.apply(kithara_render::LaneApplied {
-        source_basis: None,
-        engine_latency: FrameCount::new(0),
-        ready: None,
-    });
+    due.apply(lane_applied(None, None));
     assert!(
         inbox
             .next_due(
@@ -595,25 +564,15 @@ fn an_alignment_replaces_older_future_speeds_without_cancelling_keylock() {
         )
         .expect("fresh speed survives");
     assert_eq!(due.seq(), fresh);
-    due.apply(kithara_render::LaneApplied {
-        source_basis: None,
-        engine_latency: FrameCount::new(0),
-        ready: None,
-    });
+    due.apply(lane_applied(None, None));
     track.settle_lane();
     assert_eq!(track.settings.config().speed(), 1.3);
 }
 
 #[kithara::test]
 fn independent_lane_speeds_keep_their_time_order_after_an_earlier_insertion() {
-    let (mut track, mut inbox) = prepared_track();
+    let (mut track, mut inbox) = playing_prepared(Duration::ZERO);
     let segment = track.segment.id;
-    track.status = TrackStatus::Playing { since: frame(0) };
-    track.mark = Some(SlotMark {
-        session: frame(0),
-        lane: LaneFrame { segment, frame: 0 },
-        position: Duration::ZERO,
-    });
     let future = track
         .send_lane(
             LaneCommand::SetSpeed(SpeedCurve::Constant(1.5)),
@@ -646,11 +605,7 @@ fn independent_lane_speeds_keep_their_time_order_after_an_earlier_insertion() {
             .expect("both independent speed commands remain scheduled");
         assert_eq!(due.seq(), expected);
         assert!(due.basis().is_empty());
-        due.apply(kithara_render::LaneApplied {
-            source_basis: None,
-            engine_latency: FrameCount::new(0),
-            ready: None,
-        });
+        due.apply(lane_applied(None, None));
     }
     track.settle_lane();
     assert!(
@@ -664,14 +619,8 @@ fn independent_lane_speeds_keep_their_time_order_after_an_earlier_insertion() {
 
 #[kithara::test]
 fn a_pending_next_speed_still_blocks_projection_after_an_applied_timed_speed() {
-    let (mut track, mut inbox) = prepared_track();
+    let (mut track, mut inbox) = playing_prepared(Duration::ZERO);
     let segment = track.segment.id;
-    track.status = TrackStatus::Playing { since: frame(0) };
-    track.mark = Some(SlotMark {
-        session: frame(0),
-        lane: LaneFrame { segment, frame: 0 },
-        position: Duration::ZERO,
-    });
     let mut rig = rig();
     in_pass(&mut rig, frame(0), |out| {
         track.apply(
@@ -693,11 +642,7 @@ fn a_pending_next_speed_still_blocks_projection_after_an_applied_timed_speed() {
             1,
         )
         .expect("initial applied speed")
-        .apply(kithara_render::LaneApplied {
-            source_basis: None,
-            engine_latency: FrameCount::new(0),
-            ready: None,
-        });
+        .apply(lane_applied(None, None));
     track.settle_lane();
     let pending = in_pass(&mut rig, frame(0), |out| {
         track.apply(
@@ -727,11 +672,7 @@ fn a_pending_next_speed_still_blocks_projection_after_an_applied_timed_speed() {
         )
         .expect("Next speed remains valid");
     assert_eq!(due.seq(), pending);
-    due.apply(kithara_render::LaneApplied {
-        source_basis: None,
-        engine_latency: FrameCount::new(0),
-        ready: None,
-    });
+    due.apply(lane_applied(None, None));
     track.settle_lane();
     assert_eq!(
         track
@@ -752,15 +693,7 @@ fn planned_media_position_integrates_the_raw_prefix_before_clamping(
     let mut track = track(A);
     track.extent.media_origin = Some(Duration::from_millis(576));
     track.segment.speed = 2.0;
-    track.status = TrackStatus::Playing { since: frame(0) };
-    track.mark = Some(SlotMark {
-        session: frame(0),
-        lane: LaneFrame {
-            segment: track.segment.id,
-            frame: 0,
-        },
-        position: Position::ZERO,
-    });
+    arm_playing(&mut track, Position::ZERO);
     let (position, speed) = track
         .planned(
             frame(at),
@@ -793,7 +726,6 @@ fn public_media_extent_uses_the_same_basis_as_public_position(
     assert_eq!(packets.playhead().duration(), Some(Duration::from_secs(2)));
     let source = receiver.next_chunk_info().expect("immutable source packet");
     let mut rig = rig();
-    let output = mock::output(None).get();
     let mut deck = crate::DeckSnapshot {
         slots: vec![SlotSnapshot {
             mark: Some(SlotMark {
@@ -815,55 +747,25 @@ fn public_media_extent_uses_the_same_basis_as_public_position(
         track.seat = seated(A);
         deck.slots[0].mark = mark;
         deck.slots[0].source = Some(source);
-        {
-            let fixture = &mut *rig;
-            let mut scope = fixture
-                .ring
-                .scope(fixture.scope)
-                .expect("live source scope");
-            let planned_tempo = mock::planned_tempo();
-            let out = Outbox::new(&mut scope, &mut fixture.dispatcher).in_pass(crate::DeckPass {
-                mix: DeckMixSettings::default(),
-                suspended: false,
-                now: frame(0),
-                delivery: FrameCount::new(0),
-                deck_delivery: FrameCount::new(0),
-                output: &output,
-                deck: &deck,
-                planned_tempo: &planned_tempo,
-            });
-            track.observe(&out);
+        in_deck_pass(&mut rig, frame(0), &deck, |out| {
+            track.observe(out);
             assert_eq!(
                 track.snapshot().duration,
                 Some(Duration::from_millis(expected_ms))
             );
-        }
+        });
         deck.slots[0].source = Some(AudioChunkInfo {
             segment: source.segment.next(),
             media_end: Some(Duration::from_secs(999)),
             ..source
         });
-        let fixture = &mut *rig;
-        let mut scope = fixture
-            .ring
-            .scope(fixture.scope)
-            .expect("live source scope");
-        let planned_tempo = mock::planned_tempo();
-        let out = Outbox::new(&mut scope, &mut fixture.dispatcher).in_pass(crate::DeckPass {
-            mix: DeckMixSettings::default(),
-            suspended: false,
-            now: frame(0),
-            delivery: FrameCount::new(0),
-            deck_delivery: FrameCount::new(0),
-            output: &output,
-            deck: &deck,
-            planned_tempo: &planned_tempo,
+        in_deck_pass(&mut rig, frame(0), &deck, |out| {
+            track.observe(out);
+            assert_eq!(
+                track.snapshot().duration,
+                Some(Duration::from_millis(expected_ms))
+            );
         });
-        track.observe(&out);
-        assert_eq!(
-            track.snapshot().duration,
-            Some(Duration::from_millis(expected_ms))
-        );
     }
     assert_eq!(packets.playhead().duration(), Some(Duration::from_secs(2)));
 }
@@ -873,15 +775,7 @@ fn planned_media_position_is_untimed_until_its_source_basis_is_known() {
     let mut track = track(A);
     track.extent.media_origin = None;
     track.position = Duration::from_secs(7);
-    track.status = TrackStatus::Playing { since: frame(0) };
-    track.mark = Some(SlotMark {
-        session: frame(0),
-        lane: LaneFrame {
-            segment: track.segment.id,
-            frame: 0,
-        },
-        position: Duration::from_secs(14),
-    });
+    arm_playing(&mut track, Duration::from_secs(14));
     assert!(matches!(
         track.planned(frame(1_000), mock::SAMPLE_RATE),
         Err(PlayError::Untimed)
@@ -897,18 +791,9 @@ async fn host_rate_change_keeps_raw_resume_custody_without_a_media_seek(
     #[case] media_ms: u64,
     #[case] raw_ms: u64,
 ) {
-    let (mut track, mut inbox) = prepared_track();
+    let (mut track, mut inbox) = playing_prepared(Duration::from_millis(raw_ms));
     track.extent.media_origin = Some(Duration::from_millis(576));
     track.position = Duration::from_millis(media_ms);
-    track.status = TrackStatus::Playing { since: frame(0) };
-    track.mark = Some(SlotMark {
-        session: frame(0),
-        lane: LaneFrame {
-            segment: track.segment.id,
-            frame: 0,
-        },
-        position: Duration::from_millis(raw_ms),
-    });
     let mut rig = rig();
     let rate = NonZeroU32::new(48_000).expect("host rate");
     in_pass(&mut rig, frame(0), |out| {
@@ -939,15 +824,7 @@ async fn host_rate_change_keeps_raw_resume_custody_without_a_media_seek(
             end_timestamp: old_spec.duration_for(1).expect("old native frame"),
             ..AudioChunkInfo::default()
         });
-        track.status = TrackStatus::Playing { since: frame(0) };
-        track.mark = Some(SlotMark {
-            session: frame(0),
-            lane: LaneFrame {
-                segment: track.segment.id,
-                frame: 0,
-            },
-            position: Duration::ZERO,
-        });
+        arm_playing(&mut track, Duration::ZERO);
         let mut rig = core::rig();
         command_at_zero(
             &mut track,
@@ -992,17 +869,15 @@ async fn host_rate_change_keeps_raw_resume_custody_without_a_media_seek(
                 .duration_for(1_000)
                 .expect("native EOF"),
         );
-        track.status = TrackStatus::Playing { since: frame(0) };
-        track.mark = Some(SlotMark {
-            session: frame(0),
-            lane: LaneFrame { segment, frame: 0 },
-            position: chunk
+        arm_playing(
+            &mut track,
+            chunk
                 .meta
                 .source_span
                 .expect("physical new-rate source law")
                 .position_at(0)
                 .expect("physical origin"),
-        });
+        );
         assert_eq!(
             track.planned_end(rate).expect("new native EOF projection"),
             Some(frame(4_000))
@@ -1113,15 +988,10 @@ async fn assert_source_end_resume_endpoint() {
         .media_end()
         .zip(track.extent.media_origin)
         .map(|(end, origin)| end.checked_sub(origin).expect("actual old media extent"));
-    track.status = TrackStatus::Playing { since: frame(0) };
-    track.mark = Some(SlotMark {
-        session: frame(0),
-        lane: LaneFrame {
-            segment: track.segment.id,
-            frame: 0,
-        },
-        position: old_spec.duration_for(1).expect("retained old source end"),
-    });
+    arm_playing(
+        &mut track,
+        old_spec.duration_for(1).expect("retained old source end"),
+    );
     let mut rig = rig();
     command_at_zero(
         &mut track,
@@ -1134,7 +1004,6 @@ async fn assert_source_end_resume_endpoint() {
     .expect("actual quarter-speed command");
     command_at_zero(&mut track, &mut rig, TrackCommand::SetHostRate { rate })
         .expect("actual source recreation command");
-    let segment = track.segment.id;
     assert!(track.observed_source.is_none());
     assert!(track.mark.is_none());
     assert!(matches!(track.planned_end(rate), Err(PlayError::Untimed)));
@@ -1220,17 +1089,15 @@ async fn assert_source_end_resume_endpoint() {
         .media_end()
         .zip(track.extent.media_origin)
         .map(|(end, origin)| end.checked_sub(origin).expect("media extent"));
-    track.status = TrackStatus::Playing { since: frame(0) };
-    track.mark = Some(SlotMark {
-        session: frame(0),
-        lane: LaneFrame { segment, frame: 0 },
-        position: first
+    arm_playing(
+        &mut track,
+        first
             .meta
             .source_span
             .expect("resumed source mapping")
             .position_at(0)
             .expect("physical resume position"),
-    });
+    );
     let before = track.planned_end(rate).expect("forecast before source EOF");
     let mut metadata = vec![first.meta];
     loop {
@@ -1419,7 +1286,6 @@ async fn stopped_raw_mark_stays_raw_while_pause_and_resume_publish_media_positio
 
         let target = Duration::from_secs(10);
         let raw_target = Duration::from_millis(10_576);
-        let output = mock::output(None).get();
         let deck = crate::DeckSnapshot {
             slots: vec![SlotSnapshot {
                 state: SlotState::Stopped,
@@ -1436,23 +1302,9 @@ async fn stopped_raw_mark_stays_raw_while_pause_and_resume_publish_media_positio
             ..Default::default()
         };
         let sought = old_mark.lane.segment.next();
-        let seek = {
-            let fixture = &mut *rig;
-            let mut scope = fixture.ring.scope(fixture.scope).expect("live scope");
-            let planned_tempo = mock::planned_tempo();
-            let mut out =
-                Outbox::new(&mut scope, &mut fixture.dispatcher).in_pass(crate::DeckPass {
-                    mix: DeckMixSettings::default(),
-                    suspended: false,
-                    now: frame(384),
-                    delivery: FrameCount::new(0),
-                    deck_delivery: FrameCount::new(0),
-                    output: &output,
-                    deck: &deck,
-                    planned_tempo: &planned_tempo,
-                });
+        let seek = in_deck_pass(&mut rig, frame(384), &deck, |out| {
             let seek = track
-                .apply(TrackCommand::Seek { to: target }, &mut out)
+                .apply(TrackCommand::Seek { to: target }, out)
                 .expect("paused seek")
                 .expect("seek adoption");
             assert_eq!(track.segment.id, sought);
@@ -1463,7 +1315,7 @@ async fn stopped_raw_mark_stays_raw_while_pause_and_resume_publish_media_positio
                         TrackCommand::Play {
                             at: When::At(frame(512)),
                         },
-                        &mut out,
+                        out,
                     )
                     .expect("Play waits for the seek lane"),
                 None
@@ -1471,18 +1323,14 @@ async fn stopped_raw_mark_stays_raw_while_pause_and_resume_publish_media_positio
             assert_eq!(track.segment.id, sought, "Play preserves the admitted seek");
             assert_eq!(track.mark, Some(old_mark));
             seek
-        };
+        });
         inbox.drain();
         let due = inbox.next_due(old_mark.lane, 1).expect("seek lane command");
         assert!(matches!(due.commands(),
             [LaneCommand::Segment { id, from, .. }]
                 if *id == sought && *from == raw_target
         ));
-        due.apply(kithara_render::LaneApplied {
-            source_basis: None,
-            engine_latency: FrameCount::new(0),
-            ready: Some(sought),
-        });
+        due.apply(lane_applied(None, Some(sought)));
         assert!(
             inbox.next_due(old_mark.lane, 1).is_none(),
             "immediate Play does not add a backwards segment"
@@ -1527,15 +1375,7 @@ async fn cancelled_parked_repeat_restores_the_raw_coordinate_without_reapplying_
     let original_basis = track.source_basis.expect("original prepared input basis");
     track.extent.media_origin = Some(Duration::from_millis(576));
     track.position = Duration::from_millis(media_ms);
-    let mark = mark_ms.map(|raw_ms| SlotMark {
-        session: frame(0),
-        lane: LaneFrame {
-            segment: original,
-            frame: 0,
-        },
-        position: Duration::from_millis(raw_ms),
-    });
-    let output = mock::output(None).get();
+    let mark = mark_ms.map(|raw_ms| playing_mark(original, Duration::from_millis(raw_ms)));
     let deck = crate::DeckSnapshot {
         slots: vec![SlotSnapshot {
             state: SlotState::Playing,
@@ -1551,25 +1391,12 @@ async fn cancelled_parked_repeat_restores_the_raw_coordinate_without_reapplying_
         }],
         ..Default::default()
     };
-    let repeated = {
-        let fixture = &mut *rig;
-        let mut scope = fixture.ring.scope(fixture.scope).expect("live scope");
-        let planned_tempo = mock::planned_tempo();
-        let mut out = Outbox::new(&mut scope, &mut fixture.dispatcher).in_pass(crate::DeckPass {
-            mix: DeckMixSettings::default(),
-            suspended: false,
-            now: frame(0),
-            delivery: FrameCount::new(0),
-            deck_delivery: FrameCount::new(0),
-            output: &output,
-            deck: &deck,
-            planned_tempo: &planned_tempo,
-        });
+    let repeated = in_deck_pass(&mut rig, frame(0), &deck, |out| {
         track
-            .apply(TrackCommand::PlayAfter { track: A }, &mut out)
+            .apply(TrackCommand::PlayAfter { track: A }, out)
             .expect("repeat preparation")
             .expect("parked repeat")
-    };
+    });
     assert_eq!(track.snapshot().mark, mark);
     assert_eq!(
         track
@@ -1598,11 +1425,7 @@ async fn cancelled_parked_repeat_restores_the_raw_coordinate_without_reapplying_
                     if *id == original && *from == Duration::from_millis(expected_raw_ms)
             )
         });
-        due.apply(kithara_render::LaneApplied {
-            source_basis: None,
-            engine_latency: FrameCount::new(0),
-            ready: Some(original),
-        });
+        due.apply(lane_applied(None, Some(original)));
         hang_reset!();
     }
     assert!(

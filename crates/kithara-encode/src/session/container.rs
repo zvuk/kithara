@@ -2,7 +2,10 @@ use std::mem::size_of;
 
 use kithara_stream::ContainerFormat;
 
-use crate::{EncodeConfig, EncodeError, EncodeResult, EncodedAccessUnit};
+use crate::{
+    EncodeConfig, EncodeError, EncodeResult, EncodedAccessUnit,
+    wav::{WAV_HEADER_BYTES, pcm_f32_wav_header},
+};
 
 /// One container write at an absolute byte offset.
 #[derive(Debug, PartialEq, Eq)]
@@ -28,18 +31,13 @@ pub struct ContainerFinish {
 #[derive(Debug)]
 pub struct ContainerSession {
     block_align: u16,
-    byte_rate: u32,
     config: EncodeConfig,
     data_bytes: u64,
     next_frame: u64,
 }
 
 impl ContainerSession {
-    const BITS_PER_SAMPLE: u16 = 32;
-    const FORMAT_CHUNK_BYTES: u32 = 16;
-    const HEADER_BYTES: usize = 44;
     const MAX_DATA_BYTES: u64 = Self::RIFF_MAX_BYTES - Self::RIFF_OVERHEAD_BYTES;
-    const PCM_FLOAT_FORMAT: u16 = 3;
     const RIFF_MAX_BYTES: u64 = 4_294_967_295;
     const RIFF_OVERHEAD_BYTES: u64 = 36;
 
@@ -57,14 +55,13 @@ impl ContainerSession {
             .channels
             .checked_mul(bytes_per_sample)
             .ok_or_else(|| EncodeError::InvalidInput("WAV block alignment overflow".to_owned()))?;
-        let byte_rate = config
+        config
             .sample_rate
             .checked_mul(u32::from(block_align))
             .ok_or_else(|| EncodeError::InvalidInput("WAV byte rate overflow".to_owned()))?;
 
         Ok(Self {
             block_align,
-            byte_rate,
             config: config.clone(),
             data_bytes: 0,
             next_frame: 0,
@@ -80,45 +77,10 @@ impl ContainerSession {
         let data_bytes = u32::try_from(self.data_bytes).map_err(|_| {
             EncodeError::InvalidInput("WAV data size does not fit into u32".to_owned())
         })?;
-        let riff_bytes = u32::try_from(Self::RIFF_OVERHEAD_BYTES + self.data_bytes)
-            .map_err(|_| EncodeError::InvalidInput("WAV RIFF size overflow".to_owned()))?;
-        let mut header = [0_u8; Self::HEADER_BYTES];
-        let mut offset = 0;
-        Self::write_header(&mut header, &mut offset, b"RIFF");
-        Self::write_header(&mut header, &mut offset, &riff_bytes.to_le_bytes());
-        Self::write_header(&mut header, &mut offset, b"WAVEfmt ");
-        Self::write_header(
-            &mut header,
-            &mut offset,
-            &Self::FORMAT_CHUNK_BYTES.to_le_bytes(),
-        );
-        Self::write_header(
-            &mut header,
-            &mut offset,
-            &Self::PCM_FLOAT_FORMAT.to_le_bytes(),
-        );
-        Self::write_header(
-            &mut header,
-            &mut offset,
-            &self.config.channels.to_le_bytes(),
-        );
-        Self::write_header(
-            &mut header,
-            &mut offset,
-            &self.config.sample_rate.to_le_bytes(),
-        );
-        Self::write_header(&mut header, &mut offset, &self.byte_rate.to_le_bytes());
-        Self::write_header(&mut header, &mut offset, &self.block_align.to_le_bytes());
-        Self::write_header(
-            &mut header,
-            &mut offset,
-            &Self::BITS_PER_SAMPLE.to_le_bytes(),
-        );
-        Self::write_header(&mut header, &mut offset, b"data");
-        Self::write_header(&mut header, &mut offset, &data_bytes.to_le_bytes());
-        debug_assert_eq!(offset, header.len());
+        let header = pcm_f32_wav_header(self.config.channels, self.config.sample_rate, data_bytes)
+            .ok_or_else(|| EncodeError::InvalidInput("WAV RIFF size overflow".to_owned()))?;
 
-        let header_bytes = u64::try_from(Self::HEADER_BYTES)
+        let header_bytes = u64::try_from(WAV_HEADER_BYTES)
             .map_err(|_| EncodeError::InvalidInput("WAV header size overflow".to_owned()))?;
 
         Ok(ContainerFinish {
@@ -176,7 +138,7 @@ impl ContainerSession {
             .checked_add(bytes)
             .ok_or_else(|| EncodeError::InvalidInput("PCM byte count overflow".to_owned()))?;
 
-        let header_bytes = u64::try_from(Self::HEADER_BYTES)
+        let header_bytes = u64::try_from(WAV_HEADER_BYTES)
             .map_err(|_| EncodeError::InvalidInput("WAV header size overflow".to_owned()))?;
         let offset = header_bytes + self.data_bytes;
         self.data_bytes = next_data_bytes;
@@ -202,11 +164,5 @@ impl ContainerSession {
             attempted_bytes: frames.saturating_mul(u64::from(self.block_align)),
             max_bytes: Self::MAX_DATA_BYTES,
         })
-    }
-
-    fn write_header(header: &mut [u8], offset: &mut usize, bytes: &[u8]) {
-        let end = *offset + bytes.len();
-        header[*offset..end].copy_from_slice(bytes);
-        *offset = end;
     }
 }

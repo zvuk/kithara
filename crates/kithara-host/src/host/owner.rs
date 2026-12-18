@@ -362,8 +362,12 @@ where
             config @ HostConfig::Offline { .. } => {
                 let root = Self::session_root(config.settings())?;
                 root.view.publish_fx(&session_output.fx_snapshot());
-                let (dispatcher, platform, runtime) =
-                    Platform::offline(config, session_output, root.root, root.view.clone(), layer)?;
+                let (dispatcher, platform, runtime) = Platform::offline(
+                    config,
+                    session_output,
+                    (root.root, root.view.clone()),
+                    layer,
+                )?;
                 Ok(Self::owner(
                     root.id,
                     root.view,

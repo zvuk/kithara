@@ -3,6 +3,24 @@ use super::{
     *,
 };
 
+fn origin_chunk(
+    spec: AudioSpec,
+    lane_frame: u64,
+    origin_ms: u64,
+    samples: &[f32],
+) -> kithara_signal::AudioChunk {
+    let mut pcm = chunk(
+        spec,
+        SegmentId::FIRST,
+        lane_frame,
+        origin_ms + 500 + lane_frame,
+        samples,
+    );
+    pcm.meta.media_origin = Some(Duration::from_millis(origin_ms));
+    pcm.meta.visible_origin = Some(Duration::from_millis(origin_ms + 10));
+    pcm
+}
+
 #[kithara::test]
 #[case::descending(717, 0)]
 #[case::ascending(0, 717)]
@@ -13,12 +31,8 @@ fn musical_origin_follows_consumed_pcm_instead_of_the_next_producer_packet(
     use crate::worker::packet_tests::PacketRing;
     let spec = AudioSpec::stereo(NonZeroU32::new(1_000).expect("millisecond clock"));
     let mut ring = PacketRing::new(spec, Duration::from_secs(2), 4);
-    let mut old = chunk(spec, SegmentId::FIRST, 0, old_origin + 500, &[0.25; 8]);
-    old.meta.media_origin = Some(Duration::from_millis(old_origin));
-    old.meta.visible_origin = Some(Duration::from_millis(old_origin + 10));
-    let mut next = chunk(spec, SegmentId::FIRST, 4, next_origin + 504, &[0.75; 8]);
-    next.meta.media_origin = Some(Duration::from_millis(next_origin));
-    next.meta.visible_origin = Some(Duration::from_millis(next_origin + 10));
+    let old = origin_chunk(spec, 0, old_origin, &[0.25; 8]);
+    let next = origin_chunk(spec, 4, next_origin, &[0.75; 8]);
     ring.push(PcmPacket::Chunk(Box::new(old)));
     ring.push(PcmPacket::Chunk(Box::new(next)));
     let mut resource = PlayerResource::new(Box::new(ring.receiver.take().expect("receiver")));

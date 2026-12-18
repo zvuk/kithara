@@ -2,21 +2,22 @@ use std::num::NonZeroU32;
 
 use kithara_bufpool::{HasPool, RingProd, SampleBuffer};
 use kithara_output::LiveOutput;
+use kithara_pcm_intake::{
+    LiveIntakeControl, ReconfigurePolicy, STEREO_CHANNELS, push_stereo_interleaved,
+    stereo_sample_capacities,
+};
 use kithara_platform::{
     CancelGroup, CancelScope, CancelToken,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
     time::{Duration, Instant},
 };
 use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_worker::{Dispatcher, DispatcherConfig, TaskConfig, TaskHandle, Wake};
-use ringbuf::{
-    HeapProd, HeapRb,
-    traits::{Observer, Producer, Split},
-};
+use ringbuf::{HeapProd, HeapRb, traits::Split};
 
 use super::task::BroadcastTask;
 use crate::{
@@ -27,14 +28,9 @@ use crate::{
 
 mod consts {
     pub(super) const CHANNELS: u16 = 2;
-    pub(super) const STEREO: usize = 2;
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct FormatChange {
-    pub(crate) spec: AudioSpec,
-    pub(crate) frame: u64,
-}
+pub(crate) use kithara_pcm_intake::FormatChange;
 
 /// Current public state of a broadcast.
 #[derive(Debug, Clone)]
@@ -56,27 +52,13 @@ pub struct BroadcastStatus {
 
 #[derive(Default)]
 pub(crate) struct Control {
-    accepting: AtomicBool,
-    finish_requested: AtomicBool,
-    pub(super) generation_overflowed: AtomicBool,
-    writing: AtomicBool,
+    pub(crate) intake: LiveIntakeControl,
     dropped: AtomicU64,
 }
 
 impl Control {
     pub(crate) fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Acquire)
-    }
-
-    pub(super) fn finish(&self) {
-        self.accepting.store(false, Ordering::Release);
-        self.finish_requested.store(true, Ordering::Release);
-    }
-
-    pub(crate) fn is_finished(&self, pcm_is_empty: bool) -> bool {
-        self.finish_requested.load(Ordering::Acquire)
-            && !self.writing.load(Ordering::Acquire)
-            && pcm_is_empty
     }
 }
 
@@ -113,61 +95,43 @@ impl BroadcastOutput {
 
 impl LiveOutput for BroadcastOutput {
     fn reconfigure(&mut self, spec: AudioSpec) {
-        if spec == self.spec || !self.control.accepting.load(Ordering::Acquire) {
+        let Some(spec) = self.control.intake.format_boundary(self.spec, spec) else {
             return;
-        }
+        };
         let change = FormatChange {
             spec,
             frame: self.written_frames,
         };
-        if self.formats.try_push(change).is_err() {
-            self.control
-                .generation_overflowed
-                .store(true, Ordering::Release);
-            self.control.finish();
-        } else {
+        if self
+            .control
+            .intake
+            .reconfigure(&mut self.formats, change, ReconfigurePolicy::Finish)
+        {
             self.spec = spec;
         }
         self.wake.defer();
     }
 
     fn write_stereo(&mut self, frames: usize, left: &[f32], right: &[f32]) {
-        if frames == 0 || !self.control.accepting.load(Ordering::Acquire) {
+        let Some(guard) = self.control.intake.try_begin_write(frames) else {
             return;
-        }
-        self.control.writing.store(true, Ordering::Release);
-        if !self.control.accepting.load(Ordering::Acquire) {
-            self.control.writing.store(false, Ordering::Release);
-            return;
-        }
-
-        let writable = frames
-            .min(left.len())
-            .min(right.len())
-            .min(self.pcm.vacant_len() / consts::STEREO);
-        let pushed = self.pcm.push_iter(
-            left[..writable]
-                .iter()
-                .zip(&right[..writable])
-                .flat_map(|(&left, &right)| [left, right]),
-        );
-        let requested = frames.saturating_mul(consts::STEREO);
-        let dropped = requested.saturating_sub(pushed);
+        };
+        let (pushed, dropped) = push_stereo_interleaved(&mut self.pcm, frames, left, right);
         if dropped > 0 {
             self.report_drop(dropped);
         }
-        let pushed_frames = pushed / consts::STEREO;
+        let pushed_frames = pushed / STEREO_CHANNELS;
         self.written_frames = self
             .written_frames
             .saturating_add(u64::try_from(pushed_frames).unwrap_or(u64::MAX));
-        self.control.writing.store(false, Ordering::Release);
+        drop(guard);
         self.wake.defer();
     }
 }
 
 impl Drop for BroadcastOutput {
     fn drop(&mut self) {
-        self.control.finish();
+        self.control.intake.finish();
         self.wake.defer();
     }
 }
@@ -195,21 +159,14 @@ impl Broadcast {
                 channels: config.channels,
             });
         }
-        let buffer_samples = config
-            .buffer_frames
-            .get()
-            .checked_mul(consts::STEREO)
-            .ok_or(BroadcastError::CapacityOverflow)?;
-        let tick_samples = config
-            .tick_frames
-            .get()
-            .checked_mul(consts::STEREO)
-            .ok_or(BroadcastError::CapacityOverflow)?;
+        let (buffer_samples, tick_samples) =
+            stereo_sample_capacities(config.buffer_frames.get(), config.tick_frames.get())
+                .ok_or(BroadcastError::CapacityOverflow)?;
         let scratch = config.pools.get_with_len::<f32>(tick_samples)?;
         let (pcm_tx, pcm_rx) = config.pools.ring::<f32>(buffer_samples)?;
         let (format_tx, format_rx) = HeapRb::new(config.generation_capacity.get()).split();
         let control = Arc::new(Control {
-            accepting: AtomicBool::new(true),
+            intake: LiveIntakeControl::new(),
             ..Control::default()
         });
         let (completed_tx, completed_rx) = mpsc::channel();
@@ -260,16 +217,16 @@ impl Broadcast {
         };
         let output = BroadcastOutput {
             control: Arc::clone(&control),
-            formats: format_tx,
-            pcm: pcm_tx,
             spec: AudioSpec::new(
                 ChannelLayout::unspecified(channels),
                 NonZeroU32::new(sample_rate).ok_or(BroadcastError::InvalidConfig {
                     field: "sample_rate",
                 })?,
             ),
-            written_frames: 0,
+            formats: format_tx,
+            pcm: pcm_tx,
             wake: wake.clone(),
+            written_frames: 0,
         };
         let handle = BroadcastHandle {
             control,
@@ -320,7 +277,7 @@ impl BroadcastHandle {
     /// This waits for the encoder to drain; call it from a blocking task,
     /// never from an audio callback or an async runtime worker.
     pub fn stop(&self) {
-        self.control.finish();
+        self.control.intake.finish();
         self.wake.wake();
         let completed = self.completed.lock().take();
         let Some(completed) = completed else {
@@ -356,7 +313,7 @@ impl BroadcastHandle {
 
 impl Drop for BroadcastHandle {
     fn drop(&mut self) {
-        self.control.finish();
+        self.control.intake.finish();
         self.scope.cancel();
         self.task.cancel();
         self.dispatcher.shutdown();

@@ -5222,6 +5222,7 @@ dependencies = [
  "kithara-derive",
  "kithara-encode",
  "kithara-output",
+ "kithara-pcm-intake",
  "kithara-platform",
  "kithara-resampler",
  "kithara-signal",
@@ -6483,6 +6484,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-pcm-intake"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara-platform",
+ "kithara-signal",
+ "kithara-test-utils",
+ "kithara-workspace-hack",
+ "ringbuf",
+]
+
+[[package]]
 name = "kithara-platform"
 version = "0.0.1-alpha5"
 dependencies = [
@@ -6548,6 +6560,7 @@ dependencies = [
  "kithara-drm",
  "kithara-dsp",
  "kithara-effects",
+ "kithara-encode",
  "kithara-events",
  "kithara-file",
  "kithara-hls",
@@ -6761,6 +6774,7 @@ dependencies = [
  "kithara-config",
  "kithara-encode",
  "kithara-output",
+ "kithara-pcm-intake",
  "kithara-platform",
  "kithara-signal",
  "kithara-test-fixtures",
@@ -6797,6 +6811,7 @@ dependencies = [
  "kithara-events",
  "kithara-file",
  "kithara-output",
+ "kithara-pcm-intake",
  "kithara-platform",
  "kithara-render",
  "kithara-signal",
