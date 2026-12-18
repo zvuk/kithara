@@ -159,8 +159,9 @@ impl Host<'_> {
             return Captured::default();
         };
         let event = emission.outcome.is_captured();
+        let thumb_moved = matches!(input, Input::Pointer(_)) && emission.outcome.value().is_none();
         let scroll = event
-            && matches!(input, Input::Wheel(_))
+            && (matches!(input, Input::Wheel(_)) || thumb_moved)
             && engine.scroll_offset(&emission.path).is_some();
         let pointer = control_pointer_answered(engine, input, &emission.path, event);
         let captured = Captured {
@@ -2398,6 +2399,70 @@ mod tests {
             }),
             "row activation must keep the existing SelectIndex emission"
         );
+    }
+
+    #[kithara::test]
+    fn dragging_the_tree_thumb_moves_the_engine_offset_and_keeps_the_event() {
+        let ui = compiled_tree_surface();
+        let reads = FixtureReads::default();
+        let CompiledNode::Module { root, .. } = &ui.root else {
+            panic!("tree surface fixture root must be a module");
+        };
+        let mut element = hosted_element(&ui, root, &reads);
+        let renderer = headless_renderer();
+        let viewport = Size::new(232.0, 120.0);
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
+        let hosted = HostedLayout::new(root, ctx(&ui, &reads), builtin::skin());
+        let targets = hosted.targets_with_engine(Layout::new(&node), Cursor::Unavailable, None);
+        let area = targets[0].hit.area();
+        let lane_x = area.x + area.w - 2.0;
+        let mut clipboard = clipboard::Null;
+        let mut messages = Vec::new();
+        let mut send = |tree: &mut Tree, event: Event, y: f32| {
+            let mut shell = Shell::new(&mut messages);
+            element.as_widget_mut().update(
+                tree,
+                &event,
+                Layout::new(&node),
+                Cursor::Available(Point::new(lane_x, y)),
+                &renderer,
+                &mut clipboard,
+                &mut shell,
+                &Rectangle::with_size(viewport),
+            );
+            shell.is_event_captured()
+        };
+        let offset = |tree: &Tree| {
+            tree.state
+                .downcast_ref::<State>()
+                .engine
+                .scroll_offset("tree/browser")
+                .expect("the retained tree must own an offset")
+        };
+
+        assert!(send(
+            &mut tree,
+            Event::Mouse(mouse::Event::ButtonPressed(Button::Left)),
+            area.y + 1.0
+        ));
+        assert!(
+            tree.state.downcast_ref::<State>().engine.captures_pointer(),
+            "a pressed thumb must hold the pointer"
+        );
+        assert!(send(
+            &mut tree,
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(lane_x, area.y + 31.0),
+            }),
+            area.y + 31.0
+        ));
+        assert!(offset(&tree) > 0.0);
+        assert!(send(
+            &mut tree,
+            Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
+            area.y + 31.0
+        ));
+        assert!(!tree.state.downcast_ref::<State>().engine.captures_pointer());
     }
 
     #[kithara::test]

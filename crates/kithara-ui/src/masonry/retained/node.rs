@@ -729,7 +729,9 @@ impl Widget for Node {
             ctx.request_layout();
             ctx.request_anim_frame();
             if self.layout.thumb_held() {
-                ctx.capture_pointer();
+                if matches!(event, PointerEvent::Down(_)) {
+                    ctx.capture_pointer();
+                }
             } else if matches!(event, PointerEvent::Up(_) | PointerEvent::Cancel(_)) {
                 ctx.release_pointer();
             }
