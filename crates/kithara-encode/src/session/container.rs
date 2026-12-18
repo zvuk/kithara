@@ -86,11 +86,20 @@ impl ContainerSession {
 
     /// Finish the container and return the complete byte length.
     ///
+    /// MPEG audio containers require [`Self::finish_with_timing`] so encoder
+    /// delay and trailing padding are never silently dropped.
+    ///
     /// # Errors
     ///
-    /// Returns an error when the final container fields cannot be represented.
+    /// Returns an error when the final container fields cannot be represented
+    /// or when called on an MPEG audio container without timing.
     pub fn finish(self) -> EncodeResult<ContainerFinish> {
-        self.finish_with_timing(CodecTiming::default())
+        match self.inner {
+            ContainerInner::Wav(wav) => wav.finish(CodecTiming::default()),
+            ContainerInner::MpegAudio(_) => Err(EncodeError::InvalidInput(
+                "MPEG audio container requires finish_with_timing(timing)".to_owned(),
+            )),
+        }
     }
 
     /// Finish the container using codec timing for delay and padding tags.

@@ -7,8 +7,10 @@ use crate::{EncodeError, EncodeResult, EncodedAccessUnit};
 
 const MPEG_HEADER_LEN: usize = 4;
 const XING_PREFIX_LEN: usize = 16;
+const XING_FRAMES_ONLY_LEN: usize = 12;
 const LAME_EXT_LEN: usize = 36;
-const XING_FLAG_FRAMES_AND_BYTES: u32 = 0x0000_0003;
+const XING_FLAG_FRAMES: u32 = 0x0000_0001;
+const XING_FLAG_BYTES: u32 = 0x0000_0002;
 const MPEG1_LAYER3_KBPS: [u32; 15] = [
     0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
 ];
@@ -176,19 +178,32 @@ impl MpegAudioContainer {
 
     /// Write the Xing/Info + LAME header at offset 0.
     ///
-    /// An empty stream produces no bytes. The Xing byte count saturates at
-    /// `u32::MAX` when the container is larger than the field can store.
+    /// An empty stream produces no bytes. When `total_bytes > u32::MAX`, the
+    /// Xing `BYTES` flag and field are omitted rather than clamped so decoders
+    /// retain the valid frame count and LAME delay/padding extension.
     ///
     /// # Errors
     ///
-    /// Returns [`EncodeError::InvalidInput`] when the finished length or the
-    /// Info tag cannot be represented.
+    /// Returns [`EncodeError::InvalidInput`] when `timing.encoded_frames` does
+    /// not match the container's physical MPEG frame count or when the finished
+    /// length or Info tag cannot be represented.
     pub(crate) fn finish(self, timing: CodecTiming) -> EncodeResult<ContainerFinish> {
         if self.mpeg_frames == 0 {
             return Ok(ContainerFinish {
                 writes: Vec::new(),
                 final_len: 0,
             });
+        }
+        let expected_encoded = u64::from(self.mpeg_frames)
+            .checked_mul(u64::from(self.samples_per_frame))
+            .ok_or_else(|| {
+                EncodeError::InvalidInput("MPEG physical frame count overflow".to_owned())
+            })?;
+        if timing.encoded_frames != expected_encoded {
+            return Err(EncodeError::InvalidInput(format!(
+                "MPEG timing encoded_frames {} does not match physical frames {expected_encoded}",
+                timing.encoded_frames
+            )));
         }
         let total_bytes = self.total_bytes()?;
         let frame = self.info_frame(timing, total_bytes)?;
@@ -211,52 +226,44 @@ impl MpegAudioContainer {
     fn info_frame(&self, timing: CodecTiming, total_bytes: u64) -> EncodeResult<Vec<u8>> {
         let mut frame = vec![0_u8; self.info_frame_len];
         let pos = MPEG_HEADER_LEN + self.side_info_len;
-        let lame = pos + XING_PREFIX_LEN;
-        self.write_xing(&mut frame, pos, total_bytes)?;
-        write_lame(&mut frame, lame, timing, Self::LAME_DECODER_DELAY)?;
+        let xing_len = self.write_xing(&mut frame, pos, total_bytes)?;
+        write_lame(&mut frame, pos + xing_len, timing, Self::LAME_DECODER_DELAY)?;
         Ok(frame)
     }
 
-    fn write_xing(&self, frame: &mut [u8], pos: usize, total_bytes: u64) -> EncodeResult<()> {
+    fn write_xing(&self, frame: &mut [u8], pos: usize, total_bytes: u64) -> EncodeResult<usize> {
+        let total_bytes_u32 = u32::try_from(total_bytes).ok();
+        let xing_len = if total_bytes_u32.is_some() {
+            XING_PREFIX_LEN
+        } else {
+            XING_FRAMES_ONLY_LEN
+        };
         let end = pos
-            .checked_add(XING_PREFIX_LEN)
+            .checked_add(xing_len)
             .ok_or_else(|| EncodeError::InvalidInput("MPEG Xing tag offset overflow".to_owned()))?;
         if end > frame.len() {
             return Err(EncodeError::InvalidInput(
                 "MPEG info frame is shorter than the Xing tag".to_owned(),
             ));
         }
+        let flags = if total_bytes_u32.is_some() {
+            XING_FLAG_FRAMES | XING_FLAG_BYTES
+        } else {
+            XING_FLAG_FRAMES
+        };
         frame[..MPEG_HEADER_LEN].copy_from_slice(&self.header_word.to_be_bytes());
         frame[pos..pos + 4].copy_from_slice(b"Info");
-        frame[pos + 4..pos + 8].copy_from_slice(&XING_FLAG_FRAMES_AND_BYTES.to_be_bytes());
+        frame[pos + 4..pos + 8].copy_from_slice(&flags.to_be_bytes());
         frame[pos + 8..pos + 12].copy_from_slice(&self.mpeg_frames.to_be_bytes());
-        let bytes = u32::try_from(total_bytes).unwrap_or(u32::MAX);
-        frame[pos + 12..pos + 16].copy_from_slice(&bytes.to_be_bytes());
-        Ok(())
+        if let Some(bytes) = total_bytes_u32 {
+            frame[pos + 12..pos + 16].copy_from_slice(&bytes.to_be_bytes());
+        }
+        Ok(xing_len)
     }
 }
 
 fn mpeg_layout(sample_rate: u32) -> EncodeResult<MpegLayout> {
-    Ok(match sample_rate {
-        44_100 => mpeg1(0),
-        48_000 => mpeg1(1),
-        32_000 => mpeg1(2),
-        22_050 => mpeg2_family(0b10, 0),
-        24_000 => mpeg2_family(0b10, 1),
-        16_000 => mpeg2_family(0b10, 2),
-        11_025 => mpeg2_family(0b00, 0),
-        12_000 => mpeg2_family(0b00, 1),
-        8_000 => mpeg2_family(0b00, 2),
-        _ => {
-            return Err(EncodeError::InvalidInput(format!(
-                "unsupported MP3 sample_rate {sample_rate}"
-            )));
-        }
-    })
-}
-
-fn mpeg1(sample_rate_index: u32) -> MpegLayout {
-    MpegLayout {
+    let mpeg1 = |sample_rate_index| MpegLayout {
         bitrates_kbps: &MPEG1_LAYER3_KBPS,
         samples_per_frame: 1_152,
         min_header_kbps: 128,
@@ -265,11 +272,8 @@ fn mpeg1(sample_rate_index: u32) -> MpegLayout {
         version_bits: 0b11,
         side_info_len_mono: 17,
         side_info_len_stereo: 32,
-    }
-}
-
-fn mpeg2_family(version_bits: u32, sample_rate_index: u32) -> MpegLayout {
-    MpegLayout {
+    };
+    let mpeg2 = |version_bits, sample_rate_index| MpegLayout {
         bitrates_kbps: &MPEG2_LAYER3_KBPS,
         samples_per_frame: 576,
         min_header_kbps: 64,
@@ -278,7 +282,23 @@ fn mpeg2_family(version_bits: u32, sample_rate_index: u32) -> MpegLayout {
         version_bits,
         side_info_len_mono: 9,
         side_info_len_stereo: 17,
-    }
+    };
+    Ok(match sample_rate {
+        44_100 => mpeg1(0),
+        48_000 => mpeg1(1),
+        32_000 => mpeg1(2),
+        22_050 => mpeg2(0b10, 0),
+        24_000 => mpeg2(0b10, 1),
+        16_000 => mpeg2(0b10, 2),
+        11_025 => mpeg2(0b00, 0),
+        12_000 => mpeg2(0b00, 1),
+        8_000 => mpeg2(0b00, 2),
+        _ => {
+            return Err(EncodeError::InvalidInput(format!(
+                "unsupported MP3 sample_rate {sample_rate}"
+            )));
+        }
+    })
 }
 
 fn mpeg_channel_mode(channels: u16) -> EncodeResult<u32> {
@@ -393,4 +413,36 @@ fn crc16_ibm(data: &[u8]) -> u16 {
         }
     }
     crc
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn xing_omits_bytes_flag_past_u32_max_and_preserves_lame_trim() {
+        let mut container = MpegAudioContainer::new(44_100, 2, 320_000).expect("mpeg container");
+        container.mpeg_frames = 40;
+        container.data_bytes = u64::from(u32::MAX) + 1_000;
+        let timing = CodecTiming {
+            input_frames: 44_100,
+            encoded_frames: 40 * 1_152,
+            encoder_delay_frames: 1_105,
+            trailing_padding_frames: 875,
+            bit_rate: Some(320_000),
+        };
+        let done = container.finish(timing).expect("finish >4 GiB mpeg");
+        let frame = &done.writes[0].bytes;
+        let pos = MPEG_HEADER_LEN + 32;
+        assert_eq!(&frame[pos..pos + 4], b"Info");
+        assert_eq!(frame[pos + 4..pos + 8], XING_FLAG_FRAMES.to_be_bytes());
+        assert_eq!(frame[pos + 8..pos + 12], 40_u32.to_be_bytes());
+        let lame = pos + XING_FRAMES_ONLY_LEN;
+        assert_eq!(&frame[lame..lame + 9], b"Lavc     ");
+        let trim = u32::from_be_bytes([0, frame[lame + 21], frame[lame + 22], frame[lame + 23]]);
+        assert_eq!(trim >> 12, 1_105 - 529);
+        assert_eq!(trim & 0x0fff, 875 + 529);
+    }
 }

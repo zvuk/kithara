@@ -59,79 +59,56 @@ fn mp3_validation_rejects_invalid_profiles_and_parameters() {
         .channels(CHANNELS)
         .bit_rate(320_000)
         .build();
-    assert!(matches!(
-        EncoderSession::new(&mp3_wav),
-        Err(EncodeError::UnsupportedContainer(ContainerFormat::Wav))
-    ));
-    assert!(matches!(
-        ContainerSession::new(&mp3_wav),
-        Err(EncodeError::UnsupportedContainer(ContainerFormat::Wav))
-    ));
-
     let pcm_mpeg = EncodeConfig::builder()
         .codec(AudioCodec::Pcm)
         .container(ContainerFormat::MpegAudio)
         .sample_rate(SAMPLE_RATE)
         .channels(CHANNELS)
         .build();
-    assert!(matches!(
-        EncoderSession::new(&pcm_mpeg),
-        Err(EncodeError::UnsupportedContainer(
-            ContainerFormat::MpegAudio
-        ))
-    ));
-    assert!(matches!(
-        ContainerSession::new(&pcm_mpeg),
-        Err(EncodeError::UnsupportedContainer(
-            ContainerFormat::MpegAudio
-        ))
-    ));
+    for (cfg, expected) in [
+        (&mp3_wav, ContainerFormat::Wav),
+        (&pcm_mpeg, ContainerFormat::MpegAudio),
+    ] {
+        assert!(
+            matches!(EncoderSession::new(cfg), Err(EncodeError::UnsupportedContainer(c)) if c == expected)
+        );
+        assert!(
+            matches!(ContainerSession::new(cfg), Err(EncodeError::UnsupportedContainer(c)) if c == expected)
+        );
+    }
 
-    let bad_rate = EncodeConfig::builder()
-        .codec(AudioCodec::Mp3)
-        .container(ContainerFormat::MpegAudio)
-        .sample_rate(44_000)
-        .channels(CHANNELS)
-        .bit_rate(320_000)
-        .build();
-    assert!(matches!(
-        EncoderSession::new(&bad_rate),
-        Err(EncodeError::InvalidInput(_))
-    ));
-    assert!(matches!(
-        ContainerSession::new(&bad_rate),
-        Err(EncodeError::InvalidInput(_))
-    ));
+    for (rate, ch, br) in [
+        (44_000, CHANNELS, 320_000),
+        (SAMPLE_RATE, 3, 320_000),
+        (SAMPLE_RATE, CHANNELS, 0),
+    ] {
+        let cfg = EncodeConfig::builder()
+            .codec(AudioCodec::Mp3)
+            .container(ContainerFormat::MpegAudio)
+            .sample_rate(rate)
+            .channels(ch)
+            .bit_rate(br)
+            .build();
+        assert!(matches!(
+            EncoderSession::new(&cfg),
+            Err(EncodeError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            ContainerSession::new(&cfg),
+            Err(EncodeError::InvalidInput(_))
+        ));
+    }
 
-    let bad_channels = EncodeConfig::builder()
-        .codec(AudioCodec::Mp3)
-        .container(ContainerFormat::MpegAudio)
-        .sample_rate(SAMPLE_RATE)
-        .channels(3)
-        .bit_rate(320_000)
-        .build();
-    assert!(matches!(
-        EncoderSession::new(&bad_channels),
-        Err(EncodeError::InvalidInput(_))
-    ));
-    assert!(matches!(
-        ContainerSession::new(&bad_channels),
-        Err(EncodeError::InvalidInput(_))
-    ));
-
-    let zero_rate = EncodeConfig::builder()
+    let valid_mp3 = EncodeConfig::builder()
         .codec(AudioCodec::Mp3)
         .container(ContainerFormat::MpegAudio)
         .sample_rate(SAMPLE_RATE)
         .channels(CHANNELS)
-        .bit_rate(0)
+        .bit_rate(320_000)
         .build();
+    let container = ContainerSession::new(&valid_mp3).expect("mpeg container");
     assert!(matches!(
-        EncoderSession::new(&zero_rate),
-        Err(EncodeError::InvalidInput(_))
-    ));
-    assert!(matches!(
-        ContainerSession::new(&zero_rate),
+        container.finish(),
         Err(EncodeError::InvalidInput(_))
     ));
 }
@@ -140,30 +117,20 @@ fn mp3_validation_rejects_invalid_profiles_and_parameters() {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn sidecar_validation_rejects_unsorted_or_out_of_range_tracks() {
     let timing = CodecTiming::builder().input_frames(1_000).build();
-
-    let empty_file = sidecar_spec("", vec![track(0)]);
-    assert!(matches!(
-        project_mix_sidecar(&empty_file, SAMPLE_RATE, timing),
-        Err(EncodeError::InvalidInput(_))
-    ));
-
-    let valid = sidecar_spec("mix.mp3", vec![track(0)]);
-    assert!(matches!(
-        project_mix_sidecar(&valid, 0, timing),
-        Err(EncodeError::InvalidInput(_))
-    ));
-
-    let unsorted = sidecar_spec("mix.mp3", vec![track(400), track(100)]);
-    assert!(matches!(
-        project_mix_sidecar(&unsorted, SAMPLE_RATE, timing),
-        Err(EncodeError::InvalidInput(_))
-    ));
-
-    let past_end = sidecar_spec("mix.mp3", vec![track(1_001)]);
-    assert!(matches!(
-        project_mix_sidecar(&past_end, SAMPLE_RATE, timing),
-        Err(EncodeError::InvalidInput(_))
-    ));
+    for (spec, rate) in [
+        (sidecar_spec("", vec![track(0)]), SAMPLE_RATE),
+        (sidecar_spec("mix.mp3", vec![track(0)]), 0),
+        (
+            sidecar_spec("mix.mp3", vec![track(400), track(100)]),
+            SAMPLE_RATE,
+        ),
+        (sidecar_spec("mix.mp3", vec![track(1_001)]), SAMPLE_RATE),
+    ] {
+        assert!(matches!(
+            project_mix_sidecar(&spec, rate, timing),
+            Err(EncodeError::InvalidInput(_))
+        ));
+    }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
@@ -209,20 +176,16 @@ mod mp3_native {
         writes_during_push: usize,
     }
 
-    fn apply(write: &ContainerWrite, output: &mut Vec<u8>) {
-        let offset = usize::try_from(write.offset).expect("test offset fits usize");
-        let end = offset
-            .checked_add(write.bytes.len())
-            .expect("test write end fits usize");
-        output.resize(output.len().max(end), 0);
-        output[offset..end].copy_from_slice(&write.bytes);
-    }
-
     fn apply_all(writes: impl IntoIterator<Item = ContainerWrite>, output: &mut Vec<u8>) -> usize {
         let mut written = 0_usize;
         for write in writes {
             written = written.saturating_add(write.bytes.len());
-            apply(&write, output);
+            let offset = usize::try_from(write.offset).expect("test offset fits usize");
+            let end = offset
+                .checked_add(write.bytes.len())
+                .expect("test write end fits usize");
+            output.resize(output.len().max(end), 0);
+            output[offset..end].copy_from_slice(&write.bytes);
         }
         written
     }
@@ -351,40 +314,25 @@ mod mp3_native {
             .expect("decoded left channel is non-empty")
     }
 
-    fn expected_bytes(frames: u64) -> u64 {
-        frames
+    fn assert_size_envelope(bytes: usize, frames: u64) {
+        let expected = frames
             .saturating_mul(BIT_RATE)
             .saturating_div(u64::from(SAMPLE_RATE))
-            .saturating_div(8)
-    }
-
-    fn assert_size_envelope(bytes: usize, frames: u64) {
-        let expected = expected_bytes(frames);
+            .saturating_div(8);
         let slack = expected
             .saturating_mul(SIZE_SLACK_PERCENT)
             .saturating_div(100);
-        let min = expected.saturating_sub(slack);
-        let max = expected.saturating_add(slack);
         let actual = u64::try_from(bytes).expect("output length fits u64");
         assert!(
-            actual >= min && actual <= max,
-            "MP3 size {actual} is outside {min}..={max} for {frames} frames"
+            actual >= expected.saturating_sub(slack) && actual <= expected.saturating_add(slack),
+            "MP3 size {actual} is outside envelope for {frames} frames"
         );
     }
 
     fn assert_mpeg_header(bytes: &[u8]) {
-        assert!(
-            bytes.len() >= 2 && bytes[0] == 0xff && (bytes[1] & 0xe0) == 0xe0,
-            "MP3 output is missing MPEG frame sync"
-        );
-        assert!(
-            bytes.windows(4).any(|window| window == b"Info"),
-            "MP3 output is missing the Info tag"
-        );
-        assert!(
-            bytes.windows(9).any(|window| window == b"Lavc     "),
-            "MP3 output is missing the Lavc encoder string"
-        );
+        assert!(bytes.len() >= 2 && bytes[0] == 0xff && (bytes[1] & 0xe0) == 0xe0);
+        assert!(bytes.windows(4).any(|window| window == b"Info"));
+        assert!(bytes.windows(9).any(|window| window == b"Lavc     "));
     }
 
     #[kithara::test(timeout(Long))]
@@ -419,8 +367,15 @@ mod mp3_native {
         let uniform = encode_partitioned(&samples, &[UNIFORM_FRAMES]);
         let ragged = encode_partitioned(&samples, &RAGGED_FRAMES);
 
+        let one_sec = encode_partitioned(&tone(44_100), &[UNIFORM_FRAMES]);
+        assert_eq!(one_sec.timing.input_frames, 44_100);
+        assert_eq!(one_sec.timing.encoder_delay_frames, 1_105);
+        assert_eq!(one_sec.timing.trailing_padding_frames, 875);
+        assert_eq!(one_sec.timing.total_audible_frames(), 44_100);
+
         for encoded in [&uniform, &ragged] {
             assert!(encoded.timing.encoder_delay_frames > 0);
+            assert!(encoded.timing.trailing_padding_frames > 0);
             assert_eq!(encoded.timing.total_audible_frames(), total_frames);
 
             let decoded = decode_left_channel(encoded.bytes.clone(), encoded.timing);

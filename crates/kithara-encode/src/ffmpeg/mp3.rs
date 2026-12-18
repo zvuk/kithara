@@ -3,6 +3,7 @@ use std::{fmt, mem::size_of};
 use ffmpeg::{
     ChannelLayout, Dictionary, Error as FfmpegError, Rational,
     codec::{Id, context::Context as CodecContext, encoder::Audio as AudioEncoder},
+    error::EAGAIN,
     filter::Graph as FilterGraph,
     format::{Sample, sample::Type as SampleType},
     frame::Audio as AudioFrame,
@@ -31,7 +32,7 @@ pub(crate) struct FfmpegMp3Encoder {
     pub(crate) encoder_delay_frames: u32,
     pub(crate) frame_size: usize,
     pub(crate) input_frames: u64,
-    encoded_frames: u64,
+    emitted_mpeg_frames: u64,
     frames_sent_to_encoder: u64,
 }
 
@@ -44,7 +45,7 @@ impl fmt::Debug for FfmpegMp3Encoder {
             .field("encoder_delay_frames", &self.encoder_delay_frames)
             .field("frame_size", &self.frame_size)
             .field("input_frames", &self.input_frames)
-            .field("encoded_frames", &self.encoded_frames)
+            .field("emitted_mpeg_frames", &self.emitted_mpeg_frames)
             .field("frames_sent_to_encoder", &self.frames_sent_to_encoder)
             .finish_non_exhaustive()
     }
@@ -119,7 +120,7 @@ impl FfmpegMp3Encoder {
             encoder_delay_frames,
             frame_size,
             input_frames: 0,
-            encoded_frames: 0,
+            emitted_mpeg_frames: 0,
             frames_sent_to_encoder: 0,
         })
     }
@@ -201,10 +202,18 @@ impl FfmpegMp3Encoder {
         )?;
         self.record_encoded_units(&units[before..])?;
 
+        let frame_size = u64::try_from(self.frame_size)
+            .map_err(|_| EncodeError::InvalidInput("MP3 frame_size overflow".to_owned()))?;
+        let physical_encoded_frames = self
+            .emitted_mpeg_frames
+            .checked_mul(frame_size)
+            .ok_or_else(|| {
+                EncodeError::InvalidInput("MP3 physical encoded frame count overflow".to_owned())
+            })?;
         let audible_end = self
             .input_frames
             .saturating_add(u64::from(self.encoder_delay_frames));
-        let trailing = self.encoded_frames.saturating_sub(audible_end);
+        let trailing = physical_encoded_frames.saturating_sub(audible_end);
         let trailing_padding_frames = u32::try_from(trailing).map_err(|_| {
             EncodeError::backend_message(format!(
                 "FFmpeg MP3 trailing padding {trailing} exceeds u32"
@@ -215,7 +224,7 @@ impl FfmpegMp3Encoder {
             units,
             CodecTiming {
                 input_frames: self.input_frames,
-                encoded_frames: self.encoded_frames,
+                encoded_frames: physical_encoded_frames,
                 encoder_delay_frames: self.encoder_delay_frames,
                 trailing_padding_frames,
                 bit_rate: Some(self.bit_rate),
@@ -226,15 +235,16 @@ impl FfmpegMp3Encoder {
     fn drain_filter(&mut self, units: &mut Vec<EncodedAccessUnit>) -> EncodeResult<()> {
         loop {
             let mut filtered = AudioFrame::empty();
-            if self
+            match self
                 .filter
                 .get("out")
                 .ok_or(FfmpegError::Bug)?
                 .sink()
                 .frame(&mut filtered)
-                .is_err()
             {
-                return Ok(());
+                Ok(()) => {}
+                Err(FfmpegError::Eof | FfmpegError::Other { errno: EAGAIN }) => return Ok(()),
+                Err(error) => return Err(error.into()),
             }
 
             let sent = u64::try_from(filtered.samples()).map_err(|_| {
@@ -261,14 +271,12 @@ impl FfmpegMp3Encoder {
     }
 
     fn record_encoded_units(&mut self, units: &[EncodedAccessUnit]) -> EncodeResult<()> {
-        for unit in units {
-            self.encoded_frames = self
-                .encoded_frames
-                .checked_add(u64::from(unit.duration))
-                .ok_or_else(|| {
-                    EncodeError::InvalidInput("MP3 encoded frame count overflow".to_owned())
-                })?;
-        }
+        let count = u64::try_from(units.len())
+            .map_err(|_| EncodeError::InvalidInput("MP3 packet count overflow".to_owned()))?;
+        self.emitted_mpeg_frames =
+            self.emitted_mpeg_frames.checked_add(count).ok_or_else(|| {
+                EncodeError::InvalidInput("MP3 encoded frame count overflow".to_owned())
+            })?;
         Ok(())
     }
 }

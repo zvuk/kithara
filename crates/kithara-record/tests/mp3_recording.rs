@@ -347,63 +347,39 @@ fn recording_core_emits_json_chapter_sidecar_on_clean_finish() {
     assert!(json.contains("\"Closing\""));
 }
 
+fn assert_aborted_pair(audio_watch: &SinkWatch, sidecar_watch: &SinkWatch) {
+    assert!(audio_watch.aborted());
+    assert!(!audio_watch.committed());
+    assert!(sidecar_watch.aborted());
+    assert!(sidecar_watch.writes().is_empty());
+    assert!(!sidecar_watch.committed());
+}
+
 #[kithara::test(native)]
 fn finalization_failure_leaves_audio_and_sidecar_uncommitted() {
     let samples = stereo_pcm(INPUT_FRAMES);
-
-    let audio_sink = MemorySink::new();
-    let audio_watch = audio_sink.watch();
-    let sidecar_sink = MemorySink::new();
-    let sidecar_watch = sidecar_sink.watch();
-    let mut recording = open_core(audio_sink, Some((INPUT_FRAMES as u64) + 1));
-    push_ragged(&mut recording, &samples);
-    assert_incremental_mp3_writes(&audio_watch.writes());
-    let mismatch = recording
-        .finish_with_sidecar(&two_track_spec(SidecarFormat::Cue), sidecar_sink)
-        .expect_err("frame count mismatch must fail finalization");
-    assert!(matches!(
-        mismatch,
-        RecordingError::FrameCountMismatch { .. }
-    ));
-    assert!(audio_watch.aborted());
-    assert!(!audio_watch.committed());
-    assert!(sidecar_watch.aborted());
-    assert!(sidecar_watch.writes().is_empty());
-    assert!(!sidecar_watch.committed());
-
-    let audio_sink = MemorySink::new().fail_on_offset_zero_write();
-    let audio_watch = audio_sink.watch();
-    let sidecar_sink = MemorySink::new();
-    let sidecar_watch = sidecar_sink.watch();
-    let mut recording = open_core(audio_sink, None);
-    push_ragged(&mut recording, &samples);
-    assert_incremental_mp3_writes(&audio_watch.writes());
-    let header_error = recording
-        .finish_with_sidecar(&two_track_spec(SidecarFormat::Cue), sidecar_sink)
-        .expect_err("offset-zero header rewrite must fail finalization");
-    assert!(matches!(header_error, RecordingError::Sink(_)));
-    assert!(audio_watch.aborted());
-    assert!(!audio_watch.committed());
-    assert!(sidecar_watch.aborted());
-    assert!(sidecar_watch.writes().is_empty());
-    assert!(!sidecar_watch.committed());
-
-    let audio_sink = MemorySink::new().fail_on_commit();
-    let audio_watch = audio_sink.watch();
-    let sidecar_sink = MemorySink::new();
-    let sidecar_watch = sidecar_sink.watch();
-    let mut recording = open_core(audio_sink, None);
-    push_ragged(&mut recording, &samples);
-    assert_incremental_mp3_writes(&audio_watch.writes());
-    let commit_error = recording
-        .finish_with_sidecar(&two_track_spec(SidecarFormat::Cue), sidecar_sink)
-        .expect_err("audio commit failure must fail finalization");
-    assert!(matches!(commit_error, RecordingError::Sink(_)));
-    assert!(audio_watch.aborted());
-    assert!(!audio_watch.committed());
-    assert!(sidecar_watch.aborted());
-    assert!(sidecar_watch.writes().is_empty());
-    assert!(!sidecar_watch.committed());
+    let cases = [
+        (MemorySink::new(), Some((INPUT_FRAMES as u64) + 1), true),
+        (MemorySink::new().fail_on_offset_zero_write(), None, false),
+        (MemorySink::new().fail_on_commit(), None, false),
+    ];
+    for (audio_sink, expected_frames, is_mismatch) in cases {
+        let audio_watch = audio_sink.watch();
+        let sidecar_sink = MemorySink::new();
+        let sidecar_watch = sidecar_sink.watch();
+        let mut recording = open_core(audio_sink, expected_frames);
+        push_ragged(&mut recording, &samples);
+        assert_incremental_mp3_writes(&audio_watch.writes());
+        let error = recording
+            .finish_with_sidecar(&two_track_spec(SidecarFormat::Cue), sidecar_sink)
+            .expect_err("finalization failure must abort both sinks");
+        if is_mismatch {
+            assert!(matches!(error, RecordingError::FrameCountMismatch { .. }));
+        } else {
+            assert!(matches!(error, RecordingError::Sink(_)));
+        }
+        assert_aborted_pair(&audio_watch, &sidecar_watch);
+    }
 }
 
 #[kithara::test(native)]
