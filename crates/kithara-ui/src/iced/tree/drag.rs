@@ -54,18 +54,7 @@ impl Root {
         let mut published = Vec::new();
         let mut local = Shell::new(&mut published);
         update(&mut local);
-        if local.is_event_captured() {
-            shell.capture_event();
-        }
-        if local.is_layout_invalid() {
-            shell.invalidate_layout();
-        }
-        if local.are_widgets_invalid() {
-            shell.invalidate_widgets();
-        }
-        shell.request_redraw_at(local.redraw_request());
-        shell.input_method_mut().merge(local.input_method());
-        drop(local);
+        super::host::absorb_shell(shell, &local);
         let mut followed = false;
         for event in published {
             if !matches!(event, Published::Carry { .. }) {

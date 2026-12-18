@@ -93,8 +93,8 @@ pub(crate) fn layer_ranges(list: &DrawList) -> Vec<Range<usize>> {
     let mut start = 0;
     let mut saw_image = false;
     for (index, command) in commands.iter().enumerate() {
-        let has_image = command_has_image(command);
-        let has_mesh = command_has_mesh(command);
+        let has_image = command_has(command, CommandContent::Image);
+        let has_mesh = command_has(command, CommandContent::Mesh);
         if saw_image && has_mesh && index > start {
             ranges.push(start..index);
             start = index;
@@ -118,19 +118,24 @@ pub(crate) fn replay_slice_ordered_in(
     ordered(commands, frame, resources, region);
 }
 
-fn command_has_image(command: &DrawCmd) -> bool {
-    match command {
-        DrawCmd::Image { .. } => true,
-        DrawCmd::Clip { list, .. } => list.commands().iter().any(command_has_image),
-        DrawCmd::Fill { .. } | DrawCmd::Stroke { .. } | DrawCmd::Text { .. } => false,
-    }
+#[derive(Clone, Copy)]
+enum CommandContent {
+    Image,
+    Mesh,
 }
 
-fn command_has_mesh(command: &DrawCmd) -> bool {
-    match command {
-        DrawCmd::Fill { .. } | DrawCmd::Stroke { .. } | DrawCmd::Text { .. } => true,
-        DrawCmd::Clip { list, .. } => list.commands().iter().any(command_has_mesh),
-        DrawCmd::Image { .. } => false,
+fn command_has(command: &DrawCmd, content: CommandContent) -> bool {
+    match (command, content) {
+        (DrawCmd::Image { .. }, CommandContent::Image)
+        | (
+            DrawCmd::Fill { .. } | DrawCmd::Stroke { .. } | DrawCmd::Text { .. },
+            CommandContent::Mesh,
+        ) => true,
+        (DrawCmd::Clip { list, .. }, content) => list
+            .commands()
+            .iter()
+            .any(|command| command_has(command, content)),
+        _ => false,
     }
 }
 
@@ -139,8 +144,8 @@ fn ordered(commands: &[DrawCmd], frame: &mut Frame, resources: &TextResources, b
     for command in commands {
         if let DrawCmd::Clip { region, list } = command {
             flush(&mut run, frame, resources, bounds);
-            if let Some(clipped) = intersect(bounds, *region) {
-                frame.with_clip(region_of(clipped), |frame| {
+            if let Some(clipped) = bounds.intersect(*region) {
+                frame.with_clip(rect_rectangle(clipped), |frame| {
                     ordered(list.commands(), frame, resources, clipped);
                 });
             }
@@ -151,25 +156,12 @@ fn ordered(commands: &[DrawCmd], frame: &mut Frame, resources: &TextResources, b
     flush(&mut run, frame, resources, bounds);
 }
 
-fn intersect(a: Rect, b: Rect) -> Option<Rect> {
-    let left = a.x.max(b.x);
-    let top = a.y.max(b.y);
-    let right = (a.x + a.w).min(b.x + b.w);
-    let bottom = (a.y + a.h).min(b.y + b.h);
-    (right > left && bottom > top).then_some(Rect {
-        x: left,
-        y: top,
-        w: right - left,
-        h: bottom - top,
-    })
-}
-
 fn flush(run: &mut Vec<&DrawCmd>, frame: &mut Frame, resources: &TextResources, bounds: Rect) {
     if run.is_empty() {
         return;
     }
     let commands = std::mem::take(run);
-    frame.with_clip(region_of(bounds), |frame| {
+    frame.with_clip(rect_rectangle(bounds), |frame| {
         let mut backend = IcedBackend::new(frame, resources);
         for command in commands {
             match command {
@@ -200,7 +192,7 @@ fn handle(image: &Image) -> Option<Handle> {
     })
 }
 
-const fn region_of(region: Rect) -> Rectangle {
+pub(crate) const fn rect_rectangle(region: Rect) -> Rectangle {
     Rectangle {
         height: region.h,
         width: region.w,
@@ -253,7 +245,7 @@ impl Backend for IcedBackend<'_> {
             return;
         };
         self.frame.draw_image(
-            region_of(rect),
+            rect_rectangle(rect),
             IcedImage::new(handle)
                 .filter_method(FilterMethod::Linear)
                 .snap(false)

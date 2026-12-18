@@ -1,5 +1,5 @@
 use iced::{
-    Alignment, Element, Length, Size,
+    Element, Length, Size,
     widget::{Space, Stack, container},
 };
 
@@ -24,7 +24,7 @@ use crate::{
     },
     ids::InternId,
     layout::Axis,
-    module::{MeasureAxis, TextAlign},
+    module::MeasureAxis,
     render::{
         ControlAction, InputOwner, Published, Skin,
         document::{
@@ -77,12 +77,12 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         let flex = match group.axis() {
             Axis::Horizontal => Flex::row(children)
                 .spacing(group.gap())
-                .align(column_alignment(group.alignment()))
+                .align(solve::alignment(group.alignment()).into())
                 .width(size.0)
                 .height(size.1),
             Axis::Vertical => Flex::column(children)
                 .spacing(group.gap())
-                .align(column_alignment(group.alignment()))
+                .align(solve::alignment(group.alignment()).into())
                 .width(size.0),
         }
         .measure(group.measure())
@@ -402,14 +402,6 @@ fn wheeled<'a>(
         .width(size.0)
         .height(size.1)
         .into()
-}
-
-const fn column_alignment(align: TextAlign) -> Alignment {
-    match align {
-        TextAlign::Start => Alignment::Start,
-        TextAlign::Center => Alignment::Center,
-        TextAlign::End => Alignment::End,
-    }
 }
 
 #[cfg(test)]

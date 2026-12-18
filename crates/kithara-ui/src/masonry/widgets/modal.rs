@@ -13,6 +13,7 @@ use masonry::{
 use num_traits::cast::AsPrimitive;
 use tracing::{Span, trace_span};
 
+use super::{draw_rect, surface_layer_widget};
 use crate::{
     backends::{VelloBackend, paint_color},
     draw::{DrawListBuilder, Rect, replay},
@@ -62,37 +63,8 @@ fn masonry_rect(rect: Rect) -> MasonryRect {
     )
 }
 
-fn draw_rect(rect: MasonryRect) -> Rect {
-    Rect {
-        x: rect.x0.as_(),
-        y: rect.y0.as_(),
-        w: rect.width().as_(),
-        h: rect.height().as_(),
-    }
-}
-
 impl Widget for ModalLayer {
     type Action = HostAction;
-
-    fn accepts_pointer_interaction(&self) -> bool {
-        true
-    }
-
-    fn accessibility(
-        &mut self,
-        _ctx: &mut AccessCtx<'_>,
-        _props: &PropertiesRef<'_>,
-        _node: &mut AccessNode,
-    ) {
-    }
-
-    fn accessibility_role(&self) -> Role {
-        Role::Dialog
-    }
-
-    fn children_ids(&self) -> ChildrenIds {
-        ChildrenIds::from_slice(&[self.child.id()])
-    }
 
     fn find_widget_under_pointer<'ctx>(
         &'ctx self,
@@ -209,7 +181,5 @@ impl Widget for ModalLayer {
         replay(&ticks.finish(), &mut VelloBackend::new(scene));
     }
 
-    fn register_children(&mut self, ctx: &mut RegisterCtx<'_>) {
-        ctx.register_child(&mut self.child);
-    }
+    surface_layer_widget!();
 }

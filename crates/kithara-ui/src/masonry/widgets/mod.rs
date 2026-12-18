@@ -9,3 +9,5 @@ pub(super) mod shader;
 pub(super) mod spot;
 pub(super) mod vis;
 pub(super) mod window_layer;
+
+pub(crate) use window_layer::{draw_rect, empty_layer_widget, surface_layer_widget};

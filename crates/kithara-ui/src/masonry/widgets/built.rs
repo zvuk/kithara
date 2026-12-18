@@ -322,83 +322,46 @@ pub(crate) enum Watched {
 impl Watched {
     pub(crate) fn show(&self, root: &mut RenderRoot, ctx: Ctx<'_, '_>) -> bool {
         match self {
-            Self::Read { id, binding } => show_read(root, *id, binding, ctx),
-            Self::Snapshot { id } => show_snapshot(root, *id, ctx),
-            Self::Spot { id, binding } => show_spot(root, *id, binding, ctx),
-            Self::Lit { id, flag } => show_lit(root, *id, flag, ctx),
-            Self::Color { id, appearance } => show_color(root, *id, appearance, ctx),
+            Self::Read { id, binding } => ctx.read(binding).is_some_and(|value| {
+                show_node(root, *id, |node| {
+                    let before = node.text_size();
+                    let shown = node.show_live(&value);
+                    (shown, shown && node.text_size() != before)
+                })
+            }),
+            Self::Snapshot { id } => show_node(root, *id, |node| (node.refresh(ctx), false)),
+            Self::Spot { id, binding } => ctx
+                .point(Some(binding))
+                .is_some_and(|at| show_node(root, *id, |node| (node.move_spot(at), true))),
+            Self::Lit { id, flag } => {
+                let on = ctx.flag(Some(flag));
+                show_node(root, *id, |node| (node.light(on), false))
+            }
+            Self::Color { id, appearance } => {
+                show_node(root, *id, |node| (appearance.apply(ctx, node), false))
+            }
             Self::Custom { .. } | Self::Placed { .. } | Self::Zone { .. } => false,
         }
     }
 }
 
-fn show_read(root: &mut RenderRoot, id: WidgetId, binding: &Binding, ctx: Ctx<'_, '_>) -> bool {
-    let Some(value) = ctx.read(binding) else {
-        return false;
-    };
+/// Edits the node `id` names with `show`, which answers whether the node
+/// changed and whether that change moved a box: a moved box asks for a layout,
+/// any other change for a repaint.
+fn show_node(
+    root: &mut RenderRoot,
+    id: WidgetId,
+    show: impl FnOnce(&mut Node) -> (bool, bool),
+) -> bool {
     root.edit_widget(id, |mut widget| {
         let mut node = widget.downcast::<Node>();
-        let before = node.widget.text_size();
-        let shown = node.widget.show_live(&value);
-        if shown && node.widget.text_size() != before {
+        let (shown, relayout) = show(node.widget);
+        if shown && relayout {
             node.ctx.request_layout();
         } else if shown {
             node.ctx.request_paint_only();
         }
         shown
-    })
-}
-
-fn show_snapshot(root: &mut RenderRoot, id: WidgetId, ctx: Ctx<'_, '_>) -> bool {
-    root.edit_widget(id, |mut widget| {
-        let mut node = widget.downcast::<Node>();
-        let shown = node.widget.refresh(ctx);
-        if shown {
-            node.ctx.request_paint_only();
-        }
-        shown
-    })
-}
-
-fn show_spot(root: &mut RenderRoot, id: WidgetId, binding: &Binding, ctx: Ctx<'_, '_>) -> bool {
-    let Some(at) = ctx.point(Some(binding)) else {
-        return false;
-    };
-    root.edit_widget(id, |mut widget| {
-        let mut node = widget.downcast::<Node>();
-        let moved = node.widget.move_spot(at);
-        if moved {
-            node.ctx.request_layout();
-        }
-        moved
-    })
-}
-
-fn show_lit(root: &mut RenderRoot, id: WidgetId, flag: &Binding, ctx: Ctx<'_, '_>) -> bool {
-    let on = ctx.flag(Some(flag));
-    root.edit_widget(id, |mut widget| {
-        let mut node = widget.downcast::<Node>();
-        let lit = node.widget.light(on);
-        if lit {
-            node.ctx.request_paint_only();
-        }
-        lit
-    })
-}
-
-fn show_color(
-    root: &mut RenderRoot,
-    id: WidgetId,
-    appearance: &BoundColor,
-    ctx: Ctx<'_, '_>,
-) -> bool {
-    root.edit_widget(id, |mut widget| {
-        let mut node = widget.downcast::<Node>();
-        let changed = appearance.apply(ctx, node.widget);
-        if changed {
-            node.ctx.request_paint_only();
-        }
-        changed
     })
 }
 

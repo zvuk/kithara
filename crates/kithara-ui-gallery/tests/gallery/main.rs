@@ -475,64 +475,21 @@ mod tests {
         );
     }
 
-    /// Every control on a page, with the binding it reads from.
-    fn each_control_read(ui: &CompiledUi, visit: &mut impl FnMut(&ControlSpec, Option<&Binding>)) {
-        fn walk(node: &ExpandedNode, visit: &mut impl FnMut(&ControlSpec, Option<&Binding>)) {
-            match node {
-                ExpandedNode::Row { children, .. }
-                | ExpandedNode::Column { children, .. }
-                | ExpandedNode::Slot { children, .. }
-                | ExpandedNode::Stage { children, .. } => {
-                    for child in children {
-                        walk(child, visit);
-                    }
-                }
-                ExpandedNode::Object { child, .. }
-                | ExpandedNode::Optional { child, .. }
-                | ExpandedNode::Placed { child, .. }
-                | ExpandedNode::Pressable { child, .. }
-                | ExpandedNode::Reveal { child, .. }
-                | ExpandedNode::Scroll { child, .. } => walk(child, visit),
-                ExpandedNode::Popover {
-                    anchor, content, ..
-                } => {
-                    walk(anchor, visit);
-                    walk(content, visit);
-                }
-                ExpandedNode::Modal { content, .. } => walk(content, visit),
-                ExpandedNode::Adaptive { base, steps, .. } => {
-                    walk(base, visit);
-                    for (_, branch) in steps {
-                        walk(branch, visit);
-                    }
-                }
-                ExpandedNode::Control { spec, read, .. } => visit(spec, read.as_ref()),
-                other => panic!("the control census does not walk {other:?}"),
-            }
-        }
-
-        let mut stack = vec![&ui.root];
-        while let Some(node) = stack.pop() {
-            match node {
-                CompiledNode::Split { children, .. } => {
-                    stack.extend(children.iter().map(|cell| &cell.node));
-                }
-                CompiledNode::Optional { child, .. } => stack.push(child),
-                CompiledNode::Adaptive { base, steps, .. } => {
-                    stack.push(base);
-                    stack.extend(steps.iter().map(|(_, branch)| branch));
-                }
-                CompiledNode::Module { root, .. } => walk(root, visit),
-                other => panic!("the control census does not walk {other:?}"),
-            }
-        }
-    }
-
-    fn each_control(ui: &CompiledUi, visit: &mut impl FnMut(&str, &ControlSpec, Option<&Binding>)) {
+    /// Exhaustive gallery census over the full compiled/expanded tree
+    /// (Optional, Scroll, Adaptive, Popover, Modal). Yields each control's
+    /// resolved path with both bindings. Independent oracles project this:
+    /// `each_control_read` keeps the read binding; `each_control` keeps the
+    /// write binding. Not shared with `collect_nav_item_paths` or
+    /// `collect_tab_large_paths`, which intentionally omit Adaptive / Popover /
+    /// Modal (and differ on Optional / Scroll).
+    fn each_control_site(
+        ui: &CompiledUi,
+        visit: &mut impl FnMut(&str, &ControlSpec, Option<&Binding>, Option<&Binding>),
+    ) {
         fn walk(
             node: &ExpandedNode,
             ui: &CompiledUi,
-            visit: &mut impl FnMut(&str, &ControlSpec, Option<&Binding>),
+            visit: &mut impl FnMut(&str, &ControlSpec, Option<&Binding>, Option<&Binding>),
         ) {
             match node {
                 ExpandedNode::Row { children, .. }
@@ -548,9 +505,7 @@ mod tests {
                 | ExpandedNode::Placed { child, .. }
                 | ExpandedNode::Pressable { child, .. }
                 | ExpandedNode::Reveal { child, .. }
-                | ExpandedNode::Scroll { child, .. } => {
-                    walk(child, ui, visit);
-                }
+                | ExpandedNode::Scroll { child, .. } => walk(child, ui, visit),
                 ExpandedNode::Popover {
                     anchor, content, ..
                 } => {
@@ -565,10 +520,12 @@ mod tests {
                     }
                 }
                 ExpandedNode::Control {
-                    path, spec, write, ..
-                } => {
-                    visit(ui.resolve(*path), spec, write.as_ref());
-                }
+                    path,
+                    spec,
+                    read,
+                    write,
+                    ..
+                } => visit(ui.resolve(*path), spec, read.as_ref(), write.as_ref()),
                 other => panic!("the control census does not walk {other:?}"),
             }
         }
@@ -588,6 +545,15 @@ mod tests {
                 other => panic!("the control census does not walk {other:?}"),
             }
         }
+    }
+
+    /// Every control on a page, with the binding it reads from.
+    fn each_control_read(ui: &CompiledUi, visit: &mut impl FnMut(&ControlSpec, Option<&Binding>)) {
+        each_control_site(ui, &mut |_, spec, read, _| visit(spec, read));
+    }
+
+    fn each_control(ui: &CompiledUi, visit: &mut impl FnMut(&str, &ControlSpec, Option<&Binding>)) {
+        each_control_site(ui, &mut |path, spec, _, write| visit(path, spec, write));
     }
 
     /// The nav is what a reader presses to turn the screen, so every one of its
@@ -689,6 +655,8 @@ mod tests {
         assert_eq!(shown, IconName::ALL);
     }
 
+    /// Nav rows only: walks Compiled Optional and Expanded Scroll, but not
+    /// Adaptive / Popover / Modal. Left separate from `each_control_site`.
     fn collect_nav_item_paths(node: &CompiledNode, ui: &CompiledUi, paths: &mut Vec<String>) {
         match node {
             CompiledNode::Split { children, .. } => {
@@ -1536,6 +1504,9 @@ mod tests {
         );
     }
 
+    /// Module demo tabs only: skips Compiled Optional and Expanded Scroll, and
+    /// does not walk Adaptive / Popover / Modal. Left separate from
+    /// `each_control_site`.
     fn collect_tab_large_paths(node: &CompiledNode, ui: &CompiledUi, paths: &mut Vec<String>) {
         match node {
             CompiledNode::Split { children, .. } => {

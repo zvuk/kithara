@@ -4,6 +4,16 @@
 pub(crate) struct VuVertical;
 
 #[cfg(any(feature = "iced", feature = "masonry"))]
+pub(super) fn stereo_levels(
+    value: Option<&crate::render::ReadValue<'_>>,
+) -> Option<crate::render::StereoLevels> {
+    match value {
+        Some(crate::render::ReadValue::Stereo(levels)) => Some(*levels),
+        _ => None,
+    }
+}
+
+#[cfg(any(feature = "iced", feature = "masonry"))]
 pub(crate) mod host {
     use bon::Builder;
 
@@ -16,17 +26,14 @@ pub(crate) mod host {
         atoms::vu::VerticalVu,
         hosts::controls::{Drag, Draws, Grip, Reading},
         interact::{CursorShape, recognizers::Track},
-        render::{ReadValue, Skin, StereoLevels},
+        render::{Skin, StereoLevels},
     };
 
     impl Draws for VuVertical {
         type Painter = VerticalVu;
 
         fn data(&self, read: Reading<'_>) -> Option<StereoLevels> {
-            match read.value {
-                Some(ReadValue::Stereo(levels)) => Some(*levels),
-                _ => None,
-            }
+            super::stereo_levels(read.value)
         }
 
         fn grip(&self, _skin: &Skin, _data: &StereoLevels) -> Grip {
@@ -41,5 +48,28 @@ pub(crate) mod host {
         fn painter(&self, skin: &Skin) -> VerticalVu {
             VerticalVu::new(self.ticks, skin)
         }
+    }
+}
+
+#[cfg(all(test, any(feature = "iced", feature = "masonry")))]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::stereo_levels;
+    use crate::render::{ReadValue, StereoLevels};
+
+    #[kithara::test]
+    fn stereo_levels_reads_only_stereo_values() {
+        let levels = StereoLevels {
+            l: 0.25,
+            r: 0.5,
+            volume: 0.75,
+        };
+        assert_eq!(
+            stereo_levels(Some(&ReadValue::Stereo(levels))),
+            Some(levels)
+        );
+        assert_eq!(stereo_levels(None), None);
+        assert_eq!(stereo_levels(Some(&ReadValue::Bool(true))), None);
     }
 }

@@ -92,19 +92,8 @@ impl Dragged {
         let outcome = self
             .recognizer
             .on_input(&mut self.state, input, hit, Instant::now());
-        if matches!(
-            input,
-            Input::Pointer(pointer)
-                if matches!(pointer.phase, PointerPhase::Cancel | PointerPhase::DoubleClick)
-        ) {
-            self.state.cancel_pointer();
-        }
-        let ownership = match (had_pointer, self.state.captures_pointer()) {
-            (false, true) => PointerOwnership::Claim,
-            (true, false) => PointerOwnership::Release,
-            _ => PointerOwnership::Unchanged,
-        };
-        outcome.with_ownership(ownership)
+        cancel_gesture_pointer(input, || self.state.cancel_pointer());
+        outcome.with_ownership(pointer_transfer(had_pointer, self.state.captures_pointer()))
     }
 }
 
@@ -135,19 +124,26 @@ impl Spanned {
     fn follow(&mut self, input: Input<'_>, hit: &Hit) -> Outcome<(Edge, f32)> {
         let had_pointer = self.state.captures_pointer();
         let outcome = self.recognizer.on_input(&mut self.state, input, hit);
-        if matches!(
-            input,
-            Input::Pointer(pointer)
-                if matches!(pointer.phase, PointerPhase::Cancel | PointerPhase::DoubleClick)
-        ) {
-            self.state.cancel_pointer();
-        }
-        let ownership = match (had_pointer, self.state.captures_pointer()) {
-            (false, true) => PointerOwnership::Claim,
-            (true, false) => PointerOwnership::Release,
-            _ => PointerOwnership::Unchanged,
-        };
-        outcome.with_ownership(ownership)
+        cancel_gesture_pointer(input, || self.state.cancel_pointer());
+        outcome.with_ownership(pointer_transfer(had_pointer, self.state.captures_pointer()))
+    }
+}
+
+fn cancel_gesture_pointer(input: Input<'_>, cancel: impl FnOnce()) {
+    if matches!(
+        input,
+        Input::Pointer(pointer)
+            if matches!(pointer.phase, PointerPhase::Cancel | PointerPhase::DoubleClick)
+    ) {
+        cancel();
+    }
+}
+
+const fn pointer_transfer(had_pointer: bool, has_pointer: bool) -> PointerOwnership {
+    match (had_pointer, has_pointer) {
+        (false, true) => PointerOwnership::Claim,
+        (true, false) => PointerOwnership::Release,
+        _ => PointerOwnership::Unchanged,
     }
 }
 

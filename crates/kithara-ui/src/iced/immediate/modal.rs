@@ -13,8 +13,10 @@ use iced::{
 };
 
 use crate::{
+    backends::rect_rectangle,
     draw::Rect,
     hosts::{layer::ModalChrome, solve},
+    iced::immediate::anchored::with_overlay_child,
     render::Skin,
 };
 
@@ -157,10 +159,6 @@ struct Surface<'a, 'b, Message> {
     chrome: ModalChrome,
 }
 
-fn rectangle(rect: Rect) -> Rectangle {
-    Rectangle::new(Point::new(rect.x, rect.y), Size::new(rect.w, rect.h))
-}
-
 impl<Message> Surface<'_, '_, Message> {
     fn surface(&self, layout: Layout<'_>) -> Rectangle {
         layout
@@ -218,7 +216,7 @@ where
         for tick in chrome.ticks(Rect::from(surface)) {
             renderer.fill_quad(
                 Quad {
-                    bounds: rectangle(tick),
+                    bounds: rect_rectangle(tick),
                     ..Quad::default()
                 },
                 Color::from(chrome.tick),
@@ -248,24 +246,21 @@ where
         cursor: Cursor,
         renderer: &Renderer,
     ) -> Interaction {
-        let surface = self.surface(layout);
-        layout
-            .children()
-            .next()
-            .map_or(Interaction::None, |content| {
-                self.content
-                    .as_widget()
-                    .mouse_interaction(self.tree, content, cursor, &surface, renderer)
-            })
-            .max(Interaction::Idle)
+        with_overlay_child!(layout, |child| => {
+            self.content
+                .as_widget()
+                .mouse_interaction(self.tree, child, cursor, &self.surface(layout), renderer)
+        })
+        .unwrap_or(Interaction::None)
+        .max(Interaction::Idle)
     }
 
     fn operate(&mut self, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
-        if let Some(content) = layout.children().next() {
+        with_overlay_child!(layout, |child| {
             self.content
                 .as_widget_mut()
-                .operate(self.tree, content, renderer, operation);
-        }
+                .operate(self.tree, child, renderer, operation);
+        });
     }
 
     fn update(
@@ -278,11 +273,11 @@ where
         shell: &mut Shell<'_, Message>,
     ) {
         let surface = self.surface(layout);
-        if let Some(content) = layout.children().next() {
+        with_overlay_child!(layout, |child| {
             self.content.as_widget_mut().update(
-                self.tree, event, content, cursor, renderer, clipboard, shell, &surface,
+                self.tree, event, child, cursor, renderer, clipboard, shell, &surface,
             );
-        }
+        });
         if shell.is_event_captured() {
             return;
         }

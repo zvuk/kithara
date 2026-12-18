@@ -21,6 +21,7 @@ use crate::{
         layer::place_popover,
         solve::{self, Limits, Size},
     },
+    masonry::widgets::{draw_rect, surface_layer_widget},
     module::{PopoverAlign, PopoverAt},
     render::Skin,
 };
@@ -169,26 +170,6 @@ impl PopoverLayer {
 impl Widget for PopoverLayer {
     type Action = HostAction;
 
-    fn accepts_pointer_interaction(&self) -> bool {
-        true
-    }
-
-    fn accessibility(
-        &mut self,
-        _ctx: &mut AccessCtx<'_>,
-        _props: &PropertiesRef<'_>,
-        _node: &mut AccessNode,
-    ) {
-    }
-
-    fn accessibility_role(&self) -> Role {
-        Role::Dialog
-    }
-
-    fn children_ids(&self) -> ChildrenIds {
-        ChildrenIds::from_slice(&[self.child.id()])
-    }
-
     fn compose(&mut self, ctx: &mut ComposeCtx<'_>) {
         let Some(anchor) = self.state.standing() else {
             self.state.stand(MasonryRect::ZERO);
@@ -269,13 +250,7 @@ impl Widget for PopoverLayer {
         if self.state.standing().is_none() {
             return;
         }
-        let surface = self.state.surface();
-        let rect = Rect {
-            x: surface.x0.as_(),
-            y: surface.y0.as_(),
-            w: surface.width().as_(),
-            h: surface.height().as_(),
-        };
+        let rect = draw_rect(self.state.surface());
         let mut list = DrawListBuilder::default();
         list.fill_rounded_rect(rect, self.border_radius, self.background);
         list.fill_rect(
@@ -291,9 +266,7 @@ impl Widget for PopoverLayer {
         replay(&list.finish(), &mut VelloBackend::new(scene));
     }
 
-    fn register_children(&mut self, ctx: &mut RegisterCtx<'_>) {
-        ctx.register_child(&mut self.child);
-    }
+    surface_layer_widget!();
 }
 
 /// Lays a surface's content out within `room`: measured first, then held at
@@ -331,12 +304,7 @@ fn place(
     align: PopoverAlign,
 ) -> Point {
     let point = place_popover(
-        Rect {
-            x: anchor.x0.as_(),
-            y: anchor.y0.as_(),
-            w: anchor.width().as_(),
-            h: anchor.height().as_(),
-        },
+        draw_rect(anchor),
         pointer.map(|point| crate::draw::Pt {
             x: point.x.as_(),
             y: point.y.as_(),

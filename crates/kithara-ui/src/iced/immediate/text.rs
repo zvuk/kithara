@@ -12,6 +12,7 @@ use iced::{
     widget::Space,
 };
 
+use super::cache::{MarkReplay, mark_and_replay};
 use crate::{
     draw::{DrawList, DrawListBuilder, Rect, Rgba},
     iced::{
@@ -175,24 +176,17 @@ impl IcedWidget<Published, Theme, Renderer> for Painted<'_> {
         _viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
-
-        if bounds.width < 1.0 || bounds.height < 1.0 {
-            return;
-        }
-
         let state = tree.state.downcast_ref::<PaintState<Words>>();
-        let local = Rect {
-            h: bounds.height,
-            w: bounds.width,
-            x: 0.0,
-            y: 0.0,
-        };
-        state.mark(self.key(local), || self.list(state, local));
-        state.replay(
-            renderer,
-            bounds,
-            |_| Rectangle::with_size(bounds.size()),
-            self.skin.text_resources.as_ref(),
+        mark_and_replay(
+            &mut MarkReplay {
+                paint: state,
+                renderer,
+                text_resources: self.skin.text_resources.as_ref(),
+                layout_bounds: bounds,
+                paint_bounds: bounds,
+            },
+            |local| self.key(local),
+            |local| self.list(state, local),
         );
     }
 

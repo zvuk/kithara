@@ -288,37 +288,28 @@ impl HostedLayout {
     }
 
     fn append_descriptors(&self, descriptors: &mut Vec<Descriptor>) {
-        match self {
+        self.for_each_layout(&mut |node| match node {
             Self::Chrome { drop, header, .. } => {
                 if let Some(plan) = drop {
-                    descriptors.append(&mut plan.descriptors());
+                    plan.append_descriptors(descriptors);
                 }
                 if let Some(path) = header {
                     descriptors.push(Descriptor::pressable(path.clone(), Presses::default()));
                 }
             }
-            Self::Group { children, .. }
-            | Self::Measured { children }
-            | Self::Slot { children, .. }
-            | Self::Stage { children, .. } => {
-                for child in children {
-                    child.append_descriptors(descriptors);
-                }
-            }
-            Self::Scroll { child, .. } | Self::Wrapper { child, .. } => {
-                child.append_descriptors(descriptors);
-            }
             Self::Control(Some(control)) | Self::SelfMeasuredControl(Some(control)) => {
                 append_control_descriptors(control, descriptors);
             }
-            Self::Pressable { plan, child, .. } => {
-                descriptors.append(&mut plan.descriptors());
-                if let Some(child) = child {
-                    child.append_descriptors(descriptors);
-                }
-            }
-            Self::Control(None) | Self::SelfMeasuredControl(None) => {}
-        }
+            Self::Pressable { plan, .. } => plan.append_descriptors(descriptors),
+            Self::Group { .. }
+            | Self::Measured { .. }
+            | Self::Slot { .. }
+            | Self::Stage { .. }
+            | Self::Scroll { .. }
+            | Self::Wrapper { .. }
+            | Self::Control(None)
+            | Self::SelfMeasuredControl(None) => {}
+        });
     }
 
     fn append_open_picker_targets<'a>(
@@ -363,31 +354,13 @@ impl HostedLayout {
     }
 
     fn append_pickers<'a>(&'a self, pickers: &mut Vec<(&'a str, usize, f32)>) {
-        match self {
-            Self::Group { children, .. }
-            | Self::Measured { children }
-            | Self::Slot { children, .. }
-            | Self::Stage { children, .. } => {
-                for child in children {
-                    child.append_pickers(pickers);
-                }
+        self.for_each_layout(&mut |node| {
+            if let Self::Control(Some(control)) | Self::SelfMeasuredControl(Some(control)) = node
+                && let Some(picker) = control.picker()
+            {
+                pickers.push(picker);
             }
-            Self::Scroll { child, .. } | Self::Wrapper { child, .. } => {
-                child.append_pickers(pickers);
-            }
-            Self::Control(Some(control)) | Self::SelfMeasuredControl(Some(control)) => {
-                if let Some(picker) = control.picker() {
-                    pickers.push(picker);
-                }
-            }
-            Self::Pressable {
-                child: Some(child), ..
-            } => child.append_pickers(pickers),
-            Self::Chrome { .. }
-            | Self::Pressable { child: None, .. }
-            | Self::Control(None)
-            | Self::SelfMeasuredControl(None) => {}
-        }
+        });
     }
 
     fn append_targets<'a>(
@@ -516,6 +489,31 @@ impl HostedLayout {
                 drop: Some(plan), ..
             } => Some(plan.path()),
             _ => None,
+        }
+    }
+
+    /// Walks every nested layout node, including this one.
+    fn for_each_layout<'a>(&'a self, visit: &mut impl FnMut(&'a Self)) {
+        visit(self);
+        match self {
+            Self::Group { children, .. }
+            | Self::Measured { children }
+            | Self::Slot { children, .. }
+            | Self::Stage { children, .. } => {
+                for child in children {
+                    child.for_each_layout(visit);
+                }
+            }
+            Self::Scroll { child, .. } | Self::Wrapper { child, .. } => {
+                child.for_each_layout(visit);
+            }
+            Self::Pressable {
+                child: Some(child), ..
+            } => child.for_each_layout(visit),
+            Self::Chrome { .. }
+            | Self::Pressable { child: None, .. }
+            | Self::Control(_)
+            | Self::SelfMeasuredControl(_) => {}
         }
     }
 

@@ -29,11 +29,13 @@ use crate::{
     hosts::{
         controls::{Drag, Grip, IndexEvent, IndexPress, Indexing, Press, Span},
         event::span_event,
+        hosted::finite_scale,
     },
     iced::{
         controls::{Marked, Marks, Probe, snapped},
         immediate::cache,
         paint::PainterLength,
+        table::local_rect,
         tree::{activate, publish, scalar},
     },
     interact::{
@@ -354,48 +356,10 @@ where
         ))
     }
 
-    fn paint_indexed_into(
-        &self,
-        state: &ControlState<Painter>,
-        renderer: &mut Renderer,
-        bounds: Rectangle,
-        visual: IndexedVisual,
-    ) {
-        if bounds.width < 1.0 || bounds.height < 1.0 {
-            return;
-        }
-        let bounds = snapped(bounds);
-        let local = local(bounds);
-        state.mark(
-            self.key(local, state.scale.get(), Visual::Indexed(visual)),
-            || self.indexed_draw_list(state, local, visual),
-        );
-        self.replay_into(state, renderer, bounds);
-    }
-
     /// Replays the painter into the renderer at the box the layout gave it.
     ///
     /// The kept geometry is dropped only when the drawn list changed, so a
     /// control that did not change is not tessellated again.
-    fn paint_into(
-        &self,
-        state: &ControlState<Painter>,
-        renderer: &mut Renderer,
-        bounds: Rectangle,
-        visual: VisualState,
-    ) {
-        if bounds.width < 1.0 || bounds.height < 1.0 {
-            return;
-        }
-        let bounds = snapped(bounds);
-        let local = local(bounds);
-        state.mark(
-            self.key(local, state.scale.get(), Visual::Whole(visual)),
-            || self.draw_list(state, local, visual),
-        );
-        self.replay_into(state, renderer, bounds);
-    }
-
     fn paint_visual_into(
         &self,
         state: &ControlState<Painter>,
@@ -403,10 +367,19 @@ where
         bounds: Rectangle,
         visual: Visual,
     ) {
-        match visual {
-            Visual::Indexed(visual) => self.paint_indexed_into(state, renderer, bounds, visual),
-            Visual::Whole(visual) => self.paint_into(state, renderer, bounds, visual),
+        if bounds.width < 1.0 || bounds.height < 1.0 {
+            return;
         }
+        let bounds = snapped(bounds);
+        let local = local_rect(bounds);
+        state.mark(
+            self.key(local, state.scale.get(), visual),
+            || match visual {
+                Visual::Indexed(visual) => self.indexed_draw_list(state, local, visual),
+                Visual::Whole(visual) => self.draw_list(state, local, visual),
+            },
+        );
+        self.replay_into(state, renderer, bounds);
     }
 
     pub(crate) fn pooled(
@@ -488,16 +461,6 @@ fn hovered(reads_pointer: bool, bounds: Rectangle, cursor: Cursor) -> VisualStat
     }
 }
 
-/// The box a control was given, in the coordinates its painter draws in.
-const fn local(bounds: Rectangle) -> Rect {
-    Rect {
-        h: bounds.height,
-        w: bounds.width,
-        x: 0.0,
-        y: 0.0,
-    }
-}
-
 impl<Painter> IcedWidget<Published, Theme, Renderer> for Paint<'_, Painter>
 where
     Painter: PainterLength + 'static,
@@ -551,13 +514,12 @@ where
         _viewport: &Rectangle,
     ) {
         if let Event::Window(window::Event::Rescaled(scale)) = event
-            && scale.is_finite()
-            && *scale > 0.0
+            && let Some(scale) = finite_scale(*scale)
         {
             tree.state
                 .downcast_ref::<ControlState<Painter>>()
                 .scale
-                .set(*scale);
+                .set(scale);
         }
     }
 }
@@ -829,10 +791,9 @@ where
     ) {
         let state = tree.state.downcast_mut::<GestureState<Painter>>();
         if let Event::Window(window::Event::Rescaled(scale)) = event
-            && scale.is_finite()
-            && *scale > 0.0
+            && let Some(scale) = finite_scale(*scale)
         {
-            state.paint.scale.set(*scale);
+            state.paint.scale.set(scale);
         }
         let Some(action) = self.on_input(state, event, layout.bounds(), cursor) else {
             return;
@@ -907,7 +868,7 @@ mod tests {
         draw::Pt,
         hosts::controls::{Draws, Grip},
         interact::{PointerPhase, mouse as pointer_input},
-        masonry::retained::{MasonryControl, Painted, custom::HostAction},
+        masonry::retained::{MasonryControl, Painted, controls::Retained, custom::HostAction},
         module::{ButtonStyle, FaderStyle, IconName, Tone},
         mount,
         render::{ReadValue, Reads, StereoLevels, document::probe},
@@ -936,6 +897,39 @@ mod tests {
         let mut data = mount::Preset::snapshot(probe(&NoReads));
         data.active = active;
         data
+    }
+
+    /// Draws one painter idle through both hosts and asserts the two draw
+    /// lists match. `make` builds a fresh `(painter, data)` pair on every call
+    /// so each host draws from its own instance.
+    fn assert_idle_parity<Painter>(
+        label: &str,
+        bounds: Rect,
+        make: impl Fn() -> (Painter, Painter::Data),
+    ) -> DrawList
+    where
+        Painter: PainterLength + Retained + 'static,
+        Painter::Data: 'static,
+    {
+        let skin = builtin::skin();
+
+        let (painter, data) = make();
+        let iced = Paint::pooled(painter, data, skin, &DrawBuffers::default()).draw_list(
+            &PaintState::default(),
+            bounds,
+            VisualState::Idle,
+        );
+
+        let (painter, data) = make();
+        let mut masonry = Painted::pooled(painter, data, skin, &DrawBuffers::default());
+
+        assert_eq!(
+            iced,
+            MasonryControl::draw_list(&mut masonry, bounds),
+            "{label}"
+        );
+
+        iced
     }
 
     #[kithara::test]
@@ -1098,21 +1092,9 @@ mod tests {
             y: 0.0,
         };
         for ticks in [false, true] {
-            let iced = Paint::pooled(
-                VerticalVu::new(ticks, skin),
-                consts::LEVELS,
-                skin,
-                &DrawBuffers::default(),
-            )
-            .draw_list(&PaintState::default(), bounds, VisualState::Idle);
-            let mut masonry = Painted::pooled(
-                VerticalVu::new(ticks, skin),
-                consts::LEVELS,
-                skin,
-                &DrawBuffers::default(),
-            );
-
-            assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
+            assert_idle_parity("", bounds, || {
+                (VerticalVu::new(ticks, skin), consts::LEVELS)
+            });
         }
     }
 
@@ -1145,15 +1127,10 @@ mod tests {
             ),
         ] {
             for active in [false, true] {
-                let iced = Paint::pooled(painter(skin), active, skin, &DrawBuffers::default())
-                    .draw_list(&PaintState::default(), bounds, VisualState::Idle);
-                let mut masonry =
-                    Painted::pooled(painter(skin), active, skin, &DrawBuffers::default());
-
-                assert_eq!(
-                    iced,
-                    MasonryControl::draw_list(&mut masonry, bounds),
-                    "the two hosts must record the same {name}"
+                assert_idle_parity(
+                    &format!("the two hosts must record the same {name}"),
+                    bounds,
+                    || (painter(skin), active),
                 );
             }
         }
@@ -1171,12 +1148,7 @@ mod tests {
             y: 0.0,
         };
         for level in [0.0, 0.5, 1.0] {
-            let iced = Paint::pooled(Meter::new(skin), level, skin, &DrawBuffers::default())
-                .draw_list(&PaintState::default(), bounds, VisualState::Idle);
-            let mut masonry =
-                Painted::pooled(Meter::new(skin), level, skin, &DrawBuffers::default());
-
-            assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
+            assert_idle_parity("", bounds, || (Meter::new(skin), level));
         }
     }
 
@@ -1191,16 +1163,15 @@ mod tests {
         };
         for label in [None, Some("A1".to_owned())] {
             for highlighted in [false, true] {
-                let data = || CellData {
-                    highlighted,
-                    label: label.clone(),
-                };
-                let iced = Paint::pooled(Cell::new(skin), data(), skin, &DrawBuffers::default())
-                    .draw_list(&PaintState::default(), bounds, VisualState::Idle);
-                let mut masonry =
-                    Painted::pooled(Cell::new(skin), data(), skin, &DrawBuffers::default());
-
-                assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
+                assert_idle_parity("", bounds, || {
+                    (
+                        Cell::new(skin),
+                        CellData {
+                            highlighted,
+                            label: label.clone(),
+                        },
+                    )
+                });
             }
         }
     }
@@ -1215,21 +1186,9 @@ mod tests {
             y: 0.0,
         };
         for role in [ColorRole::Accent, ColorRole::BgInset] {
-            let iced = Paint::pooled(
-                Swatch::new(role, skin),
-                "ACCENT".to_owned(),
-                skin,
-                &DrawBuffers::default(),
-            )
-            .draw_list(&PaintState::default(), bounds, VisualState::Idle);
-            let mut masonry = Painted::pooled(
-                Swatch::new(role, skin),
-                "ACCENT".to_owned(),
-                skin,
-                &DrawBuffers::default(),
-            );
-
-            assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
+            assert_idle_parity("", bounds, || {
+                (Swatch::new(role, skin), "ACCENT".to_owned())
+            });
         }
     }
 
@@ -1243,28 +1202,15 @@ mod tests {
             y: 0.0,
         };
         for tone in [Tone::Neutral, Tone::Accent, Tone::Success, Tone::Danger] {
-            let data = StatusDotData {
-                active: false,
-                label: "LIVE".to_owned(),
-            };
-            let iced = Paint::pooled(
-                StatusDot::with_active_tone(tone, None, None, skin),
-                data,
-                skin,
-                &DrawBuffers::default(),
-            )
-            .draw_list(&PaintState::default(), bounds, VisualState::Idle);
-            let mut masonry = Painted::pooled(
-                StatusDot::with_active_tone(tone, None, None, skin),
-                StatusDotData {
-                    active: false,
-                    label: "LIVE".to_owned(),
-                },
-                skin,
-                &DrawBuffers::default(),
-            );
-
-            assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
+            assert_idle_parity("", bounds, || {
+                (
+                    StatusDot::with_active_tone(tone, None, None, skin),
+                    StatusDotData {
+                        active: false,
+                        label: "LIVE".to_owned(),
+                    },
+                )
+            });
         }
     }
 
@@ -1285,26 +1231,16 @@ mod tests {
                 .mark()
                 .unwrap_or_else(|| panic!("{icon:?} must have a mark"));
             for active in [false, true] {
-                let data = || NavData {
-                    active,
-                    mark,
-                    label: "BUTTONS".to_owned(),
-                };
-                let iced = Paint::pooled(
-                    NavItem::new(skin, None),
-                    data(),
-                    skin,
-                    &DrawBuffers::default(),
-                )
-                .draw_list(&PaintState::default(), bounds, VisualState::Idle);
-                let mut masonry = Painted::pooled(
-                    NavItem::new(skin, None),
-                    data(),
-                    skin,
-                    &DrawBuffers::default(),
-                );
-
-                assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
+                let iced = assert_idle_parity("", bounds, || {
+                    (
+                        NavItem::new(skin, None),
+                        NavData {
+                            active,
+                            mark,
+                            label: "BUTTONS".to_owned(),
+                        },
+                    )
+                });
                 assert!(
                     iced.commands().len() >= 4,
                     "{icon:?} must draw its icon alongside the rest"
@@ -1334,31 +1270,28 @@ mod tests {
             (ButtonStyle::VisNav, None),
         ] {
             for active in [false, true] {
-                let painter = || {
-                    Button::new(
-                        ButtonConfig::builder()
-                            .maybe_mark(icon.and_then(IconName::mark))
-                            .style(style)
-                            .build(),
-                        icon.and_then(IconName::mark),
-                        skin,
-                    )
-                };
-                let data = || ButtonData {
-                    active,
-                    label: ButtonLabel {
-                        active: Some("PAUSE".to_owned()),
-                        label: "PLAY".to_owned(),
+                assert_idle_parity(
+                    &format!("the two hosts must record the same {style:?} button"),
+                    bounds,
+                    || {
+                        (
+                            Button::new(
+                                ButtonConfig::builder()
+                                    .maybe_mark(icon.and_then(IconName::mark))
+                                    .style(style)
+                                    .build(),
+                                icon.and_then(IconName::mark),
+                                skin,
+                            ),
+                            ButtonData {
+                                active,
+                                label: ButtonLabel {
+                                    active: Some("PAUSE".to_owned()),
+                                    label: "PLAY".to_owned(),
+                                },
+                            },
+                        )
                     },
-                };
-                let iced = Paint::pooled(painter(), data(), skin, &DrawBuffers::default())
-                    .draw_list(&PaintState::default(), bounds, VisualState::Idle);
-                let mut masonry = Painted::pooled(painter(), data(), skin, &DrawBuffers::default());
-
-                assert_eq!(
-                    iced,
-                    MasonryControl::draw_list(&mut masonry, bounds),
-                    "the two hosts must record the same {style:?} button"
                 );
             }
         }
@@ -1374,16 +1307,15 @@ mod tests {
             y: 0.0,
         };
         for active in [false, true] {
-            let data = || Labelled {
-                active,
-                label: "DECK MICRO".to_owned(),
-            };
-            let iced = Paint::pooled(TabLarge::new(skin), data(), skin, &DrawBuffers::default())
-                .draw_list(&PaintState::default(), bounds, VisualState::Idle);
-            let mut masonry =
-                Painted::pooled(TabLarge::new(skin), data(), skin, &DrawBuffers::default());
-
-            assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
+            assert_idle_parity("", bounds, || {
+                (
+                    TabLarge::new(skin),
+                    Labelled {
+                        active,
+                        label: "DECK MICRO".to_owned(),
+                    },
+                )
+            });
         }
     }
 
@@ -1399,18 +1331,12 @@ mod tests {
             x: 0.0,
             y: 0.0,
         };
-        let painter = || Glyph::new(14.0);
         for icon in [IconName::Play, IconName::Zvuk] {
             let mark = icon
                 .mark()
                 .unwrap_or_else(|| panic!("{icon:?} must have a mark"));
             for color in [skin.rgba(ColorRole::Text), skin.rgba(ColorRole::Accent)] {
-                let data = || GlyphData { mark, color };
-                let iced = Paint::pooled(painter(), data(), skin, &DrawBuffers::default())
-                    .draw_list(&PaintState::default(), bounds, VisualState::Idle);
-                let mut masonry = Painted::pooled(painter(), data(), skin, &DrawBuffers::default());
-
-                assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
+                assert_idle_parity("", bounds, || (Glyph::new(14.0), GlyphData { mark, color }));
             }
         }
     }
@@ -1432,29 +1358,18 @@ mod tests {
             (FaderStyle::Default, Some("VOL".to_owned())),
             (FaderStyle::Volume, None),
         ] {
-            let data = || Captioned {
-                label: label.clone(),
-                value: 0.5,
-            };
-            let iced = Paint::pooled(
-                Fader::new(style, skin),
-                data(),
-                skin,
-                &DrawBuffers::default(),
-            )
-            .draw_list(&PaintState::default(), bounds, VisualState::Idle);
-            let mut masonry = Painted::pooled(
-                Fader::new(style, skin),
-                data(),
-                skin,
-                &DrawBuffers::default(),
-            );
-
-            assert_eq!(
-                iced,
-                MasonryControl::draw_list(&mut masonry, bounds),
+            let message = format!(
                 "the two hosts must record the same {style:?} fader with caption {label:?}"
             );
+            assert_idle_parity(&message, bounds, || {
+                (
+                    Fader::new(style, skin),
+                    Captioned {
+                        label: label.clone(),
+                        value: 0.5,
+                    },
+                )
+            });
         }
     }
 
@@ -1468,26 +1383,16 @@ mod tests {
             y: 0.0,
         };
         for ticks in [false, true] {
-            let data = Drawn {
-                value: 0.8,
-                left: None,
-                right: None,
-            };
-            let iced = Paint::pooled(
-                Crossfader::new(ticks, None, None, skin),
-                data,
-                skin,
-                &DrawBuffers::default(),
-            )
-            .draw_list(&PaintState::default(), bounds, VisualState::Idle);
-            let mut masonry = Painted::pooled(
-                Crossfader::new(ticks, None, None, skin),
-                data,
-                skin,
-                &DrawBuffers::default(),
-            );
-
-            assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
+            assert_idle_parity("", bounds, || {
+                (
+                    Crossfader::new(ticks, None, None, skin),
+                    Drawn {
+                        value: 0.8,
+                        left: None,
+                        right: None,
+                    },
+                )
+            });
         }
     }
 
@@ -1504,16 +1409,15 @@ mod tests {
             y: 0.0,
         };
         for label in [None, Some("GAIN".to_owned())] {
-            let data = || Captioned {
-                label: label.clone(),
-                value: 0.25,
-            };
-            let iced = Paint::pooled(Knob::new(skin), data(), skin, &DrawBuffers::default())
-                .draw_list(&PaintState::default(), bounds, VisualState::Idle);
-            let mut masonry =
-                Painted::pooled(Knob::new(skin), data(), skin, &DrawBuffers::default());
-
-            assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
+            assert_idle_parity("", bounds, || {
+                (
+                    Knob::new(skin),
+                    Captioned {
+                        label: label.clone(),
+                        value: 0.25,
+                    },
+                )
+            });
         }
     }
 
@@ -1526,21 +1430,7 @@ mod tests {
             x: 0.0,
             y: 0.0,
         };
-        let iced = Paint::pooled(
-            StereoMeter::new(skin),
-            consts::LEVELS,
-            skin,
-            &DrawBuffers::default(),
-        )
-        .draw_list(&PaintState::default(), bounds, VisualState::Idle);
-        let mut masonry = Painted::pooled(
-            StereoMeter::new(skin),
-            consts::LEVELS,
-            skin,
-            &DrawBuffers::default(),
-        );
-
-        assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
+        assert_idle_parity("", bounds, || (StereoMeter::new(skin), consts::LEVELS));
     }
 }
 
@@ -2323,12 +2213,7 @@ mod dragged {
 /// state.
 #[cfg(test)]
 mod lengths {
-    use iced::{
-        Pixels,
-        advanced::{layout::Limits, widget::Tree},
-    };
-    use iced_renderer::fallback::Renderer as FallbackRenderer;
-    use iced_tiny_skia::Renderer as TinySkiaRenderer;
+    use iced::advanced::{layout::Limits, widget::Tree};
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -2339,15 +2224,9 @@ mod lengths {
             tab::TabLarge,
         },
         builtin,
-        iced::fonts::{SANS, load_once},
+        iced::testing::headless_renderer,
         module::ButtonStyle,
     };
-
-    fn headless_renderer() -> Renderer {
-        load_once().expect("load toolkit fonts");
-
-        FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
-    }
 
     fn paint(style: ButtonStyle, skin: &Skin) -> Paint<'_, Button> {
         Paint::pooled(

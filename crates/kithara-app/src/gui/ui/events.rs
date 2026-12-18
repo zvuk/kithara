@@ -14,7 +14,7 @@ use num_traits::{ToPrimitive, cast::AsPrimitive};
 use super::cache::{DeckLayout, ViewCache};
 use crate::{
     deck::{EqMode, TempoPercent},
-    engine::{AppCmd, Command, MixCmd},
+    engine::{AppCmd, Command, DeckSnapshot, MixCmd},
     gui::{
         app::Kithara,
         deck::{DeckMsg, consts::TEMPO_STEP},
@@ -24,38 +24,45 @@ use crate::{
 
 pub(crate) fn translate(state: &mut Kithara, event: UiEvent) -> Option<Message> {
     match event {
-        UiEvent::Write { key, value } => write(state, &key, value),
+        UiEvent::Write { key, value } => write(state, &key, &value),
         UiEvent::Window(command) => Some(Message::Window(command)),
         _ => None,
     }
 }
 
 /// Dispatches a declared write by its endpoint domain.
-fn write(state: &mut Kithara, key: &str, value: WriteValue) -> Option<Message> {
+fn write(state: &mut Kithara, key: &str, value: &WriteValue) -> Option<Message> {
     let (id, scope) = Scope::split(key);
     match id.split_once('.')?.0 {
         "deck" => deck_write(state, id, scope, value),
-        "mix" | "mixer" | "player" => mixer_write(state, id, scope, &value),
-        "ui" => ui_write(&mut state.ui.cache, id, scope, &value),
-        "broadcast" => broadcast_write(id, &value),
-        "clock" => clock_write(id, &value),
-        "audio" => audio_write(&state.snapshot, id, &value),
-        "library" => {
-            library_write(state, id, &value);
+        "mix" | "mixer" | "player" => mixer_write(state, id, scope, value),
+        "source" => {
+            source_write(state, id, scope, value);
             None
         }
-        "source" => source_write(state, id, scope, &value),
+        "ui" => ui_write(&mut state.ui.cache, id, scope, value),
+        "broadcast" => broadcast_write(id, value),
+        "clock" => clock_write(id, value),
+        "audio" => audio_write(&state.snapshot, id, value),
+        "library" => {
+            library_write(state, id, value);
+            None
+        }
         _ => None,
     }
+}
+
+fn deck_snapshot<'a>(state: &'a Kithara, scope: Scope<'_>) -> Option<&'a DeckSnapshot> {
+    state.snapshot.lettered(scope.get("deck")?)
 }
 
 fn deck_write(
     state: &mut Kithara,
     id: &str,
     scope: Scope<'_>,
-    value: WriteValue,
+    value: &WriteValue,
 ) -> Option<Message> {
-    let shown = state.snapshot.lettered(scope.get("deck")?)?;
+    let shown = deck_snapshot(state, scope)?;
     let (deck, letter, synced) = (shown.id, shown.letter, shown.synced);
 
     match id {
@@ -85,7 +92,7 @@ fn deck_write(
             DeckMsg::SetTempo(TempoPercent::from(steps.mul_add(TEMPO_STEP, tempo)))
         }
         ("deck.tempo.reset", WriteValue::Trigger) => DeckMsg::SetTempo(TempoPercent::DEFAULT),
-        (id, WriteValue::Scalar(knob)) => eq_band(state, id.strip_prefix("deck.eq.")?, knob)?,
+        (id, WriteValue::Scalar(knob)) => eq_band(state, id.strip_prefix("deck.eq.")?, *knob)?,
         _ => return None,
     };
 
@@ -97,7 +104,7 @@ fn deck_view_write(
     id: &str,
     letter: &str,
     scope: Scope<'_>,
-    value: WriteValue,
+    value: &WriteValue,
 ) -> Option<Message> {
     match (id, value) {
         ("deck.view.zoom_in", WriteValue::Trigger) => {
@@ -254,10 +261,9 @@ fn mixer_write(state: &Kithara, id: &str, scope: Scope<'_>, value: &WriteValue) 
         ("mix.crossfade_duration_value", WriteValue::Step(steps)) => {
             MixCmd::CrossfadeDuration(step_crossfade_value(current, *steps)?)
         }
-        ("mixer.trim", WriteValue::Scalar(trim)) => MixCmd::Trim(
-            state.snapshot.lettered(scope.get("deck")?)?.id,
-            trim.clamp(0.0, 1.0).as_(),
-        ),
+        ("mixer.trim", WriteValue::Scalar(trim)) => {
+            MixCmd::Trim(deck_snapshot(state, scope)?.id, trim.clamp(0.0, 1.0).as_())
+        }
         _ => return None,
     };
 

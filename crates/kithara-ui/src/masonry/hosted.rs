@@ -10,18 +10,20 @@ use crate::{
         bar::context::Context,
         design::fader::rail_bounds as fader_bounds,
         table::{
-            TableRowData, column_layouts, column_resizable, empty_bounds,
+            TableRowData, column_layouts, column_resizable,
             face::{Drawn, TableFace},
-            table_body, table_divider_hit, table_dividers, table_overflows, table_row_at,
-            table_visible_row_rect,
+            table_divider_hit, table_dividers, table_overflows, table_row_at,
         },
         tree::Tree,
     },
     draw::{Pt, Rect},
-    engine::{Engine, Target, TextInputSnapshot},
+    engine::{Descriptor, Engine, Target, TextInputSnapshot},
     expand::{Binding, ControlSpec},
     hosts::{
-        hosted::{HostedControlPlan, HostedState, Resolving, SearchPlan, TablePlan, TreePlan},
+        hosted::{
+            HostedControlPlan, HostedState, Resolving, SearchPlan, TableFrameView, TablePlan,
+            TreePlan, append_table_frame_targets,
+        },
         picker::picker_hits,
     },
     ids::InternId,
@@ -178,6 +180,22 @@ pub(crate) struct TreeSource {
 }
 
 impl HostedControlPlan<MasonryHostedState> {
+    fn descriptor_count(&self) -> usize {
+        if let Self::Tree(plan) = self {
+            return plan.descriptor_count();
+        }
+        if let Self::Table(plan) = self {
+            return plan.descriptor_count();
+        }
+        1
+    }
+
+    pub(crate) fn descriptors(&self) -> Vec<Descriptor> {
+        let mut descriptors = Vec::with_capacity(self.descriptor_count());
+        self.append_descriptors(&mut descriptors);
+        descriptors
+    }
+
     pub(crate) fn append_targets<'a>(
         &'a self,
         bounds: Rect,
@@ -262,6 +280,10 @@ impl HostedControlPlan<MasonryHostedState> {
 }
 
 impl TreePlan<MasonryHostedState> {
+    fn descriptor_count(&self) -> usize {
+        1 + usize::from(self.search_path.is_some()) + usize::from(self.toggle_path.is_some())
+    }
+
     fn append_targets<'a>(
         &'a self,
         bounds: Rect,
@@ -361,17 +383,29 @@ impl TreePlan<MasonryHostedState> {
         point: Option<Pt>,
         bounds: Rect,
     ) -> Option<TreeDrawn> {
-        match self.complete_view(engine, point, bounds) {
-            Ok(view) => Some(view),
-            Err(missing) => {
-                self.report_missing(missing.entry);
-                None
-            }
-        }
+        view_or_report(self.complete_view(engine, point, bounds), |entry| {
+            self.report_missing(entry);
+        })
     }
 }
 
 impl TablePlan<MasonryHostedState> {
+    fn descriptor_count(&self) -> usize {
+        let picture = self.picture.borrow();
+        picture
+            .columns()
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| column_resizable(picture.columns(), *index))
+            .count()
+            + picture
+                .columns()
+                .iter()
+                .filter(|column| column.column.write().is_some())
+                .count()
+            + 3
+    }
+
     fn append_targets<'a>(
         &'a self,
         bounds: Rect,
@@ -384,34 +418,20 @@ impl TablePlan<MasonryHostedState> {
             return;
         };
         let picture = self.picture();
-        let overflows = table_overflows(&view.columns, bounds.w, picture.metrics());
-        if overflows {
-            targets.push(Target::new(&self.horizontal_path, Hit::new(point, bounds)));
-        }
-        targets.push(Target::new(
-            &self.path,
-            Hit::new(point, table_body(bounds, picture.metrics())),
-        ));
-        let row = view.hovered.and_then(|index| {
-            table_visible_row_rect(
+        append_table_frame_targets(
+            self.frame_paths(),
+            TableFrameView {
                 bounds,
-                &view.columns,
-                picture.rows().len(),
-                index,
-                view.horizontal,
-                view.vertical,
-                picture.metrics(),
-            )
-        });
-        match (view.hovered, row) {
-            (Some(index), Some(row)) => {
-                targets.push(Target::item(&self.row_target, Hit::new(point, row), index));
-            }
-            _ => targets.push(Target::new(
-                &self.row_target,
-                Hit::new(point, empty_bounds(bounds)),
-            )),
-        }
+                columns: &view.columns,
+                horizontal: view.horizontal,
+                hovered: view.hovered,
+                metrics: picture.metrics(),
+                point,
+                row_count: picture.rows().len(),
+                vertical: view.vertical,
+            },
+            targets,
+        );
         self.append_action_targets(
             bounds,
             point,
@@ -546,13 +566,9 @@ impl TablePlan<MasonryHostedState> {
     }
 
     pub(crate) fn view(&self, engine: &Engine, point: Option<Pt>, bounds: Rect) -> Option<Drawn> {
-        match self.complete_view(engine, point, bounds) {
-            Ok(view) => Some(view),
-            Err(missing) => {
-                self.report_missing(missing.entry);
-                None
-            }
-        }
+        view_or_report(self.complete_view(engine, point, bounds), |entry| {
+            self.report_missing(entry);
+        })
     }
 }
 
@@ -660,6 +676,16 @@ fn report_missing(reported: &RefCell<Vec<String>>, path: &str, entry: &str, mess
     }
     reported.push(entry.to_owned());
     tracing::error!(control_path = path, engine_entry = entry, "{message}");
+}
+
+fn view_or_report<T>(result: Result<T, MissingEntry<'_>>, report: impl FnOnce(&str)) -> Option<T> {
+    match result {
+        Ok(view) => Some(view),
+        Err(missing) => {
+            report(missing.entry);
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -880,11 +906,119 @@ mod tests {
 
     use super::*;
     use crate::{
-        atoms::table::{ColumnLayout, TableRowData},
+        atoms::table::{ColumnLayout, TableRowData, table_body},
         builtin,
+        engine::{Descriptor, Presses},
         interact::{Input, PointerPhase, Scroll, mouse as mouse_input},
         module::{TableColumn, TableFrame},
     };
+
+    #[kithara::test]
+    fn hosted_plan_descriptors_carry_stable_paths_and_counts() {
+        let activation = HostedControlPlan::<MasonryHostedState>::Activation {
+            path: "module/deck".to_owned(),
+            presses: Presses::default(),
+        }
+        .descriptors();
+        assert_eq!(activation.len(), 1);
+        let Descriptor::Activation { path, .. } = &activation[0] else {
+            panic!("activation plan must emit an activation descriptor");
+        };
+        assert_eq!(path.as_str(), "module/deck");
+
+        let segmented = HostedControlPlan::<MasonryHostedState>::Segmented {
+            path: "mode".to_owned(),
+            item_count: 3,
+        }
+        .descriptors();
+        assert_eq!(segmented.len(), 1);
+        let Descriptor::Segmented { path, item_count } = &segmented[0] else {
+            panic!("segmented plan must emit a segmented descriptor");
+        };
+        assert_eq!(path.as_str(), "mode");
+        assert_eq!(*item_count, 3);
+    }
+
+    #[kithara::test]
+    fn table_plan_descriptors_list_scroll_item_and_resizable_dividers_in_column_order() {
+        let columns = vec![
+            ColumnLayout {
+                resizable: true,
+                column: TableColumn::new(
+                    "index",
+                    "#",
+                    crate::module::TableColumnStyle::Index,
+                    28.0,
+                    false,
+                ),
+                width: 28.0,
+            },
+            ColumnLayout {
+                resizable: true,
+                column: TableColumn::new(
+                    "name",
+                    "NAME",
+                    crate::module::TableColumnStyle::Primary,
+                    180.0,
+                    true,
+                ),
+                width: 180.0,
+            },
+            ColumnLayout {
+                resizable: false,
+                column: TableColumn::new(
+                    "fixed",
+                    "FIXED",
+                    crate::module::TableColumnStyle::Secondary,
+                    120.0,
+                    false,
+                ),
+                width: 120.0,
+            },
+        ];
+        let plan = TablePlan::<MasonryHostedState>::new(
+            "library/tracks",
+            TableFace::new(
+                Vec::new(),
+                columns.clone(),
+                builtin::skin(),
+                TableFrame::new(0.0, 0.0, true),
+            ),
+        );
+        assert_eq!(plan.horizontal_path, "library/tracks/scroll-x");
+        assert_eq!(plan.path, "library/tracks");
+        assert_eq!(plan.row_target, "library/tracks/rows");
+        assert_eq!(
+            plan.divider_path(&columns[0].column),
+            "library/tracks/width/index"
+        );
+        assert_eq!(
+            plan.divider_path(&columns[1].column),
+            "library/tracks/width/name"
+        );
+
+        let descriptors =
+            HostedControlPlan::<MasonryHostedState>::Table(Box::new(plan)).descriptors();
+        let paths: Vec<&str> = descriptors
+            .iter()
+            .map(|descriptor| match descriptor {
+                Descriptor::Scroll { path, .. } => path.as_str(),
+                Descriptor::Item { target, .. } => target.as_str(),
+                Descriptor::ColumnDivider { path, .. } => path.as_str(),
+                _ => panic!("unexpected table descriptor"),
+            })
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                "library/tracks/scroll-x",
+                "library/tracks",
+                "library/tracks/rows",
+                "library/tracks/width/index",
+                "library/tracks/width/name",
+            ]
+        );
+    }
 
     #[kithara::test]
     fn tree_targets_keep_search_and_rows_disjoint() {

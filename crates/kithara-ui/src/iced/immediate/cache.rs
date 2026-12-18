@@ -6,7 +6,12 @@ use iced::{
     widget::canvas::{Frame, Geometry, Group},
 };
 
-use crate::backends::finish;
+use crate::{
+    backends::finish,
+    draw::{DrawList, Rect},
+    iced::controls::{PaintState, Probe},
+    shaping::TextResources,
+};
 
 #[derive(Debug, Clone)]
 struct Prepared {
@@ -68,6 +73,101 @@ pub(crate) fn canvas() -> Cache {
         inner: ValueCache::with_group(group()),
     }
 }
+
+/// Bounds and paint state for one immediate-mode mark-and-replay pass.
+pub(crate) struct MarkReplay<'a, K>
+where
+    K: PartialEq,
+{
+    pub(crate) paint: &'a PaintState<K>,
+    pub(crate) renderer: &'a mut Renderer,
+    pub(crate) text_resources: &'a TextResources,
+    pub(crate) layout_bounds: Rectangle,
+    pub(crate) paint_bounds: Rectangle,
+}
+
+/// Guards empty layout boxes, marks from a local origin rect, then replays.
+pub(crate) fn mark_and_replay<K, Asked>(
+    args: &mut MarkReplay<'_, K>,
+    probe: impl FnOnce(Rect) -> Asked,
+    build: impl FnOnce(Rect) -> DrawList,
+) where
+    K: PartialEq,
+    Asked: Probe<Key = K>,
+{
+    if args.layout_bounds.width < 1.0 || args.layout_bounds.height < 1.0 {
+        return;
+    }
+    let local = Rect {
+        h: args.paint_bounds.height,
+        w: args.paint_bounds.width,
+        x: 0.0,
+        y: 0.0,
+    };
+    let paint_bounds = args.paint_bounds;
+    args.paint.mark(probe(local), || build(local));
+    args.paint.replay(
+        args.renderer,
+        paint_bounds,
+        |_| Rectangle::with_size(paint_bounds.size()),
+        args.text_resources,
+    );
+}
+
+macro_rules! forward_anchor_widget {
+    () => {
+        fn draw(
+            &self,
+            tree: &Tree,
+            renderer: &mut Renderer,
+            theme: &Theme,
+            style: &renderer::Style,
+            layout: Layout<'_>,
+            cursor: iced::mouse::Cursor,
+            viewport: &Rectangle,
+        ) {
+            self.anchor.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                layout,
+                cursor,
+                viewport,
+            );
+        }
+
+        fn layout(
+            &mut self,
+            tree: &mut Tree,
+            renderer: &Renderer,
+            limits: &iced::advanced::layout::Limits,
+        ) -> iced::advanced::layout::Node {
+            self.anchor
+                .as_widget_mut()
+                .layout(&mut tree.children[0], renderer, limits)
+        }
+
+        fn mouse_interaction(
+            &self,
+            tree: &Tree,
+            layout: Layout<'_>,
+            cursor: iced::mouse::Cursor,
+            viewport: &Rectangle,
+            renderer: &Renderer,
+        ) -> iced::mouse::Interaction {
+            self.anchor.as_widget().mouse_interaction(
+                &tree.children[0],
+                layout,
+                cursor,
+                viewport,
+                renderer,
+            )
+        }
+    };
+}
+
+pub(crate) use forward_anchor_widget;
 
 #[cfg(test)]
 mod tests {

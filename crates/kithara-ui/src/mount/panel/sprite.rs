@@ -28,7 +28,8 @@ pub(crate) mod host {
         atoms::picture::sprite::Sprite as Face,
         draw::Image,
         hosts::controls::{Draws, Reading},
-        render::{ReadValue, Sheet, Skin},
+        mount::panel::motion::seconds,
+        render::{Sheet, Skin},
     };
 
     impl Draws for Sprite {
@@ -44,14 +45,6 @@ pub(crate) mod host {
 
         fn painter(&self, _skin: &Skin) -> Face {
             Face
-        }
-    }
-
-    /// How far the sheet has run, as its endpoint says.
-    pub(crate) fn seconds(value: Option<&ReadValue<'_>>) -> f32 {
-        match value {
-            Some(ReadValue::Scalar(seconds)) => seconds.as_(),
-            _ => 0.0,
         }
     }
 

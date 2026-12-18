@@ -16,7 +16,7 @@ use crate::{
     backends::uploads::Uploads,
     draw::{
         Backend, Caps, DrawCmd, DrawList, FillRule, Geom, Image, LineCap, LineJoin, Paint, Path,
-        Pen, Rect, Rgba, Stops, Transform, Verb, replay,
+        Pen, Pt, Rect, Rgba, Stops, Transform, Verb, replay,
     },
     shaping::{GlyphFace, GlyphRun},
 };
@@ -149,15 +149,8 @@ impl Backend for VelloBackend<'_> {
                 "system-backed text inside a Vello clip may paint incorrectly"
             );
         }
-        self.scene.push_clip_layer(
-            Affine::IDENTITY,
-            &KurboRect::new(
-                f64::from(region.x),
-                f64::from(region.y),
-                f64::from(region.x + region.w),
-                f64::from(region.y + region.h),
-            ),
-        );
+        self.scene
+            .push_clip_layer(Affine::IDENTITY, &kurbo_rect(region));
         replay(list, self);
         self.scene.pop_layer();
     }
@@ -169,16 +162,7 @@ impl Backend for VelloBackend<'_> {
                 radius,
                 start,
                 end,
-            } => self.fill_shape(
-                &Arc::new(
-                    *center,
-                    Vec2::splat(f64::from(*radius)),
-                    f64::from(*start),
-                    f64::from(*end - *start),
-                    0.0,
-                ),
-                paint,
-            ),
+            } => self.fill_shape(&kurbo_arc(*center, *radius, *start, *end), paint),
             Geom::Circle { center, radius } => {
                 self.fill_shape(&Circle::new(*center, f64::from(*radius)), paint);
             }
@@ -190,25 +174,10 @@ impl Backend for VelloBackend<'_> {
                 };
                 self.fill_with(rule, &bez(outline), paint);
             }
-            Geom::Rect(rect) => self.fill_shape(
-                &KurboRect::new(
-                    f64::from(rect.x),
-                    f64::from(rect.y),
-                    f64::from(rect.x + rect.w),
-                    f64::from(rect.y + rect.h),
-                ),
-                paint,
-            ),
-            Geom::RoundedRect { rect, radius } => self.fill_shape(
-                &RoundedRect::new(
-                    f64::from(rect.x),
-                    f64::from(rect.y),
-                    f64::from(rect.x + rect.w),
-                    f64::from(rect.y + rect.h),
-                    f64::from(*radius),
-                ),
-                paint,
-            ),
+            Geom::Rect(rect) => self.fill_shape(&kurbo_rect(*rect), paint),
+            Geom::RoundedRect { rect, radius } => {
+                self.fill_shape(&kurbo_rounded(*rect, *radius), paint);
+            }
         }
     }
 
@@ -231,43 +200,16 @@ impl Backend for VelloBackend<'_> {
                 radius,
                 start,
                 end,
-            } => self.stroke_shape(
-                &Arc::new(
-                    *center,
-                    Vec2::splat(f64::from(*radius)),
-                    f64::from(*start),
-                    f64::from(*end - *start),
-                    0.0,
-                ),
-                color,
-                pen,
-            ),
+            } => self.stroke_shape(&kurbo_arc(*center, *radius, *start, *end), color, pen),
             Geom::Circle { center, radius } => {
                 self.stroke_shape(&Circle::new(*center, f64::from(*radius)), color, pen);
             }
             Geom::Line { from, to } => self.stroke_shape(&Line::new(*from, *to), color, pen),
             Geom::Path(outline) => self.stroke_shape(&bez(outline), color, pen),
-            Geom::Rect(rect) => self.stroke_shape(
-                &KurboRect::new(
-                    f64::from(rect.x),
-                    f64::from(rect.y),
-                    f64::from(rect.x + rect.w),
-                    f64::from(rect.y + rect.h),
-                ),
-                color,
-                pen,
-            ),
-            Geom::RoundedRect { rect, radius } => self.stroke_shape(
-                &RoundedRect::new(
-                    f64::from(rect.x),
-                    f64::from(rect.y),
-                    f64::from(rect.x + rect.w),
-                    f64::from(rect.y + rect.h),
-                    f64::from(*radius),
-                ),
-                color,
-                pen,
-            ),
+            Geom::Rect(rect) => self.stroke_shape(&kurbo_rect(*rect), color, pen),
+            Geom::RoundedRect { rect, radius } => {
+                self.stroke_shape(&kurbo_rounded(*rect, *radius), color, pen);
+            }
         }
     }
 
@@ -316,6 +258,35 @@ fn ramp(gradient: Gradient, stops: Stops) -> Brush {
                 .collect::<Vec<ColorStop>>()
                 .as_slice(),
         ),
+    )
+}
+
+fn kurbo_arc(center: Pt, radius: f32, start: f32, end: f32) -> Arc {
+    Arc::new(
+        center,
+        Vec2::splat(f64::from(radius)),
+        f64::from(start),
+        f64::from(end - start),
+        0.0,
+    )
+}
+
+fn kurbo_rect(rect: Rect) -> KurboRect {
+    KurboRect::new(
+        f64::from(rect.x),
+        f64::from(rect.y),
+        f64::from(rect.x + rect.w),
+        f64::from(rect.y + rect.h),
+    )
+}
+
+fn kurbo_rounded(rect: Rect, radius: f32) -> RoundedRect {
+    RoundedRect::new(
+        f64::from(rect.x),
+        f64::from(rect.y),
+        f64::from(rect.x + rect.w),
+        f64::from(rect.y + rect.h),
+        f64::from(radius),
     )
 }
 
