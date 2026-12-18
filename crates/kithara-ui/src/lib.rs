@@ -23,6 +23,7 @@ pub mod size;
 pub mod source;
 pub mod view;
 
+pub use consts::MODAL_MARGIN;
 pub use doc::{envelope, layout, module, package, param, skin, text};
 pub use kithara_ui_draw::geom;
 pub use kithara_ui_input as interact;

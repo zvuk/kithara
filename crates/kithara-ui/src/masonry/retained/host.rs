@@ -517,9 +517,10 @@ where
     ) {
         let path = self.ctx.ui.resolve(path).to_owned();
         let state = self.state.popover(&path, open, kind);
-        let dismiss = self.shared_control_action(path, ControlAction::Activate);
+        let dismiss = self.shared_control_action(path.clone(), ControlAction::Activate);
         let (content, declared, layers, registrations, boxes, native, window) =
             LayerParts::from(content);
+        self.state.tag_path(&path, content.id());
         let layer = layer(content, declared, Rc::clone(&state));
         let held = registrations
             .engines

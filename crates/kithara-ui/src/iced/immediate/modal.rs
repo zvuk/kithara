@@ -226,7 +226,7 @@ where
 
     fn layout(&mut self, renderer: &Renderer, bounds: Size) -> Node {
         let viewport = solve::Size::new(bounds.width, bounds.height);
-        let room = self.chrome.room(viewport);
+        let room = ModalChrome::room(viewport);
         let content = self.content.as_widget_mut().layout(
             self.tree,
             renderer,

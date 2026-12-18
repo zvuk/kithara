@@ -1997,6 +1997,28 @@ fn the_shipped_package_compiles_from_disk() {
 }
 
 #[kithara::test]
+fn settings_size_window_minimum_holds_the_modal_in_every_layout() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/ui");
+    let package =
+        test_fixture::package(Some(&root)).expect("the shipped package must load from disk");
+    let runtime = test_fixture::runtime();
+    let ui = AppUi::new(package, &UiConfig::default(), runtime.handle().clone())
+        .expect("the shipped package must compile from disk");
+    let min = ui.window_min();
+
+    assert!(
+        min.width >= 408.0,
+        "window min width must be at least 408 px, got {}",
+        min.width
+    );
+    assert!(
+        min.height >= 368.0,
+        "window min height must be at least 368 px, got {}",
+        min.height
+    );
+}
+
+#[kithara::test]
 fn the_source_additions_list_exactly_the_registered_sources() {
     let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/ui");
     for root in [None, Some(shipped.as_path())] {

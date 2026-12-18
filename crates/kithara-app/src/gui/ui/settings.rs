@@ -496,3 +496,138 @@ fn built_in_audio_section_shows_output_refresh_and_diagnostic() {
         });
     }
 }
+
+fn assert_inside(inner: Rect, outer: Rect) {
+    assert!(inner.x >= outer.x, "{inner:?} left of {outer:?}");
+    assert!(
+        inner.x + inner.w <= outer.x + outer.w,
+        "{inner:?} right of {outer:?}"
+    );
+    assert!(inner.y >= outer.y, "{inner:?} above {outer:?}");
+    assert!(
+        inner.y + inner.h <= outer.y + outer.h,
+        "{inner:?} below {outer:?}"
+    );
+}
+
+fn assert_fixed_heights(ui: &mut Ui<'_, Studio>, bar: &str, modal: Rect, nav_item: Rect) {
+    let row =
+        laid(ui, &format!("{bar}/settings/detail/alpha/row-face")).expect("the section row stands");
+    let config =
+        laid(ui, &format!("{bar}/settings/config-label")).expect("the footer label stands");
+    let done = laid(ui, &format!("{bar}/settings/done-label")).expect("the DONE button stands");
+
+    assert_eq!(row.y - modal.y, 32.0, "header keeps 32 px height");
+    assert_eq!(row.h, 36.0, "row keeps 36 px height");
+    assert_eq!(nav_item.h, 30.0, "nav item keeps 30 px height");
+    assert_eq!(config.h, 34.0, "footer keeps 34 px height");
+    assert_eq!(
+        (modal.y + modal.h) - config.y,
+        34.0,
+        "footer stands flush at the bottom of the modal"
+    );
+    assert_inside(done, modal);
+}
+
+#[kithara::test(native)]
+fn settings_size_fills_880_by_560_centred_in_a_large_window() {
+    let (plugins, _, _) = sections();
+    studio(plugins, (1600, 900), |ui| {
+        open(ui, "bar");
+        let modal = laid(ui, "bar/settings/window").expect("the modal stands");
+        assert_eq!(
+            modal,
+            Rect {
+                x: 360.0,
+                y: 170.0,
+                w: 880.0,
+                h: 560.0,
+            }
+        );
+        let nav = laid(ui, "bar/settings/nav/alpha/item").expect("the full nav list stands");
+        assert_eq!(nav.w, 198.0);
+        assert!(laid(ui, "bar/settings/nav-icon/alpha/item").is_none());
+        assert_fixed_heights(ui, "bar", modal, nav);
+    });
+}
+
+#[kithara::test(native)]
+fn settings_size_fits_short_window_with_margin_and_keeps_fixed_heights() {
+    let (plugins, _, _) = sections();
+    studio(plugins, (1000, 480), |ui| {
+        open(ui, "micro-bar");
+        let modal = laid(ui, "micro-bar/settings/window").expect("the modal stands");
+        assert_eq!(
+            modal,
+            Rect {
+                x: 60.0,
+                y: 24.0,
+                w: 880.0,
+                h: 432.0,
+            }
+        );
+        let nav = laid(ui, "micro-bar/settings/nav/alpha/item").expect("the full nav list stands");
+        assert_eq!(nav.w, 198.0);
+        assert_fixed_heights(ui, "micro-bar", modal, nav);
+    });
+}
+
+#[kithara::test(native)]
+fn settings_size_shows_icon_rail_under_640_and_resizes_in_one_frame() {
+    let (plugins, _, _) = sections();
+    studio(plugins, (1600, 900), |ui| {
+        open(ui, "bar");
+        let wide = laid(ui, "bar/settings/window").expect("the modal stands wide");
+        assert_eq!((wide.w, wide.h), (880.0, 560.0));
+        assert!(laid(ui, "bar/settings/nav/alpha/item").is_some());
+        assert!(laid(ui, "bar/settings/nav-icon/alpha/item").is_none());
+
+        ui.resize((600, 560), 1.0);
+        let narrow = laid(ui, "bar/settings/window").expect("the modal resizes in the same frame");
+        assert_eq!(
+            narrow,
+            Rect {
+                x: 24.0,
+                y: 24.0,
+                w: 552.0,
+                h: 512.0,
+            }
+        );
+        assert!(laid(ui, "bar/settings/nav/alpha/item").is_none());
+        let icon = laid(ui, "bar/settings/nav-icon/alpha/item").expect("the icon rail stands");
+        assert_eq!(icon.w, 40.0);
+        assert_fixed_heights(ui, "bar", narrow, icon);
+
+        press(ui, "bar/settings/nav-icon/beta/item");
+        assert!(laid(ui, "bar/settings/detail/alpha/row-face").is_none());
+        let beta_row =
+            laid(ui, "bar/settings/detail/beta/row-face").expect("beta row is reachable");
+        assert_eq!(beta_row.h, 36.0);
+    });
+}
+
+#[kithara::test(native)]
+fn settings_size_fits_micro_minimum_with_done_visible() {
+    let (plugins, _, _) = sections();
+    studio(plugins, (408, 368), |ui| {
+        open(ui, "micro-bar");
+        let modal = laid(ui, "micro-bar/settings/window").expect("the modal stands at minimum");
+        assert_eq!(
+            modal,
+            Rect {
+                x: 24.0,
+                y: 24.0,
+                w: 360.0,
+                h: 320.0,
+            }
+        );
+        assert!(laid(ui, "micro-bar/settings/nav/alpha/item").is_none());
+        let icon =
+            laid(ui, "micro-bar/settings/nav-icon/alpha/item").expect("the icon rail stands");
+        assert_eq!(icon.w, 40.0);
+        assert_fixed_heights(ui, "micro-bar", modal, icon);
+
+        press(ui, "micro-bar/settings/done-label");
+        assert!(standing(ui).is_empty(), "DONE closes the modal at minimum");
+    });
+}
