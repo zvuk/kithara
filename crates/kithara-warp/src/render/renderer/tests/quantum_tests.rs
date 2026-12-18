@@ -3,8 +3,13 @@ use std::num::NonZeroUsize;
 use kithara_test_utils::kithara;
 
 use super::*;
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "stretch-signalsmith", feature = "stretch-bungee")
+))]
+use crate::{Pitch, WarpControls};
 use crate::{
-    Pitch, Warp, WarpControls,
+    Warp,
     test_pools::{TestPools, pools},
 };
 
@@ -109,7 +114,10 @@ fn prepared_output_storage_follows_the_quantum_without_narrowing_rates(
     }
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "stretch-signalsmith", feature = "stretch-bungee")
+))]
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
@@ -133,7 +141,10 @@ fn keylocked_output_preparation_retains_native_priming_capacity(#[case] backend:
     }
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "stretch-signalsmith", feature = "stretch-bungee")
+))]
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]

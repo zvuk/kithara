@@ -12,5 +12,5 @@ mod transition;
 
 pub use core::WarpRenderer;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests;

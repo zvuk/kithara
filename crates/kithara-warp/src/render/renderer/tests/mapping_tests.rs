@@ -3,6 +3,7 @@ use std::num::{NonZeroU128, NonZeroUsize};
 use kithara_signal::{AudioChunkInfo, ExponentialApproach, FrameCount};
 use kithara_sync::SpeedCurve;
 use kithara_test_utils::kithara;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stretch-signalsmith"))]
 use num_traits::ToPrimitive;
 
 use super::*;
@@ -54,7 +55,7 @@ fn a_renderer_without_an_entered_plan_names_no_entry_source() {
         ),
         Err(crate::WarpRenderError::UnsupportedSourceGeometry)
     ));
-    #[cfg(feature = "stretch-signalsmith")]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stretch-signalsmith"))]
     for (pcm_rate, source_rate, first, origin, step, denominator, requested_ns, expected) in [
         (1_000, 1_000, 37, 151, 4, 4, 38_300_000, 0.55_f64),
         (1_000, 1_000, 36, 147, 4, 4, 37_300_000, 0.55),
@@ -295,6 +296,7 @@ fn an_approach_preserves_one_analytic_basis_between_quanta(#[case] composite: bo
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[kithara::test]
 fn varispeed_pcm_matches_scalar_geometry_across_spans() {
     let (mut renderer, mut meta) = renderer();

@@ -83,7 +83,7 @@ pub(crate) const F0: f64 = 440.0;
 ))]
 pub(crate) const N: usize = 1 << 14;
 
-#[cfg(all(test, feature = "render", not(target_arch = "wasm32")))]
+#[cfg(all(test, feature = "render"))]
 pub(crate) const SR: u32 = 44_100;
 
 #[cfg(feature = "render")]

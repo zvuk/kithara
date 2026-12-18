@@ -1,20 +1,28 @@
 mod discontinuity_tests;
-#[cfg(all(test, any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "stretch-signalsmith", feature = "stretch-bungee")
+))]
 mod latency_tests;
 mod mapping_tests;
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "stretch-signalsmith", feature = "stretch-bungee")
+))]
 mod native_curves;
-#[cfg(feature = "stretch-signalsmith")]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stretch-signalsmith"))]
 mod native_tests;
 mod quantum_tests;
+#[cfg(not(target_arch = "wasm32"))]
 mod residency_tests;
-#[cfg(feature = "stretch-signalsmith")]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stretch-signalsmith"))]
 mod source_gap_tests;
 
 use std::num::NonZeroU32;
 
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
 use kithara_stretch::StretchKind;
+#[cfg(not(target_arch = "wasm32"))]
 use kithara_test_macros as kithara;
 
 use super::*;
