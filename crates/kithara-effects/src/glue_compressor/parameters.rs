@@ -5,7 +5,7 @@ use kithara_derive::Ranged;
 #[ranged(min = 0.0, max = 1.0, default = 0.3333333333333333)]
 pub struct Amount(f64);
 
-/// Native parameter indices of a glue compressor. Tempo is processing context.
+/// Native parameter indices of a glue compressor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 #[repr(usize)]
