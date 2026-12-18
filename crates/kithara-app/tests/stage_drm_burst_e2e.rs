@@ -1,3 +1,5 @@
+#![cfg(feature = "zvuk")]
+
 use ::kithara::net::{Headers, HttpClient, NetOptions, RangeSpec};
 use futures::future::join_all;
 use kithara_app::{pools, secret};
