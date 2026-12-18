@@ -9,7 +9,7 @@ use kithara_platform::{
     time::{Duration, Instant, TimeoutError},
 };
 
-/// Wall-time allowance for real, Flash, coverage, RTSan, Android or Miri execution.
+/// Wall-time allowance for real, Flash, coverage, `RTSan`, Android or Miri execution.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum TestBudget {
