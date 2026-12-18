@@ -2040,12 +2040,22 @@ fn superseded_review_checks_are_cancelable_in_the_child_pipeline() {
         .expect("workflow rules");
     assert_eq!(
         rules[0]["if"].as_str(),
-        Some("$KITHARA_PIPELINE_KIND =~ /^(release|provision|nightly|weekly|monthly)$/")
+        Some(
+            "$KITHARA_PIPELINE_KIND =~ /^(release|provision|nightly|weekly|monthly)$/ && $KITHARA_SHARED_MACOS_TAG == \"kithara-macos-1\""
+        )
     );
     assert_eq!(
-        rules[0]["auto_cancel"]["on_new_commit"].as_str(),
-        Some("none")
+        rules[0]["variables"]["KITHARA_MACOS_TAG"].as_str(),
+        Some("kithara-macos-1"),
+        "the first matching cancellation rule must preserve scheduled runner placement"
     );
+    assert_eq!(
+        rules[1]["if"].as_str(),
+        Some("$KITHARA_PIPELINE_KIND =~ /^(release|provision|nightly|weekly|monthly)$/")
+    );
+    for rule in &rules[..2] {
+        assert_eq!(rule["auto_cancel"]["on_new_commit"].as_str(), Some("none"));
+    }
     let dispatch = yaml(root.join(".gitlab-ci.yml"));
     let schedule = dispatch["workflow"]["rules"]
         .as_sequence()

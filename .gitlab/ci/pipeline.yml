@@ -14,6 +14,11 @@ workflow:
   auto_cancel:
     on_new_commit: interruptible
   rules:
+    - if: $KITHARA_PIPELINE_KIND =~ /^(release|provision|nightly|weekly|monthly)$/ && $KITHARA_SHARED_MACOS_TAG == "kithara-macos-1"
+      auto_cancel:
+        on_new_commit: none
+      variables:
+        KITHARA_MACOS_TAG: kithara-macos-1
     - if: $KITHARA_PIPELINE_KIND =~ /^(release|provision|nightly|weekly|monthly)$/
       auto_cancel:
         on_new_commit: none
