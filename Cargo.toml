@@ -489,7 +489,8 @@ ebur128 = "0.1.11"
 fast-interleave = "0.1"
 fdk-aac-sys = "0.5.0"
 fearless_simd = "1.3"
-ffmpeg-next = "9.1.0"
+# Major version must match `ffmpeg@8` in `.config/ci-pins.toml`.
+ffmpeg-next = "8.1.0"
 fieldwork = "0.5"
 # 0.2.30 uses `fs_set_times`, which is unstable on the pinned Rust 1.100 toolchain.
 filetime = "=0.2.29"
