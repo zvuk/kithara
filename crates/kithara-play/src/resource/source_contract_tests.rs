@@ -31,7 +31,7 @@ use kithara_test_utils::{
 };
 
 use super::{ResolvedSource, ResourceSrc, resolve_source};
-use crate::{Resource, ResourceConfig};
+use crate::{Resource, ResourceConfig, SourceFailure, SourceFailureKind};
 
 const MASTER: &str = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nmedia.m3u8\n";
 const MEDIA: &str = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nsegment.ts\n#EXT-X-ENDLIST\n";
@@ -1337,4 +1337,130 @@ async fn a_cancelled_prefetch_abandons_its_stalled_probe() {
         "the stalled probe and playback's own"
     );
     drop(source);
+}
+
+#[kithara::test(native, tokio)]
+#[case::auth_expired(StatusCode::UNAUTHORIZED, None, SourceFailureKind::AuthExpired)]
+#[case::forbidden(StatusCode::FORBIDDEN, None, SourceFailureKind::Forbidden)]
+#[case::unavailable(StatusCode::NOT_FOUND, None, SourceFailureKind::Unavailable)]
+#[case::rate_limited(
+    StatusCode::TOO_MANY_REQUESTS,
+    Some("30"),
+    SourceFailureKind::RateLimited {
+        retry_after_secs: Some(30),
+    }
+)]
+async fn concurrent_probe_follower_preserves_typed_http_failure_classification(
+    #[case] status: StatusCode,
+    #[case] retry_after: Option<&'static str>,
+    #[case] expected: SourceFailureKind,
+) {
+    use kithara_platform::sync::Notify;
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(Notify::default());
+    let (entered, mut entry) = mpsc::unbounded_channel();
+    let captured = Arc::clone(&requests);
+    let gate = Arc::clone(&release);
+    let server = TestHttpServer::new(Router::new().fallback(move || {
+        let captured = Arc::clone(&captured);
+        let gate = Arc::clone(&gate);
+        let entered = entered.clone();
+        async move {
+            captured.fetch_add(1, Ordering::SeqCst);
+            entered.send(()).expect("GET observer");
+            gate.notified().await;
+            let mut builder = Response::builder().status(status);
+            if let Some(delay) = retry_after {
+                builder = builder.header("retry-after", delay);
+            }
+            builder
+                .body(Body::from("refused"))
+                .expect("refused response")
+        }
+    }))
+    .await;
+
+    let bus = EventBus::new(64);
+    let mut file_events = bus.subscribe::<FileEvent>();
+    let mut writer_input = config(server.url("/refused"));
+    writer_input.set_bus(bus.clone());
+    let mut follower_input =
+        ResourceConfig::<TestPools>::for_src(ResourceSrc::Url(server.url("/refused")))
+            .store(writer_input.store.clone())
+            .downloader(
+                writer_input
+                    .downloader
+                    .clone()
+                    .expect("test config downloader"),
+            )
+            .build();
+    follower_input.set_bus(bus);
+
+    let writer = resolve_source(&mut writer_input);
+    let follower = resolve_source(&mut follower_input);
+    kithara_platform::tokio::pin!(writer);
+    kithara_platform::tokio::pin!(follower);
+
+    kithara_platform::tokio::select! {
+        result = &mut writer => panic!("writer probe must remain gated: {}", result.is_ok()),
+        arrived = entry.recv() => arrived.expect("writer GET entered"),
+    }
+    assert!(
+        futures::poll!(&mut follower).is_pending(),
+        "follower must join the pending classification feed before server responds"
+    );
+    release.notify_one();
+
+    let (writer_result, follower_result) =
+        time::timeout(TEST_DEADLINE, future::join(writer, follower))
+            .await
+            .expect("both concurrent probes must settle");
+    let Err(writer_err) = writer_result else {
+        panic!("writer must observe refused fetch");
+    };
+    let Err(follower_err) = follower_result else {
+        panic!("follower must observe refused fetch");
+    };
+
+    assert_eq!(
+        SourceFailure::classify(&writer_err).kind,
+        expected,
+        "writer must classify typed HTTP failure: {writer_err}"
+    );
+    assert_eq!(
+        SourceFailure::classify(&follower_err).kind,
+        expected,
+        "follower must classify typed HTTP failure without string parsing: {follower_err}"
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        1,
+        "concurrent probes on the same URL must issue one shared GET"
+    );
+
+    let mut file_errors = Vec::new();
+    while let Ok(envelope) = file_events.try_recv() {
+        if let FileEvent::Error { error } = envelope.event {
+            file_errors.push(error);
+        }
+    }
+    assert_eq!(
+        file_errors.len(),
+        1,
+        "concurrent probes on the same URL must settle the shared file session once: {file_errors:?}"
+    );
+    let FileError::Io(failure) = &file_errors[0] else {
+        panic!(
+            "settled file error must be FileError::Io: {:?}",
+            file_errors[0]
+        );
+    };
+    assert!(
+        matches!(
+            failure.cause.as_deref(),
+            Some(NetError::Status { status: cause, .. }) if cause.get() == status.as_u16()
+        ),
+        "settled file error must carry the typed HTTP status cause: {failure:?}"
+    );
 }

@@ -444,7 +444,7 @@ async fn loading_candidates_and_a_distant_append_preserve_the_sounding_queue() {
                 .build(),
             )
             .await;
-        gate.wait_until_body_pending().await;
+        gate.wait_until_body_reached().await;
         for _ in 0..2 {
             assert!(matches!(
                 fixture.decks[0]
@@ -466,7 +466,10 @@ async fn loading_candidates_and_a_distant_append_preserve_the_sounding_queue() {
             fixture.host.position() > loading_frame,
             "loading acceptance must retain PCM rendered while the candidate is pending"
         );
-        assert!(gate.body_pending() > 0, "candidate source remains held");
+        assert!(
+            gate.body_reached() > 0 && !gate.body_released(),
+            "candidate source remains gated"
+        );
         gate.release_body();
         wait_for_loader_done(
             fixture.decks[0].control(),
@@ -760,7 +763,7 @@ async fn refused_timed_next_keeps_the_sounding_queue_unchanged() {
                 .build(),
             )
             .await;
-        gate.wait_until_body_pending().await;
+        gate.wait_until_body_reached().await;
         for (at, expected) in [
             (When::At(frame(START)), PlayError::NotReady),
             (When::At(frame(WARM - 1)), PlayError::Late),
@@ -785,7 +788,17 @@ async fn refused_timed_next_keeps_the_sounding_queue_unchanged() {
             );
         }
         fixture.host.render(128).await;
-        assert!(gate.body_pending() > 0);
+        assert!(
+            gate.body_reached() > 0 && !gate.body_released(),
+            "candidate source remains gated"
+        );
+        assert!(matches!(
+            fixture.decks[0]
+                .control()
+                .track(next)
+                .map(|entry| entry.status),
+            Some(TrackStatus::Pending | TrackStatus::Loading | TrackStatus::Slow)
+        ));
         gate.release_body();
         wait_for_loader_done(
             fixture.decks[0].control(),

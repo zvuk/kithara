@@ -315,19 +315,16 @@ pub fn wait_for_packet(receiver: &PcmReceiver) {
             receiver.position, receiver.frontier, receiver.spec,
         )
     };
-    let mut waited = None;
-    loop {
-        let since = ready.current();
-        let expired = __hang_detector.remaining().is_zero();
-        if receiver.forward.try_peek().is_some() || !receiver.forward.write_is_held() {
-            hang_reset!();
-            return;
-        }
-        if expired {
-            hang_tick!(context("expired_without_packet", waited));
-        }
-        receiver.wake.wake();
-        let edge_moved = ready.wait_timeout(since, __hang_detector.remaining());
-        waited = Some((since, edge_moved));
-    }
+    super::offline::wait_until_with_context(
+        receiver,
+        &mut __hang_detector,
+        || receiver.forward.try_peek().is_some(),
+        |watchdog, waited| {
+            watchdog.tick_with_from(
+                || context("expired_without_packet", waited),
+                file!(),
+                line!(),
+            );
+        },
+    );
 }
