@@ -1,7 +1,6 @@
 use std::io::Read;
 
 use kithara::{
-    assets::{AssetStore, StorageBackend},
     hls::{AbrMode, Hls, HlsConfig},
     platform::{CancelToken, time::Duration, tokio::task::spawn_blocking},
     stream::Stream,
@@ -25,11 +24,7 @@ async fn test_sync_reader_reads_all_bytes_from_hls(temp_dir: TestTempDir) {
     let url = hls.master_url();
     let cancel_token = CancelToken::never();
     let pools = pools();
-    let store = AssetStore::builder(pools.clone())
-        .backend(StorageBackend::Disk {
-            root: temp_dir.path().to_path_buf(),
-        })
-        .build();
+    let store = crate::stores::disk_store(pools.clone(), temp_dir.path());
 
     let config = HlsConfig::for_url(url.clone())
         .downloader(create_test_downloader())

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    binding::{BindingSide, binding_parts, check_binding},
+    binding::{BindingSide, check_binding, validate_read_endpoint},
     slots::{column_writes, primary, read_slots, write_slots},
 };
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
     expand::ControlSite,
     ids::{EndpointId, SourceUri},
     module::{BindingRef, ControlNode, TableColumn},
-    registry::{EndpointCategory, EndpointRegistry, ValueKind},
+    registry::{EndpointRegistry, ValueKind},
 };
 
 pub(crate) fn check_controls(
@@ -119,25 +119,7 @@ pub(crate) fn shader_uniform_kind(
     origin: &SourceUri,
     endpoints: &dyn EndpointRegistry,
 ) -> Result<ValueKind, UiDocError> {
-    let Some((category, id, with)) = binding_parts(binding) else {
-        return Err(UiDocError::BindingDirection {
-            origin: origin.clone(),
-            id: view_id(binding).to_owned(),
-            path: path.to_owned(),
-            detail: "view state is not allowed on this side".to_owned(),
-        });
-    };
-    if !matches!(
-        category,
-        EndpointCategory::Parameter | EndpointCategory::Telemetry | EndpointCategory::Model
-    ) {
-        return Err(UiDocError::BindingDirection {
-            origin: origin.clone(),
-            id: id.0.clone(),
-            path: path.to_owned(),
-            detail: format!("{category} endpoint is not allowed on this side"),
-        });
-    }
+    let (category, id, with) = validate_read_endpoint(binding, path, origin)?;
     let Some(endpoint) = endpoints.endpoint(category, id) else {
         return Err(UiDocError::UnknownEndpoint {
             origin: origin.clone(),
@@ -191,25 +173,7 @@ pub(super) fn check_table(
     let Some(binding) = columns_state else {
         return Ok(());
     };
-    let Some((category, id, with)) = binding_parts(binding) else {
-        return Err(UiDocError::BindingDirection {
-            origin: origin.clone(),
-            id: view_id(binding).to_owned(),
-            path: path.to_owned(),
-            detail: "view state is not allowed on this side".to_owned(),
-        });
-    };
-    if !matches!(
-        category,
-        EndpointCategory::Parameter | EndpointCategory::Telemetry | EndpointCategory::Model
-    ) {
-        return Err(UiDocError::BindingDirection {
-            origin: origin.clone(),
-            id: id.0.clone(),
-            path: path.to_owned(),
-            detail: format!("{category} endpoint is not allowed on this side"),
-        });
-    }
+    let (category, id, with) = validate_read_endpoint(binding, path, origin)?;
     for column in columns {
         let derived = EndpointId(format!("{}.{}", id.0, column.id()));
         let Some(endpoint) = endpoints.endpoint(category, &derived) else {
@@ -257,13 +221,4 @@ pub(super) fn check_scopes(
         }
     }
     Ok(())
-}
-
-/// The name a view binding carries, for the errors raised where one is not
-/// allowed at all.
-fn view_id(binding: &BindingRef) -> &str {
-    match binding {
-        BindingRef::View { id, .. } => &id.0,
-        _ => "",
-    }
 }

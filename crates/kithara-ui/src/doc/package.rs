@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::ron_io;
 use crate::{
     envelope::{self, DocKind},
     error::UiDocError,
@@ -167,18 +166,5 @@ pub fn load_package(
 /// # Errors
 /// Returns [`UiDocError`] when the RON, schema, or version is invalid.
 pub fn parse_package(text: &str, origin: &SourceUri) -> Result<PackageDoc, UiDocError> {
-    let envelope = envelope::probe(text, origin)?;
-    if envelope.kind != DocKind::Package {
-        return Err(UiDocError::WrongDocKind {
-            origin: origin.clone(),
-            expected: DocKind::Package.name(),
-            found: envelope.kind.name(),
-        });
-    }
-    ron_io::options()
-        .from_str(text)
-        .map_err(|source| UiDocError::Syntax {
-            origin: origin.clone(),
-            source: Box::new(source),
-        })
+    envelope::parse_doc(text, origin, DocKind::Package)
 }

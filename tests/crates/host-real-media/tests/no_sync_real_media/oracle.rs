@@ -1,5 +1,5 @@
 use cochlea_features::{Audio, analyze_loudness};
-use kithara_integration_tests::cochlea::CochleaReport;
+use kithara_integration_tests::cochlea::{CochleaReport, estimate_deck_gains};
 use serde::Serialize;
 
 use super::{
@@ -196,7 +196,9 @@ pub(super) fn assess_matched_mix(
         .sum::<f64>()
         .sqrt();
     let residual_ratio = residual_norm / reference_norm;
-    let deck_gain_estimates = estimate_deck_gains(candidate, &contributions).unwrap_or_default();
+    // Absolute EPSILON only: relative_floor 0 → max(EPSILON, max_diag * 0).
+    let deck_gain_estimates =
+        estimate_deck_gains(candidate, &contributions, 0.0).unwrap_or_default();
     let candidate_rms = rms(candidate);
     let reference_rms = rms(&reference);
     let rms_delta_db = (candidate_rms > 0.0 && reference_rms > 0.0)
@@ -317,64 +319,6 @@ fn l2_norm_scaled(samples: &[f32], scale: f32) -> f64 {
         .map(|sample| f64::from(*sample * scale).powi(2))
         .sum::<f64>()
         .sqrt()
-}
-
-fn estimate_deck_gains(candidate: &[f32], contributions: &[Vec<f32>]) -> Option<Vec<f64>> {
-    let count = contributions.len();
-    if count == 0
-        || contributions
-            .iter()
-            .any(|values| values.len() != candidate.len())
-    {
-        return None;
-    }
-
-    let mut system = vec![vec![0.0; count + 1]; count];
-    for row in 0..count {
-        for column in 0..count {
-            system[row][column] = contributions[row]
-                .iter()
-                .zip(&contributions[column])
-                .map(|(left, right)| f64::from(*left) * f64::from(*right))
-                .sum();
-        }
-        system[row][count] = contributions[row]
-            .iter()
-            .zip(candidate)
-            .map(|(reference, actual)| f64::from(*reference) * f64::from(*actual))
-            .sum();
-    }
-
-    for pivot in 0..count {
-        let resolved = (pivot..count).max_by(|left, right| {
-            system[*left][pivot]
-                .abs()
-                .total_cmp(&system[*right][pivot].abs())
-        })?;
-        if system[resolved][pivot].abs() <= f64::EPSILON {
-            return None;
-        }
-        system.swap(pivot, resolved);
-        let divisor = system[pivot][pivot];
-        for value in &mut system[pivot][pivot..=count] {
-            *value /= divisor;
-        }
-        let pivot_row = system[pivot].clone();
-        for (row, values) in system.iter_mut().enumerate() {
-            if row == pivot {
-                continue;
-            }
-            let factor = values[pivot];
-            for (value, pivot_value) in values[pivot..=count]
-                .iter_mut()
-                .zip(&pivot_row[pivot..=count])
-            {
-                *value -= factor * pivot_value;
-            }
-        }
-    }
-
-    Some(system.into_iter().map(|row| row[count]).collect())
 }
 
 fn dbfs(amplitude: f64) -> Option<f64> {

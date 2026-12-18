@@ -1,6 +1,5 @@
 use std::{
-    fs::OpenOptions,
-    io::{Cursor, Write},
+    io::Cursor,
     num::{NonZeroU32, NonZeroUsize},
     thread,
 };
@@ -23,7 +22,10 @@ use kithara::{
     signal::AudioChunk,
     storage::{MmapOptions, MmapResource, OpenMode, Resource, ResourceRead},
 };
-use kithara_integration_tests::bufpool_ext::{Pools, TestPools, pools};
+use kithara_integration_tests::{
+    benchmark::observe_allocator_identity,
+    bufpool_ext::{Pools, TestPools, pools},
+};
 use kithara_test_fixtures::integration_fixtures::{
     audio_wav_44100, perf_interleaved, perf_planar, perf_wav,
 };
@@ -47,108 +49,98 @@ impl Work {
     }
 }
 
-fn observe_allocator_identity(identity: &str) {
-    let Some(path) = std::env::var_os("KITHARA_BENCH_OBSERVATIONS") else {
-        return;
-    };
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .expect("open benchmark observations");
-    serde_json::to_writer(
-        &mut file,
-        &serde_json::json!({
-            "identity": identity,
-            "observation": {
-                "timing": {
-                    "policy": ALLOCATOR_POLICY,
-                    "inner_backend": ALLOCATOR_POLICY,
-                }
-            }
-        }),
-    )
-    .expect("write benchmark observation");
-    file.write_all(b"\n").expect("terminate observation");
-}
-
 fn observe_decoder(work: Work) {
-    observe_allocator_identity(&format!(
-        "{SESSION_DECODER}/{}",
-        [
-            "decoder_wav",
-            "decoder_probe",
-            "decoder_f32_conversion",
-            "decoder_throughput"
-        ][work.case]
-    ));
+    observe_allocator_identity(
+        &format!(
+            "{SESSION_DECODER}/{}",
+            [
+                "decoder_wav",
+                "decoder_probe",
+                "decoder_f32_conversion",
+                "decoder_throughput"
+            ][work.case]
+        ),
+        ALLOCATOR_POLICY,
+    );
     drop(work);
 }
 
 fn observe_abr(work: Work) {
-    observe_allocator_identity(&format!(
-        "{SESSION_ABR}/{}",
-        [
-            "abr_creation",
-            "abr_decision",
-            "abr_pure_decision",
-            "abr_estimator_loop"
-        ][work.case]
-    ));
+    observe_allocator_identity(
+        &format!(
+            "{SESSION_ABR}/{}",
+            [
+                "abr_creation",
+                "abr_decision",
+                "abr_pure_decision",
+                "abr_estimator_loop"
+            ][work.case]
+        ),
+        ALLOCATOR_POLICY,
+    );
     drop(work);
 }
 
 fn observe_pool(work: Work) {
-    observe_allocator_identity(&format!(
-        "{SESSION_POOL}/{}",
-        [
-            "pool_single_thread",
-            "pool_multi_thread",
-            "pool_allocation_rate",
-            "pool_scalability_1",
-            "pool_scalability_2",
-            "pool_scalability_4",
-            "pool_scalability_8",
-            "pool_scalability_16"
-        ][work.case]
-    ));
+    observe_allocator_identity(
+        &format!(
+            "{SESSION_POOL}/{}",
+            [
+                "pool_single_thread",
+                "pool_multi_thread",
+                "pool_allocation_rate",
+                "pool_scalability_1",
+                "pool_scalability_2",
+                "pool_scalability_4",
+                "pool_scalability_8",
+                "pool_scalability_16"
+            ][work.case]
+        ),
+        ALLOCATOR_POLICY,
+    );
     drop(work);
 }
 
 fn observe_resampler(work: Work) {
-    observe_allocator_identity(&format!(
-        "{SESSION_RESAMPLER}/{}",
-        [
-            "resampler_quality_fast",
-            "resampler_quality_normal",
-            "resampler_quality_good",
-            "resampler_quality_high",
-            "resampler_passthrough",
-            "resampler_breakdown_512",
-            "resampler_breakdown_1024",
-            "resampler_breakdown_4096",
-            "resampler_deinterleave",
-            "resampler_breakdown_2048"
-        ][work.case]
-    ));
+    observe_allocator_identity(
+        &format!(
+            "{SESSION_RESAMPLER}/{}",
+            [
+                "resampler_quality_fast",
+                "resampler_quality_normal",
+                "resampler_quality_good",
+                "resampler_quality_high",
+                "resampler_passthrough",
+                "resampler_breakdown_512",
+                "resampler_breakdown_1024",
+                "resampler_breakdown_4096",
+                "resampler_deinterleave",
+                "resampler_breakdown_2048"
+            ][work.case]
+        ),
+        ALLOCATOR_POLICY,
+    );
     drop(work);
 }
 
 fn observe_storage(work: Work) {
-    observe_allocator_identity(&format!(
-        "{SESSION_STORAGE}/{}",
-        [
-            "storage_sequential_4096",
-            "storage_sequential_16384",
-            "storage_sequential_65536",
-            "storage_sequential_262144",
-            "storage_write_4096",
-            "storage_write_16384",
-            "storage_write_65536",
-            "storage_random_read",
-            "storage_wait_range"
-        ][work.case]
-    ));
+    observe_allocator_identity(
+        &format!(
+            "{SESSION_STORAGE}/{}",
+            [
+                "storage_sequential_4096",
+                "storage_sequential_16384",
+                "storage_sequential_65536",
+                "storage_sequential_262144",
+                "storage_write_4096",
+                "storage_write_16384",
+                "storage_write_65536",
+                "storage_random_read",
+                "storage_wait_range"
+            ][work.case]
+        ),
+        ALLOCATOR_POLICY,
+    );
     drop(work);
 }
 

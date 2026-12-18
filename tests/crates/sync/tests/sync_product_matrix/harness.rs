@@ -71,12 +71,6 @@ enum CaptureMode {
     Paced,
 }
 
-fn capture_length(case: SyncCase) -> usize {
-    (f64::from(case.sample_rate) * 60.0 / case.ride.final_bpm() * 6.0)
-        .round()
-        .as_()
-}
-
 fn capture_packet_remaining(slot: &SlotSnapshot) -> u64 {
     assert_eq!(slot.state, kithara_render::bridge::SlotState::Playing);
     let mark = slot.mark.expect("capture has a consumed lane mark");
@@ -796,7 +790,8 @@ impl ProductHarness {
         let master = host
             .attach_tap(
                 Tap::Master,
-                capture_length(case).max(case.sample_rate as usize * MASTER_TAP_SECONDS)
+                case.six_beat_frames()
+                    .max(case.sample_rate as usize * MASTER_TAP_SECONDS)
                     * usize::from(CHANNELS),
             )
             .await
@@ -939,7 +934,7 @@ impl ProductHarness {
     }
 
     pub(super) async fn capture(&mut self, case: SyncCase) -> Vec<f32> {
-        let capture_frames = capture_length(case);
+        let capture_frames = case.six_beat_frames();
         self.wait_playing(case, "capture_ready", CaptureWindow::Frames(capture_frames))
             .await;
         self.capture_blocks(case, capture_frames, capture_frames, CaptureMode::Playing)

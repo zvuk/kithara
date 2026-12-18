@@ -111,10 +111,55 @@ impl App for Bars {
     }
 }
 
-fn compiled() -> CompiledUi {
+fn centre(rect: Rect) -> Pt {
+    Pt {
+        x: rect.x + rect.w / 2.0,
+        y: rect.y + rect.h / 2.0,
+    }
+}
+
+fn click_at(ui: &mut Ui<'_, Bars>, at: Pt) {
+    for phase in [PointerPhase::Move, PointerPhase::Down, PointerPhase::Up] {
+        ui.input(Input::Pointer(PointerInput::new(
+            MOUSE,
+            None,
+            phase,
+            Some(at),
+            1,
+        )));
+    }
+}
+
+fn mount_bars<'a>(
+    endpoints: &'a Endpoints,
+    resolver: &'a MemResolver,
+    size: (u32, u32),
+) -> Ui<'a, Bars> {
+    Ui::new(
+        Bars::default(),
+        Config::builder()
+            .endpoints(endpoints)
+            .resolver(resolver)
+            .text(builtin::text_doc())
+            .build(),
+        size,
+        1.0,
+    )
+    .unwrap_or_else(|error| panic!("the bar fixture must mount: {error}"))
+}
+
+fn visible_rows(ui: &Ui<'_, Bars>, bar: &str) -> Vec<Rect> {
+    consts::ROWS
+        .iter()
+        .filter_map(|row| ui.rect_of(&format!("{bar}/{row}")))
+        .filter(|rect| rect.w > 0.0 && rect.h > 0.0)
+        .collect()
+}
+
+fn compile_bars(resolver: &MemResolver) -> CompiledUi {
     compile(
         "bars.klayout.ron",
-        &documents(),
+        resolver,
         &Endpoints::default(),
         builtin::skin_doc(),
         builtin::text_doc(),
@@ -122,6 +167,10 @@ fn compiled() -> CompiledUi {
         &view::EMPTY,
     )
     .unwrap_or_else(|error| panic!("the bar fixture must compile: {error}"))
+}
+
+fn compiled() -> CompiledUi {
+    compile_bars(&documents())
 }
 
 /// Every menu the retained host has standing, each one holding the boxes its
@@ -133,33 +182,11 @@ fn compiled() -> CompiledUi {
 fn retained_menus(standing: &str, width: u32, height: u32) -> Vec<Vec<Rect>> {
     let endpoints = Endpoints::default();
     let resolver = documents();
-    let mut ui = Ui::new(
-        Bars::default(),
-        Config::builder()
-            .endpoints(&endpoints)
-            .resolver(&resolver)
-            .text(builtin::text_doc())
-            .build(),
-        (width, height),
-        1.0,
-    )
-    .unwrap_or_else(|error| panic!("the bar fixture must mount: {error}"));
+    let mut ui = mount_bars(&endpoints, &resolver, (width, height));
     let anchor = ui
         .rect_of(&format!("{standing}/anchor"))
         .expect("the bar the room reached must be laid out");
-    let at = Pt {
-        x: anchor.x + anchor.w / 2.0,
-        y: anchor.y + anchor.h / 2.0,
-    };
-    for phase in [PointerPhase::Move, PointerPhase::Down, PointerPhase::Up] {
-        ui.input(Input::Pointer(PointerInput::new(
-            MOUSE,
-            None,
-            phase,
-            Some(at),
-            1,
-        )));
-    }
+    click_at(&mut ui, centre(anchor));
     assert!(
         ui.app().open,
         "the press on the burger that stands must open the menu"
@@ -168,13 +195,7 @@ fn retained_menus(standing: &str, width: u32, height: u32) -> Vec<Vec<Rect>> {
         .unwrap_or_else(|error| panic!("the retained host must draw the open menu: {error}"));
     consts::BARS
         .iter()
-        .map(|bar| {
-            consts::ROWS
-                .iter()
-                .filter_map(|row| ui.rect_of(&format!("{bar}/{row}")))
-                .filter(|rect| rect.w > 0.0 && rect.h > 0.0)
-                .collect::<Vec<Rect>>()
-        })
+        .map(|bar| visible_rows(&ui, bar))
         .filter(|menu| !menu.is_empty())
         .collect()
 }

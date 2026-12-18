@@ -8,10 +8,11 @@ use crate::{
         icon::mark::Marked,
         table::{
             BadgeLetter, ColumnLayout, Table, TableCell, TableMetrics, TableRow, TableRowData,
-            column_cells, layout::intersect, table_body, table_content_height, table_content_width,
-            table_dividers, table_overflows, table_row_at, table_row_pitch, table_row_rect,
+            column_cells, table_body, table_content_height, table_content_width, table_dividers,
+            table_overflows, table_row_at, table_row_pitch, table_row_rect,
             table_vertical_scrollbar_rect, table_visible_row_rect,
         },
+        visible_rows,
     },
     draw::{DrawList, DrawListBuilder, Pt, Rect, Transform},
     hosts::drag::Carried,
@@ -96,7 +97,7 @@ impl TableFace {
                 .filter(|(_, (layout, _))| layout.column.write().is_some())
                 .filter_map(move |(column, (_, cell))| {
                     let action = self.rows()[index].cell(column)?.action()?;
-                    Some((index, column, intersect(cell, visible)?, action))
+                    Some((index, column, cell.intersect(visible)?, action))
                 })
         })
     }
@@ -587,26 +588,6 @@ const fn aligned(style: TableColumnStyle) -> TextAlign {
         | TableColumnStyle::Meter
         | TableColumnStyle::Transition => TextAlign::Left,
     }
-}
-
-fn visible_rows(
-    row_count: usize,
-    pitch: f32,
-    viewport: f32,
-    offset: f32,
-) -> std::ops::Range<usize> {
-    if pitch <= 0.0 || viewport <= 0.0 {
-        return 0..0;
-    }
-    let start = (offset.max(0.0) / pitch)
-        .floor()
-        .to_usize()
-        .map_or(row_count, |index| index.min(row_count));
-    let end = ((offset.max(0.0) + viewport) / pitch)
-        .ceil()
-        .to_usize()
-        .map_or(row_count, |index| index.min(row_count));
-    start..end.max(start)
 }
 
 fn paint_text(

@@ -268,6 +268,13 @@ impl SyncCase {
         }
     }
 
+    /// Frames spanning six beats at this case's sample rate and final tempo.
+    pub(super) fn six_beat_frames(self) -> usize {
+        (f64::from(self.sample_rate) * 60.0 / self.ride.final_bpm() * 6.0)
+            .round()
+            .as_()
+    }
+
     delegate::delegate! {
         to self.ride {
             pub(super) const fn start_bpm(self) -> f64;

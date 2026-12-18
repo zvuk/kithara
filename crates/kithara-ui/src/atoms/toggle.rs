@@ -2,7 +2,7 @@ use crate::{
     atoms::design::quad::border,
     draw::{DrawListBuilder, Rect, Rgba},
     render::Skin,
-    skin::FrameSkin,
+    skin::{FaceSkin, FrameSkin},
 };
 
 /// A switch with two states and nothing else: the toggle and the checkbox are
@@ -41,18 +41,8 @@ impl Binary {
     pub(crate) fn checkbox(skin: &Skin) -> Self {
         let metrics = skin.checkbox;
         Self {
-            active: Face {
-                border: skin.rgba(metrics.active_frame.border),
-                fill: metrics.active.fill.map(|role| skin.rgba(role)),
-                frame: metrics.active_frame,
-                thumb: skin.rgba(metrics.active.content),
-            },
-            idle: Face {
-                border: skin.rgba(metrics.inactive_frame.border),
-                fill: metrics.idle.fill.map(|role| skin.rgba(role)),
-                frame: metrics.inactive_frame,
-                thumb: skin.rgba(metrics.idle.content),
-            },
+            active: face(skin, metrics.active_frame, metrics.active),
+            idle: face(skin, metrics.inactive_frame, metrics.idle),
             thumb: None,
         }
     }
@@ -86,24 +76,23 @@ impl Binary {
     pub(crate) fn toggle(skin: &Skin) -> Self {
         let metrics = skin.toggle;
         Self {
-            active: Face {
-                border: skin.rgba(metrics.active_frame.border),
-                fill: metrics.active.fill.map(|role| skin.rgba(role)),
-                frame: metrics.active_frame,
-                thumb: skin.rgba(metrics.active.content),
-            },
-            idle: Face {
-                border: skin.rgba(metrics.inactive_frame.border),
-                fill: metrics.idle.fill.map(|role| skin.rgba(role)),
-                frame: metrics.inactive_frame,
-                thumb: skin.rgba(metrics.idle.content),
-            },
+            active: face(skin, metrics.active_frame, metrics.active),
+            idle: face(skin, metrics.inactive_frame, metrics.idle),
             thumb: Some(Thumb {
                 inset: metrics.thumb_inset,
                 radius: metrics.thumb_radius,
                 size: metrics.thumb_size,
             }),
         }
+    }
+}
+
+fn face(skin: &Skin, frame: FrameSkin, look: FaceSkin) -> Face {
+    Face {
+        frame,
+        fill: look.fill.map(|role| skin.rgba(role)),
+        border: skin.rgba(frame.border),
+        thumb: skin.rgba(look.content),
     }
 }
 

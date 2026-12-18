@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::ron_io;
 use crate::{
     envelope::{self, DocKind},
     error::UiDocError,
@@ -235,18 +234,5 @@ const fn default_frame_side() -> bool {
 /// # Errors
 /// Returns [`UiDocError`] when the envelope or layout body is invalid.
 pub fn parse_layout(text: &str, origin: &SourceUri) -> Result<LayoutDoc, UiDocError> {
-    let envelope = envelope::probe(text, origin)?;
-    if envelope.kind != DocKind::Layout {
-        return Err(UiDocError::WrongDocKind {
-            origin: origin.clone(),
-            expected: DocKind::Layout.name(),
-            found: envelope.kind.name(),
-        });
-    }
-    ron_io::options()
-        .from_str(text)
-        .map_err(|source| UiDocError::Syntax {
-            origin: origin.clone(),
-            source: Box::new(source),
-        })
+    envelope::parse_doc(text, origin, DocKind::Layout)
 }

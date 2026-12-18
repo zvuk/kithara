@@ -14,8 +14,8 @@ use kithara_integration_tests::{
     hls_fixture::create_test_downloader,
     mock::LaneAudio,
     reads::{ReadLimit, read_for_concurrency_check},
+    served_short_mp3,
 };
-use kithara_test_fixtures::SignalAsset;
 use kithara_test_utils::TestTempDir;
 use tracing::info;
 use url::Url;
@@ -103,14 +103,7 @@ async fn run_concurrent_file(n: usize, source: (TestServerHelper, Url)) {
 #[case::n8(8)]
 async fn concurrent_file_instances(
     #[case] instances: usize,
-    #[future(awt)] file_source: (TestServerHelper, Url),
+    #[future(awt)] served_short_mp3: (TestServerHelper, Url),
 ) {
-    run_concurrent_file(instances, file_source).await;
-}
-
-#[kithara::fixture]
-async fn file_source() -> (TestServerHelper, Url) {
-    let server = TestServerHelper::new().await;
-    let url = server.signal(SignalAsset::MP3_SINE880_30S);
-    (server, url)
+    run_concurrent_file(instances, served_short_mp3).await;
 }

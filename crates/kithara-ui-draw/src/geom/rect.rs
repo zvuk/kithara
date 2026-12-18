@@ -24,6 +24,22 @@ impl Rect {
             && point.y < self.y + self.h
     }
 
+    /// The overlapping region of two rectangles, or nothing when they only
+    /// touch an edge, are disjoint, or either has a non-positive extent.
+    #[must_use]
+    pub fn intersect(self, other: Self) -> Option<Self> {
+        let x = self.x.max(other.x);
+        let y = self.y.max(other.y);
+        let right = (self.x + self.w).min(other.x + other.w);
+        let bottom = (self.y + self.h).min(other.y + other.h);
+        (right > x && bottom > y).then_some(Self {
+            h: bottom - y,
+            w: right - x,
+            x,
+            y,
+        })
+    }
+
     #[must_use]
     pub fn uniform_horizontal_index(self, point: Pt, count: usize) -> Option<usize> {
         let last = count.checked_sub(1)?;
@@ -33,5 +49,106 @@ impl Rect {
             .floor()
             .to_usize()
             .map(|index| index.min(last))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::Rect;
+
+    #[kithara::test]
+    fn overlapping_rects_yield_their_intersection() {
+        let left = Rect {
+            h: 10.0,
+            w: 10.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        let right = Rect {
+            h: 10.0,
+            w: 10.0,
+            x: 5.0,
+            y: 5.0,
+        };
+
+        assert_eq!(
+            left.intersect(right),
+            Some(Rect {
+                h: 5.0,
+                w: 5.0,
+                x: 5.0,
+                y: 5.0,
+            })
+        );
+    }
+
+    #[kithara::test]
+    fn touching_edges_are_empty() {
+        let left = Rect {
+            h: 4.0,
+            w: 4.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        let right = Rect {
+            h: 4.0,
+            w: 4.0,
+            x: 4.0,
+            y: 0.0,
+        };
+
+        assert_eq!(left.intersect(right), None);
+    }
+
+    #[kithara::test]
+    fn disjoint_rects_are_empty() {
+        let left = Rect {
+            h: 2.0,
+            w: 2.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        let right = Rect {
+            h: 2.0,
+            w: 2.0,
+            x: 5.0,
+            y: 5.0,
+        };
+
+        assert_eq!(left.intersect(right), None);
+    }
+
+    #[kithara::test]
+    fn empty_or_inverted_extents_are_empty() {
+        let area = Rect {
+            h: 8.0,
+            w: 8.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        let zero_width = Rect {
+            h: 8.0,
+            w: 0.0,
+            x: 2.0,
+            y: 2.0,
+        };
+        let zero_height = Rect {
+            h: 0.0,
+            w: 8.0,
+            x: 2.0,
+            y: 2.0,
+        };
+        let inverted = Rect {
+            h: -4.0,
+            w: -4.0,
+            x: 4.0,
+            y: 4.0,
+        };
+
+        assert_eq!(area.intersect(zero_width), None);
+        assert_eq!(area.intersect(zero_height), None);
+        assert_eq!(area.intersect(inverted), None);
     }
 }
