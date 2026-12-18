@@ -18,6 +18,12 @@
                 pad_y: 8.0,
                 size: (w: Fill, h: Fill),
                 children: [
+                    Knob(
+                        id: "gain",
+                        label: Some("GAIN"),
+                        read: Parameter(id: "mixer.gain", with: { "deck": "$deck" }),
+                        write: Parameter(id: "mixer.gain", with: { "deck": "$deck" }),
+                    ),
                     Slot(id: "space", size: (w: Fill, h: Fill)),
                     DeckTag(
                         id: "channel",
@@ -129,7 +135,7 @@
                                 size: (w: Fixed(38.0), h: Fill),
                                 ticks: true,
                                 read: Telemetry(id: "mixer.volume", with: { "deck": "$deck" }),
-                                write: Parameter(id: "mixer.trim", with: { "deck": "$deck" }),
+                                write: Parameter(id: "mixer.fader", with: { "deck": "$deck" }),
                             ),
                         ],
                     ),

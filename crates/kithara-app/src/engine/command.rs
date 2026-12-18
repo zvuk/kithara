@@ -58,7 +58,10 @@ pub(crate) enum DeckCmd {
 pub(crate) enum MixCmd {
     Crossfader(f32),
     CrossfadeDuration(CrossfadeLength),
-    Trim(DeckId, f32),
+    /// Channel gain in decibels, the deck's trim before its EQ.
+    Gain(DeckId, f32),
+    /// Channel fader, `0.0..=1.0`, the deck's volume after its FX units.
+    Fader(DeckId, f32),
     MasterVolume(f32),
 }
 

@@ -142,7 +142,8 @@ impl Engine {
         let result = match cmd {
             MixCmd::Crossfader(position) => self.session.set_crossfader(position),
             MixCmd::CrossfadeDuration(length) => self.session.set_crossfade_duration(length),
-            MixCmd::Trim(id, trim) => self.session.set_trim(id, trim),
+            MixCmd::Gain(id, gain) => self.session.set_gain(id, gain),
+            MixCmd::Fader(id, fader) => self.session.set_fader(id, fader),
             MixCmd::MasterVolume(volume) => self.session.set_master_volume(volume),
         };
         if let Err(error) = result {

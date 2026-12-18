@@ -54,6 +54,6 @@ fn an_address_no_owner_claims_reads_nothing() {
     let walk = Walk::new(Root);
 
     assert_eq!(walk.get("deck.playback.pitch@deck=a"), None);
-    assert_eq!(walk.get("mixer.trim@deck=a"), None);
+    assert_eq!(walk.get("mixer.gain@deck=a"), None);
     assert_eq!(walk.get("deck.playback@deck=a"), None);
 }

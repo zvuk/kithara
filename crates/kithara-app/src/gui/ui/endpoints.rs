@@ -342,7 +342,13 @@ static ENDPOINTS: &[Endpoint] = &[
     },
     Endpoint {
         category: EndpointCategory::Parameter,
-        id: "mixer.trim",
+        id: "mixer.gain",
+        value: ValueKind::Scalar,
+        scopes: Endpoint::DECK,
+    },
+    Endpoint {
+        category: EndpointCategory::Parameter,
+        id: "mixer.fader",
         value: ValueKind::Scalar,
         scopes: Endpoint::DECK,
     },
