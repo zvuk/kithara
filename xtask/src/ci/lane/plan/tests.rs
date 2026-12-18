@@ -418,21 +418,6 @@ fn a_digest_does_not_depend_on_serialized_key_order() {
 }
 
 #[test]
-fn recorded_legacy_contracts_change_only_for_the_corrected_ios_dependency() {
-    let mut ext = KitharaExt::load(&root()).unwrap();
-    let ios = ext.ci.lanes.get_mut("apple-ios").unwrap();
-    assert_eq!(ios.needs, ["apple-xcframework".to_owned()]);
-    // Reconstruct the recorded selector before its missing producer edge was fixed.
-    // Native closure tests below exercise the corrected dependency.
-    ios.needs.clear();
-    let expected: BTreeMap<String, String> = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/ci-plan-legacy.json"
-    ))
-    .unwrap();
-    assert_eq!(super::legacy::fingerprints(&ext.ci).unwrap(), expected);
-}
-
-#[test]
 fn draft_scope_uses_the_existing_harness_union_and_manual_lanes_stay_manual() {
     let ext = KitharaExt::load(&root()).unwrap();
     let catalog = Catalog::load(&root(), &ext.ci).unwrap();

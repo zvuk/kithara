@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::{
     catalog::Catalog,
-    frontend, legacy,
+    frontend,
     request::{PlanRequest, PlanningPolicy},
     resolve::resolve,
 };
@@ -15,13 +15,11 @@ use crate::{ci::lane::select::Fleet, config::KitharaExt};
 
 #[derive(Debug, Args)]
 pub(crate) struct PlanArgs {
-    #[arg(long, conflicts_with_all = ["request", "policy", "legacy"])]
+    #[arg(long, conflicts_with_all = ["request", "policy"])]
     catalog: bool,
-    #[arg(long, conflicts_with_all = ["request", "policy", "catalog"])]
-    legacy: bool,
-    #[arg(long, required_unless_present_any = ["catalog", "legacy"])]
+    #[arg(long, required_unless_present = "catalog")]
     request: Option<PathBuf>,
-    #[arg(long, required_unless_present_any = ["catalog", "legacy"])]
+    #[arg(long, required_unless_present = "catalog")]
     policy: Option<PathBuf>,
     /// Project the resolved plan into native provider admission and fan-out.
     #[arg(long, value_enum, requires_all = ["request", "policy"])]
@@ -53,13 +51,6 @@ pub(crate) struct PlanArgs {
 pub(crate) fn run(args: &PlanArgs, ctx: &Ctx) -> Result<()> {
     let ext = KitharaExt::from_ctx(ctx)?;
     ext.ci.validate()?;
-    if args.legacy {
-        println!(
-            "{}",
-            serde_json::to_string(&legacy::fingerprints(&ext.ci)?)?
-        );
-        return Ok(());
-    }
     let catalog = Catalog::load(&ctx.root, &ext.ci)?;
     let output = if args.catalog {
         json!({"catalog_digest":catalog.fingerprint()?,"catalog":catalog})
