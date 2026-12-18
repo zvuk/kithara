@@ -35,8 +35,8 @@ use ringbuf::{
     traits::{Consumer, Observer, Split},
 };
 
-use super::owner::HostOwner;
 pub use super::render_clock::RenderClock;
+use super::{owner::HostOwner, render_clock::RenderStamp};
 
 pub struct ObservedDeck<P: DeckControl> {
     pub(super) inner: P,
@@ -155,7 +155,7 @@ where
     host: Host<S, RenderClock<O>>,
     position: Arc<AtomicU64>,
     progress: watch::Sender<RenderProgress>,
-    render_started: watch::Receiver<Option<(u64, Instant, Duration)>>,
+    render_started: watch::Receiver<Option<RenderStamp>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -204,13 +204,13 @@ where
         assert!(frames > 0 && frames <= self.max_block_frames.get() as usize);
         let start = self.state.position.load(Ordering::Relaxed);
         render_into_on(self.state, frames, out);
-        let (position, started, _) = (*self.state.render_started.borrow())
+        let stamp = (*self.state.render_started.borrow())
             .expect("the engine observed the rendered callback");
         assert_eq!(
-            position, start,
+            stamp.position, start,
             "timestamp belongs to the requested callback"
         );
-        started
+        stamp.started
     }
 
     delegate::delegate! {
@@ -634,27 +634,31 @@ where
         self.call(move |state| {
             let start = state.position.load(Ordering::Relaxed);
             let samples = render_on(state, frames);
-            let (position, started, _) = (*state.render_started.borrow())
+            let stamp = (*state.render_started.borrow())
                 .expect("the engine observed the rendered callback");
             assert_eq!(
-                position, start,
+                stamp.position, start,
                 "timestamp belongs to the requested callback"
             );
             let observation = observe(&mut state.host);
-            (started, samples, observation)
+            (stamp.started, samples, observation)
         })
         .await
     }
 
-    /// Render one callback, returning its engine-thread duration beside the samples.
-    pub async fn render_elapsed(&self, frames: usize) -> (Duration, Vec<f32>) {
+    /// Render one callback, returning its engine-thread CPU duration beside the samples.
+    ///
+    /// Measures on-CPU execution time (`CLOCK_THREAD_CPUTIME_ID` / Mach thread info /
+    /// `GetThreadTimes`) so OS scheduler preemption under CPU contention does not inflate
+    /// the DSP callback cost. Falls back to wall time on targets without a thread CPU clock.
+    pub async fn render_cpu_elapsed(&self, frames: usize) -> (Duration, Vec<f32>) {
         assert!(frames > 0 && frames <= self.max_block_frames.get() as usize);
         self.call(move |state| {
             let start = state.position.load(Ordering::Relaxed);
             let samples = render_on(state, frames);
-            let (pos, _, dt) = (*state.render_started.borrow()).expect("rendered callback");
-            assert_eq!(pos, start);
-            (dt, samples)
+            let stamp = (*state.render_started.borrow()).expect("rendered callback");
+            assert_eq!(stamp.position, start);
+            (stamp.cpu.unwrap_or(stamp.wall), samples)
         })
         .await
     }

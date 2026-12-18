@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -240,10 +241,11 @@ class PreparedQueueSyncTest {
     private fun TrackSynchronization.aligned(): Boolean = status == SyncStatus.On || status == SyncStatus.Correcting
 
     private suspend fun await(label: String, condition: () -> Boolean) {
-        withTimeout(TIMEOUT_MS) {
+        val matched = withTimeoutOrNull(TIMEOUT_MS) {
             while (!condition()) delay(10)
-        }
-        assertTrue(label, condition())
+            true
+        } ?: false
+        assertTrue("Timed out waiting for $label", matched)
     }
 
     private fun grid(bpm: Int): String {

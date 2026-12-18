@@ -7,7 +7,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -104,13 +104,17 @@ class HermeticPlaybackTest {
     private suspend fun awaitLevels(
         meter: OutputMeter,
         matches: (OutputLevels) -> Boolean,
-    ): OutputLevels = withTimeout(20_000L) {
+    ): OutputLevels {
         var levels = meter.poll()
-        while (levels == null || !matches(levels)) {
-            delay(20)
-            levels = meter.poll()
+        val matched = withTimeoutOrNull(20_000L) {
+            while (levels == null || !matches(levels)) {
+                delay(20)
+                levels = meter.poll()
+            }
+            levels
         }
-        levels
+        assertTrue("timed out after 20000ms waiting for output meter levels; last=$levels", matched != null)
+        return matched!!
     }
 
     private fun awaitAdvance(player: KitharaPlayer): Boolean {

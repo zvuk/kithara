@@ -15,11 +15,17 @@ pub enum TestBudget {
 }
 
 impl TestBudget {
+    /// Minimum wall-time floor for Quick and Flash runs.
+    ///
+    /// Windows CI VMs carry ~150-300 ms per-process CreateProcess/NTFS overhead
+    /// and slower thread scheduling, so a 1 s ceiling trips on healthy tests.
+    const FLASH_FLOOR_SECS: u64 = if cfg!(windows) { 5 } else { 1 };
+
     /// Resolve the wall-time allowance for the selected clock and compiled mode.
     #[must_use]
     pub const fn timeout(self, flash: bool) -> Duration {
         let (real, miri) = match self {
-            Self::Quick => (1, 60),
+            Self::Quick => (Self::FLASH_FLOOR_SECS, 60),
             Self::Long => (30, 480),
             Self::Heavy => (90, 480),
             Self::Network => (600, 480),
@@ -27,7 +33,7 @@ impl TestBudget {
         Duration::from_secs(if cfg!(miri) {
             miri
         } else if flash {
-            1
+            Self::FLASH_FLOOR_SECS
         } else {
             real
         })
@@ -67,8 +73,9 @@ mod tests {
         const FLASH: Duration = TestBudget::Long.timeout(true);
         const SELECTED: Duration = timeout_for_clock(REAL, FLASH, true);
 
+        let floor = if cfg!(windows) { 5 } else { 1 };
         let real_expected = if cfg!(miri) { 480 } else { 30 };
-        let flash_expected = if cfg!(miri) { 480 } else { 1 };
+        let flash_expected = if cfg!(miri) { 480 } else { floor };
         assert_eq!(REAL, Duration::from_secs(real_expected));
         assert_eq!(FLASH, Duration::from_secs(flash_expected));
         assert_eq!(
@@ -83,14 +90,15 @@ mod tests {
 
     #[kithara::test]
     fn every_budget_keeps_its_mode_contract() {
+        let floor = if cfg!(windows) { 5 } else { 1 };
         for (budget, real, miri) in [
-            (TestBudget::Quick, 1, 60),
+            (TestBudget::Quick, floor, 60),
             (TestBudget::Long, 30, 480),
             (TestBudget::Heavy, 90, 480),
             (TestBudget::Network, 600, 480),
         ] {
             let real_expected = if cfg!(miri) { miri } else { real };
-            let flash_expected = if cfg!(miri) { miri } else { 1 };
+            let flash_expected = if cfg!(miri) { miri } else { floor };
             assert_eq!(budget.timeout(false), Duration::from_secs(real_expected));
             assert_eq!(budget.timeout(true), Duration::from_secs(flash_expected));
         }

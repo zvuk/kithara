@@ -23,6 +23,9 @@ const IRREGULAR: [usize; 8] = [0, 1, 37, 64, 13, 50, 3, 257];
 const AMPLITUDE: f64 = 0.5;
 /// Three seconds of the reference mix: it repeats every second.
 const MIX_FRAMES: usize = 144_000;
+/// Two full periods of the reference mix for the five-drive crest-factor sweep:
+/// one second for the 0.3 s power matcher to settle plus one settled cycle.
+const CREST_MIX_FRAMES: usize = 2 * FS as usize;
 const MIX_TONES: [f64; 4] = [80.0, 320.0, 997.0, 3_001.0];
 /// The cosines align every whole second; the render starts half a second
 /// before an alignment, where the mix is quiet.
@@ -155,9 +158,9 @@ fn loud_stereo(len: usize) -> [Vec<f32>; 2] {
 }
 
 /// Equal cosines that align, with a combined peak of one, every whole second.
-fn reference_mix() -> Vec<f32> {
+fn reference_mix(frames: usize) -> Vec<f32> {
     let share = MIX_TONES.len().to_f64().expect("four tones").recip();
-    (0..MIX_FRAMES)
+    (0..frames)
         .map(|n| {
             let at = seconds(n, FS) + MIX_START_SECONDS;
             MIX_TONES
@@ -752,7 +755,7 @@ fn saturator_bypass_takes_input_bits_from_the_settling_frame_in_any_partition() 
 
 #[kithara::test(timeout(Long))]
 fn saturator_lowers_crest_factor_of_the_reference_mix_without_raising_its_peak() {
-    let mix = reference_mix();
+    let mix = reference_mix(CREST_MIX_FRAMES);
     let input = [mix.clone(), mix];
     let (input_peak, input_crest) = (peak(&input), crest_db(&input));
     assert!((input_peak - 1.0).abs() < 1e-6, "mix peak {input_peak}");
@@ -791,7 +794,7 @@ fn saturator_lowers_crest_factor_of_the_reference_mix_without_raising_its_peak()
 
 #[kithara::test(timeout(Long))]
 fn saturator_matches_loudness_again_soon_after_a_loud_passage_ends() {
-    let mut mix = reference_mix();
+    let mut mix = reference_mix(MIX_FRAMES);
     for sample in &mut mix[LOUD_FRAMES..] {
         *sample *= QUIET_GAIN;
     }

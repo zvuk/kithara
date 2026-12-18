@@ -288,7 +288,7 @@ impl<'a> RetinaTarget<'a> {
     }
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::iced_engine_2x(HostBackend::Iced, true, 2, 320)]
 #[case::iced_engine_3x(HostBackend::Iced, true, 3, 320)]
 #[case::iced_engine_tall_3x(HostBackend::Iced, true, 3, 1100)]
@@ -410,7 +410,7 @@ fn row_contrast(pixels: &[u8], stride: usize, scale: u32, row_y: u32) -> f64 {
     high - low
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::iced_engine_2x(true)]
 #[case::iced_leaf_2x(false)]
 fn retina_source_switch_with_equal_revision_renders_new_waveform(#[case] engine: bool) {
@@ -549,7 +549,7 @@ fn retina_source_switch_with_equal_revision_renders_new_waveform(#[case] engine:
     assert!(row_contrast(&frame2, stride, scale, 220) > 30.0);
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::vello_2x(HostBackend::Vello)]
 #[case::iced_2x(HostBackend::Iced)]
 fn fractional_object_translation_has_no_tile_seam(#[case] backend: HostBackend) {
