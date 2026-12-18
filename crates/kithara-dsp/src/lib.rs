@@ -34,6 +34,8 @@ pub mod param;
 /// the autocorrelation of a frame.
 pub mod spectrum;
 mod vector;
+/// Centred window sums and maxima over caller-owned slices.
+pub mod window;
 
 #[cfg(feature = "routes")]
 pub use backend::route::table::measured as routes;

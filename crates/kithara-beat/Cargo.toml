@@ -21,7 +21,7 @@ features = ["dsp"]
 
 [features]
 default = []
-nn = ["dep:rten", "dep:rten-tensor"]
+nn = ["dep:kithara-dsp", "dep:rten", "dep:rten-tensor"]
 cuda = ["nn", "dep:ort", "dep:kithara-platform"]
 dsp = ["dep:kithara-dsp", "kithara-dsp/spectrum"]
 embed-model = []

@@ -802,6 +802,8 @@ fn every_table_kernel_declares_valid_selected_route_and_entry() {
         attack_release,
         one_pole_low_pass,
         all_finite,
+        centred_sums,
+        centred_maxima,
         sum_squares,
         affine,
         sub,

@@ -142,6 +142,16 @@ macro_rules! vector_routes {
                 entry: crate::backend::all_finite;
                 targets: [Simd, Simd, Simd];
             }
+            centred_sums(input: &[f32], half: usize, first: usize, output: &mut [f32]) -> usize {
+                simd: crate::backend::centred::sums_kernel;
+                entry: crate::backend::centred::sums;
+                targets: [Simd, Simd, Simd];
+            }
+            centred_maxima(input: &[f32], half: usize, first: usize, output: &mut [f32]) -> usize {
+                simd: crate::backend::centred::maxima_kernel;
+                entry: crate::backend::centred::maxima;
+                targets: [Simd, Simd, Simd];
+            }
             sum_squares(samples: &[f32]) -> f32 {
                 simd: crate::backend::portable::sum_squares_kernel;
                 platform: crate::backend::accelerate::sum_squares;
