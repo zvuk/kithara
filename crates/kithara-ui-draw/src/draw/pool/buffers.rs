@@ -85,10 +85,18 @@ impl DrawBuffers {
 
     #[must_use]
     pub fn stats(&self) -> PoolStats {
-        self.region
-            .pool_stats::<CommandKey>()
-            .saturating_add(self.region.pool_stats::<PathKey>())
-            .saturating_add(self.region.pool_stats::<TextKey>())
+        let mut total = PoolStats::default();
+        for stats in [
+            self.region.pool_stats::<CommandKey>(),
+            self.region.pool_stats::<PathKey>(),
+            self.region.pool_stats::<TextKey>(),
+        ] {
+            total.alloc_misses = total.alloc_misses.saturating_add(stats.alloc_misses);
+            total.home_hits = total.home_hits.saturating_add(stats.home_hits);
+            total.put_drops = total.put_drops.saturating_add(stats.put_drops);
+            total.steal_hits = total.steal_hits.saturating_add(stats.steal_hits);
+        }
+        total
     }
 
     /// Copies UTF-8 content into a buffer that returns here when unused.
