@@ -5,21 +5,18 @@ pub(crate) struct Checkbox;
 
 #[cfg(any(feature = "iced", feature = "masonry"))]
 mod host {
-    use super::Checkbox;
+    use super::{super::toggle::bool_endpoint, Checkbox};
     use crate::{
         atoms::toggle::Binary,
         hosts::controls::{Draws, Grip, Reading},
-        render::{ReadValue, Skin},
+        render::Skin,
     };
 
     impl Draws for Checkbox {
         type Painter = Binary;
 
         fn data(&self, read: Reading<'_>) -> Option<bool> {
-            match read.value {
-                Some(ReadValue::Bool(active)) => Some(*active),
-                _ => None,
-            }
+            bool_endpoint(read.value)
         }
 
         fn grip(&self, _skin: &Skin, _data: &bool) -> Grip {

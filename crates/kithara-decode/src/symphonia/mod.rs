@@ -3,6 +3,7 @@
 //! software codec registration and general source probing have separate owners.
 
 pub(crate) mod adapter;
+pub(crate) mod adts;
 #[cfg(feature = "symphonia")]
 mod codec;
 pub(crate) mod demuxer;

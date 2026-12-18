@@ -11,7 +11,7 @@ use kithara_test_utils::kithara;
 use kithara_warp::BeatGridId;
 
 use super::ring::{ManualRingConfig, ManualRingSession};
-use crate::{consts, host::HostSettingsChange, session::TransportEvent};
+use crate::{consts, session::TransportEvent, settings::HostSettingsChange};
 
 fn session(block_frames: u32, capacity_blocks: usize) -> ManualRingSession {
     let rate = NonZeroU32::new(consts::RING_ADMISSION_SAMPLE_RATE)

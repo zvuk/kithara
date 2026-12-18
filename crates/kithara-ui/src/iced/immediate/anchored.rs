@@ -155,6 +155,19 @@ fn dismisses(event: &Event, popover: Rectangle, cursor: Cursor) -> bool {
     }
 }
 
+macro_rules! with_overlay_child {
+    ($layout:expr, |$child:ident| => $body:expr) => {
+        $layout.children().next().map(|$child| $body)
+    };
+    ($layout:expr, |$child:ident| { $($body:tt)* }) => {
+        if let Some($child) = $layout.children().next() {
+            $($body)*
+        }
+    };
+}
+
+pub(crate) use with_overlay_child;
+
 #[derive(Default)]
 struct State {
     pointer: Option<Point>,
@@ -187,50 +200,6 @@ where
 
     fn diff(&self, tree: &mut Tree) {
         tree.diff_children(&[self.anchor.as_widget(), self.content.as_widget()]);
-    }
-
-    fn draw(
-        &self,
-        tree: &Tree,
-        renderer: &mut Renderer,
-        theme: &Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: Cursor,
-        viewport: &Rectangle,
-    ) {
-        self.anchor.as_widget().draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            style,
-            layout,
-            cursor,
-            viewport,
-        );
-    }
-
-    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &Limits) -> Node {
-        self.anchor
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &Tree,
-        layout: Layout<'_>,
-        cursor: Cursor,
-        viewport: &Rectangle,
-        renderer: &Renderer,
-    ) -> Interaction {
-        self.anchor.as_widget().mouse_interaction(
-            &tree.children[0],
-            layout,
-            cursor,
-            viewport,
-            renderer,
-        )
     }
 
     fn operate(
@@ -330,6 +299,8 @@ where
             fn size_hint(&self) -> Size<Length>;
         }
     }
+
+    crate::iced::forward_anchor_widget!();
 }
 
 impl<'a, Message> From<Anchored<'a, Message>> for Element<'a, Message>
@@ -413,23 +384,21 @@ where
         renderer: &Renderer,
     ) -> Interaction {
         let surface = layout.bounds();
-        let content = layout
-            .children()
-            .next()
-            .map_or(Interaction::None, |content| {
-                self.content
-                    .as_widget()
-                    .mouse_interaction(self.tree, content, cursor, &surface, renderer)
-            });
+        let content = with_overlay_child!(layout, |child| => {
+            self.content
+                .as_widget()
+                .mouse_interaction(self.tree, child, cursor, &surface, renderer)
+        })
+        .unwrap_or(Interaction::None);
         claims(content, surface, cursor)
     }
 
     fn operate(&mut self, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
-        if let Some(content) = layout.children().next() {
+        with_overlay_child!(layout, |child| {
             self.content
                 .as_widget_mut()
-                .operate(self.tree, content, renderer, operation);
-        }
+                .operate(self.tree, child, renderer, operation);
+        });
     }
 
     fn update(
@@ -442,11 +411,11 @@ where
         shell: &mut Shell<'_, Message>,
     ) {
         let surface = layout.bounds();
-        if let Some(content) = layout.children().next() {
+        with_overlay_child!(layout, |child| {
             self.content.as_widget_mut().update(
-                self.tree, event, content, cursor, renderer, clipboard, shell, &surface,
+                self.tree, event, child, cursor, renderer, clipboard, shell, &surface,
             );
-        }
+        });
         if shell.is_event_captured() || !dismisses(event, surface, cursor) {
             return;
         }

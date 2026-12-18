@@ -1,3 +1,5 @@
+use std::any::Any;
+
 use iced::{
     Border, Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{
@@ -9,6 +11,7 @@ use iced::{
         renderer::Quad,
         widget::{self, Operation, Tree, operation::focusable, tree::Tag},
     },
+    widget::canvas::Action,
     window,
     window::RedrawRequest,
 };
@@ -165,13 +168,8 @@ impl Host<'_> {
             pointer,
             scroll,
         };
-        let action = engine_event(&emission.path, emission.child, emission.outcome);
-        if let Some(action) = action {
-            let (message, redraw_request, _) = action.into_inner();
-            shell.request_redraw_at(redraw_request);
-            if let Some(message) = message {
-                shell.publish(message);
-            }
+        if let Some(action) = engine_event(&emission.path, emission.child, emission.outcome) {
+            publish_action(shell, action);
         }
         captured
     }
@@ -555,11 +553,7 @@ fn route_open_picker(
     };
     let captured = emission.outcome.is_captured();
     if let Some(action) = engine_event(&emission.path, emission.child, emission.outcome) {
-        let (message, redraw, _) = action.into_inner();
-        shell.request_redraw_at(redraw);
-        if let Some(message) = message {
-            shell.publish(message);
-        }
+        publish_action(shell, action);
     }
     if before != layout_tree.picker_snapshots(engine) {
         shell.request_redraw();
@@ -676,12 +670,64 @@ fn control_pointer_answered(engine: &Engine, input: Input<'_>, path: &str, answe
         && (engine.picker_snapshot(path).is_some() || engine.text_input_snapshot(path).is_some())
 }
 
+pub(super) fn absorb_shell(into: &mut Shell<'_, Published>, local: &Shell<'_, Published>) {
+    if local.is_event_captured() {
+        into.capture_event();
+    }
+    if local.is_layout_invalid() {
+        into.invalidate_layout();
+    }
+    if local.are_widgets_invalid() {
+        into.invalidate_widgets();
+    }
+    into.request_redraw_at(local.redraw_request());
+    into.input_method_mut().merge(local.input_method());
+}
+
+fn publish_action(shell: &mut Shell<'_, Published>, action: Action<Published>) {
+    let (message, redraw_request, _) = action.into_inner();
+    shell.request_redraw_at(redraw_request);
+    if let Some(message) = message {
+        shell.publish(message);
+    }
+}
+
+pub(crate) fn widget_state_sync<'a, S, T>(
+    path: &'a str,
+    value: T,
+    apply: fn(&mut S, &str, T),
+) -> impl Operation + 'a
+where
+    S: 'static,
+    T: Clone + Send + 'a,
+{
+    struct Op<'a, S, T> {
+        apply: fn(&mut S, &str, T),
+        path: &'a str,
+        value: T,
+    }
+
+    impl<S: 'static, T: Clone + Send> Operation for Op<'_, S, T> {
+        fn custom(&mut self, _id: Option<&widget::Id>, _bounds: Rectangle, state: &mut dyn Any) {
+            if let Some(state) = state.downcast_mut::<S>() {
+                (self.apply)(state, self.path, self.value.clone());
+            }
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+    }
+
+    Op { apply, path, value }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{cell::Cell, rc::Rc, sync::LazyLock};
 
     use iced::{
-        Pixels, Point, Rectangle, Size,
+        Point, Rectangle, Size,
         advanced::{
             InputMethod as IcedInputMethod, clipboard, input_method,
             layout::{Layout, Limits},
@@ -697,8 +743,6 @@ mod tests {
         widget::{Space, Stack, container, mouse_area},
         window,
     };
-    use iced_renderer::fallback::Renderer as FallbackRenderer;
-    use iced_tiny_skia::Renderer as TinySkiaRenderer;
     use kithara_test_utils::kithara;
     use num_traits::cast::AsPrimitive;
 
@@ -709,7 +753,7 @@ mod tests {
         compile::{Address, CompiledNode, CompiledUi, compile},
         draw::{DrawList, Pt, Rect},
         engine::{Descriptor, PickerSnapshot, ScrollConfig},
-        expand::{ControlSpec, header_path},
+        expand::{ControlSpec, ExpandedNode, header_path},
         hosts::{
             drop_fixture,
             event::control_event,
@@ -717,9 +761,9 @@ mod tests {
             solve::{Length as SolveLength, Size as SolveSize},
         },
         iced::{
-            fonts::{SANS, load_once},
             immediate::{ModuleChrome, WheelSurface},
             layer::window_layer,
+            testing::headless_renderer,
             text_input::ClipboardText,
             tree::{Widget, control::HostedControl},
         },
@@ -1187,6 +1231,44 @@ mod tests {
         )
     }
 
+    /// Compiles a fixture document against the host test registry.
+    fn compile_resolved(entry: &str, resolver: &MemResolver, label: &str) -> CompiledUi {
+        compile(
+            entry,
+            resolver,
+            &Registry::default(),
+            builtin::skin_doc(),
+            builtin::text_doc(),
+            &UiConfig::default(),
+            &view::EMPTY,
+        )
+        .unwrap_or_else(|error| panic!("{label}: {error}"))
+    }
+
+    /// Lays out `element` once into a widget tree and a layout node.
+    fn layout_tree(
+        element: &mut Element<'_, Published>,
+        renderer: &Renderer,
+        viewport: Size,
+    ) -> (Tree, layout::Node) {
+        let mut tree = Tree::new(element.as_widget());
+        let node =
+            element
+                .as_widget_mut()
+                .layout(&mut tree, renderer, &Limits::new(Size::ZERO, viewport));
+        (tree, node)
+    }
+
+    /// Renders the document and wraps the hosted child the fixture names.
+    fn hosted_element<'a>(
+        ui: &'a CompiledUi,
+        root: &'a ExpandedNode,
+        reads: &'a dyn Reads,
+    ) -> Element<'a, Published> {
+        let child = hosted_child(&ui.root, root, ctx(ui, reads), builtin::skin());
+        host(child, root, ctx(ui, reads), builtin::skin())
+    }
+
     struct FixtureReads {
         query: String,
         gain: f64,
@@ -1280,16 +1362,11 @@ mod tests {
             "app-strip.kmodule.ron",
             include_str!("../../../tests/fixtures/retained_host/app-strip.kmodule.ron"),
         );
-        compile(
+        compile_resolved(
             "layout.klayout.ron",
             &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
+            "retained host fixture must compile",
         )
-        .unwrap_or_else(|error| panic!("retained host fixture must compile: {error}"))
     }
 
     fn compiled_tree_surface() -> CompiledUi {
@@ -1310,16 +1387,11 @@ mod tests {
                     ],
                 ))"#,
         );
-        compile(
+        compile_resolved(
             "tree.klayout.ron",
             &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
+            "tree surface fixture must compile",
         )
-        .unwrap_or_else(|error| panic!("tree surface fixture must compile: {error}"))
     }
 
     fn compiled_gallery_library() -> CompiledUi {
@@ -1333,16 +1405,11 @@ mod tests {
             "library2.kmodule.ron",
             include_str!("../../../../kithara-ui-gallery/assets/modules/tabs/library2.kmodule.ron"),
         );
-        compile(
+        compile_resolved(
             "library.klayout.ron",
             &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
+            "gallery library fixture must compile",
         )
-        .unwrap_or_else(|error| panic!("gallery library fixture must compile: {error}"))
     }
 
     fn compiled_page_search() -> CompiledUi {
@@ -1350,16 +1417,11 @@ mod tests {
         resolver.insert("search.klayout.ron", r#"(schema: "kithara.layout", version: 1, id: "page-search", root: Module(instance: "page", source: "search.kmodule.ron"))"#);
         resolver.insert("search.kmodule.ron", r#"(schema: "kithara.module", version: 1, id: "gallery-library2-tab", chrome: Plain,
             root: Column(size: (w: Fill, h: Fill), children: [Search(id: "query", read: Model(id: "library.query"), write: Model(id: "library.query"))]))"#);
-        compile(
+        compile_resolved(
             "search.klayout.ron",
             &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
+            "standalone page Search compiles",
         )
-        .expect("standalone page Search compiles")
     }
 
     fn compiled_gallery_primitive(page: &str, source: &str) -> CompiledUi {
@@ -1378,16 +1440,8 @@ mod tests {
         );
         resolver.insert("modules/tabs/atoms.kmodule.ron", &tab);
         resolver.insert(&format!("modules/primitives/{page}.kmodule.ron"), source);
-        compile(
-            "gallery.klayout.ron",
-            &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
-        )
-        .unwrap_or_else(|error| panic!("gallery {page} fixture must compile: {error}"))
+        let label = format!("gallery {page} fixture must compile");
+        compile_resolved("gallery.klayout.ron", &resolver, &label)
     }
 
     fn compiled_gallery_meters() -> CompiledUi {
@@ -1417,96 +1471,52 @@ mod tests {
         )
     }
 
-    fn compiled_gallery_buttons() -> CompiledUi {
+    /// A gallery tab hosted as a single module page.
+    fn compiled_tab_module(instance: &str, file: &str, source: &str, label: &str) -> CompiledUi {
         let mut resolver = MemResolver::default();
-        resolver.insert(
-            "gallery.klayout.ron",
-            r#"(schema: "kithara.layout", version: 1, id: "gallery-buttons-host",
-                root: Module(instance: "buttons", source: "buttons.kmodule.ron"))"#,
+        let layout = format!(
+            r#"(schema: "kithara.layout", version: 1, id: "gallery-{instance}-host",
+                root: Module(instance: "{instance}", source: "{file}"))"#
         );
-        resolver.insert(
+        resolver.insert("gallery.klayout.ron", &layout);
+        resolver.insert(file, source);
+        compile_resolved("gallery.klayout.ron", &resolver, label)
+    }
+
+    fn compiled_gallery_buttons() -> CompiledUi {
+        compiled_tab_module(
+            "buttons",
             "buttons.kmodule.ron",
             include_str!("../../../../kithara-ui-gallery/assets/modules/tabs/buttons.kmodule.ron"),
-        );
-        compile(
-            "gallery.klayout.ron",
-            &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
+            "gallery buttons fixture must compile",
         )
-        .unwrap_or_else(|error| panic!("gallery buttons fixture must compile: {error}"))
     }
 
     fn compiled_gallery_cells() -> CompiledUi {
-        let mut resolver = MemResolver::default();
-        resolver.insert(
-            "gallery.klayout.ron",
-            r#"(schema: "kithara.layout", version: 1, id: "gallery-cells-host",
-                root: Module(instance: "cells", source: "cells.kmodule.ron"))"#,
-        );
-        resolver.insert(
+        compiled_tab_module(
+            "cells",
             "cells.kmodule.ron",
             include_str!("../../../../kithara-ui-gallery/assets/modules/tabs/cells.kmodule.ron"),
-        );
-        compile(
-            "gallery.klayout.ron",
-            &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
+            "gallery cells fixture must compile",
         )
-        .unwrap_or_else(|error| panic!("gallery cells fixture must compile: {error}"))
     }
 
     fn compiled_gallery_table() -> CompiledUi {
-        let mut resolver = MemResolver::default();
-        resolver.insert(
-            "gallery.klayout.ron",
-            r#"(schema: "kithara.layout", version: 1, id: "gallery-track-list-host",
-                root: Module(instance: "table", source: "table.kmodule.ron"))"#,
-        );
-        resolver.insert(
+        compiled_tab_module(
+            "table",
             "table.kmodule.ron",
             include_str!("../../../../kithara-ui-gallery/assets/modules/tabs/table.kmodule.ron"),
-        );
-        compile(
-            "gallery.klayout.ron",
-            &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
+            "gallery track-list fixture must compile",
         )
-        .unwrap_or_else(|error| panic!("gallery track-list fixture must compile: {error}"))
     }
 
     fn compiled_gallery_faders() -> CompiledUi {
-        let mut resolver = MemResolver::default();
-        resolver.insert(
-            "gallery.klayout.ron",
-            r#"(schema: "kithara.layout", version: 1, id: "gallery-faders-host",
-                root: Module(instance: "faders", source: "faders.kmodule.ron"))"#,
-        );
-        resolver.insert(
+        compiled_tab_module(
+            "faders",
             "faders.kmodule.ron",
             include_str!("../../../../kithara-ui-gallery/assets/modules/tabs/faders.kmodule.ron"),
-        );
-        compile(
-            "gallery.klayout.ron",
-            &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
+            "gallery faders fixture must compile",
         )
-        .unwrap_or_else(|error| panic!("gallery faders fixture must compile: {error}"))
     }
 
     /// A layout that stands `node` inside a `Tabs` offering `pages`.
@@ -1541,16 +1551,11 @@ mod tests {
             "module-tabs.kmodule.ron",
             include_str!("../../../../kithara-ui-gallery/assets/modules/module-tabs.kmodule.ron"),
         );
-        compile(
+        compile_resolved(
             "gallery.klayout.ron",
             &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
+            "gallery module tabs fixture must compile",
         )
-        .unwrap_or_else(|error| panic!("gallery module tabs fixture must compile: {error}"))
     }
 
     fn compiled_gallery_nav() -> CompiledUi {
@@ -1608,16 +1613,11 @@ mod tests {
             "modules/nav/item.kmodule.ron",
             include_str!("../../../../kithara-ui-gallery/assets/modules/nav/item.kmodule.ron"),
         );
-        compile(
+        compile_resolved(
             "gallery.klayout.ron",
             &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
+            "gallery nav fixture must compile",
         )
-        .unwrap_or_else(|error| panic!("gallery nav fixture must compile: {error}"))
     }
 
     /// A nav item outside any hosted subtree. Every one the repository ships is
@@ -1640,16 +1640,11 @@ mod tests {
                     read: Model(id: "demo.toggle.off"),
                 ))"#,
         );
-        compile(
+        compile_resolved(
             "layout.klayout.ron",
             &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
+            "the leaf nav fixture must compile",
         )
-        .unwrap_or_else(|error| panic!("the leaf nav fixture must compile: {error}"))
     }
 
     /// Four rows in a box one row tall, and nothing under that box. Three of
@@ -1685,16 +1680,11 @@ mod tests {
                     ),
                 ]))"#,
         );
-        compile(
+        compile_resolved(
             "layout.klayout.ron",
             &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
+            "the clipped scroll fixture must compile",
         )
-        .unwrap_or_else(|error| panic!("the clipped scroll fixture must compile: {error}"))
     }
 
     /// A meter taller than the box it scrolls in, and a knob below that box.
@@ -1732,16 +1722,11 @@ mod tests {
                         write: Parameter(id: "gain")),
                 ]))"#,
         );
-        compile(
+        compile_resolved(
             "layout.klayout.ron",
             &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
+            "the clipped drag fixture must compile",
         )
-        .unwrap_or_else(|error| panic!("the clipped drag fixture must compile: {error}"))
     }
 
     /// A deck whose whole module is one hero wave reading its zoom.
@@ -1763,16 +1748,11 @@ mod tests {
                     zoom: Model(id: "deck.view.zoom"),
                 ))"#,
         );
-        compile(
+        compile_resolved(
             "layout.klayout.ron",
             &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
+            "hero wave fixture must compile",
         )
-        .unwrap_or_else(|error| panic!("hero wave fixture must compile: {error}"))
     }
 
     fn compiled_overview_row() -> CompiledUi {
@@ -1807,22 +1787,11 @@ mod tests {
                     Text(id: "remain", label: "00:00"),
                 ]))"#,
         );
-        compile(
+        compile_resolved(
             "layout.klayout.ron",
             &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
+            "overview row fixture must compile",
         )
-        .unwrap_or_else(|error| panic!("overview row fixture must compile: {error}"))
-    }
-
-    fn headless_renderer() -> Renderer {
-        load_once().expect("load toolkit fonts");
-
-        FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
     }
 
     fn key_event(key: Named, code: Code) -> Event {
@@ -1994,12 +1963,7 @@ mod tests {
         let mut element = module_host(child, spec);
         let renderer = headless_renderer();
         let viewport = Size::new(100.0, 40.0);
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let hosted = HostedLayout::module(spec);
         let targets = hosted.targets_with_engine(Layout::new(&node), Cursor::Unavailable, None);
         assert_eq!(
@@ -2112,12 +2076,7 @@ mod tests {
         let mut element = module_host(child, spec);
         let renderer = headless_renderer();
         let viewport = Size::new(200.0, 120.0);
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let hosted = HostedLayout::module(spec);
         let descriptors = hosted.descriptors();
         assert_eq!(
@@ -2175,12 +2134,7 @@ mod tests {
         });
         let renderer = headless_renderer();
         let viewport = Size::new(100.0, 40.0);
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let mut clipboard = clipboard::Null;
         let mut messages = Vec::new();
         let mut shell = Shell::new(&mut messages);
@@ -2257,12 +2211,7 @@ mod tests {
         });
         let renderer = headless_renderer();
         let viewport = Size::new(100.0, 40.0);
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let mut clipboard = clipboard::Null;
         let mut messages = Vec::new();
         let mut shell = Shell::new(&mut messages);
@@ -2304,16 +2253,10 @@ mod tests {
         };
         assert_eq!(ui.resolve(*module), "gallery-tree-tab");
 
-        let child = hosted_child(&ui.root, root, ctx(&ui, &reads), builtin::skin());
-        let mut element = host(child, root, ctx(&ui, &reads), builtin::skin());
+        let mut element = hosted_element(&ui, root, &reads);
         let renderer = headless_renderer();
         let viewport = Size::new(232.0, 120.0);
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let hosted = HostedLayout::new(root, ctx(&ui, &reads), builtin::skin());
         let descriptors = hosted.descriptors();
         assert!(matches!(
@@ -2518,12 +2461,7 @@ mod tests {
                 layout,
                 outline: Border::default(),
             });
-            let mut tree = Tree::new(element.as_widget());
-            let node = element.as_widget_mut().layout(
-                &mut tree,
-                &renderer,
-                &Limits::new(Size::ZERO, viewport),
-            );
+            let (tree, node) = layout_tree(&mut element, &renderer, viewport);
 
             assert_eq!(
                 element.as_widget().mouse_interaction(
@@ -2636,14 +2574,8 @@ mod tests {
 
         let renderer = headless_renderer();
         let viewport = Size::new(320.0, 500.0);
-        let child = hosted_child(&ui.root, root, ctx(&ui, &reads), builtin::skin());
-        let mut element = host(child, root, ctx(&ui, &reads), builtin::skin());
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let mut element = hosted_element(&ui, root, &reads);
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let hosted = HostedLayout::new(root, ctx(&ui, &reads), builtin::skin());
         let descriptors = hosted.descriptors();
         assert_eq!(
@@ -2767,12 +2699,7 @@ mod tests {
         let viewport = Size::new(160.0, 180.0);
         let child = hosted_child(&ui.root, meters, ctx(&ui, &reads), builtin::skin());
         let mut element = host(child, meters, ctx(&ui, &reads), builtin::skin());
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let hosted = HostedLayout::new(meters, ctx(&ui, &reads), builtin::skin());
         let targets = hosted.targets_with_engine(Layout::new(&node), Cursor::Unavailable, None);
         assert_eq!(
@@ -2844,12 +2771,7 @@ mod tests {
         let viewport = Size::new(200.0, 100.0);
         let child = hosted_child(&ui.root, toggles, ctx(&ui, &reads), builtin::skin());
         let mut element = host(child, toggles, ctx(&ui, &reads), builtin::skin());
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let hosted = HostedLayout::new(toggles, ctx(&ui, &reads), builtin::skin());
         let targets = hosted.targets_with_engine(Layout::new(&node), Cursor::Unavailable, None);
         let mut clipboard = clipboard::Null;
@@ -2924,12 +2846,7 @@ mod tests {
         let viewport = Size::new(100.0, 80.0);
         let child = hosted_child(&ui.root, chips, ctx(&ui, &reads), builtin::skin());
         let mut element = host(child, chips, ctx(&ui, &reads), builtin::skin());
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let hosted = HostedLayout::new(chips, ctx(&ui, &reads), builtin::skin());
         let descriptors = hosted.descriptors();
         assert_eq!(
@@ -3012,14 +2929,8 @@ mod tests {
 
         let renderer = headless_renderer();
         let viewport = Size::new(320.0, 160.0);
-        let child = hosted_child(&ui.root, root, ctx(&ui, &reads), builtin::skin());
-        let mut element = host(child, root, ctx(&ui, &reads), builtin::skin());
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let mut element = hosted_element(&ui, root, &reads);
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let hosted = HostedLayout::new(root, ctx(&ui, &reads), builtin::skin());
         let descriptors = hosted.descriptors();
         assert_eq!(
@@ -3148,14 +3059,8 @@ mod tests {
 
         let renderer = headless_renderer();
         let viewport = Size::new(1_000.0, 400.0);
-        let child = hosted_child(&ui.root, root, ctx(&ui, &reads), builtin::skin());
-        let mut element = host(child, root, ctx(&ui, &reads), builtin::skin());
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let mut element = hosted_element(&ui, root, &reads);
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let hosted = HostedLayout::new(root, ctx(&ui, &reads), builtin::skin());
         let descriptors = hosted.descriptors();
         assert_eq!(
@@ -3263,8 +3168,7 @@ mod tests {
 
         let renderer = headless_renderer();
         let narrow = Size::new(1_000.0, 640.0);
-        let child = hosted_child(&ui.root, root, ctx(&ui, &reads), builtin::skin());
-        let mut element = host(child, root, ctx(&ui, &reads), builtin::skin());
+        let mut element = hosted_element(&ui, root, &reads);
         let mut tree = Tree::new(element.as_widget());
         let node =
             element
@@ -3436,14 +3340,8 @@ mod tests {
 
         let renderer = headless_renderer();
         let viewport = Size::new(900.0, 600.0);
-        let child = hosted_child(&ui.root, root, ctx(&ui, &reads), builtin::skin());
-        let mut element = host(child, root, ctx(&ui, &reads), builtin::skin());
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let mut element = hosted_element(&ui, root, &reads);
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let hosted = HostedLayout::new(root, ctx(&ui, &reads), builtin::skin());
         let descriptors = hosted.descriptors();
         assert_eq!(
@@ -3922,14 +3820,8 @@ mod tests {
         let renderer = headless_renderer();
         let viewport = Size::new(900.0, 600.0);
         let viewport_bounds = Rectangle::with_size(viewport);
-        let child = hosted_child(&ui.root, root, ctx(&ui, &reads), builtin::skin());
-        let mut element = host(child, root, ctx(&ui, &reads), builtin::skin());
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let mut element = hosted_element(&ui, root, &reads);
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let hosted = HostedLayout::new(root, ctx(&ui, &reads), builtin::skin());
         let targets = hosted.targets_with_engine(Layout::new(&node), Cursor::Unavailable, None);
         let search = targets
@@ -4152,14 +4044,8 @@ mod tests {
             (Named::Delete, Code::Delete),
             (Named::Backspace, Code::Backspace),
         ] {
-            let child = hosted_child(&ui.root, root, ctx(&ui, &reads), builtin::skin());
-            let mut element = host(child, root, ctx(&ui, &reads), builtin::skin());
-            let mut tree = Tree::new(element.as_widget());
-            let node = element.as_widget_mut().layout(
-                &mut tree,
-                &renderer,
-                &Limits::new(Size::ZERO, viewport),
-            );
+            let mut element = hosted_element(&ui, root, &reads);
+            let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
             let search = hosted
                 .targets_with_engine(Layout::new(&node), Cursor::Unavailable, None)
                 .into_iter()
@@ -4236,14 +4122,8 @@ mod tests {
         };
         let renderer = headless_renderer();
         let viewport = Size::new(240.0, 120.0);
-        let child = hosted_child(&ui.root, root, ctx(&ui, &reads), builtin::skin());
-        let mut element = host(child, root, ctx(&ui, &reads), builtin::skin());
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let mut element = hosted_element(&ui, root, &reads);
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let pointer =
             Cursor::Available(Point::new(230.0, builtin::skin().tree.search_height / 2.0));
         let mut clipboard = ClipboardText;
@@ -4306,14 +4186,8 @@ mod tests {
 
         let renderer = headless_renderer();
         let viewport = Size::new(500.0, 80.0);
-        let child = hosted_child(&ui.root, root, ctx(&ui, &reads), builtin::skin());
-        let mut element = host(child, root, ctx(&ui, &reads), builtin::skin());
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let mut element = hosted_element(&ui, root, &reads);
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let hosted = HostedLayout::new(root, ctx(&ui, &reads), builtin::skin());
         let descriptors = hosted.descriptors();
         assert_eq!(
@@ -4385,14 +4259,8 @@ mod tests {
 
         let renderer = headless_renderer();
         let viewport = Size::new(198.0, 620.0);
-        let child = hosted_child(&ui.root, root, ctx(&ui, &reads), builtin::skin());
-        let mut element = host(child, root, ctx(&ui, &reads), builtin::skin());
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let mut element = hosted_element(&ui, root, &reads);
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let hosted = HostedLayout::new(root, ctx(&ui, &reads), builtin::skin());
         let descriptors = hosted.descriptors();
         assert_eq!(
@@ -4537,26 +4405,16 @@ mod tests {
                             child: Spacer(id: "auto-face", size: Some((w: Fixed(120.0), h: Fixed(30.0))))),
                     ])))"#,
         );
-        let ui = compile(
+        let ui = compile_resolved(
             "layout.klayout.ron",
             &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
-        )
-        .expect("hosted popover fixture compiles");
+            "hosted popover fixture compiles",
+        );
         let reads = FixtureReads::default();
         let renderer = headless_renderer();
         let viewport = Size::new(300.0, 200.0);
         let mut element = render_compiled(&ui.root, ctx(&ui, &reads), builtin::skin());
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
 
         for (y, path) in [(12.0, "deck-a/high"), (42.0, "deck-a/auto")] {
             let (messages, _) = dispatch(
@@ -4595,12 +4453,7 @@ mod tests {
         let renderer = headless_renderer();
         let child = hosted_child(&ui.root, root, ctx(ui, &reads), builtin::skin());
         let mut element = host(child, root, ctx(ui, &reads), builtin::skin());
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let hosted = HostedLayout::new(root, ctx(ui, &reads), builtin::skin());
         act(&mut element, &mut tree, &node, &renderer, viewport, &hosted)
     }
@@ -4849,14 +4702,8 @@ mod tests {
 
         let renderer = headless_renderer();
         let viewport = Size::new(200.0, 40.0);
-        let child = hosted_child(&ui.root, root, ctx(&ui, &reads), builtin::skin());
-        let mut element = host(child, root, ctx(&ui, &reads), builtin::skin());
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let mut element = hosted_element(&ui, root, &reads);
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let hosted = HostedLayout::new(root, ctx(&ui, &reads), builtin::skin());
         let descriptors = hosted.descriptors();
         assert_eq!(descriptors.len(), 1);
@@ -4934,12 +4781,7 @@ mod tests {
         });
         let renderer = headless_renderer();
         let viewport = Size::new(100.0, 40.0);
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let mut clipboard = clipboard::Null;
         let mut messages = Vec::new();
         let mut shell = Shell::new(&mut messages);
@@ -5006,16 +4848,11 @@ mod tests {
             r#"(schema: "kithara.module", version: 1, id: "strip-body",
                 root: Knob(id: "gain"))"#,
         );
-        let ui = compile(
+        let ui = compile_resolved(
             "layout.klayout.ron",
             &resolver,
-            &Registry::default(),
-            builtin::skin_doc(),
-            builtin::text_doc(),
-            &UiConfig::default(),
-            &view::EMPTY,
-        )
-        .unwrap_or_else(|error| panic!("root include chain must compile: {error}"));
+            "root include chain must compile",
+        );
         let CompiledNode::Module { instance, .. } = &ui.root else {
             panic!("fixture root must be a module");
         };
@@ -5074,14 +4911,8 @@ mod tests {
         let full_tree = Tree::new(full.as_widget());
         assert_eq!(host_count(&full_tree), 1, "the whole mixer owns one engine");
 
-        let child = hosted_child(&ui.root, root, ctx(&ui, &reads), builtin::skin());
-        let mut element = host(child, root, ctx(&ui, &reads), builtin::skin());
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let mut element = hosted_element(&ui, root, &reads);
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let hosted = HostedLayout::new(root, ctx(&ui, &reads), builtin::skin());
         let descriptors = hosted.descriptors();
         let targets = hosted.targets_with_engine(Layout::new(&node), Cursor::Unavailable, None);
@@ -5224,14 +5055,8 @@ mod tests {
         };
         let renderer = headless_renderer();
         let viewport = Size::new(224.0, 420.0);
-        let child = hosted_child(&ui.root, root, ctx(&ui, &reads), builtin::skin());
-        let mut element = host(child, root, ctx(&ui, &reads), builtin::skin());
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
+        let mut element = hosted_element(&ui, root, &reads);
+        let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
         let layout = HostedLayout::new(root, ctx(&ui, &reads), builtin::skin());
         let high = layout
             .targets_with_engine(Layout::new(&node), Cursor::Unavailable, None)

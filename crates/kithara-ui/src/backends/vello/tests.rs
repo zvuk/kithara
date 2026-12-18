@@ -171,7 +171,7 @@ fn supplied_font_and_glyph_positions_survive_replay() {
     let positioned: Vec<_> = run
         .segments()
         .iter()
-        .flat_map(|segment| segment.glyphs())
+        .flat_map(kithara_ui_shaping::GlyphSegment::glyphs)
         .collect();
     assert_eq!(encoded.glyphs.len(), positioned.len());
     for (painted, shaped) in encoded.glyphs.iter().zip(positioned) {

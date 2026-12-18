@@ -16,6 +16,7 @@ use iced::{
     window,
 };
 
+use super::cache::{MarkReplay, mark_and_replay};
 use crate::{
     draw::{DrawList, DrawListBuilder, Rect},
     iced::controls::{PaintState, Probe, snapped},
@@ -132,23 +133,17 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         _viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
-        if bounds.width < 1.0 || bounds.height < 1.0 {
-            return;
-        }
-        let bounds = snapped(bounds);
         let state = tree.state.downcast_ref::<CustomState>();
-        let local = Rect {
-            h: bounds.height,
-            w: bounds.width,
-            x: 0.0,
-            y: 0.0,
-        };
-        state.paint.mark(Redrawn, || self.list(state, local));
-        state.paint.replay(
-            renderer,
-            bounds,
-            |_| Rectangle::with_size(bounds.size()),
-            self.skin.text_resources.as_ref(),
+        mark_and_replay(
+            &mut MarkReplay {
+                paint: &state.paint,
+                renderer,
+                text_resources: self.skin.text_resources.as_ref(),
+                layout_bounds: bounds,
+                paint_bounds: snapped(bounds),
+            },
+            |_| Redrawn,
+            |local| self.list(state, local),
         );
     }
 

@@ -1,7 +1,7 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
 use iced::{
-    Event, Pixels, Point, Rectangle, Renderer, Size, Theme,
+    Event, Point, Rectangle, Renderer, Size, Theme,
     advanced::{
         Widget as IcedWidget,
         layout::{Layout, Limits, Node},
@@ -12,8 +12,6 @@ use iced::{
     widget::canvas,
     window::RedrawRequest,
 };
-use iced_renderer::fallback::Renderer as FallbackRenderer;
-use iced_tiny_skia::Renderer as TinySkiaRenderer;
 use kithara_test_utils::kithara;
 
 use super::{
@@ -29,10 +27,7 @@ use crate::{
     },
     builtin,
     draw::{DrawCmd, DrawList, Geom, Rect, Rgba},
-    iced::{
-        controls::Marked,
-        fonts::{SANS, load_once},
-    },
+    iced::{controls::Marked, testing::headless_renderer},
     ids::SourceUri,
     interact::recognizers::Track,
     module::{TableColumn, TableColumnStyle, TableFrame},
@@ -144,12 +139,6 @@ fn leaf_icon_action_captures_its_payload_without_selecting_or_dragging_the_row()
     assert_eq!(published.2, event::Status::Captured);
     assert!(state.drag_index.is_none());
     assert!(state.pressed_index.is_none());
-}
-
-fn headless_renderer() -> Renderer {
-    load_once().expect("load toolkit fonts");
-
-    FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
 }
 
 /// One frame of the immediate host's table: the program is built afresh,

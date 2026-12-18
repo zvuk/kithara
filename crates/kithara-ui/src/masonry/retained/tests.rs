@@ -765,13 +765,7 @@ fn revealed_cell_is_hidden(width: u32) -> bool {
     let registry = fixture_registry();
     let reads = FixtureReads;
     let ui = fixture_ui("revealing-bar", REVEALING_BAR, &registry);
-    let (output, built) = DocumentNodes::built(|| {
-        document::render(
-            &ui.root,
-            ctx(&ui, &reads),
-            MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-        )
-    });
+    let (output, built) = DocumentNodes::built(|| render_fixture(&ui, &reads));
     let mut root = masonry_root(output, width, 60);
     let wide = built.last_in(root.root());
     root.redraw()
@@ -805,13 +799,7 @@ fn a_cell_comes_back_when_the_room_grows_to_reach_it() {
     let registry = fixture_registry();
     let reads = FixtureReads;
     let ui = fixture_ui("revealing-bar-resized", REVEALING_BAR, &registry);
-    let (output, built) = DocumentNodes::built(|| {
-        document::render(
-            &ui.root,
-            ctx(&ui, &reads),
-            MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-        )
-    });
+    let (output, built) = DocumentNodes::built(|| render_fixture(&ui, &reads));
     let mut root = masonry_root(output, 120, 60);
     let wide = built.last_in(root.root());
     root.redraw()
@@ -843,13 +831,7 @@ fn stashed_branches(width: u32) -> Vec<bool> {
     let registry = fixture_registry();
     let reads = FixtureReads;
     let ui = fixture_ui("adaptive-block", ADAPTIVE_BLOCK, &registry);
-    let (output, built) = DocumentNodes::built(|| {
-        document::render(
-            &ui.root,
-            ctx(&ui, &reads),
-            MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-        )
-    });
+    let (output, built) = DocumentNodes::built(|| render_fixture(&ui, &reads));
     let mut root = masonry_root(output, width, 60);
     let nodes = built.in_tree(root.root());
     root.redraw()
@@ -931,11 +913,7 @@ fn controls_draw(width: u32, resizes: &[u32]) -> Vec<bool> {
     let registry = fixture_registry();
     let reads = FixtureReads;
     let ui = fixture_ui("revealing-controls", REVEALING_CONTROLS, &registry);
-    let output = document::render(
-        &ui.root,
-        ctx(&ui, &reads),
-        MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-    );
+    let output = render_fixture(&ui, &reads);
     let mut root = masonry_root(output, width, 60);
     let mut drawn = vec![composes_a_picture(&mut root)];
     for width in resizes {
@@ -2568,12 +2546,7 @@ fn retained_vis_declares_exact_logical_frames_and_continuous_repaint() {
         ])"#,
         &registry,
     );
-    let output = document::render(
-        &ui.root,
-        ctx(&ui, &reads),
-        MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-    );
-    let mut root = masonry_root(output, 80, 20);
+    let mut root = fixture_root(&ui, &reads, (80, 20));
     root.redraw()
         .unwrap_or_else(|error| panic!("Vis leaves must reach retained layout: {error}"));
 
@@ -2659,13 +2632,7 @@ fn stashed_continuous_vis_stops_and_unstashing_restarts_animation_frames() {
         ])"#,
         &registry,
     );
-    let (output, built) = DocumentNodes::built(|| {
-        document::render(
-            &ui.root,
-            ctx(&ui, &reads),
-            MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-        )
-    });
+    let (output, built) = DocumentNodes::built(|| render_fixture(&ui, &reads));
     let (base, _, _, _, _, _): RootParts = output.into();
     let signals = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&signals);
@@ -2798,13 +2765,7 @@ fn retained_refresh_changes_the_active_preset_without_remounting_the_leaf() {
         ])"#,
         &registry,
     );
-    let (output, built) = DocumentNodes::built(|| {
-        document::render(
-            &ui.root,
-            ctx(&ui, &reads),
-            MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-        )
-    });
+    let (output, built) = DocumentNodes::built(|| render_fixture(&ui, &reads));
     let mut root = masonry_root(output, 126, 42);
     let id = built.last_in(root.root());
     let (micro, _) = root
@@ -2941,12 +2902,7 @@ fn a_mounted_table_draws_rows_that_arrive_during_refresh() {
     let reads = LateTrackReads {
         loaded: Cell::new(false),
     };
-    let output = document::render(
-        &ui.root,
-        ctx(&ui, &reads),
-        MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-    );
-    let mut root = masonry_root(output, 240, 160);
+    let mut root = fixture_root(&ui, &reads, (240, 160));
     let (before, _) = root
         .redraw()
         .unwrap_or_else(|error| panic!("empty Table must draw its frame: {error}"));
@@ -3040,12 +2996,7 @@ fn paged_registry() -> FixtureRegistry {
 }
 
 fn paged_root(ui: &CompiledUi, reads: &PagedReads) -> MasonryRoot<Published> {
-    let output = document::render(
-        &ui.root,
-        ctx(ui, reads),
-        MasonryHost::new(ctx(ui, reads), builtin::skin()),
-    );
-    masonry_root(output, 240, 320)
+    fixture_root(ui, reads, (240, 320))
 }
 
 fn immediate_reads(ui: &CompiledUi, reads: &PagedReads) -> BTreeSet<String> {
@@ -3324,12 +3275,7 @@ fn a_mounted_table_repaints_the_row_under_the_pointer() {
     let reads = LateTrackReads {
         loaded: Cell::new(true),
     };
-    let output = document::render(
-        &ui.root,
-        ctx(&ui, &reads),
-        MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-    );
-    let mut root = masonry_root(output, 240, 160);
+    let mut root = fixture_root(&ui, &reads, (240, 160));
     let (idle, _) = root
         .redraw()
         .unwrap_or_else(|error| panic!("idle Table must draw: {error}"));
@@ -3375,12 +3321,7 @@ fn a_mounted_table_repaints_after_scrolling_under_a_hosted_engine() {
     let reads = LateTrackReads {
         loaded: Cell::new(true),
     };
-    let output = document::render(
-        &ui.root,
-        ctx(&ui, &reads),
-        MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-    );
-    let mut root = masonry_root(output, 240, 160);
+    let mut root = fixture_root(&ui, &reads, (240, 160));
     let (idle, _) = root
         .redraw()
         .unwrap_or_else(|error| panic!("unscrolled Table must draw: {error}"));
@@ -3418,12 +3359,7 @@ fn a_mounted_tree_refreshes_rows_and_query_independently() {
         query_loaded: Cell::new(false),
         rows_loaded: Cell::new(false),
     };
-    let output = document::render(
-        &ui.root,
-        ctx(&ui, &reads),
-        MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-    );
-    let mut root = masonry_root(output, 240, 160);
+    let mut root = fixture_root(&ui, &reads, (240, 160));
     let _trace = usdt::scope();
     let refreshed = || {
         usdt::last("masonry_tree_refreshed")
@@ -3488,12 +3424,7 @@ fn a_mounted_tree_row_click_emits_its_typed_index_action() {
         query_loaded: Cell::new(false),
         rows_loaded: Cell::new(true),
     };
-    let output = document::render(
-        &ui.root,
-        ctx(&ui, &reads),
-        MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-    );
-    let mut root = masonry_root(output, 240, 160);
+    let mut root = fixture_root(&ui, &reads, (240, 160));
     let expected = 2_usize;
     let skin = builtin::skin();
     let row_y = skin.tree.search_height
@@ -3533,12 +3464,7 @@ fn a_mounted_tree_search_ime_commit_emits_the_complete_query() {
         query_loaded: Cell::new(false),
         rows_loaded: Cell::new(true),
     };
-    let output = document::render(
-        &ui.root,
-        ctx(&ui, &reads),
-        MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-    );
-    let mut root = masonry_root(output, 240, 160);
+    let mut root = fixture_root(&ui, &reads, (240, 160));
     let skin = builtin::skin();
     let search_x = skin.tree.search_icon_width + 1.0 + skin.tree.search_padding_x;
     let search_y = skin.tree.search_height / 2.0;
@@ -3589,12 +3515,7 @@ fn a_page_search_repaints_host_text_and_does_not_echo_its_clear() {
         query_loaded: Cell::new(false),
         rows_loaded: Cell::new(true),
     };
-    let output = document::render(
-        &ui.root,
-        ctx(&ui, &reads),
-        MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-    );
-    let mut root = masonry_root(output, 240, 160);
+    let mut root = fixture_root(&ui, &reads, (240, 160));
     let (empty, _) = root.redraw().expect("empty Search draws");
     let empty_scene = empty.encoding().draw_data.clone();
     reads.query_loaded.set(true);
@@ -3634,12 +3555,7 @@ fn a_mounted_tree_repaints_after_scrolling() {
         query_loaded: Cell::new(true),
         rows_loaded: Cell::new(true),
     };
-    let output = document::render(
-        &ui.root,
-        ctx(&ui, &reads),
-        MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-    );
-    let mut root = masonry_root(output, 240, 120);
+    let mut root = fixture_root(&ui, &reads, (240, 120));
     let (idle, _) = root
         .redraw()
         .unwrap_or_else(|error| panic!("unscrolled Tree must draw: {error}"));
@@ -3677,12 +3593,7 @@ fn a_mounted_tree_repaints_the_row_under_the_pointer() {
         query_loaded: Cell::new(true),
         rows_loaded: Cell::new(true),
     };
-    let output = document::render(
-        &ui.root,
-        ctx(&ui, &reads),
-        MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-    );
-    let mut root = masonry_root(output, 240, 160);
+    let mut root = fixture_root(&ui, &reads, (240, 160));
     let (idle, _) = root
         .redraw()
         .unwrap_or_else(|error| panic!("idle Tree must draw: {error}"));
@@ -3718,6 +3629,20 @@ fn the_retained_window_drag_region_carries_the_drag_and_draws_nothing() {
 
     assert!(layer.draw().commands().is_empty());
     assert_eq!(layer.action_at(pointer), Some(&WindowCommand::Drag));
+}
+
+/// Renders a fixture through the retained Masonry host.
+fn render_fixture(ui: &CompiledUi, reads: &dyn Reads) -> MasonryNode<Published> {
+    document::render(
+        &ui.root,
+        ctx(ui, reads),
+        MasonryHost::new(ctx(ui, reads), builtin::skin()),
+    )
+}
+
+/// Renders a fixture and retains it at `size`.
+fn fixture_root(ui: &CompiledUi, reads: &dyn Reads, size: (u32, u32)) -> MasonryRoot<Published> {
+    masonry_root(render_fixture(ui, reads), size.0, size.1)
 }
 
 fn fixture_ui(module_id: &str, root: &str, registry: &dyn EndpointRegistry) -> CompiledUi {
@@ -4861,12 +4786,7 @@ fn header_cells(title: &str) -> (Point, MasonrySize, Vec<(Point, MasonrySize)>) 
     let registry = fixture_registry();
     let reads = FixtureReads;
     let ui = chrome_ui(title, &registry);
-    let output = document::render(
-        &ui.root,
-        ctx(&ui, &reads),
-        MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-    );
-    let mut root = masonry_root(output, 300, 200);
+    let mut root = fixture_root(&ui, &reads, (300, 200));
     root.redraw()
         .unwrap_or_else(|error| panic!("the module shell must compose: {error}"));
     let root = root.root();
@@ -4933,12 +4853,7 @@ fn a_press_on_a_module_header_folds_the_module_away() {
     let registry = fixture_registry();
     let reads = FixtureReads;
     let ui = chrome_ui("DECK", &registry);
-    let output = document::render(
-        &ui.root,
-        ctx(&ui, &reads),
-        MasonryHost::new(ctx(&ui, &reads), builtin::skin()),
-    );
-    let mut root = masonry_root(output, 300, 200);
+    let mut root = fixture_root(&ui, &reads, (300, 200));
     root.redraw()
         .unwrap_or_else(|error| panic!("the module shell must compose: {error}"));
     let (origin, size, _) = header_cells("DECK");

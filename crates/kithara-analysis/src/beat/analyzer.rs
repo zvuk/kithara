@@ -19,8 +19,8 @@ use super::{
 };
 use crate::{
     BeatArtifact, BlobError,
-    analyzer::BeatAnalysisConfig,
     blob::Writer,
+    config::BeatAnalysisConfig,
     progress::{BeatMarkResume, BeatResume, RawBeatsResume},
     slots::{Intake, Opens},
 };

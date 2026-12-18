@@ -2,7 +2,8 @@ use std::task::Poll;
 
 use kithara_command::{Rejection, Seq, When};
 use kithara_platform::maybe_send::MaybeSend;
-use kithara_play::{DeckControl, DeckPass, FxSlotChange, HostedDeck, Outbox, PlayError};
+pub use kithara_play::DeckControl;
+use kithara_play::{DeckPass, FxSlotChange, HostedDeck, Outbox, PlayError};
 use kithara_signal::{FrameCount, SessionFrame};
 
 use crate::{HostSettingsChange, HostSettingsExec};

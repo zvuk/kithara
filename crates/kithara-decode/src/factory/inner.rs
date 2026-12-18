@@ -10,11 +10,12 @@ use kithara_stream::{
 };
 use serde::Deserialize;
 
-use super::{
+use super::segment::segment_aware_container;
+use crate::{
+    DecodeResult, Decoder, DecoderConfig, consts,
     probe::{ProbeHint, probe_source_hint, resolve_codec_container},
-    segment::segment_aware_container,
+    traits::BoxedSource,
 };
-use crate::{DecodeResult, Decoder, DecoderConfig, consts, traits::BoxedSource};
 
 #[cfg(not(any(
     feature = "symphonia",

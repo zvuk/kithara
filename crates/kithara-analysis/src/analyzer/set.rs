@@ -1,18 +1,12 @@
 use std::num::{NonZeroU32, NonZeroU64};
 
 use kithara_bufpool::{HasPool, PoolRegion};
-use kithara_dsp::filter::FilterError;
-use kithara_key::KeyError;
 use kithara_resampler::ResamplerBackend;
-use kithara_waveform::AnalyzerError;
 use rangemap::RangeSet;
 
-use super::{
-    AnalysisDemand, AnalysisFingerprint, AnalysisToken, config::BeatAnalysisConfig,
-    session::TrackAnalyzers,
-};
+use super::{AnalysisDemand, AnalysisFingerprint, AnalysisToken, session::TrackAnalyzers};
 use crate::{
-    AnalysisParams, AnalysisProgress, BlobError,
+    AnalysisParams, AnalysisProgress, BeatAnalysisConfig, BlobError, PassError,
     progress::ResumeShape,
     slots::{
         beat::{self, Config, Slot},
@@ -21,21 +15,6 @@ use crate::{
         waveform,
     },
 };
-
-/// Why a pass ended in error: its analyzers could not be built, or its key
-/// estimator failed on the way.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum PassError {
-    #[error(transparent)]
-    Waveform(#[from] AnalyzerError),
-    #[error(transparent)]
-    Key(#[from] KeyError),
-    #[error(transparent)]
-    Metrics(#[from] BlobError),
-    #[error(transparent)]
-    Loudness(#[from] FilterError),
-}
 
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]

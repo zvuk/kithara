@@ -24,3 +24,126 @@ paths = ["src/session/**"]
 index = 3
 name = "facade"
 paths = ["src/stream.rs", "src/internal.rs"]
+
+[[crate]]
+name = "kithara-decode"
+
+[[crate.layer]]
+index = 0
+name = "types"
+paths = [
+  "src/consts.rs",
+  "src/error.rs",
+  "src/delay/**",
+  "src/types.rs",
+  "src/traits.rs",
+  "src/channel_layout.rs",
+  "src/metadata/**",
+  "src/mp4/**",
+  "src/probe/**",
+  "src/codec.rs",
+  "src/demuxer.rs",
+  "src/gapless/**",
+  "src/mock.rs",
+]
+
+[[crate.layer]]
+index = 1
+name = "backends"
+paths = [
+  "src/symphonia/**",
+  "src/fmp4/mod.rs",
+  "src/fmp4/demuxer.rs",
+  "src/fmp4/parsing.rs",
+  "src/fmp4/reader.rs",
+  "src/fmp4/sample.rs",
+  "src/fmp4/test_layout.rs",
+  "src/apple/**",
+  "src/android/**",
+  "src/webcodecs/**",
+  "src/pcm.rs",
+]
+
+[[crate.layer]]
+index = 2
+name = "composed"
+paths = [
+  "src/composed/**",
+  "src/ape.rs",
+  "src/resampled/**",
+  "src/fmp4/tests.rs",
+]
+
+[[crate.layer]]
+index = 3
+name = "factory"
+paths = ["src/factory/**"]
+
+[[crate]]
+name = "kithara-analysis"
+
+[[crate.layer]]
+index = 0
+name = "artifact"
+paths = [
+  "src/consts.rs",
+  "src/config.rs",
+  "src/error.rs",
+  "src/artifact/**",
+  "src/blob/**",
+  "src/progress/**",
+]
+
+[[crate.layer]]
+index = 1
+name = "slots"
+paths = ["src/beat/**", "src/model/**", "src/slots/**"]
+
+[[crate.layer]]
+index = 2
+name = "analyzer"
+paths = ["src/producer/**", "src/analyzer/**"]
+
+[[crate.layer]]
+index = 3
+name = "archive"
+paths = ["src/archive/**"]
+
+[[crate.layer]]
+index = 4
+name = "worker"
+paths = ["src/worker/**"]
+
+[[crate]]
+name = "kithara-host"
+
+[[crate.layer]]
+index = 0
+name = "api"
+paths = [
+  "src/consts.rs",
+  "src/error.rs",
+  "src/bridge.rs",
+  "src/output_device.rs",
+  "src/api.rs",
+]
+
+[[crate.layer]]
+index = 1
+name = "rt"
+paths = ["src/rt/**", "src/settings.rs"]
+
+[[crate.layer]]
+index = 2
+name = "owner"
+paths = ["src/owner.rs"]
+
+[[crate.layer]]
+index = 3
+name = "session"
+paths = ["src/session/**"]
+
+[[crate.layer]]
+index = 4
+name = "host"
+paths = ["src/host/**", "src/wasm.rs"]

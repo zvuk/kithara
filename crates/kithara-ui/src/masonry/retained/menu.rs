@@ -6,16 +6,13 @@ use masonry::{
         AccessCtx, BoxConstraints, ChildrenIds, EventCtx, LayoutCtx, PaintCtx, PointerEvent,
         PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, Widget, WidgetId, WidgetRef,
     },
-    kurbo::{Affine, Point, Size},
+    kurbo::{Point, Size},
     vello::Scene,
 };
 use tracing::{Span, trace_span};
 
-use super::{custom::HostAction, picker::HostedEngine};
-use crate::{
-    backends::VelloBackend, draw::replay, hosts::picker::PickerMenu, render::Skin,
-    shaping::TextContext,
-};
+use super::{custom::HostAction, leaf::replay_and_append, picker::HostedEngine};
+use crate::{hosts::picker::PickerMenu, render::Skin, shaping::TextContext};
 
 /// The open scope menu, drawn above the tree that raised it.
 ///
@@ -110,16 +107,7 @@ impl Widget for PickerLayer {
             open.items.iter().map(String::as_str),
             open.highlighted,
         );
-        let bounds = layer.bounds();
-        self.scratch.reset();
-        replay(layer.draw(), &mut VelloBackend::new(&mut self.scratch));
-        scene.append(
-            &self.scratch,
-            Some(Affine::translate((
-                f64::from(bounds.x),
-                f64::from(bounds.y),
-            ))),
-        );
+        replay_and_append(&mut self.scratch, scene, layer.draw(), layer.bounds());
     }
 
     fn register_children(&mut self, _ctx: &mut RegisterCtx<'_>) {}

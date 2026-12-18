@@ -145,7 +145,6 @@ impl HostedControl {
     pub(super) fn mounted(plan: HostedControlPlan<()>) -> Self {
         let table = match &plan {
             HostedControlPlan::Table(plan) => Some(Box::new(TableHost::new(
-                &plan.path,
                 plan.columns(),
                 plan.row_count(),
                 plan.picture.borrow().metrics(),
@@ -210,11 +209,10 @@ pub(super) fn append_control_targets<'a>(
         return;
     }
     if let Some(table) = &control.table {
-        let actions = match &control.plan {
-            HostedControlPlan::Table(plan) => Some(&**plan),
-            _ => None,
+        let HostedControlPlan::Table(plan) = &control.plan else {
+            return;
         };
-        table.append_targets(layout, cursor, engine, actions, targets);
+        table.append_targets(layout, cursor, engine, plan, targets);
     } else {
         targets.push(Target::new(
             control.path(),
@@ -230,5 +228,5 @@ pub(super) fn append_control_descriptors(
     control: &HostedControl,
     descriptors: &mut Vec<Descriptor>,
 ) {
-    descriptors.extend(control.plan.descriptors());
+    control.plan.append_descriptors(descriptors);
 }

@@ -7,7 +7,7 @@ use masonry::{
         PointerEvent, PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, Widget, WidgetId,
         WidgetRef, find_widget_under_pointer,
     },
-    kurbo::{Point, Size},
+    kurbo::{Point, Rect as MasonryRect, Size},
     vello::Scene,
 };
 use num_traits::cast::AsPrimitive;
@@ -22,6 +22,81 @@ use crate::{
     render::{Published, Skin, WindowCommand, WindowEdge},
     shaping::TextContext,
 };
+
+/// The draw-list box that matches a Masonry layout rectangle.
+pub(crate) fn draw_rect(rect: MasonryRect) -> Rect {
+    Rect {
+        x: rect.x0.as_(),
+        y: rect.y0.as_(),
+        w: rect.width().as_(),
+        h: rect.height().as_(),
+    }
+}
+
+/// Shared `Widget` stubs for a childless layer that fills the offered box.
+macro_rules! empty_layer_widget {
+    ($role:expr) => {
+        fn accessibility(
+            &mut self,
+            _ctx: &mut AccessCtx<'_>,
+            _props: &PropertiesRef<'_>,
+            _node: &mut AccessNode,
+        ) {
+        }
+
+        fn accessibility_role(&self) -> Role {
+            $role
+        }
+
+        fn children_ids(&self) -> ChildrenIds {
+            ChildrenIds::new()
+        }
+
+        fn layout(
+            &mut self,
+            _ctx: &mut LayoutCtx<'_>,
+            _props: &mut PropertiesMut<'_>,
+            constraints: &BoxConstraints,
+        ) -> masonry::kurbo::Size {
+            constraints.max()
+        }
+
+        fn register_children(&mut self, _ctx: &mut RegisterCtx<'_>) {}
+    };
+}
+
+pub(crate) use empty_layer_widget;
+
+/// Shared `Widget` stubs for a dialog surface that owns one child pod.
+macro_rules! surface_layer_widget {
+    () => {
+        fn accepts_pointer_interaction(&self) -> bool {
+            true
+        }
+
+        fn accessibility(
+            &mut self,
+            _ctx: &mut AccessCtx<'_>,
+            _props: &PropertiesRef<'_>,
+            _node: &mut AccessNode,
+        ) {
+        }
+
+        fn accessibility_role(&self) -> Role {
+            Role::Dialog
+        }
+
+        fn children_ids(&self) -> ChildrenIds {
+            ChildrenIds::from_slice(&[self.child.id()])
+        }
+
+        fn register_children(&mut self, ctx: &mut RegisterCtx<'_>) {
+            ctx.register_child(&mut self.child);
+        }
+    };
+}
+
+pub(crate) use surface_layer_widget;
 
 pub(crate) struct WindowLayer {
     active: Option<WindowCommand>,
@@ -81,22 +156,6 @@ impl WindowLayer {
 impl Widget for WindowLayer {
     type Action = HostAction;
 
-    fn accessibility(
-        &mut self,
-        _ctx: &mut AccessCtx<'_>,
-        _props: &PropertiesRef<'_>,
-        _node: &mut AccessNode,
-    ) {
-    }
-
-    fn accessibility_role(&self) -> Role {
-        Role::GenericContainer
-    }
-
-    fn children_ids(&self) -> ChildrenIds {
-        ChildrenIds::new()
-    }
-
     fn find_widget_under_pointer<'ctx>(
         &'ctx self,
         ctx: QueryCtx<'ctx>,
@@ -125,15 +184,6 @@ impl Widget for WindowLayer {
             command_cursor,
         );
         cursor_icon(cursor)
-    }
-
-    fn layout(
-        &mut self,
-        _ctx: &mut LayoutCtx<'_>,
-        _props: &mut PropertiesMut<'_>,
-        constraints: &BoxConstraints,
-    ) -> Size {
-        constraints.max()
     }
 
     fn make_trace_span(&self, id: WidgetId) -> Span {
@@ -181,7 +231,7 @@ impl Widget for WindowLayer {
         replay(layer.draw(), &mut VelloBackend::new(scene));
     }
 
-    fn register_children(&mut self, _ctx: &mut RegisterCtx<'_>) {}
+    empty_layer_widget!(Role::GenericContainer);
 }
 
 const fn command_cursor(command: WindowCommand) -> CursorShape {

@@ -7,6 +7,7 @@ use kithara_test_utils::{
 };
 
 use super::*;
+use crate::{HostSettings, RealtimeOutput};
 
 #[kithara::test]
 fn realtime_config_preserves_output_block_default_and_allows_override() {

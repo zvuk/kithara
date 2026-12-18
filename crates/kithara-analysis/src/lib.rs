@@ -10,6 +10,10 @@ mod artifact;
 #[cfg(feature = "analysis-beat")]
 pub(crate) mod beat;
 mod blob;
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
+mod config;
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
+mod error;
 mod model;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 pub(crate) mod producer;
@@ -47,14 +51,13 @@ pub use kithara_waveform::{AnalysisParams, Band, BandLayout, Bucket, MAX_BUCKETS
 pub use rangemap::RangeSet;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 pub use {
-    analyzer::{
-        AnalysisDemand, AnalyzerBuilder, BeatAnalysisConfig, BeatAnalysisConfigPatch,
-        BeatAnalysisConfigPatchError, PassError,
-    },
+    analyzer::{AnalysisDemand, AnalyzerBuilder},
     archive::{
         AnalysisFile, AnalysisFileError, AnalysisFilePatch, AnalysisFileSpec, AnalysisFileUpdate,
         AnalysisFileWrite,
     },
+    config::{BeatAnalysisConfig, BeatAnalysisConfigPatch, BeatAnalysisConfigPatchError},
+    error::PassError,
     producer::AnalysisProducer,
     progress::AnalysisProgress,
     worker::{

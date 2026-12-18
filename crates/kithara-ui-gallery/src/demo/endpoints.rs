@@ -7,20 +7,8 @@ use super::{
     consts,
     pages::{mixer, stress},
     reads::FONT_FAMILIES,
+    static_reads,
 };
-
-fn insert_engine_endpoints(registry: &mut MapEndpoints) {
-    registry.insert(
-        EndpointCategory::Telemetry,
-        "engine.load",
-        EndpointDesc::new(ValueKind::Scalar),
-    );
-    registry.insert(
-        EndpointCategory::Telemetry,
-        "engine.latency",
-        EndpointDesc::new(ValueKind::Text),
-    );
-}
 
 fn insert_output_levels(registry: &mut MapEndpoints) {
     registry.insert(
@@ -86,75 +74,6 @@ fn insert_deck_endpoints(registry: &mut MapEndpoints) {
             EndpointDesc::new(kind).with_scope("deck"),
         );
     }
-}
-
-fn insert_clock_endpoints(registry: &mut MapEndpoints) {
-    for (id, kind) in [
-        ("clock.bpm", ValueKind::Text),
-        ("clock.source", ValueKind::Text),
-        ("clock.warning", ValueKind::Text),
-        ("clock.family.step", ValueKind::Bool),
-        ("clock.family.leap", ValueKind::Bool),
-        ("clock.limit", ValueKind::Scalar),
-        ("clock.tolerance", ValueKind::Scalar),
-        ("clock.grid.quantize", ValueKind::Bool),
-        ("clock.grid.division", ValueKind::Text),
-        ("clock.grid.snap", ValueKind::Bool),
-        ("clock.grid.click", ValueKind::Bool),
-        ("clock.link.enabled", ValueKind::Bool),
-        ("clock.link.peers", ValueKind::Text),
-        ("clock.midi.input", ValueKind::Text),
-        ("clock.midi.output", ValueKind::Text),
-        ("clock.midi.send", ValueKind::Bool),
-    ] {
-        registry.insert(EndpointCategory::Model, id, EndpointDesc::new(kind));
-    }
-    registry.insert(
-        EndpointCategory::Parameter,
-        "clock.tempo",
-        EndpointDesc::new(ValueKind::Scalar),
-    );
-    for (id, kind) in [
-        ("clock.source.active", ValueKind::Bool),
-        ("clock.source.name", ValueKind::Text),
-        ("clock.source.tempo", ValueKind::Text),
-        ("clock.source.mode", ValueKind::Text),
-        ("clock.source.pulse", ValueKind::Text),
-        ("clock.source.stretch", ValueKind::Text),
-        ("clock.source.synced", ValueKind::Bool),
-    ] {
-        registry.insert(
-            EndpointCategory::Model,
-            id,
-            EndpointDesc::new(kind).with_scope("source"),
-        );
-    }
-    for id in [
-        "clock.nudge_up",
-        "clock.nudge_down",
-        "clock.family.step",
-        "clock.family.leap",
-        "clock.grid.toggle_quantize",
-        "clock.grid.toggle_snap",
-        "clock.grid.toggle_click",
-        "clock.link.toggle",
-        "clock.midi.toggle_send",
-        "clock.tap",
-        "clock.half",
-        "clock.double",
-        "clock.reset",
-    ] {
-        registry.insert(
-            EndpointCategory::Command,
-            id,
-            EndpointDesc::new(ValueKind::Trigger),
-        );
-    }
-    registry.insert(
-        EndpointCategory::Command,
-        "clock.source.select",
-        EndpointDesc::new(ValueKind::Trigger).with_scope("source"),
-    );
 }
 
 fn insert_pivot_endpoints(registry: &mut MapEndpoints) {
@@ -235,65 +154,17 @@ fn insert_pivot_endpoints(registry: &mut MapEndpoints) {
     );
 }
 
-fn insert_quality_endpoints(registry: &mut MapEndpoints) {
-    registry.insert(
-        EndpointCategory::Model,
-        "deck.stream.quality",
-        EndpointDesc::new(ValueKind::Text).with_scope("deck"),
-    );
-    for id in [
-        "deck.stream.quality_hidden",
-        "deck.stream.quality_ready",
-        "deck.stream.error_hidden",
-        "deck.stream.auto_hidden",
-    ] {
-        registry.insert(
-            EndpointCategory::Telemetry,
-            id,
-            EndpointDesc::new(ValueKind::Bool).with_scope("deck"),
-        );
-    }
-    registry.insert(
-        EndpointCategory::Model,
-        "deck.stream.variant_active",
-        EndpointDesc::new(ValueKind::Bool)
-            .with_scope("deck")
-            .with_scope("variant"),
-    );
-    for (id, kind) in [
-        ("deck.stream.variant_hidden", ValueKind::Bool),
-        ("deck.stream.variant_label", ValueKind::Text),
-        ("deck.stream.variant_sub", ValueKind::Text),
-    ] {
-        registry.insert(
-            EndpointCategory::Telemetry,
-            id,
-            EndpointDesc::new(kind)
-                .with_scope("deck")
-                .with_scope("variant"),
-        );
-    }
-    registry.insert(
-        EndpointCategory::Command,
-        "deck.stream.select_variant",
-        EndpointDesc::new(ValueKind::Trigger)
-            .with_scope("deck")
-            .with_scope("variant"),
-    );
-}
-
 /// These endpoints are bound by name in the document shader; since the page is a capture fixture,
 /// they hold fixed values rather than animating.
 #[must_use]
 pub fn registry() -> impl EndpointRegistry {
     let mut registry = MapEndpoints::default();
     insert_deck_endpoints(&mut registry);
-    insert_clock_endpoints(&mut registry);
+    builtin::endpoints::insert_builtin_endpoints(&mut registry);
     insert_pivot_endpoints(&mut registry);
     mixer::insert_endpoints(&mut registry);
     stress::insert_endpoints(&mut registry);
     insert_output_levels(&mut registry);
-    insert_engine_endpoints(&mut registry);
     registry.insert(
         EndpointCategory::Command,
         "demo.cells.select",
@@ -317,13 +188,6 @@ pub fn registry() -> impl EndpointRegistry {
             EndpointDesc::new(ValueKind::Scalar),
         );
     }
-    for id in ["shader.energy", "shader.level"] {
-        registry.insert(
-            EndpointCategory::Model,
-            id,
-            EndpointDesc::new(ValueKind::Scalar),
-        );
-    }
     for id in ["vis.next", "vis.previous"] {
         registry.insert(
             EndpointCategory::Command,
@@ -333,7 +197,6 @@ pub fn registry() -> impl EndpointRegistry {
     }
     insert_library_endpoints(&mut registry);
     insert_menu_endpoints(&mut registry);
-    insert_quality_endpoints(&mut registry);
     insert_page_endpoints(&mut registry);
     for id in [
         "deck.view.zoom",
@@ -352,6 +215,7 @@ pub fn registry() -> impl EndpointRegistry {
         );
     }
     insert_table_endpoints(&mut registry);
+    static_reads::insert(&mut registry);
     registry.insert(
         EndpointCategory::Model,
         "demo.levels",
@@ -365,27 +229,8 @@ pub fn registry() -> impl EndpointRegistry {
 /// answers with.
 fn insert_page_endpoints(registry: &mut MapEndpoints) {
     for id in [
-        "gallery.label.knobs",
-        "gallery.label.meters",
-        "gallery.label.toggles",
-        "gallery.label.readouts",
-        "gallery.label.chips",
-        "gallery.label.deck_tags",
-        "gallery.label.transport",
-        "gallery.label.regular",
-        "gallery.label.text",
-        "gallery.label.faders",
-        "gallery.label.scalar",
         "demo.track.title",
         "demo.track.artist",
-        "demo.bpm",
-        "demo.key",
-        "demo.remain",
-        "gallery.footer.deck",
-        "gallery.footer.deck_micro",
-        "gallery.footer.global_bar",
-        "gallery.footer.telemetry",
-        "gallery.footer.layout",
         "gallery.footer.tokens_anatomy",
         "vis.preset_index",
         "vis.preset_name",
@@ -458,7 +303,6 @@ fn insert_page_endpoints(registry: &mut MapEndpoints) {
         "demo.button.play",
         "demo.button.cue",
         "demo.button.sync",
-        "vis.badge",
     ] {
         registry.insert(
             EndpointCategory::Model,
@@ -551,32 +395,12 @@ fn insert_table_endpoints(registry: &mut MapEndpoints) {
 }
 
 fn insert_menu_endpoints(registry: &mut MapEndpoints) {
-    for (id, kind) in [
-        ("ui.window.can_open", ValueKind::Bool),
-        ("ui.prefs.wave_follow", ValueKind::Bool),
-        ("ui.prefs.autogain", ValueKind::Bool),
-        ("ui.prefs.mono", ValueKind::Bool),
-        ("ui.set.recording", ValueKind::Bool),
-        ("ui.set.casting", ValueKind::Bool),
-        ("ui.window.count", ValueKind::Text),
-        ("ui.modules.title", ValueKind::Text),
-        ("ui.modules.count", ValueKind::Text),
-        ("ui.layouts.active", ValueKind::Text),
-        ("ui.set.record_hint", ValueKind::Text),
-        ("ui.set.record_time", ValueKind::Text),
-        ("ui.set.cast_hint", ValueKind::Text),
-        ("gallery.menu.action", ValueKind::Text),
-    ] {
-        registry.insert(EndpointCategory::Model, id, EndpointDesc::new(kind));
-    }
+    registry.insert(
+        EndpointCategory::Model,
+        "gallery.menu.action",
+        EndpointDesc::new(ValueKind::Text),
+    );
     for (id, kind, scope) in [
-        ("ui.window.active", ValueKind::Bool, "window"),
-        ("ui.window.hidden", ValueKind::Bool, "window"),
-        ("ui.window.close_hidden", ValueKind::Bool, "window"),
-        ("ui.window.title", ValueKind::Text, "window"),
-        ("ui.window.caption", ValueKind::Text, "window"),
-        ("ui.module.on", ValueKind::Bool, "module"),
-        ("ui.layout.selected", ValueKind::Bool, "layout"),
         ("gallery.menu.selected", ValueKind::Bool, "row"),
         ("gallery.menu.track", ValueKind::Text, "row"),
         ("gallery.menu.bpm", ValueKind::Text, "row"),
@@ -588,29 +412,7 @@ fn insert_menu_endpoints(registry: &mut MapEndpoints) {
             EndpointDesc::new(kind).with_scope(scope),
         );
     }
-    for id in [
-        "ui.window.open",
-        "ui.window.toggle_full_screen",
-        "ui.prefs.toggle_wave_follow",
-        "ui.prefs.toggle_autogain",
-        "ui.prefs.toggle_mono",
-        "ui.set.toggle_record",
-        "ui.set.toggle_cast",
-        "ui.library.add_folder",
-        "ui.settings.open",
-    ] {
-        registry.insert(
-            EndpointCategory::Command,
-            id,
-            EndpointDesc::new(ValueKind::Trigger),
-        );
-    }
     for (id, scope) in [
-        ("ui.window.focus", "window"),
-        ("ui.window.cycle_display", "window"),
-        ("ui.window.close", "window"),
-        ("ui.module.toggle", "module"),
-        ("ui.layout.apply", "layout"),
         ("gallery.menu.select", "row"),
         ("gallery.menu.queue", "row"),
     ] {
@@ -637,7 +439,6 @@ fn insert_library_endpoints(registry: &mut MapEndpoints) {
         ("library.breadcrumb", ValueKind::Text),
         ("library.query", ValueKind::Text),
         ("library.scope", ValueKind::Scalar),
-        ("ui.preset", ValueKind::Text),
     ] {
         registry.insert(EndpointCategory::Model, id, EndpointDesc::new(kind));
     }
@@ -656,5 +457,54 @@ fn insert_library_endpoints(registry: &mut MapEndpoints) {
             id,
             EndpointDesc::new(ValueKind::Index),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+    use kithara_ui::ids::EndpointId;
+
+    use super::{EndpointCategory, EndpointRegistry, ValueKind, registry};
+
+    #[kithara::test]
+    fn gallery_registry_registers_shared_bar_endpoint_ids() {
+        let registry = registry();
+        for (category, id, expected) in [
+            (
+                EndpointCategory::Telemetry,
+                "engine.load",
+                ValueKind::Scalar,
+            ),
+            (
+                EndpointCategory::Telemetry,
+                "engine.latency",
+                ValueKind::Text,
+            ),
+            (EndpointCategory::Model, "ui.set.recording", ValueKind::Bool),
+            (
+                EndpointCategory::Model,
+                "ui.set.record_hint",
+                ValueKind::Text,
+            ),
+            (
+                EndpointCategory::Model,
+                "ui.set.record_time",
+                ValueKind::Text,
+            ),
+            (
+                EndpointCategory::Command,
+                "ui.set.toggle_record",
+                ValueKind::Trigger,
+            ),
+        ] {
+            assert_eq!(
+                registry
+                    .endpoint(category, &EndpointId(id.into()))
+                    .map(|desc| desc.value),
+                Some(expected),
+                "unexpected bar endpoint registration for {id}"
+            );
+        }
     }
 }

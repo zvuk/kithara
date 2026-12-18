@@ -60,11 +60,11 @@ use super::{
     },
     fixtures::{self, FakeReader, sine},
 };
-#[cfg(feature = "analysis-beat")]
-use crate::BeatState;
 #[cfg(feature = "analysis-waveform")]
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
-use crate::analyzer::BeatAnalysisConfig;
+use crate::BeatAnalysisConfig;
+#[cfg(feature = "analysis-beat")]
+use crate::BeatState;
 #[cfg(feature = "analysis-waveform")]
 use crate::blob::to_bytes;
 #[cfg(feature = "analysis-waveform")]

@@ -5,16 +5,12 @@ use firewheel::{
     mask::{ConnectedMask, ConstantMask, SilenceMask},
     node::{NUM_SCRATCH_BUFFERS, ProcStore, StreamStatus},
 };
-use kithara_command::scoped_channel;
-use kithara_config::Config;
 use kithara_platform::time::Duration;
-use kithara_test_utils::bufpool::pools;
-use kithara_warp::BeatGridId;
 
 use super::*;
 use crate::{
-    host::{HostSettings, HostSettingsChange},
-    session::transport::{SessionGridGeneration, TransportState, settings_store},
+    rt::spans::{install_applied_spans, test_helpers::settings_store},
+    settings::{HostSettings, HostSettingsChange},
 };
 
 fn info(frames: usize) -> ProcInfo {
@@ -43,18 +39,13 @@ fn extra(ducking: Option<SessionDuckingMode>) -> ProcExtra {
     let (logger, _receiver) = realtime_logger(RealtimeLoggerConfig::default());
     let mut store = ProcStore::with_capacity(1);
     if let Some(ducking) = ducking {
-        let config = crate::HostConfig::builder(pools()).build().channel_config();
-        let (_sender, inbox) = scoped_channel(config);
-        let grid = SessionGridGeneration::new(BeatGridId::allocate().expect("grid"));
         assert!(
-            store
-                .insert(TransportState::new(
-                    inbox,
-                    HostSettings::builder().ducking(ducking).build(),
-                    grid,
-                    config.values().root.values().capacity.get(),
-                ))
-                .is_ok()
+            install_applied_spans(
+                &mut store,
+                HostSettings::builder().ducking(ducking).build(),
+                1,
+            )
+            .is_ok()
         );
     }
     ProcExtra {
@@ -148,7 +139,7 @@ fn master_ducking_preserves_multispan_pcm_and_invalid_range_state() {
     for frames in [0, 1, 256, 257, 513, 769, 1023] {
         for initial in [1.0, SessionDuckingMode::Soft.volume().amp() + 0.000_1] {
             let mut extra = extra(None);
-            extra.store = settings_store(&changes, 1023);
+            extra.store = settings_store(&changes);
             assert_eq!(
                 applied_spans(&extra.store, frames).expect("spans").count(),
                 4

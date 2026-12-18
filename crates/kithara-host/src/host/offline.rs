@@ -155,7 +155,7 @@ where
                 .max_block_frames(max_block_frames)
                 .pools(pools)
                 .build(),
-            layer,
+            move |state, inbox| layer(HostCore::new(state, inbox)),
         )?;
         let host_dispatcher: Arc<dyn HostDispatcher<O::Command>> = client.clone();
         Ok((

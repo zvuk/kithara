@@ -10,8 +10,9 @@ use crate::{
     atoms::{
         bar::context::Context,
         table::{
-            ColumnLayout, TableCell, TableRowData, column_layouts, column_resizable,
-            column_resize_track, empty_bounds, face::TableFace, table_content_height,
+            ColumnLayout, TableCell, TableMetrics, TableRowData, column_layouts, column_resizable,
+            column_resize_track, empty_bounds, face::TableFace, table_body, table_content_height,
+            table_overflows, table_visible_row_rect,
         },
         text_input::text_input_layout,
         tree::Tree,
@@ -147,6 +148,17 @@ pub(crate) struct HeroWindow {
 }
 
 impl HeroWindow {
+    fn descriptor(self, path: String) -> Descriptor {
+        Descriptor::hero_wave(
+            path,
+            self.scale.into(),
+            self.progress,
+            self.visible(),
+            self.wheel_positive,
+            self.wheel_non_positive,
+        )
+    }
+
     /// What the deck at `scope` is showing this frame.
     fn read(scope: &str, zoom: Option<&Binding>, ctx: Ctx<'_, '_>) -> Self {
         let progress = match ctx.get(&derived("deck.playback.position_normalized", scope)) {
@@ -191,6 +203,71 @@ pub(crate) struct TablePlan<S: HostedState> {
     pub(crate) state: S::Table,
 }
 
+/// Paths a table publishes for its scroll axes and row hits.
+#[derive(Clone, Copy)]
+pub(crate) struct TableFramePaths<'a> {
+    pub(crate) horizontal: &'a str,
+    pub(crate) path: &'a str,
+    pub(crate) rows: &'a str,
+}
+
+/// What both hosts need to place a table's scroll, body, and row targets.
+#[derive(Clone, Copy)]
+pub(crate) struct TableFrameView<'a> {
+    pub(crate) bounds: Rect,
+    pub(crate) columns: &'a [ColumnLayout],
+    pub(crate) horizontal: f32,
+    pub(crate) hovered: Option<usize>,
+    pub(crate) metrics: TableMetrics<'a>,
+    pub(crate) point: Option<Pt>,
+    pub(crate) row_count: usize,
+    pub(crate) vertical: f32,
+}
+
+/// Scroll, body, and row targets shared by both table hosts.
+pub(crate) fn append_table_frame_targets<'a>(
+    paths: TableFramePaths<'a>,
+    view: TableFrameView<'_>,
+    targets: &mut Vec<Target<'a>>,
+) {
+    if table_overflows(view.columns, view.bounds.w, view.metrics) {
+        targets.push(Target::new(
+            paths.horizontal,
+            Hit::new(view.point, view.bounds),
+        ));
+    }
+    targets.push(Target::new(
+        paths.path,
+        Hit::new(view.point, table_body(view.bounds, view.metrics)),
+    ));
+    let row = view.hovered.and_then(|index| {
+        table_visible_row_rect(
+            view.bounds,
+            view.columns,
+            view.row_count,
+            index,
+            view.horizontal,
+            view.vertical,
+            view.metrics,
+        )
+    });
+    match (view.hovered, row) {
+        (Some(index), Some(row)) => {
+            targets.push(Target::item(paths.rows, Hit::new(view.point, row), index));
+        }
+        _ => targets.push(Target::new(
+            paths.rows,
+            Hit::new(view.point, empty_bounds(view.bounds)),
+        )),
+    }
+}
+
+/// A window scale a host may keep: finite and strictly positive.
+#[cfg(feature = "iced")]
+pub(crate) fn finite_scale(scale: f32) -> Option<f32> {
+    (scale.is_finite() && scale > 0.0).then_some(scale)
+}
+
 #[derive(Clone)]
 struct DividerPaths(Vec<(String, String)>);
 
@@ -219,7 +296,7 @@ impl DividerPaths {
 }
 
 impl<S: HostedState> HostedControlPlan<S> {
-    fn append_descriptors(&self, descriptors: &mut Vec<Descriptor>) {
+    pub(crate) fn append_descriptors(&self, descriptors: &mut Vec<Descriptor>) {
         match self {
             Self::Activation { path, presses } => {
                 descriptors.push(Descriptor::pressable(path.clone(), *presses));
@@ -274,15 +351,7 @@ impl<S: HostedState> HostedControlPlan<S> {
             }
             Self::Wave { path } => descriptors.push(Descriptor::wave(path.clone())),
             Self::HeroWave { path, window, .. } => {
-                let window = window.get();
-                descriptors.push(Descriptor::hero_wave(
-                    path.clone(),
-                    window.scale.into(),
-                    window.progress,
-                    window.visible(),
-                    window.wheel_positive,
-                    window.wheel_non_positive,
-                ));
+                descriptors.push(window.get().descriptor(path.clone()));
             }
         }
     }
@@ -295,22 +364,6 @@ impl<S: HostedState> HostedControlPlan<S> {
         Self::Crossing {
             path: drop_path(instance),
         }
-    }
-
-    fn descriptor_count(&self) -> usize {
-        if let Self::Tree(plan) = self {
-            return plan.descriptor_count();
-        }
-        if let Self::Table(plan) = self {
-            return plan.descriptor_count();
-        }
-        1
-    }
-
-    pub(crate) fn descriptors(&self) -> Vec<Descriptor> {
-        let mut descriptors = Vec::with_capacity(self.descriptor_count());
-        self.append_descriptors(&mut descriptors);
-        descriptors
     }
 
     pub(crate) fn path(&self) -> &str {
@@ -611,10 +664,6 @@ impl<S: HostedState> TreePlan<S> {
         });
     }
 
-    fn descriptor_count(&self) -> usize {
-        1 + usize::from(self.search_path.is_some()) + usize::from(self.toggle_path.is_some())
-    }
-
     pub(crate) fn picture(&self) -> Ref<'_, Tree> {
         self.picture.borrow()
     }
@@ -709,24 +758,16 @@ impl<S: HostedState> TablePlan<S> {
         }
     }
 
-    fn descriptor_count(&self) -> usize {
-        let picture = self.picture.borrow();
-        picture
-            .columns()
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| column_resizable(picture.columns(), *index))
-            .count()
-            + picture
-                .columns()
-                .iter()
-                .filter(|column| column.column.write().is_some())
-                .count()
-            + 3
-    }
-
     pub(crate) fn divider_path(&self, column: &TableColumn) -> &str {
         self.divider_paths.get(column)
+    }
+
+    pub(crate) fn frame_paths(&self) -> TableFramePaths<'_> {
+        TableFramePaths {
+            horizontal: &self.horizontal_path,
+            path: &self.path,
+            rows: &self.row_target,
+        }
     }
 
     fn resolved(
@@ -753,5 +794,76 @@ impl<S: HostedState> TablePlan<S> {
         S::bind_table(&plan.state, table, read, cx);
 
         plan
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::{
+        atoms::table::ColumnLayout,
+        builtin,
+        module::{TableColumn, TableColumnStyle, TableFrame},
+    };
+
+    #[cfg(feature = "iced")]
+    #[kithara::test]
+    fn finite_scale_rejects_non_positive_and_non_finite_values() {
+        assert_eq!(finite_scale(2.0), Some(2.0));
+        assert_eq!(finite_scale(0.0), None);
+        assert_eq!(finite_scale(-1.0), None);
+        assert_eq!(finite_scale(f32::NAN), None);
+        assert_eq!(finite_scale(f32::INFINITY), None);
+    }
+
+    #[kithara::test]
+    fn table_frame_targets_keep_scroll_body_and_rows_distinct() {
+        let skin = builtin::skin();
+        let columns = [ColumnLayout {
+            column: TableColumn::new("name", "NAME", TableColumnStyle::Primary, 180.0, true),
+            resizable: true,
+            width: 180.0,
+        }];
+        let metrics = TableMetrics {
+            skin: &skin.table,
+            frame: TableFrame::new(0.0, 0.0, true),
+        };
+        let bounds = Rect {
+            h: 120.0,
+            w: 100.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        let point = Some(Pt {
+            x: 20.0,
+            y: table_body(bounds, metrics).y + skin.table.row_height / 2.0,
+        });
+        let mut targets = Vec::new();
+        append_table_frame_targets(
+            TableFramePaths {
+                horizontal: "tracks/scroll-x",
+                path: "tracks",
+                rows: "tracks/rows",
+            },
+            TableFrameView {
+                bounds,
+                columns: &columns,
+                horizontal: 0.0,
+                hovered: Some(0),
+                metrics,
+                point,
+                row_count: 4,
+                vertical: 0.0,
+            },
+            &mut targets,
+        );
+
+        assert_eq!(targets[0].path, "tracks/scroll-x");
+        assert_eq!(targets[1].path, "tracks");
+        assert_eq!(targets[1].hit.area(), table_body(bounds, metrics));
+        assert_eq!(targets[2].path, "tracks/rows");
+        assert_eq!(targets[2].index, Some(0));
     }
 }

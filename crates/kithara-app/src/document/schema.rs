@@ -220,11 +220,39 @@ mod tests {
     }
 
     #[kithara::test(native)]
-    fn an_unknown_field_is_refused_and_named() {
-        let error = serde_yaml_ng::from_str::<Document>("warp:\n  fade_style: dj\n")
-            .expect_err("a typo must not pass silently");
+    #[case::an_unknown_field_is_refused_and_named(
+        "warp:\n  fade_style: dj\n",
+        "fade_style",
+        "a typo must not pass silently"
+    )]
+    #[case::the_dispatcher_thread_name_is_not_a_document_key(
+        "dispatcher:\n  name: renamed\n",
+        "name",
+        "one document key must not rename every dispatcher"
+    )]
+    #[case::a_network_section_is_rejected(
+        "network:\n  size_probe_method: head\n",
+        "network",
+        "network was renamed to hls"
+    )]
+    #[case::a_playback_section_is_rejected(
+        "playback:\n  crossfade_seconds: 5.0\n",
+        "playback",
+        "playback was folded into player.crossfade_duration"
+    )]
+    #[case::a_resource_section_is_rejected(
+        "resource:\n  preload_chunks: 5\n",
+        "resource",
+        "resource was split into its own audio, hls, and file sections"
+    )]
+    fn rejected_document_keys_are_named(
+        #[case] yaml: &str,
+        #[case] expected: &str,
+        #[case] reason: &str,
+    ) {
+        let error = serde_yaml_ng::from_str::<Document>(yaml).expect_err(reason);
 
-        assert!(error.to_string().contains("fade_style"), "{error}");
+        assert!(error.to_string().contains(expected), "{error}");
     }
 
     #[kithara::test(native)]
@@ -366,14 +394,6 @@ mod tests {
     }
 
     #[kithara::test(native)]
-    fn the_dispatcher_thread_name_is_not_a_document_key() {
-        let error = serde_yaml_ng::from_str::<Document>("dispatcher:\n  name: renamed\n")
-            .expect_err("one document key must not rename every dispatcher");
-
-        assert!(error.to_string().contains("name"), "{error}");
-    }
-
-    #[kithara::test(native)]
     fn a_play_worker_section_names_the_track_ceiling() {
         let document: Document =
             serde_yaml_ng::from_str("play_worker:\n  capacity: 4\n").expect("a valid document");
@@ -413,30 +433,6 @@ mod tests {
             }
             other => panic!("expected an owned compute pool, got {other:?}"),
         }
-    }
-
-    #[kithara::test(native)]
-    fn a_network_section_is_rejected() {
-        let error = serde_yaml_ng::from_str::<Document>("network:\n  size_probe_method: head\n")
-            .expect_err("network was renamed to hls");
-
-        assert!(error.to_string().contains("network"), "{error}");
-    }
-
-    #[kithara::test(native)]
-    fn a_playback_section_is_rejected() {
-        let error = serde_yaml_ng::from_str::<Document>("playback:\n  crossfade_seconds: 5.0\n")
-            .expect_err("playback was folded into player.crossfade_duration");
-
-        assert!(error.to_string().contains("playback"), "{error}");
-    }
-
-    #[kithara::test(native)]
-    fn a_resource_section_is_rejected() {
-        let error = serde_yaml_ng::from_str::<Document>("resource:\n  preload_chunks: 5\n")
-            .expect_err("resource was split into its own audio, hls, and file sections");
-
-        assert!(error.to_string().contains("resource"), "{error}");
     }
 
     #[kithara::test(native)]

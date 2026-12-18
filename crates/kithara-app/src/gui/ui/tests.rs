@@ -57,6 +57,10 @@ use crate::{
 
 const LAYOUTS: [DeckLayout; 2] = [DeckLayout::Single, DeckLayout::Dual];
 
+fn dual_ui() -> CompiledUi {
+    compile_ui(DeckLayout::Dual).expect("dual layout compiles")
+}
+
 fn each_expanded(node: &ExpandedNode, visit: &mut impl FnMut(&ExpandedNode)) {
     visit(node);
     match node {
@@ -91,9 +95,10 @@ fn each_expanded(node: &ExpandedNode, visit: &mut impl FnMut(&ExpandedNode)) {
     }
 }
 
-fn each_node(ui: &CompiledUi, visit: &mut impl FnMut(&ExpandedNode)) {
-    let mut stack = vec![&ui.root];
+fn for_each_compiled<'a>(root: &'a CompiledNode, mut visit: impl FnMut(&'a CompiledNode)) {
+    let mut stack = vec![root];
     while let Some(node) = stack.pop() {
+        visit(node);
         match node {
             CompiledNode::Split { children, .. } => {
                 stack.extend(children.iter().map(|cell| &cell.node));
@@ -103,10 +108,17 @@ fn each_node(ui: &CompiledUi, visit: &mut impl FnMut(&ExpandedNode)) {
                 stack.push(base);
                 stack.extend(steps.iter().map(|(_, branch)| branch));
             }
-            CompiledNode::Module { root, .. } => each_expanded(root, visit),
             _ => {}
         }
     }
+}
+
+fn each_node(ui: &CompiledUi, visit: &mut impl FnMut(&ExpandedNode)) {
+    for_each_compiled(&ui.root, |node| {
+        if let CompiledNode::Module { root, .. } = node {
+            each_expanded(root, visit);
+        }
+    });
 }
 
 /// Every addressed node in the compiled UI, as
@@ -172,38 +184,28 @@ fn surfaces(ui: &CompiledUi) -> Vec<(&str, &str)> {
 /// Every module that takes drops, as `(instance, scoped keys its drop zone writes)`.
 fn drop_targets(ui: &CompiledUi) -> Vec<(&str, Vec<String>)> {
     let mut out = Vec::new();
-    let mut stack = vec![&ui.root];
-    while let Some(node) = stack.pop() {
-        match node {
-            CompiledNode::Split { children, .. } => {
-                stack.extend(children.iter().map(|cell| &cell.node));
-            }
-            CompiledNode::Optional { child, .. } => stack.push(child),
-            CompiledNode::Adaptive { base, steps, .. } => {
-                stack.push(base);
-                stack.extend(steps.iter().map(|(_, branch)| branch));
-            }
-            CompiledNode::Module {
-                instance,
-                drop: true,
-                ..
-            } => {
-                let instance = ui.resolve(*instance);
-                let dropped = settle(
-                    ui,
-                    &mut ViewState::new(),
-                    &format!("{instance}/drop"),
-                    ControlAction::Record(test_fixture::dragged("https://example.com/a.mp3")),
-                );
-                let keys = match dropped {
-                    Some(UiEvent::Write { key, .. }) => vec![key],
-                    _ => Vec::new(),
-                };
-                out.push((instance, keys));
-            }
-            _ => {}
-        }
-    }
+    for_each_compiled(&ui.root, |node| {
+        let CompiledNode::Module {
+            instance,
+            drop: true,
+            ..
+        } = node
+        else {
+            return;
+        };
+        let instance = ui.resolve(*instance);
+        let dropped = settle(
+            ui,
+            &mut ViewState::new(),
+            &format!("{instance}/drop"),
+            ControlAction::Record(test_fixture::dragged("https://example.com/a.mp3")),
+        );
+        let keys = match dropped {
+            Some(UiEvent::Write { key, .. }) => vec![key],
+            _ => Vec::new(),
+        };
+        out.push((instance, keys));
+    });
     out
 }
 
@@ -289,7 +291,7 @@ fn the_mixer_is_channels_and_the_crossfader_without_a_fade_row() {
 
 #[kithara::test]
 fn the_settings_playback_section_binds_the_crossfade_value_and_unit() {
-    let ui = compile_ui(DeckLayout::Dual).unwrap();
+    let ui = dual_ui();
     let bindings = controls(&ui);
     let unit = bindings
         .iter()
@@ -359,44 +361,28 @@ fn the_settings_playback_section_binds_the_crossfade_value_and_unit() {
 
 fn instances<'a>(ui: &'a CompiledUi, node: &'a CompiledNode) -> Vec<&'a str> {
     let mut out = Vec::new();
-    let mut stack = vec![node];
-    while let Some(node) = stack.pop() {
-        match node {
-            CompiledNode::Split { children, .. } => {
-                stack.extend(children.iter().map(|cell| &cell.node));
-            }
-            CompiledNode::Optional { child, .. } => stack.push(child),
-            CompiledNode::Adaptive { base, steps, .. } => {
-                stack.push(base);
-                stack.extend(steps.iter().map(|(_, branch)| branch));
-            }
-            CompiledNode::Module { instance, .. } => out.push(ui.resolve(*instance)),
-            _ => {}
+    for_each_compiled(node, |node| {
+        if let CompiledNode::Module { instance, .. } = node {
+            out.push(ui.resolve(*instance));
         }
-    }
+    });
     out.sort_unstable();
     out
 }
 
 fn module<'a>(ui: &'a CompiledUi, want: &str) -> &'a CompiledNode {
-    let mut stack = vec![&ui.root];
-    while let Some(node) = stack.pop() {
-        match node {
-            CompiledNode::Split { children, .. } => {
-                stack.extend(children.iter().map(|cell| &cell.node));
-            }
-            CompiledNode::Optional { child, .. } => stack.push(child),
-            CompiledNode::Adaptive { base, steps, .. } => {
-                stack.push(base);
-                stack.extend(steps.iter().map(|(_, branch)| branch));
-            }
-            CompiledNode::Module { instance, .. } if ui.resolve(*instance) == want => {
-                return node;
-            }
-            _ => {}
+    let mut found = None;
+    for_each_compiled(&ui.root, |node| {
+        if found.is_some() {
+            return;
         }
-    }
-    panic!("no module instance `{want}`");
+        if let CompiledNode::Module { instance, .. } = node
+            && ui.resolve(*instance) == want
+        {
+            found = Some(node);
+        }
+    });
+    found.unwrap_or_else(|| panic!("no module instance `{want}`"))
 }
 
 fn cell_id<'a>(ui: &'a CompiledUi, node: &'a ExpandedNode) -> &'a str {
@@ -734,7 +720,7 @@ fn strip_controls<'a>(paths: &[&'a str], letter: &str) -> Vec<&'a str> {
 
 #[kithara::test]
 fn every_channel_strip_carries_the_supported_control_set() {
-    let ui = compile_ui(DeckLayout::Dual).unwrap();
+    let ui = dual_ui();
     let paths = control_paths(&ui);
     for letter in ["a", "b"] {
         let controls = strip_controls(&paths, letter);
@@ -754,7 +740,7 @@ struct BandReads {
 
 impl BandReads {
     fn banked(bands: Option<ReadValue<'static>>) -> BTreeSet<String> {
-        let ui = compile_ui(DeckLayout::Dual).unwrap();
+        let ui = dual_ui();
         let reads = Self {
             bands,
             seen: RefCell::default(),
@@ -834,7 +820,7 @@ fn a_band_count_that_is_no_number_draws_the_three_band_bank() {
 
 #[kithara::test]
 fn the_mode_menu_asks_the_key_the_deck_answers() {
-    let ui = compile_ui(DeckLayout::Dual).unwrap();
+    let ui = dual_ui();
     let mut asked = Vec::new();
     each_node(&ui, &mut |node| {
         if let ExpandedNode::Row {
@@ -859,7 +845,7 @@ fn the_mode_menu_asks_the_key_the_deck_answers() {
 
 #[kithara::test]
 fn every_eq_bank_carries_its_pointer_menu() {
-    let ui = compile_ui(DeckLayout::Dual).unwrap();
+    let ui = dual_ui();
     let paths = control_paths(&ui);
     for letter in ["a", "b"] {
         for name in ["eq-menu-anchor", "eq-3", "eq-4"] {
@@ -958,7 +944,7 @@ fn a_secondary_press_opens_the_eq_menu_of_its_own_strip_and_a_mode_row_shuts_it(
         key: format!("deck.eq.mode@bands={bands},deck={deck}"),
         value: WriteValue::Trigger,
     };
-    let ui = compile_ui(DeckLayout::Dual).unwrap();
+    let ui = dual_ui();
     let mut view = ViewState::default();
 
     let opened = settle(
@@ -986,7 +972,7 @@ fn a_secondary_press_opens_the_eq_menu_of_its_own_strip_and_a_mode_row_shuts_it(
 
 #[kithara::test(timeout(Long))]
 fn eq_banks_stack_their_knobs_from_high_to_low() {
-    let ui = compile_ui(DeckLayout::Dual).unwrap();
+    let ui = dual_ui();
     let paths = control_paths(&ui);
     for letter in ["a", "b"] {
         let order: Vec<&str> = strip_controls(&paths, letter)
@@ -999,7 +985,7 @@ fn eq_banks_stack_their_knobs_from_high_to_low() {
 
 #[kithara::test]
 fn every_eq_bank_centers_its_knobs() {
-    let ui = compile_ui(DeckLayout::Dual).unwrap();
+    let ui = dual_ui();
     let mut centered = 0;
     each_node(&ui, &mut |node| {
         let ExpandedNode::Column {
@@ -1023,7 +1009,7 @@ fn every_eq_bank_centers_its_knobs() {
 
 #[kithara::test]
 fn the_app_hides_controls_outside_the_supported_playback_contract() {
-    let ui = compile_ui(DeckLayout::Dual).unwrap();
+    let ui = dual_ui();
     let paths = control_paths(&ui);
     for path in [
         "deck-a/time",
@@ -1117,7 +1103,7 @@ fn every_keylock_chip_binds_to_its_deck() {
 
 #[kithara::test]
 fn tempo_and_volume_controls_bind_to_the_deck_they_address() {
-    let ui = compile_ui(DeckLayout::Dual).unwrap();
+    let ui = dual_ui();
     let controls = controls(&ui);
     for letter in ["a", "b"] {
         for (want, endpoint) in [
@@ -1139,7 +1125,7 @@ fn tempo_and_volume_controls_bind_to_the_deck_they_address() {
 
 #[kithara::test]
 fn the_hosted_deck_tempo_surface_remains_on_iced() {
-    let ui = compile_ui(DeckLayout::Dual).unwrap();
+    let ui = dual_ui();
     let mut writers: Vec<&str> = controls(&ui)
         .into_iter()
         .filter(|(_, keys)| keys.iter().any(|key| key.starts_with("deck.tempo.rate@")))
@@ -1162,7 +1148,7 @@ fn the_hosted_deck_tempo_surface_remains_on_iced() {
 
 #[kithara::test]
 fn the_deck_transport_carries_the_zoom_pair() {
-    let ui = compile_ui(DeckLayout::Dual).unwrap();
+    let ui = dual_ui();
     let controls = controls(&ui);
     for letter in ["a", "b"] {
         for (name, endpoint) in [
@@ -1650,21 +1636,11 @@ fn guarded_by<'a>(ui: &'a CompiledUi, key: &str) -> Vec<&'a str> {
     }
 
     let mut out = Vec::new();
-    let mut stack = vec![&ui.root];
-    while let Some(node) = stack.pop() {
-        match node {
-            CompiledNode::Split { children, .. } => {
-                stack.extend(children.iter().map(|cell| &cell.node));
-            }
-            CompiledNode::Optional { child, .. } => stack.push(child),
-            CompiledNode::Adaptive { base, steps, .. } => {
-                stack.push(base);
-                stack.extend(steps.iter().map(|(_, branch)| branch));
-            }
-            CompiledNode::Module { root, .. } => walk(root, ui, key, false, &mut out),
-            _ => {}
+    for_each_compiled(&ui.root, |node| {
+        if let CompiledNode::Module { root, .. } = node {
+            walk(root, ui, key, false, &mut out);
         }
-    }
+    });
     out
 }
 
@@ -1902,7 +1878,7 @@ fn a_write_from_inside_the_app_menu_leaves_it_open() {
 
 #[kithara::test]
 fn the_layouts_head_opens_and_folds_the_layouts_block() {
-    let ui = compile_ui(DeckLayout::Dual).unwrap();
+    let ui = dual_ui();
     let reads = BandReads {
         bands: None,
         seen: RefCell::default(),
@@ -1974,7 +1950,7 @@ fn each_deck_picks_its_own_stream_quality() {
 
 #[kithara::test]
 fn a_quality_choice_shuts_the_menu_it_was_picked_from() {
-    let ui = compile_ui(DeckLayout::Dual).unwrap();
+    let ui = dual_ui();
 
     for (row, variant) in [("auto", "auto"), ("variant-0", "0")] {
         let mut view = ViewState::new();
@@ -2125,9 +2101,7 @@ fn a_package_path_that_was_never_laid_out_leaves_the_built_in_documents_drawing(
 /// package change how the application looks without a rebuild.
 #[kithara::test]
 fn the_skin_the_manifest_names_is_the_one_the_pages_wear() {
-    let root = tempfile::tempdir().expect("a temporary package root");
-    std::fs::write(
-        root.path().join("package.kpackage.ron"),
+    let root = temp_package(
         r#"(
     schema: "kithara.package",
     version: 1,
@@ -2140,8 +2114,7 @@ fn the_skin_the_manifest_names_is_the_one_the_pages_wear() {
         "deck-single": "app-single.klayout.ron",
     },
 )"#,
-    )
-    .expect("the manifest must be written");
+    );
     let package =
         test_fixture::package(Some(root.path())).expect("a package naming a skin must load");
     assert_eq!(
@@ -2155,9 +2128,7 @@ fn the_skin_the_manifest_names_is_the_one_the_pages_wear() {
 /// load, so a package may carry pages and nothing else.
 #[kithara::test]
 fn a_package_naming_no_skin_wears_the_built_in_one() {
-    let root = tempfile::tempdir().expect("a temporary package root");
-    std::fs::write(
-        root.path().join("package.kpackage.ron"),
+    let root = temp_package(
         r#"(
     schema: "kithara.package",
     version: 1,
@@ -2168,8 +2139,7 @@ fn a_package_naming_no_skin_wears_the_built_in_one() {
         "deck-single": "app-single.klayout.ron",
     },
 )"#,
-    )
-    .expect("the manifest must be written");
+    );
     let package =
         test_fixture::package(Some(root.path())).expect("a package naming no skin must load");
     assert_eq!(
@@ -2183,9 +2153,7 @@ fn a_package_naming_no_skin_wears_the_built_in_one() {
 /// laid out beside the executable is the one that answers.
 #[kithara::test]
 fn a_manifest_on_disk_answers_before_the_one_this_build_embeds() {
-    let root = tempfile::tempdir().expect("a temporary package root");
-    std::fs::write(
-        root.path().join("package.kpackage.ron"),
+    let root = temp_package(
         r#"(
     schema: "kithara.package",
     version: 1,
@@ -2195,8 +2163,7 @@ fn a_manifest_on_disk_answers_before_the_one_this_build_embeds() {
         "deck-dual": "app.klayout.ron",
     },
 )"#,
-    )
-    .expect("the manifest must be written");
+    );
     let Err(error) = test_fixture::package(Some(root.path())) else {
         panic!("the disk manifest names one role only, so this must not compile");
     };
@@ -2204,6 +2171,16 @@ fn a_manifest_on_disk_answers_before_the_one_this_build_embeds() {
         matches!(&error, UiDocError::MissingRole { role, .. } if role == "deck-single"),
         "the disk manifest must be the one asked for the missing role, got {error}"
     );
+}
+
+fn write_manifest(root: &Path, body: &str) {
+    std::fs::write(root.join("package.kpackage.ron"), body).expect("the manifest must be written");
+}
+
+fn temp_package(body: &str) -> tempfile::TempDir {
+    let root = tempfile::tempdir().expect("a temporary package root");
+    write_manifest(root.path(), body);
+    root
 }
 
 fn edited_package(edits: &[(&str, Edit)]) -> tempfile::TempDir {

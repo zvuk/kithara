@@ -119,7 +119,7 @@ impl Apart {
                 .max()
                 .unwrap_or(0);
             apart.worst = apart.worst.max(worst);
-            if Self::flat_at(&oracle, at) {
+            if Self::flat_at(oracle, at) {
                 apart.flat += 1;
             }
             if apart.first.is_none() {
