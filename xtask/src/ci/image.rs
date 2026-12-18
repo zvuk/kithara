@@ -144,8 +144,8 @@ fn build(
         None => cache::current_client_environment()?,
     };
     let secrets = BuildSecrets::new(&environment)?;
-    let recipe =
-        fs::File::open(dockerfile).with_context(|| format!("reading Dockerfile {dockerfile}"))?;
+    let recipe = fs::File::open(process.root().join(dockerfile))
+        .with_context(|| format!("reading Dockerfile {dockerfile}"))?;
     let mut command = process.command("docker");
     command.args([
         "build",
@@ -329,7 +329,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::{ci::config::fixture, testing::workspace::root as workspace_root};
+    use crate::{
+        ci::{config::fixture, process::Recording},
+        testing::workspace::root as workspace_root,
+    };
 
     fn declared_arguments(dockerfile: &str) -> BTreeSet<String> {
         let text = fs::read_to_string(workspace_root().join(dockerfile)).unwrap();
@@ -485,5 +488,60 @@ mod tests {
             .find(|(name, _)| *name == "ANDROID_AVD")
             .map(|(_, value)| value.as_str());
         assert_eq!(avd, Some(pins.android_avd.as_str()));
+    }
+
+    #[test]
+    fn pinned_runner_builds_attach_the_project_ownership_label() {
+        let directory = tempfile::tempdir().unwrap();
+        let env_file = directory.path().join("cache.env");
+        fs::write(
+            &env_file,
+            "SCCACHE_BUCKET=kithara-review\nSCCACHE_ENDPOINT=http://kithara-ci-cache:9000\n\
+             AWS_ACCESS_KEY_ID=key\nAWS_SECRET_ACCESS_KEY=secret\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&env_file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let pins = &fixture().pins;
+        let process = Process::recording(&workspace_root(), Recording::default());
+        for command in [
+            ImageCommand::Toolchain,
+            ImageCommand::Runner,
+            ImageCommand::Android,
+            ImageCommand::AndroidRunner,
+        ] {
+            build_pinned(&process, command, pins, Some(&env_file)).unwrap();
+        }
+
+        let recorded = process.recorded().unwrap();
+        let steps = recorded.steps();
+        assert_eq!(steps.len(), 8);
+        for (index, command) in [
+            ImageCommand::Toolchain,
+            ImageCommand::Runner,
+            ImageCommand::Android,
+            ImageCommand::AndroidRunner,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let build = &steps[index * 2];
+            let tag = &steps[index * 2 + 1];
+            assert_eq!(build.program, "docker");
+            assert_eq!(build.args.first().map(String::as_str), Some("build"));
+            assert!(
+                build
+                    .args
+                    .windows(2)
+                    .any(|pair| pair[0] == "--label" && pair[1] == consts::DOCKER_PROJECT_LABEL)
+            );
+            let pin = command.tag(pins);
+            assert_eq!(tag.program, "docker");
+            assert_eq!(tag.args, ["tag", pin, &floating_tag(pin).unwrap()]);
+        }
     }
 }
