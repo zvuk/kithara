@@ -379,6 +379,12 @@ impl<'config, Application> Ui<'config, Application>
 where
     Application: App,
 {
+    /// The hint text attached to the control at `path`, when it declares one.
+    #[must_use]
+    pub fn hint_of(&self, path: &str) -> Option<String> {
+        self.root.hint_of(self.visible_widget_id(path)?)
+    }
+
     /// The colour the control at `path` writes its text in right now.
     ///
     /// What a flag lights is a value the document reads rather than a shape it

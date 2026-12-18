@@ -272,9 +272,14 @@ fn caption_spec(
 ) -> Result<Option<ControlSpec>, UiDocError> {
     let spec = match control {
         ControlNode::NavItem {
-            label, icon, style, ..
+            label,
+            hint,
+            icon,
+            style,
+            ..
         } => ControlSpec::NavItem {
             label: req_label!(context, machine, label, path),
+            hint: opt_label!(context, machine, hint.as_deref(), path),
             icon: context.param(icon, path)?,
             style: *style,
         },

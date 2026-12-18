@@ -442,6 +442,8 @@ pub enum ControlNode {
         #[serde(default)]
         write: Option<BindingRef>,
         label: String,
+        #[serde(default)]
+        hint: Option<String>,
         icon: Param<IconName>,
         #[serde(default)]
         style: Option<TextStyle>,

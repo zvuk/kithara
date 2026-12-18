@@ -596,6 +596,16 @@ fn settings_size_shows_icon_rail_under_640_and_resizes_in_one_frame() {
         assert!(laid(ui, "bar/settings/nav/alpha/item").is_none());
         let icon = laid(ui, "bar/settings/nav-icon/alpha/item").expect("the icon rail stands");
         assert_eq!(icon.w, 40.0);
+        assert_eq!(
+            ui.hint_of("bar/settings/nav-icon/alpha/item").as_deref(),
+            Some("ALPHA"),
+            "narrow icon nav exposes section name as hint"
+        );
+        assert_eq!(
+            ui.hint_of("bar/settings/nav-icon/beta/item").as_deref(),
+            Some("BETA"),
+            "narrow icon nav exposes every section name as hint"
+        );
         assert_fixed_heights(ui, "bar", narrow, icon);
 
         press(ui, "bar/settings/nav-icon/beta/item");
@@ -625,6 +635,11 @@ fn settings_size_fits_micro_minimum_with_done_visible() {
         let icon =
             laid(ui, "micro-bar/settings/nav-icon/alpha/item").expect("the icon rail stands");
         assert_eq!(icon.w, 40.0);
+        assert_eq!(
+            ui.hint_of("micro-bar/settings/nav-icon/alpha/item")
+                .as_deref(),
+            Some("ALPHA")
+        );
         assert_fixed_heights(ui, "micro-bar", modal, icon);
 
         press(ui, "micro-bar/settings/done-label");

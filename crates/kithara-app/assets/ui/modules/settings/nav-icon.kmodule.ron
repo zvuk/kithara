@@ -7,6 +7,7 @@
     root: NavItem(
         id: "item",
         label: "",
+        hint: Some("$title"),
         icon: "$icon",
         style: Cell,
         read: Page(id: "/settings-section", name: "$key"),

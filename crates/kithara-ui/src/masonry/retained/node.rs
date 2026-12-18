@@ -63,6 +63,8 @@ pub(crate) struct Faces {
     pub(crate) lit: Face,
 }
 
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 pub(crate) struct Node {
     round: FrameCorners,
     layout: NodeLayout,
@@ -72,6 +74,8 @@ pub(crate) struct Node {
     detent: Option<Detent>,
     engine: Option<Rc<HostedEngine>>,
     frame: Option<(FrameSides, Rgba, f32)>,
+    #[field(get, vis = "pub(crate)")]
+    hint: Option<String>,
     limits: Option<Limits>,
     /// The face this flow shows while the flag it named reads true, beside the
     /// one it shows otherwise. A flow that named no flag has one face and keeps
@@ -105,6 +109,7 @@ impl Node {
             children,
             background,
             frame,
+            hint: None,
             limits: None,
             primary: None,
             round: FrameCorners::EMPTY,
@@ -392,6 +397,10 @@ impl Node {
         self.lit = Some(faces);
     }
 
+    pub(crate) fn set_hint(&mut self, hint: String) {
+        self.hint = Some(hint);
+    }
+
     /// Shows the value an engine just published for this node's control, without
     /// waiting for the rebuild that follows the gesture.
     pub(crate) fn show_live(&mut self, value: &ReadValue<'_>) -> bool {
@@ -605,8 +614,11 @@ impl Widget for Node {
         &mut self,
         _ctx: &mut AccessCtx<'_>,
         _props: &PropertiesRef<'_>,
-        _node: &mut AccessNode,
+        node: &mut AccessNode,
     ) {
+        if let Some(hint) = &self.hint {
+            node.set_tooltip(hint.as_str());
+        }
     }
 
     fn accessibility_role(&self) -> Role {

@@ -611,6 +611,12 @@ where
             |widget| self.installed(widget, path, declared),
         );
         output.place(path, transform);
+        if let ControlSpec::NavItem {
+            hint: Some(hint), ..
+        } = spec
+        {
+            output.set_hint(self.ctx.ui.resolve(*hint).to_owned());
+        }
         if self.ctx.ui.driven {
             output.watch_placement(path_id);
         }

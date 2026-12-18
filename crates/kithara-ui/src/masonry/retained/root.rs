@@ -252,6 +252,11 @@ where
         Ok(handled)
     }
 
+    /// The hint text attached to the node `id`, when it declares one.
+    pub(crate) fn hint_of(&self, id: WidgetId) -> Option<String> {
+        self.read_widget(id, |node: &Node| node.hint().map(str::to_owned))
+    }
+
     /// The colour the node `id` writes its text in right now.
     #[cfg(feature = "capture")]
     pub(crate) fn ink_of(&self, id: WidgetId) -> Option<Rgba> {
