@@ -54,7 +54,6 @@ pub(crate) const fn read_kind(control: &ControlNode) -> Option<ValueKind> {
         ControlNode::Pressable { .. }
         | ControlNode::PresetSelector { .. }
         | ControlNode::SettingsButton { .. }
-        | ControlNode::Select { .. }
         | ControlNode::Slot { select: None, .. } => None,
         ControlNode::DeckSummary { .. }
         | ControlNode::Row { .. }
@@ -63,6 +62,7 @@ pub(crate) const fn read_kind(control: &ControlNode) -> Option<ValueKind> {
         | ControlNode::Readout { .. }
         | ControlNode::Search { .. }
         | ControlNode::ContextBar { .. }
+        | ControlNode::Select { .. }
         | ControlNode::Slot {
             select: Some(_), ..
         } => Some(ValueKind::Text),

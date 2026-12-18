@@ -7,4 +7,5 @@ mod key_lock;
 mod modal;
 mod press;
 mod run;
+mod select;
 mod stepper;

@@ -33,7 +33,12 @@
                     label: "$label",
                     active: Model(id: "ui.module.on", with: { "module": "$module" }),
                 ),
-                Text(id: "state", style: MicroLabel, read: Model(id: "ui.module.state", with: { "module": "$module" })),
+                Text(
+                    id: "state",
+                    size: (w: Fill, h: Fill),
+                    style: MicroLabel,
+                    read: Model(id: "ui.module.state", with: { "module": "$module" }),
+                ),
             ],
         ),
     ),

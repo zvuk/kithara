@@ -28,6 +28,8 @@
                 Text(
                     id: "hint",
                     style: MicroLabel,
+                    align: End,
+                    size: (w: Fixed(72.0), h: Fill),
                     read: Model(id: "$hint"),
                 ),
             ],

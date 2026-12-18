@@ -12,11 +12,7 @@ mod consts {
 }
 
 /// A framed box with a word on one edge and a chevron on the other.
-#[derive(Clone, PartialEq, kithara_derive::ControlPainter)]
-#[control_painter(
-    data = String,
-    draw = self.paint(list, text, data, bounds)
-)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Select {
     background: Rgba,
     chevron: Rgba,
@@ -25,6 +21,14 @@ pub(crate) struct Select {
     metrics: SelectSkin,
     chevron_role: TextRoleSkin,
     role: TextRoleSkin,
+}
+
+/// What a select is handed each frame: the shown label and the full option list
+/// used to keep its box wide enough for the longest option.
+#[derive(Clone, PartialEq)]
+pub(crate) struct SelectData {
+    pub(crate) label: String,
+    pub(crate) options: Vec<String>,
 }
 
 impl Select {
@@ -79,14 +83,29 @@ impl Select {
             self.chevron,
         );
     }
+
+    /// How wide the box has to be to hold any of these options: the longest
+    /// label, padding on both edges, and the chevron with its own gap.
+    pub(crate) fn width<'a>(
+        &self,
+        text: &mut TextContext,
+        items: impl IntoIterator<Item = &'a str>,
+    ) -> f32 {
+        let label = items
+            .into_iter()
+            .map(|item| text.shape(item, self.role, None).width())
+            .fold(0.0_f32, f32::max);
+        let chevron = text.shape(consts::CHEVRON, self.chevron_role, None).width();
+        label + self.metrics.padding_x * 3.0 + chevron
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
 
-    use super::{DrawListBuilder, Rect, Select, TextContext, consts::CHEVRON};
-    use crate::{builtin, draw::DrawCmd};
+    use super::{DrawListBuilder, Rect, Select, SelectData, TextContext, consts::CHEVRON};
+    use crate::{atoms::painter::ControlPainter, builtin, draw::DrawCmd};
 
     mod consts {
         use super::*;
@@ -124,5 +143,39 @@ mod tests {
                 if content == CHEVRON
                     && transform.dx < consts::BOUNDS.x + consts::BOUNDS.w - skin.select.padding_x
         ));
+    }
+
+    /// The box is the longest option, whichever of them is on show. A shorter
+    /// word is not a narrower box, and the shown word is not measured at all
+    /// once options are declared.
+    #[kithara::test]
+    fn width_follows_the_longest_option_regardless_of_active_value() {
+        let skin = builtin::skin();
+        let mut text = TextContext::from(skin.text_resources.as_ref());
+        let select = Select::new(skin);
+        let longest = select.width(&mut text, ["Scarlett 4i4 USB"]);
+        let options = ["A", "Mid", "Scarlett 4i4 USB"];
+
+        assert_eq!(select.width(&mut text, options), longest);
+        assert_eq!(select.width(&mut text, ["Scarlett 4i4 USB", "A"]), longest);
+        assert!(select.width(&mut text, ["A"]) < longest);
+
+        let owned: Vec<String> = options.iter().map(|item| (*item).to_owned()).collect();
+        let short_active = select.measure(
+            &mut text,
+            &SelectData {
+                label: "A".to_owned(),
+                options: owned.clone(),
+            },
+        );
+        let long_active = select.measure(
+            &mut text,
+            &SelectData {
+                label: "Scarlett 4i4 USB".to_owned(),
+                options: owned,
+            },
+        );
+        assert_eq!(short_active.width, longest);
+        assert_eq!(long_active.width, longest);
     }
 }

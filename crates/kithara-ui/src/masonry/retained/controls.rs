@@ -545,7 +545,18 @@ impl Retained for Meter {
     }
 }
 
-impl Retained for Select {}
+impl Retained for Select {
+    fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {
+        let ReadValue::Text(label) = value else {
+            return false;
+        };
+        if *label == data.label {
+            return false;
+        }
+        data.label = (*label).to_owned();
+        true
+    }
+}
 
 impl Retained for StatusDot {}
 
