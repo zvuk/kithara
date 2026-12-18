@@ -70,8 +70,9 @@ impl<P: Packager> Broadcaster<P> {
 
     pub(crate) fn poll(&mut self, host: &AppHost, master: &mut MasterOutputsHandle) {
         if let Phase::Running { live } = &self.phase {
+            let is_live = P::is_live(live);
             self.last_error = P::telemetry(live).last_error;
-            if !P::is_live(live) {
+            if !is_live {
                 if let Err(error) = P::release(master) {
                     tracing::error!(%error, "failed to release stopped broadcast output group");
                 }

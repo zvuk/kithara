@@ -73,7 +73,6 @@ impl Engine {
         );
         let eq_mode = EqMode::from(config.eq_bands);
         let recording = RecordingController::new(
-            RecordingController::default_dir(),
             config.worker.pools().clone(),
             config
                 .base_worker
@@ -129,8 +128,8 @@ impl Engine {
             AppCmd::ResetEqMode(mode) => self.set_eq_mode(mode, false),
             AppCmd::SetTempo(tempo) => self.set_tempo(tempo),
             AppCmd::StepTempo(steps) => self.step_tempo(steps),
-            AppCmd::BroadcastToggle => self.toggle_broadcast(),
-            AppCmd::SetBroadcastBindMode(mode) => self.set_broadcast_bind_mode(mode),
+            AppCmd::BroadcastToggle => self.change_broadcast(None),
+            AppCmd::SetBroadcastBindMode(mode) => self.change_broadcast(Some(mode)),
             AppCmd::StartRecording => {
                 self.recording
                     .start(self.session.host(), &mut self.master_outputs);
@@ -370,18 +369,12 @@ impl Engine {
         }
     }
 
-    fn set_broadcast_bind_mode(&mut self, mode: crate::broadcast::BroadcastBindMode) {
-        if let Some(stop) = self.broadcast.set_bind_mode(&mut self.master_outputs, mode) {
-            let (done, drain) = mpsc::unbounded_channel();
-            task::spawn(async move {
-                let _ = done.send(stop.run().await);
-            });
-            self.drain = Some(drain);
-        }
-    }
-
-    fn toggle_broadcast(&mut self) {
-        if let Some(stop) = self.broadcast.toggle(&mut self.master_outputs) {
+    fn change_broadcast(&mut self, mode: Option<crate::broadcast::BroadcastBindMode>) {
+        let stop = match mode {
+            Some(mode) => self.broadcast.set_bind_mode(&mut self.master_outputs, mode),
+            None => self.broadcast.toggle(&mut self.master_outputs),
+        };
+        if let Some(stop) = stop {
             let (done, drain) = mpsc::unbounded_channel();
             task::spawn(async move {
                 let _ = done.send(stop.run().await);

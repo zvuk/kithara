@@ -78,10 +78,6 @@ pub(crate) fn reachable_url_addr(bind: SocketAddr, lan: Option<IpAddr>) -> Optio
         .map(|ip| SocketAddr::new(ip, bind.port()))
 }
 
-pub(crate) fn format_master_url(addr: SocketAddr) -> String {
-    format!("http://{addr}/master.m3u8")
-}
-
 #[derive(Debug)]
 pub(crate) struct Origin {
     pub(crate) master: Arc<str>,
@@ -128,7 +124,7 @@ pub(crate) fn start(
     bind: SocketAddr,
     origin: Arc<Origin>,
     token: CancelToken,
-) -> BroadcastResult<SocketAddr> {
+) -> BroadcastResult<(SocketAddr, std::thread::JoinHandle<()>)> {
     let listener =
         TcpListener::bind(bind).map_err(|source| BroadcastError::Bind { source, addr: bind })?;
     let addr = listener
@@ -136,11 +132,11 @@ pub(crate) fn start(
         .and_then(|addr| listener.set_nonblocking(true).map(|()| addr))
         .map_err(|source| BroadcastError::Bind { source, addr: bind })?;
 
-    std::thread::Builder::new()
+    let handle = std::thread::Builder::new()
         .name(consts::THREAD.to_owned())
         .spawn(move || serve(listener, origin, token))
         .map_err(|source| BroadcastError::Serve { addr, source })?;
-    Ok(addr)
+    Ok((addr, handle))
 }
 
 pub(crate) fn master_playlist(bit_rate: u64) -> String {
@@ -257,9 +253,7 @@ mod tests {
     use kithara_platform::time::{Duration, WallInstant};
     use kithara_test_utils::kithara;
 
-    use super::{
-        LISTENER_WINDOW, ListenerTracker, MAX_TRACKED_PEERS, format_master_url, reachable_url_addr,
-    };
+    use super::{LISTENER_WINDOW, ListenerTracker, MAX_TRACKED_PEERS, reachable_url_addr};
 
     fn peer(index: u32) -> IpAddr {
         IpAddr::V4(Ipv4Addr::from(index + 1))
@@ -278,14 +272,6 @@ mod tests {
             Some(SocketAddr::new(lan, 8080))
         );
         assert_eq!(reachable_url_addr(unspec, None), None);
-        assert_eq!(
-            format_master_url(SocketAddr::new(lan, 8080)),
-            "http://192.168.1.42:8080/master.m3u8"
-        );
-        assert_eq!(
-            format_master_url(SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1], 8080))),
-            "http://[2001:db8::1]:8080/master.m3u8"
-        );
 
         let (now, mut tracker) = (WallInstant::now(), ListenerTracker::default());
         let refreshed = now + Duration::from_secs(10);

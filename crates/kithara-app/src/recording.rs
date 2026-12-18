@@ -94,11 +94,15 @@ impl RecordingSink for FilePartSink {
         drop(f);
         match fs::hard_link(&self.1, &self.2) {
             Ok(()) => drop(fs::remove_file(&self.1)),
-            Err(e) if e.kind() == ErrorKind::Unsupported && !self.2.exists() => {
-                fs::rename(&self.1, &self.2)?;
-            }
             Err(e) if e.kind() == ErrorKind::Unsupported => {
-                return Err(io::Error::new(ErrorKind::AlreadyExists, "exists"));
+                let mut src = File::open(&self.1)?;
+                let mut dst = OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(&self.2)?;
+                io::copy(&mut src, &mut dst)?;
+                dst.sync_all()?;
+                drop(fs::remove_file(&self.1));
             }
             Err(e) => return Err(e),
         }
@@ -114,27 +118,7 @@ impl RecordingSink for FilePartSink {
 }
 
 #[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
-impl Drop for FilePartSink {
-    fn drop(&mut self) {
-        if self.0.is_some() {
-            self.abort();
-        }
-    }
-}
-
-#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
 pub(crate) struct FilePartSinkFactory(PathBuf, String, Sender<PathBuf>);
-
-#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
-impl FilePartSinkFactory {
-    pub(crate) fn new(dir: PathBuf, prefix: &str, tx: Sender<PathBuf>) -> Self {
-        let ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis());
-        let seq = SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
-        Self(dir, format!("{prefix}_{ms}_{seq}"), tx)
-    }
-}
 
 #[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
 impl PartSinkFactory for FilePartSinkFactory {
@@ -218,7 +202,14 @@ pub(crate) struct RecordingController {
 
 #[cfg(feature = "gui")]
 impl RecordingController {
-    pub(crate) fn new(dir: PathBuf, pools: Pools, worker: kithara::worker::Worker) -> Self {
+    pub(crate) fn new(pools: Pools, worker: kithara::worker::Worker) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        let dir = PathBuf::from("recordings");
+        #[cfg(not(target_arch = "wasm32"))]
+        let dir = dirs_next::audio_dir()
+            .or_else(dirs_next::data_local_dir)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("kithara-recordings");
         Self {
             dir,
             pools,
@@ -228,16 +219,6 @@ impl RecordingController {
             committed_files: Vec::new(),
             state: State::Idle,
         }
-    }
-
-    pub(crate) fn default_dir() -> PathBuf {
-        #[cfg(target_arch = "wasm32")]
-        return PathBuf::from("recordings");
-        #[cfg(not(target_arch = "wasm32"))]
-        dirs_next::audio_dir()
-            .or_else(dirs_next::data_local_dir)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("kithara-recordings")
     }
 
     pub(crate) fn start(&mut self, host: &AppHost, master: &mut MasterOutputsHandle) -> bool {
@@ -259,7 +240,11 @@ impl RecordingController {
                 .measured
                 .filter(|&r| r > 0)
                 .unwrap_or(48_000);
-            let f = FilePartSinkFactory::new(self.dir.clone(), "kithara", tx);
+            let ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis());
+            let seq = SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
+            let f = FilePartSinkFactory(self.dir.clone(), format!("kithara_{ms}_{seq}"), tx);
             let cfg = LiveRecordingConfig::builder(self.worker.clone(), self.pools.clone(), f)
                 .recording(RecordingConfig::builder().encode(enc).build())
                 .build();
@@ -450,34 +435,32 @@ mod tests {
     #[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
     #[kithara::test(native)]
     fn file_part_sink_factory_commits_collision_safe_sequential_wavs() {
-        use std::{fs, sync::mpsc};
-
         use kithara::{
             output::LiveOutput,
-            platform::{
-                thread,
-                time::{Duration, WallInstant},
-            },
             worker::{Worker, WorkerConfig},
         };
-        use kithara_record::{LiveRecorder, LiveRecordingConfig};
 
-        assert_eq!(super::format_elapsed(0, 0), "00:00:00");
-        assert_eq!(super::format_elapsed(48_000 * 3_661, 48_000), "01:01:01");
+        use super::{
+            Duration, FilePartSinkFactory, LiveRecorder, LiveRecordingConfig, WallInstant,
+            format_elapsed, fs, mpsc, thread,
+        };
+
+        assert_eq!(format_elapsed(0, 0), "00:00:00");
+        assert_eq!(format_elapsed(48_000 * 3_661, 48_000), "01:01:01");
         let (dir, (tx, rx)) = (tempfile::tempdir().expect("temp"), mpsc::channel());
         let pools = pools::build(&pools::PoolsSection::default()).expect("pools");
         let deadline = WallInstant::now() + Duration::from_secs(5);
-        for cuts in [true, false] {
-            let f =
-                super::FilePartSinkFactory::new(dir.path().to_path_buf(), "session", tx.clone());
+        for (seq, cuts) in [(1, true), (2, false)] {
+            let f = FilePartSinkFactory(dir.path().into(), format!("session_{seq}"), tx.clone());
             let cfg =
                 LiveRecordingConfig::builder(Worker::new(WorkerConfig::new()), pools.clone(), f)
                     .build();
             let (mut out, h) = LiveRecorder::start(cfg).expect("start");
-            out.write_stereo(4, &[0.1, 0.2, 0.3, 0.4], &[-0.1, -0.2, -0.3, -0.4]);
+            let samples = [0.1, 0.2, 0.3, 0.4];
+            out.write_stereo(4, &samples, &[-0.1, -0.2, -0.3, -0.4]);
             if cuts {
                 h.cut();
-                out.write_stereo(4, &[0.1, 0.2, 0.3, 0.4], &[-0.1, -0.2, -0.3, -0.4]);
+                out.write_stereo(4, &samples, &[-0.1, -0.2, -0.3, -0.4]);
             }
             while h.finish().is_none() {
                 assert!(WallInstant::now() < deadline, "timeout");

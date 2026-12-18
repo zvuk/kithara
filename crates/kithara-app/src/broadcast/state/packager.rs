@@ -78,15 +78,11 @@ mod tests {
         crate::pools::host(HostConfig::offline(pools).build()).expect("test host")
     }
 
-    fn master() -> MasterOutputsHandle {
-        MasterOutputsHandle::new()
-    }
-
     #[kithara::test]
     fn a_request_without_a_measured_rate_keeps_asking() {
         let mut bar = broadcaster::<Unmeasured>();
         let host = host();
-        let mut master = master();
+        let mut master = MasterOutputsHandle::new();
 
         bar.toggle(&mut master);
         bar.poll(&host, &mut master);
@@ -108,7 +104,7 @@ mod tests {
     fn a_request_no_packager_can_serve_returns_the_bar_to_off() {
         let mut bar = broadcaster::<Absent>();
         let host = host();
-        let mut master = master();
+        let mut master = MasterOutputsHandle::new();
 
         bar.toggle(&mut master);
         bar.poll(&host, &mut master);
@@ -122,7 +118,7 @@ mod tests {
     fn a_served_request_puts_the_bar_on_air_with_the_stream_url() {
         let mut bar = broadcaster::<Ready>();
         let host = host();
-        let mut master = master();
+        let mut master = MasterOutputsHandle::new();
 
         bar.toggle(&mut master);
         assert!(!bar.is_on_air(), "a request is not yet a stream");
@@ -136,7 +132,7 @@ mod tests {
     fn stopping_hands_over_a_job_and_finishes_only_on_completion() {
         let mut bar = broadcaster::<Ready>();
         let host = host();
-        let mut master = master();
+        let mut master = MasterOutputsHandle::new();
         bar.toggle(&mut master);
         bar.poll(&host, &mut master);
 
@@ -160,7 +156,7 @@ mod tests {
     fn toggling_a_pending_request_withdraws_it() {
         let mut bar = broadcaster::<Unmeasured>();
         let host = host();
-        let mut master = master();
+        let mut master = MasterOutputsHandle::new();
         bar.toggle(&mut master);
 
         assert!(
@@ -178,7 +174,8 @@ mod tests {
 
     #[kithara::test]
     fn bind_mode_defaults_to_loopback_and_rebinds_on_mode_change() {
-        let (mut bar, host, mut master) = (broadcaster::<Ready>(), host(), master());
+        let (mut bar, host, mut master) =
+            (broadcaster::<Ready>(), host(), MasterOutputsHandle::new());
         assert_eq!(bar.bind_mode(), BroadcastBindMode::Loopback);
         assert_eq!(
             (

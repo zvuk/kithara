@@ -4381,28 +4381,22 @@ mod stage_visibility {
         let mut rig = Rig::offline();
         let s = &mut rig.ui;
         assert!(matches!(
-            press(s, "recording.toggle"),
-            Some(Message::RecordingToggle)
-        ));
-        assert!(matches!(
-            press(s, "recording.cut"),
-            Some(Message::RecordingCut)
-        ));
-        assert!(matches!(
-            press(s, "recording.clear_clip"),
-            Some(Message::RecordingClearClip)
-        ));
-        assert!(matches!(
-            write(s, "recording.gain.set", WriteValue::Scalar(0.5)),
-            Some(Message::RecordingSetGain(g)) if (g - 0.5).abs() < f32::EPSILON
-        ));
-        assert!(matches!(
-            press(s, "broadcast.toggle_lan"),
-            Some(Message::BroadcastToggleLan)
-        ));
-        assert!(matches!(
-            press(s, "broadcast.copy_url"),
-            Some(Message::BroadcastCopyUrl)
+            (
+                press(s, "recording.toggle"),
+                press(s, "recording.cut"),
+                press(s, "recording.clear_clip"),
+                press(s, "broadcast.toggle_lan"),
+                press(s, "broadcast.copy_url"),
+                write(s, "recording.gain.set", WriteValue::Scalar(0.5)),
+            ),
+            (
+                Some(Message::RecordingToggle),
+                Some(Message::RecordingCut),
+                Some(Message::RecordingClearClip),
+                Some(Message::BroadcastToggleLan),
+                Some(Message::BroadcastCopyUrl),
+                Some(Message::RecordingSetGain(g)),
+            ) if (g - 0.5).abs() < f32::EPSILON
         ));
     }
 }

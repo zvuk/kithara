@@ -214,15 +214,17 @@ impl Broadcast {
             Arc::clone(&origin),
         )?;
         let counters = task.counters();
-        let bind_addr = match server::start(bind, Arc::clone(&origin), scope.token()) {
-            Ok(addr) => addr,
-            Err(error) => {
-                scope.cancel();
-                return Err(error);
-            }
-        };
+        let (bind_addr, server_thread) =
+            match server::start(bind, Arc::clone(&origin), scope.token()) {
+                Ok(started) => started,
+                Err(error) => {
+                    scope.cancel();
+                    return Err(error);
+                }
+            };
         let Some(url_addr) = server::reachable_url_addr(bind_addr, server::resolve_lan_ip()) else {
             scope.cancel();
+            let _ = server_thread.join();
             return Err(BroadcastError::Bind {
                 addr: bind_addr,
                 source: std::io::Error::new(
@@ -231,11 +233,12 @@ impl Broadcast {
                 ),
             });
         };
-        let url: Arc<str> = Arc::from(server::format_master_url(url_addr));
+        let url: Arc<str> = Arc::from(format!("http://{url_addr}/master.m3u8"));
         let task = match dispatcher.register(task_config, move |_| task) {
             Ok(task) => task,
             Err(error) => {
                 scope.cancel();
+                let _ = server_thread.join();
                 return Err(error.into());
             }
         };
@@ -262,6 +265,7 @@ impl Broadcast {
             task,
             wake,
             completed: Mutex::new(Some(completed_rx)),
+            server_thread: Mutex::new(Some(server_thread)),
             url,
             bind_addr,
         };
@@ -280,6 +284,7 @@ pub struct BroadcastHandle {
     dispatcher: Dispatcher,
     stop_timeout: Duration,
     completed: Mutex<Option<mpsc::Receiver<()>>>,
+    server_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     task: TaskHandle,
     wake: Wake,
 }
@@ -320,10 +325,12 @@ impl BroadcastHandle {
                 tracing::error!(timeout = ?self.stop_timeout, "the broadcast tail did not drain");
                 self.task.cancel();
                 self.scope.cancel();
+                self.join_server();
             }
             Err(RecvTimeoutError::Disconnected) => {
                 tracing::error!("the broadcast worker stopped without a completion report");
                 self.scope.cancel();
+                self.join_server();
             }
         }
     }
@@ -345,6 +352,12 @@ impl BroadcastHandle {
     pub fn bind_addr(&self) -> SocketAddr {
         self.bind_addr
     }
+
+    fn join_server(&self) {
+        if let Some(thread) = self.server_thread.lock().take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl Drop for BroadcastHandle {
@@ -353,6 +366,7 @@ impl Drop for BroadcastHandle {
         self.scope.cancel();
         self.task.cancel();
         self.dispatcher.shutdown();
+        self.join_server();
     }
 }
 

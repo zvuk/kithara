@@ -59,7 +59,18 @@ pub(crate) fn encode(payload: &str) -> QrMatrix {
     }
     for i in 0..15 {
         let bit = (FORMAT_MASK0_L >> i) & 1 == 1;
-        let ((x1, y1), (x2, y2)) = fmt_coords(s, i);
+        let (x1, y1) = match i {
+            0..=5 => (8, i),
+            6 => (8, 7),
+            7 => (8, 8),
+            8 => (7, 8),
+            _ => (14 - i, 8),
+        };
+        let (x2, y2) = if i < 8 {
+            (s - 1 - i, 8)
+        } else {
+            (8, s - 15 + i)
+        };
         (m[y1 * s + x1], m[y2 * s + x2]) = (bit, bit);
     }
     QrMatrix {
@@ -162,22 +173,6 @@ fn data_coords(s: usize, r: &[bool]) -> Vec<(usize, usize)> {
     out
 }
 
-fn fmt_coords(s: usize, i: usize) -> ((usize, usize), (usize, usize)) {
-    let p1 = match i {
-        0..=5 => (8, i),
-        6 => (8, 7),
-        7 => (8, 8),
-        8 => (7, 8),
-        _ => (14 - i, 8),
-    };
-    let p2 = if i < 8 {
-        (s - 1 - i, 8)
-    } else {
-        (8, s - 15 + i)
-    };
-    (p1, p2)
-}
-
 fn rs(data: &[u8], degree: usize) -> Vec<u8> {
     let mut g = vec![1_u8];
     for p in 0..degree {
@@ -215,33 +210,59 @@ fn gf_mul(mut a: u8, mut b: u8) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::encode;
 
     #[kithara::test]
     fn lan_url_encodes_valid_format_info_and_roundtrips_payload() {
         let url = "http://192.168.1.10:8080/master.m3u8";
         let m = encode(url);
+        let s = m.size;
         let (f1, f2) = (0..15).fold((0_u16, 0_u16), |(a, b), i| {
-            let ((x1, y1), (x2, y2)) = fmt_coords(m.size, i);
+            let (x1, y1) = match i {
+                0..=5 => (8, i),
+                6 => (8, 7),
+                7 => (8, 8),
+                8 => (7, 8),
+                _ => (14 - i, 8),
+            };
+            let (x2, y2) = if i < 8 {
+                (s - 1 - i, 8)
+            } else {
+                (8, s - 15 + i)
+            };
             (
                 a | (u16::from(m.get(x1, y1)) << i),
                 b | (u16::from(m.get(x2, y2)) << i),
             )
         });
-        assert_eq!((f1, f2), (FORMAT_MASK0_L, FORMAT_MASK0_L));
-        let (mut r, mut s) = (vec![false; m.size * m.size], vec![false; m.size * m.size]);
-        paint_finders(m.size, &mut s, &mut r);
-        paint_fixed((m.size - 17) / 4, m.size, &mut s, &mut r);
-        let bits: Vec<bool> = data_coords(m.size, &r)
-            .into_iter()
-            .map(|(x, y)| m.get(x, y) ^ ((x + y) % 2 == 0))
-            .collect();
+        assert_eq!((f1, f2), (0x77c4, 0x77c4));
+
+        let is_func = |x: usize, y: usize| {
+            (x < 9 && y < 9)
+                || (x >= s - 8 && y < 9)
+                || (x < 9 && y >= s - 8)
+                || x == 6
+                || y == 6
+                || (s > 21 && x.abs_diff(s - 7) <= 2 && y.abs_diff(s - 7) <= 2)
+        };
+        let (mut bits, mut col, mut up) = (Vec::new(), s - 1, true);
+        while col > 0 {
+            col -= usize::from(col == 6);
+            for step in 0..s {
+                let y = if up { s - 1 - step } else { step };
+                for x in [col, col - 1] {
+                    if !is_func(x, y) {
+                        bits.push(m.get(x, y) ^ ((x + y) % 2 == 0));
+                    }
+                }
+            }
+            (up, col) = (!up, col.saturating_sub(2));
+        }
         let read = |o: usize, n: usize| (0..n).fold(0_u8, |v, i| (v << 1) | u8::from(bits[o + i]));
         assert_eq!(read(0, 4), 0b0100);
+        let len = usize::from(read(4, 8));
         assert_eq!(
-            (0..usize::from(read(4, 8)))
-                .map(|i| read(12 + i * 8, 8))
-                .collect::<Vec<_>>(),
+            (0..len).map(|i| read(12 + i * 8, 8)).collect::<Vec<_>>(),
             url.as_bytes()
         );
         assert!(!m.to_ascii().is_empty());

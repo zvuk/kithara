@@ -83,11 +83,17 @@ impl MasterOutputsHandle {
         output: Option<Box<dyn LiveOutput>>,
     ) -> Result<(), PlayError> {
         if output.is_some() && self.channel.is_none() {
-            let (out, tx, rx) = open_pair();
+            let ((ct, cr), (rt, rr)) =
+                (HeapRb::new(RING_CAP).split(), HeapRb::new(RING_CAP).split());
             let mut group = OutputGroup::new();
-            group.push(out);
+            group.push(MasterOutputs {
+                slots: [None, None],
+                last_spec: None,
+                commands: cr,
+                retired: rt,
+            });
             host.attach_outputs(Tap::Master, group)?;
-            self.channel = Some((tx, rx));
+            self.channel = Some((ct, rr));
         }
         self.drain_retired();
         if let Some((tx, _)) = self.channel.as_mut() {
@@ -126,24 +132,6 @@ impl MasterOutputsHandle {
     }
 }
 
-fn open_pair() -> (
-    MasterOutputs,
-    HeapProd<SlotCmd>,
-    HeapCons<Box<dyn LiveOutput>>,
-) {
-    let ((ct, cr), (rt, rr)) = (HeapRb::new(RING_CAP).split(), HeapRb::new(RING_CAP).split());
-    (
-        MasterOutputs {
-            slots: [None, None],
-            last_spec: None,
-            commands: cr,
-            retired: rt,
-        },
-        ct,
-        rr,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::{
@@ -179,7 +167,14 @@ mod tests {
             (MasterSlot::Recording, MasterSlot::Broadcast),
             (MasterSlot::Broadcast, MasterSlot::Recording),
         ] {
-            let (mut out, mut tx, mut rx) = open_pair();
+            let ((mut tx, cr), (rt, mut rx)) =
+                (HeapRb::new(RING_CAP).split(), HeapRb::new(RING_CAP).split());
+            let mut out = MasterOutputs {
+                slots: [None, None],
+                last_spec: None,
+                commands: cr,
+                retired: rt,
+            };
             out.reconfigure(spec);
             let (kb, pb, pd) = (
                 Arc::new(AtomicUsize::new(0)),
