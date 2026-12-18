@@ -2,7 +2,7 @@ use std::path::PathBuf;
 #[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, ErrorKind, Seek, SeekFrom, Write},
+    io::{self, Seek, SeekFrom, Write},
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
@@ -88,24 +88,15 @@ impl RecordingSink for FilePartSink {
     }
 
     fn commit(&mut self, final_len: u64) -> Result<Self::Output, Self::Error> {
-        let mut f = self.0.take().ok_or_else(|| io::Error::other("closed"))?;
-        f.set_len(final_len)?;
-        f.flush()?;
-        drop(f);
-        match fs::hard_link(&self.1, &self.2) {
-            Ok(()) => drop(fs::remove_file(&self.1)),
-            Err(e) if e.kind() == ErrorKind::Unsupported => {
-                let mut src = File::open(&self.1)?;
-                let mut dst = OpenOptions::new()
-                    .create_new(true)
-                    .write(true)
-                    .open(&self.2)?;
-                io::copy(&mut src, &mut dst)?;
-                dst.sync_all()?;
-                drop(fs::remove_file(&self.1));
-            }
-            Err(e) => return Err(e),
-        }
+        let f = self.0.take().ok_or_else(|| io::Error::other("closed"))?;
+        let res = (|| {
+            f.set_len(final_len)?;
+            f.sync_all()?;
+            drop(f);
+            fs::hard_link(&self.1, &self.2)
+        })();
+        let _ = fs::remove_file(&self.1);
+        res?;
         let _ = self.3.send(self.2.clone());
         Ok(self.2.clone())
     }
@@ -114,6 +105,15 @@ impl RecordingSink for FilePartSink {
         let f = self.0.as_mut().ok_or_else(|| io::Error::other("closed"))?;
         f.seek(SeekFrom::Start(offset))?;
         f.write_all(bytes)
+    }
+}
+
+#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
+impl Drop for FilePartSink {
+    fn drop(&mut self) {
+        if self.0.is_some() {
+            self.abort();
+        }
     }
 }
 
