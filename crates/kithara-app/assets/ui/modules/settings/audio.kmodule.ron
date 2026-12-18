@@ -15,7 +15,7 @@
                 press: Command(id: "audio.refresh"),
                 child: Text(id: "refresh-label", style: Body, label: "@settings.audio.refresh"),
             ),
-            Text(id: "diagnostic", style: Note, read: Telemetry(id: "audio.diagnostic")),
+            Text(id: "diagnostic", style: Note, read: Telemetry(id: "audio.diagnostic"), size: (w: Fill, h: Shrink)),
             Table(
                 id: "devices",
                 size: (w: Fill, h: Fixed(220.0)),

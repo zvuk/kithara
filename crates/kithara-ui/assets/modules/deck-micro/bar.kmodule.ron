@@ -109,7 +109,7 @@
                             Text(id: "cpu-label", style: Mono, color: Muted, label: "@bar.cpu"),
                             Scalar(
                                 id: "cpu-value",
-                                size: (w: Shrink, h: Fill),
+                                size: (w: Fixed(36.0), h: Fill),
                                 format: Percent,
                                 framed: false,
                                 read: Telemetry(id: "engine.load"),
@@ -126,6 +126,7 @@
                                 id: "latency-value",
                                 style: Mono,
                                 color: Muted,
+                                size: (w: Fixed(52.0), h: Fill),
                                 read: Telemetry(id: "engine.latency"),
                             ),
                         ],
@@ -136,11 +137,12 @@
             Reveal(from: 670.0, child: Pressable(
                 id: "rec",
                 press: Command(id: "ui.set.toggle_record"),
-                child: Row(
+                child: Column(
                     id: "rec-cell",
-                    gap: 7.0,
-                    pad_x: 12.0,
-                    size: (w: Shrink, h: Fill),
+                    gap: 1.0,
+                    pad_x: 6.0,
+                    align: Center,
+                    size: (w: Fixed(61.0), h: Fill),
                     frame: (top: false, right: false, bottom: false, left: true),
                     frame_color: LineInner,
                     children: [
@@ -148,7 +150,7 @@
                             id: "rec-dot",
                             label: "@bar.rec",
                             tone: Neutral,
-                            size: (w: Shrink, h: Fill),
+                            size: (w: Shrink, h: Fixed(16.0)),
                             active: Model(id: "ui.set.recording"),
                             active_tone: Danger,
                         ),
@@ -156,6 +158,8 @@
                             id: "rec-time",
                             style: Mono,
                             color: Muted,
+                            align: Center,
+                            size: (w: Fill, h: Fixed(14.0)),
                             read: Model(id: "ui.set.record_time"),
                         ),
                     ],

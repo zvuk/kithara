@@ -4723,3 +4723,595 @@ mod open_url_and_notice {
         assert!(flag(&rig.ui, "ui.notice.hidden"));
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod size_stability {
+    use std::collections::BTreeMap;
+
+    use ::kithara::ui::{
+        draw::Rect,
+        expand::MeasureSpec,
+        module::{ChromeStyle, ViewSet},
+        render::{
+            StereoLevels,
+            fonts::{SANS, load_once},
+        },
+    };
+    use iced::{
+        Rectangle, Renderer, Size, Vector,
+        advanced::{
+            layout::{Layout, Limits},
+            renderer::Headless,
+            widget::Tree,
+        },
+    };
+
+    use super::*;
+
+    #[derive(Clone)]
+    struct LiveReads {
+        load: f64,
+        clock_bpm: String,
+        tempo: String,
+        bpm: String,
+        remain: String,
+        hint: String,
+        version: String,
+        on_air: bool,
+        playing: bool,
+        gain: f64,
+    }
+
+    impl LiveReads {
+        fn compact() -> Self {
+            Self {
+                load: 0.05,
+                clock_bpm: "60.00".to_owned(),
+                tempo: "+0.0%".to_owned(),
+                bpm: "70.00".to_owned(),
+                remain: "-00:05".to_owned(),
+                hint: "OFF".to_owned(),
+                version: "0.1.0".to_owned(),
+                on_air: false,
+                playing: false,
+                gain: 0.0,
+            }
+        }
+
+        fn wide() -> Self {
+            Self {
+                load: 1.00,
+                clock_bpm: "180.00".to_owned(),
+                tempo: "-100.0%".to_owned(),
+                bpm: "180.00".to_owned(),
+                remain: "-12:34".to_owned(),
+                hint: "AUDIO LIVE".to_owned(),
+                version: "10.12.3".to_owned(),
+                on_air: true,
+                playing: true,
+                gain: 1.0,
+            }
+        }
+    }
+
+    impl Reads for LiveReads {
+        fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+            let (id, _) = ::kithara::ui::render::Scope::split(endpoint);
+            if id.ends_with(".hidden") || id == "ui.module.hidden" {
+                return Some(ReadValue::Bool(false));
+            }
+            match id {
+                "engine.load" => Some(ReadValue::Scalar(self.load)),
+                "clock.bpm" => Some(ReadValue::Text(&self.clock_bpm)),
+                "deck.playback.tempo" => Some(ReadValue::Text(&self.tempo)),
+                "deck.playback.bpm" => Some(ReadValue::Text(&self.bpm)),
+                "deck.playback.remain" => Some(ReadValue::Text(&self.remain)),
+                "deck.playback.playing" | "deck.playback.synced" => {
+                    Some(ReadValue::Bool(self.playing))
+                }
+                "broadcast.on_air" => Some(ReadValue::Bool(self.on_air)),
+                "broadcast.hint" => Some(ReadValue::Text(&self.hint)),
+                "ui.app.version" => Some(ReadValue::Text(&self.version)),
+                "deck.eq.bands" => Some(ReadValue::Scalar(3.0)),
+                "mixer.gain" | "deck.tempo.rate" | "mix.crossfader" | "player.output.volume" => {
+                    Some(ReadValue::Scalar(self.gain))
+                }
+                "mixer.volume" => Some(ReadValue::Stereo(StereoLevels {
+                    l: 0.62,
+                    r: 0.58,
+                    volume: 0.75,
+                })),
+                "deck.eq.high" | "deck.eq.mid" | "deck.eq.low" | "deck.eq.high_mid"
+                | "deck.eq.low_mid" => Some(ReadValue::Scalar(0.5)),
+                _ => None,
+            }
+        }
+    }
+
+    fn first_child(layout: Layout<'_>) -> Layout<'_> {
+        layout.children().next().expect("expected child layout")
+    }
+
+    fn bounds_rect(layout: Layout<'_>) -> Rect {
+        let bounds = layout.bounds();
+        Rect {
+            x: bounds.x,
+            y: bounds.y,
+            w: bounds.width,
+            h: bounds.height,
+        }
+    }
+
+    fn stands(from: f32, until: Option<f32>, room: f32) -> bool {
+        from <= room && until.is_none_or(|until| room < until)
+    }
+
+    fn hidden(node: &ExpandedNode, ctx: Ctx<'_, '_>) -> bool {
+        matches!(node, ExpandedNode::Optional { block, .. } if ctx.flag(Some(&block.hidden)))
+    }
+
+    fn selected_branch<'a>(
+        measure: &MeasureSpec,
+        base: &'a ExpandedNode,
+        steps: &'a [(f32, ExpandedNode)],
+        ctx: Ctx<'_, '_>,
+        viewport: Size,
+    ) -> &'a ExpandedNode {
+        let value = match measure {
+            MeasureSpec::Width => Some(f64::from(viewport.width)),
+            MeasureSpec::Height => Some(f64::from(viewport.height)),
+            MeasureSpec::Read(binding) => match ctx.read(binding) {
+                Some(ReadValue::Scalar(value)) => Some(value),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(value) = value else {
+            return base;
+        };
+        steps
+            .iter()
+            .rfind(|(from, _)| value >= f64::from(*from))
+            .map_or(base, |(_, branch)| branch)
+    }
+
+    fn flow_children<'a>(children: &'a [ExpandedNode], ctx: Ctx<'_, '_>) -> Vec<&'a ExpandedNode> {
+        children
+            .iter()
+            .filter(|child| !hidden(child, ctx))
+            .collect()
+    }
+
+    fn walk_boxes(
+        node: &ExpandedNode,
+        ui: &CompiledUi,
+        ctx: Ctx<'_, '_>,
+        viewport: Size,
+        layout: Layout<'_>,
+        out: &mut BTreeMap<String, Rect>,
+    ) {
+        match node {
+            ExpandedNode::Optional { child, .. } if hidden(node, ctx) => {}
+            ExpandedNode::Optional { child, .. }
+            | ExpandedNode::Object { child, .. }
+            | ExpandedNode::Reveal { child, .. } => {
+                walk_boxes(child, ui, ctx, viewport, layout, out);
+            }
+            ExpandedNode::Row {
+                id,
+                size,
+                surface,
+                frame,
+                measure: axis,
+                children,
+                ..
+            }
+            | ExpandedNode::Column {
+                id,
+                size,
+                surface,
+                frame,
+                measure: axis,
+                children,
+                ..
+            } => {
+                if let Some(name) = id {
+                    out.insert(ui.resolve(*name).to_owned(), bounds_rect(layout));
+                }
+                let mut cursor = layout;
+                if size.is_some() {
+                    cursor = first_child(cursor);
+                }
+                if surface.is_some() {
+                    cursor = first_child(cursor);
+                }
+                if frame.is_some() {
+                    cursor = first_child(first_child(cursor));
+                }
+                let flex = first_child(cursor);
+                let room = match axis {
+                    Some(MeasureAxis::Width) => viewport.width,
+                    Some(MeasureAxis::Height) => viewport.height,
+                    _ => f32::INFINITY,
+                };
+                let mounted = flow_children(children, ctx);
+                let slots: Vec<_> = flex.children().collect();
+                assert_eq!(
+                    mounted.len(),
+                    slots.len(),
+                    "flow child count drifted under layout"
+                );
+                for (child, child_layout) in mounted.into_iter().zip(slots) {
+                    if let ExpandedNode::Reveal { from, until, .. } = child
+                        && axis.is_some()
+                        && !stands(*from, *until, room)
+                    {
+                        continue;
+                    }
+                    walk_boxes(child, ui, ctx, viewport, child_layout, out);
+                }
+            }
+            ExpandedNode::Slot {
+                id, size, children, ..
+            } => {
+                out.insert(ui.resolve(*id).to_owned(), bounds_rect(layout));
+                if children.is_empty() {
+                    return;
+                }
+                let mut cursor = layout;
+                if size.is_some() {
+                    cursor = first_child(cursor);
+                }
+                let flex = first_child(cursor);
+                let mounted = flow_children(children, ctx);
+                for (child, child_layout) in mounted.into_iter().zip(flex.children()) {
+                    walk_boxes(child, ui, ctx, viewport, child_layout, out);
+                }
+            }
+            ExpandedNode::Stage { id, children, .. } => {
+                out.insert(ui.resolve(*id).to_owned(), bounds_rect(layout));
+                let mut layers = layout.children();
+                if layout.children().count() == children.len() + 1 {
+                    layers.next();
+                }
+                let mounted = flow_children(children, ctx);
+                for (child, child_layout) in mounted.into_iter().zip(layers) {
+                    walk_boxes(child, ui, ctx, viewport, child_layout, out);
+                }
+            }
+            ExpandedNode::Popover { path, anchor, .. } => {
+                out.insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
+                let inner = if layout.children().count() == 1
+                    && first_child(layout).bounds() == layout.bounds()
+                {
+                    first_child(layout)
+                } else {
+                    layout
+                };
+                walk_boxes(anchor, ui, ctx, viewport, inner, out);
+            }
+            ExpandedNode::Pressable { path, child, .. } => {
+                out.insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
+                let inner = if layout.children().count() == 1
+                    && first_child(layout).bounds() == layout.bounds()
+                {
+                    first_child(layout)
+                } else {
+                    layout
+                };
+                walk_boxes(child, ui, ctx, viewport, inner, out);
+            }
+            ExpandedNode::Adaptive {
+                measure: spec,
+                base,
+                steps,
+                ..
+            } => {
+                walk_boxes(
+                    selected_branch(spec, base, steps, ctx, viewport),
+                    ui,
+                    ctx,
+                    viewport,
+                    layout,
+                    out,
+                );
+            }
+            ExpandedNode::Placed { child, .. } | ExpandedNode::Scroll { child, .. } => {
+                walk_boxes(child, ui, ctx, viewport, first_child(layout), out);
+            }
+            ExpandedNode::Control { path, .. } | ExpandedNode::Modal { path, .. } => {
+                out.insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
+            }
+            other => panic!("unexpected expanded node in size stability: {other:?}"),
+        }
+    }
+
+    fn module_content_layout(chrome: ChromeStyle, layout: Layout<'_>) -> Layout<'_> {
+        match chrome {
+            ChromeStyle::Plain => layout,
+            ChromeStyle::Frame => first_child(first_child(layout)),
+            ChromeStyle::Full => {
+                let shell = first_child(first_child(layout));
+                let content_container = shell.children().nth(2).expect("full chrome content slot");
+                first_child(content_container)
+            }
+            other => panic!("unexpected chrome style {other:?}"),
+        }
+    }
+
+    fn collect_layout(layout: Layout<'_>, path: &str, out: &mut BTreeMap<String, Rect>) {
+        out.insert(path.to_owned(), bounds_rect(layout));
+        let children: Vec<_> = layout.children().collect();
+        if children.len() == 1 && children[0].children().next().is_none() {
+            return;
+        }
+        for (index, child) in children.into_iter().enumerate() {
+            collect_layout(child, &format!("{path}/{index}"), out);
+        }
+    }
+
+    fn lay_out_module(
+        ui: &CompiledUi,
+        renderer: &Renderer,
+        instance: &str,
+        bounds: Size,
+        reads: &LiveReads,
+        view: &ViewState,
+    ) -> BTreeMap<String, Rect> {
+        let compiled = module(ui, instance);
+        let CompiledNode::Module { chrome, root, .. } = compiled else {
+            panic!("expected compiled module `{instance}`");
+        };
+        let ctx = Ctx::new(ui, reads, view, builtin::skin_doc(), Clock::default()).with_viewport(
+            Some(Rect {
+                x: 0.0,
+                y: 0.0,
+                w: bounds.width,
+                h: bounds.height,
+            }),
+        );
+        let mut element = tree::render(compiled, ctx, builtin::skin());
+        let mut state = Tree::new(element.as_widget());
+        let node =
+            element
+                .as_widget_mut()
+                .layout(&mut state, renderer, &Limits::new(Size::ZERO, bounds));
+        let window_layout = if ui.resize_edges {
+            first_child(Layout::new(&node))
+        } else {
+            Layout::new(&node)
+        };
+        let root_layout = module_content_layout(*chrome, window_layout);
+        let mut boxes = BTreeMap::new();
+        walk_boxes(root, ui, ctx, bounds, root_layout, &mut boxes);
+        boxes
+    }
+
+    fn lay_out_overlay(
+        ui: &CompiledUi,
+        renderer: &mut Renderer,
+        instance: &str,
+        bounds: Size,
+        reads: &LiveReads,
+        view: &ViewState,
+    ) -> BTreeMap<String, Rect> {
+        let compiled = module(ui, instance);
+        let ctx = Ctx::new(ui, reads, view, builtin::skin_doc(), Clock::default()).with_viewport(
+            Some(Rect {
+                x: 0.0,
+                y: 0.0,
+                w: bounds.width,
+                h: bounds.height,
+            }),
+        );
+        let mut element = tree::render(compiled, ctx, builtin::skin());
+        let mut state = Tree::new(element.as_widget());
+        let node =
+            element
+                .as_widget_mut()
+                .layout(&mut state, renderer, &Limits::new(Size::ZERO, bounds));
+        let layout = Layout::new(&node);
+        let viewport = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: bounds.width,
+            height: bounds.height,
+        };
+        let CompiledNode::Module { chrome, root, .. } = compiled else {
+            panic!("expected compiled module `{instance}`");
+        };
+        let window_layout = if ui.resize_edges {
+            first_child(layout)
+        } else {
+            layout
+        };
+        let root_layout = module_content_layout(*chrome, window_layout);
+        let mut boxes = BTreeMap::new();
+        walk_boxes(root, ui, ctx, bounds, root_layout, &mut boxes);
+        if let Some(mut overlay) =
+            element
+                .as_widget_mut()
+                .overlay(&mut state, layout, renderer, &viewport, Vector::ZERO)
+        {
+            let overlay_node = overlay.as_overlay_mut().layout(renderer, bounds);
+            collect_layout(Layout::new(&overlay_node), "overlay", &mut boxes);
+        }
+        boxes
+    }
+
+    async fn renderer() -> Renderer {
+        load_once().expect("toolkit fonts load");
+        Renderer::new(SANS, 14.0.into(), Some("tiny-skia"))
+            .await
+            .expect("the immediate host has its software renderer")
+    }
+
+    fn assert_same_rect(left: Rect, right: Rect, label: &str) {
+        assert!(
+            (left.x - right.x).abs() < 1e-3
+                && (left.y - right.y).abs() < 1e-3
+                && (left.w - right.w).abs() < 1e-3
+                && (left.h - right.h).abs() < 1e-3,
+            "`{label}` moved from {left:?} to {right:?}"
+        );
+    }
+
+    fn assert_same_boxes(
+        before: &BTreeMap<String, Rect>,
+        after: &BTreeMap<String, Rect>,
+        label: &str,
+    ) {
+        assert_eq!(
+            before.keys().collect::<Vec<_>>(),
+            after.keys().collect::<Vec<_>>(),
+            "{label}: laid-out controls changed"
+        );
+        for (name, rect) in before {
+            assert_same_rect(*rect, after[name], &format!("{label}/{name}"));
+        }
+    }
+
+    fn open_menu(view: &mut ViewState) {
+        view.set("bar/menu", ViewSet::On);
+        view.set("bar/menu/group-mod", ViewSet::On);
+        view.set("bar/menu/group-lay", ViewSet::On);
+    }
+
+    #[::kithara::test(native, tokio, timeout(Long))]
+    async fn bar_size_stability_holds_when_cpu_tempo_and_broadcast_change() {
+        let renderer = renderer().await;
+        let ui = compile_ui(DeckLayout::Dual).unwrap();
+        let bounds = Size::new(1280.0, 42.0);
+        let view = ViewState::new();
+        let before = lay_out_module(&ui, &renderer, "bar", bounds, &LiveReads::compact(), &view);
+        let after = lay_out_module(&ui, &renderer, "bar", bounds, &LiveReads::wide(), &view);
+        assert!(
+            before.contains_key("bar/cpu-value") && before.contains_key("bar/tempo-value"),
+            "the bar must lay out the CPU and tempo readouts: {:?}",
+            before.keys().collect::<Vec<_>>()
+        );
+        assert_same_boxes(&before, &after, "bar");
+    }
+
+    #[::kithara::test(native, tokio, timeout(Long))]
+    async fn micro_bar_size_stability_holds_when_bpm_and_remain_change() {
+        let renderer = renderer().await;
+        let ui = compile_ui(DeckLayout::Dual).unwrap();
+        let bounds = Size::new(920.0, 42.0);
+        let view = ViewState::new();
+        let before = lay_out_module(
+            &ui,
+            &renderer,
+            "micro-bar",
+            bounds,
+            &LiveReads::compact(),
+            &view,
+        );
+        let after = lay_out_module(
+            &ui,
+            &renderer,
+            "micro-bar",
+            bounds,
+            &LiveReads::wide(),
+            &view,
+        );
+        assert!(
+            before.contains_key("micro-bar/bpm") && before.contains_key("micro-bar/remain"),
+            "the micro bar must lay out bpm and remain: {:?}",
+            before.keys().collect::<Vec<_>>()
+        );
+        assert_same_boxes(&before, &after, "micro-bar");
+    }
+
+    #[::kithara::test(native, tokio, timeout(Long))]
+    async fn deck_size_stability_holds_when_tempo_and_bpm_change() {
+        let renderer = renderer().await;
+        let ui = compile_ui(DeckLayout::Dual).unwrap();
+        let bounds = Size::new(466.0, 280.0);
+        let view = ViewState::new();
+        let before = lay_out_module(
+            &ui,
+            &renderer,
+            "deck-a",
+            bounds,
+            &LiveReads::compact(),
+            &view,
+        );
+        let after = lay_out_module(&ui, &renderer, "deck-a", bounds, &LiveReads::wide(), &view);
+        assert!(
+            before.contains_key("deck-a/tempo-value") && before.contains_key("deck-a/bpm-value"),
+            "the deck must lay out tempo and bpm: {:?}",
+            before.keys().collect::<Vec<_>>()
+        );
+        assert_same_boxes(&before, &after, "deck-a");
+    }
+
+    #[::kithara::test(native, tokio, timeout(Long))]
+    async fn strip_size_stability_holds_when_live_strip_reads_change() {
+        let renderer = renderer().await;
+        let ui = compile_ui(DeckLayout::Dual).unwrap();
+        let bounds = Size::new(224.0, 392.0);
+        let view = ViewState::new();
+        let before = lay_out_module(
+            &ui,
+            &renderer,
+            "mixer",
+            bounds,
+            &LiveReads::compact(),
+            &view,
+        );
+        let after = lay_out_module(&ui, &renderer, "mixer", bounds, &LiveReads::wide(), &view);
+        assert!(
+            before.contains_key("mixer/a/gain") && before.contains_key("mixer/a/volume"),
+            "the strip must lay out gain and the fader: {:?}",
+            before.keys().collect::<Vec<_>>()
+        );
+        assert_same_boxes(&before, &after, "mixer");
+    }
+
+    #[::kithara::test(native, tokio, timeout(Long))]
+    async fn menu_size_stability_holds_when_broadcast_state_changes() {
+        let mut renderer = renderer().await;
+        let ui = compile_ui(DeckLayout::Dual).unwrap();
+        let bounds = Size::new(1280.0, 42.0);
+        let mut view = ViewState::new();
+        open_menu(&mut view);
+        let before = lay_out_overlay(
+            &ui,
+            &mut renderer,
+            "bar",
+            bounds,
+            &LiveReads::compact(),
+            &view,
+        );
+        let after = lay_out_overlay(&ui, &mut renderer, "bar", bounds, &LiveReads::wide(), &view);
+        assert!(
+            before.keys().any(|key| key.starts_with("overlay")),
+            "the open app menu must raise an overlay"
+        );
+        assert_same_boxes(&before, &after, "menu");
+    }
+
+    #[::kithara::test(native, tokio, timeout(Long))]
+    async fn settings_size_stability_holds_when_live_text_changes() {
+        let mut renderer = renderer().await;
+        let ui = compile_ui(DeckLayout::Dual).unwrap();
+        let bounds = Size::new(1280.0, 760.0);
+        let mut view = ViewState::new();
+        view.set("/settings", ViewSet::On);
+        let before = lay_out_overlay(
+            &ui,
+            &mut renderer,
+            "bar",
+            bounds,
+            &LiveReads::compact(),
+            &view,
+        );
+        let after = lay_out_overlay(&ui, &mut renderer, "bar", bounds, &LiveReads::wide(), &view);
+        assert!(
+            before.keys().any(|key| key.starts_with("overlay")),
+            "the open settings window must raise an overlay"
+        );
+        assert_same_boxes(&before, &after, "settings");
+    }
+}

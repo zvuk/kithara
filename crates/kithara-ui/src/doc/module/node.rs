@@ -753,7 +753,10 @@ pub enum ControlNode {
         read: Option<BindingRef>,
         #[serde(default)]
         write: Option<BindingRef>,
+        #[serde(default)]
         label: String,
+        #[serde(default)]
+        options: Vec<String>,
     },
     StatusDot {
         id: NodeId,

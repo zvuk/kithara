@@ -4,6 +4,7 @@ mod hand;
 mod pointer;
 mod quality;
 mod reads;
+mod size_stability;
 mod steady;
 mod walk;
 

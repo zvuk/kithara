@@ -158,9 +158,12 @@ macro_rules! controls {
             Segmented {} { items } => painted
                 $crate::mount::Segmented,
                 $crate::mount::press::segmented::host::Segmented::builder().items(items).build();
-            Select {} { label } => painted
+            Select {} { label, options } => painted
                 $crate::mount::Select,
-                $crate::mount::label::select::host::Select::builder().label(*label).build();
+                $crate::mount::label::select::host::Select::builder()
+                    .label(*label)
+                    .options(options)
+                    .build();
             StatusDot {} { label, dot_size, tone, active_tone, active } => painted
                 $crate::mount::StatusDot,
                 $crate::mount::badge::status_dot::host::StatusDot::builder()

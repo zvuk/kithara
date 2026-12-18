@@ -5,6 +5,7 @@ use crate::{
         deck::summary::{Loaded, Summary},
         design::{
             fader::Fader,
+            select::{Select, SelectData},
             status_dot::{StatusDot, StatusDotData},
         },
         label::Telemetry,
@@ -172,6 +173,33 @@ impl ControlPainter for Fader {
 pub(crate) struct ButtonData {
     pub(crate) label: ButtonLabel<String>,
     pub(crate) active: bool,
+}
+
+impl ControlPainter for Select {
+    type Data = SelectData;
+
+    fn draw(
+        &self,
+        list: &mut DrawListBuilder,
+        text: &mut TextContext,
+        data: &SelectData,
+        bounds: Rect,
+        _state: VisualState,
+    ) {
+        self.paint(list, text, &data.label, bounds);
+    }
+
+    /// As wide as every declared option, so swapping the shown word for a longer
+    /// one cannot change the box. With nothing declared, the shown word is the
+    /// only length there is.
+    fn measure(&self, text: &mut TextContext, data: &SelectData) -> Size {
+        let width = if data.options.is_empty() {
+            self.width(text, std::iter::once(data.label.as_str()))
+        } else {
+            self.width(text, data.options.iter().map(String::as_str))
+        };
+        Size::new(width, 0.0)
+    }
 }
 
 impl ControlPainter for StatusDot {

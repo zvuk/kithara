@@ -111,6 +111,7 @@
                     Text(
                         id: "tempo-value",
                         style: Telemetry,
+                        size: (w: Fixed(48.0), h: Fixed(18.0)),
                         read: Telemetry(id: "deck.playback.tempo", with: { "deck": "$deck" }),
                     ),
                 ],
