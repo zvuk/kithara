@@ -66,6 +66,8 @@ pub(crate) const MIN_STEADY_BEATS: usize = 16;
 pub(crate) const EXTRAPOLATION_EDGE_WINDOW_BEATS: i64 = 32;
 /// Minimum strict measured inliers required inside [`EXTRAPOLATION_EDGE_WINDOW_BEATS`].
 pub(crate) const EXTRAPOLATION_MIN_INLIERS: usize = 24;
+/// Maximum extrapolated ordinal spans per track (intro prefix and/or outro suffix).
+pub(crate) const EXTRAPOLATION_MAX_RANGES: usize = 2;
 /// Maximum intro/outro extrapolation horizon in quarter-note beats (8 bars of 4/4).
 pub(crate) const EXTRAPOLATION_MAX_HORIZON_BEATS: i64 = 32;
 /// Maximum accumulated period uncertainty allowed across the extrapolated horizon.

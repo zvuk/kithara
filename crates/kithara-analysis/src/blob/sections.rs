@@ -330,14 +330,15 @@ fn read_beat_evidence(bytes: &[u8]) -> Result<BeatEvidence, BlobError> {
     }
     let mut reader = Reader::new(bytes);
     let count = usize::try_from(reader.read_varint()?).map_err(|_| BlobError::Corrupt)?;
-    if count == 0 || count > reader.remaining() / 2 {
+    if count == 0 || count > consts::EXTRAPOLATION_MAX_RANGES || count > reader.remaining() / 2 {
         return Err(BlobError::Corrupt);
     }
+    let max_horizon = consts::EXTRAPOLATION_MAX_HORIZON_BEATS.unsigned_abs();
     let mut extrapolated: Vec<Range<i64>> = Vec::with_capacity(Reader::capacity_for(count));
     for _ in 0..count {
         let start = decode_zigzag_i64(reader.read_varint()?);
         let len = reader.read_varint()?;
-        if len == 0 {
+        if len == 0 || len > max_horizon {
             return Err(BlobError::Corrupt);
         }
         let end = start.checked_add_unsigned(len).ok_or(BlobError::Corrupt)?;
