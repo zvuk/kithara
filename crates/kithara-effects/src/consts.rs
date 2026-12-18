@@ -27,6 +27,13 @@ pub(crate) const LOG_FREQ_BASE: f32 = 10.0;
 pub(crate) const Q_REFERENCE_BANDS: f32 = 10.0;
 pub(crate) const Q_SCALE_FACTOR: f32 = 1.4;
 
+/// The law a live limiter control moves by: a one-pole curve over 5 ms that
+/// snaps onto its target within the smallest share of its span.
+pub(crate) const LIMITER_TRANSITION: SmootherConfig = SmootherConfig {
+    smooth_seconds: 0.005,
+    settle_ratio: MIN_SETTLE_RATIO,
+};
+
 pub(crate) const DEFAULT_EQ_SMOOTHING: SmootherConfig = SmootherConfig {
     smooth_seconds: 0.01,
     settle_ratio: MIN_SETTLE_RATIO,

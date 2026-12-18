@@ -839,7 +839,7 @@ fn bench_limiter_detector(c: &mut Criterion) {
                 )
                 .expect("stereo detector");
                 let [mut left, mut right] = input.clone();
-                limiter.process_planar(&mut [&mut left, &mut right]);
+                limiter.process_planar(&mut [&mut left, &mut right], []);
                 (limiter, [left, right])
             };
             let (_, [left, right]) = primed();
@@ -879,7 +879,7 @@ fn bench_limiter_detector(c: &mut Criterion) {
                             limiter.process_planar(&mut [
                                 std::hint::black_box(left.as_mut_slice()),
                                 std::hint::black_box(right.as_mut_slice()),
-                            ]);
+                            ], []);
                             std::hint::black_box((left.as_slice(), right.as_slice()));
                         },
                         BatchSize::SmallInput,

@@ -12,8 +12,8 @@ use kithara_platform::sync::Arc;
 use kithara_play::FxRackSnapshot;
 use num_traits::AsPrimitive;
 
-use super::{LimiterNode, MetronomeNode, metronome::MetronomeConfig};
-use crate::{PlayError, consts};
+use super::{LimiterNode, LimiterReduction, MetronomeNode, SessionLimiter};
+use crate::{HostSettings, PlayError, consts};
 
 /// The session's FX rack: one effect definition per slot, in slot order.
 pub type FxRack<S> = Vec<Arc<dyn FxSlot<S>>>;
@@ -197,21 +197,41 @@ impl<S> SessionOutput<S> {
             .collect()
     }
 
-    /// The limiter, its lookahead storage for every rate a session serves taken
-    /// once when its processor is built.
-    pub(crate) fn limiter(&self) -> LimiterNode<S> {
-        LimiterNode::new(self.limiter, self.max_sample_rate, self.pools.clone())
+    /// The limiter at the ceiling and the on state of `settings`, reporting
+    /// its gain into `reduction`, its lookahead storage for every rate a
+    /// session serves taken once when its processor is built.
+    pub(crate) fn limiter(
+        &self,
+        settings: HostSettings,
+        reduction: LimiterReduction,
+    ) -> LimiterNode<S, SessionLimiter> {
+        LimiterNode::new(
+            self.limiter_at(settings),
+            settings.limiter_enabled(),
+            self.max_sample_rate,
+            self.pools.clone(),
+            SessionLimiter::new(reduction),
+        )
     }
 
-    /// The metronome whose click `config` shapes, under the limiter's ceiling
-    /// and trailing by its lookahead, its delay storage for every rate a
-    /// session serves taken once when its processor is built.
-    pub(crate) fn metronome(&self, config: MetronomeConfig) -> MetronomeNode<S> {
+    /// The metronome `settings` shape, under the limiter's ceiling and
+    /// trailing by its lookahead, its delay storage for every rate a session
+    /// serves taken once when its processor is built.
+    pub(crate) fn metronome(&self, settings: HostSettings) -> MetronomeNode<S> {
         MetronomeNode::new(
-            config,
-            self.limiter,
+            settings.metronome(),
+            self.limiter_at(settings),
             self.max_sample_rate,
             self.pools.clone(),
         )
+    }
+
+    /// The limiter definition with the ceiling of `settings`.
+    fn limiter_at(&self, settings: HostSettings) -> LimiterConfig {
+        LimiterConfig::builder()
+            .ceiling(settings.limiter_ceiling())
+            .release_ms(self.limiter.release_ms())
+            .lookahead_ms(self.limiter.lookahead_ms())
+            .build()
     }
 }

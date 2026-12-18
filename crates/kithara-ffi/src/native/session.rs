@@ -1,6 +1,7 @@
 use std::sync::OnceLock;
 
 use kithara::{
+    effects::Ceiling,
     host::{
         DEFAULT_MAX_SAMPLE_RATE, HostConfig, HostOwned, HostSettings, HostSettingsControl,
         RealtimeOutput, production_fx_rack,
@@ -282,14 +283,57 @@ impl AudioPlayer {
     pub fn set_ducking_mode(&self, mode: FfiDuckingMode) -> Result<(), FfiError> {
         with_active(|host| host.set_ducking(mode.into())).map_err(FfiError::from)
     }
+
+    /// Set the session limiter's ceiling, a linear peak from 0.001 to 1, while
+    /// the session plays; the output reaches it within 5 ms.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FfiError::InvalidArgument`] for a ceiling outside 0.001 to 1
+    /// and [`FfiError`] when the audio session rejects the change.
+    pub fn set_limiter_ceiling(&self, ceiling: f32) -> Result<(), FfiError> {
+        let ceiling = Ceiling::try_from(ceiling).map_err(|error| FfiError::InvalidArgument {
+            reason: error.to_string(),
+        })?;
+        with_active(|host| host.set_limiter_ceiling(ceiling)).map_err(FfiError::from)
+    }
+
+    /// Switch the session limiter on or off over 5 ms; off, it passes the
+    /// output at unity. Every launch starts with it on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FfiError`] when the audio session rejects the change.
+    pub fn set_limiter_enabled(&self, enabled: bool) -> Result<(), FfiError> {
+        with_active(|host| host.set_limiter_enabled(enabled)).map_err(FfiError::from)
+    }
+
+    /// The deepest gain reduction the session limiter applied since the last
+    /// call, in positive decibels; zero when it applied none or is off.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FfiError`] when the process audio Host is unavailable.
+    pub fn take_limiter_reduction(&self) -> Result<f32, FfiError> {
+        with_active(|host| Ok(host.take_limiter_reduction())).map_err(FfiError::from)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use kithara_test_utils::kithara;
+    use ::kithara::platform::{CancelScope, sync::Arc, time::Duration};
+    use kithara_test_fixtures::assets;
+    use kithara_test_utils::{kithara, wait_until_blocking};
 
-    use super::{FfiRealtimeOutput, ProcessHost, RealtimeOutput};
-    use crate::types::FfiError;
+    use super::{
+        Ceiling, FfiRealtimeOutput, HostSettingsControl, ProcessHost, RealtimeOutput, with_active,
+    };
+    use crate::{
+        config::FfiPlayerConfig,
+        item::AudioPlayerItem,
+        player::AudioPlayer,
+        types::{FfiError, FfiItemConfig, FfiTransition},
+    };
 
     #[kithara::test(native)]
     fn process_host_output_allows_prestart_change_and_rejects_poststart_conflict() {
@@ -319,6 +363,107 @@ mod tests {
                 Err(FfiError::InvalidArgument { .. })
             ),
             "changing output mode after Host start must fail explicitly"
+        );
+    }
+
+    #[kithara::test(native)]
+    fn limiter_control_reaches_the_active_host_and_refuses_a_ceiling_out_of_range() {
+        crate::mock::offline();
+        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create player");
+        let applied = || {
+            with_active(|host| Ok((host.limiter_ceiling(), host.limiter_enabled())))
+                .expect("the process Host is active")
+        };
+        let scope = CancelScope::new(None);
+        let mut cursor = 0;
+        let mut rendered = |expected: (Ceiling, bool)| {
+            wait_until_blocking(
+                Duration::from_secs(2),
+                "the render applies the controls",
+                || {
+                    crate::mock::render(cursor..cursor + 512, &scope.token())
+                        .expect("offline render");
+                    cursor += 512;
+                    applied() == expected
+                },
+            )
+            .expect("the render confirms the controls sent before it");
+        };
+        let half = Ceiling::try_from(0.5).expect("half scale is in range");
+
+        player
+            .set_limiter_ceiling(0.5)
+            .expect("an in-range ceiling reaches the Host");
+        player
+            .set_limiter_enabled(false)
+            .expect("the switch reaches the Host");
+        rendered((half, false));
+        assert_eq!(
+            player.take_limiter_reduction().expect("the Host reads"),
+            0.0,
+            "silence, no reduction"
+        );
+
+        for refused in [0.0, -1.0, 0.000_5, 1.5, f32::NAN, f32::INFINITY] {
+            assert!(
+                matches!(
+                    player.set_limiter_ceiling(refused),
+                    Err(FfiError::InvalidArgument { .. })
+                ),
+                "{refused} is refused"
+            );
+        }
+        assert_eq!(
+            applied(),
+            (half, false),
+            "a refused ceiling leaves the applied one"
+        );
+        player
+            .set_limiter_enabled(true)
+            .expect("the switch reaches the Host");
+        rendered((half, true));
+    }
+
+    #[kithara::test(native)]
+    fn limiter_control_a_read_reports_the_reduction_of_the_playing_audio() {
+        crate::mock::offline();
+        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create player");
+        let path = assets::output_meter_wav_left()
+            .path()
+            .expect("a local WAV whose left plane peaks at half scale");
+        let item = AudioPlayerItem::new(FfiItemConfig::for_test(
+            path.to_str().expect("fixture path"),
+        ));
+        player.append(Arc::clone(&item)).expect("append");
+        player
+            .set_limiter_ceiling(0.25)
+            .expect("an in-range ceiling reaches the Host");
+        player
+            .select(&item, FfiTransition::Cut)
+            .expect("select and play");
+
+        let scope = CancelScope::new(None);
+        let mut cursor = 0;
+        let mut reduction = 0.0;
+        wait_until_blocking(
+            Duration::from_secs(2),
+            "the limiter cuts the playing audio",
+            || {
+                crate::mock::render(cursor..cursor + 512, &scope.token()).expect("offline render");
+                cursor += 512;
+                reduction = player.take_limiter_reduction().expect("the Host reads");
+                reduction > 5.0
+            },
+        )
+        .expect("half scale plays under a quarter-scale ceiling");
+        assert!(
+            (reduction - 6.02).abs() < 0.1,
+            "half scale is cut by 6 dB to a quarter: {reduction}"
+        );
+        assert_eq!(
+            player.take_limiter_reduction().expect("the Host reads"),
+            0.0,
+            "a second read without audio since reports none"
         );
     }
 }

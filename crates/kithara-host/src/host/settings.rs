@@ -1,6 +1,7 @@
 use std::num::NonZeroU32;
 
 use kithara_config::Config;
+use kithara_effects::{Ceiling, LimiterConfig};
 use kithara_signal::SessionFrame;
 use kithara_sync::{SessionBeat, TempoStep, TempoTrajectory};
 use num_traits::AsPrimitive;
@@ -44,9 +45,28 @@ pub struct HostSettings {
     /// not at all unless changed.
     #[config(live, builder(default))]
     ducking: SessionDuckingMode,
+    /// Linear peak the session limiter holds the output under. A Host starts
+    /// at the ceiling of the limiter it is built with; a change reaches the
+    /// output within 5 ms.
+    #[config(live, builder(skip = Ceiling::DEFAULT))]
+    limiter_ceiling: Ceiling,
+    /// Whether the session limiter limits; off, it passes its delayed input
+    /// at unity. Every Host starts with it on; a switch takes 5 ms.
+    #[config(live, builder(skip = true))]
+    limiter_enabled: bool,
 }
 
 impl HostSettings {
+    /// These settings with the session limiter on at the ceiling of `limiter`,
+    /// as every Host starts.
+    pub(crate) fn started(self, limiter: LimiterConfig) -> Self {
+        Self {
+            limiter_ceiling: limiter.ceiling(),
+            limiter_enabled: true,
+            ..self
+        }
+    }
+
     /// The static setting check uses the global sample rate ceiling.
     fn sample_rate_bounds(sample_rate: NonZeroU32) -> Result<NonZeroU32, PlayError> {
         if sample_rate <= consts::MAX_SAMPLE_RATE_CEILING {

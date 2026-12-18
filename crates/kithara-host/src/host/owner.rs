@@ -300,6 +300,12 @@ impl<S, O: HostOwner<S>> Host<S, O> {
             #[must_use]
             #[call(sample_rate)]
             pub fn output_sample_rate(&self) -> SessionSampleRate;
+            /// The deepest gain reduction the session limiter applied since
+            /// the last call, in positive decibels: zero when it applied none,
+            /// while it is off, and when no audio rendered since. Each call
+            /// starts the next interval.
+            #[must_use]
+            pub fn take_limiter_reduction(&self) -> f32;
         }
     }
 }

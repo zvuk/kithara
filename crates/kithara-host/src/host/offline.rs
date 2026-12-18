@@ -85,7 +85,7 @@ impl<S> HostConfig<S> {
             fx_rack,
             limiter,
             max_sample_rate,
-            settings,
+            settings: settings.started(limiter),
             worker,
             task,
             dispatcher: Box::new(dispatcher),
@@ -289,8 +289,8 @@ struct TimelineOverflow;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use kithara_command::When;
-    use kithara_config::Configure;
-    use kithara_effects::LookaheadMs;
+    use kithara_config::{Configure, LiveConfig};
+    use kithara_effects::{Ceiling, LookaheadMs};
     use kithara_output::{OfflineRenderRequest, OfflineRenderer, RenderSinkError};
     use kithara_platform::CancelScope;
     use kithara_signal::{ChannelLayout, SessionFrame};
@@ -668,5 +668,124 @@ mod tests {
             recording.0 == content,
             "the frames the lookahead later hold the content bit for bit"
         );
+    }
+
+    fn ceiling(value: f32) -> Ceiling {
+        Ceiling::try_from(value).expect("fixture ceilings are in range")
+    }
+
+    #[kithara::test(native)]
+    fn limiter_control_a_host_starts_on_at_its_limiter_ceiling() {
+        let mut settings = HostSettings::default();
+        settings.apply_change(HostSettingsChange::LimiterCeiling(ceiling(0.9)));
+        settings.apply_change(HostSettingsChange::LimiterEnabled(false));
+        let config = HostConfig::offline(pools())
+            .limiter(LimiterConfig::builder().ceiling(ceiling(0.5)).build())
+            .max_block_frames(NonZeroU32::new(BLOCK_FRAMES).expect("test block size is non-zero"))
+            .settings(settings)
+            .build();
+        assert_eq!(
+            config.settings().limiter_ceiling(),
+            ceiling(0.5),
+            "a config starts at its limiter's ceiling"
+        );
+        assert!(
+            config.settings().limiter_enabled(),
+            "a config starts with its limiter on"
+        );
+
+        let host = Host::<TestPools>::new(config).expect("fixture offline Host");
+        assert_eq!(host.limiter_ceiling(), ceiling(0.5));
+        assert!(
+            host.limiter_enabled(),
+            "every Host starts with its limiter on"
+        );
+        host.set_limiter_ceiling(ceiling(0.7))
+            .expect("the next moment needs no clock");
+        host.set_limiter_enabled(false)
+            .expect("the next moment needs no clock");
+        assert_eq!(
+            (host.limiter_ceiling(), host.limiter_enabled()),
+            (ceiling(0.7), false),
+            "without a render context both changes apply at once"
+        );
+    }
+
+    #[kithara::test(native)]
+    fn limiter_control_a_late_ceiling_change_changes_nothing() {
+        let mut host = tempo_host();
+        render_frames(&mut host, 0..2_048);
+
+        assert!(matches!(
+            host.configure(
+                HostSettingsChange::LimiterCeiling(ceiling(0.5)),
+                When::At(SessionFrame::new(1_000)),
+            ),
+            Err(PlayError::Late)
+        ));
+        assert_eq!(
+            host.limiter_ceiling(),
+            Ceiling::DEFAULT,
+            "a late change changes nothing"
+        );
+        render_frames(&mut host, 2_048..4_096);
+        assert_eq!(
+            host.limiter_ceiling(),
+            Ceiling::DEFAULT,
+            "nor does it apply later"
+        );
+    }
+
+    #[kithara::test(native)]
+    fn limiter_control_a_click_sounds_under_the_ceiling_of_its_delayed_frame() {
+        /// Beat 1 at 120 BPM clicks on frame 22 050; the content holds its whole click.
+        const CONTENT: std::ops::Range<u64> = 21_504..25_600;
+        /// After beat 1 is generated, and more than the 5 ms the ceiling takes to settle
+        /// before its click leaves the 10 ms lookahead.
+        const CHANGE: i64 = 22_150;
+        let lookahead = LimiterConfig::builder()
+            .lookahead_ms(LookaheadMs::try_from(10.0).expect("limiter lookahead"))
+            .build();
+        let latency =
+            u64::try_from(lookahead.latency_frames(consts::SAMPLE_RATE)).expect("latency frames");
+        let content = CONTENT.start + latency..CONTENT.end + latency;
+        let mut full = clicking_host(lookahead);
+        let mut half = clicking_host(lookahead);
+        for host in [&mut full, &mut half] {
+            render_frames(host, 0..CONTENT.start);
+        }
+
+        half.configure(
+            HostSettingsChange::LimiterCeiling(ceiling(0.49)),
+            When::At(SessionFrame::new(CHANGE)),
+        )
+        .expect("a change ahead of the render is in time");
+        for host in [&mut full, &mut half] {
+            render_frames(host, CONTENT.start..content.start);
+        }
+        let full_click = render_samples(&mut full, content.clone());
+        let half_click = render_samples(&mut half, content);
+
+        assert_eq!(
+            half.limiter_ceiling(),
+            ceiling(0.49),
+            "the getter shows the ceiling the render applied"
+        );
+        assert!(
+            full_click.iter().any(|sample| sample.abs() > 0.1),
+            "the content holds the click of beat 1"
+        );
+        let onset = |pcm: &[f32]| pcm.iter().position(|sample| *sample != 0.0);
+        assert_eq!(
+            onset(&half_click),
+            onset(&full_click),
+            "the click keeps its frame under the lookahead"
+        );
+        for (index, (full, half)) in full_click.iter().zip(&half_click).enumerate() {
+            assert!(
+                (half - full * 0.5).abs() < 1e-6,
+                "sample {index} sounds at half the ceiling: full {full}, half {half}"
+            );
+        }
     }
 }
