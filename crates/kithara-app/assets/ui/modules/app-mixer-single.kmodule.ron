@@ -12,7 +12,7 @@
                     Include(
                         id: "a",
                         source: "app-strip.kmodule.ron",
-                        with: { "deck": "a", "letter": "A", "side": "left" },
+                        with: { "deck": "a", "side": "left" },
                     ),
                 ],
             ),

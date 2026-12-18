@@ -14,13 +14,13 @@
                     Include(
                         id: "a",
                         source: "app-strip.kmodule.ron",
-                        with: { "deck": "a", "letter": "A", "side": "left" },
+                        with: { "deck": "a", "side": "left" },
                     ),
                     Divider(id: "between-strips", size: (w: Fixed(1.0), h: Fill)),
                     Include(
                         id: "b",
                         source: "app-strip.kmodule.ron",
-                        with: { "deck": "b", "letter": "B", "side": "right" },
+                        with: { "deck": "b", "side": "right" },
                     ),
                 ],
             ),
@@ -30,6 +30,14 @@
                 ticks: true,
                 read: Parameter(id: "mix.crossfader"),
                 write: Parameter(id: "mix.crossfader"),
+                left: Some((
+                    deck: a,
+                    active: Telemetry(id: "deck.playback.playing", with: { "deck": "a" }),
+                )),
+                right: Some((
+                    deck: b,
+                    active: Telemetry(id: "deck.playback.playing", with: { "deck": "b" }),
+                )),
             ),
         ],
     ),

@@ -31,6 +31,10 @@ macro_rules! color_roles {
             danger => Danger,
             success => Success,
             warning => Warning,
+            deck_a => DeckA,
+            deck_b => DeckB,
+            deck_c => DeckC,
+            deck_d => DeckD,
             wave_low => WaveLow,
             wave_mid => WaveMid,
             wave_low_mid => WaveLowMid,
@@ -162,7 +166,7 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::builtin;
+    use crate::{builtin, skin::load_skin, source::Limits};
 
     #[kithara::test]
     fn the_palette_names_every_role_once() {
@@ -172,7 +176,7 @@ mod tests {
             .map(|(role, _)| role)
             .collect();
 
-        assert_eq!(roles.len(), 53);
+        assert_eq!(roles.len(), 57);
         for role in &roles {
             assert_eq!(roles.iter().filter(|other| *other == role).count(), 1);
         }
@@ -186,5 +190,36 @@ mod tests {
             .find_map(|(role, value)| (role == ColorRole::Accent).then_some(value));
 
         assert_eq!(accent, Some("#bb9442"));
+    }
+
+    #[kithara::test]
+    fn deck_tag_hues_differ_in_every_shipped_skin() {
+        let resolver = builtin::resolver();
+        for path in builtin::SKIN_PATHS {
+            let document = load_skin(&resolver, path, &Limits::default())
+                .unwrap_or_else(|error| panic!("shipped skin {path} must load: {error}"));
+            let hue = |role| {
+                document
+                    .palette
+                    .entries()
+                    .find_map(|(entry, value)| (entry == role).then_some(value))
+                    .unwrap_or_else(|| panic!("{path} must declare {role:?}"))
+            };
+            let hues = [
+                hue(ColorRole::DeckA),
+                hue(ColorRole::DeckB),
+                hue(ColorRole::DeckC),
+                hue(ColorRole::DeckD),
+                hue(ColorRole::Accent),
+            ];
+            for (index, left) in hues.iter().enumerate() {
+                for right in &hues[index + 1..] {
+                    assert_ne!(
+                        left, right,
+                        "{path} repeats a deck hue or paints one in the accent"
+                    );
+                }
+            }
+        }
     }
 }

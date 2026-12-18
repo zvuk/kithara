@@ -114,6 +114,7 @@ pub(crate) const fn primary(control: &ControlNode) -> Option<(Gesture, ValueKind
         | ControlNode::Glyph { .. }
         | ControlNode::StatusDot { .. }
         | ControlNode::Swatch { .. }
+        | ControlNode::DeckTag { .. }
         | ControlNode::Cell { .. }
         | ControlNode::Custom { .. }
         | ControlNode::Shader { .. } => return None,
@@ -123,17 +124,25 @@ pub(crate) const fn primary(control: &ControlNode) -> Option<(Gesture, ValueKind
 pub(super) fn read_slots(
     site: ControlSite<'_>,
 ) -> impl Iterator<Item = (&BindingRef, Option<ValueKind>)> + '_ {
-    [
+    let named = [
         (site.status, Some(ValueKind::Text)),
         (site.query, Some(ValueKind::Text)),
         (site.color_read, Some(ValueKind::Color)),
         (site.scope, Some(ValueKind::Scalar)),
         (site.zoom, Some(ValueKind::Scalar)),
+        (site.master, Some(ValueKind::Bool)),
         (site.active, Some(ValueKind::Bool)),
         (site.read, read_kind(site.control)),
     ]
     .into_iter()
-    .filter_map(|(binding, kind)| binding.map(|binding| (binding, kind)))
+    .filter_map(|(binding, kind)| binding.map(|binding| (binding, kind)));
+    let sides = site.sides.into_iter().flatten().flat_map(|side| {
+        [side.master.as_ref(), side.active.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|binding| (binding, Some(ValueKind::Bool)))
+    });
+    named.chain(sides)
 }
 
 pub(crate) fn write_slots(site: ControlSite<'_>) -> Vec<WriteSlot<'_>> {

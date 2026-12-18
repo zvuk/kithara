@@ -174,6 +174,11 @@ pub(crate) mod consts {
             interaction: Interaction::DataChange,
         },
         Scenario {
+            name: "DeckTag",
+            control: r#"DeckTag(id: "control", deck: a)"#,
+            interaction: Interaction::DataChange,
+        },
+        Scenario {
             name: "Cell",
             control: r#"Cell(id: "control", label: Some("A1"))"#,
             interaction: Interaction::DataChange,

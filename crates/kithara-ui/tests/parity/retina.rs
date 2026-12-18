@@ -82,9 +82,10 @@ fn fixture(engine: bool) -> ScrollFixture {
         "module.ron",
         &ron::to_string(&deck).expect("deck serializes"),
     );
-    fixture.resolver.insert("layout.ron",
+    fixture.resolver.insert(
+        "layout.ron",
         r#"(schema: "kithara.layout", version: 1, id: "retina",
-            root: Module(instance: "deck", source: "module.ron", with: {"deck": "a", "letter": "A"}))"#
+            root: Module(instance: "deck", source: "module.ron", with: {"deck": "a"}))"#,
     );
     for (category, id, kind) in [
         (
@@ -417,12 +418,12 @@ fn retina_source_switch_with_equal_revision_renders_new_waveform(#[case] engine:
     fix.resolver.insert(
         "layout_a.ron",
         r#"(schema: "kithara.layout", version: 1, id: "retina-a",
-            root: Module(instance: "deck", source: "module.ron", with: {"deck": "a", "letter": "A"}))"#,
+            root: Module(instance: "deck", source: "module.ron", with: {"deck": "a"}))"#,
     );
     fix.resolver.insert(
         "layout_b.ron",
         r#"(schema: "kithara.layout", version: 1, id: "retina-b",
-            root: Module(instance: "deck", source: "module.ron", with: {"deck": "b", "letter": "A"}))"#,
+            root: Module(instance: "deck", source: "module.ron", with: {"deck": "b"}))"#,
     );
     let deck_a = vec![
         WaveBucket {

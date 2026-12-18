@@ -520,7 +520,6 @@ fn wave(id: &str, endpoint: &str) -> ControlNode {
         read: Some(model(endpoint)),
         write: None,
         style: WaveStyle::default(),
-        badge: None,
         zoom: None,
         write_zoom: None,
         write_loop_start: None,

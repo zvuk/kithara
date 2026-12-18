@@ -264,7 +264,14 @@ fn crossfader_uses_skin_intrinsic_size() {
     let skin = builtin::skin_doc();
 
     assert_eq!(
-        control_size(&ControlSpec::Crossfader { ticks: true }, skin),
+        control_size(
+            &ControlSpec::Crossfader {
+                ticks: true,
+                left: None,
+                right: None,
+            },
+            skin,
+        ),
         skin.crossfader.size
     );
 }

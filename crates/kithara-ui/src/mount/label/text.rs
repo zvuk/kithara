@@ -34,7 +34,6 @@ impl Control for Text {
             | TextStyle::Brand
             | TextStyle::Cell
             | TextStyle::ModuleTitle
-            | TextStyle::DeckLetter
             | TextStyle::TrackTitle
             | TextStyle::Telemetry
             | TextStyle::MicroLabel

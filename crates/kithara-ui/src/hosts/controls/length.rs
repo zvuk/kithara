@@ -13,6 +13,7 @@ use crate::{
         chip::Chip,
         chrome::{chevron::ChromeChevron, label::ChromeLabel},
         deck::{clock::Clock, summary::Summary, tempo::Tempo},
+        deck_tag::DeckTag,
         design::{
             cell::Cell, crossfader::Crossfader, fader::Fader, meter::Meter, segmented::Segmented,
             select::Select, status_dot::StatusDot, swatch::Swatch,
@@ -61,6 +62,8 @@ impl PainterLength for Fill {}
 impl PainterLength for Settings {}
 
 impl PainterLength for Chip {}
+
+impl PainterLength for DeckTag {}
 
 impl PainterLength for ChromeChevron {}
 

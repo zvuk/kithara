@@ -1,4 +1,4 @@
-pub(crate) use badge::{Cell, StatusDot, Swatch};
+pub(crate) use badge::{Cell, DeckTag, StatusDot, Swatch};
 pub(crate) use bar::{Brand, Divider, Preset, Spacer};
 pub(crate) use contract::Control;
 pub(crate) use deck::{Bpm, Summary, Time, Vis, Wave};

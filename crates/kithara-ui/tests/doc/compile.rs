@@ -114,7 +114,12 @@ fn crossfader_compiles_with_scalar_read_and_write_bindings() {
         panic!("expected module root");
     };
     let ExpandedNode::Control {
-        spec: ControlSpec::Crossfader { ticks: false },
+        spec:
+            ControlSpec::Crossfader {
+                ticks: false,
+                left: None,
+                right: None,
+            },
         read: Some(Binding {
             kind: BindingKind::Parameter,
             ..
@@ -901,10 +906,13 @@ fn unknown_endpoint_fails_with_module_origin_and_path() {
         &view::EMPTY,
     )
     .unwrap_err();
-    assert!(matches!(
-        &error,
-        UiDocError::UnknownEndpoint { id, .. } if id == "deck.transport.typo"
-    ));
+    assert!(
+        matches!(
+            &error,
+            UiDocError::UnknownEndpoint { id, .. } if id == "deck.transport.typo"
+        ),
+        "{error:?}"
+    );
     let message = error.to_string();
     assert!(
         message.contains("modules/deck/transport.kmodule.ron"),

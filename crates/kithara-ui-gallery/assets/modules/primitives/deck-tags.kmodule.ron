@@ -1,0 +1,22 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "gallery-deck-tags",
+    root: Column(
+        size: (w: Fill, h: Shrink),
+        gap: Some(8.0),
+        children: [
+            Text(id: "title", style: Section, read: Model(id: "gallery.label.deck_tags")),
+            Row(
+                size: (w: Fill, h: Fixed(16.0)),
+                gap: Some(8.0),
+                children: [
+                    DeckTag(id: "a", deck: a),
+                    DeckTag(id: "b", deck: b, master: Model(id: "demo.deck_tag.master")),
+                    DeckTag(id: "c", deck: c, active: Model(id: "demo.deck_tag.active")),
+                    DeckTag(id: "d", deck: d),
+                ],
+            ),
+        ],
+    ),
+)

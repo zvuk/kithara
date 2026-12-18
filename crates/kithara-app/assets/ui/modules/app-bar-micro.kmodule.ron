@@ -6,6 +6,8 @@
         children: [
             Row(gap: 0.0, pad: 0.0, measure: Width, size: (w: Fill, h: Fill), children: [
                 Include(id: "menu", source: "app-menu.kmodule.ron"),
+                DeckTag(id: "tag", size: (w: Fixed(20.0), h: Fill), deck: "$deck",
+                    active: Telemetry(id: "deck.playback.playing", with: { "deck": "$deck" })),
                 Reveal(from: 320.0, child: Button(id: "prev", label: "", icon: Some(Rewind), style: Transport,
                     size: (w: Fixed(24.0), h: Fill), write: Command(id: "deck.transport.prev", with: { "deck": "$deck" }))),
                 Button(id: "play", label: "", icon: Some(Play), style: TransportPrimary,

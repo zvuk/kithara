@@ -13,11 +13,11 @@ use crate::{
     shaping::{FontPolicy, TextResources},
     skin::{
         ButtonSkin, CellSkin, CheckboxSkin, ChipSkin, ChromeSkin, CrossfaderSkin, DeckSkin,
-        DividerSkin, DragSkin, FaderSkin, GlobalBarSkin, KnobSkin, LayoutPreviewSkin, LayoutSkin,
-        MenuSkin, MeterSkin, ModalSkin, NavSkin, PopSkin, PortalMapSkin, RangeSkin, ReadoutSkin,
-        ScrollSkin, SegmentedSkin, SelectSkin, SkinDoc, StatusDotSkin, SwatchSkin, TabLargeSkin,
-        TableSkin, TelemetrySkin, TextSkin, ToggleSkin, TreeSkin, VisSkin, VuStereoSkin,
-        VuVerticalSkin, WaveSkin, WindowSkin, skin_sections,
+        DeckTagSkin, DividerSkin, DragSkin, FaderSkin, GlobalBarSkin, KnobSkin, LayoutPreviewSkin,
+        LayoutSkin, MenuSkin, MeterSkin, ModalSkin, NavSkin, PopSkin, PortalMapSkin, RangeSkin,
+        ReadoutSkin, ScrollSkin, SegmentedSkin, SelectSkin, SkinDoc, StatusDotSkin, SwatchSkin,
+        TabLargeSkin, TableSkin, TelemetrySkin, TextSkin, ToggleSkin, TreeSkin, VisSkin,
+        VuStereoSkin, VuVerticalSkin, WaveSkin, WindowSkin, skin_sections,
     },
     source::SourceResolver,
     text::TextDoc,
@@ -79,13 +79,11 @@ mod wave_tones {
 #[cfg(any(test, feature = "iced", feature = "masonry"))]
 pub(crate) use wave_tones::{WaveBandTones, WaveTones};
 
-/// The three captions painted around a crossfader track.
+/// The caption painted in the middle of a crossfader's label row.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct CrossfaderLabels {
     pub center: String,
-    pub left: String,
-    pub right: String,
 }
 
 /// Both the resolved skin a renderer reads and the resolve step that fills it
@@ -154,9 +152,7 @@ macro_rules! define_skin {
                     pictures: Arc::new(Pictures::load(&document.pictures, &document.artworks, origin, resolver)?),
                     palette: Arc::new(palette),
                     crossfader_labels: CrossfaderLabels {
-                        left: text_field(catalog, "crossfader.left_label", origin)?,
                         center: text_field(catalog, "crossfader.center_label", origin)?,
-                        right: text_field(catalog, "crossfader.right_label", origin)?,
                     },
                     table_footer_rows: text_field(catalog, "table.footer_rows", origin)?,
                     tree_search_placeholder: text_field(catalog, "tree.search_placeholder", origin)?,

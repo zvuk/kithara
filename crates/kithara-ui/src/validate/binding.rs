@@ -79,6 +79,7 @@ pub(crate) const fn read_kind(control: &ControlNode) -> Option<ValueKind> {
         | ControlNode::Select { .. }
         | ControlNode::StatusDot { .. }
         | ControlNode::Swatch { .. }
+        | ControlNode::DeckTag { .. }
         | ControlNode::Cell { .. }
         | ControlNode::Custom { .. }
         | ControlNode::Shader { .. } => None,

@@ -1,5 +1,5 @@
 use super::{
-    Binding, ColorSpec, ControlSpec,
+    Binding, ColorSpec, ControlSpec, CrossfaderSide,
     binding_subst::{
         intern_binding, intern_optional_binding, intern_optional_text, intern_text, intern_texts,
         resolve_text_key,
@@ -10,7 +10,10 @@ use super::{
 use crate::{
     error::UiDocError,
     ids::{InternId, Interner, SourceUri},
-    module::{BindingRef, ColorSource, ControlNode, TableColumn, TableFrame, Tone, WaveStyle},
+    module::{
+        BindingRef, ColorSource, ControlNode, CrossfaderSide as DeclaredSide, TableColumn,
+        TableFrame, Tone, WaveStyle,
+    },
     shader::{self, ShaderUniform},
     skin::ColorRole,
     validate,
@@ -134,14 +137,7 @@ pub(super) fn control_spec(
         }
         ControlNode::TitleBar { label, .. } => title_bar_spec(context, machine, label, path),
         ControlNode::Text { .. } => text_spec(context, machine, control, extra, path),
-        ControlNode::Wave { style, badge, .. } => wave_spec(
-            context,
-            machine,
-            *style,
-            badge.as_deref(),
-            extra.zoom.as_ref(),
-            path,
-        ),
+        ControlNode::Wave { style, .. } => wave_spec(context, machine, *style, extra.zoom.as_ref()),
         ControlNode::Table { .. } => table_spec(context, machine, control, extra, path),
         ControlNode::Search { .. } => Ok(ControlSpec::Search),
         ControlNode::Tree { .. } => tree_spec(context, machine, extra),
@@ -177,6 +173,8 @@ pub(super) fn control_spec(
         ControlNode::Swatch { role, label, .. } => {
             swatch_spec(context, machine.interner, *role, label, path)
         }
+        ControlNode::DeckTag { .. } => deck_tag_spec(context, machine, control, extra, path),
+        ControlNode::Crossfader { .. } => crossfader_spec(context, machine, control, extra),
         _ => return caption_spec(context, control, path, machine),
     };
     spec.map(Some)
@@ -294,6 +292,54 @@ fn select_spec(
 ) -> Result<ControlSpec, UiDocError> {
     Ok(ControlSpec::Select {
         label: intern_text(context, interner, label, path, &context.origin)?,
+    })
+}
+
+fn crossfader_spec(
+    context: &Context<'_>,
+    machine: &mut Expander<'_, '_>,
+    control: &ControlNode,
+    extra: &ExtraBindings,
+) -> Result<ControlSpec, UiDocError> {
+    let ControlNode::Crossfader { ticks, .. } = control else {
+        unreachable!("crossfader_spec is called only for a crossfader")
+    };
+    Ok(ControlSpec::Crossfader {
+        ticks: *ticks,
+        left: intern_side(context, machine, extra.sides[0].as_ref())?,
+        right: intern_side(context, machine, extra.sides[1].as_ref())?,
+    })
+}
+
+fn intern_side(
+    context: &Context<'_>,
+    machine: &mut Expander<'_, '_>,
+    side: Option<&DeclaredSide>,
+) -> Result<Option<CrossfaderSide>, UiDocError> {
+    let Some(side) = side else {
+        return Ok(None);
+    };
+    Ok(Some(CrossfaderSide {
+        deck: side.deck,
+        master: optional_binding(context, machine, side.master.as_ref())?,
+        active: optional_binding(context, machine, side.active.as_ref())?,
+    }))
+}
+
+fn deck_tag_spec(
+    context: &Context<'_>,
+    machine: &mut Expander<'_, '_>,
+    control: &ControlNode,
+    extra: &ExtraBindings,
+    path: &str,
+) -> Result<ControlSpec, UiDocError> {
+    let ControlNode::DeckTag { deck, .. } = control else {
+        unreachable!("deck_tag_spec is called only for a deck tag")
+    };
+    Ok(ControlSpec::DeckTag {
+        deck: context.param(deck, path)?,
+        master: optional_binding(context, machine, extra.master.as_ref())?,
+        active: optional_binding(context, machine, extra.active.as_ref())?,
     })
 }
 
@@ -427,7 +473,6 @@ fn fixed_control_spec(control: &ControlNode) -> Option<ControlSpec> {
             format: *format,
             framed: *framed,
         }),
-        ControlNode::Crossfader { ticks, .. } => Some(ControlSpec::Crossfader { ticks: *ticks }),
         ControlNode::Vis { .. } => Some(ControlSpec::Vis),
 
         ControlNode::PortalMap { .. } => Some(ControlSpec::PortalMap),
@@ -452,6 +497,7 @@ fn fixed_control_spec(control: &ControlNode) -> Option<ControlSpec> {
         | ControlNode::Stage { .. }
         | ControlNode::Slot { .. }
         | ControlNode::Glyph { .. }
+        | ControlNode::Crossfader { .. }
         | ControlNode::TitleBar { .. }
         | ControlNode::Text { .. }
         | ControlNode::NavItem { .. }
@@ -472,6 +518,7 @@ fn fixed_control_spec(control: &ControlNode) -> Option<ControlSpec> {
         | ControlNode::Select { .. }
         | ControlNode::StatusDot { .. }
         | ControlNode::Swatch { .. }
+        | ControlNode::DeckTag { .. }
         | ControlNode::Cell { .. }
         | ControlNode::Readout { .. }
         | ControlNode::Chip { .. }
@@ -510,13 +557,10 @@ fn wave_spec(
     context: &Context<'_>,
     machine: &mut Expander<'_, '_>,
     style: WaveStyle,
-    badge: Option<&str>,
     zoom: Option<&BindingRef>,
-    path: &str,
 ) -> Result<ControlSpec, UiDocError> {
     Ok(ControlSpec::Wave {
         style,
-        badge: intern_optional_text(context, machine.interner, badge, path, &context.origin)?,
         zoom: intern_optional_binding(machine.interner, zoom, &context.origin)?,
     })
 }

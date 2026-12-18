@@ -125,7 +125,6 @@ impl Wave {
                 bpm: &overlay.bpm,
                 key: &overlay.key,
                 remain: &overlay.remain,
-                badge: &overlay.badge,
                 palette: OverlayPalette {
                     key: overlay
                         .key_color
@@ -194,7 +193,6 @@ impl Drawn {
     pub(crate) fn read(
         style: WaveStyle,
         zoom: impl Into<Zoom>,
-        badge: Option<&str>,
         value: Option<&ReadValue<'_>>,
         reads: &dyn Reads,
         scope: &str,
@@ -216,7 +214,7 @@ impl Drawn {
                 let bpm = waveform
                     .and_then(|view| view.bpm)
                     .map_or_else(|| Self::EM_DASH.to_owned(), |value| format!("{value:.2}"));
-                OverlayData::read(reads, scope, bpm, badge.unwrap_or_default().to_owned())
+                OverlayData::read(reads, scope, bpm)
             }),
             progress,
             waveform: waveform.map(WaveformData::from),
@@ -226,7 +224,7 @@ impl Drawn {
 }
 
 impl OverlayData {
-    pub(crate) fn read(reads: &dyn Reads, scope: &str, bpm: String, badge: String) -> Self {
+    pub(crate) fn read(reads: &dyn Reads, scope: &str, bpm: String) -> Self {
         Self {
             art: read_art(reads, scope),
             title: read_text(reads, &derived("deck.track.title", scope))
@@ -245,7 +243,6 @@ impl OverlayData {
             remain: read_text(reads, &derived("deck.playback.remain", scope))
                 .unwrap_or(Drawn::EM_DASH)
                 .to_owned(),
-            badge,
         }
     }
 }
@@ -266,9 +263,6 @@ fn overlay_palette(skin: &Skin) -> OverlayPalette {
         bpm: skin.rgba(metrics.bpm_color),
         key: skin.rgba(metrics.key_color),
         remain: skin.rgba(metrics.remain_color),
-        badge_background: skin.rgba(metrics.badge_background),
-        badge_border: skin.rgba(metrics.badge_frame.border),
-        badge_text: skin.rgba(metrics.badge_text.color),
     }
 }
 
@@ -416,14 +410,7 @@ pub(crate) mod tests {
             .expect("the fixture must report a waveform");
         (
             Wave::new(WaveStyle::Hero, skin),
-            Drawn::read(
-                WaveStyle::Hero,
-                1.0,
-                Some("A"),
-                Some(&value),
-                &reads,
-                "@deck=a",
-            ),
+            Drawn::read(WaveStyle::Hero, 1.0, Some(&value), &reads, "@deck=a"),
         )
     }
 
@@ -463,7 +450,7 @@ pub(crate) mod tests {
         };
         for image in [None, Some(art("cover", 4, 2))] {
             let reads = ArtReads(image);
-            let data = Drawn::read(WaveStyle::Hero, 1.0, Some("A"), None, &reads, "@deck=a");
+            let data = Drawn::read(WaveStyle::Hero, 1.0, None, &reads, "@deck=a");
             let mut list = DrawListBuilder::default();
             painter.paint(&mut list, &mut text, &data, bounds, true);
             let list = list.finish();
@@ -497,14 +484,7 @@ pub(crate) mod tests {
 
         let skin = builtin::skin();
         let painter = Wave::new(WaveStyle::Hero, skin);
-        let data = Drawn::read(
-            WaveStyle::Hero,
-            1.0,
-            Some("A"),
-            None,
-            &SummaryReads,
-            "@deck=a",
-        );
+        let data = Drawn::read(WaveStyle::Hero, 1.0, None, &SummaryReads, "@deck=a");
         let mut text = TextContext::from(skin.text_resources.as_ref());
         let mut list = DrawListBuilder::default();
         painter.paint(
@@ -608,14 +588,7 @@ pub(crate) mod tests {
             .get("deck.playback.waveform")
             .expect("the fixture must report a waveform");
         let painter = Wave::new(WaveStyle::Default, skin);
-        let data = Drawn::read(
-            WaveStyle::Default,
-            1.0,
-            Some("A"),
-            Some(&value),
-            &reads,
-            "@deck=a",
-        );
+        let data = Drawn::read(WaveStyle::Default, 1.0, Some(&value), &reads, "@deck=a");
         let bounds = Rect {
             h: 60.0,
             w: 400.0,
@@ -703,7 +676,6 @@ pub(crate) mod tests {
         let known = Drawn::read(
             WaveStyle::Hero,
             1.0,
-            Some("A"),
             None,
             &StripKeyReads(Some("11d")),
             "@deck=a",
@@ -716,7 +688,7 @@ pub(crate) mod tests {
         let fallback = skin.rgba(skin.wave.overlay.key_color);
         for missing in [None, Some("")] {
             let reads = StripKeyReads(missing);
-            let immediate = Drawn::read(WaveStyle::Hero, 1.0, Some("A"), None, &reads, "@deck=a");
+            let immediate = Drawn::read(WaveStyle::Hero, 1.0, None, &reads, "@deck=a");
             assert_eq!(
                 immediate
                     .overlay

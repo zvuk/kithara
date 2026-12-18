@@ -39,10 +39,10 @@
                     (weight: 1.0, node: Module(
                         instance: "deck-a",
                         source: "modules/app-deck.kmodule.ron",
-                        with: { "deck": "a", "letter": "A" },
+                        with: { "deck": "a" },
                         frame: (top: false, right: true, bottom: true, left: false),
                     )),
-                    (from: 1108.0, node: Optional(
+                    (from: 1156.0, node: Optional(
                         id: "mixer-block",
                         hidden: Model(id: "ui.module.hidden", with: { "module": "mix" }),
                         node: Module(
@@ -52,10 +52,10 @@
                             frame: (top: false, right: true, bottom: true, left: false),
                         ),
                     )),
-                    (from: 1108.0, weight: 1.0, node: Module(
+                    (from: 1156.0, weight: 1.0, node: Module(
                         instance: "deck-b",
                         source: "modules/app-deck.kmodule.ron",
-                        with: { "deck": "b", "letter": "B" },
+                        with: { "deck": "b" },
                         frame: (top: false, right: false, bottom: true, left: false),
                     )),
                 ],

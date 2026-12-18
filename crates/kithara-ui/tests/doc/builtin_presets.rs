@@ -4,7 +4,7 @@ use kithara_ui::{
     compile::{CompiledNode, CompiledUi, compile},
     expand::{Binding, BindingKind, ControlSpec, ExpandedNode},
     layout::Axis,
-    module::{IconName, WaveStyle},
+    module::{Deck, IconName, WaveStyle},
     size::Dim,
     source::{SourceResolver, UiConfig},
     view,
@@ -227,8 +227,16 @@ fn player_deck_compiles_canonical_transport_row() {
     };
 
     assert_eq!(size.h, Dim::Fixed(30.0));
-    assert_eq!(children.len(), 12);
-    for (index, icon) in [(8, IconName::ZoomOut), (9, IconName::ZoomIn)] {
+    assert_eq!(children.len(), 13);
+    let Some(ExpandedNode::Control {
+        spec: ControlSpec::DeckTag { deck, .. },
+        ..
+    }) = children.first()
+    else {
+        panic!("expected the deck tag to lead the row");
+    };
+    assert_eq!(*deck, Deck::A);
+    for (index, icon) in [(9, IconName::ZoomOut), (10, IconName::ZoomIn)] {
         let Some(ExpandedNode::Control {
             spec:
                 ControlSpec::Button {
@@ -245,7 +253,7 @@ fn player_deck_compiles_canonical_transport_row() {
         assert!(frame.left, "{icon:?} must carry its left seam");
         assert!(!frame.top && !frame.right && !frame.bottom);
     }
-    for index in 0..=6 {
+    for index in 1..=7 {
         let Some(ExpandedNode::Control {
             spec: ControlSpec::Button { frame, .. },
             ..
@@ -255,8 +263,8 @@ fn player_deck_compiles_canonical_transport_row() {
         };
         assert!(frame.is_none(), "cell {index} keeps the skin's own seam");
     }
-    let Some(ExpandedNode::Optional { block, child }) = children.get(10) else {
-        panic!("expected the stream block at 10");
+    let Some(ExpandedNode::Optional { block, child }) = children.get(11) else {
+        panic!("expected the stream block at 11");
     };
     assert_eq!(
         ui.resolve(block.hidden.key),
@@ -281,9 +289,9 @@ fn player_deck_compiles_canonical_transport_row() {
         id: Some(id),
         frame: Some(frame),
         ..
-    }) = children.get(11)
+    }) = children.get(12)
     else {
-        panic!("expected a framed cell at 11");
+        panic!("expected a framed cell at 12");
     };
     assert_eq!(ui.resolve(*id), "tempo");
     assert!(frame.left, "tempo must carry its left seam");

@@ -34,7 +34,6 @@ impl From<WaveformView<'_>> for WaveformData {
 pub(crate) struct OverlayData {
     pub(crate) art: Option<crate::draw::Image>,
     pub(crate) artist: String,
-    pub(crate) badge: String,
     pub(crate) bpm: String,
     pub(crate) key: String,
     pub(crate) key_color: Option<crate::skin::ColorRole>,

@@ -2,9 +2,11 @@ use kithara_platform::sync::Arc;
 
 use crate::{
     atoms::{
-        bar::preset::PresetData, deck::summary::Loaded, icon::glyph::GlyphData,
+        bar::preset::PresetData, deck::summary::Loaded, deck_tag::DeckTagData,
+        design::crossfader::Drawn as CrossfaderDrawn, icon::glyph::GlyphData,
         painter::ControlPainter, wave::face::Drawn,
     },
+    expand::Binding,
     hosts::controls::{Draws, Reading},
     masonry::retained::{
         MasonryHost, MasonryNode,
@@ -12,12 +14,14 @@ use crate::{
     },
     mount::{
         Preset,
+        badge::deck_tag::host::DeckTag,
         deck::{
             summary::host::{Summary, snapshot},
             wave::host::Wave,
         },
         label::glyph::host::Glyph,
         panel::{lottie::host::Lottie, sprite::host::Sprite},
+        scalar::crossfader::host::{Crossfader, Side},
     },
     render::document::Ctx,
 };
@@ -227,6 +231,89 @@ impl NodeControl for Glyph<'_> {
         A: std::fmt::Debug + Send + 'static,
     {
         if self.active.is_some() || self.color.and_then(|color| color.binding()).is_some() {
+            refreshing(self, host, cx)
+        } else {
+            painted(self, host, cx)
+        }
+    }
+}
+
+impl Refresh for DeckTag<'_> {
+    fn refresh(
+        &self,
+        _read: Reading<'_>,
+        _endpoint: Option<&str>,
+    ) -> Option<DataRefresh<DeckTagData>> {
+        let master = self.master.cloned();
+        let active = self.active.cloned();
+        Some(Box::new(move |data, ctx| {
+            let next = DeckTagData {
+                master: ctx.flag(master.as_ref()),
+                active: active
+                    .as_ref()
+                    .is_none_or(|binding| ctx.flag(Some(binding))),
+            };
+            std::mem::replace(data, next) != *data
+        }))
+    }
+}
+
+impl NodeControl for DeckTag<'_> {
+    fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
+    where
+        A: std::fmt::Debug + Send + 'static,
+    {
+        if self.master.is_some() || self.active.is_some() {
+            refreshing(self, host, cx)
+        } else {
+            painted(self, host, cx)
+        }
+    }
+}
+
+impl Refresh for Crossfader<'_> {
+    fn refresh(
+        &self,
+        _read: Reading<'_>,
+        _endpoint: Option<&str>,
+    ) -> Option<DataRefresh<CrossfaderDrawn>> {
+        let left = self
+            .left
+            .as_ref()
+            .map(|side| (side.master.cloned(), side.active.cloned()));
+        let right = self
+            .right
+            .as_ref()
+            .map(|side| (side.master.cloned(), side.active.cloned()));
+        Some(Box::new(move |data, ctx| {
+            let tag = |flags: &Option<(Option<Binding>, Option<Binding>)>| {
+                flags.as_ref().map(|(master, active)| DeckTagData {
+                    master: ctx.flag(master.as_ref()),
+                    active: active
+                        .as_ref()
+                        .is_none_or(|binding| ctx.flag(Some(binding))),
+                })
+            };
+            let next = CrossfaderDrawn {
+                value: data.value,
+                left: tag(&left),
+                right: tag(&right),
+            };
+            std::mem::replace(data, next) != *data
+        }))
+    }
+}
+
+impl NodeControl for Crossfader<'_> {
+    fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
+    where
+        A: std::fmt::Debug + Send + 'static,
+    {
+        let bound = |side: &Option<Side<'_>>| {
+            side.as_ref()
+                .is_some_and(|side| side.master.is_some() || side.active.is_some())
+        };
+        if bound(&self.left) || bound(&self.right) {
             refreshing(self, host, cx)
         } else {
             painted(self, host, cx)

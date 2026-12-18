@@ -80,19 +80,30 @@ macro_rules! controls {
                     .format(*format)
                     .framed(*framed)
                     .build();
-            Crossfader {} { ticks } => painted
+            Crossfader {} { ticks, left, right } => apply
                 $crate::mount::Crossfader,
-                $crate::mount::scalar::crossfader::host::Crossfader::builder().ticks(*ticks).build();
+                $crate::mount::scalar::crossfader::host::Crossfader::builder()
+                    .ticks(*ticks)
+                    .maybe_left(left.as_ref().map(|side| $crate::mount::scalar::crossfader::host::Side {
+                        deck: side.deck,
+                        master: side.master.as_ref(),
+                        active: side.active.as_ref(),
+                    }))
+                    .maybe_right(right.as_ref().map(|side| $crate::mount::scalar::crossfader::host::Side {
+                        deck: side.deck,
+                        master: side.master.as_ref(),
+                        active: side.active.as_ref(),
+                    }))
+                    .build();
             Fader {} { style, label } => painted
                 $crate::mount::Fader,
                 $crate::mount::scalar::fader::host::Fader::builder()
                     .maybe_label(*label)
                     .style(*style)
                     .build();
-            Wave { style } { badge, zoom } => apply
+            Wave { style } { zoom } => apply
                 $crate::mount::Wave { style: *style },
                 $crate::mount::deck::wave::host::Wave::builder()
-                    .maybe_badge(*badge)
                     .style(*style)
                     .maybe_zoom(zoom.as_ref())
                     .build();
@@ -183,6 +194,13 @@ macro_rules! controls {
                 $crate::mount::press::chip::host::Chip::builder()
                     .label(*label)
                     .style(*style)
+                    .build();
+            DeckTag {} { deck, master, active } => apply
+                $crate::mount::DeckTag,
+                $crate::mount::badge::deck_tag::host::DeckTag::builder()
+                    .deck(*deck)
+                    .maybe_master(master.as_ref())
+                    .maybe_active(active.as_ref())
                     .build();
             Knob {} { label } => painted
                 $crate::mount::Knob,

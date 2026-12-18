@@ -19,4 +19,4 @@
 | Dual | 1108 | 252 | micro-bar, library |
 | Dual | 280 | 493 | bar, overview, deck-a, library |
 | Dual | 540 | 493 | bar, overview, deck-a, library |
-| Dual | 1108 | 493 | bar, overview, deck-a, mixer, deck-b, library |
+| Dual | 1108 | 493 | bar, overview, deck-a, library |
