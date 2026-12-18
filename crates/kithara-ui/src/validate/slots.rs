@@ -97,12 +97,10 @@ pub(crate) const fn primary(control: &ControlNode) -> Option<(Gesture, ValueKind
         | ControlNode::Table { .. }
         | ControlNode::Tree { .. }
         | ControlNode::Select { .. } => Some((Gesture::Index, ValueKind::Index)),
-        ControlNode::Search { .. } | ControlNode::PresetSelector { .. } => {
-            Some((Gesture::Text, ValueKind::Text))
-        }
-        ControlNode::Row { .. } | ControlNode::Column { .. } => {
-            Some((Gesture::Step, ValueKind::Scalar))
-        }
+        ControlNode::Search { .. } | ControlNode::PresetSelector { .. } =>
+            Some((Gesture::Text, ValueKind::Text)),
+        ControlNode::Row { .. } | ControlNode::Column { .. } =>
+            Some((Gesture::Step, ValueKind::Scalar)),
         ControlNode::Placed { .. } => Some((Gesture::Place, ValueKind::Point)),
     )
 }
