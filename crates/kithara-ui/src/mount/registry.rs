@@ -233,9 +233,18 @@ macro_rules! controls {
         match $spec {
             $($crate::expand::ControlSpec::$variant {
                 $($size $(: $size_at)?,)* $($host $(: $host_at)?),*
-            } => with.$kind(&$crate::mount::controls!(@pick $sized $(, $hosted)?)),)*
+            } => {
+                $(let _ = $crate::mount::controls!(@ident $size $(: $size_at)?);)*
+                with.$kind(&$crate::mount::controls!(@pick $sized $(, $hosted)?))
+            })*
         }
     }};
+    (@ident $field:ident) => {
+        $field
+    };
+    (@ident $field:tt : $at:ident) => {
+        $at
+    };
     (@pick $sized:expr) => {
         $sized
     };

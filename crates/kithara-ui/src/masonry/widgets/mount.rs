@@ -569,6 +569,7 @@ mod owns {
     use kithara_test_utils::kithara;
 
     use super::{ControlSpec, InputOwner, pointer_owner};
+    use crate::module::{KnobStyle, VuVerticalStyle};
 
     /// A control this host still mounts as an empty box has an engine plan
     /// behind it. Handing its leaf a gesture as well would put two recognizers
@@ -580,7 +581,7 @@ mod owns {
                 InputOwner::Leaf,
                 &ControlSpec::VuVertical {
                     ticks: false,
-                    style: Default::default(),
+                    style: VuVerticalStyle::default(),
                 },
             ),
             InputOwner::Engine
@@ -594,7 +595,7 @@ mod owns {
                 InputOwner::Leaf,
                 &ControlSpec::Knob {
                     label: None,
-                    style: Default::default(),
+                    style: KnobStyle::default(),
                 },
             ),
             InputOwner::Leaf
@@ -614,7 +615,7 @@ mod owns {
                 InputOwner::Engine,
                 &ControlSpec::Knob {
                     label: None,
-                    style: Default::default(),
+                    style: KnobStyle::default(),
                 },
             ),
             InputOwner::Engine

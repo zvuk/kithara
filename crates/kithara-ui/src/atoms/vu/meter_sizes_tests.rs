@@ -167,7 +167,7 @@ fn highest_lit_color(row: &[(Rect, Rgba)], inset: Rgba) -> Rgba {
 }
 
 fn expected_zone(index: usize, count: usize, success_end: usize, warning_end: usize) -> Rgba {
-    let palette = builtin::skin().palette;
+    let palette = &builtin::skin().palette;
     if index < success_end {
         palette.success
     } else if index < warning_end {
@@ -326,7 +326,7 @@ fn added_length_adds_whole_segments_without_scaling() {
 #[kithara::test]
 fn zone_borders_at_70_and_86_percent_for_20_and_26_segments() {
     let skin_doc = builtin::skin_doc();
-    let palette = builtin::skin().palette;
+    let palette = &builtin::skin().palette;
 
     assert_eq!(skin_doc.vu_stereo.warning_threshold, 0.70);
     assert_eq!(skin_doc.vu_stereo.danger_threshold, 0.86);

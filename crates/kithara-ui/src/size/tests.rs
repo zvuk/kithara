@@ -10,8 +10,8 @@ use crate::{
     ids::{InternId, Interner, SourceUri},
     layout::Axis,
     module::{
-        ChromeStyle, GlyphStyle, IconName, MeasureAxis, PopoverAlign, PopoverAt, TextAlign,
-        TextStyle,
+        ChromeStyle, GlyphStyle, IconName, KnobStyle, MeasureAxis, PopoverAlign, PopoverAt,
+        TextAlign, TextStyle,
     },
 };
 
@@ -22,7 +22,7 @@ fn control(interner: &mut Interner, id: &str, size: SizeSpec) -> ExpandedNode {
         id: interner.intern(id, &origin).unwrap(),
         spec: ControlSpec::Knob {
             label: None,
-            style: Default::default(),
+            style: KnobStyle::default(),
         },
         read: None,
         write: None,
@@ -880,7 +880,7 @@ fn a_control_with_no_box_of_its_own_offers_the_one_its_skin_gives_it() {
         effective_size(
             &bare(ControlSpec::Knob {
                 label: None,
-                style: Default::default(),
+                style: KnobStyle::default(),
             }),
             skin,
             DEFAULTS,

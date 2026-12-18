@@ -6,8 +6,8 @@ use kithara_ui::{
     compile::{CompiledUi, compile},
     ids::{DocId, EndpointId, NodeId, SourceUri},
     module::{
-        BindingRef, ButtonStyle, ControlNode, FaderStyle, ModuleDoc, ScalarFormat, TableColumn,
-        TableColumnStyle, TextAlign, WaveStyle, parse_module,
+        BindingRef, ButtonStyle, ControlNode, FaderStyle, KnobStyle, ModuleDoc, ScalarFormat,
+        TableColumn, TableColumnStyle, TextAlign, VuStereoStyle, WaveStyle, parse_module,
     },
     param::Param,
     registry::{EndpointCategory, EndpointDesc, EndpointRegistry, ValueKind},
@@ -473,6 +473,7 @@ fn knob(id: &str, endpoint: &str) -> ControlNode {
         size: None,
         read: Some(model(endpoint)),
         write: None,
+        style: KnobStyle::default(),
         label: None,
     }
 }
@@ -533,6 +534,7 @@ fn vu(id: &str, endpoint: &str) -> ControlNode {
         size: None,
         read: Some(model(endpoint)),
         write: None,
+        style: VuStereoStyle::default(),
     }
 }
 

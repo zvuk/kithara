@@ -7,8 +7,6 @@ use crate::{
     skin::VuStereoSkin,
 };
 
-const MAX_ROWS: usize = 2;
-
 #[derive(Clone, PartialEq, kithara_derive::ControlPainter)]
 #[control_painter(
     data = StereoLevels,
@@ -43,6 +41,7 @@ impl StereoMeter {
     }
 
     pub(crate) fn paint_rows(&self, list: &mut DrawListBuilder, rows: &[f32], bounds: Rect) {
+        const MAX_ROWS: usize = 2;
         let row_count = rows.len().min(MAX_ROWS);
         if row_count == 0 {
             return;
