@@ -98,6 +98,10 @@ pub(crate) fn emit_async_timeout_test(
     let test_setup = make_test_setup(args, remaining_attrs);
     let clock_measurement = make_clock_measurement_stmt(args, fn_name);
     let resident = make_binary_resident_stmt();
+    // The body future is boxed where it enters the chain. Every wrapper
+    // above would otherwise store the whole body again, and a body that
+    // joins several large futures then overflows the libtest thread's two
+    // megabytes of stack.
     let runtime_body = quote! {
         {
             #test_setup
@@ -129,9 +133,9 @@ pub(crate) fn emit_async_timeout_test(
                                                     __timeout_dur,
                                                     ::kithara_test_utils::no_block::watch_root(
                                                         #fn_name_str,
-                                                        async {
+                                                        ::std::boxed::Box::pin(async {
                                                             #inner_body
-                                                        },
+                                                        }),
                                                     ),
                                                 ),
                                             ),
@@ -382,6 +386,29 @@ mod tests {
         );
         // The backstop counts real seconds, so it follows the wall budget.
         assert!(expanded.contains("__wall_dur + :: std :: time :: Duration :: from_secs (3)"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_native_async_body_is_boxed_where_it_enters_the_chain() -> syn::Result<()> {
+        let args = syn::parse_str::<TestArgs>("tokio, timeout(Long)")?;
+        let name: Ident = parse_quote!(joined_body);
+        let expanded = emit_async_timeout_test(
+            &name,
+            &Visibility::Inherited,
+            &ReturnType::Default,
+            &[],
+            &make_preamble(&[], None),
+            &args,
+            &TokenStream2::new(),
+        )
+        .to_string();
+
+        let watched = expanded
+            .find("no_block :: watch_root (")
+            .expect("body watcher");
+        let body = watched + expanded[watched..].find("async {").expect("body future");
+        assert!(expanded[..body].ends_with("Box :: pin ("), "{expanded}");
         Ok(())
     }
 
