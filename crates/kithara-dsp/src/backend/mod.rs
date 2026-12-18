@@ -31,7 +31,7 @@ pub(in crate::backend) mod window;
 
 #[cfg(feature = "spectrum")]
 pub(crate) use bins::prediction_difference;
-pub(crate) use curve::{fade::gains, ratio::ratio_ramp};
+pub(crate) use curve::{fade::gains, ramp::positions as rate_ramp_positions, ratio::ratio_ramp};
 pub(crate) use delay::{read as delay_read, read_modulated as delay_read_modulated};
 pub(crate) use envelope::attack_release;
 pub use fir::Fir;

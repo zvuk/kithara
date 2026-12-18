@@ -1190,6 +1190,103 @@ fn native_interpolate(mut prepared: InterpPrepared) -> InterpPrepared {
 }
 
 #[derive(Clone, Copy)]
+enum RateRampCase {
+    Hold,
+    Ramp,
+    Cutoff,
+}
+
+struct RateRampPositionsPrepared {
+    ramp: RateRamp,
+    end: f64,
+    output: Vec<f32>,
+    kernel: rate_ramp_positions::Kernel,
+}
+
+fn prepare_rate_ramp_positions(
+    frames: usize,
+    case: RateRampCase,
+    form: &'static str,
+) -> RateRampPositionsPrepared {
+    let ramp_frames = NonZeroU32::MIN.saturating_add(63);
+    let ramp = match case {
+        RateRampCase::Hold => RateRamp::hold(1.25),
+        RateRampCase::Ramp | RateRampCase::Cutoff => RateRamp::new(1.0, 1.5, ramp_frames),
+    };
+    let end = match case {
+        RateRampCase::Hold | RateRampCase::Ramp => f64::INFINITY,
+        RateRampCase::Cutoff => ramp.offset(frames.saturating_mul(3) / 4),
+    };
+    RateRampPositionsPrepared {
+        ramp,
+        end,
+        output: vec![0.0; frames],
+        kernel: rate_ramp_positions::routes()
+            .find(|(name, _)| *name == form)
+            .expect("rate_ramp_positions route")
+            .1,
+    }
+}
+
+#[metabench::benchmark(KERNEL_RATE_RAMP_POSITIONS, "rate_ramp_positions", "case", gungraun_setup = prepare_rate_ramp_positions)]
+#[bench::case_hold_simd_64(args = (64_usize, RateRampCase::Hold, "simd"))]
+#[bench::case_hold_scalar_64(args = (64_usize, RateRampCase::Hold, "scalar"))]
+#[bench::case_hold_entry_64(args = (64_usize, RateRampCase::Hold, "entry"))]
+#[bench::case_ramp_simd_64(args = (64_usize, RateRampCase::Ramp, "simd"))]
+#[bench::case_ramp_scalar_64(args = (64_usize, RateRampCase::Ramp, "scalar"))]
+#[bench::case_ramp_entry_64(args = (64_usize, RateRampCase::Ramp, "entry"))]
+#[bench::case_cutoff_simd_64(args = (64_usize, RateRampCase::Cutoff, "simd"))]
+#[bench::case_cutoff_scalar_64(args = (64_usize, RateRampCase::Cutoff, "scalar"))]
+#[bench::case_cutoff_entry_64(args = (64_usize, RateRampCase::Cutoff, "entry"))]
+#[bench::case_hold_simd_128(args = (128_usize, RateRampCase::Hold, "simd"))]
+#[bench::case_hold_scalar_128(args = (128_usize, RateRampCase::Hold, "scalar"))]
+#[bench::case_hold_entry_128(args = (128_usize, RateRampCase::Hold, "entry"))]
+#[bench::case_ramp_simd_128(args = (128_usize, RateRampCase::Ramp, "simd"))]
+#[bench::case_ramp_scalar_128(args = (128_usize, RateRampCase::Ramp, "scalar"))]
+#[bench::case_ramp_entry_128(args = (128_usize, RateRampCase::Ramp, "entry"))]
+#[bench::case_cutoff_simd_128(args = (128_usize, RateRampCase::Cutoff, "simd"))]
+#[bench::case_cutoff_scalar_128(args = (128_usize, RateRampCase::Cutoff, "scalar"))]
+#[bench::case_cutoff_entry_128(args = (128_usize, RateRampCase::Cutoff, "entry"))]
+#[bench::case_hold_simd_256(args = (256_usize, RateRampCase::Hold, "simd"))]
+#[bench::case_hold_scalar_256(args = (256_usize, RateRampCase::Hold, "scalar"))]
+#[bench::case_hold_entry_256(args = (256_usize, RateRampCase::Hold, "entry"))]
+#[bench::case_ramp_simd_256(args = (256_usize, RateRampCase::Ramp, "simd"))]
+#[bench::case_ramp_scalar_256(args = (256_usize, RateRampCase::Ramp, "scalar"))]
+#[bench::case_ramp_entry_256(args = (256_usize, RateRampCase::Ramp, "entry"))]
+#[bench::case_cutoff_simd_256(args = (256_usize, RateRampCase::Cutoff, "simd"))]
+#[bench::case_cutoff_scalar_256(args = (256_usize, RateRampCase::Cutoff, "scalar"))]
+#[bench::case_cutoff_entry_256(args = (256_usize, RateRampCase::Cutoff, "entry"))]
+#[bench::case_hold_simd_512(args = (512_usize, RateRampCase::Hold, "simd"))]
+#[bench::case_hold_scalar_512(args = (512_usize, RateRampCase::Hold, "scalar"))]
+#[bench::case_hold_entry_512(args = (512_usize, RateRampCase::Hold, "entry"))]
+#[bench::case_ramp_simd_512(args = (512_usize, RateRampCase::Ramp, "simd"))]
+#[bench::case_ramp_scalar_512(args = (512_usize, RateRampCase::Ramp, "scalar"))]
+#[bench::case_ramp_entry_512(args = (512_usize, RateRampCase::Ramp, "entry"))]
+#[bench::case_cutoff_simd_512(args = (512_usize, RateRampCase::Cutoff, "simd"))]
+#[bench::case_cutoff_scalar_512(args = (512_usize, RateRampCase::Cutoff, "scalar"))]
+#[bench::case_cutoff_entry_512(args = (512_usize, RateRampCase::Cutoff, "entry"))]
+#[bench::case_hold_simd_1024(args = (1024_usize, RateRampCase::Hold, "simd"))]
+#[bench::case_hold_scalar_1024(args = (1024_usize, RateRampCase::Hold, "scalar"))]
+#[bench::case_hold_entry_1024(args = (1024_usize, RateRampCase::Hold, "entry"))]
+#[bench::case_ramp_simd_1024(args = (1024_usize, RateRampCase::Ramp, "simd"))]
+#[bench::case_ramp_scalar_1024(args = (1024_usize, RateRampCase::Ramp, "scalar"))]
+#[bench::case_ramp_entry_1024(args = (1024_usize, RateRampCase::Ramp, "entry"))]
+#[bench::case_cutoff_simd_1024(args = (1024_usize, RateRampCase::Cutoff, "simd"))]
+#[bench::case_cutoff_scalar_1024(args = (1024_usize, RateRampCase::Cutoff, "scalar"))]
+#[bench::case_cutoff_entry_1024(args = (1024_usize, RateRampCase::Cutoff, "entry"))]
+fn native_rate_ramp_positions(
+    mut prepared: RateRampPositionsPrepared,
+) -> RateRampPositionsPrepared {
+    std::hint::black_box((prepared.kernel)(
+        std::hint::black_box(prepared.ramp),
+        std::hint::black_box(0.0),
+        std::hint::black_box(prepared.end),
+        std::hint::black_box(&mut prepared.output),
+    ));
+    prepared
+}
+
+#[derive(Clone, Copy)]
 enum SourceFrameMode {
     Interpolate,
     Weighted,

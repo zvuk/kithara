@@ -9,8 +9,8 @@ use kithara_resampler::glide::{GlideBackend, GlideResampler};
 #[cfg(feature = "resample-rubato")]
 use kithara_resampler::rubato::{RubatoAlgorithm, RubatoBackend, RubatoConfig};
 use kithara_resampler::{
-    Resampler, ResamplerBackend, ResamplerConfig, ResamplerMode, ResamplerOptions,
-    ResamplerSettings, create_resampler,
+    RatioGlide, Resampler, ResamplerBackend, ResamplerConfig, ResamplerControl, ResamplerMode,
+    ResamplerOptions, ResamplerSettings, create_resampler,
 };
 use num_traits::cast::ToPrimitive;
 
@@ -82,6 +82,24 @@ fn resampler_glide_paths(c: &mut Criterion) {
                 .unwrap_or_else(|err| panic!("exact span should render: {err}"));
         });
     });
+    const RAMP_BLOCKS: &[usize] = &[64, 128, 1_024];
+    const RAMPS: &[(&str, f64, f64)] = &[("up", 1.0, 1.5), ("down", 1.5, 0.8)];
+    for &block in RAMP_BLOCKS {
+        group.throughput(Throughput::Elements(block.to_u64().unwrap_or(u64::MAX)));
+        let input = input_buffers(CHANNELS, block);
+        for &(name, initial, target) in RAMPS {
+            let mut resampler = build_glide(initial, block);
+            restart_glide_ramp(&mut resampler, target);
+            let mut output = output_buffers(CHANNELS, resampler.output_frames_next());
+            group.bench_function(format!("ramp/{name}_{block}"), |b| {
+                b.iter(|| {
+                    restart_glide_ramp(&mut resampler, target);
+                    let process = process_once(&mut resampler, CHANNELS, &input, &mut output);
+                    std::hint::black_box(process);
+                });
+            });
+        }
+    }
     group.finish();
 }
 
@@ -213,6 +231,19 @@ fn build_glide(initial_ratio: f64, block: usize) -> GlideResampler {
     GlideBackend::new()
         .build(&settings)
         .unwrap_or_else(|err| panic!("glide should build: {err}"))
+}
+
+#[cfg(feature = "resample-glide")]
+fn restart_glide_ramp(resampler: &mut GlideResampler, target_ratio: f64) {
+    resampler.reset();
+    resampler
+        .control_mut()
+        .expect("glide control")
+        .glide_ratio(RatioGlide {
+            frames: NonZeroU32::new(64).expect("ramp frames"),
+            target_ratio,
+        })
+        .unwrap_or_else(|err| panic!("glide should be accepted: {err}"));
 }
 
 fn input_buffers(channels: usize, frames: usize) -> Vec<Vec<f32>> {
@@ -497,6 +528,47 @@ fn native_glide_exact(prepared: GlidePrepared) -> GlidePrepared {
     glide_action(prepared)
 }
 
+struct GlideRampPrepared {
+    resampler: GlideResampler,
+    input: Vec<Vec<f32>>,
+    output: Vec<Vec<f32>>,
+    target_ratio: f64,
+}
+
+fn glide_ramp_prepare(index: usize) -> GlideRampPrepared {
+    const BLOCKS: [usize; 3] = [64, 128, 1_024];
+    const RAMPS: [(f64, f64); 2] = [(1.0, 1.5), (1.5, 0.8)];
+    let block = BLOCKS[index / 2];
+    let (initial, target_ratio) = RAMPS[index % 2];
+    let mut resampler = build_glide(initial, block);
+    restart_glide_ramp(&mut resampler, target_ratio);
+    GlideRampPrepared {
+        output: output_buffers(2, resampler.output_frames_next()),
+        input: input_buffers(2, block),
+        resampler,
+        target_ratio,
+    }
+}
+
+#[metabench::benchmark(GLIDE_RAMP, "resampler_glide_paths", "ramp", gungraun_setup = glide_ramp_prepare)]
+#[bench::up_64(0_usize)]
+#[bench::down_64(1_usize)]
+#[bench::up_128(2_usize)]
+#[bench::down_128(3_usize)]
+#[bench::up_1024(4_usize)]
+#[bench::down_1024(5_usize)]
+fn native_glide_ramp(mut prepared: GlideRampPrepared) -> GlideRampPrepared {
+    restart_glide_ramp(&mut prepared.resampler, prepared.target_ratio);
+    let process = process_once(
+        &mut prepared.resampler,
+        2,
+        &prepared.input,
+        &mut prepared.output,
+    );
+    std::hint::black_box(process);
+    prepared
+}
+
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 metabench::main!(
     criterion = criterion_benchmarks,
@@ -506,7 +578,8 @@ metabench::main!(
         GLIDE,
         APPLE_AUDIO_CONVERTER,
         GLIDE_STEADY,
-        GLIDE_EXACT
+        GLIDE_EXACT,
+        GLIDE_RAMP
     ],
     allocator = std::alloc::System,
 );
@@ -514,6 +587,13 @@ metabench::main!(
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
 metabench::main!(
     criterion = criterion_benchmarks,
-    benchmarks = [RUBATO_ASYNC, RUBATO_FFT, GLIDE, GLIDE_STEADY, GLIDE_EXACT],
+    benchmarks = [
+        RUBATO_ASYNC,
+        RUBATO_FFT,
+        GLIDE,
+        GLIDE_STEADY,
+        GLIDE_EXACT,
+        GLIDE_RAMP
+    ],
     allocator = std::alloc::System,
 );

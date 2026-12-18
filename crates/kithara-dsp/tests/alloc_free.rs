@@ -12,7 +12,9 @@ use kithara_dsp::{
     filter::{
         Biquad, Coefficients, Crossover, FilterError, Hertz, Response, StateVariableFilter, Type,
     },
-    interp::{InterpError, Interpolation, interpolate, interpolate_frame, weighted_frames},
+    interp::{
+        InterpError, Interpolation, RateRamp, interpolate, interpolate_frame, weighted_frames,
+    },
     window,
 };
 use kithara_signal::{AudioSpec, ChannelLayout, FrameCount, InterleavedView, PlanarBuffer};
@@ -262,6 +264,20 @@ fn crossover_split_reset_and_retune_never_allocate() {
             assert_eq!(filter.split(&input, &mut bands), 128);
         });
     }
+}
+
+#[kithara::test(native)]
+fn rate_ramp_positions_never_allocate() {
+    let hold = RateRamp::hold(1.25);
+    let rising = RateRamp::new(1.0, 1.5, NonZeroU32::MIN.saturating_add(23));
+    let falling = RateRamp::new(1.5, 1.0, NonZeroU32::MIN.saturating_add(23));
+    let mut output = vec![0.0_f32; FRAMES];
+    assert_no_alloc(|| {
+        assert_eq!(hold.positions(0.0, 8.0, &mut output), 7);
+        rising.positions(0.0, f64::INFINITY, &mut output);
+        falling.positions(0.0, f64::INFINITY, &mut output);
+        assert_eq!(hold.positions(0.0, 0.0, &mut output), 0);
+    });
 }
 
 #[kithara::test(native)]

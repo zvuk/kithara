@@ -13,12 +13,12 @@ use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use kithara_dsp::{
     curve::CurveShape,
     filter::{Biquad, Coefficients, Hertz, Response, StateVariableFilter, SvfDesign, Type},
-    interp::{Interpolation, interpolate, interpolate_frame, weighted_frames},
+    interp::{Interpolation, RateRamp, interpolate, interpolate_frame, weighted_frames},
     routes::{
         all_finite, biquad_cascade, cascade_process, centred_maxima, centred_sums, correlate,
         crossfade_linear, div, fft_dft, first_quiet, mul_add, multiply, multiply_squared_in_place,
-        parameter_cubic, parameter_hold, parameter_linear, ramp, sanitize, sum_squares, svf_gains,
-        svf_process,
+        parameter_cubic, parameter_hold, parameter_linear, ramp, rate_ramp_positions, sanitize,
+        sum_squares, svf_gains, svf_process,
     },
     spectrum::{Autocorrelation, Fft, FftLen, prediction_difference},
 };
@@ -1290,6 +1290,41 @@ fn interp(c: &mut Criterion) {
     group.finish();
 }
 
+fn rate_ramp_positions(c: &mut Criterion) {
+    let mut group = c.benchmark_group("rate_ramp_positions");
+    let ramp_frames = NonZeroU32::MIN.saturating_add(63);
+    for frames in [64, 128, 256, 512, 1024] {
+        group.throughput(Throughput::Elements(
+            u64::try_from(frames).expect("frame count fits u64"),
+        ));
+        let mut output = vec![0.0_f32; frames];
+        let ramp = RateRamp::new(1.0, 1.5, ramp_frames);
+        let cutoff_end = ramp.offset(frames.saturating_mul(3) / 4);
+        for (case, spec, end) in [
+            ("hold", RateRamp::hold(1.25), f64::INFINITY),
+            ("ramp", ramp, f64::INFINITY),
+            ("cutoff", ramp, cutoff_end),
+        ] {
+            for (name, kernel) in rate_ramp_positions::routes() {
+                group.bench_function(
+                    BenchmarkId::new("case", canonical_id(format!("{case}_{name}_{frames}"))),
+                    |b| {
+                        b.iter(|| {
+                            std::hint::black_box(kernel(
+                                std::hint::black_box(spec),
+                                std::hint::black_box(0.0),
+                                std::hint::black_box(end),
+                                std::hint::black_box(&mut output),
+                            ))
+                        });
+                    },
+                );
+            }
+        }
+    }
+    group.finish();
+}
+
 type Crossfade = fn(&[f32], &mut [f32], NonZeroUsize, usize, usize) -> usize;
 
 /// The scalar audio-join law is an independent timing control.
@@ -1472,6 +1507,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
     biquad_decay(c);
     svf(c);
     interp(c);
+    rate_ramp_positions(c);
     source_frames(c);
     spectrum(c);
     prediction(c);
@@ -1509,6 +1545,7 @@ metabench::main!(
         KERNEL_DECAY,
         KERNEL_SVF,
         KERNEL_INTERP,
+        KERNEL_RATE_RAMP_POSITIONS,
         KERNEL_SOURCE_FRAMES,
         KERNEL_SPECTRUM,
         KERNEL_PREDICTION,

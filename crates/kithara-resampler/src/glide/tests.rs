@@ -6,6 +6,7 @@ use kithara_test_fixtures::{
     unit_fixtures::{glide_alias, glide_quadratic, glide_transition, glide_unity},
 };
 use kithara_test_utils::kithara;
+use num_traits::ToPrimitive;
 
 use super::{GlideBackend, GlideConfig, resampler::GlideResampler};
 use crate::{
@@ -631,4 +632,278 @@ fn exact_span_lands_on_the_last_frame(#[case] source: u16, #[case] target: u16) 
             "{source}→{target} frame {frame}: {sample} against {expected}"
         );
     }
+}
+
+const OUTPUT_SENTINEL: f32 = -7.0;
+
+fn frames_f64(frames: usize) -> f64 {
+    frames.to_f64().unwrap_or(f64::INFINITY)
+}
+
+fn linear_stream(initial_ratio: f64, glide: Option<RatioGlide>, chunk: usize) -> GlideResampler {
+    let settings = ResamplerSettings::builder()
+        .channels(channels(1))
+        .mode(ResamplerMode::VariableRatio {
+            sample_rate: rate(48_000),
+            initial_ratio,
+            glide,
+        })
+        .options(ResamplerOptions::builder().chunk_size(chunk).build())
+        .pools(pools())
+        .build();
+    let config = GlideConfig::builder()
+        .interpolation(Interpolation::Linear)
+        .anti_alias(false)
+        .build();
+    GlideResampler::new("glide", config, &settings).expect("glide resampler")
+}
+
+#[derive(Clone, Copy)]
+struct StreamLaw {
+    cursor: f64,
+    from: f64,
+    to: f64,
+    left: u32,
+}
+
+impl StreamLaw {
+    fn hold(ratio: f64) -> Self {
+        Self {
+            cursor: 0.0,
+            from: ratio,
+            to: ratio,
+            left: 0,
+        }
+    }
+
+    fn offset(self, frames: usize) -> f64 {
+        let frames = frames_f64(frames);
+        let steps = frames.min(f64::from(self.left));
+        let step = NonZeroU32::new(self.left)
+            .map_or(0.0, |left| (self.to - self.from) / f64::from(left.get()));
+        let ramp = steps * self.from + step * steps * (steps - 1.0) * 0.5;
+        (frames - steps) * self.to + ramp
+    }
+
+    fn advance(&mut self, taken: usize, input: usize, cap: usize) -> (usize, usize, Vec<f64>) {
+        if input == 0 || cap == 0 {
+            return (0, 0, Vec::new());
+        }
+        let mut produced = 0;
+        let limit = frames_f64(input);
+        while produced < cap && self.cursor + 1.0 + self.offset(produced) < limit {
+            produced += 1;
+        }
+        let expected = (0..produced)
+            .map(|frame| frames_f64(taken) + self.cursor + self.offset(frame))
+            .collect::<Vec<_>>();
+        let next = self.cursor + self.offset(produced);
+        let consumed = next
+            .floor()
+            .to_usize()
+            .unwrap_or(usize::MAX)
+            .min(input.saturating_sub(1));
+        let done = u32::try_from(produced).unwrap_or(u32::MAX);
+        if let Some(left) = self.left.checked_sub(done).and_then(NonZeroU32::new) {
+            self.from =
+                f64::from(done).mul_add((self.to - self.from) / f64::from(self.left), self.from);
+            self.left = left.get();
+        } else {
+            self.from = self.to;
+            self.left = 0;
+        }
+        self.cursor = next - frames_f64(consumed);
+        (consumed, produced, expected)
+    }
+}
+
+fn render_block(
+    resampler: &mut GlideResampler,
+    source: &[f32],
+    cap: usize,
+) -> (usize, usize, Vec<f32>) {
+    let mut output = vec![OUTPUT_SENTINEL; cap];
+    let process = resampler
+        .process_into_buffer(&[source], &mut [&mut output])
+        .expect("glide process");
+    assert!(
+        output[process.second()..]
+            .iter()
+            .all(|sample| *sample == OUTPUT_SENTINEL)
+    );
+    (
+        process.first(),
+        process.second(),
+        output[..process.second()].to_vec(),
+    )
+}
+
+fn drive_chunks(
+    resampler: &mut GlideResampler,
+    law: &mut StreamLaw,
+    input: &[f32],
+    taken: &mut usize,
+    span: (usize, usize, usize),
+) -> Vec<f32> {
+    let mut rendered = Vec::new();
+    for _ in 0..span.2 {
+        let end = taken.saturating_add(span.0).min(input.len());
+        let source = &input[*taken..end];
+        let (consumed, produced, output) = render_block(resampler, source, span.1);
+        let (expect_c, expect_p, expect) = law.advance(*taken, source.len(), span.1);
+        assert_eq!((consumed, produced), (expect_c, expect_p));
+        for (sample, cursor) in output.iter().zip(&expect) {
+            assert!((f64::from(*sample) - cursor).abs() < POSITION_TOLERANCE);
+        }
+        rendered.extend_from_slice(&output);
+        *taken += consumed;
+        if consumed == 0 {
+            break;
+        }
+    }
+    rendered
+}
+
+#[kithara::test(native)]
+#[case::capacity_limited(16, 4)]
+#[case::short_source(5, 20)]
+#[case::both_short(5, 3)]
+#[case::empty_input(0, 8)]
+#[case::empty_output(8, 0)]
+#[case::empty_both(0, 0)]
+fn partial_and_empty_glide_blocks_keep_counts_and_state(
+    #[case] input_frames: usize,
+    #[case] output_cap: usize,
+) {
+    let mut live = linear_stream(1.25, None, 16);
+    let mut law = StreamLaw::hold(1.25);
+    let input = ramp_input(16);
+    let source = &input[..input_frames];
+    let (consumed, produced, output) = render_block(&mut live, source, output_cap);
+    let (expect_c, expect_p, expect) = law.advance(0, source.len(), output_cap);
+    assert_eq!((consumed, produced), (expect_c, expect_p));
+    for (sample, cursor) in output.iter().zip(&expect) {
+        assert!((f64::from(*sample) - cursor).abs() < POSITION_TOLERANCE);
+    }
+    if input_frames == 0 || output_cap == 0 {
+        let mut fresh = linear_stream(1.25, None, 16);
+        assert_eq!(
+            render_block(&mut live, &input[..8], 6),
+            render_block(&mut fresh, &input[..8], 6)
+        );
+    } else {
+        assert!(input_frames < 16 || output_cap < live.output_frames_next());
+    }
+}
+
+#[kithara::test(native)]
+#[case::rising(1.0, 1.5, 2)]
+#[case::falling(1.5, 0.8, 4)]
+fn glide_ramp_completes_across_chunks(
+    #[case] initial_ratio: f64,
+    #[case] target_ratio: f64,
+    #[case] frames_for_three: usize,
+) {
+    let glide = RatioGlide {
+        frames: rate(24),
+        target_ratio,
+    };
+    let mut resampler = linear_stream(initial_ratio, Some(glide), 32);
+    let mut law = StreamLaw {
+        cursor: 0.0,
+        from: initial_ratio,
+        to: target_ratio,
+        left: 24,
+    };
+    let mut taken = 0;
+    let output = drive_chunks(
+        &mut resampler,
+        &mut law,
+        &ramp_input(96),
+        &mut taken,
+        (8, 5, 10),
+    );
+    assert!(output.len() > 28 && taken > 0);
+    assert_eq!(resampler.output_frames_for_input(3), frames_for_three);
+    for pair in output[24..].windows(2) {
+        let step = f64::from(pair[1] - pair[0]);
+        assert!((step - target_ratio).abs() < 3.0 * POSITION_TOLERANCE);
+    }
+}
+
+#[kithara::test(native)]
+fn midstream_glide_and_set_ratio_continue_the_cursor() {
+    let mut resampler = linear_stream(1.25, None, 32);
+    let mut law = StreamLaw::hold(1.25);
+    let input = ramp_input(96);
+    let mut taken = 0;
+    drive_chunks(&mut resampler, &mut law, &input, &mut taken, (16, 3, 1));
+    assert!(law.cursor > 0.0 && law.cursor < 1.0);
+    resampler.set_ratio(0.75).expect("ratio 0.75");
+    law.from = 0.75;
+    law.to = 0.75;
+    law.left = 0;
+    drive_chunks(&mut resampler, &mut law, &input, &mut taken, (16, 6, 2));
+    let glide = RatioGlide {
+        frames: rate(8),
+        target_ratio: 1.1,
+    };
+    resampler.glide_ratio(glide).expect("midstream glide");
+    law.to = 1.1;
+    law.left = 8;
+    let continued = drive_chunks(&mut resampler, &mut law, &input, &mut taken, (16, 5, 3));
+    assert!(continued.len() >= 8);
+}
+
+#[kithara::test(native)]
+fn glide_reset_drain_and_flush_match_the_stream_contract() {
+    let mut live = linear_stream(1.25, None, 32);
+    live.glide_ratio(RatioGlide {
+        frames: rate(8),
+        target_ratio: 0.8,
+    })
+    .expect("glide");
+    let input = ramp_input(48);
+    let mut scratch = [OUTPUT_SENTINEL; 6];
+    live.process_into_buffer(&[&input[..12]], &mut [&mut scratch])
+        .expect("pre-reset process");
+    scratch.fill(OUTPUT_SENTINEL);
+    let drained = live.drain_into_buffer(&mut [&mut scratch]).expect("drain");
+    assert_eq!(drained, 0);
+    assert_eq!(scratch, [OUTPUT_SENTINEL; 6]);
+    live.reset();
+    assert_eq!(live.output_frames_for_input(4), 4);
+    let mut fresh = linear_stream(1.25, None, 32);
+    let mut law_live = StreamLaw::hold(1.25);
+    let mut law_fresh = StreamLaw::hold(1.25);
+    let mut taken_live = 0;
+    let mut taken_fresh = 0;
+    let reset_out = drive_chunks(
+        &mut live,
+        &mut law_live,
+        &input,
+        &mut taken_live,
+        (12, 8, 3),
+    );
+    let fresh_out = drive_chunks(
+        &mut fresh,
+        &mut law_fresh,
+        &input,
+        &mut taken_fresh,
+        (12, 8, 3),
+    );
+    assert_eq!(reset_out, fresh_out);
+    let mut flushed = linear_stream(1.25, None, 32);
+    let mut processed = linear_stream(1.25, None, 32);
+    let mut flush_out = [OUTPUT_SENTINEL; 8];
+    let mut process_out = [OUTPUT_SENTINEL; 8];
+    assert_eq!(
+        flushed
+            .flush_into_buffer(&[&input[..12]], &mut [&mut flush_out])
+            .expect("flush"),
+        processed
+            .process_into_buffer(&[&input[..12]], &mut [&mut process_out])
+            .expect("process")
+    );
+    assert_eq!(flush_out, process_out);
 }
