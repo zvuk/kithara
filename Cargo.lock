@@ -6358,7 +6358,6 @@ dependencies = [
  "kithara-blob",
  "kithara-bufpool",
  "kithara-dsp",
- "kithara-signal",
  "kithara-test-utils",
  "kithara-workspace-hack",
  "num-traits",

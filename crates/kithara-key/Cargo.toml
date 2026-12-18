@@ -26,7 +26,6 @@ dsp = [
     "dep:kithara-bufpool",
     "dep:kithara-dsp",
     "kithara-dsp/spectrum",
-    "dep:kithara-signal",
     "dep:num-traits",
     "dep:rangemap",
 ]
@@ -35,7 +34,6 @@ dsp = [
 kithara-blob = { workspace = true, optional = true }
 kithara-bufpool = { workspace = true, optional = true }
 kithara-dsp = { workspace = true, optional = true }
-kithara-signal = { workspace = true, optional = true }
 
 delegate = { workspace = true }
 
