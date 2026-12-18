@@ -91,16 +91,19 @@ pub fn run(args: &AssessArgs, ctx: &Ctx) -> Result<()> {
     } else {
         orchestrator::refresh(args, ctx, &start_source, &draft.output_directory)?
     };
+    let mut assessment = collect::collect(args, ctx, &start_source, &stages)?;
+    assessment.output_directory = draft.output_directory.clone();
+    artifact::write_payloads(&assessment, &ctx.root, &ctx.config.quality.render)?;
     if let ClosingCheck::Drifted(drift) = collect::verify_closing_source(ctx, &start_source)? {
         stages.push(orchestrator::record_revision_drift(
             &ctx.root,
             &draft.output_directory,
             &drift,
         )?);
+        assessment = collect::collect(args, ctx, &start_source, &stages)?;
+        assessment.output_directory = draft.output_directory;
+        artifact::write_payloads(&assessment, &ctx.root, &ctx.config.quality.render)?;
     }
-    let mut assessment = collect::collect(args, ctx, &start_source, &stages)?;
-    assessment.output_directory = draft.output_directory;
-    artifact::write_payloads(&assessment, &ctx.root, &ctx.config.quality.render)?;
     let artifacts = artifact::publish_manifest(&assessment)?;
     writeln!(
         std::io::stdout().lock(),

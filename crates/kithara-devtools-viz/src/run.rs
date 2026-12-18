@@ -300,10 +300,12 @@ fn finalize_artifacts(
     match source_identity::verify_closing(capture_request, request.source_identity)? {
         ClosingCheck::Unchanged(_) => manifest::publish_manifest(request),
         ClosingCheck::Drifted(drift) => {
-            manifest::publish_manifest(&ArtifactRequest {
+            let drifted = ArtifactRequest {
                 source_drift: Some(&drift),
                 ..*request
-            })?;
+            };
+            manifest::write_payloads(&drifted)?;
+            manifest::publish_manifest(&drifted)?;
             bail!(
                 "source identity drifted during architecture projection: {} -> {}",
                 drift.before().directory(),
