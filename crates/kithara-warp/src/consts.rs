@@ -55,31 +55,35 @@ pub(crate) const DEFAULT_SOURCE_BLOCK_FRAMES: NonZeroUsize = match NonZeroUsize:
     None => unreachable!(),
 };
 
-#[cfg(feature = "render")]
-#[cfg(test)]
+#[cfg(all(test, feature = "render", not(target_arch = "wasm32")))]
 pub(crate) const CH: u16 = 2;
 
-#[cfg(feature = "render")]
-#[cfg(test)]
-#[cfg(any(
-    feature = "stretch-signalsmith",
-    feature = "stretch-bungee",
-    feature = "stretch-glide"
+#[cfg(all(
+    test,
+    feature = "render",
+    not(target_arch = "wasm32"),
+    any(
+        feature = "stretch-signalsmith",
+        feature = "stretch-bungee",
+        feature = "stretch-glide"
+    )
 ))]
 pub(crate) const F0: f64 = 440.0;
 
 /// FFT length for the pitch (dominant-frequency) check.
-#[cfg(feature = "render")]
-#[cfg(test)]
-#[cfg(any(
-    feature = "stretch-signalsmith",
-    feature = "stretch-bungee",
-    feature = "stretch-glide"
+#[cfg(all(
+    test,
+    feature = "render",
+    not(target_arch = "wasm32"),
+    any(
+        feature = "stretch-signalsmith",
+        feature = "stretch-bungee",
+        feature = "stretch-glide"
+    )
 ))]
 pub(crate) const N: usize = 1 << 14;
 
-#[cfg(feature = "render")]
-#[cfg(test)]
+#[cfg(all(test, feature = "render", not(target_arch = "wasm32")))]
 pub(crate) const SR: u32 = 44_100;
 
 #[cfg(feature = "render")]

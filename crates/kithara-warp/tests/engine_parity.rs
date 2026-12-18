@@ -1,3 +1,4 @@
+#![cfg(not(target_arch = "wasm32"))]
 #![cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 
 //! Timing parity: every engine, in the geometry the product builds, lands a

@@ -19,10 +19,16 @@ default = []
 # Beat-grid and warp-plan fixtures for tests outside this crate.
 mock = []
 usdt = ["kithara-test-utils/usdt"]
-render = ["dep:kithara-bufpool", "dep:kithara-dsp", "dep:kithara-stretch"]
-stretch-signalsmith = ["dep:kithara-resampler", "dep:smallvec", "kithara-stretch/stretch-signalsmith", "render"]
-stretch-bungee = ["dep:kithara-resampler", "dep:smallvec", "kithara-stretch/stretch-bungee", "render"]
-stretch-glide = ["dep:kithara-resampler", "dep:smallvec", "kithara-stretch/stretch-glide", "render"]
+render = [
+    "dep:kithara-bufpool",
+    "dep:kithara-dsp",
+    "dep:kithara-stretch",
+    "dep:kithara-resampler",
+    "dep:smallvec",
+]
+stretch-signalsmith = ["kithara-stretch/stretch-signalsmith", "render"]
+stretch-bungee = ["kithara-stretch/stretch-bungee", "render"]
+stretch-glide = ["kithara-stretch/stretch-glide", "render"]
 stretch-identity = ["kithara-stretch/stretch-identity", "render"]
 
 [dependencies]
@@ -57,7 +63,7 @@ kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspac
 kithara-bufpool = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "client-reqwest", "tls-rustls"] }
-kithara-warp = { path = ".", default-features = false, features = ["usdt", "stretch-identity", "stretch-glide", "stretch-signalsmith"] }
+kithara-warp = { path = ".", default-features = false, features = ["usdt", "stretch-identity", "stretch-glide"] }
 
 realfft = { workspace = true }
 serde_json = { workspace = true }
@@ -67,6 +73,11 @@ kithara-warp = { path = ".", default-features = false, features = ["stretch-bung
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["native-fixtures"] }
+kithara-warp = { path = ".", default-features = false, features = ["stretch-signalsmith"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+kithara-test-utils = { workspace = true, features = ["subscriber"] }
+wasm-bindgen-test = { workspace = true }
 
 [lints]
 workspace = true

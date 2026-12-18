@@ -15,6 +15,9 @@ pub use kind::{BackendCapabilities, StretchKind};
 
 pub mod backends;
 
+mod factory;
+pub use factory::{backend_capabilities_with, build_engine_with};
+
 mod elastic;
 pub use elastic::{
     BungeeConfig, BungeeConfigPatch, ElasticBackendConfig, ElasticBackendConfigPatch,

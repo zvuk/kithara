@@ -314,7 +314,7 @@ fn assert_half_speed_contract(
     expected_timeline: usize,
 ) {
     let channels = usize::from(consts::CH);
-    let in_frames = usize::try_from(consts::SR).unwrap() * 2; // 2 s
+    let in_frames = usize::try_from(consts::SR).expect("fixture sample rate fits usize") * 2; // 2 s
     let (out, tail_frames) = run_keylocked_with_tail(warp_sine, kind, speed, in_frames);
     let out_frames = out.len() / channels;
 
@@ -341,7 +341,7 @@ fn assert_half_speed_contract(
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 fn assert_unity_contract(warp_sine: &[f32], kind: StretchKind) {
-    let in_frames = usize::try_from(consts::SR).unwrap() * 2;
+    let in_frames = usize::try_from(consts::SR).expect("fixture sample rate fits usize") * 2;
     let input = warp_sine[..(in_frames) * 2].to_vec();
     let out = render(&mut keylocked(kind, 1.0), &input);
     assert_eq!(out, input, "{kind:?}: unity speed must bypass byte-exact");
@@ -352,7 +352,7 @@ fn assert_unity_contract(warp_sine: &[f32], kind: StretchKind) {
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn exact_timeline_and_unity_contracts(#[case] backend: StretchKind, warp_sine: Vec<f32>) {
-    let in_frames = usize::try_from(consts::SR).unwrap() * 2;
+    let in_frames = usize::try_from(consts::SR).expect("fixture sample rate fits usize") * 2;
     assert_half_speed_contract(&warp_sine, backend, 0.5, in_frames * 2);
     assert_half_speed_contract(&warp_sine, backend, 0.75, in_frames * 4 / 3);
     assert_unity_contract(&warp_sine, backend);
@@ -569,7 +569,7 @@ fn output_meta_preserves_decoder_timeline(#[case] backend: StretchKind, warp_sin
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn keylocked_double_speed_preserves_pitch(#[case] backend: StretchKind, warp_sine: Vec<f32>) {
     let channels = usize::from(consts::CH);
-    let in_frames = usize::try_from(consts::SR).unwrap() * 2;
+    let in_frames = usize::try_from(consts::SR).expect("fixture sample rate fits usize") * 2;
     let (out, _tail) = run_keylocked_with_tail(&warp_sine, backend, 2.0, in_frames);
     let out_frames = out.len() / channels;
     assert!(
@@ -603,7 +603,7 @@ fn keylocked_double_speed_preserves_pitch(#[case] backend: StretchKind, warp_sin
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn vinyl_speed_scales_duration_and_pitch(#[case] backend: StretchKind, warp_sine: Vec<f32>) {
     let channels = usize::from(consts::CH);
-    let in_frames = usize::try_from(consts::SR).unwrap() * 2;
+    let in_frames = usize::try_from(consts::SR).expect("fixture sample rate fits usize") * 2;
     let out = run_vinyl(&warp_sine, backend, 2.0, in_frames);
     let out_frames = out.len() / channels;
     assert!(
@@ -873,7 +873,8 @@ mod transpose {
         #[case] backend: StretchKind,
         warp_sine: Vec<f32>,
     ) {
-        let input = &warp_sine[..usize::try_from(consts::SR).unwrap() * 2];
+        let input =
+            &warp_sine[..usize::try_from(consts::SR).expect("fixture sample rate fits usize") * 2];
         let out = render(&mut renderer(&transposed(backend, 0.3, true, 12)), input);
         assert_peak(&out, consts::F0 * 2.0, "keylock on, 0.3, +12");
     }

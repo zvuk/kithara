@@ -1,3 +1,4 @@
+#![cfg(not(target_arch = "wasm32"))]
 #![cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 
 use std::{num::NonZeroUsize, ops::RangeInclusive};
