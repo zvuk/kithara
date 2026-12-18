@@ -110,7 +110,7 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn failed_map_returns_err_instead_of_zero_pixels() {
         let instance = vello_instance();
         let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()))

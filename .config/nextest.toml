@@ -381,3 +381,12 @@ threads-required = "num-test-threads"
 [[profile.fast.overrides]]
 filter = 'binary_id(=kithara-host-tests::host) and test(/^mix_tap::cases::.*production_group_fx_rack_/)'
 threads-required = "num-test-threads"
+
+# Windows CI VMs carry ~150-300 ms per-process CreateProcess/NTFS overhead and
+# slower thread scheduling, so the 1s process cutoff kills healthy flash tests
+# during process startup or teardown. Placed after longer explicit overrides so
+# 30s/60s/90s rules still match first; Unix keeps the strict 1s threshold.
+[[profile.flash.overrides]]
+platform = 'cfg(windows)'
+filter = 'all()'
+slow-timeout = { period = "5s", terminate-after = 1 }

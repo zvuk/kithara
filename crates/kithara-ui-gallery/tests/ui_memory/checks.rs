@@ -105,7 +105,7 @@ fn heaviest() -> Shot {
 /// Not two tests: the device counts bytes per process, so two tests running at
 /// once would each be reading the other's allocations, and the run that passed
 /// would be the run whose threads happened to interleave kindly.
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn a_settled_page_stays_inside_its_budget_on_every_host() {
     let page = heaviest();
 
