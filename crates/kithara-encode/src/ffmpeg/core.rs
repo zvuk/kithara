@@ -26,6 +26,7 @@ pub(crate) struct RebaseRates {
 pub(crate) enum PacketCodec {
     Aac,
     Flac,
+    Mp3,
 }
 
 pub(crate) fn collect_encoded_packets(
@@ -74,6 +75,10 @@ fn packet_duration(end: i64, pts: u64, rates: RebaseRates, codec: PacketCodec) -
             PacketCodec::Flac => tracing::error!(
                 packet_duration = duration,
                 "BUG: FLAC packet duration exceeds u32::MAX in the target time base"
+            ),
+            PacketCodec::Mp3 => tracing::error!(
+                packet_duration = duration,
+                "BUG: MP3 packet duration exceeds u32::MAX in the target time base"
             ),
         }
         0

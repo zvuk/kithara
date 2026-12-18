@@ -23,12 +23,15 @@ mod fdk;
 #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
 mod ffmpeg;
 
-pub use config::EncodeConfig;
+pub use config::{DEFAULT_MP3_BIT_RATE, EncodeConfig};
 pub use error::{EncodeError, EncodeResult};
 pub use factory::EncoderFactory;
 #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
 pub use ffmpeg::flac::normalize_flac_codec_config;
-pub use session::{ContainerFinish, ContainerSession, ContainerWrite, EncoderSession};
+pub use session::{
+    CodecTiming, ContainerFinish, ContainerSession, ContainerWrite, EncoderFinish, EncoderSession,
+    MixSidecarSpec, MixTrackEntry, SidecarFormat, project_mix_sidecar,
+};
 #[cfg(all(
     not(target_arch = "wasm32"),
     any(feature = "ffmpeg", feature = "fdk-aac")

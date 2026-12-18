@@ -1,29 +1,214 @@
 use std::mem::size_of;
 
-use crate::{EncodeConfig, EncodeError, EncodeResult, EncodedAccessUnit};
+use crate::{EncodeConfig, EncodeError, EncodeResult, EncodedAccessUnit, config::SessionProfile};
+
+/// Frame-accurate timing and codec padding for one continuous encoding session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bon::Builder)]
+#[non_exhaustive]
+pub struct CodecTiming {
+    /// Exact PCM frames admitted to the encoder.
+    #[builder(default)]
+    pub input_frames: u64,
+    /// Total encoded frames emitted by the encoder (including delay and padding).
+    #[builder(default)]
+    pub encoded_frames: u64,
+    /// Leading encoder and decoder priming delay in sample frames.
+    #[builder(default)]
+    pub encoder_delay_frames: u32,
+    /// Trailing zero-padding frames appended to complete the final coded frame.
+    #[builder(default)]
+    pub trailing_padding_frames: u32,
+    /// Effective encoded bit rate in bits per second, when applicable.
+    pub bit_rate: Option<u64>,
+}
+
+impl CodecTiming {
+    /// Map an audible input frame onto the decoded timeline.
+    #[must_use]
+    pub fn audible_frame_to_decoded(&self, input_frame: u64) -> Option<u64> {
+        input_frame.checked_add(u64::from(self.encoder_delay_frames))
+    }
+
+    /// Map a decoded frame back onto the audible timeline.
+    #[must_use]
+    pub fn decoded_frame_to_audible(&self, decoded_frame: u64) -> u64 {
+        decoded_frame.saturating_sub(u64::from(self.encoder_delay_frames))
+    }
+
+    /// Audible frames remaining after delay and trailing padding are removed.
+    #[must_use]
+    pub fn total_audible_frames(&self) -> u64 {
+        self.encoded_frames.saturating_sub(
+            u64::from(self.encoder_delay_frames)
+                .saturating_add(u64::from(self.trailing_padding_frames)),
+        )
+    }
+}
+
+/// Final access units and codec timing produced when an encoder session finishes.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EncoderFinish {
+    /// Remaining encoded access units flushed at end-of-stream.
+    pub units: Vec<EncodedAccessUnit>,
+    /// Final input/encoded frame counts and codec priming/padding.
+    pub timing: CodecTiming,
+}
 
 /// Continuous encoder from interleaved `f32` PCM to access units.
-#[derive(derive_more::Debug)]
+#[derive(Debug)]
 pub struct EncoderSession {
+    inner: EncoderInner,
+}
+
+#[derive(Debug)]
+enum EncoderInner {
+    Pcm(PcmEncoder),
+    #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
+    Mp3(crate::ffmpeg::mp3::FfmpegMp3Encoder),
+}
+
+#[derive(derive_more::Debug)]
+struct PcmEncoder {
     #[debug("{:?}", self.pending_samples.len())]
     pending_samples: Vec<f32>,
     packet_frames: u32,
     config: EncodeConfig,
     next_frame: u64,
     packet_samples: usize,
+    input_frames: u64,
 }
 
 impl EncoderSession {
     /// Open the encoder selected by `config`.
     ///
-    /// This session currently provides portable PCM/WAV float32.
+    /// Portable sessions provide PCM float32. Native FFmpeg builds also provide
+    /// continuous MP3.
     ///
     /// # Errors
     ///
     /// Returns a typed unsupported-codec error or rejects invalid audio and
     /// packet sizes.
     pub fn new(config: &EncodeConfig) -> EncodeResult<Self> {
-        config.validate_pcm_wav()?;
+        match config.validate_session()? {
+            SessionProfile::PcmWav => Ok(Self {
+                inner: EncoderInner::Pcm(PcmEncoder::new(config)?),
+            }),
+            SessionProfile::Mp3 { bit_rate } => {
+                #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
+                {
+                    Ok(Self {
+                        inner: EncoderInner::Mp3(crate::ffmpeg::mp3::FfmpegMp3Encoder::new(
+                            config.sample_rate,
+                            config.channels,
+                            bit_rate,
+                        )?),
+                    })
+                }
+                #[cfg(not(all(not(target_arch = "wasm32"), feature = "ffmpeg")))]
+                {
+                    let _ = bit_rate;
+                    Err(EncodeError::UnsupportedCodec(
+                        kithara_stream::AudioCodec::Mp3,
+                    ))
+                }
+            }
+        }
+    }
+
+    /// Encode complete interleaved frames and return completed access units.
+    ///
+    /// # Errors
+    ///
+    /// Returns invalid input when `samples` ends in a partial frame.
+    pub fn push(&mut self, samples: &[f32]) -> EncodeResult<Vec<EncodedAccessUnit>> {
+        match &mut self.inner {
+            EncoderInner::Pcm(pcm) => pcm.push(samples),
+            #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
+            EncoderInner::Mp3(mp3) => mp3.push(samples),
+        }
+    }
+
+    /// Finish the stream and return its final access units.
+    ///
+    /// # Errors
+    ///
+    /// Returns invalid input if the final frame count cannot be represented by
+    /// the access-unit duration, or a backend error while flushing the encoder.
+    pub fn finish(self) -> EncodeResult<Vec<EncodedAccessUnit>> {
+        self.finish_with_timing().map(|done| done.units)
+    }
+
+    /// Finish the stream and return final access units with codec timing.
+    ///
+    /// # Errors
+    ///
+    /// Returns invalid input if the final frame count cannot be represented by
+    /// the access-unit duration, or a backend error while flushing the encoder.
+    pub fn finish_with_timing(self) -> EncodeResult<EncoderFinish> {
+        match self.inner {
+            EncoderInner::Pcm(pcm) => pcm.finish_with_timing(),
+            #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
+            EncoderInner::Mp3(mp3) => {
+                let (units, timing) = mp3.finish()?;
+                Ok(EncoderFinish { units, timing })
+            }
+        }
+    }
+
+    /// PCM frames admitted to the encoder, including any pending frames.
+    #[must_use]
+    pub fn input_frames(&self) -> u64 {
+        match &self.inner {
+            EncoderInner::Pcm(pcm) => pcm.input_frames,
+            #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
+            EncoderInner::Mp3(mp3) => mp3.input_frames,
+        }
+    }
+
+    /// Leading encoder priming delay in sample frames.
+    #[must_use]
+    pub fn encoder_delay_frames(&self) -> u32 {
+        match &self.inner {
+            EncoderInner::Pcm(_) => 0,
+            #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
+            EncoderInner::Mp3(mp3) => mp3.encoder_delay_frames,
+        }
+    }
+
+    /// Effective encoded bit rate in bits per second, when applicable.
+    #[must_use]
+    pub fn bit_rate(&self) -> Option<u64> {
+        match &self.inner {
+            EncoderInner::Pcm(_) => None,
+            #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
+            EncoderInner::Mp3(mp3) => Some(mp3.bit_rate),
+        }
+    }
+
+    /// PCM frames currently held until a complete coded packet can be emitted.
+    #[must_use]
+    pub fn pending_pcm_frames(&self) -> usize {
+        match &self.inner {
+            EncoderInner::Pcm(pcm) => pcm.pending_samples.len() / usize::from(pcm.config.channels),
+            #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
+            EncoderInner::Mp3(mp3) => mp3.pending_pcm_frames(),
+        }
+    }
+
+    /// Maximum PCM frames this encoder may hold before emitting a packet.
+    #[must_use]
+    pub fn max_pending_pcm_frames(&self) -> usize {
+        match &self.inner {
+            EncoderInner::Pcm(pcm) => pcm.config.packet_frames,
+            #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
+            EncoderInner::Mp3(mp3) => mp3.frame_size,
+        }
+    }
+}
+
+impl PcmEncoder {
+    fn new(config: &EncodeConfig) -> EncodeResult<Self> {
         let channels = usize::from(config.channels);
         let packet_frames = u32::try_from(config.packet_frames).map_err(|_| {
             EncodeError::InvalidInput("packet_frames does not fit into u32".to_owned())
@@ -40,36 +225,36 @@ impl EncoderSession {
             packet_frames,
             packet_samples,
             pending_samples: Vec::with_capacity(packet_samples),
+            input_frames: 0,
         })
     }
 
-    /// Finish the stream and return its final partial access unit.
-    ///
-    /// # Errors
-    ///
-    /// Returns invalid input if the final frame count cannot be represented by
-    /// the access-unit duration.
-    pub fn finish(self) -> EncodeResult<Vec<EncodedAccessUnit>> {
-        if self.pending_samples.is_empty() {
-            return Ok(Vec::new());
-        }
-        let frames = self.pending_samples.len() / usize::from(self.config.channels);
-        let duration = u32::try_from(frames).map_err(|_| {
-            EncodeError::InvalidInput("final PCM packet duration does not fit into u32".to_owned())
-        })?;
-        Ok(vec![Self::unit(
-            &self.pending_samples,
-            self.next_frame,
-            duration,
-        )])
+    fn finish_with_timing(self) -> EncodeResult<EncoderFinish> {
+        let units = if self.pending_samples.is_empty() {
+            Vec::new()
+        } else {
+            let frames = self.pending_samples.len() / usize::from(self.config.channels);
+            let duration = u32::try_from(frames).map_err(|_| {
+                EncodeError::InvalidInput(
+                    "final PCM packet duration does not fit into u32".to_owned(),
+                )
+            })?;
+            vec![Self::unit(&self.pending_samples, self.next_frame, duration)]
+        };
+
+        Ok(EncoderFinish {
+            units,
+            timing: CodecTiming {
+                input_frames: self.input_frames,
+                encoded_frames: self.input_frames,
+                encoder_delay_frames: 0,
+                trailing_padding_frames: 0,
+                bit_rate: None,
+            },
+        })
     }
 
-    /// Encode complete interleaved frames and return completed access units.
-    ///
-    /// # Errors
-    ///
-    /// Returns invalid input when `samples` ends in a partial frame.
-    pub fn push(&mut self, samples: &[f32]) -> EncodeResult<Vec<EncodedAccessUnit>> {
+    fn push(&mut self, samples: &[f32]) -> EncodeResult<Vec<EncodedAccessUnit>> {
         let channels = usize::from(self.config.channels);
         if !samples.len().is_multiple_of(channels) {
             return Err(EncodeError::InvalidInput(format!(
@@ -78,6 +263,14 @@ impl EncoderSession {
                 channels
             )));
         }
+        let incoming_frames = u64::try_from(samples.len() / channels)
+            .map_err(|_| EncodeError::InvalidInput("PCM input frame count overflow".to_owned()))?;
+        let next_input_frames =
+            self.input_frames
+                .checked_add(incoming_frames)
+                .ok_or_else(|| {
+                    EncodeError::InvalidInput("PCM input frame count overflow".to_owned())
+                })?;
         let total_samples = self
             .pending_samples
             .len()
@@ -128,6 +321,7 @@ impl EncoderSession {
         self.pending_samples
             .extend_from_slice(&remaining[ready_samples..]);
         self.next_frame = end_frame;
+        self.input_frames = next_input_frames;
         Ok(units)
     }
 
