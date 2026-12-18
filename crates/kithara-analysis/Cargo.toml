@@ -23,6 +23,7 @@ analysis-beat = [
     "dep:kithara-config",
     "dep:kithara-derive",
     "dep:kithara-dsp",
+    "kithara-dsp/spectrum",
     "dep:kithara-resampler",
     "dep:kithara-worker",
     "dep:ringbuf",

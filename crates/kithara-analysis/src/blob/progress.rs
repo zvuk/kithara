@@ -289,6 +289,7 @@ mod tests {
                 writer.write_len(0);
             }
             writer.write_len(0);
+            writer.write_bool(false);
 
             let progress = AnalysisProgress::new(
                 analysis(false),

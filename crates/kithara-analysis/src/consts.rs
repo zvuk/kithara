@@ -79,8 +79,58 @@ pub(crate) const EXTRAPOLATION_MAX_EDGE_DRIFT_BEATS: i64 = 4;
 
 /// Section TLV identifier for serialized beat extrapolation evidence.
 pub(crate) const BEAT_EVIDENCE_TLV: u8 = 9;
-/// Bitmask of beat-related TLV sections sharing the beat fingerprint tag.
+/// Version byte for TLV 0x09 v2 payload carrying optional section flags.
+pub(crate) const BEAT_EVIDENCE_VERSION_V2: u8 = 0xe2;
+pub(crate) const BEAT_EVIDENCE_FLAG_EXTRAPOLATED: u8 = 1 << 0;
+pub(crate) const BEAT_EVIDENCE_FLAG_OBSERVATIONS: u8 = 1 << 1;
+pub(crate) const BEAT_EVIDENCE_ALLOWED_FLAGS: u8 =
+    BEAT_EVIDENCE_FLAG_EXTRAPOLATED | BEAT_EVIDENCE_FLAG_OBSERVATIONS;
 pub(crate) const BEAT_TAG_MASK: u16 = (1 << 1) | (1 << 7) | (1 << BEAT_EVIDENCE_TLV);
+
+/// Voice bitmask bits for serialized percussion events.
+pub(crate) const PERCUSSION_VOICE_KICK: u8 = 1 << 0;
+pub(crate) const PERCUSSION_VOICE_SNARE: u8 = 1 << 1;
+pub(crate) const PERCUSSION_VOICE_ACCENT: u8 = 1 << 2;
+pub(crate) const PERCUSSION_VOICE_MASK: u8 =
+    PERCUSSION_VOICE_KICK | PERCUSSION_VOICE_SNARE | PERCUSSION_VOICE_ACCENT;
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
+pub(crate) const PERCUSSION_MIN_SAMPLE_RATE: u32 = 16_000;
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
+pub(crate) const PERCUSSION_AMP_SLOTS: usize = 13;
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
+pub(crate) const PERCUSSION_FLUX_SLOTS: usize = 12;
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
+pub(crate) const PERCUSSION_FLUX_HALO: usize = 24;
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
+pub(crate) const PERCUSSION_MAX_FLUX_LEN: usize = 2 * PERCUSSION_FLUX_HALO + 1;
+pub(crate) const PERCUSSION_MAX_EVENTS: usize = 65_536;
+/// Amplitude dB quantization mapping (`1..=u16::MAX` across `[-96 dB ..= +12 dB]`).
+pub(crate) const PERCUSSION_MIN_DB: f64 = -96.0;
+pub(crate) const PERCUSSION_DB_SPAN: f64 = 108.0;
+pub(crate) const PERCUSSION_RAW_MAX: f64 = 65_534.0;
+pub(crate) const DB_AMPLITUDE_DIVISOR: f64 = 20.0;
+
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
+pub(crate) const fn percussion_fft_len(rate: u32) -> Option<usize> {
+    const LOW_RATE_MAX: u32 = 26_000;
+    const MID_RATE_MAX: u32 = 52_000;
+    const HIGH_RATE_MAX: u32 = 104_000;
+    const FFT_LEN_1K: usize = 1_024;
+    const FFT_LEN_2K: usize = 2_048;
+    const FFT_LEN_4K: usize = 4_096;
+    const FFT_LEN_8K: usize = 8_192;
+    if rate < PERCUSSION_MIN_SAMPLE_RATE {
+        None
+    } else if rate <= LOW_RATE_MAX {
+        Some(FFT_LEN_1K)
+    } else if rate <= MID_RATE_MAX {
+        Some(FFT_LEN_2K)
+    } else if rate <= HIGH_RATE_MAX {
+        Some(FFT_LEN_4K)
+    } else {
+        Some(FFT_LEN_8K)
+    }
+}
 
 /// Minimum beats required per musical bar.
 pub(crate) const MIN_BEATS_PER_BAR: i64 = 2;

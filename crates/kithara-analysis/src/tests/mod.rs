@@ -12,6 +12,8 @@ mod loudness;
 mod node;
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
 mod order;
+#[cfg(feature = "analysis-beat")]
+mod percussion;
 #[cfg(all(feature = "beat-backend", feature = "analysis-waveform"))]
 mod probe;
 mod schedule;

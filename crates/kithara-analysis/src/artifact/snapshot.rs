@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use num_traits::cast::ToPrimitive;
 
-use crate::BeatArtifact;
+use crate::{BeatArtifact, artifact::percussion::PercussionObservations};
 
 /// Whether a beat artifact can still change.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -12,8 +12,8 @@ pub enum BeatState {
     Final,
 }
 
-/// Immutable projection provenance stored alongside a [`BeatSnapshot`].
-#[derive(Clone, Debug, Default, Eq, PartialEq, fieldwork::Fieldwork)]
+/// Immutable derived projection provenance stored alongside a [`BeatSnapshot`].
+#[derive(Clone, Debug, Default, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in)]
 pub(crate) struct BeatEvidence {
     #[field(get, deref = "[Range<i64>]", vis = "pub(crate)")]
@@ -42,6 +42,7 @@ impl BeatEvidence {
 pub struct BeatSnapshot {
     artifact: BeatArtifact,
     unanalysed: Vec<Range<u64>>,
+    observations: Option<PercussionObservations>,
     evidence: Option<BeatEvidence>,
     confidence: Option<f32>,
     state: BeatState,
@@ -54,6 +55,7 @@ impl BeatSnapshot {
             confidence: artifact_confidence(&artifact),
             artifact,
             unanalysed,
+            observations: None,
             evidence: None,
             state,
         }
@@ -76,8 +78,18 @@ impl BeatSnapshot {
         self.evidence.as_ref()
     }
 
+    /// Immutable sparse percussion observations extracted during the beat pass.
+    #[must_use]
+    pub const fn observations(&self) -> Option<&PercussionObservations> {
+        self.observations.as_ref()
+    }
+
     pub(crate) fn set_evidence(&mut self, evidence: Option<BeatEvidence>) {
         self.evidence = evidence;
+    }
+
+    pub(crate) fn set_observations(&mut self, observations: Option<PercussionObservations>) {
+        self.observations = observations;
     }
 
     #[must_use]

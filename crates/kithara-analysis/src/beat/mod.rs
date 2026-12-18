@@ -3,6 +3,7 @@ mod analyzer;
 mod backend;
 mod detector;
 mod grid;
+mod percussion;
 mod runs;
 
 pub(crate) use analyzer::{BeatAnalyzer, BeatPassConfig, DetectOutput, DetectRequest};

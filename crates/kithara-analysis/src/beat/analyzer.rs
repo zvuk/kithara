@@ -15,10 +15,11 @@ use rangemap::RangeSet;
 use super::{
     detector::BeatPassError,
     grid::{GridBuffers, GridParams, build_grid_with},
+    percussion::PercussionKernel,
     runs::Runs,
 };
 use crate::{
-    BeatArtifact, BlobError,
+    BeatArtifact, BlobError, PercussionObservations,
     blob::Writer,
     config::BeatAnalysisConfig,
     progress::{BeatMarkResume, BeatResume, RawBeatsResume},
@@ -81,6 +82,7 @@ where
     params: GridParams,
     failure: Option<BeatPassError>,
     runs: Runs<B>,
+    percussion: PercussionKernel,
     downmix: SampleBuffer,
     source_rate: u32,
     hop_frames: usize,
@@ -120,6 +122,11 @@ where
             .saturating_add(ready_frames)
             .saturating_mul(BUDGET_RUNS.saturating_add(1));
 
+        let (percussion, failure) = match PercussionKernel::new(source_rate, &pools) {
+            Ok(kernel) => (kernel, None),
+            Err(error) => (PercussionKernel::unavailable(), Some(error)),
+        };
+
         Self {
             params,
             hop_frames,
@@ -129,10 +136,11 @@ where
             ready_frames,
             window_frames,
             runs: Runs::new(config, source_rate, budget, BUDGET_RUNS),
+            percussion,
             windows: BTreeMap::new(),
             origin: None,
             short: BTreeSet::new(),
-            failure: None,
+            failure,
             downmix: pools.get::<f32>(),
             grid: GridBuffers::new(&pools),
             source_rate,
@@ -162,7 +170,10 @@ where
         self.release_detected();
     }
 
-    fn build_artifact(&mut self) -> Result<BeatArtifact, BeatPassError> {
+    fn build_artifact(
+        &mut self,
+        ending: bool,
+    ) -> Result<(BeatArtifact, PercussionObservations), BeatPassError> {
         if let Some(error) = self.failure.take() {
             return Err(error);
         }
@@ -175,7 +186,9 @@ where
         normalize_marks(&mut raw.beats);
         normalize_marks(&mut raw.downbeats);
 
-        build_grid_with(&raw, self.source_rate, &self.params, &mut self.grid).map_err(Into::into)
+        let artifact = build_grid_with(&raw, self.source_rate, &self.params, &mut self.grid)?;
+        let observations = self.percussion.snapshot(ending);
+        Ok((artifact, observations))
     }
 
     fn detect<S>(
@@ -259,7 +272,9 @@ where
         S: HasPool<f32>,
     {
         let took = self.push_interleaved_deferred(pools, pcm, channels, at, opens);
-        self.failure = self.detect(pools, detector, false).err();
+        if self.failure.is_none() {
+            self.failure = self.detect(pools, detector, false).err();
+        }
         took
     }
 
@@ -285,13 +300,38 @@ where
             return false;
         }
 
+        let ch = channels.get();
+        if let Err(error) = self.percussion.check_channels(channels) {
+            self.failure = Some(error);
+            return false;
+        }
         if let Err(error) = self.downmix.ensure_len(frames) {
             self.failure = Some(error.into());
             return false;
         }
         let written = downmix(pcm, channels, &mut self.downmix);
         self.downmix.truncate(written);
-        match self.runs.push(pools, &self.downmix, at, opens) {
+        let percussion = &mut self.percussion;
+        match self.runs.push(pools, &self.downmix, at, opens, |piece| {
+            let rel_start = usize::try_from(piece.start.saturating_sub(at))
+                .ok()
+                .and_then(|s| s.checked_mul(ch))
+                .ok_or_else(|| BeatPassError::Resample {
+                    reason: "percussion slice offset overflow".into(),
+                })?;
+            let rel_end = usize::try_from(piece.end.saturating_sub(at))
+                .ok()
+                .and_then(|e| e.checked_mul(ch))
+                .ok_or_else(|| BeatPassError::Resample {
+                    reason: "percussion slice end overflow".into(),
+                })?;
+            let slice = pcm
+                .get(rel_start..rel_end)
+                .ok_or_else(|| BeatPassError::Resample {
+                    reason: "percussion slice out of bounds".into(),
+                })?;
+            percussion.push(slice, channels, piece.start)
+        }) {
             Ok(took) => took,
             Err(error) => {
                 self.failure = Some(error);
@@ -299,7 +339,12 @@ where
             }
         }
     }
+}
 
+impl<B> BeatAnalyzer<B>
+where
+    B: ResamplerBackend,
+{
     fn release_detected(&mut self) {
         let (windows, short, hop) = (&self.windows, &self.short, self.hop_frames);
         let origin = self.origin.map(|at| self.runs.offset_in_run(0, at));
@@ -335,8 +380,10 @@ where
             windows,
             short,
             origin,
+            percussion,
         } = resume;
         self.runs.restore(pools, runs, taken)?;
+        self.percussion.restore(percussion)?;
         self.origin = origin;
         self.windows = windows
             .into_iter()
@@ -410,7 +457,7 @@ where
         pools: &PoolRegion<S>,
         detector: &dyn BeatDetector,
         ending: bool,
-    ) -> Result<BeatArtifact, BeatPassError>
+    ) -> Result<(BeatArtifact, PercussionObservations), BeatPassError>
     where
         S: HasPool<f32>,
     {
@@ -419,17 +466,17 @@ where
         }
         self.detect(pools, detector, ending)?;
 
-        self.build_artifact()
+        self.build_artifact(ending)
     }
 
     pub(crate) fn snapshot_deferred(
         &mut self,
         ending: bool,
-    ) -> Result<BeatArtifact, BeatPassError> {
+    ) -> Result<(BeatArtifact, PercussionObservations), BeatPassError> {
         if ending {
             self.runs.flush()?;
         }
-        self.build_artifact()
+        self.build_artifact(ending)
     }
 
     pub(crate) fn unanalysed(&self, extent: Option<u64>) -> Vec<Range<u64>> {
@@ -470,6 +517,11 @@ where
         writer.write_len(self.short.len());
         for index in &self.short {
             writer.write_u64(u64::try_from(*index).unwrap_or(u64::MAX));
+        }
+        let percussion = self.percussion.write_resume();
+        writer.write_bool(percussion.is_some());
+        if let Some(percussion) = percussion {
+            percussion.encode(&mut writer);
         }
     }
 
@@ -631,7 +683,9 @@ mod tests {
             detector: &dyn BeatDetector,
             ending: bool,
         ) -> Result<crate::BeatArtifact, BeatPassError> {
-            self.analyzer.snapshot(&self.pools, detector, ending)
+            self.analyzer
+                .snapshot(&self.pools, detector, ending)
+                .map(|(artifact, _)| artifact)
         }
 
         delegate::delegate! {

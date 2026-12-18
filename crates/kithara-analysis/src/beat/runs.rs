@@ -265,6 +265,7 @@ where
         mono: &[f32],
         at: u64,
         opens: Opens,
+        mut on_admitted: impl FnMut(Range<u64>) -> Result<(), BeatPassError>,
     ) -> Result<bool, BeatPassError>
     where
         S: HasPool<f32>,
@@ -284,6 +285,7 @@ where
                 break;
             };
             self.absorb(pools, block, piece.start, piece.end)?;
+            on_admitted(piece.clone())?;
             cursor = piece.end;
             self.taken.insert(piece);
             took = true;
@@ -549,7 +551,7 @@ mod tests {
 
         fn push(&mut self, mono: &[f32], at: u64, opens: Opens) -> bool {
             self.inner
-                .push(&self.pools, mono, at, opens)
+                .push(&self.pools, mono, at, opens, |_| Ok(()))
                 .expect("run buffers fit the test region")
         }
     }
