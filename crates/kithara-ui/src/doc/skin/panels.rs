@@ -586,7 +586,6 @@ pub struct TreeSkin {
     pub scope_selected_background: ColorRole,
     pub scope_selected_text: ColorRole,
     pub scope_text_color: ColorRole,
-    pub scrollbar_background: ColorRole,
     pub scroller_color: ColorRole,
     pub search_background: ColorRole,
     pub search_caret_color: ColorRole,
@@ -679,7 +678,6 @@ pub struct TreePatch {
     pub scope_selected_text: Option<ColorRole>,
     pub scope_text: Option<TextRoleSkin>,
     pub scope_text_color: Option<ColorRole>,
-    pub scrollbar_background: Option<ColorRole>,
     pub scrollbar_margin: Option<f32>,
     pub scrollbar_width: Option<f32>,
     pub scroller_color: Option<ColorRole>,
@@ -728,7 +726,6 @@ impl TreeSkin {
         );
         super::patch::patch_field(&mut self.scope_selected_text, patch.scope_selected_text);
         super::patch::patch_field(&mut self.scope_text_color, patch.scope_text_color);
-        super::patch::patch_field(&mut self.scrollbar_background, patch.scrollbar_background);
         super::patch::patch_field(&mut self.scroller_color, patch.scroller_color);
         super::patch::patch_field(&mut self.search_background, patch.search_background);
         super::patch::patch_field(&mut self.search_divider, patch.search_divider);
@@ -784,7 +781,6 @@ pub struct TableSkin {
     pub meter_bar_background: ColorRole,
     pub meter_bar_fill: ColorRole,
     pub row_selected_fill: ColorRole,
-    pub scrollbar_background: ColorRole,
     pub scroller_color: ColorRole,
     /// An active badge letter, filled with `badge_fill`.
     pub badge_frame: FrameSkin,
@@ -863,7 +859,6 @@ pub struct TablePatch {
     pub row_frame: Option<FrameSkin>,
     pub row_height: Option<f32>,
     pub row_selected_fill: Option<ColorRole>,
-    pub scrollbar_background: Option<ColorRole>,
     pub scrollbar_margin: Option<f32>,
     pub scrollbar_width: Option<f32>,
     pub scroller_color: Option<ColorRole>,
@@ -885,7 +880,6 @@ impl TableSkin {
         super::patch::patch_field(&mut self.row_fill, patch.row_fill);
         super::patch::patch_field(&mut self.row_selected_fill, patch.row_selected_fill);
         super::patch::patch_field(&mut self.meter_bar_background, patch.meter_bar_background);
-        super::patch::patch_field(&mut self.scrollbar_background, patch.scrollbar_background);
         super::patch::patch_field(&mut self.scroller_color, patch.scroller_color);
         super::patch::patch_field(&mut self.secondary_text, patch.secondary_text);
         super::patch::patch_field(&mut self.metric_text, patch.metric_text);

@@ -1,7 +1,7 @@
 use num_traits::ToPrimitive;
 
 use crate::{
-    atoms::tree::Tree,
+    atoms::{scroll_thumb::ThumbUse, tree::Tree},
     draw::{DrawList, DrawListBuilder, Pt, Rect},
     engine::TextInputSnapshot,
     shaping::TextContext,
@@ -12,6 +12,7 @@ pub(crate) struct Drawn {
     pub(crate) hovered: Option<usize>,
     pub(crate) search: TextInputSnapshot,
     pub(crate) offset: f32,
+    pub(crate) thumb: ThumbUse,
 }
 
 impl Tree {
@@ -41,6 +42,7 @@ impl Tree {
             self.rows_bounds(bounds),
             drawn.offset,
             drawn.hovered,
+            drawn.thumb,
         );
         list.finish()
     }

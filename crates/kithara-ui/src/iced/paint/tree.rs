@@ -1,5 +1,5 @@
 use crate::{
-    atoms::tree::Tree,
+    atoms::{scroll_thumb::ThumbUse, tree::Tree},
     draw::{DrawList, DrawListBuilder, Rect},
     shaping::TextContext,
 };
@@ -11,9 +11,10 @@ impl Tree {
         viewport: Rect,
         offset: f32,
         hovered: Option<usize>,
+        thumb: ThumbUse,
     ) -> DrawList {
         let mut list = DrawListBuilder::default();
-        self.paint_rows(&mut list, text, viewport, offset, hovered);
+        self.paint_rows(&mut list, text, viewport, offset, hovered, thumb);
         list.finish()
     }
 }
@@ -69,7 +70,7 @@ mod tests {
         let skin = builtin::skin();
         let picture = Tree::new(&rows(), None, skin);
         let mut text = TextContext::from(skin.text_resources.as_ref());
-        picture.row_commands(&mut text, viewport, offset, None)
+        picture.row_commands(&mut text, viewport, offset, None, ThumbUse::default())
     }
 
     fn shapes(list: &DrawList, into: &mut Vec<Geom>) {
@@ -183,5 +184,61 @@ mod tests {
         assert!(list.commands().iter().any(|command| {
             matches!(command, DrawCmd::Text { content, .. } if content == "Second")
         }));
+    }
+
+    fn thumb_commands(viewport: Rect, thumb: ThumbUse) -> DrawList {
+        let skin = builtin::skin();
+        let picture = Tree::new(&rows(), None, skin);
+        let mut text = TextContext::from(skin.text_resources.as_ref());
+        picture.row_commands(&mut text, viewport, 0.0, None, thumb)
+    }
+
+    fn overflowing() -> Rect {
+        Rect {
+            h: builtin::skin().tree.row_height * 1.5,
+            w: 180.0,
+            x: 0.0,
+            y: 0.0,
+        }
+    }
+
+    fn thumbs(list: &DrawList) -> usize {
+        list.commands()
+            .iter()
+            .filter(|command| matches!(command, DrawCmd::Fill { .. }))
+            .count()
+    }
+
+    #[kithara::test]
+    fn scroll_thumb_follows_the_pointer_and_leaves_rows_where_they_were() {
+        let away = thumb_commands(overflowing(), ThumbUse::default());
+        let over = thumb_commands(
+            overflowing(),
+            ThumbUse {
+                over: true,
+                ..ThumbUse::default()
+            },
+        );
+
+        assert_eq!(thumbs(&away), 0);
+        assert_eq!(thumbs(&over), 1);
+        assert_eq!(away.commands().first(), over.commands().first());
+    }
+
+    #[kithara::test]
+    fn scroll_thumb_is_absent_when_the_rows_fit() {
+        let viewport = Rect {
+            h: 400.0,
+            ..overflowing()
+        };
+        let over = thumb_commands(
+            viewport,
+            ThumbUse {
+                over: true,
+                ..ThumbUse::default()
+            },
+        );
+
+        assert_eq!(thumbs(&over), 0);
     }
 }

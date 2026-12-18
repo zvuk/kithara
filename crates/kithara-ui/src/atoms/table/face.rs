@@ -6,6 +6,7 @@ use crate::{
     atoms::{
         design::quad::border,
         icon::mark::Marked,
+        scroll_thumb::{self, ThumbUse},
         table::{
             BadgeLetter, ColumnLayout, Table, TableCell, TableMetrics, TableRow, TableRowData,
             column_cells, table_body, table_content_height, table_content_width, table_dividers,
@@ -40,6 +41,7 @@ pub(crate) struct Drawn {
     pub(crate) columns: Vec<ColumnLayout>,
     pub(crate) horizontal: f32,
     pub(crate) vertical: f32,
+    pub(crate) thumb: ThumbUse,
 }
 
 impl TableFace {
@@ -145,10 +147,16 @@ impl TableFace {
             bounds,
             horizontal,
             drawn.vertical,
-            &drawn.columns,
+            (&drawn.columns, drawn.thumb),
         );
         if overflowing {
-            paint_horizontal_scrollbar(self, &mut content, bounds, horizontal, &drawn.columns);
+            paint_horizontal_scrollbar(
+                self,
+                &mut content,
+                bounds,
+                horizontal,
+                (&drawn.columns, drawn.thumb),
+            );
             let mut clipped = DrawListBuilder::default();
             clipped.clip(bounds, content.finish());
             clipped.finish()
@@ -520,11 +528,11 @@ fn paint_vertical_scrollbar(
     bounds: Rect,
     horizontal: f32,
     offset: f32,
-    columns: &[ColumnLayout],
+    (columns, thumb): (&[ColumnLayout], ThumbUse),
 ) {
     let body = table_body(bounds, paint.metrics());
     let content = table_content_height(paint.rows().len(), &paint.skin.table);
-    let Some(rail) = table_vertical_scrollbar_rect(
+    let Some(track) = table_vertical_scrollbar_rect(
         bounds,
         columns,
         paint.rows().len(),
@@ -533,14 +541,17 @@ fn paint_vertical_scrollbar(
     ) else {
         return;
     };
-    paint_scrollbar(
+    scroll_thumb::paint(
         list,
-        rail,
-        content,
-        body.h,
-        offset,
+        track,
         ScrollAxis::Vertical,
-        &paint.skin,
+        (content, body.h),
+        offset,
+        (
+            paint.skin.table.scrollbar_width,
+            paint.skin.rgba(paint.skin.table.scroller_color),
+            thumb,
+        ),
     );
 }
 
@@ -549,9 +560,9 @@ fn paint_horizontal_scrollbar(
     list: &mut DrawListBuilder,
     bounds: Rect,
     offset: f32,
-    columns: &[ColumnLayout],
+    (columns, thumb): (&[ColumnLayout], ThumbUse),
 ) {
-    paint_scrollbar(
+    scroll_thumb::paint(
         list,
         Rect {
             h: paint.skin.table.scrollbar_width,
@@ -561,11 +572,17 @@ fn paint_horizontal_scrollbar(
                 - paint.skin.table.scrollbar_margin
                 - paint.skin.table.scrollbar_width,
         },
-        table_content_width(columns, bounds.w, paint.metrics()),
-        bounds.w,
-        offset,
         ScrollAxis::Horizontal,
-        &paint.skin,
+        (
+            table_content_width(columns, bounds.w, paint.metrics()),
+            bounds.w,
+        ),
+        offset,
+        (
+            paint.skin.table.scrollbar_width,
+            paint.skin.rgba(paint.skin.table.scroller_color),
+            thumb,
+        ),
     );
 }
 
@@ -627,43 +644,6 @@ fn shape(
 
 fn paint_frame(list: &mut DrawListBuilder, bounds: Rect, frame: FrameSkin, skin: &Skin) {
     border(list, bounds, frame, skin.rgba(frame.border));
-}
-
-fn paint_scrollbar(
-    list: &mut DrawListBuilder,
-    rail: Rect,
-    content_extent: f32,
-    viewport_extent: f32,
-    offset: f32,
-    axis: ScrollAxis,
-    skin: &Skin,
-) {
-    let maximum = (content_extent - viewport_extent).max(0.0);
-    if viewport_extent <= 0.0 || maximum <= 0.0 {
-        return;
-    }
-    let track_extent = match axis {
-        ScrollAxis::Horizontal => rail.w,
-        ScrollAxis::Vertical => rail.h,
-    };
-    let thumb_extent = (track_extent * viewport_extent / content_extent)
-        .max(skin.table.scrollbar_width)
-        .min(track_extent);
-    let thumb_offset = offset.clamp(0.0, maximum) / maximum * (track_extent - thumb_extent);
-    let thumb = match axis {
-        ScrollAxis::Horizontal => Rect {
-            w: thumb_extent,
-            x: rail.x + thumb_offset,
-            ..rail
-        },
-        ScrollAxis::Vertical => Rect {
-            h: thumb_extent,
-            y: rail.y + thumb_offset,
-            ..rail
-        },
-    };
-    list.fill_rect(rail, skin.rgba(skin.table.scrollbar_background));
-    list.fill_rect(thumb, skin.rgba(skin.table.scroller_color));
 }
 
 fn value_or_dash(value: &str) -> &str {
@@ -857,6 +837,7 @@ mod tests {
                 hovered: None,
                 pressed: None,
                 vertical: 0.0,
+                thumb: Default::default(),
             },
         )
     }

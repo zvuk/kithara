@@ -11,7 +11,7 @@ use num_traits::ToPrimitive;
 
 use super::{Marks, RetainedCanvas, RetainedCanvasState, painted::shaped_with_resources, snapped};
 use crate::{
-    atoms::tree::Tree,
+    atoms::{scroll_thumb::ThumbUse, tree::Tree},
     backends::replay_ordered,
     draw::Rect,
     engine::{
@@ -200,7 +200,16 @@ fn geometry(
     );
     let resources = &picture.skin().text_resources;
     let list = shaped_with_resources(&state.text, resources, |text| {
-        picture.row_commands(text, viewport, state.scroll.offset, hovered)
+        picture.row_commands(
+            text,
+            viewport,
+            state.scroll.offset,
+            hovered,
+            ThumbUse {
+                over: cursor.position_in(bounds).is_some(),
+                ..ThumbUse::default()
+            },
+        )
     });
     state.marks.picture(list);
     state

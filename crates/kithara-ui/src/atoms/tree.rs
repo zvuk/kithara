@@ -1,8 +1,13 @@
 use num_traits::ToPrimitive;
 
 use crate::{
-    atoms::{icon::mark::Marked, visible_rows},
+    atoms::{
+        icon::mark::Marked,
+        scroll_thumb::{self, ThumbUse},
+        visible_rows,
+    },
     draw::{DrawListBuilder, Pt, Rect, Rgba, TRANSPARENT, Transform},
+    interact::ScrollAxis,
     module::IconName,
     render::{Skin, TreeRow},
     shaping::TextContext,
@@ -47,6 +52,7 @@ impl Tree {
         viewport: Rect,
         offset: f32,
         hovered: Option<usize>,
+        thumb: ThumbUse,
     ) {
         let mut contents = DrawListBuilder::default();
         let visible = visible_rows(
@@ -76,7 +82,7 @@ impl Tree {
         }
 
         list.clip(viewport, contents.finish());
-        paint_scrollbar(list, self.rows.len(), &self.skin, viewport, offset);
+        paint_thumb(list, self.rows.len(), &self.skin, viewport, offset, thumb);
     }
 
     pub(crate) fn row_count(&self) -> usize {
@@ -285,38 +291,30 @@ impl Row {
     }
 }
 
-fn paint_scrollbar(
+fn paint_thumb(
     list: &mut DrawListBuilder,
     row_count: usize,
     skin: &Skin,
     viewport: Rect,
     offset: f32,
+    thumb: ThumbUse,
 ) {
     let content_height = row_count
         .to_f32()
         .map_or(f32::MAX, |count| count * skin.tree.row_height);
-    let max_offset = (content_height - viewport.h).max(0.0);
-    if viewport.h <= 0.0 || max_offset <= 0.0 {
-        return;
-    }
     let width = skin.tree.scrollbar_width.min(viewport.w.max(0.0));
     let x = (viewport.x + viewport.w - skin.tree.scrollbar_margin - width).max(viewport.x);
-    let rail = Rect {
-        x,
-        h: viewport.h,
-        w: width,
-        y: viewport.y,
-    };
-    let thumb_height = (viewport.h * viewport.h / content_height)
-        .max(width)
-        .min(viewport.h);
-    let travel = viewport.h - thumb_height;
-    let thumb = Rect {
-        x,
-        h: thumb_height,
-        w: width,
-        y: viewport.y + offset.clamp(0.0, max_offset) / max_offset * travel,
-    };
-    list.fill_rect(rail, skin.rgba(skin.tree.scrollbar_background));
-    list.fill_rect(thumb, skin.rgba(skin.tree.scroller_color));
+    scroll_thumb::paint(
+        list,
+        Rect {
+            x,
+            h: viewport.h,
+            w: width,
+            y: viewport.y,
+        },
+        ScrollAxis::Vertical,
+        (content_height, viewport.h),
+        offset,
+        (width, skin.rgba(skin.tree.scroller_color), thumb),
+    );
 }

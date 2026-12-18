@@ -8,10 +8,13 @@ use iced::{
 
 use super::super::controls::RetainedCanvasState;
 use crate::{
-    atoms::table::{
-        column_resizable,
-        face::{Drawn, TableFace},
-        table_content_height, table_row_at,
+    atoms::{
+        scroll_thumb::ThumbUse,
+        table::{
+            column_resizable,
+            face::{Drawn, TableFace},
+            table_content_height, table_row_at,
+        },
     },
     backends::replay_ordered,
     draw::{DrawList, Pt, Rect},
@@ -98,6 +101,10 @@ impl TablePaint {
             vertical,
             columns: self.face.columns().to_vec(),
             pressed: state.pressed_index,
+            thumb: ThumbUse {
+                over: point.is_some(),
+                ..ThumbUse::default()
+            },
         };
         state.mark(bounds, &drawn, &self.face, || {
             self.commands(text, bounds, &drawn)

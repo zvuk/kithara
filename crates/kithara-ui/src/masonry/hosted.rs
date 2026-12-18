@@ -9,6 +9,7 @@ use crate::{
     atoms::{
         bar::context::Context,
         design::fader::rail_bounds as fader_bounds,
+        scroll_thumb::ThumbUse,
         table::{
             TableRowData, column_layouts, column_resizable,
             face::{Drawn, TableFace},
@@ -330,6 +331,10 @@ impl TreePlan<MasonryHostedState> {
             hovered: picture.hovered_row(point, bounds, offset),
             offset,
             search,
+            thumb: ThumbUse {
+                over: point.is_some_and(|point| picture.rows_bounds(bounds).contains(point)),
+                ..ThumbUse::default()
+            },
         })
     }
 
@@ -516,6 +521,10 @@ impl TablePlan<MasonryHostedState> {
             columns,
             horizontal,
             vertical,
+            thumb: ThumbUse {
+                over: point.is_some_and(|point| bounds.contains(point)),
+                ..ThumbUse::default()
+            },
         })
     }
 
