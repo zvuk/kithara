@@ -7,9 +7,9 @@ use kithara_command::{
 use kithara_play::{HostedDeck, PlayError, TempoBounds};
 use kithara_signal::{SessionEpoch, SessionFrame};
 
-use super::{HostCore, HostOwner};
+use super::HostCore;
 use crate::{
-    HostSettingsExec,
+    HostOwner, HostSettingsExec,
     api::Tempo,
     session::{
         decks::{DeckMsg, DeckWake},

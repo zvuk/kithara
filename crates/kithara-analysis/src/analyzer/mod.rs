@@ -6,6 +6,8 @@ mod set;
 pub use demand::AnalysisDemand;
 pub(crate) use extent::Extent;
 pub(crate) use session::{Ingest, TrackAnalyzers};
-pub use set::{AnalyzerBuilder, PassError};
+pub use set::AnalyzerBuilder;
 
-pub(crate) use crate::{AnalysisFingerprint, AnalysisToken, TrackAnalysis, slots::beat::Detector};
+pub(crate) use crate::{
+    AnalysisFingerprint, AnalysisToken, PassError, TrackAnalysis, slots::beat::Detector,
+};

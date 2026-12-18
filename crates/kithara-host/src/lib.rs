@@ -5,7 +5,6 @@
 
 pub mod api;
 pub mod bridge;
-mod contract;
 mod error;
 mod host;
 mod output_device;
@@ -20,7 +19,7 @@ pub mod wasm;
 pub use api::{CrossfaderBus, Tap, crossfader_gain};
 pub use consts::DEFAULT_MAX_SAMPLE_RATE;
 pub use error::PlayError;
-pub use host::{Host, HostConfig, HostOwned, HostPoster};
+pub use host::{Host, HostConfig, HostCore, HostOwned, HostPoster};
 pub use kithara_play::{
     FxRackSnapshot, FxSlotChange, FxSlotParamSnapshot, FxSlotRefusal, FxSlotSnapshot,
     SessionSampleRate,
@@ -39,7 +38,7 @@ mod consts;
 pub mod mock;
 
 pub use owner::{
-    DeckControl, DeckId, HostCommand, HostCore, HostOwner, HostRegistration, HostSettled, PassClock,
+    DeckControl, DeckId, HostCommand, HostOwner, HostRegistration, HostSettled, PassClock,
 };
 
 #[cfg(doctest)]

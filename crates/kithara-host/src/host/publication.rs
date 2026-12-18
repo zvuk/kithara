@@ -5,9 +5,9 @@ use kithara_command::{Publication, PublicationState, Rejection, When};
 use kithara_play::{HostedDeck, PlayError, TempoBounds, TempoProposal};
 use kithara_signal::{SessionEpoch, SessionFrame};
 
-use super::{HostCore, HostOwner};
+use super::HostCore;
 use crate::{
-    HostSettingsChange,
+    HostOwner, HostSettingsChange,
     session::{
         decks::{DeckMsg, DeckWake},
         tempo::{Prepared, Request, accept_published},

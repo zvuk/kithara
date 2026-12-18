@@ -88,6 +88,7 @@ name = "artifact"
 paths = [
   "src/consts.rs",
   "src/config.rs",
+  "src/error.rs",
   "src/artifact/**",
   "src/blob/**",
   "src/progress/**",
@@ -130,17 +131,17 @@ paths = [
 [[crate.layer]]
 index = 1
 name = "rt"
-paths = ["src/rt/**", "src/settings.rs", "src/contract.rs"]
+paths = ["src/rt/**", "src/settings.rs"]
 
 [[crate.layer]]
 index = 2
-name = "session"
-paths = ["src/session/**"]
+name = "owner"
+paths = ["src/owner.rs"]
 
 [[crate.layer]]
 index = 3
-name = "owner"
-paths = ["src/owner/**"]
+name = "session"
+paths = ["src/session/**"]
 
 [[crate.layer]]
 index = 4
