@@ -207,7 +207,7 @@ fn load_image_inventory(process: &Process) -> Result<ImageInventory> {
         let raw: Vec<RawDockerImage> = deserialize_inspect(&inspected, "image")?;
         let mut images = BTreeMap::new();
         for entry in raw {
-            let id = required_metadata(entry.id, "an inspected image")?;
+            let id = required_metadata(entry.id.as_deref(), "an inspected image")?;
             let repo_tags = match entry.repo_tags {
                 RawRepoTags::Missing => {
                     bail!("incomplete Docker image inventory: missing RepoTags for image {id}");
@@ -256,8 +256,8 @@ fn load_image_inventory(process: &Process) -> Result<ImageInventory> {
         let raw: Vec<RawDockerContainer> = deserialize_inspect(&inspected, "container")?;
         let mut containers = BTreeMap::new();
         for entry in raw {
-            let id = required_metadata(entry.id, "an inspected container")?;
-            let image_id = required_metadata(entry.image, &format!("container {id}"))?;
+            let id = required_metadata(entry.id.as_deref(), "an inspected container")?;
+            let image_id = required_metadata(entry.image.as_deref(), &format!("container {id}"))?;
             let image_ref = entry
                 .config
                 .and_then(|config| config.image)
@@ -368,8 +368,8 @@ fn deserialize_inspect<T: serde::de::DeserializeOwned>(text: &str, kind: &str) -
     })
 }
 
-fn required_metadata(value: Option<String>, what: &str) -> Result<String> {
-    let token = value.as_deref().unwrap_or("").trim();
+fn required_metadata(value: Option<&str>, what: &str) -> Result<String> {
+    let token = value.unwrap_or("").trim();
     ensure!(
         !token.is_empty(),
         "incomplete Docker image inventory: missing metadata for {what}"
@@ -611,16 +611,9 @@ fn compiler_stores(host: &LinuxHost) -> Result<BTreeSet<PathBuf>> {
     Ok(stores)
 }
 
-const PROJECT_IMAGE_REPOSITORIES: &[&str] = &[
-    "kithara-ci",
-    "kithara-ci-runner",
-    "kithara-ci-android",
-    "kithara-ci-android-runner",
-];
-
 fn is_project_image(image: &str) -> bool {
     let repo = image.split_once(':').map_or(image, |(repo, _)| repo);
-    PROJECT_IMAGE_REPOSITORIES.contains(&repo)
+    consts::PROJECT_IMAGE_REPOSITORIES.contains(&repo)
 }
 
 /// Unattached project volumes that the current host no longer declares.
@@ -715,7 +708,10 @@ mod tests {
         }
     }
 
-    fn image_inspect_json(images: &[(&str, &[&str], &[(&str, &str)])]) -> String {
+    type ImageLabel<'a> = (&'a str, &'a str);
+    type ImageInspectFixture<'a> = (&'a str, &'a [&'a str], &'a [ImageLabel<'a>]);
+
+    fn image_inspect_json(images: &[ImageInspectFixture<'_>]) -> String {
         let value = images
             .iter()
             .map(|(id, tags, labels)| {

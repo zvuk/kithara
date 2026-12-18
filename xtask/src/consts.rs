@@ -447,6 +447,13 @@ pub(crate) const BUILD_CACHE_AGE: &str = "168h";
 /// dangling image prunes never touch unrelated stacks.
 pub(crate) const DOCKER_PROJECT_LABEL: &str = "kithara.project=kithara";
 
+pub(crate) const PROJECT_IMAGE_REPOSITORIES: &[&str] = &[
+    "kithara-ci",
+    "kithara-ci-runner",
+    "kithara-ci-android",
+    "kithara-ci-android-runner",
+];
+
 #[cfg(test)]
 pub(crate) const LISTED: &str = "kithara-ci:linux-20260729\n\
                       kithara-ci:linux-20260806d\n\
