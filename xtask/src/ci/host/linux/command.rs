@@ -8,7 +8,7 @@ use clap::{Args, Subcommand};
 use tracing::info;
 
 use super::{
-    cleanup, compose, firewall, gitlab,
+    archives, cleanup, compose, firewall, gitlab,
     profile::{LinuxHost, RunnerFlavor, RunnerTarget},
     registration, services, system, windows,
 };
@@ -190,6 +190,9 @@ pub(crate) fn run(args: &LinuxArgs) -> Result<()> {
             services::install(&process, &host, &pins, executable, &root)
         }
         LinuxCommand::Compose { out, mint } => {
+            // Before the project is written and before a registration is
+            // minted, a slice installed or systemd reloaded.
+            archives::require_trusted_seed(&host)?;
             let pins = CiPins::load(&args.pins)?;
             compose::write(&host, &pins, out)?;
             if *mint {

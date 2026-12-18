@@ -512,7 +512,8 @@ fn hold_build_caches(host: &LinuxHost) -> Result<()> {
         .runners
         .iter()
         .flat_map(|runner| Container::mounts(host, runner))
-        .map(|(source, _)| PathBuf::from(source))
+        .filter(|mount| !mount.read_only)
+        .map(|mount| PathBuf::from(mount.source))
         .filter(|source| source.is_absolute())
         .collect();
     build_cache::enforce_budget_preserving(
@@ -622,7 +623,9 @@ fn orphaned_volumes<'a>(listed: &'a str, host: &LinuxHost) -> Vec<&'a str> {
         .runners
         .iter()
         .flat_map(|runner| Container::mounts(host, runner))
-        .filter_map(|(source, _)| (Container::mount_type(&source) == "volume").then_some(source))
+        .filter_map(|mount| {
+            (Container::mount_type(&mount.source) == "volume").then_some(mount.source)
+        })
         .collect::<BTreeSet<_>>();
     listed
         .lines()
@@ -945,11 +948,9 @@ mod tests {
             super::super::profile::RunnerTarget::Gitlab { .. }
         )));
         assert!(host.runners.iter().all(|runner| {
-            Container::mounts(&host, runner)
-                .iter()
-                .any(|(source, destination)| {
-                    source == "kithara-ci-fixtures" && *destination == "/cache/fixtures"
-                })
+            Container::mounts(&host, runner).iter().any(|mount| {
+                mount.source == "kithara-ci-fixtures" && mount.target == "/cache/fixtures"
+            })
         }));
         let process = Process::recording(
             directory.path(),
@@ -1015,9 +1016,12 @@ mod tests {
         for runner in &host.runners {
             let home = told(&host, runner, "CARGO_HOME");
             let checkouts = told(&host, runner, "SCCACHE_BASEDIRS");
-            for (source, at) in Container::mounts(&host, runner) {
-                let source = PathBuf::from(source);
-                let at = Path::new(at);
+            for mount in Container::mounts(&host, runner) {
+                if mount.read_only {
+                    continue;
+                }
+                let source = PathBuf::from(mount.source);
+                let at = Path::new(mount.target);
                 if source.is_absolute()
                     && at != home
                     && at != Path::new(consts::GRADLE_HOME_MOUNT)

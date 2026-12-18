@@ -1,3 +1,4 @@
+mod archives;
 mod cleanup;
 pub(crate) mod command;
 mod compose;

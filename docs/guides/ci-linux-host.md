@@ -95,4 +95,35 @@ Stage/install success is preparation. Require actual pinned-image jobs with
 checkout, resource, cache-reuse, report/artifact and concurrent-output witnesses
 before production placement. A manager's active service state alone is not that proof.
 
+## Trusted action archives
+
+A GitHub runner container mounts `/etc/kithara-ci/action-archives` read-only at
+`/cache/action-archives` and is told `ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE` before
+its entrypoint starts. The official runner looks up
+`<owner>_<repository>/<resolved-sha>.tar.gz` under it, copies a hit and extracts
+it; it never writes there and never populates it. An absent archive keeps the
+runner's own download path and failure reporting. A commit in a filename is a
+lookup key, not a content digest.
+
+Seed a directory tree of root-owned files and directories, searchable by root
+and writable by nobody else, with no symlink or special entry anywhere in it or
+above it. Every command that provisions or registers refuses a tree it cannot
+trust, refuses a job mount that resolves into it or contains it, and refuses a
+machine whose seed is missing — before it creates a directory, hands one to the
+job user, prunes or mints a runner, writes a unit or reloads systemd. Bootstrap
+and cleanup never touch the seed.
+
+Provenance is the operator's, not the mount's: download over verified TLS, check
+that the gzip holds a single root, verify SHA-256 before and after transfer, and
+publish into a fresh root-owned non-writable path. Ownership and permissions
+prove access policy only; they do not authenticate downloaded bytes. Publish
+through trusted staging and an atomic move, never while a provisioning run is
+validating the tree.
+
+Install from a reviewed revision and let the next natural job exit start the new
+command. Nothing is stopped or restarted to activate the cache, and a rotated
+canary must report the read-only mount, the environment and a native cache hit
+before the fleet is claimed to use it. The host-native image runner is outside
+this mechanism.
+
 Common storage, cache service and room-admission policy remain in [Dedicated CI host](ci-host.md).

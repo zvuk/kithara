@@ -34,6 +34,8 @@ pub(super) fn install(
     root: &Path,
 ) -> Result<()> {
     super::system::require_linux()?;
+    // Before a unit, a slice or a staged binary is written.
+    super::archives::require_trusted_seed(host)?;
     super::system::require_devices(host)?;
     let image_ids = require_pinned_images(process, host, pins)?;
     let cores = std::thread::available_parallelism()
@@ -586,11 +588,13 @@ fn unit(
     for entry in Container::environment(host, runner) {
         write!(unit, " --env {entry}")?;
     }
-    for (volume, target) in &job.mounts {
-        let mount_type = Container::mount_type(volume);
+    for mount in &job.mounts {
+        let mount_type = Container::mount_type(&mount.source);
+        let access = if mount.read_only { ",readonly" } else { "" };
         write!(
             unit,
-            " --mount type={mount_type},source={volume},target={target}"
+            " --mount type={mount_type},source={},target={}{access}",
+            mount.source, mount.target
         )?;
     }
     for device in job.devices {
@@ -1025,6 +1029,35 @@ mod tests {
         }
     }
 
+    /// A mount a job must not write is read-only in the unit docker runs, not
+    /// only in the description the unit was rendered from.
+    #[test]
+    fn a_unit_mounts_seeded_action_archives_read_only() {
+        let host = host_fixture();
+        let runner = host.runner("kithara-ci-octocat").expect("runner");
+        let text = unit(
+            &host,
+            runner,
+            "0,1,2",
+            &fixture().pins,
+            &deployment_fixture(),
+        )
+        .expect("the unit must render");
+
+        assert!(
+            text.contains(&format!(
+                "--mount type=bind,source={},target={},readonly",
+                consts::ACTION_ARCHIVE_ROOT,
+                consts::ACTION_ARCHIVE_MOUNT
+            )),
+            "{text}"
+        );
+        assert_eq!(
+            text.matches(",readonly").count(),
+            1,
+            "every other mount stays writable:\n{text}"
+        );
+    }
     /// The same contract as the Compose rendering: a unit that does not name
     /// the wrapper leaves `sccache` installed and unused.
     #[test]
@@ -1175,12 +1208,12 @@ mod tests {
         let first = Container::mounts(&host, host.runner("kithara-ci-octocat").expect("runner"));
         let second = Container::mounts(&host, host.runner("kithara-ci-hubot").expect("runner"));
 
-        let mount = |mounts: &[(String, &str)], at: &str| {
+        let mount = |mounts: &[super::super::container::Mount], at: &str| {
             mounts
                 .iter()
-                .find(|(_, mounted)| *mounted == at)
+                .find(|mount| mount.target == at)
                 .unwrap_or_else(|| panic!("a mount at {at}"))
-                .0
+                .source
                 .clone()
         };
         for at in [consts::BUILD_ROOT_MOUNT, "/runner/_work"] {

@@ -36,7 +36,44 @@ pub(super) struct Container<'a> {
     /// gone when it stops.
     pub(super) env_file: String,
     /// Volumes this runner mounts, in the order the job sees them.
-    pub(super) mounts: Vec<(String, &'static str)>,
+    pub(super) mounts: Vec<Mount>,
+}
+
+/// One volume a runner's container mounts, and what a job may do through it.
+///
+/// Access belongs to the description rather than to whoever renders it: a
+/// second statement of "read-only" inside the systemd line and again inside
+/// the Compose block is a mount that is writable in one of them the moment the
+/// two disagree.
+#[derive(PartialEq, Eq)]
+pub(super) struct Mount {
+    /// The host path, or the name of a Docker volume.
+    pub(super) source: String,
+    /// Where the container sees it.
+    pub(super) target: &'static str,
+    /// Whether the job may write through it. Every cache mount is writable;
+    /// content an operator seeds for the runner is not.
+    pub(super) read_only: bool,
+}
+
+impl Mount {
+    /// A mount a job keeps its own caches in.
+    fn writable(source: impl Into<String>, target: &'static str) -> Self {
+        Self {
+            source: source.into(),
+            target,
+            read_only: false,
+        }
+    }
+
+    /// A mount that only carries content a job must not be able to change.
+    fn read_only(source: impl Into<String>, target: &'static str) -> Self {
+        Self {
+            source: source.into(),
+            target,
+            read_only: true,
+        }
+    }
 }
 
 impl Container<'_> {
@@ -72,10 +109,10 @@ impl Container<'_> {
     /// runner also keeps its Gradle home, its own rather than its scope's:
     /// Gradle asks the holder of a cache lock to release it over loopback, and
     /// separate containers do not share one.
-    pub(super) fn mounts(host: &LinuxHost, runner: &LinuxRunner) -> Vec<(String, &'static str)> {
+    pub(super) fn mounts(host: &LinuxHost, runner: &LinuxRunner) -> Vec<Mount> {
         let mut mounts = Vec::new();
         if matches!(runner.target, RunnerTarget::Gitlab { .. }) {
-            mounts.push((
+            mounts.push(Mount::writable(
                 host.cache_root
                     .join("gitlab-cache")
                     .join(&runner.name)
@@ -85,13 +122,13 @@ impl Container<'_> {
             ));
         }
         mounts.extend([
-            (
+            Mount::writable(
                 Self::cargo_home(host, runner)
                     .to_string_lossy()
                     .into_owned(),
                 consts::CARGO_HOME_MOUNT,
             ),
-            (
+            Mount::writable(
                 host.cache_root
                     .join("workspaces")
                     .join(&runner.name)
@@ -99,26 +136,26 @@ impl Container<'_> {
                     .into_owned(),
                 Self::WORKSPACE,
             ),
-            (
+            Mount::writable(
                 Self::build_root(host, runner)
                     .to_string_lossy()
                     .into_owned(),
                 consts::BUILD_ROOT_MOUNT,
             ),
-            (
+            Mount::writable(
                 Self::build_slots(host, runner)
                     .to_string_lossy()
                     .into_owned(),
                 consts::BUILD_SLOTS_MOUNT,
             ),
-            (
+            Mount::writable(
                 Self::kache(host, runner).to_string_lossy().into_owned(),
                 consts::KACHE_MOUNT,
             ),
-            ("kithara-ci-fixtures".to_owned(), "/cache/fixtures"),
+            Mount::writable("kithara-ci-fixtures", "/cache/fixtures"),
             // Every runner shares the one directory `production/main` claims
             // lane directories in, as main mounts it.
-            (
+            Mount::writable(
                 host.cache_root
                     .join(consts::PREVIOUS_LANES)
                     .to_string_lossy()
@@ -127,13 +164,22 @@ impl Container<'_> {
             ),
         ]);
         if matches!(runner.flavor, RunnerFlavor::Android) {
-            mounts.push((
+            mounts.push(Mount::writable(
                 host.cache_root
                     .join("gradle")
                     .join(&runner.name)
                     .to_string_lossy()
                     .into_owned(),
                 consts::GRADLE_HOME_MOUNT,
+            ));
+        }
+        // The official runner consumes seeded action archives through its own
+        // setting; a GitLab runner has no mechanism that reads it, so mounting
+        // the operator's seed into its jobs would only widen what they see.
+        if matches!(runner.target, RunnerTarget::Github { .. }) {
+            mounts.push(Mount::read_only(
+                consts::ACTION_ARCHIVE_ROOT,
+                consts::ACTION_ARCHIVE_MOUNT,
             ));
         }
         mounts
@@ -230,6 +276,15 @@ impl Container<'_> {
                 .iter()
                 .map(|(name, value)| format!("{name}={value}")),
         );
+        if matches!(runner.target, RunnerTarget::Github { .. }) {
+            // The runner reads this before it prepares the job, so a container
+            // told it here already serves every seeded archive hit.
+            environment.push(format!(
+                "{}={}",
+                consts::ACTION_ARCHIVE_ENV,
+                consts::ACTION_ARCHIVE_MOUNT
+            ));
+        }
         if matches!(runner.target, RunnerTarget::Gitlab { .. }) {
             environment.retain(|entry| !entry.starts_with("SCCACHE_BASEDIRS="));
             environment.push("SCCACHE_BASEDIRS=$CI_PROJECT_DIR".to_owned());
@@ -298,7 +353,8 @@ pub(crate) mod tests {
     use super::*;
     use crate::{
         ci::{
-            environment::CacheTrust, host::linux::profile::tests::host_fixture,
+            environment::CacheTrust,
+            host::linux::profile::tests::{gitlab_fixture, host_fixture},
             previous_layout::previous_layout,
         },
         testing::workspace::root as workspace_root,
@@ -323,11 +379,67 @@ pub(crate) mod tests {
             assert_eq!(Container::kache(&host, runner), store);
             assert!(
                 Container::mounts(&host, runner)
-                    .contains(&(store.to_string_lossy().into_owned(), consts::KACHE_MOUNT))
+                    .iter()
+                    .any(|mount| mount.source == store.to_string_lossy()
+                        && mount.target == consts::KACHE_MOUNT)
             );
             assert_eq!(
                 Container::build_root(&host, runner),
                 host.cache_root.join("target").join(&runner.name)
+            );
+        }
+    }
+
+    /// The archives an operator seeds are the official runner's to read and no
+    /// job's to write, and a GitLab runner has no mechanism that reads them.
+    #[test]
+    fn a_runner_reads_seeded_action_archives_without_writing_them() {
+        let host = host_fixture();
+        let runner = host.runner("kithara-ci-octocat").expect("runner");
+        let mounts = Container::mounts(&host, runner);
+        let archive = mounts
+            .iter()
+            .find(|mount| mount.target == consts::ACTION_ARCHIVE_MOUNT)
+            .expect("a GitHub runner mounts the seeded archives");
+        assert_eq!(archive.source, consts::ACTION_ARCHIVE_ROOT);
+        assert!(
+            archive.read_only,
+            "a job must not write the actions it runs"
+        );
+        for mount in mounts
+            .iter()
+            .filter(|mount| mount.target != consts::ACTION_ARCHIVE_MOUNT)
+        {
+            assert!(
+                !mount.read_only,
+                "{} stays the job's to write",
+                mount.target
+            );
+        }
+        assert!(
+            Container::environment(&host, runner).contains(&format!(
+                "{}={}",
+                consts::ACTION_ARCHIVE_ENV,
+                consts::ACTION_ARCHIVE_MOUNT
+            )),
+            "the runner is told where to look before it prepares a job"
+        );
+
+        let gitlab = gitlab_fixture();
+        for runner in &gitlab.runners {
+            assert!(
+                Container::mounts(&gitlab, runner)
+                    .iter()
+                    .all(|mount| mount.target != consts::ACTION_ARCHIVE_MOUNT),
+                "{} mounts archives no runner of its kind reads",
+                runner.name
+            );
+            assert!(
+                Container::environment(&gitlab, runner)
+                    .iter()
+                    .all(|entry| !entry.starts_with(&format!("{}=", consts::ACTION_ARCHIVE_ENV))),
+                "{} is told a setting its runner cannot read",
+                runner.name
             );
         }
     }
@@ -345,7 +457,7 @@ pub(crate) mod tests {
     pub(crate) fn mounted_at(host: &LinuxHost, runner: &LinuxRunner, destination: &Path) -> String {
         Container::mounts(host, runner)
             .into_iter()
-            .find(|(_, at)| Path::new(at) == destination)
+            .find(|mount| Path::new(mount.target) == destination)
             .unwrap_or_else(|| {
                 panic!(
                     "{} mounts nothing at {}",
@@ -353,7 +465,7 @@ pub(crate) mod tests {
                     destination.display()
                 )
             })
-            .0
+            .source
     }
 
     /// Every container tells one build root, so every compilation of every
@@ -410,7 +522,7 @@ pub(crate) mod tests {
             let named = std::iter::once(&layout.named.cache_root).chain(&layout.named.paths);
             for path in named.chain(layout.told.values()) {
                 assert!(
-                    mounts.iter().any(|(_, at)| path.starts_with(at)),
+                    mounts.iter().any(|mount| path.starts_with(mount.target)),
                     "{} mounts nothing holding {}",
                     runner.name,
                     path.display()
@@ -486,8 +598,8 @@ pub(crate) mod tests {
         for runner in &host.runners {
             let mounted = Container::mounts(&host, runner)
                 .into_iter()
-                .find(|(_, at)| Path::new(at) == gradle)
-                .map(|(source, _)| PathBuf::from(source));
+                .find(|mount| Path::new(mount.target) == gradle)
+                .map(|mount| PathBuf::from(mount.source));
             if matches!(runner.flavor, RunnerFlavor::Android) {
                 android += 1;
                 assert_eq!(
@@ -636,7 +748,7 @@ pub(crate) mod tests {
         let inside = |value: &str| {
             mounts
                 .iter()
-                .any(|(_, at)| Path::new(value).starts_with(at))
+                .any(|mount| Path::new(value).starts_with(mount.target))
         };
         let environment = Container::environment(&host, runner);
         let said: Vec<&str> = environment
@@ -726,7 +838,7 @@ pub(crate) mod tests {
             .into_iter()
             .zip(Container::mounts(&host, second))
             .filter(|(mine, theirs)| mine == theirs)
-            .map(|((_, destination), _)| destination);
+            .map(|(mine, _)| mine.target);
         assert!(
             shared
                 .into_iter()
