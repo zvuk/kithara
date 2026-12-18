@@ -98,12 +98,7 @@ impl Span {
                 state.held = None;
                 Outcome::captured()
             }
-            Input::InputMethod(_)
-            | Input::KeyPressed { .. }
-            | Input::KeyReleased { .. }
-            | Input::ModifiersChanged(_)
-            | Input::Pointer(_)
-            | Input::Wheel(_) => Outcome::IGNORED,
+            crate::unhandled_input!() => Outcome::IGNORED,
         }
     }
 }

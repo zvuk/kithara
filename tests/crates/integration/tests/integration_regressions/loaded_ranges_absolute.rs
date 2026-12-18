@@ -4,18 +4,17 @@ use kithara::{
     assets::{AssetStore, StorageBackend},
     download::{Downloader, DownloaderConfig, DownloaderEvent},
     file::FileConfigPatch,
-    host::HostConfig,
     net::NetOptions,
     platform::{CancelToken, sync::Arc, time, time::Duration},
     play::{ResourceConfig, ResourceSrc},
-    queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
+    queue::{QueueControl, TrackSource, Transition},
 };
 use kithara_integration_tests::{
     Content, Delivery, FixtureBehavior, TestServerHelper,
     bufpool_ext::{TestPools, pools},
     event::TestEvent,
     kithara,
-    offline::{OfflineQueue, QueueTicker, RENDER_PACE},
+    offline::{QueueTicker, open_paced_queue},
     waits::{wait_for_event, wait_for_loader_done_event},
 };
 use kithara_test_fixtures::fixtures::tone_mp3;
@@ -101,23 +100,7 @@ async fn progressive_download_fills_the_buffer_bar(tone_mp3: &'static [u8], temp
             root: temp_dir.path().into(),
         })
         .build();
-    let player = kithara::play::ResourcePrep::builder()
-        .worker(kithara::play::PlayWorker::new(
-            kithara::play::PlayWorkerConfig::builder(pools.clone()).build(),
-        ))
-        .build();
-    let queue = OfflineQueue::paced(
-        HostConfig::offline(pools).build(),
-        Queue::new(
-            QueueConfig::builder()
-                .prep(player)
-                .store(store.clone())
-                .build(),
-        ),
-        RENDER_PACE,
-    )
-    .await
-    .expect("create product offline queue");
+    let queue = open_paced_queue(pools, store.clone()).await;
     let mut file = FileConfigPatch::default();
     file.look_ahead_bytes = Some(LOOK_AHEAD_BYTES);
     let cfg = ResourceConfig::for_src(ResourceSrc::parse(url.as_str()).expect("valid fixture URL"))

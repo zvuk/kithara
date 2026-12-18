@@ -203,7 +203,10 @@ impl Loader<'_> {
                 self.walk_children(origin, module, children, depth)
             }
             ControlNode::Slot { .. } => self.walk_slot(origin, module, node, depth),
-            ControlNode::Adaptive { .. } => self.walk_adaptive(origin, module, node, depth),
+            ControlNode::Adaptive { base, steps, .. } => {
+                let branches = std::iter::once(&**base).chain(steps.iter().map(|step| &step.node));
+                self.walk_children(origin, module, branches, depth)
+            }
             ControlNode::Object { child, .. }
             | ControlNode::Optional { child, .. }
             | ControlNode::Placed { child, .. }
@@ -211,7 +214,9 @@ impl Loader<'_> {
             | ControlNode::Reveal { child, .. }
             | ControlNode::Scroll { child, .. }
             | ControlNode::Modal { content: child, .. } => self.walk(origin, module, child, depth),
-            ControlNode::Popover { .. } => self.walk_popover(origin, module, node, depth),
+            ControlNode::Popover {
+                anchor, content, ..
+            } => self.walk_children(origin, module, [&**anchor, &**content], depth),
             ControlNode::Include { source, .. } => self.walk_include(origin, source, depth),
             ControlNode::Shader { source, .. } => self.walk_shader(origin, source),
             ControlNode::DeckSummary { .. }
@@ -261,28 +266,11 @@ impl Loader<'_> {
         }
     }
 
-    fn walk_adaptive(
+    fn walk_children<'n>(
         &mut self,
         origin: &SourceUri,
         module: &str,
-        node: &ControlNode,
-        depth: usize,
-    ) -> Result<(), UiDocError> {
-        let ControlNode::Adaptive { base, steps, .. } = node else {
-            unreachable!("walk_adaptive is called only for an adaptive node")
-        };
-        self.walk(origin, module, base, depth)?;
-        for step in steps {
-            self.walk(origin, module, &step.node, depth)?;
-        }
-        Ok(())
-    }
-
-    fn walk_children(
-        &mut self,
-        origin: &SourceUri,
-        module: &str,
-        children: &[ControlNode],
+        children: impl IntoIterator<Item = &'n ControlNode>,
         depth: usize,
     ) -> Result<(), UiDocError> {
         for child in children {
@@ -299,23 +287,6 @@ impl Loader<'_> {
     ) -> Result<(), UiDocError> {
         let uri = self.load(Some(origin), source, depth + 1)?;
         self.mount(&uri)
-    }
-
-    fn walk_popover(
-        &mut self,
-        origin: &SourceUri,
-        module: &str,
-        node: &ControlNode,
-        depth: usize,
-    ) -> Result<(), UiDocError> {
-        let ControlNode::Popover {
-            anchor, content, ..
-        } = node
-        else {
-            unreachable!("walk_popover is called only for a popover")
-        };
-        self.walk(origin, module, anchor, depth)?;
-        self.walk(origin, module, content, depth)
     }
 
     fn walk_shader(&mut self, origin: &SourceUri, source: &str) -> Result<(), UiDocError> {

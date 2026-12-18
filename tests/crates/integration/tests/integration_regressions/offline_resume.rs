@@ -5,7 +5,6 @@ use kithara::{
     assets::{AssetStore, StorageBackend},
     download::{Downloader, DownloaderConfig, DownloaderEvent},
     hls::HlsConfigPatch,
-    host::HostConfig,
     net::{HttpClient, NetOptions, RetryPolicy},
     platform::{
         CancelToken,
@@ -13,14 +12,14 @@ use kithara::{
         time::{self, Duration},
     },
     play::{ResourceConfig, ResourceSrc},
-    queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
+    queue::{QueueControl, TrackSource, Transition},
 };
 use kithara_integration_tests::{
     Content, Delivery, FixtureBehavior, PrivateTestServer,
     bufpool_ext::{TestPools, pools},
     event::TestEvent,
     kithara,
-    offline::{OfflineQueue, QueueTicker, RENDER_PACE},
+    offline::{QueueTicker, open_paced_queue},
     test_server::{BehaviorHandle, NetworkMode},
     waits::{wait_for_event, wait_for_loader_done_event, wait_for_position_event},
 };
@@ -314,23 +313,7 @@ async fn resumes_after_outage(
             root: temp_dir.path().into(),
         })
         .build();
-    let player = kithara::play::ResourcePrep::builder()
-        .worker(kithara::play::PlayWorker::new(
-            kithara::play::PlayWorkerConfig::builder(pools.clone()).build(),
-        ))
-        .build();
-    let queue = OfflineQueue::paced(
-        HostConfig::offline(pools).build(),
-        Queue::new(
-            QueueConfig::builder()
-                .prep(player)
-                .store(store.clone())
-                .build(),
-        ),
-        RENDER_PACE,
-    )
-    .await
-    .expect("create product offline queue");
+    let queue = open_paced_queue(pools, store.clone()).await;
     let cfg = ResourceConfig::for_src(ResourceSrc::parse(url.as_str()).expect("valid HLS URL"))
         .downloader(downloader)
         .initial_abr_mode(AbrMode::manual(0))

@@ -38,13 +38,87 @@ use kithara_test_utils::cancel_token;
 use kithara_test_utils::{TestTempDir, pace};
 use url::Url;
 
+enum ReadProgress {
+    Tick(&'static str, Option<f64>),
+    Reset(&'static str, Option<f64>),
+}
+
+fn check_seek_sequence(
+    audio: &mut (impl AudioRead + AudioControl),
+    label: &str,
+    mut progress: impl FnMut(ReadProgress),
+) {
+    let mut buf = vec![0f32; 4096];
+
+    let mut warmup_samples = 0u64;
+    while warmup_samples < 17_640 {
+        progress(ReadProgress::Tick("warmup", None));
+        match audio.read(&mut buf) {
+            Ok(ReadOutcome::Frames { count, .. }) => {
+                warmup_samples += count.get() as u64;
+                progress(ReadProgress::Reset("warmup", None));
+            }
+            Ok(ReadOutcome::Pending { .. }) => pace(Duration::from_millis(5)),
+            Ok(ReadOutcome::Eof { .. }) => panic!("[{label}] unexpected EOF during warmup"),
+            Err(e) => panic!("decode error during warmup: {e}"),
+        }
+    }
+
+    let samples_per_seek: u64 = 48000 * 2;
+    for &target_secs in &[7.0, 13.0, 18.0, 24.0] {
+        audio
+            .seek(Duration::from_secs_f64(target_secs))
+            .expect("seek");
+
+        let mut samples = 0u64;
+        while samples < samples_per_seek {
+            progress(ReadProgress::Tick("seek", Some(target_secs)));
+            match audio.read(&mut buf) {
+                Ok(ReadOutcome::Pending { .. }) => {
+                    pace(Duration::from_millis(10));
+                }
+                Ok(ReadOutcome::Frames { count, .. }) => {
+                    samples += count.get() as u64;
+                    progress(ReadProgress::Reset("seek", Some(target_secs)));
+                }
+                Ok(ReadOutcome::Eof { .. }) => break,
+                Err(e) => panic!("decode error: {e}"),
+            }
+        }
+        assert!(
+            samples > 0,
+            "[{label}] seek to {target_secs}s must produce samples, got 0"
+        );
+    }
+
+    let mut post_seek_samples = 0u64;
+    while post_seek_samples < samples_per_seek {
+        progress(ReadProgress::Tick("post-seek", None));
+        match audio.read(&mut buf) {
+            Ok(ReadOutcome::Pending { .. }) => {
+                pace(Duration::from_millis(10));
+            }
+            Ok(ReadOutcome::Frames { count, .. }) => {
+                post_seek_samples += count.get() as u64;
+                progress(ReadProgress::Reset("post-seek", None));
+            }
+            Ok(ReadOutcome::Eof { .. }) => break,
+            Err(e) => panic!("decode error: {e}"),
+        }
+    }
+    assert!(
+        post_seek_samples > 0,
+        "[{label}] playback after seeks must continue, got 0 samples"
+    );
+}
+
 /// Stream must continue producing chunks after seek sequence.
 ///
 /// Regression for app3.log: DRM track plays to 23.97s with seeks,
 /// then stops producing chunks → `recv_outcome_blocking` hang.
 ///
 /// Parameterized: path × ABR mode to isolate DRM vs HLS vs no-ABR.
-#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
+#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 pub(crate) async fn stream_continues_after_seek(
     temp_dir: TestTempDir,
     encrypted: bool,
@@ -103,68 +177,14 @@ pub(crate) async fn stream_continues_after_seek(
     // primes through the same parking recv, so it belongs here too.
     spawn_blocking(move || {
         let _ = audio.preload();
-        let mut buf = vec![0f32; 4096];
-
-        let mut warmup_samples = 0u64;
-        while warmup_samples < 17_640 {
-            hang_tick!();
-            match audio.read(&mut buf) {
-                Ok(ReadOutcome::Frames { count, .. }) => {
-                    warmup_samples += count.get() as u64;
-                    hang_reset!();
-                }
-                Ok(ReadOutcome::Pending { .. }) => pace(Duration::from_millis(5)),
-                Ok(ReadOutcome::Eof { .. }) => panic!("[{label}] unexpected EOF during warmup"),
-                Err(e) => panic!("decode error during warmup: {e}"),
+        check_seek_sequence(&mut audio, label, |signal| match signal {
+            ReadProgress::Tick(phase, target) => {
+                hang_tick!(format!("phase={phase} target={target:?}"));
             }
-        }
-
-        let samples_per_seek: u64 = 48000 * 2;
-        for &target_secs in &[7.0, 13.0, 18.0, 24.0] {
-            audio
-                .seek(Duration::from_secs_f64(target_secs))
-                .expect("seek");
-
-            let mut samples = 0u64;
-            while samples < samples_per_seek {
-                hang_tick!();
-                match audio.read(&mut buf) {
-                    Ok(ReadOutcome::Pending { .. }) => {
-                        pace(Duration::from_millis(10));
-                    }
-                    Ok(ReadOutcome::Frames { count, .. }) => {
-                        samples += count.get() as u64;
-                        hang_reset!();
-                    }
-                    Ok(ReadOutcome::Eof { .. }) => break,
-                    Err(e) => panic!("decode error: {e}"),
-                }
+            ReadProgress::Reset(phase, target) => {
+                hang_reset!(format!("phase={phase} target={target:?}"));
             }
-            assert!(
-                samples > 0,
-                "[{label}] seek to {target_secs}s must produce samples, got 0"
-            );
-        }
-
-        let mut post_seek_samples = 0u64;
-        while post_seek_samples < samples_per_seek {
-            hang_tick!();
-            match audio.read(&mut buf) {
-                Ok(ReadOutcome::Pending { .. }) => {
-                    pace(Duration::from_millis(10));
-                }
-                Ok(ReadOutcome::Frames { count, .. }) => {
-                    post_seek_samples += count.get() as u64;
-                    hang_reset!();
-                }
-                Ok(ReadOutcome::Eof { .. }) => break,
-                Err(e) => panic!("decode error: {e}"),
-            }
-        }
-        assert!(
-            post_seek_samples > 0,
-            "[{label}] playback after seeks must continue, got 0 samples"
-        );
+        });
     })
     .await
     .expect("read phase join");
@@ -343,7 +363,7 @@ pub(crate) async fn seek_after_eof_mmap_produces_samples(
 ///
 /// Same seek pattern as HLS/DRM tests but with `Audio<Stream<File>>`.
 /// Baseline: no ABR, no segments, no variant switching.
-#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
+#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 pub(crate) async fn mp3_stream_continues_after_seek(
     temp_dir: TestTempDir,
     served_mp3: (TestServerHelper, Url),
@@ -373,68 +393,14 @@ pub(crate) async fn mp3_stream_continues_after_seek(
         .expect("create audio");
     spawn_blocking(move || {
         let _ = audio.preload();
-        let mut buf = vec![0f32; 4096];
-
-        let mut warmup_samples = 0u64;
-        while warmup_samples < 17_640 {
-            hang_tick!();
-            match audio.read(&mut buf) {
-                Ok(ReadOutcome::Frames { count, .. }) => {
-                    warmup_samples += count.get() as u64;
-                    hang_reset!();
-                }
-                Ok(ReadOutcome::Pending { .. }) => pace(Duration::from_millis(5)),
-                Ok(ReadOutcome::Eof { .. }) => panic!("[mp3] unexpected EOF during warmup"),
-                Err(e) => panic!("decode error during warmup: {e}"),
+        check_seek_sequence(&mut audio, "mp3", |signal| match signal {
+            ReadProgress::Tick(phase, target) => {
+                hang_tick!(format!("phase={phase} target={target:?}"));
             }
-        }
-
-        let samples_per_seek: u64 = 48000 * 2;
-        for &target_secs in &[7.0, 13.0, 18.0, 24.0] {
-            audio
-                .seek(Duration::from_secs_f64(target_secs))
-                .expect("seek");
-
-            let mut samples = 0u64;
-            while samples < samples_per_seek {
-                hang_tick!();
-                match audio.read(&mut buf) {
-                    Ok(ReadOutcome::Pending { .. }) => {
-                        pace(Duration::from_millis(10));
-                    }
-                    Ok(ReadOutcome::Frames { count, .. }) => {
-                        samples += count.get() as u64;
-                        hang_reset!();
-                    }
-                    Ok(ReadOutcome::Eof { .. }) => break,
-                    Err(e) => panic!("decode error: {e}"),
-                }
+            ReadProgress::Reset(phase, target) => {
+                hang_reset!(format!("phase={phase} target={target:?}"));
             }
-            assert!(
-                samples > 0,
-                "[mp3] seek to {target_secs}s must produce samples, got 0"
-            );
-        }
-
-        let mut post_seek_samples = 0u64;
-        while post_seek_samples < samples_per_seek {
-            hang_tick!();
-            match audio.read(&mut buf) {
-                Ok(ReadOutcome::Pending { .. }) => {
-                    pace(Duration::from_millis(10));
-                }
-                Ok(ReadOutcome::Frames { count, .. }) => {
-                    post_seek_samples += count.get() as u64;
-                    hang_reset!();
-                }
-                Ok(ReadOutcome::Eof { .. }) => break,
-                Err(e) => panic!("decode error: {e}"),
-            }
-        }
-        assert!(
-            post_seek_samples > 0,
-            "[mp3] playback after seeks must continue, got 0 samples"
-        );
+        });
     })
     .await
     .expect("read phase join");

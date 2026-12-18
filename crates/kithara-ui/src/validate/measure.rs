@@ -8,19 +8,10 @@ use crate::{
     size::{Dim, SizeSpec},
 };
 
-pub(super) fn check_adaptive_steps(
-    id: &NodeId,
-    steps: &[AdaptiveStep],
-    path: &NodePath,
-    origin: &SourceUri,
-) -> Result<(), UiDocError> {
-    check_thresholds(id, steps.iter().map(|step| step.from), path, origin)
-}
-
 /// Every threshold a set of steps declares, in the order the document wrote
 /// them. Taken as an iterator so a caller reads them straight off its own
 /// steps instead of copying them into a list this only walks once.
-pub(super) fn check_thresholds(
+pub(in crate::validate) fn check_thresholds(
     id: &NodeId,
     steps: impl IntoIterator<Item = f32>,
     path: &NodePath,
@@ -93,25 +84,37 @@ pub(super) fn walk_branches(
     origin: &SourceUri,
     seen: &mut BTreeSet<String>,
 ) -> Result<(), UiDocError> {
-    let taken = seen.clone();
-    walk_branch(base, &path.push("base"), origin, &taken, seen)?;
-    for (index, step) in steps.iter().enumerate() {
-        let branch = path.push(format!("steps[{index}]"));
-        walk_branch(&step.node, &branch, origin, &taken, seen)?;
-    }
-    Ok(())
+    let branches = std::iter::once((None, base)).chain(
+        steps
+            .iter()
+            .enumerate()
+            .map(|(index, step)| (Some(index), &step.node)),
+    );
+    walk_exclusive_branches(branches, seen, |(index, node), claimed| {
+        let branch = index.map_or_else(
+            || path.push("base"),
+            |index| path.push(format!("steps[{index}]")),
+        );
+        walk_module(node, &branch, origin, claimed, Sibling::Only)
+    })
 }
 
-pub(super) fn walk_branch(
-    node: &ControlNode,
-    path: &NodePath,
-    origin: &SourceUri,
-    taken: &BTreeSet<String>,
+/// Walks mutually exclusive adaptive/tab branches against a shared prior claim
+/// set, then unions what each branch claimed.
+pub(super) fn walk_exclusive_branches<B, F>(
+    branches: impl IntoIterator<Item = B>,
     seen: &mut BTreeSet<String>,
-) -> Result<(), UiDocError> {
-    let mut claimed = taken.clone();
-    walk_module(node, path, origin, &mut claimed, Sibling::Only)?;
-    seen.extend(claimed);
+    mut walk: F,
+) -> Result<(), UiDocError>
+where
+    F: FnMut(B, &mut BTreeSet<String>) -> Result<(), UiDocError>,
+{
+    let taken = seen.clone();
+    for branch in branches {
+        let mut claimed = taken.clone();
+        walk(branch, &mut claimed)?;
+        seen.extend(claimed);
+    }
     Ok(())
 }
 

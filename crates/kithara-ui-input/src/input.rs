@@ -186,3 +186,16 @@ impl Hit {
         self.area.uniform_horizontal_index(self.inside()?, count)
     }
 }
+
+macro_rules! unhandled_input {
+    () => {
+        $crate::Input::InputMethod(_)
+            | $crate::Input::KeyPressed { .. }
+            | $crate::Input::KeyReleased { .. }
+            | $crate::Input::ModifiersChanged(_)
+            | $crate::Input::Pointer(_)
+            | $crate::Input::Wheel(_)
+    };
+}
+
+pub(crate) use unhandled_input;

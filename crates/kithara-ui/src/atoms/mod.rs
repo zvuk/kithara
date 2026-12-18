@@ -21,3 +21,5 @@ pub(crate) mod toggle;
 pub(crate) mod tree;
 pub(crate) mod vu;
 pub(crate) mod wave;
+
+pub(crate) use table::visible_rows;

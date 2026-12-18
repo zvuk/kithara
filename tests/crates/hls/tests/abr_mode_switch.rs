@@ -835,31 +835,21 @@ async fn wait_v0_fully_cached(collector: &EventCollector, segment_count: usize) 
     .expect("v0 never fully prefetched");
 }
 
-/// VOD single-track: manual quality switch takes effect on future segments.
-///
-/// - V0 = 5 Mbps (segment 5 is gated before the manual command)
-/// - V1 = 1 Mbps (fast)
-/// - Start Manual(0) and prove V0 has reached the gated request
-/// - Request Manual(1), release V0 and require `VariantApplied` before EOF
-/// - Subsequent segments download as V1
-/// - Cached V0 segments play out naturally (no re-fetch at V1)
-#[kithara::test(
-    native,
-    tokio,
-    serial,
-    timeout(Long),
-    hang_timeout_secs(5),
-    tracing("kithara_abr=debug,kithara_hls=debug,kithara_audio=debug")
-)]
-#[case::platform_default(platform = all, DecoderBackend::default())]
-#[case::software(DecoderBackend::Symphonia; cfg(not(any(android, target_os = "linux"))))]
-async fn vod_manual_switch_affects_future_segments(
-    #[future(awt)] manual_thirty_gated: (CreatedHls, SegmentGateHandle),
-    #[case] backend: DecoderBackend,
+/// Shared VOD gated-manual setup: opens a Manual(0) lane against the gated
+/// thirty-segment ladder and returns every owner the caller must keep alive
+/// (server, gate, worker, bus, collector, and the loaded lane).
+async fn open_gated_manual(
+    manual_thirty_gated: (CreatedHls, SegmentGateHandle),
+    backend: DecoderBackend,
+) -> (
+    CreatedHls,
+    SegmentGateHandle,
+    PlayWorker<TestPools>,
+    EventBus,
+    EventCollector,
+    LaneAudio<Stream<Hls<TestPools>>, TestPools>,
 ) {
-    let segment_count = 30;
     let (server, gate) = manual_thirty_gated;
-
     let url = server.master_url();
     let cancel = CancelToken::never();
     let pools = pools();
@@ -902,6 +892,60 @@ async fn vod_manual_switch_affects_future_segments(
         kithara_integration_tests::mock::load_audio(&worker, (config, TrackConfig::default()))
             .await
             .expect("create audio");
+    (server, gate, worker, bus, collector, audio)
+}
+
+/// Requests Manual(1), releases the gated V0 segment, and reads until the
+/// `VariantApplied(1, ManualOverride)` transition lands or EOF is reached.
+/// Returns the lane, the read stats, and the `applied_before` snapshot so the
+/// caller asserts the transition with its own diagnostics.
+async fn switch_at_gate(
+    audio: LaneAudio<Stream<Hls<TestPools>>, TestPools>,
+    gate: &SegmentGateHandle,
+    collector: &EventCollector,
+    label: &str,
+) -> (
+    LaneAudio<Stream<Hls<TestPools>>, TestPools>,
+    PhaseReadStats,
+    usize,
+) {
+    let applied_before = collector.applied_transitions().len();
+    audio
+        .abr_handle()
+        .expect("HLS stream must expose AbrHandle")
+        .set_mode(AbrMode::manual(1))
+        .expect("Manual(1) target must be valid");
+    gate.release();
+    let (audio, transition) =
+        read_until_manual_applied(audio, collector, applied_before, 1, label, true).await;
+    (audio, transition, applied_before)
+}
+
+/// VOD single-track: manual quality switch takes effect on future segments.
+///
+/// - V0 = 5 Mbps (segment 5 is gated before the manual command)
+/// - V1 = 1 Mbps (fast)
+/// - Start Manual(0) and prove V0 has reached the gated request
+/// - Request Manual(1), release V0 and require `VariantApplied` before EOF
+/// - Subsequent segments download as V1
+/// - Cached V0 segments play out naturally (no re-fetch at V1)
+#[kithara::test(
+    native,
+    tokio,
+    serial,
+    timeout(Long),
+    hang_timeout_secs(5),
+    tracing("kithara_abr=debug,kithara_hls=debug,kithara_audio=debug")
+)]
+#[case::platform_default(platform = all, DecoderBackend::default())]
+#[case::software(DecoderBackend::Symphonia; cfg(not(any(android, target_os = "linux"))))]
+async fn vod_manual_switch_affects_future_segments(
+    #[future(awt)] manual_thirty_gated: (CreatedHls, SegmentGateHandle),
+    #[case] backend: DecoderBackend,
+) {
+    let segment_count = 30;
+    let (_server, gate, _worker, bus, collector, audio) =
+        open_gated_manual(manual_thirty_gated, backend).await;
 
     let (audio, warmup_samples) =
         read_until_samples_blocking(audio, 8_192, "manual switch warmup").await;
@@ -922,22 +966,8 @@ async fn vod_manual_switch_affects_future_segments(
             .all(|segment| { segment.variant != 0 || segment.segment_index < segment_count - 1 }),
         "V0's tail must remain unfetched before the manual command"
     );
-    let applied_before = collector.applied_transitions().len();
-    audio
-        .abr_handle()
-        .expect("HLS stream must expose AbrHandle")
-        .set_mode(AbrMode::manual(1))
-        .expect("Manual(1) target must be valid");
-    gate.release();
-    let (audio, transition) = read_until_manual_applied(
-        audio,
-        &collector,
-        applied_before,
-        1,
-        "manual switch transition",
-        true,
-    )
-    .await;
+    let (audio, transition, applied_before) =
+        switch_at_gate(audio, &gate, &collector, "manual switch transition").await;
     assert!(!transition.saw_eof, "manual switch must apply before EOF");
     assert!(
         collector.applied_transitions()[applied_before..].contains(&(1, AbrReason::ManualOverride)),
@@ -1396,51 +1426,8 @@ async fn abr_switch_must_not_redownload_covered_segments(
     #[case] backend: DecoderBackend,
 ) {
     let segment_count = 30;
-    let (server, gate) = manual_thirty_gated;
-
-    let url = server.master_url();
-    let cancel = CancelToken::never();
-    let pools = pools();
-    let worker = PlayWorker::new(
-        PlayWorkerConfig::builder(pools.clone())
-            .cancel(cancel.clone())
-            .build(),
-    );
-    let bus = EventBus::new(8192);
-    let collector = EventCollector::new(&bus);
-
-    let hls_config = HlsConfig::for_url(url)
-        .downloader(create_test_downloader())
-        .store(
-            AssetStore::builder(pools.clone())
-                .backend(StorageBackend::Memory)
-                .cache_capacity(fixture_cache_capacity(&[&server]))
-                .build(),
-        )
-        .pools(pools.clone())
-        .cancel(cancel)
-        .events(bus.clone())
-        .initial_abr_mode(AbrMode::manual(0))
-        .look_ahead_bytes(D.segment_size as u64 * (MANUAL_GATE_SEGMENT as u64 + 1))
-        .build();
-
-    let wav_info = MediaInfo::builder()
-        .maybe_codec(Some(AudioCodec::Pcm))
-        .maybe_container(Some(ContainerFormat::Wav))
-        .build();
-    let config = AudioConfig::<Hls<TestPools>>::for_stream(hls_config)
-        .events(bus.clone())
-        .media_info(wav_info)
-        .decoder(
-            kithara::audio::AudioDecoderConfig::builder()
-                .backend(backend)
-                .build(),
-        )
-        .build();
-    let audio =
-        kithara_integration_tests::mock::load_audio(&worker, (config, TrackConfig::default()))
-            .await
-            .expect("create audio");
+    let (_server, gate, _worker, bus, collector, audio) =
+        open_gated_manual(manual_thirty_gated, backend).await;
 
     let warmup_budget = D.segment_size as u64 / 2 * (MANUAL_GATE_SEGMENT as u64 - 1);
     let (audio, warmup_samples) =
@@ -1452,22 +1439,8 @@ async fn abr_switch_must_not_redownload_covered_segments(
     .await
     .expect("V0 must reach the gated segment before the command");
     assert_eq!(collector.switch_count(), 0, "V0 must remain pinned");
-    let applied_before = collector.applied_transitions().len();
-    audio
-        .abr_handle()
-        .expect("HLS stream must expose AbrHandle")
-        .set_mode(AbrMode::manual(1))
-        .expect("Manual(1) target must be valid");
-    gate.release();
-    let (audio, transition) = read_until_manual_applied(
-        audio,
-        &collector,
-        applied_before,
-        1,
-        "covered-prefix switch",
-        true,
-    )
-    .await;
+    let (audio, transition, applied_before) =
+        switch_at_gate(audio, &gate, &collector, "covered-prefix switch").await;
     assert!(!transition.saw_eof, "switch must apply before EOF");
     assert!(
         collector.applied_transitions()[applied_before..].contains(&(1, AbrReason::ManualOverride)),

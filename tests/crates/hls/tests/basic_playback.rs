@@ -5,7 +5,6 @@ use std::{error::Error, io::Read};
 #[cfg(not(target_arch = "wasm32"))]
 use kithara::platform::tokio::task::spawn_blocking;
 use kithara::{
-    assets::{AssetStore, StorageBackend},
     events::EventBus,
     hls::{Hls, HlsConfig},
     platform::{
@@ -55,11 +54,7 @@ async fn test_basic_hls_playback(
 
     info!("Opening HLS source...");
     let pools = pools();
-    let store = AssetStore::builder(pools.clone())
-        .backend(StorageBackend::Disk {
-            root: temp_dir.path().to_path_buf(),
-        })
-        .build();
+    let store = crate::stores::disk_store(pools.clone(), temp_dir.path());
     let config = HlsConfig::for_url(test_stream_url.clone())
         .downloader(create_test_downloader())
         .store(store)
@@ -149,11 +144,7 @@ async fn test_hls_invalid_url_handling(
 
     if let Ok(url) = url_result {
         let pools = pools();
-        let store = AssetStore::builder(pools.clone())
-            .backend(StorageBackend::Disk {
-                root: temp_dir.path().to_path_buf(),
-            })
-            .build();
+        let store = crate::stores::disk_store(pools.clone(), temp_dir.path());
         let config = HlsConfig::for_url(url)
             .downloader(create_test_downloader())
             .store(store)

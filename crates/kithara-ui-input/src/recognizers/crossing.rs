@@ -10,12 +10,7 @@ impl Crossing {
         let over = match input {
             Input::Pointer(pointer) if pointer.phase == PointerPhase::Move => hit.over(),
             Input::Pointer(pointer) if pointer.phase == PointerPhase::Leave => false,
-            Input::InputMethod(_)
-            | Input::KeyPressed { .. }
-            | Input::KeyReleased { .. }
-            | Input::ModifiersChanged(_)
-            | Input::Pointer(_)
-            | Input::Wheel(_) => return Outcome::IGNORED,
+            crate::unhandled_input!() => return Outcome::IGNORED,
         };
         if self.over == over {
             return Outcome::IGNORED;

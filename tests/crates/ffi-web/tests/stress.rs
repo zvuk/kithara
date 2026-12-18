@@ -8,7 +8,7 @@ use kithara::{
         Audio, AudioConfig, AudioControl, AudioEvent, AudioRead, AudioSession, AudioSource,
         ChunkOutcome, DecoderEvent, ReadOutcome, SeekLifecycleStage, SourceEnd,
     },
-    events::EventBus,
+    events::{EventBus, EventReceiver},
     hls::{Hls, HlsConfig},
     platform::time::{Duration, Instant},
     play::{PlayWorker, PlayWorkerConfig, TrackConfig},
@@ -116,6 +116,50 @@ async fn create_pipeline_with_url(url: Url) -> LaneAudio<Stream<Hls<TestPools>>,
         .preload()
         .expect("start preloading the stress fixture");
     audio
+}
+
+async fn create_warm_lane(
+    url: Url,
+) -> (LaneAudio<Stream<Hls<TestPools>>, TestPools>, Vec<f32>, f64) {
+    let mut audio = create_pipeline_with_url(url).await;
+    let mut buf = vec![0.0f32; 4096];
+    let warmup = warm_up(&mut audio, &mut buf).await;
+    assert!(warmup > 0, "warmup must produce data");
+    let duration_secs = audio
+        .duration()
+        .unwrap_or(Duration::from_secs(60))
+        .as_secs_f64();
+    info!(warmup, duration_secs, "Warmup complete");
+    (audio, buf, duration_secs)
+}
+
+fn log_seek_stall(
+    label: &str,
+    iteration: usize,
+    requested_secs: f64,
+    outcome: Option<&ReadOutcome>,
+    audio: &LaneAudio<Stream<Hls<TestPools>>, TestPools>,
+    seek_events: &mut EventReceiver<AudioEvent>,
+    decoder_events: &mut EventReceiver<DecoderEvent>,
+) {
+    const STALL_EVENT_TAIL: usize = 16;
+
+    let stages: Vec<_> = std::iter::from_fn(|| seek_events.try_recv().ok())
+        .take(STALL_EVENT_TAIL)
+        .collect();
+    let decoders: Vec<_> = std::iter::from_fn(|| decoder_events.try_recv().ok())
+        .take(STALL_EVENT_TAIL)
+        .collect();
+    wasm_bindgen_test::console_log!(
+        "{label} stalled iteration={} requested={} outcome={:?} segment={:?} committed={:?} stages={:?} decoders={:?}",
+        iteration,
+        requested_secs,
+        outcome,
+        audio.segment(),
+        audio.committed_segment(),
+        stages,
+        decoders,
+    );
 }
 
 #[kithara_test_utils::kithara::hang_watchdog]
@@ -701,23 +745,15 @@ async fn stress_rapid_seeks_must_not_stall(#[future(awt)] stress_source: (TestSe
     info!("Starting stress_rapid_seeks_must_not_stall");
     wasm_bindgen_test::console_log!("rapid seek body starts at {} ms", Date::now());
 
-    let mut audio = create_pipeline_with_url(url).await;
+    let (mut audio, mut buf, duration_secs) = create_warm_lane(url).await;
     let spec = audio.spec();
     info!(
         channels = spec.channels(),
         sample_rate = spec.sample_rate,
         "Pipeline created"
     );
-
-    let mut buf = vec![0.0f32; 4096];
-
-    let warmup_samples = warm_up(&mut audio, &mut buf).await;
-    assert!(warmup_samples > 0, "warmup must produce data");
-    info!(warmup_samples, "Warmup complete");
     wasm_bindgen_test::console_log!("rapid seek warmup done at {} ms", Date::now());
 
-    let duration = audio.duration().unwrap_or(Duration::from_secs(60));
-    let duration_secs = duration.as_secs_f64();
     let max_seek = duration_secs - 0.5;
     info!(duration_secs, max_seek, "Duration known");
 
@@ -762,21 +798,14 @@ async fn stress_rapid_seeks_must_not_stall(#[future(awt)] stress_source: (TestSe
         if n == 0 && read.is_some() {
             dead_seeks += 1;
             if dead_seeks <= 5 {
-                let stages: Vec<_> = std::iter::from_fn(|| seek_events.try_recv().ok())
-                    .take(16)
-                    .collect();
-                let decoders: Vec<_> = std::iter::from_fn(|| decoder_events.try_recv().ok())
-                    .take(16)
-                    .collect();
-                wasm_bindgen_test::console_log!(
-                    "rapid seek stalled iteration={} requested={} outcome={:?} segment={:?} committed={:?} stages={:?} decoders={:?}",
+                log_seek_stall(
+                    "rapid seek",
                     i,
                     pos_secs,
-                    outcome,
-                    audio.segment(),
-                    audio.committed_segment(),
-                    stages,
-                    decoders,
+                    outcome.as_ref(),
+                    &audio,
+                    &mut seek_events,
+                    &mut decoder_events,
                 );
                 warn!(iteration = i, pos_secs, "STALL: read returned 0 after seek");
             }
@@ -877,16 +906,8 @@ async fn stress_seek_to_zero_after_pressure(#[future(awt)] stress_source: (TestS
     info!("Starting stress_seek_to_zero_after_pressure");
     wasm_bindgen_test::console_log!("seek-zero body starts at {} ms", Date::now());
 
-    let mut audio = create_pipeline_with_url(url).await;
-    let mut buf = vec![0.0f32; 4096];
-
-    let warmup = warm_up(&mut audio, &mut buf).await;
-    assert!(warmup > 0, "warmup must produce data");
-
-    let duration = audio.duration().unwrap_or(Duration::from_secs(60));
-    let duration_secs = duration.as_secs_f64();
+    let (mut audio, mut buf, duration_secs) = create_warm_lane(url).await;
     let max_seek = duration_secs - 0.5;
-    info!(warmup, duration_secs, "Warmup done");
 
     let mut rng = Xorshift64::new(0xabcd_ef01_2345_6789);
     let mut seek_events = audio.events::<AudioEvent>();
@@ -901,21 +922,14 @@ async fn stress_seek_to_zero_after_pressure(#[future(awt)] stress_source: (TestS
             _ => 0,
         });
         if count == 0 && i < 5 {
-            let stages: Vec<_> = std::iter::from_fn(|| seek_events.try_recv().ok())
-                .take(16)
-                .collect();
-            let decoders: Vec<_> = std::iter::from_fn(|| decoder_events.try_recv().ok())
-                .take(16)
-                .collect();
-            wasm_bindgen_test::console_log!(
-                "seek-zero pressure stalled iteration={} requested={} outcome={:?} segment={:?} committed={:?} stages={:?} decoders={:?}",
+            log_seek_stall(
+                "seek-zero pressure",
                 i,
                 pos,
-                outcome,
-                audio.segment(),
-                audio.committed_segment(),
-                stages,
-                decoders,
+                outcome.as_ref(),
+                &audio,
+                &mut seek_events,
+                &mut decoder_events,
             );
         }
         if count > 0 {
@@ -1058,17 +1072,10 @@ async fn stress_seek_near_start_after_mid_playback_must_land_inside_first_segmen
     let (_helper, url) = stress_source;
     info!("Starting stress_seek_near_start_after_mid_playback_must_land_inside_first_segment");
 
-    let mut audio = create_pipeline_with_url(url).await;
+    let (mut audio, mut buf, duration_secs) = create_warm_lane(url).await;
     let spec = audio.spec();
     let channels = spec.channels() as usize;
     let sample_rate = spec.sample_rate.get() as usize;
-    let mut buf = vec![0.0f32; 4096];
-
-    let warmup = warm_up(&mut audio, &mut buf).await;
-    assert!(warmup > 0, "warmup must read some data");
-
-    let duration = audio.duration().unwrap_or(Duration::from_secs(60));
-    let duration_secs = duration.as_secs_f64();
 
     let middle_secs = (duration_secs * 0.5).clamp(3.0, (duration_secs - 1.0).max(3.0));
     audio

@@ -2,7 +2,10 @@ use std::collections::BTreeSet;
 
 use super::{
     binding::{BindingSide, check_binding, consts::BLOCK_HIDDEN},
-    measure::{Sibling, check_block_position, check_measured_box, check_reveal, check_thresholds},
+    measure::{
+        Sibling, check_block_position, check_measured_box, check_reveal, check_thresholds,
+        walk_exclusive_branches,
+    },
     module::{claim, record_block},
     path::{NodePath, check_id, check_state_id},
 };
@@ -113,25 +116,25 @@ fn walk_adaptive(
     };
     let here = path.push(format!("Adaptive({id})"));
     check_id(&id.0, origin)?;
-    check_layout_steps(id, steps, &here, origin)?;
-    let taken = seen.clone();
-    for (index, branch) in std::iter::once((0, base.as_ref())).chain(
+    check_thresholds(id, steps.iter().map(|step| step.from), &here, origin)?;
+    let branches = std::iter::once(("[0]".to_owned(), base.as_ref())).chain(
         steps
             .iter()
             .enumerate()
-            .map(|(index, step)| (index + 1, &step.node)),
-    ) {
-        let mut claimed = taken.clone();
-        walk_layout(
-            branch,
-            &here.push(format!("[{index}]")),
-            origin,
-            &mut claimed,
-            Sibling::Only,
-        )?;
-        seen.extend(claimed);
-    }
-    Ok(())
+            .map(|(index, step)| (format!("[{}]", index + 1), &step.node)),
+    );
+    walk_exclusive_layout(&here, branches, origin, seen)
+}
+
+fn walk_exclusive_layout<'a>(
+    here: &NodePath,
+    branches: impl IntoIterator<Item = (String, &'a LayoutNode)>,
+    origin: &SourceUri,
+    seen: &mut BTreeSet<String>,
+) -> Result<(), UiDocError> {
+    walk_exclusive_branches(branches, seen, |(label, branch), claimed| {
+        walk_layout(branch, &here.push(label), origin, claimed, Sibling::Only)
+    })
 }
 
 /// Two pages never stand at once, so each claims its instances against what stood before the tabs
@@ -160,19 +163,12 @@ fn walk_tabs(
             path: here.render(),
         });
     }
-    let taken = seen.clone();
-    for (page, node) in pages {
-        let mut claimed = taken.clone();
-        walk_layout(
-            node,
-            &here.push(format!("[{page}]")),
-            origin,
-            &mut claimed,
-            Sibling::Only,
-        )?;
-        seen.extend(claimed);
-    }
-    Ok(())
+    walk_exclusive_layout(
+        &here,
+        pages.iter().map(|(page, node)| (format!("[{page}]"), node)),
+        origin,
+        seen,
+    )
 }
 
 pub(crate) fn check_layout_measure(
@@ -183,15 +179,6 @@ pub(crate) fn check_layout_measure(
 ) -> Result<(), UiDocError> {
     let path = NodePath::default().push(format!("Adaptive({id})"));
     check_measured_box(measure, Some(size), &path, origin)
-}
-
-pub(super) fn check_layout_steps(
-    id: &NodeId,
-    steps: &[crate::layout::AdaptiveStep],
-    path: &NodePath,
-    origin: &SourceUri,
-) -> Result<(), UiDocError> {
-    check_thresholds(id, steps.iter().map(|step| step.from), path, origin)
 }
 
 pub(crate) fn check_layout_block(

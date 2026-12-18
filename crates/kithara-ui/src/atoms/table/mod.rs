@@ -12,7 +12,7 @@ pub(crate) use column::{
 pub(crate) use divider::{empty_bounds, table_divider_hit, table_dividers};
 pub(crate) use layout::{
     TableMetrics, column_cells, table_body, table_content_height, table_content_width,
-    table_overflows, table_row_pitch, table_vertical_scrollbar_rect,
+    table_overflows, table_row_pitch, table_vertical_scrollbar_rect, visible_rows,
 };
 pub(crate) use model::{BadgeLetter, Table, TableCell, TableRow};
 pub(crate) use row::{TableRowData, table_row_at, table_row_rect, table_visible_row_rect};

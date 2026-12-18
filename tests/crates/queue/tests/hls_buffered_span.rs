@@ -5,20 +5,19 @@ use kithara::{
     assets::{AssetStore, StorageBackend},
     download::{Downloader, DownloaderConfig},
     hls::{HlsConfigPatch, HlsEvent},
-    host::HostConfig,
     net::NetOptions,
     platform::{
         CancelToken,
         time::{self, Duration},
     },
     play::{ResourceConfig, ResourceSrc},
-    queue::{PlaybackView, Queue, QueueConfig, QueueControl, TrackSource, Transition},
+    queue::{PlaybackView, QueueControl, TrackSource, Transition},
 };
 use kithara_integration_tests::{
     HlsFixtureBuilder, TestServerHelper,
     event::TestEvent,
     kithara,
-    offline::{OfflineQueue, QueueTicker, RENDER_PACE},
+    offline::{QueueTicker, open_paced_queue},
     waits::{wait_for_event, wait_for_loader_done_event, wait_for_position_near_event},
 };
 use kithara_test_utils::{TestTempDir, temp_dir};
@@ -90,23 +89,7 @@ async fn hls_download_fills_the_buffer_bar_and_survives_backward_seek(temp_dir: 
             root: temp_dir.path().into(),
         })
         .build();
-    let player = kithara::play::ResourcePrep::builder()
-        .worker(kithara::play::PlayWorker::new(
-            kithara::play::PlayWorkerConfig::builder(pools.clone()).build(),
-        ))
-        .build();
-    let queue = OfflineQueue::paced(
-        HostConfig::offline(pools).build(),
-        Queue::new(
-            QueueConfig::builder()
-                .prep(player)
-                .store(store.clone())
-                .build(),
-        ),
-        RENDER_PACE,
-    )
-    .await
-    .expect("create product offline queue");
+    let queue = open_paced_queue(pools, store.clone()).await;
 
     let mut hls = HlsConfigPatch::default();
     hls.look_ahead_bytes = Some(LOOK_AHEAD_BYTES);

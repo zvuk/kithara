@@ -1,9 +1,7 @@
-use std::ops::Range;
-
 use num_traits::ToPrimitive;
 
 use crate::{
-    atoms::icon::mark::Marked,
+    atoms::{icon::mark::Marked, visible_rows},
     draw::{DrawListBuilder, Pt, Rect, Rgba, TRANSPARENT, Transform},
     module::IconName,
     render::{Skin, TreeRow},
@@ -285,26 +283,6 @@ impl Row {
             );
         }
     }
-}
-
-fn visible_rows(
-    row_count: usize,
-    row_height: f32,
-    viewport_height: f32,
-    offset: f32,
-) -> Range<usize> {
-    if row_height <= 0.0 || viewport_height <= 0.0 {
-        return 0..0;
-    }
-    let start = (offset.max(0.0) / row_height)
-        .floor()
-        .to_usize()
-        .map_or(row_count, |index| index.min(row_count));
-    let end = ((offset.max(0.0) + viewport_height) / row_height)
-        .ceil()
-        .to_usize()
-        .map_or(row_count, |index| index.min(row_count));
-    start..end.max(start)
 }
 
 fn paint_scrollbar(

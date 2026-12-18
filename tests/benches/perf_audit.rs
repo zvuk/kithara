@@ -1,6 +1,5 @@
 use std::{
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     num::{NonZeroU32, NonZeroU64, NonZeroUsize},
     path::Path,
 };
@@ -78,6 +77,48 @@ fn make_runtime() -> Runtime {
         .unwrap_or_else(|e| panic!("failed to build tokio runtime: {e}"))
 }
 
+fn configure_flat(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    sample_size: usize,
+    measure_secs: u64,
+) {
+    group.sampling_mode(SamplingMode::Flat);
+    group.sample_size(sample_size);
+    group.warm_up_time(Duration::from_secs(1));
+    group.measurement_time(Duration::from_secs(measure_secs));
+}
+
+fn configure_timed(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    sample_size: usize,
+    measure_secs: u64,
+) {
+    group.sample_size(sample_size);
+    group.measurement_time(Duration::from_secs(measure_secs));
+}
+
+fn audit_mp3(name: &str) -> (TempDir, std::path::PathBuf) {
+    let temp_dir = TempDir::new().unwrap_or_else(|e| panic!("tempdir failed: {e}"));
+    let file_path = temp_dir.path().join(name);
+    fs::write(&file_path, test_mp3_bytes())
+        .unwrap_or_else(|e| panic!("failed to write bench mp3: {e}"));
+    (temp_dir, file_path)
+}
+
+fn stereo_rate() -> AudioSpec {
+    AudioSpec::stereo(
+        NonZeroU32::new(consts::SAMPLE_RATE).unwrap_or_else(|| panic!("bench sample rate")),
+    )
+}
+
+fn held_warp(speed: f32, backend: StretchKind) -> WarpConfig {
+    WarpConfig::builder()
+        .speed(speed)
+        .backend(backend)
+        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+        .build()
+}
+
 fn make_pcm(frames: usize) -> Vec<f32> {
     let mut state = 0x5eed_1234_u32;
     let mut pcm = Vec::with_capacity(frames * consts::CHANNELS);
@@ -111,16 +152,13 @@ fn frame_throughput(frames: usize) -> Throughput {
 }
 
 fn make_chunk(pools: &Pools, pcm: &[f32]) -> AudioChunk {
-    let spec = AudioSpec::stereo(
-        NonZeroU32::new(consts::SAMPLE_RATE).unwrap_or_else(|| panic!("bench sample rate")),
-    );
     let mut samples = pools
         .get_with_len::<f32>(pcm.len())
         .unwrap_or_else(|error| panic!("bench PCM allocation failed: {error}"));
     samples.clone_from_slice(pcm);
     AudioChunk::new(
         AudioChunkInfo {
-            spec,
+            spec: stereo_rate(),
             frames: u32::try_from(pcm.len() / consts::CHANNELS)
                 .unwrap_or_else(|_| panic!("bench frame count")),
             ..AudioChunkInfo::default()
@@ -173,16 +211,10 @@ fn prime_engine(engine: &mut dyn ElasticEngine, fixture: &mut PrimeFixture) {
 
 fn bench_gapless_trim(c: &mut Criterion) {
     let rt = make_runtime();
-    let temp_dir = TempDir::new().unwrap_or_else(|e| panic!("tempdir failed: {e}"));
-    let file_path = temp_dir.path().join("audit-gapless.mp3");
-    fs::write(&file_path, test_mp3_bytes())
-        .unwrap_or_else(|e| panic!("failed to write bench mp3: {e}"));
+    let (_temp_dir, file_path) = audit_mp3("audit-gapless.mp3");
 
     let mut group = c.benchmark_group("audit_gapless_trim");
-    group.sampling_mode(SamplingMode::Flat);
-    group.sample_size(20);
-    group.warm_up_time(Duration::from_secs(1));
-    group.measurement_time(Duration::from_secs(4));
+    configure_flat(&mut group, 20, 4);
 
     group.bench_function("decode_mp3_to_eof", |b| {
         b.iter(|| decode_mp3_to_eof(&rt, &file_path));
@@ -255,10 +287,7 @@ fn assert_complete_analysis(worker: &AnalysisWorker, progress: &AnalysisProgress
 
 fn bench_analysis_worker(c: &mut Criterion) {
     let rt = make_runtime();
-    let temp_dir = TempDir::new().unwrap_or_else(|e| panic!("tempdir failed: {e}"));
-    let file_path = temp_dir.path().join("audit-analysis.mp3");
-    fs::write(&file_path, test_mp3_bytes())
-        .unwrap_or_else(|e| panic!("failed to write bench mp3: {e}"));
+    let (_temp_dir, file_path) = audit_mp3("audit-analysis.mp3");
     let pools = pools();
     let store = AssetStore::builder(pools.clone())
         .backend(StorageBackend::Memory)
@@ -286,10 +315,7 @@ fn bench_analysis_worker(c: &mut Criterion) {
 
     {
         let mut group = c.benchmark_group("audit_analysis_worker");
-        group.sampling_mode(SamplingMode::Flat);
-        group.sample_size(20);
-        group.warm_up_time(Duration::from_secs(1));
-        group.measurement_time(Duration::from_secs(4));
+        configure_flat(&mut group, 20, 4);
         group.throughput(Throughput::Elements(source_frames));
 
         group.bench_function("decode_waveform_and_beat_to_settled", |b| {
@@ -316,10 +342,7 @@ fn bench_analysis_worker(c: &mut Criterion) {
     let file_spec = AnalysisFileSpec::for_analysis(warm.analysis(), chunk_frames)
         .unwrap_or_else(|error| panic!("analysis checkpoint spec failed: {error}"));
     let mut checkpoint = c.benchmark_group("audit_analysis_checkpoint");
-    checkpoint.sampling_mode(SamplingMode::Flat);
-    checkpoint.sample_size(50);
-    checkpoint.warm_up_time(Duration::from_secs(1));
-    checkpoint.measurement_time(Duration::from_secs(4));
+    configure_flat(&mut checkpoint, 50, 4);
     checkpoint.throughput(Throughput::Elements(source_frames));
     checkpoint.bench_function("serialize_full_update", |b| {
         b.iter_with_large_drop(|| {
@@ -338,10 +361,7 @@ fn bench_analysis_worker(c: &mut Criterion) {
 fn bench_stretch_prepare(c: &mut Criterion) {
     let pools = pools();
     let mut group = c.benchmark_group("audit_stretch_prepare");
-    group.sampling_mode(SamplingMode::Flat);
-    group.sample_size(20);
-    group.warm_up_time(Duration::from_secs(1));
-    group.measurement_time(Duration::from_secs(4));
+    configure_flat(&mut group, 20, 4);
 
     for &backend in StretchKind::all() {
         group.bench_with_input(
@@ -378,10 +398,7 @@ fn bench_stretch_backends(c: &mut Criterion) {
     let control_source = make_pcm(consts::CONTROL_SOURCE_FRAMES);
 
     let mut group = c.benchmark_group("audit_stretch");
-    group.sampling_mode(SamplingMode::Flat);
-    group.sample_size(20);
-    group.warm_up_time(Duration::from_secs(1));
-    group.measurement_time(Duration::from_secs(4));
+    configure_flat(&mut group, 20, 4);
 
     for &backend in StretchKind::all() {
         let mut prime_target = stretch_engine(backend, &pools);
@@ -522,21 +539,14 @@ fn render_windows(
 fn bench_stretch_process(c: &mut Criterion) {
     let pcm = make_pcm(consts::STRETCH_FRAMES);
     let pools = pools();
-    let spec = AudioSpec::stereo(
-        NonZeroU32::new(consts::SAMPLE_RATE).unwrap_or_else(|| panic!("bench sample rate")),
-    );
+    let spec = stereo_rate();
 
     let mut group = c.benchmark_group("audit_stretch_process");
-    group.sample_size(20);
-    group.measurement_time(Duration::from_secs(4));
+    configure_timed(&mut group, 20, 4);
     group.throughput(frame_throughput(consts::STRETCH_FRAMES));
 
     for &backend in StretchKind::all() {
-        let config = WarpConfig::builder()
-            .speed(0.8)
-            .backend(backend)
-            .controls(WarpControls::builder().pitch(Pitch::HELD).build())
-            .build();
+        let config = held_warp(0.8, backend);
         let backend_label = backend.to_string().to_ascii_lowercase();
         group.bench_function(
             BenchmarkId::new("process", format!("{backend_label}_ratio_1_25")),
@@ -683,10 +693,7 @@ fn bench_quality_switch(c: &mut Criterion) {
         (helper, server)
     });
     let mut group = c.benchmark_group("audit_quality_switch");
-    group.sampling_mode(SamplingMode::Flat);
-    group.sample_size(20);
-    group.warm_up_time(Duration::from_secs(1));
-    group.measurement_time(Duration::from_secs(4));
+    configure_flat(&mut group, 20, 4);
     group.bench_function("manual_hls_join", |b| {
         b.iter(|| std::hint::black_box(rt.block_on(quality_switch(&helper, &server))));
     });
@@ -698,22 +705,12 @@ fn bench_warp_transition(c: &mut Criterion) {
     let pcm = make_pcm(65_536);
     let spec = make_chunk(&pools, &pcm[..2]).spec();
     let mut group = c.benchmark_group("audit_warp_transition");
-    group.sampling_mode(SamplingMode::Flat);
-    group.sample_size(20);
-    group.warm_up_time(Duration::from_secs(1));
-    group.measurement_time(Duration::from_secs(4));
+    configure_flat(&mut group, 20, 4);
     group.bench_function("mapped_and_replacement", |b| {
         b.iter_batched(
             || {
-                Warp::new(
-                    (),
-                    &WarpConfig::builder()
-                        .speed(0.5)
-                        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
-                        .backend(StretchKind::Signalsmith)
-                        .build(),
-                )
-                .renderer(spec, pools.clone())
+                Warp::new((), &held_warp(0.5, StretchKind::Signalsmith))
+                    .renderer(spec, pools.clone())
             },
             |mut renderer| {
                 let mut source = 0;
@@ -753,15 +750,8 @@ fn bench_warp_transition(c: &mut Criterion) {
                     std::hint::black_box(output);
                 }
                 drop(renderer);
-                let mut replacement = Warp::new(
-                    (),
-                    &WarpConfig::builder()
-                        .speed(0.5)
-                        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
-                        .backend(StretchKind::Signalsmith)
-                        .build(),
-                )
-                .renderer(spec, pools.clone());
+                let mut replacement = Warp::new((), &held_warp(0.5, StretchKind::Signalsmith))
+                    .renderer(spec, pools.clone());
                 let resumed = render_windows(&mut replacement, &pools, spec, &pcm[..16_384]);
                 replacement.prepare(spec);
                 replacement.apply(WarpControlsChange::Pitch(Pitch::default()));
@@ -804,9 +794,8 @@ fn bench_warp_transition(c: &mut Criterion) {
 
 fn bench_limiter_detector(c: &mut Criterion) {
     let mut group = c.benchmark_group("limiter_detector");
-    group.sample_size(20);
+    configure_timed(&mut group, 20, 3);
     group.warm_up_time(Duration::from_secs(1));
-    group.measurement_time(Duration::from_secs(3));
     let pools = pools();
     for (frames, tail) in [
         (1, 0),
@@ -898,7 +887,7 @@ fn sampler_fixture(
     terminal: bool,
 ) -> (WarpRenderer<TestPools>, Option<AudioChunk>) {
     let pools = pools();
-    let spec = AudioSpec::stereo(NonZeroU32::new(consts::SAMPLE_RATE).expect("sample rate"));
+    let spec = stereo_rate();
     let config = WarpConfig::builder()
         .backend(StretchKind::Signalsmith)
         .speed(speed)
@@ -944,8 +933,7 @@ fn sampler_fixture(
 fn bench_source_window(c: &mut Criterion) {
     let pcm = make_pcm(consts::STRETCH_FRAMES);
     let mut group = c.benchmark_group("audit_source_window");
-    group.sample_size(20);
-    group.measurement_time(Duration::from_secs(4));
+    configure_timed(&mut group, 20, 4);
     for (label, speed) in [("fractional", 0.75), ("downsampled", 1.5)] {
         for (shape, frames, terminal) in [
             ("short", 7, false),

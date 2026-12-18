@@ -32,7 +32,7 @@ pub use app::{
     prod_document,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use disk_queue::{DiskQueue, RenderPacing};
+pub use disk_queue::{DiskQueue, RenderPacing, open_paced_queue};
 #[cfg(not(target_arch = "wasm32"))]
 pub use host::OfflineHostRender;
 pub use host::{

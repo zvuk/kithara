@@ -78,19 +78,9 @@ where
             size,
             base,
             steps,
-        } => {
-            let mut branches: Vec<H::Output> = Vec::with_capacity(steps.len() + 1);
-            branches.push(compiled(base, ctx, host));
-            branches.extend(steps.iter().map(|(_, node)| compiled(node, ctx, host)));
-            host.measured(
-                Measured {
-                    axis: *axis,
-                    steps: steps.iter().map(|(from, _)| *from).collect(),
-                    size: *size,
-                },
-                branches,
-            )
-        }
+        } => mount_measured_branches(host, *axis, *size, &**base, steps, |_, child, host| {
+            compiled(child, ctx, host)
+        }),
         CompiledNode::Split {
             axis,
             measure,
@@ -162,11 +152,7 @@ where
                     ctx,
                     host,
                 );
-                if content_hosted {
-                    host.hosted(root, child)
-                } else {
-                    child
-                }
+                hosted_content(host, root, child, content_hosted)
             });
             host.module(
                 Module {
@@ -214,7 +200,7 @@ struct PopoverNode<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct RowNode<'a> {
+struct FlowNode<'a> {
     active: Option<&'a Binding>,
     active_background: Option<&'a ColorSpec>,
     active_frame_color: Option<ColorRole>,
@@ -232,7 +218,12 @@ struct RowNode<'a> {
     align: TextAlign,
 }
 
-fn row_group<'a>(node: RowNode<'a>, round: FrameCorners, ctx: Ctx<'_, '_>) -> Group<'a> {
+fn flow_group<'a>(
+    axis: Axis,
+    node: FlowNode<'a>,
+    round: FrameCorners,
+    ctx: Ctx<'_, '_>,
+) -> Group<'a> {
     let padding = node.pad.unwrap_or(ctx.skin.layout.grid_pad);
     let frame_color = node.frame_color.unwrap_or(ctx.skin.divider.color);
     let lit = node.active.map(|flag| Lit {
@@ -242,21 +233,32 @@ fn row_group<'a>(node: RowNode<'a>, round: FrameCorners, ctx: Ctx<'_, '_>) -> Gr
         frame_color: node.active_frame_color.unwrap_or(frame_color),
     });
     Group {
-        round,
-        lit,
+        axis,
         frame_color,
+        round,
         background: node.background,
-        axis: Axis::Horizontal,
+        background_alpha: node.background_alpha,
+        frame: node.frame,
+        lit,
         measure: node.measure,
+        size: node.size,
+        surface: node.surface,
         alignment: node.align,
+        frame_width: ctx.skin.divider.width,
         gap: node.gap.unwrap_or(ctx.skin.layout.grid_gap),
         padding_x: node.pad_x.unwrap_or(padding),
         padding_y: node.pad_y.unwrap_or(padding),
-        frame: node.frame,
-        background_alpha: node.background_alpha,
-        frame_width: ctx.skin.divider.width,
-        surface: node.surface,
-        size: node.size,
+    }
+}
+
+fn hosted_content<H>(host: &mut H, node: &ExpandedNode, child: H::Output, hosted: bool) -> H::Output
+where
+    H: Host,
+{
+    if hosted {
+        host.hosted(node, child)
+    } else {
+        child
     }
 }
 
@@ -285,18 +287,17 @@ where
             ctx,
             host,
         );
-        return host.hosted(node, child);
+        return hosted_content(host, node, child, true);
     }
     mounted(node, address, branch, ctx, host)
 }
 
-/// An adaptive block: the branches it chooses between and the box it keeps.
+/// An adaptive block and the branches it chooses between.
 struct Adaptive<'a> {
     base: &'a ExpandedNode,
     node: &'a ExpandedNode,
     measure: &'a MeasureSpec,
     steps: &'a [(f32, ExpandedNode)],
-    size: Option<SizeSpec>,
 }
 
 /// How an adaptive block becomes host output.
@@ -316,28 +317,16 @@ where
     let &Adaptive {
         node,
         measure,
-        size,
         base,
         steps,
     } = adaptive;
     let snapshot: &dyn Snapshot = &ctx;
     match measure.axis() {
         Some(axis) => {
-            let mut branches: Vec<H::Output> = Vec::with_capacity(steps.len() + 1);
-            branches.push(expanded(base, &address.child(0), branch, ctx, host));
-            branches.extend(steps.iter().enumerate().map(|(index, (_, node))| {
-                expanded(node, &address.child(index + 1), branch, ctx, host)
-            }));
-            host.measured(
-                Measured {
-                    axis,
-                    steps: steps.iter().map(|(from, _)| *from).collect(),
-                    size: size
-                        .or_else(|| effective_size(node, ctx.skin, snapshot))
-                        .unwrap_or(SizeSpec::FILL),
-                },
-                branches,
-            )
+            let size = effective_size(node, ctx.skin, snapshot).unwrap_or(SizeSpec::FILL);
+            mount_measured_branches(host, axis, size, base, steps, |index, child, host| {
+                expanded(child, &address.child(index), branch, ctx, host)
+            })
         }
         None => expanded(
             adaptive_branch(measure, base, steps, snapshot),
@@ -361,85 +350,78 @@ where
     H: Host,
 {
     let snapshot: &dyn Snapshot = &ctx;
-    let (group, children) = match node {
+    let (axis, active, active_background, active_frame_color) = match node {
         ExpandedNode::Row {
-            measure,
-            children,
-            gap,
-            align,
-            pad,
-            pad_x,
-            pad_y,
-            frame,
-            background,
-            background_alpha,
             active,
             active_background,
-            frame_color,
             active_frame_color,
-            surface,
             ..
         } => (
-            row_group(
-                RowNode {
-                    measure: *measure,
-                    gap: *gap,
-                    align: *align,
-                    pad: *pad,
-                    pad_x: *pad_x,
-                    pad_y: *pad_y,
-                    frame: *frame,
-                    background: *background,
-                    background_alpha: *background_alpha,
-                    active: active.as_ref(),
-                    active_background: active_background.as_ref(),
-                    frame_color: *frame_color,
-                    active_frame_color: *active_frame_color,
-                    surface: surface.as_ref(),
-                    size: effective_size(node, ctx.skin, snapshot),
-                },
-                branch.round,
-                ctx,
-            ),
-            children,
+            Axis::Horizontal,
+            active.as_ref(),
+            active_background.as_ref(),
+            *active_frame_color,
         ),
-        ExpandedNode::Column {
-            measure,
-            children,
-            gap,
-            align,
-            pad,
-            pad_x,
-            pad_y,
-            frame,
-            frame_color,
-            background,
-            background_alpha,
-            surface,
-            ..
-        } => (
-            Group {
-                round: branch.round,
-                axis: Axis::Vertical,
-                measure: *measure,
-                alignment: *align,
-                gap: gap.unwrap_or(ctx.skin.layout.grid_gap),
-                padding_x: pad_x.unwrap_or(pad.unwrap_or(ctx.skin.layout.grid_pad)),
-                padding_y: pad_y.unwrap_or(pad.unwrap_or(ctx.skin.layout.grid_pad)),
-                frame: *frame,
-                background: *background,
-                background_alpha: *background_alpha,
-                lit: None,
-                frame_color: frame_color.unwrap_or(ctx.skin.divider.color),
-                frame_width: ctx.skin.divider.width,
-                surface: surface.as_ref(),
-                size: effective_size(node, ctx.skin, snapshot),
-            },
-            children,
-        ),
+        ExpandedNode::Column { .. } => (Axis::Vertical, None, None, None),
         _ => unreachable!("mount_flow is called only for a row or column"),
     };
-    mount_group(group, children, address, branch, snapshot, ctx, host)
+    let (ExpandedNode::Row {
+        measure,
+        children,
+        gap,
+        align,
+        pad,
+        pad_x,
+        pad_y,
+        frame,
+        background,
+        background_alpha,
+        frame_color,
+        surface,
+        ..
+    }
+    | ExpandedNode::Column {
+        measure,
+        children,
+        gap,
+        align,
+        pad,
+        pad_x,
+        pad_y,
+        frame,
+        background,
+        background_alpha,
+        frame_color,
+        surface,
+        ..
+    }) = node
+    else {
+        unreachable!("mount_flow is called only for a row or column");
+    };
+    let group = flow_group(
+        axis,
+        FlowNode {
+            active,
+            active_background,
+            active_frame_color,
+            background: *background,
+            background_alpha: *background_alpha,
+            frame: *frame,
+            frame_color: *frame_color,
+            gap: *gap,
+            measure: *measure,
+            pad: *pad,
+            pad_x: *pad_x,
+            pad_y: *pad_y,
+            size: effective_size(node, ctx.skin, snapshot),
+            surface: surface.as_ref(),
+            align: *align,
+        },
+        branch.round,
+        ctx,
+    );
+    let children = expanded_group_children(children, axis, address, branch, snapshot, ctx, host);
+    host.group(group, children)
 }
 
 /// How one node becomes host output, once the engine question is settled.
@@ -462,16 +444,15 @@ where
         }
         ExpandedNode::Adaptive {
             measure,
-            size,
             base,
             steps,
+            ..
         } => mount_adaptive(
             &Adaptive {
+                base,
                 node,
                 measure,
-                base,
                 steps,
-                size: *size,
             },
             address,
             branch,
@@ -515,14 +496,7 @@ where
                     open: ctx.flag(Some(open)),
                     flag: open,
                 },
-                &mut |host| {
-                    let child = expanded(content, &content_address, branch, ctx, host);
-                    if branch.input_owner == InputOwner::Engine {
-                        host.hosted(content, child)
-                    } else {
-                        child
-                    }
-                },
+                &mut |host| expand_overlay(host, content, &content_address, (branch, ctx)),
             )
         }
         ExpandedNode::Pressable {
@@ -625,32 +599,8 @@ where
             size: node.size,
         },
         anchor,
-        &mut |host| {
-            let child = expanded(node.content, &content, branch, ctx, host);
-            if branch.input_owner == InputOwner::Engine {
-                host.hosted(node.content, child)
-            } else {
-                child
-            }
-        },
+        &mut |host| expand_overlay(host, node.content, &content, (branch, ctx)),
     )
-}
-
-fn mount_group<H>(
-    group: Group<'_>,
-    children: &[ExpandedNode],
-    address: &Address<'_>,
-    branch: Branch,
-    snapshot: &dyn Snapshot,
-    ctx: Ctx<'_, '_>,
-    host: &mut H,
-) -> H::Output
-where
-    H: Host,
-{
-    let children =
-        expanded_group_children(children, group.axis, address, branch, snapshot, ctx, host);
-    host.group(group, children)
 }
 
 fn expanded_group_children<H>(
@@ -889,8 +839,47 @@ fn main_bounds(
     }
 }
 
+fn expand_overlay<H>(
+    host: &mut H,
+    content: &ExpandedNode,
+    address: &Address<'_>,
+    walk: (Branch, Ctx<'_, '_>),
+) -> H::Output
+where
+    H: Host,
+{
+    let (branch, ctx) = walk;
+    let child = expanded(content, address, branch, ctx, host);
+    hosted_content(
+        host,
+        content,
+        child,
+        branch.input_owner == InputOwner::Engine,
+    )
+}
+
 fn hosts_engine(ui: &CompiledUi, owner: InternId, address: &Address<'_>) -> bool {
     consts::HOSTED_MODULES
         .iter()
         .any(|module| ui.includes_module(owner, address, module))
+}
+
+fn mount_measured_branches<H, T>(
+    host: &mut H,
+    axis: MeasureAxis,
+    size: SizeSpec,
+    base: &T,
+    steps: &[(f32, T)],
+    mut mount: impl FnMut(usize, &T, &mut H) -> H::Output,
+) -> H::Output
+where
+    H: Host,
+{
+    let branches = std::iter::once(base)
+        .chain(steps.iter().map(|(_, step)| step))
+        .enumerate()
+        .map(|(index, child)| mount(index, child, host))
+        .collect();
+    let steps = steps.iter().map(|(from, _)| *from).collect();
+    host.measured(Measured { axis, size, steps }, branches)
 }

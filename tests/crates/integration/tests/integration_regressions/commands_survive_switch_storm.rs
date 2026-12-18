@@ -6,18 +6,17 @@ use kithara::{
     assets::{AssetStore, StorageBackend},
     audio::AudioEvent,
     download::{Downloader, DownloaderConfig, DownloaderEvent, RequestId, RequestMethod},
-    host::HostConfig,
-    net::{HttpClient, NetOptions},
+    net::NetOptions,
     platform::{CancelToken, sync::Arc, time, time::Duration},
     play::{ResourceConfig, ResourceSrc},
-    queue::{Queue, QueueConfig, QueueControl, QueueEvent, TrackSource, Transition},
+    queue::{QueueControl, QueueEvent, TrackSource, Transition},
 };
 use kithara_integration_tests::{
     BehaviorHandle, Content, Delivery, FixtureBehavior, TestServerHelper,
     bufpool_ext::{TestPools, pools},
     event::TestEvent,
     kithara,
-    offline::{OfflineQueue, QueueTicker, RENDER_PACE},
+    offline::{QueueTicker, open_paced_queue},
     waits::{wait_for_event, wait_for_loader_done_event},
 };
 use kithara_test_fixtures::fixtures::tone_mp3;
@@ -118,23 +117,7 @@ async fn commands_still_work_after_a_switch_storm(tone_mp3: &'static [u8], temp_
             root: temp_dir.path().into(),
         })
         .build();
-    let player = kithara::play::ResourcePrep::builder()
-        .worker(kithara::play::PlayWorker::new(
-            kithara::play::PlayWorkerConfig::builder(pools.clone()).build(),
-        ))
-        .build();
-    let queue = OfflineQueue::paced(
-        HostConfig::offline(pools).build(),
-        Queue::new(
-            QueueConfig::builder()
-                .prep(player)
-                .store(store.clone())
-                .build(),
-        ),
-        RENDER_PACE,
-    )
-    .await
-    .expect("create product offline queue");
+    let queue = open_paced_queue(pools, store.clone()).await;
     let mut ticker = QueueTicker::spawn(queue.control(), Duration::from_millis(20));
     let mut status_rx = queue.subscribe();
     let mut probe_rx = queue.subscribe();

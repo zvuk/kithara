@@ -7,11 +7,11 @@ use kithara::{
     abr::AbrMode,
     assets::{AssetStore, StorageBackend},
     audio::AudioEvent,
-    events::{EventReceiver, TrackId},
+    events::EventReceiver,
     host::HostConfig,
     platform::time::{Duration, Instant, sleep, timeout},
     play::{PlayWorker, PlayWorkerConfig, PlayerEvent, ResourceConfig, ResourceSrc},
-    queue::{Queue, QueueConfig, QueueControl, QueueEvent, TrackSource, TrackStatus, Transition},
+    queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
 };
 use kithara_integration_tests::{
     HlsFixtureBuilder, TestServerHelper,
@@ -20,6 +20,7 @@ use kithara_integration_tests::{
     hls_server::aes128_encryption,
     kithara,
     offline::{OfflineQueue, QueueTicker, RENDER_PACE},
+    waits::wait_for_loaded_event,
 };
 use kithara_test_utils::{
     TestTempDir,
@@ -45,41 +46,6 @@ const PLAY_BETWEEN_SCRUBS: Duration = Duration::from_secs(2);
 const TRACK_DURATION_S: f64 = SEGMENT_COUNT_U32 as f64 * SEGMENT_DURATION_S;
 
 const SEEK_OBSERVE_BUDGET: Duration = Duration::from_secs(15);
-
-#[kithara::flash(true)]
-async fn wait_for_status(
-    rx: &mut EventReceiver<TestEvent>,
-    queue: &QueueControl<TestPools>,
-    id: TrackId,
-    target: TrackStatus,
-    budget: Duration,
-) -> Result<(), String> {
-    if let Some(entry) = queue.track(id)
-        && entry.status == target
-    {
-        return Ok(());
-    }
-    let start = Instant::now();
-    while start.elapsed() < budget {
-        match timeout(Duration::from_millis(200), rx.recv())
-            .await
-            .map(|r| r.map(|env| env.event))
-        {
-            Ok(Ok(TestEvent::Queue(QueueEvent::TrackStatusChanged { id: tid, status })))
-                if tid == id =>
-            {
-                if status == target {
-                    return Ok(());
-                }
-                if let TrackStatus::Failed(err) = status {
-                    return Err(format!("track load failed: {err}"));
-                }
-            }
-            _ => {}
-        }
-    }
-    Err(format!("timeout waiting for {target:?}"))
-}
 
 #[derive(Debug)]
 enum ScrubOutcome {
@@ -274,7 +240,7 @@ impl Harness {
             .await
             .expect("append rapid-scrub track");
 
-        wait_for_status(&mut rx, &queue, id, TrackStatus::Loaded, LOAD_BUDGET)
+        wait_for_loaded_event(&mut rx, &queue, id, LOAD_BUDGET, Duration::from_millis(200))
             .await
             .unwrap_or_else(|e| panic!("Loaded never arrived: {e}"));
         queue
