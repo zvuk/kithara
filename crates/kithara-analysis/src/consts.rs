@@ -62,6 +62,33 @@ pub(crate) const MIN_CLEAN_SPAN_BEATS: usize = 2;
 /// The shortest run of beats that states a tempo of its own.
 pub(crate) const MIN_STEADY_BEATS: usize = 16;
 
+/// Measured edge window length (in ordinals) checked before bounded intro/outro extrapolation.
+pub(crate) const EXTRAPOLATION_EDGE_WINDOW_BEATS: i64 = 32;
+/// Minimum strict measured inliers required inside [`EXTRAPOLATION_EDGE_WINDOW_BEATS`].
+pub(crate) const EXTRAPOLATION_MIN_INLIERS: usize = 24;
+/// Maximum intro/outro extrapolation horizon in quarter-note beats (8 bars of 4/4).
+pub(crate) const EXTRAPOLATION_MAX_HORIZON_BEATS: i64 = 32;
+/// Maximum accumulated period uncertainty allowed across the extrapolated horizon.
+pub(crate) const EXTRAPOLATION_MAX_ACCUMULATED_ERROR_SECONDS: f64 = STEADY_TOLERANCE_SECONDS;
+/// Maximum unplaced measured marks beyond the stretch anchor before suppressing extrapolation.
+pub(crate) const EXTRAPOLATION_MAX_CONFLICTING_MARKS: usize = 8;
+/// Maximum snapped but non-strictly-steady edge beats tolerated before halting extrapolation.
+pub(crate) const EXTRAPOLATION_MAX_EDGE_DRIFT_BEATS: i64 = 4;
+
+/// Section TLV identifier for serialized beat extrapolation evidence.
+pub(crate) const BEAT_EVIDENCE_TLV: u8 = 9;
+/// Bitmask of beat-related TLV sections sharing the beat fingerprint tag.
+pub(crate) const BEAT_TAG_MASK: u16 = (1 << 1) | (1 << 7) | (1 << BEAT_EVIDENCE_TLV);
+
+/// Minimum beats required per musical bar.
+pub(crate) const MIN_BEATS_PER_BAR: i64 = 2;
+/// Four quarter beats in one 4/4 bar.
+pub(crate) const FOUR_BEAT_BAR: usize = 4;
+/// Minimum 16-beat measured window length used by central bar anchor selection.
+pub(crate) const CENTRAL_WINDOW_BEATS: usize = 16;
+/// Minimum agreeing bar starts required inside the central window.
+pub(crate) const MIN_BARS_IN_CENTRAL_WINDOW: usize = 3;
+
 #[cfg(test)]
 pub(crate) const BPM: f64 = 120.0;
 
@@ -96,15 +123,6 @@ pub(crate) const TOL_100MS: u64 = 4_410;
 #[cfg(feature = "analysis-beat")]
 #[cfg(test)]
 pub(crate) const TOL_20MS: u64 = 882;
-
-#[cfg(feature = "analysis-beat")]
-#[cfg(test)]
-pub(crate) const EXTEND_RATE: u32 = 44_100;
-
-/// Half a second at [`EXTEND_RATE`].
-#[cfg(feature = "analysis-beat")]
-#[cfg(test)]
-pub(crate) const EXTEND_BEAT: u64 = 22_050;
 
 #[cfg(test)]
 pub(crate) const TRACK_ANALYSIS_BYTES_VERSION: u32 = 1;

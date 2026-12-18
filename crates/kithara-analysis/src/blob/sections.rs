@@ -1,4 +1,4 @@
-use std::num::NonZeroU32;
+use std::{num::NonZeroU32, ops::Range};
 
 use kithara_key::{KeyEstimate, Mode, MusicalKey, PitchClass};
 
@@ -6,7 +6,9 @@ use super::track::{read_ranges, write_ranges};
 use crate::{
     ActiveBounds, AnalysisFingerprint, BeatArtifact, BeatGridModel, BeatSnapshot, BeatState,
     EnergyMap, LoudnessSummary, TrackAnalysis, Waveform, WeightedLoudness,
+    artifact::BeatEvidence,
     blob::{BlobError, Reader, Writer},
+    consts,
 };
 
 #[derive(Default)]
@@ -35,14 +37,19 @@ impl Sections {
             mut bounds_tag,
             mut weighted_tag,
         ) = (None, None, None, None, None, None, None);
+        let mut beat_evidence: Option<BeatEvidence> = None;
         let mut seen = 0u16;
         while reader.remaining() > 0 {
             let id = reader.read_u8()?;
-            if !matches!(id, 1..=7 | WeightedLoudness::TLV) {
+            if !matches!(
+                id,
+                1..=7 | WeightedLoudness::TLV | consts::BEAT_EVIDENCE_TLV
+            ) {
                 return Err(BlobError::Corrupt);
             }
             let bit = 1u16 << u16::from(id);
-            if seen & bit != 0 {
+            let seen_before = seen;
+            if seen_before & bit != 0 {
                 return Err(BlobError::Corrupt);
             }
             seen |= bit;
@@ -51,7 +58,9 @@ impl Sections {
             let len = reader.read_u32()? as usize;
             let bytes = reader.read_slice(len)?;
             match id {
-                1 | 7 => merge_beat_tag(&mut beat_tag, tag, seen)?,
+                1 | 7 | consts::BEAT_EVIDENCE_TLV => {
+                    merge_beat_tag(&mut beat_tag, tag, seen_before)?;
+                }
                 2 => key_tag = tag,
                 3 => energy_tag = tag,
                 4 => loudness_tag = tag,
@@ -60,7 +69,14 @@ impl Sections {
                 WeightedLoudness::TLV => weighted_tag = tag,
                 _ => return Err(BlobError::Corrupt),
             }
-            sections.read_payload(id, bytes, rate)?;
+            if id == consts::BEAT_EVIDENCE_TLV {
+                beat_evidence = Some(read_beat_evidence(bytes)?);
+            } else {
+                sections.read_payload(id, bytes, rate)?;
+            }
+        }
+        if let Some(evidence) = beat_evidence {
+            attach_beat_evidence(&mut sections, evidence)?;
         }
         sections.fingerprint = AnalysisFingerprint::builder()
             .maybe_beat(beat_tag)
@@ -179,6 +195,18 @@ impl Sections {
                 beat.artifact().write_to(out);
                 Ok(())
             })?;
+            if let Some(evidence) = beat.evidence().filter(|evidence| !evidence.is_empty()) {
+                write_tagged(
+                    out,
+                    consts::BEAT_EVIDENCE_TLV,
+                    tags.beat(),
+                    Some(evidence),
+                    |evidence, out| {
+                        write_beat_evidence(evidence, out);
+                        Ok(())
+                    },
+                )?;
+            }
         }
         write_tagged(
             out,
@@ -194,13 +222,135 @@ impl Sections {
 fn merge_beat_tag(
     current: &mut Option<String>,
     tag: Option<String>,
-    seen: u16,
+    seen_before: u16,
 ) -> Result<(), BlobError> {
-    if seen & (1 << 1) != 0 && seen & (1 << 7) != 0 && *current != tag {
+    if seen_before & consts::BEAT_TAG_MASK != 0 && *current != tag {
         return Err(BlobError::Corrupt);
     }
     *current = tag;
     Ok(())
+}
+
+fn attach_beat_evidence(sections: &mut Sections, evidence: BeatEvidence) -> Result<(), BlobError> {
+    let Some(beat) = sections.beat.as_mut() else {
+        return Err(BlobError::Corrupt);
+    };
+    let Some(grid) = sections.grid.as_ref() else {
+        return Err(BlobError::Corrupt);
+    };
+    validate_extrapolated_edges(&grid.as_raw().beats, evidence.extrapolated())?;
+    beat.set_evidence(Some(evidence));
+    Ok(())
+}
+
+fn validate_extrapolated_edges(
+    beats: &[kithara_beat::GridBeat],
+    ranges: &[Range<i64>],
+) -> Result<(), BlobError> {
+    let valid = match ranges {
+        [only] => {
+            contiguous_prefix_len(beats, only).is_some()
+                || contiguous_suffix_len(beats, only).is_some()
+        }
+        [first, second] => matches!(
+            (
+                contiguous_prefix_len(beats, first),
+                contiguous_suffix_len(beats, second),
+            ),
+            (Some(prefix), Some(suffix)) if prefix + suffix < beats.len()
+        ),
+        _ => false,
+    };
+    valid.then_some(()).ok_or(BlobError::Corrupt)
+}
+
+fn contiguous_prefix_len(beats: &[kithara_beat::GridBeat], range: &Range<i64>) -> Option<usize> {
+    let first = beats.first()?;
+    if range.start != first.ordinal {
+        return None;
+    }
+    let len = usize::try_from(range.start.abs_diff(range.end))
+        .ok()
+        .filter(|&len| len > 0 && len < beats.len())?;
+    contiguous_ordinal_run(&beats[..len], range.start).then_some(len)
+}
+
+fn contiguous_suffix_len(beats: &[kithara_beat::GridBeat], range: &Range<i64>) -> Option<usize> {
+    let last = beats.last()?;
+    if last.ordinal.checked_add(1) != Some(range.end) {
+        return None;
+    }
+    let len = usize::try_from(range.start.abs_diff(range.end))
+        .ok()
+        .filter(|&len| len > 0 && len < beats.len())?;
+    let offset = beats.len() - len;
+    contiguous_ordinal_run(&beats[offset..], range.start).then_some(len)
+}
+
+fn contiguous_ordinal_run(beats: &[kithara_beat::GridBeat], start: i64) -> bool {
+    beats.iter().enumerate().all(|(idx, beat)| {
+        i64::try_from(idx)
+            .ok()
+            .and_then(|offset| start.checked_add(offset))
+            == Some(beat.ordinal)
+    })
+}
+
+fn encode_zigzag_i64(value: i64) -> u64 {
+    let raw = u64::from_le_bytes(value.to_le_bytes());
+    if value >= 0 {
+        raw << 1
+    } else {
+        ((!raw) << 1) | 1
+    }
+}
+
+fn decode_zigzag_i64(encoded: u64) -> i64 {
+    let magnitude = encoded >> 1;
+    let raw = if encoded & 1 == 1 {
+        !magnitude
+    } else {
+        magnitude
+    };
+    i64::from_le_bytes(raw.to_le_bytes())
+}
+
+fn write_beat_evidence(evidence: &BeatEvidence, out: &mut Vec<u8>) {
+    let mut writer = Writer::new(out);
+    writer.write_varint(evidence.extrapolated().len() as u64);
+    for range in evidence.extrapolated() {
+        writer.write_varint(encode_zigzag_i64(range.start));
+        writer.write_varint(range.start.abs_diff(range.end));
+    }
+}
+
+fn read_beat_evidence(bytes: &[u8]) -> Result<BeatEvidence, BlobError> {
+    if bytes.is_empty() {
+        return Err(BlobError::Corrupt);
+    }
+    let mut reader = Reader::new(bytes);
+    let count = usize::try_from(reader.read_varint()?).map_err(|_| BlobError::Corrupt)?;
+    if count == 0 || count > reader.remaining() / 2 {
+        return Err(BlobError::Corrupt);
+    }
+    let mut extrapolated: Vec<Range<i64>> = Vec::with_capacity(Reader::capacity_for(count));
+    for _ in 0..count {
+        let start = decode_zigzag_i64(reader.read_varint()?);
+        let len = reader.read_varint()?;
+        if len == 0 {
+            return Err(BlobError::Corrupt);
+        }
+        let end = start.checked_add_unsigned(len).ok_or(BlobError::Corrupt)?;
+        if extrapolated
+            .last()
+            .is_some_and(|previous| previous.end >= start)
+        {
+            return Err(BlobError::Corrupt);
+        }
+        extrapolated.push(start..end);
+    }
+    reader.finish()?;
+    Ok(BeatEvidence::from_extrapolated(extrapolated))
 }
 
 fn read_beat(bytes: &[u8]) -> Result<BeatSnapshot, BlobError> {

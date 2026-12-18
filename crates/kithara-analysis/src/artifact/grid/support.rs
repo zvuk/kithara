@@ -205,12 +205,25 @@ fn seconds_to_nanos(seconds: f64) -> Option<i128> {
 
 fn nearest(analysis: &TrackAnalysis, at: f64) -> Option<GridBeat> {
     let beats = &analysis.grid()?.as_raw().beats;
+    let evidence = analysis
+        .beat()
+        .and_then(crate::artifact::BeatSnapshot::evidence);
+    let is_measured =
+        |beat: &GridBeat| !evidence.is_some_and(|evidence| evidence.is_extrapolated(beat.ordinal));
     let index = beats.partition_point(|beat| beat.at < at);
-    beats
-        .get(index.saturating_sub(1)..=index.min(beats.len().checked_sub(1)?))?
-        .iter()
-        .min_by(|left, right| (left.at - at).abs().total_cmp(&(right.at - at).abs()))
-        .copied()
+    let left = beats[..index].iter().rev().find(|beat| is_measured(beat));
+    let right = beats[index..].iter().find(|beat| is_measured(beat));
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            if (left.at - at).abs() <= (right.at - at).abs() {
+                Some(*left)
+            } else {
+                Some(*right)
+            }
+        }
+        (Some(beat), None) | (None, Some(beat)) => Some(*beat),
+        (None, None) => None,
+    }
 }
 
 /// Every accepted marker has a representable exclusive end.

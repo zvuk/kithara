@@ -82,7 +82,6 @@ where
     failure: Option<BeatPassError>,
     runs: Runs<B>,
     downmix: SampleBuffer,
-    #[field(get, copy, vis = "pub(crate)")]
     source_rate: u32,
     hop_frames: usize,
     min_frames: usize,

@@ -400,7 +400,7 @@ pub(crate) fn settled_analysis(grid: BeatGridModel) -> TrackArtifacts {
             .to_u64()
             .expect("a fixture position is a source frame")
     };
-    let beats = grid
+    let beats: Vec<(u64, Option<f32>)> = grid
         .geometry()
         .beats()
         .iter()
@@ -413,6 +413,17 @@ pub(crate) fn settled_analysis(grid: BeatGridModel) -> TrackArtifacts {
         .map(|downbeat| (frame(downbeat.at), Some(1.0)))
         .collect();
     let raw = RawBeatGrid::from(grid);
+    let extent = raw.duration.map(frame);
+    let mut coverage = RangeSet::new();
+    let covered_end = extent.unwrap_or_else(|| {
+        beats
+            .last()
+            .and_then(|&(pos, _)| pos.checked_add(1))
+            .unwrap_or(0)
+    });
+    if covered_end > 0 {
+        coverage.insert(0..covered_end);
+    }
     let state = if matches!(raw.state, BeatGridState::Final) {
         BeatState::Final
     } else {
@@ -423,7 +434,8 @@ pub(crate) fn settled_analysis(grid: BeatGridModel) -> TrackArtifacts {
         .token(raw.model_id.into())
         .revision(raw.revision)
         .source_sample_rate(axis())
-        .maybe_extent(raw.duration.map(frame))
+        .maybe_extent(extent)
+        .coverage(coverage)
         .settled(true)
         .beat(BeatSnapshot::new(
             BeatArtifact::new(raw.bpm, beats, downbeats),

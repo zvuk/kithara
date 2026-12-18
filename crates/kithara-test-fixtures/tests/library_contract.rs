@@ -69,18 +69,51 @@ fn every_library_track_is_analysed_at_the_rate_it_decodes_at() {
 fn a_steady_four_four_track_states_every_beat_and_its_bars() {
     let file = analysis_of(consts::TUNNEL);
     let analysis = file.latest().analysis();
-    let heard = analysis
+    let artifact = analysis
         .beat()
         .expect("the reference track has beats")
-        .artifact()
+        .artifact();
+    let origin_secs = analysis
+        .media_origin()
+        .expect("the reference track states a media origin")
+        .as_secs_f64();
+    let rate = f64::from(analysis.source_sample_rate().get());
+    let measured_times: Vec<f64> = artifact
         .beats()
-        .len();
+        .iter()
+        .zip(artifact.beat_confidence())
+        .filter_map(|(&frame, &confidence)| {
+            confidence?;
+            let at = frame.to_f64().expect("frame fits f64") / rate - origin_secs;
+            (at >= -1e-6).then_some(at)
+        })
+        .collect();
+    assert!(!measured_times.is_empty());
+
     let grid = BeatGridModel::try_from(analysis).expect("the reference track states a grid");
+    let beats = &grid.as_raw().beats;
+    let half_beat = 30.0 / grid.as_raw().bpm;
+    let first = measured_times[0] - half_beat;
+    let last = *measured_times.last().expect("last measured beat") + half_beat;
+    let in_measured_span = beats
+        .iter()
+        .filter(|beat| (first..=last).contains(&beat.at))
+        .count();
 
     assert_eq!(
-        grid.as_raw().beats.len(),
-        heard,
-        "no beat is lost to the grid"
+        in_measured_span,
+        measured_times.len(),
+        "no heard beat is lost to the grid"
+    );
+    assert!(
+        beats
+            .windows(2)
+            .all(|pair| pair[1].ordinal == pair[0].ordinal + 1),
+        "grid ordinals stay contiguous"
+    );
+    assert!(
+        beats.len() - measured_times.len() <= 64,
+        "extrapolation stays bounded at both edges"
     );
     assert_eq!(
         grid.as_raw().meter.map(|meter| meter.beats_per_bar.get()),

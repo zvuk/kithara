@@ -395,3 +395,97 @@ fn exact_40ms_boundary_is_admitted_and_plus_one_frame_is_rejected() {
         round_trip(&analysis);
     }
 }
+
+#[kithara::test]
+fn generated_extrapolation_keeps_support_measured_only_and_excludes_synthetic_ordinals() {
+    let steady_marks: Vec<(u64, Option<f32>)> = (40..72_u32)
+        .map(|i| (ORIGIN + u64::from(i) * PERIOD, Some(1.0)))
+        .collect();
+    let downbeats: Vec<(u64, Option<f32>)> = (40..72_u32)
+        .step_by(4)
+        .map(|i| (ORIGIN + u64::from(i) * PERIOD, Some(0.9)))
+        .collect();
+    let analysis = TrackAnalysis::builder()
+        .token("generated-extrapolation".into())
+        .revision(9)
+        .source_sample_rate(NonZeroU32::new(48_000).expect("nonzero fixture rate"))
+        .media_origin(Duration::new(1, 0))
+        .extent(ORIGIN + 96 * PERIOD)
+        .coverage(std::iter::once(0..ORIGIN + 96 * PERIOD).collect())
+        .settled(true)
+        .fingerprint(
+            AnalysisFingerprint::builder()
+                .beat("support-fixture:v1")
+                .build(),
+        )
+        .beat(BeatSnapshot::new(
+            BeatArtifact::new(120.0, steady_marks, downbeats),
+            BeatState::Final,
+            Vec::new(),
+        ))
+        .build();
+
+    let grid_beats = &analysis.grid().expect("projected grid").as_raw().beats;
+    assert_eq!(grid_beats.len(), 88);
+    let support = analysis.grid_support();
+    assert_eq!(support.observed_beats(), 32);
+    assert_eq!(support.inlier_beats(), Some(32));
+    assert_eq!(support.coherence(), Some(1.0));
+    assert_eq!(
+        support.clean_spans(),
+        std::slice::from_ref(&(ORIGIN + 40 * PERIOD..ORIGIN + 71 * PERIOD + 1))
+    );
+    let got = round_trip(&analysis);
+    assert_eq!(got.grid(), analysis.grid());
+
+    // An observation landing directly on a synthetic extrapolated ordinal is never
+    // counted as an inlier (without BeatEvidence on ordinal 0 it would match).
+    let colliding_grid = BeatGridModel::try_from(RawBeatGrid {
+        state: BeatGridState::Final,
+        duration: None,
+        meter: None,
+        model_id: "synthetic-match-excluded".into(),
+        beats: geometry(4),
+        bpm: 120.0,
+        schema_version: GRID_SCHEMA_VERSION,
+        revision: 1,
+    })
+    .expect("ordered analytical geometry");
+    let build_colliding = |token: &str, evidence: Option<crate::artifact::BeatEvidence>| {
+        let mut snapshot = BeatSnapshot::new(
+            BeatArtifact::new(120.0, vec![(ORIGIN, Some(1.0))], Vec::new()),
+            BeatState::Final,
+            Vec::new(),
+        );
+        snapshot.set_evidence(evidence);
+        TrackAnalysis::builder()
+            .token(token.into())
+            .revision(1)
+            .source_sample_rate(NonZeroU32::new(48_000).expect("nonzero fixture rate"))
+            .media_origin(Duration::new(1, 0))
+            .extent(ORIGIN + 4 * PERIOD)
+            .coverage(full_coverage().into_iter().collect())
+            .fingerprint(
+                AnalysisFingerprint::builder()
+                    .beat("support-fixture:v1")
+                    .build(),
+            )
+            .grid(colliding_grid.clone())
+            .beat(snapshot)
+            .build_snapshot()
+    };
+    let baseline = build_colliding("synthetic-match-baseline", None);
+    assert_eq!(baseline.grid_support().inlier_beats(), Some(1));
+
+    let synthetic_only = build_colliding(
+        "synthetic-match-excluded",
+        Some(crate::artifact::BeatEvidence::from_extrapolated(
+            std::iter::once(0..1).collect(),
+        )),
+    );
+    let excluded_support = synthetic_only.grid_support();
+    assert_eq!(excluded_support.observed_beats(), 1);
+    assert_eq!(excluded_support.inlier_beats(), Some(0));
+    assert_eq!(excluded_support.coherence(), Some(0.0));
+    assert!(excluded_support.clean_spans().is_empty());
+}

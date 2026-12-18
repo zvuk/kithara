@@ -14,16 +14,15 @@ mod energy_tests;
 mod metrics_tests;
 
 pub use beat::BeatArtifact;
-#[cfg(any(test, feature = "analysis-beat"))]
 pub(crate) use beat::FitRegion;
 #[cfg(feature = "analysis-beat")]
 pub(crate) use beat::MarkedBeat;
 pub use energy::EnergyMap;
 pub use fingerprint::AnalysisFingerprint;
+pub(crate) use grid::project;
 pub use grid::{BeatGridUnavailable, GridSupport, ORDINAL_TOLERANCE_BEATS};
-#[cfg(feature = "analysis-beat")]
-pub(crate) use meter::voted_bar;
 pub use metrics::{ActiveBounds, LoudnessSummary};
+pub(crate) use snapshot::BeatEvidence;
 pub use snapshot::{BeatSnapshot, BeatState};
 pub use track::{AnalysisToken, TrackAnalysis};
 pub use weighted::{WeightedLoudness, WeightedPower, WeightedPreparation};

@@ -8,10 +8,13 @@ use kithara_sync::Meter;
 use num_traits::cast::ToPrimitive;
 use thiserror::Error;
 
-use super::fit;
+use super::{
+    extrapolate::{ExtrapolateCtx, extrapolate_edges},
+    fit::{self, Placement},
+};
 use crate::artifact::{
-    meter::voted_bar,
-    snapshot::{BeatSnapshot, BeatState},
+    meter::{CentralBarInput, central_four, voted_bar},
+    snapshot::{BeatEvidence, BeatSnapshot, BeatState},
     track::TrackAnalysis,
 };
 
@@ -19,6 +22,11 @@ use crate::artifact::{
 /// a second reading. Past a quarter beat the nearest ordinal is a guess, and a
 /// guess is not an observation, so that marker is omitted from the grid.
 pub const ORDINAL_TOLERANCE_BEATS: f64 = 0.25;
+
+pub(crate) struct ProjectedBeat {
+    pub(crate) grid: BeatGridModel,
+    pub(crate) evidence: Option<BeatEvidence>,
+}
 
 /// Why a pass states no grid a player could follow.
 ///
@@ -41,6 +49,68 @@ pub enum BeatGridUnavailable {
     Tempo { bpm: f64 },
 }
 
+pub(crate) fn project(analysis: &TrackAnalysis) -> Result<ProjectedBeat, BeatGridUnavailable> {
+    let snapshot = analysis.beat().ok_or(BeatGridUnavailable::NoBeats)?;
+    let bpm = snapshot.artifact().bpm();
+    if !bpm.is_finite() || bpm <= 0.0 {
+        return Err(BeatGridUnavailable::Tempo { bpm });
+    }
+    let spec = AudioSpec::new(ChannelLayout::unspecified(1), analysis.source_sample_rate());
+    let origin = spec.frame_at(
+        analysis
+            .media_origin()
+            .ok_or(BeatGridUnavailable::MediaOrigin)?,
+    )?;
+    let rate = f64::from(spec.sample_rate.get());
+    let duration = analysis
+        .extent()
+        .map(|extent| {
+            extent
+                .checked_sub(origin)
+                .map(|frames| seconds(frames, rate))
+                .ok_or(BeatGridUnavailable::MediaExtent {
+                    origin,
+                    end: extent,
+                })
+        })
+        .transpose()?;
+
+    let measured_markers = measured_markers(snapshot, rate, duration, origin);
+    let placement = fit::place(&measured_markers, bpm, duration);
+    let meter = bars(analysis, snapshot, &placement, origin, rate);
+
+    let extrapolate_ctx = ExtrapolateCtx {
+        measured_markers: &measured_markers,
+        placement: &placement,
+        unanalysed: snapshot.unanalysed(),
+        coverage: analysis.coverage(),
+        regions: snapshot.artifact().regions(),
+        origin,
+        extent: analysis.extent(),
+        duration,
+        rate,
+    };
+    let (beats, extrapolated) = extrapolate_edges(&extrapolate_ctx);
+    let evidence =
+        (!extrapolated.is_empty()).then(|| BeatEvidence::from_extrapolated(extrapolated));
+
+    let grid = BeatGridModel::try_from(RawBeatGrid {
+        duration,
+        bpm: placement.bpm,
+        meter,
+        schema_version: SCHEMA_VERSION,
+        model_id: analysis.token().as_str().to_owned(),
+        revision: analysis.revision(),
+        state: match snapshot.state() {
+            BeatState::Final => BeatGridState::Final,
+            BeatState::Provisional => BeatGridState::Provisional,
+        },
+        beats,
+    })?;
+
+    Ok(ProjectedBeat { grid, evidence })
+}
+
 /// Restates one published pass as the server-side grid contract.
 ///
 /// This is the only place source frames become media seconds: the artifact
@@ -49,93 +119,76 @@ impl TryFrom<&TrackAnalysis> for BeatGridModel {
     type Error = BeatGridUnavailable;
 
     fn try_from(analysis: &TrackAnalysis) -> Result<Self, Self::Error> {
-        let snapshot = analysis.beat().ok_or(BeatGridUnavailable::NoBeats)?;
-        let bpm = snapshot.artifact().bpm();
-        if !bpm.is_finite() || bpm <= 0.0 {
-            return Err(BeatGridUnavailable::Tempo { bpm });
-        }
-        let spec = AudioSpec::new(ChannelLayout::unspecified(1), analysis.source_sample_rate());
-        let origin = spec.frame_at(
-            analysis
-                .media_origin()
-                .ok_or(BeatGridUnavailable::MediaOrigin)?,
-        )?;
-        let rate = f64::from(spec.sample_rate.get());
-        let duration = analysis
-            .extent()
-            .map(|extent| {
-                extent
-                    .checked_sub(origin)
-                    .map(|frames| seconds(frames, rate))
-                    .ok_or(BeatGridUnavailable::MediaExtent {
-                        origin,
-                        end: extent,
-                    })
-            })
-            .transpose()?;
-        let (mut placed, bpm) = place(snapshot, rate, bpm, duration, origin);
-        placed.retain(|(_, beat)| !duration.is_some_and(|duration| beat.at > duration));
-        let meter = bars(snapshot, &placed);
-        Ok(Self::try_from(RawBeatGrid {
-            duration,
-            bpm,
-            meter,
-            schema_version: SCHEMA_VERSION,
-            model_id: analysis.token().as_str().to_owned(),
-            revision: analysis.revision(),
-            state: match snapshot.state() {
-                BeatState::Final => BeatGridState::Final,
-                BeatState::Provisional => BeatGridState::Provisional,
-            },
-            beats: placed.iter().map(|(_, beat)| *beat).collect(),
-        })?)
+        project(analysis).map(|projected| projected.grid)
     }
 }
 
-/// Keeps source-frame identity while fitting markers on the media clock.
-fn place(
+/// Keeps source-frame identity for strictly measured markers only (`confidence.is_some()`).
+fn measured_markers(
     snapshot: &BeatSnapshot,
     rate: f64,
-    bpm: f64,
     duration: Option<f64>,
     origin: u64,
-) -> (Vec<(u64, GridBeat)>, f64) {
+) -> Vec<(u64, GridBeat)> {
     let artifact = snapshot.artifact();
-    let markers: Vec<(u64, GridBeat)> = artifact
+    artifact
         .beats()
         .iter()
-        .filter_map(|frame| {
+        .zip(artifact.beat_confidence().iter())
+        .filter_map(|(&frame, &confidence)| {
+            confidence?;
             let frame_after_origin = frame.checked_sub(origin)?;
             let beat = GridBeat {
                 at: seconds(frame_after_origin, rate),
                 ordinal: 0,
             };
-            Some((*frame, beat))
+            Some((frame, beat))
         })
         .filter(|(_, beat)| !duration.is_some_and(|duration| beat.at > duration))
-        .collect();
-    fit::place(&markers, bpm)
+        .collect()
 }
 
-/// The meter the detected bar lines agree on.
-///
-/// Only a detected bar line on a placed beat votes; votes that agree on
-/// nothing state no meter at all.
-fn bars(snapshot: &BeatSnapshot, placed: &[(u64, GridBeat)]) -> Option<Meter> {
+/// Resolves track meter from measured downbeats mapped onto measured placed beats.
+fn bars(
+    analysis: &TrackAnalysis,
+    snapshot: &BeatSnapshot,
+    placement: &Placement,
+    origin: u64,
+    rate: f64,
+) -> Option<Meter> {
     let artifact = snapshot.artifact();
-    let votes = artifact
+    let placed_downbeats: Vec<(i64, f32)> = artifact
         .downbeats()
         .iter()
         .zip(artifact.downbeat_confidence().iter())
-        .filter(|(_, confidence)| confidence.is_some())
-        .filter_map(|(frame, _)| {
-            placed
+        .filter_map(|(frame, confidence)| {
+            let conf = (*confidence)?;
+            let idx = placement
+                .measured
                 .binary_search_by_key(frame, |(placed, _)| *placed)
-                .ok()
+                .ok()?;
+            Some((placement.measured[idx].1.ordinal, conf))
         })
-        .map(|index| placed[index].1.ordinal);
-    let (bar, phase) = voted_bar(votes)?;
-    let first = placed
+        .collect();
+
+    let ordinals = placed_downbeats.iter().map(|&(ord, _)| ord);
+    let (bar, phase) = voted_bar(ordinals)?;
+    if bar == 4 {
+        let input = CentralBarInput {
+            measured: &placement.measured,
+            stretches: &placement.stretches,
+            downbeats: &placed_downbeats,
+            unanalysed: snapshot.unanalysed(),
+            coverage: analysis.coverage(),
+            regions: artifact.regions(),
+            origin,
+            rate,
+        };
+        central_four(&input, phase)?;
+    }
+
+    let first = placement
+        .measured
         .iter()
         .find(|(_, beat)| beat.ordinal.rem_euclid(bar) == phase)?;
     bar.to_u16()

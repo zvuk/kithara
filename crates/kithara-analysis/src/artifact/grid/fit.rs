@@ -8,10 +8,23 @@ use crate::consts;
 
 type Stretch<'a> = (&'a [(u64, GridBeat)], TempoLine);
 
-#[derive(Clone, Copy)]
-struct TempoLine {
+#[derive(Clone, Copy, fieldwork::Fieldwork)]
+#[fieldwork(opt_in)]
+pub(super) struct TempoLine {
     intercept: f64,
+    #[field(get, copy, vis = "pub(super)")]
     period: f64,
+}
+
+pub(in crate::artifact) struct PlacedStretch {
+    pub(super) line: TempoLine,
+    pub(in crate::artifact) range: Range<usize>,
+}
+
+pub(super) struct Placement {
+    pub(super) measured: Vec<(u64, GridBeat)>,
+    pub(super) stretches: Vec<PlacedStretch>,
+    pub(super) bpm: f64,
 }
 
 impl TempoLine {
@@ -80,15 +93,17 @@ impl TempoLine {
         })
     }
 
+    pub(super) fn round_nanos(at: f64) -> f64 {
+        (at * consts::NANOS_PER_SECOND).round() / consts::NANOS_PER_SECOND
+    }
+
     fn snap(self, mut beat: GridBeat) -> Option<GridBeat> {
         let coordinate = self.coordinate(beat.at);
         if (coordinate - coordinate.round()).abs() > ORDINAL_TOLERANCE_BEATS {
             return None;
         }
         beat.ordinal = coordinate.round().to_i64()?;
-        beat.at = ((self.intercept + coordinate.round() * self.period) * consts::NANOS_PER_SECOND)
-            .round()
-            / consts::NANOS_PER_SECOND;
+        beat.at = Self::round_nanos(self.intercept + coordinate.round() * self.period);
         (beat.at >= 0.0).then_some(beat)
     }
 
@@ -219,30 +234,42 @@ fn stretches<'a>(markers: &'a [(u64, GridBeat)], seed: f64, out: &mut Vec<Stretc
     out.push((markers, line));
 }
 
-pub(super) fn place(markers: &[(u64, GridBeat)], bpm: f64) -> (Vec<(u64, GridBeat)>, f64) {
+pub(super) fn place(markers: &[(u64, GridBeat)], bpm: f64, duration: Option<f64>) -> Placement {
     let seed = consts::SECONDS_PER_MINUTE / bpm;
     let mut pieces = Vec::new();
     stretches(markers, seed, &mut pieces);
-    let mut kept: Vec<(u64, GridBeat)> = Vec::with_capacity(markers.len());
+    let mut measured: Vec<(u64, GridBeat)> = Vec::with_capacity(markers.len());
+    let mut placed_stretches: Vec<PlacedStretch> = Vec::with_capacity(pieces.len());
     let mut longest = 0;
     let mut tempo = bpm;
     for (markers, line) in pieces {
-        let count = append(markers, line, &mut kept);
-        if count > longest {
-            longest = count;
-            tempo = consts::SECONDS_PER_MINUTE / line.period;
+        if let Some(stretch) = append(markers, line, duration, &mut measured) {
+            let count = stretch.range.len();
+            if count > longest {
+                longest = count;
+                tempo = consts::SECONDS_PER_MINUTE / stretch.line.period();
+            }
+            placed_stretches.push(stretch);
         }
     }
-    (kept, tempo)
+    Placement {
+        measured,
+        stretches: placed_stretches,
+        bpm: tempo,
+    }
 }
 
-fn append(markers: &[(u64, GridBeat)], line: TempoLine, kept: &mut Vec<(u64, GridBeat)>) -> usize {
+fn append(
+    markers: &[(u64, GridBeat)],
+    line: TempoLine,
+    duration: Option<f64>,
+    kept: &mut Vec<(u64, GridBeat)>,
+) -> Option<PlacedStretch> {
     let mut snapped = markers
         .iter()
-        .filter_map(|(frame, beat)| line.snap(*beat).map(|beat| (*frame, beat)));
-    let Some(first) = snapped.next() else {
-        return 0;
-    };
+        .filter_map(|(frame, beat)| line.snap(*beat).map(|beat| (*frame, beat)))
+        .filter(|(_, beat)| !duration.is_some_and(|limit| beat.at > limit));
+    let first = snapped.next()?;
     let shift = match kept.last() {
         Some((_, last)) => ((first.1.at - last.at) / line.period)
             .round()
@@ -251,10 +278,7 @@ fn append(markers: &[(u64, GridBeat)], line: TempoLine, kept: &mut Vec<(u64, Gri
             .and_then(|step| last.ordinal.checked_add(step))
             .and_then(|ordinal| ordinal.checked_sub(first.1.ordinal)),
         None => first.1.ordinal.checked_neg(),
-    };
-    let Some(shift) = shift else {
-        return 0;
-    };
+    }?;
     let start = kept.len();
     for (frame, mut beat) in std::iter::once(first).chain(snapped) {
         let Some(ordinal) = beat.ordinal.checked_add(shift) else {
@@ -269,5 +293,9 @@ fn append(markers: &[(u64, GridBeat)], line: TempoLine, kept: &mut Vec<(u64, Gri
         }
         kept.push((frame, beat));
     }
-    kept.len() - start
+    let end = kept.len();
+    (end > start).then_some(PlacedStretch {
+        line,
+        range: start..end,
+    })
 }

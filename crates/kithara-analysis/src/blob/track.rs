@@ -662,7 +662,7 @@ mod tests {
         oversized[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(matches!(decode(&oversized), Err(BlobError::TooLarge)));
         let original = read_frame(&bytes, *b"KAD\0").unwrap();
-        for id in [0, 9, 255] {
+        for id in [0, 10, 255] {
             let mut body = original.clone();
             body.extend([id, 0, 0, 0, 0, 0, 0, 0, 0]);
             let mut corrupt = Vec::new();
@@ -677,6 +677,300 @@ mod tests {
         let mut corrupt = Vec::new();
         write_frame(&mut corrupt, *b"KAD\0", &body).unwrap();
         assert!(matches!(decode(&corrupt), Err(BlobError::Corrupt)));
+    }
+
+    type RawTlv = (u8, String, Vec<u8>);
+
+    fn wrap_kad(body: &[u8]) -> Vec<u8> {
+        let mut framed = Vec::new();
+        write_frame(&mut framed, *b"KAD\0", body).unwrap();
+        framed
+    }
+
+    fn append_tlv(body: &mut Vec<u8>, id: u8, tag: &str, payload: &[u8]) {
+        let mut writer = Writer::new(body);
+        writer.write_u8(id);
+        writer.write_str(tag).unwrap();
+        writer.write_u32(u32::try_from(payload.len()).unwrap());
+        writer.write_bytes(payload);
+    }
+
+    fn evidence_ranges(doc: &TrackAnalysis) -> Option<&[Range<i64>]> {
+        doc.beat()
+            .and_then(BeatSnapshot::evidence)
+            .map(crate::artifact::BeatEvidence::extrapolated)
+    }
+
+    fn encode_evidence(ranges: &[Range<i64>]) -> Vec<u8> {
+        let mut payload = Vec::new();
+        let mut w = Writer::new(&mut payload);
+        w.write_varint(u64::try_from(ranges.len()).unwrap());
+        for range in ranges {
+            let raw = u64::from_le_bytes(range.start.to_le_bytes());
+            let zz = if range.start >= 0 {
+                raw << 1
+            } else {
+                ((!raw) << 1) | 1
+            };
+            w.write_varint(zz);
+            w.write_varint(range.start.abs_diff(range.end));
+        }
+        payload
+    }
+
+    fn rebuild_tlvs<'a>(
+        header: &[u8],
+        tlvs: impl IntoIterator<Item = (u8, &'a str, &'a [u8])>,
+    ) -> Vec<u8> {
+        let mut body = header.to_vec();
+        for (id, tag, data) in tlvs {
+            append_tlv(&mut body, id, tag, data);
+        }
+        body
+    }
+
+    fn assert_corrupt_with_tlv(base: &[u8], id: u8, tag: &str, payload: &[u8]) {
+        let body = rebuild_tlvs(base, [(id, tag, payload)]);
+        assert!(matches!(decode(&wrap_kad(&body)), Err(BlobError::Corrupt)));
+    }
+
+    fn split_kad_tlvs(body: &[u8]) -> (usize, Vec<RawTlv>) {
+        let mut r = Reader::new(body);
+        let tok_len = usize::try_from(r.read_varint().unwrap()).unwrap();
+        let _ = r.read_slice(tok_len).unwrap();
+        let _ = r.read_u32().unwrap();
+        if r.read_bool().unwrap() {
+            let _ = r.read_u64().unwrap();
+            let _ = r.read_u32().unwrap();
+        }
+        if r.read_bool().unwrap() {
+            let _ = r.read_varint().unwrap();
+        }
+        let _ = r.read_varint().unwrap();
+        let _ = r.read_bool().unwrap();
+        let _ = read_ranges(&mut r).unwrap();
+        let header_len = body.len() - r.remaining();
+        let mut tlvs: Vec<RawTlv> = Vec::new();
+        while r.remaining() > 0 {
+            let id = r.read_u8().unwrap();
+            let tag = r.read_str().unwrap();
+            let len = usize::try_from(r.read_u32().unwrap()).unwrap();
+            let data = r.read_slice(len).unwrap().to_vec();
+            tlvs.push((id, tag, data));
+        }
+        (header_len, tlvs)
+    }
+
+    fn extrapolated_beat_doc() -> TrackAnalysis {
+        TrackAnalysis::builder()
+            .token(consts::TRACK_TOKEN.into())
+            .revision(1)
+            .source_sample_rate(rate())
+            .media_origin(Duration::ZERO)
+            .extent(80 * consts::PERIOD_44_1)
+            .coverage(std::iter::once(0..80 * consts::PERIOD_44_1).collect())
+            .fingerprint(active())
+            .beat(BeatSnapshot::new(
+                BeatArtifact::new(
+                    consts::BPM,
+                    (32..64)
+                        .map(|i| (i * consts::PERIOD_44_1, Some(0.9)))
+                        .collect(),
+                    (32..64)
+                        .step_by(4)
+                        .map(|i| (i * consts::PERIOD_44_1, Some(0.9)))
+                        .collect(),
+                ),
+                BeatState::Final,
+                Vec::new(),
+            ))
+            .build()
+    }
+
+    #[kithara::test]
+    fn evidence_tlv_rejects_empty_orphan_duplicate_tag_mismatch_and_malformed() {
+        let no_beat_body = read_frame(&encode(&analysis(None, None, 0)), *b"KAD\0").unwrap();
+        assert_corrupt_with_tlv(&no_beat_body, 9, consts::BEAT_TAG, &[]);
+
+        // Valid payload [count=1, zigzag(-4)=7, len=4].
+        let valid_payload = encode_evidence(std::slice::from_ref(&(-4..0)));
+        assert_corrupt_with_tlv(&no_beat_body, 9, consts::BEAT_TAG, &valid_payload);
+
+        // Build doc with beat 0x07 and recheck mismatch, duplicate, reorder, malformed.
+        let beat_doc = extrapolated_beat_doc();
+        let encoded_with_evidence = encode(&beat_doc);
+        let decoded = decode(&encoded_with_evidence).unwrap();
+        assert_eq!(evidence_ranges(&decoded), Some(&[-32..0, 32..48][..]));
+        assert_eq!(
+            crate::BeatGridModel::try_from(&decoded).unwrap(),
+            *decoded.grid().unwrap()
+        );
+
+        // Section order independence: 0x09 before 0x07 decodes identically,
+        // tag mismatch across reordered 0x09 -> 0x07 fails, and out-of-range
+        // ordinals relative to grid 0x01 are rejected.
+        let beat_only_body = read_frame(
+            &encode(&analysis(
+                Some(steady_grid()),
+                None,
+                32 * consts::PERIOD_44_1,
+            )),
+            *b"KAD\0",
+        )
+        .unwrap();
+        assert_corrupt_with_tlv(&beat_only_body, 9, consts::BEAT_TAG, &valid_payload);
+
+        let encoded_body = read_frame(&encoded_with_evidence, *b"KAD\0").unwrap();
+        let (header_len, tlvs) = split_kad_tlvs(&encoded_body);
+        let reversed_body = rebuild_tlvs(
+            &encoded_body[..header_len],
+            tlvs.iter()
+                .rev()
+                .map(|(id, tag, data)| (*id, tag.as_str(), data.as_slice())),
+        );
+        let reversed_decoded = decode(&wrap_kad(&reversed_body)).unwrap();
+        assert_eq!(reversed_decoded.grid(), decoded.grid());
+        assert_eq!(
+            evidence_ranges(&reversed_decoded),
+            Some(&[-32..0, 32..48][..])
+        );
+        let reversed_tag_mismatch = rebuild_tlvs(
+            &encoded_body[..header_len],
+            tlvs.iter().rev().map(|(id, tag, data)| {
+                let used = if *id == 9 { "wrong-tag" } else { tag.as_str() };
+                (*id, used, data.as_slice())
+            }),
+        );
+        assert!(matches!(
+            decode(&wrap_kad(&reversed_tag_mismatch)),
+            Err(BlobError::Corrupt)
+        ));
+
+        let base_body =
+            read_frame(&encode(&analysis(Some(steady_grid()), None, 0)), *b"KAD\0").unwrap();
+        assert_corrupt_with_tlv(&base_body, 9, "other-beat-tag", &valid_payload);
+
+        // Malformed payloads: len=0, unsorted/overlapping ranges, trailing byte.
+        for bad_payload in [
+            vec![1, 0, 0],       // len == 0
+            vec![2, 0, 4, 4, 2], // [0..4) and [2..4) overlapping
+            vec![2, 0, 4, 8, 2], // [0..4) and [4..6) adjacent
+            vec![1, 0, 2, 0x99], // trailing byte
+            vec![1, 7, u8::MAX], // truncated varint
+        ] {
+            assert_corrupt_with_tlv(&base_body, 9, consts::BEAT_TAG, &bad_payload);
+        }
+
+        // Duplicate 0x09 rejected.
+        assert_corrupt_with_tlv(&encoded_body, 9, consts::BEAT_TAG, &valid_payload);
+    }
+
+    #[kithara::test]
+    fn evidence_tlv_rejects_interior_sparse_full_and_gridless_ranges() {
+        // 1. Interior, all-extrapolated, and >2 ranges rejected on steady 0..8 grid.
+        let base_body = read_frame(
+            &encode(&analysis(
+                Some(steady_grid()),
+                None,
+                8 * consts::PERIOD_44_1,
+            )),
+            *b"KAD\0",
+        )
+        .unwrap();
+        for bad_ranges in [
+            std::slice::from_ref(&(2..5)),
+            std::slice::from_ref(&(0..8)),
+            &[0..1, 3..4, 7..8],
+        ] {
+            assert_corrupt_with_tlv(
+                &base_body,
+                9,
+                consts::BEAT_TAG,
+                &encode_evidence(bad_ranges),
+            );
+        }
+
+        // 2. Sparse grid [0, 1, 60, 61]: missing ordinals or leaving 0 measured beats rejected,
+        // while a true contiguous prefix [0..2] (leaving 60, 61 measured) is accepted.
+        let sparse_doc = analysis(
+            Some(BeatArtifact::new(
+                consts::BPM,
+                [0u64, 1, 60, 61]
+                    .into_iter()
+                    .map(|beat| (beat * consts::PERIOD_44_1, Some(0.9)))
+                    .collect(),
+                Vec::new(),
+            )),
+            None,
+            62 * consts::PERIOD_44_1,
+        );
+        assert!(sparse_doc.beat().unwrap().evidence().is_none());
+        let sparse_body = read_frame(&encode(&sparse_doc), *b"KAD\0").unwrap();
+        for bad_ranges in [std::slice::from_ref(&(0..4)), &[0..2, 60..62]] {
+            assert_corrupt_with_tlv(
+                &sparse_body,
+                9,
+                consts::BEAT_TAG,
+                &encode_evidence(bad_ranges),
+            );
+        }
+        let mut valid_sparse_body = sparse_body;
+        append_tlv(
+            &mut valid_sparse_body,
+            9,
+            consts::BEAT_TAG,
+            &encode_evidence(std::slice::from_ref(&(0..2))),
+        );
+        let decoded_sparse = decode(&wrap_kad(&valid_sparse_body)).unwrap();
+        assert_eq!(
+            evidence_ranges(&decoded_sparse),
+            Some(std::slice::from_ref(&(0..2)))
+        );
+
+        // 3. TLV 0x07 + TLV 0x09 without TLV 0x01 grid must be rejected.
+        let doc_with_evidence = extrapolated_beat_doc();
+        let ev_body = read_frame(&encode(&doc_with_evidence), *b"KAD\0").unwrap();
+        let (header_len, tlvs) = split_kad_tlvs(&ev_body);
+        let gridless_body = rebuild_tlvs(
+            &ev_body[..header_len],
+            tlvs.iter()
+                .filter(|(id, _, _)| *id != 1)
+                .map(|(id, tag, data)| (*id, tag.as_str(), data.as_slice())),
+        );
+        assert!(matches!(
+            decode(&wrap_kad(&gridless_body)),
+            Err(BlobError::Corrupt)
+        ));
+    }
+
+    #[kithara::test]
+    fn builder_clears_stale_evidence_on_projection_failure_and_custom_grid() {
+        let stale_beat = extrapolated_beat_doc().beat().expect("beat exists").clone();
+        assert!(stale_beat.evidence().is_some());
+        let cov: RangeSet<u64> = std::iter::once(0..80 * consts::PERIOD_44_1).collect();
+        let custom_grid = analysis(Some(steady_grid()), None, 8 * consts::PERIOD_44_1)
+            .grid()
+            .expect("custom grid")
+            .clone();
+
+        for (origin, custom) in [(None, None), (Some(Duration::ZERO), Some(custom_grid))] {
+            let built = TrackAnalysis::builder()
+                .token(consts::TRACK_TOKEN.into())
+                .revision(1)
+                .source_sample_rate(rate())
+                .maybe_media_origin(origin)
+                .extent(80 * consts::PERIOD_44_1)
+                .coverage(cov.clone())
+                .fingerprint(active())
+                .maybe_grid(custom.clone())
+                .beat(stale_beat.clone())
+                .build();
+            assert_eq!(built.grid(), custom.as_ref());
+            assert_eq!(built.beat().and_then(BeatSnapshot::evidence), None);
+            let back = decode(&encode(&built)).expect("round-trips without stale 0x09");
+            assert_eq!(back.grid(), custom.as_ref());
+            assert_eq!(back.beat().and_then(BeatSnapshot::evidence), None);
+        }
     }
 
     #[kithara::test]

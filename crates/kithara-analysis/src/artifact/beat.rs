@@ -49,6 +49,7 @@ pub struct BeatArtifact {
     downbeat_confidence: Arc<[Option<f32>]>,
     #[field(get)]
     downbeats: Arc<[u64]>,
+    #[field(get, vis = "pub(crate)")]
     regions: Vec<FitRegion>,
     #[field(get, copy)]
     bpm: f64,
@@ -68,11 +69,6 @@ impl BeatArtifact {
         downbeats: Vec<(u64, Option<f32>)>,
     ) -> Self {
         Self::with_regions(bpm, beats, downbeats, Vec::new())
-    }
-
-    #[cfg(any(test, feature = "analysis-beat"))]
-    pub(crate) fn regions(&self) -> &[FitRegion] {
-        &self.regions
     }
 
     pub(crate) fn with_regions(
