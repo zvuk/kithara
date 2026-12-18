@@ -1,11 +1,8 @@
 /// Make a decoded sample safe downstream.
 ///
-/// Non-finite values and denormals become silence.
+/// Non-finite values, subnormals, and `-0.0` become `+0.0`.
 #[must_use]
 #[inline]
 pub fn sanitize_sample(sample: f32) -> f32 {
-    if !sample.is_finite() || sample.abs() < f32::MIN_POSITIVE {
-        return 0.0;
-    }
-    sample
+    kithara_sample::sanitize_f32(sample)
 }

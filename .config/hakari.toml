@@ -101,6 +101,7 @@ workspace-members = [
   "kithara-queue-tests",
   "kithara-queue-zvuk-tests",
   "kithara-ring",
+  "kithara-sample",
   "kithara-stream-tests",
   "kithara-sync-tests",
   "kithara-sync-oracle-tests",

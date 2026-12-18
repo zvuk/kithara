@@ -25,6 +25,7 @@ crates = [
   "kithara-events",
   "kithara-net",
   "kithara-ring",
+  "kithara-sample",
   "kithara-signal",
   "kithara-sync",
   "kithara-ui-capture",

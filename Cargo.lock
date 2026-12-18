@@ -6872,10 +6872,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-sample"
+version = "0.0.1-alpha5"
+dependencies = [
+ "assert_no_alloc",
+ "criterion",
+ "kithara-test-utils",
+ "ordered-float 5.5.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "kithara-signal"
 version = "0.0.1-alpha5"
 dependencies = [
  "bitflags 2.13.2",
+ "criterion",
  "delegate",
  "derive-where",
  "derive_more",
@@ -6885,6 +6897,7 @@ dependencies = [
  "kithara-core-test-fixtures",
  "kithara-derive",
  "kithara-platform",
+ "kithara-sample",
  "kithara-test-utils",
  "kithara-workspace-hack",
  "num-traits",

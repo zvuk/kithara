@@ -6,6 +6,14 @@ set working-directory := "../.."
 run:
     just perf bench run --bench-target kithara-integration-tests:session_perf
 
+# Scalar/block PCM primitive benchmarks (float, signed/unsigned int, I24).
+sample-math:
+    just perf bench run --bench-target kithara-sample:sample_math
+
+# Signal consumer seam benchmark (InterleavedView -> typed SampleSlice -> raw DSP handoff).
+sample-path:
+    just perf bench run --bench-target kithara-signal:sample_path
+
 # Per-widget frame time on both UI hosts, immediate and retained.
 frames:
     just perf bench run --bench-target kithara-ui:frame_perf:iced,masonry,perf

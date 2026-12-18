@@ -1,0 +1,157 @@
+use std::hint::black_box;
+
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use kithara_sample::{
+    Bounded, Finite, FullScale, I24, RatioBound, Sample, SampleRepr, SampleSlice, SampleSliceMut,
+    sanitize_f32,
+};
+
+type Unit = Bounded<RatioBound<1>>;
+type H8 = Bounded<RatioBound<8>>;
+type Sl<'a, T, P = <T as SampleRepr>::DefaultPolicy> = SampleSlice<'a, T, P>;
+type SlM<'a, T, P = <T as SampleRepr>::DefaultPolicy> = SampleSliceMut<'a, T, P>;
+
+const LENS: &[usize] = &[0, 1, 64, 128, 256, 512, 513, 1024, 4096];
+const LLC_SLOTS: usize = 64;
+const LLC_LEN: usize = 262_144;
+
+fn bid(name: &str, len: usize) -> BenchmarkId {
+    BenchmarkId::new(name, len)
+}
+
+fn bench_float_ops(c: &mut Criterion) {
+    let mut g = c.benchmark_group("sample_math_float");
+    for &len in LENS {
+        let (lhs, rhs) = (vec![0.12_f32; len], vec![-0.05_f32; len]);
+        let (mut dst, mut raw_dst, mut late) = (lhs.clone(), lhs.clone(), lhs.clone());
+        if let Some(last) = late.last_mut() {
+            *last = f32::NAN;
+        }
+        g.bench_with_input(bid("f32_admit_finite", len), &len, |b, _| {
+            b.iter(|| Sl::<f32>::try_from_raw(black_box(&lhs)).map(|v| v.first().copied()));
+        });
+        g.bench_with_input(bid("f32_admit_unit", len), &len, |b, _| {
+            b.iter(|| Sl::<f32, Unit>::try_from_raw(black_box(&lhs)).map(|v| v.first().copied()));
+        });
+        g.bench_with_input(bid("f32_admit_late_fail", len), &len, |b, _| {
+            b.iter(|| Sl::<f32>::try_from_raw(black_box(&late)).is_err());
+        });
+        g.bench_with_input(bid("f32_sanitize_h8", len), &len, |b, _| {
+            b.iter(|| {
+                let mut v = SlM::<f32, H8>::try_from_raw_mut(&mut dst).expect("d");
+                v.sanitize_from(black_box(&lhs)).expect("l");
+                black_box(v.as_raw().last().copied())
+            });
+        });
+        g.bench_with_input(bid("f32_raw_sanitize_ctrl", len), &len, |b, _| {
+            b.iter(|| {
+                for (d, &s) in raw_dst.iter_mut().zip(black_box(&lhs).iter()) {
+                    *d = sanitize_f32(s).clamp(-8.0, 8.0);
+                }
+                black_box(raw_dst.last().copied())
+            });
+        });
+        g.bench_with_input(bid("f32_checked_fma", len), &len, |b, _| {
+            let rhs_v = Sl::<f32>::try_from_raw(&rhs).expect("r");
+            b.iter(|| {
+                dst.copy_from_slice(&lhs);
+                let mut v = SlM::<f32>::try_from_raw_mut(&mut dst).expect("d");
+                v.checked_mul_add(0.5, rhs_v).expect("fma");
+                black_box(v.as_raw().last().copied())
+            });
+        });
+        g.bench_with_input(bid("f32_raw_fma_ctrl", len), &len, |b, _| {
+            b.iter(|| {
+                raw_dst.copy_from_slice(&lhs);
+                let rhs_b = black_box(&rhs);
+                let ok = raw_dst
+                    .iter()
+                    .zip(rhs_b)
+                    .all(|(&d, &r)| d.mul_add(0.5, r).is_finite());
+                assert!(ok);
+                for (d, &r) in raw_dst.iter_mut().zip(rhs_b) {
+                    *d = d.mul_add(0.5, r);
+                }
+                black_box(raw_dst.last().copied())
+            });
+        });
+    }
+    let off = vec![0.25_f32; 520];
+    g.bench_function("f32_offset_subslice_admit", |b| {
+        b.iter(|| {
+            let v = Sl::<f32, Unit>::try_from_raw(black_box(&off[3..516])).expect("sub");
+            black_box(v.as_raw().last().copied())
+        });
+    });
+    let llc: Vec<Vec<f32>> = (0..LLC_SLOTS).map(|_| vec![0.12_f32; LLC_LEN]).collect();
+    let mut slot = 0_usize;
+    g.bench_function("f32_llc_rotating_admit", |b| {
+        b.iter(|| {
+            let cur = &llc[slot % LLC_SLOTS];
+            slot = slot.wrapping_add(1);
+            let v = Sl::<f32>::try_from_raw(black_box(cur)).expect("llc");
+            black_box(v.as_raw().last().copied())
+        });
+    });
+    let a = Sample::<f64, Finite>::new(0.25).expect("a");
+    let b_s = Sample::<f64, Finite>::new(-0.5).expect("b");
+    g.bench_function("f64_scalar_checked_mul_add", |b| {
+        b.iter(|| black_box(a).checked_mul_add(black_box(1.5), black_box(b_s)));
+    });
+    g.finish();
+}
+
+fn bench_int_ops(c: &mut Criterion) {
+    let mut g = c.benchmark_group("sample_math_int");
+    for &len in LENS {
+        let (raw_i16, rhs_i16) = (vec![1024_i16; len], vec![512_i16; len]);
+        let (mut dst_i16, mut raw_u8) = (raw_i16.clone(), vec![128_u8; len]);
+        let raw_i24 = vec![-2048_i32; len];
+        g.bench_with_input(bid("i16_o1_admit", len), &len, |b, _| {
+            b.iter(|| Sl::<i16>::try_from_raw(black_box(&raw_i16)).map(|v| v.last().copied()));
+        });
+        g.bench_with_input(bid("i24_scan_admit", len), &len, |b, _| {
+            b.iter(|| Sl::<I24>::try_from_raw(black_box(&raw_i24)).map(|v| v.last().copied()));
+        });
+        g.bench_with_input(bid("u8_fill_silence", len), &len, |b, _| {
+            b.iter(|| {
+                let mut v = SlM::<u8>::try_from_raw_mut(&mut raw_u8).expect("u8");
+                v.fill_silence().expect("silence");
+                black_box(v.as_raw().last().copied())
+            });
+        });
+        g.bench_with_input(bid("i16_sat_add", len), &len, |b, _| {
+            let rhs_v = Sl::<i16>::try_from_raw(&rhs_i16).expect("r");
+            b.iter(|| {
+                dst_i16.copy_from_slice(&raw_i16);
+                let mut v = SlM::<i16>::try_from_raw_mut(&mut dst_i16).expect("d");
+                v.saturating_add(rhs_v).expect("add");
+                black_box(v.as_raw().last().copied())
+            });
+        });
+        g.bench_with_input(bid("i16_raw_sat_add_ctrl", len), &len, |b, _| {
+            b.iter(|| {
+                dst_i16.copy_from_slice(&raw_i16);
+                for (d, &r) in dst_i16.iter_mut().zip(black_box(&rhs_i16).iter()) {
+                    *d = d.saturating_add(r);
+                }
+                black_box(dst_i16.last().copied())
+            });
+        });
+    }
+    let s8 = Sample::<i8, FullScale>::new(42).expect("i8");
+    let s24 = I24::try_new(-0x12_3456).expect("i24");
+    g.bench_function("i8_scalar_checked_neg", |b| {
+        b.iter(|| black_box(s8).checked_neg());
+    });
+    g.bench_function("i24_wire_le_be_roundtrip", |b| {
+        b.iter(|| {
+            let le = I24::from_le_bytes(black_box(s24).to_le_bytes());
+            black_box(I24::from_be_bytes(le.to_be_bytes()))
+        });
+    });
+    g.finish();
+}
+
+criterion_group!(benches, bench_float_ops, bench_int_ops);
+criterion_main!(benches);
