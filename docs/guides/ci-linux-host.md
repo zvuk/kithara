@@ -105,13 +105,16 @@ it; it never writes there and never populates it. An absent archive keeps the
 runner's own download path and failure reporting. A commit in a filename is a
 lookup key, not a content digest.
 
-Seed a directory tree of root-owned files and directories, searchable by root
-and writable by nobody else, with no symlink or special entry anywhere in it or
-above it. Every command that provisions or registers refuses a tree it cannot
-trust, refuses a job mount that resolves into it or contains it, and refuses a
-machine whose seed is missing — before it creates a directory, hands one to the
-job user, prunes or mints a runner, writes a unit or reloads systemd. Bootstrap
-and cleanup never touch the seed.
+Seed a directory tree of root-owned files and directories that the job user
+can read and traverse — a runner mounts the tree and is not root, so an entry
+only root can read is an archive no runner can consume — writable by nobody but
+root, with no symlink or special entry anywhere in it or above it. Every
+command that provisions or registers refuses a tree it cannot trust, refuses a
+job mount that resolves into it or contains it, and refuses a machine whose
+seed is missing — before it creates a directory, hands one to the job user,
+prunes or mints a runner, writes a unit or reloads systemd. A machine that runs
+no GitHub runner reads no archive and needs none seeded. Bootstrap and cleanup
+never touch the seed.
 
 Provenance is the operator's, not the mount's: download over verified TLS, check
 that the gzip holds a single root, verify SHA-256 before and after transfer, and
@@ -120,10 +123,14 @@ prove access policy only; they do not authenticate downloaded bytes. Publish
 through trusted staging and an atomic move, never while a provisioning run is
 validating the tree.
 
-Install from a reviewed revision and let the next natural job exit start the new
-command. Nothing is stopped or restarted to activate the cache, and a rotated
-canary must report the read-only mount, the environment and a native cache hit
-before the fleet is claimed to use it. The host-native image runner is outside
-this mechanism.
+Install from a reviewed revision. Writing units and reloading systemd does not
+change a running container, and the next natural job exit starts the updated
+command. Installing services does restart a GitHub runner whose running
+container image digest differs from its pinned tag, and it does not check
+whether that container is serving a job: activate only where every target
+runner's container already runs the pinned image or is not running, and never
+while a job is on it. A rotated canary must report the read-only mount, the
+environment and a native cache hit before the fleet is claimed to use it. The
+host-native image runner is outside this mechanism.
 
 Common storage, cache service and room-admission policy remain in [Dedicated CI host](ci-host.md).
