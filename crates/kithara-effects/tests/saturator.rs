@@ -23,8 +23,9 @@ const IRREGULAR: [usize; 8] = [0, 1, 37, 64, 13, 50, 3, 257];
 const AMPLITUDE: f64 = 0.5;
 /// Three seconds of the reference mix: it repeats every second.
 const MIX_FRAMES: usize = 144_000;
-/// One full period of the reference mix for the five-drive crest-factor sweep.
-const CREST_MIX_FRAMES: usize = FS as usize;
+/// Two full periods of the reference mix for the five-drive crest-factor sweep:
+/// one second for the 0.3 s power matcher to settle plus one settled cycle.
+const CREST_MIX_FRAMES: usize = 2 * FS as usize;
 const MIX_TONES: [f64; 4] = [80.0, 320.0, 997.0, 3_001.0];
 /// The cosines align every whole second; the render starts half a second
 /// before an alignment, where the mix is quiet.

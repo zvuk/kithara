@@ -241,10 +241,11 @@ class PreparedQueueSyncTest {
     private fun TrackSynchronization.aligned(): Boolean = status == SyncStatus.On || status == SyncStatus.Correcting
 
     private suspend fun await(label: String, condition: () -> Boolean) {
-        withTimeoutOrNull(TIMEOUT_MS) {
+        val matched = withTimeoutOrNull(TIMEOUT_MS) {
             while (!condition()) delay(10)
-        }
-        assertTrue("timed out after ${TIMEOUT_MS}ms waiting for: $label", condition())
+            true
+        } ?: false
+        assertTrue("Timed out waiting for $label", matched)
     }
 
     private fun grid(bpm: Int): String {
