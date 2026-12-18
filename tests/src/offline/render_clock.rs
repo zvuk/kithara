@@ -1,5 +1,7 @@
 use std::num::NonZeroU32;
 
+#[cfg(not(target_arch = "wasm32"))]
+use kithara::platform::time::ThreadTime;
 use kithara::{
     host::{
         DeckControl, DeckId, HostOwner, HostRegistration, HostSettingsChange, HostSettingsExec,
@@ -14,7 +16,15 @@ use kithara::{
 };
 use kithara_command::Seq;
 
-type Stamp = Option<(u64, Instant, Duration)>;
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RenderStamp {
+    pub(super) position: u64,
+    pub(super) started: Instant,
+    pub(super) wall: Duration,
+    pub(super) cpu: Option<Duration>,
+}
+
+type Stamp = Option<RenderStamp>;
 
 /// Observes callback starts on the existing offline session owner.
 #[non_exhaustive]
@@ -28,10 +38,22 @@ impl<O> RenderClock<O> {
         Self { inner, started }
     }
 
-    fn measure<R>(s: &watch::Sender<Stamp>, pos: u64, run: impl FnOnce() -> R) -> R {
-        let (t0, wall) = (Instant::now(), WallInstant::now());
+    fn measure<R>(s: &watch::Sender<Stamp>, position: u64, run: impl FnOnce() -> R) -> R {
+        let (started, wall) = (Instant::now(), WallInstant::now());
+        #[cfg(not(target_arch = "wasm32"))]
+        let cpu_start = ThreadTime::try_now().ok();
         let res = run();
-        s.send_replace(Some((pos, t0, wall.elapsed())));
+        let wall = wall.elapsed();
+        #[cfg(not(target_arch = "wasm32"))]
+        let cpu = cpu_start.map(|start| start.elapsed());
+        #[cfg(target_arch = "wasm32")]
+        let cpu = None;
+        s.send_replace(Some(RenderStamp {
+            position,
+            started,
+            wall,
+            cpu,
+        }));
         res
     }
 }
@@ -114,10 +136,19 @@ mod tests {
     fn callback_duration_advances_on_wall_clock_under_flash() {
         let (tx, rx) = watch::channel(None);
         let t0 = Instant::now();
-        RenderClock::<()>::measure(&tx, 64, || wall_sleep(Duration::from_millis(2)));
-        let (pos, started, dt) = (*rx.borrow()).expect("recorded");
-        assert!(pos == 64 && dt >= Duration::from_millis(1) && started >= t0);
+        RenderClock::<()>::measure(&tx, 64, || wall_sleep(Duration::from_millis(5)));
+        let stamp = (*rx.borrow()).expect("recorded");
+        assert!(
+            stamp.position == 64 && stamp.wall >= Duration::from_millis(4) && stamp.started >= t0
+        );
+        if let Some(cpu) = stamp.cpu {
+            assert!(
+                cpu < stamp.wall,
+                "thread CPU time {cpu:?} must exclude off-CPU sleep {wall:?}",
+                wall = stamp.wall
+            );
+        }
         #[cfg(feature = "flash")]
-        assert_eq!(started, t0);
+        assert_eq!(stamp.started, t0);
     }
 }

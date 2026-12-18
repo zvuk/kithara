@@ -1281,7 +1281,7 @@ async fn sample_loaded_rack(
     kithara::platform::time::Duration,
 ) {
     counters.reset();
-    let (first_elapsed, first_chunk) = h.host().render_elapsed(frames).await;
+    let (first_elapsed, first_chunk) = h.host().render_cpu_elapsed(frames).await;
     tick_decks(h, controls).await;
     assert_eq!(
         counters.active_count(),
@@ -1296,7 +1296,7 @@ async fn sample_loaded_rack(
         if step == 6 {
             mute_decks(h, controls).await;
         }
-        let (elapsed, chunk) = h.host().render_elapsed(frames).await;
+        let (elapsed, chunk) = h.host().render_cpu_elapsed(frames).await;
         tick_decks(h, controls).await;
         assert!(loaded_block_ok(step, &chunk));
         if step < 6 {
