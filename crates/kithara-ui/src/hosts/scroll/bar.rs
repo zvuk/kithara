@@ -39,25 +39,41 @@ impl Bar {
         list: &mut DrawListBuilder,
     ) {
         let opacity = usage.opacity();
-        if self.width <= 0.0 || opacity <= 0.0 {
+        if opacity <= 0.0 {
             return;
         }
-        let track = self.track(bounds);
-        if track.h <= 0.0 {
+        let Some((_, thumb)) = self.geometry(bounds, share, at) else {
             return;
-        }
-        let length = (track.h * share).max(self.min_length).min(track.h).round();
+        };
         list.fill_rect(
-            Rect {
-                y: (track.y + (track.h - length) * at).round(),
-                h: length,
-                ..track
-            },
+            thumb,
             Rgba {
                 a: self.thumb_color.a * opacity,
                 ..self.thumb_color
             },
         );
+    }
+
+    /// The track and the thumb on it, whole rows, or `None` for a bar with no
+    /// width or no room.
+    pub(super) fn geometry(self, bounds: Rect, share: f32, at: f32) -> Option<(Rect, Rect)> {
+        let track = self.track(bounds);
+        if self.width <= 0.0 || track.h <= 0.0 {
+            return None;
+        }
+        let length = (track.h * share).max(self.min_length).min(track.h).round();
+        let thumb = Rect {
+            y: (track.y + (track.h - length) * at).round(),
+            h: length,
+            ..track
+        };
+        Some((track, thumb))
+    }
+
+    /// Where the strip the pointer may press to take the thumb starts: wider
+    /// than the thumb itself, which is only a few pixels across.
+    pub(super) fn lane_start(self, bounds: Rect) -> f32 {
+        bounds.x + bounds.w - (self.width + self.inset * 2.0).max(8.0)
     }
 
     /// The track hangs inside the window it belongs to, the way a frame side

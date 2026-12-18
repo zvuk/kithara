@@ -436,7 +436,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             .then(|| crate::iced::text_input::paste(event, clipboard))
             .flatten();
         let event = pasted.as_ref().unwrap_or(event);
-        let input = iced_interact::input(event);
+        let input = iced_interact::input_at(event, cursor);
         let focus_before = state.engine.focused_path().map(ToOwned::to_owned);
         let item_was_pressed = state.engine.has_pressed_item();
         let picker_before = self.layout.picker_snapshots(&state.engine);
@@ -537,7 +537,7 @@ fn route_open_picker(
     cursor: Cursor,
     shell: &mut Shell<'_, Published>,
 ) -> bool {
-    let Some(input @ Input::Pointer(pointer)) = iced_interact::input(event) else {
+    let Some(input @ Input::Pointer(pointer)) = iced_interact::input_at(event, cursor) else {
         return false;
     };
     if !matches!(pointer.phase, PointerPhase::Down | PointerPhase::Move) {

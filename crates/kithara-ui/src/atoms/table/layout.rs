@@ -96,11 +96,11 @@ pub(crate) fn table_body(bounds: Rect, table: TableMetrics<'_>) -> Rect {
     }
 }
 
+/// The strip the vertical thumb travels, hung inside the viewport's right edge
+/// whatever the horizontal scroll, so what is drawn is what the pointer hits.
 pub(crate) fn table_vertical_scrollbar_rect(
     bounds: Rect,
-    columns: &[ColumnLayout],
     row_count: usize,
-    horizontal_offset: f32,
     table: TableMetrics<'_>,
 ) -> Option<Rect> {
     let skin = table.skin;
@@ -109,9 +109,7 @@ pub(crate) fn table_vertical_scrollbar_rect(
     let rail = Rect {
         h: body.h,
         w: skin.scrollbar_width,
-        x: bounds.x - horizontal_offset + table_content_width(columns, bounds.w, table)
-            - skin.scrollbar_margin
-            - skin.scrollbar_width,
+        x: bounds.x + bounds.w - skin.scrollbar_margin - skin.scrollbar_width,
         y: body.y,
     };
     rail.intersect(body)

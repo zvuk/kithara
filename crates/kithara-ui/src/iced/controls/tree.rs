@@ -119,7 +119,7 @@ impl canvas::Program<Published> for TreeProgram {
         {
             return Some(Action::request_redraw());
         }
-        let input = iced_interact::input(event)?;
+        let input = iced_interact::input_at(event, cursor)?;
         if let Some(toggle) = &self.toggle {
             let next =
                 ItemComponent::new(toggle.clone(), self.path.clone(), self.picture.row_count());

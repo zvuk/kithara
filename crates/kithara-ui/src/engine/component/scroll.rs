@@ -439,4 +439,24 @@ mod tests {
         );
         assert!(then <= moved);
     }
+
+    #[cfg(feature = "iced")]
+    #[kithara::test]
+    fn a_real_iced_press_on_the_lane_holds_the_thumb() {
+        use iced::{
+            Event, Point,
+            mouse::{Button, Cursor, Event as MouseEvent},
+        };
+
+        let mut state = state();
+        let at = lane_point(5.0);
+        let event = Event::Mouse(MouseEvent::ButtonPressed(Button::Left));
+        let cursor = Cursor::Available(Point::new(at.x, at.y));
+        let input = crate::interact::iced::input_at(&event, cursor)
+            .expect("a left press must become portable input");
+
+        state.handle_at(input, &Hit::new(Some(at), area()), Instant::now());
+
+        assert!(state.held());
+    }
 }

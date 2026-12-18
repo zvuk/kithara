@@ -82,6 +82,20 @@ pub fn input(event: &Event) -> Option<Input<'_>> {
     }
 }
 
+/// Like [`input`], with the pointer's position filled in from `cursor` on the
+/// presses and releases iced reports without one, so a gesture that starts on a
+/// press knows where it began.
+#[must_use]
+pub fn input_at(event: &Event, cursor: Cursor) -> Option<Input<'_>> {
+    Some(match input(event)? {
+        Input::Pointer(mut pointer) if pointer.at.is_none() => {
+            pointer.at = cursor.position().map(Into::into);
+            Input::Pointer(pointer)
+        }
+        other => other,
+    })
+}
+
 const fn secondary(phase: PointerPhase) -> PointerInput {
     PointerInput::new(MOUSE, Some(PointerButton::Secondary), phase, None, 1)
 }

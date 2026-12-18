@@ -235,6 +235,16 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         {
             shell.request_redraw();
         }
+        if let Some(input) = iced_interact::input_at(event, cursor) {
+            let hit = iced_interact::hit(bounds, cursor);
+            let window = tree.state.downcast_mut::<Window>();
+            if window.pointer(input, &hit, Bar::new(self.skin)) {
+                shell.capture_event();
+                shell.invalidate_layout();
+                shell.request_redraw();
+                return;
+            }
+        }
         if cursor.is_over(bounds)
             && let Some(input) = iced_interact::input(event)
             && tree.state.downcast_mut::<Window>().wheel(input)

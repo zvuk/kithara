@@ -19,7 +19,7 @@ use crate::{
         solve::{Alignment, Length, Limits, Size},
         window::{controls::ControlsProgram, title::TitleProgram},
     },
-    interact::Input,
+    interact::{Hit, Input},
     masonry::{
         custom::Respoken,
         hosted::MasonryHostedState,
@@ -219,6 +219,14 @@ impl Viewport {
         Self { bar, view }
     }
 
+    pub(crate) fn held(&self) -> bool {
+        self.view.borrow().held()
+    }
+
+    pub(crate) fn pointer(&mut self, input: Input<'_>, hit: &Hit) -> bool {
+        self.view.borrow_mut().pointer(input, hit, self.bar)
+    }
+
     pub(crate) fn animating(&self) -> bool {
         self.view
             .borrow()
@@ -330,6 +338,22 @@ impl NodeLayout {
     /// Whether the leaf this node holds draws differently under the pointer.
     pub(crate) fn reads_pointer(&self) -> bool {
         matches!(self, Self::Leaf(leaf) if leaf.reads_pointer())
+    }
+
+    /// Takes a pointer input for a window's thumb, answering whether the window
+    /// took it.
+    pub(crate) fn thumb_pointer(&mut self, input: Input<'_>, hit: &Hit) -> bool {
+        match self {
+            Self::Scroll(viewport) => viewport.pointer(input, hit),
+            Self::Flex(_) | Self::Leaf(_) | Self::Measured(_) | Self::Stack | Self::Stage(_) => {
+                false
+            }
+        }
+    }
+
+    /// Whether a window's thumb is held by the pointer.
+    pub(crate) fn thumb_held(&self) -> bool {
+        matches!(self, Self::Scroll(viewport) if viewport.held())
     }
 
     /// Whether a window's thumb still has frames to draw, or `None` for a node

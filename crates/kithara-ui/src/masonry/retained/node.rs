@@ -724,6 +724,17 @@ impl Widget for Node {
             self.queue_pointer(ctx, event);
             return;
         };
+        if self.layout.thumb_pointer(input, &hit) {
+            ctx.set_handled();
+            ctx.request_layout();
+            ctx.request_anim_frame();
+            if self.layout.thumb_held() {
+                ctx.capture_pointer();
+            } else if matches!(event, PointerEvent::Up(_) | PointerEvent::Cancel(_)) {
+                ctx.release_pointer();
+            }
+            return;
+        }
         if self.layout.wheel(input) {
             ctx.set_handled();
             ctx.request_layout();

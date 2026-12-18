@@ -168,7 +168,7 @@ impl canvas::Program<Published> for TableProgram {
                 return Some(Action::request_redraw());
             }
         }
-        let input = iced_interact::input(event)?;
+        let input = iced_interact::input_at(event, cursor)?;
         let drag_point = cursor.position().map(Into::into);
         let point = cursor.position_in(bounds).map(Into::into);
         let viewport = bounds.size();

@@ -5,13 +5,14 @@ use iced::{
         self, Location, Modifiers as IcedModifiers,
         key::{Named, Physical},
     },
-    mouse::{self, Button, ScrollDelta},
+    mouse::{self, Button, Cursor, ScrollDelta},
 };
 use kithara_test_utils::kithara;
 use kithara_ui_draw::Pt;
 use kithara_ui_input::{
     CursorShape, Input, InputMethod, Key, MOUSE, Modifiers, PointerButton, PointerInput,
-    PointerPhase, ScrollAxis, iced::input,
+    PointerPhase, ScrollAxis,
+    iced::{input, input_at},
 };
 
 #[kithara::test]
@@ -200,4 +201,28 @@ fn wheel_decode_preserves_both_axes_and_units() {
         assert_eq!(scroll.y(), expected_y);
         assert_eq!(scroll.is_pixels(), pixels);
     }
+}
+
+#[kithara::test]
+fn a_left_press_carries_the_cursor_position() {
+    let event = Event::Mouse(mouse::Event::ButtonPressed(Button::Left));
+    let cursor = Cursor::Available(Point::new(12.0, 34.0));
+
+    let Some(Input::Pointer(pointer)) = input_at(&event, cursor) else {
+        panic!("a left press must become pointer input");
+    };
+
+    assert_eq!(pointer.phase, PointerPhase::Down);
+    assert_eq!(pointer.at, Some(Pt { x: 12.0, y: 34.0 }));
+}
+
+#[kithara::test]
+fn a_press_without_a_cursor_has_no_position() {
+    let event = Event::Mouse(mouse::Event::ButtonPressed(Button::Left));
+
+    let Some(Input::Pointer(pointer)) = input_at(&event, Cursor::Unavailable) else {
+        panic!("a left press must become pointer input");
+    };
+
+    assert_eq!(pointer.at, None);
 }
