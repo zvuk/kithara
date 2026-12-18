@@ -1,14 +1,14 @@
 use crate::{
+    atoms::scroll_thumb::ThumbUse,
     draw::{DrawListBuilder, Rect, Rgba},
     render::Skin,
 };
 
-/// What a viewport's indicator looks like, resolved once from the skin so a
+/// What a viewport's thumb looks like, resolved once from the skin so a
 /// host that has no skin at paint time still draws the same bar.
 #[derive(Clone, Copy)]
 pub(crate) struct Bar {
     thumb_color: Rgba,
-    track_color: Rgba,
     inset: f32,
     min_length: f32,
     width: f32,
@@ -21,7 +21,6 @@ impl Bar {
             inset: scroll.inset,
             min_length: scroll.min_length,
             thumb_color: skin.rgba(scroll.thumb),
-            track_color: skin.rgba(scroll.track),
             width: scroll.width,
         }
     }
@@ -32,8 +31,15 @@ impl Bar {
     /// Whole rows on both hosts: two rasterisers agree about a rectangle that
     /// starts and ends on a pixel, and need not about one that stops halfway
     /// through a row.
-    pub(super) fn draw(self, bounds: Rect, share: f32, at: f32, list: &mut DrawListBuilder) {
-        if self.width <= 0.0 {
+    pub(super) fn draw(
+        self,
+        bounds: Rect,
+        (share, at): (f32, f32),
+        usage: ThumbUse,
+        list: &mut DrawListBuilder,
+    ) {
+        let opacity = usage.opacity();
+        if self.width <= 0.0 || opacity <= 0.0 {
             return;
         }
         let track = self.track(bounds);
@@ -41,14 +47,16 @@ impl Bar {
             return;
         }
         let length = (track.h * share).max(self.min_length).min(track.h).round();
-        list.fill_rect(track, self.track_color);
         list.fill_rect(
             Rect {
                 y: (track.y + (track.h - length) * at).round(),
                 h: length,
                 ..track
             },
-            self.thumb_color,
+            Rgba {
+                a: self.thumb_color.a * opacity,
+                ..self.thumb_color
+            },
         );
     }
 

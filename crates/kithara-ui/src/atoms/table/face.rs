@@ -799,6 +799,82 @@ mod tests {
         );
     }
 
+    fn overflowing(picture: &TableFace, mut bounds: Rect) -> Rect {
+        bounds.h = picture.skin.table.header_height
+            + picture.metrics().footer_height()
+            + picture.skin.table.grid_gap * 2.0
+            + picture.skin.table.row_height * 1.5;
+        bounds
+    }
+
+    fn with_thumb(drawn: &Drawn, thumb: ThumbUse) -> Drawn {
+        Drawn {
+            thumb,
+            ..drawn.clone()
+        }
+    }
+
+    fn over() -> ThumbUse {
+        ThumbUse {
+            over: true,
+            ..ThumbUse::default()
+        }
+    }
+
+    #[kithara::test]
+    fn scroll_thumb_is_hidden_with_the_pointer_away_and_shown_over_the_table() {
+        let (picture, mut text, bounds, drawn) = fixture();
+        let bounds = overflowing(&picture, bounds);
+        let away = picture.commands(&mut text, bounds, &with_thumb(&drawn, ThumbUse::default()));
+        let inside = picture.commands(&mut text, bounds, &with_thumb(&drawn, over()));
+
+        assert_eq!(inside.commands().len(), away.commands().len() + 1);
+    }
+
+    #[kithara::test]
+    fn scroll_thumb_leaves_every_row_and_column_where_it_was() {
+        let (picture, mut text, bounds, drawn) = fixture();
+        let bounds = overflowing(&picture, bounds);
+        let away = picture.commands(&mut text, bounds, &with_thumb(&drawn, ThumbUse::default()));
+        let inside = picture.commands(&mut text, bounds, &with_thumb(&drawn, over()));
+
+        assert_eq!(
+            &inside.commands()[..away.commands().len()],
+            away.commands(),
+            "the thumb is added over the table, never in place of any of it"
+        );
+    }
+
+    #[kithara::test]
+    fn scroll_thumb_shows_while_held_and_for_a_moment_after_a_scroll() {
+        let (picture, mut text, bounds, drawn) = fixture();
+        let bounds = overflowing(&picture, bounds);
+        let away = picture.commands(&mut text, bounds, &with_thumb(&drawn, ThumbUse::default()));
+        let held = ThumbUse {
+            held: true,
+            ..ThumbUse::default()
+        };
+        let recent = ThumbUse {
+            since_scroll: Some(std::time::Duration::from_millis(100)),
+            ..ThumbUse::default()
+        };
+
+        for usage in [held, recent] {
+            let list = picture.commands(&mut text, bounds, &with_thumb(&drawn, usage));
+            assert_eq!(list.commands().len(), away.commands().len() + 1);
+        }
+    }
+
+    #[kithara::test]
+    fn scroll_thumb_is_absent_when_the_rows_fit_even_under_the_pointer() {
+        let (picture, mut text, mut bounds, drawn) = fixture();
+        bounds.h = 2000.0;
+        let away = picture.commands(&mut text, bounds, &with_thumb(&drawn, ThumbUse::default()));
+        let inside = picture.commands(&mut text, bounds, &with_thumb(&drawn, over()));
+
+        assert_eq!(inside, away);
+    }
+
     fn fixture() -> (TableFace, TextContext, Rect, Drawn) {
         let skin = builtin::skin();
         let columns = vec![ColumnLayout {

@@ -3,15 +3,30 @@ use num_traits::ToPrimitive;
 
 use super::retained::Component;
 use crate::{
-    draw::Rect,
+    atoms::scroll_thumb::{self, ThumbUse},
+    draw::{Pt, Rect},
     engine::model::{EngineEvent, Kind, ScrollConfig},
-    interact::{CursorShape, Hit, Input, Outcome, Scroll, ScrollAxis, recognizers::click},
+    interact::{
+        CursorShape, Hit, Input, Outcome, PointerInput, PointerPhase, Scroll, ScrollAxis,
+        recognizers::click,
+    },
 };
+
+/// A thumb held by the pointer: where the pointer pressed along the axis, the
+/// offset then, and how many pixels of offset one pixel of travel is worth.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Grab {
+    offset: f32,
+    origin: f32,
+    scale: f32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct ScrollState {
     config: ScrollConfig,
+    grab: Option<Grab>,
+    moved: Option<Instant>,
     pub(crate) offset: f32,
     viewport_extent: f32,
 }
@@ -26,6 +41,8 @@ impl ScrollState {
     pub(crate) const fn new(config: ScrollConfig) -> Self {
         Self {
             config,
+            grab: None,
+            moved: None,
             offset: 0.0,
             viewport_extent: 0.0,
         }
@@ -36,13 +53,51 @@ impl ScrollState {
     }
 
     pub(crate) fn handle(&mut self, input: Input<'_>, hit: &Hit) -> Outcome<usize> {
+        self.handle_at(input, hit, Instant::now())
+    }
+
+    pub(crate) fn handle_at(
+        &mut self,
+        input: Input<'_>,
+        hit: &Hit,
+        now: Instant,
+    ) -> Outcome<usize> {
         if let Input::Wheel(scroll) = input {
-            return self.wheel(scroll, hit);
+            return self.wheel(scroll, hit, now);
+        }
+        if let Input::Pointer(pointer) = input
+            && let Some(outcome) = self.thumb_input(pointer, hit, now)
+        {
+            return outcome;
         }
         if click::on_input(input, hit) == Outcome::IGNORED {
             return Outcome::IGNORED;
         }
         self.row_at(hit).map_or(Outcome::IGNORED, Outcome::set)
+    }
+
+    /// Whether the thumb is held by the pointer.
+    pub(crate) const fn held(&self) -> bool {
+        self.grab.is_some()
+    }
+
+    /// What this list's use says about its thumb at `now`; the elapsed time
+    /// since the last offset change is dropped once the thumb has faded, so an
+    /// idle list reads the same on every frame.
+    pub(crate) fn thumb_use(&self, over: bool, now: Instant) -> ThumbUse {
+        let usage = ThumbUse {
+            held: self.grab.is_some(),
+            over,
+            since_scroll: self.moved.map(|moved| now.saturating_duration_since(moved)),
+        };
+        if usage.animating() {
+            usage
+        } else {
+            ThumbUse {
+                since_scroll: None,
+                ..usage
+            }
+        }
     }
 
     pub(crate) fn max_offset(&self) -> f32 {
@@ -75,12 +130,91 @@ impl ScrollState {
         Some(index)
     }
 
+    fn move_to(&mut self, offset: f32, now: Instant) {
+        let next = offset.clamp(0.0, self.max_offset());
+        if next != self.offset {
+            self.offset = next;
+            self.moved = Some(now);
+        }
+    }
+
+    /// Takes the offset an outside owner set, counting it as a scroll.
+    pub(crate) fn sync_offset(&mut self, offset: f32) {
+        self.move_to(offset, Instant::now());
+    }
+
+    fn thumb_input(
+        &mut self,
+        pointer: PointerInput,
+        hit: &Hit,
+        now: Instant,
+    ) -> Option<Outcome<usize>> {
+        match pointer.phase {
+            PointerPhase::Down if pointer.presses_primary() => {
+                self.press_thumb(pointer, hit, now).then(Outcome::captured)
+            }
+            PointerPhase::Move | PointerPhase::MoveLongPress => {
+                let grab = self.grab?;
+                let along = self.along(pointer.at?);
+                self.move_to(grab.offset + (along - grab.origin) * grab.scale, now);
+                Some(Outcome::captured())
+            }
+            PointerPhase::Up | PointerPhase::Cancel | PointerPhase::DoubleClick => {
+                self.grab.take().map(|_| Outcome::captured())
+            }
+            PointerPhase::Down | PointerPhase::Leave | PointerPhase::LongPress => None,
+        }
+    }
+
+    fn along(&self, point: Pt) -> f32 {
+        match self.config.axis() {
+            ScrollAxis::Horizontal => point.x,
+            ScrollAxis::Vertical => point.y,
+        }
+    }
+
+    fn press_thumb(&mut self, pointer: PointerInput, hit: &Hit, now: Instant) -> bool {
+        let lane = self.config.lane();
+        let (Some(point), Some(at)) = (hit.inside(), pointer.at) else {
+            return false;
+        };
+        let area = hit.area();
+        let (track, start, in_lane) = match self.config.axis() {
+            ScrollAxis::Horizontal => (area.w, area.x, point.y >= area.y + area.h - lane),
+            ScrollAxis::Vertical => (area.h, area.y, point.x >= area.x + area.w - lane),
+        };
+        if lane <= 0.0 || !in_lane {
+            return false;
+        }
+        self.set_viewport(track);
+        let extents = (self.config.content_extent(), track);
+        let Some((thumb_start, length)) = scroll_thumb::span(track, extents, self.offset, lane)
+        else {
+            return false;
+        };
+        let travel = track - length;
+        if travel <= 0.0 {
+            return false;
+        }
+        let scale = self.max_offset() / travel;
+        let along = self.along(point) - start;
+        if along < thumb_start || along > thumb_start + length {
+            self.move_to((along - length / 2.0).clamp(0.0, travel) * scale, now);
+        }
+        self.grab = Some(Grab {
+            offset: self.offset,
+            origin: self.along(at),
+            scale,
+        });
+        true
+    }
+
     pub(crate) fn set_viewport(&mut self, extent: f32) {
         self.viewport_extent = extent.max(0.0);
         self.clamp_offset();
     }
 
-    fn wheel(&mut self, scroll: Scroll, hit: &Hit) -> Outcome<usize> {
+    fn wheel(&mut self, scroll: Scroll, hit: &Hit, now: Instant) -> Outcome<usize> {
         const LINE_STEP_PX: f32 = 60.0;
 
         if !hit.over() {
@@ -105,6 +239,7 @@ impl ScrollState {
             return Outcome::IGNORED;
         }
         self.offset = next;
+        self.moved = Some(now);
         Outcome::captured()
     }
 }
@@ -126,6 +261,10 @@ impl ScrollComponent {
         self.state.offset
     }
 
+    pub(super) fn thumb_use(&self, over: bool, now: Instant) -> ThumbUse {
+        self.state.thumb_use(over, now)
+    }
+
     pub(super) fn reconcile(mut self, next: Self) -> Self {
         self.path = next.path;
         self.state.reconcile(next.state.config);
@@ -141,8 +280,12 @@ impl ScrollComponent {
 }
 
 impl Component for ScrollComponent {
+    fn cancel_pointer(&mut self) {
+        self.state.grab = None;
+    }
+
     fn captures_pointer(&self) -> bool {
-        false
+        self.state.held()
     }
 
     fn cursor(&self, hit: &Hit) -> CursorShape {
@@ -158,9 +301,14 @@ impl Component for ScrollComponent {
         input: Input<'_>,
         hit: &Hit,
         _index: Option<usize>,
-        _now: Instant,
+        now: Instant,
     ) -> (Outcome<EngineEvent>, Option<&'static str>) {
-        (self.state.handle(input, hit).map(EngineEvent::Index), None)
+        (
+            self.state
+                .handle_at(input, hit, now)
+                .map(EngineEvent::Index),
+            None,
+        )
     }
 
     fn kind(&self) -> Kind {
@@ -169,5 +317,126 @@ impl Component for ScrollComponent {
 
     fn path(&self) -> &str {
         &self.path
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::interact::{MOUSE, PointerButton};
+
+    const LANE: f32 = 6.0;
+
+    fn state() -> ScrollState {
+        let mut state =
+            ScrollState::new(ScrollConfig::plain(ScrollAxis::Vertical, 400.0).with_lane(LANE));
+        state.set_viewport(100.0);
+        state
+    }
+
+    fn area() -> Rect {
+        Rect {
+            h: 100.0,
+            w: 100.0,
+            x: 0.0,
+            y: 0.0,
+        }
+    }
+
+    fn pointer(phase: PointerPhase, at: Pt) -> Input<'static> {
+        Input::Pointer(PointerInput::new(
+            MOUSE,
+            Some(PointerButton::Primary),
+            phase,
+            Some(at),
+            1,
+        ))
+    }
+
+    fn lane_point(y: f32) -> Pt {
+        Pt { x: 97.0, y }
+    }
+
+    #[kithara::test]
+    fn pressing_the_thumb_holds_it_and_moving_scrolls_in_proportion() {
+        let mut state = state();
+        let hit = Hit::new(Some(lane_point(5.0)), area());
+        let now = Instant::now();
+
+        assert!(
+            state
+                .handle_at(pointer(PointerPhase::Down, lane_point(5.0)), &hit, now)
+                .is_captured()
+        );
+        assert!(state.held());
+        state.handle_at(pointer(PointerPhase::Move, lane_point(30.0)), &hit, now);
+
+        assert!(state.offset > 0.0);
+        assert_eq!(state.offset, 25.0 * state.max_offset() / 75.0);
+    }
+
+    #[kithara::test]
+    fn a_held_thumb_keeps_following_the_pointer_outside_the_list() {
+        let mut state = state();
+        let hit = Hit::new(Some(lane_point(5.0)), area());
+        let now = Instant::now();
+        state.handle_at(pointer(PointerPhase::Down, lane_point(5.0)), &hit, now);
+        let outside = Hit::new(None, area());
+        state.handle_at(
+            pointer(PointerPhase::Move, Pt { x: 500.0, y: 400.0 }),
+            &outside,
+            now,
+        );
+
+        assert_eq!(state.offset, state.max_offset());
+        assert!(state.held());
+        assert!(state.thumb_use(false, now).held);
+    }
+
+    #[kithara::test]
+    fn releasing_the_thumb_lets_it_go() {
+        let mut state = state();
+        let hit = Hit::new(Some(lane_point(5.0)), area());
+        let now = Instant::now();
+        state.handle_at(pointer(PointerPhase::Down, lane_point(5.0)), &hit, now);
+        state.handle_at(pointer(PointerPhase::Up, lane_point(5.0)), &hit, now);
+
+        assert!(!state.held());
+    }
+
+    #[kithara::test]
+    fn a_press_outside_the_lane_does_not_hold_the_thumb() {
+        let mut state = state();
+        let at = Pt { x: 50.0, y: 5.0 };
+        let hit = Hit::new(Some(at), area());
+        state.handle_at(pointer(PointerPhase::Down, at), &hit, Instant::now());
+
+        assert!(!state.held());
+    }
+
+    #[kithara::test]
+    fn the_thumb_lingers_after_the_offset_changes_then_goes() {
+        let mut state = state();
+        let then = Instant::now();
+        state.sync_offset(20.0);
+        let moved = state.moved.expect("an offset change is remembered");
+
+        assert!(state.thumb_use(false, moved).animating());
+        assert!(
+            state
+                .thumb_use(false, moved + Duration::from_millis(500))
+                .animating()
+        );
+        assert_eq!(
+            state
+                .thumb_use(false, moved + Duration::from_secs(5))
+                .since_scroll,
+            None
+        );
+        assert!(then <= moved);
     }
 }

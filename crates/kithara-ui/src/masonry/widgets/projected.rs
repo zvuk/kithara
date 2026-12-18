@@ -6,7 +6,10 @@ use crate::{
     masonry::{
         hosted::MasonryHostedState,
         paint::search::paint,
-        retained::{controls::MasonryControl, custom::HostAction},
+        retained::{
+            controls::MasonryControl,
+            custom::{HostAction, Repaint},
+        },
     },
     render::{Skin, document::Ctx},
     shaping::TextContext,
@@ -23,6 +26,9 @@ pub(crate) struct ProjectedLeaf<P> {
 
 pub(crate) trait Projected {
     fn draw_list(&self, text: &mut TextContext, bounds: Rect) -> DrawList;
+    /// Whether the list's thumb is held or still inside its linger and fade,
+    /// which keeps the leaf asking for frames.
+    fn animating(&self) -> bool;
     fn refresh(&self, ctx: Ctx<'_, '_>) -> bool;
 }
 
@@ -57,9 +63,21 @@ where
     fn refresh(&mut self, ctx: Ctx<'_, '_>) -> bool {
         self.plan.refresh(ctx)
     }
+
+    fn repaint(&self) -> Repaint {
+        if self.plan.animating() {
+            Repaint::Continuous
+        } else {
+            Repaint::None
+        }
+    }
 }
 
 impl Projected for TablePlan<MasonryHostedState> {
+    fn animating(&self) -> bool {
+        self.drawn().is_some_and(|drawn| drawn.thumb.animating())
+    }
+
     fn draw_list(&self, text: &mut TextContext, bounds: Rect) -> DrawList {
         let Some(drawn) = self.drawn() else {
             return DrawList::default();
@@ -73,6 +91,10 @@ impl Projected for TablePlan<MasonryHostedState> {
 }
 
 impl Projected for TreePlan<MasonryHostedState> {
+    fn animating(&self) -> bool {
+        self.drawn().is_some_and(|drawn| drawn.thumb.animating())
+    }
+
     fn draw_list(&self, text: &mut TextContext, bounds: Rect) -> DrawList {
         let Some(drawn) = self.drawn() else {
             return DrawList::default();
@@ -86,6 +108,10 @@ impl Projected for TreePlan<MasonryHostedState> {
 }
 
 impl Projected for SearchPlan<MasonryHostedState> {
+    fn animating(&self) -> bool {
+        false
+    }
+
     fn draw_list(&self, text: &mut TextContext, bounds: Rect) -> DrawList {
         let Some(snapshot) = self.drawn() else {
             return DrawList::default();

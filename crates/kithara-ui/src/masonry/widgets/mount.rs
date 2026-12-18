@@ -1,5 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
+use kithara_platform::time::Instant;
 use masonry::{
     core::{BoxConstraints, LayoutCtx, WidgetPod},
     kurbo::{Point, Rect, Size as MasonrySize},
@@ -218,8 +219,15 @@ impl Viewport {
         Self { bar, view }
     }
 
-    pub(crate) fn indicate(&self, bounds: DrawRect, list: &mut DrawListBuilder) {
-        self.view.borrow().indicate(bounds, self.bar, list);
+    pub(crate) fn animating(&self) -> bool {
+        self.view
+            .borrow()
+            .thumb_use(false, Instant::now())
+            .animating()
+    }
+
+    pub(crate) fn indicate(&self, bounds: DrawRect, over: bool, list: &mut DrawListBuilder) {
+        self.view.borrow().indicate(bounds, (self.bar, over), list);
     }
 
     pub(crate) fn layout(
@@ -280,9 +288,9 @@ impl NodeLayout {
     /// Draws whatever this node paints over its own children. Only a window
     /// has one: its indicator belongs above the rows it scrolls, not under
     /// them.
-    pub(crate) fn indicate(&self, bounds: DrawRect, list: &mut DrawListBuilder) {
+    pub(crate) fn indicate(&self, bounds: DrawRect, over: bool, list: &mut DrawListBuilder) {
         match self {
-            Self::Scroll(viewport) => viewport.indicate(bounds, list),
+            Self::Scroll(viewport) => viewport.indicate(bounds, over, list),
             Self::Flex(_) | Self::Leaf(_) | Self::Measured(_) | Self::Stack | Self::Stage(_) => {}
         }
     }
@@ -322,6 +330,17 @@ impl NodeLayout {
     /// Whether the leaf this node holds draws differently under the pointer.
     pub(crate) fn reads_pointer(&self) -> bool {
         matches!(self, Self::Leaf(leaf) if leaf.reads_pointer())
+    }
+
+    /// Whether a window's thumb still has frames to draw, or `None` for a node
+    /// that is no window.
+    pub(crate) fn thumb_animating(&self) -> Option<bool> {
+        match self {
+            Self::Scroll(viewport) => Some(viewport.animating()),
+            Self::Flex(_) | Self::Leaf(_) | Self::Measured(_) | Self::Stack | Self::Stage(_) => {
+                None
+            }
+        }
     }
 
     /// Moves a bounded window under the pointer, answering whether it did.

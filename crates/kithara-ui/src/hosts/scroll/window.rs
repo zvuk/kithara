@@ -1,5 +1,8 @@
+use kithara_platform::time::Instant;
+
 use super::Bar;
 use crate::{
+    atoms::scroll_thumb::ThumbUse,
     draw::{DrawListBuilder, Rect},
     interact::{Input, recognizers::wheel},
 };
@@ -22,6 +25,7 @@ pub(crate) struct Window {
     accum: f32,
     content: f32,
     extent: f32,
+    moved: Option<Instant>,
     offset: f32,
 }
 
@@ -31,25 +35,51 @@ impl Window {
             accum: 0.0,
             content: 0.0,
             extent: 0.0,
+            moved: None,
             offset: 0.0,
         }
     }
 
-    /// Draws the indicator over the window's own right edge.
+    /// What the window's use says about its thumb: whether the pointer is over
+    /// it and how long ago the content last moved, dropped once it has faded
+    /// so an idle window reads the same on every frame.
+    pub(crate) fn thumb_use(&self, over: bool, now: Instant) -> ThumbUse {
+        let usage = ThumbUse {
+            over,
+            since_scroll: self.moved.map(|moved| now.saturating_duration_since(moved)),
+            ..ThumbUse::default()
+        };
+        if usage.animating() {
+            usage
+        } else {
+            ThumbUse {
+                since_scroll: None,
+                ..usage
+            }
+        }
+    }
+
+    /// Draws the thumb over the window's own right edge, only while the window
+    /// is in use.
     ///
     /// A window with nothing hidden below it draws nothing: an indicator that
     /// fills its own track says the same as no indicator at all, and saying it
     /// on every page that merely declares a viewport would put a bar beside
     /// content that never moves.
-    pub(crate) fn indicate(&self, bounds: Rect, bar: Bar, list: &mut DrawListBuilder) {
+    pub(crate) fn indicate(
+        &self,
+        bounds: Rect,
+        (bar, over): (Bar, bool),
+        list: &mut DrawListBuilder,
+    ) {
         let travel = self.travel();
         if travel <= 0.0 {
             return;
         }
         bar.draw(
             bounds,
-            self.extent / self.content,
-            self.offset / travel,
+            (self.extent / self.content, self.offset / travel),
+            self.thumb_use(over, Instant::now()),
             list,
         );
     }
@@ -85,7 +115,11 @@ impl Window {
         let next = steps
             .mul_add(consts::STEP, self.offset)
             .clamp(0.0, self.travel());
-        std::mem::replace(&mut self.offset, next) != next
+        let moved = std::mem::replace(&mut self.offset, next) != next;
+        if moved {
+            self.moved = Some(Instant::now());
+        }
+        moved
     }
 }
 
@@ -121,7 +155,7 @@ mod tests {
 
     fn drawn(view: &Window) -> Vec<Rect> {
         let mut list = DrawListBuilder::default();
-        view.indicate(window(), Bar::new(builtin::skin()), &mut list);
+        view.indicate(window(), (Bar::new(builtin::skin()), true), &mut list);
         list.finish()
             .commands()
             .iter()

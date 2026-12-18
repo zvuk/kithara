@@ -11,6 +11,7 @@ pub(crate) struct ScrollConfig {
     items: Option<ScrollItems>,
     axis: ScrollAxis,
     content_extent: f32,
+    lane: f32,
 }
 
 impl ScrollConfig {
@@ -20,6 +21,15 @@ impl ScrollConfig {
 
     pub(crate) const fn content_extent(self) -> f32 {
         self.content_extent
+    }
+
+    /// The strip along the list's far edge where the scroll thumb lives.
+    pub(crate) const fn lane(self) -> f32 {
+        self.lane
+    }
+
+    pub(crate) fn with_lane(self, lane: f32) -> Self {
+        Self { lane, ..self }
     }
 
     pub(super) const fn item_layout(self) -> Option<ScrollItems> {
@@ -37,6 +47,7 @@ impl ScrollConfig {
         Self {
             axis,
             content_extent,
+            lane: cross_inset,
             items: Some(ScrollItems {
                 cross_inset,
                 extent,
@@ -50,6 +61,7 @@ impl ScrollConfig {
         Self {
             axis,
             content_extent,
+            lane: 0.0,
             items: None,
         }
     }

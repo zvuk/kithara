@@ -11,7 +11,7 @@ use num_traits::ToPrimitive;
 
 use super::{Marks, RetainedCanvas, RetainedCanvasState, painted::shaped_with_resources, snapped};
 use crate::{
-    atoms::{scroll_thumb::ThumbUse, tree::Tree},
+    atoms::tree::Tree,
     backends::replay_ordered,
     draw::Rect,
     engine::{
@@ -112,6 +112,13 @@ impl canvas::Program<Published> for TreeProgram {
             self.picture.skin().tree.row_height,
             self.picture.skin().tree.scrollbar_margin + self.picture.skin().tree.scrollbar_width,
         );
+        if matches!(
+            event,
+            Event::Window(iced::window::Event::RedrawRequested(_))
+        ) && state.scroll.thumb_use(false, Instant::now()).animating()
+        {
+            return Some(Action::request_redraw());
+        }
         let input = iced_interact::input(event)?;
         if let Some(toggle) = &self.toggle {
             let next =
@@ -145,11 +152,14 @@ impl canvas::Program<Published> for TreeProgram {
                 }
             }
         }
-        let before = state.scroll.offset;
+        let before = (state.scroll.offset, state.scroll.held());
         let outcome = state
             .scroll
             .handle(input, &iced_interact::hit(bounds, cursor));
-        if outcome.is_captured() && outcome.value().is_none() && state.scroll.offset != before {
+        if outcome.is_captured()
+            && outcome.value().is_none()
+            && (state.scroll.offset, state.scroll.held()) != before
+        {
             Some(Action::request_redraw().and_capture())
         } else {
             index(&self.path, outcome)
@@ -205,10 +215,9 @@ fn geometry(
             viewport,
             state.scroll.offset,
             hovered,
-            ThumbUse {
-                over: cursor.position_in(bounds).is_some(),
-                ..ThumbUse::default()
-            },
+            state
+                .scroll
+                .thumb_use(cursor.position_in(bounds).is_some(), Instant::now()),
         )
     });
     state.marks.picture(list);

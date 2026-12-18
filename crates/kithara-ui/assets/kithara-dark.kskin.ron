@@ -85,7 +85,6 @@
         width: 3.0,
         inset: 1.0,
         min_length: 16.0,
-        track: BgInset,
         thumb: LineHi,
     ),
     chrome: (

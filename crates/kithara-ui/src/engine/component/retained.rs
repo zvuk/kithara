@@ -12,6 +12,7 @@ use super::{
     wave::HeroWaveComponent,
 };
 use crate::{
+    atoms::scroll_thumb::ThumbUse,
     draw::Rect,
     engine::model::{Descriptor, EngineEvent, Identity, Kind},
     interact::{
@@ -196,6 +197,14 @@ impl RetainedComponent {
     pub(in crate::engine) fn scroll_offset(&self) -> Option<f32> {
         if let Self::Scroll(component) = self {
             Some(component.offset())
+        } else {
+            None
+        }
+    }
+
+    pub(in crate::engine) fn scroll_thumb(&self, over: bool, now: Instant) -> Option<ThumbUse> {
+        if let Self::Scroll(component) = self {
+            Some(component.thumb_use(over, now))
         } else {
             None
         }

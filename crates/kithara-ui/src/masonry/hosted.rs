@@ -3,13 +3,13 @@ use std::{
     rc::{Rc, Weak},
 };
 
+use kithara_platform::time::Instant;
 use kithara_test_macros as kithara;
 
 use crate::{
     atoms::{
         bar::context::Context,
         design::fader::rail_bounds as fader_bounds,
-        scroll_thumb::ThumbUse,
         table::{
             TableRowData, column_layouts, column_resizable,
             face::{Drawn, TableFace},
@@ -331,10 +331,13 @@ impl TreePlan<MasonryHostedState> {
             hovered: picture.hovered_row(point, bounds, offset),
             offset,
             search,
-            thumb: ThumbUse {
-                over: point.is_some_and(|point| picture.rows_bounds(bounds).contains(point)),
-                ..ThumbUse::default()
-            },
+            thumb: engine
+                .scroll_thumb(
+                    &self.path,
+                    point.is_some_and(|point| picture.rows_bounds(bounds).contains(point)),
+                    Instant::now(),
+                )
+                .ok_or(MissingEntry { entry: &self.path })?,
         })
     }
 
@@ -515,16 +518,25 @@ impl TablePlan<MasonryHostedState> {
             vertical,
             picture.metrics(),
         );
+        let over = point.is_some_and(|point| bounds.contains(point));
+        let now = Instant::now();
+        let mut thumb = engine
+            .scroll_thumb(&self.path, over, now)
+            .ok_or(MissingEntry { entry: &self.path })?;
+        if overflows {
+            thumb = thumb.or(engine
+                .scroll_thumb(&self.horizontal_path, over, now)
+                .ok_or(MissingEntry {
+                    entry: &self.horizontal_path,
+                })?);
+        }
         Ok(Drawn {
             hovered,
             pressed,
             columns,
             horizontal,
             vertical,
-            thumb: ThumbUse {
-                over: point.is_some_and(|point| bounds.contains(point)),
-                ..ThumbUse::default()
-            },
+            thumb,
         })
     }
 

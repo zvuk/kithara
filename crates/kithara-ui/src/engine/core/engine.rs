@@ -6,6 +6,7 @@ use super::super::{
     router::Router,
 };
 use crate::{
+    atoms::scroll_thumb::ThumbUse,
     draw::Rect,
     interact::{CursorShape, Input, InputMethodRequest},
 };
@@ -96,6 +97,13 @@ impl Engine {
             .iter()
             .find(|component| component.path() == path && component.kind() == Kind::Scroll)
             .and_then(RetainedComponent::scroll_offset)
+    }
+
+    pub(crate) fn scroll_thumb(&self, path: &str, over: bool, now: Instant) -> Option<ThumbUse> {
+        self.components
+            .iter()
+            .find(|component| component.path() == path && component.kind() == Kind::Scroll)
+            .and_then(|component| component.scroll_thumb(over, now))
     }
 
     pub(crate) fn set_scroll_viewport(&mut self, path: &str, area: Rect) {

@@ -93,6 +93,16 @@ impl Tree {
         let skin = &self.skin;
         let visible = visible_rows(self.rows.len(), skin.tree.row_height, viewport.h, offset);
         let first = visible.start;
+        let overflows = self
+            .rows
+            .len()
+            .to_f32()
+            .is_some_and(|count| count * skin.tree.row_height > viewport.h);
+        let lane = if overflows {
+            skin.tree.scrollbar_margin + skin.tree.scrollbar_width
+        } else {
+            0.0
+        };
         self.rows[visible]
             .iter()
             .enumerate()
@@ -111,7 +121,7 @@ impl Tree {
                         w: if row.page {
                             skin.tree.chevron_width
                         } else {
-                            viewport.w
+                            (viewport.w - lane).max(0.0)
                         },
                         x: if row.page {
                             row.chevron_x(viewport.x, skin)

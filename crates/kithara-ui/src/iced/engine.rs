@@ -1,4 +1,4 @@
-use crate::engine::{Engine, TextInputSnapshot, component::scroll::ScrollState, model::Kind};
+use crate::engine::{Engine, TextInputSnapshot, model::Kind};
 
 impl Engine {
     /// Whether the focused component edits text, so pasted text belongs to it.
@@ -30,11 +30,5 @@ impl Engine {
                     .map(|snapshot| (component.path().to_owned(), snapshot))
             })
             .collect()
-    }
-}
-
-impl ScrollState {
-    pub(crate) fn sync_offset(&mut self, offset: f32) {
-        self.offset = offset.clamp(0.0, self.max_offset());
     }
 }
