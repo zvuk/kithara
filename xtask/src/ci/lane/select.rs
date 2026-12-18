@@ -1678,4 +1678,73 @@ mod tests {
         }
         Ok(())
     }
+
+    fn assert_selection_invariants(
+        lanes: &BTreeMap<String, CiLaneConfig>,
+        role: &str,
+        pools: &[String],
+        selection: &Selection,
+    ) {
+        let mut seen = BTreeSet::new();
+        for (lane_name, os) in selection
+            .matrix
+            .iter()
+            .map(|entry| (entry.lane.as_str(), entry.os.as_str()))
+            .chain(
+                selection
+                    .dependent
+                    .iter()
+                    .map(|entry| (entry.lane.as_str(), entry.os.as_str())),
+            )
+            .chain(
+                selection
+                    .dependent_final
+                    .iter()
+                    .map(|entry| (entry.lane.as_str(), entry.os.as_str())),
+            )
+        {
+            assert!(
+                seen.insert(lane_name),
+                "duplicate lane {lane_name} in selection"
+            );
+            let lane = &lanes[lane_name];
+            assert_eq!(lane.role, role);
+            assert!(pools.iter().any(|pool| pool == os));
+        }
+    }
+
+    #[test]
+    fn shipped_catalog_renders_every_kind_role_and_fleet_cleanly() -> Result<()> {
+        let ext = KitharaExt::load(&crate::testing::workspace::root())?;
+        let scopes = [
+            (Vec::new(), None),
+            (Vec::new(), Some(Vec::new())),
+            (Vec::new(), Some(vec!["README.md".to_owned()])),
+            (Vec::new(), Some(vec!["Cargo.lock".to_owned()])),
+            (vec!["all".to_owned()], None),
+        ];
+        let fleets = [
+            (Fleet::Github, vec!["linux".to_owned()]),
+            (
+                Fleet::Gitlab,
+                ["linux", "macos", "windows"].map(String::from).to_vec(),
+            ),
+        ];
+        for kind in PipelineKind::value_variants() {
+            for role in consts::LANE_ROLES {
+                for (fleet, pools) in &fleets {
+                    for (only, changed_paths) in &scopes {
+                        let mut request = args(role, *kind, &[]);
+                        request.only.clone_from(only);
+                        request.fleet = *fleet;
+                        request.pools.clone_from(pools);
+                        request.changed_paths.clone_from(changed_paths);
+                        let selection = render(&ext.ci.lanes, &request)?;
+                        assert_selection_invariants(&ext.ci.lanes, role, pools, &selection);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }

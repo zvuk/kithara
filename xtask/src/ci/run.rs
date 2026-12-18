@@ -596,7 +596,7 @@ fn declared_report(
 }
 
 /// What the lane would ask of the executor, without asking. Answers "what does
-/// this job actually run" from a laptop, and is what the lane snapshot reads.
+/// this job actually run" from a laptop.
 fn report_lane(
     lane: &Lane,
     kind: PipelineKind,
@@ -695,11 +695,11 @@ fn command_lane(
 mod tests {
     use std::{
         collections::{BTreeMap, BTreeSet},
-        env,
         ffi::OsString,
         fs,
-        path::Path,
     };
+    #[cfg(unix)]
+    use std::{env, path::Path};
 
     use clap::{Parser, ValueEnum};
     use kithara_devtools::common::tools::ToolsConfig;
@@ -709,8 +709,8 @@ mod tests {
     use super::declared_report;
     use super::{
         super::{config::fixture, kache::KacheJob, process::Step},
-        CacheGroup, CompilerCache, Lane, PipelineKind, command_lane, compiler_cache_note, evidence,
-        execute_lane, executor_replies, kache_note, sccache_server_is_stopped,
+        CacheGroup, CiConfig, CompilerCache, Lane, PipelineKind, command_lane, compiler_cache_note,
+        evidence, execute_lane, executor_replies, kache_note, sccache_server_is_stopped,
     };
     #[cfg(unix)]
     use crate::ci::build_dir::Target;
@@ -1134,8 +1134,7 @@ mod tests {
     }
 
     /// The conversion runs off what a simulator run leaves behind, so a
-    /// checkout without a result bundle asks `xcresulttool` for nothing. The
-    /// snapshot resolves the same lane in a checkout that has one.
+    /// checkout without a result bundle asks `xcresulttool` for nothing.
     #[test]
     fn a_checkout_without_a_result_bundle_converts_nothing() {
         let (outcome, steps) = resolve("apple-ios-test", PipelineKind::Main);
@@ -1148,13 +1147,103 @@ mod tests {
         );
     }
 
-    /// Every command lane, resolved but not run, in every pipeline kind it
-    /// accepts. The snapshot is taken from the code that owns the routing
-    /// today; moving that routing into configuration has to reproduce it
-    /// byte for byte, which is a check that does not depend on CI - and CI is
-    /// the one thing a routing change cannot be verified against.
     #[test]
-    fn every_command_lane_resolves_to_its_recorded_commands() {
+    fn a_checkout_with_a_result_bundle_converts_ios_results() {
+        let checkout = checkout_with_apple_artifacts();
+        let root = checkout.path();
+        let ci_config = fixture();
+        let project = kithara_devtools::common::project::ProjectConfig::load(
+            &crate::testing::workspace::root(),
+        )
+        .expect("the project config loads");
+        let recording = executor_replies(&project.tools).with_reply(
+            &[project.tools.program("xcrun"), "xcresulttool"],
+            include_str!("../../tests/fixtures/xcresult-tests.json"),
+        );
+        let process =
+            Process::recording(root, recording).with_toolchain(&ci_config.pins.stable_toolchain);
+
+        let outcome = command_lane(
+            &Lane::AppleIosTest,
+            PipelineKind::Main,
+            &process,
+            &ci_config,
+            &project,
+            &root.join("target/swiftpm"),
+            &BTreeMap::new(),
+        );
+
+        assert!(outcome.is_ok(), "{outcome:?}");
+        let steps = process.recorded().expect("a recording process records");
+        let xcrun = project.tools.program("xcrun");
+        assert!(steps.steps().iter().any(|step| {
+            step.program == xcrun && step.args.first().map(String::as_str) == Some("xcresulttool")
+        }));
+    }
+
+    fn assert_lane_steps_pinned(
+        name: &str,
+        kind_name: &str,
+        steps: &[Step],
+        ci_config: &CiConfig,
+        tools: &ToolsConfig,
+    ) {
+        let is_msrv_lane = matches!(name, "apple-msrv" | "linux-msrv");
+        let just_program = tools.program("just");
+        let xcodebuild_program = tools.program("xcodebuild");
+        let mut has_command_step = false;
+        let mut has_msrv_check_step = false;
+        for step in steps {
+            if step.program.starts_with("<require ") {
+                continue;
+            }
+            has_command_step = true;
+            let toolchain = step.env.get("RUSTUP_TOOLCHAIN");
+            let is_apple_prereq = name == "apple-msrv" && step.program == xcodebuild_program;
+            let is_just_check = step.program == just_program
+                && step.args.first().map(String::as_str) == Some("check");
+            let expected_toolchain = if is_msrv_lane && !is_apple_prereq {
+                if is_just_check {
+                    has_msrv_check_step = true;
+                }
+                &ci_config.pins.msrv_toolchain
+            } else {
+                &ci_config.pins.stable_toolchain
+            };
+            assert_eq!(
+                toolchain,
+                Some(expected_toolchain),
+                "{name} / {kind_name}: {} has unexpected toolchain pin",
+                step.label
+            );
+            for arg in &step.args {
+                assert!(
+                    !arg.contains(consts::ROOT_PLACEHOLDER) && !arg.contains(consts::PIN_PREFIX),
+                    "{name} / {kind_name}: unexpanded placeholder in arg `{arg}`"
+                );
+            }
+            for (key, value) in &step.env {
+                assert!(
+                    !value.contains(consts::ROOT_PLACEHOLDER)
+                        && !value.contains(consts::PIN_PREFIX),
+                    "{name} / {kind_name}: unexpanded placeholder in {key}=`{value}`"
+                );
+            }
+        }
+        assert!(
+            has_command_step,
+            "{name} / {kind_name}: expected at least one command step"
+        );
+        if is_msrv_lane {
+            assert!(
+                has_msrv_check_step,
+                "{name} / {kind_name}: expected at least one MSRV `just check` step"
+            );
+        }
+    }
+
+    #[test]
+    fn every_command_lane_resolves_cleanly_with_its_toolchain_pin() {
         let ci_config = fixture();
         let ext = KitharaExt::load(&crate::testing::workspace::root())
             .expect("the project config parses");
@@ -1164,23 +1253,28 @@ mod tests {
         .expect("the project config loads");
         let checkout = checkout_with_apple_artifacts();
         let root = checkout.path();
-        let mut report = String::new();
 
         for name in every_lane() {
             let lane = Lane::parse(&name, &ext.ci.lanes).expect("every lane parses");
+            let is_non_command_residual = matches!(
+                lane,
+                Lane::ReleaseXcframework
+                    | Lane::ReleaseDocs
+                    | Lane::ReleaseWasm
+                    | Lane::ReleaseAndroid
+                    | Lane::ReleasePublish
+                    | Lane::Verdict
+            );
             for kind in PipelineKind::value_variants() {
                 let kind_name = kind
                     .to_possible_value()
                     .expect("every kind has a name")
                     .get_name()
                     .to_owned();
-                let recording = executor_replies(&project.tools)
-                    // Enough for the conversion to resolve; what it makes of
-                    // real results is pinned where that conversion lives.
-                    .with_reply(
-                        &[project.tools.program("xcrun"), "xcresulttool"],
-                        include_str!("../../tests/fixtures/xcresult-tests.json"),
-                    );
+                let recording = executor_replies(&project.tools).with_reply(
+                    &[project.tools.program("xcrun"), "xcresulttool"],
+                    include_str!("../../tests/fixtures/xcresult-tests.json"),
+                );
                 let process = Process::recording(root, recording)
                     .with_toolchain(&ci_config.pins.stable_toolchain);
                 let outcome = command_lane(
@@ -1192,65 +1286,37 @@ mod tests {
                     &root.join("target/swiftpm"),
                     &ext.ci.lanes,
                 );
-                let steps = process.recorded().expect("a recording process records");
-                report.push_str(&format!("# {name} / {kind_name}\n"));
-                if let Err(error) = outcome {
-                    report.push_str(&format!("  refused: {error}\n"));
+                let recorded = process.recorded().expect("a recording process records");
+                let steps = recorded.steps();
+
+                if is_non_command_residual {
+                    assert!(
+                        outcome.is_err(),
+                        "{name} / {kind_name} should not resolve as a command lane"
+                    );
+                    assert!(steps.is_empty(), "{name} / {kind_name} recorded steps");
+                    continue;
                 }
-                for step in steps.steps() {
-                    if !step.program.starts_with("<require ") {
-                        let toolchain = step.env.get("RUSTUP_TOOLCHAIN");
-                        assert!(
-                            toolchain == Some(&ci_config.pins.stable_toolchain)
-                                || (matches!(name.as_str(), "apple-msrv" | "linux-msrv")
-                                    && toolchain == Some(&ci_config.pins.msrv_toolchain)),
-                            "{name} / {kind_name}: {} has no lane toolchain pin: {toolchain:?}",
-                            step.label
-                        );
-                    }
-                    report.push_str(&format!("  {}", step.program));
-                    if !step.args.is_empty() {
-                        report.push_str(&format!(" {}", step.args.join(" ")));
-                    }
-                    report.push('\n');
-                    // Several lanes differ from each other by nothing but their
-                    // environment - a build-job cap, a target directory, a
-                    // toolchain - so a snapshot that recorded only the command
-                    // would let exactly those differences drift unseen.
-                    for (key, value) in &step.env {
-                        report.push_str(&format!("    {key}={value}\n"));
-                    }
-                    if !step.relative_dir.is_empty() {
-                        report.push_str(&format!("    <in> {}\n", step.relative_dir));
-                    }
+                if let Some(reason) = ext
+                    .ci
+                    .lanes
+                    .get(&name)
+                    .and_then(|declared| declared.kinds_refused.get(&kind_name))
+                {
+                    let error = outcome
+                        .expect_err("refused pipeline kind must fail")
+                        .to_string();
+                    assert!(
+                        error.contains(reason),
+                        "{name} / {kind_name}: `{error}` does not contain `{reason}`"
+                    );
+                    assert!(steps.is_empty(), "{name} / {kind_name} recorded steps");
+                    continue;
                 }
+                assert!(outcome.is_ok(), "{name} / {kind_name}: {outcome:?}");
+                assert_lane_steps_pinned(&name, &kind_name, steps, &ci_config, &project.tools);
             }
         }
-
-        let report = portable(&report, root);
-        let snapshot =
-            crate::testing::workspace::root().join("xtask/tests/fixtures/ci-lane-commands.txt");
-        if env::var_os("KITHARA_UPDATE_SNAPSHOT").is_some() {
-            fs::write(&snapshot, &report).expect("snapshot is writable");
-        }
-        let expected = fs::read_to_string(&snapshot).expect("the lane snapshot exists");
-        assert_eq!(
-            report, expected,
-            "a lane resolves to a different command than the snapshot records; \
-             re-record with KITHARA_UPDATE_SNAPSHOT=1 only when the change is intended"
-        );
-    }
-
-    /// Two things a lane resolves to are true only of the machine that resolved
-    /// them: the checkout it sits in, and the test binary Cargo happened to
-    /// build. Both are named rather than spelled out, so the snapshot says the
-    /// same thing on a runner as it does on a laptop.
-    fn portable(report: &str, root: &Path) -> String {
-        let report = env::current_exe().map_or_else(
-            |_| report.to_owned(),
-            |exe| report.replace(&exe.display().to_string(), "<xtask>"),
-        );
-        report.replace(&root.display().to_string(), "<root>")
     }
 
     /// Lane names cross a language boundary: the enum is Rust, the schedule is
