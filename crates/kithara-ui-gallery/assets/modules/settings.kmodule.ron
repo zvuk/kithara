@@ -1,13 +1,10 @@
 (
-    schema: "kithara.module", version: 1, id: "gallery-settings",
-    chrome: Plain,
+    schema: "kithara.module", version: 1, id: "gallery-settings", chrome: Plain,
     root: Column(
-        size: (w: Fill, h: Fill),
-        background: Bg,
+        size: (w: Fill, h: Fill), background: Bg,
         children: [
             Include(
-                id: "group-controls",
-                source: "settings/group.kmodule.ron",
+                id: "group-controls", source: "settings/group.kmodule.ron",
                 with: { "label": "CONTROLS" },
             ),
             Include(
