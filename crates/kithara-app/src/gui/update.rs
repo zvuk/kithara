@@ -4,7 +4,7 @@ use iced::{
 };
 use kithara::{
     host::DeckId,
-    platform::time::Duration,
+    platform::{sync::Arc, time::Duration},
     ui::render::{WindowCommand, WindowEdge},
 };
 use tracing::warn;
@@ -12,13 +12,15 @@ use tracing::warn;
 use super::{
     app::Kithara,
     deck::{self, DeckMsg},
-    message::Message,
+    message::{Message, SettingsMsg},
+    settings::node::selected,
     subscription::subscription_config,
     ui,
 };
 use crate::engine::{AppCmd, Command, DeckCmd};
 
 pub(crate) fn update(state: &mut Kithara, message: Message) -> Task<Message> {
+    state.settings.reconcile();
     let task = match message {
         #[cfg(not(target_arch = "wasm32"))]
         Message::AddMusicFolder => {
@@ -29,13 +31,30 @@ pub(crate) fn update(state: &mut Kithara, message: Message) -> Task<Message> {
             state.send(Command::App(AppCmd::BroadcastToggle));
             Task::none()
         }
-        Message::Ui(published) => {
-            if let Some(translated) =
-                ui::settle(state, published).and_then(|event| ui::translate(state, event))
-            {
-                return update(state, translated);
+        Message::Settings(SettingsMsg::Write { key, value }) => {
+            let snapshot = Arc::clone(&state.snapshot);
+            let applied = state.settings.write(key, &value, &snapshot);
+            applied.map_or_else(Task::none, |message| update(state, message))
+        }
+        Message::Settings(SettingsMsg::Reset) => {
+            let section = state.settings.selected().to_owned();
+            let mut tasks: Vec<Task<Message>> = Vec::new();
+            let in_force = {
+                let snapshot = Arc::clone(&state.snapshot);
+                state.settings.reset(&section, &snapshot)
+            };
+            for message in in_force {
+                tasks.push(update(state, message));
             }
-            Task::none()
+            Task::batch(tasks)
+        }
+        Message::Ui(published) => {
+            let event = ui::settle(state, published);
+            let section = selected(state.ui.view()).to_owned();
+            state.settings.stand(&section);
+            event
+                .and_then(|event| ui::translate(state, event))
+                .map_or_else(Task::none, |translated| update(state, translated))
         }
         Message::Deck(id, msg) => {
             handle_deck(state, id, &msg);
@@ -51,6 +70,10 @@ pub(crate) fn update(state: &mut Kithara, message: Message) -> Task<Message> {
         }
         Message::StepTempo(steps) => {
             state.send(Command::App(AppCmd::StepTempo(steps)));
+            Task::none()
+        }
+        Message::ResetEqMode(mode) => {
+            state.send(Command::App(AppCmd::ResetEqMode(mode)));
             Task::none()
         }
         Message::SetEqMode(mode) => {

@@ -62,20 +62,23 @@
                             frame: (top: false, right: true, bottom: false, left: false),
                             frame_color: Line,
                             children: [
-                                Column(
-                                    id: "nav-list",
-                                    size: (w: Fill, h: Fill),
-                                    gap: 0.0,
-                                    pad_y: 8.0,
-                                    children: [
-                                        Slot(
-                                            id: "nav",
-                                            from: "sections",
-                                            each: Include(source: "settings/nav-item.kmodule.ron"),
-                                            size: (w: Fill, h: Shrink),
-                                        ),
-                                        Row(id: "nav-gap", size: (w: Fill, h: Fill), children: []),
-                                    ],
+                                Scroll(
+                                    id: "nav-scroll",
+                                    size: (w: Fill, h: Fixed(280.0)),
+                                    child: Column(
+                                        id: "nav-list",
+                                        size: (w: Fill, h: Shrink),
+                                        gap: 0.0,
+                                        pad_y: 8.0,
+                                        children: [
+                                            Slot(
+                                                id: "nav",
+                                                from: "sections",
+                                                each: Include(source: "settings/nav-item.kmodule.ron"),
+                                                size: (w: Fill, h: Shrink),
+                                            ),
+                                        ],
+                                    ),
                                 ),
                                 Row(
                                     id: "version-cell",
@@ -129,15 +132,26 @@
                                             size: (w: Shrink, h: Fill),
                                             gap: 6.0,
                                             children: [
-                                                Row(
+                                                Pressable(
                                                     id: "reset",
-                                                    size: (w: Shrink, h: Fixed(30.0)),
-                                                    pad_x: 12.0,
-                                                    frame: (top: true, right: true, bottom: true, left: true),
-                                                    frame_color: Line,
-                                                    children: [
-                                                        Text(id: "reset-label", style: Cell, label: "@settings.reset"),
-                                                    ],
+                                                    press: Command(id: "settings.reset"),
+                                                    child: Row(
+                                                        id: "reset-face",
+                                                        size: (w: Shrink, h: Fixed(30.0)),
+                                                        pad_x: 12.0,
+                                                        frame: (top: true, right: true, bottom: true, left: true),
+                                                        frame_color: Line,
+                                                        children: [
+                                                            Text(
+                                                                id: "reset-label",
+                                                                style: Cell,
+                                                                label: "@settings.reset",
+                                                                active: Model(id: "settings.reset_enabled"),
+                                                                color: Muted,
+                                                                active_color: Text,
+                                                            ),
+                                                        ],
+                                                    ),
                                                 ),
                                                 Pressable(
                                                     id: "done",

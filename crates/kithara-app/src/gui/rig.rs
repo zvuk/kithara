@@ -153,6 +153,7 @@ impl Rig {
             Arc::clone(&snapshots),
             sender,
             plugins,
+            test_fixture::bare_settings(),
         );
 
         let mut engine_config = config.clone();

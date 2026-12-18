@@ -10,7 +10,10 @@ use super::{
     stage::{DeckTempo, TempoNode, VisNode},
     ui::UiNode,
 };
-use crate::{broadcast::Broadcaster, gui::app::Kithara};
+use crate::{
+    broadcast::Broadcaster,
+    gui::{app::Kithara, settings::SettingsNode},
+};
 
 pub(in crate::gui) struct ReadRoot<'a> {
     broadcast: BroadcastNode<'a>,
@@ -21,6 +24,7 @@ pub(in crate::gui) struct ReadRoot<'a> {
     mix: MixNode<'a>,
     player: PlayerNode<'a>,
     mixer: StripsNode<'a>,
+    settings: SettingsNode<'a>,
     source: SourcesNode<'a>,
     tempo: TempoNode,
     ui: UiNode<'a>,
@@ -65,6 +69,7 @@ impl<'a> ReadRoot<'a> {
             clock: ClockNode::new(&cache.master_bpm, f64::from(snapshot.tempo)),
             engine,
             library: LibraryNode::new(&state.library, !Kithara::PICKS_FOLDERS),
+            settings: SettingsNode::new(&state.settings, snapshot),
             source: SourcesNode::new(&state.library, &snapshot.track_facts),
             broadcast: BroadcastNode::new(
                 snapshot.broadcast.is_on_air,
@@ -99,6 +104,7 @@ impl<'a, 'b: 'a> Node<'a> for &'a ReadRoot<'b> {
             "mix" => Box::new(self.mix),
             "mixer" => Box::new(self.mixer),
             "player" => Box::new(self.player),
+            "settings" => Box::new(&self.settings),
             "source" => Box::new(&self.source),
             "tempo" => Box::new(&self.tempo),
             "vis" => Box::new(self.vis),
@@ -140,6 +146,7 @@ mod tests {
         engine::{DeckSnapshot, EngineSnapshot},
         gui::{
             library::{Library, StartupSource},
+            settings::Settings,
             test_fixture::{self, Probe},
             ui::{
                 cache::{DeckCache, DeckLayout, StageView, ViewCache},
@@ -155,6 +162,7 @@ mod tests {
     };
 
     struct Fixture {
+        settings: Settings,
         eq_mode: EqMode,
         library: Library,
         facts: std::collections::BTreeMap<String, TrackFacts>,
@@ -169,6 +177,7 @@ mod tests {
     impl Fixture {
         fn new(tempos: [&str; 2]) -> Self {
             Self {
+                settings: test_fixture::bare_settings(),
                 library: test_fixture::mount(
                     None,
                     vec![StartupSource::registered(vec!["dropped.mp3".to_string()])],
@@ -209,6 +218,7 @@ mod tests {
 
             ReadRoot {
                 audio: AudioNode::new(shown),
+                settings: SettingsNode::new(&self.settings, shown),
                 decks,
                 clock: ClockNode::new("124.00", 124.0),
                 library: LibraryNode::new(&self.library, true),

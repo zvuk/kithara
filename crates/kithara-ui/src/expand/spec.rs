@@ -78,9 +78,12 @@ pub(super) fn control_spec(
                 &context.origin,
             )?,
         }),
-        ControlNode::Segmented { items, .. } => Ok(ControlSpec::Segmented {
-            items: intern_texts(context, machine.interner, items, path, &context.origin)?,
-        }),
+        ControlNode::Segmented { items, .. } => {
+            let items = context.param(items, path)?;
+            Ok(ControlSpec::Segmented {
+                items: intern_texts(context, machine.interner, &items, path, &context.origin)?,
+            })
+        }
         ControlNode::Select { label, .. } => Ok(ControlSpec::Select {
             label: req_label!(context, machine, label, path),
         }),

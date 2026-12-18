@@ -295,8 +295,8 @@ fn the_settings_playback_section_binds_the_crossfade_value_and_unit() {
     let bindings = controls(&ui);
     let unit = bindings
         .iter()
-        .find(|(path, _)| *path == "bar/settings/detail/settings-playback/crossfade-unit")
-        .unwrap_or_else(|| panic!("the playback unit control stands: {bindings:?}"));
+        .find(|(path, _)| *path == "bar/settings/detail/settings-transport/crossfade-unit")
+        .unwrap_or_else(|| panic!("the transport unit control stands: {bindings:?}"));
     assert_eq!(
         unit.1,
         [
@@ -306,7 +306,7 @@ fn the_settings_playback_section_binds_the_crossfade_value_and_unit() {
     );
     let value = bindings
         .iter()
-        .find(|(path, _)| *path == "bar/settings/detail/settings-playback/crossfade-value")
+        .find(|(path, _)| *path == "bar/settings/detail/settings-transport/crossfade-value")
         .unwrap_or_else(|| panic!("the crossfade value stands: {bindings:?}"));
     assert_eq!(value.1, ["mix.crossfade_duration_value"]);
     let mut numeric_readout = false;
@@ -318,7 +318,7 @@ fn the_settings_playback_section_binds_the_crossfade_value_and_unit() {
             spec: ControlSpec::Segmented { items },
             ..
         } = node
-            && ui.resolve(*path) == "bar/settings/detail/settings-playback/crossfade-unit"
+            && ui.resolve(*path) == "bar/settings/detail/settings-transport/crossfade-unit"
         {
             assert_eq!(
                 items.iter().map(|id| ui.resolve(*id)).collect::<Vec<_>>(),
@@ -342,7 +342,7 @@ fn the_settings_playback_section_binds_the_crossfade_value_and_unit() {
             read: Some(read),
             ..
         } = node
-            && ui.resolve(*path) == "bar/settings/detail/settings-playback/value"
+            && ui.resolve(*path) == "bar/settings/detail/settings-transport/value"
         {
             assert_eq!(ui.resolve(read.key), "mix.crossfade_duration_value");
             numeric_readout = true;
@@ -1453,7 +1453,14 @@ fn published_decks(deck_a_playing: bool, deck_b_playing: bool) -> PublishedDecks
         .collect();
     let snapshots = Arc::new(ArcSwap::from_pointee(snapshot));
     let (commands, inbox) = mpsc::unbounded_channel();
-    let boot = test_fixture::boot(runtime.handle(), &config, snapshots, commands, Vec::new());
+    let boot = test_fixture::boot(
+        runtime.handle(),
+        &config,
+        snapshots,
+        commands,
+        Vec::new(),
+        test_fixture::bare_settings(),
+    );
     PublishedDecks {
         state: Kithara::mounted(boot, Id::unique()),
         inbox,
@@ -2590,32 +2597,36 @@ mod answered {
                         })
             }
             "deck.eq.mode" => matches!(answer, Some(Message::SetEqMode(_))),
+            _ if id.starts_with("settings.") => matches!(answer, Some(Message::Settings(_))),
             _ => {
                 let Some(Message::Deck(target, msg)) = answer else {
                     return false;
                 };
-                Some(target) == deck_id
-                    && match id {
-                        "deck.transport.toggle_play" => matches!(msg, DeckMsg::TogglePlayPause),
-                        "deck.transport.toggle_sync" => matches!(msg, DeckMsg::ToggleSync),
-                        "deck.key.toggle_lock" => {
-                            matches!(msg, DeckMsg::Pitch(PitchStep::ToggleKeylock))
-                        }
-                        "deck.key.transpose_up"
-                        | "deck.key.transpose_down"
-                        | "deck.key.transpose_reset" => matches!(msg, DeckMsg::Pitch(_)),
-                        "deck.transport.prev" => matches!(msg, DeckMsg::Prev),
-                        "deck.transport.next" => matches!(msg, DeckMsg::Next),
-                        "deck.transport.seek_normalized" => matches!(msg, DeckMsg::SeekTo(_)),
-                        "deck.tempo.rate" | "deck.tempo.reset" => {
-                            matches!(msg, DeckMsg::SetTempo(_))
-                        }
-                        "deck.eq.low" | "deck.eq.low_mid" | "deck.eq.mid" | "deck.eq.high_mid"
-                        | "deck.eq.high" => matches!(msg, DeckMsg::EqBandChanged(..)),
-                        "deck.stream.select_variant" => matches!(msg, DeckMsg::SetQuality(_)),
-                        _ => panic!("`{key}` is declared and names no answer this test knows"),
-                    }
+                Some(target) == deck_id && deck_answer(key, &msg)
             }
+        }
+    }
+
+    fn deck_answer(key: &str, msg: &DeckMsg) -> bool {
+        match Scope::split(key).0 {
+            "deck.transport.toggle_play" => matches!(msg, DeckMsg::TogglePlayPause),
+            "deck.transport.toggle_sync" => matches!(msg, DeckMsg::ToggleSync),
+            "deck.key.toggle_lock" => {
+                matches!(msg, DeckMsg::Pitch(PitchStep::ToggleKeylock))
+            }
+            "deck.key.transpose_up" | "deck.key.transpose_down" | "deck.key.transpose_reset" => {
+                matches!(msg, DeckMsg::Pitch(_))
+            }
+            "deck.transport.prev" => matches!(msg, DeckMsg::Prev),
+            "deck.transport.next" => matches!(msg, DeckMsg::Next),
+            "deck.transport.seek_normalized" => matches!(msg, DeckMsg::SeekTo(_)),
+            "deck.tempo.rate" | "deck.tempo.reset" => {
+                matches!(msg, DeckMsg::SetTempo(_))
+            }
+            "deck.eq.low" | "deck.eq.low_mid" | "deck.eq.mid" | "deck.eq.high_mid"
+            | "deck.eq.high" => matches!(msg, DeckMsg::EqBandChanged(..)),
+            "deck.stream.select_variant" => matches!(msg, DeckMsg::SetQuality(_)),
+            _ => panic!("`{key}` is declared and names no answer this test knows"),
         }
     }
 

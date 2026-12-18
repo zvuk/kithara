@@ -106,6 +106,7 @@ pub struct DemoReads {
     motion_clock: f32,
     motion_phase: f32,
     sprite_scrub: f32,
+    settings: SettingsDemo,
     vis_phase: f32,
     levels_volume: f64,
     segmented_index: f64,
@@ -191,6 +192,7 @@ impl Default for DemoReads {
             motion_phase: consts::MOTION_START,
             motion_clock: consts::MOTION_CLOCK_START,
             sprite_scrub: consts::SPRITE_SCRUB_START,
+            settings: SettingsDemo::default(),
             lottie_scrub: consts::LOTTIE_SCRUB_START,
             vis_levels: [0.66, 0.52],
             vis_phase: 0.0,
@@ -513,6 +515,7 @@ impl DemoReads {
             (Some("gallery"), _) => self.gallery_write(id, scope, value),
             (Some("library"), _) => self.library_write(id, value),
             (Some("demo" | "vis" | "player"), _) => self.demo_write(id, value),
+            (Some("settings"), _) => self.settings_write(id, scope, &value),
             _ => {}
         }
     }
@@ -568,6 +571,7 @@ impl Reads for DemoReads {
             return Some(ReadValue::Bool(self.table_columns[index]));
         }
         let value = match endpoint {
+            _ if endpoint.starts_with("settings.") => return self.settings_get(endpoint, scope),
             "gallery.motion.phase" => ReadValue::Scalar(f64::from(self.motion_phase)),
             "gallery.motion.clock" => ReadValue::Scalar(f64::from(self.motion_clock)),
             "gallery.sprite.scrub" => ReadValue::Scalar(f64::from(self.sprite_scrub)),
@@ -737,4 +741,110 @@ fn beat_grid() -> (Vec<f32>, Vec<f32>) {
 
 fn knob(id: &str) -> Option<usize> {
     consts::KNOBS.iter().position(|knob| *knob == id)
+}
+
+struct SettingsDemo {
+    on: bool,
+    choice: usize,
+    number: f64,
+    number_text: String,
+    text: String,
+    path: String,
+    list: usize,
+}
+
+impl Default for SettingsDemo {
+    fn default() -> Self {
+        Self {
+            on: true,
+            choice: 1,
+            number: 8.0,
+            number_text: "8".to_owned(),
+            text: "demo".to_owned(),
+            path: "/music".to_owned(),
+            list: 0,
+        }
+    }
+}
+
+impl DemoReads {
+    fn settings_get(&self, endpoint: &str, scope: Scope<'_>) -> Option<ReadValue<'_>> {
+        match endpoint {
+            "settings.refusal" => Some(ReadValue::Text("")),
+            "settings.restart_pending_hidden" => Some(ReadValue::Bool(true)),
+            _ => {
+                let key = scope.get("key")?;
+                if let Some(name) = endpoint.strip_prefix("settings.value.") {
+                    return (name == key).then(|| self.setting_value(key));
+                }
+                if let Some(name) = endpoint.strip_prefix("settings.text.") {
+                    return (name == key).then(|| self.setting_text(key));
+                }
+                None
+            }
+        }
+    }
+
+    fn settings_write(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
+        let Some(key) = scope.get("key") else {
+            return;
+        };
+        let Some(name) = id.strip_prefix("settings.set.") else {
+            return;
+        };
+        if name != key {
+            return;
+        }
+        match (key, value) {
+            ("sample.switch", WriteValue::Trigger) => self.settings.on = !self.settings.on,
+            ("sample.choice", WriteValue::Index(index)) => {
+                self.settings.choice = (*index).min(consts::CHOICES.len().saturating_sub(1));
+            }
+            ("sample.list", WriteValue::Index(index)) => {
+                self.settings.list = (*index).min(consts::LISTS.len().saturating_sub(1));
+            }
+            ("sample.number", WriteValue::Scalar(number)) => self.set_number(*number),
+            ("sample.number", WriteValue::Step(step)) => {
+                self.set_number(self.settings.number + f64::from(*step));
+            }
+            ("sample.text", WriteValue::Text(text)) => self.settings.text.clone_from(text),
+            ("sample.path", WriteValue::Text(text)) => self.settings.path.clone_from(text),
+            _ => {}
+        }
+    }
+
+    fn set_number(&mut self, number: f64) {
+        self.settings.number = number;
+        let text = format!("{number:.4}");
+        self.settings.number_text = text.trim_end_matches('0').trim_end_matches('.').to_owned();
+    }
+
+    fn setting_value(&self, key: &str) -> ReadValue<'_> {
+        match key {
+            "sample.switch" => ReadValue::Bool(self.settings.on),
+            "sample.choice" => ReadValue::Scalar(self.settings.choice.as_()),
+            "sample.number" => ReadValue::Scalar(self.settings.number),
+            "sample.text" => ReadValue::Text(&self.settings.text),
+            "sample.path" => ReadValue::Text(&self.settings.path),
+            _ => ReadValue::Text(""),
+        }
+    }
+
+    fn setting_text(&self, key: &str) -> ReadValue<'_> {
+        match key {
+            "sample.switch" => ReadValue::Text(if self.settings.on { "true" } else { "false" }),
+            "sample.choice" => ReadValue::Text(label_at(&consts::CHOICES, self.settings.choice)),
+            "sample.number" => ReadValue::Text(&self.settings.number_text),
+            "sample.text" => ReadValue::Text(&self.settings.text),
+            "sample.path" => ReadValue::Text(&self.settings.path),
+            "sample.list" => ReadValue::Text(label_at(&consts::LISTS, self.settings.list)),
+            _ => ReadValue::Text(""),
+        }
+    }
+}
+
+fn label_at(labels: &'static [&str], index: usize) -> &'static str {
+    labels
+        .first()
+        .map_or("", |first| labels.get(index).copied().unwrap_or(first))
 }

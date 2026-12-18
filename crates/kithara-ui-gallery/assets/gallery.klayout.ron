@@ -25,6 +25,7 @@
                         initial: "atoms",
                         pages: {
                             "search": Module(instance: "search", source: "modules/tabs/search.kmodule.ron", corners: true, size: (w: Fill, h: Fill)),
+                            "settings": Module(instance: "settings", source: "modules/settings.kmodule.ron", corners: true, size: (w: Fill, h: Fill)),
                             "assets": Module(instance: "assets", source: "modules/tabs/assets.kmodule.ron", corners: true, size: (w: Fill, h: Fill)),
                             "atoms": Module(
                                 instance: "atoms",

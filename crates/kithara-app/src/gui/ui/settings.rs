@@ -4,8 +4,8 @@ use ::kithara::{
     platform::time::Duration,
     ui::{
         app::{App, Ui},
-        draw::Pt,
-        interact::{Input, Key, Modifiers, Scroll},
+        draw::{Pt, Rect},
+        interact::{Input, Key, MOUSE, Modifiers, PointerInput, PointerPhase, Scroll},
         render::ReadValue,
     },
 };
@@ -13,12 +13,15 @@ use kithara_app_library::Registration;
 use kithara_test_utils::kithara;
 
 use crate::{
+    deck::EqMode,
     engine::EngineSnapshot,
     gui::{
         retained::Studio,
         test_fixture::{
             Calls, Probe,
-            retained::{click, laid, press, studio, studio_with_snapshot},
+            retained::{
+                click, laid, press, studio, studio_with_preferences_in, studio_with_snapshot,
+            },
         },
     },
 };
@@ -57,9 +60,75 @@ fn standing(ui: &mut Ui<'_, Studio>) -> Vec<&'static str> {
         .collect()
 }
 
-/// Each bar opens one window at the first section, its nav turns the
-/// section, a section's write reaches only its plugin, and each closer
-/// but a press on the scrim shuts the window.
+fn nav(bar: &str, section: &str) -> String {
+    format!("{bar}/settings/nav/{section}/item")
+}
+
+fn plain(ui: &Ui<'_, Studio>, endpoint: &str) -> f64 {
+    ui.app().reads(|reads| match reads.get(endpoint) {
+        Some(ReadValue::Scalar(value)) => value,
+        other => panic!("{endpoint}: {other:?}"),
+    })
+}
+
+fn scalar(ui: &Ui<'_, Studio>, key: &str) -> f64 {
+    let id = format!("settings.value.{key}@key={key}");
+    plain(ui, &id)
+}
+
+fn flag(ui: &Ui<'_, Studio>, endpoint: &str, key: &str) -> bool {
+    let id = if key.is_empty() {
+        endpoint.to_owned()
+    } else {
+        format!("{endpoint}@key={key}")
+    };
+    ui.app().reads(|reads| match reads.get(&id) {
+        Some(ReadValue::Bool(on)) => on,
+        other => panic!("{id}: {other:?}"),
+    })
+}
+
+fn pending(ui: &Ui<'_, Studio>, key: &str) -> bool {
+    !flag(ui, "settings.restart_pending_hidden", key)
+}
+
+fn words(ui: &Ui<'_, Studio>, endpoint: &str, key: &str) -> String {
+    let id = format!("{endpoint}@key={key}");
+    ui.app().reads(|reads| match reads.get(&id) {
+        Some(ReadValue::Text(text)) => text.to_owned(),
+        other => panic!("{id}: {other:?}"),
+    })
+}
+
+fn rect(ui: &mut Ui<'_, Studio>, path: &str) -> Rect {
+    laid(ui, path).unwrap_or_else(|| panic!("{path} must be laid out"))
+}
+
+fn wheel(ui: &mut Ui<'_, Studio>, viewport: Rect) {
+    ui.input(Input::Pointer(PointerInput::new(
+        MOUSE,
+        None,
+        PointerPhase::Move,
+        Some(Pt {
+            x: viewport.x + 5.0,
+            y: viewport.y + 5.0,
+        }),
+        1,
+    )));
+    ui.input(Input::Wheel(Scroll::lines(-2.0)));
+    ui.frame(Duration::from_millis(16));
+}
+
+fn choose(ui: &mut Ui<'_, Studio>, row: Rect, fraction: f32) {
+    click(
+        ui,
+        Pt {
+            x: row.x + row.w * fraction,
+            y: row.y + row.h / 2.0,
+        },
+    );
+}
+
 #[kithara::test(native, timeout(Long))]
 fn each_bar_opens_one_window_that_turns_routes_writes_and_closes() {
     const SHORT: (u32, u32) = (1280, 480);
@@ -70,10 +139,13 @@ fn each_bar_opens_one_window_that_turns_routes_writes_and_closes() {
             assert!(standing(ui).is_empty(), "{bar}: the window starts shut");
             open(ui, bar);
             assert_eq!(standing(ui), [bar], "{bar}: one window opens");
+            assert!(laid(ui, &row("alpha")).is_none(), "plugins stand after");
+            assert!(laid(ui, &format!("{bar}/settings/detail/audio/heading")).is_some());
+
+            press(ui, &nav(bar, "alpha"));
             assert!(laid(ui, &row("alpha")).is_some());
             assert!(laid(ui, &row("beta")).is_none());
-
-            press(ui, &format!("{bar}/settings/nav/beta/item"));
+            press(ui, &nav(bar, "beta"));
             assert!(laid(ui, &row("alpha")).is_none());
             press(ui, &row("beta"));
             assert_eq!(beta.borrow().written, ["toggle"]);
@@ -97,39 +169,271 @@ fn each_bar_opens_one_window_that_turns_routes_writes_and_closes() {
 }
 
 #[kithara::test(native)]
-fn the_built_in_playback_section_stands_when_no_source_fills_the_settings() {
+fn the_core_sections_stand_ahead_of_the_plugins_under_a_label() {
+    let (plugins, _, _) = sections();
+    studio(plugins, TALL, |ui| {
+        open(ui, "bar");
+        let order = [
+            "audio",
+            "settings-queue",
+            "settings-transport",
+            "settings-decks",
+            "settings-mixer",
+            "alpha",
+            "beta",
+        ];
+        let mut previous = f32::MIN;
+        for section in order {
+            let y = laid(ui, &nav("bar", section))
+                .unwrap_or_else(|| panic!("`{section}` is listed"))
+                .y;
+            assert!(y > previous, "`{section}` stands after the one before it");
+            previous = y;
+        }
+        for absent in [
+            "settings-sync",
+            "settings-effects",
+            "settings-control",
+            "settings-diagnostics",
+        ] {
+            assert!(
+                laid(ui, &nav("bar", absent)).is_none(),
+                "`{absent}` seats no row"
+            );
+        }
+        let label = rect(ui, "bar/settings/nav/alpha/plugin-label-text");
+        let mixer = rect(ui, &nav("bar", "settings-mixer"));
+        let alpha = rect(ui, &nav("bar", "alpha"));
+        assert!(label.y > mixer.y);
+        assert!(label.y < alpha.y);
+        assert!(laid(ui, "bar/settings/nav/audio/plugin-label-text").is_none());
+    });
+}
+
+#[kithara::test(native)]
+fn a_row_shows_the_value_the_app_is_configured_with() {
+    for (preferences, expected) in [
+        ("", 100.0),
+        (
+            "app:\n  analysis_chunk_seconds: 16\nqueue:\n  max_history_size: 250\n",
+            250.0,
+        ),
+    ] {
+        studio_with_preferences_in(
+            Vec::new(),
+            TALL,
+            EngineSnapshot::unpublished(),
+            preferences,
+            true,
+            |ui| {
+                open(ui, "bar");
+                press(ui, &nav("bar", "settings-queue"));
+                assert_eq!(scalar(ui, "queue.max_history_size"), expected);
+                assert_eq!(
+                    words(
+                        ui,
+                        "settings.text.queue.max_history_size",
+                        "queue.max_history_size"
+                    ),
+                    expected.to_string()
+                );
+            },
+        );
+    }
+}
+
+#[kithara::test(native)]
+fn a_refused_write_restores_the_row_and_says_why() {
     studio(Vec::new(), TALL, |ui| {
         open(ui, "bar");
+        press(ui, &nav("bar", "settings-decks"));
+        assert_eq!(scalar(ui, "app.waveform_fold"), 1.0);
+        press(ui, "bar/settings/detail/settings-decks/fold/value");
+        ui.input(Input::Wheel(Scroll::lines(1.0)));
+        assert_eq!(scalar(ui, "app.waveform_fold"), 1.0);
+        assert!(!words(ui, "settings.refusal", "app.waveform_fold").is_empty());
+    });
+}
+
+#[kithara::test(native)]
+fn a_next_start_row_says_when_its_value_waits_for_a_restart() {
+    let key = "queue.settings.gapless";
+    studio(Vec::new(), TALL, |ui| {
+        open(ui, "bar");
+        press(ui, &nav("bar", "settings-transport"));
+        assert!(!pending(ui, key));
+        press(ui, "bar/settings/detail/settings-transport/gapless/control");
+        assert!(flag(ui, "settings.value.queue.settings.gapless", key));
+        assert!(pending(ui, key));
         assert!(
-            laid(ui, "bar/settings/detail/settings-playback/crossfade-label").is_some(),
-            "the built-in playback section remains first"
-        );
-        assert!(
-            laid(ui, "bar/settings/detail/settings-playback/crossfade-unit").is_some(),
-            "the crossfade row draws its unit control"
+            laid(
+                ui,
+                "bar/settings/detail/settings-transport/gapless/notice-text"
+            )
+            .is_some()
         );
     });
+}
+
+#[kithara::test(native)]
+fn a_now_row_shows_the_value_in_force_and_no_notice() {
+    let mut snapshot = EngineSnapshot::unpublished();
+    snapshot.eq_mode = EqMode::FourBand;
+    studio_with_snapshot(Vec::new(), TALL, snapshot, |ui| {
+        open(ui, "bar");
+        press(ui, &nav("bar", "settings-mixer"));
+        assert_eq!(scalar(ui, "app.eq_bands"), 1.0);
+        assert!(!pending(ui, "app.eq_bands"));
+    });
+}
+
+#[kithara::test(native)]
+fn reset_clears_one_section_only_and_disables_itself() {
+    studio(Vec::new(), TALL, |ui| {
+        open(ui, "bar");
+        press(ui, &nav("bar", "settings-transport"));
+        press(ui, "bar/settings/detail/settings-transport/gapless/control");
+
+        press(ui, &nav("bar", "settings-decks"));
+        press(ui, "bar/settings/detail/settings-decks/fold/value");
+        ui.input(Input::Wheel(Scroll::lines(-1.0)));
+        assert_eq!(scalar(ui, "app.waveform_fold"), 2.0);
+
+        press(ui, &nav("bar", "settings-transport"));
+        assert!(flag(ui, "settings.reset_enabled", ""));
+        press(ui, "bar/settings/reset-label");
+        assert!(!flag(
+            ui,
+            "settings.value.queue.settings.gapless",
+            "queue.settings.gapless"
+        ));
+        assert!(!pending(ui, "queue.settings.gapless"));
+        assert_eq!(scalar(ui, "app.waveform_fold"), 2.0);
+        assert!(!flag(ui, "settings.reset_enabled", ""));
+    });
+}
+
+#[kithara::test(native)]
+fn the_list_and_the_rows_scroll_between_a_fixed_header_and_footer() {
+    const PLUGINS: [&str; 12] = [
+        "p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10", "p11",
+    ];
+    let plugins = PLUGINS
+        .iter()
+        .map(|id| Probe::section(id, "PLUGIN").0)
+        .collect();
+    studio(plugins, (1280, 480), |ui| {
+        open(ui, "micro-bar");
+        let header = rect(ui, "micro-bar/settings/title");
+        let footer = rect(ui, "micro-bar/settings/done-label");
+        let list = rect(ui, "micro-bar/settings/nav/audio/item");
+        let rows = rect(ui, "micro-bar/settings/detail/audio/heading");
+        let last = rect(ui, "micro-bar/settings/nav/p11/item");
+
+        assert!(header.y + header.h <= list.y);
+        assert!(rows.y < footer.y);
+        assert!(last.y + last.h > list.y + 280.0);
+
+        wheel(ui, list);
+        let moved = rect(ui, "micro-bar/settings/nav/audio/item");
+        let moved_last = rect(ui, "micro-bar/settings/nav/p11/item");
+        let offset = list.y - moved.y;
+        assert!(offset > 0.0, "wheel advances the scroll offset");
+        assert_eq!(last.y - moved_last.y, offset, "same displacement");
+        assert_eq!(
+            laid(ui, "micro-bar/settings/detail/audio/heading"),
+            Some(rows)
+        );
+        let refresh = rect(ui, "micro-bar/settings/detail/audio/refresh-label");
+        wheel(ui, rows);
+        let offset = rows.y - rect(ui, "micro-bar/settings/detail/audio/heading").y;
+        assert!(offset > 0.0, "detail scroll advances");
+        assert_eq!(
+            refresh.y - rect(ui, "micro-bar/settings/detail/audio/refresh-label").y,
+            offset
+        );
+        assert_eq!(rect(ui, "micro-bar/settings/nav/audio/item"), moved);
+        assert_eq!(rect(ui, "micro-bar/settings/title"), header);
+        assert_eq!(rect(ui, "micro-bar/settings/done-label"), footer);
+    });
+}
+
+#[kithara::test(native)]
+fn a_row_that_returns_to_its_startup_value_asks_for_no_restart() {
+    let key = "queue.playback_order";
+    studio(Vec::new(), TALL, |ui| {
+        open(ui, "bar");
+        press(ui, &nav("bar", "settings-queue"));
+        let order = rect(ui, "bar/settings/detail/settings-queue/order/control");
+        assert_eq!(scalar(ui, key), 0.0);
+        assert!(!pending(ui, key));
+
+        choose(ui, order, 1.5 / 2.0);
+        assert_eq!(scalar(ui, key), 1.0);
+        assert!(pending(ui, key));
+
+        ui.frame(Duration::from_millis(16));
+        let order = rect(ui, "bar/settings/detail/settings-queue/order/control");
+
+        choose(ui, order, 0.5 / 2.0);
+        assert_eq!(scalar(ui, key), 0.0);
+        assert!(!pending(ui, key));
+    });
+}
+
+#[kithara::test(native)]
+fn the_block_size_row_shows_the_backend_default_and_can_return_to_it() {
+    studio(Vec::new(), TALL, |ui| {
+        open(ui, "bar");
+        let block = rect(ui, "bar/settings/detail/audio/block/control");
+        assert_eq!(scalar(ui, "app.output_block_frames"), 0.0);
+
+        choose(ui, block, 1.5 / 6.0);
+        assert_eq!(scalar(ui, "app.output_block_frames"), 1.0);
+
+        choose(ui, block, 0.5 / 6.0);
+        assert_eq!(scalar(ui, "app.output_block_frames"), 0.0);
+    });
+}
+
+#[kithara::test(native)]
+fn a_write_the_owner_cannot_persist_returns_the_row_and_says_why() {
+    studio_with_preferences_in(
+        Vec::new(),
+        TALL,
+        EngineSnapshot::unpublished(),
+        "",
+        false,
+        |ui| {
+            open(ui, "bar");
+            press(ui, &nav("bar", "settings-queue"));
+            let order = rect(ui, "bar/settings/detail/settings-queue/order/control");
+
+            choose(ui, order, 1.5 / 2.0);
+            assert_eq!(scalar(ui, "queue.playback_order"), 1.0);
+
+            ::kithara::platform::thread::sleep(Duration::from_millis(250));
+            ui.frame(Duration::from_millis(16));
+            assert_eq!(scalar(ui, "queue.playback_order"), 0.0);
+            assert!(!words(ui, "settings.refusal", "queue.playback_order").is_empty());
+        },
+    );
 }
 
 #[kithara::test(native)]
 fn settings_edits_and_reads_the_crossfade_without_waiting_for_the_engine() {
     for (size, bar) in [(TALL, "bar"), ((1280, 480), "micro-bar")] {
         studio(Vec::new(), size, |ui| {
-            let path = |id: &str| format!("{bar}/settings/detail/settings-playback/{id}");
-            let scalar = |ui: &Ui<'_, Studio>, endpoint: &str| {
-                ui.app().reads(|reads| match reads.get(endpoint) {
-                    Some(ReadValue::Scalar(value)) => value,
-                    other => panic!("{endpoint}: {other:?}"),
-                })
-            };
+            let path = |id: &str| format!("{bar}/settings/detail/settings-transport/{id}");
             open(ui, bar);
+            press(ui, &format!("{bar}/settings/nav/settings-transport/item"));
             let label = laid(ui, &path("crossfade-label")).expect("the row label stands");
             let value = laid(ui, &path("value")).expect("the Scalar stands");
             let unit = laid(ui, &path("crossfade-unit")).expect("the unit stands");
             assert_eq!(unit.h, 26.0);
             assert!(label.x + label.w <= value.x);
             assert!(value.x + value.w <= unit.x);
-            assert_eq!(scalar(ui, "mix.crossfade_duration_unit_index"), 1.0);
+            assert_eq!(plain(ui, "mix.crossfade_duration_unit_index"), 1.0);
             click(
                 ui,
                 Pt {
@@ -137,8 +441,8 @@ fn settings_edits_and_reads_the_crossfade_without_waiting_for_the_engine() {
                     y: unit.y + unit.h / 2.0,
                 },
             );
-            assert_eq!(scalar(ui, "mix.crossfade_duration_unit_index"), 0.0);
-            let before = scalar(ui, "mix.crossfade_duration_value");
+            assert_eq!(plain(ui, "mix.crossfade_duration_unit_index"), 0.0);
+            let before = plain(ui, "mix.crossfade_duration_value");
             click(
                 ui,
                 Pt {
@@ -147,11 +451,11 @@ fn settings_edits_and_reads_the_crossfade_without_waiting_for_the_engine() {
                 },
             );
             ui.input(Input::Wheel(Scroll::lines(-1.0)));
-            assert_eq!(scalar(ui, "mix.crossfade_duration_value"), before + 1.0);
+            assert_eq!(plain(ui, "mix.crossfade_duration_value"), before + 1.0);
             for _ in 0..3 {
                 ui.frame(Duration::from_millis(16));
-                assert_eq!(scalar(ui, "mix.crossfade_duration_unit_index"), 0.0);
-                assert_eq!(scalar(ui, "mix.crossfade_duration_value"), before + 1.0);
+                assert_eq!(plain(ui, "mix.crossfade_duration_unit_index"), 0.0);
+                assert_eq!(plain(ui, "mix.crossfade_duration_value"), before + 1.0);
             }
             click(
                 ui,
@@ -160,8 +464,8 @@ fn settings_edits_and_reads_the_crossfade_without_waiting_for_the_engine() {
                     y: unit.y + unit.h / 2.0,
                 },
             );
-            assert_eq!(scalar(ui, "mix.crossfade_duration_unit_index"), 1.0);
-            assert_eq!(scalar(ui, "mix.crossfade_duration_value"), before + 1.0);
+            assert_eq!(plain(ui, "mix.crossfade_duration_unit_index"), 1.0);
+            assert_eq!(plain(ui, "mix.crossfade_duration_value"), before + 1.0);
             escape(ui);
             assert!(standing(ui).is_empty());
         });
@@ -175,7 +479,7 @@ fn built_in_audio_section_shows_output_refresh_and_diagnostic() {
         snapshot.output_device.reroute_reason = reason.map(str::to_owned);
         studio_with_snapshot(Vec::new(), TALL, snapshot, |ui| {
             open(ui, "bar");
-            press(ui, "bar/settings/nav/audio/item");
+            press(ui, &nav("bar", "audio"));
             assert!(laid(ui, "bar/settings/detail/audio/heading").is_some());
             assert!(laid(ui, "bar/settings/detail/audio/refresh-label").is_some());
             assert!(laid(ui, "bar/settings/detail/audio/devices").is_some());

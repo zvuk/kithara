@@ -1,0 +1,29 @@
+(
+    schema: "kithara.module", version: 1, id: "settings-list", chrome: Plain,
+    parameters: ["key", "label", "options"],
+    root: Row(
+        id: "row", size: (w: Fill, h: Fixed(36.0)), gap: 8.0, pad_x: 16.0,
+        frame: (top: false, right: false, bottom: true, left: false), frame_color: LineInner,
+        children: [
+            Text(id: "label", style: Body, color: TextDim, label: "$label"),
+            Text(id: "reason", style: MicroLabel, color: Danger, size: (w: Shrink, h: Fill),
+                read: Model(id: "settings.refusal", with: { "key": "$key" }),
+            ),
+            Spacer(id: "gap", size: (w: Fill, h: Fill)),
+            Optional(id: "notice",
+                hidden: Model(id: "settings.restart_pending_hidden", with: { "key": "$key" }),
+                child: Text(id: "notice-text", style: MicroLabel, color: Warning, label: "@settings.restart"),
+            ),
+            Text(id: "value", style: Mono,
+                size: (w: Shrink, h: Fill),
+                read: Telemetry(id: "settings.text.$key", with: { "key": "$key" }),
+            ),
+            Select(
+                id: "control",
+                label: "@settings.choose",
+                size: (w: Fixed(120.0), h: Fixed(24.0)),
+                write: Command(id: "settings.set.$key", with: { "key": "$key" }),
+            ),
+        ],
+    ),
+)

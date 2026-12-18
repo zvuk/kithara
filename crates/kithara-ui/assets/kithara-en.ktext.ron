@@ -99,5 +99,7 @@
         "menu.toggle.mono": "Mono output",
         "menu.toggle.record_set": "Record set",
         "menu.broadcast": "Broadcast",
+        "settings.choose": "CHOOSE",
+        "settings.restart": "RESTART",
     },
 )

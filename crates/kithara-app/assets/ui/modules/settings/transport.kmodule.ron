@@ -1,14 +1,15 @@
 (
     schema: "kithara.module",
     version: 1,
-    id: "settings-playback",
+    id: "settings-transport",
     chrome: Plain,
-    item: { "title": "@settings.playback", "icon": "Clock" },
+    item: { "title": "@settings.transport", "icon": "FastForward" },
     root: Column(
         id: "rows",
         size: (w: Fill, h: Shrink),
-        gap: 0.0,
         children: [
+            Include(id: "group", source: "group.kmodule.ron", with: { "label": "@settings.transport.transitions" }),
+            Include(id: "gapless", source: "switch.kmodule.ron", with: { "key": "queue.settings.gapless", "label": "@settings.transport.gapless" }),
             Row(
                 id: "crossfade",
                 size: (w: Fill, h: Fixed(36.0)),

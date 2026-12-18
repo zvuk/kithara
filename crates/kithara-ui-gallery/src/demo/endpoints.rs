@@ -216,6 +216,7 @@ pub fn registry() -> impl EndpointRegistry {
     }
     insert_table_endpoints(&mut registry);
     static_reads::insert(&mut registry);
+    insert_settings_endpoints(&mut registry);
     registry.insert(
         EndpointCategory::Model,
         "demo.levels",
@@ -356,6 +357,46 @@ fn insert_page_endpoints(registry: &mut MapEndpoints) {
                 EndpointDesc::new(ValueKind::Bool),
             );
         }
+    }
+}
+
+fn insert_settings_endpoints(registry: &mut MapEndpoints) {
+    registry.insert(
+        EndpointCategory::Model,
+        "settings.refusal",
+        EndpointDesc::new(ValueKind::Text).with_scope("key"),
+    );
+    registry.insert(
+        EndpointCategory::Model,
+        "settings.restart_pending_hidden",
+        EndpointDesc::new(ValueKind::Bool).with_scope("key"),
+    );
+    for (key, value, set) in [
+        ("sample.switch", Some(ValueKind::Bool), ValueKind::Trigger),
+        ("sample.choice", Some(ValueKind::Scalar), ValueKind::Index),
+        ("sample.number", Some(ValueKind::Scalar), ValueKind::Scalar),
+        ("sample.text", Some(ValueKind::Text), ValueKind::Text),
+        ("sample.path", Some(ValueKind::Text), ValueKind::Text),
+        ("sample.action", None, ValueKind::Trigger),
+        ("sample.list", None, ValueKind::Index),
+    ] {
+        if let Some(value) = value {
+            registry.insert(
+                EndpointCategory::Model,
+                &format!("settings.value.{key}"),
+                EndpointDesc::new(value).with_scope("key"),
+            );
+        }
+        registry.insert(
+            EndpointCategory::Telemetry,
+            &format!("settings.text.{key}"),
+            EndpointDesc::new(ValueKind::Text).with_scope("key"),
+        );
+        registry.insert(
+            EndpointCategory::Command,
+            &format!("settings.set.{key}"),
+            EndpointDesc::new(set).with_scope("key"),
+        );
     }
 }
 

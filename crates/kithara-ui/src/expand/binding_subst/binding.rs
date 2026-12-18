@@ -21,9 +21,23 @@ pub(crate) fn substitute(
     if let Some(literal) = value.strip_prefix("$$") {
         return Ok(format!("${literal}"));
     }
-    let Some(name) = value.strip_prefix('$') else {
-        return Ok(value.to_owned());
-    };
+    if let Some(name) = value.strip_prefix('$')
+        && !name.contains('$')
+    {
+        return lookup(args, origin, name, path);
+    }
+    if value.contains('$') {
+        return substitute_embedded(args, origin, value, path);
+    }
+    Ok(value.to_owned())
+}
+
+fn lookup(
+    args: &BTreeMap<String, String>,
+    origin: &SourceUri,
+    name: &str,
+    path: &str,
+) -> Result<String, UiDocError> {
     args.get(name)
         .cloned()
         .ok_or_else(|| UiDocError::UnresolvedParam {
@@ -31,6 +45,56 @@ pub(crate) fn substitute(
             name: name.to_owned(),
             path: path.to_owned(),
         })
+}
+
+fn substitute_embedded(
+    args: &BTreeMap<String, String>,
+    origin: &SourceUri,
+    value: &str,
+    path: &str,
+) -> Result<String, UiDocError> {
+    let mut out = String::with_capacity(value.len());
+    let bytes = value.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'$' {
+            let start = index;
+            while index < bytes.len() && bytes[index] != b'$' {
+                index += 1;
+            }
+            out.push_str(&value[start..index]);
+            continue;
+        }
+        if bytes.get(index + 1) == Some(&b'$') {
+            out.push('$');
+            index += 2;
+            continue;
+        }
+        let start = index + 1;
+        let mut end = start;
+        if end < bytes.len() && is_ident_start(bytes[end]) {
+            end += 1;
+            while end < bytes.len() && is_ident_continue(bytes[end]) {
+                end += 1;
+            }
+        }
+        if end == start {
+            out.push('$');
+            index += 1;
+            continue;
+        }
+        out.push_str(&lookup(args, origin, &value[start..end], path)?);
+        index = end;
+    }
+    Ok(out)
+}
+
+const fn is_ident_start(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || byte == b'_'
+}
+
+const fn is_ident_continue(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
 pub(crate) fn resolve_text_key<'a>(

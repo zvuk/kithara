@@ -90,6 +90,8 @@ clock.png                   3
 pivot.png                   3
 
 library2.png                4
+# Settings: CI 2026-12-18 measured 0.6% pixel diff, 0.1% ink; allow 1% rasteriser noise.
+settings.png                1
 # Search is one text field and the line that echoes it; its 0.5% of differing
 # pixels, measured 2026-10-05, is glyph edges with no ink disagreement.
 search.png                  1

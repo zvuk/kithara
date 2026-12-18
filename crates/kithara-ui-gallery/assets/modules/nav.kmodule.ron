@@ -60,6 +60,7 @@
                     Include(id: "table-long", source: "nav/item.kmodule.ron", with: { "icon": "Playlist", "label": "TABLE (LONG)", "page": "table-long" }),
                     Include(id: "custom", source: "nav/item.kmodule.ron", with: { "icon": "Disc", "label": "CUSTOM", "page": "custom" }),
                     Include(id: "skins", source: "nav/item.kmodule.ron", with: { "icon": "Gear", "label": "SKINS", "page": "skins" }),
+                    Include(id: "settings", source: "nav/item.kmodule.ron", with: { "icon": "Gear", "label": "SETTINGS", "page": "settings" }),
                     ],
                 ),
             ),

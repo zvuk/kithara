@@ -14,11 +14,12 @@ use num_traits::{ToPrimitive, cast::AsPrimitive};
 use super::cache::{DeckLayout, ViewCache};
 use crate::{
     deck::{EqMode, TempoPercent},
+    document::preferences::admitted,
     engine::{AppCmd, Command, DeckSnapshot, MixCmd},
     gui::{
         app::Kithara,
         deck::{DeckMsg, consts::TEMPO_STEP},
-        message::Message,
+        message::{Message, SettingsMsg},
     },
     mix::MixStrip,
 };
@@ -49,12 +50,28 @@ fn write(state: &mut Kithara, key: &str, value: WriteValue) -> Option<Message> {
             library_write(state, id, &value);
             None
         }
+        "settings" => settings_write(id, scope, &value),
         _ => None,
     }
 }
 
 fn deck_snapshot<'a>(state: &'a Kithara, scope: Scope<'_>) -> Option<&'a DeckSnapshot> {
     state.snapshot.lettered(scope.get("deck")?)
+}
+
+/// A settings row wrote its value, or RESET asked the selected section back
+/// to the configuration without preferences.
+fn settings_write(id: &str, scope: Scope<'_>, value: &WriteValue) -> Option<Message> {
+    if id == "settings.reset" {
+        return Some(Message::Settings(SettingsMsg::Reset));
+    }
+    let key = admitted(scope.get("key")?)?.key;
+    (id == format!("settings.set.{key}")).then(|| {
+        Message::Settings(SettingsMsg::Write {
+            key,
+            value: value.clone(),
+        })
+    })
 }
 
 fn deck_write(

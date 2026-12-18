@@ -1,6 +1,10 @@
 use kithara_ui::module::{TableColumn, TableColumnStyle};
 
 pub const BPM: &str = "70.00";
+/// What the sample settings section's segmented row offers.
+pub const CHOICES: [&str; 3] = ["A", "B", "C"];
+/// What the sample settings section's list row offers.
+pub const LISTS: [&str; 3] = ["One", "Two", "Three"];
 pub const BPM_VALUE: f32 = 70.0;
 pub const CACHED_NORMALIZED: f64 = 0.47;
 pub const CUES: &[f32] = &[0.27, 0.31];

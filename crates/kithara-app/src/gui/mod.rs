@@ -17,6 +17,7 @@ mod reload_tests;
 pub(crate) mod retained;
 #[cfg(test)]
 pub(crate) mod rig;
+mod settings;
 mod subscription;
 #[cfg(test)]
 mod test_fixture;
@@ -32,3 +33,5 @@ pub use desktop::{Host, run};
 pub use frontend::FrontendError;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use frontend::{Boot, immediate};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use settings::{Settings, Writer};

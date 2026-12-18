@@ -25,15 +25,18 @@ use kithara::{
     },
 };
 use kithara_app_library::{BranchNode, LibrarySource, PageStatus, Playable, Registration, worded};
+use tempfile::TempDir;
 
 use super::{
     app::Kithara,
     frontend::Boot,
     library::{Library, SourceAdditions, StartupSource},
+    settings::{Settings, Writer},
     ui::{AppUi, package::Package},
 };
 use crate::{
     config::{AppConfig, AppDrm},
+    document::{Config, SettingsSource},
     engine::{EngineSnapshot, Envelope},
     pools::{self, AppStore, AppWorker, PoolsSection},
     theme::Palette,
@@ -85,15 +88,33 @@ pub(super) fn runtime_and_config() -> (Runtime, AppConfig) {
     (runtime, config)
 }
 
+/// The settings window's owner over no document at all, which leaves every
+/// row on the default its key's owner applies.
+pub(super) fn bare_settings() -> Settings {
+    Settings::new(SettingsSource::default(), Writer::detached())
+}
+
+/// The settings window's owner over the baked document and a preferences file.
+pub(super) fn settings(runtime: &Handle, preferences: &Path) -> Settings {
+    let document = Config::load_at(None, None, preferences).expect("the baked document loads");
+    let writer = document
+        .preferences()
+        .map_or_else(Writer::detached, |preferences| {
+            Writer::attached(preferences.writer(runtime), runtime.clone())
+        });
+    Settings::new(document.settings_source(), writer)
+}
+
 pub(super) fn boot(
     runtime: &Handle,
     config: &AppConfig,
     snapshots: Arc<ArcSwap<EngineSnapshot>>,
     commands: UnboundedSender<Envelope>,
     plugins: Vec<Registration>,
+    settings: Settings,
 ) -> Boot {
     Boot::builder()
-        .settings(&config.ui)
+        .ui_config(&config.ui)
         .tracks(vec![
             "/music/local.flac".to_string(),
             "https://example.test/stream.m3u8".to_string(),
@@ -103,6 +124,7 @@ pub(super) fn boot(
         .commands(commands)
         .runtime(runtime.clone())
         .plugins(plugins)
+        .settings(settings)
         .build()
         .expect("shipped UI compiles")
 }
@@ -123,6 +145,7 @@ pub(super) fn mount(
 /// The application mounted on `package` and `library`, with no engine behind it.
 pub(super) fn mounted(package: Rc<Package>, library: Library, runtime: &Handle) -> Kithara {
     let (commands, _) = mpsc::unbounded_channel();
+    let preferences = TempDir::new().expect("a private preferences directory");
     let boot = Boot {
         ui: AppUi::new(package, &UiConfig::default(), runtime.clone()).expect("the UI compiles"),
         snapshots: Arc::new(ArcSwap::from_pointee(EngineSnapshot::unpublished())),
@@ -130,8 +153,9 @@ pub(super) fn mounted(package: Rc<Package>, library: Library, runtime: &Handle) 
         #[cfg(not(target_arch = "wasm32"))]
         picker: super::library::Explorer::registered(None, runtime.clone()).1,
         palette: Palette::default(),
+        settings: settings(runtime, &preferences.path().join("preferences.yaml")),
         #[cfg(feature = "masonry")]
-        settings: UiConfig::default(),
+        ui_config: UiConfig::default(),
         commands,
         config_path: String::new(),
     };
@@ -288,7 +312,7 @@ impl LibrarySource for Probe {
 
 #[cfg(feature = "masonry")]
 pub(super) mod retained {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{cell::RefCell, fs, rc::Rc};
 
     use ::kithara::{
         platform::{sync::Arc, tokio::sync::mpsc},
@@ -304,6 +328,7 @@ pub(super) mod retained {
     };
     use arc_swap::ArcSwap;
     use kithara_app_library::{BranchNode, Endpoint, Registration, SECTIONS, SourcePage};
+    use tempfile::TempDir;
 
     use super::{Calls, Probe, boot};
     use crate::{engine::EngineSnapshot, gui::retained::Studio};
@@ -373,10 +398,41 @@ pub(super) mod retained {
         snapshot: EngineSnapshot,
         check: impl FnOnce(&mut Ui<'_, Studio>),
     ) {
+        studio_with_preferences_in(plugins, size, snapshot, "", true, check);
+    }
+
+    /// Runs the retained studio over an explicitly published engine snapshot
+    /// and a preferences file the owner may or may not be able to write.
+    pub(in crate::gui) fn studio_with_preferences_in(
+        plugins: Vec<Registration>,
+        size: (u32, u32),
+        snapshot: EngineSnapshot,
+        preferences: &str,
+        writable: bool,
+        check: impl FnOnce(&mut Ui<'_, Studio>),
+    ) {
         let (runtime, config) = super::runtime_and_config();
         let snapshots = Arc::new(ArcSwap::from_pointee(snapshot));
         let (commands, _receiver) = mpsc::unbounded_channel();
-        let boot = boot(runtime.handle(), &config, snapshots, commands, plugins);
+        let directory = TempDir::new().expect("a private preferences directory");
+        let path = directory.path().join("preferences.yaml");
+        fs::write(&path, preferences).expect("the preferences file");
+        if !writable {
+            let mut permissions = fs::metadata(directory.path())
+                .expect("the preferences directory")
+                .permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(directory.path(), permissions).expect("the directory is read only");
+        }
+        let settings = super::settings(runtime.handle(), &path);
+        let boot = boot(
+            runtime.handle(),
+            &config,
+            snapshots,
+            commands,
+            plugins,
+            settings,
+        );
         let package = Rc::clone(&boot.ui.package);
         let mut ui = Ui::new(
             Studio::new(boot),

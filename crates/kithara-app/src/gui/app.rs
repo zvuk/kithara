@@ -16,6 +16,7 @@ use super::{
     library::Library,
     message::Message,
     overlay::Overlay,
+    settings::Settings,
     subscription,
     subscription::subscription_config,
     theme,
@@ -37,6 +38,8 @@ pub(crate) struct Kithara {
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::gui) picker: FolderPicker,
     pub(crate) palette: gui::GuiPalette,
+    /// What the settings window lists, reads and writes.
+    pub(in crate::gui) settings: Settings,
     /// Where the configuration overlay was read from or is looked for.
     pub(in crate::gui) config_path: String,
     /// The app window; window-chrome commands execute against it.
@@ -73,6 +76,7 @@ impl Kithara {
             picker: boot.picker,
             ui: boot.ui,
             palette: boot.palette.into(),
+            settings: boot.settings,
             config_path: boot.config_path,
             window_id,
             overlay: Overlay::default(),
@@ -162,12 +166,13 @@ mod tests {
             let snapshots = Arc::new(ArcSwap::from_pointee(EngineSnapshot::unpublished()));
             let (commands, _) = mpsc::unbounded_channel();
             let boot = Boot::builder()
-                .settings(&UiConfig::default())
+                .ui_config(&UiConfig::default())
                 .tracks(Vec::new())
                 .palette(Palette::default())
                 .snapshots(snapshots)
                 .commands(commands)
                 .runtime(runtime.handle().clone())
+                .settings(test_fixture::bare_settings())
                 .build()
                 .unwrap();
 

@@ -107,11 +107,11 @@ mod tests {
             assert_eq!(rig.scalar("mix.crossfade_duration_unit_index"), 1.0);
             let before = rig.applied_seq();
             rig.send(
-                "bar/settings/detail/settings-playback/crossfade-unit",
+                "bar/settings/detail/settings-transport/crossfade-unit",
                 ControlAction::SelectIndex(0),
             );
             rig.send(
-                "bar/settings/detail/settings-playback/crossfade-value",
+                "bar/settings/detail/settings-transport/crossfade-value",
                 ControlAction::SetScalar(2.0),
             );
             assert_eq!(rig.applied_seq(), before);
@@ -130,7 +130,7 @@ mod tests {
                 assert!(matches!(queue.crossfade_settings().duration, ::kithara::play::CrossfadeLength::Bars(bars) if bars.get() == 2));
             }
             rig.send(
-                "bar/settings/detail/settings-playback/crossfade-unit",
+                "bar/settings/detail/settings-transport/crossfade-unit",
                 ControlAction::SelectIndex(0),
             );
             assert!(
@@ -139,7 +139,7 @@ mod tests {
             );
             for value in [0.0, -1.0, f64::NAN, 1.5, 65_536.0] {
                 rig.send(
-                    "bar/settings/detail/settings-playback/crossfade-value",
+                    "bar/settings/detail/settings-transport/crossfade-value",
                     ControlAction::SetScalar(value),
                 );
             }
@@ -151,7 +151,7 @@ mod tests {
             }
             assert!(rig.pump().is_empty(), "ticks never convert authored bars to seconds");
             rig.send(
-                "bar/settings/detail/settings-playback/crossfade-unit",
+                "bar/settings/detail/settings-transport/crossfade-unit",
                 ControlAction::SelectIndex(1),
             );
             assert_eq!(rig.pump().len(), 1);
@@ -165,7 +165,7 @@ mod tests {
                 ));
             }
             rig.send(
-                "bar/settings/detail/settings-playback/crossfade-unit",
+                "bar/settings/detail/settings-transport/crossfade-unit",
                 ControlAction::SelectIndex(1),
             );
             assert!(
@@ -173,7 +173,7 @@ mod tests {
                 "re-selecting seconds emits no crossfade command"
             );
             rig.send(
-                "bar/settings/detail/settings-playback/crossfade-unit",
+                "bar/settings/detail/settings-transport/crossfade-unit",
                 ControlAction::SelectIndex(2),
             );
             assert!(

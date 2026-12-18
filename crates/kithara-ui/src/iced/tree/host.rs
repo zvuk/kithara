@@ -1594,6 +1594,7 @@ mod tests {
             "table-long",
             "custom",
             "skins",
+            "settings",
         ];
 
         let mut resolver = MemResolver::default();
@@ -4251,7 +4252,7 @@ mod tests {
         assert_eq!(ui.resolve(*module), "gallery-nav");
         let mut components = Vec::new();
         claimed_components(root, &mut components);
-        assert_eq!(components, ["activation"; 33]);
+        assert_eq!(components, ["activation"; 34]);
 
         let full = render_compiled(&ui.root, ctx(&ui, &reads), builtin::skin());
         let full_tree = Tree::new(full.as_widget());
@@ -4299,6 +4300,7 @@ mod tests {
                 "gallery/table-long/item",
                 "gallery/custom/item",
                 "gallery/skins/item",
+                "gallery/settings/item",
             ]
         );
         assert!(
