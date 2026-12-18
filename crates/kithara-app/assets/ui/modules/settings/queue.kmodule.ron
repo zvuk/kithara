@@ -1,12 +1,8 @@
 (
-    schema: "kithara.module",
-    version: 1,
-    id: "settings-queue",
-    chrome: Plain,
+    schema: "kithara.module", version: 1, id: "settings-queue", chrome: Plain,
     item: { "title": "@settings.queue", "icon": "Playlist" },
     root: Column(
-        id: "rows",
-        size: (w: Fill, h: Shrink),
+        id: "rows", size: (w: Fill, h: Shrink),
         children: [
             Include(id: "group", source: "group.kmodule.ron", with: { "label": "@settings.queue.playback" }),
             Include(id: "end", source: "segmented.kmodule.ron", with: { "key": "queue.action_at_item_end", "label": "@settings.queue.at_end", "options": "[\"@settings.queue.end.advance\", \"@settings.queue.end.pause\", \"@settings.queue.end.none\"]" }),

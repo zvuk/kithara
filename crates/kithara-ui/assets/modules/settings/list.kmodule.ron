@@ -6,18 +6,15 @@
         frame: (top: false, right: false, bottom: true, left: false), frame_color: LineInner,
         children: [
             Text(id: "label", style: Body, color: TextDim, label: "$label"),
-            Text(
-                id: "reason", style: MicroLabel, color: Danger, size: (w: Shrink, h: Fill),
+            Text(id: "reason", style: MicroLabel, color: Danger, size: (w: Shrink, h: Fill),
                 read: Model(id: "settings.refusal", with: { "key": "$key" }),
             ),
             Spacer(id: "gap", size: (w: Fill, h: Fill)),
-            Optional(
-                id: "notice",
+            Optional(id: "notice",
                 hidden: Model(id: "settings.restart_pending_hidden", with: { "key": "$key" }),
                 child: Text(id: "notice-text", style: MicroLabel, color: Warning, label: "@settings.restart"),
             ),
-            Text(
-                id: "value", style: Mono,
+            Text(id: "value", style: Mono,
                 size: (w: Shrink, h: Fill),
                 read: Telemetry(id: "settings.text.$key", with: { "key": "$key" }),
             ),

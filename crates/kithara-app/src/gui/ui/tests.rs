@@ -2602,28 +2602,31 @@ mod answered {
                 let Some(Message::Deck(target, msg)) = answer else {
                     return false;
                 };
-                Some(target) == deck_id
-                    && match id {
-                        "deck.transport.toggle_play" => matches!(msg, DeckMsg::TogglePlayPause),
-                        "deck.transport.toggle_sync" => matches!(msg, DeckMsg::ToggleSync),
-                        "deck.key.toggle_lock" => {
-                            matches!(msg, DeckMsg::Pitch(PitchStep::ToggleKeylock))
-                        }
-                        "deck.key.transpose_up"
-                        | "deck.key.transpose_down"
-                        | "deck.key.transpose_reset" => matches!(msg, DeckMsg::Pitch(_)),
-                        "deck.transport.prev" => matches!(msg, DeckMsg::Prev),
-                        "deck.transport.next" => matches!(msg, DeckMsg::Next),
-                        "deck.transport.seek_normalized" => matches!(msg, DeckMsg::SeekTo(_)),
-                        "deck.tempo.rate" | "deck.tempo.reset" => {
-                            matches!(msg, DeckMsg::SetTempo(_))
-                        }
-                        "deck.eq.low" | "deck.eq.low_mid" | "deck.eq.mid" | "deck.eq.high_mid"
-                        | "deck.eq.high" => matches!(msg, DeckMsg::EqBandChanged(..)),
-                        "deck.stream.select_variant" => matches!(msg, DeckMsg::SetQuality(_)),
-                        _ => panic!("`{key}` is declared and names no answer this test knows"),
-                    }
+                Some(target) == deck_id && deck_answer(key, msg)
             }
+        }
+    }
+
+    fn deck_answer(key: &str, msg: DeckMsg) -> bool {
+        match Scope::split(key).0 {
+            "deck.transport.toggle_play" => matches!(msg, DeckMsg::TogglePlayPause),
+            "deck.transport.toggle_sync" => matches!(msg, DeckMsg::ToggleSync),
+            "deck.key.toggle_lock" => {
+                matches!(msg, DeckMsg::Pitch(PitchStep::ToggleKeylock))
+            }
+            "deck.key.transpose_up" | "deck.key.transpose_down" | "deck.key.transpose_reset" => {
+                matches!(msg, DeckMsg::Pitch(_))
+            }
+            "deck.transport.prev" => matches!(msg, DeckMsg::Prev),
+            "deck.transport.next" => matches!(msg, DeckMsg::Next),
+            "deck.transport.seek_normalized" => matches!(msg, DeckMsg::SeekTo(_)),
+            "deck.tempo.rate" | "deck.tempo.reset" => {
+                matches!(msg, DeckMsg::SetTempo(_))
+            }
+            "deck.eq.low" | "deck.eq.low_mid" | "deck.eq.mid" | "deck.eq.high_mid"
+            | "deck.eq.high" => matches!(msg, DeckMsg::EqBandChanged(..)),
+            "deck.stream.select_variant" => matches!(msg, DeckMsg::SetQuality(_)),
+            _ => panic!("`{key}` is declared and names no answer this test knows"),
         }
     }
 
