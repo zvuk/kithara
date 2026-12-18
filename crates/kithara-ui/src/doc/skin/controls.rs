@@ -17,6 +17,8 @@ pub struct KnobSkin {
     pub track_color: ColorRole,
     pub value_color: ColorRole,
     pub size: SizeSpec,
+    pub large_size: SizeSpec,
+    pub medium_size: SizeSpec,
     pub label_text: TextRoleSkin,
     pub body_border_width: f32,
     pub body_ratio: f32,
@@ -48,6 +50,8 @@ pub struct KnobPatch {
     pub label_gap: Option<f32>,
     pub label_height: Option<f32>,
     pub label_text: Option<TextRoleSkin>,
+    pub large_size: Option<SizeSpec>,
+    pub medium_size: Option<SizeSpec>,
     pub neutral_angle: Option<f32>,
     pub outer_inset: Option<f32>,
     pub size: Option<SizeSpec>,
@@ -69,6 +73,8 @@ impl KnobSkin {
         super::patch::patch_field(&mut self.track_color, patch.track_color);
         super::patch::patch_field(&mut self.value_color, patch.value_color);
         super::patch::patch_field(&mut self.size, patch.size);
+        super::patch::patch_field(&mut self.large_size, patch.large_size);
+        super::patch::patch_field(&mut self.medium_size, patch.medium_size);
         super::patch::patch_field(&mut self.label_text, patch.label_text);
         super::patch::patch_field(&mut self.body_border_width, patch.body_border_width);
         super::patch::patch_field(&mut self.body_ratio, patch.body_ratio);
@@ -167,15 +173,13 @@ impl CrossfaderSkin {
 #[non_exhaustive]
 pub struct VuStereoSkin {
     pub size: SizeSpec,
+    pub recorder_size: SizeSpec,
     pub carriage_width: f32,
-    pub channel_l_y: f32,
-    pub channel_r_y: f32,
     pub danger_threshold: f32,
     pub segment_gap: f32,
     pub segment_height: f32,
     pub segment_width: f32,
     pub warning_threshold: f32,
-    pub segment_count: usize,
 }
 
 /// What a skin may restate of [`VuStereoSkin`].
@@ -184,10 +188,8 @@ pub struct VuStereoSkin {
 #[non_exhaustive]
 pub struct VuStereoPatch {
     pub carriage_width: Option<f32>,
-    pub channel_l_y: Option<f32>,
-    pub channel_r_y: Option<f32>,
     pub danger_threshold: Option<f32>,
-    pub segment_count: Option<usize>,
+    pub recorder_size: Option<SizeSpec>,
     pub segment_gap: Option<f32>,
     pub segment_height: Option<f32>,
     pub segment_width: Option<f32>,
@@ -199,15 +201,13 @@ impl VuStereoSkin {
     /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: VuStereoPatch) {
         super::patch::patch_field(&mut self.size, patch.size);
+        super::patch::patch_field(&mut self.recorder_size, patch.recorder_size);
         super::patch::patch_field(&mut self.carriage_width, patch.carriage_width);
-        super::patch::patch_field(&mut self.channel_l_y, patch.channel_l_y);
-        super::patch::patch_field(&mut self.channel_r_y, patch.channel_r_y);
         super::patch::patch_field(&mut self.danger_threshold, patch.danger_threshold);
         super::patch::patch_field(&mut self.segment_gap, patch.segment_gap);
         super::patch::patch_field(&mut self.segment_height, patch.segment_height);
         super::patch::patch_field(&mut self.segment_width, patch.segment_width);
         super::patch::patch_field(&mut self.warning_threshold, patch.warning_threshold);
-        super::patch::patch_field(&mut self.segment_count, patch.segment_count);
     }
 }
 
@@ -218,6 +218,7 @@ pub struct VuVerticalSkin {
     pub thumb_color: ColorRole,
     pub thumb_notch_color: ColorRole,
     pub size: SizeSpec,
+    pub layout_size: SizeSpec,
     pub ticks: TickSkin,
     pub danger_threshold: f32,
     pub fader_width: f32,
@@ -237,6 +238,7 @@ pub struct VuVerticalSkin {
 pub struct VuVerticalPatch {
     pub danger_threshold: Option<f32>,
     pub fader_width: Option<f32>,
+    pub layout_size: Option<SizeSpec>,
     pub segment_gap: Option<f32>,
     pub segment_height: Option<f32>,
     pub segment_inset_x: Option<f32>,
@@ -256,6 +258,7 @@ impl VuVerticalSkin {
         super::patch::patch_field(&mut self.thumb_color, patch.thumb_color);
         super::patch::patch_field(&mut self.thumb_notch_color, patch.thumb_notch_color);
         super::patch::patch_field(&mut self.size, patch.size);
+        super::patch::patch_field(&mut self.layout_size, patch.layout_size);
         super::patch::patch_field(&mut self.ticks, patch.ticks);
         super::patch::patch_field(&mut self.danger_threshold, patch.danger_threshold);
         super::patch::patch_field(&mut self.fader_width, patch.fader_width);

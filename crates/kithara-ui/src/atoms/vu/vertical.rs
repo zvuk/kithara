@@ -26,6 +26,16 @@ pub(super) fn segment_color(
     }
 }
 
+/// Number of whole segments of `size` separated by `gap` that fit in `length`.
+pub(super) fn segment_count(length: f32, size: f32, gap: f32) -> usize {
+    let step = size + gap;
+    if step <= 0.0 || length < size {
+        return 0;
+    }
+    let count = ((length + gap) / step).floor();
+    count.max(0.0).as_()
+}
+
 #[derive(Clone, PartialEq, kithara_derive::ControlPainter)]
 #[control_painter(
     data = StereoLevels,
@@ -67,19 +77,23 @@ impl VerticalVu {
     }
 
     fn paint_segments(&self, list: &mut DrawListBuilder, bounds: Rect, levels: StereoLevels) {
-        let step = self.metrics.segment_height + self.metrics.segment_gap;
-        let count = ((bounds.h + self.metrics.segment_gap) / step).floor();
-        if count <= 0.0 {
+        let count_usize = segment_count(
+            bounds.h,
+            self.metrics.segment_height,
+            self.metrics.segment_gap,
+        );
+        if count_usize == 0 {
             return;
         }
+        let count: f32 = count_usize.as_();
 
-        let count_usize: usize = count.as_();
+        let step = self.metrics.segment_height + self.metrics.segment_gap;
         let level = (levels.l.max(levels.r) * levels.volume).clamp(0.0, 1.0);
         let lit = (level * count).round();
         let width = (bounds.w - self.metrics.segment_inset_x * 2.0).max(0.0);
         for index in 0..count_usize {
             let index: f32 = index.as_();
-            let ratio = index / count;
+            let ratio = (index + 1.0) / count;
             let color = segment_color(
                 &self.palette,
                 index >= lit,

@@ -13,7 +13,6 @@
                 children: [
                     VuStereo(
                         id: "stereo",
-                        size: (w: Fixed(64.0), h: Fixed(22.0)),
                         read: Model(id: "demo.levels"),
                         write: Parameter(id: "demo.levels.volume"),
                     ),
