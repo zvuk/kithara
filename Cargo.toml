@@ -311,7 +311,7 @@ deployment-target = "15.6"
 [workspace.package]
 version = "0.0.1-alpha5"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 authors = ["kithara contributors"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/zvuk/kithara"
@@ -491,7 +491,7 @@ fdk-aac-sys = "0.5.0"
 fearless_simd = "1.3"
 ffmpeg-next = "9.1.0"
 fieldwork = "0.5"
-# 0.2.30 uses `fs_set_times`, which is unstable on the pinned Rust 1.100 / MSRV 1.95 toolchains.
+# 0.2.30 uses `fs_set_times`, which is unstable on the pinned Rust 1.100 toolchain.
 filetime = "=0.2.29"
 firewheel = { version = "0.15.0", default-features = false, features = ["scheduled_events", "std", "tracing"] }
 firewheel-core = { version = "0.15.0", default-features = false, features = ["std", "serde"] }
