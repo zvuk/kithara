@@ -1882,7 +1882,7 @@ mod tests {
                 ControlSpec::Knob { .. } => {
                     components.push("knob");
                 }
-                ControlSpec::VuStereo => {
+                ControlSpec::VuStereo { .. } => {
                     components.push("stereo-meter");
                 }
                 ControlSpec::VuVertical { .. } => {

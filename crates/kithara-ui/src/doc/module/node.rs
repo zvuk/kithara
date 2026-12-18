@@ -9,8 +9,8 @@ use super::{
     motion::{Motion, Pose},
     style::{
         ButtonStyle, ChipStyle, Deck, DeckSummaryStyle, FaderStyle, GlyphStyle, IconName,
-        PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat, TableColumn, TextAlign, TextStyle,
-        Tone, WaveStyle, WindowControlsStyle,
+        KnobStyle, PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat, TableColumn, TextAlign,
+        TextStyle, Tone, VuStereoStyle, VuVerticalStyle, WaveStyle, WindowControlsStyle,
     },
 };
 use crate::{
@@ -842,6 +842,8 @@ pub enum ControlNode {
         write: Option<BindingRef>,
         #[serde(default)]
         label: Option<String>,
+        #[serde(default)]
+        style: KnobStyle,
     },
     VuStereo {
         id: NodeId,
@@ -851,6 +853,8 @@ pub enum ControlNode {
         read: Option<BindingRef>,
         #[serde(default)]
         write: Option<BindingRef>,
+        #[serde(default)]
+        style: VuStereoStyle,
     },
     VuVertical {
         id: NodeId,
@@ -863,6 +867,8 @@ pub enum ControlNode {
         /// Draw the scale left of the fader.
         #[serde(default)]
         ticks: bool,
+        #[serde(default)]
+        style: VuVerticalStyle,
     },
 }
 

@@ -1,7 +1,18 @@
+use crate::{module::VuVerticalStyle, mount::Control, size::SizeSpec, skin::SkinDoc};
+
 /// A vertical pair of level bars with a volume cap.
-#[derive(kithara_derive::Control)]
-#[control(size = skin.vu_vertical.size)]
-pub(crate) struct VuVertical;
+pub(crate) struct VuVertical {
+    pub(crate) style: VuVerticalStyle,
+}
+
+impl Control for VuVertical {
+    fn size(&self, skin: &SkinDoc) -> SizeSpec {
+        match self.style {
+            VuVerticalStyle::Standalone => skin.vu_vertical.size,
+            VuVerticalStyle::Layout => skin.vu_vertical.layout_size,
+        }
+    }
+}
 
 #[cfg(any(feature = "iced", feature = "masonry"))]
 pub(super) fn stereo_levels(

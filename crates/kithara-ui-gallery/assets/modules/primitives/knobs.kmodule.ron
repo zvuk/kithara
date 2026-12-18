@@ -19,19 +19,18 @@
                     ),
                     Knob(
                         id: "size-28",
-                        size: (w: Fixed(28.0), h: Fixed(39.0)),
                         read: Model(id: "demo.knob.28"),
                         write: Parameter(id: "demo.knob.28"),
                     ),
                     Knob(
                         id: "size-34",
-                        size: (w: Fixed(34.0), h: Fixed(45.0)),
+                        style: Medium,
                         read: Model(id: "demo.knob.34"),
                         write: Parameter(id: "demo.knob.34"),
                     ),
                     Knob(
                         id: "size-38",
-                        size: (w: Fixed(38.0), h: Fixed(49.0)),
+                        style: Large,
                         read: Model(id: "demo.knob.38"),
                         write: Parameter(id: "demo.knob.38"),
                     ),

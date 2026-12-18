@@ -932,7 +932,7 @@ fn knob_caption_is_document_text_and_optional() {
         .iter()
         .map(|child| {
             let ExpandedNode::Control {
-                spec: ControlSpec::Knob { label },
+                spec: ControlSpec::Knob { label, .. },
                 ..
             } = child
             else {

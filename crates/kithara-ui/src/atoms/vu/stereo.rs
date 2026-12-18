@@ -1,6 +1,6 @@
 use num_traits::cast::AsPrimitive;
 
-use super::vertical::{segment_color, segment_count};
+use super::vertical::{lit_segments, segment_color, segment_count};
 use crate::{
     draw::{DrawListBuilder, Rect},
     render::{Skin, StereoLevels, theme::RenderPalette},
@@ -71,20 +71,16 @@ impl StereoMeter {
             return;
         }
         let count: f32 = count_usize.as_();
-        let lit = (level.clamp(0.0, 1.0) * count).round();
+        let thresholds = (
+            self.metrics.danger_threshold,
+            self.metrics.warning_threshold,
+        );
+        let lit = lit_segments(level, count, thresholds);
         let step = self.metrics.segment_width + self.metrics.segment_gap;
         for index in 0..count_usize {
             let index: f32 = index.as_();
             let ratio = (index + 1.0) / count;
-            let color = segment_color(
-                &self.palette,
-                index >= lit,
-                ratio,
-                (
-                    self.metrics.danger_threshold,
-                    self.metrics.warning_threshold,
-                ),
-            );
+            let color = segment_color(&self.palette, index >= lit, ratio, thresholds);
             list.fill_rect(
                 Rect {
                     h: self.metrics.segment_height,

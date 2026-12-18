@@ -428,7 +428,7 @@ mod tests {
             ControlSpec::Knob { .. } => &["knob"],
             ControlSpec::Segmented { .. } => &["segmented"],
             ControlSpec::Table { .. } => &["track-list"],
-            ControlSpec::VuStereo => &["stereo-meter"],
+            ControlSpec::VuStereo { .. } => &["stereo-meter"],
             ControlSpec::VuVertical { .. } => &["vertical-vu"],
             ControlSpec::Tree { .. } => &["scroll", "text-input"],
             ControlSpec::Search => &["text-input"],

@@ -6,9 +6,9 @@ use crate::{
     layout::FrameSides,
     module::{
         BindingRef, ButtonStyle, ChipStyle, ChromeStyle, ColorSource, ControlNode, Deck,
-        DeckSummaryStyle, FaderStyle, GlyphStyle, IconName, MeasureAxis, Motion, PopoverAlign,
-        PopoverAt, Pose, ScalarFormat, TableColumn, TableFrame, TextAlign, TextStyle, Tone,
-        ViewSet, WaveStyle, WindowControlsStyle,
+        DeckSummaryStyle, FaderStyle, GlyphStyle, IconName, KnobStyle, MeasureAxis, Motion,
+        PopoverAlign, PopoverAt, Pose, ScalarFormat, TableColumn, TableFrame, TextAlign, TextStyle,
+        Tone, ViewSet, VuStereoStyle, VuVerticalStyle, WaveStyle, WindowControlsStyle,
     },
     resolve::Filled,
     shader::ShaderSpec,
@@ -311,11 +311,15 @@ pub enum ControlSpec {
     },
     Knob {
         label: Option<InternId>,
+        style: KnobStyle,
     },
     Meter,
-    VuStereo,
+    VuStereo {
+        style: VuStereoStyle,
+    },
     VuVertical {
         ticks: bool,
+        style: VuVerticalStyle,
     },
 }
 
@@ -521,7 +525,7 @@ impl ControlSpec {
             | Self::Toggle
             | Self::Search
             | Self::Tree { .. }
-            | Self::VuStereo
+            | Self::VuStereo { .. }
             | Self::VuVertical { .. }
             | Self::Wave { .. }
             | Self::WindowControls { .. }

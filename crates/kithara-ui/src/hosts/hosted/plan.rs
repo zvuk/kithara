@@ -525,7 +525,7 @@ impl<S: HostedState> HostedControlPlan<S> {
                 drag_range: skin.knob.drag_range,
                 wheel_step: skin.knob.wheel_step,
             }),
-            (ControlSpec::VuStereo, Some(ReadValue::Stereo(_))) => Some(Self::StereoMeter {
+            (ControlSpec::VuStereo { .. }, Some(ReadValue::Stereo(_))) => Some(Self::StereoMeter {
                 path: path.to_owned(),
             }),
             (ControlSpec::VuVertical { .. }, Some(ReadValue::Stereo(_))) => {

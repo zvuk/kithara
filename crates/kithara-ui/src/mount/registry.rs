@@ -202,13 +202,15 @@ macro_rules! controls {
                     .maybe_master(master.as_ref())
                     .maybe_active(active.as_ref())
                     .build();
-            Knob {} { label } => painted
-                $crate::mount::Knob,
+            Knob { style } { label } => painted
+                $crate::mount::Knob { style: *style },
                 $crate::mount::scalar::knob::host::Knob::builder().maybe_label(*label).build();
             Meter {} {} => painted $crate::mount::Meter;
-            VuStereo {} {} => painted $crate::mount::VuStereo;
-            VuVertical {} { ticks } => painted
-                $crate::mount::VuVertical,
+            VuStereo { style } {} => painted
+                $crate::mount::VuStereo { style: *style },
+                $crate::mount::scalar::vu_stereo::host::VuStereo;
+            VuVertical { style } { ticks } => painted
+                $crate::mount::VuVertical { style: *style },
                 $crate::mount::scalar::vu_vertical::host::VuVertical::builder().ticks(*ticks).build();
         )
     };

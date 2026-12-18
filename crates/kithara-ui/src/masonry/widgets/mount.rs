@@ -576,7 +576,13 @@ mod owns {
     #[kithara::test]
     fn a_control_this_host_does_not_paint_is_left_to_the_engine() {
         assert_eq!(
-            pointer_owner(InputOwner::Leaf, &ControlSpec::VuVertical { ticks: false }),
+            pointer_owner(
+                InputOwner::Leaf,
+                &ControlSpec::VuVertical {
+                    ticks: false,
+                    style: Default::default(),
+                },
+            ),
             InputOwner::Engine
         );
     }
@@ -584,7 +590,13 @@ mod owns {
     #[kithara::test]
     fn a_control_this_host_paints_keeps_the_leaf_the_document_gave_it() {
         assert_eq!(
-            pointer_owner(InputOwner::Leaf, &ControlSpec::Knob { label: None }),
+            pointer_owner(
+                InputOwner::Leaf,
+                &ControlSpec::Knob {
+                    label: None,
+                    style: Default::default(),
+                },
+            ),
             InputOwner::Leaf
         );
         assert_eq!(
@@ -598,7 +610,13 @@ mod owns {
     #[kithara::test]
     fn an_engine_owned_control_stays_engine_owned() {
         assert_eq!(
-            pointer_owner(InputOwner::Engine, &ControlSpec::Knob { label: None }),
+            pointer_owner(
+                InputOwner::Engine,
+                &ControlSpec::Knob {
+                    label: None,
+                    style: Default::default(),
+                },
+            ),
             InputOwner::Engine
         );
     }

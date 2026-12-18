@@ -18,13 +18,12 @@
                     ),
                     VuVertical(
                         id: "vertical-120",
-                        size: (w: Fixed(18.0), h: Fixed(120.0)),
                         read: Model(id: "demo.levels"),
                         write: Parameter(id: "demo.levels.volume"),
                     ),
                     VuVertical(
                         id: "vertical-64",
-                        size: (w: Fixed(16.0), h: Fixed(64.0)),
+                        style: Layout,
                         read: Model(id: "demo.levels"),
                         write: Parameter(id: "demo.levels.volume"),
                     ),

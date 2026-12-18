@@ -20,7 +20,10 @@ fn control(interner: &mut Interner, id: &str, size: SizeSpec) -> ExpandedNode {
     ExpandedNode::Control {
         path: interner.intern(id, &origin).unwrap(),
         id: interner.intern(id, &origin).unwrap(),
-        spec: ControlSpec::Knob { label: None },
+        spec: ControlSpec::Knob {
+            label: None,
+            style: Default::default(),
+        },
         read: None,
         write: None,
         size: Some(size),
@@ -874,7 +877,14 @@ fn a_control_with_no_box_of_its_own_offers_the_one_its_skin_gives_it() {
     };
 
     assert_eq!(
-        effective_size(&bare(ControlSpec::Knob { label: None }), skin, DEFAULTS),
+        effective_size(
+            &bare(ControlSpec::Knob {
+                label: None,
+                style: Default::default(),
+            }),
+            skin,
+            DEFAULTS,
+        ),
         Some(skin.knob.size),
         "a knob composes, so a parent may size itself on it",
     );

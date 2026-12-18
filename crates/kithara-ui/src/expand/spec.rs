@@ -319,8 +319,9 @@ fn caption_spec(
             label: req_label!(context, machine, label, path),
             style: *style,
         },
-        ControlNode::Knob { label, .. } => ControlSpec::Knob {
+        ControlNode::Knob { label, style, .. } => ControlSpec::Knob {
             label: opt_label!(context, machine, label.as_deref(), path),
+            style: *style,
         },
         _ => return Ok(fixed_control_spec(control)),
     };
@@ -385,8 +386,11 @@ fn fixed_control_spec(control: &ControlNode) -> Option<ControlSpec> {
         ControlNode::Toggle { .. } => Some(ControlSpec::Toggle),
         ControlNode::Checkbox { .. } => Some(ControlSpec::Checkbox),
         ControlNode::Meter { .. } => Some(ControlSpec::Meter),
-        ControlNode::VuStereo { .. } => Some(ControlSpec::VuStereo),
-        ControlNode::VuVertical { ticks, .. } => Some(ControlSpec::VuVertical { ticks: *ticks }),
+        ControlNode::VuStereo { style, .. } => Some(ControlSpec::VuStereo { style: *style }),
+        ControlNode::VuVertical { ticks, style, .. } => Some(ControlSpec::VuVertical {
+            ticks: *ticks,
+            style: *style,
+        }),
         ControlNode::Row { .. }
         | ControlNode::Adaptive { .. }
         | ControlNode::Column { .. }

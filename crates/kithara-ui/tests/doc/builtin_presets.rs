@@ -423,7 +423,7 @@ const fn publishes(spec: &ControlSpec) -> bool {
             | ControlSpec::Fader { .. }
             | ControlSpec::Knob { .. }
             | ControlSpec::Vis
-            | ControlSpec::VuStereo
+            | ControlSpec::VuStereo { .. }
             | ControlSpec::VuVertical { .. }
             | ControlSpec::Wave { .. }
             | ControlSpec::Range

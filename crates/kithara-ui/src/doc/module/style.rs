@@ -266,6 +266,34 @@ pub enum WaveStyle {
     Micro,
 }
 
+/// Which skin size a knob uses.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[non_exhaustive]
+pub enum KnobStyle {
+    #[default]
+    Default,
+    Medium,
+    Large,
+}
+
+/// Which skin size a stereo level meter uses.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[non_exhaustive]
+pub enum VuStereoStyle {
+    #[default]
+    Main,
+    Recorder,
+}
+
+/// Which skin size a vertical channel-fader meter uses.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[non_exhaustive]
+pub enum VuVerticalStyle {
+    #[default]
+    Standalone,
+    Layout,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, with)]
 #[serde(deny_unknown_fields)]

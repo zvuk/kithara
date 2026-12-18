@@ -6,6 +6,7 @@ use crate::{
     builtin,
     draw::{DrawCmd, DrawList, DrawListBuilder, Geom, Paint, Rect, Rgba},
     expand::ControlSpec,
+    module::{KnobStyle, VuStereoStyle, VuVerticalStyle},
     render::StereoLevels,
     shaping::TextContext,
     size::{Dim, SizeSpec, control_size},
@@ -364,7 +365,9 @@ fn zone_borders_at_70_and_86_percent_for_20_and_26_segments() {
         }
     }
 
-    for level in [0.50, 0.70, 0.75, 0.85, 0.90, 1.00] {
+    for level in [
+        0.50, 0.69, 0.70, 0.71, 0.72, 0.75, 0.85, 0.86, 0.87, 0.90, 1.00,
+    ] {
         let main = rows_by_y(&bar_segments(
             &paint_stereo(BAR_MAIN_WIDTH, BAR_HEIGHT, levels(level)),
             bounds(BAR_MAIN_WIDTH, BAR_HEIGHT),
@@ -373,14 +376,19 @@ fn zone_borders_at_70_and_86_percent_for_20_and_26_segments() {
             &paint_stereo(BAR_RECORDER_WIDTH, BAR_HEIGHT, levels(level)),
             bounds(BAR_RECORDER_WIDTH, BAR_HEIGHT),
         ));
-        assert_eq!(
-            highest_lit_color(&main[0], palette.bg_inset),
-            highest_lit_color(&recorder[0], palette.bg_inset)
-        );
-        assert_eq!(
-            highest_lit_color(&main[1], palette.bg_inset),
-            highest_lit_color(&recorder[1], palette.bg_inset)
-        );
+        let expected = if level <= skin_doc.vu_stereo.warning_threshold {
+            palette.success
+        } else if level <= skin_doc.vu_stereo.danger_threshold {
+            palette.warning
+        } else {
+            palette.danger
+        };
+        assert_eq!(main[0].len(), 26);
+        assert_eq!(recorder[0].len(), 20);
+        assert_eq!(highest_lit_color(&main[0], palette.bg_inset), expected);
+        assert_eq!(highest_lit_color(&main[1], palette.bg_inset), expected);
+        assert_eq!(highest_lit_color(&recorder[0], palette.bg_inset), expected);
+        assert_eq!(highest_lit_color(&recorder[1], palette.bg_inset), expected);
     }
 }
 
@@ -433,12 +441,72 @@ fn stated_skin_sizes_match_each_place() {
         SizeSpec::new(Dim::Fixed(38.0), Dim::Fixed(49.0))
     );
     assert_eq!(
-        control_size(&ControlSpec::VuStereo, skin_doc),
+        control_size(
+            &ControlSpec::VuStereo {
+                style: VuStereoStyle::Main,
+            },
+            skin_doc,
+        ),
         skin_doc.vu_stereo.size
     );
     assert_eq!(
-        control_size(&ControlSpec::VuVertical { ticks: true }, skin_doc),
+        control_size(
+            &ControlSpec::VuStereo {
+                style: VuStereoStyle::Recorder,
+            },
+            skin_doc,
+        ),
+        skin_doc.vu_stereo.recorder_size
+    );
+    assert_eq!(
+        control_size(
+            &ControlSpec::VuVertical {
+                ticks: true,
+                style: VuVerticalStyle::Standalone,
+            },
+            skin_doc,
+        ),
         skin_doc.vu_vertical.size
+    );
+    assert_eq!(
+        control_size(
+            &ControlSpec::VuVertical {
+                ticks: true,
+                style: VuVerticalStyle::Layout,
+            },
+            skin_doc,
+        ),
+        skin_doc.vu_vertical.layout_size
+    );
+    assert_eq!(
+        control_size(
+            &ControlSpec::Knob {
+                label: None,
+                style: KnobStyle::Default,
+            },
+            skin_doc,
+        ),
+        skin_doc.knob.size
+    );
+    assert_eq!(
+        control_size(
+            &ControlSpec::Knob {
+                label: None,
+                style: KnobStyle::Medium,
+            },
+            skin_doc,
+        ),
+        skin_doc.knob.medium_size
+    );
+    assert_eq!(
+        control_size(
+            &ControlSpec::Knob {
+                label: None,
+                style: KnobStyle::Large,
+            },
+            skin_doc,
+        ),
+        skin_doc.knob.large_size
     );
 }
 
@@ -461,8 +529,19 @@ fn knob_with_level_measures_as_plain_knob() {
 #[kithara::test]
 fn meter_rectangle_is_unchanged_at_every_level() {
     let skin_doc = builtin::skin_doc();
-    let stereo_size = control_size(&ControlSpec::VuStereo, skin_doc);
-    let fader_size = control_size(&ControlSpec::VuVertical { ticks: true }, skin_doc);
+    let stereo_size = control_size(
+        &ControlSpec::VuStereo {
+            style: VuStereoStyle::Main,
+        },
+        skin_doc,
+    );
+    let fader_size = control_size(
+        &ControlSpec::VuVertical {
+            ticks: true,
+            style: VuVerticalStyle::Standalone,
+        },
+        skin_doc,
+    );
 
     for (w, h, stereo) in [
         (BAR_MAIN_WIDTH, BAR_HEIGHT, true),
@@ -489,9 +568,23 @@ fn meter_rectangle_is_unchanged_at_every_level() {
             },
         ] {
             assert_eq!(sample(data), baseline);
-            assert_eq!(control_size(&ControlSpec::VuStereo, skin_doc), stereo_size);
             assert_eq!(
-                control_size(&ControlSpec::VuVertical { ticks: true }, skin_doc),
+                control_size(
+                    &ControlSpec::VuStereo {
+                        style: VuStereoStyle::Main,
+                    },
+                    skin_doc,
+                ),
+                stereo_size
+            );
+            assert_eq!(
+                control_size(
+                    &ControlSpec::VuVertical {
+                        ticks: true,
+                        style: VuVerticalStyle::Standalone,
+                    },
+                    skin_doc,
+                ),
                 fader_size
             );
         }
