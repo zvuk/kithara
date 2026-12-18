@@ -593,11 +593,11 @@ impl HeldAnalysis {
     /// the queue states them; an upcoming track that became current keeps its
     /// channel.
     async fn follow(&mut self, state: &Mutex<UiState>) {
-        let st = state.lock();
-        let shown = st
-            .current_track_index
-            .and_then(|index| st.tracks.get(index).map(|track| track.id));
-        drop(st);
+        let shown = {
+            let st = state.lock();
+            st.current_track_index
+                .and_then(|index| st.tracks.get(index).map(|track| track.id))
+        };
         if self.held.as_ref().map(|held| held.track) != shown {
             self.held = None;
             self.held = match shown {
