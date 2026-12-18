@@ -2040,11 +2040,23 @@ fn superseded_review_checks_are_cancelable_in_the_child_pipeline() {
         .expect("workflow rules");
     assert_eq!(
         rules[0]["if"].as_str(),
-        Some("$KITHARA_PIPELINE_KIND =~ /^(release|provision)$/")
+        Some("$KITHARA_PIPELINE_KIND =~ /^(release|provision|nightly|weekly|monthly)$/")
     );
     assert_eq!(
         rules[0]["auto_cancel"]["on_new_commit"].as_str(),
         Some("none")
+    );
+    let dispatch = yaml(root.join(".gitlab-ci.yml"));
+    let schedule = dispatch["workflow"]["rules"]
+        .as_sequence()
+        .expect("dispatch workflow rules")
+        .iter()
+        .find(|rule| rule["if"].as_str() == Some("$CI_PIPELINE_SOURCE == \"schedule\""))
+        .expect("scheduled pipeline admission");
+    assert_eq!(
+        schedule["auto_cancel"]["on_new_commit"].as_str(),
+        Some("none"),
+        "a push must not cancel the parent of scheduled validation"
     );
     assert_eq!(
         rules.last().and_then(|rule| rule["when"].as_str()),
