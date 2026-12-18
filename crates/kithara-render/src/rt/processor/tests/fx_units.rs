@@ -7,7 +7,8 @@ use super::{filter::bits, *};
 use crate::{
     bridge::{
         CurveShape, DeckFxChange, DeckParameter, DeckProgram, DeckProtocol, FxRackSnapshot,
-        FxSlotChange, FxSlotRefusal, FxTarget, ParameterCurveError, ParameterKnot, RouteKnob,
+        FxSlotAddress::Rack, FxSlotChange, FxSlotRefusal, FxTarget, ParameterCurveError,
+        ParameterKnot, RouteKnob,
     },
     mock::mixer_with_shape,
     rt::{
@@ -246,14 +247,16 @@ fn units_with_one_and_four_parameters_take_changes_and_programs_on_each() {
     let lin = Some(FxParamMapping::Linear);
     let d = FxParamDescriptor::checked(0.0..=2.0, FxParamUnit::Ratio, lin).expect("domain");
     let sp = || FxSlotParam::checked(d.clone(), 1.0).expect("initial");
-    let rack: FxRackSnapshot = [vec![sp()], vec![sp(), sp(), sp(), sp()]]
-        .into_iter()
-        .collect();
-    let r0 = rack.validate(&[FxSlotChange::new(0, 1, 1.0)]);
-    assert_eq!(r0, Err(FxSlotRefusal::InvalidParam { slot: 0, index: 1 }));
-    let r1 = rack.validate(&[FxSlotChange::new(2, 0, 1.0)]);
-    assert_eq!(r1, Err(FxSlotRefusal::MissingSlot { slot: 2 }));
-    assert!(rack.validate(&[FxSlotChange::new(1, 3, 1.5)]).is_ok());
+    let rack = FxRackSnapshot::new([vec![sp()], vec![sp(), sp(), sp(), sp()]], []);
+    let r0 = rack.validate(&[FxSlotChange::new(Rack(0), 1, 1.0)]);
+    let invalid = FxSlotRefusal::InvalidParam {
+        slot: Rack(0),
+        index: 1,
+    };
+    assert_eq!(r0, Err(invalid));
+    let r1 = rack.validate(&[FxSlotChange::new(Rack(2), 0, 1.0)]);
+    assert_eq!(r1, Err(FxSlotRefusal::MissingSlot { slot: Rack(2) }));
+    assert!(rack.validate(&[FxSlotChange::new(Rack(1), 3, 1.5)]).is_ok());
 
     let mut store = FxSlotStore::new(&rack, 8);
     let (mut mixer, mut ends) = deck(vec![
@@ -273,7 +276,7 @@ fn units_with_one_and_four_parameters_take_changes_and_programs_on_each() {
         .send(When::Next, empty)
         .expect("seq");
     store.begin_block();
-    store.record_change(0, slot_seq, FxSlotChange::new(1, 3, 1.5));
+    store.record_change(0, slot_seq, FxSlotChange::new(Rack(1), 3, 1.5));
     let mut chans = [[0.0_f32; BLOCK]; 6];
     let mut outputs: Vec<&mut [f32]> = chans.iter_mut().map(<[f32; BLOCK]>::as_mut_slice).collect();
     let mut buffers = ProcBuffers {
@@ -334,36 +337,34 @@ fn negotiated_defaults_must_restate_the_declared_schema() {
     let slot = |domain: &FxParamDescriptor, initial| {
         vec![FxSlotParam::checked(domain.clone(), initial).expect("initial")]
     };
-    let rack: FxRackSnapshot = [slot(&declared, 0.5)].into_iter().collect();
-    let mismatch = Err(FxSlotRefusal::NegotiatedMismatch { slot: 0 });
+    let rack = FxRackSnapshot::new([slot(&declared, 0.5)], []);
+    let mismatch = Err(FxSlotRefusal::NegotiatedMismatch { slot: Rack(0) });
 
-    let restated: FxRackSnapshot = [slot(&declared, 0.25)].into_iter().collect();
+    let restated = FxRackSnapshot::new([slot(&declared, 0.25)], []);
     assert!(rack.validate_defaults(&restated).is_ok());
 
-    let widened: FxRackSnapshot = [slot(&wider, 2.0)].into_iter().collect();
+    let widened = FxRackSnapshot::new([slot(&wider, 2.0)], []);
     assert_eq!(rack.validate_defaults(&widened), mismatch);
 
-    let renamed: FxRackSnapshot = [slot(&narrower, 0.5)].into_iter().collect();
+    let renamed = FxRackSnapshot::new([slot(&narrower, 0.5)], []);
     assert_eq!(
         rack.validate_defaults(&renamed),
         mismatch,
         "an in-domain starting value under another descriptor"
     );
 
-    let shorter: FxRackSnapshot = [vec![]].into_iter().collect();
+    let shorter = FxRackSnapshot::new([vec![]], []);
     assert_eq!(rack.validate_defaults(&shorter), mismatch);
 
     let mut escaped = restated;
-    escaped.apply(FxSlotChange::new(0, 0, 2.0), None);
+    escaped.apply(FxSlotChange::new(Rack(0), 0, 2.0), None);
     assert_eq!(rack.validate_defaults(&escaped), mismatch);
 
     assert_eq!(rack.validate_defaults(&FxRackSnapshot::default()), mismatch);
-    let extra: FxRackSnapshot = [slot(&declared, 0.25), slot(&declared, 0.25)]
-        .into_iter()
-        .collect();
+    let extra = FxRackSnapshot::new([slot(&declared, 0.25), slot(&declared, 0.25)], []);
     assert_eq!(
         rack.validate_defaults(&extra),
-        Err(FxSlotRefusal::NegotiatedMismatch { slot: 1 })
+        Err(FxSlotRefusal::NegotiatedMismatch { slot: Rack(1) })
     );
 }
 

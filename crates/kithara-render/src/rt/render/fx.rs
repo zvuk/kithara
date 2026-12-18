@@ -6,7 +6,7 @@ use num_traits::cast::AsPrimitive;
 
 use super::{RenderPass, send::SendLevel};
 use crate::{
-    bridge::DeckFxChange,
+    bridge::{DeckFxChange, FxSlotAddress},
     consts::{FADE_CHUNK, MIN_STEREO, ROUTE_TRANSITION_MS},
     rt::command::DeckPrograms,
 };
@@ -186,7 +186,7 @@ impl RenderPass {
         }
     }
 
-    /// Deliver effective session slot values to every unit parameter in manual mode.
+    /// Deliver effective rack slot values to every unit parameter in manual mode.
     pub(in crate::rt) fn sync_fx_slots(
         &mut self,
         store: &crate::rt::FxSlotStore,
@@ -196,7 +196,8 @@ impl RenderPass {
         for (unit_idx, unit) in self.units.iter_mut().enumerate() {
             for param_idx in 0..unit.delivered.len() {
                 if programs.is_manual_param(unit_idx, param_idx)
-                    && let Some(value) = store.value_at(unit_idx, param_idx, offset)
+                    && let Some(value) =
+                        store.value_at(FxSlotAddress::Rack(unit_idx), param_idx, offset)
                 {
                     unit.deliver_value(param_idx, value);
                 }

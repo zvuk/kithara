@@ -333,6 +333,7 @@ fn suspension_waits_for_the_output_tail_after_the_source_is_removed() {
             .lookahead_ms(LookaheadMs::try_from(5.0).expect("lookahead"))
             .build(),
         Vec::new(),
+        Vec::new(),
         consts::DEFAULT_MAX_SAMPLE_RATE,
         state.settings.config().sample_rate(),
         pools(),

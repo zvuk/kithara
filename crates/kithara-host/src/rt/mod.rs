@@ -13,7 +13,7 @@ pub(crate) use master::MasterNode;
 pub(crate) use metronome::MetronomeNode;
 pub use metronome::{MetronomeConfig, MetronomeConfigChange, MetronomeConfigControl};
 pub(crate) use output::SessionOutput;
-pub use output::{FxRack, production_fx_rack};
+pub use output::{FxRack, production_fx_rack, production_master_fx};
 pub(crate) use spans::{
     AppliedSpans, Span, applied_spans, install_applied_spans, put_applied_spans, take_applied_spans,
 };

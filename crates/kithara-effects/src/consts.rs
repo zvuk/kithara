@@ -81,6 +81,11 @@ pub(crate) const REVERB_DAMPING_SCALE: f64 = 0.4;
 pub(crate) const REVERB_TAIL_RT60_MULTIPLIER: f64 = 2.0;
 pub(crate) const REVERB_TAIL_THRESHOLD: f64 = 1e-6;
 
+/// Length of the crossfade a switch makes between its input and processed output.
+pub(crate) const SWITCH_FADE_MS: u64 = 5;
+/// Frames of silence a switched-off processor hears per drain call.
+pub(crate) const SWITCH_CHUNK_FRAMES: usize = 256;
+
 /// Maximum frames per chorus processing span and stack LFO scratch size.
 pub(crate) const CHORUS_CHUNK_FRAMES: usize = 128;
 
@@ -130,6 +135,9 @@ pub(crate) const SATURATOR_MATCH_SECONDS: f64 = 0.3;
 /// decaying into subnormals: a stereo frame of eight oversampled samples at
 /// about -100 dBFS.
 pub(crate) const SATURATOR_POWER_FLOOR: f32 = 1e-9;
+/// Averaged power at or below which the level matching has settled back on
+/// the floor, so sound after a silence is matched as on a fresh saturator.
+pub(crate) const SATURATOR_SETTLED_POWER: f32 = 2.0 * SATURATOR_POWER_FLOOR;
 /// Largest input magnitude the saturator takes, +60 dBFS; louder samples are
 /// clamped so oversampled planes and power averages stay finite.
 pub(crate) const SATURATOR_INPUT_LIMIT: f32 = 1024.0;

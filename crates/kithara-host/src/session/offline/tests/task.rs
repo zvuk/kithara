@@ -60,6 +60,7 @@ impl DeckSession {
                     SessionOutput::new(
                         LimiterConfig::default(),
                         Vec::new(),
+                        Vec::new(),
                         consts::DEFAULT_MAX_SAMPLE_RATE,
                         sample_rate,
                         pools(),

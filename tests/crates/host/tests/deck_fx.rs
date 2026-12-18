@@ -1030,7 +1030,10 @@ async fn refuse_slot_take(
 
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_mismatched_param_refuses_batch() {
-    use kithara::{effects::FxSlotParam, play::FxSlotChange};
+    use kithara::{
+        effects::FxSlotParam,
+        play::{FxSlotAddress::Rack, FxSlotChange},
+    };
     use kithara_integration_tests::offline::fx_slot_with_params;
 
     let units = || -> Vec<FxSlot> {
@@ -1056,7 +1059,7 @@ async fn deck_fx_mismatched_param_refuses_batch() {
         deck(units(), DeckMixSettings::default()).await,
         asset(),
         wet_units(2),
-        vec![(LEAD + 500, vec![FxSlotChange::new(1, 0, 0.25)])],
+        vec![(LEAD + 500, vec![FxSlotChange::new(Rack(1), 0, 0.25)])],
         TAKE,
     )
     .await;
@@ -1072,12 +1075,12 @@ async fn deck_fx_mismatched_param_refuses_batch() {
     let refused = refuse_slot_take(
         units(),
         asset(),
-        FxSlotChange::new(1, 0, 0.25),
+        FxSlotChange::new(Rack(1), 0, 0.25),
         &[
-            FxSlotChange::new(1, 1, 0.25),
-            FxSlotChange::new(1, 0, 2.0),
-            FxSlotChange::new(1, 0, f64::NAN),
-            FxSlotChange::new(2, 0, 0.25),
+            FxSlotChange::new(Rack(1), 1, 0.25),
+            FxSlotChange::new(Rack(1), 0, 2.0),
+            FxSlotChange::new(Rack(1), 0, f64::NAN),
+            FxSlotChange::new(Rack(2), 0, 0.25),
         ],
     )
     .await;
@@ -1090,7 +1093,7 @@ async fn deck_fx_mismatched_param_refuses_batch() {
 
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_delay_mismatched_param_refuses_batch() {
-    use kithara::play::FxSlotChange;
+    use kithara::play::{FxSlotAddress::Rack, FxSlotChange};
 
     let units = || -> Vec<FxSlot> {
         vec![
@@ -1103,12 +1106,12 @@ async fn deck_fx_delay_mismatched_param_refuses_batch() {
     let refused = refuse_slot_take(
         units(),
         assets::metronome_sine_wav_full(),
-        FxSlotChange::new(1, 1, 0.1),
+        FxSlotChange::new(Rack(1), 1, 0.1),
         &[
-            FxSlotChange::new(0, 1, gain),
-            FxSlotChange::new(1, 0, f64::from(delay_time(DELAY_CAPACITY + 1))),
-            FxSlotChange::new(1, 3, gain),
-            FxSlotChange::new(1, 2, f64::NAN),
+            FxSlotChange::new(Rack(0), 1, gain),
+            FxSlotChange::new(Rack(1), 0, f64::from(delay_time(DELAY_CAPACITY + 1))),
+            FxSlotChange::new(Rack(1), 3, gain),
+            FxSlotChange::new(Rack(1), 2, f64::NAN),
         ],
     )
     .await;
@@ -1123,7 +1126,7 @@ async fn deck_fx_delay_mismatched_param_refuses_batch() {
 async fn deck_fx_chorus_follows_audio_time() {
     use kithara::{
         effects::chorus::{Chorus, ChorusConfig, Depth, Rate},
-        play::FxSlotChange,
+        play::{FxSlotAddress::Rack, FxSlotChange},
     };
 
     const CHANGE_AT: usize = LEAD + 1000 + 37;
@@ -1140,8 +1143,8 @@ async fn deck_fx_chorus_follows_audio_time() {
     };
     let make_changes = || {
         vec![
-            FxSlotChange::new(0, 1, f64::from(Rate::MAX)),
-            FxSlotChange::new(0, 2, f64::from(Depth::MAX)),
+            FxSlotChange::new(Rack(0), 1, f64::from(Rate::MAX)),
+            FxSlotChange::new(Rack(0), 2, f64::from(Depth::MAX)),
         ]
     };
 
@@ -1258,7 +1261,7 @@ async fn deck_fx_chorus_follows_audio_time() {
 async fn deck_fx_phaser_follows_audio_time() {
     use kithara::{
         effects::phaser::{Depth, Phaser, PhaserConfig, Rate},
-        play::FxSlotChange,
+        play::{FxSlotAddress::Rack, FxSlotChange},
     };
 
     const CHANGE_AT: usize = LEAD + 1000 + 37;
@@ -1267,8 +1270,8 @@ async fn deck_fx_phaser_follows_audio_time() {
     let rack = || -> Vec<FxSlot> { vec![Arc::new(PhaserConfig::default())] };
     let make_changes = || {
         vec![
-            FxSlotChange::new(0, 0, f64::from(Rate::MAX)),
-            FxSlotChange::new(0, 1, f64::from(Depth::MAX)),
+            FxSlotChange::new(Rack(0), 0, f64::from(Rate::MAX)),
+            FxSlotChange::new(Rack(0), 1, f64::from(Depth::MAX)),
         ]
     };
 

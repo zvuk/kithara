@@ -152,7 +152,7 @@ impl<S, O: HostOwner<S>> Host<S, O> {
         self.ask(HostCommand::DetachOutputs { tap })
     }
 
-    /// Sends a batch of FX rack slot parameter changes to apply at `at`, whole or not at all.
+    /// Sends a batch of session FX slot parameter changes to apply at `at`, whole or not at all.
     ///
     /// # Errors
     /// Returns [`PlayError::FxSlot`] when any slot or parameter domain check fails,
@@ -289,7 +289,7 @@ impl<S, O: HostOwner<S>> Host<S, O> {
 
     delegate::delegate! {
         to self.root_view {
-            /// Published parameter values and domains of the session FX rack.
+            /// Published parameter values and domains of the session FX slots.
             #[must_use]
             pub fn fx_snapshot(&self) -> FxRackSnapshot;
             /// Whether the session holds no deck.

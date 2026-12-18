@@ -24,6 +24,7 @@ pub mod saturator;
 mod slot;
 /// Prepared stereo sub-bass mono processor and its ranged control.
 pub mod sub_mono;
+mod switch;
 
 pub use deck_effect::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit};
 pub use gain_db::GainDb;
@@ -34,6 +35,7 @@ pub use limiter::{
     LookaheadMsError, LowestGain, PeakLimiter, ReleaseMs, ReleaseMsError,
 };
 pub use slot::{FxPrepareError, FxSlot, FxSlotParam};
+pub use switch::Switch;
 mod consts;
 
 #[cfg(doctest)]

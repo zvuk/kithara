@@ -87,24 +87,28 @@ pub struct FxParamChange {
     pub value: f64,
 }
 
-/// The effect a deck FX unit holds.
+/// A prepared FX processor: the effect a deck FX unit or a shared send holds,
+/// or a master chain processor that passes the full signal on.
 ///
 /// It arrives prepared off the audio thread with all the memory it uses when
-/// its deck is built, and stays in its unit for the deck's lifetime.
+/// its owner is built, and stays there for the owner's lifetime.
 pub trait DeckEffect: Send {
     /// Domains prepared outside RT. They MUST remain unchanged for the deck's lifetime,
     /// across every supported sample-rate retune; storage MUST cover that domain.
     fn parameters(&self) -> &[FxParamDescriptor];
 
-    /// Writes the wet signal of the planar stereo `input` into `wet`, both of
-    /// one length.
+    /// Writes what the processor makes of the planar stereo `input` into
+    /// `wet`, both of one length: the wet signal alone for a deck unit or a
+    /// send, the full processed signal for a master chain processor.
     fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]);
 
     /// Applies a declared change validated against [`DeckEffect::parameters`]
     /// from the next frame processed, without allocating or freeing.
     fn set(&mut self, change: FxParamChange);
 
-    /// Whether the wet signal stays silent while the input does.
+    /// Whether the output stays silent while the input does and no work is
+    /// pending, such as an unfinished fade or a tail still draining; until
+    /// then its owner keeps calling it on silent input.
     fn tail_exhausted(&self) -> bool;
 
     /// Retunes all the effect derives from the sample rate to `sample_rate`,

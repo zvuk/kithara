@@ -42,7 +42,8 @@ impl FxSlotParam {
     }
 }
 
-/// An immutable definition that prepares a fresh processor for each deck and shared send.
+/// An immutable definition that prepares a fresh processor for each deck,
+/// shared send or master chain position it serves.
 pub trait FxSlot<S>: Send + Sync {
     /// Declared parameter domains and starting values of this slot, in index order.
     fn parameters(&self) -> Vec<FxSlotParam> {

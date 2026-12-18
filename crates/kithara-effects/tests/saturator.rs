@@ -81,7 +81,9 @@ const GLIDE_TOLERANCE_SECONDS: f64 = 0.0015;
 const ONSET_AT: usize = 256;
 /// The anti-alias filters carry the impulse peak at most this many frames late.
 const ONSET_PEAK_FRAMES: usize = 8;
-const TAIL_BUDGET: usize = 48_000;
+/// Silent frames within which the tail retires: the filters within
+/// milliseconds, the level matching back on the power floor within seconds.
+const TAIL_BUDGET: usize = 5 * 48_000;
 /// One second: a Drive glide settles in 62 ms.
 const RELAX: usize = 48_000;
 const WARMUP: usize = 4_800;

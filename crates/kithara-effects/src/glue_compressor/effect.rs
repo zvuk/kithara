@@ -9,7 +9,9 @@ use kithara_dsp::{
 };
 
 use super::{Amount, GlueCompressorConfig, GlueCompressorParam, dynamics::Dynamics};
-use crate::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit};
+use crate::{
+    DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, FxSlotParam,
+};
 
 /// Why preparation, a buffer shape, or a control change was refused.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -41,6 +43,11 @@ pub struct GlueCompressor {
 }
 
 impl<S> crate::FxSlot<S> for GlueCompressorConfig {
+    fn parameters(&self) -> Vec<FxSlotParam> {
+        let domains = parameter_domains().expect("the Amount bounds are a finite ordered range");
+        FxSlotParam::from_domains(domains, [f64::from(self.amount())])
+    }
+
     fn prepare(
         &self,
         rate: NonZeroU32,
@@ -65,12 +72,6 @@ impl GlueCompressor {
         if max_rate < rate {
             return Err(GlueCompressorError::SampleRate(max_rate));
         }
-        let amount = FxParamDescriptor::checked(
-            f64::from(Amount::MIN)..=f64::from(Amount::MAX),
-            FxParamUnit::Ratio,
-            Some(FxParamMapping::Linear),
-        )
-        .ok_or(GlueCompressorError::ParameterDomain)?;
         Ok(Self {
             max_rate,
             amount: SmoothedParam64::new(
@@ -83,7 +84,7 @@ impl GlueCompressor {
                 rate,
             ),
             dynamics: Dynamics::new(rate)?,
-            parameters: [amount],
+            parameters: parameter_domains()?,
         })
     }
 
@@ -197,4 +198,14 @@ impl DeckEffect for GlueCompressor {
     fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
         let _ = self.retune(sample_rate);
     }
+}
+
+fn parameter_domains() -> Result<[FxParamDescriptor; 1], GlueCompressorError> {
+    let amount = FxParamDescriptor::checked(
+        f64::from(Amount::MIN)..=f64::from(Amount::MAX),
+        FxParamUnit::Ratio,
+        Some(FxParamMapping::Linear),
+    )
+    .ok_or(GlueCompressorError::ParameterDomain)?;
+    Ok([amount])
 }

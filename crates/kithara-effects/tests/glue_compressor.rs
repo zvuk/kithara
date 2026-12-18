@@ -330,3 +330,17 @@ fn glue_compressor_reset_settles_target_and_clears_history_deterministically() {
     used.reset();
     assert!(used.tail_exhausted());
 }
+
+#[kithara::test]
+fn glue_compressor_slot_declares_its_amount_and_the_prepared_descriptor() {
+    let config = GlueCompressorConfig::builder()
+        .amount(Amount::checked(0.75).expect("0.75 lies in Amount"))
+        .build();
+    let declared = FxSlot::<()>::parameters(&config);
+    let prepared = config
+        .prepare(rate(48_000), rate(96_000), &pools())
+        .expect("prepared glue compressor");
+    assert_eq!(declared.len(), 1);
+    assert_eq!(declared[0].initial(), 0.75);
+    assert_eq!(prepared.parameters(), [declared[0].descriptor().clone()]);
+}

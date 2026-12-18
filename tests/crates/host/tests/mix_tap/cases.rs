@@ -4,7 +4,7 @@ use kithara::{
     events::TrackId,
     host::Tap,
     platform::sync::Arc,
-    play::{DeckFxChange, FxSlotChange, PlayError, RouteKnob, SessionError},
+    play::{DeckFxChange, FxSlotAddress::Rack, FxSlotChange, PlayError, RouteKnob, SessionError},
     queue::TrackSource,
 };
 use kithara_command::When;
@@ -448,7 +448,7 @@ async fn route_transition_frames(harness: &OfflinePlayer) -> usize {
 }
 
 fn param(index: usize, value: f64) -> FxSlotChange {
-    FxSlotChange::new(0, index, value)
+    FxSlotChange::new(Rack(0), index, value)
 }
 
 async fn set_fx(harness: &OfflinePlayer, changes: Vec<DeckFxChange>, what: &str) {
@@ -1165,13 +1165,12 @@ async fn assert_idle_production_rack(h: &OfflinePlayer, rate_hz: u32) {
     use kithara::play::{DeckParameter, FxTarget};
 
     let rack = h.host().fx_snapshot().await;
-    let counts: Vec<_> = rack
-        .slots()
-        .iter()
-        .map(|slot| slot.params().len())
-        .collect();
+    let counts: Vec<_> = rack.rack().iter().map(|slot| slot.params().len()).collect();
     assert_eq!(counts, vec![3, 3, 4, 4]);
-    assert_eq!(rack.value(1, 0), Some((f64::from(rate_hz) * 0.375).round()));
+    assert_eq!(
+        rack.value(Rack(1), 0),
+        Some((f64::from(rate_hz) * 0.375).round())
+    );
     let deck = h.deck_snapshot();
     for unit in 0..counts.len() {
         let parameter = deck.parameter(DeckParameter::Fx {
@@ -1387,7 +1386,7 @@ async fn run_production_group_fx_rack_stress(
     tick_decks(&h, &controls).await;
     arm_delay_feedback(&h, block_frames).await;
     let updates = [(0, 0, 2.4), (1, 0, 2_400.0), (2, 1, 1.8), (3, 0, 1.5)]
-        .map(|(slot, index, value)| FxSlotChange::new(slot, index, value));
+        .map(|(slot, index, value)| FxSlotChange::new(Rack(slot), index, value));
     set_slot_fx(&h, updates.to_vec(), "update all four production slots").await;
     route_decks(&h, &controls, insert, "insert").await;
     let phase_medians = sample_loaded_rack(&h, &controls, &counters, frames).await;

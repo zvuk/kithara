@@ -190,6 +190,7 @@ fn deck_session() -> (Arc<SessionClient<Command>>, JoinHandle<()>, RootView) {
             SessionOutput::new(
                 LimiterConfig::default(),
                 Vec::new(),
+                Vec::new(),
                 consts::DEFAULT_MAX_SAMPLE_RATE,
                 sample_rate,
                 pools(),
@@ -255,6 +256,7 @@ fn device_output_without_cpal_is_refused_without_activating_output() {
         config.channel_config(),
         SessionOutput::new(
             LimiterConfig::default(),
+            Vec::new(),
             Vec::new(),
             consts::DEFAULT_MAX_SAMPLE_RATE,
             rate,

@@ -29,7 +29,7 @@ use crate::{
 pub(crate) enum HostPart {
     /// A change of one Host setting.
     Settings(HostSettingsChange),
-    /// A manual parameter change on one session FX rack slot.
+    /// A manual parameter change on one session FX slot.
     Fx(FxSlotChange),
     TempoProposal {
         value: Tempo,
@@ -137,7 +137,7 @@ impl<T, S> HostSettingsExec<()> for SessionState<T, S> {
 }
 
 impl<T, S> SessionState<T, S> {
-    /// Validates a batch of FX rack slot parameter changes whole and places it on the root queue,
+    /// Validates a batch of session FX slot parameter changes whole and places it on the root queue,
     /// or applies it directly while no stream or held deck exists.
     pub(crate) fn exec_fx(
         &mut self,

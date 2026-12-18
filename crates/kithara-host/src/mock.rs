@@ -46,6 +46,7 @@ mod fixture {
             SessionOutput::new(
                 LimiterConfig::default(),
                 Vec::new(),
+                Vec::new(),
                 crate::consts::DEFAULT_MAX_SAMPLE_RATE,
                 rate,
                 pools(),

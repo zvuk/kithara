@@ -54,6 +54,8 @@ pub struct Saturator {
     interpolation: Biquad,
     decimation: Biquad,
     matching: OnePoleLowPass<2>,
+    /// Whether both power averages have settled back on the floor.
+    settled: bool,
     parameters: [FxParamDescriptor; 1],
 }
 
@@ -67,6 +69,7 @@ impl fmt::Debug for Saturator {
             .field("fade", &self.fade)
             .field("fade_step", &self.fade_step)
             .field("matching", &self.matching)
+            .field("settled", &self.settled)
             .field("parameters", &self.parameters)
             .finish_non_exhaustive()
     }
@@ -117,6 +120,7 @@ impl Saturator {
             interpolation: low_pass()?,
             decimation: low_pass()?,
             matching: OnePoleLowPass::new(matching_decay(rate)?)?,
+            settled: true,
             parameters: parameter_domains()?,
         })
     }
@@ -180,8 +184,9 @@ impl Saturator {
         Ok(())
     }
 
-    /// Shapes the frames before Drive settles at zero; after the tail retires,
-    /// silent input only feeds the power floor to the averages.
+    /// Shapes the frames before Drive settles at zero; once both filters are
+    /// at rest, silent input only feeds the power floor to the averages until
+    /// they settle on it.
     fn process_active(
         &mut self,
         input: [&[f32]; 2],
@@ -193,12 +198,13 @@ impl Saturator {
         if count == 0 {
             return Ok(());
         }
-        if self.tail_exhausted() && input.iter().all(|plane| last_loud(plane, 0.0).is_none()) {
-            self.average_powers(
-                &mut [[consts::SATURATOR_POWER_FLOOR; consts::SATURATOR_CHUNK_FRAMES];
-                    consts::STEREO.get()],
-                count,
-            )?;
+        if self.at_rest() && input.iter().all(|plane| last_loud(plane, 0.0).is_none()) {
+            let mut floor = [[consts::SATURATOR_POWER_FLOOR; consts::SATURATOR_CHUNK_FRAMES];
+                consts::STEREO.get()];
+            self.average_powers(&mut floor, count)?;
+            self.settled = floor
+                .iter()
+                .all(|plane| plane[count - 1] <= consts::SATURATOR_SETTLED_POWER);
             out_left.fill(0.0);
             out_right.fill(0.0);
             return Ok(());
@@ -212,6 +218,7 @@ impl Saturator {
             [&mut *out_left, &mut *out_right],
         )?;
         self.average_powers(&mut powers, count)?;
+        self.settled = false;
         let gains = matching_gains(&powers, count);
         multiply_in_place(out_left, &gains);
         multiply_in_place(out_right, &gains);
@@ -356,6 +363,7 @@ impl Saturator {
         self.interpolation.reset();
         self.decimation.reset();
         self.matching.reset();
+        self.settled = true;
     }
 
     /// Clears filter and matching history and finishes the running Drive glide.
@@ -405,9 +413,16 @@ impl Saturator {
         Ok(())
     }
 
-    /// Whether both filters hold no history since their residual retired.
+    /// Whether both filters hold no history since their residual retired and
+    /// the level matching has settled back on the power floor, so sound after
+    /// the silence starts as on a fresh saturator.
     #[must_use]
     pub fn tail_exhausted(&self) -> bool {
+        self.at_rest() && self.settled
+    }
+
+    /// Whether both filters hold no history since their residual retired.
+    fn at_rest(&self) -> bool {
         self.interpolation.is_reset() && self.decimation.is_reset()
     }
 }
