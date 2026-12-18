@@ -116,12 +116,28 @@ struct ImageInventory {
     containers: Vec<ContainerReference>,
 }
 
+#[derive(Default)]
+enum RawRepoTags {
+    #[default]
+    Missing,
+    Present(Option<Vec<String>>),
+}
+
+impl<'de> Deserialize<'de> for RawRepoTags {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Option::<Vec<String>>::deserialize(deserializer).map(Self::Present)
+    }
+}
+
 #[derive(Deserialize)]
 struct RawDockerImage {
     #[serde(rename = "Id", default)]
     id: Option<String>,
     #[serde(rename = "RepoTags", default)]
-    repo_tags: Option<Vec<String>>,
+    repo_tags: RawRepoTags,
     #[serde(rename = "Config", default)]
     config: Option<RawImageConfig>,
 }
@@ -192,6 +208,12 @@ fn load_image_inventory(process: &Process) -> Result<ImageInventory> {
         let mut images = BTreeMap::new();
         for entry in raw {
             let id = required_metadata(entry.id, "an inspected image")?;
+            let repo_tags = match entry.repo_tags {
+                RawRepoTags::Missing => {
+                    bail!("incomplete Docker image inventory: missing RepoTags for image {id}");
+                }
+                RawRepoTags::Present(tags) => normalized_repo_tags(tags),
+            };
             let labels = entry
                 .config
                 .and_then(|config| config.labels)
@@ -200,7 +222,7 @@ fn load_image_inventory(process: &Process) -> Result<ImageInventory> {
                 id.clone(),
                 DockerImage {
                     id,
-                    repo_tags: normalized_repo_tags(entry.repo_tags),
+                    repo_tags,
                     labels,
                 },
             );
@@ -582,9 +604,16 @@ fn compiler_stores(host: &LinuxHost) -> Result<BTreeSet<PathBuf>> {
     Ok(stores)
 }
 
+const PROJECT_IMAGE_REPOSITORIES: &[&str] = &[
+    "kithara-ci",
+    "kithara-ci-runner",
+    "kithara-ci-android",
+    "kithara-ci-android-runner",
+];
+
 fn is_project_image(image: &str) -> bool {
     let repo = image.split_once(':').map_or(image, |(repo, _)| repo);
-    repo == "kithara-ci" || repo.starts_with("kithara-ci-")
+    PROJECT_IMAGE_REPOSITORIES.contains(&repo)
 }
 
 /// Unattached project volumes that the current host no longer declares.
@@ -1220,6 +1249,11 @@ mod tests {
                     foreign_labels(),
                 ),
                 image(
+                    "sha256:third-party-prefix",
+                    &["kithara-ci-tools/vendor:latest"],
+                    BTreeMap::new(),
+                ),
+                image(
                     "sha256:stale",
                     &["kithara-ci:linux-stale"],
                     project_labels(),
@@ -1264,6 +1298,24 @@ mod tests {
                         r#"[{"Id":"sha256:other","RepoTags":[],"Config":{"Labels":{}}}]"#,
                     ),
                 "missing metadata for image sha256:missing",
+            ),
+            (
+                Recording::default()
+                    .with_reply(&["docker", "image", "ls"], "sha256:missing-tags\n")
+                    .with_reply(
+                        &["docker", "image", "inspect"],
+                        r#"[{"Id":"sha256:missing-tags","Config":{"Labels":{"kithara.project":"kithara"}}}]"#,
+                    ),
+                "missing RepoTags for image sha256:missing-tags",
+            ),
+            (
+                Recording::default()
+                    .with_reply(&["docker", "image", "ls"], "sha256:bad-tags\n")
+                    .with_reply(
+                        &["docker", "image", "inspect"],
+                        r#"[{"Id":"sha256:bad-tags","RepoTags":"not-an-array","Config":{"Labels":{"kithara.project":"kithara"}}}]"#,
+                    ),
+                "malformed image inspect output",
             ),
             (
                 Recording::default()
@@ -1426,5 +1478,31 @@ mod tests {
                 .split_whitespace()
                 .any(|arg| arg == "-f" || arg == "--force")
         }));
+    }
+
+    #[test]
+    fn explicit_null_repo_tags_reclaims_only_proven_owned_untagged_images() {
+        let directory = tempfile::tempdir().unwrap();
+        let process = Process::recording(
+            directory.path(),
+            Recording::default()
+                .with_reply(
+                    &["docker", "image", "ls"],
+                    "sha256:owned-null\nsha256:unknown-null\n",
+                )
+                .with_reply(
+                    &["docker", "image", "inspect"],
+                    r#"[{"Id":"sha256:owned-null","RepoTags":null,"Config":{"Labels":{"kithara.project":"kithara"}}},{"Id":"sha256:unknown-null","RepoTags":null,"Config":{"Labels":{}}}]"#,
+                )
+                .with_reply(&["docker", "container", "ls"], ""),
+        );
+
+        reclaim_images(&process, &keep(&[])).unwrap();
+
+        let recorded = process.recorded().unwrap();
+        assert_eq!(
+            rmi_targets(&recorded),
+            BTreeSet::from(["sha256:owned-null".to_owned()])
+        );
     }
 }
