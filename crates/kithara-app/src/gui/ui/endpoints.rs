@@ -23,11 +23,29 @@ impl Endpoint {
     const VARIANT: &[&str] = &["deck", "variant"];
     const WINDOW: &[&str] = &["window"];
 
+    const fn model(id: &'static str, value: ValueKind) -> Self {
+        Self {
+            id,
+            value,
+            scopes: Self::GLOBAL,
+            category: EndpointCategory::Model,
+        }
+    }
+
     const fn command(id: &'static str, value: ValueKind) -> Self {
         Self {
             id,
             value,
             scopes: Self::GLOBAL,
+            category: EndpointCategory::Command,
+        }
+    }
+
+    const fn deck_command(id: &'static str, value: ValueKind) -> Self {
+        Self {
+            id,
+            value,
+            scopes: Self::DECK,
             category: EndpointCategory::Command,
         }
     }
@@ -702,6 +720,22 @@ static ENDPOINTS: &[Endpoint] = &[
         value: ValueKind::Trigger,
         scopes: Endpoint::GLOBAL,
     },
+    Endpoint::model("ui.notice.hidden", ValueKind::Bool),
+    Endpoint::model("ui.notice.text", ValueKind::Text),
+    Endpoint::command("ui.notice.dismiss", ValueKind::Trigger),
+    Endpoint::model("ui.open_url.open", ValueKind::Bool),
+    Endpoint::command("ui.open_url.show", ValueKind::Trigger),
+    Endpoint::command("ui.open_url.close", ValueKind::Trigger),
+    Endpoint::model("ui.open_url.input", ValueKind::Text),
+    Endpoint::command("ui.open_url.set_input", ValueKind::Text),
+    Endpoint::model("ui.open_url.error_hidden", ValueKind::Bool),
+    Endpoint::model("ui.open_url.error", ValueKind::Text),
+    Endpoint::model("ui.open_url.deck_a", ValueKind::Bool),
+    Endpoint::model("ui.open_url.deck_b", ValueKind::Bool),
+    Endpoint::deck_command("ui.open_url.select_deck", ValueKind::Trigger),
+    Endpoint::model("ui.open_url.recent", ValueKind::Table),
+    Endpoint::command("ui.open_url.select_recent", ValueKind::Index),
+    Endpoint::command("ui.open_url.submit", ValueKind::Trigger),
     Endpoint {
         category: EndpointCategory::Model,
         id: "ui.window.active",

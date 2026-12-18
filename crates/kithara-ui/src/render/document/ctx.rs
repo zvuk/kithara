@@ -82,6 +82,8 @@ pub struct Ctx<'a: 'r, 'r> {
     reads: &'r dyn Reads,
     #[field(with, vis = "pub")]
     viewport: Option<Rect>,
+    #[field(with, vis = "pub")]
+    os_drop_zone: Option<&'a str>,
 }
 
 impl<'a, 'r> Ctx<'a, 'r> {
@@ -101,7 +103,14 @@ impl<'a, 'r> Ctx<'a, 'r> {
             reads,
             kinds: None,
             viewport: None,
+            os_drop_zone: None,
         }
+    }
+
+    /// Module instance currently highlighted by an active OS file drag, if any.
+    #[must_use]
+    pub const fn os_drop_zone(self) -> Option<&'a str> {
+        self.os_drop_zone
     }
 
     /// Resolves a colour source for this frame.
@@ -180,6 +189,25 @@ impl<'a, 'r> Ctx<'a, 'r> {
             );
         }
         modules
+    }
+
+    /// The instance of the module that takes drops and contains `at`.
+    ///
+    /// A module that is laid out here but does not take drops is skipped, so a
+    /// point over ordinary content names nothing. The near and far edges of the
+    /// box both count.
+    #[must_use]
+    pub fn drop_zone_at(self, viewport: Rect, at: Pt) -> Option<&'a str> {
+        self.modules_at(viewport)
+            .into_iter()
+            .find(|(name, rect)| {
+                rect.x <= at.x
+                    && at.x <= rect.x + rect.w
+                    && rect.y <= at.y
+                    && at.y <= rect.y + rect.h
+                    && takes_drops(&self.ui.root, self.ui, name)
+            })
+            .map(|(name, _)| name)
     }
 
     /// The point one binding answers with, or nothing when there is no
@@ -280,6 +308,23 @@ impl Reads for Ctx<'_, '_> {
     }
 }
 
+fn takes_drops(node: &CompiledNode, ui: &CompiledUi, name: &str) -> bool {
+    match node {
+        CompiledNode::Module {
+            instance,
+            drop: takes,
+            ..
+        } => *takes && ui.resolve(*instance) == name,
+        CompiledNode::Optional { child, .. } => takes_drops(child, ui, name),
+        CompiledNode::Adaptive { base, steps, .. } => {
+            takes_drops(base, ui, name) || steps.iter().any(|(_, step)| takes_drops(step, ui, name))
+        }
+        CompiledNode::Split { children, .. } => children
+            .iter()
+            .any(|cell| takes_drops(&cell.node, ui, name)),
+    }
+}
+
 fn extent(axis: MeasureAxis, rect: Rect) -> f32 {
     match axis {
         MeasureAxis::Width => rect.w,
@@ -367,5 +412,147 @@ impl Measure for Boxes<'_> {
             declared.height,
             Size::new(size.w.min(), size.h.min()),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::{Clock, Ctx};
+    use crate::{
+        builtin,
+        compile::compile,
+        draw::{Pt, Rect},
+        registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
+        render::Reads,
+        source::{MemResolver, UiConfig},
+        view,
+    };
+
+    struct Silent;
+
+    impl Reads for Silent {
+        fn get(&self, _endpoint: &str) -> Option<crate::render::ReadValue<'_>> {
+            None
+        }
+    }
+
+    fn zones() -> crate::compile::CompiledUi {
+        let mut registry = MapEndpoints::default();
+        registry.insert(
+            EndpointCategory::Command,
+            "demo.load",
+            EndpointDesc::new(ValueKind::Record),
+        );
+        let mut resolver = MemResolver::default();
+        resolver.insert(
+            "fixture.klayout.ron",
+            r#"(schema: "kithara.layout", version: 1, id: "fixture",
+                root: Split(axis: Horizontal, children: [
+                    (node: Module(instance: "library", source: "library.kmodule.ron",
+                        size: (w: Fixed(200.0), h: Fill))),
+                    (node: Module(instance: "deck", source: "deck.kmodule.ron",
+                        size: (w: Fill, h: Fill))),
+                ]))"#,
+        );
+        resolver.insert(
+            "library.kmodule.ron",
+            r#"(schema: "kithara.module", version: 1, id: "library", chrome: Plain,
+                root: Column(gap: 0.0, pad: 0.0, size: (w: Fill, h: Fill), children: [
+                    Text(id: "name", style: MicroLabel, label: "LIBRARY", size: (w: Fill, h: Fill)),
+                ]))"#,
+        );
+        resolver.insert(
+            "deck.kmodule.ron",
+            r#"(schema: "kithara.module", version: 1, id: "deck", chrome: Plain,
+                drop: Some((write: Command(id: "demo.load"))),
+                root: Column(gap: 0.0, pad: 0.0, size: (w: Fill, h: Fill), children: [
+                    Text(id: "name", style: MicroLabel, label: "DECK", size: (w: Fill, h: Fill)),
+                ]))"#,
+        );
+        compile(
+            "fixture.klayout.ron",
+            &resolver,
+            &registry,
+            builtin::skin_doc(),
+            builtin::text_doc(),
+            &UiConfig::default(),
+            &view::EMPTY,
+        )
+        .unwrap_or_else(|error| panic!("the drop zones must compile: {error}"))
+    }
+
+    fn center(rect: Rect) -> Pt {
+        Pt {
+            x: rect.x + rect.w * 0.5,
+            y: rect.y + rect.h * 0.5,
+        }
+    }
+
+    #[kithara::test]
+    fn drop_zone_at_names_only_the_module_that_takes_drops() {
+        let ui = zones();
+        let ctx = Ctx::new(
+            &ui,
+            &Silent,
+            &view::EMPTY,
+            builtin::skin_doc(),
+            Clock::default(),
+        );
+        let viewport = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 640.0,
+            h: 480.0,
+        };
+        let placed = ctx.modules_at(viewport);
+        let library = placed
+            .iter()
+            .find(|(name, _)| *name == "library")
+            .map(|(_, rect)| *rect)
+            .expect("library must be laid out");
+        let deck = placed
+            .iter()
+            .find(|(name, _)| *name == "deck")
+            .map(|(_, rect)| *rect)
+            .expect("deck must be laid out");
+        assert!(library.w > 0.0 && deck.w > 0.0);
+
+        assert_eq!(ctx.drop_zone_at(viewport, center(deck)), Some("deck"));
+        assert_eq!(ctx.drop_zone_at(viewport, center(library)), None);
+        assert_eq!(
+            ctx.drop_zone_at(
+                viewport,
+                Pt {
+                    x: deck.x,
+                    y: deck.y,
+                }
+            ),
+            Some("deck")
+        );
+        assert_eq!(
+            ctx.drop_zone_at(
+                viewport,
+                Pt {
+                    x: deck.x + deck.w,
+                    y: deck.y + deck.h,
+                }
+            ),
+            Some("deck")
+        );
+        assert_eq!(ctx.drop_zone_at(viewport, Pt { x: -1.0, y: -1.0 }), None);
+        assert_eq!(
+            ctx.drop_zone_at(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 0.0,
+                    h: 0.0,
+                },
+                center(deck)
+            ),
+            None
+        );
     }
 }

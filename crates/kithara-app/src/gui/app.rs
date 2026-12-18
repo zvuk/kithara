@@ -3,10 +3,14 @@ use iced::{
     Color, Event as IcedEvent, Subscription, Task, Theme, event,
     event::Status,
     keyboard::Event as KeyboardEvent,
+    mouse::Event as MouseEvent,
     theme::{Base, Style},
     time as iced_time, window,
 };
-use kithara::platform::{sync::Arc, time::Duration, tokio::sync::mpsc::UnboundedSender};
+use kithara::{
+    platform::{sync::Arc, time::Duration, tokio::sync::mpsc::UnboundedSender},
+    ui::{draw::Pt, render::OsFileEvent},
+};
 use tracing::warn;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -28,6 +32,8 @@ use crate::{
 };
 
 /// Main GUI application state.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 pub(crate) struct Kithara {
     /// The compiled UI and its host-owned view state.
     pub(crate) ui: AppUi,
@@ -48,6 +54,7 @@ pub(crate) struct Kithara {
     snapshots: Arc<ArcSwap<EngineSnapshot>>,
     overlay: Overlay,
     commands: UnboundedSender<Envelope>,
+    #[field(get, copy, vis = "pub(in crate::gui)")]
     seq: u64,
     seen_recordings: usize,
 }
@@ -100,6 +107,9 @@ impl Kithara {
         self.published = self.snapshots.load_full();
         self.overlay.retire(self.published.applied_seq);
         self.snapshot = self.overlay.over(&self.published);
+        if let Some(failure_msg) = self.ui.cache.open_url.observe_snapshot(&self.snapshot) {
+            self.ui.cache.set_notice(Some(failure_msg));
+        }
         self.ui.cache.refresh(&self.snapshot, &self.ui.runtime);
     }
 
@@ -125,10 +135,11 @@ impl Kithara {
         }
     }
 
-    /// Time-tick subscription for player state sync plus keyboard. Tick
-    /// interval scales with playback state to save CPU while idle.
+    /// Time-tick subscription for player state sync, pointer motion, OS file
+    /// drag, and keyboard. Tick interval scales with playback state to save
+    /// CPU while idle.
     pub(crate) fn subscription(&self) -> Subscription<Message> {
-        const SUBSCRIPTION_CAPACITY: usize = 4;
+        const SUBSCRIPTION_CAPACITY: usize = 5;
         let playing = self.snapshot.decks.iter().any(|deck| deck.playing);
         let cfg = subscription_config(playing);
         let mut subs: Vec<Subscription<Message>> = Vec::with_capacity(SUBSCRIPTION_CAPACITY);
@@ -137,8 +148,27 @@ impl Kithara {
         );
         subs.push(window::close_requests().map(|_| Message::WindowCloseRequested));
         subs.push(window::resize_events().map(|(_, size)| Message::WindowResized(size)));
+        subs.push(event::listen_with(|event, _status, _window| match event {
+            IcedEvent::Mouse(MouseEvent::CursorMoved { position }) => {
+                Some(Message::PointerMoved(Pt {
+                    x: position.x,
+                    y: position.y,
+                }))
+            }
+            IcedEvent::Window(window_event) => match window_event {
+                window::Event::FileHovered(path) => {
+                    Some(Message::OsFile(OsFileEvent::Hovered { path, at: None }))
+                }
+                window::Event::FilesHoveredLeft => Some(Message::OsFile(OsFileEvent::HoverLeft)),
+                window::Event::FileDropped(path) => {
+                    Some(Message::OsFile(OsFileEvent::Dropped { path, at: None }))
+                }
+                _ => None,
+            },
+            _ => None,
+        }));
         if cfg.is_keyboard_enabled {
-            subs.push(event::listen_with(|e, status, _window| match e {
+            subs.push(event::listen_with(|event, status, _window| match event {
                 IcedEvent::Keyboard(KeyboardEvent::KeyPressed {
                     ref key, modifiers, ..
                 }) if status == Status::Ignored => subscription::shortcut(key, modifiers),

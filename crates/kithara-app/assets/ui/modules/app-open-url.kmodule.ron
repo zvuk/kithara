@@ -1,0 +1,171 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "app-open-url",
+    chrome: Plain,
+    root: Modal(
+        id: "window",
+        open: Model(id: "ui.open_url.open"),
+        close: Command(id: "ui.open_url.close"),
+        content: Column(
+            id: "surface",
+            size: (w: Fixed(540.0), h: Shrink),
+            gap: 0.0,
+            children: [
+                Row(
+                    id: "header",
+                    size: (w: Fill, h: Fixed(32.0)),
+                    gap: 0.0,
+                    background: BgFooter,
+                    frame: (top: false, right: false, bottom: true, left: false),
+                    frame_color: Line,
+                    children: [
+                        Row(
+                            id: "heading",
+                            size: (w: Shrink, h: Fill),
+                            gap: 8.0,
+                            pad_x: 13.0,
+                            children: [
+                                Text(id: "title", style: WindowTitle, label: "@open_url.title"),
+                            ],
+                        ),
+                        Row(id: "heading-gap", size: (w: Fill, h: Fill), children: []),
+                        Pressable(
+                            id: "close",
+                            press: Command(id: "ui.open_url.close"),
+                            child: Row(
+                                id: "close-cell",
+                                size: (w: Fixed(32.0), h: Fill),
+                                gap: 0.0,
+                                frame: (top: false, right: false, bottom: false, left: true),
+                                frame_color: LineInner,
+                                children: [
+                                    Row(id: "close-lead", size: (w: Fill, h: Fill), children: []),
+                                    Glyph(id: "close-icon", icon: X, style: Menu, color: Muted),
+                                    Row(id: "close-trail", size: (w: Fill, h: Fill), children: []),
+                                ],
+                            ),
+                        ),
+                    ],
+                ),
+                Column(
+                    id: "body",
+                    size: (w: Fill, h: Shrink),
+                    gap: 10.0,
+                    pad_x: 16.0,
+                    pad_y: 12.0,
+                    children: [
+                        Text(id: "hint", style: Note, label: "@open_url.hint"),
+                        Search(
+                            id: "input",
+                            size: (w: Fill, h: Fixed(32.0)),
+                            read: Model(id: "ui.open_url.input"),
+                            write: Command(id: "ui.open_url.set_input"),
+                        ),
+                        Optional(
+                            id: "error-block",
+                            hidden: Model(id: "ui.open_url.error_hidden"),
+                            child: Text(
+                                id: "error",
+                                style: Note,
+                                color: Danger,
+                                read: Model(id: "ui.open_url.error"),
+                                size: (w: Fill, h: Shrink),
+                            ),
+                        ),
+                        Row(
+                            id: "deck-row",
+                            size: (w: Fill, h: Shrink),
+                            gap: 8.0,
+                            children: [
+                                Text(id: "deck-label", style: Note, label: "@open_url.deck"),
+                                Pressable(
+                                    id: "deck-a",
+                                    press: Command(id: "ui.open_url.select_deck", with: { "deck": "a" }),
+                                    child: Row(
+                                        id: "deck-a-cell",
+                                        size: (w: Fixed(64.0), h: Fixed(26.0)),
+                                        active: Model(id: "ui.open_url.deck_a"),
+                                        active_background: BgSelect,
+                                        children: [
+                                            Text(id: "deck-a-label", style: Cell, label: "@open_url.deck_a"),
+                                        ],
+                                    ),
+                                ),
+                                Pressable(
+                                    id: "deck-b",
+                                    press: Command(id: "ui.open_url.select_deck", with: { "deck": "b" }),
+                                    child: Row(
+                                        id: "deck-b-cell",
+                                        size: (w: Fixed(64.0), h: Fixed(26.0)),
+                                        active: Model(id: "ui.open_url.deck_b"),
+                                        active_background: BgSelect,
+                                        children: [
+                                            Text(id: "deck-b-label", style: Cell, label: "@open_url.deck_b"),
+                                        ],
+                                    ),
+                                ),
+                            ],
+                        ),
+                        Table(
+                            id: "recent",
+                            size: (w: Fill, h: Fixed(140.0)),
+                            footer: false,
+                            read: Model(id: "ui.open_url.recent"),
+                            write: Command(id: "ui.open_url.select_recent"),
+                            columns: [
+                                (id: "url", label: "@open_url.recent", style: Primary, width: 460.0, flexible: true),
+                            ],
+                        ),
+                    ],
+                ),
+                Row(
+                    id: "footer",
+                    size: (w: Fill, h: Fixed(34.0)),
+                    gap: 0.0,
+                    background: BgFooter,
+                    frame: (top: true, right: false, bottom: false, left: false),
+                    frame_color: Line,
+                    children: [
+                        Row(id: "footer-lead", size: (w: Fill, h: Fill), children: []),
+                        Row(
+                            id: "actions",
+                            size: (w: Shrink, h: Fill),
+                            gap: 6.0,
+                            children: [
+                                Pressable(
+                                    id: "cancel",
+                                    press: Command(id: "ui.open_url.close"),
+                                    child: Row(
+                                        id: "cancel-face",
+                                        size: (w: Shrink, h: Fixed(30.0)),
+                                        pad_x: 12.0,
+                                        frame: (top: true, right: true, bottom: true, left: true),
+                                        frame_color: Line,
+                                        children: [
+                                            Text(id: "cancel-label", style: Cell, label: "@open_url.cancel"),
+                                        ],
+                                    ),
+                                ),
+                                Pressable(
+                                    id: "submit",
+                                    press: Command(id: "ui.open_url.submit"),
+                                    child: Row(
+                                        id: "submit-face",
+                                        size: (w: Shrink, h: Fixed(30.0)),
+                                        pad_x: 12.0,
+                                        background: Accent,
+                                        children: [
+                                            Text(id: "submit-label", style: Cell, color: Bg, label: "@open_url.open"),
+                                        ],
+                                    ),
+                                ),
+                            ],
+                        ),
+                        Row(id: "footer-trail", size: (w: Fixed(12.0), h: Fill), children: []),
+                    ],
+                ),
+            ],
+        ),
+    ),
+)

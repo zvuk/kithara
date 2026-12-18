@@ -4,9 +4,11 @@ mod capture;
 mod deck;
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop;
+mod drop;
 mod frontend;
 mod library;
 mod message;
+mod open_url;
 mod overlay;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod quality_tests;

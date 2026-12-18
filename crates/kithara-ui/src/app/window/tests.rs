@@ -1,9 +1,17 @@
+use std::path::PathBuf;
+
 use kithara_platform::time::{Duration, Instant, WallInstant};
 use kithara_test_utils::kithara;
 use wgpu_vello::SurfaceError;
 use winit::dpi::PhysicalPosition;
 
-use super::runner::{Clicks, FrameClock, IdleClock, SurfaceRecovery, surface_recovery};
+use super::runner::{
+    Clicks, FrameClock, IdleClock, SurfaceRecovery, scale_pointer, surface_recovery,
+};
+use crate::{
+    draw::Pt,
+    render::{OsFileEvent, UiEvent},
+};
 
 /// The document is told how long it has really been, so its own time runs
 /// at the rate the world does rather than the rate the window is woken at.
@@ -92,5 +100,63 @@ fn retries_only_recoverable_surface_errors() {
     assert_eq!(
         surface_recovery(&SurfaceError::Other),
         SurfaceRecovery::Stop
+    );
+}
+
+#[kithara::test]
+fn an_unknown_pointer_has_no_logical_position() {
+    assert_eq!(
+        scale_pointer(PhysicalPosition::new(40.0, 20.0), 2.0, false),
+        None
+    );
+}
+
+#[kithara::test]
+fn a_known_pointer_is_scaled_into_logical_points() {
+    assert_eq!(
+        scale_pointer(PhysicalPosition::new(40.0, 20.0), 2.0, true),
+        Some(Pt { x: 20.0, y: 10.0 })
+    );
+    assert_eq!(
+        scale_pointer(PhysicalPosition::new(240.0, 120.0), 2.0, true),
+        Some(Pt { x: 120.0, y: 60.0 })
+    );
+    assert_eq!(
+        scale_pointer(PhysicalPosition::new(100.0, 50.0), 0.0, true),
+        None
+    );
+}
+
+#[kithara::test]
+fn file_drag_events_carry_the_logical_pointer() {
+    let path = PathBuf::from("/library/track.wav");
+    let at = scale_pointer(PhysicalPosition::new(24.0, 16.0), 2.0, true);
+    let missed = scale_pointer(PhysicalPosition::new(24.0, 16.0), 2.0, false);
+
+    assert_eq!(at, Some(Pt { x: 12.0, y: 8.0 }));
+    assert_eq!(missed, None);
+    assert_eq!(
+        OsFileEvent::Hovered {
+            path: path.clone(),
+            at,
+        },
+        OsFileEvent::Hovered {
+            path: path.clone(),
+            at: Some(Pt { x: 12.0, y: 8.0 }),
+        }
+    );
+    assert_eq!(
+        OsFileEvent::Dropped {
+            path: path.clone(),
+            at: missed,
+        },
+        OsFileEvent::Dropped { path, at: None }
+    );
+    assert_ne!(
+        UiEvent::OsFile(OsFileEvent::HoverLeft),
+        UiEvent::OsFile(OsFileEvent::Hovered {
+            path: PathBuf::from("/library/track.wav"),
+            at: Some(Pt { x: 12.0, y: 8.0 }),
+        })
     );
 }

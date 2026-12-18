@@ -4,7 +4,7 @@ mod explorer;
 #[cfg(not(target_arch = "wasm32"))]
 mod folders;
 #[cfg(not(target_arch = "wasm32"))]
-mod listing;
+pub(in crate::gui) mod listing;
 mod pages;
 mod shell;
 mod startup;

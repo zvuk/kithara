@@ -37,7 +37,7 @@ use crate::{
     draw::{Pt, TRANSPARENT},
     interact::{Input, InputMethod, Key, MOUSE, Modifiers, PointerInput, PointerPhase, Scroll},
     masonry::{external::Placeholders, shader::ShaderPass, vis::VisPass},
-    render::{WindowCommand, WindowEdge},
+    render::{OsFileEvent, WindowCommand, WindowEdge},
 };
 
 /// Opens a window of `size` logical points and runs `app` in it until the
@@ -77,6 +77,7 @@ struct Live<'config, Application> {
     idle: IdleClock,
     modifiers: Modifiers,
     pointer: PhysicalPosition<f64>,
+    pointer_known: bool,
     placeholders: Placeholders,
     context: RenderContext,
     surface: RenderSurface<'static>,
@@ -226,9 +227,27 @@ where
             WindowEvent::ScaleFactorChanged { .. } => live.resize(live.window.inner_size()),
             WindowEvent::CursorMoved { position, .. } => {
                 live.pointer = position;
+                live.pointer_known = true;
                 live.point(PointerPhase::Move);
             }
-            WindowEvent::CursorLeft { .. } => live.point(PointerPhase::Leave),
+            WindowEvent::CursorLeft { .. } => {
+                live.pointer_known = false;
+                live.point(PointerPhase::Leave);
+            }
+            WindowEvent::HoveredFile(path) => {
+                let at = live.logical_pointer();
+                live.ui.os_file(OsFileEvent::Hovered { path, at });
+                live.request_redraw();
+            }
+            WindowEvent::HoveredFileCancelled => {
+                live.ui.os_file(OsFileEvent::HoverLeft);
+                live.request_redraw();
+            }
+            WindowEvent::DroppedFile(path) => {
+                let at = live.logical_pointer();
+                live.ui.os_file(OsFileEvent::Dropped { path, at });
+                live.request_redraw();
+            }
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
@@ -247,6 +266,20 @@ where
         if live.obey(event_loop) {
             event_loop.exit();
         }
+    }
+}
+
+/// Turns a physical window pointer into the logical point the UI speaks in.
+///
+/// A pointer the window has not yet placed, or has left, is unknown.
+pub(super) fn scale_pointer(pointer: PhysicalPosition<f64>, scale: f64, known: bool) -> Option<Pt> {
+    known.then(|| logical_point(pointer, scale))
+}
+
+fn logical_point(pointer: PhysicalPosition<f64>, scale: f64) -> Pt {
+    Pt {
+        x: (pointer.x / scale).as_(),
+        y: (pointer.y / scale).as_(),
     }
 }
 
@@ -367,6 +400,7 @@ where
             modifiers: Modifiers::default(),
             placeholders: Placeholders::default(),
             pointer: PhysicalPosition::new(0.0, 0.0),
+            pointer_known: false,
             recovery_redraw_latched: false,
         };
         live.resize(size);
@@ -469,14 +503,15 @@ where
         close
     }
 
+    /// The logical point of the pointer while the cursor is inside the window.
+    fn logical_pointer(&self) -> Option<Pt> {
+        scale_pointer(self.pointer, self.window.scale_factor(), self.pointer_known)
+    }
+
     /// Turns the window's physical pointer position into the logical point the
     /// neutral input contract speaks in.
     fn point(&mut self, phase: PointerPhase) {
-        let scale = self.window.scale_factor();
-        let at = Pt {
-            x: (self.pointer.x / scale).as_(),
-            y: (self.pointer.y / scale).as_(),
-        };
+        let at = logical_point(self.pointer, self.window.scale_factor());
         let clicks = if phase == PointerPhase::Down {
             self.clicks.press(self.pointer, Instant::now())
         } else {
