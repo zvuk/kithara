@@ -42,6 +42,33 @@ impl<'a> Rendered<'a> {
     pub(super) const fn leading(element: Element<'a, Published>) -> Self {
         Self::new(element, Horizontal::Left)
     }
+
+    pub(super) fn with_hint(self, hint: &'a str, skin: &Skin) -> Self {
+        let background = Color::from(skin.rgba(skin.pop.background));
+        let border = Color::from(skin.rgba(skin.pop.frame.border));
+        let text_color = Color::from(skin.rgba(skin.nav.text.color));
+        let radius = skin.pop.frame.radius;
+        let border_width = skin.pop.frame.border_width;
+        let label = container(
+            iced::widget::text(hint)
+                .size(skin.nav.text.size)
+                .color(text_color),
+        )
+        .padding(padding(8.0, 4.0))
+        .style(move |_| ContainerStyle {
+            background: Some(Background::Color(background)),
+            border: Border {
+                color: border,
+                width: border_width,
+                radius: radius.into(),
+            },
+            ..ContainerStyle::default()
+        });
+        let wrapped =
+            iced::widget::tooltip(self.element, label, iced::widget::tooltip::Position::Right)
+                .gap(6.0);
+        Self::new(wrapped.into(), self.align)
+    }
 }
 
 pub(super) fn padding(horizontal: f32, vertical: f32) -> Padding {

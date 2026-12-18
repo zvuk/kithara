@@ -51,7 +51,14 @@ pub(super) fn render_control<'a>(
         skin: skin.at(path),
         value: value.as_ref(),
     };
-    mount::controls!(host: spec, Mount { cx: &cx })
+    let rendered = mount::controls!(host: spec, Mount { cx: &cx });
+    if let ControlSpec::NavItem {
+        hint: Some(hint), ..
+    } = spec
+    {
+        return rendered.with_hint(ctx.ui.resolve(*hint), skin);
+    }
+    rendered
 }
 
 /// Asks whichever control the document named to mount itself here.

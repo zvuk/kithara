@@ -23,8 +23,9 @@ use super::{
     neutral::{App, Config, RunError},
 };
 use crate::{
+    backends::VelloBackend,
     compile::{CompiledUi, compile},
-    draw::{PoolStats, Rect, Rgba},
+    draw::{DrawListBuilder, PoolStats, Pt, Rect, Rgba, Transform, replay},
     error::UiDocError,
     ids::SourceUri,
     interact::{
@@ -39,6 +40,7 @@ use crate::{
         document::{self, Clock, Ctx},
         geometry::{LayoutGeometry, PlacedArea},
     },
+    shaping::TextContext,
     source::UiConfig,
     view::{Screens, ViewState},
 };
@@ -287,10 +289,13 @@ where
     /// # Errors
     /// Returns [`RunError`] when the paint pass fails.
     pub fn render(&mut self) -> Result<Frame, RunError> {
-        let (scene, _) = self
+        let (mut scene, _) = self
             .root
             .redraw()
             .map_err(|error| RunError::Host(error.to_string()))?;
+        if let Some((text, pill)) = self.hovered_hint() {
+            paint_hint(&mut scene, self.app.skin(), &text, pill);
+        }
         let shaders = self.root.shader_declarations();
         let vis = self.root.vis_declarations();
         let external_images = self.root.external_images();
@@ -383,6 +388,16 @@ where
     #[must_use]
     pub fn hint_of(&self, path: &str) -> Option<String> {
         self.root.hint_of(self.visible_widget_id(path)?)
+    }
+
+    /// The visible hint text and pill rect currently shown under the pointer,
+    /// when hovering a control that declares a hint.
+    #[must_use]
+    pub fn hovered_hint(&self) -> Option<(String, Rect)> {
+        let (text, anchor) = self.root.hovered_hint(&self.state.hinted())?;
+        let viewport = logical_viewport(self.size, self.scale);
+        let pill = hint_pill(self.app.skin(), &text, anchor, viewport);
+        Some((text, pill))
     }
 
     /// The colour the control at `path` writes its text in right now.
@@ -742,6 +757,55 @@ where
     MasonryRoot::new(node, options)
         .map(|root| root.with_animates(ui.animates))
         .map_err(|error| RunError::Host(error.to_string()))
+}
+
+const HINT_GAP: f32 = 6.0;
+const HINT_PAD_X: f32 = 8.0;
+const HINT_PAD_Y: f32 = 4.0;
+
+fn hint_pill(skin: &Skin, label: &str, anchor: Rect, viewport: Rect) -> Rect {
+    let mut text = TextContext::from(skin.text_resources.as_ref());
+    let cased = skin.nav.text.cased(label);
+    let run = text.shape(&cased, skin.nav.text, None);
+    let w = (run.width() + HINT_PAD_X * 2.0).ceil();
+    let h = (run.height() + HINT_PAD_Y * 2.0).ceil();
+    let max_x = (viewport.w - w).max(0.0);
+    let max_y = (viewport.h - h).max(0.0);
+    let x = (anchor.x + anchor.w + HINT_GAP).clamp(0.0, max_x).round();
+    let y = (anchor.y + (anchor.h - h) / 2.0).clamp(0.0, max_y).round();
+    Rect { x, y, w, h }
+}
+
+fn paint_hint(scene: &mut Scene, skin: &Skin, label: &str, pill: Rect) {
+    let mut text = TextContext::from(skin.text_resources.as_ref());
+    let cased = skin.nav.text.cased(label);
+    let run = text.shape(&cased, skin.nav.text, None);
+    let pop = skin.pop;
+    let border_width = pop.frame.border_width;
+    let inset = border_width / 2.0;
+    let mut list = DrawListBuilder::default();
+    list.fill_rounded_rect(pill, pop.frame.radius, skin.rgba(pop.background));
+    list.stroke_rounded_rect(
+        Rect {
+            x: pill.x + inset,
+            y: pill.y + inset,
+            w: (pill.w - border_width).max(0.0),
+            h: (pill.h - border_width).max(0.0),
+        },
+        pop.frame.radius,
+        skin.rgba(pop.frame.border),
+        border_width,
+    );
+    list.text(
+        &run,
+        &cased,
+        Transform::translate(Pt {
+            x: pill.x + HINT_PAD_X,
+            y: pill.y + (pill.h - run.height()) / 2.0,
+        }),
+        skin.rgba(skin.nav.text.color),
+    );
+    replay(&list.finish(), &mut VelloBackend::new(scene));
 }
 
 fn logical_viewport(size: PhysicalSize<u32>, scale: f64) -> Rect {

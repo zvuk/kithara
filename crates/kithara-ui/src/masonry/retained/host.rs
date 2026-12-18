@@ -68,6 +68,7 @@ pub struct MasonryHost<'a, Action = Published> {
 /// Retained host state shared across Masonry document rebuilds.
 #[derive(Clone, Default)]
 pub struct MasonryState {
+    hinted: Rc<RefCell<Vec<WidgetId>>>,
     paths: Rc<RefCell<BTreeMap<String, Vec<WidgetId>>>>,
     placed: Rc<RefCell<Vec<(AreaKind, WidgetId)>>>,
     popovers: Rc<RefCell<BTreeMap<String, Rc<PopoverState>>>>,
@@ -85,6 +86,14 @@ impl MasonryState {
         );
         state.latch(open);
         state
+    }
+
+    pub(crate) fn tag_hint(&self, id: WidgetId) {
+        self.hinted.borrow_mut().push(id);
+    }
+
+    pub(crate) fn hinted(&self) -> Vec<WidgetId> {
+        self.hinted.borrow().clone()
     }
 
     pub(crate) fn tag_path(&self, path: &str, id: WidgetId) {
@@ -143,6 +152,7 @@ impl<Action> MasonryHost<'_, Action> {
     /// Reuses retained state, replacing the previous tree's path registrations.
     #[must_use]
     pub fn with_state(mut self, state: MasonryState) -> Self {
+        state.hinted.borrow_mut().clear();
         state.paths.borrow_mut().clear();
         state.placed.borrow_mut().clear();
         self.state = state;
@@ -616,6 +626,7 @@ where
         } = spec
         {
             output.set_hint(self.ctx.ui.resolve(*hint).to_owned());
+            self.state.tag_hint(output.widget_id());
         }
         if self.ctx.ui.driven {
             output.watch_placement(path_id);

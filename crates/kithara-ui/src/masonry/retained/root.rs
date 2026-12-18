@@ -11,6 +11,7 @@ use masonry::{
     ui_events::keyboard::{Key, NamedKey},
     vello::Scene,
 };
+use num_traits::cast::AsPrimitive;
 use thiserror::Error;
 
 use super::{
@@ -28,7 +29,7 @@ use super::{
 use crate::draw::Rgba;
 use crate::{
     backends::affine,
-    draw::Pt,
+    draw::{Pt, Rect},
     hosts::drag::DragSession,
     interact::{
         CursorShape,
@@ -255,6 +256,26 @@ where
     /// The hint text attached to the node `id`, when it declares one.
     pub(crate) fn hint_of(&self, id: WidgetId) -> Option<String> {
         self.read_widget(id, |node: &Node| node.hint().map(str::to_owned))
+    }
+
+    /// The hint text and anchor box of the hovered widget among `candidates`,
+    /// when one is visible and hovered.
+    pub(crate) fn hovered_hint(&self, candidates: &[WidgetId]) -> Option<(String, Rect)> {
+        candidates.iter().rev().find_map(|id| {
+            let widget = self.root.get_widget(*id)?.downcast::<Node>()?;
+            if widget.ctx().is_stashed() || !widget.inner().hovered() {
+                return None;
+            }
+            let text = widget.inner().hint()?.to_owned();
+            let bounds = widget.ctx().bounding_rect();
+            let anchor = Rect {
+                x: bounds.x0.as_(),
+                y: bounds.y0.as_(),
+                w: (bounds.x1 - bounds.x0).as_(),
+                h: (bounds.y1 - bounds.y0).as_(),
+            };
+            Some((text, anchor))
+        })
     }
 
     /// The colour the node `id` writes its text in right now.

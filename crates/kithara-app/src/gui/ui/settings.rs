@@ -497,6 +497,16 @@ fn built_in_audio_section_shows_output_refresh_and_diagnostic() {
     }
 }
 
+fn hover(ui: &mut Ui<'_, Studio>, at: Pt) {
+    ui.input(Input::Pointer(PointerInput::new(
+        MOUSE,
+        None,
+        PointerPhase::Move,
+        Some(at),
+        0,
+    )));
+}
+
 fn assert_inside(inner: Rect, outer: Rect) {
     assert!(inner.x >= outer.x, "{inner:?} left of {outer:?}");
     assert!(
@@ -606,6 +616,25 @@ fn settings_size_shows_icon_rail_under_640_and_resizes_in_one_frame() {
             Some("BETA"),
             "narrow icon nav exposes every section name as hint"
         );
+        assert!(ui.hovered_hint().is_none(), "no hint before pointer hover");
+        hover(
+            ui,
+            Pt {
+                x: icon.x + icon.w / 2.0,
+                y: icon.y + icon.h / 2.0,
+            },
+        );
+        let (hint_text, pill) = ui
+            .hovered_hint()
+            .expect("hovering narrow icon nav shows visible hint pill");
+        assert_eq!(hint_text, "ALPHA");
+        assert!(pill.w > 0.0 && pill.h > 0.0);
+        assert!(
+            pill.x >= icon.x + icon.w,
+            "hint stands beside the icon rail"
+        );
+        hover(ui, Pt { x: 2.0, y: 2.0 });
+        assert!(ui.hovered_hint().is_none(), "leaving icon clears hint");
         assert_fixed_heights(ui, "bar", narrow, icon);
 
         press(ui, "bar/settings/nav-icon/beta/item");

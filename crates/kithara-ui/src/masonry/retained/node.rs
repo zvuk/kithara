@@ -76,6 +76,8 @@ pub(crate) struct Node {
     frame: Option<(FrameSides, Rgba, f32)>,
     #[field(get, vis = "pub(crate)")]
     hint: Option<String>,
+    #[field(get(copy), vis = "pub(crate)")]
+    hovered: bool,
     limits: Option<Limits>,
     /// The face this flow shows while the flag it named reads true, beside the
     /// one it shows otherwise. A flow that named no flag has one face and keeps
@@ -110,6 +112,7 @@ impl Node {
             background,
             frame,
             hint: None,
+            hovered: false,
             limits: None,
             primary: None,
             round: FrameCorners::EMPTY,
@@ -840,11 +843,12 @@ impl Widget for Node {
         {
             leaf.added(ctx);
         }
-        if let Update::HoveredChanged(hovered) = event
-            && let Some(leaf) = self.layout.leaf()
-            && leaf.hover(*hovered)
-        {
-            ctx.request_paint_only();
+        if let Update::HoveredChanged(hovered) = event {
+            self.hovered = *hovered;
+            let leaf_changed = self.layout.leaf().is_some_and(|leaf| leaf.hover(*hovered));
+            if leaf_changed || self.hint.is_some() {
+                ctx.request_paint_only();
+            }
         }
         if matches!(
             event,
