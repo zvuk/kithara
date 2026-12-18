@@ -25,7 +25,7 @@ pub use chunk::{
     AudioChunk, AudioChunkInfo, SegmentId, SourceElapsed, SourceInverse, SourceSpan, SourceStep,
     SourceSteps,
 };
-pub use coverage::{CoverageRead, CoverageWrite, FrameCoverage, FrameSpan};
+pub use coverage::{FrameCoverage, FrameSpan};
 pub use error::SignalError;
 pub use fader::FaderValue;
 pub use frame_pair::FramePair;

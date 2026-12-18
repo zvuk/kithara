@@ -1,8 +1,9 @@
 use std::{collections::BTreeSet, num::NonZeroU64};
 
+use kithara_blob::CoverageRead;
 use kithara_key::KeyResume;
 use kithara_platform::sync::Arc;
-use kithara_signal::{CoverageRead, FrameCoverage};
+use kithara_signal::FrameCoverage;
 use kithara_waveform::WaveformResume;
 use rangemap::RangeSet;
 

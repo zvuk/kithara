@@ -6,13 +6,13 @@ use kithara_platform::time::{Duration, ThreadTime, WallInstant};
 use kithara_signal::{AudioSpec, SampleCount};
 use kithara_stretch::{
     BackendCapabilities, ElasticCapabilities, ElasticConfig, ElasticEngine, ElasticError,
-    StretchKind, backend_capabilities, build_engine, build_varispeed_engine,
+    StretchKind,
 };
 use num_traits::ToPrimitive;
 use tracing::warn;
 
 use super::{core::WarpRenderer, residency::SourceResidency};
-use crate::WarpControls;
+use crate::{WarpControls, backend_capabilities, build_engine, build_varispeed_engine};
 
 struct ResidencyBounds {
     history_frames: usize,

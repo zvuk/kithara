@@ -1,8 +1,12 @@
 use kithara_bufpool::HasPool;
 
-use crate::{
-    ElasticCapabilities, ElasticConfig, ElasticEngine, ElasticError, StretchKind, backends,
-};
+#[cfg(any(
+    all(feature = "stretch-signalsmith", not(target_arch = "wasm32")),
+    all(feature = "stretch-bungee", not(target_arch = "wasm32")),
+    feature = "stretch-identity"
+))]
+use crate::backends;
+use crate::{ElasticCapabilities, ElasticConfig, ElasticEngine, ElasticError, StretchKind};
 
 macro_rules! dispatch_backend {
     ($kind:expr, $signalsmith:expr, $bungee:expr, $glide:expr, $identity:expr $(,)?) => {
@@ -19,35 +23,40 @@ macro_rules! dispatch_backend {
     };
 }
 
-/// Reports the capabilities of the selected exact-span engine without
-/// allocating its scratch buffers when static geometry suffices.
+/// Reports capabilities using the selector's compiled backend set.
+/// The caller supplies capabilities for the rate-only resampling adapter.
 ///
 /// # Errors
-/// Returns [`ElasticError`] when the config cannot prepare the selected
-/// engine.
-pub fn backend_capabilities<S>(
+/// Returns a native preparation error or the supplied adapter's error.
+pub fn backend_capabilities_with<S, F>(
     config: &ElasticConfig<S>,
+    _rate_capabilities: F,
 ) -> Result<ElasticCapabilities, ElasticError>
 where
     S: HasPool<f32>,
+    F: FnOnce(&ElasticConfig<S>) -> Result<ElasticCapabilities, ElasticError>,
 {
     dispatch_backend!(
         config.backend(),
         backends::SignalsmithElastic::capabilities_for(config),
-        backends::BungeeElastic::prepare_from_config(config).map(|engine| engine.capabilities()),
-        backends::VarispeedElastic::capabilities_for(config),
+        backends::BungeeElastic::capabilities_for(config),
+        _rate_capabilities(config),
         Ok(backends::IdentityElastic::capabilities_for(config)),
     )
 }
 
-/// Prepares the selected exact-span engine.
+/// Prepares a selected engine using the selector's compiled backend set.
+/// The caller owns construction of the rate-only resampling adapter.
 ///
 /// # Errors
-/// Returns [`ElasticError`] when the config cannot prepare the selected
-/// engine.
-pub fn build_engine<S>(config: ElasticConfig<S>) -> Result<Box<dyn ElasticEngine>, ElasticError>
+/// Returns a native preparation error or the supplied adapter's error.
+pub fn build_engine_with<S, F>(
+    config: ElasticConfig<S>,
+    _rate_engine: F,
+) -> Result<Box<dyn ElasticEngine>, ElasticError>
 where
     S: HasPool<f32>,
+    F: FnOnce(ElasticConfig<S>) -> Result<Box<dyn ElasticEngine>, ElasticError>,
 {
     dispatch_backend!(
         config.backend(),
@@ -55,62 +64,42 @@ where
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
         backends::BungeeElastic::prepare(config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
-        backends::VarispeedElastic::prepare(config)
-            .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
+        _rate_engine(config),
         backends::IdentityElastic::prepare(config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
     )
 }
 
-/// Prepares the exact-span engine used when pitch follows transport.
-/// A selected backend without rate support preserves unity spans.
-///
-/// # Errors
-/// Returns [`ElasticError`] when the configured shape cannot be prepared.
-pub fn build_varispeed_engine<S>(
-    config: ElasticConfig<S>,
-) -> Result<Box<dyn ElasticEngine>, ElasticError>
-where
-    S: HasPool<f32>,
-{
-    match config.backend() {
-        #[cfg(feature = "stretch-identity")]
-        StretchKind::Identity => build_engine(config),
-        #[cfg(any(
-            feature = "stretch-signalsmith",
-            feature = "stretch-bungee",
-            feature = "stretch-glide"
-        ))]
-        _ => backends::VarispeedElastic::prepare(config)
-            .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
-    }
-}
-
-#[cfg(test)]
+#[cfg(all(test, feature = "stretch-glide"))]
 mod tests {
-    use kithara_test_utils::kithara;
+    use kithara_test_utils::{bufpool::pools, kithara};
 
     use super::*;
-    use crate::test_pools::pools;
 
     #[kithara::test]
-    fn backend_capabilities_matches_prepared_engine_for_all_compiled_backends() {
-        let cfg = |kind| {
+    fn glide_dispatch_preserves_the_supplied_adapter_and_its_error() {
+        let config = || {
             ElasticConfig::builder()
-                .backend(kind)
+                .backend(StretchKind::Glide)
                 .pools(pools())
-                .sample_rate(44_100)
+                .sample_rate(48_000)
                 .channels(2)
-                .max_source_frames(4_096)
-                .max_output_frames(4_096)
+                .max_source_frames(64)
+                .max_output_frames(64)
                 .build()
-                .expect("valid config")
+                .expect("nonzero geometry and a valid rate envelope")
         };
-        for &kind in StretchKind::all() {
-            assert_eq!(
-                backend_capabilities(&cfg(kind)).expect("capabilities"),
-                build_engine(cfg(kind)).expect("engine").capabilities(),
-            );
-        }
+        let error = ElasticError::EnginePreparation("supplied rate adapter");
+        assert_eq!(
+            backend_capabilities_with(&config(), |_| Err(error)),
+            Err(ElasticError::EnginePreparation("supplied rate adapter")),
+        );
+        assert_eq!(
+            build_engine_with(config(), |_| {
+                Err(ElasticError::EnginePreparation("supplied rate engine"))
+            })
+            .err(),
+            Some(ElasticError::EnginePreparation("supplied rate engine")),
+        );
     }
 }

@@ -332,7 +332,7 @@ mod tests {
 
     /// Test-only writer for the frozen v9 layout, used to measure the same fixture.
     fn legacy_v9(analysis: &TrackAnalysis) -> Vec<u8> {
-        use kithara_signal::CoverageWrite;
+        use kithara_blob::CoverageWrite;
         let mut bytes = Vec::new();
         let mut writer = Writer::new(&mut bytes);
         writer.write_u32(0x4b41_0009);

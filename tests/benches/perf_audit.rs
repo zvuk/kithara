@@ -30,9 +30,9 @@ use kithara::{
     },
     signal::{AudioChunk, AudioChunkInfo, AudioSpec},
     stream::{AudioCodec, ContainerFormat, MediaInfo},
-    stretch::{ElasticConfig, ElasticEngine, ElasticRequest, StretchKind, build_engine},
+    stretch::{ElasticConfig, ElasticEngine, ElasticRequest, StretchKind},
     sync::SpeedCurve,
-    warp::{Pitch, Warp, WarpConfig, WarpRenderer},
+    warp::{Pitch, Warp, WarpConfig, WarpRenderer, build_engine},
 };
 use kithara_integration_tests::{
     CreatedHls, HlsFixtureBuilder, TestServerHelper,
@@ -865,10 +865,13 @@ fn bench_limiter_detector(c: &mut Criterion) {
                     b.iter_batched_ref(
                         || (primed().0, input.clone()),
                         |(limiter, [left, right])| {
-                            limiter.process_planar(&mut [
-                                std::hint::black_box(left.as_mut_slice()),
-                                std::hint::black_box(right.as_mut_slice()),
-                            ], []);
+                            limiter.process_planar(
+                                &mut [
+                                    std::hint::black_box(left.as_mut_slice()),
+                                    std::hint::black_box(right.as_mut_slice()),
+                                ],
+                                [],
+                            );
                             std::hint::black_box((left.as_slice(), right.as_slice()));
                         },
                         BatchSize::SmallInput,

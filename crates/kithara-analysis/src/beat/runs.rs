@@ -1,8 +1,9 @@
 use std::{num::NonZeroU32, ops::Range};
 
+use kithara_blob::CoverageWrite;
 use kithara_bufpool::{HasPool, PoolError, PoolRegion, SampleBuffer};
 use kithara_resampler::{MonoStream, MonoStreamConfig, ResamplerBackend, ResamplerOptions};
-use kithara_signal::{CoverageWrite, FrameCoverage};
+use kithara_signal::FrameCoverage;
 use num_traits::cast::ToPrimitive;
 use rangemap::RangeSet;
 

@@ -1,4 +1,6 @@
 mod compression;
+mod coverage;
+pub use coverage::{CoverageRead, CoverageWrite};
 mod frame;
 mod read;
 mod write;

@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 use std::num::NonZeroUsize;
 
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
+#[cfg(not(target_arch = "wasm32"))]
 use kithara_test_fixtures::unit_fixtures::warp_sine;
 use kithara_test_utils::{
     bufpool::{pools, sample_buffer},
@@ -131,6 +132,7 @@ fn identity_preserves_pcm_and_unity_accounting_despite_live_controls() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[kithara::test]
 fn warp_unity_preserves_original_samples(warp_sine: Vec<f32>) {
     let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("fixture sample rate"));

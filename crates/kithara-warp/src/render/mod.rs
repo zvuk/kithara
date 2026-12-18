@@ -7,5 +7,5 @@ pub use error::WarpRenderError;
 pub use renderer::WarpRenderer;
 pub use trajectory::SourceTrajectory;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

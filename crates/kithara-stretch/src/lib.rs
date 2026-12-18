@@ -13,10 +13,10 @@ compile_error!(
 mod kind;
 pub use kind::{BackendCapabilities, StretchKind};
 
-mod factory;
-pub use factory::{backend_capabilities, build_engine, build_varispeed_engine};
+pub mod backends;
 
-mod backends;
+mod factory;
+pub use factory::{backend_capabilities_with, build_engine_with};
 
 mod elastic;
 pub use elastic::{

@@ -37,7 +37,7 @@ pub(super) fn chunk(pools: &Pools, samples: &[f32]) -> AudioChunk {
         AudioChunkInfo {
             spec: AudioSpec {
                 layout: ChannelLayout::STEREO,
-                sample_rate: NonZero::new(consts::SR).unwrap(),
+                sample_rate: NonZero::new(consts::SR).expect("fixture sample rate is positive"),
             },
             frames: u32::try_from(frames).unwrap_or(0),
             timestamp: Duration::ZERO,
@@ -62,7 +62,8 @@ pub(super) fn dominant_bin(mono: &[f32]) -> usize {
     let mut input = fft.make_input_vec();
     input.copy_from_slice(seg);
     let mut spectrum = fft.make_output_vec();
-    fft.process(&mut input, &mut spectrum).unwrap();
+    fft.process(&mut input, &mut spectrum)
+        .expect("input and spectrum match the planned FFT sizes");
     spectrum
         .iter()
         .enumerate()
@@ -83,7 +84,7 @@ pub(super) fn expected_bin(freq: f64) -> usize {
 pub(super) fn spec() -> AudioSpec {
     AudioSpec {
         layout: ChannelLayout::STEREO,
-        sample_rate: NonZero::new(consts::SR).unwrap(),
+        sample_rate: NonZero::new(consts::SR).expect("fixture sample rate is positive"),
     }
 }
 

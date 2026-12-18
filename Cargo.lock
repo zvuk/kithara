@@ -5204,6 +5204,7 @@ dependencies = [
  "kithara-bufpool",
  "kithara-test-utils",
  "kithara-workspace-hack",
+ "rangemap",
  "thiserror 2.0.21",
 ]
 
@@ -6357,7 +6358,6 @@ dependencies = [
  "kithara-blob",
  "kithara-bufpool",
  "kithara-dsp",
- "kithara-signal",
  "kithara-test-utils",
  "kithara-workspace-hack",
  "num-traits",
@@ -6880,7 +6880,6 @@ dependencies = [
  "derive-where",
  "derive_more",
  "fieldwork",
- "kithara-blob",
  "kithara-bufpool",
  "kithara-core-test-fixtures",
  "kithara-derive",
@@ -6971,8 +6970,8 @@ dependencies = [
  "kithara-config",
  "kithara-derive",
  "kithara-dsp",
- "kithara-resampler",
  "kithara-signal",
+ "kithara-stretch",
  "kithara-test-fixtures",
  "kithara-test-utils",
  "kithara-workspace-hack",
@@ -6981,6 +6980,7 @@ dependencies = [
  "signalsmith-stretch",
  "smallvec",
  "thiserror 2.0.21",
+ "wasm-bindgen-test",
 ]
 
 [[package]]
@@ -7303,6 +7303,7 @@ dependencies = [
  "kithara-derive",
  "kithara-dsp",
  "kithara-platform",
+ "kithara-resampler",
  "kithara-signal",
  "kithara-stretch",
  "kithara-sync",
@@ -7316,8 +7317,10 @@ dependencies = [
  "realfft",
  "serde",
  "serde_json",
+ "smallvec",
  "thiserror 2.0.21",
  "tracing",
+ "wasm-bindgen-test",
 ]
 
 [[package]]

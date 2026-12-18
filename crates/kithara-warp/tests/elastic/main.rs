@@ -1,16 +1,18 @@
+#![cfg(not(target_arch = "wasm32"))]
 #![cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 
 use std::{num::NonZeroUsize, ops::RangeInclusive};
 
 use kithara_stretch::{
     BungeeConfig, ElasticBackendConfig, ElasticCapabilities, ElasticConfig, ElasticEngine,
-    ElasticError, ElasticRequest, ElasticSpanConfig, SignalsmithConfig, StretchKind, build_engine,
+    ElasticError, ElasticRequest, ElasticSpanConfig, SignalsmithConfig, StretchKind,
 };
 use kithara_test_fixtures::stretch_fixtures::{StretchPcm, stretch_pcm};
 use kithara_test_utils::{
     bufpool::{pools as default_pools, pools_with_budget as pools},
     kithara,
 };
+use kithara_warp::build_engine;
 use num_traits::ToPrimitive;
 
 const CHANNELS: usize = 2;

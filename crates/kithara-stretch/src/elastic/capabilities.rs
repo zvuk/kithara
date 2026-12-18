@@ -18,6 +18,16 @@ pub struct ElasticCapabilities {
 }
 
 impl ElasticCapabilities {
+    /// Declares an engine's capabilities using a validated preparation config.
+    #[must_use]
+    pub fn from_config<S>(
+        config: &super::ElasticConfig<S>,
+        latency: ElasticLatency,
+        functions: BackendCapabilities,
+    ) -> Self {
+        Self::new(config.shape(), latency, functions)
+    }
+
     pub(crate) const fn new(
         shape: ElasticShape,
         latency: ElasticLatency,
@@ -57,7 +67,11 @@ impl ElasticCapabilities {
     /// Every engine accepts the same requests: inside the prepared block
     /// limits, matching the buffers it was handed, and inside the declared
     /// rate envelope.
-    pub(crate) fn validate(
+    /// Validates a render request against the prepared shape and rate envelope.
+    ///
+    /// # Errors
+    /// Returns an error for invalid frame counts, storage lengths, or rates.
+    pub fn validate(
         self,
         request: ElasticRequest,
         source_samples: usize,

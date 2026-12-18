@@ -28,6 +28,10 @@ Enable at least one engine: `stretch-signalsmith`, `stretch-bungee`,
 `stretch-glide`, or `stretch-identity`. The `render` feature adds the
 renderer; beat-map geometry is available without it.
 
+`build_engine` and `backend_capabilities` select the prepared engine here.
+`build_varispeed_engine` composes the stretch contract with the Glide resampler
+when pitch follows transport; native stretch backends remain in `kithara-stretch`.
+
 ## Usage
 
 ```rust

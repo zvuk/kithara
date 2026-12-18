@@ -7,4 +7,4 @@ mod prime;
 mod render;
 mod stream;
 
-pub(crate) use elastic::BungeeElastic;
+pub use elastic::BungeeElastic;
