@@ -10,9 +10,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _strict_err = hot.try_into_policy::<Unit>();
     let clipped = hot.clip_into_policy::<Unit>()?;
     assert_eq!(clipped.get(), 1.0);
+    let _sat = clipped
+        .saturating_scale(2.0)?
+        .saturating_mul_add(0.5, clipped)?;
     let mut raw = [0.0_f32; 4];
     let mut dst = SampleSliceMut::<f32, Unit>::try_from_raw_mut(&mut raw)?;
     dst.sanitize_from(&[f32::NAN, -0.0_f32, 0.5, 2.0])?;
+    dst.saturating_scale(0.5)?;
+    let add = SampleSlice::<f32, Unit>::try_from_raw(&[0.25_f32; 4])?;
+    dst.saturating_mul_add(0.5, add)?;
     if let Some(mut head) = dst.subslice_mut(0..2) {
         head.fill_silence()?;
     }

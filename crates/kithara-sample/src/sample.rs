@@ -61,13 +61,6 @@ impl<T: SampleRepr, P: SamplePolicy<T>> Sample<T, P> {
         T::to_raw(self.value)
     }
 
-    /// Return the underlying validated storage carrier.
-    #[must_use]
-    #[inline]
-    pub const fn into_storage(self) -> T::Storage {
-        self.value
-    }
-
     /// Strictly convert this sample to policy `Q` without clipping.
     /// # Errors
     /// Returns [`SampleError::InvalidPolicy`] or [`SampleError::OutOfRange`].
