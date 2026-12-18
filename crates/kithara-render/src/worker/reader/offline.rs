@@ -4,7 +4,10 @@ use kithara_platform::{
     time::Duration,
 };
 use kithara_signal::SegmentId;
-use kithara_test_utils::{hang::HangDetector, kithara};
+use kithara_test_utils::{
+    hang::{HangDetector, HangDump},
+    kithara,
+};
 use ringbuf::traits::{Consumer, Observer};
 
 use super::{PcmPacket, PcmReceiver};
@@ -53,9 +56,21 @@ impl PcmReceiver {
 }
 
 fn wait_until(receiver: &PcmReceiver, watchdog: &mut HangDetector, available: impl Fn() -> bool) {
+    wait_until_with_context(receiver, watchdog, available, |watchdog, _| {
+        watchdog.tick();
+    });
+}
+
+pub(super) fn wait_until_with_context<C: HangDump>(
+    receiver: &PcmReceiver,
+    watchdog: &mut HangDetector<C>,
+    available: impl Fn() -> bool,
+    mut on_expired: impl FnMut(&mut HangDetector<C>, Option<(u64, bool)>),
+) {
     let Some(ready) = receiver.ready.as_ref().and_then(Weak::upgrade) else {
         return;
     };
+    let mut waited = None;
     loop {
         let since = ready.current();
         let expired = watchdog.remaining().is_zero();
@@ -64,13 +79,14 @@ fn wait_until(receiver: &PcmReceiver, watchdog: &mut HangDetector, available: im
             return;
         }
         if expired {
-            watchdog.tick();
+            on_expired(watchdog, waited);
         }
         receiver.wake.wake();
         let _real_io = flash::real_io();
         let slice = watchdog.remaining().min(consts::WAKE_WAIT_SLICE);
         kithara::probe_event!(pcm_wait_started);
-        ready.wait_timeout(since, slice);
+        let edge_moved = ready.wait_timeout(since, slice);
         kithara::probe_event!(pcm_wait_finished);
+        waited = Some((since, edge_moved));
     }
 }

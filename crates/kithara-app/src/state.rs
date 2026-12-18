@@ -679,8 +679,8 @@ fn same_revision(shown: Option<&TrackArtifacts>, next: Option<&TrackArtifacts>) 
     }
 }
 
-/// Session-mix gain deliberately has no event mapping here: `st.volume` is content volume, owned
-/// solely by the player's volume path.
+/// The channel fader writes the deck's volume, so `PlayerEvent::VolumeChanged` follows it into
+/// `st.volume`.
 pub(crate) fn apply_event(event: &AnalysisEvent, queue: &AppQueueControl, state: &Mutex<UiState>) {
     match *event {
         AnalysisEvent::Queue(QueueEvent::CurrentTrackChanged { id }) => {

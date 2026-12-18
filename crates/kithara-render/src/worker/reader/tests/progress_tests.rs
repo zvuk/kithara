@@ -7,7 +7,11 @@ use kithara_worker::{
 use super::transport_tests::receive_notice;
 use crate::{
     mock::pcm_fixture::{PcmFixture, chunk},
-    worker::{PcmPacket, reader::PcmProducer, wait_for_packet},
+    worker::{
+        PcmPacket,
+        reader::{PcmProducer, PcmReceiver, mock},
+        wait_for_packet,
+    },
 };
 
 struct ProducerTask {
@@ -257,7 +261,11 @@ async fn a_delayed_registration_wake_does_not_release_the_parked_producer_withou
 }
 
 #[kithara::test(tokio, native, timeout(Long))]
-async fn wait_for_packet_rewakes_producer_when_first_wake_is_missed() {
+#[case::offline(wait_for_packet)]
+#[case::mock(mock::wait_for_packet)]
+async fn wait_for_packet_rewakes_producer_when_first_wake_is_missed(
+    #[case] wait_fn: fn(&PcmReceiver),
+) {
     let wake = Wake::default();
     let mut fixture = PcmFixture::with_wake(4, true, wake.clone()).await;
     let mut producer = fixture.producer.take().expect("producer owner");
@@ -290,7 +298,7 @@ async fn wait_for_packet_rewakes_producer_when_first_wake_is_missed() {
 
     let receiver = fixture.receiver.take().expect("receiver");
     let receiver = kithara_platform::tokio::task::spawn_sync(move || {
-        wait_for_packet(&receiver);
+        wait_fn(&receiver);
         receiver
     })
     .await

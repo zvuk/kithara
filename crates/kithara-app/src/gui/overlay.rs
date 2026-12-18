@@ -76,9 +76,14 @@ fn lay_mix(cmd: MixCmd, drawn: &mut EngineSnapshot) {
         MixCmd::Crossfader(position) => drawn.mix.position = position,
         MixCmd::CrossfadeDuration(length) => drawn.mix.crossfade_length = length,
         MixCmd::MasterVolume(volume) => drawn.mix.group_master = volume,
-        MixCmd::Trim(id, trim) => {
+        MixCmd::Gain(id, gain) => {
             if let Some(deck) = deck_mut(drawn, id) {
-                deck.strip.trim = trim;
+                deck.strip.gain = gain;
+            }
+        }
+        MixCmd::Fader(id, fader) => {
+            if let Some(deck) = deck_mut(drawn, id) {
+                deck.strip.fader = fader;
             }
         }
     }
