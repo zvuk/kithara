@@ -50,15 +50,8 @@ impl MpegAudioContainer {
 
     /// Open a container for `sample_rate`, `channels`, and `bit_rate`.
     ///
-    /// The reserved Info frame uses the lowest MPEG bitrate index whose rate is
-    /// at least `max(bit_rate / 1000, min_header_kbps)`, so the Xing/LAME tag
-    /// always fits. Index 14 is used when the request exceeds the table.
-    ///
     /// # Errors
-    ///
-    /// Returns [`EncodeError::InvalidInput`] for an unsupported sample rate,
-    /// a channel count other than 1 or 2, or a header frame that cannot hold
-    /// the Xing/LAME tag.
+    /// Returns [`EncodeError::InvalidInput`] for invalid rate, channels, or header size.
     pub(crate) fn new(sample_rate: u32, channels: u16, bit_rate: u64) -> EncodeResult<Self> {
         let layout = mpeg_layout(sample_rate)?;
         let channel_mode = mpeg_channel_mode(channels)?;
@@ -176,24 +169,11 @@ impl MpegAudioContainer {
         }])
     }
 
-    /// Write the Xing/Info + LAME header at offset 0.
-    ///
-    /// An empty stream produces no bytes. When `total_bytes > u32::MAX`, the
-    /// Xing `BYTES` flag and field are omitted rather than clamped so decoders
-    /// retain the valid frame count and LAME delay/padding extension.
+    /// Write the Xing/Info + LAME header at offset 0 (omitting Xing `BYTES` past `u32::MAX`).
     ///
     /// # Errors
-    ///
-    /// Returns [`EncodeError::InvalidInput`] when `timing.encoded_frames` does
-    /// not match the container's physical MPEG frame count or when the finished
-    /// length or Info tag cannot be represented.
+    /// Returns [`EncodeError::InvalidInput`] on timing mismatch or overflow.
     pub(crate) fn finish(self, timing: CodecTiming) -> EncodeResult<ContainerFinish> {
-        if self.mpeg_frames == 0 {
-            return Ok(ContainerFinish {
-                writes: Vec::new(),
-                final_len: 0,
-            });
-        }
         let expected_encoded = u64::from(self.mpeg_frames)
             .checked_mul(u64::from(self.samples_per_frame))
             .ok_or_else(|| {
@@ -204,6 +184,12 @@ impl MpegAudioContainer {
                 "MPEG timing encoded_frames {} does not match physical frames {expected_encoded}",
                 timing.encoded_frames
             )));
+        }
+        if self.mpeg_frames == 0 {
+            return Ok(ContainerFinish {
+                writes: Vec::new(),
+                final_len: 0,
+            });
         }
         let total_bytes = self.total_bytes()?;
         let frame = self.info_frame(timing, total_bytes)?;
@@ -444,5 +430,15 @@ mod tests {
         let trim = u32::from_be_bytes([0, frame[lame + 21], frame[lame + 22], frame[lame + 23]]);
         assert_eq!(trim >> 12, 1_105 - 529);
         assert_eq!(trim & 0x0fff, 875 + 529);
+    }
+
+    #[kithara::test]
+    fn empty_container_rejects_nonzero_encoded_frames() {
+        let empty = MpegAudioContainer::new(44_100, 2, 320_000).expect("mpeg container");
+        let bad = CodecTiming::builder().encoded_frames(1_152).build();
+        assert!(matches!(
+            empty.finish(bad),
+            Err(EncodeError::InvalidInput(_))
+        ));
     }
 }
