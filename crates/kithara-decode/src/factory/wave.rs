@@ -5,13 +5,12 @@ use kithara_resampler::ResamplerBackend;
 use symphonia_core::formats::FormatOptions;
 use symphonia_format_riff::WavReader;
 
-use super::{
-    build::finish,
-    probe::{skip_id3_tags, sniff_wav_format},
-    reader::open_reader,
-};
+use super::{build::finish, reader::open_reader};
 use crate::{
-    DecodeError, DecodeResult, Decoder, DecoderConfig, pcm::PcmCodec, traits::BoxedSource,
+    DecodeError, DecodeResult, Decoder, DecoderConfig,
+    pcm::PcmCodec,
+    probe::{skip_id3_tags, sniff_wav_format},
+    traits::BoxedSource,
 };
 
 pub(super) fn build_wave_decoder(
@@ -59,7 +58,7 @@ mod tests {
     use super::build_wave_decoder;
     use crate::{
         DecoderChunkOutcome, DecoderConfig,
-        factory::probe::wav_data_range,
+        probe::wav_data_range,
         test_pools::{TestPools, pools},
         traits::BoxedSource,
     };

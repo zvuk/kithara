@@ -28,8 +28,10 @@ pub(in crate::factory) fn build_transport_decoder<C>(
 where
     C: FrameCodec + 'static,
 {
-    let start_time =
-        super::super::adts::source_start(config.byte_map.as_deref(), source.stream_position()?)?;
+    let start_time = crate::symphonia::adts::source_start(
+        config.byte_map.as_deref(),
+        source.stream_position()?,
+    )?;
     let control = config
         .reader_control
         .clone()
@@ -41,7 +43,7 @@ where
     let byte_position = source.byte_pos_handle();
     let mut transport = TransportAudio::new(source, config.byte_map.clone());
     let configuration = transport.configuration()?;
-    let reader = super::super::adts::AdtsFraming::open(
+    let reader = crate::symphonia::adts::AdtsFraming::open(
         MediaSourceStream::new(Box::new(transport), MediaSourceStreamOptions::default()),
         start_time,
         FormatOptions::default(),

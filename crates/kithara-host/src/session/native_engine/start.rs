@@ -12,15 +12,17 @@ use super::{
     super::{
         decks::DeckInbox,
         queue::HostProtocol,
-        state::{HostRoot, RootView, SessionBufferConfig, SessionState, SessionStream},
+        state::{
+            DeviceBackend, HostRoot, RootView, SessionBufferConfig, SessionState, SessionStream,
+        },
     },
     SessionClient,
     engine::{SessionWake, engine_thread},
     stream::NativeStream,
 };
 use crate::{
-    HostCore, HostOwner, HostSettings, RealtimeOutput, consts,
-    host::RealtimeStreamConfig,
+    HostOwner, HostSettings, RealtimeOutput, consts,
+    output_device::RealtimeStreamConfig,
     session::{context::SessionGraph, state::DeckNode},
 };
 
@@ -31,7 +33,9 @@ pub(crate) fn spawn<S, O>(
     channel_config: kithara_command::ScopedConfig,
     output: crate::rt::SessionOutput<S>,
     settings: Live<HostSettings, HostProtocol>,
-    layer: impl FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
+    make_owner: impl FnOnce(SessionState<DeviceBackend, S>, Arc<dyn DeckInbox>) -> O
+    + MaybeSend
+    + 'static,
 ) -> Arc<SessionClient<O::Command>>
 where
     S: HasPool<f32> + Send + Sync + 'static,
@@ -97,7 +101,7 @@ where
         state.output_device.requested = stream.output_device;
         state.publish_root();
         state.delivery_delay = Some(consts::SESSION_PUMP_INTERVAL);
-        engine_thread(&cmd_rx, mailbox, layer(HostCore::new(state, inbox)));
+        engine_thread(&cmd_rx, mailbox, make_owner(state, inbox));
     });
     client
 }

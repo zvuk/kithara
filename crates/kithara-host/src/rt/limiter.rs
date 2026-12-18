@@ -5,7 +5,8 @@ use kithara_platform::sync::{
     atomic::{AtomicU32, Ordering},
 };
 
-use crate::{consts, session::applied_spans};
+use super::spans::applied_spans;
+use crate::consts;
 
 /// The lowest gain the session limiter applied since the last read.
 ///

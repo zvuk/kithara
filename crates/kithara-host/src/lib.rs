@@ -11,6 +11,7 @@ mod output_device;
 pub mod owner;
 mod rt;
 mod session;
+mod settings;
 
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
@@ -18,27 +19,26 @@ pub mod wasm;
 pub use api::{CrossfaderBus, Tap, crossfader_gain};
 pub use consts::DEFAULT_MAX_SAMPLE_RATE;
 pub use error::PlayError;
-pub use host::{
-    Host, HostConfig, HostOwned, HostPoster, HostSettings, HostSettingsChange, HostSettingsControl,
-    HostSettingsExec, RealtimeOutput,
-};
+pub use host::{Host, HostConfig, HostCore, HostOwned, HostPoster};
 pub use kithara_play::{
     FxRackSnapshot, FxSlotChange, FxSlotParamSnapshot, FxSlotRefusal, FxSlotSnapshot,
     SessionSampleRate,
 };
 pub use output_device::{
-    OutputDeviceId, OutputDeviceInfo, OutputDeviceSelection, OutputDeviceSnapshot, output_devices,
+    OutputDeviceId, OutputDeviceInfo, OutputDeviceSelection, OutputDeviceSnapshot, RealtimeOutput,
+    output_devices,
 };
 pub use rt::{
     FxRack, MetronomeConfig, MetronomeConfigChange, MetronomeConfigControl, production_fx_rack,
 };
 pub use session::TransportEvent;
+pub use settings::{HostSettings, HostSettingsChange, HostSettingsControl, HostSettingsExec};
 mod consts;
 #[cfg(all(feature = "offline", feature = "mock", not(target_arch = "wasm32")))]
 pub mod mock;
 
 pub use owner::{
-    DeckControl, DeckId, HostCommand, HostCore, HostOwner, HostRegistration, HostSettled, PassClock,
+    DeckControl, DeckId, HostCommand, HostOwner, HostRegistration, HostSettled, PassClock,
 };
 
 #[cfg(doctest)]

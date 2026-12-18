@@ -39,13 +39,14 @@ use crate::{
     HostSettled, MetronomeConfigChange, PassClock,
     api::{SessionBeat, SessionTransportSnapshot, Tempo, TransportRevision},
     consts,
-    host::{HostSettings, HostSettingsChange, HostSettingsExec},
+    rt::install_applied_spans,
     session::{
         context::SessionGraph,
         queue::{HostPart, HostProtocol, settle_receipt, settle_root_receipts},
         state::{SessionState, SessionStream, ensure_ctx},
         tests::graph,
     },
+    settings::{HostSettings, HostSettingsChange, HostSettingsExec},
 };
 
 type Harness = (
@@ -112,16 +113,19 @@ pub(crate) fn proc_extra() -> (
     let (observation_input, observation_output) = triple_buffer(&initial);
     let config = crate::HostConfig::builder(pools()).build().channel_config();
     let (queue, inbox) = scoped_channel(config);
-    let mut store = ProcStore::with_capacity(3);
+    let mut store = ProcStore::with_capacity(4);
     assert!(install_render_context(&mut store, 65).is_ok());
     assert!(
+        install_applied_spans(
+            &mut store,
+            HostSettings::default(),
+            config.values().root.values().capacity.get(),
+        )
+        .is_ok()
+    );
+    assert!(
         store
-            .insert(TransportState::new(
-                inbox,
-                HostSettings::default(),
-                session_grid,
-                config.values().root.values().capacity.get(),
-            ))
+            .insert(TransportState::new(inbox, session_grid))
             .is_ok()
     );
     assert!(
@@ -143,28 +147,6 @@ pub(crate) fn proc_extra() -> (
         observation_output,
         queue,
     )
-}
-
-/// A store whose transport applied each of `changes` on its frame of a block
-/// of `frames` frames.
-pub(crate) fn settings_store(changes: &[(usize, HostSettingsChange)], frames: usize) -> ProcStore {
-    let (mut extra, _observation, mut queue) = proc_extra();
-    for &(frame, change) in changes {
-        queue
-            .send(
-                When::At(SessionFrame::new(i64::try_from(frame).expect("frame"))),
-                Batch {
-                    basis: Vec::new(),
-                    commands: vec![HostPart::Settings(change)],
-                },
-            )
-            .expect("settings command");
-    }
-    queue.publish().expect("publish settings commands");
-    let mut info = proc_info_at(0);
-    info.frames = frames;
-    process_transport(&info, &mut extra.store).expect("apply settings spans");
-    extra.store
 }
 
 fn process_node(processor: &mut SessionTransportProcessor, info: &ProcInfo, extra: &mut ProcExtra) {

@@ -10,8 +10,9 @@ use super::{Intake, Opens};
 pub(crate) use crate::beat::{DetectOutput, DetectRequest};
 use crate::{
     BeatArtifact, BlobError,
-    analyzer::{BeatAnalysisConfig, default_beat_detector},
     beat::{BeatAnalyzer, BeatDetector, BeatPassConfig, GridParams, extend_over},
+    config::BeatAnalysisConfig,
+    model::detector as default_beat_detector,
     progress::BeatResume,
 };
 

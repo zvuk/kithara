@@ -2,158 +2,21 @@ use std::task::{Context, Poll};
 
 use kithara_bufpool::HasPool;
 use kithara_command::{
-    Batch, Outcome, Publication, PublicationState, Receipt, Rejection, RootReservation,
-    ScopedSender, SendError, Seq, When,
+    Batch, PublicationState, Rejection, RootReservation, ScopedSender, SendError, Seq, When,
 };
 use kithara_play::{HostedDeck, PlayError, TempoBounds};
-use kithara_render::bridge::DeckProtocol;
 use kithara_signal::{SessionEpoch, SessionFrame};
 
-use super::{HostCore, HostOwner, HostSettled};
+use super::HostCore;
 use crate::{
-    HostSettingsChange, HostSettingsExec,
+    HostOwner, HostSettingsExec,
     api::Tempo,
     session::{
         decks::{DeckMsg, DeckWake},
         queue::{HostPart, HostProtocol},
-        timeline::Placement,
+        tempo::{Prepared, Request},
     },
 };
-
-pub(super) struct Prepared {
-    pub(super) seq: Seq,
-    pub(super) at: SessionFrame,
-    pub(super) decision: Publication,
-    pub(super) placement: Placement,
-}
-
-pub(crate) struct Request {
-    pub(super) caller: Seq,
-    pub(super) value: Tempo,
-    pub(super) when: When<SessionFrame>,
-    pub(super) epoch: SessionEpoch,
-    pub(super) reserved: Option<RootReservation<HostProtocol>>,
-    pub(super) prepared: Option<Prepared>,
-}
-
-#[derive(Default)]
-pub(crate) struct TempoAdmission {
-    pub(super) answers: Vec<HostSettled>,
-    /// Unaccepted intents in caller order; each is placed independently.
-    pub(super) requests: Vec<Request>,
-    /// A published shared tempo the decks have not been given yet.
-    pub(super) adopted: bool,
-}
-
-impl TempoAdmission {
-    fn answer(&mut self, request: &Request, outcome: Result<SessionFrame, Rejection<PlayError>>) {
-        self.answers.push(HostSettled::Settings {
-            seq: request.caller,
-            change: HostSettingsChange::Tempo(request.value),
-            outcome,
-        });
-    }
-
-    fn insert(&mut self, request: Request) {
-        let index = self
-            .requests
-            .partition_point(|other| other.caller < request.caller);
-        self.requests.insert(index, request);
-    }
-
-    /// Whether any admitted intent still waits for its decision.
-    pub(crate) const fn is_pending(&self) -> bool {
-        !self.requests.is_empty()
-    }
-
-    /// Whether an admitted proposal steps after `at`: a shared step at `at`
-    /// would make its children stale before they apply.
-    fn prepared_after(&self, at: SessionFrame) -> bool {
-        self.requests.iter().any(|request| {
-            request
-                .prepared
-                .as_ref()
-                .is_some_and(|prepared| prepared.at > at)
-        })
-    }
-
-    /// Records a root receipt. An earliest change whose frame the lane
-    /// missed is placed again; an exact frame ends here.
-    pub(crate) fn receipt(&mut self, receipt: &Receipt<HostProtocol>) -> bool {
-        let Some(index) = self.requests.iter().position(|request| {
-            request
-                .prepared
-                .as_ref()
-                .is_some_and(|prepared| prepared.seq == receipt.seq())
-        }) else {
-            return false;
-        };
-        let mut request = self.requests.remove(index);
-        request.prepared = None;
-        tracing::debug!(seq = ?receipt.seq(), outcome = ?receipt.outcome(), "tempo root receipt");
-        let needs_placement = request.when == When::Next
-            && matches!(
-                receipt.outcome(),
-                Outcome::Rejected(
-                    Rejection::Aborted
-                        | Rejection::Late
-                        | Rejection::Refused(
-                            crate::session::transport::TransportProcessError::SessionAxisRestarted
-                        )
-                )
-            );
-        if needs_placement {
-            self.insert(request);
-        } else {
-            self.answer(&request, Err(Rejection::Aborted));
-        }
-        true
-    }
-
-    /// Admits a moved earliest change again in its caller's place.
-    pub(crate) fn replay(&mut self, caller: Seq, value: Tempo, epoch: SessionEpoch) {
-        self.insert(Request {
-            caller,
-            value,
-            when: When::Next,
-            epoch,
-            reserved: None,
-            prepared: None,
-        });
-    }
-
-    pub(crate) fn retire(
-        &mut self,
-        mut request: Request,
-        reason: Rejection<PlayError>,
-        channel: &mut Option<ScopedSender<HostProtocol, DeckProtocol>>,
-    ) {
-        if let Some(reserved) = request.reserved.take()
-            && let Some(channel) = channel
-        {
-            channel.cancel_root(reserved);
-        }
-        if let Some(prepared) = request.prepared.take() {
-            tracing::debug!(seq = ?prepared.seq, ?reason, "prepared tempo retired");
-        }
-        self.answer(&request, Err(reason));
-    }
-
-    /// Whether a queued earliest intent newer than `caller` decides the tempo now.
-    pub(crate) fn supersedes(&self, caller: Seq) -> bool {
-        self.requests
-            .iter()
-            .any(|newer| newer.caller > caller && newer.when == When::Next)
-    }
-
-    fn take(&mut self, caller: Seq) -> Option<Request> {
-        let index = self
-            .requests
-            .iter()
-            .position(|request| request.caller == caller)?;
-        Some(self.requests.remove(index))
-    }
-}
 
 impl<S, D> HostCore<S, D>
 where

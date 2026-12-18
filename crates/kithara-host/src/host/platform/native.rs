@@ -8,7 +8,7 @@ use kithara_play::PlayError;
 use super::PlatformResult;
 use crate::{
     HostCore, HostOwner, HostSettings,
-    host::RealtimeStreamConfig,
+    output_device::RealtimeStreamConfig,
     rt::SessionOutput,
     session::{HostDispatcher, HostProtocol, HostRoot, RootView},
 };
@@ -57,7 +57,7 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
             channel_config,
             output,
             settings,
-            layer,
+            move |state, inbox| layer(HostCore::new(state, inbox)),
         );
         (
             session,

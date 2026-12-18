@@ -5,7 +5,7 @@ use kithara_signal::{AudioChunk, AudioChunkInfo};
 use tracing::debug;
 
 use super::ring::Writer;
-use crate::analyzer::AnalysisToken;
+use crate::artifact::AnalysisToken;
 
 /// The producer side of one analysis pass, named once when the handle is made
 /// so offering costs no lookup. A track with no open pass has no handle.

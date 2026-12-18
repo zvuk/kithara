@@ -19,7 +19,6 @@ use kithara_warp::{
 use crate::{
     api::{SessionTransportSnapshot, Tempo},
     consts,
-    host::{HostSettingsChange, HostSettingsExec},
     session::{
         context::SessionGraph,
         dispatch::{invalidate_audio_route, tick_session},
@@ -28,6 +27,7 @@ use crate::{
         state::OutputPhase,
         tests::graph::{GraphSession, committed_transport, state as test_state},
     },
+    settings::{HostSettingsChange, HostSettingsExec},
 };
 
 /// The process-wide output device, held by whichever stream owns it.

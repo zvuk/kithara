@@ -5,9 +5,9 @@ use kithara_waveform::{AnalyzerError, WaveformResume};
 use rangemap::RangeSet;
 
 #[cfg(feature = "analysis-energy")]
-use crate::{
-    ActiveBounds, EnergyMap, PassError, analyzer::energy::EnergyAnalyzer, progress::EnergyResume,
-};
+use super::energy::EnergyAnalyzer;
+#[cfg(feature = "analysis-energy")]
+use crate::{ActiveBounds, EnergyMap, PassError, progress::EnergyResume};
 use crate::{AnalysisParams, BlobError, Waveform, WaveformAnalyzer};
 
 /// One source-window owner feeds the requested display and power artifacts.

@@ -16,7 +16,6 @@ use crate::{
     MetronomeConfigChange,
     api::Tap,
     consts,
-    host::{HostSettingsChange, HostSettingsExec},
     rt::SessionOutput,
     session::{
         activity::{StreamControl, sync_stream_activity},
@@ -29,6 +28,7 @@ use crate::{
             ring::DeterministicToneNode,
         },
     },
+    settings::{HostSettingsChange, HostSettingsExec},
 };
 
 struct PausableStream {

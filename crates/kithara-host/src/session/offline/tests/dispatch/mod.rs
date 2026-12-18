@@ -36,14 +36,13 @@ use crate::{
     HostCommand, HostOwner, HostSettingsExec,
     api::{SessionDuckingMode, Tap},
     bridge::MixTapWriter,
-    host::HostSettingsChange,
-    rt::MetronomeConfigChange,
+    rt::{MetronomeConfigChange, applied_spans},
     session::{
-        applied_spans,
         dispatch::{OwnerPosts, tick_session},
         protocol::{SessionError, SessionSampleRate},
         state::{DeckNode, OutputPhase, SessionStream, TapSlot, add_graph_node},
     },
+    settings::HostSettingsChange,
 };
 
 mod command_contracts;

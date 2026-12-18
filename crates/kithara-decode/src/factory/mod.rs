@@ -12,7 +12,6 @@ mod inner;
 #[cfg(any(android_backend, apple_backend, feature = "symphonia"))]
 mod mpeg;
 mod origin;
-mod probe;
 #[cfg(any(
     apple_backend,
     android_backend,
@@ -27,11 +26,5 @@ mod software;
 mod transport;
 #[cfg(any(android_backend, all(test, feature = "android", feature = "symphonia")))]
 mod wave;
-#[cfg(feature = "symphonia")]
-pub(crate) use adts::{AdtsFraming, source_start as adts_source_start};
 pub use config::{DecoderConfig, DecoderResamplerConfig};
 pub use inner::{DecoderBackend, DecoderFactory};
-#[cfg(apple_backend)]
-pub(crate) use probe::wav_data_range;
-#[cfg(feature = "symphonia")]
-pub(crate) use probe::{skip_id3_tags, sniff_container_from_source, sniff_wav_format};

@@ -13,7 +13,6 @@ use super::super::build::create_ape;
 use super::super::{
     build::finish,
     mpeg::build_mpeg_decoder,
-    probe::wav_container_end,
     segment::{build_fmp4_segment_decoder, should_use_segment_aware},
 };
 use crate::{
@@ -21,6 +20,7 @@ use crate::{
     apple::{AppleAudioFileDemuxer, AppleCodec, SourceOpenMode},
     demuxer::Demuxer,
     gapless::scoped_probe,
+    probe::wav_container_end,
     traits::BoxedSource,
 };
 
@@ -127,7 +127,7 @@ where
     };
     let control = super::super::origin::ensure_reader_control(&mut config.reader_control);
     let (mut source, hold) = super::super::origin::hold_contract_origin(source, contract, &control);
-    let pcm_layout = super::super::probe::classic_wav_layout(&mut source, container)?;
+    let pcm_layout = crate::probe::classic_wav_layout(&mut source, container)?;
     let probed_gapless = if config.gapless {
         let probed = scoped_probe(&mut *source, codec, &config.pools);
         source.seek(SeekFrom::Start(contract))?;

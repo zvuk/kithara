@@ -6,10 +6,13 @@ use kithara_platform::{maybe_send::MaybeSend, sync::Arc};
 
 use crate::{
     HostCore, HostOwner, HostSettings, PlayError, RealtimeOutput,
-    host::RealtimeStreamConfig,
+    output_device::RealtimeStreamConfig,
     rt::SessionOutput,
-    session::{HostDispatcher, HostProtocol, HostRoot, RootView, web::WebSessionState},
-    wasm::{HostReceiver, HostRoute, HostSender},
+    session::{
+        HostDispatcher, HostProtocol, HostRoot, RootView,
+        web::{HostRoute, WebSessionState},
+    },
+    wasm::{HostReceiver, HostSender},
 };
 
 pub(in crate::host) struct Platform<S, O: HostOwner<S>> {
@@ -57,7 +60,7 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
             channel_config,
             output,
             settings,
-            layer,
+            move |state, inbox| layer(HostCore::new(state, inbox)),
         )?;
         Ok((
             dispatcher,
@@ -148,9 +151,9 @@ mod tests {
             offline::mock,
             protocol::{HostDispatchError, HostDispatcher, HostPostbox, not_taken},
             tests::graph::state_for,
-            web::WebSessionState,
+            web::{HostRoute, WebSessionState},
         },
-        wasm::{HostRoute, HostSender},
+        wasm::HostSender,
     };
 
     type Command = HostCommand<dyn HostedDeck<TestPools>>;

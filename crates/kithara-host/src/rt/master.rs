@@ -11,7 +11,8 @@ use firewheel::{
 use kithara_dsp::param::{DEFAULT_SMOOTH_SECONDS, MIN_SETTLE_RATIO, SmoothedParam, SmootherConfig};
 use kithara_test_utils::kithara;
 
-use crate::{api::SessionDuckingMode, session::applied_spans};
+use super::spans::applied_spans;
+use crate::api::SessionDuckingMode;
 
 mod consts {
     pub(super) const GAIN_CHUNK: usize = 256;

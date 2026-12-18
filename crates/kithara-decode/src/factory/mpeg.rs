@@ -13,13 +13,11 @@ use symphonia_core::{
     io::{MediaSourceStream, ReadBytes},
 };
 
-use super::{
-    build::finish,
-    probe::{skip_id3_tags, wav_data_range},
-};
+use super::build::finish;
 use crate::{
     DecodeError, DecodeResult, Decoder, DecoderConfig,
     gapless::scoped_probe,
+    probe::{skip_id3_tags, wav_data_range},
     symphonia::{SymphoniaDemuxer, adapter::ReadSeekAdapter},
     traits::BoxedSource,
 };

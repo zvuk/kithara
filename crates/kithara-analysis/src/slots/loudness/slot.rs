@@ -5,9 +5,9 @@ use kithara_signal::ChannelLayout;
 use rangemap::RangeSet;
 use sha2::{Digest, Sha256};
 
+use super::meter::LoudnessAnalyzer;
 use crate::{
-    ActiveBounds, BlobError, LoudnessSummary, PassError, TrackAnalysis,
-    analyzer::loudness::LoudnessAnalyzer, progress::LoudnessResume,
+    ActiveBounds, BlobError, LoudnessSummary, PassError, TrackAnalysis, progress::LoudnessResume,
 };
 
 /// The loudness meter of a pass opened with loudness demand.
@@ -56,7 +56,7 @@ impl Slot {
         resume: Option<LoudnessResume>,
         analysis: &TrackAnalysis,
     ) -> Result<(), BlobError> {
-        super::restore(self.0.as_mut(), resume, |meter, resume| {
+        super::super::restore(self.0.as_mut(), resume, |meter, resume| {
             resume.validate_snapshot(analysis)?;
             meter.restore(resume)?;
             if meter.weighted_snapshot()?.as_ref() != analysis.weighted_loudness() {

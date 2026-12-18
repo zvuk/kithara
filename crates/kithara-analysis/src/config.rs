@@ -19,7 +19,7 @@ mod consts {
     pub(super) const DEFAULT_BEAT_TARGET_RATE: u32 = 22_050;
 }
 
-/// Beat-analysis tunables used by [`super::AnalyzerBuilder`], beside the
+/// Beat-analysis tunables used by [`crate::AnalyzerBuilder`], beside the
 /// resampler backend the caller hands over.
 ///
 /// [`BeatAnalysisConfigPatch`] is what a configuration document may say about

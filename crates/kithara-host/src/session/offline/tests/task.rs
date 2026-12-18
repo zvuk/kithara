@@ -75,7 +75,7 @@ impl DeckSession {
                 .max_block_frames(block)
                 .pools(pools())
                 .build(),
-            |owner: HostCore<TestPools>| owner,
+            HostCore::<TestPools>::new,
         )
         .expect("the offline session starts");
         Self {

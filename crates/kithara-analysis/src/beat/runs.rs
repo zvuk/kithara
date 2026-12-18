@@ -9,8 +9,8 @@ use rangemap::RangeSet;
 use super::detector::BeatPassError;
 use crate::{
     BlobError,
-    analyzer::BeatAnalysisConfig,
     blob::Writer,
+    config::BeatAnalysisConfig,
     progress::BeatRunResume,
     slots::{Intake, Opens},
 };

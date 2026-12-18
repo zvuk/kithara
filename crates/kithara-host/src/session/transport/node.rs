@@ -18,13 +18,14 @@ use triple_buffer::{Output, triple_buffer};
 use super::{
     commit::{SessionGridGeneration, TransportObservation},
     process::{
-        TransportFrame, TransportObservationInput, TransportState, applied_spans,
-        process_transport, restart_transport,
+        TransportFrame, TransportObservationInput, TransportState, process_transport,
+        restart_transport,
     },
 };
 use crate::{
-    host::HostSettings,
+    rt::{applied_spans, install_applied_spans},
     session::{context::SessionGraph, queue::HostProtocol},
+    settings::HostSettings,
 };
 
 type InstalledTransport = (
@@ -47,13 +48,9 @@ pub(crate) fn install(
     let root_capacity = config.values().root.values().capacity.get();
     let capacity = root_capacity.saturating_add(1);
     install_render_context(store, capacity)?;
+    install_applied_spans(store, settings, root_capacity)?;
     store
-        .insert(TransportState::new(
-            inbox,
-            settings,
-            session_grid,
-            root_capacity,
-        ))
+        .insert(TransportState::new(inbox, session_grid))
         .map_err(|_| "session transport state store slot already exists")?;
     store
         .insert(TransportObservationInput::new(observation_input))

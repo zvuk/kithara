@@ -20,11 +20,11 @@ use kithara_signal::SessionFrame;
 use kithara_sync::TempoTrajectory;
 use kithara_worker::TaskHandle;
 
-use super::{DeckId, HostCommand, HostOwner, HostRegistration, HostSettled, PassClock};
 #[cfg(feature = "offline")]
 use crate::session::state::SessionStream;
 use crate::{
-    HostSettingsChange, HostSettingsExec,
+    DeckId, HostCommand, HostOwner, HostRegistration, HostSettingsChange, HostSettingsExec,
+    HostSettled, PassClock,
     session::{
         SessionError,
         decks::{Deck, DeckInbox, DeckMsg, DeckWake, Decks},
