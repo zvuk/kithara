@@ -21,6 +21,9 @@ pub struct MixStrip {
 }
 
 impl MixStrip {
+    /// How close to 0 dB a gain sits for the knob's detent to hold it there.
+    const DETENT_DB: f32 = 0.5;
+
     /// Deck 0 -> A, deck 1 -> B, anything further (or a lone deck) -> `Bypass`.
     #[must_use]
     pub const fn new(index: usize, count: usize) -> Self {
@@ -45,10 +48,14 @@ impl MixStrip {
         f64::from((self.gain + GAIN_DB) / (2.0 * GAIN_DB))
     }
 
-    /// The gain a knob at `knob` asks for, in decibels.
+    /// The gain a knob at `knob` asks for, in decibels. A knob inside the
+    /// detent around its middle asks for 0 dB.
     #[must_use]
     pub fn gain_at_knob(knob: f64) -> f32 {
         let db = knob.clamp(0.0, 1.0) * 2.0 * f64::from(GAIN_DB) - f64::from(GAIN_DB);
+        if db.abs() <= f64::from(Self::DETENT_DB) {
+            return 0.0;
+        }
         db.as_()
     }
 }
@@ -207,6 +214,23 @@ mod tests {
             -GAIN_DB,
             "the knob stops at its bottom"
         );
+    }
+
+    #[kithara::test(native)]
+    fn the_gain_knob_detent_holds_zero_decibels_while_a_drag_passes_through() {
+        // One decibel of knob travel, either side of the middle.
+        let tenth = 1.0 / (2.0 * f64::from(GAIN_DB));
+
+        for knob in [0.5, 0.5 + tenth * 0.25, 0.5 - tenth * 0.25] {
+            assert_eq!(MixStrip::gain_at_knob(knob), 0.0, "knob {knob} is detented");
+        }
+        for (knob, db) in [(0.5 + tenth, 1.0), (0.5 - tenth, -1.0)] {
+            let gain = MixStrip::gain_at_knob(knob);
+            assert!(
+                (gain - db).abs() < 1e-6,
+                "knob {knob} moves smoothly to {db}"
+            );
+        }
     }
 
     #[kithara::test(native)]
