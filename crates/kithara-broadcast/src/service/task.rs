@@ -1,4 +1,3 @@
-use arc_swap::ArcSwap;
 use kithara_bufpool::{RingCons, SampleBuffer};
 use kithara_encode::{StreamBackend, StreamEncoder};
 use kithara_pcm_intake::{FormatQueue, is_stereo_channels, pop_stereo_scratch};
@@ -11,7 +10,7 @@ use crate::{
     BroadcastResult,
     config::BroadcastConfig,
     segment::{Segment, Segmenter},
-    server::{self, Origin},
+    server::Origin,
     window::LiveWindow,
 };
 
@@ -44,13 +43,16 @@ where
         control: Arc<Control>,
         scratch: SampleBuffer,
         completed: Sender<()>,
+        origin: Arc<Origin>,
     ) -> BroadcastResult<Self> {
         let window = LiveWindow::new(&config)?;
         let encoder = Self::open_encoder(&config)?;
         let encoder_delay_frames = encoder.encoder_delay_frames();
         let segmenter = Segmenter::new(&config)?;
-        let bit_rate = config.bit_rate;
         let generation_capacity = config.generation_capacity.get();
+        let mut snapshot = window.snapshot();
+        snapshot.encoder_delay_frames = encoder_delay_frames;
+        origin.snapshot.store(Arc::new(snapshot));
         Ok(Self {
             completed: Some(completed),
             config,
@@ -62,14 +64,7 @@ where
             formats: FormatQueue::new(formats),
             frames: 0,
             generation_capacity,
-            origin: Arc::new(Origin {
-                snapshot: ArcSwap::from_pointee({
-                    let mut snapshot = window.snapshot();
-                    snapshot.encoder_delay_frames = encoder_delay_frames;
-                    snapshot
-                }),
-                master: Arc::from(server::master_playlist(bit_rate)),
-            }),
+            origin,
             pcm,
             scratch: Some(scratch),
             segmenter,
@@ -89,6 +84,7 @@ where
 
     fn fail(&mut self, error: &dyn std::fmt::Display) -> TickResult {
         tracing::error!(%error, "the live packager stopped");
+        self.origin.set_last_error(error.to_string());
         self.control.intake.finish();
         self.encoder.take();
         if let Some(segment) = self.segmenter.flush() {
@@ -142,10 +138,6 @@ where
             .bit_rate(config.bit_rate)
             .timescale(config.sample_rate)
             .build()?)
-    }
-
-    pub(super) fn origin(&self) -> Arc<Origin> {
-        Arc::clone(&self.origin)
     }
 
     fn process(&mut self, samples: &[f32]) -> BroadcastResult<()> {
@@ -270,6 +262,10 @@ mod tests {
     };
 
     use super::*;
+    use crate::{
+        server::{self, Origin},
+        window::PlaylistSnapshot,
+    };
 
     fn task() -> (BroadcastTask<TestPools>, HeapProd<FormatChange>) {
         let config = BroadcastConfig::builder(Worker::new(WorkerConfig::new()), pools()).build();
@@ -277,6 +273,10 @@ mod tests {
         let scratch = config.pools.get_with_len::<f32>(16).expect("test scratch");
         let (formats, changes) = HeapRb::new(2).split();
         let (completed, _) = mpsc::channel();
+        let origin = Arc::new(Origin::new(
+            Arc::from(server::master_playlist(config.bit_rate)),
+            PlaylistSnapshot::empty(),
+        ));
         let task = BroadcastTask::new(
             config,
             pcm,
@@ -284,6 +284,7 @@ mod tests {
             Arc::new(Control::default()),
             scratch,
             completed,
+            origin,
         )
         .expect("test broadcast task");
         (task, formats)

@@ -3,18 +3,17 @@ use std::num::NonZeroU32;
 use kithara_bufpool::{HasPool, RingProd, SampleBuffer};
 use kithara_output::LiveOutput;
 use kithara_pcm_intake::{
-    FormatChange, LiveIntakeControl, ReconfigurePolicy, STEREO_CHANNELS, push_stereo_interleaved,
-    stereo_sample_capacities,
+    FormatChange, LiveIntakeControl, ReconfigurePolicy, STEREO_CHANNELS, stereo_sample_capacities,
 };
 use kithara_platform::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_worker::{Dispatcher, DispatcherConfig, TaskConfig, TaskHandle, Wake, Worker};
 use ringbuf::{
     HeapProd, HeapRb,
-    traits::{Observer, Split},
+    traits::{Observer, Producer, Split},
 };
 
 use super::task::RecordingTask;
@@ -32,7 +31,41 @@ pub struct LiveRecordingReport {
 
 type ResultSlot = Arc<Mutex<Option<Result<LiveRecordingReport, LiveRecordingError>>>>;
 
-#[derive(Default)]
+/// One committed, independently playable recording part.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct PartCommitted {
+    /// Part counter value before this commit.
+    pub part: u64,
+    /// Complete stereo frames in the part.
+    pub frames: u64,
+    /// Committed container length in bytes.
+    pub bytes: u64,
+}
+
+/// Callback invoked on the recorder worker after a part commits.
+pub type PartCommittedCallback = Arc<dyn Fn(PartCommitted) + Send + Sync>;
+
+/// Point-in-time live recorder counters and latches.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct LiveRecordingStatus {
+    /// Whether the intake still accepts PCM.
+    pub is_recording: bool,
+    /// Stereo frames accepted on the real-time path.
+    pub frames: u64,
+    /// Sample rate of the active recording.
+    pub sample_rate: u32,
+    /// Parts committed so far.
+    pub parts: u64,
+    /// Bytes committed, including the open part's accepted writes.
+    pub bytes_written: u64,
+    /// Whether pre-gain drove a sample to full scale since the last clear.
+    pub clipped: bool,
+    /// Whether the PCM ring overflowed.
+    pub overflowed: bool,
+}
+
 pub(super) struct Control {
     pub(super) cut_at: AtomicU64,
     pub(super) result: ResultSlot,
@@ -40,6 +73,29 @@ pub(super) struct Control {
     pub(super) overflowed: AtomicBool,
     written_frames: AtomicU64,
     cut_requested: AtomicBool,
+    pre_gain_bits: AtomicU32,
+    clipped: AtomicBool,
+    pub(super) sample_rate: AtomicU32,
+    pub(super) parts: AtomicU64,
+    pub(super) bytes_written: AtomicU64,
+}
+
+impl Control {
+    fn new(sample_rate: u32) -> Self {
+        Self {
+            cut_at: AtomicU64::new(consts::NO_CUT),
+            result: Arc::new(Mutex::new(None)),
+            intake: LiveIntakeControl::new(),
+            overflowed: AtomicBool::new(false),
+            written_frames: AtomicU64::new(0),
+            cut_requested: AtomicBool::new(false),
+            pre_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
+            clipped: AtomicBool::new(false),
+            sample_rate: AtomicU32::new(sample_rate),
+            parts: AtomicU64::new(0),
+            bytes_written: AtomicU64::new(0),
+        }
+    }
 }
 
 /// RT endpoint copied into the Host master-output group.
@@ -105,7 +161,21 @@ impl LiveOutput for RecordingOutput {
             }
         }
 
-        let (pushed, _) = push_stereo_interleaved(&mut self.pcm, frames, left, right);
+        let gain = f32::from_bits(self.control.pre_gain_bits.load(Ordering::Relaxed));
+        let mut block_clipped = false;
+        let pushed =
+            self.pcm
+                .push_iter(left[..frames].iter().zip(&right[..frames]).flat_map(
+                    |(&left, &right)| {
+                        let l = left * gain;
+                        let r = right * gain;
+                        block_clipped |= l.abs() >= 1.0 || r.abs() >= 1.0;
+                        [l, r]
+                    },
+                ));
+        if block_clipped {
+            self.control.clipped.store(true, Ordering::Release);
+        }
         if pushed != samples {
             drop(guard);
             self.overflow();
@@ -159,6 +229,42 @@ impl LiveRecordingHandle {
     pub fn cut(&self) {
         if self.control.intake.is_accepting() {
             self.control.cut_requested.store(true, Ordering::Release);
+        }
+    }
+
+    /// Set the linear gain applied before samples enter the PCM ring.
+    ///
+    /// Non-finite values are ignored. Negative values clamp to zero.
+    pub fn set_pre_gain(&self, linear: f32) {
+        if linear.is_finite() {
+            self.control
+                .pre_gain_bits
+                .store(linear.max(0.0).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Linear pre-gain currently applied on the real-time path.
+    #[must_use]
+    pub fn pre_gain(&self) -> f32 {
+        f32::from_bits(self.control.pre_gain_bits.load(Ordering::Relaxed))
+    }
+
+    /// Clear the latched clip indicator.
+    pub fn clear_clip(&self) {
+        self.control.clipped.store(false, Ordering::Release);
+    }
+
+    /// Snapshot of recorder counters and latches.
+    #[must_use]
+    pub fn status(&self) -> LiveRecordingStatus {
+        LiveRecordingStatus {
+            is_recording: self.control.intake.is_accepting(),
+            frames: self.control.written_frames.load(Ordering::Acquire),
+            sample_rate: self.control.sample_rate.load(Ordering::Acquire),
+            parts: self.control.parts.load(Ordering::Acquire),
+            bytes_written: self.control.bytes_written.load(Ordering::Acquire),
+            clipped: self.control.clipped.load(Ordering::Acquire),
+            overflowed: self.control.overflowed.load(Ordering::Acquire),
         }
     }
 
@@ -224,11 +330,7 @@ impl LiveRecorder {
                 .build(),
         );
         let wake = dispatcher.wake_handle();
-        let control = Arc::new(Control {
-            intake: LiveIntakeControl::new(),
-            cut_at: AtomicU64::new(consts::NO_CUT),
-            ..Control::default()
-        });
+        let control = Arc::new(Control::new(sample_rate.get()));
         let task_control = Arc::clone(&control);
         let task = dispatcher.register(
             TaskConfig::new()

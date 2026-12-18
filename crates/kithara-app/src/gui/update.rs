@@ -1,5 +1,5 @@
 use iced::{
-    Task, window,
+    Task, clipboard, window,
     window::{Direction, Mode},
 };
 use kithara::{
@@ -7,7 +7,7 @@ use kithara::{
     platform::{sync::Arc, time::Duration},
     ui::render::{WindowCommand, WindowEdge},
 };
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::{
     app::Kithara,
@@ -17,7 +17,10 @@ use super::{
     subscription::subscription_config,
     ui,
 };
-use crate::engine::{AppCmd, Command, DeckCmd};
+use crate::{
+    broadcast::BroadcastBindMode,
+    engine::{AppCmd, Command, DeckCmd},
+};
 
 pub(crate) fn update(state: &mut Kithara, message: Message) -> Task<Message> {
     state.settings.reconcile();
@@ -29,6 +32,44 @@ pub(crate) fn update(state: &mut Kithara, message: Message) -> Task<Message> {
         }
         Message::BroadcastToggle => {
             state.send(Command::App(AppCmd::BroadcastToggle));
+            Task::none()
+        }
+        Message::BroadcastToggleLan => {
+            let next = match state.snapshot.broadcast.bind_mode {
+                BroadcastBindMode::Loopback => BroadcastBindMode::Lan,
+                BroadcastBindMode::Lan => BroadcastBindMode::Loopback,
+            };
+            state.send(Command::App(AppCmd::SetBroadcastBindMode(next)));
+            Task::none()
+        }
+        Message::BroadcastCopyUrl => {
+            let url = state.snapshot.broadcast.url.clone();
+            if url.is_empty() {
+                Task::none()
+            } else {
+                info!(%url, "copied broadcast URL");
+                clipboard::write(url)
+            }
+        }
+        Message::RecordingToggle => {
+            let command = if state.snapshot.recording.is_recording {
+                AppCmd::StopRecording
+            } else {
+                AppCmd::StartRecording
+            };
+            state.send(Command::App(command));
+            Task::none()
+        }
+        Message::RecordingCut => {
+            state.send(Command::App(AppCmd::CutRecording));
+            Task::none()
+        }
+        Message::RecordingClearClip => {
+            state.send(Command::App(AppCmd::ClearRecordingClip));
+            Task::none()
+        }
+        Message::RecordingSetGain(gain) => {
+            state.send(Command::App(AppCmd::SetRecordingGain(gain)));
             Task::none()
         }
         Message::Settings(SettingsMsg::Write { key, value }) => {
@@ -225,6 +266,7 @@ fn handle_deck(state: &mut Kithara, id: DeckId, msg: &DeckMsg) {
 
 fn handle_tick(state: &mut Kithara) {
     state.library.tick();
+    state.register_committed_recordings();
     let playing = state.snapshot.decks.iter().any(|deck| deck.playing);
     state.ui.advance(Duration::from_millis(
         subscription_config(playing).tick_interval_ms,

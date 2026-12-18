@@ -7,6 +7,7 @@ use super::{
     deck::{DeckNode, DecksNode, EngineNode},
     library::{LibraryNode, SourcesNode},
     mix::{MixNode, PlayerNode, StripsNode},
+    recording::RecordingNode,
     stage::{DeckTempo, TempoNode, VisNode},
     ui::UiNode,
 };
@@ -17,6 +18,7 @@ use crate::{
 
 pub(in crate::gui) struct ReadRoot<'a> {
     broadcast: BroadcastNode<'a>,
+    recording: RecordingNode<'a>,
     audio: AudioNode<'a>,
     clock: ClockNode<'a>,
     engine: EngineNode,
@@ -71,11 +73,8 @@ impl<'a> ReadRoot<'a> {
             library: LibraryNode::new(&state.library, !Kithara::PICKS_FOLDERS),
             settings: SettingsNode::new(&state.settings, snapshot),
             source: SourcesNode::new(&state.library, &snapshot.track_facts),
-            broadcast: BroadcastNode::new(
-                snapshot.broadcast.is_on_air,
-                &snapshot.broadcast.url,
-                Broadcaster::is_available(),
-            ),
+            broadcast: BroadcastNode::from_phase(&snapshot.broadcast, Broadcaster::is_available()),
+            recording: RecordingNode::new(&snapshot.recording),
             mix: MixNode::new(&snapshot.mix, &cache.crossfade_duration),
             mixer: StripsNode::new(snapshot),
             player: PlayerNode::new(&snapshot.mix, &snapshot.decks),
@@ -95,7 +94,8 @@ impl<'a> ReadRoot<'a> {
 impl<'a, 'b: 'a> Node<'a> for &'a ReadRoot<'b> {
     fn child(&self, segment: &str, _scope: Scope<'_>) -> Option<Box<dyn Node<'a> + 'a>> {
         let node: Box<dyn Node<'a> + 'a> = match segment {
-            "broadcast" => Box::new(self.broadcast),
+            "broadcast" => Box::new(&self.broadcast),
+            "recording" => Box::new(&self.recording),
             "audio" => Box::new(&self.audio),
             "clock" => Box::new(self.clock),
             "library" => Box::new(&self.library),
@@ -225,6 +225,7 @@ mod tests {
                 source: SourcesNode::new(&self.library, &self.facts),
                 engine,
                 broadcast: BroadcastNode::new(false, "", self.broadcast_available),
+                recording: RecordingNode::new(&shown.recording),
                 mix: MixNode::new(&self.mix, "1"),
                 mixer: StripsNode::new(shown),
                 player: PlayerNode::new(&self.mix, &shown.decks),

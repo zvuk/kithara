@@ -24,6 +24,6 @@ pub(crate) use owner::mock::render as render_fixture;
 pub(crate) use run::run;
 pub(crate) use serve::serve;
 pub(crate) use snapshot::DeckSnapshot;
-pub use snapshot::{EngineSnapshot, OfflinePinView};
+pub use snapshot::{BroadcastPhase, EngineSnapshot, OfflinePinView};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use thread::spawn;

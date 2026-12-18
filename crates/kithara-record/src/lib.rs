@@ -14,7 +14,10 @@ pub use core::{MixSidecarWriter, RecordingCore};
 
 pub use config::{LiveRecordingConfig, RecordingConfig};
 pub use error::{LiveRecordingError, RecordingError, RecordingResult};
-pub use live::{LiveRecorder, LiveRecordingHandle, LiveRecordingReport, RecordingOutput};
+pub use live::{
+    LiveRecorder, LiveRecordingHandle, LiveRecordingReport, LiveRecordingStatus, PartCommitted,
+    PartCommittedCallback, RecordingOutput,
+};
 pub use sink::{PartSinkFactory, RecordingSink};
 mod consts;
 

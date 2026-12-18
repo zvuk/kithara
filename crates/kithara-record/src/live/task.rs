@@ -6,7 +6,10 @@ use kithara_platform::sync::{Arc, atomic::Ordering};
 use kithara_worker::{Task, TickResult};
 use ringbuf::{HeapCons, traits::Observer};
 
-use super::{LiveRecordingReport, recorder::Control};
+use super::{
+    LiveRecordingReport,
+    recorder::{Control, PartCommitted, PartCommittedCallback},
+};
 use crate::{
     LiveRecordingConfig, LiveRecordingError, PartSinkFactory, RecordingConfig, RecordingCore,
     consts,
@@ -27,6 +30,8 @@ where
     frames: u64,
     part_frames: u64,
     parts: u64,
+    committed_bytes: u64,
+    on_part_committed: Option<PartCommittedCallback>,
     buffer_frames: usize,
     generation_capacity: usize,
 }
@@ -47,6 +52,7 @@ where
         let rotation_frames = config.rotation_frames;
         let recording = config.recording;
         let factory = config.factory;
+        let on_part_committed = config.on_part_committed;
         Self {
             buffer_frames,
             control,
@@ -60,6 +66,8 @@ where
             frames: 0,
             part_frames: 0,
             parts: 0,
+            committed_bytes: 0,
+            on_part_committed,
             scratch: Some(scratch),
         }
     }
@@ -69,7 +77,11 @@ where
             return Err(LiveRecordingError::ChannelCount(change.spec.channels()));
         }
         self.finish_part()?;
-        self.config.set_sample_rate(change.spec.sample_rate.get());
+        let sample_rate = change.spec.sample_rate.get();
+        self.config.set_sample_rate(sample_rate);
+        self.control
+            .sample_rate
+            .store(sample_rate, Ordering::Release);
         self.formats.clear();
         Ok(())
     }
@@ -99,12 +111,28 @@ where
         let Some(core) = self.core.take() else {
             return Err(LiveRecordingError::FrameCountOverflow);
         };
-        core.finish().map_err(|source| LiveRecordingError::Part {
-            part,
-            source: Box::new(source),
-        })?;
+        let (_output, part_bytes) =
+            core.finish_with_len()
+                .map_err(|source| LiveRecordingError::Part {
+                    part,
+                    source: Box::new(source),
+                })?;
+        let part_index = self.parts;
+        let part_frames = self.part_frames;
         self.parts = part;
         self.part_frames = 0;
+        self.committed_bytes = self.committed_bytes.saturating_add(part_bytes);
+        self.control.parts.store(self.parts, Ordering::Release);
+        self.control
+            .bytes_written
+            .store(self.committed_bytes, Ordering::Release);
+        if let Some(callback) = &self.on_part_committed {
+            callback(PartCommitted {
+                part: part_index,
+                frames: part_frames,
+                bytes: part_bytes,
+            });
+        }
         Ok(())
     }
 
@@ -193,14 +221,19 @@ where
             .parts
             .checked_add(1)
             .ok_or(LiveRecordingError::FrameCountOverflow)?;
-        self.core
+        let core = self
+            .core
             .as_mut()
-            .ok_or(LiveRecordingError::FrameCountOverflow)?
-            .push(samples)
+            .ok_or(LiveRecordingError::FrameCountOverflow)?;
+        core.push(samples)
             .map_err(|source| LiveRecordingError::Part {
                 part,
                 source: Box::new(source),
             })?;
+        self.control.bytes_written.store(
+            self.committed_bytes.saturating_add(core.bytes_written()),
+            Ordering::Release,
+        );
         self.frames = self
             .frames
             .checked_add(frames)

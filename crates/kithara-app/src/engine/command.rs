@@ -76,6 +76,12 @@ pub enum AppCmd {
     SetTempo(Tempo),
     StepTempo(f32),
     BroadcastToggle,
+    SetBroadcastBindMode(crate::broadcast::BroadcastBindMode),
+    StartRecording,
+    StopRecording,
+    CutRecording,
+    SetRecordingGain(f32),
+    ClearRecordingClip,
     PinOffline {
         source: Url,
         variant: Option<String>,

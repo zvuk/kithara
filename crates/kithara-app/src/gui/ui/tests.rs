@@ -2573,6 +2573,12 @@ mod answered {
                 Some(Message::Window(WindowCommand::ToggleFullScreen))
             ),
             "broadcast.toggle" => matches!(answer, Some(Message::BroadcastToggle)),
+            "broadcast.toggle_lan" => matches!(answer, Some(Message::BroadcastToggleLan)),
+            "broadcast.copy_url" => matches!(answer, Some(Message::BroadcastCopyUrl)),
+            "recording.toggle" => matches!(answer, Some(Message::RecordingToggle)),
+            "recording.cut" => matches!(answer, Some(Message::RecordingCut)),
+            "recording.clear_clip" => matches!(answer, Some(Message::RecordingClearClip)),
+            "recording.gain.set" => matches!(answer, Some(Message::RecordingSetGain(_))),
             "audio.refresh" => matches!(
                 answer,
                 Some(Message::AudioOutput(AppCmd::RefreshOutputDevices))
@@ -4369,4 +4375,66 @@ mod stage_visibility {
         rig.frame();
         assert!((rig.ui.snapshot.mix.group_master - 0.35).abs() < f32::EPSILON);
     }
+
+    #[kithara::test(native)]
+    fn recording_and_lan_broadcast_writes_translate_cleanly() {
+        let mut rig = Rig::offline();
+        let state = &mut rig.ui;
+        assert!(matches!(
+            press(state, "recording.toggle"),
+            Some(Message::RecordingToggle)
+        ));
+        assert!(matches!(
+            press(state, "recording.cut"),
+            Some(Message::RecordingCut)
+        ));
+        assert!(matches!(
+            press(state, "recording.clear_clip"),
+            Some(Message::RecordingClearClip)
+        ));
+        assert!(matches!(
+            write(state, "recording.gain.set", WriteValue::Scalar(0.5)),
+            Some(Message::RecordingSetGain(g)) if (g - 0.5).abs() < f32::EPSILON
+        ));
+        assert!(matches!(
+            press(state, "broadcast.toggle_lan"),
+            Some(Message::BroadcastToggleLan)
+        ));
+        assert!(matches!(
+            press(state, "broadcast.copy_url"),
+            Some(Message::BroadcastCopyUrl)
+        ));
+    }
+}
+
+#[kithara::test]
+fn the_app_menu_carries_recording_and_lan_broadcast_controls() {
+    for layout in LAYOUTS {
+        let ui = compile_ui(layout).unwrap();
+        let pressed = pressables(&ui);
+        for pair in [
+            ("bar/menu/record", "recording.toggle"),
+            ("bar/menu/record-cut", "recording.cut"),
+            ("bar/menu/record-clip", "recording.clear_clip"),
+            ("bar/menu/cast-lan", "broadcast.toggle_lan"),
+            ("bar/menu/cast-copy", "broadcast.copy_url"),
+            ("bar/menu/cast", "broadcast.toggle"),
+        ] {
+            assert!(pressed.contains(&pair), "{layout:?}: missing {pair:?}");
+        }
+        let guarded = guarded_by(&ui, "broadcast.hidden");
+        assert!(!guarded.contains(&"bar/menu/record"));
+        assert!(guarded.contains(&"bar/menu/cast-lan") && guarded.contains(&"bar/menu/cast-copy"));
+    }
+}
+
+#[kithara::test]
+fn register_recording_lists_a_committed_wav_once() {
+    let (_, mut library) =
+        test_fixture::mount(None, vec![StartupSource::registered(Vec::new())]).expect("mount");
+    let path = Path::new("/tmp/kithara-take.wav");
+    assert!(library.register_recording(path) && !library.register_recording(path));
+    let at = library.index_of("startup").expect("startup");
+    let rows = library.source(at).expect("page").rows(None);
+    assert_eq!(rows.len(), 1);
 }

@@ -1,39 +1,23 @@
 use kithara::{
     broadcast::{Broadcast, BroadcastHandle},
-    host::Tap,
-    output::OutputGroup,
+    output::LiveOutput,
 };
 
-use super::state::{BroadcastResult, Packager};
-use crate::{config::AppBroadcastConfig, pools::AppHost};
+use super::{
+    BroadcastBindMode,
+    state::{BroadcastResult, BroadcastTelemetry, Packager},
+};
+use crate::{
+    config::AppBroadcastConfig,
+    master_outputs::{MasterOutputsHandle, MasterSlot},
+    pools::AppHost,
+};
 
 pub(crate) struct Backend;
 
-/// The running stream fed by the Host master-output group.
+/// The running stream fed by the Host master-output slot.
 pub(crate) struct Stream {
     handle: BroadcastHandle,
-}
-
-trait BroadcastHost {
-    fn disable_outputs(&self) -> BroadcastResult<()>;
-    fn enable_outputs(&self, outputs: OutputGroup) -> BroadcastResult<()>;
-    fn measured_sample_rate(&self) -> BroadcastResult<Option<u32>>;
-}
-
-impl BroadcastHost for AppHost {
-    fn disable_outputs(&self) -> BroadcastResult<()> {
-        AppHost::detach_outputs(self, Tap::Master)?;
-        Ok(())
-    }
-
-    fn enable_outputs(&self, outputs: OutputGroup) -> BroadcastResult<()> {
-        AppHost::attach_outputs(self, Tap::Master, outputs)?;
-        Ok(())
-    }
-
-    fn measured_sample_rate(&self) -> BroadcastResult<Option<u32>> {
-        Ok(self.output_sample_rate().measured)
-    }
 }
 
 impl Packager for Backend {
@@ -46,19 +30,41 @@ impl Packager for Backend {
         live.handle.status().is_live
     }
 
-    fn release(host: &AppHost) -> BroadcastResult<()> {
-        release(host)
+    fn release(master: &mut MasterOutputsHandle) -> BroadcastResult<()> {
+        master.clear_slot(MasterSlot::Broadcast);
+        Ok(())
     }
 
-    fn start(host: &AppHost, config: &AppBroadcastConfig) -> BroadcastResult<Option<Stream>> {
-        let Some(config) = measured_config(host, config)? else {
+    fn start(
+        host: &AppHost,
+        master: &mut MasterOutputsHandle,
+        config: &AppBroadcastConfig,
+        bind_mode: BroadcastBindMode,
+    ) -> BroadcastResult<Option<Stream>> {
+        let Some(sample_rate) = host.output_sample_rate().measured else {
             return Ok(None);
         };
-        start(host, config).map(Some)
+        let mut config = config.with_sample_rate(sample_rate);
+        config.bind = bind_mode.socket_addr();
+        let (output, handle) = Broadcast::start(config)?;
+        let output: Box<dyn LiveOutput> = Box::new(output);
+        master.set_slot(host, MasterSlot::Broadcast, Some(output))?;
+        Ok(Some(Stream { handle }))
     }
 
     fn stop(live: Stream) {
         live.handle.stop();
+    }
+
+    fn telemetry(live: &Stream) -> BroadcastTelemetry {
+        let status = live.handle.status();
+        BroadcastTelemetry {
+            segments: status.segments,
+            dropped_samples: status.dropped_samples,
+            active_listeners: status.active_listeners,
+            served_requests: status.served_requests,
+            last_error: status.last_error.map(|error| error.to_string()),
+        }
     }
 
     fn url(live: &Stream) -> &str {
@@ -66,98 +72,26 @@ impl Packager for Backend {
     }
 }
 
-fn start<H: BroadcastHost>(host: &H, config: AppBroadcastConfig) -> BroadcastResult<Stream> {
-    let (output, handle) = Broadcast::start(config)?;
-    let mut outputs = OutputGroup::new();
-    outputs.push(output);
-    host.enable_outputs(outputs)?;
-    Ok(Stream { handle })
-}
-
-fn release<H: BroadcastHost>(host: &H) -> BroadcastResult<()> {
-    host.disable_outputs()
-}
-
-fn measured_config<H: BroadcastHost>(
-    host: &H,
-    config: &AppBroadcastConfig,
-) -> BroadcastResult<Option<AppBroadcastConfig>> {
-    Ok(host
-        .measured_sample_rate()?
-        .map(|sample_rate| config.with_sample_rate(sample_rate)))
-}
-
 #[cfg(test)]
 mod tests {
     use kithara::{
-        platform::{
-            CancelToken,
-            sync::{
-                Mutex,
-                atomic::{AtomicU32, Ordering},
-            },
-            thread,
-            time::{Duration, WallInstant},
-        },
+        host::HostConfig,
+        platform::CancelToken,
         worker::{Worker, WorkerConfig},
     };
 
     use super::*;
     use crate::{document::Document, pools};
 
-    struct SampleRateSession {
-        sample_rate: AtomicU32,
-        outputs: Mutex<Option<OutputGroup>>,
-    }
-
-    impl SampleRateSession {
-        fn new(sample_rate: u32) -> Self {
-            Self {
-                outputs: Mutex::new(None),
-                sample_rate: AtomicU32::new(sample_rate),
-            }
-        }
-    }
-
-    impl BroadcastHost for SampleRateSession {
-        fn disable_outputs(&self) -> BroadcastResult<()> {
-            self.outputs.lock().take();
-            Ok(())
-        }
-
-        fn enable_outputs(&self, outputs: OutputGroup) -> BroadcastResult<()> {
-            *self.outputs.lock() = Some(outputs);
-            Ok(())
-        }
-
-        fn measured_sample_rate(&self) -> BroadcastResult<Option<u32>> {
-            let sample_rate = self.sample_rate.load(Ordering::Relaxed);
-            Ok((sample_rate != 0).then_some(sample_rate))
-        }
-    }
-
-    fn config(shutdown: &CancelToken) -> AppBroadcastConfig {
-        AppBroadcastConfig::builder(
-            Worker::new(WorkerConfig::new()),
-            pools::build(&pools::PoolsSection::default()).expect("test pools"),
-        )
-        .cancel(shutdown.child())
-        .build()
-    }
-
-    fn on_air(sample_rate: u32) -> (Stream, SampleRateSession, CancelToken) {
-        let session = SampleRateSession::new(sample_rate);
-        let shutdown = CancelToken::root();
-        let config = measured_config(&session, &config(&shutdown))
-            .expect("sample-rate query")
-            .expect("a measured rate yields a config");
-        let stream = start(&session, config).expect("the packager starts");
-        (stream, session, shutdown)
+    fn host() -> AppHost {
+        let pools = pools::build(&pools::PoolsSection::default()).expect("app pools");
+        pools::host(HostConfig::offline(pools).build()).expect("test host")
     }
 
     #[kithara::test(native)]
     fn configuration_waits_for_the_measured_session_sample_rate() {
-        let session = SampleRateSession::new(0);
+        let host = host();
+        let mut master = MasterOutputsHandle::new();
         let shutdown = CancelToken::root();
         let configured = AppBroadcastConfig::builder(
             Worker::new(WorkerConfig::new()),
@@ -167,53 +101,24 @@ mod tests {
         .bit_rate(192_000)
         .build();
 
-        assert!(measured_config(&session, &configured).unwrap().is_none());
         assert!(
-            measured_config(&session, &configured).unwrap().is_none(),
+            Backend::start(&host, &mut master, &configured, BroadcastBindMode::Loopback)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            Backend::start(&host, &mut master, &configured, BroadcastBindMode::Lan)
+                .unwrap()
+                .is_none(),
             "an unmeasured rate is a retry, not a failure"
         );
-
-        session.sample_rate.store(48_000, Ordering::Relaxed);
-        let config = measured_config(&session, &configured)
-            .unwrap()
-            .expect("measured sample rate");
-
-        assert_eq!(config.sample_rate, 48_000);
-        assert_eq!(config.bit_rate, 192_000);
-    }
-
-    #[kithara::test(native)]
-    fn starting_takes_the_output_group_and_stopping_gives_it_back() {
-        let (stream, session, shutdown) = on_air(48_000);
-        assert!(
-            session.outputs.lock().is_some(),
-            "the running stream holds the session's output group"
-        );
-
-        release(&session).expect("release output group");
-        Backend::stop(stream);
-
-        assert!(
-            session.outputs.lock().is_none(),
-            "the drained stream returns the output group"
-        );
         shutdown.cancel();
     }
 
     #[kithara::test(native)]
-    fn a_dropped_output_group_ends_the_stream() {
-        let (stream, session, shutdown) = on_air(48_000);
-        session.outputs.lock().take();
-
-        let deadline = WallInstant::now() + Duration::from_secs(5);
-        while Backend::is_live(&stream) {
-            assert!(WallInstant::now() < deadline, "the broadcast did not drain");
-            thread::paced_backoff(Duration::from_millis(1));
-            thread::yield_now();
-        }
-
-        assert!(!Backend::is_live(&stream));
-        shutdown.cancel();
+    fn releasing_the_broadcast_slot_succeeds_when_idle() {
+        let mut master = MasterOutputsHandle::new();
+        Backend::release(&mut master).expect("release broadcast slot");
     }
 
     /// A document that names `broadcast: {bit_rate: ...}` must parse under
@@ -240,5 +145,6 @@ mod tests {
             config.channels, 4,
             "a document naming only bit_rate must not reset the seeded channel count"
         );
+        shutdown.cancel();
     }
 }

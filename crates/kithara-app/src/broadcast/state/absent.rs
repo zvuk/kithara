@@ -1,5 +1,5 @@
-use super::{BroadcastResult, Packager, fixture::Stream};
-use crate::pools::AppHost;
+use super::{BroadcastResult, BroadcastTelemetry, Packager, fixture::Stream};
+use crate::{broadcast::BroadcastBindMode, master_outputs::MasterOutputsHandle, pools::AppHost};
 
 pub(super) struct Absent;
 
@@ -13,15 +13,24 @@ impl Packager for Absent {
         true
     }
 
-    fn release(_host: &AppHost) -> BroadcastResult<()> {
+    fn release(_master: &mut MasterOutputsHandle) -> BroadcastResult<()> {
         Ok(())
     }
 
-    fn start(_host: &AppHost, _config: &()) -> BroadcastResult<Option<Stream>> {
+    fn start(
+        _host: &AppHost,
+        _master: &mut MasterOutputsHandle,
+        _config: &(),
+        _bind_mode: BroadcastBindMode,
+    ) -> BroadcastResult<Option<Stream>> {
         Err("no packager in this build".into())
     }
 
     fn stop(_live: Stream) {}
+
+    fn telemetry(_live: &Stream) -> BroadcastTelemetry {
+        BroadcastTelemetry::default()
+    }
 
     fn url(live: &Stream) -> &str {
         &live.0

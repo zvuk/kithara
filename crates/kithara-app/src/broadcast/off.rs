@@ -1,5 +1,8 @@
-use super::state::{BroadcastResult, Packager};
-use crate::{config::AppBroadcastConfig, pools::AppHost};
+use super::{
+    BroadcastBindMode,
+    state::{BroadcastResult, BroadcastTelemetry, Packager},
+};
+use crate::{config::AppBroadcastConfig, master_outputs::MasterOutputsHandle, pools::AppHost};
 
 pub(crate) struct Backend;
 
@@ -17,16 +20,25 @@ impl Packager for Backend {
         match *live {}
     }
 
-    fn release(_host: &AppHost) -> BroadcastResult<()> {
+    fn release(_master: &mut MasterOutputsHandle) -> BroadcastResult<()> {
         Ok(())
     }
 
-    fn start(_host: &AppHost, _config: &AppBroadcastConfig) -> BroadcastResult<Option<Stream>> {
+    fn start(
+        _host: &AppHost,
+        _master: &mut MasterOutputsHandle,
+        _config: &AppBroadcastConfig,
+        _bind_mode: BroadcastBindMode,
+    ) -> BroadcastResult<Option<Stream>> {
         Err("this build carries no broadcaster; rebuild with `--features broadcast`".into())
     }
 
     fn stop(live: Stream) {
         match live {}
+    }
+
+    fn telemetry(live: &Stream) -> BroadcastTelemetry {
+        match *live {}
     }
 
     fn url(live: &Stream) -> &str {

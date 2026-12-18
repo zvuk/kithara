@@ -185,6 +185,10 @@ fn text(endpoint: &str) -> &'static str {
         "deck.playback.tempo" => "+0.0%",
         "deck.stream.quality" => "320 kbps",
         "broadcast.url" => "OFF AIR",
+        "broadcast.segments" | "broadcast.dropped_samples" | "broadcast.active_listeners" => "0",
+        "broadcast.last_error" | "broadcast.qr" | "recording.last_error" => "",
+        "recording.elapsed" => "00:00:00",
+        "recording.bytes" => "0",
         "clock.bpm" => "124.00",
         _ => "Fixture",
     }

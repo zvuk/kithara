@@ -3,11 +3,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use kithara::host::HostConfig;
 
 use super::{
-    BroadcastResult, Packager,
+    BroadcastResult, BroadcastTelemetry, Packager,
     broadcaster::{Broadcaster, Phase},
     fixture::Stream,
 };
-use crate::pools::AppHost;
+use crate::{broadcast::BroadcastBindMode, master_outputs::MasterOutputsHandle, pools::AppHost};
 
 pub(super) struct Ready;
 
@@ -36,16 +36,25 @@ impl Packager for Ready {
         LIVE.load(Ordering::Relaxed)
     }
 
-    fn release(_host: &AppHost) -> BroadcastResult<()> {
+    fn release(_master: &mut MasterOutputsHandle) -> BroadcastResult<()> {
         Ok(())
     }
 
-    fn start(_host: &AppHost, _config: &()) -> BroadcastResult<Option<Stream>> {
+    fn start(
+        _host: &AppHost,
+        _master: &mut MasterOutputsHandle,
+        _config: &(),
+        _bind_mode: BroadcastBindMode,
+    ) -> BroadcastResult<Option<Stream>> {
         LIVE.store(true, Ordering::Relaxed);
         Ok(Some(Self::stream()))
     }
 
     fn stop(_live: Stream) {}
+
+    fn telemetry(_live: &Stream) -> BroadcastTelemetry {
+        BroadcastTelemetry::default()
+    }
 
     fn url(live: &Stream) -> &str {
         &live.0
@@ -57,12 +66,13 @@ fn an_ended_stream_is_noticed_by_the_next_poll() {
     let mut broadcaster = Broadcaster::<Ready>::new(());
     let pools = crate::pools::build(&crate::pools::PoolsSection::default()).expect("app pools");
     let host = crate::pools::host(HostConfig::offline(pools).build()).expect("test host");
-    broadcaster.toggle(&host);
-    broadcaster.poll(&host);
+    let mut master = MasterOutputsHandle::new();
+    broadcaster.toggle(&mut master);
+    broadcaster.poll(&host, &mut master);
     assert!(broadcaster.is_on_air());
 
     Ready::end_stream();
-    broadcaster.poll(&host);
+    broadcaster.poll(&host, &mut master);
 
     assert!(matches!(broadcaster.phase, Phase::Off));
 }

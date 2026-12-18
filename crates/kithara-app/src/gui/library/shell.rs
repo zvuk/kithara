@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 use kithara::ui::{
     error::UiDocError,
@@ -309,6 +309,29 @@ impl Library {
         for source in &mut self.sources {
             source.source.tick();
         }
+    }
+
+    /// Adds a committed recording to the startup listing.
+    pub(in crate::gui) fn register_recording(&mut self, path: &Path) -> bool {
+        let url = path.display().to_string();
+        if url.is_empty() {
+            return false;
+        }
+        let before = self.startup_count();
+        self.write(
+            super::startup::StartupSource::ID,
+            "add",
+            &WriteValue::Text(url),
+        );
+        self.startup_count() > before
+    }
+
+    fn startup_count(&self) -> u32 {
+        self.index_of(super::startup::StartupSource::ID)
+            .and_then(|at| self.sources.get(at))
+            .and_then(|mounted| mounted.source.branch().children.first())
+            .and_then(|child| child.count)
+            .unwrap_or(0)
     }
 
     pub(in crate::gui) fn toggle(&mut self, row: usize) {

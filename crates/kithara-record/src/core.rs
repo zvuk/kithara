@@ -63,6 +63,7 @@ pub struct RecordingCore<S: RecordingSink> {
     expected_frames: Option<u64>,
     sink: Option<S>,
     frames: u64,
+    bytes_written: u64,
     channels: usize,
 }
 
@@ -104,8 +105,15 @@ impl<S: RecordingSink> RecordingCore<S> {
             container: Some(container),
             encoder: Some(encoder),
             frames: 0,
+            bytes_written: 0,
             sink: Some(sink),
         })
+    }
+
+    /// Bytes accepted by the sink for this part.
+    #[must_use]
+    pub(crate) fn bytes_written(&self) -> u64 {
+        self.bytes_written
     }
 
     fn fail<T>(&mut self, error: RecordingError<S::Error>) -> RecordingResult<T, S::Error> {
@@ -124,7 +132,7 @@ impl<S: RecordingSink> RecordingCore<S> {
     /// Returns a terminal frame-count, encode, sink, or commit failure. No
     /// partial part is published.
     pub fn finish(self) -> RecordingResult<S::Output, S::Error> {
-        self.finish_with_timing().map(|(output, _)| output)
+        self.finish_with_len().map(|(output, _)| output)
     }
 
     /// Flush and publish the part, returning the encoder timing used to finish
@@ -133,7 +141,22 @@ impl<S: RecordingSink> RecordingCore<S> {
     /// # Errors
     /// Returns a terminal frame-count, encode, sink, or commit failure. No
     /// partial part is published.
-    pub fn finish_with_timing(mut self) -> RecordingResult<(S::Output, CodecTiming), S::Error> {
+    pub fn finish_with_timing(self) -> RecordingResult<(S::Output, CodecTiming), S::Error> {
+        let (output, timing, _) = self.finish_inner()?;
+        Ok((output, timing))
+    }
+
+    /// Flush, publish, and return the committed container length.
+    ///
+    /// # Errors
+    /// Returns a terminal frame-count, encode, sink, or commit failure. No
+    /// partial part is published.
+    pub(crate) fn finish_with_len(self) -> RecordingResult<(S::Output, u64), S::Error> {
+        let (output, _, final_len) = self.finish_inner()?;
+        Ok((output, final_len))
+    }
+
+    fn finish_inner(mut self) -> RecordingResult<(S::Output, CodecTiming, u64), S::Error> {
         if let Some(expected) = self.expected_frames
             && expected != self.frames
         {
@@ -156,15 +179,17 @@ impl<S: RecordingSink> RecordingCore<S> {
             Err(error) => return self.fail(error.into()),
         };
         self.write_container(finished_container.writes)?;
+        self.bytes_written = finished_container.final_len;
+        let final_len = self.bytes_written;
         let output = match self.sink.as_mut() {
-            Some(sink) => match sink.commit(finished_container.final_len) {
+            Some(sink) => match sink.commit(final_len) {
                 Ok(output) => output,
                 Err(error) => return self.fail(RecordingError::Sink(error)),
             },
             None => return Err(RecordingError::Inactive),
         };
         self.sink.take();
-        Ok((output, finished_encoder.timing))
+        Ok((output, finished_encoder.timing, final_len))
     }
 
     /// Encode and write complete interleaved PCM frames.
@@ -202,6 +227,8 @@ impl<S: RecordingSink> RecordingCore<S> {
             if let Err(error) = result {
                 return self.fail(RecordingError::Sink(error));
             }
+            let len = u64::try_from(write.bytes.len()).unwrap_or(u64::MAX);
+            self.bytes_written = self.bytes_written.max(write.offset.saturating_add(len));
         }
         Ok(())
     }
