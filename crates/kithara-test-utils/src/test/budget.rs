@@ -9,7 +9,7 @@ use kithara_platform::{
     time::{Duration, Instant, TimeoutError},
 };
 
-/// Wall-time allowance for real, Flash, coverage, Android or Miri execution.
+/// Wall-time allowance for real, Flash, coverage, RTSan, Android or Miri execution.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum TestBudget {
@@ -39,11 +39,11 @@ impl TestBudget {
         };
         Duration::from_secs(if cfg!(miri) {
             miri
-        } else if cfg!(any(coverage, target_os = "android")) {
-            // Coverage counters and emulated Android codecs slow CPU work
+        } else if cfg!(any(coverage, rtsan, target_os = "android")) {
+            // Instrumentation and emulated Android codecs slow CPU work
             // even when Flash removes waits.
             // Keep the real tier's allowance, with headroom for Quick tests
-            // that cross one second under LLVM's coverage counters.
+            // that cross one second under instrumentation or emulation.
             if real < 10 { 10 } else { real }
         } else if flash {
             Self::FLASH_FLOOR_SECS
@@ -124,7 +124,7 @@ mod tests {
         let real_expected = if cfg!(miri) { 480 } else { 30 };
         let flash_expected = if cfg!(miri) {
             480
-        } else if cfg!(any(coverage, target_os = "android")) {
+        } else if cfg!(any(coverage, rtsan, target_os = "android")) {
             30
         } else {
             floor
@@ -152,14 +152,14 @@ mod tests {
         ] {
             let real_expected = if cfg!(miri) {
                 miri
-            } else if cfg!(any(coverage, target_os = "android")) {
+            } else if cfg!(any(coverage, rtsan, target_os = "android")) {
                 instrumented
             } else {
                 real
             };
             let flash_expected = if cfg!(miri) {
                 miri
-            } else if cfg!(any(coverage, target_os = "android")) {
+            } else if cfg!(any(coverage, rtsan, target_os = "android")) {
                 instrumented
             } else {
                 floor
