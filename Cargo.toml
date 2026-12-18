@@ -414,7 +414,7 @@ kithara-waveform = { path = "crates/kithara-waveform", version = "0.0.1-alpha5",
 kithara-worker = { path = "crates/kithara-worker", version = "0.0.1-alpha5" }
 
 # misc
-aes = "0.9.3"
+aes = "0.9.4"
 
 # xtask tooling
 anyhow = "1"
@@ -423,7 +423,7 @@ anyhow = "1"
 ape-decoder = "0.3.2"
 
 # The macOS native secret store for keyring-core.
-apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
 
 # fuzzing
 arbitrary = { version = "1", features = ["derive"] }
@@ -444,7 +444,7 @@ axum = "0.8.9"
 base64 = "0.23.1"
 
 # performance monitoring
-bevy_platform = { version = "0.19", default-features = false, features = ["std"] }
+bevy_platform = { version = "0.20", default-features = false, features = ["std"] }
 biquad = "0.6.0"
 
 # delegation
@@ -456,11 +456,11 @@ block2 = "0.6.2"
 
 # storage (range maps + mmap)
 blocking = "1.7.0"
-bon = "3.10"
-brotli = "8.0.4"
+bon = "3.11"
+brotli = "9.1.6"
 bungee-sys = "0.1.1"
 bytemuck = "1.25.2"
-bytes = "1.12.1"
+bytes = "1.12.2"
 cargo_metadata = "0.23"
 cbc = "0.2.1"
 
@@ -479,30 +479,31 @@ criterion = "0.8.2"
 crossbeam-queue = "0.3"
 dashmap = "6.2.1"
 # The Linux secret-service store for keyring-core.
-dbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
+dbus-secret-service-keyring-store = { version = "1.1.0", features = ["crypto-rust"] }
 delegate = "0.13"
 derive-where = "1.7"
 derive_more = { version = "2.1", features = ["debug", "deref", "deref_mut", "display", "error", "from", "into"] }
 dirs-next = "2.0"
 dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }
-ebur128 = "0.1.10"
+ebur128 = "0.1.11"
 fast-interleave = "0.1"
 fdk-aac-sys = "0.5.0"
-fearless_simd = "1.0"
-ffmpeg-next = "8.1.0"
-fieldwork = "0.5.5"
-filetime = "0.2.29"
-firewheel = { version = "0.14.0", default-features = false, features = ["scheduled_events", "std", "tracing"] }
-firewheel-core = { version = "0.14.0", default-features = false, features = ["std", "serde"] }
-flate2 = "1.1.10"
+fearless_simd = "1.3"
+ffmpeg-next = "9.1.0"
+fieldwork = "0.5"
+# 0.2.30 uses `fs_set_times`, which is unstable on the pinned Rust 1.100 / MSRV 1.95 toolchains.
+filetime = "=0.2.29"
+firewheel = { version = "0.15.0", default-features = false, features = ["scheduled_events", "std", "tracing"] }
+firewheel-core = { version = "0.15.0", default-features = false, features = ["std", "serde"] }
+flate2 = "1.1.11"
 foldhash = { version = "0.2", default-features = false }
-fs4 = "1.1.0"
+fs4 = "1.1.1"
 fundu-core = { version = "=0.4.1", default-features = false }
 futures = "0.3.34"
 
 # proc macros
 futures-lite = "2"
-getrandom = "0.4.3"
+getrandom = "0.4.4"
 glob = "0.3"
 gloo-timers = { version = "0.4", features = ["futures"] }
 # The package graph `nextest-filtering` parses a filterset against.
@@ -513,9 +514,9 @@ half = "2.7.1"
 hex = "0.4"
 hls_m3u8 = "0.7.0"
 # 0.23.2 introduced an Android thread-profiler compilation regression.
-hotpath = "=0.23.1"
-http = "1.5.0"
-httpdate = "1.0.3"
+hotpath = "=0.34.0"
+http = "1.6.0"
+httpdate = "1.0.4"
 # Optional: unify lint settings later via workspace.metadata or deny.toml.
 
 # UI frameworks
@@ -532,7 +533,7 @@ inventory = "0.3"
 jni = "0.22"
 js-sys = "0.3"
 # The OS secret store API.
-keyring-core = "1.0.0"
+keyring-core = "1.1.0"
 # Curve geometry and the SVG path grammar (kithara-ui reads authored icons
 # through it). Pinned to the version peniko already resolves so the graph keeps
 # one kurbo.
@@ -540,33 +541,33 @@ kurbo = "0.12"
 # Thread scheduling calls kithara-platform makes on Linux, Android and Apple.
 libc = "0.2"
 libfuzzer-sys = "0.4"
-loom = { version = "0.7.2", features = ["checkpoint"] }
-lru = "0.18"
-lucide-icons = { version = "1.52", default-features = false }
+loom = { version = "0.7.3", features = ["checkpoint"] }
+lru = "0.19"
+lucide-icons = { version = "1.94", default-features = false }
 masonry = "0.4"
 memory-stats = "1.2"
-metabench = "0.3.0"
+metabench = "0.3.3"
 mimalloc = { version = "0.1.52", default-features = false }
-mmap-io = { version = "1.0", default-features = false }
+mmap-io = { version = "1.3", default-features = false }
 mpeg2ts-reader = "0.18.2"
 naga = { version = "27", features = ["wgsl-in", "termcolor"] }
 ndk-context = "0.1.1"
 # The filterset parser of the pinned `cargo-nextest` (`.config/ci-pins.toml`),
 # so a filterset is rejected exactly when the runner would reject it.
 nextest-filtering = "=0.23.0"
-nix = { version = "0.31", features = ["poll", "resource", "signal"] }
+nix = { version = "0.32", features = ["poll", "resource", "signal"] }
 num-complex = { version = "0.4.6", features = ["bytemuck"] }
 num-traits = { version = "0.2", default-features = false }
 obfstr = "0.4.6"
-objc2 = "0.6.4"
+objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSImage"] }
 objc2-foundation = { version = "0.3.2", default-features = false }
 objc2-media-player = { version = "0.3.2", default-features = false, features = ["MPNowPlayingInfoCenter", "MPRemoteCommandCenter", "MPRemoteCommand", "MPRemoteCommandEvent", "MPMediaItem", "block2", "objc2-app-kit", "objc2-core-foundation"] }
 opus = "0.4.0"
-ordered-float = { version = "5.5.0", default-features = false }
-ort = { version = "=2.0.0-rc.14", default-features = false, features = ["std", "load-dynamic", "api-18", "cuda", "tracing"] }
+ordered-float = { version = "5.5.1", default-features = false }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-18", "cuda", "tracing"] }
 parking_lot = { version = "0.13", features = ["send_guard"] }
-parking_lot_core = "0.9"
+parking_lot_core = "0.10"
 parley = { version = "0.6", default-features = false, features = ["std", "system"] }
 pin-project-lite = "0.2"
 plist = "1"
@@ -577,28 +578,28 @@ proc-macro-crate = "3.5"
 proc-macro2 = "1"
 proptest = "1"
 quote = "1"
-rand = "0.10.3"
-rangemap = { version = "1.8.0", features = ["serde1"] }
+rand = "0.10.5"
+rangemap = { version = "1.9.0", features = ["serde1"] }
 rayon = "1.12.0"
-re_mp4 = "0.5.1"
+re_mp4 = "0.6.0"
 realfft = "3.5"
 regex = "1"
 reqwest = { version = "0.13.5", default-features = false }
-rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
-ringbuf = "0.5.2"
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
+ringbuf = "0.6.0"
 rkyv = "0.8.18"
 ron = "0.12"
 roxmltree = "0.21"
 # Beat detection NN inference (kithara-beat).
-rten = { version = "0.27", features = ["fft", "rten_format"] }
-rten-tensor = "0.27"
+rten = { version = "0.28", features = ["fft", "rten_format"] }
+rten-tensor = "0.28"
 # RealtimeSanitizer on stable. `prebuilt-libs` (its default) fetches the
 # runtime during the build, which suits a developer host; CI stages the library
 # into the image and names it through RTSAN_LIB_PATH, which takes priority over
 # the fetch. Turning the default off instead would leave no fetch to override
 # and fall back to building compiler-rt from source with cmake.
 rtsan-standalone = "0.3.0"
-rubato = "5.0"
+rubato = "5.1"
 rustc-stable-hash = "0.1.2"
 rustdoc-types = "0.61.0"
 rustfft = "6.4"
@@ -610,41 +611,41 @@ serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 # maintained continuation of `serde_yaml`, which `serde_yml` itself forked.
 serde_yaml_ng = { package = "yaml_serde", version = "0.10.7" }
 serial_test = "4.0.1"
-sha2 = "0.11.1"
+sha2 = "0.11.3"
 shlex = "2.0.1"
 signal-hook = "0.4"
 # Time-stretch backends: C++ FFI, native-only, behind `stretch-*` features.
 signalsmith-stretch = "0.1.3"
 skrifa = "0.37"
 smallvec = "1"
-socket2 = "0.6.5"
+socket2 = "0.6.7"
 symphonia = { version = "0.6.1", features = ["all", "opt-simd"] }
 symphonia-codec-aac = "0.6.1"
 symphonia-codec-pcm = "0.6.1"
 symphonia-core = "0.6.1"
 symphonia-format-riff = { version = "0.6.1", default-features = false, features = ["wav"] }
 syn = { version = "3", features = ["full"] }
-tar = { version = "0.4.46", default-features = false }
+tar = { version = "0.4.47", default-features = false }
 tempfile = "3.27.0"
-thirtyfour = { version = "0.37.10", default-features = false, features = ["bidi", "cdp", "component", "reqwest", "rustls"] }
+thirtyfour = { version = "0.38.3", default-features = false, features = ["bidi", "cdp", "component", "reqwest", "rustls"] }
 thiserror = "2.0.21"
 thunderdome = { version = "0.6.1", default-features = false }
 time = { version = "0.3.55", default-features = false, features = ["parsing"] }
 tiny_http = "0.12.0"
-tokio = { version = "1.53.3", default-features = false }
+tokio = { version = "1.54.2", default-features = false }
 tokio_with_wasm = { version = "0.9.2", features = ["full"] }
-toml = { version = "1.1", features = ["preserve_order"] }
+toml = { version = "1.2", features = ["preserve_order"] }
 tower-http = { version = "0.7", features = ["cors", "fs", "set-header"] }
 tower-layer = "0.3.3"
 tower-service = "0.3.3"
-tracing = "0.1.44"
+tracing = "0.1.45"
 tracing-android = "0.2.0"
 tracing-log = "0.2"
 tracing-oslog = "0.3.0"
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "registry"] }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "registry"] }
 tracing-wasm = "0.2"
-triple_buffer = "9.0.0"
-unicode-segmentation = "1.13.3"
+triple_buffer = "9.0.1"
+unicode-segmentation = "1.14.0"
 uniffi = { version = "0.31.2", default-features = false }
 uniffi_bindgen = "0.31.2"
 unimock = { version = "0.6", features = ["std"] }
@@ -660,7 +661,7 @@ velato = { version = "0.8", default-features = false }
 vello = { version = "0.6", default-features = false }
 # Dev-only scene inspector; must stay on the vello fork rev patched in .cargo/config.toml.
 vello_encoding = { version = "0.6", default-features = false }
-walrus = "0.26.1"
+walrus = "0.26.5"
 # Exact, because `wasm-bindgen` refuses a Wasm file whose bindgen schema differs from the
 # generator's, and the browser test runner generates with `wasm-bindgen-cli-support`. The UI
 # stack added here (wgpu 27, winit, softbuffer, bevy_platform) accepts `js-sys`/`web-sys`
@@ -676,7 +677,7 @@ wasm_safe_thread = "0.1.1"
 web-sys = { version = "0.3", features = ["AudioData", "AudioDataCopyToOptions", "AudioDecoder", "AudioDecoderConfig", "AudioDecoderInit", "AudioDecoderSupport", "AudioSampleFormat", "Blob", "BroadcastChannel", "console", "DedicatedWorkerGlobalScope", "Document", "Element", "EncodedAudioChunk", "EncodedAudioChunkInit", "EncodedAudioChunkType", "Event", "EventTarget", "File", "FileList", "FileReader", "HtmlElement", "HtmlInputElement", "MessageChannel", "MessageEvent", "MessagePort", "Window"] }
 web-time = "1.1"
 # `hardened` opens only http and https URLs.
-webbrowser = { version = "1.2.4", features = ["hardened"] }
+webbrowser = { version = "1.2.8", features = ["hardened"] }
 # Keep Masonry's WGPU/Naga diagnostic writer aligned with iced's.
 wgpu-vello = { package = "wgpu", version = "26", default-features = false, features = ["naga-ir"] }
 which = "8"
@@ -685,7 +686,7 @@ windows = { version = "0.61", features = ["Media", "Media_Playback", "Storage", 
 # The Windows native secret store for keyring-core.
 windows-native-keyring-store = "1.1.0"
 # The Windows thread scheduling calls kithara-platform makes (MMCSS).
-windows-sys = "0.61"
+windows-sys = "0.101"
 # Dev-only: the gallery example drives the Masonry host in a real window. iced
 # already builds this exact version, so it costs no extra compilation.
 winit = "0.30"
