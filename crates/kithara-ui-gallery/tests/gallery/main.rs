@@ -241,6 +241,7 @@ mod tests {
         |path| path.contains("/meters/"),
         &[
             ("atoms/meters/stereo", "stereo-meter"),
+            ("atoms/meters/recorder", "stereo-meter"),
             ("atoms/meters/vertical-120", "vertical-vu"),
             ("atoms/meters/vertical-64", "vertical-vu"),
         ],
