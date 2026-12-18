@@ -45,7 +45,7 @@ impl<O> RenderClock<O> {
         let res = run();
         let wall = wall.elapsed();
         #[cfg(not(target_arch = "wasm32"))]
-        let cpu = cpu_start.map(|start| start.elapsed());
+        let cpu = cpu_start.and_then(|start| start.try_elapsed().ok());
         #[cfg(target_arch = "wasm32")]
         let cpu = None;
         s.send_replace(Some(RenderStamp {
@@ -128,26 +128,30 @@ where
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use kithara_test_utils::test::wall_sleep;
+    use std::sync::mpsc;
 
     use super::*;
 
     #[kithara_test_utils::kithara::test(native, flash(true))]
     fn callback_duration_advances_on_wall_clock_under_flash() {
         let (tx, rx) = watch::channel(None);
+        let (_sleep_tx, sleep_rx) = mpsc::channel::<()>();
         let t0 = Instant::now();
-        RenderClock::<()>::measure(&tx, 64, || wall_sleep(Duration::from_millis(5)));
+        RenderClock::<()>::measure(&tx, 64, || {
+            let _ = sleep_rx.recv_timeout(Duration::from_millis(10));
+        });
         let stamp = (*rx.borrow()).expect("recorded");
         assert!(
-            stamp.position == 64 && stamp.wall >= Duration::from_millis(4) && stamp.started >= t0
+            stamp.position == 64 && stamp.wall >= Duration::from_millis(5) && stamp.started >= t0
         );
-        if let Some(cpu) = stamp.cpu {
-            assert!(
-                cpu < stamp.wall,
-                "thread CPU time {cpu:?} must exclude off-CPU sleep {wall:?}",
-                wall = stamp.wall
-            );
-        }
+        let cpu = stamp
+            .cpu
+            .expect("native thread CPU clock must be available");
+        assert!(
+            cpu < stamp.wall,
+            "thread CPU time {cpu:?} must exclude off-CPU block {wall:?}",
+            wall = stamp.wall
+        );
         #[cfg(feature = "flash")]
         assert_eq!(stamp.started, t0);
     }
