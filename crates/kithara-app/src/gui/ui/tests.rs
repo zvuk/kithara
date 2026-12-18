@@ -2602,12 +2602,12 @@ mod answered {
                 let Some(Message::Deck(target, msg)) = answer else {
                     return false;
                 };
-                Some(target) == deck_id && deck_answer(key, msg)
+                Some(target) == deck_id && deck_answer(key, &msg)
             }
         }
     }
 
-    fn deck_answer(key: &str, msg: DeckMsg) -> bool {
+    fn deck_answer(key: &str, msg: &DeckMsg) -> bool {
         match Scope::split(key).0 {
             "deck.transport.toggle_play" => matches!(msg, DeckMsg::TogglePlayPause),
             "deck.transport.toggle_sync" => matches!(msg, DeckMsg::ToggleSync),
