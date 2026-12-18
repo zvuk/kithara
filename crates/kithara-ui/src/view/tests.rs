@@ -529,6 +529,43 @@ fn a_new_slot_bound_to_the_wrong_kind_fails_to_compile_naming_the_control() {
     }
 }
 
+#[kithara::test]
+fn a_write_declared_on_a_control_that_makes_no_gesture_fails_to_compile_naming_it() {
+    for (control, id) in [
+        (r#"Text(id: "target", label: Some("TEMPO"), "#, "target"),
+        (r#"Meter(id: "target", "#, "target"),
+        (r#"Readout(id: "target", label: Some("BPM"), "#, "target"),
+        (r#"StatusDot(id: "target", label: "LIVE", "#, "target"),
+        (r#"Cell(id: "target", label: Some("A1"), "#, "target"),
+        (r#"Divider(id: "target", "#, "target"),
+        (r#"Spacer(id: "target", "#, "target"),
+        (r#"Glyph(id: "target", icon: Playlist, "#, "target"),
+        (r#"Brand(id: "target", "#, "target"),
+        (
+            r#"Sprite(id: "target", sheet: "spinner", seconds: 1.6, "#,
+            "target",
+        ),
+        (
+            r#"Lottie(id: "target", artwork: "pulse", seconds: 1.6, "#,
+            "target",
+        ),
+        (r#"Bpm(id: "target", "#, "target"),
+        (r#"Time(id: "target", "#, "target"),
+        (r#"Scalar(id: "target", "#, "target"),
+        (r#"DeckSummary(id: "target", "#, "target"),
+    ] {
+        let source =
+            format!(r#"{control}write: Command(id: "fixture.fire", with: {{ "deck": "$deck" }}))"#);
+        let Err(error) = compiled(&source) else {
+            panic!("{id} makes no gesture, so a write on it must be refused")
+        };
+        assert!(
+            matches!(&error, UiDocError::BindingDirection { path, .. } if path.ends_with(id)),
+            "the refusal must name {id}, got {error}"
+        );
+    }
+}
+
 fn body_hidden(ui: &CompiledUi, view: &ViewState) -> bool {
     let crate::compile::CompiledNode::Module { root, .. } = &ui.root else {
         panic!("the slots are one module");

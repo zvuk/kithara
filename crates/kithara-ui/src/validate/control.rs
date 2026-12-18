@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    binding::{BindingSide, check_binding, validate_read_endpoint},
+    binding::{BindingSide, check_binding, gestureless_write, validate_read_endpoint},
     slots::{column_writes, primary, read_slots, write_slots},
 };
 use crate::{
@@ -42,14 +42,7 @@ pub(crate) fn check_controls(
     if let Some(binding) = site.write
         && primary(site.control).is_none()
     {
-        check_binding(
-            binding,
-            BindingSide::Write,
-            None,
-            site.path,
-            origin,
-            endpoints,
-        )?;
+        return Err(gestureless_write(binding, site.path, origin));
     }
     for slot in write_slots(site) {
         check_binding(
