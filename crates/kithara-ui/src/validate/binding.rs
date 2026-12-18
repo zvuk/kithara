@@ -268,7 +268,7 @@ pub(super) fn gestureless_write(
 
 fn view_id(binding: &BindingRef) -> &str {
     match binding {
-        BindingRef::View { id, .. } => &id.0,
+        BindingRef::View { id, .. } | BindingRef::Page { id, .. } => &id.0,
         _ => "",
     }
 }

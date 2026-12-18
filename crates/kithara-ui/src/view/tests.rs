@@ -14,6 +14,7 @@ use crate::{
 };
 
 const DOCUMENT: &str = "slots.klayout.ron";
+const GESTURELESS_WRITE: &str = "control makes no gesture, so a write on it is never delivered";
 
 struct Interval;
 
@@ -562,6 +563,35 @@ fn a_write_declared_on_a_control_that_makes_no_gesture_fails_to_compile_naming_i
         assert!(
             matches!(&error, UiDocError::BindingDirection { path, .. } if path.ends_with(id)),
             "the refusal must name {id}, got {error}"
+        );
+        assert!(
+            error.to_string().contains(GESTURELESS_WRITE),
+            "{id} must be refused as gestureless, got {error}"
+        );
+    }
+}
+
+#[kithara::test]
+fn a_view_or_page_write_on_a_control_that_makes_no_gesture_names_its_state() {
+    for (binding, state) in [
+        (r#"View(id: "group")"#, "group"),
+        (r#"Page(id: "pages")"#, "pages"),
+    ] {
+        let source = format!(r#"Spacer(id: "target", write: {binding})"#);
+        let Err(error) = compiled(&source) else {
+            panic!("a spacer makes no gesture, so a {state} write on it must be refused")
+        };
+        assert!(
+            matches!(
+                &error,
+                UiDocError::BindingDirection { id, path, .. }
+                    if id == state && path.ends_with("target")
+            ),
+            "the refusal must name {state}, got {error}"
+        );
+        assert!(
+            error.to_string().contains(GESTURELESS_WRITE),
+            "{state} must be refused as gestureless, got {error}"
         );
     }
 }
