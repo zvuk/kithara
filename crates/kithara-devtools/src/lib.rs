@@ -3,7 +3,8 @@
 #[cfg(feature = "lint")]
 pub use kithara_devtools_arch as arch;
 pub use kithara_devtools_context::{
-    Ctx, cargo, junit, lease, lock, manifest, publication, sccache, scope, stages, util, verdict,
+    Ctx, cargo, io, junit, lease, lock, manifest, publication, sccache, scope, stages, util,
+    verdict,
 };
 #[cfg(feature = "lint")]
 pub use kithara_devtools_idioms as idioms;

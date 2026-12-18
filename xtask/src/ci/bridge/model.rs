@@ -1,9 +1,10 @@
 use std::path::Path;
 
 use anyhow::Result;
+use kithara_devtools::common::git::is_valid_git_sha;
 use serde::{Deserialize, Serialize};
 
-use crate::ci::run::PipelineKind;
+use crate::ci::{config::is_simple_token, run::PipelineKind};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Direction {
@@ -160,14 +161,11 @@ pub(super) struct Branches<'a> {
 }
 
 pub(super) fn validate_sha(value: &str) -> bool {
-    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    is_valid_git_sha(value)
 }
 
 pub(super) fn simple_branch(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    is_simple_token(value)
 }
 
 pub(super) fn simple_repository(value: &str) -> bool {
@@ -175,15 +173,8 @@ pub(super) fn simple_repository(value: &str) -> bool {
     matches!(
         (parts.next(), parts.next(), parts.next()),
         (Some(owner), Some(name), None)
-            if simple_repository_part(owner) && simple_repository_part(name)
+            if is_simple_token(owner) && is_simple_token(name)
     )
-}
-
-fn simple_repository_part(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
 pub(super) fn regular_file(path: &Path) -> bool {

@@ -27,7 +27,7 @@ impl Drawn {
         changed |= std::mem::replace(&mut self.cached, cached) != cached;
         changed |= std::mem::replace(&mut self.zoom, zoom) != zoom;
         if let Some(overlay) = &mut self.overlay {
-            let next = OverlayData::read(reads, scope, overlay.bpm.clone(), overlay.badge.clone());
+            let next = OverlayData::read(reads, scope, overlay.bpm.clone());
             changed |= std::mem::replace(overlay, next) != *overlay;
         }
         changed
@@ -224,19 +224,19 @@ mod tests {
     #[kithara::test]
     fn artwork_arrival_and_removal_update_both_wave_paths() {
         let mut reads = ArtReads(None);
-        let mut retained = Drawn::read(WaveStyle::Hero, 1.0, Some("A"), None, &reads, "@deck=a");
+        let mut retained = Drawn::read(WaveStyle::Hero, 1.0, None, &reads, "@deck=a");
         assert!(!retained.refresh(&reads, "@deck=a", None));
         for next in [Some(art("cover", 4, 2)), None] {
             reads.0 = next;
             assert!(retained.refresh(&reads, "@deck=a", None));
-            let immediate = Drawn::read(WaveStyle::Hero, 1.0, Some("A"), None, &reads, "@deck=a");
+            let immediate = Drawn::read(WaveStyle::Hero, 1.0, None, &reads, "@deck=a");
             assert!(retained == immediate);
             assert_eq!(
                 retained.overlay.as_ref().expect("hero overlay").art,
                 reads.0
             );
             assert!(!retained.refresh(&reads, "@deck=a", None));
-            let other = Drawn::read(WaveStyle::Hero, 1.0, Some("B"), None, &reads, "@deck=b");
+            let other = Drawn::read(WaveStyle::Hero, 1.0, None, &reads, "@deck=b");
             assert!(
                 other
                     .overlay

@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use num_traits::ToPrimitive;
 
 use super::{ColumnLayout, minimum_table_width};
@@ -112,20 +114,31 @@ pub(crate) fn table_vertical_scrollbar_rect(
             - skin.scrollbar_width,
         y: body.y,
     };
-    intersect(rail, body)
+    rail.intersect(body)
 }
 
 pub(super) fn intersect(left: Rect, right: Rect) -> Option<Rect> {
-    let x = left.x.max(right.x);
-    let y = left.y.max(right.y);
-    let right_edge = (left.x + left.w).min(right.x + right.w);
-    let bottom = (left.y + left.h).min(right.y + right.h);
-    (right_edge > x && bottom > y).then_some(Rect {
-        h: bottom - y,
-        w: right_edge - x,
-        x,
-        y,
-    })
+    left.intersect(right)
+}
+
+pub(crate) fn visible_rows(
+    row_count: usize,
+    pitch: f32,
+    viewport: f32,
+    offset: f32,
+) -> Range<usize> {
+    if pitch <= 0.0 || viewport <= 0.0 {
+        return 0..0;
+    }
+    let start = (offset.max(0.0) / pitch)
+        .floor()
+        .to_usize()
+        .map_or(row_count, |index| index.min(row_count));
+    let end = ((offset.max(0.0) + viewport) / pitch)
+        .ceil()
+        .to_usize()
+        .map_or(row_count, |index| index.min(row_count));
+    start..end.max(start)
 }
 
 #[cfg(test)]

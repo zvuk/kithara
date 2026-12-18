@@ -313,7 +313,6 @@ mod tests {
             overlay: Some(Overlay {
                 art: None,
                 artist: "Artist",
-                badge: "A",
                 bpm: "120.00",
                 key: "Am",
                 palette: overlay_palette,
@@ -699,9 +698,6 @@ mod tests {
             bpm: color(0.21),
             key: color(0.22),
             remain: color(0.23),
-            badge_background: color(0.24),
-            badge_border: color(0.25),
-            badge_text: color(0.26),
         }
     }
 

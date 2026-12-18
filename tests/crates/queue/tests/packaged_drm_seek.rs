@@ -6,64 +6,31 @@ use kithara::{
     assets::{AssetStore, FlushHub, FlushPolicy, StorageBackend},
     decode::DecoderBackend,
     download::{Downloader, DownloaderConfig},
-    events::{EventReceiver, TrackId},
     host::HostConfig,
     net::NetOptions,
     platform::{
         CancelToken,
-        time::{Duration, Instant, WallInstant, timeout},
+        time::{Duration, Instant, WallInstant},
     },
     play::{PlayWorker, PlayWorkerConfig, policy::DomainKeyPolicy},
-    queue::{Queue, QueueConfig, QueueControl, QueueEvent, TrackStatus, Transition},
+    queue::{Queue, QueueConfig, QueueControl, Transition},
 };
 use kithara_app::{
     config::{AppConfig, AppDrm},
-    pools::{AppPools, PoolsSection, build as app_pools},
+    pools::{PoolsSection, build as app_pools},
 };
 use kithara_integration_tests::{
     TestServerHelper,
-    event::TestEvent,
     fixture_protocol::DelayRule,
     kithara, mixed_codec_ladder_encrypted,
     offline::{OfflineQueue, QueueTicker, RENDER_PACE, app_track_source},
-    waits::{wait_for_position_at_least, wait_for_position_event, wait_for_position_near_event},
+    waits::{
+        wait_for_loaded_event, wait_for_position_at_least, wait_for_position_event,
+        wait_for_position_near_event,
+    },
 };
 use kithara_test_utils::{TestTempDir, Xorshift64, temp_dir};
 use url::Url;
-
-async fn wait_for_status(
-    rx: &mut EventReceiver<TestEvent>,
-    queue: &QueueControl<AppPools>,
-    id: TrackId,
-    target: TrackStatus,
-    deadline: Duration,
-) -> Result<(), String> {
-    if let Some(entry) = queue.track(id)
-        && entry.status == target
-    {
-        return Ok(());
-    }
-    let start = Instant::now();
-    while start.elapsed() < deadline {
-        match timeout(Duration::from_millis(500), rx.recv())
-            .await
-            .map(|r| r.map(|env| env.event))
-        {
-            Ok(Ok(TestEvent::Queue(QueueEvent::TrackStatusChanged { id: tid, status })))
-                if tid == id =>
-            {
-                if status == target {
-                    return Ok(());
-                }
-                if let TrackStatus::Failed(err) = status {
-                    return Err(format!("track failed: {err}"));
-                }
-            }
-            _ => {}
-        }
-    }
-    Err(format!("timeout waiting for {target:?}"))
-}
 
 /// Local mirror of the `track_plays_end_to_end` e2e seek scenario: load →
 /// play past 0.5s → three seed-42 seeks, each of which must land near the
@@ -185,12 +152,12 @@ async fn run_seek_scenario(
         .run(move |q| q.append(source))
         .await
         .expect("append packaged DRM track");
-    wait_for_status(
+    wait_for_loaded_event(
         &mut rx,
         &queue,
         id,
-        TrackStatus::Loaded,
         Duration::from_secs(30),
+        Duration::from_millis(500),
     )
     .await
     .unwrap_or_else(|e| panic!("load fail: {e}"));

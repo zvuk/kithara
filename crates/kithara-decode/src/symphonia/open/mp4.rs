@@ -12,6 +12,7 @@ use symphonia::core::io::MediaSource;
 use crate::{
     demuxer::{DemuxOutcome, Demuxer},
     symphonia::SymphoniaDemuxer,
+    test_pools::pools,
 };
 
 struct Source {
@@ -97,6 +98,7 @@ fn reader_for(
             hint: Some(signal.ext().to_owned()),
             control,
         },
+        &pools(),
     )
     .expect("signal production bootstrap")
     .0

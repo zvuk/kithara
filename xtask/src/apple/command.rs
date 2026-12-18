@@ -15,7 +15,7 @@ use super::demo;
 use crate::{
     apple_docgen,
     ci::process::Process,
-    config::{AppleConfig, KitharaExt, ReleaseConfig},
+    config::{AppleConfig, KitharaExt, ReleaseConfig, require_ext_str},
     consts,
 };
 
@@ -1735,13 +1735,13 @@ fn run_app(
 ) -> Result<()> {
     let scheme = match scheme {
         Some(scheme) => scheme.to_owned(),
-        None => require_apple_str(&apple.default_scheme, "default_scheme")?.to_owned(),
+        None => require_ext_str("apple", &apple.default_scheme, "default_scheme")?.to_owned(),
     };
     let simulator = match simulator {
         Some(simulator) => simulator.to_owned(),
-        None => require_apple_str(&apple.default_simulator, "default_simulator")?.to_owned(),
+        None => require_ext_str("apple", &apple.default_simulator, "default_simulator")?.to_owned(),
     };
-    let bundle_id = require_apple_str(&apple.demo_bundle_id, "demo_bundle_id")?;
+    let bundle_id = require_ext_str("apple", &apple.demo_bundle_id, "demo_bundle_id")?;
 
     let metadata = MetadataCommand::new()
         .exec()
@@ -1779,9 +1779,9 @@ fn run_app(
         &scheme,
         configuration,
         &destination,
-        derived_data.path(),
+        &derived_data,
         tools,
-    )?
+    )
     .status()
     .with_context(|| format!("failed to run {program}"))?;
     if !status.success() {
@@ -1901,30 +1901,16 @@ fn app_xcodebuild(
     scheme: &str,
     configuration: &str,
     destination: &str,
-    derived_data: &FsPath,
+    derived_data: &demo::PreparedDerivedData,
     tools: &ToolsConfig,
-) -> Result<Command> {
+) -> Command {
     let xcodeproj = demo_dir.join("KitharaDemo.xcodeproj");
-    let program = tools.program("xcodebuild");
-    let mut build = Command::new(program);
+    let mut build = Command::new(tools.program("xcodebuild"));
+    derived_data.apply_xcodebuild_args(&mut build, &xcodeproj, scheme, destination);
     build
-        .args([
-            "-project",
-            xcodeproj.to_str().context("xcodeproj path is not UTF-8")?,
-            "-scheme",
-            scheme,
-            "-configuration",
-            configuration,
-            "-destination",
-            destination,
-            "-derivedDataPath",
-            derived_data
-                .to_str()
-                .context("DerivedData path is not UTF-8")?,
-            "build",
-        ])
+        .args(["-configuration", configuration, "build"])
         .current_dir(demo_dir);
-    Ok(build)
+    build
 }
 
 fn locate_built_app(derived_data: &FsPath, scheme: &str, configuration: &str) -> Result<PathBuf> {
@@ -1976,14 +1962,6 @@ fn parse_launch_pid(stdout: &str) -> Option<u32> {
     stdout
         .lines()
         .find_map(|line| line.split(':').nth(1)?.trim().parse::<u32>().ok())
-}
-
-fn require_apple_str<'a>(value: &'a str, key: &str) -> Result<&'a str> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        bail!("ext.apple.{key} is not set; fill in the [ext.apple] section of .config/xtask.toml");
-    }
-    Ok(trimmed)
 }
 
 fn require_apple_needles<'a>(needles: &'a [String], key: &str) -> Result<&'a [String]> {
@@ -2560,10 +2538,9 @@ public typealias SeekCallback = KitharaFFI.SeekCallback
             "KitharaDemo_iOS",
             "Debug",
             "platform=iOS Simulator,id=owned",
-            derived_data.path(),
+            &derived_data,
             &ToolsConfig::default(),
-        )
-        .unwrap();
+        );
         let args: Vec<_> = build
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())

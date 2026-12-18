@@ -3,8 +3,10 @@
 
 use kithara::{
     abr::AbrMode,
+    assets::AssetStore,
     audio::AudioEvent,
     decode::DecoderBackend,
+    download::Downloader,
     events::{EventBus, EventReceiver, TrackId},
     platform::{
         time::{self, Duration, timeout},
@@ -32,6 +34,26 @@ enum LocalSource {
     Mp3,
     HlsAac,
     HlsAacAes128,
+}
+
+fn local_source(
+    url: &Url,
+    downloader: Downloader,
+    store: AssetStore<TestPools>,
+    backend: DecoderBackend,
+    abr: AbrMode,
+) -> TrackSource<TestPools> {
+    let cfg = ResourceConfig::for_src(ResourceSrc::parse(url.as_str()).expect("valid fixture URL"))
+        .downloader(downloader)
+        .store(store)
+        .decoder(
+            kithara::audio::AudioDecoderConfig::builder()
+                .backend(backend)
+                .build(),
+        )
+        .initial_abr_mode(abr)
+        .build();
+    TrackSource::Config(Box::new(cfg))
 }
 
 async fn build_fixture_url(kind: LocalSource, helper: &TestServerHelper) -> Url {
@@ -236,17 +258,7 @@ async fn local_track_plays_end_to_end(
         .open()
         .await;
 
-    let cfg = ResourceConfig::for_src(ResourceSrc::parse(url.as_str()).expect("valid fixture URL"))
-        .downloader(downloader.clone())
-        .store(store)
-        .decoder(
-            kithara::audio::AudioDecoderConfig::builder()
-                .backend(backend)
-                .build(),
-        )
-        .initial_abr_mode(abr)
-        .build();
-    let source = TrackSource::Config(Box::new(cfg));
+    let source = local_source(&url, downloader.clone(), store, backend, abr);
 
     // Subscribe before the actions that drive loading / playback so no
     // status or progress event can slip in before the first `recv`. The
@@ -523,20 +535,16 @@ async fn local_queue_playlist_behavior(
     let mut ids: Vec<TrackId> = Vec::with_capacity(urls.len());
     for u in &urls {
         hang_tick!(format!("local playlist appends track {}", ids.len()));
-        let cfg =
-            ResourceConfig::for_src(ResourceSrc::parse(u.as_str()).expect("valid fixture URL"))
-                .downloader(downloader.clone())
-                .store(store.clone())
-                .decoder(
-                    kithara::audio::AudioDecoderConfig::builder()
-                        .backend(backend)
-                        .build(),
-                )
-                .initial_abr_mode(AbrMode::Auto(None))
-                .build();
+        let source = local_source(
+            u,
+            downloader.clone(),
+            store.clone(),
+            backend,
+            AbrMode::Auto(None),
+        );
         ids.push(
             queue
-                .run(move |q| q.append(TrackSource::Config(Box::new(cfg))))
+                .run(move |q| q.append(source))
                 .await
                 .expect("append crossfade fixture track"),
         );

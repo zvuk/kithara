@@ -1,43 +1,25 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::violation::Violation;
-
-use super::{Check, Context, derivable_support::macro_vocabulary};
+use super::{derivable_support, runner::define_derivable_check};
 
 pub(crate) struct DerivableVariants;
 
-impl Check<crate::config::IdiomsConfig> for DerivableVariants {
-    fn id(&self) -> &'static str {
-        "derivable_variants"
-    }
+define_derivable_check!(
+    DerivableVariants,
+    derivable_variants,
+    check_source,
+    |name| format!("enum/list macro {name}: use #[derive(kithara_derive::Variants)]")
+);
 
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_variants;
-        if !config.enabled {
-            return Ok(Vec::new());
-        }
-        ctx.scan.check_rust_files(ctx.scope, |path, relative, out| {
-            let source = ctx.scan.read_source(path)?;
-            let relative = relative.to_string_lossy();
-            for (name, line) in check_source(&source) {
-                let key = format!("{relative}:{line}:0");
-                let message =
-                    format!("enum/list macro {name}: use #[derive(kithara_derive::Variants)]");
-                out.push(config.severity.violation(self.id(), key, message));
-            }
-            Ok(())
-        })
-    }
-}
-
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    macro_vocabulary(source, |tokens| {
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
+    derivable_support::collect_named_macros(file, |tokens| {
         tokens.contains("enum") && tokens.contains("const ALL")
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_one_list_for_an_enum_and_all() {

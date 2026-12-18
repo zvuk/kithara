@@ -96,6 +96,21 @@ fn documents() -> MemResolver {
     resolver
 }
 
+fn centre_pixel(rgba: &[u8], width: u32) -> Option<&[u8]> {
+    let centre = ((width / 2) * width + width / 2) * 4;
+    rgba.get(centre as usize..centre as usize + 4)
+}
+
+fn covered_kinds(declaration: ExternalImageDeclaration) -> CustomKinds {
+    CustomKinds::default().with(
+        "fixture-covered",
+        move || Covered {
+            declaration: declaration.clone(),
+        },
+        |()| UiEvent::Window(WindowCommand::Minimize),
+    )
+}
+
 /// The capture host binds a cleared stand-in for a declared device picture,
 /// so the frame rasterises, and rasterises again, with the red beneath the
 /// picture showing through it.
@@ -104,13 +119,7 @@ fn capture_host_draws_a_declared_device_picture_it_cannot_bind_as_cleared() {
     let declaration =
         ExternalImageDeclaration::new(ImageId::new("fixture/preview"), 4, 4, ImageAlphaType::Alpha)
             .expect("the producer must declare a nonempty preview");
-    let kinds = CustomKinds::default().with(
-        "fixture-covered",
-        move || Covered {
-            declaration: declaration.clone(),
-        },
-        |()| UiEvent::Window(WindowCommand::Minimize),
-    );
+    let kinds = covered_kinds(declaration);
     let (endpoints, resolver) = (MapEndpoints::default(), documents());
     let mut ui = Ui::new(
         Still,
@@ -136,9 +145,8 @@ fn capture_host_draws_a_declared_device_picture_it_cannot_bind_as_cleared() {
         offscreen
             .rasterise(&frame, 1.0, Color::from_rgba8(0, 0, 255, 255), &mut rgba)
             .expect("a frame that declares a device picture must rasterise");
-        let centre = (16 * 32 + 16) * 4;
         assert_eq!(
-            rgba.get(centre..centre + 4),
+            centre_pixel(&rgba, 32),
             Some([255_u8, 0, 0, 255].as_slice()),
             "pass {pass}: the red beneath the picture must show through it"
         );

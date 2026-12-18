@@ -440,7 +440,7 @@ where
                 spec.active,
                 skin,
                 ColorTarget::Text {
-                    active_uses_base: skin.active_text_color(style, spec.active_color).is_none(),
+                    active_uses_base: spec.active_color.is_none(),
                 },
             );
         } else if let Some((flag, _)) = lit {

@@ -9,11 +9,6 @@ use super::super::{Hit, Input, Outcome};
 pub fn on_input(input: Input<'_>, hit: &Hit) -> Outcome<()> {
     match input {
         Input::Pointer(pointer) if pointer.presses_primary() && hit.over() => Outcome::set(()),
-        Input::InputMethod(_)
-        | Input::KeyPressed { .. }
-        | Input::KeyReleased { .. }
-        | Input::ModifiersChanged(_)
-        | Input::Pointer(_)
-        | Input::Wheel(_) => Outcome::IGNORED,
+        crate::unhandled_input!() => Outcome::IGNORED,
     }
 }

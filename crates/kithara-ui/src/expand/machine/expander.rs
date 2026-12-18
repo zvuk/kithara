@@ -7,10 +7,10 @@ use super::{
         BlockSpec, Budget, ControlSite, ControlSpec, ControlVisitor, ExpandedInclude,
         ExpandedModule, ExpandedNode, MagnetSpec, MeasureSpec, SlotWrites,
         binding_subst::{
-            intern_binding, intern_module_text, intern_module_text_opt, resolve_optional_param,
-            resolve_param, substitute_binding,
+            intern_binding, intern_module_text, intern_module_text_opt, intern_optional_binding,
+            resolve_optional_param, resolve_param, substitute_binding,
         },
-        site::{ControlFields, ExtraBindingRefs, ExtraBindings},
+        site::{ControlFields, ExtraBindingRefs, ExtraBindings, substituted},
         spec::control_spec,
         structural::{expand_include, walk_child, walk_children},
     },
@@ -271,6 +271,15 @@ fn begin_control(
     Ok(child_path(&context.prefix, id))
 }
 
+fn boxed_child(
+    context: &Context<'_>,
+    child: &ControlNode,
+    depth: usize,
+    machine: &mut Expander<'_, '_>,
+) -> Result<Box<ExpandedNode>, UiDocError> {
+    Ok(Box::new(walk_child(context, child, 0, depth, machine)?))
+}
+
 fn finish_control(
     context: &Context<'_>,
     control: &ControlNode,
@@ -280,14 +289,8 @@ fn finish_control(
     spec: ControlSpec,
     machine: &mut Expander<'_, '_>,
 ) -> Result<ExpandedNode, UiDocError> {
-    let read = fields
-        .read
-        .map(|binding| context.substitute(binding, path))
-        .transpose()?;
-    let write = fields
-        .write
-        .map(|binding| context.substitute(binding, path))
-        .transpose()?;
+    let read = substituted(fields.read, context, path)?;
+    let write = substituted(fields.write, context, path)?;
     let columns: &[TableColumn] = match &spec {
         ControlSpec::Table { columns, .. } => columns,
         _ => &[],
@@ -317,8 +320,10 @@ fn finish_control(
             scope: extra.scope,
             zoom: extra.zoom,
             active: extra.active,
+            master: extra.master,
             color_read: extra.color_read,
             writes: extra.writes,
+            sides: extra.sides,
             ..ControlSite::new(control, path)
         },
         &context.origin,
@@ -328,14 +333,8 @@ fn finish_control(
         path: machine.interner.intern(path, &context.origin)?,
         id: machine.interner.intern(&fields.id.0, &context.origin)?,
         size: fields.size,
-        read: read
-            .as_ref()
-            .map(|binding| intern_binding(machine.interner, binding, &context.origin))
-            .transpose()?,
-        write: write
-            .as_ref()
-            .map(|binding| intern_binding(machine.interner, binding, &context.origin))
-            .transpose()?,
+        read: intern_optional_binding(machine.interner, read.as_ref(), &context.origin)?,
+        write: intern_optional_binding(machine.interner, write.as_ref(), &context.origin)?,
     })
 }
 
@@ -389,8 +388,7 @@ fn expand_adaptive(
     machine: &mut Expander<'_, '_>,
 ) -> Result<ExpandedNode, UiDocError> {
     let ((measure, size), (base, steps)) = (declared, branches);
-    machine.budget.charge(&context.origin)?;
-    let path = child_path(&context.prefix, id);
+    let path = begin_control(context, id, machine)?;
     let read = match measure {
         Measure::Read(binding) => Some(context.substitute(binding, &path)?),
         Measure::Width | Measure::Height => None,
@@ -430,8 +428,7 @@ fn expand_optional(
     depth: usize,
     machine: &mut Expander<'_, '_>,
 ) -> Result<ExpandedNode, UiDocError> {
-    machine.budget.charge(&context.origin)?;
-    let path = child_path(&context.prefix, id);
+    let path = begin_control(context, id, machine)?;
     validate::check_block_path(&path, &context.origin)?;
     let hidden = context.substitute(hidden, &path)?;
     machine.visit(
@@ -446,7 +443,7 @@ fn expand_optional(
             path: machine.interner.intern(&path, &context.origin)?,
             hidden: intern_binding(machine.interner, &hidden, &context.origin)?,
         },
-        child: Box::new(walk_child(context, child, 0, depth, machine)?),
+        child: boxed_child(context, child, depth, machine)?,
     })
 }
 
@@ -496,8 +493,7 @@ fn expand_popover(
     machine: &mut Expander<'_, '_>,
 ) -> Result<ExpandedNode, UiDocError> {
     let ((open, at, align, dismiss), (anchor, content)) = (declared, subtrees);
-    machine.budget.charge(&context.origin)?;
-    let path = child_path(&context.prefix, id);
+    let path = begin_control(context, id, machine)?;
     refuse_nested(context, &path, "popover", machine)?;
     let open = context.substitute(open, &path)?;
     if dismiss == PopoverDismiss::OnAnyAction && !matches!(open, BindingRef::View { .. }) {
@@ -538,8 +534,7 @@ fn expand_modal(
     machine: &mut Expander<'_, '_>,
 ) -> Result<ExpandedNode, UiDocError> {
     let (open, close) = declared;
-    machine.budget.charge(&context.origin)?;
-    let path = child_path(&context.prefix, id);
+    let path = begin_control(context, id, machine)?;
     refuse_nested(context, &path, "modal", machine)?;
     let open = context.substitute(open, &path)?;
     let close = context.substitute(close, &path)?;
@@ -576,17 +571,10 @@ fn expand_pressable(
     depth: usize,
     machine: &mut Expander<'_, '_>,
 ) -> Result<ExpandedNode, UiDocError> {
-    machine.budget.charge(&context.origin)?;
-    let path = child_path(&context.prefix, id);
+    let path = begin_control(context, id, machine)?;
     let press = context.substitute(declared.press, &path)?;
-    let secondary = declared
-        .secondary
-        .map(|binding| context.substitute(binding, &path))
-        .transpose()?;
-    let double = declared
-        .double
-        .map(|binding| context.substitute(binding, &path))
-        .transpose()?;
+    let secondary = substituted(declared.secondary, context, &path)?;
+    let double = substituted(declared.double, context, &path)?;
     machine.visit(
         ControlSite {
             write: Some(&press),
@@ -602,13 +590,9 @@ fn expand_pressable(
     Ok(ExpandedNode::Pressable {
         path: machine.interner.intern(&path, &context.origin)?,
         press: intern_binding(machine.interner, &press, &context.origin)?,
-        secondary: secondary
-            .map(|binding| intern_binding(machine.interner, &binding, &context.origin))
-            .transpose()?,
-        double: double
-            .map(|binding| intern_binding(machine.interner, &binding, &context.origin))
-            .transpose()?,
-        child: Box::new(walk_child(context, child, 0, depth, machine)?),
+        secondary: intern_optional_binding(machine.interner, secondary.as_ref(), &context.origin)?,
+        double: intern_optional_binding(machine.interner, double.as_ref(), &context.origin)?,
+        child: boxed_child(context, child, depth, machine)?,
     })
 }
 
@@ -632,16 +616,13 @@ fn expand_object(
     depth: usize,
     machine: &mut Expander<'_, '_>,
 ) -> Result<ExpandedNode, UiDocError> {
-    machine.budget.charge(&context.origin)?;
-    let path = child_path(&context.prefix, id);
+    let path = begin_control(context, id, machine)?;
     let driver = match (track.phase, track.motion) {
         (Some(phase), None) => Some(phase),
         (None, Some(motion)) => Some(&motion.clock),
         (None, None) | (Some(_), Some(_)) => None,
     };
-    let driver = driver
-        .map(|binding| context.substitute(binding, &path))
-        .transpose()?;
+    let driver = substituted(driver, context, &path)?;
     machine.visit(
         ControlSite {
             read: driver.as_ref(),
@@ -649,10 +630,7 @@ fn expand_object(
         },
         &context.origin,
     )?;
-    let driver = driver
-        .as_ref()
-        .map(|binding| intern_binding(machine.interner, binding, &context.origin))
-        .transpose()?;
+    let driver = intern_optional_binding(machine.interner, driver.as_ref(), &context.origin)?;
     let (phase, motion) = match track.motion {
         Some(motion) => (None, driver.map(|clock| motion.with_clock(clock))),
         None => (driver, None),
@@ -662,7 +640,7 @@ fn expand_object(
         motion,
         pose: *track.pose,
         to: track.to.copied(),
-        child: Box::new(walk_child(context, child, 0, depth, machine)?),
+        child: boxed_child(context, child, depth, machine)?,
     })
 }
 
@@ -686,16 +664,9 @@ fn expand_placed(
     else {
         unreachable!("expand_placed is called only for a placement")
     };
-    machine.budget.charge(&context.origin)?;
-    let path = child_path(&context.prefix, id);
-    let read = read
-        .as_ref()
-        .map(|binding| context.substitute(binding, &path))
-        .transpose()?;
-    let write = write
-        .as_ref()
-        .map(|binding| context.substitute(binding, &path))
-        .transpose()?;
+    let path = begin_control(context, id, machine)?;
+    let read = substituted(read.as_ref(), context, &path)?;
+    let write = substituted(write.as_ref(), context, &path)?;
     machine.visit(
         ControlSite {
             read: read.as_ref(),
@@ -713,14 +684,8 @@ fn expand_placed(
         path: machine.interner.intern(&path, &context.origin)?,
         id: machine.interner.intern(&id.0, &context.origin)?,
         at: *at,
-        read: read
-            .as_ref()
-            .map(|binding| intern_binding(machine.interner, binding, &context.origin))
-            .transpose()?,
-        write: write
-            .as_ref()
-            .map(|binding| intern_binding(machine.interner, binding, &context.origin))
-            .transpose()?,
+        read: intern_optional_binding(machine.interner, read.as_ref(), &context.origin)?,
+        write: intern_optional_binding(machine.interner, write.as_ref(), &context.origin)?,
         child: Box::new(walk_child(context, child, 0, depth, machine)?),
     })
 }
@@ -880,50 +845,10 @@ pub(in crate::expand) fn walk(
         ControlNode::Include { id, source, with } => {
             expand_include(context, id, source, with, depth, machine)
         }
-        control @ (ControlNode::DeckSummary { id, .. }
-        | ControlNode::Brand { id, .. }
-        | ControlNode::Spacer { id, .. }
-        | ControlNode::Meter { id, .. }
-        | ControlNode::Divider { id, .. }
-        | ControlNode::PresetSelector { id, .. }
-        | ControlNode::SettingsButton { id, .. }
-        | ControlNode::WindowDrag { id, .. }
-        | ControlNode::TitleBar { id, .. }
-        | ControlNode::WindowControls { id, .. }
-        | ControlNode::Text { id, .. }
-        | ControlNode::Glyph { id, .. }
-        | ControlNode::NavItem { id, .. }
-        | ControlNode::TabLarge { id, .. }
-        | ControlNode::Button { id, .. }
-        | ControlNode::Bpm { id, .. }
-        | ControlNode::Time { id, .. }
-        | ControlNode::Scalar { id, .. }
-        | ControlNode::Crossfader { id, .. }
-        | ControlNode::Fader { id, .. }
-        | ControlNode::Wave { id, .. }
-        | ControlNode::Vis { id, .. }
-        | ControlNode::Lottie { id, .. }
-        | ControlNode::Sprite { id, .. }
-        | ControlNode::Shader { id, .. }
-        | ControlNode::Custom { id, .. }
-        | ControlNode::PortalMap { id, .. }
-        | ControlNode::Range { id, .. }
-        | ControlNode::Table { id, .. }
-        | ControlNode::Search { id, .. }
-        | ControlNode::Tree { id, .. }
-        | ControlNode::ContextBar { id, .. }
-        | ControlNode::Toggle { id, .. }
-        | ControlNode::Checkbox { id, .. }
-        | ControlNode::Segmented { id, .. }
-        | ControlNode::Select { id, .. }
-        | ControlNode::StatusDot { id, .. }
-        | ControlNode::Swatch { id, .. }
-        | ControlNode::Cell { id, .. }
-        | ControlNode::Readout { id, .. }
-        | ControlNode::Chip { id, .. }
-        | ControlNode::Knob { id, .. }
-        | ControlNode::VuStereo { id, .. }
-        | ControlNode::VuVertical { id, .. }) => {
+        control => {
+            let Some(id) = control.leaf_id() else {
+                unreachable!("structural ControlNode variants are matched above");
+            };
             expand_control(context, control, id, depth, machine)
         }
     }

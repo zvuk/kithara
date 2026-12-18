@@ -1,4 +1,3 @@
-import AVFAudio
 import Combine
 import Foundation
 import Kithara
@@ -11,47 +10,28 @@ extension IntegrationRegressionsIOS {
     /// This is the scenario `transient503DoesNotFailCurrentItemAndPlaybackResumes`
     /// does not reach: it never seeks, and it takes the network down as a
     /// reachable server answering `503`. On a device the outage is a transport
-    /// failure and the user does seek — which is what leaves the track sitting at
+    /// failure and the user does seek - which is what leaves the track sitting at
     /// a position whose bytes were written off while the radio was away.
     ///
     /// Seeking past the drained buffer guarantees the target is not already
     /// cached, so recovery has to fetch for it rather than replay.
     @Test("A seek during an outage still resumes once connectivity returns")
     func seekDuringOutageResumesAfterConnectivityReturns() async throws {
-        try await TestServerFixture.withRestoredNetwork {
-            let audioSession = AVAudioSession.sharedInstance()
-            try audioSession.setCategory(.playback)
-            try audioSession.setActive(true)
-            defer {
-                try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
-            }
-
-            let cacheURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent(
-                    "connectivity-seek-\(UUID().uuidString)",
-                    isDirectory: true
-                )
-            try FileManager.default.createDirectory(
-                at: cacheURL,
-                withIntermediateDirectories: true
-            )
-            defer { try? FileManager.default.removeItem(at: cacheURL) }
-
-            let player = KitharaPlayer(config: .init(store: AssetStore(root: cacheURL.path)))
-            player.isMuted = true
+        try await withOutagePlayback(cacheName: "connectivity-seek") { fixture in
+            let player = fixture.player
             let item = KitharaPlayerItem(
                 url: try await TestServerFixture.pacedHlsMasterURL().absoluteString
             )
-            let observation = SeekDuringOutageObservation()
+            let observation = RetryExhaustionObservation()
             let itemEvents = item.eventPublisher.sink { observation.record($0) }
-            defer {
-                itemEvents.cancel()
-                player.stop()
-            }
+            defer { itemEvents.cancel() }
 
             try player.insert(item)
             player.play()
-            try await waitForSeekOutageFact("paced HLS playback before the outage") {
+            try await waitForOutageFact(
+                description: "paced HLS playback before the outage",
+                timeoutError: OutageFactTimeout.init
+            ) {
                 player.currentAudioItem === item
                     && player.currentRate > 0
                     && player.currentTime > 1
@@ -59,13 +39,16 @@ extension IntegrationRegressionsIOS {
             }
 
             try await TestServerFixture.setNetwork(.transportFailure)
-            try await waitForSeekOutageFact("the download layer giving up during the outage") {
+            try await waitForOutageFact(
+                description: "the download layer giving up during the outage",
+                timeoutError: OutageFactTimeout.init
+            ) {
                 observation.sawDownloadGiveUp
             }
             // Deliberately not waiting for an underrun as well. A buried segment
             // ends the read rather than starving it, so on broken code the buffer
             // never drains and a precondition resting on that reports a missing
-            // underrun instead of the defect — the trap would go red for the wrong
+            // underrun instead of the defect - the trap would go red for the wrong
             // reason. Giving up on a request already proves the outage arrived.
             //
             // Far past the reader, so the target's bytes are ones the outage was
@@ -83,9 +66,10 @@ extension IntegrationRegressionsIOS {
             try await TestServerFixture.setNetwork(.online)
 
             let resumeTarget = seekTarget + 1
-            try await waitForSeekOutageFact(
-                "the track to carry on from the seek target after connectivity returned",
-                timeout: .seconds(60)
+            try await waitForOutageFact(
+                description: "the track to carry on from the seek target after connectivity returned",
+                timeout: .seconds(60),
+                timeoutError: OutageFactTimeout.init
             ) {
                 player.currentAudioItem === item && player.currentTime >= resumeTarget
             }
@@ -97,58 +81,5 @@ extension IntegrationRegressionsIOS {
             )
             #expect(player.currentRate > 0, "recovery lost play intent")
         }
-    }
-
-
-    private func waitForSeekOutageFact(
-        _ description: String,
-        timeout: Duration = .seconds(75),
-        condition: () -> Bool
-    ) async throws {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-        while true {
-            try Task.checkCancellation()
-            if condition() {
-                return
-            }
-            guard clock.now < deadline else {
-                throw SeekOutageFactTimeout(description)
-            }
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
-    }
-}
-
-/// The fact that establishes the outage actually reached playback: the download
-/// layer spent a request's budget and gave up on it.
-///
-/// Not keyed on the track being marked failed — that verdict is the defect under
-/// test, and a precondition resting on it would evaporate with the fix.
-private final class SeekDuringOutageObservation: @unchecked Sendable {
-    private let lock = NSLock()
-    private var downloadGaveUp = false
-
-    var sawDownloadGiveUp: Bool {
-        lock.withLock { downloadGaveUp }
-    }
-
-    func record(_ event: ItemEvent) {
-        lock.withLock {
-            switch event {
-            case .downloadRetryExhausted:
-                downloadGaveUp = true
-            default:
-                break
-            }
-        }
-    }
-}
-
-private struct SeekOutageFactTimeout: Error, CustomStringConvertible {
-    let description: String
-
-    init(_ description: String) {
-        self.description = "Timed out waiting for \(description)"
     }
 }

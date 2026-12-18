@@ -108,6 +108,81 @@ pub fn time_stretch_failures(
     cochlea_failures(label, candidate, control, false)
 }
 
+/// Solve least-squares per-deck gains for `candidate` against linearly independent `stems`.
+///
+/// Builds the Gram system `G g = b` with f64 dot products in stem order, then Gaussian
+/// elimination with partial pivoting. A pivot is singular when its absolute value is at most
+/// `max(EPSILON, max_diagonal * relative_floor)`. Callers choose the floor: host matched-mix
+/// uses `0.0` (absolute `EPSILON` only); sync mix separation uses `1e-9`.
+#[must_use]
+pub fn estimate_deck_gains<S: AsRef<[f32]>>(
+    candidate: &[f32],
+    stems: &[S],
+    relative_floor: f64,
+) -> Option<Vec<f64>> {
+    let count = stems.len();
+    if count == 0
+        || stems
+            .iter()
+            .any(|stem| stem.as_ref().len() != candidate.len())
+    {
+        return None;
+    }
+
+    let mut system = vec![vec![0.0_f64; count + 1]; count];
+    let mut max_diag = 0.0_f64;
+    for row in 0..count {
+        let row_stem = stems[row].as_ref();
+        for column in 0..count {
+            let column_stem = stems[column].as_ref();
+            let dot: f64 = row_stem
+                .iter()
+                .zip(column_stem)
+                .map(|(left, right)| f64::from(*left) * f64::from(*right))
+                .sum();
+            system[row][column] = dot;
+        }
+        max_diag = max_diag.max(system[row][row].abs());
+        system[row][count] = row_stem
+            .iter()
+            .zip(candidate)
+            .map(|(stem, actual)| f64::from(*stem) * f64::from(*actual))
+            .sum();
+    }
+
+    let pivot_floor = (max_diag * relative_floor).max(f64::EPSILON);
+    for pivot in 0..count {
+        let resolved = (pivot..count).max_by(|left, right| {
+            system[*left][pivot]
+                .abs()
+                .total_cmp(&system[*right][pivot].abs())
+        })?;
+        if system[resolved][pivot].abs() <= pivot_floor {
+            return None;
+        }
+        system.swap(pivot, resolved);
+        let divisor = system[pivot][pivot];
+        for value in &mut system[pivot][pivot..=count] {
+            *value /= divisor;
+        }
+        let pivot_row = system[pivot].clone();
+        for (row, values) in system.iter_mut().enumerate() {
+            if row == pivot {
+                continue;
+            }
+            let factor = values[pivot];
+            for (value, pivot_value) in values[pivot..=count]
+                .iter_mut()
+                .zip(&pivot_row[pivot..=count])
+            {
+                *value -= factor * pivot_value;
+            }
+        }
+    }
+
+    Some(system.into_iter().map(|row| row[count]).collect())
+}
+
 /// Require a mix to retain the loudness of its loudest contributing deck.
 #[must_use]
 pub fn mix_loudness_failures(
@@ -819,6 +894,86 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
+
+    #[kithara::test]
+    fn estimate_deck_gains_recovers_known_solutions_and_discriminates_floors() {
+        const HOST_FLOOR: f64 = 0.0;
+        const SYNC_FLOOR: f64 = 1e-9;
+        let unit = [1.0_f32, 0.0, 0.0, 0.0];
+        let orth = [0.0_f32, 1.0, 0.0, 0.0];
+
+        let identical = estimate_deck_gains(&[2.0, 0.0, 0.0, 0.0], &[unit.as_slice()], HOST_FLOOR)
+            .expect("identical coefficient stem");
+        assert_eq!(identical.len(), 1);
+        assert!((identical[0] - 2.0).abs() < 1e-12, "{identical:?}");
+
+        let orthogonal = estimate_deck_gains(
+            &[0.5, 1.5, 0.0, 0.0],
+            &[unit.as_slice(), orth.as_slice()],
+            HOST_FLOOR,
+        )
+        .expect("orthogonal stems");
+        assert_eq!(orthogonal.len(), 2);
+        assert!((orthogonal[0] - 0.5).abs() < 1e-12, "{orthogonal:?}");
+        assert!((orthogonal[1] - 1.5).abs() < 1e-12, "{orthogonal:?}");
+
+        assert!(estimate_deck_gains(&[1.0], &[] as &[&[f32]], HOST_FLOOR).is_none());
+        assert!(estimate_deck_gains(&[1.0], &[unit.as_slice()], HOST_FLOOR).is_none());
+        assert!(
+            estimate_deck_gains(
+                &[1.0, 0.0, 0.0, 0.0],
+                &[unit.as_slice(), unit.as_slice()],
+                HOST_FLOOR,
+            )
+            .is_none()
+        );
+        assert!(
+            estimate_deck_gains(
+                &[1.0, 0.0, 0.0, 0.0],
+                &[unit.as_slice(), unit.as_slice()],
+                SYNC_FLOOR,
+            )
+            .is_none()
+        );
+
+        // Gram diagonals ~1 and ~1e-12; floor 0 accepts EPSILON, floor 1e-9 rejects.
+        let tiny = [0.0_f32, 1e-6, 0.0, 0.0];
+        let near = [1.0_f32, 1e-6, 0.0, 0.0];
+        let host = estimate_deck_gains(&near, &[unit.as_slice(), tiny.as_slice()], HOST_FLOOR)
+            .expect("host floor 0 accepts near-singular second stem");
+        assert!((host[0] - 1.0).abs() < 1e-9, "{host:?}");
+        assert!((host[1] - 1.0).abs() < 1e-6, "{host:?}");
+        assert!(
+            estimate_deck_gains(&near, &[unit.as_slice(), tiny.as_slice()], SYNC_FLOOR).is_none(),
+            "sync floor 1e-9 rejects near-singular second stem"
+        );
+
+        // NaN: neither floor invents a finite guard; gains stay nonfinite Some.
+        let nan_stem = [f32::NAN, 0.0, 0.0, 0.0];
+        for floor in [HOST_FLOOR, SYNC_FLOOR] {
+            let gains = estimate_deck_gains(&[1.0, 0.0, 0.0, 0.0], &[nan_stem.as_slice()], floor)
+                .expect("NaN stem keeps the old Some path");
+            assert!(
+                gains.iter().any(|gain| !gain.is_finite()),
+                "floor={floor} gains={gains:?}"
+            );
+        }
+        // Inf: host floor 0 gives NaN, then EPSILON, preserving Some(nonfinite).
+        // Sync floor 1e-9 gives an Inf floor, so Inf <= Inf rejects the pivot.
+        let inf_stem = [f32::INFINITY, 0.0, 0.0, 0.0];
+        let inf_host =
+            estimate_deck_gains(&[1.0, 0.0, 0.0, 0.0], &[inf_stem.as_slice()], HOST_FLOOR)
+                .expect("host Inf stem keeps the old Some path");
+        assert!(
+            inf_host.iter().any(|gain| !gain.is_finite()),
+            "{inf_host:?}"
+        );
+        assert!(
+            estimate_deck_gains(&[1.0, 0.0, 0.0, 0.0], &[inf_stem.as_slice()], SYNC_FLOOR)
+                .is_none(),
+            "sync Inf stem keeps the old singular pivot-floor rejection"
+        );
+    }
 
     #[kithara::test]
     fn exact_marker_lattice_requires_repeated_octave_compatible_spacing() {

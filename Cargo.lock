@@ -5222,6 +5222,7 @@ dependencies = [
  "kithara-derive",
  "kithara-encode",
  "kithara-output",
+ "kithara-pcm-intake",
  "kithara-platform",
  "kithara-resampler",
  "kithara-signal",
@@ -5787,6 +5788,7 @@ dependencies = [
  "criterion",
  "delegate",
  "derive-where",
+ "ebur128",
  "fieldwork",
  "firewheel",
  "kithara-bufpool",
@@ -6191,6 +6193,7 @@ dependencies = [
  "bon",
  "delegate",
  "derive-where",
+ "derive_more",
  "fieldwork",
  "firewheel",
  "js-sys",
@@ -6219,6 +6222,7 @@ dependencies = [
  "num-traits",
  "ringbuf",
  "send_wrapper",
+ "serde",
  "smallvec",
  "thiserror 2.0.21",
  "tracing",
@@ -6482,6 +6486,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-pcm-intake"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara-platform",
+ "kithara-signal",
+ "kithara-test-utils",
+ "kithara-workspace-hack",
+ "ringbuf",
+]
+
+[[package]]
 name = "kithara-platform"
 version = "0.0.1-alpha5"
 dependencies = [
@@ -6547,6 +6562,7 @@ dependencies = [
  "kithara-drm",
  "kithara-dsp",
  "kithara-effects",
+ "kithara-encode",
  "kithara-events",
  "kithara-file",
  "kithara-hls",
@@ -6660,6 +6676,7 @@ dependencies = [
  "derive-where",
  "derive_more",
  "fieldwork",
+ "futures",
  "getrandom 0.4.3",
  "http",
  "kithara-abr",
@@ -6674,6 +6691,7 @@ dependencies = [
  "kithara-derive",
  "kithara-download",
  "kithara-events",
+ "kithara-file",
  "kithara-host",
  "kithara-net",
  "kithara-platform",
@@ -6758,6 +6776,7 @@ dependencies = [
  "kithara-config",
  "kithara-encode",
  "kithara-output",
+ "kithara-pcm-intake",
  "kithara-platform",
  "kithara-signal",
  "kithara-test-fixtures",
@@ -6794,6 +6813,7 @@ dependencies = [
  "kithara-events",
  "kithara-file",
  "kithara-output",
+ "kithara-pcm-intake",
  "kithara-platform",
  "kithara-render",
  "kithara-signal",
@@ -7414,6 +7434,7 @@ dependencies = [
  "cookie",
  "crc32fast",
  "crossbeam-utils",
+ "dasp_frame",
  "dasp_sample",
  "derive_more",
  "derive_more-impl",

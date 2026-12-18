@@ -102,10 +102,11 @@ dev = []
 # Exposes JNI entrypoints that render through the offline firewheel
 # backend and write WAV output, bypassing cpal/AAudio. Never ship in a
 # release AAR.
-test = ["kithara/offline", "kithara/usdt", "kithara/signal", "dep:cpal"]
+test = ["kithara/encode", "kithara/offline", "kithara/usdt", "kithara/signal", "dep:cpal"]
 
 [dependencies]
 kithara = { workspace = true, default-features = false, features = [
+    "decode",
     "download",
     "assets",
     "bufpool",

@@ -602,7 +602,7 @@ mod tests {
                 .build(),
         );
         let scope = sender.open(1).expect("scope");
-        let mut programs = DeckPrograms::new(scope, 1, &[], 4);
+        let mut programs = DeckPrograms::new(scope, 1, std::iter::empty(), 4);
         programs.write_curve(DeckParameter::eq_index(0), &program, start, 4);
         let (mut left, mut right) = ([0.125; 4], [-0.5; 4]);
         render
@@ -672,7 +672,7 @@ mod tests {
                 .collect(),
         )
         .expect("prepared gain program");
-        let mut programs = DeckPrograms::new(scope, 2, &[], 3);
+        let mut programs = DeckPrograms::new(scope, 2, std::iter::empty(), 3);
         programs.write_curve(DeckParameter::eq_index(0), &curve, start, 3);
         actual.advance(3, &programs).expect("quiet gain rows");
         actual.idle();

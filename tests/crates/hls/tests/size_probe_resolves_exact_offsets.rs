@@ -3,7 +3,6 @@
 use std::io::{Read, Seek, SeekFrom};
 
 use kithara::{
-    assets::{AssetStore, StorageBackend},
     hls::{AbrMode, Hls, HlsConfig, SizeProbeMethod},
     platform::tokio::task::spawn_blocking,
     stream::Stream,
@@ -41,9 +40,7 @@ async fn size_probe_resolves_exact_offsets() {
     // `Range: bytes=0-0` size probes bypass the body gate.
     let _gate = ReleaseOnDrop(helper.register_segment_gate(hls.token(), 0, PROBED_SEGMENT));
     let pools = pools();
-    let store = AssetStore::builder(pools.clone())
-        .backend(StorageBackend::Memory)
-        .build();
+    let store = crate::stores::memory_store(pools.clone());
     let config = HlsConfig::for_url(hls.master_url())
         .downloader(create_test_downloader())
         .store(store)

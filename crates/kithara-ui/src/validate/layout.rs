@@ -2,13 +2,17 @@ use std::collections::BTreeSet;
 
 use super::{
     binding::{BindingSide, check_binding, consts::BLOCK_HIDDEN},
-    measure::{Sibling, check_block_position, check_measured_box, check_reveal, check_thresholds},
+    measure::{
+        Sibling, check_block_position, check_measured_box, check_reveal, check_thresholds,
+        walk_exclusive_branches,
+    },
     module::{claim, record_block},
     path::{NodePath, check_id, check_state_id},
 };
 use crate::{
+    compile::CompiledNode,
     error::UiDocError,
-    ids::{NodeId, SourceUri},
+    ids::{Interner, NodeId, SourceUri},
     layout::{LayoutDoc, LayoutNode},
     module::{BindingRef, MeasureAxis},
     registry::EndpointRegistry,
@@ -112,25 +116,25 @@ fn walk_adaptive(
     };
     let here = path.push(format!("Adaptive({id})"));
     check_id(&id.0, origin)?;
-    check_layout_steps(id, steps, &here, origin)?;
-    let taken = seen.clone();
-    for (index, branch) in std::iter::once((0, base.as_ref())).chain(
+    check_thresholds(id, steps.iter().map(|step| step.from), &here, origin)?;
+    let branches = std::iter::once(("[0]".to_owned(), base.as_ref())).chain(
         steps
             .iter()
             .enumerate()
-            .map(|(index, step)| (index + 1, &step.node)),
-    ) {
-        let mut claimed = taken.clone();
-        walk_layout(
-            branch,
-            &here.push(format!("[{index}]")),
-            origin,
-            &mut claimed,
-            Sibling::Only,
-        )?;
-        seen.extend(claimed);
-    }
-    Ok(())
+            .map(|(index, step)| (format!("[{}]", index + 1), &step.node)),
+    );
+    walk_exclusive_layout(&here, branches, origin, seen)
+}
+
+fn walk_exclusive_layout<'a>(
+    here: &NodePath,
+    branches: impl IntoIterator<Item = (String, &'a LayoutNode)>,
+    origin: &SourceUri,
+    seen: &mut BTreeSet<String>,
+) -> Result<(), UiDocError> {
+    walk_exclusive_branches(branches, seen, |(label, branch), claimed| {
+        walk_layout(branch, &here.push(label), origin, claimed, Sibling::Only)
+    })
 }
 
 /// Two pages never stand at once, so each claims its instances against what stood before the tabs
@@ -159,19 +163,12 @@ fn walk_tabs(
             path: here.render(),
         });
     }
-    let taken = seen.clone();
-    for (page, node) in pages {
-        let mut claimed = taken.clone();
-        walk_layout(
-            node,
-            &here.push(format!("[{page}]")),
-            origin,
-            &mut claimed,
-            Sibling::Only,
-        )?;
-        seen.extend(claimed);
-    }
-    Ok(())
+    walk_exclusive_layout(
+        &here,
+        pages.iter().map(|(page, node)| (format!("[{page}]"), node)),
+        origin,
+        seen,
+    )
 }
 
 pub(crate) fn check_layout_measure(
@@ -184,21 +181,25 @@ pub(crate) fn check_layout_measure(
     check_measured_box(measure, Some(size), &path, origin)
 }
 
-pub(super) fn check_layout_steps(
-    id: &NodeId,
-    steps: &[crate::layout::AdaptiveStep],
-    path: &NodePath,
-    origin: &SourceUri,
-) -> Result<(), UiDocError> {
-    check_thresholds(id, steps.iter().map(|step| step.from), path, origin)
-}
-
 pub(crate) fn check_layout_block(
     hidden: &BindingRef,
     path: &str,
     origin: &SourceUri,
     endpoints: &dyn EndpointRegistry,
 ) -> Result<(), UiDocError> {
+    if let BindingRef::Model { id, .. } = hidden
+        && id.0 == crate::registry::consts::MODULE_PLACED
+    {
+        return Err(UiDocError::InvalidId {
+            origin: origin.clone(),
+            id: path.to_owned(),
+            reason: concat!(
+                "a layout module cannot depend on its own placement; ",
+                "declare a stand-in inside a module"
+            )
+            .to_owned(),
+        });
+    }
     check_binding(
         hidden,
         BindingSide::Read,
@@ -207,4 +208,38 @@ pub(crate) fn check_layout_block(
         origin,
         endpoints,
     )
+}
+
+pub(crate) fn check_placements(
+    root: &CompiledNode,
+    interner: &Interner,
+    origin: &SourceUri,
+) -> Result<(), UiDocError> {
+    let mut instances = BTreeSet::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node {
+            CompiledNode::Module { instance, .. } => {
+                instances.insert(interner.resolve(*instance));
+            }
+            CompiledNode::Optional { child, .. } => stack.push(child),
+            CompiledNode::Split { children, .. } => {
+                stack.extend(children.iter().map(|cell| &cell.node));
+            }
+            CompiledNode::Adaptive { base, steps, .. } => {
+                stack.push(base);
+                stack.extend(steps.iter().map(|(_, node)| node));
+            }
+        }
+    }
+    for instance in interner.placements() {
+        if !instances.contains(instance) {
+            return Err(UiDocError::InvalidId {
+                origin: origin.clone(),
+                id: instance.to_owned(),
+                reason: "stand-in names an unknown module instance".to_owned(),
+            });
+        }
+    }
+    Ok(())
 }

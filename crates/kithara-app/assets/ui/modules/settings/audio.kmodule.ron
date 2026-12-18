@@ -1,0 +1,31 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "audio",
+    chrome: Plain,
+    item: { "title": "@settings.audio", "icon": "Gear" },
+    root: Column(
+        id: "rows",
+        size: (w: Fill, h: Shrink),
+        gap: 8.0,
+        children: [
+            Text(id: "heading", style: Body, label: "@settings.audio.output"),
+            Pressable(
+                id: "refresh",
+                press: Command(id: "audio.refresh"),
+                child: Text(id: "refresh-label", style: Body, label: "@settings.audio.refresh"),
+            ),
+            Text(id: "diagnostic", style: Note, read: Telemetry(id: "audio.diagnostic")),
+            Table(
+                id: "devices",
+                size: (w: Fill, h: Fixed(220.0)),
+                footer: false,
+                read: Model(id: "audio.rows"),
+                write: Command(id: "audio.select"),
+                columns: [
+                    (id: "name", label: "@settings.audio.output", style: Primary, width: 400.0, flexible: true),
+                ],
+            ),
+        ],
+    ),
+)

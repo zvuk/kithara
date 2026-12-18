@@ -69,6 +69,11 @@ impl fmt::Debug for SubMono {
 }
 
 impl<S> FxSlot<S> for SubMonoConfig {
+    fn parameters(&self) -> Vec<crate::FxSlotParam> {
+        let domains = parameter_domains().expect("sub-mono parameter domains");
+        crate::FxSlotParam::from_domains(domains, [f64::from(self.frequency())])
+    }
+
     fn prepare(
         &self,
         rate: NonZeroU32,

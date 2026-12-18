@@ -8,6 +8,6 @@ mod tests;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
-pub(crate) use core::SessionGraph;
+pub(crate) use core::{FxActivationInit, SessionGraph};
 
 pub(crate) use error::GraphError;

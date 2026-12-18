@@ -378,9 +378,7 @@ impl PlayerImpl {
         let prefix = &known[..through];
         let mut anchor_index = None;
         for (index, operation) in prefix.iter().enumerate().rev() {
-            let (LaneCommand::SetSpeed(curve) | LaneCommand::Segment { speed: curve, .. }) =
-                &operation.command
-            else {
+            let Some(curve) = speed_curve(&operation.command) else {
                 continue;
             };
             if !is_projected(operation) {
@@ -403,9 +401,7 @@ impl PlayerImpl {
         let mut origin = f64::from(self.segment.speed);
         let mut start = 0;
         for operation in &prefix[anchor_index.unwrap_or(0)..] {
-            let (LaneCommand::SetSpeed(next) | LaneCommand::Segment { speed: next, .. }) =
-                &operation.command
-            else {
+            let Some(next) = speed_curve(&operation.command) else {
                 continue;
             };
             if !is_projected(operation) {
@@ -431,19 +427,7 @@ impl PlayerImpl {
             .get()
             .to_u64()
             .ok_or(PlayError::Untimed)?;
-        let operations = self.lane_commands.operations();
-        let mut current = HashSet::new();
-        if operations
-            .iter()
-            .any(|operation| !operation.is_projected(&current))
-        {
-            current.extend(
-                self.lane
-                    .sender()
-                    .into_iter()
-                    .flat_map(Sender::current_pending),
-            );
-        }
+        let (operations, current) = self.projected_operations();
         let first = operations.partition_point(|operation| operation.frame_for(segment).is_none());
         let known = &operations[first..];
         let maximum = u64::MAX - declick;
@@ -565,7 +549,7 @@ impl PlayerImpl {
         cursor.checked_add(offset).ok_or(PlayError::Untimed)
     }
 
-    pub(super) fn projected_settings(&self) -> TrackSettings {
+    fn projected_operations(&self) -> (&[LaneOperation], HashSet<Seq>) {
         let operations = self.lane_commands.operations();
         let mut current = HashSet::new();
         if operations
@@ -579,6 +563,11 @@ impl PlayerImpl {
                     .flat_map(Sender::current_pending),
             );
         }
+        (operations, current)
+    }
+
+    pub(super) fn projected_settings(&self) -> TrackSettings {
+        let (operations, current) = self.projected_operations();
         let mut pending: Vec<_> = self.settings.pending().collect();
         pending.sort_by_key(|&(seq, when, _)| (when, seq));
         let mut settings = *self.settings.config();
@@ -684,12 +673,12 @@ impl<'a> LaneChanges<'a> {
                 return None;
             }
             let frame = operation.frame_for(segment)?;
-            let (at, change) = match &operation.command {
-                LaneCommand::SetSpeed(curve) | LaneCommand::Segment { speed: curve, .. } => {
-                    (frame, PlannedChange::Speed(curve))
-                }
-                LaneCommand::Jump { to } => (frame + declick, PlannedChange::Jump(*to)),
-                _ => return None,
+            let (at, change) = if let Some(curve) = speed_curve(&operation.command) {
+                (frame, PlannedChange::Speed(curve))
+            } else if let LaneCommand::Jump { to } = &operation.command {
+                (frame + declick, PlannedChange::Jump(*to))
+            } else {
+                return None;
             };
             Some((at, operation.seq, operation.ordinal, change))
         })
@@ -739,6 +728,13 @@ impl<'a> LaneChanges<'a> {
             };
             Some((at, seq, change))
         })
+    }
+}
+
+fn speed_curve(command: &LaneCommand) -> Option<&SpeedCurve> {
+    match command {
+        LaneCommand::SetSpeed(curve) | LaneCommand::Segment { speed: curve, .. } => Some(curve),
+        _ => None,
     }
 }
 

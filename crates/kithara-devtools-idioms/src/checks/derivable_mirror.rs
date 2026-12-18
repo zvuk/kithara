@@ -1,42 +1,22 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::{parse::self_ty_name, violation::Violation};
+use kithara_devtools_ratchet::parse::self_ty_name;
 use syn::{Expr, ImplItem, ItemImpl, Member, Pat, Path, Stmt, visit, visit::Visit};
 
-use super::{Check, Context};
+use super::runner::define_derivable_check;
 
 pub(crate) struct DerivableMirror;
 
-impl Check<crate::config::IdiomsConfig> for DerivableMirror {
-    fn id(&self) -> &'static str {
-        "derivable_mirror"
-    }
+define_derivable_check!(
+    DerivableMirror,
+    derivable_mirror,
+    check_source,
+    |name| format!(
+        "complete structural conversion for {name}: use #[derive(kithara_derive::Mirror)]"
+    )
+);
 
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_mirror;
-        if !config.enabled {
-            return Ok(Vec::new());
-        }
-        ctx.scan.check_rust_files(ctx.scope, |path, relative, out| {
-            let source = ctx.scan.read_source(path)?;
-            let relative = relative.to_string_lossy();
-            for (name, line) in check_source(&source) {
-                let key = format!("{relative}:{line}:0");
-                let message = format!(
-                    "complete structural conversion for {name}: use #[derive(kithara_derive::Mirror)]"
-                );
-                out.push(config.severity.violation(self.id(), key, message));
-            }
-            Ok(())
-        })
-    }
-}
-
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
     let mut visitor = MirrorVisitor::default();
-    visitor.visit_file(&file);
+    visitor.visit_file(file);
     visitor.findings
 }
 
@@ -193,7 +173,9 @@ fn last(path: &Path) -> Option<&syn::Ident> {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_structs_and_complete_enum_matches() {

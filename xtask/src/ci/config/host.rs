@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
+use super::is_simple_token;
 use crate::consts;
 
 /// Machine profile of one CI host: volumes, accounts, and installed roots.
@@ -240,7 +241,7 @@ impl CiHost {
                     bail!("CI host profile {name} must not be empty");
                 }
             }
-            if !safe_account(&guest.user) {
+            if !is_simple_token(&guest.user) {
                 bail!("CI host profile macos_guest.user contains unsupported characters");
             }
         }
@@ -295,7 +296,7 @@ impl CiHost {
             ("ci_user", self.ci_user.as_str()),
             ("sync_user", self.sync_user.as_str()),
         ] {
-            if !safe_account(user) {
+            if !is_simple_token(user) {
                 bail!("CI host profile {name} contains unsupported characters");
             }
         }
@@ -560,13 +561,6 @@ pub(crate) fn parse_build_cache_size(value: &str) -> Result<u64, BuildCacheSizeE
         .ok_or_else(invalid)
 }
 
-fn safe_account(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -813,9 +807,9 @@ mod tests {
 
     #[test]
     fn account_names_are_bounded() {
-        assert!(safe_account("kithara-ci"));
-        assert!(!safe_account("../root"));
-        assert!(!safe_account("ci user"));
+        assert!(is_simple_token("kithara-ci"));
+        assert!(!is_simple_token("../root"));
+        assert!(!is_simple_token("ci user"));
     }
 
     /// A job cannot see the CI volume the way the host does, so it asks for

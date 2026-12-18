@@ -1,5 +1,24 @@
 use std::collections::BTreeSet;
 
+use kithara::ui::render::{ReadValue, Reads, Scope};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::gui) enum Visibility {
+    Shown,
+    Off,
+    NoRoom,
+}
+
+impl Visibility {
+    pub(in crate::gui) const fn label(self) -> &'static str {
+        match self {
+            Self::Shown => "shown",
+            Self::Off => "off",
+            Self::NoRoom => "no room",
+        }
+    }
+}
+
 /// Panes the menu can switch off. The bar and the decks carry the controls the
 /// app cannot run without, so only these three leave the layout.
 #[derive(fieldwork::Fieldwork)]
@@ -29,6 +48,16 @@ impl Modules {
         Self::ALL.len() - self.off.len()
     }
 
+    pub(in crate::gui) fn state(&self, module: &str, placed: bool) -> Visibility {
+        if !self.is_on(module) {
+            Visibility::Off
+        } else if placed {
+            Visibility::Shown
+        } else {
+            Visibility::NoRoom
+        }
+    }
+
     pub(in crate::gui) fn toggle(&mut self, module: &str) {
         let Some(key) = Self::key(module) else {
             return;
@@ -46,5 +75,13 @@ impl Default for Modules {
             off: BTreeSet::new(),
             count: Self::count_label(Self::ALL.len()),
         }
+    }
+}
+
+impl Reads for Modules {
+    fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+        let (id, scope) = Scope::split(endpoint);
+        (id == "ui.module.hidden")
+            .then(|| ReadValue::Bool(!scope.get("module").is_some_and(|module| self.is_on(module))))
     }
 }

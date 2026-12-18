@@ -54,6 +54,7 @@ members = [
     "crates/kithara-net",
     "crates/kithara-output",
     "crates/kithara-pack",
+    "crates/kithara-pcm-intake",
     "crates/kithara-platform",
     "crates/kithara-play",
     "crates/kithara-queue",
@@ -151,6 +152,7 @@ default-members = [
     "crates/kithara-mpa",
     "crates/kithara-net",
     "crates/kithara-output",
+    "crates/kithara-pcm-intake",
     "crates/kithara-platform",
     "crates/kithara-play",
     "crates/kithara-queue",
@@ -380,6 +382,7 @@ kithara-mpa = { path = "crates/kithara-mpa", version = "0.0.1-alpha5" }
 kithara-net = { path = "crates/kithara-net", version = "0.0.1-alpha5", default-features = false }
 kithara-output = { path = "crates/kithara-output", version = "0.0.1-alpha5" }
 kithara-pack = { path = "crates/kithara-pack", version = "0.0.1-alpha5", default-features = false }
+kithara-pcm-intake = { path = "crates/kithara-pcm-intake", version = "0.0.1-alpha5" }
 kithara-platform = { path = "crates/kithara-platform", version = "0.0.1-alpha5" }
 kithara-play = { path = "crates/kithara-play", version = "0.0.1-alpha5", default-features = false }
 kithara-queue = { path = "crates/kithara-queue", version = "0.0.1-alpha5", default-features = false }
@@ -479,6 +482,7 @@ derive-where = "1.7"
 derive_more = { version = "2.1", features = ["debug", "deref", "deref_mut", "display", "error", "from", "into"] }
 dirs-next = "2.0"
 dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }
+ebur128 = "0.1.10"
 fast-interleave = "0.1"
 fdk-aac-sys = "0.5.0"
 fearless_simd = "1.0"

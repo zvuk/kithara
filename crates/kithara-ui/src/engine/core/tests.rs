@@ -413,7 +413,7 @@ fn retained_item_drag_keeps_its_target_identity_and_publishes_the_row_index() {
             .map(|emission| emission.outcome),
         Some(Outcome::captured())
     );
-    assert_eq!(engine.pressed_item_index(path), Some(3));
+    assert_eq!(engine.item_pressed(path).flatten(), Some(3));
     assert!(
         engine
             .handle(
@@ -455,7 +455,7 @@ fn retained_item_drag_keeps_its_target_identity_and_publishes_the_row_index() {
             index: 3,
         })
     );
-    assert_eq!(engine.pressed_item_index(path), None);
+    assert_eq!(engine.item_pressed(path).flatten(), None);
 }
 
 #[kithara::test]
@@ -481,7 +481,7 @@ fn retained_item_selects_on_release_without_starting_a_drag() {
 
     assert_eq!(selected.path, path);
     assert_eq!(selected.outcome, Outcome::set(EngineEvent::Index(2)));
-    assert_eq!(engine.pressed_item_index(path), None);
+    assert_eq!(engine.item_pressed(path).flatten(), None);
 }
 
 #[kithara::test]
@@ -498,7 +498,7 @@ fn retained_item_cancels_a_held_index_removed_by_reconciliation() {
     );
 
     engine.reconcile([Descriptor::item(target_path.to_owned(), path.to_owned(), 3)]);
-    assert_eq!(engine.pressed_item_index(path), None);
+    assert_eq!(engine.item_pressed(path).flatten(), None);
     assert!(
         engine
             .handle(
@@ -533,7 +533,7 @@ fn retained_item_cancel_clears_its_held_index() {
         &[item_target(target_path, 2, 10.0, 13.0)],
         now,
     );
-    assert_eq!(engine.pressed_item_index(path), Some(2));
+    assert_eq!(engine.item_pressed(path).flatten(), Some(2));
 
     let _ = engine.handle(
         pointer_input(PointerPhase::Cancel, None),
@@ -541,7 +541,7 @@ fn retained_item_cancel_clears_its_held_index() {
         now,
     );
 
-    assert_eq!(engine.pressed_item_index(path), None);
+    assert_eq!(engine.item_pressed(path).flatten(), None);
     assert!(
         engine
             .handle(

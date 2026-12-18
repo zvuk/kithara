@@ -35,6 +35,7 @@ pub mod artifact_timeline;
 pub mod assets_ext;
 #[cfg(all(feature = "all", not(target_arch = "wasm32")))]
 pub mod audio_artifact;
+pub mod benchmark;
 #[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
 pub use kithara_test_utils::bufpool as bufpool_ext;
 #[cfg(all(any(feature = "all", feature = "cochlea"), not(target_arch = "wasm32")))]

@@ -6,11 +6,6 @@ use kithara_platform::{maybe_send::MaybeSend, sync::Arc};
 use kithara_play::PlayError;
 
 use super::PlatformResult;
-#[cfg(feature = "offline")]
-use crate::host::{
-    HostConfig,
-    offline::{OfflineRuntime, StartedOffline},
-};
 use crate::{
     HostCore, HostOwner, HostSettings,
     host::RealtimeStreamConfig,
@@ -37,24 +32,10 @@ pub(in crate::host) struct Platform<S, O: HostOwner<S>> {
 
 impl<S, O: HostOwner<S>> Platform<S, O> {
     #[cfg(feature = "offline")]
-    pub(in crate::host) fn offline(
-        config: HostConfig<S>,
-        output: SessionOutput<S>,
-        root: HostRoot,
-        view: RootView,
-        layer: impl FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
-    ) -> Result<StartedOffline<S, O>, PlayError>
-    where
-        S: HasPool<f32> + Send + Sync + 'static,
-    {
-        let (dispatcher, runtime) = OfflineRuntime::new(config, output, root, view, layer)?;
-        Ok((
-            dispatcher,
-            Self {
-                marker: PhantomData,
-            },
-            runtime,
-        ))
+    pub(in crate::host) const fn empty() -> Self {
+        Self {
+            marker: PhantomData,
+        }
     }
 
     pub(in crate::host) fn realtime(

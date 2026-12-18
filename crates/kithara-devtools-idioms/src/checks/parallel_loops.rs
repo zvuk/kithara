@@ -1,11 +1,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::canonical_subject,
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
+use kithara_devtools_ratchet::{parse::canonical_subject, violation::Violation};
 use syn::{Block, Expr, ExprForLoop, Stmt, spanned::Spanned, visit, visit::Visit};
 
 use super::{Check, Context};
@@ -23,25 +19,18 @@ impl Check<crate::config::IdiomsConfig> for ParallelLoops {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.parallel_loops;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel_path = relative_to(ctx.workspace_root, path).to_path_buf();
-            let rel = rel_path.to_string_lossy().replace('\\', "/");
-            if matches_any(&exempt, std::path::Path::new(&rel)) {
-                continue;
-            }
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
-            };
-            let mut v = BlockVisitor {
-                rel: &rel,
-                out: &mut violations,
-            };
-            v.visit_file(&file);
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        super::runner::run_exempt_rs_files(
+            ctx,
+            &cfg.exempt_files,
+            |_path, rel, file, violations| {
+                let mut v = BlockVisitor {
+                    rel,
+                    out: violations,
+                };
+                v.visit_file(file);
+                Ok(())
+            },
+        )
     }
 }
 

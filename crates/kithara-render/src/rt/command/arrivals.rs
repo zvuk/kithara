@@ -318,13 +318,9 @@ impl Deck {
     fn validate_fx(&self, change: &DeckFxChange) -> Result<(), DeckRefusal> {
         let unit = change.unit();
         if unit >= self.render.fx_units() {
-            return Err(DeckRefusal::MissingFxUnit { unit });
-        }
-        match change {
-            DeckFxChange::Param { change, .. } if !self.render.accepts_fx(unit, *change) => {
-                Err(DeckRefusal::RefusedFxParam { unit })
-            }
-            _ => Ok(()),
+            Err(DeckRefusal::MissingFxUnit { unit })
+        } else {
+            Ok(())
         }
     }
 }

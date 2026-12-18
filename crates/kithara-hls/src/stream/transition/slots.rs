@@ -5,13 +5,13 @@ use kithara_abr::{AbrDecision, AbrReason, PendingAbrClaim, PendingAbrDecision, V
 use kithara_bufpool::HasPool;
 use kithara_download::FetchCmd;
 use kithara_platform::{
-    sync::{Arc, Mutex, Retired},
+    sync::{Arc, Mutex, MutexGuard, Retired},
     time::{Duration, Instant},
 };
 use kithara_stream::{
-    OpenedVariantReader, OutgoingDisposition, ReaderProfile, SourceError, SourcePhase, StreamError,
-    StreamResult, VariantPromotion, VariantReaderPlan, VariantReaderTake, VariantTransition,
-    VariantTransitionId,
+    MediaInfo, OpenedVariantReader, OutgoingDisposition, ReaderProfile, SourceError, SourcePhase,
+    StreamError, StreamResult, VariantPromotion, VariantReaderPlan, VariantReaderTake,
+    VariantTransition, VariantTransitionId,
 };
 use kithara_test_utils::kithara;
 use tracing::debug;
@@ -132,6 +132,22 @@ where
     }
 }
 
+pub(super) enum AdmittedClaim<'a, S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    Locked {
+        landing_time: Duration,
+        media_info: MediaInfo,
+        profile: ReaderProfile,
+        transition: VariantTransition,
+    },
+    Ready {
+        claim: PendingAbrDecision,
+        state: MutexGuard<'a, TransitionState<S>>,
+    },
+}
+
 pub(super) struct TransitionState<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -173,6 +189,44 @@ where
 
     pub(crate) fn active_session(&self) -> Arc<HlsSession<S>> {
         self.sessions.active()
+    }
+
+    pub(super) fn admit_pending_claim(
+        &self,
+        expected_transition: Option<VariantTransition>,
+    ) -> StreamResult<Option<AdmittedClaim<'_, S>>> {
+        let state = self.sessions.transition.lock();
+        match self.abr.pending_claim() {
+            PendingAbrClaim::Absent => {
+                self.discard_incoming_and_reopen(state, true);
+                Ok(None)
+            }
+            PendingAbrClaim::Locked(claim) => {
+                if let Some(slot) = state.incoming.as_ref()
+                    && slot.claim == claim
+                {
+                    if expected_transition.is_some_and(|expected| slot.transition != expected) {
+                        return Ok(None);
+                    }
+                    let active_matches =
+                        self.variant_index() == slot.transition.active_variant().get();
+                    if !active_matches {
+                        self.discard_incoming_and_reopen(state, false);
+                        return Ok(None);
+                    }
+                    return Ok(Some(AdmittedClaim::Locked {
+                        landing_time: slot.landing_time,
+                        media_info: slot.session.media_info(),
+                        profile: slot.profile,
+                        transition: slot.transition,
+                    }));
+                }
+                self.discard_incoming_and_reopen(state, true);
+                Ok(None)
+            }
+            PendingAbrClaim::Ready(claim) => Ok(Some(AdmittedClaim::Ready { claim, state })),
+            _ => Err(unsupported_pending_claim()),
+        }
     }
 
     pub(in crate::stream) fn cancel_incoming_for_seek(&self) {
@@ -219,6 +273,18 @@ where
         true
     }
 
+    pub(super) fn discard_incoming_and_reopen(
+        &self,
+        mut state: MutexGuard<'_, TransitionState<S>>,
+        abort_intent: bool,
+    ) {
+        let discarded = self.discard_incoming(&mut state, abort_intent);
+        drop(state);
+        if discarded {
+            self.reopen_parked_peer();
+        }
+    }
+
     /// Drops an incoming slot left by another claim or transition; the intent is
     /// aborted only when the slot belonged to a different claim.
     pub(super) fn discard_other_incoming(
@@ -232,7 +298,12 @@ where
             .map(|slot| slot.claim != claim)
             .is_some_and(|abort_intent| self.discard_incoming(state, abort_intent))
     }
+}
 
+impl<S> HlsCoord<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
     /// Fetches for the variant that is audible right now.
     ///
     /// While an incoming slot exists the audible session is held to its owed
@@ -308,45 +379,21 @@ where
         &self,
         landing: Option<Duration>,
     ) -> StreamResult<Option<VariantReaderPlan>> {
-        let mut state = self.sessions.transition.lock();
-        let claim = match self.abr.pending_claim() {
-            PendingAbrClaim::Absent => {
-                let discarded = self.discard_incoming(&mut state, true);
-                drop(state);
-                if discarded {
-                    self.reopen_parked_peer();
-                }
-                return Ok(None);
+        let (claim, mut state) = match self.admit_pending_claim(None)? {
+            None => return Ok(None),
+            Some(AdmittedClaim::Locked {
+                landing_time,
+                media_info,
+                transition,
+                ..
+            }) => {
+                return Ok(Some(VariantReaderPlan::new(
+                    transition,
+                    media_info,
+                    landing_time,
+                )));
             }
-            PendingAbrClaim::Locked(claim) => {
-                if let Some(slot) = state.incoming.as_ref()
-                    && slot.claim == claim
-                {
-                    let active_matches =
-                        self.variant_index() == slot.transition.active_variant().get();
-                    if !active_matches {
-                        let discarded = self.discard_incoming(&mut state, false);
-                        drop(state);
-                        if discarded {
-                            self.reopen_parked_peer();
-                        }
-                        return Ok(None);
-                    }
-                    return Ok(Some(VariantReaderPlan::new(
-                        slot.transition,
-                        slot.session.media_info(),
-                        slot.landing_time,
-                    )));
-                }
-                let discarded = self.discard_incoming(&mut state, true);
-                drop(state);
-                if discarded {
-                    self.reopen_parked_peer();
-                }
-                return Ok(None);
-            }
-            PendingAbrClaim::Ready(claim) => claim,
-            _ => return Err(unsupported_pending_claim()),
+            Some(AdmittedClaim::Ready { claim, state }) => (claim, state),
         };
         let transition = transition_for_claim(claim, VariantIndex::new(self.variant_index()));
 
@@ -378,7 +425,12 @@ where
             landing_time,
         )))
     }
+}
 
+impl<S> HlsCoord<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
     fn promote_incoming(&self, transition: VariantTransition) -> VariantPromotion {
         let mut state = self.sessions.transition.lock();
         let Some(slot) = state.incoming.as_ref() else {

@@ -7,6 +7,9 @@ pub(crate) static WINDOW: [[f32; 65]; 16] = coefficients(include_bytes!(concat!(
     "/true_peak_window.f32le"
 )));
 
+/// Taps on each side of the interpolated point, half of every 65-tap phase.
+pub(crate) const HALF_WIDTH: i16 = 32;
+
 const fn coefficients(bytes: &[u8]) -> [[f32; 65]; 16] {
     assert!(bytes.len() == 16 * 65 * size_of::<f32>());
     let mut phases = [[0.0; 65]; 16];

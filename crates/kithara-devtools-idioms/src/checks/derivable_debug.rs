@@ -1,37 +1,18 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::violation::Violation;
 use syn::{Expr, ImplItem, Lit, Stmt};
 
-use super::{Check, Context, derivable_support::check_impls};
+use super::{derivable_support::check_impls, runner::define_derivable_check};
 
 pub(crate) struct DerivableDebug;
 
-impl Check<crate::config::IdiomsConfig> for DerivableDebug {
-    fn id(&self) -> &'static str {
-        "derivable_debug"
-    }
+define_derivable_check!(
+    DerivableDebug,
+    derivable_debug,
+    check_source,
+    |name| format!("mechanical Debug for {name}: use std or derive_more::Debug instead")
+);
 
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_debug;
-        if !config.enabled {
-            return Ok(Vec::new());
-        }
-        ctx.scan.check_rust_files(ctx.scope, |path, relative, out| {
-            let source = ctx.scan.read_source(path)?;
-            let relative = relative.to_string_lossy();
-            for (name, line) in check_source(&source) {
-                let key = format!("{relative}:{line}:0");
-                let message =
-                    format!("mechanical Debug for {name}: use std or derive_more::Debug instead");
-                out.push(config.severity.violation(self.id(), key, message));
-            }
-            Ok(())
-        })
-    }
-}
-
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    check_impls(source, "Debug", |implementation| {
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
+    check_impls(file, "Debug", |implementation| {
         implementation.items.len() == 1
             && implementation.items.iter().any(|item| {
                 matches!(item, ImplItem::Fn(function) if function.sig.ident == "fmt" && mechanical(&function.block.stmts))
@@ -66,7 +47,9 @@ fn rooted_in_self(expression: &Expr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_transparent_debug() {

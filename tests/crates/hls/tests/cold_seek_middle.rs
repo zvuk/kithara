@@ -8,11 +8,11 @@ use kithara::{
     events::{EventReceiver, TrackId},
     host::HostConfig,
     platform::{
-        time::{Duration, Instant, timeout},
+        time::{Duration, timeout},
         tokio::sync::broadcast::error::RecvError,
     },
     play::{PlayWorker, PlayWorkerConfig, ResourceConfig, ResourceSrc},
-    queue::{Queue, QueueConfig, QueueControl, QueueEvent, TrackSource, TrackStatus, Transition},
+    queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
 };
 use kithara_integration_tests::{
     HlsFixtureBuilder, TestServerHelper,
@@ -21,7 +21,7 @@ use kithara_integration_tests::{
     hls_server::{packaged_ladder, packaged_ladder_encrypted},
     kithara,
     offline::{DiskQueue, OfflineQueue, QueueTicker, RENDER_PACE},
-    waits::wait_for_position_event,
+    waits::{wait_for_loaded_event, wait_for_position_event},
 };
 use kithara_test_utils::{
     TestTempDir,
@@ -29,40 +29,6 @@ use kithara_test_utils::{
     temp_dir,
 };
 use url::Url;
-
-async fn wait_for_status(
-    rx: &mut EventReceiver<TestEvent>,
-    queue: &QueueControl<TestPools>,
-    id: TrackId,
-    target: TrackStatus,
-    deadline: Duration,
-) -> Result<(), String> {
-    if let Some(entry) = queue.track(id)
-        && entry.status == target
-    {
-        return Ok(());
-    }
-    let start = Instant::now();
-    while start.elapsed() < deadline {
-        match timeout(Duration::from_millis(500), rx.recv())
-            .await
-            .map(|r| r.map(|env| env.event))
-        {
-            Ok(Ok(TestEvent::Queue(QueueEvent::TrackStatusChanged { id: tid, status })))
-                if tid == id =>
-            {
-                if status == target {
-                    return Ok(());
-                }
-                if let TrackStatus::Failed(err) = status {
-                    return Err(format!("track failed: {err}"));
-                }
-            }
-            _ => {}
-        }
-    }
-    Err(format!("timeout waiting for {target:?}"))
-}
 
 /// Minimum post-seek advance (seconds) that counts as audible progress.
 const POST_SEEK_MIN_ADVANCE_S: f64 = 1.0;
@@ -254,12 +220,12 @@ async fn run_seek_scenario(ladders: &[Ladder], select_index: usize, backend: Sto
     }
     let selected_id = ids[select_index];
 
-    wait_for_status(
+    wait_for_loaded_event(
         &mut rx,
         &queue,
         selected_id,
-        TrackStatus::Loaded,
         Duration::from_secs(30),
+        Duration::from_millis(500),
     )
     .await
     .unwrap_or_else(|e| panic!("selected track never reached Loaded: {e}"));
@@ -415,12 +381,12 @@ async fn queue_seek_long_cold_cache_far_segment(
         })
         .await
         .expect("append long cold-seek track");
-    wait_for_status(
+    wait_for_loaded_event(
         &mut rx,
         &queue,
         id,
-        TrackStatus::Loaded,
         Duration::from_secs(30),
+        Duration::from_millis(500),
     )
     .await
     .unwrap_or_else(|e| panic!("load: {e}"));
@@ -515,12 +481,12 @@ async fn queue_seek_multi_variant_cold_far(
         })
         .await
         .expect("append multivariant cold-seek track");
-    wait_for_status(
+    wait_for_loaded_event(
         &mut rx,
         &queue,
         id,
-        TrackStatus::Loaded,
         Duration::from_secs(30),
+        Duration::from_millis(500),
     )
     .await
     .unwrap_or_else(|e| panic!("load: {e}"));

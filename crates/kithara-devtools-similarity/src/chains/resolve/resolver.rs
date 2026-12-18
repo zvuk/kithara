@@ -13,7 +13,7 @@ use super::{
         body::{Desc, Local, Site, SiteKind},
         facts::{
             AliasFact, EnumFact, Facts, FnFact, ImplFact, Import, Place, StructFact, TraitFact,
-            path_segs,
+            path_segment_names,
         },
         standard,
         ty::{Bindings, ItemPath, Scope, Ty},
@@ -591,6 +591,24 @@ impl<'f> Resolver<'f> {
         dedup(out)
     }
 
+    fn project_autoderef(
+        &mut self,
+        of: &'f Desc,
+        fid: usize,
+        depth: usize,
+        lookup: impl Fn(&Self, &Ty) -> Option<Vec<Ty>>,
+    ) -> Vec<Ty> {
+        let types = self.rtype(of, fid, depth + 1);
+        let resolver = &*self;
+        dedup(
+            types
+                .iter()
+                .flat_map(|ty| resolver.autoderef(ty, |step| lookup(resolver, step)))
+                .flatten()
+                .collect(),
+        )
+    }
+
     fn resolve_method(
         &mut self,
         method: &str,
@@ -624,7 +642,7 @@ impl<'f> Resolver<'f> {
             return PathFound::default();
         };
         let scope = Scope::from(f);
-        let segs = path_segs(path);
+        let segs = path_segment_names(path);
         let Some((name, _)) = segs.split_last() else {
             return PathFound::default();
         };
@@ -706,29 +724,17 @@ impl<'f> Resolver<'f> {
             },
             Desc::Ty(raw) => self.known(raw, Scope::from(f), &self.self_bindings(fid), 0),
             Desc::Field { of, field } => {
-                let types = self.rtype(of, fid, depth + 1);
-                dedup(
-                    types
-                        .iter()
-                        .flat_map(|ty| self.autoderef(ty, |step| self.field_type(step, field)))
-                        .flatten()
-                        .collect(),
-                )
+                self.project_autoderef(of, fid, depth, |resolver, step| {
+                    resolver.field_type(step, field)
+                })
             }
             Desc::Ret { of, method, arg } => {
                 let scalar = arg
                     .as_deref()
                     .is_some_and(|arg| self.scalar_index(arg, fid, depth + 1));
-                let types = self.rtype(of, fid, depth + 1);
-                dedup(
-                    types
-                        .iter()
-                        .flat_map(|ty| {
-                            self.autoderef(ty, |step| self.method_return(step, method, scalar))
-                        })
-                        .flatten()
-                        .collect(),
-                )
+                self.project_autoderef(of, fid, depth, |resolver, step| {
+                    resolver.method_return(step, method, scalar)
+                })
             }
             Desc::CallRet {
                 path,

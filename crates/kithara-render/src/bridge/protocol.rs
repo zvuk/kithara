@@ -3,7 +3,7 @@ use std::fmt;
 use kithara_audio::TrackFailureKind;
 use kithara_command::{Batch, Protocol, Seq, Target, When};
 use kithara_derive::Ranged;
-use kithara_effects::{FxParamChange, GainDb, eq::EqLayout};
+use kithara_effects::{GainDb, eq::EqLayout};
 use kithara_events::TrackId;
 use kithara_platform::time::Duration;
 use kithara_signal::{FrameCount, SegmentId, SessionFrame};
@@ -116,11 +116,6 @@ pub enum DeckRefusal {
     AxisRestarted,
     /// A part names an FX unit the deck was not built with.
     MissingFxUnit {
-        unit: usize,
-    },
-    /// A part changes a parameter the effect in `unit` does not have or cannot
-    /// take.
-    RefusedFxParam {
         unit: usize,
     },
     EqLayoutCapacity,
@@ -269,23 +264,21 @@ pub enum DeckEqChange {
 #[ranged(min = -1.0, max = 1.0, default = 0.0)]
 pub struct RouteKnob(f32);
 
-/// A change of one of the deck's FX units, which run in series after its
+/// A route change of one of the deck's FX units, which run in series after its
 /// equaliser, each holding its effect for the deck's lifetime.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum DeckFxChange {
     /// Moves `unit` to `value`, its INSERT opening, closing or changing its
-    /// mix over a short linear transition that keeps the effect's history.
+    /// mix and its post-fader SEND changing level over a short linear
+    /// transition that keeps the effect's history.
     Route { unit: usize, value: RouteKnob },
-    /// Changes a parameter of the effect in `unit`, checked against the effect
-    /// it holds when the batch arrives.
-    Param { unit: usize, change: FxParamChange },
 }
 
 impl DeckFxChange {
     #[must_use]
     pub const fn unit(&self) -> usize {
         match self {
-            Self::Route { unit, .. } | Self::Param { unit, .. } => *unit,
+            Self::Route { unit, .. } => *unit,
         }
     }
 }

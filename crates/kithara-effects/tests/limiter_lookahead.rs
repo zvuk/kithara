@@ -40,7 +40,7 @@ fn process_blocks(
     let mut start = 0;
     for &block in blocks {
         let end = start + block;
-        limiter.process_planar(&mut [&mut left[start..end], &mut right[start..end]]);
+        limiter.process_planar(&mut [&mut left[start..end], &mut right[start..end]], []);
         start = end;
     }
     assert_eq!(start, left.len(), "blocks cover the planes");
@@ -163,7 +163,7 @@ fn delayed_block_edges_keep_their_frames_ceiling_and_linkage() {
         let input = left.clone();
         let mut limited = limiter(config(50.0));
         for (left, right) in left.chunks_mut(partition).zip(right.chunks_mut(partition)) {
-            limited.process_planar(&mut [left, right]);
+            limited.process_planar(&mut [left, right], []);
         }
         assert!(left.iter().any(|sample| *sample != 0.0));
         assert!(left.iter().all(|sample| sample.abs() <= CEILING));

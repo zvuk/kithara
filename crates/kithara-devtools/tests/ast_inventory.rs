@@ -1,14 +1,10 @@
 //! Every maintained AST rule belongs to the repository rule library.
 
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
+mod common;
 
-fn package_root() -> PathBuf {
-    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo test package directory"))
-}
+use std::{collections::BTreeMap, fs, path::Path};
+
+use common::package_root;
 
 fn rule_sources(directory: &Path) -> BTreeMap<String, String> {
     let mut rules = BTreeMap::new();

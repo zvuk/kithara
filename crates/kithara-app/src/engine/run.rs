@@ -43,7 +43,7 @@ pub(crate) async fn run(
 
 #[cfg(test)]
 mod tests {
-    use std::convert::Infallible;
+    use std::{convert::Infallible, path::Path};
 
     use ::kithara::{
         platform::{
@@ -127,7 +127,11 @@ mod tests {
             queue
                 .append(short_wav.as_str())
                 .expect("deck A takes the next track");
-            let next = queue.tracks()[1].name.clone();
+            let next = Path::new(&queue.tracks()[1].name)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .expect("queued WAV fixture has a UTF-8 filename stem")
+                .to_owned();
             let engine_tick = |rig: &mut Rig| {
                 rig.engine.tick();
                 crate::mock::render_rig(rig, 512);

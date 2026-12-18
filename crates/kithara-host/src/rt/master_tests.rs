@@ -13,8 +13,8 @@ use kithara_warp::BeatGridId;
 
 use super::*;
 use crate::{
-    host::HostSettings,
-    session::transport::{SessionGridGeneration, TransportState, ducking_store},
+    host::{HostSettings, HostSettingsChange},
+    session::transport::{SessionGridGeneration, TransportState, settings_store},
 };
 
 fn info(frames: usize) -> ProcInfo {
@@ -140,15 +140,15 @@ fn master_ducking_pcm_and_terminal_smoothing_match_the_scalar_path() {
 #[kithara::test]
 fn master_ducking_preserves_multispan_pcm_and_invalid_range_state() {
     let changes = [
-        (0, SessionDuckingMode::Soft),
-        (257, SessionDuckingMode::Hard),
-        (513, SessionDuckingMode::Off),
-        (769, SessionDuckingMode::Soft),
+        (0, HostSettingsChange::Ducking(SessionDuckingMode::Soft)),
+        (257, HostSettingsChange::Ducking(SessionDuckingMode::Hard)),
+        (513, HostSettingsChange::Ducking(SessionDuckingMode::Off)),
+        (769, HostSettingsChange::Ducking(SessionDuckingMode::Soft)),
     ];
     for frames in [0, 1, 256, 257, 513, 769, 1023] {
         for initial in [1.0, SessionDuckingMode::Soft.volume().amp() + 0.000_1] {
             let mut extra = extra(None);
-            extra.store = ducking_store(&changes, 1023);
+            extra.store = settings_store(&changes, 1023);
             assert_eq!(
                 applied_spans(&extra.store, frames).expect("spans").count(),
                 4

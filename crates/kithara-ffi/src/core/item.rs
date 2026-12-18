@@ -12,7 +12,7 @@ use crate::{
     observer::{ItemLoadCallback, ItemObserver},
     types::{
         FfiItemConfig, FfiItemEvent, FfiItemLoadResult, FfiItemState, FfiItemStatus,
-        FfiSourceFailure, FfiTimeRange, FfiTrackStatus,
+        FfiSourceFailure, FfiTimeRange, FfiTrackMetadata, FfiTrackStatus,
     },
 };
 
@@ -67,20 +67,30 @@ pub(crate) mod native {
     pub(crate) fn settle_metadata(
         mut view: MutexGuard<'_, ItemView>,
         observer: &dyn ItemObserver,
-        duration_seconds: Option<f64>,
-        has_protected_content: bool,
-        is_live: bool,
+        metadata: &ResourceMetadata,
     ) {
+        let duration_seconds = metadata.duration.map(|duration| duration.as_secs_f64());
+        let has_protected_content = metadata.has_protected_content;
+        let is_live = metadata.is_live;
         let previous = view.duration();
         if !view.resolve_metadata(duration_seconds, has_protected_content, is_live) {
             return;
         }
+        let mut resolved = kithara::decode::TrackMetadata::from(std::mem::take(&mut view.metadata));
+        let previous_tags = resolved.clone();
+        resolved.fill_missing_from(&metadata.metadata);
+        let changed = resolved != previous_tags;
+        let tags = crate::types::FfiTrackMetadata::from(&resolved);
+        view.metadata = tags.clone();
         let emit_duration = duration_seconds.filter(|seconds| {
             previous.is_none_or(|prev| (prev - *seconds).abs() > consts::DURATION_UPDATE_THRESHOLD)
         });
         let waiters = view.take_load_waiters();
         let result = view.load_result();
         drop(view);
+        if changed {
+            observer.on_event(FfiItemEvent::TrackMetadataChanged { metadata: tags });
+        }
         if let Some(seconds) = emit_duration {
             observer.on_event(FfiItemEvent::DurationChanged { seconds });
         }
@@ -278,13 +288,7 @@ pub(crate) mod native {
             }
             match result {
                 Ok(metadata) => {
-                    settle_metadata(
-                        view,
-                        self.observers.as_ref(),
-                        metadata.duration.map(|d| d.as_secs_f64()),
-                        metadata.has_protected_content,
-                        metadata.is_live,
-                    );
+                    settle_metadata(view, self.observers.as_ref(), &metadata);
                 }
                 Err(error) => {
                     tracing::debug!(audio_id = ?self.audio_id, %error, "item metadata probe did not complete");
@@ -374,6 +378,7 @@ pub(crate) struct ItemView {
     queue_loading: bool,
     failure: Option<FfiSourceFailure>,
     loaded_ranges: Vec<FfiTimeRange>,
+    metadata: FfiTrackMetadata,
     has_protected_content: bool,
     is_live_stream: bool,
     load_waiters: Vec<Arc<dyn ItemLoadCallback>>,
@@ -398,7 +403,7 @@ impl fmt::Debug for ItemView {
 }
 
 impl ItemView {
-    const fn new(is_live_stream: bool) -> Self {
+    fn new(is_live_stream: bool) -> Self {
         Self {
             is_live_stream,
             loading: LoadingState::Pending,
@@ -406,6 +411,7 @@ impl ItemView {
             has_protected_content: false,
             failure: None,
             loaded_ranges: Vec::new(),
+            metadata: FfiTrackMetadata::default(),
             load_waiters: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             active_probe: None,
@@ -418,6 +424,7 @@ impl ItemView {
     /// see the event.
     pub(crate) fn absorb(&mut self, event: &FfiItemEvent) {
         match event {
+            FfiItemEvent::TrackMetadataChanged { metadata } => self.metadata = metadata.clone(),
             FfiItemEvent::DurationChanged { seconds }
             | FfiItemEvent::DecoderChanged {
                 duration_seconds: Some(seconds),
@@ -800,6 +807,7 @@ impl AudioPlayerItem {
             status: view.status(),
             duration_seconds: view.duration(),
             failure: view.failure.clone(),
+            metadata: view.metadata.clone(),
             loaded_ranges: view.loaded_ranges.clone(),
         }
     }
@@ -1296,7 +1304,7 @@ mod tests {
                 thread,
                 time::{Duration, Instant},
             },
-            play::{PlayWorkerConfig, ResourcePrep, ResourceSrc},
+            play::{PlayWorkerConfig, ResourceMetadata, ResourcePrep, ResourceSrc},
             queue::QueueConfig,
         };
         use kithara_audio::AudioEvent;
@@ -1453,6 +1461,81 @@ mod tests {
         }
 
         #[kithara::test]
+        fn resolved_tags_reach_item_state_and_observers() {
+            let item = item_for("https://example.com/tagged.mp3");
+            let observer = Arc::new(RecordingObserver::default());
+            item.add_observer(Arc::clone(&observer) as Arc<dyn ItemObserver>);
+            let tags = kithara::decode::TrackMetadata {
+                title: Some("Container".into()),
+                album_artist: Some("Various".into()),
+                bpm: Some(125.0),
+                artwork: Some(Arc::new(vec![1, 2, 3])),
+                artwork_mime: Some("image/png".into()),
+                ..Default::default()
+            };
+            let expected = FfiTrackMetadata::from(&tags);
+            settle_metadata(
+                item.state.lock(),
+                item.observers.as_ref(),
+                &ResourceMetadata::builder()
+                    .maybe_duration(None)
+                    .has_protected_content(false)
+                    .is_live(false)
+                    .metadata(tags)
+                    .build(),
+            );
+            assert_eq!(item.state().metadata, expected);
+            assert!(observer.0.lock().iter().any(|event| matches!(event,
+                FfiItemEvent::TrackMetadataChanged { metadata } if metadata == &expected)));
+        }
+
+        #[kithara::test]
+        fn metadata_settlement_fills_missing_fields_without_erasing_resolved_tags() {
+            let item = item_for("https://example.com/tagged.mp3");
+            let observer = Arc::new(RecordingObserver::default());
+            item.add_observer(Arc::clone(&observer) as Arc<dyn ItemObserver>);
+            let original = kithara::decode::TrackMetadata {
+                title: Some("Resolved title".into()),
+                artwork: Some(Arc::new(vec![1, 2, 3])),
+                artwork_mime: Some("image/png".into()),
+                ..Default::default()
+            };
+            item.deliver(FfiItemEvent::TrackMetadataChanged {
+                metadata: FfiTrackMetadata::from(&original),
+            });
+            observer.0.lock().clear();
+            let missing = kithara::decode::TrackMetadata {
+                title: Some("Later title".into()),
+                album: Some("Album".into()),
+                bpm: Some(128.0),
+                ..Default::default()
+            };
+            let mut expected = original;
+            expected.fill_missing_from(&missing);
+            for metadata in [missing, kithara::decode::TrackMetadata::default()] {
+                settle_metadata(
+                    item.state.lock(),
+                    item.observers.as_ref(),
+                    &ResourceMetadata::builder()
+                        .has_protected_content(false)
+                        .is_live(false)
+                        .metadata(metadata)
+                        .build(),
+                );
+                assert_eq!(item.state().metadata, FfiTrackMetadata::from(&expected));
+            }
+            assert_eq!(
+                observer
+                    .0
+                    .lock()
+                    .iter()
+                    .filter(|event| matches!(event, FfiItemEvent::TrackMetadataChanged { .. }))
+                    .count(),
+                1
+            );
+        }
+
+        #[kithara::test]
         fn metadata_ready_transitions_to_ready_with_duration_preserved_and_single_status_event() {
             let item = item_for("https://example.com/a.mp3");
             let observer = Arc::new(CountingObserver::default());
@@ -1461,9 +1544,12 @@ mod tests {
             settle_metadata(
                 item.state.lock(),
                 item.observers.as_ref(),
-                Some(42.5),
-                true,
-                false,
+                &ResourceMetadata::builder()
+                    .maybe_duration(Some(Duration::from_secs_f64(42.5)))
+                    .has_protected_content(true)
+                    .is_live(false)
+                    .metadata(kithara::decode::TrackMetadata::default())
+                    .build(),
             );
             assert_eq!(item.state().status, FfiItemStatus::Unknown);
             assert!((item.duration_sec() - 42.5).abs() < f64::EPSILON);
@@ -1498,9 +1584,12 @@ mod tests {
             settle_metadata(
                 item.state.lock(),
                 item.observers.as_ref(),
-                Some(15.0),
-                true,
-                false,
+                &ResourceMetadata::builder()
+                    .maybe_duration(Some(Duration::from_secs_f64(15.0)))
+                    .has_protected_content(true)
+                    .is_live(false)
+                    .metadata(kithara::decode::TrackMetadata::default())
+                    .build(),
             );
 
             let callback = Arc::new(CaptureLoadCallback::new());
@@ -1523,9 +1612,12 @@ mod tests {
             settle_metadata(
                 item.state.lock(),
                 item.observers.as_ref(),
-                None,
-                false,
-                is_live,
+                &ResourceMetadata::builder()
+                    .maybe_duration(None)
+                    .has_protected_content(false)
+                    .is_live(is_live)
+                    .metadata(kithara::decode::TrackMetadata::default())
+                    .build(),
             );
             assert_eq!(item.is_live_stream(), is_live);
             assert_eq!(item.is_playable(0.0, Vec::new()), is_live);

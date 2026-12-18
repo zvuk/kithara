@@ -1937,6 +1937,42 @@ async fn selenium_playlist_rows_survive_refresh(
     selenium_teardown(session, "playlist_rows_survive_refresh", result).await;
 }
 
+enum Scenario {
+    Player(PlayerScenario),
+    PlaybackRate,
+    Diagnostic(DiagnosticScenario),
+    HlsLog,
+    WorkerCount,
+}
+
+impl Scenario {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Player(_) => "player_scenarios",
+            Self::PlaybackRate => "playback_rate",
+            Self::Diagnostic(_) => "diagnostic_suite",
+            Self::HlsLog => "hls_log_scenario",
+            Self::WorkerCount => "worker_count",
+        }
+    }
+
+    async fn run(self, session: &WasmPlayerSelenium) -> Result<(), String> {
+        match self {
+            Self::Player(scenario) => session.run_player_scenario(scenario).await,
+            Self::PlaybackRate => session.run_playback_rate_scenario().await,
+            Self::Diagnostic(scenario) => session.run_diagnostic_scenario(scenario).await,
+            Self::HlsLog => session.run_hls_log_scenario().await,
+            Self::WorkerCount => session.run_worker_count_scenario().await,
+        }
+    }
+}
+
+async fn run_scenario(setup: (SeleniumHarness, WasmPlayerSelenium), scenario: Scenario) {
+    let (_harness, session) = setup;
+    let result = scenario.run(&session).await;
+    selenium_teardown(session, scenario.name(), result).await;
+}
+
 #[kithara::test(selenium, flash(false), timeout(Heavy))]
 #[case::mp3(PlayerScenario::Mp3)]
 #[case::hls(PlayerScenario::Hls)]
@@ -1945,18 +1981,14 @@ async fn selenium_player_scenarios(
     #[future(awt)] selenium_setup: (SeleniumHarness, WasmPlayerSelenium),
     #[case] scenario: PlayerScenario,
 ) {
-    let (_harness, session) = selenium_setup;
-    let result = session.run_player_scenario(scenario).await;
-    selenium_teardown(session, "player_scenarios", result).await;
+    run_scenario(selenium_setup, Scenario::Player(scenario)).await;
 }
 
 #[kithara::test(selenium, flash(false), timeout(Heavy))]
 async fn selenium_playback_rate(
     #[future(awt)] selenium_setup: (SeleniumHarness, WasmPlayerSelenium),
 ) {
-    let (_harness, session) = selenium_setup;
-    let result = session.run_playback_rate_scenario().await;
-    selenium_teardown(session, "playback_rate", result).await;
+    run_scenario(selenium_setup, Scenario::PlaybackRate).await;
 }
 
 #[kithara::test(selenium, flash(false), timeout(Heavy))]
@@ -1969,18 +2001,14 @@ async fn selenium_diagnostic_suite(
     #[future(awt)] selenium_setup: (SeleniumHarness, WasmPlayerSelenium),
     #[case] scenario: DiagnosticScenario,
 ) {
-    let (_harness, session) = selenium_setup;
-    let result = session.run_diagnostic_scenario(scenario).await;
-    selenium_teardown(session, "diagnostic_suite", result).await;
+    run_scenario(selenium_setup, Scenario::Diagnostic(scenario)).await;
 }
 
 #[kithara::test(selenium, flash(false), timeout(Heavy))]
 async fn selenium_hls_log_scenario(
     #[future(awt)] selenium_setup: (SeleniumHarness, WasmPlayerSelenium),
 ) {
-    let (_harness, session) = selenium_setup;
-    let result = session.run_hls_log_scenario().await;
-    selenium_teardown(session, "hls_log_scenario", result).await;
+    run_scenario(selenium_setup, Scenario::HlsLog).await;
 }
 
 /// Verify Web Worker count at each lifecycle stage:
@@ -1991,7 +2019,5 @@ async fn selenium_hls_log_scenario(
 async fn selenium_worker_count(
     #[future(awt)] selenium_setup: (SeleniumHarness, WasmPlayerSelenium),
 ) {
-    let (_harness, session) = selenium_setup;
-    let result = session.run_worker_count_scenario().await;
-    selenium_teardown(session, "worker_count", result).await;
+    run_scenario(selenium_setup, Scenario::WorkerCount).await;
 }

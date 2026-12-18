@@ -71,12 +71,6 @@ enum CaptureMode {
     Paced,
 }
 
-fn capture_length(case: SyncCase) -> usize {
-    (f64::from(case.sample_rate) * 60.0 / case.ride.final_bpm() * 6.0)
-        .round()
-        .as_()
-}
-
 fn capture_packet_remaining(slot: &SlotSnapshot) -> u64 {
     assert_eq!(slot.state, kithara_render::bridge::SlotState::Playing);
     let mark = slot.mark.expect("capture has a consumed lane mark");
@@ -796,7 +790,8 @@ impl ProductHarness {
         let master = host
             .attach_tap(
                 Tap::Master,
-                capture_length(case).max(case.sample_rate as usize * MASTER_TAP_SECONDS)
+                case.six_beat_frames()
+                    .max(case.sample_rate as usize * MASTER_TAP_SECONDS)
                     * usize::from(CHANNELS),
             )
             .await
@@ -939,7 +934,7 @@ impl ProductHarness {
     }
 
     pub(super) async fn capture(&mut self, case: SyncCase) -> Vec<f32> {
-        let capture_frames = capture_length(case);
+        let capture_frames = case.six_beat_frames();
         self.wait_playing(case, "capture_ready", CaptureWindow::Frames(capture_frames))
             .await;
         self.capture_blocks(case, capture_frames, capture_frames, CaptureMode::Playing)
@@ -1106,6 +1101,7 @@ impl ProductHarness {
             self.capture_marks.extend(marks);
         }
         self.capture_marks.sort_by_key(|(at, ..)| *at);
+        kithara::platform::tokio::task::yield_now().await;
         #[cfg(not(target_os = "android"))]
         {
             self.mark("capture end");
@@ -2040,7 +2036,7 @@ impl ProductHarness {
             .iter()
             .filter_map(|(frame, owner, slot)| (*owner == item).then_some((*frame, *slot)))
             .collect();
-        let decoded = self.decoded[deck].lock().view().clone();
+        let recorder = Arc::clone(&self.decoded[deck]);
         #[cfg(not(target_os = "android"))]
         let frames = pcm.len() / usize::from(CHANNELS);
         #[cfg(not(target_os = "android"))]
@@ -2053,6 +2049,7 @@ impl ProductHarness {
         };
         let consumed = super::consumed::Capture::for_track(u64::from(item), case.sample_rate);
         let reference = kithara::platform::tokio::task::spawn_blocking(move || {
+            let decoded = recorder.lock().view().clone();
             decoded.check_physical(&pcm, &marks, &consumed?, &grid, &wrong_source, jump)
         })
         .await

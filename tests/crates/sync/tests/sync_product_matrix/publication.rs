@@ -20,10 +20,10 @@ use kithara::{
     queue::{QueueCommand, QueueSettings, Transition},
     warp::{MapPosition, Pitch, WarpConfig, WarpControlsChange},
 };
-use kithara_command::{PublicationState, Refused, Rejection, Ticket, When};
+use kithara_command::{PublicationGuard, PublicationState, Refused, Rejection, Ticket, When};
 use kithara_integration_tests::{
     offline::{
-        PublicationLog, PublicationOwner, asset_source,
+        AdmittedTempo, PublicationLog, PublicationOwner, asset_source,
         effect_reference::capture_slot,
         linked::{LinkCapture, LinkReceiptOrigin},
     },
@@ -551,15 +551,44 @@ impl Fixture {
         (ticket, seq)
     }
 
+    /// Holds the second sounding lane at the pending frontier.
+    ///
+    /// The ticket stays live for the caller. The publication is still preparing,
+    /// the root has no settlement, the first lane has prepared, and the cursor
+    /// is before that frontier.
+    async fn hold_second_vote_at_pending(
+        &self,
+    ) -> (Ticket<PlayError>, AdmittedTempo, PublicationGuard) {
+        let pending = self.axes.tempo;
+        assert!(
+            self.decks.iter().all(participant_ready),
+            "both lanes are sounding participants"
+        );
+        self.decks[1].hold_tempo_vote();
+        let (ticket, _) = self.post_tempo_ticket(60.0, pending).await;
+        self.render_until_vote(1, PublicationState::Preparing).await;
+        let root = self.admitted_root(60.0, pending);
+        assert!(
+            self.root_settlements(root.seq).is_empty(),
+            "the root has no terminal outcome while the second vote is held"
+        );
+        assert!(self.cursor() < pending);
+        assert!(
+            self.decks[0].observe(|observation| !observation.speeds.is_empty()),
+            "the first lane prepares while the second vote is held"
+        );
+        let guard = self.decks[1]
+            .publication_guard()
+            .expect("the held vote captured the publication");
+        assert_eq!(guard.state(), PublicationState::Preparing);
+        (ticket, root, guard)
+    }
+
     fn hold_owner(&self, hold: bool) {
         self.log.lock().hold_passes = hold;
     }
 
-    fn admitted_root(
-        &self,
-        bpm: f64,
-        at: usize,
-    ) -> kithara_integration_tests::offline::AdmittedTempo {
+    fn admitted_root(&self, bpm: f64, at: usize) -> AdmittedTempo {
         let at = frame(at);
         self.log
             .lock()
@@ -1473,32 +1502,9 @@ async fn a_second_lane_refusal_preserves_the_first_sounding_tempo() {
     let control = same_source_control().await;
     let (settled, grid, end, expected, first, closing) = {
         let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
-        let pending = fixture.axes.tempo;
         let end = fixture.axes.end;
         let warm = fixture.axes.warm;
-        assert!(
-            fixture.decks.iter().all(participant_ready),
-            "both lanes are sounding participants"
-        );
-        fixture.decks[1].hold_tempo_vote();
-        let (_ticket, _) = fixture.post_tempo_ticket(60.0, pending).await;
-        fixture
-            .render_until_vote(1, PublicationState::Preparing)
-            .await;
-        let root = fixture.admitted_root(60.0, pending);
-        assert!(
-            fixture.root_settlements(root.seq).is_empty(),
-            "the root has no terminal outcome while the second vote is held"
-        );
-        assert!(fixture.cursor() < pending);
-        assert!(
-            fixture.decks[0].observe(|observation| !observation.speeds.is_empty()),
-            "the first lane prepares while the second vote is held"
-        );
-        let guard = fixture.decks[1]
-            .publication_guard()
-            .expect("the held vote captured the publication");
-        assert_eq!(guard.state(), PublicationState::Preparing);
+        let (_ticket, root, _guard) = fixture.hold_second_vote_at_pending().await;
         fixture.decks[1].refuse_tempo_vote();
         fixture.render_blocks(6, fixture.block).await;
         let settled = fixture.root_settlements(root.seq);
@@ -1548,23 +1554,7 @@ async fn a_producer_past_a_pending_frontier_refuses_the_tempo() {
         let pending = fixture.axes.tempo;
         let end = fixture.axes.end;
         let warm = fixture.axes.warm;
-        assert!(fixture.decks.iter().all(participant_ready));
-        fixture.decks[1].hold_tempo_vote();
-        let (_ticket, _) = fixture.post_tempo_ticket(60.0, pending).await;
-        fixture
-            .render_until_vote(1, PublicationState::Preparing)
-            .await;
-        let root = fixture.admitted_root(60.0, pending);
-        assert!(fixture.root_settlements(root.seq).is_empty());
-        assert!(fixture.cursor() < pending);
-        assert!(
-            fixture.decks[0].observe(|observation| !observation.speeds.is_empty()),
-            "the other lane prepares the pending tempo"
-        );
-        let guard = fixture.decks[1]
-            .publication_guard()
-            .expect("held producer vote");
-        assert_eq!(guard.state(), PublicationState::Preparing);
+        let (_ticket, root, guard) = fixture.hold_second_vote_at_pending().await;
         let mut state = PublicationState::Preparing;
         for _ in 0..48 {
             state = guard.state();
@@ -2178,7 +2168,7 @@ async fn conflicting_seek_around_the_frontier_keeps_independent_actions(
 async fn seek_refused_while_tempo_receipt_is_pending_can_retry_after_receipt() {
     let closing = {
         let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
-        let tempo = fixture.axes.tempo;
+        let tempo = fixture.axes.far_tempo;
         let cursor = fixture.cursor();
         fixture
             .configure_tempo(60.0, tempo)
@@ -2187,14 +2177,17 @@ async fn seek_refused_while_tempo_receipt_is_pending_can_retry_after_receipt() {
         assert!(cursor < tempo, "the first seek precedes the tempo frontier");
         assert!(
             !fixture.lane_speed_applied(0, tempo),
-            "without rendering, the lane receipt must still be outstanding"
+            "without rendering past the ring depth, the lane receipt must still be outstanding"
         );
         let control = fixture.decks[0].control().clone();
         let refused = fixture.host.run(move || control.seek(2.0)).await;
-        assert!(matches!(
-            refused,
-            Err(kithara::queue::QueueError::Play(PlayError::NotReady))
-        ));
+        assert!(
+            matches!(
+                refused,
+                Err(kithara::queue::QueueError::Play(PlayError::NotReady))
+            ),
+            "seek must be refused while the far-future tempo receipt is pending; got {refused:?}"
+        );
         assert_eq!(fixture.cursor(), cursor, "refusal does not move the cursor");
         fixture
             .render_until_speed_applied(0, tempo, tempo + 1_024)

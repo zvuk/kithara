@@ -5,7 +5,7 @@ use kithara_effects::eq::GainShapeError;
 use kithara_signal::SessionFrame;
 
 use super::super::processor::Deck;
-use crate::bridge::DeckProtocol;
+use crate::{bridge::DeckProtocol, rt::FxSlotStore};
 
 impl Deck {
     /// Finish the range under the prepared deck controls.
@@ -16,16 +16,18 @@ impl Deck {
     pub(in crate::rt) fn finish_range(
         &mut self,
         level: &mut LevelInbox<'_, DeckProtocol>,
-        start: SessionFrame,
-        range: Range<usize>,
-        [left, right]: [&mut [f32]; 2],
-        sends: &mut [&mut [f32]],
-        sourced: bool,
+        (start, range): (SessionFrame, Range<usize>),
+        ([left, right], sends): ([&mut [f32]; 2], &mut [&mut [f32]]),
+        (sourced, fx_slots): (bool, Option<(&FxSlotStore, bool)>),
     ) -> Result<bool, GainShapeError> {
         let at = SessionFrame::new(
             i64::from(start).saturating_add(i64::try_from(range.start).unwrap_or(i64::MAX)),
         );
         self.programs.write(level, at, range.len());
+        if let Some((store, true)) = fx_slots {
+            self.render
+                .sync_fx_slots(store, &self.programs, range.start);
+        }
         let programs = self.programs.any_applied().then_some(&self.programs);
         let tail = !sourced && self.render.has_tail();
         let sounded = sourced || tail || self.render.route_transition(programs, range.len());

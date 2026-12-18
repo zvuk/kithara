@@ -1,5 +1,7 @@
 #![cfg(feature = "viz")]
 
+mod common;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -8,12 +10,9 @@ use std::{
 };
 
 use clap::{FromArgMatches, Subcommand};
+use common::package_root;
 use kithara_devtools::{CoreCommand, Ctx};
 use tempfile::tempdir;
-
-fn package_root() -> PathBuf {
-    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo test package directory"))
-}
 
 fn runtime_scenario_guard() -> MutexGuard<'static, ()> {
     static GUARD: OnceLock<Mutex<()>> = OnceLock::new();

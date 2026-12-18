@@ -5,7 +5,7 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-use kithara_assets::WriterEpoch;
+use kithara_assets::{ReadSide, WriterEpoch};
 use kithara_bufpool::HasPool;
 use kithara_events::EventBus;
 use kithara_net::{Headers, NetError, Retryability};
@@ -48,7 +48,7 @@ where
         let inner = self.inner.upgrade();
         let final_len = inner
             .as_ref()
-            .and_then(|inner| inner.source.coord.total_bytes());
+            .and_then(|inner| inner.declared_total_bytes());
         match self.epoch.write_at(pos, chunk, final_len).current() {
             Some(Ok(())) => {
                 self.offset.store(end, Ordering::Release);
@@ -70,6 +70,7 @@ where
 pub(super) struct FetchCompletion<'a> {
     pub(super) end_exclusive: Option<u64>,
     pub(super) error: Option<&'a NetError>,
+    pub(super) headers: Option<&'a Headers>,
     pub(super) invalid_response: bool,
     pub(super) bytes_written: u64,
     pub(super) resume_from: u64,
@@ -92,7 +93,7 @@ where
         if contract.invalid {
             return false;
         }
-        let previous_total = self.source.coord.total_bytes();
+        let previous_total = self.declared_total_bytes();
         if previous_total
             .zip(contract.total)
             .is_some_and(|(previous, current)| previous != current)
@@ -103,37 +104,51 @@ where
             if epoch.declare_len(total_bytes).current() != Some(true) {
                 return false;
             }
+            let coord_previous = self.source.coord.total_bytes();
             self.source.coord.set_total_bytes(Some(total_bytes));
-            if previous_total != Some(total_bytes) {
+            if coord_previous != Some(total_bytes) {
                 self.publish_total_bytes_resolved(total_bytes, TotalBytesSource::ContentLength);
             }
         }
         if serves_byte_ranges(headers) {
             self.source.coord.note_accepts_ranges();
+            if let Some(lease) = self.resource_lease.as_ref() {
+                lease.note_serves_ranges();
+            }
         }
         let info = headers.get("content-type").and_then(MediaInfo::parse_mime);
         if let Some(i) = info {
             let _ = self.content_type_info.set(i);
         }
-        self.publish_opened(self.source.coord.total_bytes(), false, None);
+        self.publish_opened(self.declared_total_bytes(), false, None);
         true
     }
 
-    fn commit_fetch_if_complete(
-        &self,
-        epoch: &WriterEpoch<S>,
-        completion: FetchCompletion<'_>,
-    ) -> bool {
+    fn commit_fetch_if_complete(&self, epoch: &WriterEpoch<S>) -> bool {
         if !epoch.is_current() {
             return false;
         }
-        let Some(final_len) = self.resolved_final_len(completion) else {
+        let Some(final_len) = self.declared_total_bytes() else {
             return false;
         };
         self.commit_if_complete(epoch, final_len)
     }
 
     pub(super) fn complete_fetch(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) {
+        let known_total = self.declared_total_bytes();
+        let written_offset = completion.resume_from.checked_add(completion.bytes_written);
+        if completion.error.is_some_and(is_unsatisfiable)
+            && written_offset
+                .is_some_and(|offset| offset > 0 && known_total.is_none_or(|total| offset == total))
+        {
+            if !written_offset.is_some_and(|offset| self.commit_if_complete(epoch, offset)) {
+                self.fail_current_epoch(
+                    epoch,
+                    "HTTP 416 did not confirm a contiguous prefix".into(),
+                );
+            }
+            return;
+        }
         if completion.invalid_response && !matches!(completion.error, Some(NetError::Cancelled)) {
             self.fail_current_epoch(
                 epoch,
@@ -142,6 +157,17 @@ where
                     completion.resume_from
                 )),
             );
+            return;
+        }
+        if completion.error.is_none()
+            && completion.resume_from == 0
+            && completion.end_exclusive.is_none()
+            && known_total.is_none()
+            && completion.headers.is_some_and(|headers| {
+                headers.get("content-range").is_none() && headers.get("content-length").is_none()
+            })
+        {
+            let _ = self.commit_if_complete(epoch, completion.bytes_written);
             return;
         }
         self.finalize_fetch(epoch, completion);
@@ -156,27 +182,30 @@ where
     pub(super) fn finalize_fetch(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) {
         if !completion.invalid_response
             && matches!(completion.error, Some(NetError::Cancelled))
-            && self.commit_fetch_if_complete(epoch, completion)
+            && self.commit_fetch_if_complete(epoch)
         {
             return;
         }
         if self.settle_fetch_error(epoch, completion) {
             return;
         }
-        let _ = self.commit_fetch_if_complete(epoch, completion);
-    }
-
-    fn resolved_final_len(&self, completion: FetchCompletion<'_>) -> Option<u64> {
-        if let Some(total) = self.source.coord.total_bytes() {
-            return Some(total);
+        if self.declared_total_bytes().is_none() && completion.end_exclusive.is_none() {
+            if completion.bytes_written == 0 {
+                self.fail_current_epoch(
+                    epoch,
+                    "body EOF did not confirm the resource extent".into(),
+                );
+                return;
+            }
+            if !is_complete_unknown_range(completion) && !self.allow_unknown_drop_continuation() {
+                self.fail_current_epoch(
+                    epoch,
+                    "unknown-length body truncated after continuation retry".into(),
+                );
+                return;
+            }
         }
-        if completion.error.is_none()
-            && completion.resume_from == 0
-            && completion.end_exclusive.is_none()
-        {
-            return completion.resume_from.checked_add(completion.bytes_written);
-        }
-        None
+        let _ = self.commit_fetch_if_complete(epoch);
     }
 
     fn settle_fetch_error(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) -> bool {
@@ -184,16 +213,52 @@ where
             return false;
         };
         if matches!(error, NetError::Cancelled) {
-            let _ = epoch.relinquish();
+            if self.source.cancel.is_cancelled() {
+                let offset = self
+                    .asset
+                    .reader
+                    .next_gap(0, u64::MAX)
+                    .map_or(0, |gap| gap.start);
+                let _ = epoch.leave(offset);
+            } else {
+                let _ = epoch.relinquish();
+            }
             return true;
         }
-        if error.retryability() == Retryability::Fatal
+        let unknown_exhausted =
+            self.declared_total_bytes().is_none() && completion.end_exclusive.is_none();
+        if unknown_exhausted
+            || error.retryability() == Retryability::Fatal
             || (completion.resume_from == 0 && completion.bytes_written == 0)
         {
             self.fail_current_epoch(epoch, FileIoError::net(error.to_string(), error.clone()));
             return true;
         }
         false
+    }
+}
+
+fn is_complete_unknown_range(completion: FetchCompletion<'_>) -> bool {
+    let Some(headers) = completion.headers else {
+        return false;
+    };
+    let Some(value) = headers.get("content-range") else {
+        return false;
+    };
+    let Some((start, end, None)) = parse_content_range(value) else {
+        return false;
+    };
+    let Some(span) = end.checked_sub(start).and_then(|span| span.checked_add(1)) else {
+        return false;
+    };
+    start == completion.resume_from && completion.bytes_written == span
+}
+
+fn is_unsatisfiable(error: &NetError) -> bool {
+    match error {
+        NetError::Status { status, .. } => status.get() == 416,
+        NetError::RetryExhausted { source, .. } => is_unsatisfiable(source),
+        _ => false,
     }
 }
 
@@ -256,7 +321,7 @@ pub(super) fn response_contract(
             .checked_sub(response_start)
             .and_then(|span| span.checked_add(1));
         let invalid = response_start != resume_from
-            || total.is_none_or(|total| response_end >= total)
+            || total.is_some_and(|total| response_end >= total)
             || end_exclusive.is_some_and(|requested_end| response_end >= requested_end)
             || span.is_none()
             || content_length.is_some_and(|content_length| Some(content_length) != span);

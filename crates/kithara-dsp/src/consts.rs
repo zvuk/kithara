@@ -37,3 +37,7 @@ pub(crate) const CROSSOVER_DAMPING: f64 = 1.0 / std::f64::consts::FRAC_1_SQRT_2;
 /// waits on the previous frame's result, so one section per pass is bound by
 /// FMA latency; running four in the same loop overlaps their chains.
 pub(crate) const WINDOW_FUSED_SECTIONS: usize = 4;
+
+/// Magnitude below which an attack pole snaps to zero, so a long decay never
+/// reaches subnormals.
+pub(crate) const ATTACK_POLES_FLUSH: f64 = 1.0e-12;

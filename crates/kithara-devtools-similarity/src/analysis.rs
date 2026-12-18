@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use kithara_devtools_context::consts::BASELINE_SCHEMA_VERSION;
 use kithara_devtools_ratchet::parse;
 use serde::Serialize;
-use syn::{Fields, GenericParam, ImplItem, Item};
+use syn::{Fields, GenericParam, Generics, ImplItem, Item};
 
 use super::{
     SimilarityConfig,
@@ -194,14 +194,15 @@ pub(super) fn analyze_sources(
         let state_similarity = if matching.pairs.is_empty() || largest == 0 {
             0.0
         } else {
-            let type_similarity = matching
-                .pairs
-                .iter()
-                .map(|pair| pair.match_similarity)
-                .sum::<f64>()
-                / count_f64(matching.pairs.len());
-            let coverage = count_f64(matching.pairs.len()) / count_f64(largest);
-            type_similarity * 0.5f64.mul_add(coverage, 0.5)
+            coverage_weighted(
+                matching
+                    .pairs
+                    .iter()
+                    .map(|pair| pair.match_similarity)
+                    .sum(),
+                matching.pairs.len(),
+                largest,
+            )
         };
         let state_candidate = !matching.pairs.is_empty()
             && matching.pairs.len() * 2 >= largest
@@ -372,6 +373,19 @@ struct PendingImpl {
     behaviors: Vec<Behavior>,
 }
 
+fn type_generic_name_index(generics: &Generics) -> BTreeMap<String, usize> {
+    generics
+        .params
+        .iter()
+        .filter_map(|parameter| match parameter {
+            GenericParam::Type(parameter) => Some(parameter.ident.to_string()),
+            GenericParam::Lifetime(_) | GenericParam::Const(_) => None,
+        })
+        .enumerate()
+        .map(|(index, name)| (name, index))
+        .collect()
+}
+
 #[derive(Default)]
 struct Collector {
     arena: ShapeArena,
@@ -400,17 +414,7 @@ impl Collector {
                     if !include_tests && cfg.is_test_only() {
                         continue;
                     }
-                    let generic_parameters = item
-                        .generics
-                        .params
-                        .iter()
-                        .filter_map(|parameter| match parameter {
-                            GenericParam::Type(parameter) => Some(parameter.ident.to_string()),
-                            GenericParam::Lifetime(_) | GenericParam::Const(_) => None,
-                        })
-                        .enumerate()
-                        .map(|(index, name)| (name, index))
-                        .collect::<BTreeMap<_, _>>();
+                    let generic_parameters = type_generic_name_index(&item.generics);
                     let fields: Vec<Field> = match &item.fields {
                         Fields::Named(fields) => fields
                             .named
@@ -492,17 +496,7 @@ impl Collector {
             let Some(owner) = parse::self_ty_name(&item.self_ty) else {
                 continue;
             };
-            let owner_generics = item
-                .generics
-                .params
-                .iter()
-                .filter_map(|parameter| match parameter {
-                    GenericParam::Type(parameter) => Some(parameter.ident.to_string()),
-                    GenericParam::Lifetime(_) | GenericParam::Const(_) => None,
-                })
-                .enumerate()
-                .map(|(index, name)| (name, index))
-                .collect::<BTreeMap<_, _>>();
+            let owner_generics = type_generic_name_index(&item.generics);
             let mut behaviors = Vec::new();
             for method in &item.items {
                 let ImplItem::Fn(method) = method else {
@@ -664,13 +658,6 @@ struct BehaviorMatching {
 }
 
 fn compare_behaviors(left: &[Behavior], right: &[Behavior]) -> Option<BehaviorMatching> {
-    struct PossiblePair {
-        left: usize,
-        right: usize,
-        score: f64,
-        shared_labels: Vec<String>,
-    }
-
     if left.is_empty() || right.is_empty() {
         return None;
     }
@@ -687,45 +674,32 @@ fn compare_behaviors(left: &[Behavior], right: &[Behavior]) -> Option<BehaviorMa
                 } else {
                     0.0
                 };
-                possible.push(PossiblePair {
-                    left: left_index,
-                    right: right_index,
-                    score: (comparison.score + name_bonus).min(1.0),
-                    shared_labels: comparison.shared_labels,
-                });
+                let score = (comparison.score + name_bonus).min(1.0);
+                possible.push((
+                    left_index,
+                    right_index,
+                    score,
+                    (score, comparison.shared_labels),
+                ));
             }
         }
     }
-    possible.sort_by(|left, right| {
-        right
-            .score
-            .total_cmp(&left.score)
-            .then_with(|| left.left.cmp(&right.left))
-            .then_with(|| left.right.cmp(&right.right))
-    });
-    let mut used_left = vec![false; left.len()];
-    let mut used_right = vec![false; right.len()];
-    let mut matched = Vec::new();
-    let mut shared_labels = Vec::new();
-    for possible in possible {
-        if used_left[possible.left] || used_right[possible.right] {
-            continue;
-        }
-        used_left[possible.left] = true;
-        used_right[possible.right] = true;
-        matched.push(possible.score);
-        shared_labels.extend(possible.shared_labels);
-    }
+    let matched = select_best_pairs(possible, left.len(), right.len());
     if matched.is_empty() {
         return None;
     }
+    let matched_len = matched.len();
+    let mut sum = 0.0;
+    let mut shared_labels = Vec::new();
+    for (score, labels) in matched {
+        sum += score;
+        shared_labels.extend(labels);
+    }
     shared_labels.sort();
     shared_labels.dedup();
-    let average = matched.iter().sum::<f64>() / count_f64(matched.len());
-    let coverage = count_f64(matched.len()) / count_f64(left.len().max(right.len()));
     Some(BehaviorMatching {
         shared_labels,
-        score: average * 0.5f64.mul_add(coverage, 0.5),
+        score: coverage_weighted(sum, matched_len, left.len().max(right.len())),
     })
 }
 
@@ -749,13 +723,6 @@ fn matched_fields(
     catalog: &TypeCatalog,
     cache: &mut ComparisonCache,
 ) -> FieldMatching {
-    struct PossiblePair {
-        left: usize,
-        right: usize,
-        score: f64,
-        pair: FieldPair,
-    }
-
     let mut possible = Vec::new();
     for (left_index, left_field) in left.fields.iter().enumerate() {
         for (right_index, right_field) in right.fields.iter().enumerate() {
@@ -763,41 +730,31 @@ fn matched_fields(
             let name_similarity = identifier_similarity(&left_field.name, &right_field.name);
             let score = 0.15f64.mul_add(name_similarity, 0.85 * comparison.score);
             if comparison.score >= 0.55 && score >= 0.60 {
-                possible.push(PossiblePair {
-                    left: left_index,
-                    right: right_index,
+                possible.push((
+                    left_index,
+                    right_index,
                     score,
-                    pair: FieldPair {
+                    FieldPair {
                         name_similarity,
                         left_name: left_field.name.clone(),
                         right_name: right_field.name.clone(),
-                        type_similarity: comparison.score,
-                        match_similarity: score,
                         substitutions: comparison.substitutions,
+                        match_similarity: score,
+                        type_similarity: comparison.score,
                     },
-                });
+                ));
             }
         }
     }
-    possible.sort_by(|left, right| {
-        right
-            .score
-            .total_cmp(&left.score)
-            .then_with(|| left.left.cmp(&right.left))
-            .then_with(|| left.right.cmp(&right.right))
-    });
-    let mut used_left = vec![false; left.fields.len()];
-    let mut used_right = vec![false; right.fields.len()];
-    let mut pairs = Vec::new();
-    for possible in possible {
-        if used_left[possible.left] || used_right[possible.right] {
-            continue;
-        }
-        used_left[possible.left] = true;
-        used_right[possible.right] = true;
-        pairs.push(possible.pair);
+    FieldMatching {
+        pairs: select_best_pairs(possible, left.fields.len(), right.fields.len()),
     }
-    FieldMatching { pairs }
+}
+
+fn coverage_weighted(sum: f64, matched: usize, universe: usize) -> f64 {
+    let average = sum / crate::score::count_f64(matched);
+    let coverage = crate::score::count_f64(matched) / crate::score::count_f64(universe);
+    average * 0.5f64.mul_add(coverage, 0.5)
 }
 
 fn identifier_similarity(left: &str, right: &str) -> f64 {
@@ -810,11 +767,7 @@ fn identifier_similarity(left: &str, right: &str) -> f64 {
         return 0.0;
     }
     let common = left.iter().filter(|token| right.contains(token)).count();
-    2.0 * count_f64(common) / count_f64(left.len() + right.len())
-}
-
-fn count_f64(value: usize) -> f64 {
-    u32::try_from(value).map_or_else(|_| f64::from(u32::MAX), f64::from)
+    crate::score::dice(common, left.len(), right.len())
 }
 
 fn identifier_tokens(identifier: &str) -> Vec<String> {
@@ -823,6 +776,32 @@ fn identifier_tokens(identifier: &str) -> Vec<String> {
         .filter(|token| !token.is_empty())
         .map(str::to_ascii_lowercase)
         .collect()
+}
+
+fn select_best_pairs<T>(
+    mut possible: Vec<(usize, usize, f64, T)>,
+    left_len: usize,
+    right_len: usize,
+) -> Vec<T> {
+    possible.sort_by(|left, right| {
+        right
+            .2
+            .total_cmp(&left.2)
+            .then_with(|| left.0.cmp(&right.0))
+            .then_with(|| left.1.cmp(&right.1))
+    });
+    let mut used_left = vec![false; left_len];
+    let mut used_right = vec![false; right_len];
+    let mut selected = Vec::new();
+    for (left, right, _, value) in possible {
+        if used_left[left] || used_right[right] {
+            continue;
+        }
+        used_left[left] = true;
+        used_right[right] = true;
+        selected.push(value);
+    }
+    selected
 }
 
 #[cfg(test)]

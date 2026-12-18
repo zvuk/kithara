@@ -12,6 +12,34 @@ use super::{
     duration_to_seconds,
 };
 
+macro_rules! ffi_from_unknown {
+    ($src:ty => $dst:ty { $($from:ident => $to:ident),+ $(,)? }) => {
+        impl From<$src> for $dst {
+            fn from(value: $src) -> Self {
+                match value {
+                    $(<$src>::$from => Self::$to,)+
+                    _ => Self::Unknown,
+                }
+            }
+        }
+    };
+}
+
+macro_rules! ffi_try_from {
+    ($src:ty => $dst:ty, $err:ty = $unknown:expr; { $($from:ident => $to:ident),+ $(,)? }) => {
+        impl TryFrom<$src> for $dst {
+            type Error = $err;
+
+            fn try_from(value: $src) -> Result<Self, Self::Error> {
+                match value {
+                    $(<$src>::$from => Ok(Self::$to),)+
+                    <$src>::Unknown => Err($unknown),
+                }
+            }
+        }
+    };
+}
+
 impl From<PlayError> for FfiError {
     fn from(err: PlayError) -> Self {
         match err {
@@ -132,79 +160,43 @@ impl TryFrom<FfiCrossfadeSettings> for CrossfadeSettings {
     }
 }
 
-impl TryFrom<FfiPlaybackOrder> for PlaybackOrder {
-    type Error = FfiError;
+ffi_try_from!(FfiPlaybackOrder => PlaybackOrder, FfiError = FfiError::InvalidArgument {
+    reason: "unknown playback order".into(),
+}; {
+    Sequential => Sequential,
+    Shuffle => Shuffle,
+});
 
-    fn try_from(value: FfiPlaybackOrder) -> Result<Self, Self::Error> {
-        match value {
-            FfiPlaybackOrder::Sequential => Ok(Self::Sequential),
-            FfiPlaybackOrder::Shuffle => Ok(Self::Shuffle),
-            FfiPlaybackOrder::Unknown => Err(FfiError::InvalidArgument {
-                reason: "unknown playback order".into(),
-            }),
-        }
-    }
-}
+ffi_from_unknown!(PlaybackOrder => FfiPlaybackOrder {
+    Sequential => Sequential,
+    Shuffle => Shuffle,
+});
 
-impl From<PlaybackOrder> for FfiPlaybackOrder {
-    fn from(value: PlaybackOrder) -> Self {
-        match value {
-            PlaybackOrder::Sequential => Self::Sequential,
-            PlaybackOrder::Shuffle => Self::Shuffle,
-            _ => Self::Unknown,
-        }
-    }
-}
+ffi_try_from!(FfiActionAtItemEnd => ActionAtItemEnd, FfiError = FfiError::InvalidArgument {
+    reason: "unknown terminal action".into(),
+}; {
+    Advance => Advance,
+    Pause => Pause,
+    None => None,
+});
 
-impl TryFrom<FfiActionAtItemEnd> for ActionAtItemEnd {
-    type Error = FfiError;
+ffi_from_unknown!(ActionAtItemEnd => FfiActionAtItemEnd {
+    Advance => Advance,
+    Pause => Pause,
+    None => None,
+});
 
-    fn try_from(value: FfiActionAtItemEnd) -> Result<Self, Self::Error> {
-        match value {
-            FfiActionAtItemEnd::Advance => Ok(Self::Advance),
-            FfiActionAtItemEnd::Pause => Ok(Self::Pause),
-            FfiActionAtItemEnd::None => Ok(Self::None),
-            FfiActionAtItemEnd::Unknown => Err(FfiError::InvalidArgument {
-                reason: "unknown terminal action".into(),
-            }),
-        }
-    }
-}
+ffi_from_unknown!(RepeatMode => FfiRepeatMode {
+    Off => Off,
+    One => One,
+    All => All,
+});
 
-impl From<ActionAtItemEnd> for FfiActionAtItemEnd {
-    fn from(value: ActionAtItemEnd) -> Self {
-        match value {
-            ActionAtItemEnd::Advance => Self::Advance,
-            ActionAtItemEnd::Pause => Self::Pause,
-            ActionAtItemEnd::None => Self::None,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl From<RepeatMode> for FfiRepeatMode {
-    fn from(value: RepeatMode) -> Self {
-        match value {
-            RepeatMode::Off => Self::Off,
-            RepeatMode::One => Self::One,
-            RepeatMode::All => Self::All,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl TryFrom<FfiRepeatMode> for RepeatMode {
-    type Error = FfiRepeatMode;
-
-    fn try_from(value: FfiRepeatMode) -> Result<Self, Self::Error> {
-        match value {
-            FfiRepeatMode::Off => Ok(Self::Off),
-            FfiRepeatMode::One => Ok(Self::One),
-            FfiRepeatMode::All => Ok(Self::All),
-            FfiRepeatMode::Unknown => Err(FfiRepeatMode::Unknown),
-        }
-    }
-}
+ffi_try_from!(FfiRepeatMode => RepeatMode, FfiRepeatMode = FfiRepeatMode::Unknown; {
+    Off => Off,
+    One => One,
+    All => All,
+});
 
 impl From<TimeRange> for FfiTimeRange {
     fn from(tr: TimeRange) -> Self {

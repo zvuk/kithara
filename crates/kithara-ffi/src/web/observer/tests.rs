@@ -24,8 +24,10 @@ use wasm_bindgen_test::wasm_bindgen_test;
 
 mod decode;
 mod decode_item;
+mod decode_item_values;
 mod encode;
 mod encode_item;
+mod enums;
 mod marshal;
 
 mod types {
@@ -35,7 +37,7 @@ mod types {
 use types::{
     FfiDecodeErrorKind, FfiError, FfiItemConfig, FfiItemEvent, FfiKeySource, FfiPlayerEvent,
     FfiSourceFailure, FfiSourceFailureKind, FfiStretchBackendKind, FfiTrackFailureKind,
-    FfiTrackStatus,
+    FfiTrackMetadata, FfiTrackStatus,
 };
 
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -891,5 +893,42 @@ fn source_failure_round_trips_every_kind_and_retry_after() {
         kind(FfiSourceFailureKind::Other),
     ] {
         assert_source_failure_round_trip(&failure);
+    }
+}
+
+#[wasm_bindgen_test]
+fn track_metadata_item_event_round_trips_all_fields_and_absence() {
+    for metadata in [
+        kithara::decode::TrackMetadata {
+            album: Some("Album".into()),
+            album_artist: Some("Album artist".into()),
+            artist: Some("Artist".into()),
+            artwork: Some(Arc::new(vec![
+                0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n',
+            ])),
+            artwork_mime: Some("image/png".into()),
+            bpm: Some(127.5),
+            initial_key: Some("Am".into()),
+            replaygain_album_gain_db: Some(-3.5),
+            replaygain_track_gain_db: Some(1.25),
+            title: Some("Title".into()),
+            track_number: Some(u32::MAX),
+        },
+        kithara::decode::TrackMetadata::default(),
+    ] {
+        let expected = FfiTrackMetadata::from(&metadata);
+        let encoded = encode_item::encode_item_event(&FfiItemEvent::TrackMetadataChanged {
+            metadata: expected.clone(),
+        });
+        assert_eq!(
+            marshal::get_str(&encoded, "kind").as_deref(),
+            Some("TrackMetadataChanged")
+        );
+        let Some(FfiItemEvent::TrackMetadataChanged { metadata: decoded }) =
+            decode_item::decode_item_event(&encoded)
+        else {
+            panic!("metadata event must round trip");
+        };
+        assert_eq!(decoded, expected);
     }
 }

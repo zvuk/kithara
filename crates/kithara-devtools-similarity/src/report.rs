@@ -5,13 +5,14 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use kithara_devtools_context::io::write_text_file;
 use kithara_devtools_ratchet::source_identity::{SourceDrift, SourceStamp};
 use serde::Serialize;
 
 use super::{
     Direction, Profile, Substitution,
-    analysis::{AbstractionRef, AnalysisReport, Candidate, Recommendation},
-    chains::{self, ChainReport},
+    analysis::{AbstractionKind, AbstractionRef, AnalysisReport, Candidate, Recommendation},
+    chains::{self, ChainReport, Split},
 };
 use crate::consts;
 
@@ -62,6 +63,31 @@ struct Manifest<'a> {
     scanned_files: usize,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct ProdScoreboard {
+    pub(super) chains_containment_ge70: usize,
+    pub(super) chains_dyn: usize,
+    pub(super) chains_jaccard_ge50: usize,
+    pub(super) chains_total: usize,
+    pub(super) native_fn_ge90_pairs: usize,
+    pub(super) struct_twins_ge90: usize,
+}
+
+impl ProdScoreboard {
+    pub(super) fn summary_line(&self) -> String {
+        format!(
+            "prod: native_fn_ge90={} struct_twins_ge90={} chains={} \
+             jaccard_ge50={} containment_ge70={} dyn={}",
+            self.native_fn_ge90_pairs,
+            self.struct_twins_ge90,
+            self.chains_total,
+            self.chains_jaccard_ge50,
+            self.chains_containment_ge70,
+            self.chains_dyn,
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ReportRequest<'a> {
     pub(super) output: &'a Path,
@@ -72,6 +98,87 @@ pub(super) struct ReportRequest<'a> {
     pub(super) include_default_excluded: bool,
     pub(super) report: &'a AnalysisReport,
     pub(super) chains: &'a ChainReport,
+}
+
+pub(super) fn prod_scoreboard(report: &AnalysisReport, chains: &ChainReport) -> ProdScoreboard {
+    let prod_chains = chains
+        .chains
+        .iter()
+        .filter(|chain| {
+            chain
+                .sides
+                .iter()
+                .all(|side| is_prod_relative_path(side_path(&side.location)))
+        })
+        .collect::<Vec<_>>();
+    let prod_candidates = report.candidates.iter().filter(|candidate| {
+        is_prod_relative_path(&candidate.left.path) && is_prod_relative_path(&candidate.right.path)
+    });
+    let mut native_fn_ge90_pairs = 0usize;
+    let mut struct_twins_ge90 = 0usize;
+    for candidate in prod_candidates {
+        if candidate.left.kind == AbstractionKind::Function && candidate.overall_similarity >= 0.90
+        {
+            native_fn_ge90_pairs += 1;
+        }
+        if candidate.is_twin(0.9) {
+            struct_twins_ge90 += 1;
+        }
+    }
+    ProdScoreboard {
+        chains_containment_ge70: prod_chains
+            .iter()
+            .filter(|chain| chain.containment >= 0.70)
+            .count(),
+        chains_dyn: prod_chains
+            .iter()
+            .filter(|chain| chain.split == Split::Dyn)
+            .count(),
+        chains_jaccard_ge50: prod_chains
+            .iter()
+            .filter(|chain| chain.jaccard >= 0.50)
+            .count(),
+        chains_total: prod_chains.len(),
+        native_fn_ge90_pairs,
+        struct_twins_ge90,
+    }
+}
+
+fn side_path(location: &str) -> &str {
+    location.rsplit_once(':').map_or(location, |(path, _)| path)
+}
+
+fn is_prod_relative_path(path: &str) -> bool {
+    const EXCLUDED_DIRS: &[&str] = &[
+        "tests", "benches", "fixtures", "fixture", "mock", "mocks", "examples", "perf",
+    ];
+    const EXCLUDED_FILES: &[&str] = &[
+        "test.rs",
+        "tests.rs",
+        "bench.rs",
+        "benches.rs",
+        "mock.rs",
+        "mocks.rs",
+        "fixture.rs",
+        "fixtures.rs",
+        "corpus.rs",
+        "drop_fixture.rs",
+    ];
+    let normalized = path.replace('\\', "/");
+    let parts = normalized.split('/').collect::<Vec<_>>();
+    let Some((file, dirs)) = parts.split_last() else {
+        return false;
+    };
+    !dirs
+        .iter()
+        .any(|dir| EXCLUDED_DIRS.contains(dir) || is_fixture_test_crate_dir(dir))
+        && !EXCLUDED_FILES.contains(file)
+        && !file.ends_with("_tests.rs")
+        && !file.ends_with("_test.rs")
+}
+
+fn is_fixture_test_crate_dir(dir: &str) -> bool {
+    dir.starts_with("kithara-fixture-") || dir.starts_with("kithara-test-")
 }
 
 pub(super) fn write(request: &ReportRequest<'_>) -> Result<ArtifactSet> {
@@ -116,12 +223,7 @@ pub(super) fn write(request: &ReportRequest<'_>) -> Result<ArtifactSet> {
         },
     )?;
     let document = output.join("report.md");
-    let mut text = markdown(
-        revision,
-        request.source_drift,
-        request.profile,
-        request.report,
-    );
+    let mut text = markdown(request);
     text.push('\n');
     text.push_str(&chains::markdown(request.chains));
     write_text(&document, &text)?;
@@ -158,13 +260,11 @@ fn graph(report: &AnalysisReport) -> Graph<'_> {
     }
 }
 
-fn markdown(
-    revision: &str,
-    source_drift: Option<&SourceDrift>,
-    profile: Profile,
-    report: &AnalysisReport,
-) -> String {
-    let drift_line = source_drift.map_or_else(String::new, |drift| {
+fn markdown(request: &ReportRequest<'_>) -> String {
+    let revision = request.source_identity.directory();
+    let report = request.report;
+    let scoreboard = prod_scoreboard(report, request.chains);
+    let drift_line = request.source_drift.map_or_else(String::new, |drift| {
         format!(
             "- Source drift: `{}` -> `{}` (`incomplete`)\n",
             drift.before().directory(),
@@ -181,15 +281,28 @@ fn markdown(
          - Candidates: {}\n\
          - Interned type shapes: {}\n\
          - Cached type comparisons: {}\n\n\
+         ## Prod Scoreboard\n\n\
+         - native_fn_ge90_pairs: {}\n\
+         - struct_twins_ge90: {}\n\
+         - chains_total: {}\n\
+         - chains_jaccard_ge50: {}\n\
+         - chains_containment_ge70: {}\n\
+         - chains_dyn: {}\n\n\
          ## Candidate map\n\n\
          ```mermaid\n\
          flowchart LR\n",
-        profile.as_str(),
+        request.profile.as_str(),
         report.scanned_files,
         report.abstractions,
         report.candidates.len(),
         report.interned_shapes,
         report.cached_comparisons,
+        scoreboard.native_fn_ge90_pairs,
+        scoreboard.struct_twins_ge90,
+        scoreboard.chains_total,
+        scoreboard.chains_jaccard_ge50,
+        scoreboard.chains_containment_ge70,
+        scoreboard.chains_dyn,
     );
     let aggregates = crate_aggregates(report);
     let crates = aggregates
@@ -385,16 +498,32 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
 }
 
 fn write_text(path: &Path, value: &str) -> Result<()> {
-    fs::write(path, value).with_context(|| format!("write similarity artifact: {}", path.display()))
+    write_text_file(path, value.as_bytes(), "write similarity artifact:")
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use kithara_devtools_context::common::scope::Scope;
     use kithara_devtools_ratchet::source_identity::{self, CaptureRequest};
 
     use super::*;
-    use crate::{analysis::analyze_source, chains::ChainConfig};
+    use crate::{
+        analysis::analyze_source,
+        chains::{Chain, ChainConfig, Coverage, Origin, Side},
+    };
+
+    #[test]
+    fn is_prod_relative_path_excludes_fixture_and_test_crates() {
+        assert!(!is_prod_relative_path(
+            "crates/kithara-fixture-gen/src/lib.rs"
+        ));
+        assert!(!is_prod_relative_path(
+            "crates/kithara-test-fixtures/src/corpus.rs"
+        ));
+        assert!(is_prod_relative_path("crates/kithara-signal/src/lib.rs"));
+    }
 
     #[test]
     fn writes_revision_scoped_explainable_artifacts() {
@@ -439,6 +568,7 @@ mod tests {
         assert!(markdown.contains("Right"));
         assert!(markdown.contains("Type substitutions"));
         assert!(markdown.contains("```mermaid"));
+        assert!(markdown.contains("## Prod Scoreboard"));
         assert!(markdown.contains(&format!(
             "\n{}\n",
             kithara_devtools_context::consts::PARALLEL_CHAINS
@@ -452,5 +582,131 @@ mod tests {
         assert_eq!(manifest["include_default_excluded"], false);
         assert_eq!(manifest["revision"], source_identity.directory());
         assert_eq!(manifest["source_identity"]["provenance"], "unversioned");
+    }
+
+    #[test]
+    fn prod_scoreboard_counts_native_and_chain_thresholds() {
+        let prod_left = AbstractionRef {
+            kind: AbstractionKind::Function,
+            name: "alpha".to_owned(),
+            path: "crates/demo/src/a.rs".to_owned(),
+            line: 10,
+        };
+        let prod_right = AbstractionRef {
+            kind: AbstractionKind::Function,
+            name: "beta".to_owned(),
+            path: "crates/demo/src/b.rs".to_owned(),
+            line: 20,
+        };
+        let test_ref = AbstractionRef {
+            kind: AbstractionKind::Function,
+            name: "fixture_helper".to_owned(),
+            path: "crates/demo/src/fixtures/helper.rs".to_owned(),
+            line: 5,
+        };
+        let struct_left = AbstractionRef {
+            kind: AbstractionKind::Struct,
+            name: "Left".to_owned(),
+            path: "crates/demo/src/a.rs".to_owned(),
+            line: 30,
+        };
+        let struct_right = AbstractionRef {
+            kind: AbstractionKind::Struct,
+            name: "Right".to_owned(),
+            path: "crates/demo/src/b.rs".to_owned(),
+            line: 40,
+        };
+        let candidate = |left, right, recommendation, overall, behavior| Candidate {
+            left,
+            right,
+            behavior_similarity: behavior,
+            recommendation,
+            field_matches: Vec::new(),
+            shared_behavior: Vec::new(),
+            substitutions: Vec::new(),
+            overall_similarity: overall,
+            state_similarity: overall,
+        };
+        let report = AnalysisReport {
+            candidates: vec![
+                candidate(
+                    prod_left,
+                    prod_right.clone(),
+                    Recommendation::ExtractGenericFunction,
+                    0.92,
+                    None,
+                ),
+                candidate(
+                    test_ref,
+                    prod_right,
+                    Recommendation::ExtractGenericFunction,
+                    0.99,
+                    None,
+                ),
+                candidate(
+                    struct_left,
+                    struct_right,
+                    Recommendation::Merge,
+                    0.91,
+                    Some(0.93),
+                ),
+            ],
+            ..AnalysisReport::default()
+        };
+        let side = |location: &str| Side {
+            entry: "fn_a".to_owned(),
+            location: location.to_owned(),
+            members: Vec::new(),
+            inline: false,
+            depth: 1,
+            functions: 2,
+            lines: 12,
+        };
+        let chains = ChainReport {
+            coverage: Coverage {
+                unreached_private: Vec::new(),
+                functions: 0,
+            },
+            chains: vec![
+                Chain {
+                    alike: None,
+                    built: None,
+                    fork: None,
+                    origin: Origin::Dyn,
+                    split: Split::Dyn,
+                    sides: [
+                        side("crates/demo/src/a.rs:1"),
+                        side("crates/demo/src/b.rs:2"),
+                    ],
+                    platform: false,
+                    containment: 0.80,
+                    jaccard: 0.60,
+                    fns: BTreeSet::new(),
+                },
+                Chain {
+                    alike: None,
+                    built: None,
+                    fork: None,
+                    origin: Origin::Pair,
+                    split: Split::Sequence,
+                    sides: [
+                        side("crates/demo/tests/case.rs:1"),
+                        side("crates/demo/src/b.rs:2"),
+                    ],
+                    platform: false,
+                    containment: 0.90,
+                    jaccard: 0.90,
+                    fns: BTreeSet::new(),
+                },
+            ],
+        };
+        let board = prod_scoreboard(&report, &chains);
+        assert_eq!(board.native_fn_ge90_pairs, 1);
+        assert_eq!(board.struct_twins_ge90, 1);
+        assert_eq!(board.chains_total, 1);
+        assert_eq!(board.chains_jaccard_ge50, 1);
+        assert_eq!(board.chains_containment_ge70, 1);
+        assert_eq!(board.chains_dyn, 1);
+        assert!(board.summary_line().starts_with("prod: native_fn_ge90=1 "));
     }
 }

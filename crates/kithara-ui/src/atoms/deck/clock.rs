@@ -4,7 +4,7 @@ use crate::{
     atoms::design::quad::center_y,
     draw::{DrawListBuilder, Pt, Rect, Rgba, Transform},
     render::Skin,
-    shaping::TextContext,
+    shaping::{GlyphRun, TextContext},
     skin::TextRoleSkin,
 };
 
@@ -53,12 +53,22 @@ impl Clock {
         list.text(
             &run,
             &content,
-            Transform::translate(Pt {
-                x: bounds.x + (bounds.w - run.width()) / 2.0,
-                y: center_y(bounds, &run),
-            }),
+            Transform::translate(centred_pt(bounds, &run)),
             self.reading,
         );
+    }
+}
+
+/// Horizontal centre of `bounds` for a run of the given width.
+pub(super) fn centre_x(bounds: Rect, width: f32) -> f32 {
+    bounds.x + (bounds.w - width) / 2.0
+}
+
+/// Origin that centres `run` inside `bounds`.
+pub(super) fn centred_pt(bounds: Rect, run: &GlyphRun) -> Pt {
+    Pt {
+        x: centre_x(bounds, run.width()),
+        y: center_y(bounds, run),
     }
 }
 
@@ -77,7 +87,7 @@ pub(crate) fn clock_reading(seconds: f64) -> String {
 mod tests {
     use kithara_test_utils::kithara;
 
-    use super::clock_reading;
+    use super::{Rect, centre_x, clock_reading};
 
     #[kithara::test]
     fn a_reading_is_zero_padded_minutes_and_seconds() {
@@ -89,5 +99,17 @@ mod tests {
     #[kithara::test]
     fn a_negative_reading_reads_as_the_start() {
         assert_eq!(clock_reading(-5.0), "00:00");
+    }
+
+    #[kithara::test]
+    fn centre_x_places_the_run_in_the_middle_of_the_box() {
+        let bounds = Rect {
+            h: 10.0,
+            w: 40.0,
+            x: 2.0,
+            y: 0.0,
+        };
+
+        assert_eq!(centre_x(bounds, 10.0), 17.0);
     }
 }

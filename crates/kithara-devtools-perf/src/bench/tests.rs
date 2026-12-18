@@ -1105,7 +1105,7 @@ fn bench_staged_sources_keep_own_config_and_target_owned_outputs() {
     )
     .unwrap();
     let status = Command::new(std::env::current_exe().unwrap())
-        .args(crate::testing::child_test_args(
+        .args(kithara_devtools_context::common::child_test_args(
             module_path!(),
             "staged_config_child",
         ))
@@ -1357,7 +1357,7 @@ fn bench_qualify_command_routes_without_arguments() {
 #[test]
 fn bench_qualify_requires_a_frozen_declaration() {
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(crate::testing::child_test_args(
+        .args(kithara_devtools_context::common::child_test_args(
             module_path!(),
             "qualify_requires_declaration_child",
         ))
@@ -1435,7 +1435,10 @@ fn bench_qualify_retains_failed_attempts_without_retries() {
 
 fn run_qualification_child(child: &str) {
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(crate::testing::child_test_args(module_path!(), child))
+        .args(kithara_devtools_context::common::child_test_args(
+            module_path!(),
+            child,
+        ))
         .env(
             "BENCH_QUALIFICATION",
             qualification_declaration().to_string(),

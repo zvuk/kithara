@@ -110,7 +110,7 @@ fn limit_stereo(limiter: &mut PeakLimiter, interleaved: &[f32]) -> Vec<f32> {
     let mut right: Vec<f32> = interleaved.iter().skip(1).step_by(2).copied().collect();
     {
         let mut planar: [&mut [f32]; 2] = [&mut left, &mut right];
-        limiter.process_planar(&mut planar);
+        limiter.process_planar(&mut planar, []);
     }
     left.iter()
         .zip(right.iter())

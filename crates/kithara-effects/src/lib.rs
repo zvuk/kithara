@@ -11,12 +11,16 @@ mod dsp;
 pub mod eq;
 pub mod filter;
 mod gain_db;
+/// Prepared stereo glue compressor and its ranged amount control.
+pub mod glue_compressor;
 mod limiter;
 pub mod node;
 /// Prepared stereo phaser and its ranged controls.
 pub mod phaser;
 /// Prepared stereo reverb and its ranged controls.
 pub mod reverb;
+/// Prepared stereo saturator and its ranged control.
+pub mod saturator;
 mod slot;
 /// Prepared stereo sub-bass mono processor and its ranged control.
 pub mod sub_mono;
@@ -26,10 +30,10 @@ pub use gain_db::GainDb;
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 pub use limiter::{
-    Ceiling, CeilingError, LimiterConfig, LimiterError, LookaheadMs, LookaheadMsError, PeakLimiter,
-    ReleaseMs, ReleaseMsError,
+    Ceiling, CeilingError, CeilingGlide, LimiterConfig, LimiterControls, LimiterError, LookaheadMs,
+    LookaheadMsError, LowestGain, PeakLimiter, ReleaseMs, ReleaseMsError,
 };
-pub use slot::{FxPrepareError, FxSlot};
+pub use slot::{FxPrepareError, FxSlot, FxSlotParam};
 mod consts;
 
 #[cfg(doctest)]

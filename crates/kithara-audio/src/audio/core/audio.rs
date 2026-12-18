@@ -626,8 +626,21 @@ impl<S: 'static> AudioSource for Audio<S> {
         }
         if let Some(chunk) = self.current_chunk.take() {
             let mut consumed = self.cursor.consumed_frames();
-            let chunk = match crate::pipeline::seek::skip::apply_frames(chunk, &mut consumed) {
-                Ok(chunk) => chunk,
+            let applied =
+                crate::pipeline::seek::skip::apply_frames(chunk, &mut consumed).and_then(|chunk| {
+                    chunk
+                        .map(|chunk| {
+                            source_end(&chunk.meta, u64::from(chunk.meta.frames))
+                                .map(|end| (chunk, end))
+                        })
+                        .transpose()
+                });
+            match applied {
+                Ok(Some((chunk, end))) => {
+                    self.cursor.begin_chunk(&chunk);
+                    return TrackStep::Produced(Fetch::rendered(chunk, end));
+                }
+                Ok(None) => {}
                 Err(error) => {
                     let failure = crate::TrackFailureKind::Decode {
                         kind: crate::map_decode_error_kind(&error),
@@ -636,21 +649,6 @@ impl<S: 'static> AudioSource for Audio<S> {
                     self.release_seek_lock();
                     return TrackStep::Failed(failure);
                 }
-            };
-            if let Some(chunk) = chunk {
-                let end = match source_end(&chunk.meta, u64::from(chunk.meta.frames)) {
-                    Ok(end) => end,
-                    Err(error) => {
-                        let failure = crate::TrackFailureKind::Decode {
-                            kind: crate::map_decode_error_kind(&error),
-                        };
-                        self.failure = Some(failure);
-                        self.release_seek_lock();
-                        return TrackStep::Failed(failure);
-                    }
-                };
-                self.cursor.begin_chunk(&chunk);
-                return TrackStep::Produced(Fetch::rendered(chunk, end));
             }
         }
         let step = self.source.step_track();

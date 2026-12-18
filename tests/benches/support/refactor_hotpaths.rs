@@ -16,8 +16,7 @@ impl<F: FnMut()> NativeWork<F> {
 }
 
 fn prepare_resampler(index: usize) -> NativeWork<impl FnMut()> {
-    let (source_rate, target_rate, frames) =
-        [(44_100, 44_100, 4_096), (48_000, 44_100, 8_192)][index];
+    let (_name, source_rate, target_rate, frames) = RESAMPLER_PROCESS_CASES[index];
     let mut resampler = build_resampler(source_rate, target_rate, frames);
     let input = make_planar(frames);
     let mut output = make_output(&*resampler);

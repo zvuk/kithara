@@ -40,12 +40,14 @@ thiserror = { workspace = true }
 kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspace-hack" }
 
 [dev-dependencies]
+kithara-dsp = { workspace = true, features = ["spectrum"] }
 kithara-fixture-media = { workspace = true, default-features = false }
 kithara-resampler = { workspace = true, default-features = false, features = ["resample-rubato"] }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["native-fixtures"] }
 kithara-test-utils = { path = "../kithara-test-utils", features = ["test", "mock"] }
 
 criterion = { workspace = true }
+ebur128 = { workspace = true }
 metabench = { workspace = true }
 serde_json = { workspace = true }
 

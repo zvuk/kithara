@@ -3,18 +3,38 @@ use std::{
     num::{NonZeroU32, NonZeroUsize},
 };
 
-use kithara_dsp::{delay::DelayLine, sine_f64};
+use kithara_dsp::{crossfade_linear, delay::DelayLine, sine_f64};
 use num_traits::ToPrimitive;
 
 use super::{BaseDelay, ChorusError, Depth, Rate, StereoPhase};
 use crate::{FxParamDescriptor, FxParamMapping, FxParamUnit, consts};
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Geometry {
     pub(super) base_frames: f64,
     pub(super) depth_frames: f64,
     pub(super) span: NonZeroUsize,
     pub(super) tail_bound: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct TapConfig {
+    pub(super) base_delay: BaseDelay,
+    pub(super) depth: Depth,
+    pub(super) stereo_phase: StereoPhase,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TapVoice {
+    pub(super) cfg: TapConfig,
+    pub(super) geom: Geometry,
+}
+
+impl TapVoice {
+    pub(super) fn try_new(rate: NonZeroU32, cfg: TapConfig) -> Result<Self, ChorusError> {
+        let geom = geometry(rate, cfg.base_delay, cfg.depth)?;
+        Ok(Self { cfg, geom })
+    }
 }
 
 pub(super) fn parameter_domains() -> Result<[FxParamDescriptor; 4], ChorusError> {
@@ -93,48 +113,83 @@ pub(super) fn phase_increment(rate: NonZeroU32, lfo_rate: Rate) -> f64 {
     f64::from(lfo_rate) / f64::from(rate.get())
 }
 
+pub(super) fn scale_cross_done(
+    done: usize,
+    old_frames: NonZeroUsize,
+    new_frames: NonZeroUsize,
+) -> usize {
+    if done == 0 {
+        return 0;
+    }
+    let done_w = u128::try_from(done).unwrap_or(u128::MAX);
+    let old_w = u128::try_from(old_frames.get()).unwrap_or(1);
+    let new_w = u128::try_from(new_frames.get()).unwrap_or(1);
+    let scaled = done_w
+        .saturating_mul(new_w)
+        .saturating_add(old_w >> 1)
+        .checked_div(old_w)
+        .unwrap_or(0);
+    usize::try_from(scaled).unwrap_or(usize::MAX).max(1)
+}
+
 pub(super) fn advance_phase(phase: &mut f64, phase_step: f64, frames: usize) {
     for _ in 0..frames {
         *phase = wrap_phase(*phase + phase_step);
     }
 }
 
-pub(super) fn read_modulated_pair(
+pub(super) fn read_wet_pair(
     line: &DelayLine,
-    phase: &mut f64,
-    (phase_step, stereo_phase): (f64, StereoPhase),
-    (base_frames, depth_frames): (f64, f64),
+    (phase, phase_step): (&mut f64, f64),
+    voice: &TapVoice,
+    cross: Option<(TapVoice, usize, NonZeroUsize)>,
     wet: [&mut [f32]; 2],
 ) -> Result<(), ChorusError> {
     let [out_left, out_right] = wet;
     let count = out_left.len();
     let mut phases = [0.0_f64; consts::CHORUS_CHUNK_FRAMES];
-    let mut angles = [0.0_f64; consts::CHORUS_CHUNK_FRAMES];
-    let mut delays = [0.0_f64; consts::CHORUS_CHUNK_FRAMES];
     let phase_slice = phases.get_mut(..count).ok_or(ChorusError::Shape)?;
-    let angle_slice = angles.get_mut(..count).ok_or(ChorusError::Shape)?;
-    let delay_slice = delays.get_mut(..count).ok_or(ChorusError::Shape)?;
-    for slot in &mut *phase_slice {
+    fill_phases(phase, phase_step, phase_slice);
+    read_voice_pair(line, phase_slice, voice, [out_left, out_right])?;
+    if let Some((from, done, cross_frames)) = cross {
+        let mut scratch = [[0.0_f32; consts::CHORUS_CHUNK_FRAMES]; consts::STEREO.get()];
+        let [s_left, s_right] = &mut scratch;
+        let from_l = s_left.get_mut(..count).ok_or(ChorusError::Shape)?;
+        let from_r = s_right.get_mut(..count).ok_or(ChorusError::Shape)?;
+        read_voice_pair(line, phase_slice, &from, [from_l, from_r])?;
+        let first = done.saturating_add(1);
+        let total = cross_frames.get();
+        crossfade_linear(from_l, out_left, NonZeroUsize::MIN, first, total);
+        crossfade_linear(from_r, out_right, NonZeroUsize::MIN, first, total);
+    }
+    Ok(())
+}
+
+fn fill_phases(phase: &mut f64, phase_step: f64, out: &mut [f64]) {
+    for slot in out {
         *slot = *phase;
         *phase = wrap_phase(*phase + phase_step);
     }
-    fill_channel_delays(
-        phase_slice,
-        0.0,
-        (base_frames, depth_frames),
-        angle_slice,
-        delay_slice,
-    );
+}
+
+fn read_voice_pair(
+    line: &DelayLine,
+    phases: &[f64],
+    voice: &TapVoice,
+    wet: [&mut [f32]; 2],
+) -> Result<(), ChorusError> {
+    let [out_left, out_right] = wet;
+    let count = phases.len();
+    let mut angles = [0.0_f64; consts::CHORUS_CHUNK_FRAMES];
+    let mut delays = [0.0_f64; consts::CHORUS_CHUNK_FRAMES];
+    let angle_slice = angles.get_mut(..count).ok_or(ChorusError::Shape)?;
+    let delay_slice = delays.get_mut(..count).ok_or(ChorusError::Shape)?;
+    let pair = (voice.geom.base_frames, voice.geom.depth_frames);
+    fill_channel_delays(phases, 0.0, pair, angle_slice, delay_slice);
     line.read_modulated(0, delay_slice, out_left)?;
-    let offset = stereo_turn_offset(stereo_phase);
+    let offset = stereo_turn_offset(voice.cfg.stereo_phase);
     if offset != 0.0 {
-        fill_channel_delays(
-            phase_slice,
-            offset,
-            (base_frames, depth_frames),
-            angle_slice,
-            delay_slice,
-        );
+        fill_channel_delays(phases, offset, pair, angle_slice, delay_slice);
     }
     line.read_modulated(1, delay_slice, out_right)?;
     Ok(())
@@ -174,4 +229,39 @@ fn fill_channel_delays(
         let unipolar = 0.5 + 0.5 * *delay;
         *delay = base_frames + depth_frames * unipolar;
     }
+}
+
+pub(super) fn apply_tail_bound(
+    line: &mut DelayLine,
+    bound: u64,
+    tail_age: &mut u64,
+    was_exhausted: bool,
+) {
+    if was_exhausted {
+        *tail_age = bound;
+    } else if *tail_age >= bound {
+        *tail_age = bound;
+        line.reset();
+    }
+}
+
+pub(super) fn record_tail(
+    line: &mut DelayLine,
+    last: Option<usize>,
+    count: usize,
+    (bound, tail_age): (u64, &mut u64),
+) -> Result<(), ChorusError> {
+    let silent = last
+        .map_or(count, |frame| count.wrapping_sub(frame).wrapping_sub(1))
+        .to_u64()
+        .ok_or(ChorusError::Shape)?;
+    *tail_age = if last.is_some() {
+        silent
+    } else {
+        tail_age.saturating_add(silent)
+    };
+    if *tail_age >= bound {
+        line.reset();
+    }
+    Ok(())
 }

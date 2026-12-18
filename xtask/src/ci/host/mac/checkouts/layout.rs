@@ -295,7 +295,7 @@ pub(super) fn clone_target(
     cleanup: &PipelineCheckoutCleanup,
     process: &Process,
 ) -> Result<Option<CloneTarget>> {
-    let Some(raw) = job_text(process, "GIT_CLONE_PATH") else {
+    let Some(raw) = process.job_text("GIT_CLONE_PATH") else {
         return Ok(None);
     };
     if raw.contains('$') || raw.contains('\0') {
@@ -312,11 +312,14 @@ pub(super) fn clone_target(
     let Some(segments) = project_segments(&cleanup.project_path) else {
         bail!("pipeline checkout project path is not a normal project");
     };
-    let project = job_text(process, "CI_PROJECT_PATH")
+    let project = process
+        .job_text("CI_PROJECT_PATH")
         .context("GIT_CLONE_PATH is set without CI_PROJECT_PATH")?;
-    let pipeline = job_text(process, "CI_PIPELINE_ID")
+    let pipeline = process
+        .job_text("CI_PIPELINE_ID")
         .context("GIT_CLONE_PATH is set without CI_PIPELINE_ID")?;
-    let builds = job_text(process, "CI_BUILDS_DIR")
+    let builds = process
+        .job_text("CI_BUILDS_DIR")
         .context("GIT_CLONE_PATH is set without CI_BUILDS_DIR")?;
     if project != cleanup.project_path {
         return Ok(None);
@@ -344,13 +347,15 @@ pub(super) fn clone_target(
     if given != checkout {
         bail!("GIT_CLONE_PATH is not the pipeline checkout for this job");
     }
-    let phase = match job_text(process, "KITHARA_CI_PHASE").as_deref() {
+    let phase = match process.job_text("KITHARA_CI_PHASE").as_deref() {
         Some("produce") => Phase::Produce,
         Some("consume") => Phase::Consume,
         _ => bail!("GIT_CLONE_PATH requires KITHARA_CI_PHASE produce or consume"),
     };
     if phase == Phase::Produce {
-        let own = job_text(process, "CI_JOB_ID").context("a producer checkout needs CI_JOB_ID")?;
+        let own = process
+            .job_text("CI_JOB_ID")
+            .context("a producer checkout needs CI_JOB_ID")?;
         if checkout.file_name() != Some(OsStr::new(&own)) {
             bail!("a producer retry must check out under its own CI_JOB_ID");
         }
@@ -429,11 +434,4 @@ pub(super) fn numeric_id(name: &str) -> Option<u64> {
         return None;
     }
     name.parse().ok()
-}
-
-fn job_text(process: &Process, name: &str) -> Option<String> {
-    process
-        .job_var(name)
-        .and_then(|value| value.into_string().ok())
-        .filter(|value| !value.is_empty())
 }

@@ -1,38 +1,20 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::violation::Violation;
 use syn::{Expr, ExprMethodCall, ImplItem, ItemImpl, Stmt};
 
-use super::{Check, Context, derivable_support::check_impls};
+use super::{derivable_support::check_impls, runner::define_derivable_check};
 
 pub(crate) struct DerivableControlPainter;
 
-impl Check<crate::config::IdiomsConfig> for DerivableControlPainter {
-    fn id(&self) -> &'static str {
-        "derivable_control_painter"
-    }
+define_derivable_check!(
+    DerivableControlPainter,
+    derivable_control_painter,
+    check_source,
+    |name| format!(
+        "structural ControlPainter implementation for {name}: use #[derive(kithara_derive::ControlPainter)]"
+    )
+);
 
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_control_painter;
-        if !config.enabled {
-            return Ok(Vec::new());
-        }
-        ctx.scan.check_rust_files(ctx.scope, |path, relative, out| {
-            let source = ctx.scan.read_source(path)?;
-            let relative = relative.to_string_lossy();
-            for (name, line) in check_source(&source) {
-                let key = format!("{relative}:{line}:0");
-                let message = format!(
-                    "structural ControlPainter implementation for {name}: use #[derive(kithara_derive::ControlPainter)]"
-                );
-                out.push(config.severity.violation(self.id(), key, message));
-            }
-            Ok(())
-        })
-    }
-}
-
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    check_impls(source, "ControlPainter", |implementation| {
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
+    check_impls(file, "ControlPainter", |implementation| {
         implementation.attrs.is_empty() && structural_painter(implementation)
     })
 }
@@ -62,7 +44,9 @@ fn structural_painter(implementation: &ItemImpl) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_direct_paint_with_optional_pointer_policy() {

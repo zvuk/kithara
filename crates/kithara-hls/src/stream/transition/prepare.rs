@@ -1,6 +1,6 @@
 use std::io::{Error as IoError, ErrorKind};
 
-use kithara_abr::{PendingAbrClaim, VariantIndex};
+use kithara_abr::VariantIndex;
 use kithara_bufpool::HasPool;
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_stream::{
@@ -10,7 +10,7 @@ use kithara_stream::{
 
 use super::{
     super::coord::HlsCoord,
-    slots::{IncomingSlot, transition_for_claim, unsupported_pending_claim},
+    slots::{AdmittedClaim, IncomingSlot, transition_for_claim},
 };
 use crate::stream::session::{HlsSession, HlsSessionReader};
 
@@ -25,51 +25,20 @@ where
         plan: VariantReaderPlan,
         profile: ReaderProfile,
     ) -> StreamResult<Option<VariantTransition>> {
-        let mut state = self.sessions.transition.lock();
         let transition = plan.transition();
-        let claim = match self.abr.pending_claim() {
-            PendingAbrClaim::Absent => {
-                let discarded = self.discard_incoming(&mut state, true);
-                drop(state);
-                if discarded {
-                    self.reopen_parked_peer();
-                }
-                return Ok(None);
+        let (claim, mut state) = match self.admit_pending_claim(Some(transition))? {
+            None => return Ok(None),
+            Some(AdmittedClaim::Locked {
+                landing_time,
+                media_info,
+                profile: slot_profile,
+                transition: slot_transition,
+            }) => {
+                validate_hls_reader_plan(&plan, &media_info, landing_time)?;
+                validate_reader_profile(slot_profile, profile)?;
+                return Ok(Some(slot_transition));
             }
-            PendingAbrClaim::Locked(claim) => {
-                if let Some(slot) = state.incoming.as_ref()
-                    && slot.claim == claim
-                {
-                    if slot.transition != transition {
-                        return Ok(None);
-                    }
-                    let active_matches = self.variant_index() == transition.active_variant().get();
-                    if !active_matches {
-                        let discarded = self.discard_incoming(&mut state, false);
-                        drop(state);
-                        if discarded {
-                            self.reopen_parked_peer();
-                        }
-                        return Ok(None);
-                    }
-                    validate_hls_reader_plan(&plan, &slot.session.media_info(), slot.landing_time)?;
-                    if slot.profile != profile {
-                        return Err(StreamError::Source(SourceError::Io(IoError::new(
-                            ErrorKind::InvalidInput,
-                            "reader profile changed within one variant transition",
-                        ))));
-                    }
-                    return Ok(Some(slot.transition));
-                }
-                let discarded = self.discard_incoming(&mut state, true);
-                drop(state);
-                if discarded {
-                    self.reopen_parked_peer();
-                }
-                return Ok(None);
-            }
-            PendingAbrClaim::Ready(claim) => claim,
-            _ => return Err(unsupported_pending_claim()),
+            Some(AdmittedClaim::Ready { claim, state }) => (claim, state),
         };
         let expected = transition_for_claim(claim, VariantIndex::new(self.variant_index()));
         if transition != expected {
@@ -91,12 +60,7 @@ where
             && slot.transition == transition
         {
             validate_hls_reader_plan(&plan, &slot.session.media_info(), slot.landing_time)?;
-            if slot.profile != profile {
-                return Err(StreamError::Source(SourceError::Io(IoError::new(
-                    ErrorKind::InvalidInput,
-                    "reader profile changed within one variant transition",
-                ))));
-            }
+            validate_reader_profile(slot.profile, profile)?;
             return Ok(Some(transition));
         }
         let discarded = self.discard_other_incoming(&mut state, claim);
@@ -170,5 +134,18 @@ fn validate_hls_reader_plan(
     Err(StreamError::Source(SourceError::Io(IoError::new(
         ErrorKind::InvalidInput,
         "reader plan does not match the exact incoming variant",
+    ))))
+}
+
+fn validate_reader_profile(
+    slot_profile: ReaderProfile,
+    profile: ReaderProfile,
+) -> StreamResult<()> {
+    if slot_profile == profile {
+        return Ok(());
+    }
+    Err(StreamError::Source(SourceError::Io(IoError::new(
+        ErrorKind::InvalidInput,
+        "reader profile changed within one variant transition",
     ))))
 }

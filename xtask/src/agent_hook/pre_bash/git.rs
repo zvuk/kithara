@@ -1,4 +1,7 @@
-use super::shell::{argv0, is_rtk_option};
+use super::{
+    cargo::subcommand_index,
+    shell::{argv0, is_rtk_option},
+};
 
 pub(super) fn is_destructive_git(tokens: &[String]) -> bool {
     let Some((subcommand, args)) = git_subcommand(tokens) else {
@@ -21,22 +24,15 @@ fn git_subcommand(tokens: &[String]) -> Option<(&str, &[String])> {
     if argv0(tokens)? != "git" {
         return None;
     }
-    let mut idx = 1;
-    while let Some(arg) = tokens.get(idx) {
-        if arg == "--" {
-            idx += 1;
-            break;
-        }
+    let idx = subcommand_index(tokens, 1, |arg| {
         if is_rtk_option(arg) {
-            idx += 1;
-            continue;
+            return Some(1);
         }
         if matches!(
-            arg.as_str(),
+            arg,
             "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
         ) {
-            idx += 2;
-            continue;
+            return Some(2);
         }
         if ((arg.starts_with("-C") || arg.starts_with("-c")) && arg.len() > 2)
             || arg.starts_with("--git-dir=")
@@ -44,15 +40,14 @@ fn git_subcommand(tokens: &[String]) -> Option<(&str, &[String])> {
             || arg.starts_with("--namespace=")
             || arg.starts_with("--config-env=")
             || matches!(
-                arg.as_str(),
+                arg,
                 "--bare" | "--literal-pathspecs" | "--no-optional-locks" | "--no-pager"
             )
         {
-            idx += 1;
-            continue;
+            return Some(1);
         }
-        break;
-    }
+        None
+    });
     let subcommand = tokens.get(idx)?.as_str();
     Some((subcommand, &tokens[idx + 1..]))
 }

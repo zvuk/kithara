@@ -7,6 +7,7 @@ mod config;
 mod consts;
 mod dependencies;
 mod report;
+mod score;
 mod shape;
 
 pub(crate) use config::{Direction, SimilarityConfig, Substitution, TypeRelationConfig};

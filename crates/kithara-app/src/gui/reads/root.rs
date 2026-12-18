@@ -1,6 +1,7 @@
 use kithara::ui::render::{Node, Scope};
 
 use super::{
+    audio::AudioNode,
     broadcast::BroadcastNode,
     clock::ClockNode,
     deck::{DeckNode, DecksNode, EngineNode},
@@ -13,6 +14,7 @@ use crate::{broadcast::Broadcaster, gui::app::Kithara};
 
 pub(in crate::gui) struct ReadRoot<'a> {
     broadcast: BroadcastNode<'a>,
+    audio: AudioNode<'a>,
     clock: ClockNode<'a>,
     engine: EngineNode,
     library: LibraryNode<'a>,
@@ -58,6 +60,7 @@ impl<'a> ReadRoot<'a> {
             .collect();
 
         Self {
+            audio: AudioNode::new(snapshot),
             decks,
             clock: ClockNode::new(&cache.master_bpm, f64::from(snapshot.tempo)),
             engine,
@@ -78,6 +81,7 @@ impl<'a> ReadRoot<'a> {
                 &cache.modules,
                 &cache.window,
                 &state.config_path,
+                state.ui.module_states(),
             ),
         }
     }
@@ -87,6 +91,7 @@ impl<'a, 'b: 'a> Node<'a> for &'a ReadRoot<'b> {
     fn child(&self, segment: &str, _scope: Scope<'_>) -> Option<Box<dyn Node<'a> + 'a>> {
         let node: Box<dyn Node<'a> + 'a> = match segment {
             "broadcast" => Box::new(self.broadcast),
+            "audio" => Box::new(&self.audio),
             "clock" => Box::new(self.clock),
             "library" => Box::new(&self.library),
             "deck" => Box::new(DecksNode::new(&self.decks)),
@@ -203,6 +208,7 @@ mod tests {
                 .collect();
 
             ReadRoot {
+                audio: AudioNode::new(shown),
                 decks,
                 clock: ClockNode::new("124.00", 124.0),
                 library: LibraryNode::new(&self.library, true),
@@ -214,7 +220,13 @@ mod tests {
                 player: PlayerNode::new(&self.mix, &shown.decks),
                 tempo: TempoNode::new(&tempos),
                 vis: VisNode::new(&self.stage, &tempos),
-                ui: UiNode::new(DeckLayout::Dual, &self.modules, &self.window, ""),
+                ui: UiNode::new(
+                    DeckLayout::Dual,
+                    &self.modules,
+                    &self.window,
+                    "",
+                    [crate::gui::ui::modules::Visibility::Shown; 4],
+                ),
             }
         }
 
@@ -589,6 +601,7 @@ mod tests {
                     "deck" => "deck=a".to_owned(),
                     "source" => "source=startup".to_owned(),
                     "column" => "column=artist".to_owned(),
+                    "module" => "module=ov".to_owned(),
                     other => format!("{other}=0"),
                 })
                 .collect();

@@ -3,6 +3,7 @@ pub(crate) mod button;
 pub(crate) mod chip;
 pub(crate) mod chrome;
 pub(crate) mod deck;
+pub(crate) mod deck_tag;
 pub(crate) mod design;
 pub(crate) mod icon;
 pub(crate) mod knob;
@@ -20,3 +21,5 @@ pub(crate) mod toggle;
 pub(crate) mod tree;
 pub(crate) mod vu;
 pub(crate) mod wave;
+
+pub(crate) use table::visible_rows;

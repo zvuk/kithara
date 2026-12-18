@@ -1,7 +1,7 @@
 use std::{fs, path::Path};
 
 use anyhow::{Context, Result};
-use kithara_devtools_context::Ctx;
+use kithara_devtools_context::{Ctx, io::relative_display_path as relative};
 use kithara_devtools_ratchet::source_identity::SourceStamp;
 
 use super::{
@@ -36,23 +36,17 @@ pub(super) fn collect(
     let revision = source.directory();
     let architecture_directory = root.join("target/architecture").join(revision);
     let similarity_directory = root.join("target/similarity").join(revision);
-    let architecture_available = architecture_coverage(
+    let input = EvalInput {
+        args,
         ctx,
         source,
-        args,
         stages,
-        &architecture_directory,
-        &mut output.coverage,
-    )?;
-    let similarity_available = similarity_coverage(
-        ctx,
-        source,
-        args,
-        stages,
-        &similarity_directory,
-        &mut output.coverage,
-    )?;
-    if architecture_available {
+    };
+    let architecture_decision =
+        architecture_coverage(input, &architecture_directory, &mut output.coverage)?;
+    let similarity_decision =
+        similarity_coverage(input, &similarity_directory, &mut output.coverage)?;
+    if architecture_decision.compatible {
         architecture(
             root,
             scope,
@@ -60,7 +54,7 @@ pub(super) fn collect(
             &mut output,
         )?;
     }
-    if similarity_available {
+    if similarity_decision.compatible {
         similarity(
             root,
             scope,
@@ -93,79 +87,128 @@ pub(super) fn collect(
     Ok(output)
 }
 
+#[derive(Clone, Copy)]
+struct EvalInput<'a> {
+    args: &'a AssessArgs,
+    ctx: &'a Ctx,
+    source: &'a SourceStamp,
+    stages: &'a [StageEvidence],
+}
+
+#[derive(Clone, Copy)]
+struct ManifestSpec<'a> {
+    directory: &'a Path,
+    stage_name: &'a str,
+    validator: fn(&Ctx, &SourceStamp, &AssessArgs, &Path) -> Result<bool>,
+}
+
+struct ArtifactDecision {
+    alias_status: CoverageStatus,
+    status: CoverageStatus,
+    note: String,
+    artifacts: Vec<String>,
+    compatible: bool,
+}
+
+fn evaluate_manifest(input: EvalInput<'_>, spec: ManifestSpec<'_>) -> Result<ArtifactDecision> {
+    let manifest = spec.directory.join("manifest.json");
+    let compatible = (spec.validator)(input.ctx, input.source, input.args, &manifest)?;
+    let current = current_artifact(input.stages, spec.stage_name, &input.ctx.root, &manifest);
+    let artifacts = existing_artifact(&input.ctx.root, &manifest);
+    let status = if current && compatible {
+        CoverageStatus::Executed
+    } else if compatible {
+        CoverageStatus::Reused
+    } else {
+        CoverageStatus::EvidenceGap
+    };
+    let alias_status = if compatible {
+        CoverageStatus::CoveredBy
+    } else {
+        CoverageStatus::EvidenceGap
+    };
+    let note = compatibility_note(compatible, spec.stage_name);
+    Ok(ArtifactDecision {
+        alias_status,
+        status,
+        note,
+        artifacts,
+        compatible,
+    })
+}
+
 fn architecture_coverage(
-    ctx: &Ctx,
-    source: &SourceStamp,
-    args: &AssessArgs,
-    stages: &[StageEvidence],
+    input: EvalInput<'_>,
     directory: &Path,
     coverage: &mut Vec<CoverageEvidence>,
-) -> Result<bool> {
-    let manifest = directory.join("manifest.json");
-    let current = current_artifact(stages, "architecture", &ctx.root, &manifest);
-    let available = architecture_manifest_compatible(ctx, source, args, &manifest)?;
-    let artifact = existing_artifact(&ctx.root, &manifest);
-    coverage.push(CoverageEvidence {
-        tool: "architecture".to_owned(),
-        status: evidence_status(current && available, available),
-        owner: "architecture".to_owned(),
-        note: compatibility_note(available, "architecture"),
-        artifacts: artifact.clone(),
-    });
-    for tool in ["cargo-depgraph", "cargo-modules-structure"] {
-        coverage.push(CoverageEvidence {
-            tool: tool.to_owned(),
-            status: if available {
-                CoverageStatus::CoveredBy
-            } else {
-                CoverageStatus::EvidenceGap
+) -> Result<ArtifactDecision> {
+    let decision = evaluate_manifest(
+        input,
+        ManifestSpec {
+            directory,
+            stage_name: "architecture",
+            validator: architecture_manifest_compatible,
+        },
+    )?;
+    push_coverage(
+        coverage,
+        "architecture",
+        decision.status,
+        CoverageNote {
+            artifacts: &decision.artifacts,
+            note: &decision.note,
+            owner: "architecture",
+        },
+    );
+    push_coverage_tools(
+        coverage,
+        &["cargo-depgraph", "cargo-modules-structure"],
+        decision.alias_status,
+        CoverageNote {
+            artifacts: &decision.artifacts,
+            note: "the architecture graph owns the equivalent topology evidence",
+            owner: "architecture",
+        },
+    );
+    if input.args.profile == AssessmentProfile::Complete {
+        push_coverage_tools(
+            coverage,
+            &["integration-test-surfaces", "tooling-surfaces"],
+            decision.alias_status,
+            CoverageNote {
+                artifacts: &decision.artifacts,
+                note: "complete architecture evidence includes normally excluded source surfaces",
+                owner: "architecture",
             },
-            owner: "architecture".to_owned(),
-            note: "the architecture graph owns the equivalent topology evidence".to_owned(),
-            artifacts: artifact.clone(),
-        });
+        );
     }
-    if args.profile == AssessmentProfile::Complete {
-        for tool in ["integration-test-surfaces", "tooling-surfaces"] {
-            coverage.push(CoverageEvidence {
-                tool: tool.to_owned(),
-                status: if available {
-                    CoverageStatus::CoveredBy
-                } else {
-                    CoverageStatus::EvidenceGap
-                },
-                owner: "architecture".to_owned(),
-                note: "complete architecture evidence includes normally excluded source surfaces"
-                    .to_owned(),
-                artifacts: artifact.clone(),
-            });
-        }
-    }
-    Ok(available)
+    Ok(decision)
 }
 
 fn similarity_coverage(
-    ctx: &Ctx,
-    source: &SourceStamp,
-    args: &AssessArgs,
-    stages: &[StageEvidence],
+    input: EvalInput<'_>,
     directory: &Path,
     coverage: &mut Vec<CoverageEvidence>,
-) -> Result<bool> {
-    let manifest = directory.join("manifest.json");
-    let current = current_artifact(stages, "similarity", &ctx.root, &manifest);
-    let available = similarity_manifest_compatible(ctx, source, args, &manifest)?;
-    let artifact = existing_artifact(&ctx.root, &manifest);
-    for tool in ["similarity-native", "similarity-rs"] {
-        coverage.push(CoverageEvidence {
-            tool: tool.to_owned(),
-            status: evidence_status(current && available, available),
-            owner: "similarity".to_owned(),
-            note: compatibility_note(available, "similarity"),
-            artifacts: artifact.clone(),
-        });
-    }
-    Ok(available)
+) -> Result<ArtifactDecision> {
+    let decision = evaluate_manifest(
+        input,
+        ManifestSpec {
+            directory,
+            stage_name: "similarity",
+            validator: similarity_manifest_compatible,
+        },
+    )?;
+    push_coverage_tools(
+        coverage,
+        &["similarity-native", "similarity-rs"],
+        decision.status,
+        CoverageNote {
+            artifacts: &decision.artifacts,
+            note: &decision.note,
+            owner: "similarity",
+        },
+    );
+    Ok(decision)
 }
 
 pub(super) fn current_artifact(
@@ -279,16 +322,6 @@ fn string_array(value: &serde_json::Value) -> Vec<String> {
         .flatten()
         .filter_map(|value| value.as_str().map(str::to_owned))
         .collect()
-}
-
-const fn evidence_status(current: bool, reusable: bool) -> CoverageStatus {
-    if current {
-        CoverageStatus::Executed
-    } else if reusable {
-        CoverageStatus::Reused
-    } else {
-        CoverageStatus::EvidenceGap
-    }
 }
 
 fn compatibility_note(available: bool, owner: &str) -> String {
@@ -648,6 +681,39 @@ fn quality_lab(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct CoverageNote<'a> {
+    artifacts: &'a [String],
+    note: &'a str,
+    owner: &'a str,
+}
+
+fn push_coverage(
+    coverage: &mut Vec<CoverageEvidence>,
+    tool: &str,
+    status: CoverageStatus,
+    detail: CoverageNote<'_>,
+) {
+    coverage.push(CoverageEvidence {
+        status,
+        tool: tool.to_owned(),
+        owner: detail.owner.to_owned(),
+        note: detail.note.to_owned(),
+        artifacts: detail.artifacts.to_vec(),
+    });
+}
+
+fn push_coverage_tools(
+    coverage: &mut Vec<CoverageEvidence>,
+    tools: &[&str],
+    status: CoverageStatus,
+    detail: CoverageNote<'_>,
+) {
+    for tool in tools {
+        push_coverage(coverage, tool, status, detail);
+    }
+}
+
 fn read_json(path: &Path) -> Result<Option<serde_json::Value>> {
     if !path.is_file() {
         return Ok(None);
@@ -657,13 +723,6 @@ fn read_json(path: &Path) -> Result<Option<serde_json::Value>> {
     let value = serde_json::from_str(&text)
         .with_context(|| format!("parse artifact JSON: {}", path.display()))?;
     Ok(Some(value))
-}
-
-fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
 }
 
 #[cfg(test)]

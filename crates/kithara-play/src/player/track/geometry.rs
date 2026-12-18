@@ -53,35 +53,6 @@ fn check_approach(approach: ExponentialApproach) -> Result<f32, PlayError> {
     check_speed(approach.target().to_f32().ok_or(PlayError::Untimed)?)
 }
 
-pub(super) fn curve_speed(curve: &SpeedCurve, origin: f64, frame: u64) -> Result<f64, PlayError> {
-    match curve {
-        SpeedCurve::Constant(speed) => Ok(f64::from(*speed)),
-        SpeedCurve::Ramp { to, frames } => (origin
-            + (f64::from(*to) - origin)
-                * (frame.min(frames.get()).to_f64().ok_or(PlayError::Untimed)?
-                    / frames.get().to_f64().ok_or(PlayError::Untimed)?))
-        .to_f32()
-        .map(f64::from)
-        .ok_or(PlayError::Untimed),
-        SpeedCurve::Steps(steps) => steps[..steps.partition_point(|(at, _)| *at <= frame)]
-            .last()
-            .map(|(_, speed)| f64::from(*speed))
-            .or_else(|| origin.to_f32().map(f64::from))
-            .ok_or(PlayError::Untimed),
-        SpeedCurve::Approach(approach) => approach
-            .rate_at(frame.to_f64().ok_or(PlayError::Untimed)?)
-            .ok_or(PlayError::Untimed),
-        SpeedCurve::ApproachSteps(steps) => {
-            let &(start, approach) = steps[..steps.partition_point(|(at, _)| *at <= frame)]
-                .last()
-                .ok_or(PlayError::Untimed)?;
-            approach
-                .rate_at((frame - start).to_f64().ok_or(PlayError::Untimed)?)
-                .ok_or(PlayError::Untimed)
-        }
-    }
-}
-
 pub(super) fn curve_area(
     curve: &SpeedCurve,
     origin: f64,
@@ -89,51 +60,53 @@ pub(super) fn curve_area(
     end: u64,
 ) -> Result<f64, PlayError> {
     match curve {
-        SpeedCurve::Constant(speed) => {
-            Ok((end - start).to_f64().ok_or(PlayError::Untimed)? * f64::from(*speed))
-        }
+        SpeedCurve::Constant(speed) => Ok(frames_f64(end - start)? * f64::from(*speed)),
         SpeedCurve::Ramp { to, frames } => {
-            let duration = frames.get().to_f64().ok_or(PlayError::Untimed)?;
+            let duration = frames_f64(frames.get())?;
             let area = |frame: u64| -> Result<f64, PlayError> {
-                let ramp = frame.min(frames.get()).to_f64().ok_or(PlayError::Untimed)?;
+                let ramp = frames_f64(frame.min(frames.get()))?;
                 Ok(origin * ramp
                     + (f64::from(*to) - origin) * ramp * ramp / (2.0 * duration)
-                    + frame
-                        .saturating_sub(frames.get())
-                        .to_f64()
-                        .ok_or(PlayError::Untimed)?
-                        * f64::from(*to))
+                    + frames_f64(frame.saturating_sub(frames.get()))? * f64::from(*to))
             };
             Ok(area(end)? - area(start)?)
         }
         SpeedCurve::Steps(steps) => steps_area(steps, origin, start, end),
         SpeedCurve::Approach(approach) => approach
             .advance_over(
-                start.to_f64().ok_or(PlayError::Untimed)?,
+                frames_f64(start)?,
                 end.checked_sub(start)
-                    .and_then(|frames| frames.to_f64())
-                    .ok_or(PlayError::Untimed)?,
+                    .ok_or(PlayError::Untimed)
+                    .and_then(frames_f64)?,
             )
             .ok_or(PlayError::Untimed),
         SpeedCurve::ApproachSteps(steps) => approaches_area(steps, start, end),
     }
 }
 
-fn steps_area(steps: &[(u64, f32)], origin: f64, start: u64, end: u64) -> Result<f64, PlayError> {
-    let mut area = 0.0;
-    let mut cursor = start;
-    let mut speed = origin;
-    for &(frame, next) in steps {
-        if frame > end {
-            break;
+pub(super) fn curve_speed(curve: &SpeedCurve, origin: f64, frame: u64) -> Result<f64, PlayError> {
+    match curve {
+        SpeedCurve::Constant(speed) => Ok(f64::from(*speed)),
+        SpeedCurve::Ramp { to, frames } => (origin
+            + (f64::from(*to) - origin)
+                * (frames_f64(frame.min(frames.get()))? / frames_f64(frames.get())?))
+        .to_f32()
+        .map(f64::from)
+        .ok_or(PlayError::Untimed),
+        SpeedCurve::Steps(steps) => step_at(steps, frame)
+            .map(|(_, speed)| f64::from(*speed))
+            .or_else(|| origin.to_f32().map(f64::from))
+            .ok_or(PlayError::Untimed),
+        SpeedCurve::Approach(approach) => approach
+            .rate_at(frames_f64(frame)?)
+            .ok_or(PlayError::Untimed),
+        SpeedCurve::ApproachSteps(steps) => {
+            let &(start, approach) = step_at(steps, frame).ok_or(PlayError::Untimed)?;
+            approach
+                .rate_at(frames_f64(frame - start)?)
+                .ok_or(PlayError::Untimed)
         }
-        if frame > cursor {
-            area += (frame - cursor).to_f64().ok_or(PlayError::Untimed)? * speed;
-            cursor = frame;
-        }
-        speed = f64::from(next);
     }
-    Ok(area + (end - cursor).to_f64().ok_or(PlayError::Untimed)? * speed)
 }
 
 fn approaches_area(
@@ -151,10 +124,7 @@ fn approaches_area(
         let elapsed = cursor.checked_sub(at).ok_or(PlayError::Untimed)?;
         let frames = boundary.checked_sub(cursor).ok_or(PlayError::Untimed)?;
         area += approach
-            .advance_over(
-                elapsed.to_f64().ok_or(PlayError::Untimed)?,
-                frames.to_f64().ok_or(PlayError::Untimed)?,
-            )
+            .advance_over(frames_f64(elapsed)?, frames_f64(frames)?)
             .ok_or(PlayError::Untimed)?;
         cursor = boundary;
         if cursor == end {
@@ -164,6 +134,32 @@ fn approaches_area(
     (cursor == end && area.is_finite())
         .then_some(area)
         .ok_or(PlayError::Untimed)
+}
+
+fn frames_f64(frames: u64) -> Result<f64, PlayError> {
+    let value = frames.to_f64();
+    value.ok_or(PlayError::Untimed)
+}
+
+fn step_at<T>(steps: &[(u64, T)], frame: u64) -> Option<&(u64, T)> {
+    steps[..steps.partition_point(|(at, _)| *at <= frame)].last()
+}
+
+fn steps_area(steps: &[(u64, f32)], origin: f64, start: u64, end: u64) -> Result<f64, PlayError> {
+    let mut area = 0.0;
+    let mut cursor = start;
+    let mut speed = origin;
+    for &(frame, next) in steps {
+        if frame > end {
+            break;
+        }
+        if frame > cursor {
+            area += frames_f64(frame - cursor)? * speed;
+            cursor = frame;
+        }
+        speed = f64::from(next);
+    }
+    Ok(area + frames_f64(end - cursor)? * speed)
 }
 
 /// The accepted speed law restated from one output frame on, in output frames

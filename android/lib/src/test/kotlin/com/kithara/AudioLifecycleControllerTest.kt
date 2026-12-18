@@ -72,11 +72,7 @@ class AudioLifecycleControllerTest {
 
     @Test
     fun permanentFocusLossDoesNotResumeWhenFocusReturns() {
-        val platform = FakeAudioPlatform()
-        val hooks = RecordingHooks()
-        val lifecycle = controller(platform, hooks)
-        lifecycle.onUserPlay()
-        val listener = checkNotNull(platform.focusListener)
+        val (platform, hooks, lifecycle, listener) = playingRig()
 
         listener(AudioManager.AUDIOFOCUS_LOSS)
 
@@ -102,11 +98,7 @@ class AudioLifecycleControllerTest {
 
     @Test
     fun transientFocusLossResumesWhenFocusReturns() {
-        val platform = FakeAudioPlatform()
-        val hooks = RecordingHooks()
-        val lifecycle = controller(platform, hooks)
-        lifecycle.onUserPlay()
-        val listener = checkNotNull(platform.focusListener)
+        val (platform, hooks, lifecycle, listener) = playingRig()
 
         listener(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
         assertFalse(hooks.playing)
@@ -120,11 +112,7 @@ class AudioLifecycleControllerTest {
         assertEquals(1, hooks.focusDeniedCount)
         assertFalse(hooks.playing)
 
-        val recoveryPlatform = FakeAudioPlatform()
-        val recoveryHooks = RecordingHooks()
-        val recovery = controller(recoveryPlatform, recoveryHooks)
-        recovery.onUserPlay()
-        val recoveryListener = checkNotNull(recoveryPlatform.focusListener)
+        val (recoveryPlatform, recoveryHooks, recovery, recoveryListener) = playingRig()
         recoveryListener(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
         recoveryListener(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
         recoveryListener(AudioManager.AUDIOFOCUS_GAIN)
@@ -139,11 +127,7 @@ class AudioLifecycleControllerTest {
 
     @Test
     fun userPauseDuringTransientLossSuppressesResume() {
-        val platform = FakeAudioPlatform()
-        val hooks = RecordingHooks()
-        val lifecycle = controller(platform, hooks)
-        lifecycle.onUserPlay()
-        val listener = checkNotNull(platform.focusListener)
+        val (_, hooks, lifecycle, listener) = playingRig()
 
         listener(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
         lifecycle.onUserPause()
@@ -157,11 +141,7 @@ class AudioLifecycleControllerTest {
 
     @Test
     fun userStopDuringTransientLossAbandonsFocusAndDoesNotResume() {
-        val platform = FakeAudioPlatform()
-        val hooks = RecordingHooks()
-        val lifecycle = controller(platform, hooks)
-        lifecycle.onUserPlay()
-        val listener = checkNotNull(platform.focusListener)
+        val (platform, hooks, lifecycle, listener) = playingRig()
 
         listener(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
         lifecycle.onUserStop()
@@ -375,6 +355,21 @@ class AudioLifecycleControllerTest {
         lifecycle.onClose()
         shadow.addOutputDevice(audioDevice(AudioDeviceInfo.TYPE_HDMI, sink = true), true)
         assertEquals(listOf("AudioDeviceCallback.devicesAdded"), hooks.routes)
+    }
+
+    private data class PlayingRig(
+        val platform: FakeAudioPlatform,
+        val hooks: RecordingHooks,
+        val lifecycle: AudioLifecycleController,
+        val listener: (Int) -> Unit,
+    )
+
+    private fun playingRig(): PlayingRig {
+        val platform = FakeAudioPlatform()
+        val hooks = RecordingHooks()
+        val lifecycle = controller(platform, hooks)
+        lifecycle.onUserPlay()
+        return PlayingRig(platform, hooks, lifecycle, checkNotNull(platform.focusListener))
     }
 
     private fun controller(

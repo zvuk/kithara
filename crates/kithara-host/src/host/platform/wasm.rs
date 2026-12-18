@@ -4,11 +4,6 @@ use kithara_bufpool::HasPool;
 use kithara_command::{Live, ScopedConfig};
 use kithara_platform::{maybe_send::MaybeSend, sync::Arc};
 
-#[cfg(feature = "offline")]
-use crate::host::{
-    HostConfig,
-    offline::{OfflineRuntime, StartedOffline},
-};
 use crate::{
     HostCore, HostOwner, HostSettings, PlayError, RealtimeOutput,
     host::RealtimeStreamConfig,
@@ -30,26 +25,12 @@ type StartedPlatform<S, O> = (
 
 impl<S, O: HostOwner<S>> Platform<S, O> {
     #[cfg(feature = "offline")]
-    pub(in crate::host) fn offline(
-        config: HostConfig<S>,
-        output: SessionOutput<S>,
-        root: HostRoot,
-        view: RootView,
-        layer: impl FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
-    ) -> Result<StartedOffline<S, O>, PlayError>
-    where
-        S: HasPool<f32> + Send + Sync + 'static,
-    {
-        let (dispatcher, runtime) = OfflineRuntime::new(config, output, root, view, layer)?;
-        Ok((
-            dispatcher,
-            Self {
-                web_state: None,
-                web_route: None,
-                marker: PhantomData,
-            },
-            runtime,
-        ))
+    pub(in crate::host) const fn empty() -> Self {
+        Self {
+            web_state: None,
+            web_route: None,
+            marker: PhantomData,
+        }
     }
 
     pub(in crate::host) fn realtime(
@@ -72,6 +53,7 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
         let (dispatcher, state, route) = crate::session::web::spawn::<S, O>(
             root,
             view,
+            stream.output_device,
             channel_config,
             output,
             settings,

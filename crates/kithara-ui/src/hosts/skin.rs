@@ -31,15 +31,6 @@ pub(crate) const fn tone_color(tone: Tone, tones: ToneColors) -> ColorRole {
 }
 
 impl Skin {
-    pub(crate) fn active_text_color(
-        &self,
-        style: TextStyle,
-        active_color: Option<ColorRole>,
-    ) -> Option<ColorRole> {
-        active_color
-            .or_else(|| (style == TextStyle::DeckLetter).then_some(self.text.deck_letter_active))
-    }
-
     pub(crate) fn rgba(&self, role: ColorRole) -> Rgba {
         self.palette[role]
     }
@@ -60,9 +51,8 @@ impl Skin {
         active: bool,
     ) -> TextRoleSkin {
         let role = self.text.role(style);
-        let active_role = self.active_text_color(style, active_color);
         TextRoleSkin {
-            color: active_tone(color, active_role, active).unwrap_or(role.color),
+            color: active_tone(color, active_color, active).unwrap_or(role.color),
             ..role
         }
     }
@@ -228,28 +218,6 @@ mod tests {
             TextRoleSkin {
                 color: ColorRole::Accent,
                 ..skin.text.caption
-            }
-        );
-    }
-
-    #[kithara::test]
-    fn the_deck_letter_takes_the_active_colour_its_skin_entry_declares() {
-        let skin = builtin::skin();
-        let base = skin.text_role(TextStyle::DeckLetter, None, None, false);
-
-        assert_eq!(base, skin.text.deck_letter);
-        assert_eq!(
-            skin.text_role(TextStyle::DeckLetter, None, None, true),
-            TextRoleSkin {
-                color: skin.text.deck_letter_active,
-                ..base
-            }
-        );
-        assert_eq!(
-            skin.text_role(TextStyle::DeckLetter, None, Some(ColorRole::Warning), true),
-            TextRoleSkin {
-                color: ColorRole::Warning,
-                ..base
             }
         );
     }

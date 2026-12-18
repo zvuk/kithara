@@ -9,6 +9,8 @@ mod artwork;
 mod fonts;
 mod picture_library;
 mod picture_sprite;
+#[cfg(feature = "iced")]
+mod placement;
 mod scope;
 mod skin_custom;
 mod skin_override;

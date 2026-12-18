@@ -141,11 +141,39 @@ impl Custody {
         let output = mock::output(None).get();
         self.pass(|queue, out| queue.load_track(id, Role::Preloaded, Some(&output), out))
             .expect("the track loads ahead");
+        self.open_loaded(id);
+    }
+
+    /// Appends a fixture item named `name` and returns its identity.
+    fn append_named(&mut self, name: &str) -> TrackId {
+        let id = TrackId::allocate();
+        let source = fixture_uri(self.directory.path(), name);
+        self.apply(QueueCommand::Append {
+            id,
+            source: source.into(),
+            position: Position::ZERO,
+        })
+        .expect("the item is queued");
+        id
+    }
+
+    /// Completes the open load for `id` until its media is on the deck.
+    fn open_loaded(&mut self, id: TrackId) {
         let seq = load_seq(&self.queue, id);
         let (loaded, _packets) =
             synthetic_request(&self.queue, &mut self.deck, seq, fixture_chunk());
         answer_open(&mut self.queue, &mut self.deck, seq, loaded);
         finish(&mut self.queue, &mut self.deck);
+    }
+
+    /// Appends `name`, opens it, and removes the prior successor so it parks next.
+    fn park_opened_successor(&mut self, name: &str) -> TrackId {
+        let id = self.append_named(name);
+        self.open_loaded(id);
+        let second = self.second;
+        self.apply(QueueCommand::Remove(second))
+            .expect("the parked successor is next");
+        id
     }
 
     /// The speed a track built now inherits: an accepted child shows here
@@ -819,15 +847,7 @@ async fn an_exact_entry_refuses_before_it_releases_an_idle_preload(
     let mut custody = Custody::sounding(&worker_owner.0).await;
     custody.preload();
     let second = custody.second;
-    let third = TrackId::allocate();
-    let third_source = fixture_uri(custody.directory.path(), "third.wav");
-    custody
-        .apply(QueueCommand::Append {
-            id: third,
-            source: third_source.into(),
-            position: Position::ZERO,
-        })
-        .expect("the third item is queued");
+    let third = custody.append_named("third.wav");
     custody.preload_id(third);
     let (mut owner, _child) = custody.propose();
     custody.publish(&mut owner);
@@ -900,24 +920,7 @@ async fn an_exact_entry_refuses_a_parked_successor_without_seating_it(
 ) {
     let mut custody = Custody::sounding(&worker_owner.0).await;
     custody.preload();
-    let second = custody.second;
-    let third = TrackId::allocate();
-    let third_source = fixture_uri(custody.directory.path(), "third.wav");
-    custody
-        .apply(QueueCommand::Append {
-            id: third,
-            source: third_source.into(),
-            position: Position::ZERO,
-        })
-        .expect("the third item is queued");
-    let seq = load_seq(&custody.queue, third);
-    let (loaded, _packets) =
-        synthetic_request(&custody.queue, &mut custody.deck, seq, fixture_chunk());
-    answer_open(&mut custody.queue, &mut custody.deck, seq, loaded);
-    finish(&mut custody.queue, &mut custody.deck);
-    custody
-        .apply(QueueCommand::Remove(second))
-        .expect("the parked successor is next");
+    let third = custody.park_opened_successor("third.wav");
     custody.pass(|queue, _| {
         assert!(
             queue
@@ -979,24 +982,7 @@ async fn an_exact_entry_is_refused_before_the_sounding_track_takes_its_turn(
 ) {
     let mut custody = Custody::sounding(&worker_owner.0).await;
     custody.preload();
-    let second = custody.second;
-    let third = TrackId::allocate();
-    let third_source = fixture_uri(custody.directory.path(), "third.wav");
-    custody
-        .apply(QueueCommand::Append {
-            id: third,
-            source: third_source.into(),
-            position: Position::ZERO,
-        })
-        .expect("the third item is queued");
-    let seq = load_seq(&custody.queue, third);
-    let (loaded, _packets) =
-        synthetic_request(&custody.queue, &mut custody.deck, seq, fixture_chunk());
-    answer_open(&mut custody.queue, &mut custody.deck, seq, loaded);
-    finish(&mut custody.queue, &mut custody.deck);
-    custody
-        .apply(QueueCommand::Remove(second))
-        .expect("the parked successor is next");
+    let third = custody.park_opened_successor("third.wav");
     // The votes published the child and the sounding track has not taken its
     // turn to accept it: its custody stands all the same.
     let (mut owner, _child) = custody.propose();
@@ -1057,24 +1043,7 @@ async fn an_exact_entry_withdraws_an_unpublished_child_before_it_commits(
 ) {
     let mut custody = Custody::sounding(&worker_owner.0).await;
     custody.preload();
-    let second = custody.second;
-    let third = TrackId::allocate();
-    let third_source = fixture_uri(custody.directory.path(), "third.wav");
-    custody
-        .apply(QueueCommand::Append {
-            id: third,
-            source: third_source.into(),
-            position: Position::ZERO,
-        })
-        .expect("the third item is queued");
-    let seq = load_seq(&custody.queue, third);
-    let (loaded, _packets) =
-        synthetic_request(&custody.queue, &mut custody.deck, seq, fixture_chunk());
-    answer_open(&mut custody.queue, &mut custody.deck, seq, loaded);
-    finish(&mut custody.queue, &mut custody.deck);
-    custody
-        .apply(QueueCommand::Remove(second))
-        .expect("the parked successor is next");
+    let third = custody.park_opened_successor("third.wav");
     // The proposal stands unpublished: its lane has not voted yet.
     let (mut owner, _child) = custody.propose();
 
@@ -1166,15 +1135,7 @@ async fn an_exact_entry_refuses_over_a_waiting_standing_transition(
     let mut custody = Custody::sounding(&worker_owner.0).await;
     custody.preload();
     let second = custody.second;
-    let third = TrackId::allocate();
-    let third_source = fixture_uri(custody.directory.path(), "third.wav");
-    custody
-        .apply(QueueCommand::Append {
-            id: third,
-            source: third_source.into(),
-            position: Position::ZERO,
-        })
-        .expect("the third item is queued");
+    let third = custody.append_named("third.wav");
     // The sounding track holds a published child, so the pressed Next is
     // accepted and waits: it stands as the transition an exact entry meets.
     let (mut owner, _child) = custody.propose();
@@ -1536,15 +1497,7 @@ async fn a_different_item_exact_next_leaves_a_pending_manual_crossfade(
 ) {
     let mut custody = Custody::sounding(&worker_owner.0).await;
     custody.preload();
-    let third = TrackId::allocate();
-    let third_source = fixture_uri(custody.directory.path(), "third.wav");
-    custody
-        .apply(QueueCommand::Append {
-            id: third,
-            source: third_source.into(),
-            position: Position::ZERO,
-        })
-        .expect("the third item is queued");
+    let third = custody.append_named("third.wav");
     custody.preload_id(third);
     let frame = SessionFrame::new(4_096);
     let fade = custody.arm_exact_crossfade(frame);
@@ -1587,15 +1540,7 @@ async fn an_unprepared_exact_next_leaves_a_pending_manual_crossfade(
 ) {
     let mut custody = Custody::sounding(&worker_owner.0).await;
     custody.preload();
-    let third = TrackId::allocate();
-    let third_source = fixture_uri(custody.directory.path(), "third.wav");
-    custody
-        .apply(QueueCommand::Append {
-            id: third,
-            source: third_source.into(),
-            position: Position::ZERO,
-        })
-        .expect("the third item is queued");
+    let third = custody.append_named("third.wav");
     let frame = SessionFrame::new(4_096);
     let fade = custody.arm_exact_crossfade(frame);
 

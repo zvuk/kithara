@@ -359,7 +359,7 @@ fn design_system_controls_and_text_roles_roundtrip() {
         id: "design-system",
         root: Column(children: [
             Text(id: "brand", style: Brand, label: "KITHARA"),
-            Text(id: "deck", style: DeckLetter, label: "A B C D"),
+            DeckTag(id: "deck", deck: a),
             Text(id: "telemetry", style: Telemetry, label: "124.00"),
             Text(id: "micro", style: MicroLabel, label: "MICRO LABEL"),
             Segmented(id: "beat", items: ["MICRO", "1", "2", "4"]),

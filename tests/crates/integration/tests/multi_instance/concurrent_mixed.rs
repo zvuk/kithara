@@ -16,8 +16,9 @@ use kithara_integration_tests::{
     bufpool_ext::{TestPools, pools},
     hls_fixture::create_test_downloader,
     reads::{ReadLimit, read_for_concurrency_check},
+    served_short_mp3,
 };
-use kithara_test_fixtures::{SignalAsset, integration_fixtures::concurrent_wav};
+use kithara_test_fixtures::integration_fixtures::concurrent_wav;
 use kithara_test_utils::TestTempDir;
 use tracing::info;
 use url::Url;
@@ -196,16 +197,9 @@ async fn run_mixed(
 #[case::four_file_four_hls(4, 4)]
 async fn concurrent_mixed_instances(
     concurrent_wav: &'static [u8],
-    #[future(awt)] file_source: (TestServerHelper, Url),
+    #[future(awt)] served_short_mp3: (TestServerHelper, Url),
     #[case] file_count: usize,
     #[case] hls_count: usize,
 ) {
-    run_mixed(file_source, concurrent_wav, file_count, hls_count).await;
-}
-
-#[kithara::fixture]
-async fn file_source() -> (TestServerHelper, Url) {
-    let server = TestServerHelper::new().await;
-    let url = server.signal(SignalAsset::MP3_SINE880_30S);
-    (server, url)
+    run_mixed(served_short_mp3, concurrent_wav, file_count, hls_count).await;
 }

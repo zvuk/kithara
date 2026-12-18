@@ -88,12 +88,16 @@ where
     /// # Errors
     /// Returns [`RunError`] when the document does not compile or does not mount.
     pub fn new(
-        app: Application,
+        mut app: Application,
         config: Config<'config>,
         size: (u32, u32),
         scale: f64,
     ) -> Result<Self, RunError> {
         let size = PhysicalSize::new(size.0, size.1);
+        app.resized(
+            logical_viewport(size, scale).w,
+            logical_viewport(size, scale).h,
+        );
         let state = MasonryState::default();
         let mut doc = config.settings.cloned().unwrap_or_default();
         doc.custom_kinds = config.kinds.map(CustomKinds::names).unwrap_or_default();
@@ -153,26 +157,7 @@ where
     pub fn frame(&mut self, elapsed: Duration) {
         self.clock = self.clock.advance(elapsed);
         self.app.tick();
-        let Self {
-            app,
-            clock,
-            root,
-            screens,
-            config,
-            view,
-            ..
-        } = self;
-        let clock = *clock;
-        app.reads(|reads| {
-            root.refresh(frame_ctx(
-                screens.shown(),
-                reads,
-                view,
-                app.skin(),
-                config,
-                clock,
-            ));
-        });
+        self.refresh();
         if let Err(error) = self
             .root
             .handle_window_event(WindowEvent::AnimFrame(elapsed))
@@ -324,6 +309,8 @@ where
         let scale_changed = self.scale != scale;
         self.size = PhysicalSize::new(size.0, size.1);
         self.scale = scale;
+        let viewport = logical_viewport(self.size, self.scale);
+        self.app.resized(viewport.w, viewport.h);
         if scale_changed
             && let Err(error) = self
                 .root
@@ -337,6 +324,7 @@ where
         {
             tracing::error!(%error, "masonry resize");
         }
+        self.refresh();
     }
 
     /// Draws the current document through the same single paint path as
@@ -519,6 +507,21 @@ where
             .map_err(|error| RunError::Host(error.to_string()))
     }
 
+    fn refresh(&mut self) {
+        let viewport = logical_viewport(self.size, self.scale);
+        self.app.reads(|reads| {
+            self.root.refresh(frame_ctx(
+                self.screens.shown(),
+                reads,
+                &self.view,
+                self.app.skin(),
+                &self.config,
+                self.clock,
+                viewport,
+            ));
+        });
+    }
+
     /// Compiles the application's document again and mounts what it produced,
     /// in place of what this host is showing.
     ///
@@ -597,26 +600,7 @@ where
             }
             match self.turn() {
                 Ok(false) => {
-                    let Self {
-                        app,
-                        clock,
-                        root,
-                        screens,
-                        config,
-                        view,
-                        ..
-                    } = self;
-                    let clock = *clock;
-                    app.reads(|reads| {
-                        root.refresh(frame_ctx(
-                            screens.shown(),
-                            reads,
-                            view,
-                            app.skin(),
-                            config,
-                            clock,
-                        ));
-                    });
+                    self.refresh();
                 }
                 Ok(true) => {}
                 Err(error) => {
@@ -719,8 +703,9 @@ fn frame_ctx<'a, 'r>(
     skin: &'a Skin,
     config: &Config<'a>,
     clock: Clock,
+    viewport: Rect,
 ) -> Ctx<'a, 'r> {
-    let ctx = Ctx::new(ui, reads, view, skin.document(), clock);
+    let ctx = Ctx::new(ui, reads, view, skin.document(), clock).with_viewport(Some(viewport));
     config.kinds.map_or(ctx, |kinds| ctx.with_kinds(kinds))
 }
 
@@ -737,14 +722,24 @@ where
     Application: App,
 {
     let skin = app.skin();
+    let viewport = logical_viewport(options.size, options.scale_factor);
     let node = app.reads(|reads| {
-        let ctx = frame_ctx(ui, reads, view, skin, config, clock);
+        let ctx = frame_ctx(ui, reads, view, skin, config, clock, viewport);
         let host = MasonryHost::new(ctx, skin).with_state(state.clone());
         document::render(&ui.root, ctx, host)
     });
     MasonryRoot::new(node, options)
         .map(|root| root.with_animates(ui.animates))
         .map_err(|error| RunError::Host(error.to_string()))
+}
+
+fn logical_viewport(size: PhysicalSize<u32>, scale: f64) -> Rect {
+    Rect {
+        x: 0.0,
+        y: 0.0,
+        w: (f64::from(size.width) / scale).as_(),
+        h: (f64::from(size.height) / scale).as_(),
+    }
 }
 
 fn root_options(size: PhysicalSize<u32>, scale_factor: f64) -> RenderRootOptions {

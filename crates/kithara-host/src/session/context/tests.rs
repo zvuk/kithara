@@ -2,10 +2,66 @@ use std::num::NonZeroU32;
 
 use firewheel::{ActivateInfo, FirewheelConfig, backend::BackendProcessInfo, node::StreamStatus};
 use kithara_platform::time::Duration;
+use kithara_play::{FxRackSnapshot, FxSlotRefusal};
 use kithara_test_utils::kithara;
 
 use super::{GraphError, SessionGraph};
 use crate::rt::MasterNode;
+
+fn stereo_output_info() -> ActivateInfo {
+    ActivateInfo {
+        sample_rate: NonZeroU32::new(48_000).expect("rate"),
+        max_block_frames: NonZeroU32::new(128).expect("block"),
+        num_stream_in_channels: 0,
+        num_stream_out_channels: 2,
+        input_to_output_latency_seconds: 0.0,
+    }
+}
+
+#[kithara::test]
+fn a_refused_fx_activation_stays_armed_for_the_next_attempt_on_the_same_graph() {
+    let mut graph = SessionGraph::new(FirewheelConfig::default());
+    graph.set_fx_on_first_activate(Box::new(|_| {
+        Err(FxSlotRefusal::NegotiatedMismatch { slot: 0 })
+    }));
+
+    for attempt in ["first", "second"] {
+        assert!(
+            matches!(
+                graph.activate(stereo_output_info()),
+                Err(GraphError::Fx(FxSlotRefusal::NegotiatedMismatch {
+                    slot: 0
+                }))
+            ),
+            "the {attempt} activation of the same graph is refused"
+        );
+    }
+    assert!(
+        graph.take_activated_fx_snapshot().is_none(),
+        "no settled snapshot was published"
+    );
+    assert!(!graph.is_active(), "no processor was started");
+}
+
+#[kithara::test]
+fn a_successful_fx_activation_releases_its_first_activation_handler() {
+    let mut graph = SessionGraph::new(FirewheelConfig::default());
+    graph.set_fx_on_first_activate(Box::new(|_| Ok(FxRackSnapshot::default())));
+
+    let processor = graph
+        .activate(stereo_output_info())
+        .expect("activation with conforming defaults");
+    assert!(graph.take_activated_fx_snapshot().is_some());
+    drop(processor);
+
+    graph
+        .activate(stereo_output_info())
+        .expect("a later activation of the same graph");
+    assert!(
+        graph.take_activated_fx_snapshot().is_none(),
+        "the handler ran only until an activation succeeded"
+    );
+}
 
 #[kithara::test]
 fn pressure_retains_the_real_node_until_two_observed_process_polls() {

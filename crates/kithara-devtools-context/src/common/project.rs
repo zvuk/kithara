@@ -964,6 +964,71 @@ impl Default for StressRenderBudgets {
     }
 }
 
+impl StressEvidenceConfig {
+    /// Validate that every configured evidence field and marker is non-blank.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if any configured field or marker is empty or whitespace.
+    pub fn validate(&self, owner: &str) -> Result<()> {
+        for (field, value) in [
+            ("envelope_schema", self.envelope_schema.as_deref()),
+            ("envelope_marker", self.envelope_marker.as_deref()),
+            ("envelope_text_field", self.envelope_text_field.as_deref()),
+            ("line_marker", self.line_marker.as_deref()),
+            ("primitive_marker", self.primitive_marker.as_deref()),
+            ("holder_marker", self.holder_marker.as_deref()),
+            ("wait_marker", self.wait_marker.as_deref()),
+        ] {
+            if let Some(value) = value {
+                require_value(&format!("{owner}.{field}"), value)?;
+            }
+        }
+        for marker in self
+            .direct_markers
+            .iter()
+            .chain(&self.envelope_suffix_markers)
+            .chain(&self.source_excludes)
+        {
+            require_value(&format!("{owner} marker"), marker)?;
+        }
+        Ok(())
+    }
+}
+
+/// Validate stress environment policy fields: non-blank unique removed keys,
+/// non-blank literal assignments, and non-conflicting safe relative raw paths.
+///
+/// # Errors
+///
+/// Returns an error if any environment key is blank, duplicated in `remove_env`,
+/// assigned in both `set_env` and `raw_path_env`, or paired with an unsafe path.
+pub fn validate_stress_env_policy(
+    owner: &str,
+    remove_env: &[String],
+    set_env: &BTreeMap<String, String>,
+    raw_path_env: &BTreeMap<String, String>,
+) -> Result<()> {
+    let mut removed = BTreeSet::new();
+    for key in remove_env {
+        require_env_key(owner, key)?;
+        if !removed.insert(key.as_str()) {
+            bail!("{owner} environment key `{key}` is removed more than once");
+        }
+    }
+    for key in set_env.keys() {
+        require_env_key(owner, key)?;
+        if raw_path_env.contains_key(key) {
+            bail!("{owner} environment key `{key}` has conflicting assignments");
+        }
+    }
+    for (key, path) in raw_path_env {
+        require_env_key(owner, key)?;
+        validate_relative_path(&format!("{owner} raw path for `{key}`"), path)?;
+    }
+    Ok(())
+}
+
 impl StressConfig {
     #[must_use]
     pub fn is_configured(&self) -> bool {
@@ -1026,13 +1091,13 @@ impl StressConfig {
         }
         self.validate_artifacts()?;
         self.validate_evidence()?;
-        let mut removed = BTreeSet::new();
-        for key in &self.environment.remove {
-            require_env_key("stress.environment.remove", key)?;
-            if !removed.insert(key) {
-                bail!("stress.environment.remove contains duplicate key `{key}`");
-            }
-        }
+        let empty = BTreeMap::new();
+        validate_stress_env_policy(
+            "stress.environment.remove",
+            &self.environment.remove,
+            &empty,
+            &empty,
+        )?;
         for (name, mode) in &self.modes {
             require_value("stress mode name", name)?;
             Self::validate_mode(name, mode, self.max_test_threads)?;
@@ -1105,22 +1170,11 @@ impl StressConfig {
     fn validate_evidence(&self) -> Result<()> {
         match self.artifacts.envelope_dir.as_deref() {
             Some(_) => {
-                require_value(
-                    "stress.evidence.envelope_schema",
-                    self.evidence
-                        .envelope_schema
-                        .as_deref()
-                        .context("stress.evidence.envelope_schema is not configured")?,
-                )?;
-                require_value(
-                    "stress.evidence.envelope_marker",
-                    self.evidence
-                        .envelope_marker
-                        .as_deref()
-                        .context("stress.evidence.envelope_marker is not configured")?,
-                )?;
-                if let Some(field) = &self.evidence.envelope_text_field {
-                    require_value("stress.evidence.envelope_text_field", field)?;
+                if self.evidence.envelope_schema.is_none() {
+                    bail!("stress.evidence.envelope_schema is not configured");
+                }
+                if self.evidence.envelope_marker.is_none() {
+                    bail!("stress.evidence.envelope_marker is not configured");
                 }
             }
             None => {
@@ -1135,53 +1189,21 @@ impl StressConfig {
                 }
             }
         }
-        match (
-            self.artifacts.line_log.as_deref(),
-            self.evidence.line_marker.as_deref(),
-        ) {
-            (Some(_), Some(marker)) => require_value("stress.evidence.line_marker", marker)?,
-            (None, None) => {}
-            _ => bail!(
+        if self.artifacts.line_log.is_some() != self.evidence.line_marker.is_some() {
+            bail!(
                 "stress.artifacts.line_log and stress.evidence.line_marker must be configured together"
-            ),
+            );
         }
-        for (name, marker) in [
-            (
-                "primitive_marker",
-                self.evidence.primitive_marker.as_deref(),
-            ),
-            ("holder_marker", self.evidence.holder_marker.as_deref()),
-            ("wait_marker", self.evidence.wait_marker.as_deref()),
-        ] {
-            if let Some(marker) = marker {
-                require_value(&format!("stress.evidence.{name}"), marker)?;
-            }
-        }
-        for marker in self
-            .evidence
-            .direct_markers
-            .iter()
-            .chain(&self.evidence.envelope_suffix_markers)
-            .chain(&self.evidence.source_excludes)
-        {
-            require_value("stress evidence marker", marker)?;
-        }
-        Ok(())
+        self.evidence.validate("stress.evidence")
     }
 
     fn validate_mode(name: &str, mode: &StressModeConfig, max_test_threads: usize) -> Result<()> {
-        for key in mode.set_env.keys() {
-            require_env_key(&format!("stress.modes.{name}.set_env"), key)?;
-            if mode.raw_path_env.contains_key(key) {
-                bail!(
-                    "stress mode `{name}` environment key `{key}` cannot be set as both a value and a raw path"
-                );
-            }
-        }
-        for (key, path) in &mode.raw_path_env {
-            require_env_key(&format!("stress.modes.{name}.raw_path_env"), key)?;
-            validate_relative_path(&format!("stress.modes.{name}.raw_path_env.{key}"), path)?;
-        }
+        validate_stress_env_policy(
+            &format!("stress.modes.{name}"),
+            &[],
+            &mode.set_env,
+            &mode.raw_path_env,
+        )?;
         for word in &mode.command {
             require_value(&format!("stress.modes.{name}.command"), word)?;
         }

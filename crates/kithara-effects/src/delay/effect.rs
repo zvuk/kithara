@@ -28,6 +28,15 @@ pub struct FeedbackDelay {
 }
 
 impl<S: HasPool<f32>> crate::FxSlot<S> for FeedbackDelayConfig {
+    fn parameters(&self) -> Vec<crate::FxSlotParam> {
+        let vals = [
+            f64::from(self.time()),
+            f64::from(f32::from(self.feedback())),
+            f64::from(f32::from(self.high_pass())),
+        ];
+        crate::FxSlotParam::from_domains(parameter_domains(self.capacity()), vals)
+    }
+
     fn prepare(
         &self,
         rate: NonZeroU32,
@@ -36,6 +45,31 @@ impl<S: HasPool<f32>> crate::FxSlot<S> for FeedbackDelayConfig {
     ) -> Result<Box<dyn DeckEffect>, crate::FxPrepareError> {
         Ok(Box::new(FeedbackDelay::new(rate, *self, pools)?))
     }
+}
+
+fn parameter_domains(capacity: NonZeroUsize) -> [FxParamDescriptor; 3] {
+    let capacity: f64 = capacity.get().as_();
+    [
+        (
+            f64::from(DelayTime::MIN)..=capacity.min(f64::from(DelayTime::MAX)),
+            FxParamUnit::Frames,
+            FxParamMapping::Linear,
+        ),
+        (
+            f64::from(f32::from(Feedback::MIN))..=f64::from(f32::from(Feedback::MAX)),
+            FxParamUnit::Ratio,
+            FxParamMapping::Linear,
+        ),
+        (
+            f64::from(f32::from(FeedbackHighPass::MIN))
+                ..=f64::from(f32::from(FeedbackHighPass::MAX)),
+            FxParamUnit::Hertz,
+            FxParamMapping::Log,
+        ),
+    ]
+    .map(|(range, unit, mapping)| {
+        FxParamDescriptor::checked(range, unit, Some(mapping)).expect("prepared parameter domain")
+    })
 }
 
 impl FeedbackDelay {
@@ -52,29 +86,7 @@ impl FeedbackDelay {
         config: FeedbackDelayConfig,
         pools: &PoolRegion<S>,
     ) -> Result<Self, PoolError> {
-        let capacity: f64 = config.capacity().get().as_();
-        let parameters = [
-            (
-                f64::from(DelayTime::MIN)..=capacity.min(f64::from(DelayTime::MAX)),
-                FxParamUnit::Frames,
-                FxParamMapping::Linear,
-            ),
-            (
-                f64::from(f32::from(Feedback::MIN))..=f64::from(f32::from(Feedback::MAX)),
-                FxParamUnit::Ratio,
-                FxParamMapping::Linear,
-            ),
-            (
-                f64::from(f32::from(FeedbackHighPass::MIN))
-                    ..=f64::from(f32::from(FeedbackHighPass::MAX)),
-                FxParamUnit::Hertz,
-                FxParamMapping::Log,
-            ),
-        ]
-        .map(|(range, unit, mapping)| {
-            FxParamDescriptor::checked(range, unit, Some(mapping))
-                .expect("prepared parameter domain")
-        });
+        let parameters = parameter_domains(config.capacity());
         let line = DelayLine::new(consts::STEREO, config.capacity(), pools)?;
         let tap = line
             .tap(f64::from(config.time()))
@@ -82,7 +94,7 @@ impl FeedbackDelay {
         let comb = FeedbackComb::new(
             line,
             tap,
-            cross_frames(sample_rate),
+            delay_ramp_frames(sample_rate),
             high_pass(sample_rate, config.high_pass()),
             f32::from(config.feedback()),
         );
@@ -159,7 +171,7 @@ impl DeckEffect for FeedbackDelay {
             return;
         }
         self.sample_rate = sample_rate;
-        self.comb.set_cross(cross_frames(sample_rate));
+        self.comb.set_cross(delay_ramp_frames(sample_rate));
         self.tune(self.high_pass);
     }
 
@@ -171,7 +183,7 @@ impl DeckEffect for FeedbackDelay {
     }
 }
 
-fn cross_frames(sample_rate: NonZeroU32) -> NonZeroUsize {
+pub(crate) fn delay_ramp_frames(sample_rate: NonZeroU32) -> NonZeroUsize {
     (f64::from(sample_rate.get()) * consts::DELAY_RAMP_SECONDS)
         .round()
         .to_usize()

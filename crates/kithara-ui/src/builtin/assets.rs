@@ -57,7 +57,7 @@ pub const SKIN_PATHS: [&str; 4] = [
     "kithara-neon.kskin.ron",
     "kithara-soft.kskin.ron",
 ];
-pub const TEXT_EN: &str = include_str!("../assets/kithara-en.ktext.ron");
+pub const TEXT_EN: &str = include_str!("../../assets/kithara-en.ktext.ron");
 
 /// The shipped folder, resolved from memory, for a host with no checkout to
 /// read it from.

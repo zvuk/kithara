@@ -37,7 +37,7 @@ use super::{
 };
 use crate::{
     HostSettled, MetronomeConfigChange, PassClock,
-    api::{SessionBeat, SessionDuckingMode, SessionTransportSnapshot, Tempo, TransportRevision},
+    api::{SessionBeat, SessionTransportSnapshot, Tempo, TransportRevision},
     consts,
     host::{HostSettings, HostSettingsChange, HostSettingsExec},
     session::{
@@ -72,7 +72,7 @@ fn tempo(beats_per_minute: f64) -> Tempo {
     Tempo::new(beats_per_minute).expect("invariant: test tempo is valid")
 }
 
-fn proc_info_at(clock_samples: i64) -> ProcInfo {
+pub(crate) fn proc_info_at(clock_samples: i64) -> ProcInfo {
     ProcInfo {
         sample_rate: sample_rate(),
         frames: consts::TRANSPORT_BLOCK_FRAMES,
@@ -99,7 +99,7 @@ fn block_frame(blocks: usize) -> i64 {
         .expect("invariant: test block frame fits i64")
 }
 
-fn proc_extra() -> (
+pub(crate) fn proc_extra() -> (
     ProcExtra,
     Output<TransportObservation>,
     ScopedSender<HostProtocol, DeckProtocol>,
@@ -145,23 +145,25 @@ fn proc_extra() -> (
     )
 }
 
-pub(crate) fn ducking_store(changes: &[(usize, SessionDuckingMode)], frames: usize) -> ProcStore {
+/// A store whose transport applied each of `changes` on its frame of a block
+/// of `frames` frames.
+pub(crate) fn settings_store(changes: &[(usize, HostSettingsChange)], frames: usize) -> ProcStore {
     let (mut extra, _observation, mut queue) = proc_extra();
-    for &(frame, mode) in changes {
+    for &(frame, change) in changes {
         queue
             .send(
                 When::At(SessionFrame::new(i64::try_from(frame).expect("frame"))),
                 Batch {
                     basis: Vec::new(),
-                    commands: vec![HostPart::Settings(HostSettingsChange::Ducking(mode))],
+                    commands: vec![HostPart::Settings(change)],
                 },
             )
-            .expect("ducking command");
+            .expect("settings command");
     }
-    queue.publish().expect("publish ducking commands");
+    queue.publish().expect("publish settings commands");
     let mut info = proc_info_at(0);
     info.frames = frames;
-    process_transport(&info, &mut extra.store).expect("apply ducking spans");
+    process_transport(&info, &mut extra.store).expect("apply settings spans");
     extra.store
 }
 

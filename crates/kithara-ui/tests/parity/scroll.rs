@@ -14,8 +14,8 @@ use kithara_ui::{
     ids::SourceUri,
     registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
     render::{
-        Clock, DEFAULT_ZOOM, ReadValue, Reads, Skin, UiEvent, WaveBands, WaveBucket, WaveformView,
-        Zoom, tree,
+        Clock, Ctx, DEFAULT_ZOOM, ReadValue, Reads, Skin, UiEvent, WaveBands, WaveBucket,
+        WaveformView, Zoom, tree,
     },
     shaping::FontPolicy,
     source::UiConfig,
@@ -293,12 +293,20 @@ impl<'fixture> ScrollHarness<'fixture> {
             HostBackend::Iced => {
                 let element = tree::render(
                     &self.compiled.root,
-                    &self.compiled,
-                    self.ui.app(),
-                    &view::EMPTY,
+                    Ctx::new(
+                        &self.compiled,
+                        self.ui.app(),
+                        &view::EMPTY,
+                        self.ui.app().skin().document(),
+                        Clock::default(),
+                    )
+                    .with_viewport(Some(kithara_ui::geom::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: WIDTH.as_(),
+                        h: HEIGHT.as_(),
+                    })),
                     self.ui.app().skin(),
-                    Clock::default(),
-                    None,
                 );
                 let photo = self.iced.as_mut().expect("iced backend present");
                 photo

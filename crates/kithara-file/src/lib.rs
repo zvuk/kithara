@@ -14,7 +14,7 @@ pub use event::{FileError, FileEvent, FileIoError, FileReaderEvent, TotalBytesSo
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 pub use reservation::FileReservation;
-pub use stream::File;
+pub use stream::{File, source_extension};
 mod consts;
 
 #[cfg(doctest)]

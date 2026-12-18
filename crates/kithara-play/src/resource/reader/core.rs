@@ -12,6 +12,7 @@ use kithara_audio::{
 };
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_command::{Inbox, Sender};
+use kithara_config::bon::Builder;
 use kithara_decode::{DecodeError, TrackMetadata};
 use kithara_events::{EventBus, EventReceiver, EventSet};
 use kithara_hls::Hls;
@@ -31,10 +32,28 @@ use super::super::{
 };
 use crate::{PlayError, PlayWorker};
 
+/// Failure opening a directly owned resource and preparing its first input.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ResourceOpenError {
+    /// The cancel token was already cancelled before open started.
+    #[error("resource open cancelled")]
+    Cancelled,
+    /// Source detection, configuration, or decoder initialization failed.
+    #[error("resource open failed: {0}")]
+    Open(#[from] DecodeError),
+    /// The opened reader could not prepare its first input.
+    #[error("preload failed: {0}")]
+    Preload(#[from] AudioReadError),
+}
+
 /// Playlist or container metadata resolved before playback starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Builder)]
+#[builder(crate = ::kithara_config::bon)]
 #[non_exhaustive]
 pub struct ResourceMetadata {
+    #[builder(default)]
+    pub metadata: TrackMetadata,
     pub duration: Option<Duration>,
     pub has_protected_content: bool,
     /// Explicit source liveness, independent of an unknown duration.
@@ -118,6 +137,31 @@ impl Resource {
         })
     }
 
+    /// Opens a decoded source and prepares its first input under `cancel`.
+    ///
+    /// # Errors
+    /// Returns [`ResourceOpenError::Cancelled`] when `cancel` is already
+    /// cancelled, open failures as [`ResourceOpenError::Open`], and preload
+    /// failures as [`ResourceOpenError::Preload`].
+    pub async fn open_preloaded<S, B>(
+        mut config: ResourceConfig<S, B>,
+        cancel: &CancelToken,
+        wake: kithara_worker::Wake,
+        pools: PoolRegion<S>,
+    ) -> Result<Self, ResourceOpenError>
+    where
+        B: Default + ResamplerBackend,
+        S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    {
+        if cancel.is_cancelled() {
+            return Err(ResourceOpenError::Cancelled);
+        }
+        config.set_cancel(cancel.child());
+        let mut resource = Self::open(config, wake, pools).await?;
+        resource.preload().await?;
+        Ok(resource)
+    }
+
     /// Prepares input on the reader's owning thread without a producer gate.
     ///
     /// # Errors
@@ -150,6 +194,7 @@ impl Resource {
                             source: std::io::Error::other(error),
                         })?;
                 Ok(ResourceMetadata {
+                    metadata: TrackMetadata::default(),
                     duration: metadata.duration,
                     has_protected_content: metadata.has_protected_content,
                     is_live: metadata.is_live,
@@ -164,6 +209,7 @@ impl Resource {
                 )
                 .await?;
                 Ok(ResourceMetadata {
+                    metadata: audio.metadata().clone(),
                     duration: audio.duration(),
                     has_protected_content: false,
                     is_live: false,
@@ -376,7 +422,8 @@ pub struct OpenedTrack {
     pub src: Arc<str>,
     pub playhead: Arc<dyn kithara_stream::PlayheadRead>,
     pub abr: Option<kithara_abr::AbrHandle>,
-    pub metadata: TrackMetadata,
+    /// Prepared out of line to keep dispatcher receipts compact.
+    pub metadata: Box<TrackMetadata>,
 }
 
 impl Debug for OpenedTrack {
@@ -395,7 +442,7 @@ impl OpenedTrack {
             src,
             playhead: opened.playhead,
             abr: opened.abr,
-            metadata: opened.metadata,
+            metadata: Box::new(opened.metadata),
         }
     }
 }
@@ -491,6 +538,7 @@ mod tests {
             artist: Some("artist".into()),
             title: Some("title".into()),
             artwork: Some(artwork),
+            ..TrackMetadata::default()
         };
         let opened = OpenedTrack::new(
             OpenedPcm {

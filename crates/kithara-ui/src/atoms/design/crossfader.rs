@@ -2,35 +2,47 @@ use lucide_icons::Icon;
 use num_traits::cast::AsPrimitive;
 
 use crate::{
+    atoms::{
+        button::VisualState,
+        deck_tag::{DeckTag, DeckTagData},
+        painter::ControlPainter,
+    },
     draw::{DrawListBuilder, Pt, Rect, Rgba, Transform},
+    hosts::solve::Size,
+    module::Deck,
     render::{CrossfaderLabels, Skin},
     shaping::{GlyphRun, TextContext},
     skin::{CrossfaderSkin, TextRoleSkin, TickSkin},
 };
 
+/// What one crossfader paints: where the thumb sits, and each side's tag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Drawn {
+    pub(crate) value: f32,
+    pub(crate) left: Option<DeckTagData>,
+    pub(crate) right: Option<DeckTagData>,
+}
+
 #[derive(Clone, PartialEq, kithara_derive::ControlPainter)]
-#[control_painter(
-    data = f32,
-    draw = self.paint(list, text, *data, bounds)
-)]
+#[control_painter(data = Drawn, draw = self.paint(list, text, *data, bounds))]
 pub(crate) struct Crossfader {
     arrows: (char, char),
     captions: CrossfaderLabels,
+    left_tag: Option<DeckTag>,
     metrics: CrossfaderSkin,
+    right_tag: Option<DeckTag>,
     ticks: Option<TickRail>,
     arrow_color: Rgba,
     label_color: Rgba,
-    letter_color: Rgba,
     rail_background: Rgba,
     rail_border: Rgba,
     thumb_color: Rgba,
     thumb_notch_color: Rgba,
     label_role: TextRoleSkin,
-    letter_role: TextRoleSkin,
 }
 
 impl Crossfader {
-    pub(crate) fn new(ticks: bool, skin: &Skin) -> Self {
+    pub(crate) fn new(ticks: bool, left: Option<Deck>, right: Option<Deck>, skin: &Skin) -> Self {
         let metrics = skin.crossfader;
         Self {
             arrow_color: skin.rgba(metrics.arrow_color),
@@ -41,9 +53,9 @@ impl Crossfader {
             captions: skin.crossfader_labels.clone(),
             label_color: skin.rgba(metrics.label_text.color),
             label_role: metrics.label_text,
-            letter_color: skin.rgba(metrics.letter_text.color),
-            letter_role: metrics.letter_text,
+            left_tag: left.map(|deck| DeckTag::new(deck, skin)),
             rail_background: skin.rgba(metrics.rail_background),
+            right_tag: right.map(|deck| DeckTag::new(deck, skin)),
             rail_border: skin.rgba(metrics.rail_frame.border),
             thumb_color: skin.rgba(metrics.thumb_color),
             thumb_notch_color: skin.rgba(metrics.thumb_notch_color),
@@ -56,7 +68,7 @@ impl Crossfader {
         &self,
         list: &mut DrawListBuilder,
         text: &mut TextContext,
-        value: f32,
+        data: Drawn,
         bounds: Rect,
     ) {
         let inner = Rect {
@@ -74,57 +86,110 @@ impl Crossfader {
             y: slider.y + slider.h + self.metrics.label_gap,
             ..inner
         };
-        self.paint_slider(list, value.clamp(0.0, 1.0), slider);
-        self.paint_labels(list, text, labels);
+        self.paint_slider(list, data.value.clamp(0.0, 1.0), slider);
+        self.paint_labels(list, text, data, labels);
     }
 
-    /// Draws the deck letters, their arrows, and the centre caption on one row:
-    /// the letters hug the outer edges, the caption owns the middle third.
-    fn paint_labels(&self, list: &mut DrawListBuilder, text: &mut TextContext, bounds: Rect) {
+    /// Draws the deck tags, their arrows, and the centre caption on one row:
+    /// the tags hug the outer edges, the caption owns the middle third. A side
+    /// with no tag leaves its arrow against that edge.
+    fn paint_labels(
+        &self,
+        list: &mut DrawListBuilder,
+        text: &mut TextContext,
+        data: Drawn,
+        bounds: Rect,
+    ) {
         let metrics = &self.metrics;
-        let left = text.shape(&self.captions.left, self.letter_role, None);
-        let right = text.shape(&self.captions.right, self.letter_role, None);
+        let left = self
+            .left_tag
+            .as_ref()
+            .zip(data.left)
+            .map(|(tag, tags)| (tags, ControlPainter::measure(tag, text, &tags)));
+        let right = self
+            .right_tag
+            .as_ref()
+            .zip(data.right)
+            .map(|(tag, tags)| (tags, ControlPainter::measure(tag, text, &tags)));
         let center = text.shape(&self.captions.center, self.label_role, None);
         let back = self.arrows.0.to_string();
         let forward = self.arrows.1.to_string();
         let back_run = text.shape_lucide(&back, metrics.arrow_size);
         let forward_run = text.shape_lucide(&forward, metrics.arrow_size);
-        let height = [&left, &right, &center, &back_run, &forward_run]
-            .into_iter()
-            .map(GlyphRun::height)
-            .fold(0.0_f32, f32::max);
-        let mut place = |run: &GlyphRun, content: &str, x: f32, color: Rgba| {
-            list.text(
-                run,
-                content,
-                Transform::translate(Pt {
-                    x,
-                    y: bounds.y + (height - run.height()) / 2.0,
-                }),
-                color,
-            );
-            x + run.width() + metrics.arrow_gap
+        let height = |placed: &Option<(DeckTagData, Size)>| {
+            placed.as_ref().map_or(0.0, |(_, size)| size.height)
         };
+        let height = [
+            height(&left),
+            height(&right),
+            center.height(),
+            back_run.height(),
+            forward_run.height(),
+        ]
+        .into_iter()
+        .fold(0.0_f32, f32::max);
+        let y = |item: f32| bounds.y + (height - item) / 2.0;
+        let place =
+            |list: &mut DrawListBuilder, run: &GlyphRun, content: &str, x: f32, color: Rgba| {
+                list.text(
+                    run,
+                    content,
+                    Transform::translate(Pt {
+                        x,
+                        y: y(run.height()),
+                    }),
+                    color,
+                );
+                x + run.width() + metrics.arrow_gap
+            };
+        let mut draw_tag =
+            |list: &mut DrawListBuilder, tag: &DeckTag, size: Size, tags: DeckTagData, x: f32| {
+                ControlPainter::draw(
+                    tag,
+                    list,
+                    text,
+                    &tags,
+                    Rect {
+                        h: size.height,
+                        w: size.width,
+                        x,
+                        y: y(size.height),
+                    },
+                    VisualState::Idle,
+                );
+                x + size.width + metrics.arrow_gap
+            };
 
-        let x = place(&left, &self.captions.left, bounds.x, self.letter_color);
-        place(&back_run, &back, x, self.arrow_color);
+        let x = if let (Some(tag), Some((tags, size))) = (self.left_tag.as_ref(), left) {
+            draw_tag(list, tag, size, tags, bounds.x)
+        } else {
+            bounds.x
+        };
+        place(list, &back_run, &back, x, self.arrow_color);
 
         let column = bounds.w / 3.0;
         place(
+            list,
             &center,
             &self.captions.center,
             bounds.x + column + (column - center.width()) / 2.0,
             self.label_color,
         );
 
-        let tail = forward_run.width() + metrics.arrow_gap + right.width();
+        let tail = forward_run.width()
+            + right
+                .as_ref()
+                .map_or(0.0, |(_, size)| metrics.arrow_gap + size.width);
         let x = place(
+            list,
             &forward_run,
             &forward,
             bounds.x + bounds.w - tail,
             self.arrow_color,
         );
-        place(&right, &self.captions.right, x, self.letter_color);
+        if let (Some(tag), Some((tags, size))) = (self.right_tag.as_ref(), right) {
+            draw_tag(list, tag, size, tags, x);
+        }
     }
 
     fn paint_slider(&self, list: &mut DrawListBuilder, value: f32, bounds: Rect) {
@@ -270,7 +335,8 @@ mod tests {
     use super::*;
     use crate::{
         builtin,
-        draw::{DrawCmd, Geom},
+        draw::{DrawCmd, Geom, Paint},
+        module::Deck::{A, B},
         skin::ColorRole,
     };
 
@@ -396,5 +462,115 @@ mod tests {
         assert_eq!(ticks[4].y, 93.0);
         assert_eq!(ticks[0].h, 2.0, "thickness runs across the span");
         assert_eq!(ticks[0].w, 6.0, "length runs across the rail");
+    }
+
+    fn paint(fader: &Crossfader, data: Drawn) -> Vec<DrawCmd> {
+        let skin = builtin::skin();
+        let mut text = TextContext::from(skin.text_resources.as_ref());
+        let mut list = DrawListBuilder::default();
+        fader.paint(
+            &mut list,
+            &mut text,
+            data,
+            Rect {
+                h: 64.0,
+                w: 220.0,
+                x: 8.0,
+                y: 12.0,
+            },
+        );
+        list.finish().commands().to_vec()
+    }
+
+    fn square(commands: &[DrawCmd], color: Rgba) -> Option<Rect> {
+        commands.iter().find_map(|command| match command {
+            DrawCmd::Fill {
+                geom: Geom::Rect(rect),
+                paint: Paint::Solid(fill),
+            } if *fill == color => Some(*rect),
+            _ => None,
+        })
+    }
+
+    fn letter(commands: &[DrawCmd], content: &str) -> Rgba {
+        let Some(color) = commands.iter().find_map(|command| match command {
+            DrawCmd::Text {
+                content: drawn,
+                color,
+                ..
+            } if drawn == content => Some(*color),
+            _ => None,
+        }) else {
+            panic!("the row must paint the letter {content}");
+        };
+        color
+    }
+
+    #[kithara::test]
+    fn the_label_row_paints_each_side_tag_in_its_own_state() {
+        let skin = builtin::skin();
+        let fader = Crossfader::new(false, Some(A), Some(B), skin);
+        let commands = paint(
+            &fader,
+            Drawn {
+                value: 0.5,
+                left: Some(DeckTagData {
+                    master: true,
+                    active: false,
+                }),
+                right: Some(DeckTagData {
+                    master: false,
+                    active: true,
+                }),
+            },
+        );
+        let Some(left) = square(&commands, skin.rgba(A.hue())) else {
+            panic!("the left side paints deck A's square");
+        };
+        let Some(right) = square(&commands, skin.rgba(B.hue())) else {
+            panic!("the right side paints deck B's square");
+        };
+        let muted = skin.rgba(ColorRole::Muted);
+        let text = skin.rgba(skin.deck_tag.text.color);
+
+        assert!(
+            left.x < right.x,
+            "the left tag sits to the left of the right"
+        );
+        assert_eq!(letter(&commands, A.letter()), muted);
+        assert_ne!(letter(&commands, A.letter()), skin.rgba(ColorRole::Accent));
+        assert_eq!(letter(&commands, B.letter()), text);
+        assert!(square(&commands, skin.rgba(ColorRole::DeckC)).is_none());
+        assert!(square(&commands, skin.rgba(ColorRole::DeckD)).is_none());
+
+        let bare = paint(
+            &Crossfader::new(false, None, None, skin),
+            Drawn {
+                value: 0.5,
+                left: None,
+                right: None,
+            },
+        );
+        for role in [
+            ColorRole::DeckA,
+            ColorRole::DeckB,
+            ColorRole::DeckC,
+            ColorRole::DeckD,
+        ] {
+            assert!(square(&bare, skin.rgba(role)).is_none());
+        }
+        for content in ["A", "B", "C", "D"] {
+            assert!(
+                bare.iter().all(|command| {
+                    !matches!(command, DrawCmd::Text { content: drawn, .. } if drawn == content)
+                }),
+                "a crossfader with no sides paints no tag letter"
+            );
+        }
+        assert!(
+            bare.iter().any(
+                |command| matches!(command, DrawCmd::Text { content, .. } if content == "XFADE")
+            )
+        );
     }
 }

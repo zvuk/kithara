@@ -19,6 +19,7 @@ pub(super) fn open_reader<B, S>(
     source: BoxedSource,
     config: &mut DecoderConfig<B, S>,
     block_align: Option<NonZeroU16>,
+    metadata: crate::TrackMetadata,
     origin_restore: Option<Arc<AtomicBool>>,
     open: impl FnOnce(MediaSourceStream<'static>) -> DecodeResult<Box<dyn FormatReader>>,
 ) -> DecodeResult<SymphoniaDemuxer>
@@ -48,6 +49,7 @@ where
         block_align,
         control,
     )?;
+    demuxer.metadata = metadata;
     demuxer.set_byte_len_handle(Some(Arc::clone(&byte_len)));
     config.byte_len_handle = Some(byte_len);
     Ok(demuxer)

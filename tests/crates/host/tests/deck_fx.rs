@@ -986,9 +986,56 @@ impl DeckEffect for ParameterGain {
     fn update_sample_rate(&mut self, _: NonZeroU32) {}
 }
 
+async fn take_slot_params(
+    h: OfflinePlayer,
+    asset: Asset,
+    setup: Vec<DeckFxChange>,
+    timed: Vec<(usize, Vec<kithara::play::FxSlotChange>)>,
+    frames: usize,
+) -> Vec<f32> {
+    set_up(&h, setup).await;
+    let h = load_source(h, asset_source(&asset).into()).await;
+    let (base, mut out) = (h.host().position(), render(&h, LEAD).await);
+    for (off, changes) in timed {
+        h.host().fx(at(base, off), changes).await.expect("fx");
+    }
+    out.extend(render(&h, frames - out.len() / CHANNELS).await);
+    assert_eq!(h.metrics().underruns(), 0);
+    h.close().await;
+    out
+}
+
+async fn refuse_slot_take(
+    units: Vec<FxSlot>,
+    asset: Asset,
+    ok: kithara::play::FxSlotChange,
+    invalid: &[kithara::play::FxSlotChange],
+) -> Vec<f32> {
+    let h = deck(units, DeckMixSettings::default()).await;
+    set_up(&h, wet_units(2)).await;
+    let h = load_source(h, asset_source(&asset).into()).await;
+    let (base, mut out) = (h.host().position(), render(&h, LEAD).await);
+    for (idx, &bad) in invalid.iter().enumerate() {
+        let res = h
+            .host()
+            .fx(at(base, LEAD + 500 + idx * 1000), vec![ok, bad])
+            .await;
+        assert!(matches!(res, Err(kithara::play::PlayError::FxSlot(_))));
+    }
+    out.extend(render(&h, TAKE - out.len() / CHANNELS).await);
+    assert_eq!(h.metrics().underruns(), 0);
+    h.close().await;
+    out
+}
+
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_mismatched_param_refuses_batch() {
+    use kithara::{effects::FxSlotParam, play::FxSlotChange};
+    use kithara_integration_tests::offline::fx_slot_with_params;
+
     let units = || -> Vec<FxSlot> {
+        let descriptor = ParameterGain::new().parameters[0].clone();
+        let params = vec![FxSlotParam::checked(descriptor, 0.75).expect("initial gain")];
         let gain = || -> Box<dyn DeckEffect> {
             let mut gain = ParameterGain::new();
             let parameters = gain.parameters().to_vec();
@@ -1000,26 +1047,16 @@ async fn deck_fx_mismatched_param_refuses_batch() {
         };
         vec![
             fx_slot(|| Box::new(Curve(|sample| sample * 0.5))),
-            fx_slot(gain),
+            fx_slot_with_params(params, gain),
         ]
     };
     let asset = assets::signal_wav_sine440_1s;
     let expected = plain_take(asset(), units()).await;
-    let valid = take(
+    let valid = take_slot_params(
         deck(units(), DeckMixSettings::default()).await,
         asset(),
         wet_units(2),
-        vec![(
-            LEAD + 500,
-            vec![DeckFxChange::Param {
-                unit: 1,
-                change: FxParamChange {
-                    index: 0,
-                    value: 0.25,
-                },
-            }],
-        )],
-        None,
+        vec![(LEAD + 500, vec![FxSlotChange::new(1, 0, 0.25)])],
         TAKE,
     )
     .await;
@@ -1032,42 +1069,16 @@ async fn deck_fx_mismatched_param_refuses_batch() {
         Some(LEAD + 500),
         "a declared parameter reaches its effect on its frame",
     );
-    let mut timed = Vec::new();
-    for (index, change) in [
-        FxParamChange {
-            index: 1,
-            value: 0.25,
-        },
-        FxParamChange {
-            index: 0,
-            value: 2.0,
-        },
-        FxParamChange {
-            index: 0,
-            value: f64::NAN,
-        },
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        timed.push((
-            LEAD + 500 + index * 1000,
-            vec![
-                DeckFxChange::Route {
-                    unit: 0,
-                    value: RouteKnob::DEFAULT,
-                },
-                DeckFxChange::Param { unit: 1, change },
-            ],
-        ));
-    }
-    let refused = take(
-        deck(units(), DeckMixSettings::default()).await,
+    let refused = refuse_slot_take(
+        units(),
         asset(),
-        wet_units(2),
-        timed,
-        None,
-        TAKE,
+        FxSlotChange::new(1, 0, 0.25),
+        &[
+            FxSlotChange::new(1, 1, 0.25),
+            FxSlotChange::new(1, 0, 2.0),
+            FxSlotChange::new(1, 0, f64::NAN),
+            FxSlotChange::new(2, 0, 0.25),
+        ],
     )
     .await;
     assert_same(
@@ -1079,48 +1090,26 @@ async fn deck_fx_mismatched_param_refuses_batch() {
 
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_delay_mismatched_param_refuses_batch() {
+    use kithara::play::FxSlotChange;
+
     let units = || -> Vec<FxSlot> {
         vec![
             fx_slot(|| Box::new(Echo::new(ECHO))),
             Arc::new(delay_config(DELAY)),
         ]
     };
-    let param = |unit, index, value| DeckFxChange::Param {
-        unit,
-        change: FxParamChange { index, value },
-    };
     let gain = f64::from(f32::from(Feedback::MAX));
-    let invalid = [
-        (0, vec![param(0, 1, gain)]),
-        (
-            1,
-            vec![param(1, 0, f64::from(delay_time(DELAY_CAPACITY + 1)))],
-        ),
-        (0, vec![param(1, 3, gain)]),
-        (0, vec![param(1, 2, f64::NAN)]),
-    ];
     let kept = plain_take(assets::metronome_sine_wav_full(), units()).await;
-    let timed = invalid
-        .into_iter()
-        .enumerate()
-        .map(|(index, (unit, mut changes))| {
-            changes.insert(
-                0,
-                DeckFxChange::Route {
-                    unit,
-                    value: RouteKnob::DEFAULT,
-                },
-            );
-            (LEAD + 500 + index * 1000, changes)
-        })
-        .collect();
-    let refused = take(
-        deck(units(), DeckMixSettings::default()).await,
+    let refused = refuse_slot_take(
+        units(),
         assets::metronome_sine_wav_full(),
-        wet_units(2),
-        timed,
-        None,
-        TAKE,
+        FxSlotChange::new(1, 1, 0.1),
+        &[
+            FxSlotChange::new(0, 1, gain),
+            FxSlotChange::new(1, 0, f64::from(delay_time(DELAY_CAPACITY + 1))),
+            FxSlotChange::new(1, 3, gain),
+            FxSlotChange::new(1, 2, f64::NAN),
+        ],
     )
     .await;
     assert_same(
@@ -1132,7 +1121,10 @@ async fn deck_fx_delay_mismatched_param_refuses_batch() {
 
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_chorus_follows_audio_time() {
-    use kithara::effects::chorus::{Chorus, ChorusConfig, Depth, Rate};
+    use kithara::{
+        effects::chorus::{Chorus, ChorusConfig, Depth, Rate},
+        play::FxSlotChange,
+    };
 
     const CHANGE_AT: usize = LEAD + 1000 + 37;
 
@@ -1148,26 +1140,14 @@ async fn deck_fx_chorus_follows_audio_time() {
     };
     let make_changes = || {
         vec![
-            DeckFxChange::Param {
-                unit: 0,
-                change: FxParamChange {
-                    index: 1,
-                    value: f64::from(Rate::MAX),
-                },
-            },
-            DeckFxChange::Param {
-                unit: 0,
-                change: FxParamChange {
-                    index: 2,
-                    value: f64::from(Depth::MAX),
-                },
-            },
+            FxSlotChange::new(0, 1, f64::from(Rate::MAX)),
+            FxSlotChange::new(0, 2, f64::from(Depth::MAX)),
         ]
     };
 
     let dry = plain_take(asset(), Vec::new()).await;
     let unchanged = plain_take(asset(), vec![Arc::new(ChorusConfig::default())]).await;
-    let regular = take(
+    let regular = take_slot_params(
         deck(
             vec![Arc::new(ChorusConfig::default())],
             DeckMixSettings::default(),
@@ -1176,7 +1156,6 @@ async fn deck_fx_chorus_follows_audio_time() {
         asset(),
         wet_units(1),
         vec![(CHANGE_AT, make_changes())],
-        None,
         TAKE,
     )
     .await;
@@ -1190,7 +1169,11 @@ async fn deck_fx_chorus_follows_audio_time() {
     let harness = load_source(harness, asset_source(&asset()).into()).await;
     let base = harness.host().position();
     let mut irregular = render(&harness, LEAD).await;
-    send(&harness, at(base, CHANGE_AT), make_changes()).await;
+    harness
+        .host()
+        .fx(at(base, CHANGE_AT), make_changes())
+        .await
+        .expect("host accepts timed chorus slot changes");
     let mut rendered = LEAD;
     for &block in [37, 64, 13, 50, 1, 63].iter().cycle() {
         if rendered >= TAKE {
@@ -1273,7 +1256,10 @@ async fn deck_fx_chorus_follows_audio_time() {
 
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_phaser_follows_audio_time() {
-    use kithara::effects::phaser::{Depth, Phaser, PhaserConfig, Rate};
+    use kithara::{
+        effects::phaser::{Depth, Phaser, PhaserConfig, Rate},
+        play::FxSlotChange,
+    };
 
     const CHANGE_AT: usize = LEAD + 1000 + 37;
 
@@ -1281,31 +1267,18 @@ async fn deck_fx_phaser_follows_audio_time() {
     let rack = || -> Vec<FxSlot> { vec![Arc::new(PhaserConfig::default())] };
     let make_changes = || {
         vec![
-            DeckFxChange::Param {
-                unit: 0,
-                change: FxParamChange {
-                    index: 0,
-                    value: f64::from(Rate::MAX),
-                },
-            },
-            DeckFxChange::Param {
-                unit: 0,
-                change: FxParamChange {
-                    index: 1,
-                    value: f64::from(Depth::MAX),
-                },
-            },
+            FxSlotChange::new(0, 0, f64::from(Rate::MAX)),
+            FxSlotChange::new(0, 1, f64::from(Depth::MAX)),
         ]
     };
 
     let dry = plain_take(asset(), Vec::new()).await;
     let unchanged = plain_take(asset(), rack()).await;
-    let regular = take(
+    let regular = take_slot_params(
         deck(rack(), DeckMixSettings::default()).await,
         asset(),
         wet_units(1),
         vec![(CHANGE_AT, make_changes())],
-        None,
         TAKE,
     )
     .await;
@@ -1315,7 +1288,11 @@ async fn deck_fx_phaser_follows_audio_time() {
     let harness = load_source(harness, asset_source(&asset()).into()).await;
     let base = harness.host().position();
     let mut irregular = render(&harness, LEAD).await;
-    send(&harness, at(base, CHANGE_AT), make_changes()).await;
+    harness
+        .host()
+        .fx(at(base, CHANGE_AT), make_changes())
+        .await
+        .expect("host accepts timed phaser slot changes");
     let mut rendered = LEAD;
     for &block in [37, 64, 13, 50, 1, 63].iter().cycle() {
         if rendered >= TAKE {

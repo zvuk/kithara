@@ -26,14 +26,19 @@ impl ProgramState {
             Self::Manual | Self::Pending(_) => None,
         }
     }
+
+    pub(in crate::rt) const fn is_manual(self) -> bool {
+        matches!(self, Self::Manual)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
 pub(in crate::rt) struct ParameterState {
-    pub(in crate::rt) program: ProgramState,
     pub(in crate::rt) authority: Option<Seq>,
+    pub(in crate::rt) program: ProgramState,
     /// Whether the parameter progresses in the logarithm of its value.
     pub(in crate::rt) logarithmic: bool,
+    pub(in crate::rt) seen_revision: u64,
     cursor: CurveCursor,
 }
 

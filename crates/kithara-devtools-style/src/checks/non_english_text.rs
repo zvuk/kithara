@@ -1,14 +1,13 @@
 use std::path::Path;
 
 use anyhow::Result;
-use glob::Pattern;
 use kithara_devtools_ratchet::{
     ScanPolicy,
     violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
+    walker::{compile_globs, matches_any},
 };
 
-use super::{Check, Context};
+use super::{Check, Context, runner};
 
 pub(crate) mod consts {
     pub(crate) const ID: &str = "non_english_text";
@@ -28,32 +27,20 @@ impl Check<crate::config::StyleConfig> for NonEnglishText {
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.non_english_text;
         let excludes = compile_globs(&cfg.exclude_paths);
-        let mut violations = Vec::new();
-        for path in ctx.scan.text_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            if path_excluded(&excludes, &rel) {
-                continue;
+        runner::run_text_files(ctx, |_path, rel, src, out| {
+            if matches_any(&excludes, Path::new(rel)) {
+                return Ok(());
             }
-            let Some(src) = ctx.scan.source(path) else {
-                continue;
-            };
-            violations.extend(scan_lines(&rel, &src, cfg.excerpt_chars));
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+            out.extend(scan_lines(rel, src, cfg.excerpt_chars));
+            Ok(())
+        })
     }
-}
-
-fn path_excluded(patterns: &[Pattern], rel: &str) -> bool {
-    matches_any(patterns, Path::new(rel))
 }
 
 #[cfg(test)]
 fn scan_content(cfg: &crate::config::NonEnglishTextConfig, rel: &str, src: &str) -> Vec<Violation> {
     let excludes = compile_globs(&cfg.exclude_paths);
-    if path_excluded(&excludes, rel) {
+    if matches_any(&excludes, Path::new(rel)) {
         return Vec::new();
     }
     scan_lines(rel, src, cfg.excerpt_chars)

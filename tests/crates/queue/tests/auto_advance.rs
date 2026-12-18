@@ -22,6 +22,7 @@ use kithara_integration_tests::{
     waits::wait_for_loader_done_event,
 };
 use kithara_test_fixtures::{
+    asset::Asset,
     assets,
     signal::{deinterleave_left, max_silence_run},
 };
@@ -46,6 +47,39 @@ fn queue_config(harness: &OfflinePlayer, duration: f32) -> QueueConfig<TestPools
                 .build(),
         )
         .build()
+}
+
+async fn offline_harness(crossfade: f32, block_on_underrun: bool) -> OfflinePlayer {
+    let options = OfflinePlayerOptions::builder()
+        .crossfade_duration(crossfade)
+        .block_on_underrun(block_on_underrun)
+        .build();
+    OfflinePlayer::with_sample_rate(options, SAMPLE_RATE).await
+}
+
+async fn controlled_queue(harness: &OfflinePlayer, crossfade: f32) -> QueueControl<TestPools> {
+    harness
+        .insert_control(Queue::new(queue_config(harness, crossfade)))
+        .await
+}
+
+async fn select_track(harness: &OfflinePlayer, queue: &QueueControl<TestPools>, id: TrackId) {
+    harness
+        .run(queue, move |q| q.select(id, Transition::None))
+        .await
+        .expect("select track");
+}
+
+async fn gapless_two_track_queue(
+    a: &Asset,
+    b: &Asset,
+) -> (OfflinePlayer, QueueControl<TestPools>, TrackId, TrackId) {
+    let harness = offline_harness(0.0, true).await;
+    let queue = controlled_queue(&harness, 0.0).await;
+    let id_a = append_loaded(&harness, &queue, a).await;
+    let id_b = append_loaded(&harness, &queue, b).await;
+    select_track(&harness, &queue, id_a).await;
+    (harness, queue, id_a, id_b)
 }
 
 /// Average absolute amplitude over a window of `frames` frames starting at
@@ -153,17 +187,8 @@ async fn render_committed_queue(
 async fn crossfade_started_requires_a_live_predecessor() {
     const CROSSFADE_SECS: f32 = 0.2;
 
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .crossfade_duration(CROSSFADE_SECS)
-            .block_on_underrun(true)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
-    let queue = harness
-        .insert_control(Queue::new(queue_config(&harness, CROSSFADE_SECS)))
-        .await;
+    let harness = offline_harness(CROSSFADE_SECS, true).await;
+    let queue = controlled_queue(&harness, CROSSFADE_SECS).await;
     let initial = assets::constant_wav_three_0_2s();
     let id = append_loaded(&harness, &queue, &initial).await;
     let mut receiver = queue.subscribe();
@@ -232,23 +257,11 @@ async fn crossfade_started_requires_a_live_predecessor() {
 
 #[kithara::test(tokio, platform = all)]
 async fn repeat_one_natural_advance_keeps_current_track() {
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
-            .crossfade_duration(0.0)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
-    let queue = harness
-        .insert_control(Queue::new(queue_config(&harness, 0.0)))
-        .await;
+    let harness = offline_harness(0.0, true).await;
+    let queue = controlled_queue(&harness, 0.0).await;
     let one = assets::constant_wav_three_1s();
     let id = append_loaded(&harness, &queue, &one).await;
-    harness
-        .run(&queue, move |q| q.select(id, Transition::None))
-        .await
-        .expect("select repeat-one track");
+    select_track(&harness, &queue, id).await;
     let mut receiver: EventReceiver<QueueEvent> = queue.subscribe();
     harness.run(&queue, |q| q.set_repeat(RepeatMode::One)).await;
 
@@ -299,13 +312,7 @@ async fn repeat_one_natural_advance_keeps_current_track() {
 /// transport is the explicit selection.
 #[kithara::test(tokio, platform = all)]
 async fn selecting_a_loaded_track_starts_playback_from_a_stopped_transport() {
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .crossfade_duration(0.0)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
+    let harness = offline_harness(0.0, false).await;
     let queue = harness
         .insert_control(Queue::new(
             QueueConfig::builder()
@@ -316,10 +323,7 @@ async fn selecting_a_loaded_track_starts_playback_from_a_stopped_transport() {
     let one = assets::constant_wav_three_1s();
     let id = append_loaded(&harness, &queue, &one).await;
 
-    harness
-        .run(&queue, move |q| q.select(id, Transition::None))
-        .await
-        .expect("select the loaded track");
+    select_track(&harness, &queue, id).await;
 
     let pcm = render_loop(&queue, &harness, MAX_BLOCKS).await;
     assert!(
@@ -333,25 +337,13 @@ async fn selecting_a_loaded_track_starts_playback_from_a_stopped_transport() {
 #[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn repeat_all_natural_advance_wraps_last_track_to_first() {
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
-            .crossfade_duration(0.0)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
-    let queue = harness
-        .insert_control(Queue::new(queue_config(&harness, 0.0)))
-        .await;
+    let harness = offline_harness(0.0, true).await;
+    let queue = controlled_queue(&harness, 0.0).await;
     let first_wav = assets::constant_wav_two_1s();
     let first = append_loaded(&harness, &queue, &first_wav).await;
     let last_wav = assets::constant_wav_loud_1s();
     let last = append_loaded(&harness, &queue, &last_wav).await;
-    harness
-        .run(&queue, move |q| q.select(last, Transition::None))
-        .await
-        .expect("select last repeat-all track");
+    select_track(&harness, &queue, last).await;
     let mut receiver: EventReceiver<QueueEvent> = queue.subscribe();
     harness.run(&queue, |q| q.set_repeat(RepeatMode::All)).await;
 
@@ -387,26 +379,9 @@ async fn cf_zero_queue_tick_advances_to_second_track_audio() {
     const TRACK_A_VALUE: f32 = 0.10;
     const TRACK_B_VALUE: f32 = 0.80;
 
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
-            .crossfade_duration(0.0)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
-    let queue = harness
-        .insert_control(Queue::new(queue_config(&harness, 0.0)))
-        .await;
-
     let a = assets::constant_wav_quiet_0_4s();
-    let id_a = append_loaded(&harness, &queue, &a).await;
     let b = assets::constant_wav_loud_0_4s();
-    let id_b = append_loaded(&harness, &queue, &b).await;
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("select track A");
+    let (harness, queue, _id_a, id_b) = gapless_two_track_queue(&a, &b).await;
 
     let pcm = render_committed_queue(&queue, &harness, MAX_BLOCKS, (id_b, 1)).await;
 
@@ -456,26 +431,14 @@ async fn cf_zero_queue_tick_advances_to_second_track_audio() {
 #[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_queue_the_host_holds_moves_on_with_no_caller_ticking_it() {
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
-            .crossfade_duration(0.0)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
-    let queue = harness
-        .insert_control(Queue::new(queue_config(&harness, 0.0)))
-        .await;
     let a = assets::constant_wav_quiet_0_4s();
-    let id_a = append_loaded(&harness, &queue, &a).await;
     let b = assets::constant_wav_loud_0_4s();
+    let harness = offline_harness(0.0, true).await;
+    let queue = controlled_queue(&harness, 0.0).await;
+    let id_a = append_loaded(&harness, &queue, &a).await;
     let id_b = append_loaded(&harness, &queue, &b).await;
     let mut events = queue.subscribe();
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("select track A");
+    select_track(&harness, &queue, id_a).await;
 
     let mut announced = false;
     let mut pcm = Vec::new();
@@ -530,27 +493,14 @@ async fn a_gapless_queue_meets_its_next_track_without_a_gap() {
     const TRACK_B_LEVEL: f32 = 0.45;
     const STITCH_TOLERANCE_FRAMES: usize = BLOCK_FRAMES / 8;
 
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
-            .crossfade_duration(0.0)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
-    let queue = harness
-        .insert_control(Queue::new(queue_config(&harness, 0.0)))
-        .await;
-
     let a = assets::constant_wav_quiet_1_5s();
-    let id_a = append_loaded(&harness, &queue, &a).await;
     let b = assets::constant_wav_loud_1_5s();
+    let harness = offline_harness(0.0, true).await;
+    let queue = controlled_queue(&harness, 0.0).await;
+    let id_a = append_loaded(&harness, &queue, &a).await;
     let id_b = append_loaded(&harness, &queue, &b).await;
     let mut events = queue.subscribe();
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("select track A");
+    select_track(&harness, &queue, id_a).await;
 
     // Drain the bus every block so a long render cannot lag the receiver.
     let mut pcm = Vec::new();
@@ -649,14 +599,7 @@ async fn a_successor_the_deck_had_no_room_for_reloads_and_meets_its_predecessor(
     /// More batches than the deck's command ring holds.
     const FLOOD: usize = 64;
 
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
-            .crossfade_duration(0.0)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
+    let harness = offline_harness(0.0, true).await;
     let config = QueueConfig::builder()
         .prep(harness.resource_prep().clone())
         .settings(
@@ -674,10 +617,7 @@ async fn a_successor_the_deck_had_no_room_for_reloads_and_meets_its_predecessor(
     let id_a = append_loaded(&harness, &queue, &a).await;
     let b = assets::constant_wav_loud_1_5s();
     let id_b = append_loaded(&harness, &queue, &b).await;
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("select track A");
+    select_track(&harness, &queue, id_a).await;
 
     // The Host ticks the deck ahead of every block it renders; A is far from
     // its end for these, so nothing is armed yet.
@@ -754,25 +694,9 @@ const ARMING_BLOCKS: usize = 16;
 /// `constant_wav_loud_1_5s` armed behind it.
 async fn gapless_queue_with_an_armed_successor()
 -> (OfflinePlayer, QueueControl<TestPools>, TrackId, TrackId) {
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
-            .crossfade_duration(0.0)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
-    let queue = harness
-        .insert_control(Queue::new(queue_config(&harness, 0.0)))
-        .await;
     let a = assets::constant_wav_quiet_1_5s();
-    let id_a = append_loaded(&harness, &queue, &a).await;
     let b = assets::constant_wav_loud_1_5s();
-    let id_b = append_loaded(&harness, &queue, &b).await;
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("select track A");
+    let (harness, queue, id_a, id_b) = gapless_two_track_queue(&a, &b).await;
     let _ = render_loop(&queue, &harness, ARMING_BLOCKS).await;
     (harness, queue, id_a, id_b)
 }
@@ -957,10 +881,7 @@ async fn reselecting_the_playing_track_keeps_its_successor_armed() {
         "the armed successor keeps its loaded status"
     );
 
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("re-select track A");
+    select_track(&harness, &queue, id_a).await;
 
     assert_eq!(
         queue.track(id_b).map(|entry| entry.status),
@@ -1052,26 +973,14 @@ async fn cf_nonzero_queue_tick_crossfades_to_second_track_audio() {
     const TRACK_A_VALUE: f32 = 0.10;
     const TRACK_B_VALUE: f32 = 0.80;
 
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
-            .crossfade_duration(CROSSFADE_SECS)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
-    let queue = harness
-        .insert_control(Queue::new(queue_config(&harness, CROSSFADE_SECS)))
-        .await;
+    let harness = offline_harness(CROSSFADE_SECS, true).await;
+    let queue = controlled_queue(&harness, CROSSFADE_SECS).await;
 
     let a = assets::constant_wav_quiet_1_5s();
     let id_a = append_loaded(&harness, &queue, &a).await;
     let b = assets::constant_wav_loud_1_5s();
     let id_b = append_loaded(&harness, &queue, &b).await;
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("select track A");
+    select_track(&harness, &queue, id_a).await;
 
     let pcm = render_committed_queue(&queue, &harness, MAX_BLOCKS, (id_b, 1)).await;
 
@@ -1132,17 +1041,8 @@ async fn a_crossfade_at_double_speed_starts_its_duration_before_the_outgoing_end
     /// track clears the outgoing level by half.
     const TOLERANCE_FRAMES: usize = 2 * BLOCK_FRAMES + 662;
 
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
-            .crossfade_duration(CROSSFADE_SECS)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
-    let queue = harness
-        .insert_control(Queue::new(queue_config(&harness, CROSSFADE_SECS)))
-        .await;
+    let harness = offline_harness(CROSSFADE_SECS, true).await;
+    let queue = controlled_queue(&harness, CROSSFADE_SECS).await;
 
     harness
         .run(&queue, |q| {
@@ -1155,10 +1055,7 @@ async fn a_crossfade_at_double_speed_starts_its_duration_before_the_outgoing_end
     let id_a = append_loaded(&harness, &queue, &a).await;
     let b = assets::constant_wav_loud_1_5s();
     let _ = append_loaded(&harness, &queue, &b).await;
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("select track A");
+    select_track(&harness, &queue, id_a).await;
 
     let pcm = render_loop(&queue, &harness, MAX_BLOCKS).await;
 
@@ -1198,27 +1095,15 @@ async fn queue_tick_pumps_audio_thread_notifications_to_bus() {
 
     const CROSSFADE_SECS: f32 = 0.2;
 
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
-            .crossfade_duration(CROSSFADE_SECS)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
-    let queue = harness
-        .insert_control(Queue::new(queue_config(&harness, CROSSFADE_SECS)))
-        .await;
+    let harness = offline_harness(CROSSFADE_SECS, true).await;
+    let queue = controlled_queue(&harness, CROSSFADE_SECS).await;
     let mut rx = queue.subscribe();
 
     let a = assets::constant_wav_quiet_1s();
     let id_a = append_loaded(&harness, &queue, &a).await;
     let b = assets::constant_wav_loud_1s();
     let _ = append_loaded(&harness, &queue, &b).await;
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("select track A");
+    select_track(&harness, &queue, id_a).await;
 
     let mut item_end_seen = false;
     let mut observed = (queue.current_index(), queue.position_seconds());
@@ -1271,14 +1156,7 @@ async fn a_consumed_successor_reloads_its_lead_in_session_time_before_the_end() 
     const LEAD_SECS: f32 = 0.5;
     const TOLERANCE_SECS: f64 = 0.1;
 
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
-            .crossfade_duration(0.0)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
+    let harness = offline_harness(0.0, true).await;
     let config = QueueConfig::builder()
         .prep(harness.resource_prep().clone())
         .settings(
@@ -1305,10 +1183,7 @@ async fn a_consumed_successor_reloads_its_lead_in_session_time_before_the_end() 
     let b = assets::constant_wav_loud_1_5s();
     let id_b = append_loaded(&harness, &queue, &b).await;
 
-    harness
-        .run(&queue, move |q| q.select(id_b, Transition::None))
-        .await
-        .expect("select track B");
+    select_track(&harness, &queue, id_b).await;
     let output_before_b = harness.host().position();
     let b_pcm = render_loop(&queue, &harness, 8).await;
     tracing::info!(
@@ -1332,10 +1207,7 @@ async fn a_consumed_successor_reloads_its_lead_in_session_time_before_the_end() 
     // The queue loaded A paused on its first append, and B replaced it, so
     // selecting A reloads it; measure only once A is the track playing.
     let mut a_events = queue.subscribe();
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("select track A");
+    select_track(&harness, &queue, id_a).await;
     wait_for_loader_done_event(&mut a_events, &queue, id_a, LOCAL_LOAD_DEADLINE)
         .await
         .expect("track A reloads");
@@ -1374,27 +1246,15 @@ async fn a_consumed_successor_reloads_its_lead_in_session_time_before_the_end() 
 async fn cf_zero_replay_after_full_playthrough_still_advances() {
     const TRACK_SECS: f64 = 0.4;
 
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
-            .crossfade_duration(0.0)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
-    let queue = harness
-        .insert_control(Queue::new(queue_config(&harness, 0.0)))
-        .await;
+    let harness = offline_harness(0.0, true).await;
+    let queue = controlled_queue(&harness, 0.0).await;
 
     let a = assets::constant_wav_quiet_0_4s();
     let id_a = append_loaded(&harness, &queue, &a).await;
     let b = assets::constant_wav_loud_0_4s();
     let id_b = append_loaded(&harness, &queue, &b).await;
 
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("first select track A");
+    select_track(&harness, &queue, id_a).await;
     let _first_pcm = render_committed_queue(&queue, &harness, MAX_BLOCKS, (id_b, 1)).await;
     assert_eq!(
         queue.current_index(),
@@ -1403,10 +1263,7 @@ async fn cf_zero_replay_after_full_playthrough_still_advances() {
     );
 
     let mut reload_events = queue.subscribe();
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("second select track A");
+    select_track(&harness, &queue, id_a).await;
     wait_for_loader_done_event(&mut reload_events, &queue, id_a, LOCAL_LOAD_DEADLINE)
         .await
         .expect("the fixture track loads");
@@ -1447,25 +1304,13 @@ async fn cf_zero_replay_after_full_playthrough_still_advances() {
 async fn queue_stops_live_playback_when_last_track_ends() {
     use kithara::{platform::tokio::sync::broadcast::error::TryRecvError, queue::QueueEvent};
 
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
-            .crossfade_duration(0.0)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
-    let queue = harness
-        .insert_control(Queue::new(queue_config(&harness, 0.0)))
-        .await;
+    let harness = offline_harness(0.0, true).await;
+    let queue = controlled_queue(&harness, 0.0).await;
     let mut rx = queue.subscribe();
 
     let a = assets::constant_wav_three_0_4s();
     let id_a = append_loaded(&harness, &queue, &a).await;
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("select track A");
+    select_track(&harness, &queue, id_a).await;
 
     let mut saw_queue_ended = false;
     for _ in 0..MAX_BLOCKS {
@@ -1522,17 +1367,8 @@ async fn a_middle_track_is_heard_in_the_middle_of_its_own_span() {
     const LEVEL_B: f32 = 0.80;
     const LEVEL_C: f32 = 0.40;
 
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
-            .crossfade_duration(CROSSFADE_SECS)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
-    let queue = harness
-        .insert_control(Queue::new(queue_config(&harness, CROSSFADE_SECS)))
-        .await;
+    let harness = offline_harness(CROSSFADE_SECS, true).await;
+    let queue = controlled_queue(&harness, CROSSFADE_SECS).await;
 
     let a = assets::constant_wav_quiet_1_5s();
     let id_a = append_loaded(&harness, &queue, &a).await;
@@ -1542,10 +1378,7 @@ async fn a_middle_track_is_heard_in_the_middle_of_its_own_span() {
     let _ = append_loaded(&harness, &queue, &c).await;
     // The app starts a catalog row exactly this way, with no fade into the
     // first track.
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("select track A");
+    select_track(&harness, &queue, id_a).await;
 
     let pcm = render_loop(&queue, &harness, MAX_BLOCKS).await;
 
@@ -1633,14 +1466,7 @@ async fn autoplay_queue(
 async fn autoplay_first_appended_track_plays_first_even_when_loaded_last() {
     const TRACK_SECS: f64 = 0.4;
 
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
-            .crossfade_duration(0.0)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
+    let harness = offline_harness(0.0, true).await;
     let queue = autoplay_queue(&harness, Some(create_test_downloader())).await;
     let mut events: EventReceiver<TestEvent> = queue.subscribe();
 
@@ -1712,14 +1538,7 @@ async fn autoplay_first_appended_track_plays_first_even_when_loaded_last() {
 async fn autoplay_first_track_does_not_self_arm_and_kill_its_own_decoder() {
     const TRACK_SECS: f64 = 0.4;
 
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
-            .crossfade_duration(0.0)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
+    let harness = offline_harness(0.0, true).await;
     let queue = autoplay_queue(&harness, None).await;
     let solo = assets::constant_wav_three_0_4s();
     let id = append_loaded(&harness, &queue, &solo).await;

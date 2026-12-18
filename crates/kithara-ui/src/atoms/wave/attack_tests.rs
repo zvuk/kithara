@@ -619,14 +619,7 @@ fn stored_waveform_buckets_render_three_layers_in_overview_and_hero_without_rean
     let mut text = TextContext::from(skin.text_resources.as_ref());
 
     let overview_wave = Wave::new(WaveStyle::Default, skin);
-    let overview_data = Drawn::read(
-        WaveStyle::Default,
-        1.0,
-        None,
-        Some(&value),
-        &reads,
-        "@deck=a",
-    );
+    let overview_data = Drawn::read(WaveStyle::Default, 1.0, Some(&value), &reads, "@deck=a");
     let mut overview_list = DrawListBuilder::default();
     overview_wave.paint(&mut overview_list, &mut text, &overview_data, bounds, false);
     let overview_cmds = overview_list.finish();
@@ -636,14 +629,7 @@ fn stored_waveform_buckets_render_three_layers_in_overview_and_hero_without_rean
     assert!(!rects_matching(&overview_cmds, |c| c == low_tones.hit).is_empty());
 
     let hero_wave = Wave::new(WaveStyle::Hero, skin);
-    let hero_data = Drawn::read(
-        WaveStyle::Hero,
-        1.0,
-        Some("A"),
-        Some(&value),
-        &reads,
-        "@deck=a",
-    );
+    let hero_data = Drawn::read(WaveStyle::Hero, 1.0, Some(&value), &reads, "@deck=a");
     let mut hero_list = DrawListBuilder::default();
     hero_wave.paint(&mut hero_list, &mut text, &hero_data, bounds, false);
     let hero_cmds = hero_list.finish();
@@ -769,14 +755,7 @@ fn nan_progress_normalizes_to_zero_without_emitting_nan_geometry() {
     let skin = builtin::skin();
     let reads = NanProgressReads(&buckets);
     let value = reads.get("deck.playback.waveform").expect("waveform");
-    let mut data = Drawn::read(
-        WaveStyle::Default,
-        1.0,
-        None,
-        Some(&value),
-        &reads,
-        "@deck=a",
-    );
+    let mut data = Drawn::read(WaveStyle::Default, 1.0, Some(&value), &reads, "@deck=a");
     assert_eq!(data.progress, 0.0);
     data.progress = f32::NAN;
     let wave = Wave::new(WaveStyle::Default, skin);

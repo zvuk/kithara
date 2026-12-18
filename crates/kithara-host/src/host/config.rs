@@ -26,9 +26,10 @@ pub enum RealtimeOutput {
     Null,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct RealtimeStreamConfig {
     pub(crate) output: RealtimeOutput,
+    pub(crate) output_device: crate::OutputDeviceSelection,
     pub(crate) output_block_frames: Option<NonZeroU32>,
 }
 
@@ -43,6 +44,8 @@ pub enum HostConfig<S> {
         pools: PoolRegion<S>,
         /// Output backend for the realtime session. Default: [`RealtimeOutput::Device`].
         output: RealtimeOutput,
+        /// Physical output to pin, or follow the system default.
+        output_device: crate::OutputDeviceSelection,
         /// Optional native output callback-size override. `None` preserves the backend default.
         output_block_frames: Option<NonZeroU32>,
         /// Maximum simultaneously open or closing deck scopes. Default: 8.
@@ -106,6 +109,7 @@ impl<S> HostConfig<S> {
     fn new(
         #[builder(start_fn)] pools: PoolRegion<S>,
         #[builder(default)] output: RealtimeOutput,
+        #[builder(default)] output_device: crate::OutputDeviceSelection,
         output_block_frames: Option<NonZeroU32>,
         #[builder(default = consts::MAX_DECKS)] max_decks: NonZeroU16,
         #[builder(default = consts::DECK_CAPACITY)] deck_capacity: NonZeroUsize,
@@ -118,6 +122,7 @@ impl<S> HostConfig<S> {
         Self::Realtime {
             pools,
             output,
+            output_device,
             output_block_frames,
             max_decks,
             deck_capacity,
@@ -125,7 +130,7 @@ impl<S> HostConfig<S> {
             fx_rack,
             limiter,
             max_sample_rate,
-            settings,
+            settings: settings.started(limiter),
         }
     }
 

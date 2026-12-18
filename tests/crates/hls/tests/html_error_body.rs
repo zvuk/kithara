@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
 use kithara::{
-    assets::{AssetStore, StorageBackend},
     hls::{Hls, HlsConfig},
     platform::CancelToken,
     stream::Stream,
@@ -25,11 +24,7 @@ async fn html_body_rejected_before_caching(temp_dir: TestTempDir) {
     });
 
     let pools = pools();
-    let store = AssetStore::builder(pools.clone())
-        .backend(StorageBackend::Disk {
-            root: temp_dir.path().to_path_buf(),
-        })
-        .build();
+    let store = crate::stores::disk_store(pools.clone(), temp_dir.path());
     let config = HlsConfig::for_url(handle.url())
         .downloader(create_test_downloader())
         .store(store)

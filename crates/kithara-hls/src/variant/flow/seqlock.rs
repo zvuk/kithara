@@ -3,6 +3,51 @@ use std::{
     sync::atomic::{AtomicU32, AtomicU64, Ordering, fence},
 };
 
+/// Shared generation-tagged `{segment, anchor}` atomics for anchor cells.
+pub(super) struct AnchorSlot {
+    pub(super) segment: AtomicU32,
+    pub(super) active: AtomicU64,
+    pub(super) anchor: AtomicU64,
+    next_gen: AtomicU64,
+}
+
+impl AnchorSlot {
+    pub(super) const fn new() -> Self {
+        Self {
+            segment: AtomicU32::new(0),
+            active: AtomicU64::new(0),
+            anchor: AtomicU64::new(0),
+            next_gen: AtomicU64::new(0),
+        }
+    }
+
+    pub(super) fn clear(&self) {
+        self.active.store(0, Ordering::Release);
+    }
+
+    pub(super) fn clear_if_generation(&self, generation: u64) -> bool {
+        self.active
+            .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Wraps around 2^64 generations, treated as practically unreachable; 0 stays reserved to mean
+    /// absent.
+    pub(super) fn next_gen(&self) -> u64 {
+        let generation = self
+            .next_gen
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        if generation == 0 {
+            self.next_gen
+                .fetch_add(1, Ordering::Relaxed)
+                .wrapping_add(1)
+        } else {
+            generation
+        }
+    }
+}
+
 /// Single-writer seqlock version counter: even = stable, odd = write in progress. The
 /// body writers serialize through the layout metadata lock; readers retry torn snapshots.
 struct SeqVersion {
@@ -47,12 +92,7 @@ impl SeqVersion {
 /// (0 = `None`), which off-RT consumers may CAS to 0. Reads are lock-free and
 /// allocation-free on both produce-core and off-RT threads.
 pub(in crate::variant) struct SeqAnchorCell {
-    segment: AtomicU32,
-    /// Present generation: 0 = absent, otherwise the current monotonic generation.
-    active: AtomicU64,
-    anchor: AtomicU64,
-    /// Monotonic generation source for serialized base writes.
-    next_gen: AtomicU64,
+    slot: AnchorSlot,
     seq: SeqVersion,
 }
 
@@ -66,39 +106,26 @@ pub(in crate::variant) struct AnchorEntry {
 impl SeqAnchorCell {
     pub(in crate::variant) const fn new() -> Self {
         Self {
+            slot: AnchorSlot::new(),
             seq: SeqVersion::new(),
-            active: AtomicU64::new(0),
-            next_gen: AtomicU64::new(0),
-            segment: AtomicU32::new(0),
-            anchor: AtomicU64::new(0),
         }
-    }
-
-    pub(in crate::variant) fn clear(&self) {
-        self.active.store(0, Ordering::Release);
-    }
-
-    fn clear_if_generation(&self, generation: u64) -> bool {
-        self.active
-            .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
     }
 
     /// Coherent iff `active` still equals the snapshotted `generation` after the read; generations
     /// are monotonic, so there is no ABA.
     pub(in crate::variant) fn load(&self) -> Option<AnchorEntry> {
         loop {
-            let generation = self.active.load(Ordering::Acquire);
+            let generation = self.slot.active.load(Ordering::Acquire);
             if generation == 0 {
                 return None;
             }
             let (segment, anchor) = self.seq.read(|| {
                 (
-                    self.segment.load(Ordering::Relaxed),
-                    self.anchor.load(Ordering::Relaxed),
+                    self.slot.segment.load(Ordering::Relaxed),
+                    self.slot.anchor.load(Ordering::Relaxed),
                 )
             });
-            if self.active.load(Ordering::Acquire) == generation {
+            if self.slot.active.load(Ordering::Acquire) == generation {
                 return Some(AnchorEntry {
                     segment,
                     anchor,
@@ -109,32 +136,16 @@ impl SeqAnchorCell {
         }
     }
 
-    /// Wraps around 2^64 generations, treated as practically unreachable; 0 stays reserved to mean
-    /// absent.
-    fn next_gen(&self) -> u64 {
-        let generation = self
-            .next_gen
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_add(1);
-        if generation == 0 {
-            self.next_gen
-                .fetch_add(1, Ordering::Relaxed)
-                .wrapping_add(1)
-        } else {
-            generation
-        }
-    }
-
     /// Rebase under the same writer serialization as SET, preserving concurrent clears.
     fn rebase(&self, entry: AnchorEntry) {
-        if self.active.load(Ordering::Acquire) != entry.generation {
+        if self.slot.active.load(Ordering::Acquire) != entry.generation {
             return;
         }
-        let generation = self.next_gen();
+        let generation = self.slot.next_gen();
         self.seq.begin();
-        self.segment.store(entry.segment, Ordering::Relaxed);
-        self.anchor.store(entry.anchor, Ordering::Relaxed);
-        let _ = self.active.compare_exchange(
+        self.slot.segment.store(entry.segment, Ordering::Relaxed);
+        self.slot.anchor.store(entry.anchor, Ordering::Relaxed);
+        let _ = self.slot.active.compare_exchange(
             entry.generation,
             generation,
             Ordering::AcqRel,
@@ -147,13 +158,20 @@ impl SeqAnchorCell {
     /// duration of the body write so a racing off-RT reader never pairs a fresh
     /// generation with a half-written body.
     pub(in crate::variant) fn set(&self, segment: u32, anchor: u64) {
-        let generation = self.next_gen();
-        self.active.store(0, Ordering::Release);
+        let generation = self.slot.next_gen();
+        self.slot.active.store(0, Ordering::Release);
         self.seq.begin();
-        self.segment.store(segment, Ordering::Relaxed);
-        self.anchor.store(anchor, Ordering::Relaxed);
+        self.slot.segment.store(segment, Ordering::Relaxed);
+        self.slot.anchor.store(anchor, Ordering::Relaxed);
         self.seq.end();
-        self.active.store(generation, Ordering::Release);
+        self.slot.active.store(generation, Ordering::Release);
+    }
+
+    delegate::delegate! {
+        to self.slot {
+            pub(in crate::variant) fn clear(&self);
+            fn clear_if_generation(&self, generation: u64) -> bool;
+        }
     }
 }
 
@@ -333,5 +351,21 @@ mod tests {
         alias.rebase(current);
         let current = alias.load().expect("new seek survives stale rebase");
         assert_eq!((current.segment, current.anchor), (7, 700));
+    }
+
+    #[kithara::test]
+    fn next_gen_is_monotonic_from_zero() {
+        let slot = AnchorSlot::new();
+        assert_eq!(slot.next_gen(), 1);
+        assert_eq!(slot.next_gen(), 2);
+        assert_eq!(slot.next_gen(), 3);
+    }
+
+    #[kithara::test]
+    fn next_gen_skips_zero_on_wrap() {
+        let slot = AnchorSlot::new();
+        slot.next_gen.store(u64::MAX, Ordering::Relaxed);
+        assert_eq!(slot.next_gen(), 1);
+        assert_eq!(slot.next_gen(), 2);
     }
 }

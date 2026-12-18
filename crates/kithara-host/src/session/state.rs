@@ -12,7 +12,10 @@ use kithara_config::ConfigOwner;
 use kithara_events::EventBus;
 use kithara_output::OutputGroup;
 use kithara_platform::{sync::Arc, time::Duration};
-use kithara_play::{PlayError, SessionOutputView, SessionSampleRate, StreamShape};
+use kithara_play::{
+    FxRackSnapshot, FxSlotChange, FxSlotParamSnapshot, FxSlotRefusal, PlayError, SessionOutputView,
+    SessionSampleRate, StreamShape,
+};
 use kithara_render::bridge::DeckProtocol;
 use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use kithara_warp::{
@@ -28,14 +31,19 @@ use super::{
     protocol::{SessionError, StartStreamFn},
     queue::HostProtocol,
     timeline::SessionTimeline,
-    transport::{SessionGridGeneration, SessionInboxReturnNode, TransportObservation, install},
+    transport::{
+        SessionGridGeneration, SessionInboxReturnNode, TransportObservation, install, install_fx,
+    },
 };
 use crate::{
     DeckId,
     api::Tap,
     host::HostSettings,
-    rt::{LimiterNode, MasterNode, MetronomeNode, SendNode, SessionOutput},
-    session::context::SessionGraph,
+    rt::{
+        LimiterNode, LimiterReduction, MasterNode, MetronomeNode, SendNode, SessionLimiter,
+        SessionOutput,
+    },
+    session::context::{FxActivationInit, SessionGraph},
 };
 
 pub(crate) enum TapSlot {
@@ -115,7 +123,9 @@ struct RootSnapshot {
     /// Completion fence unavailable until mailbox posts expose their ticket sequence.
     applied: Option<Seq>,
     decks: Box<[BeatGridId]>,
+    fx: FxRackSnapshot,
     grid: BeatGridSnapshot,
+    output_device: crate::OutputDeviceSnapshot,
     settings: HostSettings,
 }
 
@@ -125,6 +135,8 @@ struct RootSnapshot {
 pub(crate) struct RootView {
     root: Arc<ArcSwap<RootSnapshot>>,
     pub(crate) output: SessionOutputView,
+    /// The deepest reduction of the session limiter since the last read.
+    reduction: LimiterReduction,
 }
 
 impl RootView {
@@ -132,12 +144,25 @@ impl RootView {
         Self {
             root: Arc::new(ArcSwap::from_pointee(RootSnapshot {
                 applied: None,
-                settings,
                 decks: Box::default(),
+                fx: FxRackSnapshot::default(),
                 grid: root.grid.clone(),
+                output_device: crate::OutputDeviceSnapshot::default(),
+                settings,
             })),
             output: SessionOutputView::new(settings.sample_rate()),
+            reduction: LimiterReduction::default(),
         }
+    }
+
+    /// The deepest gain reduction the session limiter applied since the last
+    /// read, in positive decibels; zero when it applied none or is off.
+    pub(crate) fn take_limiter_reduction(&self) -> f32 {
+        self.reduction.take()
+    }
+
+    pub(crate) fn output_device(&self) -> crate::OutputDeviceSnapshot {
+        self.root.load().output_device.clone()
     }
 
     /// Whether the deck `grid_id` is in the session.
@@ -156,15 +181,21 @@ impl RootView {
         settings: HostSettings,
         stream_shape: Option<StreamShape>,
         sample_rate: SessionSampleRate,
+        output_device: &crate::OutputDeviceSnapshot,
     ) {
         {
             let snapshot = self.root.load();
-            if snapshot.settings != settings || snapshot.grid != root.grid {
+            if snapshot.settings != settings
+                || snapshot.grid != root.grid
+                || snapshot.output_device != *output_device
+            {
                 let next = RootSnapshot {
                     applied: snapshot.applied,
-                    settings,
                     decks: snapshot.decks.clone(),
+                    fx: snapshot.fx.clone(),
                     grid: root.grid.clone(),
+                    output_device: output_device.clone(),
+                    settings,
                 };
                 drop(snapshot);
                 self.root.store(Arc::new(next));
@@ -181,7 +212,26 @@ impl RootView {
         let next = RootSnapshot {
             applied: snapshot.applied,
             decks: decks.collect(),
+            fx: snapshot.fx.clone(),
             grid: snapshot.grid.clone(),
+            output_device: snapshot.output_device.clone(),
+            settings: snapshot.settings,
+        };
+        drop(snapshot);
+        self.root.store(Arc::new(next));
+    }
+
+    pub(crate) fn publish_fx(&self, fx: &FxRackSnapshot) {
+        let snapshot = self.root.load();
+        if &snapshot.fx == fx {
+            return;
+        }
+        let next = RootSnapshot {
+            applied: snapshot.applied,
+            decks: snapshot.decks.clone(),
+            fx: fx.clone(),
+            grid: snapshot.grid.clone(),
+            output_device: snapshot.output_device.clone(),
             settings: snapshot.settings,
         };
         drop(snapshot);
@@ -190,6 +240,9 @@ impl RootView {
 
     delegate::delegate! {
         to self.root {
+            #[call(load)]
+            #[expr($.fx.clone())]
+            pub(crate) fn fx_snapshot(&self) -> FxRackSnapshot;
             #[call(load)]
             #[expr($.grid.clone())]
             pub(crate) fn grid(&self) -> BeatGridSnapshot;
@@ -246,8 +299,24 @@ pub(crate) struct SessionBufferConfig {
     pub(crate) declick_frames: Option<NonZeroU32>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct PendingRouteChange {
+    pub(crate) reason: kithara_play::RouteChangeReason,
+    pub(crate) previous_route: kithara_play::RouteDescription,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PendingSelectionRollback {
+    pub(crate) previous_device: crate::OutputDeviceSnapshot,
+    pub(crate) previous_fallback: bool,
+}
+
 pub(crate) struct SessionState<T, S> {
     pub(crate) settled: Vec<crate::HostSettled>,
+    pub(crate) output_device: crate::OutputDeviceSnapshot,
+    pub(crate) pending_route_change: Option<PendingRouteChange>,
+    pub(crate) pending_fallback: bool,
+    pub(crate) pending_selection_rollback: Option<PendingSelectionRollback>,
     /// The single clock read and delivery leads for the current owner pass.
     pub(crate) iteration_clock: Option<crate::PassClock>,
     /// Wall-time delivery lead, absent for a runtime that drains before rendering.
@@ -258,6 +327,9 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) channel_config: ScopedConfig,
     pub(crate) root: HostRoot,
     pub(crate) output: SessionOutput<S>,
+    pub(crate) fx_values: FxRackSnapshot,
+    pub(crate) fx_defaults_initialized: bool,
+    pub(crate) fx_user_set: Box<[Box<[bool]>]>,
     pub(crate) session_metronome_node_id: Option<NodeID>,
     pub(crate) ctx: Option<SessionGraph>,
     /// Detached contexts awaiting the return of their backend processor.
@@ -310,14 +382,14 @@ impl<T, S> SessionState<T, S> {
     /// Creates session state with its own musical-grid topology, asking for
     /// the output at the sample rate its settings name.
     #[must_use]
-    pub(crate) fn new<F>(
+    pub(crate) fn new<F, E>(
         root: HostRoot,
         root_view: RootView,
         buffers: SessionBufferConfig,
         output: SessionOutput<S>,
         settings: Live<HostSettings, HostProtocol>,
         channel_config: ScopedConfig,
-        start_stream_fn: F,
+        mut start_stream_fn: F,
     ) -> Self
     where
         F: FnMut(
@@ -325,14 +397,26 @@ impl<T, S> SessionState<T, S> {
                 u32,
                 &mut [DeckNode],
                 Option<SessionStream<T>>,
-            ) -> Result<SessionStream<T>, String>
+                &mut crate::OutputDeviceSnapshot,
+            ) -> Result<SessionStream<T>, E>
             + Send
             + 'static,
+        E: Into<super::protocol::StreamStartError>,
     {
         let grid_id = root.id();
         let mut generation = SessionGridGeneration::new(grid_id);
         generation.commit_revision(BeatGridRevision::first());
+        let fx_values = output.fx_snapshot();
+        let fx_user_set = fx_values
+            .slots()
+            .iter()
+            .map(|slot| vec![false; slot.params().len()].into_boxed_slice())
+            .collect();
         let state = Self {
+            output_device: crate::OutputDeviceSnapshot::default(),
+            pending_route_change: None,
+            pending_fallback: false,
+            pending_selection_rollback: None,
             timeline: SessionTimeline::new(settings.config().trajectory()),
             tempo_admission: crate::owner::tempo::TempoAdmission::default(),
             settings,
@@ -340,10 +424,15 @@ impl<T, S> SessionState<T, S> {
             requested_max_block_frames: buffers.max_block_frames,
             requested_declick_frames: buffers.declick_frames,
             output,
+            fx_values,
+            fx_defaults_initialized: false,
+            fx_user_set,
             session_metronome_node_id: None,
             root,
             root_view,
-            start_stream_fn: Box::new(start_stream_fn),
+            start_stream_fn: Box::new(move |ctx, rate, decks, previous, output_device| {
+                start_stream_fn(ctx, rate, decks, previous, output_device).map_err(Into::into)
+            }),
             ctx: None,
             retired_contexts: Vec::new(),
             stream: None,
@@ -438,12 +527,101 @@ impl<T, S> SessionState<T, S> {
         FrameCount::new(publication_frames.saturating_add(block_frames))
     }
 
+    pub(crate) fn mark_fx_user_set(&mut self, change: FxSlotChange) {
+        if let Some(flag) = self
+            .fx_user_set
+            .get_mut(change.slot)
+            .and_then(|slot| slot.get_mut(change.change.index))
+        {
+            *flag = true;
+        }
+    }
+
+    pub(crate) fn arm_fx_activation_init(&self, ctx: &mut SessionGraph)
+    where
+        S: 'static,
+    {
+        if self.fx_defaults_initialized || self.output.fx_slots() == 0 {
+            return;
+        }
+        ctx.set_fx_on_first_activate(build_fx_activation_init(
+            &self.output,
+            &self.fx_values,
+            &self.fx_user_set,
+        ));
+    }
+
+    pub(crate) fn refresh_fx_activation_init(&mut self)
+    where
+        S: 'static,
+    {
+        if self.fx_defaults_initialized || self.output.fx_slots() == 0 {
+            return;
+        }
+        let Some(ctx) = self.ctx.as_mut() else {
+            return;
+        };
+        ctx.set_fx_on_first_activate(build_fx_activation_init(
+            &self.output,
+            &self.fx_values,
+            &self.fx_user_set,
+        ));
+    }
+
+    pub(crate) fn sync_activated_fx(&mut self) {
+        if let Some(settled) = self
+            .ctx
+            .as_mut()
+            .and_then(SessionGraph::take_activated_fx_snapshot)
+        {
+            self.fx_values = settled;
+            self.fx_defaults_initialized = true;
+        }
+    }
+
+    pub(crate) fn record_route_change(&mut self, reason: kithara_play::RouteChangeReason) {
+        let previous_route = self.active_route_description();
+        self.pending_route_change = Some(PendingRouteChange {
+            reason,
+            previous_route,
+        });
+    }
+
+    fn active_route_description(&self) -> kithara_play::RouteDescription {
+        self.output_device.active.as_ref().map_or_else(
+            kithara_play::RouteDescription::default,
+            |device| {
+                kithara_play::RouteDescription::new(vec![kithara_play::PortDescription::new(
+                    kithara_play::PortType::LineOut,
+                    device.name.clone(),
+                    device.id.as_ref().to_owned(),
+                )])
+            },
+        )
+    }
+
+    pub(crate) fn publish_route_change(&mut self) {
+        let Some(change) = self.pending_route_change.take() else {
+            return;
+        };
+        for deck in &self.deck_nodes {
+            if let Some(bus) = &deck.bus {
+                bus.publish(kithara_play::SessionEvent::RouteChanged {
+                    reason: change.reason,
+                    previous_route: change.previous_route.clone(),
+                });
+            }
+        }
+    }
+
     pub(crate) fn publish_root(&self) {
+        self.root_view.publish_fx(&self.fx_values);
         self.root_view.publish(
             &self.root,
             *self.settings.config(),
             stream_shape(self),
             sample_rate(self),
+            &self.output_device,
         );
     }
 
@@ -478,7 +656,56 @@ where
     ensure_session_output(state)
 }
 
-fn ensure_stream_ready<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
+fn build_fx_activation_init<S: 'static>(
+    output: &SessionOutput<S>,
+    fx_values: &FxRackSnapshot,
+    fx_user_set: &[Box<[bool]>],
+) -> FxActivationInit {
+    let rack = output.fx_rack();
+    let base = fx_values.clone();
+    let user_set: Box<[Box<[bool]>]> = fx_user_set.to_vec().into_boxed_slice();
+    Box::new(move |rate| {
+        let defaults: FxRackSnapshot = rack.iter().map(|slot| slot.parameters_at(rate)).collect();
+        let mut settled = base.clone();
+        merge_fx_defaults(&mut settled, &defaults, &user_set)?;
+        Ok(settled)
+    })
+}
+
+/// Settles the starting values `defaults` the rack negotiated at the stream's
+/// sample rate into `base`, keeping every value the user set or a root batch
+/// confirmed.
+///
+/// # Errors
+///
+/// Returns [`FxSlotRefusal`] without touching `base` when `defaults` does not
+/// restate the declared schema.
+fn merge_fx_defaults(
+    base: &mut FxRackSnapshot,
+    defaults: &FxRackSnapshot,
+    user_set: &[Box<[bool]>],
+) -> Result<(), FxSlotRefusal> {
+    base.validate_defaults(defaults)?;
+    for (slot_idx, slot) in defaults.slots().iter().enumerate() {
+        for (param_idx, param) in slot.params().iter().enumerate() {
+            let overridden = user_set
+                .get(slot_idx)
+                .and_then(|flags| flags.get(param_idx))
+                .copied()
+                .unwrap_or(false);
+            let has_authority = base
+                .parameter(slot_idx, param_idx)
+                .and_then(FxSlotParamSnapshot::authority)
+                .is_some();
+            if !overridden && !has_authority {
+                base.apply(FxSlotChange::new(slot_idx, param_idx, param.value()), None);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn ensure_stream_ready<T, S: 'static>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
     if state.ctx.is_none() {
         return create_firewheel_context(state);
     }
@@ -493,7 +720,9 @@ fn ensure_stream_ready<T, S>(state: &mut SessionState<T, S>) -> Result<(), Sessi
 
 /// Converts the fade through `Duration` rather than casting directly, since Firewheel takes the
 /// fade in seconds while the frame count is the session's own unit.
-fn create_firewheel_context<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
+fn create_firewheel_context<T, S: 'static>(
+    state: &mut SessionState<T, S>,
+) -> Result<(), SessionError> {
     let sample_rate = state.settings.config().sample_rate().get();
     debug!(sample_rate, "[KITHARA-ROUTE] creating firewheel context");
     let mut config = FirewheelConfig {
@@ -514,30 +743,37 @@ fn create_firewheel_context<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
         session_grid,
         *state.settings.config(),
         state.channel_config,
-    ) {
+    )
+    .and_then(|installed| {
+        install_fx(&mut ctx, &state.fx_values, state.channel_config)?;
+        Ok(installed)
+    }) {
         Ok(transport) => transport,
         Err(error) => {
             state.reserved_session_grid = Some(session_grid);
             return Err(SessionError::Graph(error.into()));
         }
     };
+    state.arm_fx_activation_init(&mut ctx);
     let stream = match start_stream(
         &mut state.start_stream_fn,
         &mut ctx,
         sample_rate,
         &mut state.deck_nodes,
         None,
+        &mut state.output_device,
     ) {
         Ok(stream) => stream,
         Err(error) => {
             state.reserved_session_grid = Some(session_grid);
-            return Err(error);
+            return Err(SessionError::StreamStart(error.to_string()));
         }
     };
     state.ctx = Some(ctx);
     state.stream = Some(stream);
     state.channel = Some(channel);
     state.transport_observation = Some(transport_observation);
+    state.sync_activated_fx();
     #[cfg(target_arch = "wasm32")]
     let starting = state
         .ctx
@@ -550,6 +786,9 @@ fn create_firewheel_context<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
     } else {
         OutputPhase::Running
     };
+    if !starting {
+        state.publish_route_change();
+    }
     state.publish_root();
     trace_stream_info(state, "start-stream");
     debug!(sample_rate, "[KITHARA-ROUTE] firewheel context ready");
@@ -579,8 +818,11 @@ where
     S: HasPool<f32> + Send + Sync + 'static,
 {
     debug!("[KITHARA-ROUTE] creating session output graph");
-    let limiter = state.output.limiter();
-    let metronome = state.output.metronome(state.settings.config().metronome());
+    let settings = *state.settings.config();
+    let limiter = state
+        .output
+        .limiter(settings, state.root_view.reduction.clone());
+    let metronome = state.output.metronome(settings);
     let Some(ref mut fw_ctx) = state.ctx else {
         return Err(SessionError::NoContext);
     };
@@ -592,7 +834,8 @@ where
         .output
         .prepare_fx(rate)?
         .into_iter()
-        .map(SendNode::new)
+        .enumerate()
+        .map(|(slot, effect)| SendNode::new(slot, effect))
         .collect();
     let mut added = Vec::with_capacity(crate::consts::SESSION_OUTPUT_NODES);
     let ([session_id, limiter_id, metronome_id], send_ids) =
@@ -630,7 +873,7 @@ where
 /// nodes, and the send nodes in slot order.
 fn build_session_output<S>(
     ctx: &mut SessionGraph,
-    limiter: LimiterNode<S>,
+    limiter: LimiterNode<S, SessionLimiter>,
     metronome: MetronomeNode<S>,
     sends: Vec<SendNode>,
     added: &mut Vec<NodeID>,
@@ -707,7 +950,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        HostCommand, HostOwner,
+        HostCommand, HostOwner, OutputDeviceSnapshot,
         mock::{TestState, ask, registration, render_block, test_state},
         session::graph::install_deck,
     };
@@ -720,8 +963,9 @@ mod tests {
         let settings = HostSettings::default();
         let view = RootView::new(&root, settings);
         let output_rate = SessionSampleRate::new(None, rate.get());
+        let output_device = OutputDeviceSnapshot::default();
         let original = view.root.load_full();
-        view.publish(&root, settings, None, output_rate);
+        view.publish(&root, settings, None, output_rate, &output_device);
         view.publish_decks(std::iter::empty());
         assert!(Arc::ptr_eq(&original, &view.root.load_full()));
         view.publish(
@@ -729,12 +973,13 @@ mod tests {
             settings,
             None,
             SessionSampleRate::new(Some(48_000), 48_000),
+            &output_device,
         );
         assert!(Arc::ptr_eq(&original, &view.root.load_full()));
         assert_eq!(view.output.get().sample_rate.measured, Some(48_000));
 
         let changed_settings = HostSettings::builder().sample_rate(rate).build();
-        view.publish(&root, changed_settings, None, output_rate);
+        view.publish(&root, changed_settings, None, output_rate, &output_device);
         let configured = view.root.load_full();
         assert!(!Arc::ptr_eq(&original, &configured));
         assert_eq!(configured.settings, changed_settings);
@@ -750,7 +995,7 @@ mod tests {
             rate,
             SessionEpoch::new(1),
         );
-        view.publish(&root, changed_settings, None, output_rate);
+        view.publish(&root, changed_settings, None, output_rate, &output_device);
         let rerouted = view.root.load_full();
         assert!(!Arc::ptr_eq(&configured, &rerouted));
         assert_eq!(rerouted.grid.stamp(), root.grid().stamp());
@@ -773,7 +1018,7 @@ mod tests {
             assert_eq!(published.grid.stamp(), root.grid().stamp());
             assert_eq!(published.settings, changed_settings);
             view.publish_decks(ids.iter().copied());
-            view.publish(&root, changed_settings, None, output_rate);
+            view.publish(&root, changed_settings, None, output_rate, &output_device);
             assert!(Arc::ptr_eq(&published, &view.root.load_full()));
             previous = published;
         }

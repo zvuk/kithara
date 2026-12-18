@@ -7,6 +7,25 @@ use crate::{
     skin::VuVerticalSkin,
 };
 
+/// Colour of one VU segment from its unlit state and band thresholds.
+pub(super) fn segment_color(
+    palette: &RenderPalette,
+    unlit: bool,
+    ratio: f32,
+    thresholds: (f32, f32),
+) -> Rgba {
+    let (danger, warning) = thresholds;
+    if unlit {
+        palette.bg_inset
+    } else if ratio > danger {
+        palette.danger
+    } else if ratio > warning {
+        palette.warning
+    } else {
+        palette.success
+    }
+}
+
 #[derive(Clone, PartialEq, kithara_derive::ControlPainter)]
 #[control_painter(
     data = StereoLevels,
@@ -61,15 +80,15 @@ impl VerticalVu {
         for index in 0..count_usize {
             let index: f32 = index.as_();
             let ratio = index / count;
-            let color = if index >= lit {
-                self.palette.bg_inset
-            } else if ratio > self.metrics.danger_threshold {
-                self.palette.danger
-            } else if ratio > self.metrics.warning_threshold {
-                self.palette.warning
-            } else {
-                self.palette.success
-            };
+            let color = segment_color(
+                &self.palette,
+                index >= lit,
+                ratio,
+                (
+                    self.metrics.danger_threshold,
+                    self.metrics.warning_threshold,
+                ),
+            );
             list.fill_rect(
                 Rect {
                     h: self.metrics.segment_height,
@@ -130,6 +149,7 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
+    use crate::builtin;
 
     #[kithara::test]
     fn the_fader_keeps_its_width_and_yields_the_rest_to_the_ticks() {
@@ -156,5 +176,27 @@ mod tests {
         assert_eq!(bare.w, 18.0);
         assert_eq!(with_ticks.x, 23.0);
         assert_eq!(with_ticks.w, 18.0);
+    }
+
+    #[kithara::test]
+    fn segment_color_follows_lit_then_warning_then_danger() {
+        let palette = *builtin::skin().palette;
+
+        assert_eq!(
+            segment_color(&palette, true, 0.9, (0.8, 0.6)),
+            palette.bg_inset
+        );
+        assert_eq!(
+            segment_color(&palette, false, 0.5, (0.8, 0.6)),
+            palette.success
+        );
+        assert_eq!(
+            segment_color(&palette, false, 0.7, (0.8, 0.6)),
+            palette.warning
+        );
+        assert_eq!(
+            segment_color(&palette, false, 0.9, (0.8, 0.6)),
+            palette.danger
+        );
     }
 }

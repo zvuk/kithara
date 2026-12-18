@@ -1,0 +1,25 @@
+[package]
+name = "kithara-pcm-intake"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded stereo PCM intake: format boundaries, RT write control, and planar ring pushes."
+keywords = ["audio", "pcm", "realtime"]
+categories = ["multimedia::audio"]
+
+[dependencies]
+kithara-platform = { workspace = true }
+kithara-signal = { workspace = true }
+
+ringbuf = { workspace = true }
+
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
+kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspace-hack" }
+
+[dev-dependencies]
+kithara-test-utils = { features = ["test"], workspace = true }
+
+[lints]
+workspace = true

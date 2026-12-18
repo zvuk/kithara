@@ -7,12 +7,12 @@ use super::{
     blanket::{FramePatch, Frames, Roles, TextRolePatch},
     controls::{
         ButtonPatch, ButtonSkin, CellPatch, CellSkin, CheckboxPatch, CheckboxSkin, ChipPatch,
-        ChipSkin, CrossfaderPatch, CrossfaderSkin, FaderPatch, FaderSkin, KnobPatch, KnobSkin,
-        MenuPatch, MenuSkin, NavPatch, NavSkin, PortalMapPatch, PortalMapSkin, RangePatch,
-        RangeSkin, ReadoutPatch, ReadoutSkin, SegmentedPatch, SegmentedSkin, SelectPatch,
-        SelectSkin, StatusDotPatch, StatusDotSkin, SwatchPatch, SwatchSkin, TabLargePatch,
-        TabLargeSkin, TextPatch, TextSkin, TogglePatch, ToggleSkin, VisPatch, VisSkin,
-        VuStereoPatch, VuStereoSkin, VuVerticalPatch, VuVerticalSkin,
+        ChipSkin, CrossfaderPatch, CrossfaderSkin, DeckTagPatch, DeckTagSkin, FaderPatch,
+        FaderSkin, KnobPatch, KnobSkin, MenuPatch, MenuSkin, NavPatch, NavSkin, PortalMapPatch,
+        PortalMapSkin, RangePatch, RangeSkin, ReadoutPatch, ReadoutSkin, SegmentedPatch,
+        SegmentedSkin, SelectPatch, SelectSkin, StatusDotPatch, StatusDotSkin, SwatchPatch,
+        SwatchSkin, TabLargePatch, TabLargeSkin, TextPatch, TextSkin, TogglePatch, ToggleSkin,
+        VisPatch, VisSkin, VuStereoPatch, VuStereoSkin, VuVerticalPatch, VuVerticalSkin,
     },
     custom::{CustomDoc, CustomPatch},
     palette::{PaletteDoc, PalettePatch},
@@ -49,6 +49,7 @@ macro_rules! skin_sections {
             chrome: ChromeSkin => ChromePatch,
             crossfader: CrossfaderSkin => CrossfaderPatch,
             deck: DeckSkin => DeckPatch,
+            deck_tag: DeckTagSkin => DeckTagPatch,
             divider: DividerSkin => DividerPatch,
             drag: DragSkin => DragPatch,
             fader: FaderSkin => FaderPatch,
@@ -247,25 +248,9 @@ skin_sections!(define_skin_doc);
 /// # Errors
 /// Returns [`UiDocError`] when the envelope, body, or palette is invalid.
 pub fn parse_skin(text: &str, origin: &SourceUri) -> Result<SkinDoc, UiDocError> {
-    let envelope = envelope::probe(text, origin)?;
-    if envelope.kind != DocKind::Skin {
-        return Err(UiDocError::WrongDocKind {
-            origin: origin.clone(),
-            expected: DocKind::Skin.name(),
-            found: envelope.kind.name(),
-        });
-    }
-    let mut document: SkinDoc =
-        ron_io::options()
-            .from_str(text)
-            .map_err(|source| UiDocError::Syntax {
-                origin: origin.clone(),
-                source: Box::new(source),
-            })?;
+    let mut document: SkinDoc = envelope::parse_doc(text, origin, DocKind::Skin)?;
     document.validate_sections(origin)?;
-    document.pictures.rebase(origin)?;
-    rebase_sources(document.artworks.values_mut(), origin)?;
-    rebase_sources(document.fonts.values_mut().flatten(), origin)?;
+    rebase_doc_sources(&mut document, origin)?;
     Ok(document)
 }
 
@@ -284,21 +269,22 @@ pub fn parse_skin_over(
     text: &str,
     origin: &SourceUri,
 ) -> Result<SkinDoc, UiDocError> {
-    let envelope = envelope::probe(text, origin)?;
-    if envelope.kind != DocKind::Skin {
-        return Err(UiDocError::WrongDocKind {
-            origin: origin.clone(),
-            expected: DocKind::Skin.name(),
-            found: envelope.kind.name(),
-        });
-    }
-    let mut patch: SkinPatch =
-        ron_io::options()
-            .from_str(text)
-            .map_err(|source| UiDocError::Syntax {
-                origin: origin.clone(),
-                source: Box::new(source),
-            })?;
+    let mut patch: SkinPatch = envelope::parse_doc(text, origin, DocKind::Skin)?;
+    rebase_patch_sources(&mut patch, origin)?;
+    let mut document = base.clone();
+    document.apply(patch);
+    document.validate_sections(origin)?;
+    Ok(document)
+}
+
+fn rebase_doc_sources(document: &mut SkinDoc, origin: &SourceUri) -> Result<(), UiDocError> {
+    document.pictures.rebase(origin)?;
+    rebase_sources(document.artworks.values_mut(), origin)?;
+    rebase_sources(document.fonts.values_mut().flatten(), origin)?;
+    Ok(())
+}
+
+fn rebase_patch_sources(patch: &mut SkinPatch, origin: &SourceUri) -> Result<(), UiDocError> {
     if let Some(pictures) = patch.pictures.as_mut() {
         pictures.rebase(origin)?;
     }
@@ -308,10 +294,7 @@ pub fn parse_skin_over(
     if let Some(fonts) = patch.fonts.as_mut() {
         rebase_sources(fonts.values_mut().flatten(), origin)?;
     }
-    let mut document = base.clone();
-    document.apply(patch);
-    document.validate_sections(origin)?;
-    Ok(document)
+    Ok(())
 }
 
 impl SkinDoc {

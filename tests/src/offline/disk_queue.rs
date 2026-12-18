@@ -15,8 +15,27 @@ use kithara::{
 use super::{OfflineQueue, QueueTicker, RENDER_PACE, audio_clock_pace};
 use crate::{
     assets_ext::disk_asset_store,
-    bufpool_ext::{TestPools, pools},
+    bufpool_ext::{Pools, TestPools, pools},
 };
+
+/// Opens a paced offline queue over caller-owned pools and storage.
+pub async fn open_paced_queue(
+    pools: Pools,
+    store: AssetStore<TestPools>,
+) -> OfflineQueue<TestPools> {
+    let player = ResourcePrep::builder()
+        .worker(PlayWorker::new(
+            PlayWorkerConfig::builder(pools.clone()).build(),
+        ))
+        .build();
+    OfflineQueue::paced(
+        HostConfig::offline(pools).build(),
+        Queue::new(QueueConfig::builder().prep(player).store(store).build()),
+        RENDER_PACE,
+    )
+    .await
+    .unwrap_or_else(|error| panic!("create product offline queue: {error}"))
+}
 
 /// How the offline Host advances while the test waits on state.
 #[derive(Clone, Copy, Debug, Default)]

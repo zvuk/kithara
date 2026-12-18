@@ -50,7 +50,8 @@ pub use kithara_render::{
     bridge::{
         CrossfaderGain, CurveShape, CurveShapeError, DeckEqChange, DeckEvent, DeckFxChange,
         DeckMixSettings, DeckMixSettingsChange, DeckParameter, DeckPart, DeckProgram, DeckProtocol,
-        DeckRefusal, DeckSnapshot, EqSnapshot, FadeDir, FilterSnapshot, FxTarget, LayoutRevision,
+        DeckRefusal, DeckSnapshot, EqSnapshot, FadeDir, FilterSnapshot, FxRackSnapshot,
+        FxSlotChange, FxSlotParamSnapshot, FxSlotRefusal, FxSlotSnapshot, FxTarget, LayoutRevision,
         MixTapWriter, OutputMeterReport, ParameterCurveError, ParameterKnot, ParameterSnapshot,
         PlaybackFault, Returned, RouteKnob, RtMetricsSnapshot, Slot, SlotGainProgram,
         SlotOutputSnapshot, SlotSnapshot, TrackClock, Trim,
@@ -78,8 +79,8 @@ pub use player::{
 pub use resource::{
     ArtifactDocument, ArtifactFetch, ArtifactLoadError, ArtifactRequest, ArtifactState,
     BeatGridSource, Cover, MAX_ARTIFACT_BYTES, OpenedTrack, PlaybackResamplerBackend, Resource,
-    ResourceConfig, ResourceLane, ResourceLoad, ResourceMetadata, ResourcePrep, ResourcePrepPatch,
-    ResourceSrc, SourceProtocol, SourceType,
+    ResourceConfig, ResourceLane, ResourceLoad, ResourceMetadata, ResourceOpenError, ResourcePrep,
+    ResourcePrepPatch, ResourceSrc, SourceProtocol, SourceType,
 };
 pub use session::{OutputSnapshot, PlayerId, SessionError, SessionOutputView, SessionSampleRate};
 mod consts;

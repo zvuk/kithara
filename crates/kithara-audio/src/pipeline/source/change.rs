@@ -48,17 +48,17 @@ impl SourceCommand {
 
 type Replacement = DecodeResult<(DecoderGeneration, Option<DecoderSeekOutcome>, RecreateCause)>;
 
+/// The completion receiver and cancellation control of one replacement build.
+struct InFlight {
+    completion: mpsc::Receiver<Replacement>,
+    control: ReaderControl,
+}
+
 enum ChangeWork {
     Releasing,
     ReleasingReplacement,
-    Building {
-        completion: mpsc::Receiver<Replacement>,
-        control: ReaderControl,
-    },
-    Retiring {
-        completion: mpsc::Receiver<Replacement>,
-        control: ReaderControl,
-    },
+    Building(InFlight),
+    Retiring(InFlight),
     ReleasingSuperseded(Box<DecoderGeneration>),
 }
 
@@ -70,11 +70,11 @@ pub(super) struct SourceChange {
 impl<T: StreamType> StreamAudioSource<T> {
     pub(super) fn cancel_source_change(&self) {
         if let OwnerPhase::Changing(SourceChange {
-            work: ChangeWork::Building { control, .. } | ChangeWork::Retiring { control, .. },
+            work: ChangeWork::Building(in_flight) | ChangeWork::Retiring(in_flight),
             ..
         }) = &self.phase
         {
-            control.cancel();
+            in_flight.control.cancel();
         }
     }
 
@@ -132,12 +132,12 @@ impl<T: StreamType> StreamAudioSource<T> {
             .command
             .target()
             .filter(|_| change.command.applies_seek());
-        let result = (|| {
+        let result = (|| loop {
             if self.shared_stream.phase() == SourcePhase::Cancelled {
-                if let ChangeWork::Building { control, .. } | ChangeWork::Retiring { control, .. } =
+                if let ChangeWork::Building(in_flight) | ChangeWork::Retiring(in_flight) =
                     &change.work
                 {
-                    control.cancel();
+                    in_flight.control.cancel();
                 }
                 return Err(DecodeError::Interrupted);
             }
@@ -160,17 +160,14 @@ impl<T: StreamType> StreamAudioSource<T> {
                         InputState::Idle | InputState::Retired => {}
                     }
                     let (completion, control) = self.start_source_replacement(&change.command);
-                    change.work = ChangeWork::Building {
+                    change.work = ChangeWork::Building(InFlight {
                         completion,
                         control,
-                    };
+                    });
                     self.phase = OwnerPhase::Changing(change);
-                    Ok(None)
+                    return Ok(None);
                 }
-                ChangeWork::Retiring {
-                    completion,
-                    control,
-                } => match completion.try_recv() {
+                ChangeWork::Retiring(in_flight) => match in_flight.completion.try_recv() {
                     Ok(result) => {
                         change.work = match result {
                             Ok((generation, ..)) => {
@@ -178,47 +175,36 @@ impl<T: StreamType> StreamAudioSource<T> {
                             }
                             Err(_) => ChangeWork::ReleasingReplacement,
                         };
-                        self.phase = OwnerPhase::Changing(change);
-                        self.drive_source_change()
                     }
                     Err(TryRecvError::Empty) => {
-                        change.work = ChangeWork::Retiring {
-                            completion,
-                            control,
-                        };
+                        change.work = ChangeWork::Retiring(in_flight);
                         self.phase = OwnerPhase::Changing(change);
-                        Ok(None)
+                        return Ok(None);
                     }
-                    Err(_) => Err(DecodeError::InvalidData {
-                        detail: "retiring source construction channel closed",
-                    }),
+                    Err(_) => {
+                        return Err(DecodeError::InvalidData {
+                            detail: "retiring source construction channel closed",
+                        });
+                    }
                 },
                 ChangeWork::ReleasingSuperseded(mut generation) => {
                     match generation.decoder_mut().release_input() {
                         InputState::Busy | InputState::Retiring => {
                             change.work = ChangeWork::ReleasingSuperseded(generation);
                             self.phase = OwnerPhase::Changing(change);
-                            Ok(None)
+                            return Ok(None);
                         }
                         InputState::Idle | InputState::Retired => {
                             drop(generation);
                             change.work = ChangeWork::ReleasingReplacement;
-                            self.phase = OwnerPhase::Changing(change);
-                            self.drive_source_change()
                         }
                     }
                 }
-                ChangeWork::Building {
-                    completion,
-                    control,
-                } => {
-                    let result = match completion.try_recv() {
+                ChangeWork::Building(in_flight) => {
+                    let result = match in_flight.completion.try_recv() {
                         Ok(result) => result,
                         Err(TryRecvError::Empty) => {
-                            change.work = ChangeWork::Building {
-                                completion,
-                                control,
-                            };
+                            change.work = ChangeWork::Building(in_flight);
                             self.phase = OwnerPhase::Changing(change);
                             return Ok(None);
                         }
@@ -229,7 +215,7 @@ impl<T: StreamType> StreamAudioSource<T> {
                         }
                     };
                     let (generation, outcome, cause) = result?;
-                    if control.is_cancelled() {
+                    if in_flight.control.is_cancelled() {
                         drop(generation);
                         return Err(DecodeError::Interrupted);
                     }
@@ -241,15 +227,14 @@ impl<T: StreamType> StreamAudioSource<T> {
                         let outcome = outcome.ok_or(DecodeError::InvalidData {
                             detail: "source seek replacement has no settlement",
                         })?;
-                        self.accept_seek_outcome(target, outcome).map(Some)
-                    } else {
-                        self.phase = if self.decode.active().is_finished() {
-                            OwnerPhase::AtEof
-                        } else {
-                            OwnerPhase::Decoding
-                        };
-                        Ok(None)
+                        return self.accept_seek_outcome(target, outcome).map(Some);
                     }
+                    self.phase = if self.decode.active().is_finished() {
+                        OwnerPhase::AtEof
+                    } else {
+                        OwnerPhase::Decoding
+                    };
+                    return Ok(None);
                 }
             }
         })();
@@ -271,19 +256,9 @@ impl<T: StreamType> StreamAudioSource<T> {
     ) -> DecodeResult<Option<SeekOutcome>> {
         let work = match std::mem::replace(&mut self.phase, OwnerPhase::Decoding) {
             OwnerPhase::Changing(SourceChange { work, .. }) => match work {
-                ChangeWork::Building {
-                    completion,
-                    control,
-                }
-                | ChangeWork::Retiring {
-                    completion,
-                    control,
-                } => {
-                    control.cancel();
-                    ChangeWork::Retiring {
-                        completion,
-                        control,
-                    }
+                ChangeWork::Building(in_flight) | ChangeWork::Retiring(in_flight) => {
+                    in_flight.control.cancel();
+                    ChangeWork::Retiring(in_flight)
                 }
                 work @ (ChangeWork::Releasing
                 | ChangeWork::ReleasingReplacement
@@ -449,5 +424,302 @@ mod platform {
 
     pub(super) fn spawn_rebuild(runtime: &Handle, job: impl FnOnce() + Send + 'static) {
         drop(spawn_blocking_on(runtime, job));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use kithara_decode::{DecodeError, GaplessMode, InputState};
+    use kithara_platform::sync::{Arc, Mutex, mpsc};
+    use kithara_signal::{AudioSpec, ChannelLayout};
+    use kithara_stream::ReaderControl;
+    use kithara_test_utils::kithara;
+
+    use super::{ChangeWork, InFlight, Replacement, SourceChange, SourceCommand};
+    use crate::pipeline::{
+        decode::DecoderGeneration,
+        rebuild::RecreateCause,
+        source::{
+            core::OwnerPhase,
+            tests::rebuild::{
+                RebuildFixture, TestDecoder, media_info, recreate_state, test_source,
+            },
+        },
+    };
+
+    /// One real completion channel plus its cancellation control, as a build
+    /// worker would hand back. The sender stays alive so `try_recv` observes
+    /// `Empty`; dropping the sender observes a disconnect.
+    fn channel() -> (
+        mpsc::Sender<Replacement>,
+        mpsc::Receiver<Replacement>,
+        ReaderControl,
+    ) {
+        let (completed, completion) = mpsc::channel();
+        let control = ReaderControl::new(None);
+        (completed, completion, control)
+    }
+
+    fn building(completion: mpsc::Receiver<Replacement>, control: ReaderControl) -> ChangeWork {
+        ChangeWork::Building(InFlight {
+            completion,
+            control,
+        })
+    }
+
+    fn retiring(completion: mpsc::Receiver<Replacement>, control: ReaderControl) -> ChangeWork {
+        ChangeWork::Retiring(InFlight {
+            completion,
+            control,
+        })
+    }
+
+    fn recreate() -> SourceCommand {
+        SourceCommand::Recreate {
+            recreate: recreate_state(1),
+            landing: None,
+            apply_seek: false,
+        }
+    }
+
+    fn generation(id: u64, drops: Arc<Mutex<Vec<u64>>>) -> DecoderGeneration {
+        DecoderGeneration::new(
+            Box::new(TestDecoder::new(id, drops)),
+            Some(media_info(1)),
+            0,
+            None,
+            None,
+            GaplessMode::Disabled,
+        )
+    }
+
+    /// Swap the active decoder for one whose input is busy, so a following
+    /// `ReleasingReplacement` step parks instead of spawning a real worker.
+    async fn busy_source() -> RebuildFixture {
+        let mut fixture = test_source(1).await;
+        let input_state = Arc::new(Mutex::new(InputState::Busy));
+        let mut decoder = TestDecoder::new(2, fixture.drops.clone());
+        decoder.input_state = input_state;
+        drop(fixture.source.decode.replace_active(DecoderGeneration::new(
+            Box::new(decoder),
+            Some(media_info(1)),
+            0,
+            None,
+            None,
+            GaplessMode::Disabled,
+        )));
+        fixture
+    }
+
+    #[kithara::test(tokio)]
+    async fn building_polls_empty_channel_without_advancing() {
+        let mut fixture = test_source(1).await;
+        let (_completed, completion, control) = channel();
+        fixture.source.phase = OwnerPhase::Changing(SourceChange {
+            command: recreate(),
+            work: building(completion, control),
+        });
+
+        let result = fixture.source.drive_source_change();
+
+        assert!(matches!(result, Ok(None)));
+        assert!(matches!(
+            fixture.source.phase,
+            OwnerPhase::Changing(SourceChange {
+                work: ChangeWork::Building(_),
+                ..
+            })
+        ));
+    }
+
+    #[kithara::test(tokio)]
+    async fn retiring_polls_empty_channel_without_advancing() {
+        let mut fixture = test_source(1).await;
+        let (_completed, completion, control) = channel();
+        fixture.source.phase = OwnerPhase::Changing(SourceChange {
+            command: recreate(),
+            work: retiring(completion, control),
+        });
+
+        let result = fixture.source.drive_source_change();
+
+        assert!(matches!(result, Ok(None)));
+        assert!(matches!(
+            fixture.source.phase,
+            OwnerPhase::Changing(SourceChange {
+                work: ChangeWork::Retiring(_),
+                ..
+            })
+        ));
+    }
+
+    #[kithara::test(tokio)]
+    async fn building_reports_construction_channel_closed() {
+        let mut fixture = test_source(1).await;
+        let (completed, completion, control) = channel();
+        drop(completed);
+        fixture.source.phase = OwnerPhase::Changing(SourceChange {
+            command: recreate(),
+            work: building(completion, control),
+        });
+
+        let result = fixture.source.drive_source_change();
+
+        assert!(matches!(
+            result,
+            Err(DecodeError::InvalidData {
+                detail: "source construction channel closed"
+            })
+        ));
+    }
+
+    #[kithara::test(tokio)]
+    async fn retiring_reports_retiring_channel_closed() {
+        let mut fixture = test_source(1).await;
+        let (completed, completion, control) = channel();
+        drop(completed);
+        fixture.source.phase = OwnerPhase::Changing(SourceChange {
+            command: recreate(),
+            work: retiring(completion, control),
+        });
+
+        let result = fixture.source.drive_source_change();
+
+        assert!(matches!(
+            result,
+            Err(DecodeError::InvalidData {
+                detail: "retiring source construction channel closed"
+            })
+        ));
+    }
+
+    #[kithara::test(tokio)]
+    async fn retiring_ignores_worker_error_and_retries_release() {
+        let mut fixture = busy_source().await;
+        let (completed, completion, control) = channel();
+        completed.send(Err(DecodeError::Interrupted)).unwrap();
+        fixture.source.phase = OwnerPhase::Changing(SourceChange {
+            command: recreate(),
+            work: retiring(completion, control),
+        });
+
+        let result = fixture.source.drive_source_change();
+
+        assert!(matches!(result, Ok(None)));
+        assert!(matches!(
+            fixture.source.phase,
+            OwnerPhase::Changing(SourceChange {
+                work: ChangeWork::ReleasingReplacement,
+                ..
+            })
+        ));
+    }
+
+    #[kithara::test(tokio)]
+    async fn supersession_cancels_same_control_and_keeps_receiver() {
+        let mut fixture = busy_source().await;
+        let (completed, completion, control) = channel();
+        fixture.source.phase = OwnerPhase::Changing(SourceChange {
+            command: recreate(),
+            work: building(completion, control.clone()),
+        });
+
+        let first = fixture.source.request_source_change(recreate());
+        assert!(matches!(first, Ok(None)));
+        assert!(control.is_cancelled());
+
+        let second = fixture.source.request_source_change(recreate());
+        assert!(matches!(second, Ok(None)));
+        assert!(control.is_cancelled());
+
+        completed.send(Err(DecodeError::Interrupted)).unwrap();
+        let result = fixture.source.drive_source_change();
+
+        assert!(matches!(result, Ok(None)));
+        assert!(matches!(
+            fixture.source.phase,
+            OwnerPhase::Changing(SourceChange {
+                work: ChangeWork::ReleasingReplacement,
+                ..
+            })
+        ));
+    }
+
+    #[kithara::test(tokio)]
+    async fn stale_superseded_generation_is_dropped_before_next_build() {
+        let mut fixture = busy_source().await;
+        let (completed, completion, control) = channel();
+        let stale = generation(42, fixture.drops.clone());
+        completed
+            .send(Ok((stale, None, RecreateCause::VariantSwitch)))
+            .unwrap();
+        fixture.source.phase = OwnerPhase::Changing(SourceChange {
+            command: recreate(),
+            work: retiring(completion, control),
+        });
+
+        let result = fixture.source.drive_source_change();
+
+        assert!(matches!(result, Ok(None)));
+        assert!(fixture.drops.lock().contains(&42));
+        assert!(matches!(
+            fixture.source.phase,
+            OwnerPhase::Changing(SourceChange {
+                work: ChangeWork::ReleasingReplacement,
+                ..
+            })
+        ));
+    }
+
+    #[kithara::test(tokio)]
+    async fn cancelled_building_drops_result_without_publishing() {
+        let mut fixture = test_source(1).await;
+        let (completed, completion, control) = channel();
+        let built = generation(42, fixture.drops.clone());
+        completed
+            .send(Ok((built, None, RecreateCause::VariantSwitch)))
+            .unwrap();
+        control.cancel();
+        fixture.source.phase = OwnerPhase::Changing(SourceChange {
+            command: recreate(),
+            work: building(completion, control),
+        });
+
+        let result = fixture.source.drive_source_change();
+
+        assert!(matches!(result, Err(DecodeError::Interrupted)));
+        assert!(fixture.drops.lock().contains(&42));
+        assert!(!fixture.drops.lock().contains(&1));
+    }
+
+    #[kithara::test(tokio)]
+    async fn profile_failure_leaves_active_decoder_in_place() {
+        let mut fixture = test_source(1).await;
+        let (completed, completion, control) = channel();
+        let mut built = TestDecoder::new(42, fixture.drops.clone());
+        built.output_spec = AudioSpec::new(ChannelLayout::unspecified(u16::MAX), NonZeroU32::MAX);
+        let built = DecoderGeneration::new(
+            Box::new(built),
+            Some(media_info(1)),
+            0,
+            None,
+            None,
+            GaplessMode::Disabled,
+        );
+        completed
+            .send(Ok((built, None, RecreateCause::VariantSwitch)))
+            .unwrap();
+        fixture.source.phase = OwnerPhase::Changing(SourceChange {
+            command: recreate(),
+            work: building(completion, control),
+        });
+
+        let result = fixture.source.drive_source_change();
+
+        assert!(result.is_err());
+        assert!(fixture.drops.lock().contains(&42));
+        assert!(!fixture.drops.lock().contains(&1));
     }
 }

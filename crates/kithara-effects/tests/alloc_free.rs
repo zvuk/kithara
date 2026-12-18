@@ -5,11 +5,14 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use kithara_effects::{
-    GainDb, LimiterConfig, LookaheadMs, PeakLimiter,
+    Ceiling, DeckEffect, FxParamChange, GainDb, LimiterConfig, LimiterControls, LookaheadMs,
+    PeakLimiter,
     chorus::{BaseDelay, Chorus, ChorusConfig, Depth, Rate, StereoPhase},
     eq::{EqConfig, EqLayout, StereoEq, generate_log_spaced_bands},
+    glue_compressor::{GlueCompressor, GlueCompressorConfig, GlueCompressorParam},
     phaser::{self, Phaser, PhaserConfig},
     reverb::{Decay, Reverb, ReverbConfig, Width},
+    saturator::{Drive, Saturator, SaturatorConfig},
     sub_mono::{Frequency, SubMono, SubMonoConfig},
 };
 use kithara_test_utils::{bufpool::pools, kithara};
@@ -43,21 +46,19 @@ fn reverb_process_reset_and_tail_retirement_never_allocate() {
             (2, f64::from(Width::MIN)),
             (0, f64::from(Decay::MIN)),
         ] {
-            reverb
-                .set(kithara_effects::FxParamChange { index, value })
-                .unwrap();
+            reverb.set(FxParamChange { index, value }).unwrap();
         }
         reverb
             .process([&[1.0], &[-0.5]], [&mut left[..1], &mut right[..1]])
             .unwrap();
         reverb
-            .set(kithara_effects::FxParamChange {
+            .set(FxParamChange {
                 index: 0,
                 value: f64::from(Decay::MAX),
             })
             .unwrap();
         reverb
-            .set(kithara_effects::FxParamChange {
+            .set(FxParamChange {
                 index: 0,
                 value: f64::from(Decay::MIN),
             })
@@ -108,10 +109,20 @@ fn chorus_process_set_retune_and_tail_retirement_never_allocate() {
             (0, f64::from(BaseDelay::MIN)),
             (2, f64::from(Depth::MIN)),
         ] {
-            chorus
-                .set(kithara_effects::FxParamChange { index, value })
-                .unwrap();
+            chorus.set(FxParamChange { index, value }).unwrap();
         }
+        chorus
+            .process(
+                [&active_in, &active_in],
+                [&mut left[..513], &mut right[..513]],
+            )
+            .unwrap();
+        chorus
+            .set(FxParamChange {
+                index: 0,
+                value: f64::from(BaseDelay::MAX),
+            })
+            .unwrap();
         chorus
             .process(
                 [&active_in, &active_in],
@@ -161,9 +172,7 @@ fn phaser_process_set_retune_and_tail_retirement_never_allocate() {
             (2, f64::from(phaser::Center::MAX)),
             (3, f64::from(phaser::PhaserFeedback::MIN)),
         ] {
-            phaser
-                .set(kithara_effects::FxParamChange { index, value })
-                .unwrap();
+            phaser.set(FxParamChange { index, value }).unwrap();
         }
         phaser
             .process(
@@ -212,7 +221,7 @@ fn sub_mono_process_set_retune_reset_and_tail_retirement_never_allocate() {
         }
         for value in [Frequency::MIN, Frequency::DEFAULT, Frequency::MAX] {
             sub_mono
-                .set(kithara_effects::FxParamChange {
+                .set(FxParamChange {
                     index: 0,
                     value: f64::from(value),
                 })
@@ -225,7 +234,7 @@ fn sub_mono_process_set_retune_reset_and_tail_retirement_never_allocate() {
             )
             .unwrap();
         sub_mono
-            .set(kithara_effects::FxParamChange {
+            .set(FxParamChange {
                 index: 0,
                 value: f64::from(Frequency::MIN),
             })
@@ -254,6 +263,62 @@ fn sub_mono_process_set_retune_reset_and_tail_retirement_never_allocate() {
 }
 
 #[kithara::test(native)]
+fn saturator_process_set_retune_reset_silence_and_tail_retirement_never_allocate() {
+    let mut saturator = Saturator::new(
+        NonZeroU32::new(44_100).unwrap(),
+        NonZeroU32::new(96_000).unwrap(),
+        SaturatorConfig::default(),
+    )
+    .unwrap();
+    let active_left = [0.9_f32; 513];
+    let active_right = [-0.7_f32; 513];
+    let silence = [0.0_f32; 4096];
+    let mut left = [0.0_f32; 4096];
+    let mut right = left;
+    assert_no_alloc(|| {
+        for rate in [48_000, 96_000, 1, 44_100] {
+            saturator.retune(NonZeroU32::new(rate).unwrap()).unwrap();
+        }
+        for value in [Drive::MIN, Drive::DEFAULT, Drive::MAX] {
+            saturator
+                .set(FxParamChange {
+                    index: 0,
+                    value: f64::from(value),
+                })
+                .unwrap();
+        }
+        saturator
+            .process(
+                [&active_left, &active_right],
+                [&mut left[..513], &mut right[..513]],
+            )
+            .unwrap();
+        saturator.retune(NonZeroU32::new(48_000).unwrap()).unwrap();
+        assert!(!saturator.tail_exhausted());
+        while !saturator.tail_exhausted() {
+            saturator
+                .process([&silence, &silence], [&mut left, &mut right])
+                .unwrap();
+        }
+        saturator.reset();
+        for frames in [0, 1, 17, 513, 4096] {
+            saturator
+                .process(
+                    [&silence[..frames], &silence[..frames]],
+                    [&mut left[..frames], &mut right[..frames]],
+                )
+                .unwrap();
+        }
+        assert!(saturator.tail_exhausted());
+    });
+    assert!(
+        left.iter()
+            .chain(&right)
+            .all(|sample| sample.to_bits() == 0)
+    );
+}
+
+#[kithara::test(native)]
 fn limiter_process_retune_and_reset_never_allocate() {
     let mut limiter = PeakLimiter::new(
         NonZeroU32::new(48_000).unwrap(),
@@ -272,7 +337,7 @@ fn limiter_process_retune_and_reset_never_allocate() {
             for amplitude in [0.1, 2.0, 0.98, 0.001, 0.0] {
                 left.fill(amplitude);
                 right.fill(-amplitude);
-                limiter.process_planar(&mut [&mut left[..frames], &mut right[..frames + 7]]);
+                limiter.process_planar(&mut [&mut left[..frames], &mut right[..frames + 7]], []);
             }
             if frames == 0 {
                 limiter.reset();
@@ -282,6 +347,43 @@ fn limiter_process_retune_and_reset_never_allocate() {
         for rate in [96_000, 44_100, 48_000] {
             limiter.retune(NonZeroU32::new(rate).unwrap()).unwrap();
         }
+    });
+}
+
+#[kithara::test(native)]
+fn limiter_control_changes_and_reports_never_allocate() {
+    let mut limiter = PeakLimiter::new(
+        NonZeroU32::new(48_000).unwrap(),
+        NonZeroU32::new(96_000).unwrap(),
+        NonZeroUsize::new(2).unwrap(),
+        LimiterConfig::builder()
+            .lookahead_ms(LookaheadMs::try_from(5.0).unwrap())
+            .build(),
+        &pools(),
+    )
+    .unwrap();
+    let mut left = [0.0; 600];
+    let mut right = [0.0; 600];
+    assert_no_alloc(|| {
+        for (step, ceiling) in [Ceiling::MIN, Ceiling::MAX, Ceiling::DEFAULT, Ceiling::MIN]
+            .into_iter()
+            .enumerate()
+        {
+            for frames in [600, 1, 0, 7, 255, 256, 257] {
+                left.fill(2.0);
+                right.fill(-2.0);
+                let controls = [0, frames / 3, frames / 2].map(|from| LimiterControls {
+                    from,
+                    ceiling,
+                    enabled: (step + from) % 2 == 1,
+                });
+                limiter.process_planar(&mut [&mut left[..frames], &mut right[..frames]], controls);
+                let _ = limiter.take_lowest_gain();
+            }
+        }
+        limiter.reset();
+        limiter.retune(NonZeroU32::new(96_000).unwrap()).unwrap();
+        let _ = limiter.take_lowest_gain();
     });
 }
 
@@ -366,4 +468,45 @@ fn eq_stereo_process_retune_gain_moves_and_layout_swap_never_allocate() {
     drop(retired);
     assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
     assert_eq!(&right[512..], &[SENTINEL; 3]);
+}
+
+#[kithara::test(native)]
+fn glue_compressor_process_controls_reset_tail_and_retune_never_allocate() {
+    let mut effect = GlueCompressor::new(
+        NonZeroU32::new(48_000).unwrap(),
+        NonZeroU32::new(96_000).unwrap(),
+        GlueCompressorConfig::default(),
+    )
+    .unwrap();
+    let input = [0.75; 4096];
+    let silence = [0.0; 4096];
+    let mut left = [0.0; 4096];
+    let mut right = [0.0; 4096];
+    assert_no_alloc(|| {
+        for hz in [44_100, 48_000, 96_000, 1] {
+            DeckEffect::update_sample_rate(&mut effect, NonZeroU32::new(hz).unwrap());
+            for amount in [0.0, 1.0, 0.3] {
+                DeckEffect::set(
+                    &mut effect,
+                    FxParamChange {
+                        index: GlueCompressorParam::Amount as usize,
+                        value: amount,
+                    },
+                );
+                for frames in [0, 1, 37, 513, 4096] {
+                    DeckEffect::process(
+                        &mut effect,
+                        [&input[..frames], &input[..frames]],
+                        [&mut left[..frames], &mut right[..frames]],
+                    );
+                    if amount == 1.0 && frames == 4096 {
+                        assert!(!effect.tail_exhausted());
+                    }
+                }
+                DeckEffect::process(&mut effect, [&silence, &silence], [&mut left, &mut right]);
+                effect.reset();
+                assert!(effect.tail_exhausted());
+            }
+        }
+    });
 }

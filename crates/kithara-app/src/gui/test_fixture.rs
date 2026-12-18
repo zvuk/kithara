@@ -363,8 +363,18 @@ pub(super) mod retained {
         size: (u32, u32),
         check: impl FnOnce(&mut Ui<'_, Studio>),
     ) {
+        studio_with_snapshot(plugins, size, EngineSnapshot::unpublished(), check);
+    }
+
+    /// Runs the retained studio over an explicitly published engine snapshot.
+    pub(in crate::gui) fn studio_with_snapshot(
+        plugins: Vec<Registration>,
+        size: (u32, u32),
+        snapshot: EngineSnapshot,
+        check: impl FnOnce(&mut Ui<'_, Studio>),
+    ) {
         let (runtime, config) = super::runtime_and_config();
-        let snapshots = Arc::new(ArcSwap::from_pointee(EngineSnapshot::unpublished()));
+        let snapshots = Arc::new(ArcSwap::from_pointee(snapshot));
         let (commands, _receiver) = mpsc::unbounded_channel();
         let boot = boot(runtime.handle(), &config, snapshots, commands, plugins);
         let package = Rc::clone(&boot.ui.package);

@@ -298,13 +298,57 @@ pub(super) fn prepared_track() -> (Track, Inbox<LaneProtocol>) {
     (track, inbox)
 }
 
+/// A prepared track that already sounds from `position` on its current segment.
+pub(super) fn playing_prepared(position: Duration) -> (Track, Inbox<LaneProtocol>) {
+    let (mut track, inbox) = prepared_track();
+    arm_playing(&mut track, position);
+    (track, inbox)
+}
+
+/// Marks `track` as playing from session frame 0 at `position`.
+pub(super) fn arm_playing(track: &mut Track, position: Duration) {
+    track.status = TrackStatus::Playing { since: frame(0) };
+    track.mark = Some(playing_mark(track.segment.id, position));
+}
+
+/// A session-zero mark on `segment` at `position`.
+pub(super) fn playing_mark(segment: SegmentId, position: Duration) -> SlotMark {
+    SlotMark {
+        position,
+        session: frame(0),
+        lane: LaneFrame { segment, frame: 0 },
+    }
+}
+
+/// A lane receipt with zero engine latency.
+pub(super) fn lane_applied(
+    source_basis: Option<AudioChunkInfo>,
+    ready: Option<SegmentId>,
+) -> kithara_render::LaneApplied {
+    kithara_render::LaneApplied {
+        source_basis,
+        ready,
+        engine_latency: FrameCount::new(0),
+    }
+}
+
 pub(super) fn in_pass<R>(
     rig: &mut Rig,
     now: SessionFrame,
     run: impl FnOnce(&mut Outbox<'_>) -> R,
 ) -> R {
-    let output = mock::output(None).get();
     let deck = crate::DeckSnapshot::default();
+    in_deck_pass(rig, now, &deck, run)
+}
+
+/// Runs `run` in a deck pass that observes `deck`.
+pub(super) fn in_deck_pass<R>(
+    rig: &mut Rig,
+    now: SessionFrame,
+    deck: &crate::DeckSnapshot,
+    run: impl FnOnce(&mut Outbox<'_>) -> R,
+) -> R {
+    let output = mock::output(None).get();
     let pass = crate::DeckPass {
         mix: DeckMixSettings::default(),
         suspended: false,
@@ -312,7 +356,7 @@ pub(super) fn in_pass<R>(
         delivery: FrameCount::new(0),
         deck_delivery: FrameCount::new(0),
         output: &output,
-        deck: &deck,
+        deck,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = rig
@@ -1331,11 +1375,7 @@ async fn player_phase_kind_exhaustive() {
             },
             1,
         ) {
-            due.apply(kithara_render::LaneApplied {
-                source_basis: None,
-                engine_latency: FrameCount::new(0),
-                ready: Some(track.segment.id),
-            });
+            due.apply(lane_applied(None, Some(track.segment.id)));
         }
         let mut receipts = rig.block(frame(0), 0.0);
         settle(&mut track, &mut rig, &mut receipts);
@@ -1605,11 +1645,7 @@ async fn play_after_an_ended_seek_preserves_its_segment_and_receipt(#[case] offs
     assert!(matches!(due.commands(),
         [LaneCommand::Segment { id, from, .. }] if *id == segment && *from == to
     ));
-    due.apply(kithara_render::LaneApplied {
-        source_basis: None,
-        engine_latency: FrameCount::new(0),
-        ready: Some(segment),
-    });
+    due.apply(lane_applied(None, Some(segment)));
     assert!(inbox.next_due(lane_at, 1).is_none());
     in_pass(&mut rig, frame(1_024), |out| track.tick(frame(1_024), out));
     assert_eq!(
@@ -2017,11 +2053,7 @@ pub(super) fn lane_commands(inbox: &mut Inbox<LaneProtocol>) -> Vec<LaneCommand>
         1,
     ) {
         commands.extend(due.commands().iter().cloned());
-        due.apply(kithara_render::LaneApplied {
-            source_basis: None,
-            engine_latency: FrameCount::new(0),
-            ready: None,
-        });
+        due.apply(lane_applied(None, None));
     }
     commands
 }
@@ -2345,11 +2377,7 @@ fn the_public_pitch_observation_waits_for_the_lanes_applied_receipt() {
     inbox
         .next_due(LaneFrame { segment, frame: 0 }, 1)
         .expect("pitch command")
-        .apply(kithara_render::LaneApplied {
-            source_basis: None,
-            engine_latency: FrameCount::new(0),
-            ready: None,
-        });
+        .apply(lane_applied(None, None));
     rig.with_outbox(|out| track.tick(frame(0), out))
         .expect("receipt intake");
     assert!(track.snapshot().controls.pitch().keylock());
@@ -3399,11 +3427,7 @@ async fn superseding_a_scheduled_batch_leaves_the_slot_sounding_as_it_was(
             restored |= due.commands().iter().any(
                 |command| matches!(command, LaneCommand::Segment { id, .. } if *id == original),
             );
-            due.apply(kithara_render::LaneApplied {
-                source_basis: None,
-                engine_latency: FrameCount::new(0),
-                ready: Some(original),
-            });
+            due.apply(lane_applied(None, Some(original)));
         }
         assert!(restored, "supersession restores the lane's segment too");
         rig.with_outbox(|out| old.tick(frame(64), out))
@@ -3931,11 +3955,7 @@ async fn a_loaded_track_sends_each_change_to_its_lane() {
         (track.snapshot().speed - 2.0).abs() < f32::EPSILON,
         "the segment the lane starts from states its speed"
     );
-    due.apply(kithara_render::LaneApplied {
-        source_basis: None,
-        engine_latency: FrameCount::new(0),
-        ready: Some(segment),
-    });
+    due.apply(lane_applied(None, Some(segment)));
     rig.with_outbox(|out| track.tick(frame(0), out))
         .expect("live deck scope");
     assert!((track.snapshot().speed - 2.0).abs() < f32::EPSILON);
@@ -3991,11 +4011,7 @@ async fn a_loaded_track_sends_each_change_to_its_lane() {
         assert!(!track.segment.ready);
         assert_eq!(track.prepared_speed(), Some(&curve));
         assert_eq!(track.snapshot().speed, 1.0);
-        due.apply(kithara_render::LaneApplied {
-            source_basis: None,
-            engine_latency: FrameCount::new(0),
-            ready: Some(segment),
-        });
+        due.apply(lane_applied(None, Some(segment)));
     }
 }
 
@@ -4113,11 +4129,7 @@ async fn an_unchanged_speed_target_still_cancels_a_ramp() {
             assert_eq!(track.entry(crate::Bound::AtOrAfter(frame(128))), None);
         }
         assert_eq!(track.snapshot().speed, 1.0);
-        due.apply(kithara_render::LaneApplied {
-            source_basis: None,
-            engine_latency: FrameCount::new(0),
-            ready: (!sounding).then_some(segment),
-        });
+        due.apply(lane_applied(None, (!sounding).then_some(segment)));
         rig.with_outbox(|out| track.tick(frame(0), out))
             .expect("ramp applies");
         assert_eq!(
@@ -4158,11 +4170,7 @@ async fn an_unchanged_speed_target_still_cancels_a_ramp() {
             );
             assert!(!track.segment.ready);
         }
-        due.apply(kithara_render::LaneApplied {
-            source_basis: None,
-            engine_latency: FrameCount::new(0),
-            ready: (!sounding).then_some(replacement),
-        });
+        due.apply(lane_applied(None, (!sounding).then_some(replacement)));
         rig.with_outbox(|out| track.tick(frame(0), out))
             .expect("cancellation applies");
         assert_eq!(track.snapshot().speed, 1.5);
@@ -4342,11 +4350,7 @@ async fn an_unconsumed_pending_speed_load_keeps_its_exact_content_entry() {
         [LaneCommand::SetSpeed(_), LaneCommand::Segment { id, from, speed }]
         if *id == segment && *from == raw && *speed == curve));
     source.segment = segment;
-    due.apply(kithara_render::LaneApplied {
-        source_basis: Some(source),
-        engine_latency: FrameCount::new(0),
-        ready: Some(segment),
-    });
+    due.apply(lane_applied(Some(source), Some(segment)));
     rig.with_outbox(|out| track.tick(frame(0), out))
         .expect("initial readiness receipt");
     assert_eq!(
@@ -4467,11 +4471,7 @@ async fn an_unconsumed_pending_speed_load_keeps_its_exact_content_entry() {
             }
             commands => panic!("unexpected segment commands: {commands:?}"),
         }
-        due.apply(kithara_render::LaneApplied {
-            source_basis: None,
-            engine_latency: FrameCount::new(0),
-            ready: Some(segment),
-        });
+        due.apply(lane_applied(None, Some(segment)));
         rig.with_outbox(|out| track.tick(frame(0), out))
             .expect("native readiness");
         assert_eq!(track.snapshot().position, expected);
@@ -4558,11 +4558,7 @@ async fn a_change_before_the_load_applies_at_once_and_starts_the_lane_there() {
         matches!(due.commands(), [LaneCommand::SetSpeed(SpeedCurve::Constant(1.25)), LaneCommand::Segment { id, from, speed }]
         if *id == segment && *from == native && *speed == curve)
     );
-    due.apply(kithara_render::LaneApplied {
-        source_basis: None,
-        engine_latency: FrameCount::new(0),
-        ready: Some(segment),
-    });
+    due.apply(lane_applied(None, Some(segment)));
     rig.with_outbox(|out| track.tick(frame(0), out))
         .expect("native speed receipt");
     assert_eq!(track.snapshot().speed, 1.25, "the ramp has only begun");
@@ -4616,11 +4612,7 @@ async fn a_change_before_the_load_applies_at_once_and_starts_the_lane_there() {
         matches!(due.commands(), [LaneCommand::Segment { id, from, speed: SpeedCurve::Constant(3.0) }]
         if *id == latest && *from == native)
     );
-    due.apply(kithara_render::LaneApplied {
-        source_basis: None,
-        engine_latency: FrameCount::new(0),
-        ready: Some(latest),
-    });
+    due.apply(lane_applied(None, Some(latest)));
     let mut receipts = rig.block(frame(0), 0.0);
     assert!(receipts.iter().any(|receipt| receipt.seq == attach));
     assert!(receipts.iter().any(|receipt| receipt.seq == adopt));

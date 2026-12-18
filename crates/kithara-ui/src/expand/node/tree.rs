@@ -5,7 +5,7 @@ use crate::{
     ids::{InternId, SourceUri},
     layout::FrameSides,
     module::{
-        BindingRef, ButtonStyle, ChipStyle, ChromeStyle, ColorSource, ControlNode,
+        BindingRef, ButtonStyle, ChipStyle, ChromeStyle, ColorSource, ControlNode, Deck,
         DeckSummaryStyle, FaderStyle, GlyphStyle, IconName, MeasureAxis, Motion, PopoverAlign,
         PopoverAt, Pose, ScalarFormat, TableColumn, TableFrame, TextAlign, TextStyle, Tone,
         ViewSet, WaveStyle, WindowControlsStyle,
@@ -217,6 +217,8 @@ pub enum ControlSpec {
     },
     Crossfader {
         ticks: bool,
+        left: Option<CrossfaderSide>,
+        right: Option<CrossfaderSide>,
     },
     Fader {
         style: FaderStyle,
@@ -224,7 +226,6 @@ pub enum ControlSpec {
     },
     Wave {
         style: WaveStyle,
-        badge: Option<InternId>,
         zoom: Option<Binding>,
     },
     Vis,
@@ -303,6 +304,11 @@ pub enum ControlSpec {
         label: InternId,
         style: ChipStyle,
     },
+    DeckTag {
+        deck: Deck,
+        master: Option<Binding>,
+        active: Option<Binding>,
+    },
     Knob {
         label: Option<InternId>,
     },
@@ -311,6 +317,18 @@ pub enum ControlSpec {
     VuVertical {
         ticks: bool,
     },
+}
+
+/// One side of a crossfader, with its bindings interned.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct CrossfaderSide {
+    /// The deck this side names.
+    pub deck: Deck,
+    /// Binds the flag that names the tempo master.
+    pub master: Option<Binding>,
+    /// Binds the flag that says the deck sounds; a false flag dims the tag.
+    pub active: Option<Binding>,
 }
 
 /// Which side of the host contract a [`Binding`] addresses.
@@ -475,6 +493,7 @@ impl ControlSpec {
             | Self::ContextBar { .. }
             | Self::Crossfader { .. }
             | Self::DeckSummary { .. }
+            | Self::DeckTag { .. }
             | Self::Divider
             | Self::Fader { .. }
             | Self::Glyph { .. }
@@ -609,6 +628,7 @@ pub(crate) struct ControlSite<'a> {
     pub(crate) columns: &'a [TableColumn],
     pub(crate) path: &'a str,
     pub(crate) active: Option<&'a BindingRef>,
+    pub(crate) master: Option<&'a BindingRef>,
     pub(crate) color_read: Option<&'a BindingRef>,
     pub(crate) columns_state: Option<&'a BindingRef>,
     pub(crate) status: Option<&'a BindingRef>,
@@ -618,6 +638,8 @@ pub(crate) struct ControlSite<'a> {
     pub(crate) write: Option<&'a BindingRef>,
     pub(crate) zoom: Option<&'a BindingRef>,
     pub(crate) writes: SlotWrites<'a>,
+    /// The crossfader's sides, after their bindings have been substituted.
+    pub(crate) sides: [Option<&'a crate::module::CrossfaderSide>; 2],
     /// What opens the popover a write from this site shuts.
     pub(crate) shuts: Option<&'a BindingRef>,
     /// The fills a `select` slot chooses between.
@@ -634,6 +656,7 @@ impl<'a> ControlSite<'a> {
             path,
             columns: &[],
             active: None,
+            master: None,
             color_read: None,
             columns_state: None,
             status: None,
@@ -643,6 +666,7 @@ impl<'a> ControlSite<'a> {
             write: None,
             zoom: None,
             writes: SlotWrites::default(),
+            sides: [None, None],
             shuts: None,
             fills: &[],
         }

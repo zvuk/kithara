@@ -1,5 +1,5 @@
 use super::{
-    Binding, ColorSpec, ControlSpec,
+    Binding, ColorSpec, ControlSpec, CrossfaderSide,
     binding_subst::{
         intern_binding, intern_optional_binding, intern_optional_text, intern_text, intern_texts,
         resolve_text_key,
@@ -10,52 +10,102 @@ use super::{
 use crate::{
     error::UiDocError,
     ids::{InternId, Interner, SourceUri},
-    module::{BindingRef, ColorSource, ControlNode, TableColumn, TableFrame, Tone, WaveStyle},
+    module::{
+        BindingRef, ColorSource, ControlNode, CrossfaderSide as DeclaredSide, TableColumn,
+        TableFrame,
+    },
     shader::{self, ShaderUniform},
-    skin::ColorRole,
     validate,
 };
 
-fn context_bar_spec(
-    context: &Context<'_>,
-    interner: &mut Interner,
-    scope_items: &[String],
-    scope: Option<&BindingRef>,
-    path: &str,
-) -> Result<ControlSpec, UiDocError> {
-    Ok(ControlSpec::ContextBar {
-        scope_items: intern_texts(context, interner, scope_items, path, &context.origin)?,
-        scope: intern_optional_binding(interner, scope, &context.origin)?,
-    })
+macro_rules! req_label {
+    ($context:expr, $machine:expr, $text:expr, $path:expr) => {
+        intern_text($context, $machine.interner, $text, $path, &$context.origin)?
+    };
 }
 
-struct StatusDotFields<'a> {
-    label: &'a str,
-    active_tone: Option<Tone>,
-    dot_size: Option<f32>,
-    tone: Tone,
+macro_rules! opt_label {
+    ($context:expr, $machine:expr, $text:expr, $path:expr) => {
+        optional_text($context, $machine, $text, $path)?
+    };
 }
 
-fn status_dot_spec(
+/// A container node has no spec of its own; the caller keeps walking it.
+pub(super) fn control_spec(
     context: &Context<'_>,
-    machine: &mut Expander<'_, '_>,
-    fields: &StatusDotFields<'_>,
+    control: &ControlNode,
     extra: &ExtraBindings,
     path: &str,
-) -> Result<ControlSpec, UiDocError> {
-    Ok(ControlSpec::StatusDot {
-        label: intern_text(
-            context,
-            machine.interner,
-            fields.label,
-            path,
-            &context.origin,
-        )?,
-        dot_size: fields.dot_size,
-        tone: fields.tone,
-        active_tone: fields.active_tone,
-        active: optional_binding(context, machine, extra.active.as_ref())?,
-    })
+    machine: &mut Expander<'_, '_>,
+) -> Result<Option<ControlSpec>, UiDocError> {
+    let spec = match control {
+        ControlNode::Glyph { .. } => glyph_spec(context, machine, control, extra, path),
+        ControlNode::Shader { source, .. } => shader_spec(context, machine, source, extra, path),
+        ControlNode::Custom { kind, .. } => Ok(ControlSpec::Custom {
+            kind: machine.interner.intern(kind, &context.origin)?,
+        }),
+        ControlNode::Lottie { .. } => lottie_spec(context, machine, control, extra, path),
+        ControlNode::Sprite { sheet, seconds, .. } => Ok(ControlSpec::Sprite {
+            sheet: req_label!(context, machine, sheet, path),
+            seconds: *seconds,
+        }),
+        ControlNode::TitleBar { label, .. } => Ok(ControlSpec::TitleBar {
+            label: req_label!(context, machine, label, path),
+        }),
+        ControlNode::Text { .. } => text_spec(context, machine, control, extra, path),
+        ControlNode::Wave { style, .. } => Ok(ControlSpec::Wave {
+            style: *style,
+            zoom: intern_optional_binding(machine.interner, extra.zoom.as_ref(), &context.origin)?,
+        }),
+        ControlNode::Table { .. } => table_spec(context, machine, control, extra, path),
+        ControlNode::Search { .. } => Ok(ControlSpec::Search),
+        ControlNode::Tree { .. } => Ok(ControlSpec::Tree {
+            query: optional_binding(context, machine, extra.query.as_ref())?,
+            search: extra.query.is_some() || extra.writes.query.is_some(),
+            toggle: extra.writes.toggle.is_some(),
+        }),
+        ControlNode::ContextBar { scope_items, .. } => Ok(ControlSpec::ContextBar {
+            scope_items: intern_texts(
+                context,
+                machine.interner,
+                scope_items,
+                path,
+                &context.origin,
+            )?,
+            scope: intern_optional_binding(
+                machine.interner,
+                extra.scope.as_ref(),
+                &context.origin,
+            )?,
+        }),
+        ControlNode::Segmented { items, .. } => Ok(ControlSpec::Segmented {
+            items: intern_texts(context, machine.interner, items, path, &context.origin)?,
+        }),
+        ControlNode::Select { label, .. } => Ok(ControlSpec::Select {
+            label: req_label!(context, machine, label, path),
+        }),
+        ControlNode::StatusDot {
+            label,
+            dot_size,
+            tone,
+            active_tone,
+            ..
+        } => Ok(ControlSpec::StatusDot {
+            label: req_label!(context, machine, label, path),
+            dot_size: *dot_size,
+            tone: *tone,
+            active_tone: *active_tone,
+            active: optional_binding(context, machine, extra.active.as_ref())?,
+        }),
+        ControlNode::Swatch { role, label, .. } => Ok(ControlSpec::Swatch {
+            role: *role,
+            label: req_label!(context, machine, label, path),
+        }),
+        ControlNode::DeckTag { .. } => deck_tag_spec(context, machine, control, extra, path),
+        ControlNode::Crossfader { .. } => crossfader_spec(context, machine, control, extra),
+        _ => return caption_spec(context, control, path, machine),
+    };
+    spec.map(Some)
 }
 
 fn shader_spec(
@@ -105,83 +155,6 @@ fn shader_spec(
     )?))
 }
 
-fn title_bar_spec(
-    context: &Context<'_>,
-    machine: &mut Expander<'_, '_>,
-    label: &str,
-    path: &str,
-) -> Result<ControlSpec, UiDocError> {
-    Ok(ControlSpec::TitleBar {
-        label: intern_text(context, machine.interner, label, path, &context.origin)?,
-    })
-}
-
-/// A container node has no spec of its own; the caller keeps walking it.
-pub(super) fn control_spec(
-    context: &Context<'_>,
-    control: &ControlNode,
-    extra: &ExtraBindings,
-    path: &str,
-    machine: &mut Expander<'_, '_>,
-) -> Result<Option<ControlSpec>, UiDocError> {
-    let spec = match control {
-        ControlNode::Glyph { .. } => glyph_spec(context, machine, control, extra, path),
-        ControlNode::Shader { source, .. } => shader_spec(context, machine, source, extra, path),
-        ControlNode::Custom { kind, .. } => custom_spec(context, machine.interner, kind),
-        ControlNode::Lottie { .. } => lottie_spec(context, machine, control, extra, path),
-        ControlNode::Sprite { sheet, seconds, .. } => {
-            sprite_spec(context, machine, sheet, *seconds, path)
-        }
-        ControlNode::TitleBar { label, .. } => title_bar_spec(context, machine, label, path),
-        ControlNode::Text { .. } => text_spec(context, machine, control, extra, path),
-        ControlNode::Wave { style, badge, .. } => wave_spec(
-            context,
-            machine,
-            *style,
-            badge.as_deref(),
-            extra.zoom.as_ref(),
-            path,
-        ),
-        ControlNode::Table { .. } => table_spec(context, machine, control, extra, path),
-        ControlNode::Search { .. } => Ok(ControlSpec::Search),
-        ControlNode::Tree { .. } => tree_spec(context, machine, extra),
-        ControlNode::ContextBar { scope_items, .. } => context_bar_spec(
-            context,
-            machine.interner,
-            scope_items,
-            extra.scope.as_ref(),
-            path,
-        ),
-        ControlNode::Segmented { items, .. } => {
-            segmented_spec(context, machine.interner, items, path)
-        }
-        ControlNode::Select { label, .. } => select_spec(context, machine.interner, label, path),
-        ControlNode::StatusDot {
-            label,
-            dot_size,
-            tone,
-            active_tone,
-            ..
-        } => status_dot_spec(
-            context,
-            machine,
-            &StatusDotFields {
-                label,
-                dot_size: *dot_size,
-                tone: *tone,
-                active_tone: *active_tone,
-            },
-            extra,
-            path,
-        ),
-        ControlNode::Swatch { role, label, .. } => {
-            swatch_spec(context, machine.interner, *role, label, path)
-        }
-        _ => return caption_spec(context, control, path, machine),
-    };
-    spec.map(Some)
-}
-
 fn glyph_spec(
     context: &Context<'_>,
     machine: &mut Expander<'_, '_>,
@@ -206,29 +179,6 @@ fn glyph_spec(
         color: intern_optional_color(machine.interner, extra.color.as_ref(), &context.origin)?,
         active_color: context.optional_param(active_color.as_ref(), path)?,
         active: optional_binding(context, machine, extra.active.as_ref())?,
-    })
-}
-
-fn custom_spec(
-    context: &Context<'_>,
-    interner: &mut Interner,
-    kind: &str,
-) -> Result<ControlSpec, UiDocError> {
-    Ok(ControlSpec::Custom {
-        kind: interner.intern(kind, &context.origin)?,
-    })
-}
-
-fn sprite_spec(
-    context: &Context<'_>,
-    machine: &mut Expander<'_, '_>,
-    sheet: &str,
-    seconds: f32,
-    path: &str,
-) -> Result<ControlSpec, UiDocError> {
-    Ok(ControlSpec::Sprite {
-        sheet: intern_text(context, machine.interner, sheet, path, &context.origin)?,
-        seconds,
     })
 }
 
@@ -263,50 +213,51 @@ fn text_spec(
     })
 }
 
-fn tree_spec(
+fn crossfader_spec(
     context: &Context<'_>,
     machine: &mut Expander<'_, '_>,
+    control: &ControlNode,
     extra: &ExtraBindings,
 ) -> Result<ControlSpec, UiDocError> {
-    Ok(ControlSpec::Tree {
-        query: optional_binding(context, machine, extra.query.as_ref())?,
-        search: extra.query.is_some() || extra.writes.query.is_some(),
-        toggle: extra.writes.toggle.is_some(),
+    let ControlNode::Crossfader { ticks, .. } = control else {
+        unreachable!("crossfader_spec is called only for a crossfader")
+    };
+    Ok(ControlSpec::Crossfader {
+        ticks: *ticks,
+        left: intern_side(context, machine, extra.sides[0].as_ref())?,
+        right: intern_side(context, machine, extra.sides[1].as_ref())?,
     })
 }
 
-fn segmented_spec(
+fn intern_side(
     context: &Context<'_>,
-    interner: &mut Interner,
-    items: &[String],
-    path: &str,
-) -> Result<ControlSpec, UiDocError> {
-    Ok(ControlSpec::Segmented {
-        items: intern_texts(context, interner, items, path, &context.origin)?,
-    })
+    machine: &mut Expander<'_, '_>,
+    side: Option<&DeclaredSide>,
+) -> Result<Option<CrossfaderSide>, UiDocError> {
+    let Some(side) = side else {
+        return Ok(None);
+    };
+    Ok(Some(CrossfaderSide {
+        deck: side.deck,
+        master: optional_binding(context, machine, side.master.as_ref())?,
+        active: optional_binding(context, machine, side.active.as_ref())?,
+    }))
 }
 
-fn select_spec(
+fn deck_tag_spec(
     context: &Context<'_>,
-    interner: &mut Interner,
-    label: &str,
+    machine: &mut Expander<'_, '_>,
+    control: &ControlNode,
+    extra: &ExtraBindings,
     path: &str,
 ) -> Result<ControlSpec, UiDocError> {
-    Ok(ControlSpec::Select {
-        label: intern_text(context, interner, label, path, &context.origin)?,
-    })
-}
-
-fn swatch_spec(
-    context: &Context<'_>,
-    interner: &mut Interner,
-    role: ColorRole,
-    label: &str,
-    path: &str,
-) -> Result<ControlSpec, UiDocError> {
-    Ok(ControlSpec::Swatch {
-        role,
-        label: intern_text(context, interner, label, path, &context.origin)?,
+    let ControlNode::DeckTag { deck, .. } = control else {
+        unreachable!("deck_tag_spec is called only for a deck tag")
+    };
+    Ok(ControlSpec::DeckTag {
+        deck: context.param(deck, path)?,
+        master: optional_binding(context, machine, extra.master.as_ref())?,
+        active: optional_binding(context, machine, extra.active.as_ref())?,
     })
 }
 
@@ -320,12 +271,12 @@ fn caption_spec(
         ControlNode::NavItem {
             label, icon, style, ..
         } => ControlSpec::NavItem {
-            label: intern_text(context, machine.interner, label, path, &context.origin)?,
+            label: req_label!(context, machine, label, path),
             icon: context.param(icon, path)?,
             style: *style,
         },
         ControlNode::TabLarge { label, .. } => ControlSpec::TabLarge {
-            label: intern_text(context, machine.interner, label, path, &context.origin)?,
+            label: req_label!(context, machine, label, path),
         },
         ControlNode::Button {
             label,
@@ -335,23 +286,23 @@ fn caption_spec(
             frame,
             ..
         } => ControlSpec::Button {
-            label: intern_text(context, machine.interner, label, path, &context.origin)?,
+            label: req_label!(context, machine, label, path),
             icon: context.optional_param(icon.as_ref(), path)?,
-            active_label: optional_text(context, machine, active_label.as_deref(), path)?,
+            active_label: opt_label!(context, machine, active_label.as_deref(), path),
             style: *style,
             frame: *frame,
         },
         ControlNode::Bpm { placeholder, .. } => ControlSpec::Bpm {
-            placeholder: optional_text(context, machine, placeholder.as_deref(), path)?,
+            placeholder: opt_label!(context, machine, placeholder.as_deref(), path),
         },
         ControlNode::Fader { style, label, .. } => ControlSpec::Fader {
             style: *style,
-            label: optional_text(context, machine, label.as_deref(), path)?,
+            label: opt_label!(context, machine, label.as_deref(), path),
         },
         ControlNode::Cell {
             label, highlighted, ..
         } => ControlSpec::Cell {
-            label: optional_text(context, machine, label.as_deref(), path)?,
+            label: opt_label!(context, machine, label.as_deref(), path),
             highlighted: *highlighted,
         },
         ControlNode::Readout {
@@ -360,16 +311,16 @@ fn caption_spec(
             framed,
             ..
         } => ControlSpec::Readout {
-            label: optional_text(context, machine, label.as_deref(), path)?,
+            label: opt_label!(context, machine, label.as_deref(), path),
             tone: *tone,
             framed: *framed,
         },
         ControlNode::Chip { label, style, .. } => ControlSpec::Chip {
-            label: intern_text(context, machine.interner, label, path, &context.origin)?,
+            label: req_label!(context, machine, label, path),
             style: *style,
         },
         ControlNode::Knob { label, .. } => ControlSpec::Knob {
-            label: optional_text(context, machine, label.as_deref(), path)?,
+            label: opt_label!(context, machine, label.as_deref(), path),
         },
         _ => return Ok(fixed_control_spec(control)),
     };
@@ -427,7 +378,6 @@ fn fixed_control_spec(control: &ControlNode) -> Option<ControlSpec> {
             format: *format,
             framed: *framed,
         }),
-        ControlNode::Crossfader { ticks, .. } => Some(ControlSpec::Crossfader { ticks: *ticks }),
         ControlNode::Vis { .. } => Some(ControlSpec::Vis),
 
         ControlNode::PortalMap { .. } => Some(ControlSpec::PortalMap),
@@ -452,6 +402,7 @@ fn fixed_control_spec(control: &ControlNode) -> Option<ControlSpec> {
         | ControlNode::Stage { .. }
         | ControlNode::Slot { .. }
         | ControlNode::Glyph { .. }
+        | ControlNode::Crossfader { .. }
         | ControlNode::TitleBar { .. }
         | ControlNode::Text { .. }
         | ControlNode::NavItem { .. }
@@ -472,6 +423,7 @@ fn fixed_control_spec(control: &ControlNode) -> Option<ControlSpec> {
         | ControlNode::Select { .. }
         | ControlNode::StatusDot { .. }
         | ControlNode::Swatch { .. }
+        | ControlNode::DeckTag { .. }
         | ControlNode::Cell { .. }
         | ControlNode::Readout { .. }
         | ControlNode::Chip { .. }
@@ -504,21 +456,6 @@ pub(in crate::expand) fn intern_optional_color(
     source
         .map(|source| source.try_map(|read| intern_binding(interner, read, origin)))
         .transpose()
-}
-
-fn wave_spec(
-    context: &Context<'_>,
-    machine: &mut Expander<'_, '_>,
-    style: WaveStyle,
-    badge: Option<&str>,
-    zoom: Option<&BindingRef>,
-    path: &str,
-) -> Result<ControlSpec, UiDocError> {
-    Ok(ControlSpec::Wave {
-        style,
-        badge: intern_optional_text(context, machine.interner, badge, path, &context.origin)?,
-        zoom: intern_optional_binding(machine.interner, zoom, &context.origin)?,
-    })
 }
 
 fn table_spec(

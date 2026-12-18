@@ -1,5 +1,6 @@
 use kithara_bufpool::{
-    OverallBudget, Pool, PoolAlias, PoolConfig, PoolError, PoolRegion, PoolSlot, StringKey, VecKey,
+    OverallBudget, Pool, PoolAlias, PoolConfig, PoolError, PoolRegion, PoolSlot, PoolStats,
+    StringKey, VecKey,
 };
 
 use super::{
@@ -25,19 +26,6 @@ pub(crate) struct DrawSchema {
     commands: PoolSlot<CommandKey>,
     paths: PoolSlot<PathKey>,
     text: PoolSlot<TextKey>,
-}
-
-/// Aggregate reuse statistics for every draw buffer kind.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PoolStats {
-    /// Acquisitions that had to create a fresh empty buffer.
-    pub alloc_misses: u64,
-    /// Acquisitions served by the caller thread's shard.
-    pub home_hits: u64,
-    /// Returned buffers dropped because their shard was full or rejected them.
-    pub put_drops: u64,
-    /// Acquisitions served by a different thread shard.
-    pub steal_hits: u64,
 }
 
 /// Shared reusable storage for retained commands, paths, and text.
@@ -97,17 +85,18 @@ impl DrawBuffers {
 
     #[must_use]
     pub fn stats(&self) -> PoolStats {
-        let stats = [
+        let mut total = PoolStats::default();
+        for stats in [
             self.region.pool_stats::<CommandKey>(),
             self.region.pool_stats::<PathKey>(),
             self.region.pool_stats::<TextKey>(),
-        ];
-        PoolStats {
-            alloc_misses: stats.iter().map(|stats| stats.alloc_misses).sum(),
-            home_hits: stats.iter().map(|stats| stats.home_hits).sum(),
-            put_drops: stats.iter().map(|stats| stats.put_drops).sum(),
-            steal_hits: stats.iter().map(|stats| stats.steal_hits).sum(),
+        ] {
+            total.alloc_misses = total.alloc_misses.saturating_add(stats.alloc_misses);
+            total.home_hits = total.home_hits.saturating_add(stats.home_hits);
+            total.put_drops = total.put_drops.saturating_add(stats.put_drops);
+            total.steal_hits = total.steal_hits.saturating_add(stats.steal_hits);
         }
+        total
     }
 
     /// Copies UTF-8 content into a buffer that returns here when unused.

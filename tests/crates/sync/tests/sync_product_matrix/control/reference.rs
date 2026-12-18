@@ -7,6 +7,7 @@ use kithara::{
     signal::{AudioChunk, AudioChunkInfo, ChannelLayout, SourceInverse, SourceSpan},
 };
 use kithara_integration_tests::{
+    cochlea::estimate_deck_gains,
     offline::{
         OfflinePlayer, OfflinePlayerOptions, OfflinePlayerRender, linked::LinkReceiptOrigin,
     },
@@ -2104,7 +2105,7 @@ fn check_limiter_headroom(expected: &[f32], sample_rate: u32) -> Result<(), Stri
     )
     .map_err(|error| error.to_string())?;
     let mut channels: Vec<_> = limited.iter_mut().map(Vec::as_mut_slice).collect();
-    limiter.process_planar(&mut channels);
+    limiter.process_planar(&mut channels, []);
     for (channel, limited) in limited.iter().enumerate() {
         let original: Vec<_> = expected
             .chunks_exact(usize::from(CHANNELS))
@@ -2117,66 +2118,10 @@ fn check_limiter_headroom(expected: &[f32], sample_rate: u32) -> Result<(), Stri
     Ok(())
 }
 
-/// Solves `G * g = b` for per-deck linear gains `g` in `candidate` given
-/// expected stems `stems`. Returns `None` when stems are linearly dependent.
-fn estimate_deck_gains(candidate: &[f32], stems: &[&[f32]]) -> Option<Vec<f64>> {
-    let count = stems.len();
-    if count == 0 || stems.iter().any(|stem| stem.len() != candidate.len()) {
-        return None;
-    }
-    let mut system = vec![vec![0.0_f64; count + 1]; count];
-    let mut max_diag = 0.0_f64;
-    for row in 0..count {
-        for column in 0..count {
-            let dot: f64 = stems[row]
-                .iter()
-                .zip(stems[column])
-                .map(|(left, right)| f64::from(*left) * f64::from(*right))
-                .sum();
-            system[row][column] = dot;
-        }
-        max_diag = max_diag.max(system[row][row].abs());
-        system[row][count] = stems[row]
-            .iter()
-            .zip(candidate)
-            .map(|(stem, actual)| f64::from(*stem) * f64::from(*actual))
-            .sum();
-    }
-    let pivot_floor = (max_diag * 1e-9).max(f64::EPSILON);
-    for pivot in 0..count {
-        let resolved = (pivot..count).max_by(|left, right| {
-            system[*left][pivot]
-                .abs()
-                .total_cmp(&system[*right][pivot].abs())
-        })?;
-        if system[resolved][pivot].abs() <= pivot_floor {
-            return None;
-        }
-        system.swap(pivot, resolved);
-        let divisor = system[pivot][pivot];
-        for value in &mut system[pivot][pivot..=count] {
-            *value /= divisor;
-        }
-        let pivot_row = system[pivot].clone();
-        for (row, values) in system.iter_mut().enumerate() {
-            if row == pivot {
-                continue;
-            }
-            let factor = values[pivot];
-            for (value, pivot_value) in values[pivot..=count]
-                .iter_mut()
-                .zip(&pivot_row[pivot..=count])
-            {
-                *value -= factor * pivot_value;
-            }
-        }
-    }
-    Some(system.into_iter().map(|row| row[count]).collect())
-}
-
 fn check_mix_separation(pcm: &[f32], stems: &[&[f32]]) -> Result<(), String> {
     const GAIN_TOL: f64 = 1e-3;
-    let gains = estimate_deck_gains(pcm, stems)
+    // Relative floor 1e-9 → max(EPSILON, max_diag * 1e-9), matching the prior local solver.
+    let gains = estimate_deck_gains(pcm, stems, 1e-9)
         .ok_or_else(|| "physical mix stems are not linearly separable by signal".to_owned())?;
     for (deck, gain) in gains.iter().enumerate() {
         if (*gain - 1.0).abs() > GAIN_TOL {
@@ -2191,7 +2136,7 @@ fn check_mix_separation(pcm: &[f32], stems: &[&[f32]]) -> Result<(), String> {
             .zip(*stem)
             .map(|(mix, contribution)| mix - contribution)
             .collect();
-        let dropped_gains = estimate_deck_gains(&without, stems)
+        let dropped_gains = estimate_deck_gains(&without, stems, 1e-9)
             .ok_or_else(|| format!("deck {dropped}: dropped-deck Gram separation failed"))?;
         if dropped_gains[dropped].abs() > GAIN_TOL {
             return Err(format!(
@@ -2431,7 +2376,7 @@ fn output_reference_keeps_the_limiter_sample_domain_and_strict_pcm_checks() {
         &pools(),
     )
     .expect("output limiter");
-    limiter.process_planar(&mut [&mut actual]);
+    limiter.process_planar(&mut [&mut actual], []);
     let expected: Vec<_> = source
         .into_iter()
         .map(output_sample)

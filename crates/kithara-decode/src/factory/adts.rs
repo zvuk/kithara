@@ -114,6 +114,8 @@ where
     let origin = if config.byte_map.is_some() { entry } else { 0 };
     let control = super::origin::ensure_reader_control(&mut config.reader_control);
     let (mut source, hold) = super::origin::hold_contract_origin(source, origin, &control);
+    source.seek(SeekFrom::Start(origin))?;
+    let metadata = crate::metadata::extract(&mut *source, &config.pools)?;
     let audio_start = skip_id3_tags(&mut source, origin)?;
     let start_time = source_start(config.byte_map.as_deref(), audio_start)?;
     let mut header = [0; 7];
@@ -121,13 +123,20 @@ where
     let config_bytes = audio_specific_config(header)?;
     source.seek(SeekFrom::Start(audio_start))?;
     let segment_source = config.byte_map.clone().map(|map| (map, audio_start));
-    let demuxer = open_reader(source, config, None, hold.restore_flag(), |stream| {
-        Ok(Box::new(
-            AdtsFraming::open(stream, start_time, FormatOptions::default())
-                .map_err(DecodeError::backend)?
-                .with_source(segment_source),
-        ))
-    })?;
+    let demuxer = open_reader(
+        source,
+        config,
+        None,
+        metadata,
+        hold.restore_flag(),
+        |stream| {
+            Ok(Box::new(
+                AdtsFraming::open(stream, start_time, FormatOptions::default())
+                    .map_err(DecodeError::backend)?
+                    .with_source(segment_source),
+            ))
+        },
+    )?;
     Ok((demuxer, config_bytes, hold))
 }
 
@@ -402,6 +411,34 @@ mod tests {
     }
 
     #[kithara::test(native)]
+    fn leading_id3_tags_reach_the_adts_demuxer_without_consuming_audio() {
+        let title = b"\x03ADTS title";
+        let mut body = b"TIT2".to_vec();
+        body.extend(
+            u32::try_from(title.len())
+                .expect("title size")
+                .to_be_bytes(),
+        );
+        body.extend([0, 0]);
+        body.extend(title);
+        let mut bytes = b"ID3\x03\0\0\0\0\0".to_vec();
+        bytes.push(u8::try_from(body.len()).expect("small ID3 tag"));
+        bytes.extend(body);
+        bytes.extend(signal_aac_sine440_60s().bytes());
+        let mut config: DecoderConfig<NoResamplerBackend, TestPools> =
+            DecoderConfig::builder().pools(pools()).build();
+        let (mut demuxer, _, hold) =
+            open_adts(Box::new(Cursor::new(bytes)), &mut config).expect("tagged ADTS");
+        hold.commit();
+        assert_eq!(demuxer.metadata().title.as_deref(), Some("ADTS title"));
+        let DemuxOutcome::Frame(frame) = demuxer.next_frame().expect("first access unit") else {
+            panic!("expected ADTS audio");
+        };
+        assert_eq!(frame.pts, Duration::ZERO);
+        assert!(!frame.data.is_empty());
+    }
+
+    #[kithara::test(native)]
     #[case::known(false)]
     #[case::unknown(true)]
     fn adts_packets_keep_the_core_sample_clock_without_a_published_length(
@@ -613,7 +650,7 @@ mod tests {
                 hint: None,
                 control: ReaderControl::new(None),
             };
-            SymphoniaDemuxer::open_file(source, open)
+            SymphoniaDemuxer::open_file(source, open, &pools())
                 .expect("software ADTS")
                 .0
         } else {

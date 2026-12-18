@@ -1,12 +1,7 @@
 use std::collections::HashSet;
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::self_ty_name,
-    suppress::Suppressions,
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
+use kithara_devtools_ratchet::{parse::self_ty_name, suppress::Suppressions, violation::Violation};
 use syn::{GenericArgument, ImplItem, Item, ItemImpl, PathArguments, ReturnType, Type};
 
 use super::{Check, Context};
@@ -25,24 +20,15 @@ impl Check<crate::config::ArchConfig> for MultiConstructor {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.multi_constructor;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path);
-            if matches_any(&exempt, rel) {
-                continue;
-            }
-            let Some((src, file)) = ctx.parsed_source(path) else {
-                continue;
-            };
-            let src = src.as_str();
-            let file = &file;
-            let suppress = Suppressions::parse(src);
-            let rel_str = rel.to_string_lossy().replace('\\', "/");
-            analyze_file(&rel_str, &file.items, cfg, &suppress, &mut violations);
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        super::runner::run_exempt_parsed_sources(
+            ctx,
+            &cfg.exempt_files,
+            |_path, rel, src, file, violations| {
+                let suppress = Suppressions::parse(src);
+                analyze_file(rel, &file.items, cfg, &suppress, violations);
+                Ok(())
+            },
+        )
     }
 }
 

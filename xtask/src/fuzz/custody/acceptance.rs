@@ -241,7 +241,7 @@ fn apply(
                 .find(|entry| entry.role == MemberRole::Invocation)
                 .context("the envelope retains no invocation member")?;
             member.bytes = fs::metadata(invocation)?.len();
-            member.sha256 = record::sha256_file(invocation)?;
+            member.sha256 = crate::digest::file_sha256(invocation)?;
             manifest::seal(manifest_path, &resealed)?;
         }
     }

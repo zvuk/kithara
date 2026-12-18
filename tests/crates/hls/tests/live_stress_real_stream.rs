@@ -96,12 +96,9 @@ async fn build_live_audio(
     worker: &PlayWorker<TestPools>,
     pools: &Pools,
     url: Url,
-    cache_capacity: usize,
+    store: AssetStore<TestPools>,
+    decoder: Option<DecoderBackend>,
 ) -> LiveAudio {
-    let store = AssetStore::builder(pools.clone())
-        .backend(StorageBackend::Memory)
-        .cache_capacity(NonZeroUsize::new(cache_capacity).expect("nonzero"))
-        .build();
     let cancel = CancelToken::never();
     let hls_config = HlsConfig::for_url(url)
         .store(store)
@@ -111,10 +108,18 @@ async fn build_live_audio(
         .cancel(cancel)
         .events(EventBus::default())
         .build();
+
+    let config = AudioConfig::<Hls<TestPools>>::for_stream(hls_config).maybe_decoder(decoder.map(
+        |backend| {
+            kithara::audio::AudioDecoderConfig::builder()
+                .backend(backend)
+                .build()
+        },
+    ));
     kithara_integration_tests::mock::load_audio(
         worker,
         (
-            AudioConfig::<Hls<TestPools>>::for_stream(hls_config).build(),
+            config.build(),
             TrackConfig::builder().block_on_underrun(true).build(),
         ),
     )
@@ -435,30 +440,7 @@ async fn live_ephemeral_revisit_sequence_regression(
         .backend(StorageBackend::Memory)
         .cache_capacity(NonZeroUsize::new(24).expect("nonzero"))
         .build();
-
-    let cancel = CancelToken::never();
-    let hls_config = HlsConfig::for_url(url)
-        .store(store)
-        .pools(pools.clone())
-        .initial_abr_mode(auto(0))
-        .downloader(switch_trigger_downloader(&pools, &cancel))
-        .cancel(cancel)
-        .events(EventBus::default())
-        .build();
-
-    let config = (
-        AudioConfig::<Hls<TestPools>>::for_stream(hls_config)
-            .decoder(
-                kithara::audio::AudioDecoderConfig::builder()
-                    .backend(backend)
-                    .build(),
-            )
-            .build(),
-        TrackConfig::builder().block_on_underrun(true).build(),
-    );
-    let mut audio = kithara_integration_tests::mock::load_audio(&worker, config)
-        .await
-        .expect("audio creation");
+    let mut audio = build_live_audio(&worker, &pools, url, store, Some(backend)).await;
     #[cfg(target_arch = "wasm32")]
     let _ = audio.preload();
 
@@ -611,7 +593,11 @@ async fn live_real_stream_seek_regression(
     let (_server, url) = prepared;
     let pools = pools();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools.clone()).build());
-    let mut audio = build_live_audio(&worker, &pools, url, 24).await;
+    let store = AssetStore::builder(pools.clone())
+        .backend(StorageBackend::Memory)
+        .cache_capacity(NonZeroUsize::new(24).expect("nonzero"))
+        .build();
+    let mut audio = build_live_audio(&worker, &pools, url, store, None).await;
     native::spawn_blocking(move || {
         let _ = audio.preload();
         let (stage, seek_positions) = match regression {
@@ -792,7 +778,6 @@ async fn live_stress_real_stream_seek_read_cache(
         .collect();
 
     let pools = pools();
-    let cancel = CancelToken::never();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools.clone()).build());
     let store = if ephemeral {
         AssetStore::builder(pools.clone())
@@ -806,25 +791,7 @@ async fn live_stress_real_stream_seek_read_cache(
             })
             .build()
     };
-
-    let hls_config = HlsConfig::for_url(created.master_url())
-        .store(store)
-        .pools(pools.clone())
-        .initial_abr_mode(auto(0))
-        .downloader(switch_trigger_downloader(&pools, &cancel))
-        .cancel(cancel)
-        .events(EventBus::default())
-        .build();
-
-    let mut audio = kithara_integration_tests::mock::load_audio(
-        &worker,
-        (
-            AudioConfig::<Hls<TestPools>>::for_stream(hls_config).build(),
-            TrackConfig::builder().block_on_underrun(true).build(),
-        ),
-    )
-    .await
-    .expect("audio creation");
+    let mut audio = build_live_audio(&worker, &pools, created.master_url(), store, None).await;
 
     info!(
         ephemeral,

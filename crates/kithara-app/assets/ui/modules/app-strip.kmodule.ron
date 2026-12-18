@@ -2,7 +2,7 @@
     schema: "kithara.module",
     version: 1,
     id: "app-strip",
-    parameters: ["deck", "letter", "side"],
+    parameters: ["deck", "side"],
     root: Row(
         side: "$side",
         gap: 0.0,
@@ -19,12 +19,11 @@
                 size: (w: Fill, h: Fill),
                 children: [
                     Slot(id: "space", size: (w: Fill, h: Fill)),
-                    Text(
+                    DeckTag(
                         id: "channel",
                         size: (w: Fixed(28.0), h: Fixed(24.0)),
-                        style: DeckLetter,
-                        align: Center,
-                        label: "$letter",
+                        deck: "$deck",
+                        active: Telemetry(id: "deck.playback.playing", with: { "deck": "$deck" }),
                     ),
                 ],
             ),

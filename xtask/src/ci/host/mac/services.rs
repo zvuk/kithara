@@ -1,15 +1,17 @@
 use std::{
-    fs, io,
+    fs,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
+use kithara_devtools::io::remove_file_if_exists;
 use tracing::{info, warn};
 
 use crate::{
     ci::{
         bridge,
         config::{CiConfig, StagedToml},
+        host::{require_platform, require_root_uid},
         process::{Process, path_text},
     },
     consts,
@@ -30,7 +32,7 @@ impl<'a> ServiceInstaller<'a> {
     }
 
     pub(super) fn install(&self, config_path: &Path, pins_path: &Path) -> Result<()> {
-        require_macos()?;
+        require_platform("macos", "service installation supports macOS only")?;
         self.require_root()?;
         self.ensure_sync_user()?;
         self.ensure_layout()?;
@@ -44,22 +46,20 @@ impl<'a> ServiceInstaller<'a> {
     }
 
     fn install_artifacts_with_rollback(&self) -> Result<()> {
-        let mut committed = Vec::new();
+        let mut rollback = RollbackLog::default();
         let outcome = (|| -> Result<()> {
-            backup_for_rollback(&mut committed, self.installed_binary())?;
+            rollback.backup(self.installed_binary())?;
             self.install_binary()?;
 
             for name in ["cleanup", "health"] {
-                backup_for_rollback(
-                    &mut committed,
+                rollback.backup(
                     self.agent_root()
                         .join(format!("com.zvuk.kithara-ci.{name}.plist")),
                 )?;
             }
             self.install_maintenance_agents()?;
 
-            backup_for_rollback(
-                &mut committed,
+            rollback.backup(
                 self.service_root()
                     .join("bridge/com.zvuk.kithara-ci.bridge.plist.pending"),
             )?;
@@ -67,20 +67,14 @@ impl<'a> ServiceInstaller<'a> {
 
             self.publish_config_and_pins()
         })();
-        match outcome {
-            Ok(()) => {
-                remove_backups_best_effort(committed.into_iter().filter_map(|(_, backup)| backup));
-                Ok(())
-            }
-            Err(error) => Err(rollback_committed(committed, error)),
-        }
+        rollback.finish(outcome)
     }
 
     /// Puts this executable where control jobs and the periodic agents run it
     /// from, so they run the default branch's code rather than the code of the
     /// last provisioning pass.
     pub(super) fn replace_binary(&self) -> Result<()> {
-        require_macos()?;
+        require_platform("macos", "service installation supports macOS only")?;
         let source = std::env::current_exe().context("resolving current CI executable")?;
         let target = self.replaceable_binary();
         if let Some(parent) = target.parent() {
@@ -101,36 +95,16 @@ impl<'a> ServiceInstaller<'a> {
     where
         F: FnOnce(&Path) -> Result<()>,
     {
-        require_macos()?;
+        require_platform("macos", "service installation supports macOS only")?;
         let target = self.replaceable_binary();
-        let backup = backup_existing_file(&target)?;
-        if let Err(error) = self.replace_binary() {
-            if let Some(backup) = backup
-                && let Err(cleanup) = remove_file_if_exists(&backup)
-            {
-                return Err(error.context(format!(
-                    "cleanup of backup {} also failed: {cleanup:#}",
-                    backup.display()
-                )));
-            }
-            return Err(error);
-        }
-        match publish(&target) {
-            Ok(()) => {
-                remove_backups_best_effort(backup);
-                Ok(())
-            }
-            Err(error) => {
-                if let Err(rollback) = rollback_file(&target, backup.as_deref()) {
-                    return Err(anyhow::anyhow!("{error:#}; {rollback:#}"));
-                }
-                Err(error)
-            }
-        }
+        let mut rollback = RollbackLog::with_capacity(1);
+        rollback.record_after(target.clone(), || self.replace_binary())?;
+        let outcome = publish(&target);
+        rollback.finish(outcome)
     }
 
     pub(super) fn install_cache(&self, binary_directory: &Path) -> Result<()> {
-        require_macos()?;
+        require_platform("macos", "service installation supports macOS only")?;
         let root = self.service_root().join("ci-cache");
         fs::create_dir_all(root.join("admin-home/.config"))?;
         let settings = fs::read_to_string(root.join("macos.env"))
@@ -140,7 +114,7 @@ impl<'a> ServiceInstaller<'a> {
     }
 
     pub(super) fn activate_bridge(&self) -> Result<()> {
-        require_macos()?;
+        require_platform("macos", "service installation supports macOS only")?;
         self.require_root()?;
         let bridge = self.service_root().join("bridge");
         let config = bridge.join("config.toml");
@@ -189,13 +163,7 @@ impl<'a> ServiceInstaller<'a> {
     }
 
     fn require_root(&self) -> Result<()> {
-        let uid = self
-            .process
-            .capture("/usr/bin/id", &["-u"], "current user id")?;
-        if uid != "0" {
-            bail!("run this command with sudo");
-        }
-        Ok(())
+        require_root_uid(self.process)
     }
 
     fn ensure_sync_user(&self) -> Result<()> {
@@ -344,50 +312,57 @@ impl<'a> ServiceInstaller<'a> {
         Ok(())
     }
 
-    fn stage_config_and_pins(&self) -> Result<Vec<StagedToml>> {
+    fn stage_owned_toml(
+        &self,
+        staged: StagedToml,
+        owner: &str,
+        chown_step: &str,
+        chmod_step: &str,
+    ) -> Result<StagedToml> {
+        let staged_path = path_text(staged.path())?;
+        self.process
+            .run("/usr/sbin/chown", &[owner, staged_path], chown_step)?;
+        self.process
+            .run("/bin/chmod", &["0644", staged_path], chmod_step)?;
+        Ok(staged)
+    }
+
+    fn stage_config_and_pins(&self) -> Result<StagedConfigBundle> {
         let shared = self.config.host.host_root.join("toolchains/shared-bin");
         let ci_owner = format!("{}:staff", self.config.host.ci_user);
-        let staged_entries = vec![
-            (
-                self.config.host.stage(&self.installed_config())?,
-                "root:wheel",
-                "set installed CI config ownership",
-                "set installed CI config permissions",
-            ),
-            (
-                self.config
-                    .host
-                    .stage(&shared.join(Self::HOST_CONFIG_NAME))?,
-                ci_owner.as_str(),
-                "set shared CI config ownership",
-                "set shared CI config permissions",
-            ),
-            (
-                self.config.pins.stage(&self.installed_pins())?,
-                "root:wheel",
-                "set installed CI pins ownership",
-                "set installed CI pins permissions",
-            ),
-            (
-                self.config.pins.stage(&shared.join(Self::PINS_NAME))?,
-                ci_owner.as_str(),
-                "set shared CI pins ownership",
-                "set shared CI pins permissions",
-            ),
-        ];
+        let installed_config = self.stage_owned_toml(
+            self.config.host.stage(&self.installed_config())?,
+            "root:wheel",
+            "set installed CI config ownership",
+            "set installed CI config permissions",
+        )?;
+        let shared_config = self.stage_owned_toml(
+            self.config
+                .host
+                .stage(&shared.join(Self::HOST_CONFIG_NAME))?,
+            &ci_owner,
+            "set shared CI config ownership",
+            "set shared CI config permissions",
+        )?;
+        let installed_pins = self.stage_owned_toml(
+            self.config.pins.stage(&self.installed_pins())?,
+            "root:wheel",
+            "set installed CI pins ownership",
+            "set installed CI pins permissions",
+        )?;
+        let shared_pins = self.stage_owned_toml(
+            self.config.pins.stage(&shared.join(Self::PINS_NAME))?,
+            &ci_owner,
+            "set shared CI pins ownership",
+            "set shared CI pins permissions",
+        )?;
 
-        for (staged, owner, chown_step, chmod_step) in &staged_entries {
-            let staged_path = path_text(staged.path())?;
-            self.process
-                .run("/usr/sbin/chown", &[owner, staged_path], chown_step)?;
-            self.process
-                .run("/bin/chmod", &["0644", staged_path], chmod_step)?;
-        }
-
-        Ok(staged_entries
-            .into_iter()
-            .map(|(file, _, _, _)| file)
-            .collect())
+        Ok(StagedConfigBundle {
+            installed_config,
+            shared_config,
+            installed_pins,
+            shared_pins,
+        })
     }
 
     /// Stage and publish all host-config and pins files together as the final
@@ -397,7 +372,7 @@ impl<'a> ServiceInstaller<'a> {
     /// file under `host_root` is rolled back from its same-directory backup so
     /// binary rollback sees a consistent previous tuple.
     fn publish_config_and_pins(&self) -> Result<()> {
-        let files = self.stage_config_and_pins()?;
+        let staged = self.stage_config_and_pins()?;
         let lane_config = Path::new(consts::MAC_CONFIG_PATH);
         let lane_staged = staged_path_for(lane_config)?;
         self.install_directory(Path::new(consts::LANE_CONFIG_DIR), "0755", "root")?;
@@ -405,8 +380,8 @@ impl<'a> ServiceInstaller<'a> {
         let lane_staged_text = path_text(&lane_staged)?.to_owned();
         let lane_config_text = path_text(lane_config)?;
         let outcome = (|| -> Result<()> {
-            self.install_file(files[0].path(), &lane_staged, "0644", "root")?;
-            commit_staged_files(files, || {
+            self.install_file(staged.installed_config.path(), &lane_staged, "0644", "root")?;
+            commit_staged_files(staged.into_files(), || {
                 self.process.run(
                     "/bin/mv",
                     &["-f", &lane_staged_text, lane_config_text],
@@ -668,13 +643,6 @@ impl<'a> ServiceInstaller<'a> {
     }
 }
 
-fn require_macos() -> Result<()> {
-    if std::env::consts::OS != "macos" {
-        bail!("service installation supports macOS only");
-    }
-    Ok(())
-}
-
 fn same_path(left: &Path, right: &Path) -> bool {
     left == right
         || matches!(
@@ -701,14 +669,6 @@ fn backup_path_for(target: &Path) -> Result<PathBuf> {
 
 fn staged_path_for(target: &Path) -> Result<PathBuf> {
     sibling_path(target, "staged")
-}
-
-fn remove_file_if_exists(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).with_context(|| format!("removing {}", path.display())),
-    }
 }
 
 fn backup_existing_file(target: &Path) -> Result<Option<PathBuf>> {
@@ -739,13 +699,96 @@ fn remove_backups_best_effort(backups: impl IntoIterator<Item = PathBuf>) {
     }
 }
 
-fn backup_for_rollback(
-    committed: &mut Vec<(PathBuf, Option<PathBuf>)>,
+struct StagedConfigBundle {
+    installed_config: StagedToml,
+    shared_config: StagedToml,
+    installed_pins: StagedToml,
+    shared_pins: StagedToml,
+}
+
+impl StagedConfigBundle {
+    fn into_files(self) -> Vec<StagedToml> {
+        vec![
+            self.installed_config,
+            self.shared_config,
+            self.installed_pins,
+            self.shared_pins,
+        ]
+    }
+}
+
+struct CommittedFile {
     target: PathBuf,
-) -> Result<()> {
-    let backup = backup_existing_file(&target)?;
-    committed.push((target, backup));
-    Ok(())
+    backup: Option<PathBuf>,
+}
+
+#[derive(Default)]
+struct RollbackLog {
+    committed: Vec<CommittedFile>,
+}
+
+impl RollbackLog {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            committed: Vec::with_capacity(capacity),
+        }
+    }
+
+    fn backup(&mut self, target: PathBuf) -> Result<()> {
+        let backup = backup_existing_file(&target)?;
+        self.committed.push(CommittedFile { target, backup });
+        Ok(())
+    }
+
+    fn record_after(&mut self, target: PathBuf, commit: impl FnOnce() -> Result<()>) -> Result<()> {
+        let backup = backup_existing_file(&target)?;
+        match commit() {
+            Ok(()) => {
+                self.committed.push(CommittedFile { target, backup });
+                Ok(())
+            }
+            Err(error) => {
+                if let Some(backup) = backup
+                    && let Err(cleanup) = remove_file_if_exists(&backup)
+                {
+                    return Err(anyhow::anyhow!(
+                        "{error:#}; cleanup of backup {} also failed: {cleanup:#}",
+                        backup.display()
+                    ));
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn persist_staged(&mut self, entry: StagedToml) -> Result<()> {
+        self.record_after(entry.target.clone(), || entry.persist())
+    }
+
+    fn finish(self, outcome: Result<()>) -> Result<()> {
+        match outcome {
+            Ok(()) => {
+                remove_backups_best_effort(
+                    self.committed.into_iter().filter_map(|entry| entry.backup),
+                );
+                Ok(())
+            }
+            Err(error) => Err(self.rollback(error)),
+        }
+    }
+
+    fn rollback(self, error: anyhow::Error) -> anyhow::Error {
+        let mut rollback_errors = Vec::new();
+        for entry in self.committed.into_iter().rev() {
+            if let Err(rollback) = rollback_file(&entry.target, entry.backup.as_deref()) {
+                rollback_errors.push(format!("{rollback:#}"));
+            }
+        }
+        if rollback_errors.is_empty() {
+            return error;
+        }
+        anyhow::anyhow!("{error:#}; {}", rollback_errors.join("; "))
+    }
 }
 
 fn rollback_file(target: &Path, backup: Option<&Path>) -> Result<()> {
@@ -777,57 +820,18 @@ fn rollback_file(target: &Path, backup: Option<&Path>) -> Result<()> {
     )
 }
 
-fn rollback_committed(
-    committed: Vec<(PathBuf, Option<PathBuf>)>,
-    error: anyhow::Error,
-) -> anyhow::Error {
-    let mut rollback_errors = Vec::new();
-    for (target, backup) in committed.into_iter().rev() {
-        if let Err(rollback) = rollback_file(&target, backup.as_deref()) {
-            rollback_errors.push(format!("{rollback:#}"));
-        }
-    }
-    if rollback_errors.is_empty() {
-        return error;
-    }
-    anyhow::anyhow!("{error:#}; {}", rollback_errors.join("; "))
-}
-
-fn persist_with_backup(entry: StagedToml) -> Result<(PathBuf, Option<PathBuf>)> {
-    let target = entry.target.clone();
-    let backup = backup_existing_file(&target)?;
-    match entry.persist() {
-        Ok(()) => Ok((target, backup)),
-        Err(error) => {
-            if let Some(backup) = backup
-                && let Err(cleanup) = remove_file_if_exists(&backup)
-            {
-                return Err(anyhow::anyhow!(
-                    "{error:#}; cleanup of backup {} failed: {cleanup:#}",
-                    backup.display()
-                ));
-            }
-            Err(error)
-        }
-    }
-}
-
 fn commit_staged_files<F>(staged: Vec<StagedToml>, finalize: F) -> Result<()>
 where
     F: FnOnce() -> Result<()>,
 {
-    let mut committed = Vec::with_capacity(staged.len());
-    for entry in staged {
-        match persist_with_backup(entry) {
-            Ok(record) => committed.push(record),
-            Err(error) => return Err(rollback_committed(committed, error)),
+    let mut rollback = RollbackLog::with_capacity(staged.len());
+    let outcome = (|| -> Result<()> {
+        for entry in staged {
+            rollback.persist_staged(entry)?;
         }
-    }
-    if let Err(error) = finalize() {
-        return Err(rollback_committed(committed, error));
-    }
-    remove_backups_best_effort(committed.into_iter().filter_map(|(_, backup)| backup));
-    Ok(())
+        finalize()
+    })();
+    rollback.finish(outcome)
 }
 
 fn stage_and_rename(target: &Path, write_staged: impl FnOnce(&Path) -> Result<()>) -> Result<()> {

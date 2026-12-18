@@ -12,7 +12,7 @@ use kithara_ui::{
     compile::compile,
     draw::{Pt, Rect},
     interact::{Input, MOUSE, PointerInput, PointerPhase},
-    render::{Clock, ReadValue, Reads, Scope, Skin, UiEvent, WriteValue, tree},
+    render::{Clock, Ctx, ReadValue, Reads, Scope, Skin, UiEvent, WriteValue, tree},
     source::{MemResolver, UiConfig},
     view,
 };
@@ -186,34 +186,14 @@ impl App for Blocks {
     }
 }
 
-/// The boxes the retained host laid the document's leaves into once a press
-/// has shown the blocks.
-///
-/// The blocks are shown by pressing the row the document names for it, so the
-/// boxes below are the ones a person sees after using the document rather than
-/// a state the test declared.
-fn retained(case: Case) -> Vec<Rect> {
-    let endpoints = Endpoints::default();
-    let resolver = documents();
-    let (width, height) = consts::CASE;
-    let mut ui = Ui::new(
-        Blocks::hidden(case),
-        Config::builder()
-            .endpoints(&endpoints)
-            .resolver(&resolver)
-            .text(builtin::text_doc())
-            .build(),
-        (width, height),
-        1.0,
-    )
-    .unwrap_or_else(|error| panic!("the block fixture must mount: {error}"));
-    let head = ui
-        .rect_of(case.leaves[0])
-        .expect("the row that shows the blocks must be laid out");
-    let at = Pt {
-        x: head.x + head.w / 2.0,
-        y: head.y + head.h / 2.0,
-    };
+fn centre(rect: Rect) -> Pt {
+    Pt {
+        x: rect.x + rect.w / 2.0,
+        y: rect.y + rect.h / 2.0,
+    }
+}
+
+fn click_at(ui: &mut Ui<'_, Blocks>, at: Pt) {
     for phase in [PointerPhase::Move, PointerPhase::Down, PointerPhase::Up] {
         ui.input(Input::Pointer(PointerInput::new(
             MOUSE,
@@ -223,27 +203,30 @@ fn retained(case: Case) -> Vec<Rect> {
             1,
         )));
     }
-    assert!(
-        ui.app().shown,
-        "the press on the row must show the blocks the document hides"
-    );
-    ui.scene()
-        .unwrap_or_else(|error| panic!("the retained host must draw the shown blocks: {error}"));
-    case.leaves
-        .iter()
-        .filter_map(|leaf| ui.rect_of(leaf))
-        .filter(|rect| rect.w > 0.0 && rect.h > 0.0)
-        .collect()
 }
 
-/// The boxes the immediate host laid the same leaves into, reading the flag the
-/// press on the other host set.
-///
-/// This host has no pointer of its own here: it builds its whole tree from that
-/// reading, which is exactly what makes a block it never mounts invisible.
-fn neutral(case: Case) -> Vec<Rect> {
-    let ui = compile(
-        case.document,
+fn mount_blocks<'a>(
+    app: Blocks,
+    endpoints: &'a Endpoints,
+    resolver: &'a MemResolver,
+) -> Ui<'a, Blocks> {
+    let (width, height) = consts::CASE;
+    Ui::new(
+        app,
+        Config::builder()
+            .endpoints(endpoints)
+            .resolver(resolver)
+            .text(builtin::text_doc())
+            .build(),
+        (width, height),
+        1.0,
+    )
+    .unwrap_or_else(|error| panic!("the fixture must mount: {error}"))
+}
+
+fn compile_blocks(document: &str) -> kithara_ui::compile::CompiledUi {
+    compile(
+        document,
         &documents(),
         &Endpoints::default(),
         builtin::skin_doc(),
@@ -251,21 +234,37 @@ fn neutral(case: Case) -> Vec<Rect> {
         &UiConfig::default(),
         &view::EMPTY,
     )
-    .unwrap_or_else(|error| panic!("the block fixture must compile: {error}"));
+    .unwrap_or_else(|error| panic!("the fixture must compile: {error}"))
+}
+
+fn visible_leaves(ui: &Ui<'_, Blocks>, leaves: &[&str]) -> Vec<Rect> {
+    leaves
+        .iter()
+        .filter_map(|leaf| ui.rect_of(leaf))
+        .filter(|rect| rect.w > 0.0 && rect.h > 0.0)
+        .collect()
+}
+
+fn layout_neutral(ui: &kithara_ui::compile::CompiledUi, reads: &Blocks) -> Vec<Rect> {
     let (width, height) = consts::CASE;
     let renderer = renderer();
     let viewport = Size::new(width.as_(), height.as_());
     let mut element = tree::render(
         &ui.root,
-        &ui,
-        &Blocks {
-            document: case.document,
-            shown: true,
-        },
-        &view::EMPTY,
+        Ctx::new(
+            ui,
+            reads,
+            &view::EMPTY,
+            builtin::skin().document(),
+            Clock::default(),
+        )
+        .with_viewport(Some(Rect {
+            x: 0.0,
+            y: 0.0,
+            w: viewport.width,
+            h: viewport.height,
+        })),
         builtin::skin(),
-        Clock::default(),
-        None,
     );
     let mut state = Tree::new(element.as_widget());
     let node =
@@ -275,6 +274,45 @@ fn neutral(case: Case) -> Vec<Rect> {
     let mut rows = Vec::new();
     collect_rows(Layout::new(&node), &mut rows);
     rows
+}
+
+/// The boxes the retained host laid the document's leaves into once a press
+/// has shown the blocks.
+///
+/// The blocks are shown by pressing the row the document names for it, so the
+/// boxes below are the ones a person sees after using the document rather than
+/// a state the test declared.
+fn retained(case: Case) -> Vec<Rect> {
+    let endpoints = Endpoints::default();
+    let resolver = documents();
+    let mut ui = mount_blocks(Blocks::hidden(case), &endpoints, &resolver);
+    let head = ui
+        .rect_of(case.leaves[0])
+        .expect("the row that shows the blocks must be laid out");
+    click_at(&mut ui, centre(head));
+    assert!(
+        ui.app().shown,
+        "the press on the row must show the blocks the document hides"
+    );
+    ui.scene()
+        .unwrap_or_else(|error| panic!("the retained host must draw the shown blocks: {error}"));
+    visible_leaves(&ui, case.leaves)
+}
+
+/// The boxes the immediate host laid the same leaves into, reading the flag the
+/// press on the other host set.
+///
+/// This host has no pointer of its own here: it builds its whole tree from that
+/// reading, which is exactly what makes a block it never mounts invisible.
+fn neutral(case: Case) -> Vec<Rect> {
+    let ui = compile_blocks(case.document);
+    layout_neutral(
+        &ui,
+        &Blocks {
+            document: case.document,
+            shown: true,
+        },
+    )
 }
 
 /// A block shown by a press stands in the same box on both hosts.
@@ -309,21 +347,14 @@ fn both_hosts_lay_a_block_a_slot_holds_out_the_same_way() {
 fn staged_retained() -> [(Vec<&'static str>, Vec<Rect>); 2] {
     let endpoints = Endpoints::default();
     let resolver = documents();
-    let (width, height) = consts::CASE;
-    let mut ui = Ui::new(
+    let mut ui = mount_blocks(
         Blocks {
             document: "stage.klayout.ron",
             shown: false,
         },
-        Config::builder()
-            .endpoints(&endpoints)
-            .resolver(&resolver)
-            .text(builtin::text_doc())
-            .build(),
-        (width, height),
-        1.0,
-    )
-    .unwrap_or_else(|error| panic!("the stage fixture must mount: {error}"));
+        &endpoints,
+        &resolver,
+    );
     let laid_out = |ui: &mut Ui<'_, Blocks>| {
         ui.scene()
             .unwrap_or_else(|error| panic!("the retained host must draw the stage: {error}"));
@@ -340,57 +371,20 @@ fn staged_retained() -> [(Vec<&'static str>, Vec<Rect>); 2] {
     let head = ui
         .rect_of("scene/head")
         .expect("the row that swaps the blocks must be laid out");
-    let at = Pt {
-        x: head.x + head.w / 2.0,
-        y: head.y + head.h / 2.0,
-    };
-    for phase in [PointerPhase::Move, PointerPhase::Down, PointerPhase::Up] {
-        ui.input(Input::Pointer(PointerInput::new(
-            MOUSE,
-            None,
-            phase,
-            Some(at),
-            1,
-        )));
-    }
+    click_at(&mut ui, centre(head));
     assert!(ui.app().shown, "the press must swap the blocks");
     [before, laid_out(&mut ui)]
 }
 
 fn staged_neutral(shown: bool) -> Vec<Rect> {
-    let ui = compile(
-        "stage.klayout.ron",
-        &documents(),
-        &Endpoints::default(),
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap_or_else(|error| panic!("the stage fixture must compile: {error}"));
-    let (width, height) = consts::CASE;
-    let renderer = renderer();
-    let mut element = tree::render(
-        &ui.root,
+    let ui = compile_blocks("stage.klayout.ron");
+    layout_neutral(
         &ui,
         &Blocks {
-            shown,
             document: "stage.klayout.ron",
+            shown,
         },
-        &view::EMPTY,
-        builtin::skin(),
-        Clock::default(),
-        None,
-    );
-    let mut state = Tree::new(element.as_widget());
-    let node = element.as_widget_mut().layout(
-        &mut state,
-        &renderer,
-        &Limits::new(Size::ZERO, Size::new(width.as_(), height.as_())),
-    );
-    let mut rows = Vec::new();
-    collect_rows(Layout::new(&node), &mut rows);
-    rows
+    )
 }
 
 #[kithara::test]

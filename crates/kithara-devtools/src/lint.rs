@@ -48,14 +48,14 @@ pub(crate) fn run_with_plugins(
 ) -> Result<()> {
     let scan = Scan::new(&ctx.root);
     let indexes = SharedIndexes::default();
-    match &args.command {
-        Some(LintCommand::Arch(a)) => {
+    let dispatch = |command: &LintCommand| match command {
+        LintCommand::Arch(a) => {
             arch::run_with_checks(a, ctx, &plugins.checks(Namespace::Arch), &scan, &indexes)
         }
-        Some(LintCommand::Style(a)) => {
+        LintCommand::Style(a) => {
             style::run_with_checks(a, ctx, &plugins.checks(Namespace::Style), &scan, &indexes)
         }
-        Some(LintCommand::Idioms(a)) => idioms::run_with_checks(
+        LintCommand::Idioms(a) => idioms::run_with_checks(
             a,
             ctx,
             arch::redundant_accessor_keys,
@@ -63,18 +63,15 @@ pub(crate) fn run_with_plugins(
             &scan,
             &indexes,
         ),
-        None => run_all(args, ctx, plugins, &scan, &indexes),
+    };
+    if let Some(command) = &args.command {
+        return dispatch(command);
     }
+    run_all(args, dispatch)
 }
 
-fn run_all(
-    args: &LintArgs,
-    ctx: &Ctx,
-    plugins: &crate::PluginRegistry,
-    scan: &Scan,
-    indexes: &SharedIndexes,
-) -> Result<()> {
-    let mut failures = Vec::new();
+fn run_all(args: &LintArgs, dispatch: impl Fn(&LintCommand) -> Result<()>) -> Result<()> {
+    let mut failures: Vec<String> = Vec::new();
     let arch_args = ArchArgs {
         config_dir: ".config/arch".into(),
         crates: args.crates.clone(),
@@ -98,36 +95,17 @@ fn run_all(
         ..IdiomsArgs::default()
     };
 
-    println!("{}", bold_cyan("══ arch ══"));
-    if let Err(error) = arch::run_with_checks(
-        &arch_args,
-        ctx,
-        &plugins.checks(Namespace::Arch),
-        scan,
-        indexes,
-    ) {
-        failures.push(format!("arch: {error:#}"));
-    }
-    println!("\n{}", bold_cyan("══ style ══"));
-    if let Err(error) = style::run_with_checks(
-        &style_args,
-        ctx,
-        &plugins.checks(Namespace::Style),
-        scan,
-        indexes,
-    ) {
-        failures.push(format!("style: {error:#}"));
-    }
-    println!("\n{}", bold_cyan("══ idioms ══"));
-    if let Err(error) = idioms::run_with_checks(
-        &idioms_args,
-        ctx,
-        arch::redundant_accessor_keys,
-        &plugins.checks(Namespace::Idioms),
-        scan,
-        indexes,
-    ) {
-        failures.push(format!("idioms: {error:#}"));
+    for (name, command) in [
+        ("arch", LintCommand::Arch(arch_args)),
+        ("style", LintCommand::Style(style_args)),
+        ("idioms", LintCommand::Idioms(idioms_args)),
+    ] {
+        let separator = if name == "arch" { "" } else { "\n" };
+        let header = format!("\u{2550}\u{2550} {name} \u{2550}\u{2550}");
+        println!("{separator}{}", bold_cyan(&header));
+        if let Err(error) = dispatch(&command) {
+            failures.push(format!("{name}: {error:#}"));
+        }
     }
 
     if failures.is_empty() {

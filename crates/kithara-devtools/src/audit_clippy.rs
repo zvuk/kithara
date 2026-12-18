@@ -264,14 +264,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::{common::project::ProjectConfig, consts};
-
-    fn command_args(command: &Command) -> Vec<String> {
-        command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect()
-    }
+    use crate::{common::project::ProjectConfig, consts, testing::args_of};
 
     fn command_env(command: &Command, key: &str) -> Option<Option<String>> {
         command.get_envs().find_map(|(name, value)| {
@@ -391,7 +384,7 @@ mod tests {
         let report = clippy_command(&args, &ctx, false);
 
         assert_eq!(
-            command_args(&fix),
+            args_of(&fix),
             [
                 "clippy",
                 "--fix",
@@ -406,7 +399,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            command_args(&report),
+            args_of(&report),
             [
                 "clippy",
                 "--message-format=json",
@@ -433,7 +426,7 @@ mod tests {
         let report = clippy_command(&args, &context(), false);
 
         assert_eq!(
-            command_args(&report),
+            args_of(&report),
             [
                 "clippy",
                 "--workspace",
@@ -493,7 +486,7 @@ mod tests {
                 raw: false,
             };
 
-            let command = command_args(&clippy_command(&args, &context(), false));
+            let command = args_of(&clippy_command(&args, &context(), false));
 
             assert_eq!(
                 command.get(1).map(String::as_str) == Some("--workspace"),

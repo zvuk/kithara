@@ -6,7 +6,7 @@ use kithara_ui::{
     builtin,
     compile::{CompiledUi, compile},
     registry::EndpointRegistry,
-    render::{Clock, Published, Skin, UiEvent, WindowCommand, custom::CustomKinds, tree},
+    render::{Clock, Ctx, Published, Skin, UiEvent, WindowCommand, custom::CustomKinds, tree},
     skin::SkinDoc,
     view::{Screens, ViewState},
 };
@@ -229,17 +229,30 @@ pub fn update(state: &mut Gallery, message: Message) -> Task<Message> {
     }
 }
 
+#[must_use]
 pub fn view(state: &Gallery, _window: Id) -> Element<'_, Message> {
-    tree::render(
-        &state.compiled().root,
-        state.compiled(),
-        &state.reads,
-        &state.view,
-        state.skin(),
-        state.clock,
-        Some(&state.kinds),
-    )
-    .map(Message::Ui)
+    iced::widget::responsive(move |size| {
+        tree::render(
+            &state.compiled().root,
+            Ctx::new(
+                state.compiled(),
+                &state.reads,
+                &state.view,
+                state.skin().document(),
+                state.clock,
+            )
+            .with_kinds(&state.kinds)
+            .with_viewport(Some(kithara_ui::geom::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: size.width,
+                h: size.height,
+            })),
+            state.skin(),
+        )
+        .map(Message::Ui)
+    })
+    .into()
 }
 
 /// The gallery's screen as it stands for `view`.

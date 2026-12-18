@@ -563,6 +563,10 @@ mod tests {
                 "unknown-just-recipe",
             ),
             (
+                "# cli\n\n```sh\n1BAD=1 just nonexistent\n```\n",
+                "unknown-just-recipe",
+            ),
+            (
                 "# cli\n\n```sh\njust lint bogus-sub\n```\n",
                 "unknown-just-recipe",
             ),

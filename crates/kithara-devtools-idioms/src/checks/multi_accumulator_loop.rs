@@ -1,16 +1,8 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::canonical_subject,
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
-use syn::{
-    BinOp, Expr, ExprBinary, ExprForLoop, ExprMethodCall, Stmt,
-    spanned::Spanned,
-    visit::{self, Visit},
-};
+use kithara_devtools_ratchet::{parse::canonical_subject, violation::Violation};
+use syn::{BinOp, Expr, ExprBinary, ExprForLoop, ExprMethodCall, Stmt};
 
 use super::{Check, Context, jump::body_has_jump};
 use crate::config::MultiAccumulatorLoopConfig;
@@ -28,50 +20,16 @@ impl Check<crate::config::IdiomsConfig> for MultiAccumulatorLoop {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.multi_accumulator_loop;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel_path = relative_to(ctx.workspace_root, path).to_path_buf();
-            let rel = rel_path.to_string_lossy().replace('\\', "/");
-            if matches_any(&exempt, std::path::Path::new(&rel)) {
-                continue;
-            }
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
-            };
-            let mut v = LoopVisitor {
-                cfg,
-                rel: &rel,
-                out: &mut violations,
-            };
-            v.visit_file(&file);
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
-    }
-}
-
-struct LoopVisitor<'a> {
-    cfg: &'a MultiAccumulatorLoopConfig,
-    out: &'a mut Vec<Violation>,
-    rel: &'a str,
-}
-
-impl<'ast> Visit<'ast> for LoopVisitor<'_> {
-    fn visit_expr_for_loop(&mut self, e: &'ast ExprForLoop) {
-        if let Some(targets) = classify_loop(self.cfg, e) {
-            let s = e.for_token.span().start();
-            let key = format!("{}:{}:{}", self.rel, s.line, s.column);
+        super::runner::run_accumulator_loops(ctx, &cfg.exempt_files, consts::ID, |expr| {
+            let targets = classify_loop(cfg, expr)?;
             let summary = targets.iter().cloned().collect::<Vec<_>>().join(", ");
-            let msg = format!(
+            Some(format!(
                 "M1: for-loop accumulates into {} distinct targets (`{summary}`) — \
                  consider splitting into separate iterator chains, or use \
                  `fold((init1, init2), ...)` if the accumulators are coupled",
                 targets.len(),
-            );
-            self.out.push(Violation::warn(consts::ID, key, msg));
-        }
-        visit::visit_expr_for_loop(self, e);
+            ))
+        })
     }
 }
 

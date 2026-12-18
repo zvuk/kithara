@@ -70,7 +70,7 @@ pub(crate) fn run(
     let help = cmd_out(None, &binary, &["-help=1"], true)?;
     admit_options_from_help(&help, &opts)
         .with_context(|| format!("{} lacks bounded options", binary.display()))?;
-    let binary_sha256 = record::sha256_file(&binary)?;
+    let binary_sha256 = crate::digest::file_sha256(&binary)?;
 
     let stamp = stamp();
     let receipts = receipts_dir(&root, &target.name);
@@ -123,7 +123,7 @@ pub(crate) fn run(
     let (text, success, exit_code) =
         execute(&root, &target_dir, &target.name, target_arg, &opts, &sealed)?;
     ensure!(
-        record::sha256_file(&binary)? == binary_sha256,
+        crate::digest::file_sha256(&binary)? == binary_sha256,
         "binary changed after seal"
     );
     ensure!(
@@ -202,9 +202,9 @@ fn cmd_trimmed(root: &Path, prog: &str, args: &[&str]) -> Result<String> {
 fn source_identity(root: &Path, target: &Target) -> Result<SourceIdentity> {
     Ok(SourceIdentity {
         manifest: consts::FUZZ_MANIFEST.to_owned(),
-        manifest_sha256: record::sha256_file(&root.join(consts::FUZZ_MANIFEST))?,
+        manifest_sha256: crate::digest::file_sha256(&root.join(consts::FUZZ_MANIFEST))?,
         target_path: target.source_path.clone(),
-        target_sha256: record::sha256_file(&root.join(&target.source_path))?,
+        target_sha256: crate::digest::file_sha256(&root.join(&target.source_path))?,
         git_commit: cmd_trimmed(root, "git", &["rev-parse", "HEAD"])?,
         git_dirty: !cmd_trimmed(root, "git", &["status", "--porcelain"])?.is_empty(),
     })
@@ -260,7 +260,7 @@ fn input_identity(root: &Path, input: &Path) -> Result<InputIdentity> {
     Ok(InputIdentity {
         path: rel(root, input),
         bytes: meta.len(),
-        sha256: record::sha256_file(input)?,
+        sha256: crate::digest::file_sha256(input)?,
     })
 }
 
@@ -289,7 +289,7 @@ pub(crate) fn corpus_identity(root: &Path, dir: &Path) -> Result<CorpusIdentity>
             files.push(CorpusFile {
                 name: entry.file_name().to_string_lossy().into_owned(),
                 bytes: entry.metadata()?.len(),
-                sha256: record::sha256_file(&entry.path())?,
+                sha256: crate::digest::file_sha256(&entry.path())?,
             });
         }
     }
@@ -306,7 +306,7 @@ pub(crate) fn corpus_identity(root: &Path, dir: &Path) -> Result<CorpusIdentity>
     let path = rel(root, dir);
     Ok(CorpusIdentity {
         prepared_path: path.clone(),
-        checksum: record::sha256_hex(listing.as_bytes()),
+        checksum: crate::digest::sha256_hex(listing.as_bytes()),
         files,
         working_path: path,
     })
@@ -328,7 +328,7 @@ fn prepare_corpus(
             files.push(CorpusFile {
                 name: entry.file_name().to_string_lossy().into_owned(),
                 bytes: entry.metadata()?.len(),
-                sha256: record::sha256_file(&entry.path())?,
+                sha256: crate::digest::file_sha256(&entry.path())?,
             });
         }
     }
@@ -348,7 +348,7 @@ fn prepare_corpus(
     }
     Ok(Some(CorpusIdentity {
         prepared_path: prepared.clone(),
-        checksum: record::sha256_hex(listing.as_bytes()),
+        checksum: crate::digest::sha256_hex(listing.as_bytes()),
         files,
         working_path: rel(root, working),
     }))

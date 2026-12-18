@@ -14,7 +14,11 @@ use anyhow::{Context, Result, bail};
 use kithara_devtools::lock::FileLock;
 use sha2::{Digest, Sha256};
 
-use crate::{child, config::AndroidConfig, consts};
+use crate::{
+    child,
+    config::{AndroidConfig, require_ext_str},
+    consts,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Screen {
@@ -373,7 +377,7 @@ pub(crate) fn select(
     android: &AndroidConfig,
     cancel: Option<&child::Cancel>,
 ) -> Result<Selected> {
-    let default_avd = super::require_android_str(&android.default_avd, "default_avd")?;
+    let default_avd = require_ext_str("android", &android.default_avd, "default_avd")?;
     let attached = online_devices(adb, cancel)?;
     match choose(&attached, request, default_avd)? {
         Choice::Borrowed(serial) => {

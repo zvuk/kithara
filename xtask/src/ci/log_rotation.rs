@@ -48,19 +48,10 @@ pub(super) fn rotate_log(
     Ok(())
 }
 
-/// Removes a rotated archive if it exists, treating absence as a no-op.
-pub(super) fn remove_file_if_exists(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => {
-            Err(error).with_context(|| format!("removing rotated log {}", path.display()))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use kithara_devtools::io::remove_file_if_exists;
+
     use super::*;
 
     #[test]

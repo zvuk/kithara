@@ -11,7 +11,13 @@ use kithara::{
 use kithara_command::Seq;
 
 use super::WasmInner;
-use crate::{item::AudioPlayerItem, observer::ItemLoadCallback, pools::FfiPools, types::FfiError};
+use crate::{
+    core::inner::{checked_u32_count, collect_ordered_items, insert_track_ids},
+    item::AudioPlayerItem,
+    observer::ItemLoadCallback,
+    pools::FfiPools,
+    types::FfiError,
+};
 
 /// Owns caller objects until the owner rejects admission or publishes their removal.
 #[derive(Default)]
@@ -131,24 +137,14 @@ impl WasmInner {
         item: &Arc<AudioPlayerItem>,
         after: Option<&Arc<AudioPlayerItem>>,
     ) -> Result<(), FfiError> {
-        let after = after.map(|item| item.track_id());
+        let (id, after) = insert_track_ids(item, after.map(Arc::as_ref));
         let source = self.bridge.source(item)?;
-        self.enqueue(
-            Some(item),
-            QueueCommand::Insert {
-                id: item.track_id(),
-                source,
-                after,
-            },
-        )
+        self.enqueue(Some(item), QueueCommand::Insert { id, source, after })
     }
 
     pub(crate) fn item_count(&self) -> u32 {
         let len = self.bridge.queue().map_or(0, |queue| queue.len());
-        u32::try_from(len).unwrap_or_else(|_| {
-            tracing::error!(queue_len = len, "BUG: queue length exceeds u32::MAX");
-            0
-        })
+        checked_u32_count(len, "queue length")
     }
 
     pub(crate) fn item_for_command(&self, id: TrackId) -> Option<Arc<AudioPlayerItem>> {
@@ -161,10 +157,7 @@ impl WasmInner {
         };
         let tracks = queue.tracks();
         let items = self.items.lock();
-        tracks
-            .iter()
-            .filter_map(|track| items.get(track.id))
-            .collect()
+        collect_ordered_items(tracks.iter().map(|track| track.id), |id| items.get(id))
     }
 
     pub(crate) fn load_item(
@@ -314,15 +307,25 @@ mod tests {
         HostedDeck::drain(queue, pass, &mut out);
     }
 
-    #[kithara::test(wasm)]
-    async fn captured_admissions_keep_the_partial_replacement_until_both_operations_finish() {
-        let mut queue = queue();
+    fn hosted_routes() -> (WebQueue, Arc<Mutex<ItemRegistry>>, Routes) {
+        let queue = queue();
         let control = queue.control();
         let published = Arc::new(OnceLock::new());
         assert!(published.set(control.clone()).is_ok());
         let items = Arc::new(Mutex::new(ItemRegistry::default()));
         let routes = Routes::new(Arc::clone(&items), published);
-        let old = AudioPlayerItem::new(FfiItemConfig::for_test("https://example.com/old.mp3"));
+        (queue, items, routes)
+    }
+
+    fn test_item(url: &str) -> Arc<AudioPlayerItem> {
+        AudioPlayerItem::new(FfiItemConfig::for_test(url))
+    }
+
+    #[kithara::test(wasm)]
+    async fn captured_admissions_keep_the_partial_replacement_until_both_operations_finish() {
+        let (mut queue, items, routes) = hosted_routes();
+        let control = queue.control();
+        let old = test_item("https://example.com/old.mp3");
         let old_id = old.track_id();
         let old_weak = Arc::downgrade(&old);
         let ticket = control
@@ -339,7 +342,7 @@ mod tests {
         routes.complete(seq);
         drop(old);
 
-        let new = AudioPlayerItem::new(FfiItemConfig::for_test("https://example.com/new.mp3"));
+        let new = test_item("https://example.com/new.mp3");
         let new_id = new.track_id();
         let new_weak = Arc::downgrade(&new);
         let insert = control
@@ -433,13 +436,9 @@ mod tests {
 
     #[kithara::test(wasm)]
     async fn dropping_the_unhosted_owner_refuses_admission_and_releases_caller_custody() {
-        let queue = queue();
+        let (queue, items, routes) = hosted_routes();
         let control = queue.control();
-        let published = Arc::new(OnceLock::new());
-        assert!(published.set(control.clone()).is_ok());
-        let items = Arc::new(Mutex::new(ItemRegistry::default()));
-        let routes = Routes::new(Arc::clone(&items), published);
-        let item = AudioPlayerItem::new(FfiItemConfig::for_test("https://example.com/pending.mp3"));
+        let item = test_item("https://example.com/pending.mp3");
         let id = item.track_id();
         let weak = Arc::downgrade(&item);
         let ticket = control

@@ -2,9 +2,12 @@ use std::{fs, path::Path, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Metadata, Package, TargetKind};
-use kithara_devtools_context::common::{
-    process::{ProcessRequest, run_process_with_env},
-    project::{ArchitectureConfig, RuntimeScenarioConfig},
+use kithara_devtools_context::{
+    common::{
+        process::{ProcessRequest, run_process_with_env},
+        project::{ArchitectureConfig, RuntimeScenarioConfig},
+    },
+    io::relative_display_path,
 };
 use serde::Serialize;
 
@@ -226,8 +229,8 @@ fn run_scenario(
                 trace,
                 name: name.to_string(),
                 exit_code: outcome.status.code(),
-                stdout: Some(relative(request.output, &stdout_path)),
-                stderr: Some(relative(request.output, &stderr_path)),
+                stdout: Some(relative_display_path(request.output, &stdout_path)),
+                stderr: Some(relative_display_path(request.output, &stderr_path)),
             })
         }
         other => bail!("unsupported runtime scenario `{name}`: {other:?}"),
@@ -340,13 +343,6 @@ const fn scenario_state(state: TraceState) -> ScenarioState {
         TraceState::Truncated => ScenarioState::Truncated,
         TraceState::Failed => ScenarioState::Failed,
     }
-}
-
-fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
 }
 
 #[cfg(test)]

@@ -1,13 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
+use kithara_devtools_ratchet::violation::Violation;
 use syn::{
-    Expr, Fields, FnArg, ImplItem, Item, ItemFn, ItemImpl, Local, Member, Pat, PatIdent, Stmt,
-    Type, TypePath,
+    Expr, Fields, FnArg, ImplItem, Item, ItemFn, ItemImpl, Local, Member, Pat, Stmt, Type,
+    TypePath,
     punctuated::Punctuated,
     visit::{self, Visit},
 };
@@ -28,30 +25,23 @@ impl Check<crate::config::IdiomsConfig> for NoPassthroughBuilder {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.no_passthrough_builder;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel_path = relative_to(ctx.workspace_root, path).to_path_buf();
-            let rel = rel_path.to_string_lossy().replace('\\', "/");
-            if matches_any(&exempt, std::path::Path::new(&rel)) {
-                continue;
-            }
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
-            };
-            let structs = collect_named_field_structs(&file.items);
-            for item in &file.items {
-                match item {
-                    Item::Fn(f) => check_fn(cfg, &rel, &structs, f, &mut violations),
-                    Item::Impl(impl_block) => {
-                        check_impl(cfg, &rel, &structs, impl_block, &mut violations);
+        super::runner::run_exempt_rs_files(
+            ctx,
+            &cfg.exempt_files,
+            |_path, rel, file, violations| {
+                let structs = collect_named_field_structs(&file.items);
+                for item in &file.items {
+                    match item {
+                        Item::Fn(f) => check_fn(cfg, rel, &structs, f, violations),
+                        Item::Impl(impl_block) => {
+                            check_impl(cfg, rel, &structs, impl_block, violations);
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
-            }
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+                Ok(())
+            },
+        )
     }
 }
 
@@ -137,19 +127,12 @@ fn single_struct_param(
     if typed_inputs.next().is_some() {
         return None;
     }
-    let ident = pat_ident(&pt.pat)?;
+    let ident = super::pat_ident_string(&pt.pat, false)?;
     let ty_ident = type_struct_ident(&pt.ty)?;
     if !structs.contains(&ty_ident) {
         return None;
     }
     Some((ident, ty_ident))
-}
-
-fn pat_ident(p: &Pat) -> Option<String> {
-    match p {
-        Pat::Ident(PatIdent { ident, .. }) => Some(ident.to_string()),
-        _ => None,
-    }
 }
 
 fn type_struct_ident(t: &Type) -> Option<String> {
@@ -448,7 +431,7 @@ fn some_pat_ident(p: &Pat) -> Option<String> {
     if last.ident != "Some" || ts.elems.len() != 1 {
         return None;
     }
-    pat_ident(ts.elems.first()?)
+    super::pat_ident_string(ts.elems.first()?, false)
 }
 
 fn block_is_single_setter_using(b: &syn::Block, bound: &str) -> bool {

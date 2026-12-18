@@ -280,16 +280,17 @@ async fn natural_eof_advance_emits_only_b_after_a_flac(
     temp_dir: TestTempDir,
 ) {
     let (_server, sources) = flac_tracks;
-    let setup = setup_queue(&sources, &temp_dir).await;
+    let setup = QueueSetup::open_pair(&sources, &temp_dir, SAMPLE_RATE, PairMode::Plain).await;
 
     let (rendered, expected_a_frames) =
         render_until_b_with_postroll(&setup.queue, &setup.harness, ASCENDING_TOL, SAMPLE_RATE)
             .await;
     assert_provenance_headroom(&rendered, "FLAC natural EOF");
-    let left_raw = deinterleave_left(&rendered, usize::from(CHANNELS));
-    let left = normalized_left(&left_raw, setup.queue.current_index());
-    let classes = classify_windows(&left, WINDOW_FRAMES, ASCENDING_TOL);
-    let runs = collect_runs(&classes);
+    let FlacProvenanceView {
+        left,
+        classes,
+        runs,
+    } = flac_provenance_view(&rendered, setup.queue.current_index());
     let onset_window = require_first_non_silence(&classes, "audio onset must be rendered", || {
         dump(&[], &runs, None, None, setup.queue.current_index())
     });
@@ -395,15 +396,16 @@ async fn natural_eof_advance_with_late_variant_switch_flac(
     temp_dir: TestTempDir,
 ) {
     let (_server, sources) = multivariant_tracks;
-    let setup = setup_multivariant_flac_queue(&sources, &temp_dir).await;
+    let setup = QueueSetup::open_pair(&sources, &temp_dir, SAMPLE_RATE, PairMode::Plain).await;
 
     let (rendered, expected_a_frames, switch_issue_frame, committed_variant) =
         render_until_b_with_late_variant_switch(&setup.queue, &setup.harness).await;
     assert_provenance_headroom(&rendered, "FLAC late variant switch");
-    let left_raw = deinterleave_left(&rendered, usize::from(CHANNELS));
-    let left = normalized_left(&left_raw, setup.queue.current_index());
-    let classes = classify_windows(&left, WINDOW_FRAMES, ASCENDING_TOL);
-    let runs = collect_runs(&classes);
+    let FlacProvenanceView {
+        left,
+        classes,
+        runs,
+    } = flac_provenance_view(&rendered, setup.queue.current_index());
     let onset_window = require_first_non_silence(
         &classes,
         "audio onset must be rendered after late variant switch",
@@ -568,11 +570,11 @@ async fn natural_eof_advance_app_layer_crossfade_advance(
     #[case] label: &str,
 ) {
     let (_server, sources) = crossfade_tracks;
-    let setup = setup_flac_queue_with_player_config(
+    let setup = QueueSetup::open_pair(
         &sources,
         &temp_dir,
         render_sample_rate,
-        crossfade_eq_stretch_player_config(!paced),
+        PairMode::ConfiguredCrossfade(crossfade_eq_stretch_player_config(!paced)),
     )
     .await;
 
@@ -620,11 +622,11 @@ async fn natural_eof_advance_app_layer_crossfade_advance_flac_resampled_48k_real
     const REAL_GEOMETRY_DURATION_WAIT_SECS: f64 = 30.0;
 
     let (_server, sources) = real_geometry_tracks;
-    let setup = setup_flac_queue_with_player_config(
+    let setup = QueueSetup::open_pair(
         &sources,
         &temp_dir,
         RESAMPLED_RENDER_RATE,
-        crossfade_eq_stretch_player_config(true),
+        PairMode::ConfiguredCrossfade(crossfade_eq_stretch_player_config(true)),
     )
     .await;
 
@@ -677,7 +679,8 @@ async fn natural_eof_advance_emits_only_b_flac_resampled_48k(
     temp_dir: TestTempDir,
 ) {
     let (_server, sources) = flac_tracks;
-    let setup = setup_queue_with_sample_rate(&sources, &temp_dir, RESAMPLED_RENDER_RATE).await;
+    let setup =
+        QueueSetup::open_pair(&sources, &temp_dir, RESAMPLED_RENDER_RATE, PairMode::Plain).await;
 
     let (rendered, expected_a_frames) = render_until_b_with_postroll(
         &setup.queue,
@@ -687,10 +690,11 @@ async fn natural_eof_advance_emits_only_b_flac_resampled_48k(
     )
     .await;
     assert_provenance_headroom(&rendered, "resampled FLAC natural EOF");
-    let left_raw = deinterleave_left(&rendered, usize::from(CHANNELS));
-    let left = normalized_left(&left_raw, setup.queue.current_index());
-    let classes = classify_windows(&left, WINDOW_FRAMES, ASCENDING_TOL);
-    let raw_runs = collect_runs(&classes);
+    let FlacProvenanceView {
+        left: _,
+        classes,
+        runs: raw_runs,
+    } = flac_provenance_view(&rendered, setup.queue.current_index());
     let collapsed_runs = collapse_resampled_noise_islands(&raw_runs);
     let replays: Vec<Replay> = Vec::new();
     let onset_window = require_first_non_silence(&classes, "audio onset must be rendered", || {
@@ -1260,7 +1264,7 @@ async fn natural_eof_advance_emits_only_b_aac(
     temp_dir: TestTempDir,
 ) {
     let (_server, sources) = aac_tracks;
-    let setup = setup_sine_aac_queue(&sources, &temp_dir).await;
+    let setup = QueueSetup::open_pair(&sources, &temp_dir, SAMPLE_RATE, PairMode::Plain).await;
 
     let (rendered, duration) =
         render_until_tone_b_with_postroll(&setup.queue, &setup.harness, SAMPLE_RATE).await;
@@ -1359,12 +1363,73 @@ async fn natural_eof_advance_emits_only_b_aac(
     setup.close().await;
 }
 
+enum PairMode {
+    Plain,
+    ConfiguredCrossfade(OfflinePlayerOptions),
+}
+
 struct QueueSetup {
     harness: OfflinePlayer,
     queue: QueueControl<TestPools>,
 }
 
 impl QueueSetup {
+    async fn open_pair(
+        sources: &[Url; 2],
+        temp_dir: &TestTempDir,
+        rate: u32,
+        pair_mode: PairMode,
+    ) -> Self {
+        let (player_config, queue_crossfade_secs) = match pair_mode {
+            PairMode::Plain => (
+                OfflinePlayerOptions::builder()
+                    .crossfade_duration(0.0)
+                    .block_on_underrun(true)
+                    .build(),
+                0.0,
+            ),
+            PairMode::ConfiguredCrossfade(options) => (options, CROSSFADE_SECS),
+        };
+
+        let harness = OfflinePlayer::with_sample_rate(player_config, rate).await;
+        let queue = harness
+            .insert_control(Queue::new(
+                QueueConfig::builder()
+                    .prep(harness.resource_prep().clone())
+                    .settings(
+                        kithara::queue::QueueSettings::builder()
+                            .crossfade(kithara::play::CrossfadeSettings {
+                                duration: Seconds(queue_crossfade_secs),
+                                ..kithara::play::CrossfadeSettings::default()
+                            })
+                            .build(),
+                    )
+                    .build(),
+            ))
+            .await;
+        harness
+            .run(&queue, |control| {
+                control.mix(
+                    When::Next,
+                    DeckMixSettingsChange::Crossfader(provenance_level()),
+                )
+            })
+            .await
+            .expect("set the mix level");
+
+        let source_a = hls_source(&sources[0], &temp_dir.path().join("a"));
+        let source_b = hls_source(&sources[1], &temp_dir.path().join("b"));
+
+        let id_a = append_loaded(&harness, &queue, source_a).await;
+        let _ = append_loaded(&harness, &queue, source_b).await;
+        harness
+            .run(&queue, move |q| q.select(id_a, Transition::None))
+            .await
+            .expect("select track A");
+
+        Self { harness, queue }
+    }
+
     async fn close(self) {
         let Self { harness, queue } = self;
         drop(queue);
@@ -1380,6 +1445,38 @@ struct RenderProgress {
     descending_seen_at: Option<usize>,
 }
 
+struct FlacProvenanceView {
+    left: Vec<f32>,
+    classes: Vec<FrameClass>,
+    runs: Vec<ClassRun>,
+}
+
+fn flac_provenance_view(rendered: &[f32], current_index: Option<usize>) -> FlacProvenanceView {
+    let left_raw = deinterleave_left(rendered, usize::from(CHANNELS));
+    let left = normalized_left(&left_raw, current_index);
+    let classes = classify_windows(&left, WINDOW_FRAMES, ASCENDING_TOL);
+    let runs = collect_runs(&classes);
+    FlacProvenanceView {
+        left,
+        classes,
+        runs,
+    }
+}
+
+async fn tick_queue(harness: &OfflinePlayer, queue: &QueueControl<TestPools>) {
+    let _ = harness.run(queue, QueueControl::tick).await;
+}
+
+async fn push_rendered_block(
+    harness: &OfflinePlayer,
+    progress: &mut RenderProgress,
+    class_tolerance: f32,
+    detect_descending_from: Option<usize>,
+) {
+    let block = harness.render(BLOCK_FRAMES).await;
+    progress.push_block(&block, class_tolerance, detect_descending_from);
+}
+
 async fn run_crossfade_flac_case(
     sources: &[Url; 2],
     temp_dir: &TestTempDir,
@@ -1388,11 +1485,11 @@ async fn run_crossfade_flac_case(
     label: &str,
     build_player_config: impl FnOnce() -> OfflinePlayerOptions,
 ) {
-    let setup = setup_flac_queue_with_player_config(
+    let setup = QueueSetup::open_pair(
         sources,
         temp_dir,
         render_sample_rate,
-        build_player_config(),
+        PairMode::ConfiguredCrossfade(build_player_config()),
     )
     .await;
 
@@ -1419,198 +1516,6 @@ fn crossfade_eq_stretch_player_config(block_on_underrun: bool) -> OfflinePlayerO
         .eq_layout(generate_log_spaced_bands(10))
         .warp(WarpConfig::builder().build())
         .build()
-}
-
-async fn setup_queue(sources: &[Url; 2], temp_dir: &TestTempDir) -> QueueSetup {
-    setup_queue_with_sample_rate(sources, temp_dir, SAMPLE_RATE).await
-}
-
-async fn setup_queue_with_sample_rate(
-    sources: &[Url; 2],
-    temp_dir: &TestTempDir,
-    render_sample_rate: u32,
-) -> QueueSetup {
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .crossfade_duration(0.0)
-            .block_on_underrun(true)
-            .build(),
-        render_sample_rate,
-    )
-    .await;
-    let queue = harness
-        .insert_control(Queue::new(
-            QueueConfig::builder()
-                .prep(harness.resource_prep().clone())
-                .settings(
-                    kithara::queue::QueueSettings::builder()
-                        .crossfade(kithara::play::CrossfadeSettings {
-                            duration: Seconds(0.0),
-                            ..kithara::play::CrossfadeSettings::default()
-                        })
-                        .build(),
-                )
-                .build(),
-        ))
-        .await;
-    harness
-        .run(&queue, |control| {
-            control.mix(
-                When::Next,
-                DeckMixSettingsChange::Crossfader(provenance_level()),
-            )
-        })
-        .await
-        .expect("set the mix level");
-
-    let source_a = hls_source(&sources[0], &temp_dir.path().join("a"));
-    let source_b = hls_source(&sources[1], &temp_dir.path().join("b"));
-
-    let id_a = append_loaded(&harness, &queue, source_a).await;
-    let _ = append_loaded(&harness, &queue, source_b).await;
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("select track A");
-
-    QueueSetup { harness, queue }
-}
-
-async fn setup_multivariant_flac_queue(sources: &[Url; 2], temp_dir: &TestTempDir) -> QueueSetup {
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .crossfade_duration(0.0)
-            .block_on_underrun(true)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
-    let queue = harness
-        .insert_control(Queue::new(
-            QueueConfig::builder()
-                .prep(harness.resource_prep().clone())
-                .settings(
-                    kithara::queue::QueueSettings::builder()
-                        .crossfade(kithara::play::CrossfadeSettings {
-                            duration: Seconds(0.0),
-                            ..kithara::play::CrossfadeSettings::default()
-                        })
-                        .build(),
-                )
-                .build(),
-        ))
-        .await;
-    harness
-        .run(&queue, |control| {
-            control.mix(
-                When::Next,
-                DeckMixSettingsChange::Crossfader(provenance_level()),
-            )
-        })
-        .await
-        .expect("set the mix level");
-
-    let source_a = hls_source(&sources[0], &temp_dir.path().join("a"));
-    let source_b = hls_source(&sources[1], &temp_dir.path().join("b"));
-
-    let id_a = append_loaded(&harness, &queue, source_a).await;
-    let _ = append_loaded(&harness, &queue, source_b).await;
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("select track A");
-
-    QueueSetup { harness, queue }
-}
-
-async fn setup_flac_queue_with_player_config(
-    sources: &[Url; 2],
-    temp_dir: &TestTempDir,
-    render_sample_rate: u32,
-    player_config: OfflinePlayerOptions,
-) -> QueueSetup {
-    let harness = OfflinePlayer::with_sample_rate(player_config, render_sample_rate).await;
-    let queue = harness
-        .insert_control(Queue::new(
-            QueueConfig::builder()
-                .prep(harness.resource_prep().clone())
-                .settings(
-                    kithara::queue::QueueSettings::builder()
-                        .crossfade(kithara::play::CrossfadeSettings {
-                            duration: Seconds(CROSSFADE_SECS),
-                            ..kithara::play::CrossfadeSettings::default()
-                        })
-                        .build(),
-                )
-                .build(),
-        ))
-        .await;
-    harness
-        .run(&queue, |control| {
-            control.mix(
-                When::Next,
-                DeckMixSettingsChange::Crossfader(provenance_level()),
-            )
-        })
-        .await
-        .expect("set the mix level");
-    let source_a = hls_source(&sources[0], &temp_dir.path().join("a"));
-    let source_b = hls_source(&sources[1], &temp_dir.path().join("b"));
-    let id_a = append_loaded(&harness, &queue, source_a).await;
-    let _ = append_loaded(&harness, &queue, source_b).await;
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("select track A");
-
-    QueueSetup { harness, queue }
-}
-
-async fn setup_sine_aac_queue(sources: &[Url; 2], temp_dir: &TestTempDir) -> QueueSetup {
-    let harness = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .crossfade_duration(0.0)
-            .block_on_underrun(true)
-            .build(),
-        SAMPLE_RATE,
-    )
-    .await;
-    let queue = harness
-        .insert_control(Queue::new(
-            QueueConfig::builder()
-                .prep(harness.resource_prep().clone())
-                .settings(
-                    kithara::queue::QueueSettings::builder()
-                        .crossfade(kithara::play::CrossfadeSettings {
-                            duration: Seconds(0.0),
-                            ..kithara::play::CrossfadeSettings::default()
-                        })
-                        .build(),
-                )
-                .build(),
-        ))
-        .await;
-    harness
-        .run(&queue, |control| {
-            control.mix(
-                When::Next,
-                DeckMixSettingsChange::Crossfader(provenance_level()),
-            )
-        })
-        .await
-        .expect("set the mix level");
-
-    let source_a = hls_source(&sources[0], &temp_dir.path().join("a"));
-    let source_b = hls_source(&sources[1], &temp_dir.path().join("b"));
-
-    let id_a = append_loaded(&harness, &queue, source_a).await;
-    let _ = append_loaded(&harness, &queue, source_b).await;
-    harness
-        .run(&queue, move |q| q.select(id_a, Transition::None))
-        .await
-        .expect("select track A");
-
-    QueueSetup { harness, queue }
 }
 
 fn hls_source(url: &Url, cache_dir: &Path) -> TrackSource<TestPools> {
@@ -1657,9 +1562,8 @@ async fn render_until_b_with_postroll(
             progress.rendered_frames()
         ));
         let before = (queue.current_index(), queue.position_seconds());
-        let _ = harness.run(queue, QueueControl::tick).await;
-        let block = harness.render(BLOCK_FRAMES).await;
-        progress.push_block(&block, class_tolerance, Some(0));
+        tick_queue(harness, queue).await;
+        push_rendered_block(harness, &mut progress, class_tolerance, Some(0)).await;
 
         if expected_a_frames.is_none()
             && let Some(duration) = queue.duration_seconds()
@@ -1701,9 +1605,8 @@ async fn render_until_b_with_late_variant_switch(
             progress.rendered_frames()
         ));
         let before = (queue.current_index(), queue.position_seconds());
-        let _ = harness.run(queue, QueueControl::tick).await;
-        let block = harness.render(BLOCK_FRAMES).await;
-        progress.push_block(&block, ASCENDING_TOL, Some(0));
+        tick_queue(harness, queue).await;
+        push_rendered_block(harness, &mut progress, ASCENDING_TOL, Some(0)).await;
 
         if expected_a_frames.is_none()
             && let Some(duration) = queue.duration_seconds()
@@ -1778,9 +1681,8 @@ async fn render_crossfade_until_b_with_postroll(
             progress.rendered_frames()
         ));
         let before = (queue.current_index(), queue.position_seconds());
-        let _ = harness.run(queue, QueueControl::tick).await;
-        let block = harness.render(BLOCK_FRAMES).await;
-        progress.push_block(&block, ASCENDING_TOL, Some(0));
+        tick_queue(harness, queue).await;
+        push_rendered_block(harness, &mut progress, ASCENDING_TOL, Some(0)).await;
 
         if expected_a_end_frame.is_none()
             && let Some(duration) = queue.duration_seconds()
@@ -1842,11 +1744,9 @@ async fn render_app_layer_crossfade_until_b_with_postroll_config(
             progress.rendered_frames()
         ));
         let before = (queue.current_index(), queue.position_seconds());
-        let _ = harness.run(queue, QueueControl::tick).await;
+        tick_queue(harness, queue).await;
         drive_app_layer_crossfade_advance(harness, queue, &mut auto_advanced_index).await;
-
-        let block = harness.render(BLOCK_FRAMES).await;
-        progress.push_block(&block, ASCENDING_TOL, Some(0));
+        push_rendered_block(harness, &mut progress, ASCENDING_TOL, Some(0)).await;
 
         if expected_a_end_frame.is_none()
             && let Some(duration) = queue.duration_seconds()
@@ -2806,10 +2706,11 @@ fn assert_crossfade_contract(
     collapse_runs: fn(&[ClassRun]) -> Vec<ClassRun>,
     label: &str,
 ) -> CrossfadeAnalysis {
-    let left_raw = deinterleave_left(rendered, usize::from(CHANNELS));
-    let left = normalized_left(&left_raw, queue.current_index());
-    let classes = classify_windows(&left, WINDOW_FRAMES, ASCENDING_TOL);
-    let raw_runs = collect_runs(&classes);
+    let FlacProvenanceView {
+        classes,
+        runs: raw_runs,
+        ..
+    } = flac_provenance_view(rendered, queue.current_index());
     let collapsed_runs = collapse_runs(&raw_runs);
     let onset_window = require_first_non_silence(&classes, "audio onset must be rendered", || {
         dump(&[], &raw_runs, None, None, queue.current_index())

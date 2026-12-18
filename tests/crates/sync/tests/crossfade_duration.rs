@@ -7,7 +7,7 @@ use std::{
 
 use kithara::{
     dsp::param::{DEFAULT_SETTLE_RATIO, SmootherConfig},
-    host::{HostCommand, HostConfig, HostSettings, HostSettingsChange},
+    host::{HostCommand, HostConfig, HostOwned, HostSettings, HostSettingsChange},
     platform::{
         sync::{Arc, Mutex},
         time::{Duration, Instant},
@@ -133,21 +133,15 @@ impl HostedDeck<TestPools> for CapturedQueue {
     }
 }
 
-#[kithara::test(tokio, native, timeout(Long))]
-#[case::steady_eight_bars(8, None, 768_000, None)]
-#[case::two_bars_tempo_ride(2, Some(96_000), 287_760, None)]
-#[case::two_bars_mid_block(2, Some(96_037), 287_723, None)]
-#[case::five_seconds(0, Some(96_000), 240_000, None)]
-#[case::tempo_before_start(2, Some(-2_400), 384_000, None)]
-#[case::two_bars_dj_crossfader(2, Some(96_000), 287_760, Some(0.5))]
-async fn queue_crossfade_follows_the_authored_duration(
-    #[case] bars: u16,
-    #[case] tempo_at: Option<i32>,
-    #[case] end: usize,
-    #[case] dj_crossfader: Option<f32>,
-) {
-    let mut takes = Vec::new();
-    for block in [509, 1021] {
+/// Shared offline host/queue shell for the two crossfade-duration clock origins.
+struct FadeRig {
+    host: OfflineHostHarness<TestPools>,
+    member: HostOwned<CapturedQueue>,
+    capture: Arc<Mutex<Capture>>,
+}
+
+impl FadeRig {
+    async fn open(block: usize, settings: CrossfadeSettings) -> Self {
         let pool = pools();
         let host = OfflineHostHarness::new(
             HostConfig::offline(pool.clone())
@@ -164,13 +158,6 @@ async fn queue_crossfade_follows_the_authored_duration(
         )
         .await
         .expect("offline Host");
-        let settings = CrossfadeSettings {
-            duration: NonZeroU16::new(bars)
-                .map_or(CrossfadeLength::Seconds(5.0), CrossfadeLength::Bars),
-            curve: CrossfadeCurve::Linear,
-            depth: 1.0,
-            position: 0.5,
-        };
         let queue = Queue::new(
             QueueConfig::builder()
                 .preload_lead(Duration::from_secs(30))
@@ -218,10 +205,17 @@ async fn queue_crossfade_follows_the_authored_duration(
             .await
             .expect("outgoing ready");
         host.render(4_096).await;
-        let base = usize::try_from(host.position()).expect("cursor");
-        let start = base + 8_192 + 37;
-        let control = member.control().clone();
-        let second = host
+        Self {
+            host,
+            member,
+            capture,
+        }
+    }
+
+    async fn append_incoming(&self) {
+        let control = self.member.control().clone();
+        let second = self
+            .host
             .run(move || {
                 control
                     .append(asset_source(
@@ -230,64 +224,98 @@ async fn queue_crossfade_follows_the_authored_duration(
                     .expect("incoming")
             })
             .await;
-        wait_for_loader_done(member.control(), second, Duration::from_secs(30))
+        wait_for_loader_done(self.member.control(), second, Duration::from_secs(30))
             .await
             .expect("incoming ready");
-        let control = member.control().clone();
-        host.run(move || {
-            control
-                .post(QueueCommand::Next {
-                    transition: Transition::Crossfade,
-                    at: When::At(SessionFrame::new(start.as_())),
-                })
-                .expect("post next")
-                .wait_until(Instant::now() + Duration::from_secs(30))
-                .ok()
-                .expect("admission answers")
-                .expect("timed next admitted");
-        })
-        .await;
+    }
+}
+
+#[kithara::test(tokio, native, timeout(Long))]
+#[case::steady_eight_bars(8, None, 768_000, None)]
+#[case::two_bars_tempo_ride(2, Some(96_000), 287_760, None)]
+#[case::two_bars_mid_block(2, Some(96_037), 287_723, None)]
+#[case::five_seconds(0, Some(96_000), 240_000, None)]
+#[case::tempo_before_start(2, Some(-2_400), 384_000, None)]
+#[case::two_bars_dj_crossfader(2, Some(96_000), 287_760, Some(0.5))]
+async fn queue_crossfade_follows_the_authored_duration(
+    #[case] bars: u16,
+    #[case] tempo_at: Option<i32>,
+    #[case] end: usize,
+    #[case] dj_crossfader: Option<f32>,
+) {
+    let mut takes = Vec::new();
+    for block in [509, 1021] {
+        let settings = CrossfadeSettings {
+            duration: NonZeroU16::new(bars)
+                .map_or(CrossfadeLength::Seconds(5.0), CrossfadeLength::Bars),
+            curve: CrossfadeCurve::Linear,
+            depth: 1.0,
+            position: 0.5,
+        };
+        let rig = FadeRig::open(block, settings).await;
+        // Authored-duration origin: sample base before the incoming append.
+        let base = usize::try_from(rig.host.position()).expect("cursor");
+        let start = base + 8_192 + 37;
+        rig.append_incoming().await;
+        let control = rig.member.control().clone();
+        rig.host
+            .run(move || {
+                control
+                    .post(QueueCommand::Next {
+                        transition: Transition::Crossfade,
+                        at: When::At(SessionFrame::new(start.as_())),
+                    })
+                    .expect("post next")
+                    .wait_until(Instant::now() + Duration::from_secs(30))
+                    .ok()
+                    .expect("admission answers")
+                    .expect("timed next admitted");
+            })
+            .await;
 
         if let Some(offset) = tempo_at {
-            host.send(HostCommand::Configure(
-                HostSettingsChange::Tempo(kithara::sync::Tempo::new(60.0).expect("tempo")),
-                When::At(SessionFrame::new(
-                    i64::try_from(start).expect("start") + i64::from(offset),
-                )),
-            ))
-            .await
-            .expect("tempo admitted");
+            rig.host
+                .send(HostCommand::Configure(
+                    HostSettingsChange::Tempo(kithara::sync::Tempo::new(60.0).expect("tempo")),
+                    When::At(SessionFrame::new(
+                        i64::try_from(start).expect("start") + i64::from(offset),
+                    )),
+                ))
+                .await
+                .expect("tempo admitted");
         }
         if let Some(level) = dj_crossfader {
-            let control = member.control().clone();
+            let control = rig.member.control().clone();
             let gain = CrossfaderGain::checked(level).expect("gain");
             let mix_at = i64::try_from(start + 24_000).expect("mix frame");
-            host.run(move || {
-                control.mix(
-                    When::At(SessionFrame::new(mix_at)),
-                    DeckMixSettingsChange::Crossfader(gain),
-                )
-            })
-            .await
-            .expect("crossfader admitted");
+            rig.host
+                .run(move || {
+                    control.mix(
+                        When::At(SessionFrame::new(mix_at)),
+                        DeckMixSettingsChange::Crossfader(gain),
+                    )
+                })
+                .await
+                .expect("crossfader admitted");
         }
         let first_leg = (start + 1_024 - base).div_ceil(block) * block;
-        let mut take = host.render(first_leg).await;
-        let control = member.control().clone();
-        host.run(move || {
-            control.set_crossfade_settings(CrossfadeSettings {
-                duration: CrossfadeLength::Seconds(0.0),
-                ..settings
+        let mut take = rig.host.render(first_leg).await;
+        let control = rig.member.control().clone();
+        rig.host
+            .run(move || {
+                control.set_crossfade_settings(CrossfadeSettings {
+                    duration: CrossfadeLength::Seconds(0.0),
+                    ..settings
+                })
             })
-        })
-        .await
-        .expect("edit future defaults");
+            .await
+            .expect("edit future defaults");
         let target = start + end + 257;
-        let cursor = usize::try_from(host.position()).expect("cursor");
+        let cursor = usize::try_from(rig.host.position()).expect("cursor");
         if cursor < target {
-            take.extend(host.render(target - cursor).await);
+            take.extend(rig.host.render(target - cursor).await);
         }
-        let captured = capture.lock();
+        let captured = rig.capture.lock();
         let (actual_start, envelope) = captured.started.expect("real grouped transition applied");
         assert_eq!(
             actual_start,
@@ -307,6 +335,7 @@ async fn queue_crossfade_follows_the_authored_duration(
         let pcm = take[offset * 2..(offset + end + 128) * 2].to_vec();
         verify_crossfade_pcm(&pcm, bars, tempo_at, end, dj_crossfader);
         takes.push(pcm);
+        let FadeRig { host, member, .. } = rig;
         drop(member);
         host.close().await;
     }
@@ -419,120 +448,47 @@ async fn pending_fade_batch_rebases_on_pre_start_tempo_edit_and_keeps_interval_o
     let mut takes = Vec::new();
     let fade_frames = 240_120;
     for block in [509, 1021] {
-        let pool = pools();
-        let host = OfflineHostHarness::new(
-            HostConfig::offline(pool.clone())
-                .max_block_frames(
-                    NonZeroU32::new(u32::try_from(block).expect("block"))
-                        .expect("maximum callback"),
-                )
-                .settings(
-                    HostSettings::builder()
-                        .sample_rate(NonZeroU32::new(48_000).expect("rate"))
-                        .build(),
-                )
-                .build(),
-        )
-        .await
-        .expect("offline Host");
         let settings = CrossfadeSettings {
             curve: CrossfadeCurve::Linear,
             depth: 1.0,
             duration: CrossfadeLength::Bars(NonZeroU16::new(2).expect("bars")),
             position: 0.5,
         };
-        let queue = Queue::new(
-            QueueConfig::builder()
-                .preload_lead(Duration::from_secs(30))
-                .store(memory_asset_store())
-                .prep(
-                    ResourcePrep::builder()
-                        .worker(PlayWorker::new(PlayWorkerConfig::builder(pool).build()))
-                        .block_on_underrun(true)
-                        .build(),
-                )
-                .mixer(
-                    DeckMixerConfig::builder()
-                        .eq_bands(0)
-                        .declick(SmootherConfig {
-                            smooth_seconds: 0.0,
-                            ..SmootherConfig::default()
-                        })
-                        .build(),
-                )
-                .settings(QueueSettings::builder().crossfade(settings).build())
-                .build(),
-        );
-        let capture = Arc::new(Mutex::new(Capture::default()));
-        let member = host
-            .insert(CapturedQueue {
-                inner: queue,
-                capture: capture.clone(),
-            })
-            .await
-            .expect("deck");
-        let control = member.control().clone();
-        let first = host
-            .run(move || {
-                let first = control
-                    .append(asset_source(
-                        &assets::fixed_constant_wav_render_half_2880000(),
-                    ))
-                    .expect("outgoing");
-                control.select(first, Transition::None).expect("select");
-                control.play();
-                first
-            })
-            .await;
-        wait_for_loader_done(member.control(), first, Duration::from_secs(30))
-            .await
-            .expect("outgoing ready");
-        host.render(4_096).await;
+        let rig = FadeRig::open(block, settings).await;
+        // Pending-batch origin: append and render before sampling base.
+        rig.append_incoming().await;
+        rig.host.render(1_024).await;
 
-        let control = member.control().clone();
-        let second = host
-            .run(move || {
-                control
-                    .append(asset_source(
-                        &assets::fixed_constant_wav_render_quarter_2880000(),
-                    ))
-                    .expect("incoming")
-            })
-            .await;
-        wait_for_loader_done(member.control(), second, Duration::from_secs(30))
-            .await
-            .expect("incoming ready");
-        host.render(1_024).await;
-
-        let base = usize::try_from(host.position()).expect("cursor");
+        let base = usize::try_from(rig.host.position()).expect("cursor");
         let start = base + 48_000 + 37;
         let pre_tempo = start - 24_000;
         let mid_tempo = start + 96_000;
-        capture.lock().queued_before_tempo = 0;
+        rig.capture.lock().queued_before_tempo = 0;
 
-        let control = member.control().clone();
-        host.run(move || {
-            control
-                .post(QueueCommand::Next {
-                    transition: Transition::Crossfade,
-                    at: When::At(SessionFrame::new(start.as_())),
-                })
-                .expect("post next")
-                .wait_until(Instant::now() + Duration::from_secs(30))
-                .ok()
-                .expect("admission answers")
-                .expect("timed next admitted");
-        })
-        .await;
+        let control = rig.member.control().clone();
+        rig.host
+            .run(move || {
+                control
+                    .post(QueueCommand::Next {
+                        transition: Transition::Crossfade,
+                        at: When::At(SessionFrame::new(start.as_())),
+                    })
+                    .expect("post next")
+                    .wait_until(Instant::now() + Duration::from_secs(30))
+                    .ok()
+                    .expect("admission answers")
+                    .expect("timed next admitted");
+            })
+            .await;
         // Let the queue submit the native fade batch while still well before pre_tempo.
-        host.render(block).await;
-        host.render(block).await;
+        rig.host.render(block).await;
+        rig.host.render(block).await;
         assert!(
-            usize::try_from(host.position()).expect("cursor") < pre_tempo,
+            usize::try_from(rig.host.position()).expect("cursor") < pre_tempo,
             "tempo edit remains strictly before start after queuing the fade batch"
         );
         {
-            let mut captured = capture.lock();
+            let mut captured = rig.capture.lock();
             assert!(
                 captured.queued_before_tempo > 0,
                 "native fade batch must be queued before accepting the tempo edit"
@@ -544,28 +500,30 @@ async fn pending_fade_batch_rebases_on_pre_start_tempo_edit_and_keeps_interval_o
             captured.tempo_accepted = true;
         }
 
-        host.send(HostCommand::Configure(
-            HostSettingsChange::Tempo(kithara::sync::Tempo::new(60.0).expect("60 bpm")),
-            When::At(SessionFrame::new(pre_tempo.as_())),
-        ))
-        .await
-        .expect("pre-start tempo admitted");
-        host.send(HostCommand::Configure(
-            HostSettingsChange::Tempo(kithara::sync::Tempo::DEFAULT),
-            When::At(SessionFrame::new(mid_tempo.as_())),
-        ))
-        .await
-        .expect("mid-fade tempo admitted");
+        rig.host
+            .send(HostCommand::Configure(
+                HostSettingsChange::Tempo(kithara::sync::Tempo::new(60.0).expect("60 bpm")),
+                When::At(SessionFrame::new(pre_tempo.as_())),
+            ))
+            .await
+            .expect("pre-start tempo admitted");
+        rig.host
+            .send(HostCommand::Configure(
+                HostSettingsChange::Tempo(kithara::sync::Tempo::DEFAULT),
+                When::At(SessionFrame::new(mid_tempo.as_())),
+            ))
+            .await
+            .expect("mid-fade tempo admitted");
 
         let mut take = Vec::new();
-        let take_start = usize::try_from(host.position()).expect("cursor");
+        let take_start = usize::try_from(rig.host.position()).expect("cursor");
         let target = start + fade_frames + 257;
-        while usize::try_from(host.position()).expect("cursor") < target {
-            let chunk = block.min(target - usize::try_from(host.position()).expect("cursor"));
-            take.extend(host.render(chunk).await);
+        while usize::try_from(rig.host.position()).expect("cursor") < target {
+            let chunk = block.min(target - usize::try_from(rig.host.position()).expect("cursor"));
+            take.extend(rig.host.render(chunk).await);
         }
 
-        let captured = capture.lock();
+        let captured = rig.capture.lock();
         assert_eq!(
             captured.queued_between_tempo_and_start, 0,
             "queue must not re-send the fade batch after the pre-start tempo edit"
@@ -587,6 +545,7 @@ async fn pending_fade_batch_rebases_on_pre_start_tempo_edit_and_keeps_interval_o
         let pcm = take[offset * 2..(offset + fade_frames + 128) * 2].to_vec();
         verify_rebased_crossfade_pcm(&pcm);
         takes.push(pcm);
+        let FadeRig { host, member, .. } = rig;
         drop(member);
         host.close().await;
     }

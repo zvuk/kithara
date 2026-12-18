@@ -101,6 +101,43 @@ pub(crate) enum EdgeKind {
     Drops,
 }
 
+impl EdgeKind {
+    pub(crate) const fn relation_label(self) -> &'static str {
+        match self {
+            Self::Contains => "contains",
+            Self::DependsOn => "depends on",
+            Self::Implements => "implements",
+            Self::Starts => "starts",
+            Self::Calls => "calls",
+            Self::Spawns => "spawns",
+            Self::Constructs => "constructs",
+            Self::Clones => "clones",
+            Self::Stores => "stores",
+            Self::Transfers => "transfers",
+            Self::Sends => "sends",
+            Self::Drops => "drops",
+        }
+    }
+}
+
+pub(crate) fn nearest_listed_ancestor(
+    id: &NodeId,
+    visible: &BTreeSet<NodeId>,
+    parents: &BTreeMap<NodeId, NodeId>,
+) -> Option<NodeId> {
+    let mut current = id;
+    let mut seen = BTreeSet::new();
+    loop {
+        if visible.contains(current) {
+            return Some(current.clone());
+        }
+        if !seen.insert(current.clone()) {
+            return None;
+        }
+        current = parents.get(current)?;
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EvidenceClass {

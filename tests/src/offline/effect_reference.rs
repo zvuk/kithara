@@ -51,6 +51,10 @@ struct CaptureSlot {
 }
 
 impl kithara::effects::FxSlot<TestPools> for CaptureSlot {
+    fn parameters(&self) -> Vec<kithara::effects::FxSlotParam> {
+        self.slot.parameters()
+    }
+
     fn prepare(
         &self,
         rate: NonZeroU32,
@@ -131,7 +135,7 @@ pub async fn pre_effect_reference(
             .iter()
             .map(|frame| frame[1])
             .collect();
-        limiter.process_planar(&mut [&mut left, &mut right]);
+        limiter.process_planar(&mut [&mut left, &mut right], []);
         output.extend(
             left.into_iter()
                 .zip(right)
@@ -269,7 +273,7 @@ mod tests {
                 .unwrap();
                 let mut left = vec![amplitude * gain; BLOCK];
                 let mut right = left.clone();
-                limiter.process_planar(&mut [&mut left, &mut right]);
+                limiter.process_planar(&mut [&mut left, &mut right], []);
                 left
             };
             let original = render(1.0);

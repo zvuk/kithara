@@ -31,7 +31,7 @@ fn repository_readers_follow_the_running_checkout() {
     )
     .expect("relocated project policy");
     let output = Command::new(std::env::current_exe().expect("current test binary"))
-        .args(crate::testing::child_test_args(
+        .args(kithara_devtools_context::common::child_test_args(
             module_path!(),
             "read_relocated_project",
         ))

@@ -1,4 +1,4 @@
-use js_sys::{Array, Object, Reflect};
+use js_sys::{Array, Object, Reflect, Uint8Array};
 use wasm_bindgen::JsValue;
 
 use super::marshal::{
@@ -9,12 +9,20 @@ use crate::types::{
     FfiAudioCodecKind, FfiCancelReason, FfiContainerKind, FfiDecodeErrorClass, FfiDecodeErrorKind,
     FfiDecoderBackend, FfiDecoderChangeCause, FfiFrameDomain, FfiItemEvent, FfiItemStatus,
     FfiKeyFailureStage, FfiKeySource, FfiPlaybackResamplerKind, FfiResamplerKind, FfiTimeRange,
-    FfiTotalBytesSource, FfiTrackFailureKind, FfiVariant,
+    FfiTotalBytesSource, FfiTrackFailureKind, FfiTrackMetadata, FfiVariant,
 };
 
 pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
     let obj = Object::new();
     match event {
+        FfiItemEvent::TrackMetadataChanged { metadata } => {
+            set_str(&obj, KIND, "TrackMetadataChanged");
+            let _ = Reflect::set(
+                &obj,
+                &JsValue::from_str("metadata"),
+                &metadata_to_js(metadata),
+            );
+        }
         FfiItemEvent::DurationChanged { seconds } => {
             set_str(&obj, KIND, "DurationChanged");
             set_f64(&obj, "seconds", *seconds);
@@ -696,4 +704,41 @@ fn key_source_str(source: FfiKeySource) -> &'static str {
         FfiKeySource::MemCache => "MemCache",
         FfiKeySource::Unknown => "Unknown",
     }
+}
+
+fn metadata_to_js(metadata: &FfiTrackMetadata) -> JsValue {
+    let metadata = kithara::decode::TrackMetadata::from(metadata.clone());
+    let obj = Object::new();
+    for (key, value) in [
+        ("album", metadata.album.as_deref()),
+        ("album_artist", metadata.album_artist.as_deref()),
+        ("artist", metadata.artist.as_deref()),
+        ("artwork_mime", metadata.artwork_mime.as_deref()),
+        ("initial_key", metadata.initial_key.as_deref()),
+        ("title", metadata.title.as_deref()),
+    ] {
+        set_opt_str(&obj, key, value);
+    }
+    for (key, value) in [
+        ("bpm", metadata.bpm.map(f64::from)),
+        (
+            "replaygain_album_gain_db",
+            metadata.replaygain_album_gain_db.map(f64::from),
+        ),
+        (
+            "replaygain_track_gain_db",
+            metadata.replaygain_track_gain_db.map(f64::from),
+        ),
+        ("track_number", metadata.track_number.map(f64::from)),
+    ] {
+        set_opt_f64(&obj, key, value);
+    }
+    if let Some(bytes) = metadata.artwork {
+        let _ = Reflect::set(
+            &obj,
+            &JsValue::from_str("artwork"),
+            &Uint8Array::from(bytes.as_slice()),
+        );
+    }
+    obj.into()
 }

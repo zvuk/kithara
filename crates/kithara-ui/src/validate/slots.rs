@@ -1,4 +1,4 @@
-use super::binding::{BindingSide, read_kind};
+use super::binding::{BindingSide, match_inert, read_kind};
 use crate::{
     expand::ControlSite,
     interact::recognizers::Edge,
@@ -58,34 +58,8 @@ impl<'a> WriteSlot<'a> {
 }
 
 pub(crate) const fn primary(control: &ControlNode) -> Option<(Gesture, ValueKind)> {
-    Some(match control {
-        ControlNode::Pressable { .. }
-        | ControlNode::Modal { .. }
-        | ControlNode::Button { .. }
-        | ControlNode::NavItem { .. }
-        | ControlNode::TabLarge { .. }
-        | ControlNode::Toggle { .. }
-        | ControlNode::Checkbox { .. }
-        | ControlNode::Chip { .. }
-        | ControlNode::SettingsButton { .. } => (Gesture::Press, ValueKind::Trigger),
-        ControlNode::Crossfader { .. }
-        | ControlNode::Fader { .. }
-        | ControlNode::Knob { .. }
-        | ControlNode::Vis { .. }
-        | ControlNode::VuStereo { .. }
-        | ControlNode::VuVertical { .. }
-        | ControlNode::Wave { .. } => (Gesture::Scalar, ValueKind::Scalar),
-        ControlNode::Range { .. } => (Gesture::Scalar, ValueKind::Range),
-        ControlNode::Segmented { .. }
-        | ControlNode::ContextBar { .. }
-        | ControlNode::Table { .. }
-        | ControlNode::Tree { .. }
-        | ControlNode::Select { .. } => (Gesture::Index, ValueKind::Index),
-        ControlNode::Search { .. } | ControlNode::PresetSelector { .. } => {
-            (Gesture::Text, ValueKind::Text)
-        }
-        ControlNode::Row { .. } | ControlNode::Column { .. } => (Gesture::Step, ValueKind::Scalar),
-        ControlNode::Placed { .. } => (Gesture::Place, ValueKind::Point),
+    match_inert!(
+        control => None,
         ControlNode::Bpm { .. }
         | ControlNode::DeckSummary { .. }
         | ControlNode::Text { .. }
@@ -100,40 +74,59 @@ pub(crate) const fn primary(control: &ControlNode) -> Option<(Gesture, ValueKind
         | ControlNode::Lottie { .. }
         | ControlNode::Object { .. }
         | ControlNode::PortalMap { .. }
-        | ControlNode::Include { .. }
-        | ControlNode::Reveal { .. }
-        | ControlNode::Scroll { .. }
-        | ControlNode::Stage { .. }
-        | ControlNode::Slot { .. }
-        | ControlNode::Brand { .. }
-        | ControlNode::Spacer { .. }
-        | ControlNode::Divider { .. }
-        | ControlNode::WindowDrag { .. }
-        | ControlNode::TitleBar { .. }
-        | ControlNode::WindowControls { .. }
-        | ControlNode::Glyph { .. }
-        | ControlNode::StatusDot { .. }
-        | ControlNode::Swatch { .. }
-        | ControlNode::Cell { .. }
-        | ControlNode::Custom { .. }
-        | ControlNode::Shader { .. } => return None,
-    })
+        | ControlNode::Slot { .. } => None,
+        ControlNode::Pressable { .. }
+        | ControlNode::Modal { .. }
+        | ControlNode::Button { .. }
+        | ControlNode::NavItem { .. }
+        | ControlNode::TabLarge { .. }
+        | ControlNode::Toggle { .. }
+        | ControlNode::Checkbox { .. }
+        | ControlNode::Chip { .. }
+        | ControlNode::SettingsButton { .. } => Some((Gesture::Press, ValueKind::Trigger)),
+        ControlNode::Crossfader { .. }
+        | ControlNode::Fader { .. }
+        | ControlNode::Knob { .. }
+        | ControlNode::Vis { .. }
+        | ControlNode::VuStereo { .. }
+        | ControlNode::VuVertical { .. }
+        | ControlNode::Wave { .. } => Some((Gesture::Scalar, ValueKind::Scalar)),
+        ControlNode::Range { .. } => Some((Gesture::Scalar, ValueKind::Range)),
+        ControlNode::Segmented { .. }
+        | ControlNode::ContextBar { .. }
+        | ControlNode::Table { .. }
+        | ControlNode::Tree { .. }
+        | ControlNode::Select { .. } => Some((Gesture::Index, ValueKind::Index)),
+        ControlNode::Search { .. } | ControlNode::PresetSelector { .. } =>
+            Some((Gesture::Text, ValueKind::Text)),
+        ControlNode::Row { .. } | ControlNode::Column { .. } =>
+            Some((Gesture::Step, ValueKind::Scalar)),
+        ControlNode::Placed { .. } => Some((Gesture::Place, ValueKind::Point)),
+    )
 }
 
 pub(super) fn read_slots(
     site: ControlSite<'_>,
 ) -> impl Iterator<Item = (&BindingRef, Option<ValueKind>)> + '_ {
-    [
+    let named = [
         (site.status, Some(ValueKind::Text)),
         (site.query, Some(ValueKind::Text)),
         (site.color_read, Some(ValueKind::Color)),
         (site.scope, Some(ValueKind::Scalar)),
         (site.zoom, Some(ValueKind::Scalar)),
+        (site.master, Some(ValueKind::Bool)),
         (site.active, Some(ValueKind::Bool)),
         (site.read, read_kind(site.control)),
     ]
     .into_iter()
-    .filter_map(|(binding, kind)| binding.map(|binding| (binding, kind)))
+    .filter_map(|(binding, kind)| binding.map(|binding| (binding, kind)));
+    let sides = site.sides.into_iter().flatten().flat_map(|side| {
+        [side.master.as_ref(), side.active.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|binding| (binding, Some(ValueKind::Bool)))
+    });
+    named.chain(sides)
 }
 
 pub(crate) fn write_slots(site: ControlSite<'_>) -> Vec<WriteSlot<'_>> {

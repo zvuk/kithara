@@ -1,5 +1,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+#[cfg(feature = "offline")]
+mod offline;
 mod result;
 #[cfg(target_arch = "wasm32")]
 mod wasm;

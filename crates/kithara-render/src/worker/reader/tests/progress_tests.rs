@@ -255,3 +255,56 @@ async fn a_delayed_registration_wake_does_not_release_the_parked_producer_withou
     );
     fixture.receiver = Some(receiver);
 }
+
+#[kithara::test(tokio, native, timeout(Long))]
+async fn wait_for_packet_rewakes_producer_when_first_wake_is_missed() {
+    let wake = Wake::default();
+    let mut fixture = PcmFixture::with_wake(4, true, wake.clone()).await;
+    let mut producer = fixture.producer.take().expect("producer owner");
+    let baseline = kithara_worker::mock::wake_state(&wake).0;
+    let worker_wake = wake.clone();
+    let worker = kithara_platform::thread::spawn(move || {
+        let mut seen = baseline;
+        let deadline = WallInstant::now() + Duration::from_secs(2);
+        while seen < baseline + 2 && WallInstant::now() < deadline {
+            let next = kithara_worker::mock::wake_state(&worker_wake).0;
+            if next > seen {
+                seen = next;
+                continue;
+            }
+            kithara_platform::thread::sleep(Duration::from_millis(5));
+        }
+        if seen >= baseline + 2 {
+            let samples = vec![0.0_f32; 480];
+            producer
+                .push(PcmPacket::Chunk(Box::new(chunk(
+                    kithara_signal::SegmentId::FIRST,
+                    &samples,
+                ))))
+                .expect("packet fits after retry wake");
+            producer.signal();
+            producer.flush();
+        }
+        producer
+    });
+
+    let receiver = fixture.receiver.take().expect("receiver");
+    let receiver = kithara_platform::tokio::task::spawn_sync(move || {
+        wait_for_packet(&receiver);
+        receiver
+    })
+    .await
+    .expect("wait_for_packet completes after retry wake");
+
+    assert!(
+        kithara_worker::mock::wake_state(&wake).0 >= baseline + 2,
+        "wait_for_packet must re-wake the producer when the first wake is missed"
+    );
+    fixture.producer = Some(
+        kithara_platform::tokio::task::spawn_sync(move || worker.join())
+            .await
+            .expect("producer thread joins")
+            .expect("producer thread ok"),
+    );
+    fixture.receiver = Some(receiver);
+}

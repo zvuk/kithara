@@ -329,11 +329,14 @@ class KitharaMediaSessionAdapter internal constructor(
                 }
                 KitharaPlayerEvent.AudioFocusDenied,
                 is KitharaPlayerEvent.AudioRouteChanged,
+                is KitharaPlayerEvent.TrackMetadataChanged,
                 is KitharaPlayerEvent.QueueItemRemoved,
                 is KitharaPlayerEvent.TrackStatusChanged,
                 is KitharaPlayerEvent.CrossfadeSettingsChanged,
                 is KitharaPlayerEvent.PlaybackOrderChanged,
                 is KitharaPlayerEvent.ActionAtItemEndChanged,
+                is KitharaPlayerEvent.SynchronizationChanged,
+                is KitharaPlayerEvent.SessionTempoChanged,
                 -> Unit
             }
         }

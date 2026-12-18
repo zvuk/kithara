@@ -1,5 +1,5 @@
 use crate::{
-    atoms::{deck::clock::clock_reading, design::quad::center_y},
+    atoms::deck::clock::{centre_x, centred_pt, clock_reading},
     draw::{DrawListBuilder, Pt, Rect, Rgba, Transform},
     render::Skin,
     shaping::TextContext,
@@ -64,10 +64,7 @@ impl Tempo {
                 list.text(
                     &run,
                     &content,
-                    Transform::translate(Pt {
-                        x: bounds.x + (bounds.w - run.width()) / 2.0,
-                        y: center_y(bounds, &run),
-                    }),
+                    Transform::translate(centred_pt(bounds, &run)),
                     self.reading,
                 );
             }
@@ -81,8 +78,8 @@ impl Tempo {
                     &caption,
                     consts::ELAPSED,
                     Transform::translate(Pt {
+                        x: centre_x(bounds, caption.width()),
                         y,
-                        x: bounds.x + (bounds.w - caption.width()) / 2.0,
                     }),
                     self.caption,
                 );
@@ -90,7 +87,7 @@ impl Tempo {
                     &run,
                     &content,
                     Transform::translate(Pt {
-                        x: bounds.x + (bounds.w - run.width()) / 2.0,
+                        x: centre_x(bounds, run.width()),
                         y: y + caption.height() + self.metrics.readout_gap,
                     }),
                     self.reading,
