@@ -118,16 +118,10 @@ class HermeticPlaybackTest {
     }
 
     private fun awaitAdvance(player: KitharaPlayer): Boolean {
-        val start = player.currentTime
-        val deadline = System.currentTimeMillis() + ADVANCE_TIMEOUT_MS
-        while (System.currentTimeMillis() < deadline) {
-            val now = player.currentTime
-            if (now > start) {
-                Log.i(TAG, "position advanced ${start}s -> ${now}s")
-                return true
-            }
-            Thread.sleep(ADVANCE_POLL_MS)
-        }
-        return false
+        val result = PositionWait.awaitAdvance(ADVANCE_TIMEOUT_MS, ADVANCE_POLL_MS) { player.currentTime }
+        if (result == null) return false
+        val (start, accepted) = result
+        Log.i(TAG, "position advanced ${start}s -> ${accepted}s")
+        return true
     }
 }
