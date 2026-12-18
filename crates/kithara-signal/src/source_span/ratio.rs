@@ -1,6 +1,6 @@
 use std::{cmp::Ordering, num::NonZeroU128};
 
-use num_traits::{ToPrimitive, float::FloatCore};
+use num_traits::float::FloatCore;
 
 /// A nonnegative fraction with coprime numerator and denominator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -45,12 +45,6 @@ fn quotient(numerator: u128, denominator: NonZeroU128) -> u128 {
 }
 
 impl Ratio {
-    /// Unit ratio `1/1`.
-    pub const ONE: Self = Self {
-        numerator: 1,
-        denominator: NonZeroU128::MIN,
-    };
-
     /// Builds a reduced nonnegative ratio.
     #[must_use]
     pub fn new(numerator: u128, denominator: NonZeroU128) -> Option<Self> {
@@ -59,12 +53,6 @@ impl Ratio {
             numerator: quotient(numerator, common),
             denominator: NonZeroU128::new(quotient(denominator.get(), common))?,
         })
-    }
-
-    /// Converts both parts to `f64` when they fit.
-    #[must_use]
-    pub fn as_f64(self) -> Option<f64> {
-        Some(self.numerator.to_f64()? / self.denominator.get().to_f64()?)
     }
 
     /// Scales this ratio onto `denominator` when it divides evenly.
@@ -257,12 +245,6 @@ impl Ratio {
         }
     }
 
-    /// Returns the reduced denominator.
-    #[must_use]
-    pub const fn denominator(self) -> NonZeroU128 {
-        self.denominator
-    }
-
     /// Rounds to the nearest Q32 fixed-point ratio.
     #[must_use]
     pub fn nearest_q32(self) -> Option<Self> {
@@ -296,12 +278,6 @@ impl Ratio {
                 .checked_add(u128::from(remainder >= denominator - remainder))?
         };
         Self::new(numerator, NonZeroU128::new(units)?)
-    }
-
-    /// Returns the reduced numerator.
-    #[must_use]
-    pub const fn numerator(self) -> u128 {
-        self.numerator
     }
 
     /// Truncated whole source frames when the quotient fits in `u64`.
@@ -346,6 +322,7 @@ impl TryFrom<f64> for Ratio {
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
+    use num_traits::ToPrimitive;
 
     use super::*;
 
@@ -610,24 +587,29 @@ mod tests {
         assert_eq!(second.checked_sub(first), None);
     }
 
+    fn ratio_as_f64(value: Ratio) -> Option<f64> {
+        Some(value.numerator.to_f64()? / value.denominator.get().to_f64()?)
+    }
+
     #[kithara::test]
     fn as_f64_matches_component_quotients_for_finite_parts() {
         let half = Ratio::new(1, NonZeroU128::new(2).expect("two")).expect("half");
-        assert_eq!(half.as_f64(), Some(0.5));
+        assert_eq!(ratio_as_f64(half), Some(0.5));
         assert_eq!(half.at(NonZeroU128::new(3).expect("three")), None);
-        assert_eq!(Ratio::ONE.as_f64(), Some(1.0));
+        let one = Ratio::new(1, NonZeroU128::MIN).expect("one");
+        assert_eq!(ratio_as_f64(one), Some(1.0));
         let wide = Ratio::new(3, NonZeroU128::new(4).expect("four")).expect("three quarters");
-        assert_eq!(wide.as_f64(), Some(0.75));
-        assert_eq!(half.numerator(), 1);
-        assert_eq!(half.denominator().get(), 2);
+        assert_eq!(ratio_as_f64(wide), Some(0.75));
+        assert_eq!(half.numerator, 1);
+        assert_eq!(half.denominator.get(), 2);
     }
 
     #[kithara::test]
     fn nearest_q32_rounds_half_units_toward_the_next_frame() {
         let half = Ratio::new(1, NonZeroU128::new(1u128 << 33).expect("unit")).expect("half");
         let rounded = half.nearest_q32().expect("Q32");
-        assert_eq!(rounded.numerator(), 1);
-        assert_eq!(rounded.denominator().get(), 1u128 << 32);
+        assert_eq!(rounded.numerator, 1);
+        assert_eq!(rounded.denominator.get(), 1u128 << 32);
         let exact = Ratio::new(3, NonZeroU128::new(1u128 << 32).expect("Q32")).expect("exact");
         assert_eq!(exact.nearest_q32(), Some(exact));
     }
@@ -637,7 +619,7 @@ mod tests {
         for speed in [0.5_f32, 1.0, 1.25, 2.0, 4.0] {
             let ratio = Ratio::try_from(f64::from(speed)).expect("representable speed");
             assert_eq!(divisor(ratio.numerator, ratio.denominator.get()), 1);
-            assert_eq!(ratio.as_f64(), Some(f64::from(speed)));
+            assert_eq!(ratio_as_f64(ratio), Some(f64::from(speed)));
             let direct = Ratio::try_from(f64::from(speed)).expect("f64 path");
             assert_eq!(ratio, direct);
         }

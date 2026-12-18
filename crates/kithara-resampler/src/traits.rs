@@ -1,5 +1,12 @@
 use std::num::NonZeroUsize;
 
+#[cfg(any(
+    test,
+    target_os = "macos",
+    target_os = "ios",
+    feature = "resample-glide",
+    feature = "resample-rubato",
+))]
 use num_traits::cast::ToPrimitive;
 
 use crate::{RatioGlide, ResamplerCapabilities, ResamplerError, ResamplerMode};
@@ -11,6 +18,13 @@ pub type ResamplerProcess = kithara_signal::FramePair<ResamplerProcessTag>;
 /// Ceil a scaled frame count to `usize`, saturating at `usize::MAX`.
 ///
 /// Non-finite or non-positive values become `0`.
+#[cfg(any(
+    test,
+    target_os = "macos",
+    target_os = "ios",
+    feature = "resample-glide",
+    feature = "resample-rubato",
+))]
 pub(crate) fn ceil_to_frames(scaled: f64) -> usize {
     let frames = scaled.ceil();
     if !frames.is_finite() || frames <= 0.0 {
