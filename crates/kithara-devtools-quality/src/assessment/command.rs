@@ -85,6 +85,7 @@ pub struct AssessArgs {
 pub fn run(args: &AssessArgs, ctx: &Ctx) -> Result<()> {
     let start_source = collect::capture_source(ctx)?;
     let draft = collect::collect(args, ctx, &start_source, &[])?;
+    let _custody = artifact::begin_publication(&draft.output_directory)?;
     let mut stages = if args.reuse_existing {
         orchestrator::reuse(&draft.output_directory)?
     } else {
@@ -99,7 +100,8 @@ pub fn run(args: &AssessArgs, ctx: &Ctx) -> Result<()> {
     }
     let mut assessment = collect::collect(args, ctx, &start_source, &stages)?;
     assessment.output_directory = draft.output_directory;
-    let artifacts = artifact::write(&assessment, &ctx.root, &ctx.config.quality.render)?;
+    artifact::write_payloads(&assessment, &ctx.root, &ctx.config.quality.render)?;
+    let artifacts = artifact::publish_manifest(&assessment)?;
     writeln!(
         std::io::stdout().lock(),
         "==> {}",
@@ -268,6 +270,95 @@ mod tests {
         assert!(!markdown.contains("The debt threshold or regression policy is exceeded"));
         assert!(markdown.contains("Type cohesion (LCOM4)"));
         assert!(markdown.contains("demo::Demo"));
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(output.join("manifest.json")).expect("manifest JSON"))
+                .expect("valid manifest JSON");
+        for file in manifest["files"]
+            .as_object()
+            .expect("manifest files")
+            .values()
+        {
+            let name = file.as_str().expect("manifest file name");
+            assert!(output.join(name).exists(), "missing {name}");
+        }
+    }
+
+    #[test]
+    fn a_failed_document_keeps_diagnostics_without_an_accepted_manifest() {
+        let temp = tempdir().expect("tempdir");
+        fs::write(
+            temp.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"demo\"]\nresolver = \"3\"\n",
+        )
+        .expect("workspace manifest");
+        fs::create_dir_all(temp.path().join("demo/src")).expect("source directory");
+        fs::write(
+            temp.path().join("demo/Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("package manifest");
+        fs::write(temp.path().join("demo/src/lib.rs"), "pub struct Demo;\n").expect("source");
+        let ctx = Ctx::load_from_manifest(&temp.path().join("Cargo.toml")).expect("context");
+        let source = collect::capture_source(&ctx).expect("capture source");
+        let output = collect::output_directory(
+            temp.path(),
+            source.directory(),
+            AssessmentProfile::Product,
+            AssessmentDepth::Standard,
+        );
+        fs::create_dir_all(&output).expect("create output");
+        fs::write(output.join("manifest.json"), "{\"status\":\"complete\"}\n")
+            .expect("accepted manifest");
+        fs::create_dir(output.join("assessment.md")).expect("block the final document");
+        let args = AssessArgs {
+            profile: AssessmentProfile::Product,
+            depth: AssessmentDepth::Standard,
+            krate: None,
+            module: None,
+            baseline: None,
+            reuse_existing: true,
+        };
+
+        let error = run(&args, &ctx).expect_err("blocked document must fail");
+
+        assert!(error.to_string().contains("assessment.md"));
+        assert!(!output.join("manifest.json").exists());
+        assert!(output.join("assessment.json").is_file());
+    }
+
+    #[test]
+    fn a_contending_writer_is_refused_before_the_holder_changes() {
+        let temp = tempdir().expect("tempdir");
+        let output = temp
+            .path()
+            .join("target/quality-assessment/held/product-standard");
+        let other = temp
+            .path()
+            .join("target/quality-assessment/free/product-standard");
+        fs::create_dir_all(&output).expect("create output");
+        fs::write(output.join("manifest.json"), "accepted\n").expect("accepted manifest");
+        let lock_file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(output.join(".publication.lock"))
+            .expect("open publication lock");
+        let holder = kithara_devtools_context::lock::FileLock::try_exclusive(lock_file)
+            .expect("hold publication custody");
+
+        let error = artifact::begin_publication(&output).expect_err("contention must be refused");
+        assert!(error.to_string().contains("publication custody"));
+        assert_eq!(
+            fs::read_to_string(output.join("manifest.json")).expect("read holder manifest"),
+            "accepted\n"
+        );
+        artifact::begin_publication(&other).expect("a different output stays admissible");
+
+        drop(holder);
+        let _custody =
+            artifact::begin_publication(&output).expect("released custody admits a later attempt");
+        assert!(!output.join("manifest.json").exists());
     }
 
     #[test]

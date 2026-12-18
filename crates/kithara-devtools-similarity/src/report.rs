@@ -1,11 +1,14 @@
 use std::{
     collections::BTreeMap,
-    fs,
+    fs::{self, OpenOptions},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result};
-use kithara_devtools_context::io::write_text_file;
+use kithara_devtools_context::{
+    io::{atomic_write, remove_file_if_exists, write_text_file},
+    lock::FileLock,
+};
 use kithara_devtools_ratchet::source_identity::{SourceDrift, SourceStamp};
 use serde::Serialize;
 
@@ -181,14 +184,46 @@ fn is_fixture_test_crate_dir(dir: &str) -> bool {
     dir.starts_with("kithara-fixture-") || dir.starts_with("kithara-test-")
 }
 
-pub(super) fn write(request: &ReportRequest<'_>) -> Result<ArtifactSet> {
-    let output = request.output;
-    let revision = request.source_identity.directory();
+const MANIFEST_FILE: &str = "manifest.json";
+const PUBLICATION_LOCK: &str = ".publication.lock";
+
+/// Admits this run as the only writer of `output` and drops earlier acceptance.
+pub(super) fn begin_publication(output: &Path) -> Result<FileLock> {
     fs::create_dir_all(output)
         .with_context(|| format!("create similarity output: {}", output.display()))?;
+    let lock_path = output.join(PUBLICATION_LOCK);
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("open similarity publication lock {}", lock_path.display()))?;
+    let custody = FileLock::try_exclusive(file).with_context(|| {
+        format!(
+            "another run holds similarity publication custody for {}",
+            output.display()
+        )
+    })?;
+    remove_file_if_exists(&output.join(MANIFEST_FILE))?;
+    Ok(custody)
+}
+
+/// Writes every payload the final manifest requires.
+pub(super) fn write_payloads(request: &ReportRequest<'_>) -> Result<()> {
+    let output = request.output;
     write_json(&output.join("report.json"), request.report)?;
     write_json(&output.join("graph.json"), &graph(request.report))?;
     write_json(&output.join("chains.json"), request.chains)?;
+    let mut text = markdown(request);
+    text.push('\n');
+    text.push_str(&chains::markdown(request.chains));
+    write_text(&output.join("report.md"), &text)
+}
+
+/// Publishes the final manifest for payloads that are already written.
+pub(super) fn publish_manifest(request: &ReportRequest<'_>) -> Result<ArtifactSet> {
+    let output = request.output;
     let status = if request.source_drift.is_some() {
         "incomplete"
     } else if request.report.candidates.is_empty() && request.chains.chains.is_empty() {
@@ -196,38 +231,34 @@ pub(super) fn write(request: &ReportRequest<'_>) -> Result<ArtifactSet> {
     } else {
         "findings"
     };
-    write_json(
-        &output.join("manifest.json"),
-        &Manifest {
-            revision,
-            source_identity: request.source_identity,
-            source_drift: request.source_drift,
-            profile: request.profile,
-            roots: request.roots,
-            include_default_excluded: request.include_default_excluded,
-            schema_version: consts::SIMILARITY_SCHEMA_VERSION,
-            status,
-            scanned_files: request.report.scanned_files,
-            abstractions: request.report.abstractions,
-            candidates: request.report.candidates.len(),
-            chains: request.chains.chains.len(),
-            interned_shapes: request.report.interned_shapes,
-            cached_comparisons: request.report.cached_comparisons,
-            files: BTreeMap::from([
-                ("chains", "chains.json"),
-                ("document", "report.md"),
-                ("graph", "graph.json"),
-                ("manifest", "manifest.json"),
-                ("report", "report.json"),
-            ]),
-        },
-    )?;
-    let document = output.join("report.md");
-    let mut text = markdown(request);
-    text.push('\n');
-    text.push_str(&chains::markdown(request.chains));
-    write_text(&document, &text)?;
-    Ok(ArtifactSet { document })
+    let manifest = Manifest {
+        revision: request.source_identity.directory(),
+        source_identity: request.source_identity,
+        source_drift: request.source_drift,
+        profile: request.profile,
+        roots: request.roots,
+        include_default_excluded: request.include_default_excluded,
+        schema_version: consts::SIMILARITY_SCHEMA_VERSION,
+        status,
+        scanned_files: request.report.scanned_files,
+        abstractions: request.report.abstractions,
+        candidates: request.report.candidates.len(),
+        chains: request.chains.chains.len(),
+        interned_shapes: request.report.interned_shapes,
+        cached_comparisons: request.report.cached_comparisons,
+        files: BTreeMap::from([
+            ("chains", "chains.json"),
+            ("document", "report.md"),
+            ("graph", "graph.json"),
+            ("manifest", MANIFEST_FILE),
+            ("report", "report.json"),
+        ]),
+    };
+    let json = serde_json::to_string_pretty(&manifest).context("serialize similarity artifact")?;
+    atomic_write(&output.join(MANIFEST_FILE), format!("{json}\n").as_bytes())?;
+    Ok(ArtifactSet {
+        document: output.join("report.md"),
+    })
 }
 
 fn graph(report: &AnalysisReport) -> Graph<'_> {
@@ -527,21 +558,9 @@ mod tests {
 
     #[test]
     fn writes_revision_scoped_explainable_artifacts() {
-        let source = r#"
-                struct Left<T> { values: Vec<T> }
-                struct Right<U> { values: VecDeque<U> }
-            "#;
-        let report = analyze_source("src/lib.rs", source).expect("analysis report");
-        let sources = [("crates/demo/src/lib.rs".to_owned(), source.to_owned())];
-        let chains = chains::detect(&sources, &ChainConfig::default()).expect("chain report");
-        let temp = tempfile::tempdir().expect("tempdir");
-        let scope = Scope::default();
-        let source_identity =
-            source_identity::capture(&CaptureRequest::new(temp.path(), &scope, &[]))
-                .expect("capture source identity");
-
+        let (temp, report, chains, source_identity) = report_fixture();
         let roots = vec!["crates/demo/src".to_owned()];
-        let artifacts = write(&ReportRequest {
+        let request = ReportRequest {
             output: temp.path(),
             source_identity: &source_identity,
             source_drift: None,
@@ -550,8 +569,10 @@ mod tests {
             include_default_excluded: false,
             report: &report,
             chains: &chains,
-        })
-        .expect("write artifacts");
+        };
+        let _custody = begin_publication(temp.path()).expect("admit publication");
+        write_payloads(&request).expect("write payloads");
+        let artifacts = publish_manifest(&request).expect("publish manifest");
 
         assert_eq!(artifacts.document, temp.path().join("report.md"));
         for file in [
@@ -582,6 +603,116 @@ mod tests {
         assert_eq!(manifest["include_default_excluded"], false);
         assert_eq!(manifest["revision"], source_identity.directory());
         assert_eq!(manifest["source_identity"]["provenance"], "unversioned");
+    }
+
+    #[test]
+    fn a_failed_payload_keeps_diagnostics_without_an_accepted_manifest() {
+        let (temp, report, chains, source_identity) = report_fixture();
+        let roots = vec!["crates/demo/src".to_owned()];
+        let output = temp.path().join("accepted");
+        fs::create_dir_all(&output).expect("create output");
+        fs::write(output.join(MANIFEST_FILE), "{\"status\":\"clean\"}\n")
+            .expect("accepted manifest");
+        fs::create_dir(output.join("report.md")).expect("block the final document");
+        let request = ReportRequest {
+            output: &output,
+            source_identity: &source_identity,
+            source_drift: None,
+            profile: Profile::Advisory,
+            roots: &roots,
+            include_default_excluded: false,
+            report: &report,
+            chains: &chains,
+        };
+
+        let _custody = begin_publication(&output).expect("admit publication");
+        let error = write_payloads(&request).expect_err("blocked document must fail");
+
+        assert!(error.to_string().contains("report.md"));
+        assert!(!output.join(MANIFEST_FILE).exists());
+        for file in ["report.json", "graph.json", "chains.json"] {
+            assert!(output.join(file).is_file(), "missing diagnostic {file}");
+        }
+    }
+
+    #[test]
+    fn a_contending_writer_is_refused_before_the_holder_changes() {
+        let (temp, _, _, _) = report_fixture();
+        let output = temp.path().join("held");
+        let other = temp.path().join("free");
+        fs::create_dir_all(&output).expect("create output");
+        fs::write(output.join(MANIFEST_FILE), "accepted\n").expect("accepted manifest");
+        let lock_file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(output.join(PUBLICATION_LOCK))
+            .expect("open publication lock");
+        let holder = FileLock::try_exclusive(lock_file).expect("hold publication custody");
+
+        let error = begin_publication(&output).expect_err("contention must be refused");
+        assert!(error.to_string().contains("publication custody"));
+        assert_eq!(
+            fs::read_to_string(output.join(MANIFEST_FILE)).expect("read holder manifest"),
+            "accepted\n"
+        );
+        begin_publication(&other).expect("a different output stays admissible");
+
+        drop(holder);
+        let _custody = begin_publication(&output).expect("released custody admits a later attempt");
+        assert!(!output.join(MANIFEST_FILE).exists());
+    }
+
+    #[test]
+    fn the_final_manifest_appears_only_after_every_payload() {
+        let (temp, report, chains, source_identity) = report_fixture();
+        let roots = vec!["crates/demo/src".to_owned()];
+        let output = temp.path().join("fresh");
+        let request = ReportRequest {
+            output: &output,
+            source_identity: &source_identity,
+            source_drift: None,
+            profile: Profile::Advisory,
+            roots: &roots,
+            include_default_excluded: false,
+            report: &report,
+            chains: &chains,
+        };
+
+        let _custody = begin_publication(&output).expect("admit publication");
+        write_payloads(&request).expect("write payloads");
+        assert!(!output.join(MANIFEST_FILE).exists());
+
+        let artifacts = publish_manifest(&request).expect("publish manifest");
+        assert_eq!(artifacts.document, output.join("report.md"));
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join(MANIFEST_FILE)).expect("read manifest"))
+                .expect("manifest JSON");
+        for file in manifest["files"]
+            .as_object()
+            .expect("manifest files")
+            .values()
+        {
+            let name = file.as_str().expect("manifest file name");
+            assert!(output.join(name).is_file(), "missing {name}");
+        }
+    }
+
+    fn report_fixture() -> (tempfile::TempDir, AnalysisReport, ChainReport, SourceStamp) {
+        let source = r#"
+                struct Left<T> { values: Vec<T> }
+                struct Right<U> { values: VecDeque<U> }
+            "#;
+        let report = analyze_source("src/lib.rs", source).expect("analysis report");
+        let sources = [("crates/demo/src/lib.rs".to_owned(), source.to_owned())];
+        let chains = chains::detect(&sources, &ChainConfig::default()).expect("chain report");
+        let temp = tempfile::tempdir().expect("tempdir");
+        let scope = Scope::default();
+        let source_identity =
+            source_identity::capture(&CaptureRequest::new(temp.path(), &scope, &[]))
+                .expect("capture source identity");
+        (temp, report, chains, source_identity)
     }
 
     #[test]

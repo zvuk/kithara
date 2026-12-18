@@ -1,11 +1,15 @@
 use std::{
     collections::BTreeMap,
-    fs,
+    fs::{self, OpenOptions},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result};
-use kithara_devtools_context::{common::project::ArchitectureRenderBudgets, io::write_text_file};
+use kithara_devtools_context::{
+    common::project::ArchitectureRenderBudgets,
+    io::{atomic_write, remove_file_if_exists, write_text_file},
+    lock::FileLock,
+};
 use kithara_devtools_ratchet::source_identity::{SourceDrift, SourceStamp};
 use serde::Serialize;
 
@@ -25,6 +29,9 @@ use super::{
 mod consts {
     pub(super) const SCHEMA_VERSION: u32 = 5;
 }
+
+const MANIFEST_FILE: &str = "manifest.json";
+const PUBLICATION_LOCK: &str = ".publication.lock";
 
 #[derive(Debug)]
 pub(crate) struct ArtifactSet {
@@ -95,11 +102,37 @@ pub(crate) struct ArtifactRequest<'a> {
     pub(crate) source_drift: Option<&'a SourceDrift>,
 }
 
-pub(crate) fn write(request: &ArtifactRequest<'_>) -> Result<ArtifactSet> {
-    let revision = request.source_identity.directory();
-    let output = request.root.join("target/architecture").join(revision);
-    fs::create_dir_all(&output)
+/// The resolved architecture output directory for `source_identity`.
+pub(crate) fn output_directory(root: &Path, source_identity: &SourceStamp) -> PathBuf {
+    root.join("target/architecture")
+        .join(source_identity.directory())
+}
+
+/// Admits this run as the only writer of `output` and drops earlier acceptance.
+pub(crate) fn begin_publication(output: &Path) -> Result<FileLock> {
+    fs::create_dir_all(output)
         .with_context(|| format!("create architecture output: {}", output.display()))?;
+    let lock_path = output.join(PUBLICATION_LOCK);
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("open architecture publication lock {}", lock_path.display()))?;
+    let custody = FileLock::try_exclusive(file).with_context(|| {
+        format!(
+            "another run holds architecture publication custody for {}",
+            output.display()
+        )
+    })?;
+    remove_file_if_exists(&output.join(MANIFEST_FILE))?;
+    Ok(custody)
+}
+
+/// Writes every payload the final manifest requires.
+pub(crate) fn write_payloads(request: &ArtifactRequest<'_>) -> Result<()> {
+    let output = output_directory(request.root, request.source_identity);
     prepare_page_output(&output)?;
 
     write_text(&output.join("architecture.mmd"), &request.diagrams.index)?;
@@ -139,12 +172,19 @@ pub(crate) fn write(request: &ArtifactRequest<'_>) -> Result<ArtifactSet> {
     )?;
     write_json(&output.join("metrics.json"), request.metrics)?;
     write_json(&output.join("projection.json"), request.model)?;
+    Ok(())
+}
+
+/// Publishes the final manifest for payloads that are already written.
+pub(crate) fn publish_manifest(request: &ArtifactRequest<'_>) -> Result<ArtifactSet> {
+    let revision = request.source_identity.directory();
+    let output = output_directory(request.root, request.source_identity);
 
     let mut files = BTreeMap::from([
         ("contours", "contours.json"),
         ("document", "architecture.md"),
         ("graph", "graph.json"),
-        ("manifest", "manifest.json"),
+        ("manifest", MANIFEST_FILE),
         ("mermaid", "architecture.mmd"),
         ("metrics", "metrics.json"),
         ("projection", "projection.json"),
@@ -188,7 +228,9 @@ pub(crate) fn write(request: &ArtifactRequest<'_>) -> Result<ArtifactSet> {
         semantic: request.semantic,
         runtime: request.runtime,
     };
-    write_json(&output.join("manifest.json"), &manifest)?;
+    let mut bytes = serde_json::to_vec_pretty(&manifest)?;
+    bytes.push(b'\n');
+    atomic_write(&output.join(MANIFEST_FILE), &bytes)?;
 
     Ok(ArtifactSet {
         document: output.join("architecture.md"),
@@ -408,6 +450,35 @@ mod tests {
         scenario::{ScenarioState, ScenarioSummary},
         trace::{TraceState, TraceSummary},
     };
+
+    #[test]
+    fn a_contending_writer_is_refused_before_the_holder_changes() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let output = temp.path().join("target/architecture/held");
+        let other = temp.path().join("target/architecture/free");
+        fs::create_dir_all(&output).expect("create output");
+        fs::write(output.join(MANIFEST_FILE), "accepted\n").expect("accepted manifest");
+        let lock_file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(output.join(PUBLICATION_LOCK))
+            .expect("open publication lock");
+        let holder = FileLock::try_exclusive(lock_file).expect("hold publication custody");
+
+        let error = begin_publication(&output).expect_err("contention must be refused");
+        assert!(error.to_string().contains("publication custody"));
+        assert_eq!(
+            fs::read_to_string(output.join(MANIFEST_FILE)).expect("read holder manifest"),
+            "accepted\n"
+        );
+        begin_publication(&other).expect("a different output stays admissible");
+
+        drop(holder);
+        let _custody = begin_publication(&output).expect("released custody admits a later attempt");
+        assert!(!output.join(MANIFEST_FILE).exists());
+    }
 
     #[test]
     fn missing_semantic_evidence_has_the_same_status_for_every_cause() {

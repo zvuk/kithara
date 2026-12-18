@@ -413,10 +413,12 @@ fn verify_and_write_report(
     capture_request: &CaptureRequest<'_>,
     report_request: &report::ReportRequest<'_>,
 ) -> Result<report::ArtifactSet> {
+    let _custody = report::begin_publication(report_request.output)?;
+    report::write_payloads(report_request)?;
     match source_identity::verify_closing(capture_request, report_request.source_identity)? {
-        ClosingCheck::Unchanged(_) => report::write(report_request),
+        ClosingCheck::Unchanged(_) => report::publish_manifest(report_request),
         ClosingCheck::Drifted(drift) => {
-            report::write(&report::ReportRequest {
+            report::publish_manifest(&report::ReportRequest {
                 source_drift: Some(&drift),
                 ..*report_request
             })?;
