@@ -265,7 +265,9 @@ apple:safari:
     - .macos-job
     - .measured-on-mac
   stage: apple
-  timeout: 60 minutes
+  # This lane builds the fixture server and the wasm libraries before Safari
+  # starts. Cold builds exhausted one hour inside kithara-ffi on two nights.
+  timeout: 120 minutes
   interruptible: true
   needs:
     - job: catalog:manual

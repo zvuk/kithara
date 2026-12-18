@@ -4,6 +4,10 @@ One dynamic library that bundles the product and harness crates every test
 binary would otherwise link statically, so test binaries link fast and stay
 small on host and iOS test lanes.
 
+On Windows the crate is empty and tests link their ordinary dependencies
+statically. The combined graph exceeds the PE import library's 65535-object
+limit, so it cannot be carried by a single Rust DLL.
+
 ## Usage
 
 A test crate adds the dylib next to its ordinary dev-dependencies:

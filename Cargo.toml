@@ -218,7 +218,7 @@ default-members = [
 [workspace.lints.rust]
 unreachable_pub = "warn"
 unused_qualifications = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(rtsan)', 'cfg(rtsan_standalone)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(rtsan)', 'cfg(rtsan_standalone)', 'cfg(coverage)'] }
 
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"

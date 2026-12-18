@@ -9,7 +9,7 @@ use kithara_platform::{
     time::{Duration, Instant, TimeoutError},
 };
 
-/// Wall-time allowance for a test in real, Flash or Miri execution.
+/// Wall-time allowance for real, Flash, coverage, `RTSan`, Android or Miri execution.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum TestBudget {
@@ -39,6 +39,12 @@ impl TestBudget {
         };
         Duration::from_secs(if cfg!(miri) {
             miri
+        } else if cfg!(any(coverage, rtsan, target_os = "android")) {
+            // Instrumentation and emulated Android codecs slow CPU work
+            // even when Flash removes waits.
+            // Keep the real tier's allowance, with headroom for Quick tests
+            // that cross one second under instrumentation or emulation.
+            if real < 10 { 10 } else { real }
         } else if flash {
             Self::FLASH_FLOOR_SECS
         } else {
@@ -116,7 +122,13 @@ mod tests {
 
         let floor = if cfg!(windows) { 5 } else { 1 };
         let real_expected = if cfg!(miri) { 480 } else { 30 };
-        let flash_expected = if cfg!(miri) { 480 } else { floor };
+        let flash_expected = if cfg!(miri) {
+            480
+        } else if cfg!(any(coverage, rtsan, target_os = "android")) {
+            30
+        } else {
+            floor
+        };
         assert_eq!(REAL, Duration::from_secs(real_expected));
         assert_eq!(FLASH, Duration::from_secs(flash_expected));
         assert_eq!(
@@ -132,14 +144,26 @@ mod tests {
     #[kithara::test]
     fn every_budget_keeps_its_mode_contract() {
         let floor = if cfg!(windows) { 5 } else { 1 };
-        for (budget, real, miri) in [
-            (TestBudget::Quick, floor, 60),
-            (TestBudget::Long, 30, 480),
-            (TestBudget::Heavy, 90, 480),
-            (TestBudget::Network, 600, 480),
+        for (budget, real, instrumented, miri) in [
+            (TestBudget::Quick, floor, 10, 60),
+            (TestBudget::Long, 30, 30, 480),
+            (TestBudget::Heavy, 90, 90, 480),
+            (TestBudget::Network, 600, 600, 480),
         ] {
-            let real_expected = if cfg!(miri) { miri } else { real };
-            let flash_expected = if cfg!(miri) { miri } else { floor };
+            let real_expected = if cfg!(miri) {
+                miri
+            } else if cfg!(any(coverage, rtsan, target_os = "android")) {
+                instrumented
+            } else {
+                real
+            };
+            let flash_expected = if cfg!(miri) {
+                miri
+            } else if cfg!(any(coverage, rtsan, target_os = "android")) {
+                instrumented
+            } else {
+                floor
+            };
             assert_eq!(budget.timeout(false), Duration::from_secs(real_expected));
             assert_eq!(budget.timeout(true), Duration::from_secs(flash_expected));
         }

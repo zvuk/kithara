@@ -559,12 +559,12 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
 
                 is FfiPlayerEvent.SynchronizationChanged -> {
                     val synchronization = event.state.toPublic(items)
-                    updateState { it.copy(synchronization = synchronization) }
+                    stateFlow.update { it.copy(synchronization = synchronization) }
                     eventsFlow.tryEmit(KitharaPlayerEvent.SynchronizationChanged(synchronization))
                 }
 
                 is FfiPlayerEvent.SessionTempoChanged -> {
-                    updateState { it.copy(sessionTempo = event.beatsPerMinute) }
+                    stateFlow.update { it.copy(sessionTempo = event.beatsPerMinute) }
                     eventsFlow.tryEmit(KitharaPlayerEvent.SessionTempoChanged(event.beatsPerMinute))
                 }
 
@@ -683,7 +683,7 @@ fun interface KeyProcessor {
 private class BridgedKeyProcessor(
     private val process: (ByteArray, String) -> ByteArray?,
 ) : FfiKeyProcessor {
-    constructor(processor: KeyProcessor) : this(processor::processKey)
+    constructor(processor: KeyProcessor) : this(process = processor::processKey)
 
     override fun processKey(key: ByteArray, salt: String): ByteArray = process(key, salt) ?: key
 }

@@ -62,9 +62,12 @@ enabled. On macOS, `usdt` emits native DTrace probes; on other targets, it
 emits the same probe records through `tracing`.
 
 `TestBudget` resolves named wall-time allowances for real, Flash and Miri
-execution. On real clocks the levels are `Quick` (1 s), `Long` (30 s), `Heavy`
-(90 s) and `Network` (600 s, live-network and hand-run tests only). Every level
-is 1 s under Flash, including under RTSan. Under Miri `Quick` is 1 min and the
+execution. On real clocks the levels are `Quick` (1 s, 5 s on Windows), `Long`
+(30 s), `Heavy` (90 s) and `Network` (600 s, live-network and hand-run tests only). Every level
+is 1 s under Flash (5 s on Windows). Coverage, RTSan and Android use the
+real-clock tiers for both clocks, with a 10 s floor for `Quick`, because
+Flash cannot accelerate instrumented CPU work or emulated native codecs.
+Under Miri `Quick` is 1 min and the
 other levels are 8 min. Explicit `timeout(...)` accepts these tier names
 (`Quick`, `Long`, `Heavy`, `Network`); legacy duration expressions and untimed
 `#[kithara::test]` attributes remain supported during the staged workspace

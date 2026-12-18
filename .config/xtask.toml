@@ -6785,7 +6785,7 @@ path_globs = [
   "xtask/src/wasm/**/*",
   ".cargo/config.toml",
 ]
-timeout_minutes = 60
+timeout_minutes = 120
 
 
 [ext.publish]
