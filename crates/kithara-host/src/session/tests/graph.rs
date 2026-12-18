@@ -204,6 +204,7 @@ where
         SessionOutput::new(
             LimiterConfig::default(),
             Vec::new(),
+            Vec::new(),
             crate::consts::DEFAULT_MAX_SAMPLE_RATE,
             sample_rate,
             pools(),

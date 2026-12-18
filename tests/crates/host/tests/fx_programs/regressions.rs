@@ -311,7 +311,11 @@ async fn finite_extreme_program_values_stay_inside_the_effect_descriptor() {
 
 #[kithara::test(tokio, platform = all)]
 async fn session_rack_supplies_deck_slots_in_order() {
-    use kithara::{host::HostConfig, play::FxSlotChange, queue::QueueControl};
+    use kithara::{
+        host::HostConfig,
+        play::{FxSlotAddress::Rack, FxSlotChange},
+        queue::QueueControl,
+    };
     use kithara_integration_tests::bufpool_ext::pools;
     let empty = OfflinePlayer::new(HostConfig::offline(pools()).build()).await;
     empty.render(64).await;
@@ -335,7 +339,7 @@ async fn session_rack_supplies_deck_slots_in_order() {
         .with_queue(move |queue| queue.fx(When::Next, crate::deck_fx::wet_units(2)))
         .await
         .expect("open both inserts");
-    let half = vec![FxSlotChange::new(0, 0, 0.5)];
+    let half = vec![FxSlotChange::new(Rack(0), 0, 0.5)];
     player.host().fx(When::Next, half).await.expect("halve");
     let expected = (INPUT * 0.5).powi(2);
     let warm = render(&player, WARM, 64).await;

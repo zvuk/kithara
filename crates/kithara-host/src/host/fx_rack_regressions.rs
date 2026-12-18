@@ -12,8 +12,8 @@ use kithara_effects::{
 };
 use kithara_platform::sync::{Arc, Mutex, mpsc};
 use kithara_play::{
-    DeckPass, FxSlotChange, HostedDeck, Outbox, PlayError, PlayWorker, PlayWorkerConfig,
-    TrackReceipt,
+    DeckPass, FxSlotAddress::Rack, FxSlotChange, HostedDeck, Outbox, PlayError, PlayWorker,
+    PlayWorkerConfig, TrackReceipt,
 };
 use kithara_render::rt::DeckMixerConfig;
 use kithara_test_utils::{
@@ -134,6 +134,7 @@ impl RackHost {
             SessionOutput::new(
                 LimiterConfig::default(),
                 fx_rack,
+                Vec::new(),
                 crate::consts::DEFAULT_MAX_SAMPLE_RATE,
                 rate,
                 pools(),
@@ -358,17 +359,20 @@ fn production_fx2_delay_initializes_from_negotiated_rate_and_preserves_user_over
     let rack = crate::production_fx_rack(requested, crate::consts::DEFAULT_MAX_SAMPLE_RATE);
     let mut host = RackHost::with_rack_and_rates(44_100, 48_000, rack);
     assert_eq!(
-        host.owner.session.root_view.fx_snapshot().value(1, 0),
+        host.owner.session.root_view.fx_snapshot().value(Rack(1), 0),
         Some(16_538.0),
         "before activation, FX2 delay reflects the requested rate"
     );
     host.owner.prepare_offline().expect("prepare at 48 kHz");
     assert_eq!(
-        host.owner.session.root_view.fx_snapshot().value(1, 0),
+        host.owner.session.root_view.fx_snapshot().value(Rack(1), 0),
         Some(18_000.0),
         "first activation initializes FX2 default delay to 375 ms at negotiated 48 kHz"
     );
-    assert_eq!(host.owner.session.fx_values.value(1, 0), Some(18_000.0));
+    assert_eq!(
+        host.owner.session.fx_values.value(Rack(1), 0),
+        Some(18_000.0)
+    );
 
     let rack = crate::production_fx_rack(requested, crate::consts::DEFAULT_MAX_SAMPLE_RATE);
     let mut custom = RackHost::with_rack_and_rates(44_100, 48_000, rack);
@@ -376,16 +380,24 @@ fn production_fx2_delay_initializes_from_negotiated_rate_and_preserves_user_over
         .owner
         .apply(HostCommand::Fx {
             at: When::Next,
-            changes: vec![FxSlotChange::new(1, 0, 12_345.0)],
+            changes: vec![FxSlotChange::new(Rack(1), 0, 12_345.0)],
         })
         .expect("explicit FX2 delay before activation");
     custom.owner.prepare_offline().expect("prepare at 48 kHz");
     assert_eq!(
-        custom.owner.session.root_view.fx_snapshot().value(1, 0),
+        custom
+            .owner
+            .session
+            .root_view
+            .fx_snapshot()
+            .value(Rack(1), 0),
         Some(12_345.0),
         "first activation preserves an explicit user FX2 delay"
     );
-    assert_eq!(custom.owner.session.fx_values.value(1, 0), Some(12_345.0));
+    assert_eq!(
+        custom.owner.session.fx_values.value(Rack(1), 0),
+        Some(12_345.0)
+    );
 }
 
 #[kithara::test]
@@ -416,7 +428,7 @@ fn first_activation_syncs_negotiated_default_and_user_override_to_rt_store() {
         .owner
         .apply(HostCommand::Fx {
             at: When::Next,
-            changes: vec![FxSlotChange::new(0, 0, 12_345.0)],
+            changes: vec![FxSlotChange::new(Rack(0), 0, 12_345.0)],
         })
         .expect("explicit delay before activation");
     custom.owner.prepare_offline().expect("prepare at 48 kHz");
@@ -477,9 +489,9 @@ fn first_activation_refuses_negotiated_defaults_outside_the_declared_schema() {
         .owner
         .prepare_offline()
         .expect_err("a slot whose negotiated schema disagrees with its declared one is refused");
-    assert!(refused.to_string().contains("FX slot 0"), "{refused}");
+    assert!(refused.to_string().contains("FX rack slot 0"), "{refused}");
     assert_eq!(
-        host.owner.session.fx_values.value(0, 0),
+        host.owner.session.fx_values.value(Rack(0), 0),
         Some(0.5),
         "the declared initial value stays published"
     );

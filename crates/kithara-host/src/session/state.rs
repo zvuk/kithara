@@ -13,8 +13,8 @@ use kithara_events::EventBus;
 use kithara_output::OutputGroup;
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_play::{
-    FxRackSnapshot, FxSlotChange, FxSlotParamSnapshot, FxSlotRefusal, PlayError, SessionOutputView,
-    SessionSampleRate, StreamShape,
+    FxRackSnapshot, FxSlotAddress, FxSlotChange, FxSlotParamSnapshot, FxSlotRefusal, PlayError,
+    SessionOutputView, SessionSampleRate, StreamShape,
 };
 use kithara_render::bridge::DeckProtocol;
 use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
@@ -329,7 +329,8 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) output: SessionOutput<S>,
     pub(crate) fx_values: FxRackSnapshot,
     pub(crate) fx_defaults_initialized: bool,
-    pub(crate) fx_user_set: Box<[Box<[bool]>]>,
+    /// The slot parameters the user set before the defaults settled.
+    pub(crate) fx_user_set: Vec<(FxSlotAddress, usize)>,
     pub(crate) session_metronome_node_id: Option<NodeID>,
     pub(crate) ctx: Option<SessionGraph>,
     /// Detached contexts awaiting the return of their backend processor.
@@ -342,7 +343,7 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) reserved_session_grid: Option<SessionGridGeneration>,
     pub(crate) session_limiter_node_id: Option<NodeID>,
     pub(crate) session_output_node_id: Option<NodeID>,
-    /// The shared send of each FX slot, in slot order, returning into the master.
+    /// The shared send of each rack slot, in slot order, returning into the output.
     pub(crate) session_send_node_ids: Vec<NodeID>,
     pub(crate) stream: Option<SessionStream<T>>,
     /// The root and deck scopes of the session's command channel.
@@ -407,11 +408,6 @@ impl<T, S> SessionState<T, S> {
         let mut generation = SessionGridGeneration::new(grid_id);
         generation.commit_revision(BeatGridRevision::first());
         let fx_values = output.fx_snapshot();
-        let fx_user_set = fx_values
-            .slots()
-            .iter()
-            .map(|slot| vec![false; slot.params().len()].into_boxed_slice())
-            .collect();
         let state = Self {
             output_device: crate::OutputDeviceSnapshot::default(),
             pending_route_change: None,
@@ -426,7 +422,7 @@ impl<T, S> SessionState<T, S> {
             output,
             fx_values,
             fx_defaults_initialized: false,
-            fx_user_set,
+            fx_user_set: Vec::new(),
             session_metronome_node_id: None,
             root,
             root_view,
@@ -528,12 +524,9 @@ impl<T, S> SessionState<T, S> {
     }
 
     pub(crate) fn mark_fx_user_set(&mut self, change: FxSlotChange) {
-        if let Some(flag) = self
-            .fx_user_set
-            .get_mut(change.slot)
-            .and_then(|slot| slot.get_mut(change.change.index))
-        {
-            *flag = true;
+        let set = (change.slot, change.change.index);
+        if !self.fx_user_set.contains(&set) {
+            self.fx_user_set.push(set);
         }
     }
 
@@ -541,7 +534,7 @@ impl<T, S> SessionState<T, S> {
     where
         S: 'static,
     {
-        if self.fx_defaults_initialized || self.output.fx_slots() == 0 {
+        if self.fx_defaults_initialized || self.fx_values.slots().next().is_none() {
             return;
         }
         ctx.set_fx_on_first_activate(build_fx_activation_init(
@@ -555,7 +548,7 @@ impl<T, S> SessionState<T, S> {
     where
         S: 'static,
     {
-        if self.fx_defaults_initialized || self.output.fx_slots() == 0 {
+        if self.fx_defaults_initialized || self.fx_values.slots().next().is_none() {
             return;
         }
         let Some(ctx) = self.ctx.as_mut() else {
@@ -659,13 +652,16 @@ where
 fn build_fx_activation_init<S: 'static>(
     output: &SessionOutput<S>,
     fx_values: &FxRackSnapshot,
-    fx_user_set: &[Box<[bool]>],
+    fx_user_set: &[(FxSlotAddress, usize)],
 ) -> FxActivationInit {
-    let rack = output.fx_rack();
+    let (rack, master) = output.fx_definitions();
     let base = fx_values.clone();
-    let user_set: Box<[Box<[bool]>]> = fx_user_set.to_vec().into_boxed_slice();
+    let user_set = fx_user_set.to_vec();
     Box::new(move |rate| {
-        let defaults: FxRackSnapshot = rack.iter().map(|slot| slot.parameters_at(rate)).collect();
+        let defaults = FxRackSnapshot::new(
+            rack.iter().map(|slot| slot.parameters_at(rate)),
+            master.iter().map(|slot| slot.parameters_at(rate)),
+        );
         let mut settled = base.clone();
         merge_fx_defaults(&mut settled, &defaults, &user_set)?;
         Ok(settled)
@@ -683,22 +679,18 @@ fn build_fx_activation_init<S: 'static>(
 fn merge_fx_defaults(
     base: &mut FxRackSnapshot,
     defaults: &FxRackSnapshot,
-    user_set: &[Box<[bool]>],
+    user_set: &[(FxSlotAddress, usize)],
 ) -> Result<(), FxSlotRefusal> {
     base.validate_defaults(defaults)?;
-    for (slot_idx, slot) in defaults.slots().iter().enumerate() {
-        for (param_idx, param) in slot.params().iter().enumerate() {
-            let overridden = user_set
-                .get(slot_idx)
-                .and_then(|flags| flags.get(param_idx))
-                .copied()
-                .unwrap_or(false);
+    for (slot, params) in defaults.slots() {
+        for (index, param) in params.params().iter().enumerate() {
+            let overridden = user_set.contains(&(slot, index));
             let has_authority = base
-                .parameter(slot_idx, param_idx)
+                .parameter(slot, index)
                 .and_then(FxSlotParamSnapshot::authority)
                 .is_some();
             if !overridden && !has_authority {
-                base.apply(FxSlotChange::new(slot_idx, param_idx, param.value()), None);
+                base.apply(FxSlotChange::new(slot, index, param.value()), None);
             }
         }
     }
@@ -830,16 +822,22 @@ where
         .negotiated_shape()
         .ok_or(SessionError::NoContext)?
         .sample_rate;
-    let sends = state
-        .output
-        .prepare_fx(rate)?
-        .into_iter()
-        .enumerate()
-        .map(|(slot, effect)| SendNode::new(slot, effect))
-        .collect();
+    let nodes = |effects: Vec<_>, address: fn(usize) -> FxSlotAddress| {
+        effects
+            .into_iter()
+            .enumerate()
+            .map(|(slot, effect)| SendNode::new(address(slot), effect))
+            .collect()
+    };
+    let sends = nodes(state.output.prepare_fx(rate)?, FxSlotAddress::Rack);
+    let master = state.output.prepare_master_fx(rate);
+    let chain = nodes(
+        master.map_err(SessionError::MasterFx)?,
+        FxSlotAddress::Master,
+    );
     let mut added = Vec::with_capacity(crate::consts::SESSION_OUTPUT_NODES);
     let ([session_id, limiter_id, metronome_id], send_ids) =
-        match build_session_output(fw_ctx, limiter, metronome, sends, &mut added) {
+        match build_session_output(fw_ctx, limiter, metronome, sends, chain, &mut added) {
             Ok(nodes) => nodes,
             Err(error) => {
                 for node in added.into_iter().rev() {
@@ -869,20 +867,32 @@ where
 
 /// Adds the output chain to `ctx`, each node recorded in `added` as it lands,
 /// connects it in order to the graph output, returns each of `sends` into the
-/// master and compiles the graph. Returns the master, limiter and metronome
-/// nodes, and the send nodes in slot order.
+/// head of the chain and compiles the graph. The mix passes through `chain`
+/// in order ahead of the ducking master. Returns the head, the limiter and
+/// metronome nodes, and the send nodes in slot order.
 fn build_session_output<S>(
     ctx: &mut SessionGraph,
     limiter: LimiterNode<S, SessionLimiter>,
     metronome: MetronomeNode<S>,
     sends: Vec<SendNode>,
+    chain: Vec<SendNode>,
     added: &mut Vec<NodeID>,
 ) -> Result<([NodeID; 3], Vec<NodeID>), SessionError>
 where
     S: HasPool<f32> + Send + Sync + 'static,
 {
-    let session_id = add_graph_node(ctx, MasterNode)?;
-    added.push(session_id);
+    let master_id = add_graph_node(ctx, MasterNode)?;
+    added.push(master_id);
+    let mut session_id = master_id;
+    for node in chain.into_iter().rev() {
+        let node_id = add_graph_node(ctx, node)?;
+        added.push(node_id);
+        ctx.connect(node_id, session_id, &[(0, 0), (1, 1)], false)
+            .map_err(|err| {
+                SessionError::Graph(format!("connect master FX to its successor failed: {err}"))
+            })?;
+        session_id = node_id;
+    }
     let send_ids = sends
         .into_iter()
         .map(|send| {
@@ -902,7 +912,7 @@ where
     let inbox_return_id = add_graph_node(ctx, SessionInboxReturnNode)?;
     added.push(inbox_return_id);
     let graph_out = ctx.graph_out_node_id();
-    ctx.connect(session_id, limiter_id, &[(0, 0), (1, 1)], false)
+    ctx.connect(master_id, limiter_id, &[(0, 0), (1, 1)], false)
         .map_err(|err| {
             SessionError::Graph(format!("connect session output to limiter failed: {err}"))
         })?;
@@ -1310,6 +1320,7 @@ mod tests {
         state.output = SessionOutput::new(
             lookahead(),
             Vec::new(),
+            Vec::new(),
             crate::consts::DEFAULT_MAX_SAMPLE_RATE,
             state.settings.config().sample_rate(),
             pools_with_budget(0),
@@ -1342,6 +1353,7 @@ mod tests {
         state.output = SessionOutput::new(
             lookahead(),
             Vec::new(),
+            Vec::new(),
             crate::consts::DEFAULT_MAX_SAMPLE_RATE,
             state.settings.config().sample_rate(),
             pools(),
@@ -1365,6 +1377,7 @@ mod tests {
         });
         state.output = SessionOutput::new(
             lookahead(),
+            Vec::new(),
             Vec::new(),
             crate::consts::DEFAULT_MAX_SAMPLE_RATE,
             state.settings.config().sample_rate(),
@@ -1410,6 +1423,7 @@ mod tests {
 
         state.output = SessionOutput::new(
             lookahead(),
+            Vec::new(),
             Vec::new(),
             crate::consts::DEFAULT_MAX_SAMPLE_RATE,
             state.settings.config().sample_rate(),

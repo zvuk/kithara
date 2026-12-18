@@ -351,7 +351,7 @@ impl<E: SessionInbox> DeckMixer<E> {
                 .and_then(|count| usize::try_from(count).ok())
                 .unwrap_or(frames - cursor);
             let fx_slot_frames = fx_slots.map_or(frames - cursor, |store| {
-                store.frames_until_change(cursor, frames)
+                store.frames_until_rack_change(cursor, frames)
             });
             let span = self
                 .deck

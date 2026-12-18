@@ -38,6 +38,8 @@ pub enum HostConfig<S> {
         max_deck_slots: NonZeroUsize,
         /// Effects installed on each deck, in signal order.
         fx_rack: FxRack<S>,
+        /// Effects the mix passes through ahead of ducking, in signal order.
+        master_fx: FxRack<S>,
         /// Session output limiter policy.
         limiter: LimiterConfig,
         /// Highest output rate the session serves. Default: 192 kHz. Ceiling: 768 kHz.
@@ -65,6 +67,8 @@ pub enum HostConfig<S> {
         max_deck_slots: NonZeroUsize,
         /// Effects installed on each deck, in signal order.
         fx_rack: FxRack<S>,
+        /// Effects the mix passes through ahead of ducking, in signal order.
+        master_fx: FxRack<S>,
         /// Session output limiter policy.
         limiter: LimiterConfig,
         /// Highest output rate the session serves. Default: 192 kHz. Ceiling: 768 kHz.
@@ -97,6 +101,7 @@ impl<S> HostConfig<S> {
         #[builder(default = consts::DECK_CAPACITY)] deck_capacity: NonZeroUsize,
         #[builder(default = DeckMixerConfig::default().slots())] max_deck_slots: NonZeroUsize,
         #[builder(default)] fx_rack: FxRack<S>,
+        #[builder(default)] master_fx: FxRack<S>,
         #[builder(default)] limiter: LimiterConfig,
         #[builder(default = consts::DEFAULT_MAX_SAMPLE_RATE)] max_sample_rate: NonZeroU32,
         #[builder(default)] settings: HostSettings,
@@ -110,6 +115,7 @@ impl<S> HostConfig<S> {
             deck_capacity,
             max_deck_slots,
             fx_rack,
+            master_fx,
             limiter,
             max_sample_rate,
             settings: settings.started(limiter),
@@ -165,28 +171,45 @@ impl<S> HostConfig<S> {
     /// Returns [`PlayError::InvalidParameter`] for a `max_sample_rate` above the
     /// ceiling or a starting `sample_rate` above `max_sample_rate`.
     pub(crate) fn session_output(&self) -> Result<SessionOutput<S>, PlayError> {
-        let (pools, limiter, fx_rack, max_sample_rate, settings) = match self {
+        let (pools, limiter, fx_rack, master_fx, max_sample_rate, settings) = match self {
             Self::Realtime {
                 pools,
                 limiter,
                 fx_rack,
+                master_fx,
                 max_sample_rate,
                 settings,
                 ..
-            } => (pools, limiter, fx_rack, max_sample_rate, settings),
+            } => (
+                pools,
+                limiter,
+                fx_rack,
+                master_fx,
+                max_sample_rate,
+                settings,
+            ),
             #[cfg(feature = "offline")]
             Self::Offline {
                 pools,
                 limiter,
                 fx_rack,
+                master_fx,
                 max_sample_rate,
                 settings,
                 ..
-            } => (pools, limiter, fx_rack, max_sample_rate, settings),
+            } => (
+                pools,
+                limiter,
+                fx_rack,
+                master_fx,
+                max_sample_rate,
+                settings,
+            ),
         };
         SessionOutput::new(
             *limiter,
             fx_rack.clone(),
+            master_fx.clone(),
             *max_sample_rate,
             settings.sample_rate(),
             pools.clone(),

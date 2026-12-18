@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use firewheel::{ActivateInfo, FirewheelConfig, backend::BackendProcessInfo, node::StreamStatus};
 use kithara_platform::time::Duration;
-use kithara_play::{FxRackSnapshot, FxSlotRefusal};
+use kithara_play::{FxRackSnapshot, FxSlotAddress::Rack, FxSlotRefusal};
 use kithara_test_utils::kithara;
 
 use super::{GraphError, SessionGraph};
@@ -22,7 +22,7 @@ fn stereo_output_info() -> ActivateInfo {
 fn a_refused_fx_activation_stays_armed_for_the_next_attempt_on_the_same_graph() {
     let mut graph = SessionGraph::new(FirewheelConfig::default());
     graph.set_fx_on_first_activate(Box::new(|_| {
-        Err(FxSlotRefusal::NegotiatedMismatch { slot: 0 })
+        Err(FxSlotRefusal::NegotiatedMismatch { slot: Rack(0) })
     }));
 
     for attempt in ["first", "second"] {
@@ -30,7 +30,7 @@ fn a_refused_fx_activation_stays_armed_for_the_next_attempt_on_the_same_graph() 
             matches!(
                 graph.activate(stereo_output_info()),
                 Err(GraphError::Fx(FxSlotRefusal::NegotiatedMismatch {
-                    slot: 0
+                    slot: Rack(0)
                 }))
             ),
             "the {attempt} activation of the same graph is refused"

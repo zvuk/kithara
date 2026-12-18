@@ -9,8 +9,8 @@ use super::{
 use crate::{
     bridge::{
         DeckEqChange, DeckFxChange, DeckMixSettingsChange, DeckParameter, DeckPart, DeckProgram,
-        DeckProtocol, DeckRefusal, DeckSnapshot, FxTarget, LayoutRevision, ParameterCurve,
-        ParameterSnapshot, Returned,
+        DeckProtocol, DeckRefusal, DeckSnapshot, FxSlotAddress, FxTarget, LayoutRevision,
+        ParameterCurve, ParameterSnapshot, Returned,
     },
     rt::FxSlotStore,
 };
@@ -341,8 +341,10 @@ impl Deck {
             return;
         };
         for e in store.changes_at(offset) {
-            let (s, idx) = (e.change.slot, e.change.change.index);
-            let Some(f) = self.programs.param_field_mut(s, idx) else {
+            let FxSlotAddress::Rack(s) = e.change.slot else {
+                continue;
+            };
+            let Some(f) = self.programs.param_field_mut(s, e.change.change.index) else {
                 continue;
             };
             let prev = std::mem::replace(&mut f.program, ProgramState::Manual).active();
@@ -372,10 +374,11 @@ impl Deck {
         level: &mut LevelInbox<'_, DeckProtocol>,
         store: &FxSlotStore,
     ) {
-        let units = self.render.fx_units().min(store.slot_count());
+        let units = self.render.fx_units().min(store.rack_slots());
         for unit in 0..units {
-            for idx in 0..store.param_count(unit) {
-                let Some((_, auth, rev)) = store.before_param(unit, idx) else {
+            let slot = FxSlotAddress::Rack(unit);
+            for idx in 0..store.param_count(slot) {
+                let Some((_, auth, rev)) = store.before_param(slot, idx) else {
                     continue;
                 };
                 let Some(f) = self.programs.param_field_mut(unit, idx) else {

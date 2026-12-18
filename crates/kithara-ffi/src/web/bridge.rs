@@ -1,7 +1,10 @@
 use std::cell::RefCell;
 
 use kithara::{
-    host::{DEFAULT_MAX_SAMPLE_RATE, Host, HostConfig, HostSettings, production_fx_rack, wasm},
+    host::{
+        DEFAULT_MAX_SAMPLE_RATE, Host, HostConfig, HostSettings, production_fx_rack,
+        production_master_fx, wasm,
+    },
     platform::{
         sync::{Arc, Mutex, OnceLock},
         thread,
@@ -48,6 +51,7 @@ fn ensure_host_channel() -> Result<(wasm::HostSender<FfiPools>, Pools), JsValue>
     let rate = HostSettings::default().sample_rate();
     let host_cfg = HostConfig::builder(pools.clone())
         .fx_rack(production_fx_rack(rate, DEFAULT_MAX_SAMPLE_RATE))
+        .master_fx(production_master_fx())
         .build();
     let host = WebHost::new(host_cfg)
         .map_err(|error| JsValue::from_str(&format!("host construction failed: {error}")))?;

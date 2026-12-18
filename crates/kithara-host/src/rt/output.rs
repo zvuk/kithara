@@ -2,20 +2,23 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_effects::{
-    DeckEffect, FxPrepareError, FxSlot, FxSlotParam, LimiterConfig,
+    DeckEffect, FxPrepareError, FxSlot, FxSlotParam, LimiterConfig, Switch,
     chorus::ChorusConfig,
     delay::{DelayTime, Feedback, FeedbackDelayConfig, FeedbackHighPass},
+    glue_compressor::GlueCompressorConfig,
     phaser::PhaserConfig,
     reverb::ReverbConfig,
+    saturator::SaturatorConfig,
+    sub_mono::SubMonoConfig,
 };
 use kithara_platform::sync::Arc;
-use kithara_play::FxRackSnapshot;
+use kithara_play::{FxRackSnapshot, FxSlotSnapshot};
 use num_traits::AsPrimitive;
 
 use super::{LimiterNode, LimiterReduction, MetronomeNode, SessionLimiter};
 use crate::{HostSettings, PlayError, consts};
 
-/// The session's FX rack: one effect definition per slot, in slot order.
+/// Session FX definitions: one per slot, in slot order.
 pub type FxRack<S> = Vec<Arc<dyn FxSlot<S>>>;
 
 struct ProductionDelaySlot {
@@ -91,10 +94,21 @@ pub fn production_fx_rack<S: HasPool<f32> + 'static>(
     ]
 }
 
+/// Builds the fixed production master chain: sub-mono, glue compressor and
+/// saturator, each behind its own switch, all switched off.
+#[must_use]
+pub fn production_master_fx<S>() -> FxRack<S> {
+    vec![
+        Arc::new(Switch::new(SubMonoConfig::default())),
+        Arc::new(Switch::new(GlueCompressorConfig::default())),
+        Arc::new(Switch::new(SaturatorConfig::default())),
+    ]
+}
+
 /// The session output chain: the FX rack whose slots every deck and the
-/// session's sends are built from, then after the mix the limiter and the
-/// metronome whose click ducks the limited signal under it. Its processors
-/// take their storage from the one region the chain holds.
+/// session's sends are built from, then on the mix the master chain, the
+/// limiter and the metronome whose click ducks the limited signal under it.
+/// Its processors take their storage from the one region the chain holds.
 #[derive_where::derive_where(Debug)]
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
@@ -103,6 +117,8 @@ pub(crate) struct SessionOutput<S> {
     limiter: LimiterConfig,
     #[derive_where(skip)]
     fx_rack: FxRack<S>,
+    #[derive_where(skip)]
+    master_fx: FxRack<S>,
     fx_snapshot: FxRackSnapshot,
     #[field(get, copy, vis = "pub(crate)")]
     max_sample_rate: NonZeroU32,
@@ -113,6 +129,7 @@ impl<S> SessionOutput<S> {
     pub(crate) fn new(
         limiter: LimiterConfig,
         fx_rack: FxRack<S>,
+        master_fx: FxRack<S>,
         max_sample_rate: NonZeroU32,
         sample_rate: NonZeroU32,
         pools: PoolRegion<S>,
@@ -123,11 +140,14 @@ impl<S> SessionOutput<S> {
                 value: max_sample_rate.get().as_(),
             });
         }
-        let fx_snapshot = fx_rack.iter().map(|slot| slot.parameters()).collect();
+        let declared = |slot: &Arc<dyn FxSlot<S>>| slot.parameters();
+        let fx_snapshot =
+            FxRackSnapshot::new(fx_rack.iter().map(declared), master_fx.iter().map(declared));
         let output = Self {
             pools,
             limiter,
             fx_rack,
+            master_fx,
             fx_snapshot,
             max_sample_rate,
         };
@@ -152,20 +172,22 @@ impl<S> SessionOutput<S> {
             /// The number of rack slots.
             #[call(len)]
             pub(crate) fn fx_slots(&self) -> usize;
-            /// Clones the rack slot handles so first activation can resolve rate-dependent defaults.
-            #[call(clone)]
-            pub(crate) fn fx_rack(&self) -> FxRack<S>;
         }
     }
 
-    /// Initial parameter snapshot and declared domains of the session FX rack.
+    /// Clones the rack and master slot handles so first activation can
+    /// resolve rate-dependent defaults.
+    pub(crate) fn fx_definitions(&self) -> (FxRack<S>, FxRack<S>) {
+        (self.fx_rack.clone(), self.master_fx.clone())
+    }
+
+    /// Initial parameter snapshot and declared domains of the session FX slots.
     pub(crate) fn fx_snapshot(&self) -> FxRackSnapshot {
         self.fx_snapshot.clone()
     }
 
-    /// One processor per rack slot, in slot order, prepared at `rate` with
-    /// storage for every rate a session serves and verified against declared
-    /// slot parameter domains.
+    /// One processor per rack slot, in slot order, prepared at `rate`; see
+    /// [`Self::prepare_slots`].
     pub(crate) fn prepare_fx(
         &self,
         rate: NonZeroU32,
@@ -173,16 +195,39 @@ impl<S> SessionOutput<S> {
     where
         S: HasPool<f32>,
     {
-        self.fx_rack
+        self.prepare_slots(&self.fx_rack, self.fx_snapshot.rack(), rate)
+    }
+
+    /// One processor per master slot, in signal order, prepared at `rate`;
+    /// see [`Self::prepare_slots`].
+    pub(crate) fn prepare_master_fx(
+        &self,
+        rate: NonZeroU32,
+    ) -> Result<Vec<Box<dyn DeckEffect>>, FxPrepareError>
+    where
+        S: HasPool<f32>,
+    {
+        self.prepare_slots(&self.master_fx, self.fx_snapshot.master(), rate)
+    }
+
+    /// One processor per definition, prepared at `rate` with storage for
+    /// every rate a session serves and verified against the `declared`
+    /// parameter domains of its slot.
+    fn prepare_slots(
+        &self,
+        definitions: &FxRack<S>,
+        declared: &[FxSlotSnapshot],
+        rate: NonZeroU32,
+    ) -> Result<Vec<Box<dyn DeckEffect>>, FxPrepareError>
+    where
+        S: HasPool<f32>,
+    {
+        definitions
             .iter()
             .enumerate()
             .map(|(idx, slot)| {
                 let effect = slot.prepare(rate, self.max_sample_rate, &self.pools)?;
-                let declared = self
-                    .fx_snapshot
-                    .slots()
-                    .get(idx)
-                    .map_or(&[][..], |s| s.params());
+                let declared = declared.get(idx).map_or(&[][..], |s| s.params());
                 let actual = effect.parameters();
                 let matches = declared.len() == actual.len()
                     && declared

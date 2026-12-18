@@ -10,13 +10,19 @@ use std::{
 };
 
 use kithara::{
-    effects::{DeckEffect, FxParamChange, FxParamDescriptor},
-    host::{Host, HostConfig, HostSettings, RealtimeOutput, Tap},
+    effects::{
+        DeckEffect, FxParamChange, FxParamDescriptor, Switch,
+        glue_compressor::GlueCompressorConfig, saturator::SaturatorConfig, sub_mono::SubMonoConfig,
+    },
+    host::{
+        DEFAULT_MAX_SAMPLE_RATE, Host, HostConfig, HostSettings, RealtimeOutput, Tap,
+        production_master_fx,
+    },
     output::{LiveOutput, OutputGroup},
     platform::time::{Duration, WallInstant},
     play::{
-        DeckFxChange, PlayError, PlayWorker, PlayWorkerConfig, ResourcePrep, RouteKnob,
-        SessionDuckingMode,
+        DeckFxChange, FxSlotAddress::Master, FxSlotChange, PlayError, PlayWorker, PlayWorkerConfig,
+        ResourcePrep, RouteKnob, SessionDuckingMode,
     },
     queue::{Queue, QueueConfig, QueueControl, Transition},
     signal::AudioSpec,
@@ -25,8 +31,8 @@ use kithara_command::When;
 use kithara_integration_tests::{
     bufpool_ext::TestPools,
     offline::{
-        OfflinePlayer, OfflinePlayerOptions, append_source_loaded, asset_source, fx_slot,
-        host::FxSlot, play_source, render_blocks,
+        OfflinePlayer, OfflinePlayerOptions, ROOMY_CAPACITY, append_source_loaded, asset_source,
+        fx_slot, host::FxSlot, load_source, play_source, render_blocks,
     },
 };
 use kithara_test_fixtures::assets;
@@ -147,22 +153,42 @@ async fn constant_deck(rack: Vec<FxSlot>) -> OfflinePlayer {
 
 /// A constant deck with `rack` on a session ducked by `ducking`.
 async fn ducked_deck(rack: Vec<FxSlot>, ducking: SessionDuckingMode) -> OfflinePlayer {
+    mastered_deck(rack, Vec::new(), ducking).await
+}
+
+/// A constant deck with `rack` on a session that passes its mix through
+/// `master` ahead of `ducking`.
+async fn mastered_deck(
+    rack: Vec<FxSlot>,
+    master: Vec<FxSlot>,
+    ducking: SessionDuckingMode,
+) -> OfflinePlayer {
+    play_source(
+        session(rack, master, ducking).await,
+        asset_source(&assets::fixed_constant_wav_cd_fifth_1323000()).into(),
+    )
+    .await
+}
+
+/// A session blocking on underrun with `rack` and `master`, ducked by `ducking`.
+async fn session(
+    rack: Vec<FxSlot>,
+    master: Vec<FxSlot>,
+    ducking: SessionDuckingMode,
+) -> OfflinePlayer {
     let settings = HostSettings::builder()
         .sample_rate(NonZeroU32::new(SAMPLE_RATE).expect("sample rate"))
         .ducking(ducking)
         .build();
-    play_source(
-        OfflinePlayer::with_options(
-            OfflinePlayerOptions::builder()
-                .block_on_underrun(true)
-                .build(),
-            HostConfig::offline(pools())
-                .fx_rack(rack)
-                .settings(settings)
-                .build(),
-        )
-        .await,
-        asset_source(&assets::fixed_constant_wav_cd_fifth_1323000()).into(),
+    OfflinePlayer::with_options(
+        OfflinePlayerOptions::builder()
+            .block_on_underrun(true)
+            .build(),
+        HostConfig::offline(pools())
+            .fx_rack(rack)
+            .master_fx(master)
+            .settings(settings)
+            .build(),
     )
     .await
 }
@@ -227,6 +253,93 @@ async fn the_master_gain_scales_the_send_return() {
             "frame {frame}: the return is scaled by the master gain alone"
         );
     }
+}
+
+/// Blocks of a master chain take.
+const MASTERED_BLOCKS: usize = 32;
+
+/// The production chain switched on, with Glue at full Amount, runs Sub, Glue
+/// and Drive in that order on the mix of a sine deck, a constant deck and its
+/// nonzero return ahead of hard ducking: full Glue compresses the mix and
+/// would leave the ducked mix alone. Switched off, it leaves the master tap
+/// bit for bit as no chain does.
+#[kithara::test(tokio, platform = all)]
+async fn the_master_chain_processes_the_mix_ahead_of_ducking() {
+    let absent = mastered_take(Vec::new(), SessionDuckingMode::Off, Vec::new()).await;
+    let off = mastered_take(production_master_fx(), SessionDuckingMode::Off, Vec::new()).await;
+    let bits = |take: &[f32]| take.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&absent), bits(&off));
+    assert!(absent.iter().all(|s| s.abs() < 0.98));
+    let edits: Vec<_> = [(1, 0), (0, 1), (1, 1), (2, 1)]
+        .map(|(slot, index)| FxSlotChange::new(Master(slot), index, 1.0))
+        .into();
+    let hard = SessionDuckingMode::Hard;
+    let on = mastered_take(production_master_fx(), hard, edits.clone()).await;
+    let rate = NonZeroU32::new(SAMPLE_RATE).expect("sample rate");
+    let reference: [FxSlot; 3] = [
+        Arc::new(Switch::new(SubMonoConfig::default())),
+        Arc::new(Switch::new(GlueCompressorConfig::default())),
+        Arc::new(Switch::new(SaturatorConfig::default())),
+    ];
+    let through = |planes: [Vec<f32>; 2]| {
+        let chain = reference.iter().enumerate();
+        chain.fold(planes, |[l, r], (slot, definition)| {
+            let mut processor = definition.prepare(rate, DEFAULT_MAX_SAMPLE_RATE, &pools());
+            let processor = processor.as_mut().expect("prepared");
+            for edit in edits.iter().filter(|edit| edit.slot == Master(slot)) {
+                processor.set(edit.change);
+            }
+            let mut out = [vec![0.0; l.len()], vec![0.0; r.len()]];
+            let [out_l, out_r] = &mut out;
+            processor.process([&l, &r], [out_l, out_r]);
+            out
+        })
+    };
+    let gain = hard.volume().amp();
+    let duck = |planes: [Vec<f32>; 2]| planes.map(|p| p.iter().map(|s| gain * s).collect());
+    let mix = [left(&absent), right(&absent)];
+    let moved = through(duck(mix.clone()));
+    let expected: [Vec<f32>; 2] = duck(through(mix));
+    let mut gap = 0.0_f32;
+    for (ch, take) in [left(&on), right(&on)].into_iter().enumerate() {
+        for (frame, sample) in take.iter().enumerate() {
+            let want = expected[ch][frame];
+            assert!((sample - want).abs() <= 1e-5, "ch {ch} frame {frame}");
+            gap = gap.max((want - moved[ch][frame]).abs());
+        }
+    }
+    assert!(gap > 1e-4, "ducking first would miss by only {gap}");
+}
+
+/// The master tap of a sine deck and a constant deck sending its main at half
+/// to a [`Late`] slot, through `master` ahead of `ducking`, after `edits`.
+async fn mastered_take(
+    master: Vec<FxSlot>,
+    ducking: SessionDuckingMode,
+    edits: Vec<FxSlotChange>,
+) -> Vec<f32> {
+    let harness = load_source(
+        session(vec![Late::slot(64)], master, ducking).await,
+        asset_source(&assets::metronome_sine_wav_half()).into(),
+    )
+    .await;
+    let (owned, other) = second_deck(&harness).await;
+    let half = route_to(0, RouteKnob::checked(-0.5).expect("a send"));
+    let sent = harness
+        .run(&other, |queue| queue.fx(When::Next, half))
+        .await;
+    sent.expect("the constant deck sends");
+    if !edits.is_empty() {
+        harness.host().fx(When::Next, edits).await.expect("edited");
+    }
+    let tap = harness.host().attach_tap(Tap::Master, ROOMY_CAPACITY).await;
+    let mut tap = tap.expect("master tap");
+    let _ = render_blocks(&harness, MASTERED_BLOCKS).await;
+    let take = tap.drain();
+    assert_eq!(harness.metrics().underruns(), 0);
+    drop(owned);
+    harness.close().await;
+    take
 }
 
 /// The frames a [`Late`] slot holds back.
@@ -439,8 +552,8 @@ mod slot_params_and_production_rack {
         host::{DeckControl, HostOwned, MetronomeConfig, production_fx_rack},
         platform::tokio::sync::mpsc::{UnboundedSender, unbounded_channel},
         play::{
-            CurveShape, DeckParameter, DeckPass, DeckProgram, FxSlotChange, FxTarget, HostedDeck,
-            Outbox, ParameterKnot, TrackReceipt,
+            CurveShape, DeckParameter, DeckPass, DeckProgram, FxSlotAddress::Rack, FxSlotRefusal,
+            FxTarget, HostedDeck, Outbox, ParameterKnot, TrackReceipt,
         },
         signal::SessionFrame,
         warp::WarpConfig,
@@ -545,7 +658,7 @@ mod slot_params_and_production_rack {
     }
 
     async fn set_slot(h: &OfflinePlayer, at: When<SessionFrame>, v: f64) {
-        let b = vec![FxSlotChange::new(0, 0, v)];
+        let b = vec![FxSlotChange::new(Rack(0), 0, v)];
         h.host().fx(at, b).await.expect("fx");
     }
 
@@ -580,7 +693,7 @@ mod slot_params_and_production_rack {
                 dst.extend(h.render(n).await);
             }
             let snap = h.host().fx_snapshot().await;
-            let p = snap.parameter(0, 0).expect("p");
+            let p = snap.parameter(Rack(0), 0).expect("p");
             assert!(p.value() == 1.5 && p.authority().is_some());
             drop(other);
             h.close().await;
@@ -597,16 +710,16 @@ mod slot_params_and_production_rack {
         let r = vec![SlotScale::slot(0.5)];
         let cfg = HostConfig::offline(pools()).fx_rack(r).build();
         let u = OfflineHostHarness::new(cfg).await.expect("u");
-        let ok = FxSlotChange::new(0, 0, 1.5);
+        let ok = FxSlotChange::new(Rack(0), 0, 1.5);
         let res = u.fx(When::At(SessionFrame::new(10)), vec![ok]).await;
         assert!(matches!(res, Err(PlayError::Untimed)));
-        assert_eq!(u.fx_snapshot().await.value(0, 0), Some(0.5));
+        assert_eq!(u.fx_snapshot().await.value(Rack(0), 0), Some(0.5));
         u.close().await;
         let (h, other_owned) = pair_player(512).await;
         let host = h.host();
         for (s, i, v) in [(1, 0, 1.0), (0, 2, 1.0), (0, 0, 2.5), (0, 1, 1.5)] {
             let res = host
-                .fx(When::Next, vec![ok, FxSlotChange::new(s, i, v)])
+                .fx(When::Next, vec![ok, FxSlotChange::new(Rack(s), i, v)])
                 .await;
             assert!(matches!(res, Err(PlayError::FxSlot(_))));
         }
@@ -614,11 +727,11 @@ mod slot_params_and_production_rack {
         assert!(matches!(late, Err(PlayError::Late)));
         let inside_lead = host.fx(When::At(frame_after(&h, 511)), vec![ok]).await;
         assert!(matches!(inside_lead, Err(PlayError::Late)));
-        assert_eq!(host.fx_snapshot().await.value(0, 0), Some(0.5));
+        assert_eq!(host.fx_snapshot().await.value(Rack(0), 0), Some(0.5));
         set_slot(&h, When::At(frame_after(&h, 512)), 1.5).await;
         host.invalidate_audio_route("cancel").await.expect("r");
         assert_level(&left(&h.render(1024).await)[512..], 2.0);
-        assert_eq!(host.fx_snapshot().await.value(0, 0), Some(0.5));
+        assert_eq!(host.fx_snapshot().await.value(Rack(0), 0), Some(0.5));
         drop(other_owned);
         h.close().await;
     }
@@ -663,7 +776,7 @@ mod slot_params_and_production_rack {
         let pr = h.run(&auto_c, move |q| q.deck_programs(progs)).await;
         pr.expect("p");
         assert_level(&left(&h.render(256).await)[128..], 3.5);
-        assert_eq!(h.host().fx_snapshot().await.value(0, 0), Some(0.5));
+        assert_eq!(h.host().fx_snapshot().await.value(Rack(0), 0), Some(0.5));
         assert!(ap().program().is_some() && receipts.try_recv().is_err());
         set_slot(&h, When::At(frame_after(&h, 101)), 0.25).await;
         let after = left(&h.render(256).await);
@@ -671,10 +784,59 @@ mod slot_params_and_production_rack {
         assert_level(&after[101..], 1.75);
         assert_eq!(receipts.try_recv().ok(), Some(PARAM_0));
         let rs = h.host().fx_snapshot().await;
-        let (root_auth, dp) = (rs.parameter(0, 0).expect("s").authority(), ap());
+        let (root_auth, dp) = (rs.parameter(Rack(0), 0).expect("s").authority(), ap());
         assert!(root_auth.is_some() && dp.program().is_none());
         assert_eq!((dp.value(), dp.authority()), (Some(0.25), root_auth));
         drop((manual_owned, auto_owned));
+        h.close().await;
+    }
+
+    /// One batch edits the same local index on both targets, each under its
+    /// own address; a batch naming a master slot only the rack has changes
+    /// neither.
+    #[kithara::test(tokio, platform = all)]
+    async fn one_batch_addresses_rack_and_master_slots_apart() {
+        let rack = vec![SlotScale::slot(0.5), SlotScale::slot(0.5)];
+        let h = mastered_deck(rack, vec![SlotScale::slot(1.0)], SessionDuckingMode::Off).await;
+        set_fx(&h, route_to(0, RouteKnob::MAX)).await;
+        let _ = h.render(1024).await;
+        let both = vec![
+            FxSlotChange::new(Rack(0), 0, 1.5),
+            FxSlotChange::new(Master(0), 0, 0.25),
+        ];
+        let at = When::At(frame_after(&h, 600));
+        h.host()
+            .fx(at, both)
+            .await
+            .expect("one batch for both targets");
+        let edited = left(&h.render(1024).await);
+        assert_level(&edited[..600], 0.5);
+        assert_level(&edited[600..], 0.375);
+        let deck = h
+            .deck_snapshot()
+            .parameter(PARAM_0)
+            .expect("deck parameter");
+        assert_eq!(
+            deck.value(),
+            Some(1.5),
+            "the deck reads the rack value alone"
+        );
+        let missing = vec![
+            FxSlotChange::new(Rack(0), 0, 1.0),
+            FxSlotChange::new(Master(1), 0, 1.0),
+        ];
+        assert!(matches!(
+            h.host().fx(When::Next, missing).await,
+            Err(PlayError::FxSlot(FxSlotRefusal::MissingSlot {
+                slot: Master(1)
+            }))
+        ));
+        assert_level(&left(&h.render(1024).await), 0.375);
+        let snapshot = h.host().fx_snapshot().await;
+        for (slot, value) in [(Rack(0), 1.5), (Master(0), 0.25)] {
+            let parameter = snapshot.parameter(slot, 0).expect("published");
+            assert!(parameter.value() == value && parameter.authority().is_some());
+        }
         h.close().await;
     }
 

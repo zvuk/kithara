@@ -1,6 +1,9 @@
 use arc_swap::ArcSwap;
 use kithara::{
-    host::{DEFAULT_MAX_SAMPLE_RATE, HostConfig, HostSettings, production_fx_rack, wasm},
+    host::{
+        DEFAULT_MAX_SAMPLE_RATE, HostConfig, HostSettings, production_fx_rack,
+        production_master_fx, wasm,
+    },
     platform::{
         CancelToken,
         sync::Arc,
@@ -53,6 +56,7 @@ pub async fn run(shutdown: CancelToken) -> Result<(), FrontendError> {
     let host = pools::host(
         HostConfig::builder(pools.clone())
             .fx_rack(production_fx_rack(rate, DEFAULT_MAX_SAMPLE_RATE))
+            .master_fx(production_master_fx())
             .settings(
                 HostSettings::builder()
                     .maybe_sample_rate(app.sample_rate)

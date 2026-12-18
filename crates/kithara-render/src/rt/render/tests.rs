@@ -7,7 +7,7 @@ use num_traits::ToPrimitive;
 
 use super::RenderPass;
 use crate::{
-    bridge::{DeckFxChange, DeckProtocol, FxRackSnapshot, FxSlotChange, RouteKnob},
+    bridge::{DeckFxChange, DeckProtocol, FxRackSnapshot, FxSlotAddress, FxSlotChange, RouteKnob},
     rt::{
         DeckMixerConfig, FxSlotStore,
         command::DeckPrograms,
@@ -148,7 +148,7 @@ fn route(value: f32) -> TestChange {
 
 fn delay_of(frames: usize) -> TestChange {
     TestChange::Slot(FxSlotChange::new(
-        0,
+        FxSlotAddress::Rack(0),
         0,
         frames.to_f64().expect("a frame count"),
     ))
@@ -170,14 +170,12 @@ fn play(
                 .collect()
         })
         .collect();
-    let rack: FxRackSnapshot = params
-        .iter()
-        .map(|ds| {
-            ds.iter()
-                .map(|d| FxSlotParam::checked(d.clone(), *d.range().end()).expect("end"))
-                .collect()
-        })
-        .collect();
+    let slot = |ds: &Vec<FxParamDescriptor>| {
+        ds.iter()
+            .map(|d| FxSlotParam::checked(d.clone(), *d.range().end()).expect("end"))
+            .collect()
+    };
+    let rack = FxRackSnapshot::new(params.iter().map(slot), []);
     let mut store = FxSlotStore::new(&rack, 16);
     let ch = kithara_command::ChannelConfig::builder().targets(1).build();
     let sc = kithara_command::ScopedConfig::builder().scope(ch).build();

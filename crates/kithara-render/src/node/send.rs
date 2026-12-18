@@ -11,22 +11,24 @@ use kithara_platform::sync::Mutex;
 use kithara_test_utils::kithara;
 
 use crate::{
+    bridge::FxSlotAddress,
     consts::MIN_STEREO,
     rt::{FxSlotStore, read_fx_slots},
 };
 
-/// A slot's shared SEND: one effect hearing the sum of the decks' sends and
-/// returning its wet signal alone.
+/// One session FX slot's effect hearing the node input and writing what it
+/// writes: a rack slot's shared SEND returns its wet signal alone, a master
+/// slot passes its processed full signal on.
 pub struct SendNode {
     effect: Mutex<Option<Box<dyn DeckEffect>>>,
-    slot: usize,
+    slot: FxSlotAddress,
 }
 
 impl SendNode {
-    /// A node that runs `effect` for rack `slot`, prepared off the audio thread,
+    /// A node that runs `effect` for `slot`, prepared off the audio thread,
     /// for the session's lifetime.
     #[must_use]
-    pub fn new(slot: usize, effect: Box<dyn DeckEffect>) -> Self {
+    pub fn new(slot: FxSlotAddress, effect: Box<dyn DeckEffect>) -> Self {
         Self {
             effect: Mutex::new(Some(effect)),
             slot,
@@ -69,16 +71,16 @@ pub(crate) struct SendProcessor {
     delivered: Box<[Option<f64>]>,
     effect: Box<dyn DeckEffect>,
     seen_revision: u64,
-    slot: usize,
+    slot: FxSlotAddress,
 }
 
 impl SendProcessor {
     #[cfg(test)]
     fn new(effect: Box<dyn DeckEffect>) -> Self {
-        Self::with_slot(0, effect)
+        Self::with_slot(FxSlotAddress::Rack(0), effect)
     }
 
-    fn with_slot(slot: usize, effect: Box<dyn DeckEffect>) -> Self {
+    fn with_slot(slot: FxSlotAddress, effect: Box<dyn DeckEffect>) -> Self {
         let delivered = vec![None; effect.parameters().len()].into_boxed_slice();
         Self {
             delivered,
@@ -477,7 +479,10 @@ mod tests {
     #[kithara::test]
     fn the_send_effect_runs_at_the_stream_rate() {
         let rates = Arc::new(Mutex::new(Vec::new()));
-        let node = SendNode::new(0, Echo::boxed(4, &Arc::new(Mutex::new(0)), &rates));
+        let node = SendNode::new(
+            FxSlotAddress::Rack(0),
+            Echo::boxed(4, &Arc::new(Mutex::new(0)), &rates),
+        );
         let mut graph = FirewheelContext::new(FirewheelConfig::default());
         let node = graph.add_node(node, None).expect("a send node");
         assert_eq!(
