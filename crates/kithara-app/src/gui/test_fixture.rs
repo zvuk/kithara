@@ -158,6 +158,12 @@ pub(super) fn mounted(package: Rc<Package>, library: Library, runtime: &Handle) 
         ui_config: UiConfig::default(),
         commands,
         config_path: String::new(),
+        #[cfg(all(
+            not(target_arch = "wasm32"),
+            not(target_os = "ios"),
+            not(target_os = "android")
+        ))]
+        ui_wake: crate::media_session::UiWake::default(),
     };
     Kithara::mounted(boot, Id::unique())
 }

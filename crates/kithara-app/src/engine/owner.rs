@@ -6,7 +6,10 @@ use kithara::{
         sync::Arc,
         time::Duration,
         tokio::{
-            sync::mpsc::{self, UnboundedReceiver, error::TryRecvError},
+            sync::{
+                mpsc::{self, UnboundedReceiver, error::TryRecvError},
+                watch,
+            },
             task,
         },
     },
@@ -38,6 +41,7 @@ pub(crate) struct Engine {
     probe_output_devices: fn() -> Vec<kithara::host::OutputDeviceInfo>,
     analysis: AnalysisHandle,
     snapshots: Arc<ArcSwap<EngineSnapshot>>,
+    snapshot_tx: watch::Sender<Arc<EngineSnapshot>>,
     broadcast: Broadcaster,
     session: DeckSet,
     eq_mode: EqMode,
@@ -45,6 +49,7 @@ pub(crate) struct Engine {
     has_shut_down: bool,
     drain: Option<UnboundedReceiver<Option<Duration>>>,
     applied_seq: u64,
+    remote_seq: u64,
     accepted_tempo: Tempo,
 }
 
@@ -66,6 +71,7 @@ impl Engine {
             &config.shutdown,
         );
         let eq_mode = EqMode::from(config.eq_bands);
+        let (snapshot_tx, _) = watch::channel(snapshots.load_full());
         let engine = Self {
             accepted_tempo,
             output_devices: probe_output_devices(),
@@ -76,10 +82,12 @@ impl Engine {
             offline,
             session,
             snapshots,
+            snapshot_tx,
             eq_mode,
             has_shut_down: false,
             drain: None,
             applied_seq: 0,
+            remote_seq: 0,
         };
 
         engine.publish();
@@ -97,7 +105,11 @@ impl Engine {
             } => self.load(deck, &track, resolved),
             Command::App(cmd) => self.apply_app(cmd),
         }
-        self.applied_seq = envelope.seq;
+        if envelope.seq > 0 {
+            self.applied_seq = envelope.seq;
+        } else {
+            self.remote_seq = self.remote_seq.wrapping_add(1);
+        }
     }
 
     fn apply_app(&mut self, cmd: AppCmd) {
@@ -197,7 +209,14 @@ impl Engine {
     }
 
     pub(crate) fn publish(&self) {
-        self.snapshots.store(Arc::new(self.snapshot()));
+        let snap = Arc::new(self.snapshot());
+        self.snapshots.store(Arc::clone(&snap));
+        let _ = self.snapshot_tx.send(snap);
+    }
+
+    pub(crate) fn set_snapshot_tx(&mut self, tx: watch::Sender<Arc<EngineSnapshot>>) {
+        let _ = tx.send(self.snapshots.load_full());
+        self.snapshot_tx = tx;
     }
 
     /// Applies a mode the session accepts. An ordinary change is recorded as a
@@ -278,6 +297,7 @@ impl Engine {
             tempo: self.session.host().tempo(),
             offline: self.offline_projection(),
             applied_seq: self.applied_seq,
+            remote_seq: self.remote_seq,
         }
     }
 

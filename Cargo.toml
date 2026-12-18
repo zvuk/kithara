@@ -524,7 +524,7 @@ iced_renderer = "0.14.0"
 iced_runtime = "0.14.0"
 iced_tiny_skia = "0.14.1"
 iced_wgpu = "0.14.0"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 
 # Link-time registry. The kithara-test-fixtures build script enumerates what its
 # `#[kithara::asset]` definitions submit; nothing links it into a product build.
@@ -558,7 +558,9 @@ nix = { version = "0.31", features = ["poll", "resource", "signal"] }
 num-traits = { version = "0.2", default-features = false }
 obfstr = "0.4.6"
 objc2 = "0.6.4"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSImage"] }
 objc2-foundation = { version = "0.3.2", default-features = false }
+objc2-media-player = { version = "0.3.2", default-features = false, features = ["MPNowPlayingInfoCenter", "MPRemoteCommandCenter", "MPRemoteCommand", "MPRemoteCommandEvent", "MPMediaItem", "block2", "objc2-app-kit", "objc2-core-foundation"] }
 opus = "0.4.0"
 ordered-float = { version = "5.5.0", default-features = false }
 ort = { version = "=2.0.0-rc.14", default-features = false, features = ["std", "load-dynamic", "api-18", "cuda", "tracing"] }
@@ -678,6 +680,7 @@ webbrowser = { version = "1.2.4", features = ["hardened"] }
 wgpu-vello = { package = "wgpu", version = "26", default-features = false, features = ["naga-ir"] }
 which = "8"
 window_clipboard = "0.5.1"
+windows = { version = "0.61", features = ["Media", "Media_Playback", "Storage", "Storage_Streams", "Foundation"] }
 # The Windows native secret store for keyring-core.
 windows-native-keyring-store = "1.1.0"
 # The Windows thread scheduling calls kithara-platform makes (MMCSS).
@@ -686,6 +689,7 @@ windows-sys = "0.61"
 # already builds this exact version, so it costs no extra compilation.
 winit = "0.30"
 wreq = "=6.0.0-rc.31"
+zbus = { version = "6", default-features = false, features = ["tokio", "service"] }
 
 # Source lint gates run from the cached dev binary and spend most CPU in analysis and parsing.
 [profile.dev.package.kithara-devtools-ratchet]
