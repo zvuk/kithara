@@ -119,32 +119,31 @@ fn add_chord(
     });
 }
 
-fn analyse_pcm(
-    pcm: &[f32],
-    rate: u32,
-    ch: usize,
-    demand: AnalysisDemand,
-    chunks: &[(usize, usize)],
-) -> TrackAnalysis {
+fn analyse_pcm(pcm: &[f32], rate: u32, ch: usize, chunks: &[(usize, usize)]) -> TrackAnalysis {
     let (pools, sample_rate) = (pools(), NonZeroU32::new(rate).expect("rate"));
     let mut b = crate::AnalyzerBuilder::<RubatoBackend, _>::new(pools.clone())
         .with_beat_detector(Box::new(EmptyDetector), GridParams::default());
-    let mut det = b.take_detector();
+    let (mut det, layout) = (
+        b.take_detector(),
+        if ch == 1 {
+            ChannelLayout::MONO
+        } else {
+            ChannelLayout::STEREO
+        },
+    );
     let mut a = b
-        .build(sample_rate, "perc".into(), 1, demand)
+        .build(sample_rate, "perc".into(), 1, AnalysisDemand::BEAT)
         .expect("build");
-    let layout = if ch == 1 {
-        ChannelLayout::MONO
-    } else {
-        ChannelLayout::STEREO
-    };
-    let mut extent = Extent::default();
+    let (mut extent, spec) = (
+        Extent::default(),
+        AudioSpec {
+            layout,
+            sample_rate,
+        },
+    );
     for &(from, to) in chunks {
         let info = AudioChunkInfo {
-            spec: AudioSpec {
-                layout,
-                sample_rate,
-            },
+            spec,
             frames: u32::try_from(to - from).expect("u32"),
             frame_offset: u64_at(from),
             media_origin: Some(Duration::ZERO),
@@ -165,7 +164,7 @@ fn analyse_obs(
     ch: usize,
     chunks: &[(usize, usize)],
 ) -> PercussionObservations {
-    analyse_pcm(pcm, rate, ch, AnalysisDemand::BEAT, chunks)
+    analyse_pcm(pcm, rate, ch, chunks)
         .beat()
         .and_then(BeatSnapshot::observations)
         .expect("obs")
@@ -316,13 +315,7 @@ fn low_rate_and_silent_sources_report_unavailable_or_empty_without_invention() {
 #[kithara::test(native)]
 fn beat_only_demand_produces_percussion_without_energy_or_waveform() {
     let (pcm, _) = beat_track(SR, 5.0, 0.5, 6, |p, _, a| add_kick(p, SR, a, 0.7, UNIT_LR));
-    let doc = analyse_pcm(
-        &pcm,
-        SR,
-        CH,
-        AnalysisDemand::BEAT,
-        &linear_chunks(pcm.len() / CH, CHUNK_FRAMES),
-    );
+    let doc = analyse_pcm(&pcm, SR, CH, &linear_chunks(pcm.len() / CH, CHUNK_FRAMES));
     let obs = doc
         .beat()
         .and_then(BeatSnapshot::observations)
@@ -448,10 +441,10 @@ fn equivalent_signals_match_across_supported_fft_lengths() {
             );
         }
     }
-    assert!([r96, r192].into_iter().all(|r| {
+    assert!([r96, r192].iter().all(|r| {
         [0, 2]
-            .into_iter()
-            .all(|i| (r[i] - r48[i]).abs() / r48[i] <= 0.10)
+            .iter()
+            .all(|&i| (r[i] - r48[i]).abs() / r48[i] <= 0.10)
     }));
 }
 

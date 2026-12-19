@@ -332,7 +332,7 @@ pub(super) fn reduce_amps(prev: &[f32], curr: &[f32], ch: usize, out: &mut [Chan
     const SNARE_MAX_HAT_RATIO: f64 = 1.6;
     const ACCENT_MAX_FLATNESS: f64 = 0.32;
 
-    let f = |v: f64| v.to_f32().unwrap_or(0.0);
+    let f = |v: f64| v.to_f32().filter(|x| x.is_finite()).unwrap_or(0.0);
     for (c, row) in out.iter_mut().enumerate().take(ch) {
         let base = c * crate::consts::PERCUSSION_AMP_SLOTS;
         let cur: [f64; consts::BANDS] = std::array::from_fn(|b| f64::from(curr[base + b]));
@@ -536,7 +536,9 @@ fn detect_at_slice(
             && slice[rel] > VOICE_FLOOR.max(RATIOS[v] * median_f64(&mut scratch[..len]))
         {
             enc[v] = PercussionEvent::encode_amp(slice[rel]);
-            active.get_or_insert(slice);
+            if enc[v] > 0 {
+                active.get_or_insert(slice);
+            }
         }
     }
     let ev = PercussionEvent::from_raw(sub_hop_frame(active?, rel, idx, geom), enc);

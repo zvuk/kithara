@@ -105,6 +105,17 @@ impl PercussionKernel {
             active.channels = Some(channels);
             active.resize_amps(ch);
         }
+        let mut clean;
+        let pcm = if pcm.iter().all(|s| s.is_finite()) {
+            pcm
+        } else {
+            clean = pcm.to_vec();
+            clean
+                .iter_mut()
+                .filter(|s| !s.is_finite())
+                .for_each(|s| *s = 0.0);
+            &clean
+        };
         active.ingest(pcm, ch, at, end);
         Ok(())
     }
@@ -320,11 +331,12 @@ impl ActiveKernel {
             let base = c * consts::PERCUSSION_AMP_SLOTS;
             for (i, &r) in self.geom.bands.iter().chain(&self.geom.harm).enumerate() {
                 let rms = r.map_or(0.0, |b| band_rms(re, im, b, inv_n));
-                self.curr_amps[base + i] = rms.to_f32().unwrap_or(0.0);
+                self.curr_amps[base + i] = rms.to_f32().filter(|x| x.is_finite()).unwrap_or(0.0);
             }
             let flat = self.geom.bands[rconsts::BAND_ATTACK_MID]
                 .map_or(0.0, |r| spectral_flatness(re, im, r, inv_n));
-            self.curr_amps[base + rconsts::FLATNESS_AMP_SLOT] = flat.to_f32().unwrap_or(0.0);
+            self.curr_amps[base + rconsts::FLATNESS_AMP_SLOT] =
+                flat.to_f32().filter(|x| x.is_finite()).unwrap_or(0.0);
         }
         let prev = prev_valid.then_some(self.prev_amps.as_slice());
         reduce_amps(
@@ -429,5 +441,39 @@ fn tail_slice(pcm: &[f32], ch: usize, edge: usize) -> Vec<f32> {
 fn pass_err(reason: &'static str) -> BeatPassError {
     BeatPassError::Resample {
         reason: reason.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::{bufpool::pools, kithara};
+
+    use super::*;
+    use crate::blob::{Reader, Writer};
+
+    #[kithara::test(native)]
+    fn non_finite_pcm_sanitizes_snapshot_and_resume_roundtrip() {
+        const FRAMES: usize = 8_192;
+        let (pool, ch, mut bytes) = (pools(), NonZeroUsize::new(2).expect("ch"), Vec::new());
+        let mut pcm = vec![0.0_f32; FRAMES * 2];
+        pcm[2_400 * 2..2_500 * 2].fill(0.5);
+        pcm[0] = f32::NAN;
+        pcm[1] = f32::INFINITY;
+        pcm[(FRAMES - 1) * 2] = f32::NEG_INFINITY;
+        let mut kernel = PercussionKernel::new(48_000, &pool).expect("kernel");
+        kernel.push(&pcm, ch, 0).expect("push");
+        let snap = kernel.snapshot(true);
+        assert!(snap.is_available());
+        kernel
+            .write_resume()
+            .expect("resume")
+            .encode(&mut Writer::new(&mut bytes));
+        let mut reader = Reader::new(&bytes);
+        let decoded = PercussionResume::decode(&mut reader).expect("decode");
+        reader.finish().expect("finish");
+        let mut restored = PercussionKernel::new(48_000, &pool).expect("kernel");
+        let taken = std::iter::once(0..u64::try_from(FRAMES).expect("u64")).collect();
+        restored.restore(Some(decoded), &taken).expect("restore");
+        assert_eq!(restored.snapshot(true), snap);
     }
 }

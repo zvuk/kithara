@@ -271,20 +271,7 @@ impl BeatResume {
 }
 
 impl PercussionResume {
-    #[cfg(any(feature = "analysis-beat", test))]
-    pub(crate) fn encode(&self, writer: &mut Writer<'_>) {
-        writer.write_u32(self.rate);
-        writer.write_bool(self.channels.is_some());
-        if let Some(ch) = self.channels {
-            writer.write_u16(ch);
-        }
-        writer.write_len(self.runs.len());
-        for run in &self.runs {
-            run.encode(writer);
-        }
-    }
-
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, BlobError> {
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, BlobError> {
         const MIN_RUN_BYTES: usize = 24;
         let rate = reader.read_u32()?;
         let fft_len = consts::percussion_fft_len(rate).ok_or(BlobError::Corrupt)?;
@@ -360,27 +347,6 @@ fn run_matches_shape(
 }
 
 impl PercussionRunResume {
-    #[cfg(any(feature = "analysis-beat", test))]
-    fn encode(&self, writer: &mut Writer<'_>) {
-        writer.write_u64(self.start);
-        writer.write_u64(self.end);
-        writer.write_samples(&self.head_pcm);
-        writer.write_samples(&self.tail_pcm);
-        if let Some(w) = &self.window {
-            writer.write_samples(&w.first_amps);
-            writer.write_samples(&w.last_amps);
-        }
-        writer.write_samples(&self.left_flux);
-        writer.write_samples(&self.right_flux);
-        writer.write_len(self.events.len());
-        for &(frame, k, s, a) in &self.events {
-            writer.write_u64(frame);
-            writer.write_u16(k);
-            writer.write_u16(s);
-            writer.write_u16(a);
-        }
-    }
-
     pub(crate) fn shape(&self, fft_len: usize) -> PercussionRunShape {
         expected_run_shape(self.start, self.end, fft_len)
     }
@@ -615,6 +581,44 @@ fn read_marks(reader: &mut Reader<'_>) -> Result<Vec<BeatMarkResume>, BlobError>
         marks.push(BeatMarkResume { at, confidence });
     }
     Ok(marks)
+}
+
+#[cfg(any(feature = "analysis-beat", test))]
+impl PercussionResume {
+    pub(crate) fn encode(&self, writer: &mut Writer<'_>) {
+        writer.write_u32(self.rate);
+        writer.write_bool(self.channels.is_some());
+        if let Some(ch) = self.channels {
+            writer.write_u16(ch);
+        }
+        writer.write_len(self.runs.len());
+        for run in &self.runs {
+            run.encode(writer);
+        }
+    }
+}
+
+#[cfg(any(feature = "analysis-beat", test))]
+impl PercussionRunResume {
+    fn encode(&self, writer: &mut Writer<'_>) {
+        writer.write_u64(self.start);
+        writer.write_u64(self.end);
+        writer.write_samples(&self.head_pcm);
+        writer.write_samples(&self.tail_pcm);
+        if let Some(w) = &self.window {
+            writer.write_samples(&w.first_amps);
+            writer.write_samples(&w.last_amps);
+        }
+        writer.write_samples(&self.left_flux);
+        writer.write_samples(&self.right_flux);
+        writer.write_len(self.events.len());
+        for &(frame, k, s, a) in &self.events {
+            writer.write_u64(frame);
+            writer.write_u16(k);
+            writer.write_u16(s);
+            writer.write_u16(a);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -88,11 +88,6 @@ impl BeatSnapshot {
         self.evidence = evidence;
     }
 
-    #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
-    pub(crate) fn set_observations(&mut self, observations: Option<PercussionObservations>) {
-        self.observations = observations;
-    }
-
     #[must_use]
     pub const fn state(&self) -> BeatState {
         self.state
@@ -103,6 +98,13 @@ impl BeatSnapshot {
     #[must_use]
     pub fn unanalysed(&self) -> &[Range<u64>] {
         &self.unanalysed
+    }
+}
+
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
+impl BeatSnapshot {
+    pub(crate) fn set_observations(&mut self, observations: Option<PercussionObservations>) {
+        self.observations = observations;
     }
 }
 

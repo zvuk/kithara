@@ -121,7 +121,15 @@ impl PercussionObservations {
         self.events.is_empty()
     }
 
-    #[cfg(feature = "analysis-beat")]
+    /// Total source frames observed by the kernel for this snapshot.
+    #[must_use]
+    pub const fn observed_frames(&self) -> u64 {
+        self.observed_frames
+    }
+}
+
+#[cfg(feature = "analysis-beat")]
+impl PercussionObservations {
     #[must_use]
     pub(crate) fn new(events: Vec<PercussionEvent>, observed_frames: u64, available: bool) -> Self {
         Self {
@@ -131,13 +139,6 @@ impl PercussionObservations {
         }
     }
 
-    /// Total source frames observed by the kernel for this snapshot.
-    #[must_use]
-    pub const fn observed_frames(&self) -> u64 {
-        self.observed_frames
-    }
-
-    #[cfg(feature = "analysis-beat")]
     #[must_use]
     pub(crate) fn unavailable(observed_frames: u64) -> Self {
         Self::new(Vec::new(), observed_frames, false)
