@@ -7,9 +7,8 @@ use kithara_ui::{
 
 /// What one frame did, counted rather than timed.
 ///
-/// A frame slow because it draws twice as much is a different defect from one
-/// slow because it rebuilds, and these tell the two apart where a duration
-/// cannot.
+/// A frame slow from double drawing differs from one slow from rebuilding.
+/// These counts tell the two apart when a duration cannot.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Census {
     /// Native declarations the frame produced, retained host only.

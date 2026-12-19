@@ -7,9 +7,8 @@ import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 
 /**
- * Whether [error] is a refusal asking again cannot change, the failures
- * OkHttp itself does not retry on another route: the cleartext policy, an
- * unverified peer, or a handshake the trust configuration rejected.
+ * Returns true if retrying [error] cannot help. Matches failures OkHttp does
+ * not retry: cleartext policy, unverified peer, or rejected trust handshake.
  */
 internal fun isPermanent(error: IOException): Boolean =
     error is UnknownServiceException ||

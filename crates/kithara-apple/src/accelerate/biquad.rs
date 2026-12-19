@@ -144,7 +144,7 @@ impl MultichannelBiquad {
     }
 
     /// Filters interleaved frames in one call, carrying history; callers own admission/reset.
-    /// Rounding and nonfinite propagation may differ from `process`.
+    /// Rounding and nonfinite propagation can differ from `process`.
     ///
     /// # Errors
     /// [`BiquadError::Shape`] when samples do not contain whole channel frames.

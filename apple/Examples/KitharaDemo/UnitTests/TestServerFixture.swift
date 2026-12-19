@@ -53,7 +53,7 @@ enum TestServerFixture {
         case status(code: UInt16)
         case bytes(Data, contentType: String?)
         /// Serve a fixture the server already has on disk. Preferred over
-        /// ``bytes(_:contentType:)`` for anything sizeable — uploading a
+        /// ``bytes(_:contentType:)`` for anything sizeable - uploading a
         /// multi-megabyte body is rejected by the request-body limit.
         case asset(name: String)
         /// Serve one body the fixture generator produces, named the way
@@ -199,8 +199,7 @@ enum TestServerFixture {
     /// The generated body `name` served in `shape`, over a range-capable route.
     ///
     /// `tagged` keeps the plain `/signal/*` URL so existing traps are
-    /// unchanged; any other shape needs the server to reshape the bytes, which
-    /// only a registered behavior can do.
+    /// unchanged. Other shapes need a registered behavior to reshape the bytes.
     static func signal(_ name: String, shape: Mp3Shape) async throws -> URL {
         guard shape != .tagged else {
             return try signal(name)

@@ -41,11 +41,10 @@ pub trait ItemLoadCallback: Send + Sync {
 
 /// Callback for processing (decrypting) HLS encryption keys.
 ///
-/// Called for each key fetched from the server. `salt` carries the value
-/// the player generated and attached to outgoing HTTP requests under
-/// [`SALT_HEADER`] — implementations that derive a per-session cipher
-/// from the salt should re-build it on every call. Implementations that
-/// hold a pre-built cipher (legacy behaviour) can ignore the argument.
+/// Called for each key fetched from the server. `salt` holds the player's
+/// [`SALT_HEADER`] value sent with outgoing requests. Implementations deriving
+/// a per-session cipher from `salt` must rebuild it per call. Implementations
+/// that hold a pre-built cipher (legacy behavior) can ignore the argument.
 #[kithara::mock(api = FfiKeyProcessorMock)]
 #[cfg_attr(
     all(feature = "uniffi", not(target_arch = "wasm32")),
@@ -60,7 +59,7 @@ pub trait FfiKeyProcessor: Send + Sync {
 /// [`FfiKeyProcessor::process_key`].
 pub const SALT_HEADER: &str = "X-Encrypted-Key";
 
-/// HTTP header name carrying the auth token — set from the player
+/// HTTP header name carrying the auth token - set from the player
 /// configuration's `auth_token` and replaceable through
 /// [`crate::player::AudioPlayer::setup_network`].
 pub const AUTH_TOKEN_HEADER: &str = "X-Auth-Token";

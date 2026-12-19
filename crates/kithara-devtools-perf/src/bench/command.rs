@@ -41,9 +41,9 @@ enum BenchCommand {
     List,
     /// Compile the selected benchmarks without running them.
     Build(Request),
-    /// Execute selected benchmarks.
+    /// Run selected benchmarks.
     Run(Request),
-    /// Compile, then execute only when `RUN_BENCHMARKS=1`.
+    /// Compile, then run only when `RUN_BENCHMARKS=1`.
     Ci(Request),
     /// Run the frozen paired System/candidate allocator qualification.
     Qualify,
@@ -53,7 +53,7 @@ enum BenchCommand {
         #[arg(long)]
         output: std::path::PathBuf,
     },
-    /// Verify a sealed native run and reproduce its unrounded verdict offline.
+    /// Check a sealed native run and reproduce its unrounded verdict offline.
     NativeReport {
         directory: std::path::PathBuf,
         #[arg(long)]
@@ -470,9 +470,8 @@ pub(crate) fn run(args: &BenchArgs, ctx: &Ctx) -> Result<()> {
 pub(super) struct Log(File);
 
 impl Log {
-    /// Run `command` and hand back its outcome, including a failing one, so a
-    /// caller that must retain every attempt can record the failure instead of
-    /// losing the run.
+    /// Run `command` and return its outcome, including failures.
+    /// Callers that keep every run can record the failure instead of losing it.
     pub(super) fn attempt(&mut self, command: &mut Command, json: bool) -> Result<Output> {
         self.line(&format!("$ {command:?}"))?;
         let output = stream_output(command, &mut self.0).context("start benchmark command")?;
@@ -510,12 +509,10 @@ impl Log {
     }
 }
 
-/// Runs `command` while teeing its stderr to this process's stderr and the
-/// benchmark log as it is read, so a long build is observable before it exits
-/// and a killed build still leaves its diagnostics in the log. Stdout is
-/// drained concurrently on its own thread and stays captured untouched, so a
-/// child that fills the stdout pipe cannot deadlock the parent and
-/// `--message-format=json` remains parseable.
+/// Runs `command` while teeing stderr to stderr and the benchmark log.
+/// Long builds stay visible, and killed builds leave diagnostics.
+/// A thread drains stdout untouched, preventing deadlocks and keeping
+/// `--message-format=json` parseable.
 ///
 /// Wait for the child and join the stdout reader before returning an I/O error.
 /// Preserve the first error when cleanup also fails.

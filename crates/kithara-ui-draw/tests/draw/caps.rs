@@ -88,7 +88,7 @@ fn an_image_is_refused_by_a_backend_without_an_image_registry() {
     );
 }
 
-/// What a list needs is read from what it draws, however deeply nested.
+/// What a list needs is read from what it draws, but deeply nested.
 #[kithara::test]
 fn a_need_inside_a_clip_still_counts() {
     let mut inner = DrawListBuilder::default();

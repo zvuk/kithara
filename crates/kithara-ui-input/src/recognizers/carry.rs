@@ -4,11 +4,10 @@ use super::super::{CursorShape, Hit, Input, Outcome, PointerOwnership, PointerPh
 
 /// Press-and-move that carries one placement of a scene.
 ///
-/// It answers in the space the hit is expressed in: the press fixes where
-/// inside the placement the pointer took hold, and every move afterwards says
-/// where that placement's corner has to be for the pointer to stay on the same
-/// spot of it. Which corner that is in a scene, and whether a magnet moves it
-/// somewhere else, belongs to whoever mounted the placement.
+/// Answers in the hit coordinate space. The press records where the pointer
+/// grabbed the placement. Each move reports the corner position that keeps
+/// the pointer on that spot. The mount owner chooses the corner and applies
+/// any magnet.
 #[derive(Default)]
 pub struct Carry {
     /// Where the press landed, from the placement's own corner.

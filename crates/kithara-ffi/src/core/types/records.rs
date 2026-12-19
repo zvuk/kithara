@@ -113,7 +113,7 @@ pub struct FfiItemConfig {
     pub uuid_i64: Option<i64>,
     /// Audio source. Accepts a network URL (`https://example.com/song.mp3`,
     /// `https://.../master.m3u8`) **or** an absolute local file path
-    /// (`/Users/.../song.flac`). Parsed via
+    /// (`/Users/.../song.flac`). Parsed through
     /// [`kithara::play::ResourceSrc::parse`] at insert time, then passed
     /// to [`kithara::play::ResourceConfig::for_src`].
     pub url: String,
@@ -404,7 +404,7 @@ pub enum FfiDuckingMode {
 pub enum FfiInterruptionKind {
     /// The system took the output away.
     Began,
-    /// The system released the output, telling whether playback may resume.
+    /// The system released the output, telling whether playback can resume.
     Ended { should_resume: bool },
 }
 
@@ -467,7 +467,7 @@ pub struct FfiTimeRange {
 /// Replaces raw integer status codes with typed enums. Swift receives
 /// a single callback with a discriminated union instead of 7 separate methods.
 ///
-/// **Concurrency**: events may arrive from multiple threads concurrently
+/// **Concurrency**: events can arrive from more than one thread concurrently
 /// (async broadcast task + OS polling thread). Swift must handle
 /// thread-safe delivery internally.
 #[derive(Debug)]
@@ -516,7 +516,7 @@ pub enum FfiPlayerEvent {
     /// A track aborted mid-stream because the decoder / source
     /// reported a non-recoverable error. Distinct from
     /// [`Self::ItemDidPlayToEnd`]: the track did NOT reach its
-    /// natural end. UI clients should surface this as a track
+    /// natural end. UI clients must surface this as a track
     /// failure (skip-and-flag), not treat it as completion.
     ItemDidFail {
         item_id: Option<TrackId>,
@@ -613,10 +613,8 @@ pub enum FfiPlayerEvent {
 /// Transition style for a track switch.
 ///
 /// Mirrors [`kithara::queue::Transition`]. Use [`FfiTransition::Cut`]
-/// for immediate cuts (`AVQueuePlayer` user-initiated-selection idiom),
-/// [`FfiTransition::Crossfade`] to use the player's configured
-/// duration (typical for auto-advance and Next/Prev buttons), or
-/// [`FfiTransition::CrossfadeWith`] to override per-call.
+/// for immediate cuts, [`FfiTransition::Crossfade`] for configured duration
+/// (auto-advance, Next/Prev), or [`FfiTransition::CrossfadeWith`] to override.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     all(feature = "uniffi", not(target_arch = "wasm32")),
@@ -891,11 +889,11 @@ pub enum FfiItemEvent {
     VariantsDiscovered {
         variants: Vec<FfiVariant>,
     },
-    /// User selected a variant in the picker (may not be applied yet).
+    /// User selected a variant in the picker (can be pending).
     VariantSelected {
         variant: FfiVariant,
     },
-    /// Stream actually switched to a new variant.
+    /// Stream switched to a new variant.
     VariantApplied {
         variant: FfiVariant,
     },
@@ -905,7 +903,7 @@ pub enum FfiItemEvent {
     /// The item aborted mid-stream because the decoder / source
     /// reported a non-recoverable error. Distinct from
     /// [`Self::DidReachEnd`]: the item did NOT play to its
-    /// natural end. UI clients should surface a failure marker
+    /// natural end. UI clients must surface a failure marker
     /// instead of treating this as completion.
     DidFail,
     /// Playback stalled (the player is waiting for more data).
@@ -1124,7 +1122,7 @@ pub enum FfiAbrMode {
 
 /// Snapshot of the player's current state, returned by [`crate::player::AudioPlayer::snapshot`].
 ///
-/// Fields are `Option` when no current item is loaded - callers should
+/// Fields are `Option` when no current item is loaded - callers must
 /// not assume defaults.
 #[derive(Clone, Debug)]
 #[cfg_attr(

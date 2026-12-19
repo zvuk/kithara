@@ -48,10 +48,8 @@ pub(super) fn show(args: &Args) -> Result<(), String> {
 /// The one page and one control a run photographs when it asks for an element.
 ///
 /// # Errors
-/// Refuses a run that names no page or more than one: a control is laid out to
-/// a different rectangle on every page that draws it, so which page is asked
-/// for is part of the question. Refuses a film of one too, for the same reason
-/// a set of controls has no geometry to record.
+/// Refuses runs naming zero or more than one page, because control bounds
+/// vary per page. Refuses films too, since controls lack a shared geometry.
 fn element<'run>(
     film: &'run Film<Shot>,
     path: &'run str,
@@ -100,9 +98,8 @@ struct Masonry<'config> {
     step: Duration,
     frame: Geometry,
     off: Offscreen,
-    /// The page currently open. A stage holds no document until it is turned to
-    /// one, and turning to a page mounts it: a gallery page is a document of its
-    /// own, not a view of one shared tree.
+    /// The open page. A stage holds no document until turned to one. Turning
+    /// mounts that page as its own document, not a shared tree view.
     page: Option<Ui<'config, Gallery>>,
     /// The pixels read back from the last page photographed. Held here because
     /// the walk borrows them rather than owning storage it cannot size.
@@ -160,8 +157,8 @@ impl Stage for Masonry<'_> {
         }
     }
 
-    /// Remounts a fresh host per page rather than turning one in place, so each page opens at a
-    /// clean clock with nothing behind it, whichever page was captured before.
+    /// Remounts a fresh host per page instead of turning in place. Each page
+    /// opens at a clean clock regardless of prior captures.
     fn turn(&mut self, page: &Shot) -> Result<(), String> {
         let mut ui = Ui::new(
             Gallery::default(),

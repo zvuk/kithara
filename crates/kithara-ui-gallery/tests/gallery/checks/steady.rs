@@ -126,8 +126,8 @@ impl Host {
     }
 }
 
-/// Which hosts this build can ask. The immediate one is always compiled in —
-/// the gallery is an iced application — and the retained one only with the
+/// Which hosts this build can ask. The immediate one is always compiled in -
+/// the gallery is an iced application - and the retained one only with the
 /// feature that brings it.
 const fn hosts() -> &'static [Host] {
     &[
@@ -137,9 +137,8 @@ const fn hosts() -> &'static [Host] {
     ]
 }
 
-/// The pixel geometry every picture here is taken at: the window's own size at
-/// one pixel to the point, so a pixel that differs is something drawn
-/// differently rather than something sampled differently.
+/// Capture geometry: window size at one pixel per point. Differences reflect
+/// drawn output, not sampling.
 fn physical() -> (u32, u32) {
     (whole_f32(consts::WIDTH), whole_f32(consts::HEIGHT))
 }
@@ -152,12 +151,9 @@ fn whole_f32(value: f32) -> u32 {
     num_traits::cast::AsPrimitive::as_(value)
 }
 
-/// Whether something on this page draws a different picture later, taken from
-/// the two that know: the page's own document, and the application that hands
-/// it readings. Deliberately not the window's own answer to that question —
-/// the window's answer is what drives the census, so reading it here too would
-/// leave the two sides of the comparison saying the same thing and a page the
-/// window wrongly left still would read as a page that was never moving.
+/// Whether the page changes later, from its document and app readings.
+/// Deliberately avoids the window's answer: reading it here would match the
+/// census and hide pages the window wrongly froze.
 fn moves(page: Shot) -> bool {
     let mut gallery = crate::app::Gallery::mounted();
     gallery.select(page);
@@ -200,9 +196,8 @@ mod immediate {
     /// Steps the page through the runtime's own interface, which is what the
     /// window does, and reads the texture back after every draw.
     ///
-    /// The renderer and its cache live across the draws on purpose: what a
-    /// window does between two frames is exactly this, and a fresh renderer
-    /// each time would answer a different, easier question.
+    /// The renderer and cache live across draws to match the window loop. A
+    /// fresh renderer per draw would test an easier question.
     pub(super) fn pictures(page: Shot, draws: usize, between: Between) -> Vec<Picture> {
         let mut gallery = crate::app::Gallery::mounted();
         gallery.select(page);
@@ -256,10 +251,9 @@ mod immediate {
         pictures
     }
 
-    /// The gallery's own clock is run by the message its subscription sends,
-    /// and it subscribes for the pages that move, so a page it would leave
-    /// still is left still here too. Ticking every page regardless would
-    /// measure motion on the strength of the harness rather than of the window.
+    /// The gallery clock runs on subscription ticks for moving pages, so
+    /// still pages stay still. Ticking every page would test the harness,
+    /// not the window.
     fn run(gallery: &mut crate::app::Gallery, between: Between) {
         if !gallery.moves() {
             return;
@@ -355,8 +349,8 @@ mod retained {
         streams
     }
 
-    /// The window's own loop between two frames: a still page is not stepped at
-    /// all, and a moving one is stepped at the rate the window tells the pass.
+    /// Mirrors the window loop between frames. Still pages never step; moving
+    /// pages step at the window's rate.
     fn run(ui: &mut Ui<Gallery>, between: Between) {
         for _ in 0..between.ticks() {
             ui.frame(Duration::from_millis(consts::STRESS_TICK_MS));
@@ -366,9 +360,8 @@ mod retained {
 
 #[kithara::test(timeout(Long))]
 fn a_page_held_at_one_moment_rasterises_the_same_twice() {
-    /// Three draws rather than two: the first is also the first time this host
-    /// has drawn the page, so a difference between the second and the third
-    /// separates warming up from drawing differently every time.
+    /// Three draws, not two. The first draw warms up this host, so comparing
+    /// draws two and three separates warmup from ongoing drift.
     const DRAWS: usize = 3;
 
     let unsteady: Vec<String> = hosts()
@@ -412,12 +405,9 @@ fn a_page_held_at_one_moment_rasterises_the_same_twice() {
 /// The immediate host alone, and for two reasons that both come from the
 /// artefact each host is read at.
 ///
-/// The retained one is read as a scene, and a scene cannot answer this: the
-/// visualiser page moves in a native pass that never enters one, so a page
-/// genuinely animating would be reported frozen. That host's own answer to
-/// this question is next door in `walk`, where a tree that has stopped
-/// animating is a tree that has stopped asking the window for frames — which
-/// is the same claim asked of the loop rather than of the picture.
+/// Retained hosts report scenes, which miss visualiser animation outside
+/// scenes and falsely look frozen. `walk` checks the retained loop instead:
+/// animating trees stop asking for frames once settled.
 #[kithara::test(timeout(Long))]
 fn a_page_that_moves_draws_a_different_picture_once_its_clock_has_run() {
     let host = Host::Immediate;

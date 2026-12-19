@@ -6,9 +6,9 @@ use kithara_ui::{
 /// Where each carried placement of the scene page stands, and which artwork the
 /// one that answers a press is showing.
 ///
-/// The point is the application's: the document publishes where a drag left a
-/// placement and reads back where it now stands, so both hosts move it by
-/// asking the same model rather than each keeping a point of its own.
+/// The application owns the point. The document publishes drag targets and
+/// reads positions back, so both hosts query one model instead of keeping
+/// separate points.
 pub(crate) struct SceneState {
     one: Pt,
     two: Pt,

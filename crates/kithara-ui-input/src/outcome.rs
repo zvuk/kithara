@@ -1,4 +1,4 @@
-/// Whether the current event may continue to content behind this component.
+/// Whether the current event can continue to content behind this component.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Propagation {
     /// Leaves the current event available to content behind the component.

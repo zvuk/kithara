@@ -73,9 +73,8 @@ pub fn document(role: &str) -> &'static str {
 
 /// Every role the gallery's package declares, and the file behind each.
 ///
-/// Each file is read once here and checked against the role the manifest put
-/// it behind, so a manifest that names the wrong file is refused where it is
-/// read rather than drawn as the wrong page.
+/// Reads each file once and checks it against its manifest role. Wrong
+/// manifest entries fail at read time instead of drawing the wrong page.
 ///
 /// # Panics
 /// Panics when the shipped manifest is unreadable or disagrees with a

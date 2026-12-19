@@ -54,8 +54,8 @@ async fn a_signed_out_page_preserves_the_auth_required_category() {
     );
 }
 
-/// The account row words its fault in the catalog the source is built with;
-/// a catalog without a fault's words fails the build naming the key.
+/// The account row words faults from the source's catalog. A catalog missing a
+/// fault's words fails the build and names the key.
 #[kithara::test(tokio)]
 async fn the_account_row_words_its_fault_from_the_catalog() {
     const STORE: &str = "zvuk.account.fault.store";
@@ -266,9 +266,8 @@ async fn leaving_search_discards_its_queued_result_and_clears_the_query() {
     release(source, &net).await;
 }
 
-/// A new query drops the request it supersedes, which ends without a result,
-/// and shows its own; an emptied query drops the request in flight without
-/// starting another.
+/// A new query drops the old request without a result and shows its own.
+/// An empty query drops the running request and starts none.
 #[kithara::test(timeout(Long))]
 async fn a_superseding_query_cancels_the_outstanding_request() {
     let net = DelayedNet::new(Unimock::new((

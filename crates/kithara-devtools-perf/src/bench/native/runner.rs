@@ -443,7 +443,7 @@ fn collect(
     Ok(samples)
 }
 
-/// Admission attempt names bound to the case's control arms.
+/// Admission try names bound to the case's control arms.
 pub(super) fn control_arms(case: &Case) -> [(&str, &Arm); 2] {
     [
         ("reference", &case.reference),
@@ -481,7 +481,7 @@ pub(super) fn sample_of(
     })
 }
 
-/// Warmup attempt names bound to the case's control arms.
+/// Warmup try names bound to the case's control arms.
 pub(super) fn warmup_arms(case: &Case) -> [(&str, &Arm); 2] {
     [
         ("warmup-reference", &case.reference),

@@ -225,9 +225,8 @@ pub fn registry() -> impl EndpointRegistry {
     registry
 }
 
-/// Everything the gallery pages read for themselves: the words they label
-/// their sections with, the poses their objects hold, and the flag each tab
-/// answers with.
+/// Everything gallery pages read: section label words, object poses, and
+/// tab flags.
 fn insert_page_endpoints(registry: &mut MapEndpoints) {
     for id in [
         "demo.track.title",

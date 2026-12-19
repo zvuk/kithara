@@ -1,10 +1,10 @@
 use super::{ir::DrawCmd, list::DrawList, style::Paint};
 
-/// What a backend is able to draw.
+/// What a backend can draw.
 ///
-/// Every backend states this once, as a constant. A backend that cannot do
-/// something does not approximate it and does not skip it: the list that asks
-/// is refused whole, before anything reaches the screen.
+/// Every backend states this once, as a constant. Backends neither
+/// approximate nor skip missing features. Unsupported lists fail whole before
+/// anything draws.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Caps {
     /// Draws externally owned images.
@@ -55,8 +55,8 @@ impl Caps {
 
 /// What a list needs its backend to be able to do.
 ///
-/// Read off the list itself, so the question is answered by what is actually
-/// drawn rather than by what a document might in principle contain.
+/// Read off the list itself, so the question is answered by what is drawn
+/// rather than by what a document can in principle contain.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Needs {
     pub(super) clip: bool,

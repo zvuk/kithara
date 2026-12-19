@@ -29,9 +29,8 @@ use crate::{
 /// here is asking forever rather than finishing late.
 const FRAMES: usize = 32;
 
-/// The toolkit a host draws through, which is what a page that never settles
-/// has to be reported under: the flag names the host, the failure names the
-/// drawing.
+/// Toolkit name for reporting a page that never settles. The flag names the
+/// host; the failure names the drawing.
 fn toolkit(host: Host) -> &'static str {
     match host {
         Host::Immediate => "iced",
@@ -66,13 +65,11 @@ pub(super) mod immediate {
         TinySkiaRenderer, UserInterface, Walked, clipboard, load_once, mem, window,
     };
 
-    /// Steps the page through the runtime's own interface, which is what the
-    /// window does: build the tree from the document, apply what is pending,
-    /// draw, and ask whether another frame was requested.
+    /// Steps the page through the runtime interface: build from document,
+    /// apply pending work, draw, and check redraw requests.
     ///
-    /// The software backend rasterises it. What is under test is whether the
-    /// loop settles, and that answer is the same on either backend, so a
-    /// machine with no graphics device is not a reason to skip the walk.
+    /// The software backend rasterises it. Loop settlement is the same on
+    /// either backend, so machines without a GPU can still run the walk.
     pub(super) fn walk(page: Shot) -> Walked {
         let mut gallery = crate::app::Gallery::mounted();
         gallery.select(page);
@@ -150,11 +147,9 @@ mod retained {
 
     /// The gallery with its own clock held unless the page says it moves.
     ///
-    /// The window ticks the application once per frame it draws, so a page
-    /// whose readings the application keeps changing would be measured moving
-    /// on the strength of the harness rather than of its own document — the
-    /// same rule the immediate walk beside this one states, and for the same
-    /// reason. What a fed page does is a separate question, asked separately.
+    /// The window ticks once per frame, so changing app readings would test
+    /// the harness instead of the document. This matches the immediate walk.
+    /// What a fed page does is a separate question, asked separately.
     struct Still {
         gallery: Gallery,
         ticks: bool,
@@ -183,12 +178,9 @@ mod retained {
 
     /// Steps one page with nothing touching it.
     ///
-    /// This is the window's own loop with the window taken off, and it has to
-    /// be exactly that loop or it measures nothing: the window draws only when
-    /// the tree says the next frame would differ, and asks for another only
-    /// when finishing this one said to. Miss either condition and a page that
-    /// has stopped driving itself still looks alive here, because the harness
-    /// kept calling it.
+    /// Mirrors the window loop without a window. The window draws only when
+    /// the tree changes, and requests another frame only when asked. Missing
+    /// either keeps dead pages alive.
     pub(super) fn walk(page: Shot) -> Walked {
         walked(page, false)
     }
@@ -258,9 +250,9 @@ mod retained {
     }
 }
 
-/// Whether a widget asked iced's runtime to come back with another frame. This
-/// is the seam at which the window decides between drawing again and sleeping
-/// until something happens, so it is what "still asking" means on this host.
+/// Whether a widget asked iced's runtime to come back with another frame.
+/// Here the window chooses between redrawing and sleeping. That defines
+/// "still asking" on this host.
 fn redraw_asked(state: &State) -> bool {
     match state {
         State::Outdated
@@ -275,8 +267,8 @@ fn redraw_asked(state: &State) -> bool {
     }
 }
 
-/// Which hosts this build can walk. The immediate one is always compiled in —
-/// the gallery is an iced application — and the retained one only with the
+/// Which hosts this build can walk. The immediate one is always compiled in -
+/// the gallery is an iced application - and the retained one only with the
 /// feature that brings it.
 const fn hosts() -> &'static [Host] {
     &[
@@ -309,10 +301,9 @@ fn no_page_asks_for_frames_its_document_never_declared() {
 /// The other way round from the empty spin: a page the application keeps
 /// feeding has to ask for the frame after it.
 ///
-/// Nothing in the document says a reading will move — the application decides
-/// that, one frame at a time — so a window that only honoured the declaration
-/// would draw this page whenever some unrelated event woke it and freeze in
-/// between, which is to say it would move under a travelling mouse.
+/// No document declares app-driven readings. A window honouring only
+/// declarations draws on unrelated events and freezes between them, moving
+/// only under a travelling mouse.
 #[cfg(feature = "masonry")]
 #[kithara::test(timeout(Long))]
 fn a_page_the_application_keeps_feeding_asks_for_the_frame_after_it() {
@@ -330,16 +321,11 @@ fn a_page_the_application_keeps_feeding_asks_for_the_frame_after_it() {
 /// The other direction: a page that says it moves and stops asking has stopped
 /// animating, and only an unrelated event will move it again.
 ///
-/// The retained host alone, because the two hosts are moved by different
-/// things. There, a frame is asked for by the mounted tree, so a tree that
-/// stopped asking has stopped animating and this is the whole question. The
-/// immediate host is driven from outside instead: the gallery subscribes to a
-/// tick for exactly the pages whose document declares motion, every message
-/// redraws, and `redraw_request` stays `Wait` throughout — which is why every
-/// moving page reads as "not asking" here and means nothing. That this host
-/// really does draw a different picture as its clock runs is measured where it
-/// can be: `page_perf` fingerprints the first and last frame of the moving
-/// pages on both hosts.
+/// Retained host only. Here the mounted tree requests frames, so stopping
+/// stops animating. Immediate hosts use external ticks for declared motion;
+/// every message redraws while `redraw_request` stays `Wait`, so "not asking"
+/// means nothing. `page_perf` fingerprints moving-page frames on both hosts
+/// to check real redraws.
 #[cfg(feature = "masonry")]
 #[kithara::test(timeout(Long))]
 fn every_page_that_declares_motion_keeps_asking_for_frames() {
@@ -360,7 +346,7 @@ fn every_page_that_declares_motion_keeps_asking_for_frames() {
 }
 
 /// Every page the gallery shows is walked, so a page added tomorrow is checked
-/// rather than merely photographed.
+/// rather than only photographed.
 #[kithara::test]
 fn every_tab_the_gallery_shows_is_walked() {
     let walked: Vec<Page> = Shot::all().into_iter().map(|page| page.tab).collect();

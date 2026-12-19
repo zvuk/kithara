@@ -127,9 +127,8 @@ pub struct Args {
     #[arg(long, requires = "shoot")]
     pub windowed: bool,
 
-    /// The scale a photograph is taken at. One means a page's pixels are its
-    /// points, so a difference between two sets is a difference in what was
-    /// drawn rather than in how it was sampled.
+    /// The scale a photograph is taken at. Scale 1 maps pixels to points, so
+    /// set diffs reflect drawn output instead of sampling.
     #[arg(long, value_name = "N", default_value_t = consts::SCALE)]
     pub scale: f32,
 
@@ -163,10 +162,9 @@ impl Args {
         Film::new(pages, self.photos, self.steps)
     }
 
-    /// The frame a set in this folder is photographed in: whatever a capture
-    /// already sitting there used, so a set taken on a display — where the
-    /// scale is the screen's and not ours — is answered on its own terms.
-    /// Otherwise the size and scale this run asked for.
+    /// Capture frame for sets in this folder. Reuses an existing capture's
+    /// frame so display-scale sets compare on their own terms. Otherwise uses
+    /// the requested size and scale.
     #[must_use]
     pub fn frame(&self, dir: &Path) -> Geometry {
         read_geometry(dir).unwrap_or_else(|| self.geometry())
@@ -212,9 +210,8 @@ mod tests {
         Shot { tab, module: None }
     }
 
-    /// Clap checks its own wiring here rather than at the first run that trips
-    /// over it: a flag requiring one the gallery does not have is a mistake in
-    /// this file, not in the command line a person typed.
+    /// Clap checks its own wiring here instead of at runtime. A flag needing
+    /// an absent flag is a bug in this file, not user input.
     #[kithara::test]
     fn the_command_line_is_well_formed() {
         Args::command().debug_assert();
@@ -332,9 +329,8 @@ mod tests {
         ]));
     }
 
-    /// A page named without a folder to write it to photographs nothing, so
-    /// the command line says so instead of running the gallery as if the flag
-    /// had not been typed.
+    /// A page without an output folder photographs nothing. The CLI reports
+    /// this instead of running as if the flag were absent.
     #[kithara::test]
     fn a_capture_parameter_without_a_folder_is_refused() {
         assert!(refused(&["--page", "motion"]));

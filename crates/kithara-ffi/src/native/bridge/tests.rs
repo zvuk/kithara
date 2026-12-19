@@ -9,7 +9,7 @@ use kithara_test_utils::kithara;
 
 use crate::core::event_set::QueueBusEvent;
 
-/// What an event wait actually observed, so a failure names the
+/// What an event wait observed, so a failure names the
 /// outcome instead of reporting a bare boolean.
 enum WaitOutcome {
     /// The awaited event arrived.
@@ -51,11 +51,10 @@ impl std::fmt::Display for WaitOutcome {
     }
 }
 
-/// Waits for an event the bus may deliver behind a dropped burst.
+/// Waits for an event the bus can deliver behind a dropped burst.
 ///
-/// `Lagged` reports that the bus dropped the oldest envelopes and kept
-/// delivering, so the wait continues exactly as the bridge's own event
-/// task does; only `Closed` and the budget end it.
+/// `Lagged` means the bus dropped oldest envelopes and kept delivering.
+/// The wait continues like the bridge task; only `Closed` and budget stop it.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 async fn wait_for_event(
     events: &mut EventReceiver<QueueBusEvent>,
@@ -124,9 +123,8 @@ async fn wait_for_eof_advance(
     outcome
 }
 
-/// A burst that outruns the bus drops the oldest envelopes and keeps
-/// delivering, so a wait must survive the gap instead of reading it as
-/// the awaited event never arriving.
+/// A burst past bus capacity drops oldest envelopes and keeps delivering.
+/// Waits must survive lag gaps instead of timing out.
 #[kithara::test(tokio)]
 #[kithara::hang_watchdog]
 async fn a_wait_survives_a_lagged_bus_and_still_observes_the_next_event() {
@@ -175,7 +173,7 @@ impl<E> Default for PumpState<E> {
 }
 
 /// What a pumped bridge dispatched, and whether its pump task has released
-/// the dispatch state yet — the only observable end of a detached task.
+/// the dispatch state yet - the only observable end of a detached task.
 ///
 /// The pump's observer owns nothing but a handle to this log, so the log
 /// outlives the task and its release is observable without polling.

@@ -79,9 +79,8 @@ pub enum DrawCmd {
     /// Draws one picture into `rect`, turned by `turn` radians about the
     /// rectangle's own centre.
     ///
-    /// A box and a turn, rather than a matrix: that is what both rasterisers
-    /// take for a picture, and it is exactly enough for one that is moved,
-    /// resized and rotated.
+    /// Both rasterisers take a box and a turn, not a matrix. That covers
+    /// every moved, resized, and rotated image.
     Image {
         image: Image,
         rect: Rect,

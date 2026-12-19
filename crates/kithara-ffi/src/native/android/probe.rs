@@ -37,9 +37,8 @@ mod consts {
     pub(super) const FMT_U8: jlong = 6;
 }
 
-/// Enumerate the cpal default host and output device, log every supported
-/// output config, and report the code of the default output sample format so
-/// the host side can assert the f32 contract the firewheel graph produces.
+/// Enumerates the default cpal host and output device and logs supported
+/// configs. Returns the default format code so the host can check f32 output.
 pub(super) fn default_output_format() -> Result<jlong, ProbeError> {
     let host = cpal::default_host();
     info!(host = %host.id().name(), "cpal host");

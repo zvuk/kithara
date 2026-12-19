@@ -31,8 +31,8 @@ pub enum Message {
 }
 
 pub struct Gallery {
-    /// This host's own reading of time, advanced by the same step the tick
-    /// subscription fires at, so a document bound to it moves with the page.
+    /// This host's clock, advanced by the tick subscription step. Documents
+    /// bound to it move with the page.
     pub clock: Clock,
     /// The extensions this application registers, offered to whichever host
     /// draws the page that names one.
@@ -81,9 +81,8 @@ impl Gallery {
 
     /// Compiles every page again against the skin the gallery has turned to.
     ///
-    /// A document is compiled against a skin and not merely painted with one:
-    /// what a page measures comes from the skin's own numbers, so a skin
-    /// changed at runtime is a set of pages built again.
+    /// A document is compiled against a skin, not only painted with it. Page
+    /// metrics come from skin numbers, so changing skins rebuilds the pages.
     pub fn dress(&mut self) {
         let resolver = resolver();
         let endpoints = crate::demo::registry();
@@ -118,22 +117,18 @@ impl Gallery {
     /// Whether the page the gallery is showing reads differently next frame,
     /// which is the window's whole reason to come back for one.
     ///
-    /// Two things move a page and only one of them is written down. The
-    /// document declares its own motion, and the compiled page carries that
-    /// declaration; the application also hands over readings it moved itself,
-    /// which no document can declare because the application decides them one
-    /// frame at a time. A window that honoured the declaration alone froze the
+    /// Two things move a page and only one of them is written down. Compiled
+    /// pages carry declared motion. The app also feeds readings frame by frame,
+    /// which documents cannot declare. A window that honoured the declaration alone froze the
     /// second kind between unrelated events.
     #[must_use]
     pub fn moves(&self) -> bool {
         self.compiled().animates || self.reads.feeds()
     }
 
-    /// Turns to the page a shot names, as freshly as the retained host mounts
-    /// one: that host builds a page its own, so a page opens here at nothing
-    /// on the clock and nothing behind it. Carrying the page before it over
-    /// would photograph the two hosts at two different moments, and a film of
-    /// a page would open wherever the page before it left off.
+    /// Opens the requested page cleanly, matching how the retained host mounts
+    /// one at clock zero. Carrying prior state would capture hosts at different
+    /// moments and break page films.
     pub fn select(&mut self, shot: Shot) {
         self.clock = Clock::default();
         self.reads = DemoReads::default();
@@ -180,9 +175,8 @@ impl Gallery {
         self.reads.tick();
     }
 
-    /// Shows the page the screen's state stands at, and tells the demo model
-    /// which page that is: a page with a feed of its own is fed only while it
-    /// is the page on screen.
+    /// Shows the page set in screen state and notifies the demo model. Fed
+    /// pages receive updates only while shown.
     fn turn(&mut self) {
         let Self {
             reads,

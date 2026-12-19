@@ -190,10 +190,9 @@ impl NativeInner {
 impl Drop for NativeInner {
     /// Leave the process Host, stop the event bridge, then fire the master
     /// cancel pulse. The facade owns `NativeInner` by value, so this runs
-    /// exactly when the `AudioPlayer` is dropped. A drop inside a runtime
-    /// context (an observer releasing the final player from its callback)
-    /// hands that blocking teardown to the runtime's blocking pool instead of
-    /// stalling the async task that delivered the event.
+    /// exactly when the `AudioPlayer` is dropped. Drops inside a runtime
+    /// context (for example from an observer callback) offload blocking
+    /// teardown to the blocking pool instead of stalling async tasks.
     fn drop(&mut self) {
         let drained = self.items.lock().drain_with_generations();
         for (item, generation) in drained {

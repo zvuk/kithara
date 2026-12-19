@@ -28,8 +28,8 @@ pub enum Elision {
 
 /// Everything shaping needs to set one run of text.
 ///
-/// `spacing` is letter tracking as a fraction of `size`; it travels with the
-/// face so a caller cannot shape text and drop the tracking its style declared.
+/// `spacing` is letter tracking as a fraction of `size`. It travels with
+/// the face so callers cannot drop the style's tracking when shaping text.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextStyle {
     pub font: FontFamily,

@@ -144,11 +144,9 @@ impl Router {
     }
 
     /// Push refreshed loaded ranges to the current item's observer when the
-    /// polled buffered window moves. The window is the queue view's union of
-    /// the cached span and the decoded frontier: `loadedTimeRanges` means
-    /// "available without more network", which is the cached span, while the
-    /// frontier stays a floor so the reported window never falls behind the
-    /// playhead and pushes the host into a buffering deadlock.
+    /// polled buffered window moves. The window unions the cached span and the
+    /// decoded frontier. `loadedTimeRanges` reports bytes ready offline; the
+    /// frontier floor prevents stalling behind the playhead.
     fn emit_loaded_ranges(&self, available: Option<f64>, last: &mut Option<(TrackId, f64)>) {
         let Some(available) = available else {
             *last = None;
@@ -713,9 +711,8 @@ mod tests {
             .collect()
     }
 
-    /// The player pump hands every envelope to the router in publication
-    /// order, so a member channel's sequence reaches the observer exactly as
-    /// the bus sent it.
+    /// The player pump forwards every envelope in publication order.
+    /// Each member channel reaches the observer exactly as sent.
     #[kithara::test]
     fn the_player_pump_dispatches_in_publication_order() {
         let bus = EventBus::new(8);
@@ -732,9 +729,8 @@ mod tests {
         cancel.cancel();
     }
 
-    /// A burst that outruns the player bus drops its oldest envelopes; the
-    /// pump keeps going through the lag gap and delivers what the bus kept,
-    /// still in publication order.
+    /// A burst past bus capacity drops oldest envelopes. The pump continues
+    /// past the lag gap and delivers kept envelopes in order.
     #[kithara::test]
     fn a_lagged_player_bus_still_reaches_the_retained_events() {
         const CAPACITY: usize = 2;
@@ -784,9 +780,9 @@ mod tests {
         assert!(log.take_events().is_empty());
     }
 
-    /// A protocol failure settles the item with the kind its typed cause
-    /// classifies as: an unparseable playlist is unsupported media, and a
-    /// refused key is a DRM refusal.
+    /// A protocol failure settles the item using its typed cause.
+    /// Unparseable playlists map to unsupported media; refused keys map to DRM
+    /// refusal.
     #[kithara::test]
     #[case::playlist(HlsFailure::Playlist("boom".into()), FfiSourceFailureKind::UnsupportedMedia)]
     #[case::decryption(HlsFailure::Decryption("key refused".into()), FfiSourceFailureKind::DrmKeyRefused)]
@@ -818,9 +814,8 @@ mod tests {
     }
 
     /// A refused HLS segment classifies the same at the queue and at the FFI
-    /// item. The reader-path refusal chain names the fetch's HTTP status, and
-    /// the first settlement to reach the item is sticky — so the kind the
-    /// queue classifies and the kind the item settles must never disagree.
+    /// item. The reader chain names the HTTP status, and the first settlement
+    /// sticks. Queue and item kinds must agree.
     #[kithara::test]
     #[case::auth_401(401, SourceFailureKind::AuthExpired, FfiSourceFailureKind::AuthExpired)]
     #[case::forbidden_403(403, SourceFailureKind::Forbidden, FfiSourceFailureKind::Forbidden)]
@@ -839,9 +834,8 @@ mod tests {
         );
     }
 
-    /// A segment refusal the way the reader path surfaces it now that the
-    /// failed slot keeps its typed fetch cause: the open fails on the
-    /// refusal's own chain, HTTP status included.
+    /// A segment refusal matching the reader path now that failed slots keep
+    /// their fetch cause. Opening fails with the HTTP status in the chain.
     fn reader_refusal(status: u16) -> LoadRefusal {
         LoadRefusal::Open(DecodeError::Io {
             source: IoError::other(StreamError::Source(SourceError::Net(NetError::Status {
@@ -866,10 +860,9 @@ mod tests {
         );
     }
 
-    /// Only HLS, File and Downloader errors convert to an item error, so a
-    /// failure settled without one — a decode, DRM or storage refusal — has no
-    /// protocol bridge behind it. The queue is then the only source the item
-    /// has, and silence here is the item never learning it failed.
+    /// Only HLS, File, and Downloader errors convert to item errors.
+    /// Decode, DRM, and storage failures have no protocol bridge, so the queue
+    /// is their only source.
     #[kithara::test]
     fn queue_failure_without_a_protocol_event_still_reaches_the_item() {
         let item = AudioPlayerItem::new(item_config());
@@ -1057,9 +1050,8 @@ mod tests {
         assert!(current_observer.take_events().is_empty());
     }
 
-    /// The queue can settle a track before the protocol bridge delivers its
-    /// own error, so the pair must be owned by whoever arrives first rather
-    /// than by a fixed source.
+    /// The queue can settle a track before the protocol bridge sends its
+    /// error. Whoever arrives first must own the pair.
     #[kithara::test]
     fn a_second_queue_failure_does_not_repeat_the_pair() {
         let item = AudioPlayerItem::new(item_config());
@@ -1090,10 +1082,9 @@ mod tests {
         );
     }
 
-    /// The available window covers the playhead, so loaded ranges built from
-    /// it keep the item playable — unlike the old byte-ratio telemetry that
-    /// under-reported a VBR-FLAC quiet intro (~0.66s decoded byte-ratio at a
-    /// 0.917s playhead) and made the host pause into a buffering deadlock.
+    /// The available window covers the playhead so loaded ranges stay playable.
+    /// Old byte-ratio telemetry under-reported quiet VBR-FLAC intros (~0.66s at
+    /// 0.917s) and deadlocked hosts.
     #[kithara::test]
     fn loaded_ranges_cover_playhead() {
         let item = AudioPlayerItem::new(item_config());
@@ -1547,9 +1538,8 @@ mod tests {
         );
     }
 
-    /// A burst that outruns the bus drops the oldest envelopes and keeps
-    /// delivering, so a wait must survive the gap instead of reading it as
-    /// the awaited event never arriving.
+    /// A burst past bus capacity drops oldest envelopes and keeps delivering.
+    /// Waits must survive lag gaps instead of timing out.
     #[kithara::test(tokio)]
     async fn a_wait_survives_a_lagged_bus_and_still_observes_the_next_event() {
         const CAPACITY: usize = 4;

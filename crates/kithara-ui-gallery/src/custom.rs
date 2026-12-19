@@ -17,9 +17,8 @@ pub const LADDER: &str = "level-ladder";
 
 /// What the gallery compiles its documents against.
 ///
-/// The registry declares its own names, so the set the compiler refuses
-/// unknown kinds against is the set the hosts can actually mount rather than a
-/// second list kept beside it.
+/// The registry declares its own names. The compiler rejects unknown kinds
+/// against the exact set hosts can mount, avoiding a second list.
 #[must_use]
 pub fn config() -> &'static UiConfig {
     static CONFIG: LazyLock<UiConfig> =
@@ -35,9 +34,8 @@ pub fn kinds() -> CustomKinds {
 
 /// Content the toolkit does not own: an application-drawn ladder of levels.
 ///
-/// It reads nothing and publishes nothing, which is what makes it a fair
-/// comparison between the two hosts: the only thing that could make the two
-/// pictures differ is the hosts themselves.
+/// It reads and publishes nothing, enabling a fair host comparison. Only
+/// differences in the hosts themselves can change the two pictures.
 struct Ladder;
 
 impl Ladder {
@@ -131,8 +129,8 @@ impl CustomWidget for Ladder {
     }
 }
 
-/// The colour a bar of this height is drawn in: the skin names the two ends of
-/// the ladder and every bar between them is read off the line joining them.
+/// Bar colour for this height. The skin names both ladder ends, and
+/// intermediate bars interpolate along the line between them.
 fn mix(low: Rgba, high: Rgba, step: f32) -> Rgba {
     Rgba {
         a: (high.a - low.a).mul_add(step, low.a),

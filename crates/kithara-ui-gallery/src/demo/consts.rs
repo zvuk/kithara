@@ -19,20 +19,19 @@ pub const KNOBS: [&str; 4] = [
 ];
 pub const LATENCY: &str = "5.3 MS";
 pub const LOOP_REGION: [f32; 2] = [0.30, 0.34];
-/// Where the artwork page's fader starts, and — because a capture never
-/// ticks — the frame both hosts photograph the scrubbed artwork at. Far
+/// Where the artwork page's fader starts, and - because a capture never
+/// ticks - the frame both hosts photograph the scrubbed artwork at. Far
 /// enough along its one second pass to stand at a plainly different frame
 /// from the played one beside it.
 pub const LOTTIE_SCRUB_START: f32 = 0.6;
-/// Where the demo clock turns over, being the common period of every motion
-/// on the page, so a gallery left running keeps its seconds exact in `f32`.
+/// Demo clock period, shared across all page motions. Wrapping keeps
+/// seconds exact in `f32`.
 /// A real application hands over its own monotonic time and never wraps.
 pub const MOTION_CLOCK_PERIOD: f32 = 8.0;
-/// The second a capture photographs the motion row at. The row's tracks all
-/// run four seconds, so this is the same 0.35 of the way along as
-/// [`MOTION_START`]: the page shows one journey said two ways.
+/// Capture timestamp for the motion row. All tracks run four seconds, so
+/// this matches [`MOTION_START`] (0.35) and shows one motion two ways.
 pub const MOTION_CLOCK_START: f32 = 1.4;
-/// Where every track starts, and — because a capture never ticks — the one
+/// Where every track starts, and - because a capture never ticks - the one
 /// phase both hosts are photographed at. Away from either end, so the page
 /// compares turned, scaled and moved ink rather than four identities.
 pub const MOTION_START: f32 = 0.35;
@@ -45,8 +44,8 @@ pub const ON_AIR: &str = "ON AIR · DECK A";
 pub const POSITION_SECS: f64 = 103.0;
 pub const RECORD_TIME: &str = "00:42:18";
 pub const REMAIN: &str = "−04:17";
-/// Where the sprite page's fader starts, and — because a capture never
-/// ticks — the frame both hosts photograph the scrubbed sheet at. Three
+/// Where the sprite page's fader starts, and - because a capture never
+/// ticks - the frame both hosts photograph the scrubbed sheet at. Three
 /// eighths of the way along, so the scrubbed sprite shows a different frame
 /// from the played one beside it.
 pub const SPRITE_SCRUB_START: f32 = 0.375;

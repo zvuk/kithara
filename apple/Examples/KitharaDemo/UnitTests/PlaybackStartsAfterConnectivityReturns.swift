@@ -5,21 +5,18 @@ import Testing
 
 extension IntegrationRegressionsIOS {
     /// An outage that begins before the first sound must not cost the track its
-    /// only attempt to start.
+    /// only try to start.
     ///
-    /// This is the second half of LABA-419 and a different path from
-    /// `transient503DoesNotFailCurrentItemAndPlaybackResumes`: nothing is
-    /// playing yet, so there is no buffer to starve and no underrun to end. The
-    /// track has to begin on its own once connectivity returns, without the user
-    /// selecting it again.
+    /// This is the second half of LABA-419, unlike
+    /// `transient503DoesNotFailCurrentItemAndPlaybackResumes`. Nothing plays
+    /// yet, so no buffer starves or underruns. The track must start when
+    /// connectivity returns without re-selection.
     ///
     /// The outage is a refusing server rather than a severed transport, unlike
-    /// `seekDuringOutageResumesAfterConnectivityReturns`. What buries the track
-    /// here is the load failing at all, and both classes reach the queue the same
-    /// way - as a failure the download layer itself reported and gave up on. A
-    /// severed transport cannot be used on this path: the playlist body is
-    /// drained by its consumer, so the outage surfaces as a hang nobody reports
-    /// instead of a failure.
+    /// `seekDuringOutageResumesAfterConnectivityReturns`. Both classes reach
+    /// the queue the same way: a download failure after retries end. A severed
+    /// transport cannot be used here. Its drained playlist body hangs silently
+    /// instead of reporting a failure.
     @Test("An outage before the first sound still starts once connectivity returns")
     func outageBeforeFirstSoundStartsAfterConnectivityReturns() async throws {
         try await withOutagePlayback(cacheName: "connectivity-first-sound") { fixture in

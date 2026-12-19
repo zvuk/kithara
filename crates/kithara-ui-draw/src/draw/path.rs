@@ -35,10 +35,9 @@ pub enum FillRule {
 
 /// A vector outline: the moves that draw it, and the rule that fills it.
 ///
-/// The named shapes cover what a control's own skin asks for. This covers what
-/// a control brings with it — an authored icon, a component's radial cell —
-/// which no fixed set of shapes can express, and which would otherwise have to
-/// leave the draw list and reach a toolkit directly.
+/// The named shapes cover what a control's own skin asks for. This covers
+/// authored icons and radial cells. Fixed shapes cannot express them, so
+/// they would otherwise bypass the draw list.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PoolPath {
     verbs: Buffer<Verb>,

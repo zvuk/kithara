@@ -12,9 +12,8 @@ use super::{Film, Stage, write_geometry, write_png};
 ///
 /// # Errors
 /// Fails when the directory cannot be made, when the stage cannot open or
-/// draw a page, or when a photograph cannot be encoded. A film of no pages is
-/// refused rather than reported as a set of nothing: a capture that writes no
-/// file and exits successfully reads as a comparison that found no difference.
+/// draw a page, or when a photograph cannot be encoded. Empty films fail:
+/// writing nothing and exiting cleanly looks like zero difference.
 pub fn shoot_set<S>(stage: &mut S, film: &Film<S::Page>, dir: &Path) -> Result<Vec<PathBuf>, String>
 where
     S: Stage,

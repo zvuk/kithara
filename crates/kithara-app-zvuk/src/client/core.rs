@@ -16,7 +16,7 @@ use crate::{
 /// Catalogue operations using the caller's transport and the identity its
 /// configuration names.
 ///
-/// Reads retain the configured retry policy; mutations use a single attempt.
+/// Reads retain the configured retry policy; mutations use a single try.
 #[derive(Clone)]
 pub struct Client<N> {
     pub(crate) net: N,
@@ -294,7 +294,7 @@ impl<N: Net> Client<N> {
         Ok(())
     }
 
-    /// Resolve one batch with one request; an empty batch performs no I/O.
+    /// Resolve one batch with one request; an empty batch does no I/O.
     /// # Errors
     ///
     /// Returns authentication, transport, `GraphQL` or protocol errors.
@@ -337,7 +337,7 @@ impl<N: Net> Client<N> {
         Ok(rows)
     }
 
-    /// Supplies read and mutation transports; mutations must use one attempt.
+    /// Supplies read and mutation transports; mutations must use one try.
     ///
     /// # Panics
     ///

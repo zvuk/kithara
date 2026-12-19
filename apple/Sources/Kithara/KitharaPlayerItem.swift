@@ -15,7 +15,7 @@ import KitharaFFI
 ///
 /// `open` for additive subclassing (extra state, methods, protocol
 /// conformances). Methods stay `public`, not `open`, so item behavior cannot
-/// be overridden. Subclasses construct via the public `init(url:…)` and must
+/// be overridden. Subclasses construct through the public `init(url:…)` and must
 /// preserve the `@unchecked Sendable` contract: no non-`Sendable` mutable state.
 open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
     /// Unique queue-item identity for SwiftUI lists.
@@ -31,7 +31,7 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
     /// content track is inserted more than once.
     public nonisolated var uuid: Int64 { _inner.uuidI64() }
 
-    /// The source URL — `file://…` for absolute local paths.
+    /// The source URL - `file://…` for absolute local paths.
     public nonisolated let url: URL
 
     /// Whether the source is an endless live stream.
@@ -108,7 +108,7 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
             .eraseToAnyPublisher()
     }
 
-    /// Variant the ABR controller has *chosen* but not yet applied —
+    /// Variant the ABR controller has *chosen* but not yet applied -
     /// emits before the next segment fetch on that variant.
     public nonisolated var variantSelected: AnyPublisher<Variant, Never> {
         _eventSubject
@@ -121,9 +121,9 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
             .eraseToAnyPublisher()
     }
 
-    /// Variant the decoder is *currently* feeding to the audio
-    /// pipeline. Emits when the segment from a newly-selected variant
-    /// crosses the playback head — i.e. when the user audibly hears
+    /// Variant the decoder is feeding to the audio pipeline.
+    /// Emits when the segment from a newly-selected variant
+    /// crosses the playback head - that is when the user audibly hears
     /// the new quality.
     public nonisolated var variantApplied: AnyPublisher<Variant, Never> {
         _eventSubject
@@ -431,7 +431,7 @@ public struct ItemLoadedRange: Sendable, Equatable {
         self.duration = ffi.durationSeconds
     }
 
-    /// Construct a range from any ``ItemLoadedRangeSource`` (e.g. an Rx
+    /// Construct a range from any ``ItemLoadedRangeSource`` (for example an Rx
     /// mirror type) without depending on its concrete type.
     public init<Source: ItemLoadedRangeSource>(_ source: Source) {
         self.start = source.start

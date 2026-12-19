@@ -47,9 +47,9 @@ sealed interface AssetResource {
  *
  * Implementations must be pure, deterministic, fast, non-blocking,
  * non-throwing, and safe for concurrent calls from background threads. Paths
- * must not contain query text, credentials, or other secrets. [root] is called
- * once when a store scope is created and [path] once when a resource key is
- * minted; cache I/O using that key does not call the layout again.
+ * must not contain query text, credentials, or other secrets. [root] runs once
+ * per new store scope, and [path] runs once per new resource key. Cache I/O
+ * with that key does not call the layout again.
  *
  * An [AssetResource.Url] contains the full URL. Custom layouts must preserve
  * required query identity without writing raw query text. Use
@@ -58,9 +58,9 @@ sealed interface AssetResource {
  *
  * [root] must return exactly one non-empty component other than `_index`.
  * [path] must return a non-empty relative path separated by `/`. Components
- * must be ASCII, at most 96 bytes, cannot be `.` or `..`, cannot use Windows
- * device names, cannot contain control bytes or `< > : " / \ | ? *`, and
- * cannot end in a dot, space, or `.tmp`. Reserved-name checks are
+ * must be ASCII, at most 96 bytes, and not `.` or `..`. They cannot use
+ * Windows device names, contain control bytes or `< > : " / \ | ? *`, or end
+ * in a dot, space, or `.tmp`. Reserved-name checks are
  * case-insensitive. Invalid output fails scope or key creation; it is not
  * rewritten and does not fall back to the default layout.
  */

@@ -145,9 +145,9 @@ impl Immediate {
         }
     }
 
-    /// Submits the recorded frame. This is where the shader primitives iced
-    /// stored during `draw` are prepared, run and composited: a harness that
-    /// stops before this measures a visualiser that never ran.
+    /// Submits the recorded frame. Here iced prepares, runs, and composites the
+    /// shader primitives stored during `draw`. A harness that stops earlier
+    /// measures a visualiser that never ran.
     fn present(&mut self) {
         let background: Color = builtin::skin().palette.bg.into();
         let texture = self.texture.clone();
@@ -232,9 +232,9 @@ impl PageHost for Immediate {
     }
 }
 
-/// Whether a widget asked iced's runtime to come back with another frame. This
-/// is the closest the immediate host has to a seam at which it could decline to
-/// draw, and it does not decline: it rebuilds and draws either way.
+/// Whether a widget asked iced's runtime to come back with another frame.
+/// This is the closest seam where the immediate host could skip drawing. It
+/// does not skip: it rebuilds and draws either way.
 fn redraw_asked(state: &State) -> bool {
     match state {
         State::Outdated

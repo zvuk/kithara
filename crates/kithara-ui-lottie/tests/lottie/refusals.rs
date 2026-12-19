@@ -9,9 +9,9 @@ use velato::Composition;
 /// emitter does not cut. Everything else about it is drawable, so what is
 /// refused is the one thing named.
 ///
-/// A trim rather than a repeater because velato imports only the first of
-/// the two: its repeater arm is commented out, so no document can put a
-/// `Shape::Repeater` in front of this emitter.
+/// Uses a trim instead of a repeater because velato imports only trims. Its
+/// repeater arm is commented out, so documents cannot send `Shape::Repeater`
+/// here.
 fn refused() -> (Result<(), LottieError>, usize) {
     const TRIMMED: &str = r#"{
     "v": "5.7.0", "fr": 60, "ip": 0, "op": 60, "w": 100, "h": 100, "nm": "trimmed",

@@ -342,8 +342,8 @@ impl PivotState {
 
 /// One column of a catalogue row, addressed the way the document addresses it.
 ///
-/// A row carries its cells by column id rather than by field, so a reader that
-/// wants four of nine columns names those four and nothing else. A column the
+/// Rows carry cells by column id, not field. A reader needing four of nine
+/// columns names only those four. A column the
 /// row does not carry reads as the em dash the pivot panel shows for absent
 /// data.
 fn cell<'a>(row: &'a TableRow<'a>, id: &str) -> &'a str {

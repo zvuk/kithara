@@ -12,7 +12,7 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 
-/** Playback and event operations the audio lifecycle controller asks the player to perform. */
+/** Playback and event operations the audio lifecycle controller asks the player to run. */
 internal interface AudioPlayerHooks {
     val isCurrentlyPlaying: Boolean
     fun startEnginePlayback()

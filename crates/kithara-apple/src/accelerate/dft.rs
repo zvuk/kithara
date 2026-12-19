@@ -21,10 +21,9 @@ pub enum DftError {
 }
 
 /// `vDSP_DFT_zrop`: the forward DFT of `len` real samples, where
-/// `len = f·2ⁿ` with `f` in 1, 3, 5, 15 and `n ≥ 4`. The input arrives as
-/// its even and odd samples, `len / 2` of each; the output is bins
-/// `0..len / 2`, every one doubled, with the real Nyquist bin carried in
-/// `im[0]` beside the real DC bin in `re[0]`.
+/// `len = f·2ⁿ` with `f` in 1, 3, 5, 15 and `n ≥ 4`. Input takes even and odd
+/// samples, `len / 2` each. Output holds doubled bins `0..len / 2`, with real
+/// Nyquist in `im[0]` and real DC in `re[0]`.
 ///
 /// vDSP picks its algorithm by where the planes sit, and two algorithms round
 /// the same input differently. Every plane starts on [`Self::ALIGN`], where
@@ -72,7 +71,7 @@ impl RealDft {
         {
             return Err(DftError::Shape);
         }
-        // SAFETY: setup is live and was created for 2 · half real samples.
+        // SAFETY: setup is live and was created for 2 * half real samples.
         // SAFETY: even and odd hold half readable floats; re and im hold half writable floats.
         // SAFETY: the output planes are exclusive borrows, so they overlap neither input.
         unsafe {

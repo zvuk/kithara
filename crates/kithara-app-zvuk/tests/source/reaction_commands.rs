@@ -63,7 +63,7 @@ async fn row_reactions_are_in_flight_per_track_and_deduplicate_pending_commands(
 }
 
 /// A reaction confirmed while another page loads drops that load's snapshot,
-/// which may predate the reaction, and loads the page again.
+/// which can predate the reaction, and loads the page again.
 #[kithara::test]
 async fn a_reaction_confirmed_during_a_page_load_reloads_the_page() {
     let mut reloaded: serde_json::Value =

@@ -33,11 +33,9 @@ pub fn setup() -> Result<(), JsValue> {
     Ok(())
 }
 
-/// Console verbosity for the web bindings. Without a ceiling every DEBUG and
-/// TRACE event from every dependency — the per-block scheduler pass, the
-/// audio-graph dump — reaches the browser console on the page and on every
-/// worker, which is what a CI lane log collects megabytes of. A verbose build
-/// opts back in at compile time.
+/// Console verbosity for the web bindings. Without a ceiling, DEBUG and TRACE
+/// events flood browser consoles and CI logs with megabytes. Verbose builds
+/// opt back in at compile time.
 fn web_log_level() -> Level {
     match option_env!("KITHARA_WEB_LOG") {
         Some("trace") => Level::TRACE,

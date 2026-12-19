@@ -4,8 +4,8 @@ use super::{Caps, DrawCmd, DrawList, Geom, Image, Needs, Paint, Pen, Rect, Rgba,
 
 /// Consumes toolkit-neutral retained drawing commands.
 pub trait Backend {
-    /// What this backend is able to draw. A list that asks for more is refused
-    /// whole — see [`Caps::accepts`] — rather than drawn
+    /// What this backend can draw. A list that asks for more is refused
+    /// whole - see [`Caps::accepts`] - rather than drawn
     /// with the parts it understands.
     const CAPS: Caps;
 
@@ -25,11 +25,10 @@ pub trait Backend {
 
 /// Replays a retained list into a rendering backend.
 ///
-/// A backend that cannot draw part of the list is given none of it. Painting
-/// the rest would put a picture on the screen that nobody described: a clip-less
-/// backend handed a clipped document would spill its contents, and one without
-/// gradients would flatten a ramp to a colour that appears nowhere in the
-/// document. Refusing whole is the only answer that stays true to the list.
+/// A backend that cannot draw part of the list is given none of it. Partial
+/// painting draws an unauthored picture: missing clips spill, and missing
+/// gradients flatten ramps to bogus colours. Refusing whole stays true to
+/// the list.
 pub fn replay<B: Backend>(list: &DrawList, backend: &mut B) {
     if let Err(error) = B::CAPS.accepts(Needs::from(list)) {
         tracing::error!(%error, "a backend refused a draw list it cannot draw");

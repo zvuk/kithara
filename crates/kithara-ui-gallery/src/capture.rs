@@ -137,7 +137,7 @@ impl Capture {
         }
     }
 
-    /// One line per page, then the directory — printed when the walk finishes.
+    /// One line per page, then the directory - printed when the walk finishes.
     pub fn report(&self) {
         for path in &self.written {
             println!("{}", path.display());

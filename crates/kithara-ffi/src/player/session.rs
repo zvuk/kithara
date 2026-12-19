@@ -7,12 +7,10 @@ impl AudioPlayer {
     /// Notify the native player that the platform interrupted, or released,
     /// the audio output.
     ///
-    /// An interruption stops the output below the engine: the audio callback
-    /// is no longer invoked, so playback can neither observe the interruption
-    /// nor report it, and every value the audio thread publishes freezes where
-    /// it stood. Reporting it here is what keeps the observable playback state
-    /// honest while nothing is audible. Getting the output back is a route
-    /// change, `notify_audio_route_changed`.
+    /// An interruption stops output below the engine, halting audio callbacks
+    /// and freezing published values. Reporting it here keeps playback state
+    /// honest while silent. Resuming output arrives as a route change,
+    /// `notify_audio_route_changed`.
     pub fn notify_interruption(&self, kind: FfiInterruptionKind) {
         self.inner.notify_interruption(kind.into());
     }

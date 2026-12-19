@@ -67,7 +67,7 @@ public extension KitharaPlayerItem {
         variantSelected.asObservable()
     }
 
-    /// Variant currently audible to the user (post-apply). Rx mirror
+    /// Variant audible to the user (post-apply). Rx mirror
     /// of `KitharaPlayerItem.variantApplied`.
     var rxVariantApplied: Observable<Variant> {
         variantApplied.asObservable()
@@ -81,7 +81,7 @@ public extension KitharaPlayerItem {
     }
 
     /// Fires when the item finishes playing to the end of its
-    /// timeline. Engine does not auto-advance — subscribe to drive
+    /// timeline. Engine does not auto-advance - subscribe to drive
     /// queue progression. Rx mirror of `KitharaPlayerItem.didReachEnd`.
     var rxDidReachEnd: Observable<Void> {
         didReachEnd.asObservable()

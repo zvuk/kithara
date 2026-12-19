@@ -742,9 +742,8 @@ fn pivot_controls_follow_the_handoff_ratio_range_and_loop_contract() {
     );
 }
 
-/// The stress page's waveform length is the one weight of that page a
-/// measurement can vary, so it has to follow the count it was built with rather
-/// than a constant baked into the demo model.
+/// Measurements can vary the stress page's waveform length. It must match
+/// its built count, not a hardcoded demo-model constant.
 #[kithara::test]
 fn the_stress_waveform_carries_the_bucket_count_it_was_built_with() {
     let mut reads = DemoReads::default();

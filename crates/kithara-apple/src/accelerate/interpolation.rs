@@ -5,14 +5,14 @@ mod consts {
     pub(super) const MAX_WINDOW: u32 = 1 << 24;
 }
 
-/// A position lies outside the frames the interpolation may read.
+/// A position lies outside the frames the interpolation can read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("interpolation position lies outside the window")]
 pub struct OutOfWindow;
 
 type Render = unsafe extern "C" fn(*const f32, *const f32, isize, *mut f32, isize, usize, usize);
 
-/// A vDSP interpolation and the lowest position it may read at.
+/// A vDSP interpolation and the lowest position it can read at.
 #[derive(Clone, Copy)]
 struct Method {
     before: f64,

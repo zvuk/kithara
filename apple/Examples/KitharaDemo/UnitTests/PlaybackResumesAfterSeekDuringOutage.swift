@@ -9,9 +9,8 @@ extension IntegrationRegressionsIOS {
     ///
     /// This is the scenario `transient503DoesNotFailCurrentItemAndPlaybackResumes`
     /// does not reach: it never seeks, and it takes the network down as a
-    /// reachable server answering `503`. On a device the outage is a transport
-    /// failure and the user does seek - which is what leaves the track sitting at
-    /// a position whose bytes were written off while the radio was away.
+    /// reachable server answering `503`. On a device, a transport outage and a
+    /// seek leave the track at a position whose bytes failed while offline.
     ///
     /// Seeking past the drained buffer guarantees the target is not already
     /// cached, so recovery has to fetch for it rather than replay.

@@ -279,7 +279,7 @@ fn build_processor_closure(processor: Arc<dyn FfiKeyProcessor>, salt: String) ->
     })
 }
 
-/// A caller-provided salt remains fixed for legacy FFI compatibility.
+/// A caller-given salt remains fixed for legacy FFI compatibility.
 fn build_processor_rule(rule: FfiKeyRule) -> DomainKeyRule {
     let processor = rule.processor;
     let salt_template = rule.salt.unwrap_or_default();

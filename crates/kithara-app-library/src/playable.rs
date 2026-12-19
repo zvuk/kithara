@@ -40,9 +40,8 @@ impl PlaybackChoice {
     }
 }
 
-/// The track a source's row hands a deck it is dropped on: what the deck
-/// plays and the tags the source knows before the decoder reads any. A row
-/// carries it as its drag record.
+/// Track handed to a deck on row drop. Holds what the deck plays and known tags
+/// before decoding. A row carries it as its drag record.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct Playable {

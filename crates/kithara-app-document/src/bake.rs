@@ -19,9 +19,9 @@ pub struct Bake {
 /// Bake `app` for `target_arch`.
 ///
 /// A `wasm32` build ignores `overlays`, layers `web`, and resolves no secrets.
-/// Other targets embed `app` verbatim when `overlays` is empty; otherwise each
-/// overlay is merged in order via `crate::merge`, re-serialised to YAML, and
-/// its `$KITHARA_...` references are resolved from `env`.
+/// Other targets embed `app` verbatim if `overlays` is empty. Otherwise each
+/// overlay merges through `crate::merge`, serializes to YAML, and resolves
+/// `$KITHARA_...` references from `env`.
 ///
 /// # Errors
 ///

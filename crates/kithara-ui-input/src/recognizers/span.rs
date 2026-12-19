@@ -12,14 +12,13 @@ pub enum Edge {
 /// A drag over an interval with a handle at each end.
 ///
 /// The press picks the nearer handle and the gesture keeps it until release.
-/// Re-deciding on every move would hand the drag to the other handle the moment
-/// the pointer crossed it, and the interval would fold through itself instead
-/// of being pushed. A tie goes to the lower handle, so the interval opens
+/// Re-deciding on each move would swap handles on crossing and fold the
+/// interval. A tie goes to the lower handle, so the interval opens
 /// downward from a press exactly between the two.
 ///
-/// The handles are named rather than counted because each publishes under its
-/// own endpoint; a numbered handle would make the host translate an index back
-/// into a name it already had.
+/// Handles are named instead of counted because each publishes under its
+/// own endpoint. Numbered handles would force the host to map indices back
+/// to existing names.
 #[derive(Clone, Copy)]
 pub struct Span {
     hover: Hover,
@@ -103,9 +102,8 @@ impl Span {
     }
 }
 
-/// The position read across the box, or nothing at all when the box has no
-/// width: a control laid out to zero pixels has no value to report, and a
-/// clamped zero would be a value the hand never asked for.
+/// Returns the position across the box, or nothing if width is zero. A
+/// zero-pixel control has no value, and clamping to zero would invent one.
 fn across(position: Pt, area: Rect) -> Option<f32> {
     (area.w > 0.0).then(|| ((position.x - area.x) / area.w).clamp(0.0, 1.0))
 }

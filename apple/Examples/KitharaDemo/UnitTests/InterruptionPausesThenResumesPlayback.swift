@@ -70,7 +70,7 @@ extension IntegrationRegressionsIOS {
     }
 
     /// iOS delivers consecutive `began` notifications without an `ended`
-    /// between them — an incoming call that is never answered raises the
+    /// between them - an incoming call that is never answered raises the
     /// interruption more than once. The permission to resume belongs to the
     /// interruption as a whole, so a repeated `began` must not withdraw it.
     @Test("A repeated interruption-began keeps the permission to resume")
@@ -99,15 +99,12 @@ extension IntegrationRegressionsIOS {
         }
     }
 
-    /// The framework must never hold a `play()` back on its own account: the
-    /// system decides whether playback resumes by itself, the user decides
-    /// whether it resumes at all.
+    /// The framework must never block `play()`. The system decides automatic
+    /// resume; the user decides whether playback resumes at all.
     ///
-    /// A simulator cannot take the audio output away the way a phone call
-    /// does — measured on Xcode 26.6 / iOS 26.3.1, `setActive(false)` under a
-    /// running stream leaves the clock advancing — so this pins the framework's
-    /// own transport logic, not the recovery of a torn-down output. Recovery is
-    /// only observable on a device.
+    /// A simulator cannot remove audio output like a phone call. On Xcode
+    /// 26.6 / iOS 26.3.1, `setActive(false)` leaves the clock advancing. This
+    /// test pins transport logic; torn-down output recovery needs a device.
     @Test("A public play resumes playback after an interruption")
     func publicPlayResumesPlaybackAfterAnInterruption() async throws {
         try await withPlayingFixture { player in

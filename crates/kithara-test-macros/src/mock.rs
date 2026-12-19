@@ -18,19 +18,15 @@ fn to_snake_case(s: &str) -> String {
     out
 }
 
-/// Expand `#[kithara::mock(...)]` into a `cfg`-gated module that contains
-/// `#[unimock]` + the original trait, with a single `pub use` re-export of
-/// every item the module produces.
+/// Expand `#[kithara::mock(...)]` into a `cfg`-gated module holding
+/// `#[unimock]` and the trait, re-exporting all generated items with `pub use`.
 ///
-/// The module wrap is the load-bearing piece: `unimock` emits the mock
-/// API and the `impl Trait for Unimock` block as siblings to the trait,
-/// at the same scope as the input. Block-level inner attributes (`#![...]`)
-/// inside the module scope DO propagate to those siblings, while the
-/// outer-attribute form `#[cfg_attr(... allow(...))]` attached to the
-/// trait does NOT. Lints triggered solely by unimock-generated code
-/// (e.g. `clippy::semicolon_if_nothing_returned` on `-> ()` mock bodies)
-/// would otherwise leak out through the sibling impl and force callers
-/// to suppress them at the use-site.
+/// The module wrap is required because `unimock` emits siblings (`impl Trait
+/// for Unimock` and the mock API) at the trait's scope. Inner `#![...]`
+/// attributes propagate to those siblings; outer `#[cfg_attr(... allow(...))]`
+/// attributes do not. Without this wrap, lints from generated code (such as
+/// `clippy::semicolon_if_nothing_returned` on `-> ()` bodies) would leak to
+/// callers.
 pub(crate) fn expand(args: TokenStream, item: TokenStream) -> TokenStream {
     let args2: TokenStream2 = args.into();
     let item2: TokenStream2 = item.into();

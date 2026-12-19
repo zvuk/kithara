@@ -25,10 +25,9 @@ pub(crate) struct StressState {
     waveforms: [Vec<WaveBucket>; 4],
     phase: f32,
     fader: f64,
-    /// What the application calls the buckets it is handing over. A host holds
-    /// the last copy it took and reads this name to tell a waveform it already
-    /// has from one it has to take again, so buckets that moved under a name
-    /// that did not are buckets the page never redraws.
+    /// What the application calls the buckets it is handing over. Hosts cache
+    /// the last copy and compare this name for changes. Moving buckets under
+    /// an unchanged name stops redraws.
     revision: u64,
 }
 
@@ -41,9 +40,8 @@ impl Default for StressState {
 impl StressState {
     /// The stress page carrying waveforms of `buckets` samples each.
     ///
-    /// The count is a parameter because it is the page's own weight: a
-    /// measurement that sweeps it separates a frame slow from drawing from a
-    /// frame slow from folding buckets into the same columns.
+    /// The count sets the page weight. Sweeping it separates slow drawing
+    /// from slow bucket folding into the same columns.
     pub(crate) fn new(buckets: u16) -> Self {
         Self {
             fader: 0.7,

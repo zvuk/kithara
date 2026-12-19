@@ -29,8 +29,8 @@ pub struct Pen {
 }
 
 impl Pen {
-    /// A pen of `width` that cuts its ends flush and carries its corners to a
-    /// point — what every toolkit draws when asked for nothing in particular.
+    /// A pen of `width` with flush caps and pointed joins. Matches what every
+    /// toolkit draws by default.
     #[must_use]
     pub const fn new(width: f32) -> Self {
         Self {

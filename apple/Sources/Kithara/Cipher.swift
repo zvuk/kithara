@@ -7,7 +7,7 @@ import KitharaFFI
 /// ``KeyProcessor`` so it can be passed directly into a `KeyRule`
 /// and registered through ``KitharaPlayer/init(config:)``.
 ///
-/// The cipher closes over the secret supplied at construction time —
+/// The cipher closes over the secret supplied at construction time -
 /// the per-call `salt` argument is ignored here. Supply your own
 /// ``KeyProcessor`` when the cipher must be derived from the salt on
 /// every decrypt.

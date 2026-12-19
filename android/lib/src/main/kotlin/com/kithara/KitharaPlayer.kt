@@ -43,11 +43,10 @@ import kotlinx.coroutines.flow.update
  */
 class KitharaPlayer(config: Config = Config()) : AutoCloseable {
     /**
-     * A single DRM rule: a key processor bound to one or more domain
-     * patterns (exact `"example.com"`, wildcard subdomain
-     * `"*.example.com"`, or match-any `"*"`), plus optional headers /
-     * query params sent with matching key requests, and an optional
-     * per-rule salt forwarded to [KeyProcessor.processKey].
+     * A DRM rule binding a key processor to domain patterns (exact
+     * `"example.com"`, wildcard `"*.example.com"`, or `"*"`). It can also set
+     * headers and query params for matching key requests, and a salt for
+     * [KeyProcessor.processKey].
      */
     data class KeyRule(
         val processor: KeyProcessor,
@@ -148,7 +147,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
         get() = state.value.duration
 
     /**
-     * Currently playing item, or `null` if the queue is empty. Mirrors
+     * Playing item, or `null` if the queue is empty. Mirrors
      * the iOS `AudioPlayerProtocol.currentAudioItem`.
      */
     val currentAudioItem: KitharaPlayerItem?
@@ -674,7 +673,7 @@ private fun unknownFfi(label: String): Nothing =
  * `salt` is the player-generated value attached to outgoing requests
  * under `X-Encrypted-Key`. Implementations that hold a pre-built
  * cipher can ignore the argument; implementations that derive the
- * cipher per-session should rebuild it from `salt` on every call.
+ * cipher per-session must rebuild it from `salt` on every call.
  */
 fun interface KeyProcessor {
     fun processKey(key: ByteArray, salt: String): ByteArray

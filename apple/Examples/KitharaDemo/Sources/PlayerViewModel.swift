@@ -1,9 +1,9 @@
 /// Compile-time switch between the two demo view-model variants
 /// shipped side-by-side in `Sources/`:
 ///
-/// - ``PlayerViewModelCombine`` — drives `@Published` state from
-///   `KitharaPlayer.eventPublisher` via Combine.
-/// - ``PlayerViewModelRx`` — same `@Published` UI surface but every
+/// - ``PlayerViewModelCombine`` - drives `@Published` state from
+///   `KitharaPlayer.eventPublisher` through Combine.
+/// - ``PlayerViewModelRx`` - same `@Published` UI surface but every
 ///   subscription flows through `KitharaRx` + `RxSwift`, no
 ///   `import Combine` inside the file.
 ///

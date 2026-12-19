@@ -15,7 +15,7 @@ struct WireFields {
 }
 
 /// Collect every named parameter ident from a function signature.
-/// Rejects patterns (`(a, b): _`, ref/mut bindings) — the probe
+/// Rejects patterns (`(a, b): _`, ref/mut bindings) - the probe
 /// macro needs a bare ident to call `IntoProbeArg::into_probe_arg`
 /// against, and pattern-bindings have no single name to use.
 fn collect_fn_param_idents(input: &ItemFn) -> syn::Result<Vec<Ident>> {
@@ -39,8 +39,8 @@ fn collect_fn_param_idents(input: &ItemFn) -> syn::Result<Vec<Ident>> {
 
 /// Resolve the optional `#[kithara::probe(a, b, …)]` filter against
 /// the function's actual parameter list. `None` means "marker probe"
-/// (no wire args). `Some(names)` must reference real parameters —
-/// any ident that doesn't match is a hard error.
+/// (no wire args). `Some(names)` must reference real parameters -
+/// any ident that does not match is a hard error.
 fn resolve_arg_idents(
     filter_args: Option<Vec<Ident>>,
     all_args: &[Ident],

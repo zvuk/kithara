@@ -28,7 +28,7 @@ pub(crate) fn make_serial_attr(args: &TestArgs) -> TokenStream2 {
 /// WASM counterpart of [`make_serial_attr`]: `serial_test` drives native
 /// threads, which a browser test binary does not have, so the body takes an
 /// async lock instead. The lock is declared right here, next to the `await`
-/// that takes it — it has one caller and needs no home of its own.
+/// that takes it - it has one caller and needs no home of its own.
 pub(crate) fn make_wasm_serial_guard(args: &TestArgs) -> TokenStream2 {
     if args.flags().contains(TestFlags::SERIAL) {
         quote! {
@@ -48,11 +48,9 @@ pub(crate) fn make_wasm_serial_guard(args: &TestArgs) -> TokenStream2 {
 /// is set; otherwise uses `new_current_thread()`.
 ///
 /// Under Miri the runtime gets a timer and no reactor. `enable_all` builds the
-/// I/O driver, whose first act is the host's event-loop syscall - `kqueue` on
-/// macOS, `epoll_create1` on Linux - and Miri answers that with
-/// "unsupported operation", aborting the whole test binary at the first async
-/// test. The crates the Miri lane interprets hold atomics rather than sockets,
-/// so the timer is what they use and the reactor is what they can go without.
+/// I/O driver and invokes the host event-loop syscall (`kqueue` or
+/// `epoll_create1`). Miri rejects that syscall and aborts the test binary.
+/// Crates run under Miri hold atomics, not sockets, so the timer suffices.
 pub(crate) fn make_runtime_builder(args: &TestArgs) -> TokenStream2 {
     // Each constructor is taken on its own line: they return the builder by
     // value and every method after them borrows it, so naming one expression
@@ -85,7 +83,7 @@ pub(crate) fn make_runtime_builder(args: &TestArgs) -> TokenStream2 {
     }
 }
 
-/// Body-held flash mode — ONLY for emit paths without a per-poll
+/// Body-held flash mode - ONLY for emit paths without a per-poll
 /// `with_ambient` wrapper (native sync, wasm), where it is the sole ambient
 /// writer of the body. The active guard follows ambient so ordinary platform
 /// time calls select the virtual clock. Async-native emissions must NOT carry
@@ -210,16 +208,15 @@ pub(crate) fn wrap_with_model(
     }
 }
 
-/// Selenium tests no longer auto-inject `#[ignore]` — the suite runs only
-/// when the wasm-target test driver picks them up
-/// (`just test run --lane=selenium-firefox`),
-/// so plain `cargo test` already skips them by virtue of platform gating.
+/// Selenium tests no longer auto-inject `#[ignore]`. The suite runs only when
+/// `just test run --lane=selenium-firefox` selects it. Plain `cargo test`
+/// skips them through platform gating.
 pub(crate) fn make_selenium_attrs(_args: &TestArgs) -> TokenStream2 {
     quote! {}
 }
 
 /// Emit a `const _: ()` block that tells the Wasm test runner to run the binary
-/// in a dedicated Web Worker instead of on the page. Multiple copies are harmless — the
+/// in a dedicated Web Worker instead of on the page. More than one copy is harmless - the
 /// anonymous `const _` wrapper prevents name collisions, and the linker merges
 /// the `__wasm_bindgen_test_unstable` section entries.
 pub(crate) fn make_dedicated_worker_config(attributes: &[&Attribute]) -> TokenStream2 {
@@ -444,10 +441,9 @@ pub(crate) fn wrap_with_timeout(
 
 /// Arm this test's hang-watchdog budget for as long as the guard lives.
 ///
-/// One process-global atomic rather than `KITHARA_HANG_TIMEOUT_SECS`: a watched
-/// function can be entered from a spawned worker, so the budget must be visible
-/// process-wide, and mutating the environment for that is undefined behaviour
-/// while any other thread reads it.
+/// Uses a process-global atomic instead of `KITHARA_HANG_TIMEOUT_SECS`. A
+/// watched function can run on a spawned worker, so the budget must be visible
+/// process-wide. Mutating the environment causes UB if another thread reads it.
 pub(crate) fn make_hang_budget(secs: Option<u64>) -> TokenStream2 {
     secs.map_or_else(TokenStream2::new, |secs| {
         quote! {
@@ -458,18 +454,15 @@ pub(crate) fn make_hang_budget(secs: Option<u64>) -> TokenStream2 {
     })
 }
 
-/// Backstop for a test whose runtime never shuts down: a plain thread that
-/// sleeps past the deadline and aborts the process if the guard has not fired.
+/// Backstop for a test whose runtime never shuts down. A plain thread sleeps
+/// past the deadline and aborts if the guard has not fired.
 ///
-/// Emitted for every target but Miri. The thread counts real seconds against a
-/// body Miri interprets some hundred times slower than it would execute, and
-/// the way it reports an overrun is `abort()`, which ends the whole test binary
-/// rather than the one test. Under Miri the lane's own job timeout is the
-/// backstop.
+/// Emitted for every target except Miri. The thread counts real seconds while
+/// Miri runs much slower, and `abort()` would kill the whole test binary. Under
+/// Miri, the lane's job timeout is the backstop.
 ///
-/// Reads `__wall_dur` and `__done` from the scope it is emitted into. The
-/// seconds it counts are real, so it follows the wall budget rather than a
-/// scenario deadline that may span virtual time.
+/// Reads `__wall_dur` and `__done` from the enclosing scope. It counts real
+/// seconds, following the wall budget rather than a virtual scenario deadline.
 pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
     quote! {
         #[cfg(not(miri))]
@@ -596,7 +589,7 @@ pub(crate) fn finalize_body(
     quote! { { #hang_budget #clock_measurement #body } }
 }
 
-/// Only a genuine panic may match `soft_fail`. Adapt a returned failure after the filter.
+/// Only a genuine panic can match `soft_fail`. Adapt a returned failure after the filter.
 pub(crate) fn sync_test_body(
     body: &TokenStream2,
     args: &TestArgs,

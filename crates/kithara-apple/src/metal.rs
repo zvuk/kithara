@@ -7,7 +7,7 @@ unsafe extern "C" {
     fn MTLCreateSystemDefaultDevice() -> *mut AnyObject;
 }
 
-/// Bytes the process's Metal device currently holds.
+/// Bytes the process's Metal device holds.
 ///
 /// `None` on a machine that offers no Metal device at all, which a caller
 /// reports as unmeasured rather than as zero.

@@ -11,11 +11,10 @@ extension IntegrationRegressionsIOS {
     }
 
     /// A Xing/Info frame is optional in MPEG audio, and the audiobooks behind
-    /// LABA-417 ship without one — their duration lives only in the byte
-    /// length. On that shape the reported defect was not a position past
-    /// duration but a seek that did nothing at all: with no duration the
-    /// decoder cannot turn a target time into a byte offset, so the stream's
-    /// cursor never moves and playback runs on from where it already was.
+    /// LABA-417 ship without one - their duration lives only in the byte
+    /// length. Without duration, the decoder cannot map a target time to a
+    /// byte offset. The defect was a no-op seek: the cursor stayed put and
+    /// playback kept running.
     @Test("Near-duration seek on a headerless CBR MP3 is causal and bounded")
     func headerlessNearDurationSeekReportsCausalLandingAndBoundedTimeline() async throws {
         try await assertNearDurationSeekIsCausalAndBounded(shape: .headerless)

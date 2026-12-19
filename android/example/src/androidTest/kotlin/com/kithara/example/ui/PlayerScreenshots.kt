@@ -25,7 +25,7 @@ class PlayerScreenshots {
 
     @Test
     fun capturePlaylistTab() {
-        // Default tab — wait for the Kithara header to confirm the
+        // Default tab - wait for the Kithara header to confirm the
         // composition has settled before snapping a frame.
         composeRule.onNodeWithText("Kithara").assertExists()
         capture("android-playlist")

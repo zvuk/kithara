@@ -87,9 +87,9 @@ fn release_ends_the_gesture() {
     );
 }
 
-/// A control laid out to nothing has no position under the pointer at all —
+/// A control laid out to nothing has no position under the pointer at all -
 /// `Rect::contains` is half-open, so a zero-width box holds no point. The
-/// press is therefore not this control's to take, and leaving it uncaptured
+/// press is so not this control's to take, and leaving it uncaptured
 /// is what lets whatever is behind it answer.
 #[kithara::test]
 fn a_degenerate_box_takes_no_press() {

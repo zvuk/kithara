@@ -103,7 +103,7 @@ public protocol KitharaPlayerProtocol: AnyObject, Sendable {
     /// stock implementation pins this to ``KitharaPlayerItem``.
     associatedtype Item: KitharaPlayerItemProtocol
 
-    /// Playback volume (0.0–1.0, clamped).
+    /// Playback volume (0.0-1.0, clamped).
     var volume: Float { get set }
 
     /// Target playback speed used by ``play()``. While playing,
@@ -144,7 +144,7 @@ public protocol KitharaPlayerProtocol: AnyObject, Sendable {
     func load(_ item: Item) async -> ItemLoadResult
 
     /// Insert an item into the queue. If `afterItem` is `nil`, the
-    /// item is placed at the head (iOS contract — *not* AVQueuePlayer
+    /// item is placed at the head (iOS contract - *not* AVQueuePlayer
     /// append). Use ``KitharaPlayer/insert(_:after:)``'s overload that
     /// appends when you need AVQueuePlayer semantics.
     func insert(_ item: Item, after afterItem: Item?) throws

@@ -40,9 +40,9 @@ impl Stepper {
         self.drag.is_some()
     }
 
-    /// Measures travel against the event position, never the hit, since a host that expresses the
-    /// hit locally puts the two in different coordinate spaces; mixing them would jump by the
-    /// surface's offset from the window corner.
+    /// Measures travel against the event position, never the hit. Hosts that
+    /// report local hits use a different space, so mixing both would jump by
+    /// the surface offset.
     pub fn on_input(&mut self, input: Input<'_>, hit: &Hit, now: Instant) -> Outcome<StepEvent> {
         match input {
             Input::Wheel(scroll) if hit.over() => {
@@ -90,9 +90,9 @@ impl Stepper {
     }
 
     /// A line delta is one detent. A pixel delta is also one detent, not an
-    /// accumulated fraction - this surface asks "has one gone by yet", which is
-    /// a different question from [`wheel::steps`], which asks "how many have
-    /// accumulated". The two policies do not merge.
+    /// accumulated fraction. This surface asks whether one passed, unlike
+    /// [`wheel::steps`], which counts accumulated steps. The two policies do
+    /// not merge.
     fn step(&mut self, scroll: Scroll, now: Instant) -> f32 {
         match scroll {
             Scroll::Lines { .. } => direction(scroll),

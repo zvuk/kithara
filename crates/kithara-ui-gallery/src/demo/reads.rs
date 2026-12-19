@@ -27,18 +27,17 @@ use super::{
 use crate::sections::{self, Page};
 
 /// The face families the assets page sets its specimen in, named as the
-/// document writes them. The page offers one switch per name and the endpoints
-/// behind them are built from this list, so a family is added by writing it
-/// here and in the document.
+/// document writes them. Page switches and endpoints build from this list.
+/// Add families here and in the document.
 pub const FONT_FAMILIES: [&str; 3] = ["display", "sans", "mono"];
 
 /// What this application moves on the page it is showing.
 ///
 /// A document declares its own motion and a host reads that declaration off
 /// the compiled page. This is the other kind, which no document can declare: a
-/// reading the application hands over afresh every frame. The window has to
-/// know before it ticks, and the tick has to know what to move, so both read
-/// this one answer rather than each keeping a list of pages.
+/// reading the application hands over afresh every frame. The window needs
+/// this before ticking, and the tick needs what to move. Both read one
+/// answer instead of separate page lists.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Feed {
     /// The numbers the stress page reports about drawing itself.
@@ -72,9 +71,8 @@ pub struct DemoReads {
     transport: DeckTransport,
     menu: MenuState,
     mixer: MixerState,
-    /// The page on screen, which the screen's own state owns and this model
-    /// is told after every turn: a page with a feed of its own is fed only
-    /// while it is the page shown.
+    /// The page on screen, owned by screen state and updated after each turn.
+    /// Fed pages update only while shown.
     showing: Page,
     pivot: PivotState,
     quality: QualityState,
@@ -451,9 +449,8 @@ impl DemoReads {
             (self.motion_clock + consts::MOTION_TICK_SECS) % consts::MOTION_CLOCK_PERIOD;
     }
 
-    /// One sawtooth from 0 to 1, which is every track on the objects page: an
-    /// application that already knows how far along each object is hands the
-    /// number over and the document spends it.
+    /// One sawtooth from 0 to 1 for every objects-page track. The app sends
+    /// progress directly, and the document applies it.
     fn tick_phase(&mut self) {
         self.motion_phase = (self.motion_phase + consts::MOTION_STEP).fract();
     }

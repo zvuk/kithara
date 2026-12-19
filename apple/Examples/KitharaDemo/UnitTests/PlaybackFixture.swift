@@ -11,10 +11,9 @@ struct PlaybackFixture {
 }
 
 extension IntegrationRegressionsIOS {
-    /// Runs `body` over a fresh cache-backed player and tears the fixture down
-    /// on every body exit: the player stops first, `teardown` runs caller-owned
-    /// work such as audio-session deactivation, then the fixture's owners are
-    /// released before the store is explicitly shut down and its directory removed.
+    /// Runs `body` on a fresh cache-backed player and always tears down.
+    /// The player stops first, then `teardown` runs caller work. Owners release
+    /// before the store shuts down and its directory is removed.
     func withPlaybackFixture<Prepared>(
         cacheName: String,
         prepare: (PlaybackFixture) async throws -> Prepared,
@@ -75,7 +74,7 @@ extension IntegrationRegressionsIOS {
     /// Runs `body` over a muted cache-backed player while the playback session
     /// is active and the test server restores connectivity on the way out.
     ///
-    /// The body obtains its paced URL and subscribes there. Its sink
+    /// The body gets its paced URL and subscribes there. Its sink
     /// cancellation is deferred, so teardown is: cancel sinks, stop the player,
     /// remove the cache, deactivate the session, then restore connectivity.
     func withOutagePlayback(
@@ -127,9 +126,9 @@ extension IntegrationRegressionsIOS {
 /// The outage reached playback when the download layer spent a request's
 /// budget and gave up.
 ///
-/// Deliberately not keyed on the track being marked failed: that verdict is
-/// the defect under test, so a precondition resting on it would evaporate
-/// with the fix. Each test builds a fresh instance.
+/// Not keyed on the track failing. That verdict is the defect under test,
+/// so the precondition would vanish after the fix. Each test creates a fresh
+/// instance.
 final class RetryExhaustionObservation: @unchecked Sendable {
     private let lock = NSLock()
     private var downloadGaveUp = false

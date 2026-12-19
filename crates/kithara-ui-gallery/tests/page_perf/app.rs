@@ -17,10 +17,10 @@ pub(crate) struct PageApp {
     ///
     /// A drag is a closed loop: the pointer moves, the fader publishes a value,
     /// and the next frame draws the fader at it. Left open, the run measures a
-    /// still page under a moving pointer. A wheel is not a loop - the viewport
-    /// holds its own offset inside the host - and closing it there would change
-    /// what the scroll runs measure: the retained library page publishes a
-    /// selection with its scroll, and applying that scrolls the list back to it.
+    /// still page under a moving pointer. A wheel is not a loop because the
+    /// host keeps the viewport offset. Closing it changes scroll runs: the
+    /// retained library page publishes a selection with its scroll, and applying
+    /// that scrolls back.
     closes_loop: bool,
     pub(crate) published: usize,
 }

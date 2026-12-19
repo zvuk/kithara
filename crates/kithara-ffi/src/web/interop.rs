@@ -18,10 +18,10 @@ pub(crate) fn next_request_id() -> u32 {
 }
 
 /// Generate an 8-character lowercase-hex DRM salt on the main thread, the
-/// format native players send by default. Sourced from the Web Crypto API
-/// (`crypto.getRandomValues`) reached via global reflection so no extra
-/// `web-sys` feature is required; falls back to the request-id counter if
-/// the global `crypto` object is unavailable (non-secure context).
+/// format native players send by default. Uses Web Crypto
+/// (`crypto.getRandomValues`) through global reflection without extra
+/// `web-sys` features. Falls back to the request counter if `crypto` is
+/// unavailable.
 pub(crate) fn generate_salt() -> String {
     const ALPHABET: &[u8] = b"0123456789abcdef";
 
@@ -40,7 +40,7 @@ pub(crate) fn generate_salt() -> String {
         .collect()
 }
 
-/// Fill `out` with cryptographically strong random bytes via the global
+/// Fill `out` with cryptographically strong random bytes through the global
 /// `crypto.getRandomValues`. Returns `false` if `crypto` is unreachable.
 fn fill_random(out: &mut [u8]) -> bool {
     let global = js_sys::global();

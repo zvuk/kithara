@@ -11,7 +11,7 @@ mod playback {
 
     use crate::core::event_set::QueueBusEvent;
 
-    /// What an event wait actually observed, so a failure names the
+    /// What an event wait observed, so a failure names the
     /// outcome instead of reporting a bare boolean.
     pub(crate) enum WaitOutcome {
         /// The awaited event arrived.
@@ -53,11 +53,11 @@ mod playback {
         }
     }
 
-    /// Waits for an event the bus may deliver behind a dropped burst.
+    /// Waits for an event the bus can deliver behind a dropped burst.
     ///
-    /// `Lagged` reports that the bus dropped the oldest envelopes and kept
-    /// delivering, so the wait continues exactly as the bridge's own event
-    /// task does; only `Closed` and the budget end it.
+    /// `Lagged` means the bus dropped oldest envelopes and kept delivering.
+    /// The wait continues like the bridge task; only `Closed` and budget stop
+    /// it.
     #[kithara_test_utils::kithara::hang_watchdog]
     pub(crate) async fn wait_for_event(
         events: &mut EventReceiver<QueueBusEvent>,

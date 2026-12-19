@@ -63,9 +63,8 @@ async fn an_unavailable_playlist_track_is_marked_without_blocking_its_neighbours
     release(source, &net).await;
 }
 
-/// A collection page filters its loaded rows by title or artist, ignoring case
-/// and surrounding space, without a request, and counts them against the
-/// service's total.
+/// A collection page filters loaded rows by title or artist with no request,
+/// ignoring case and edge space. It counts matches against the service total.
 #[kithara::test]
 async fn a_collection_filter_is_local_and_counts_against_the_service_total() {
     let net = DelayedNet::new(Unimock::new((

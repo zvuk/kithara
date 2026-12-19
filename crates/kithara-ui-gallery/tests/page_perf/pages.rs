@@ -254,21 +254,18 @@ pub(crate) mod consts {
         },
     ];
 
-    /// The harness's own page, mounting the one list the gallery scrolls together
-    /// with the visualiser, so a scroll slope measured with a visualiser on the page
-    /// can be compared against the same slope without one. It lives here rather than
-    /// in the gallery's assets because every page there joins `Shot::all()` and the
-    /// parity lane.
+    /// The harness's own page, mounting the scrolled gallery list with the
+    /// visualiser. This lets scroll slope be compared with and without the
+    /// visualiser. It lives here because gallery assets join `Shot::all()` and
+    /// the parity lane.
     ///
-    /// The list is the navigator's: it is the only one in the gallery whose content
-    /// outgrows its viewport, and a wheel over a viewport nothing overflows is a
-    /// measurement of a clamp rather than of a scroll.
+    /// This is the navigator list, the only one whose content outgrows its
+    /// viewport. A wheel over a non-overflowing viewport only measures a clamp.
     pub(super) const SCROLL_VIS_LAYOUT: &str = "perf-scroll-vis.klayout.ron";
 }
 
-/// The gallery's nav beside a full-bleed visualiser: the wheel goes to the
-/// nav's own scroll while the visualiser animates, which is the pair this
-/// measures and no page of the gallery puts together.
+/// The gallery nav beside a full-bleed visualiser. The wheel scrolls the
+/// nav while the visualiser animates, a pair no gallery page puts together.
 ///
 /// The nav turns the screen's page state, so a layout holding it has to offer
 /// the pages it names. Every one of them stands the same visualiser, because
@@ -294,7 +291,7 @@ fn scroll_vis_ron() -> String {
 }
 
 /// Everything a host is handed that is not the host: the documents, the
-/// endpoints they may bind to, and nothing that differs between the two.
+/// endpoints they can bind to, and nothing that differs between the two.
 pub(crate) struct Fixture {
     registry: Box<dyn EndpointRegistry>,
     resolver: OverlayResolver<MemResolver, fixture::Resolver>,

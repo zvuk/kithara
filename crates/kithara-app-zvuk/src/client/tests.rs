@@ -547,9 +547,9 @@ async fn a_stream_field_failure_keeps_the_other_tracks_playable() {
     ));
 }
 
-/// A failure is worded by its cause: structured errors win over the reply's
-/// data, only HTTP 401 rejects the token, a status keeps its body out, and a
-/// transport failure keeps its source.
+/// Failure wording follows its cause. Structured errors beat reply data, and
+/// only HTTP 401 rejects the token. Status omits its body, and transport
+/// errors keep their source.
 #[kithara::test]
 async fn a_failure_is_worded_by_its_cause() {
     let status = |status: u16| {

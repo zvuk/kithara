@@ -45,7 +45,7 @@ pub struct OutputBuffer {
 }
 
 /// Parameters for `OwnedCodec::queue_input_buffer`. Bundles the related
-/// FFI primitives so callers can't accidentally swap argument positions.
+/// FFI primitives so callers cannot accidentally swap argument positions.
 #[derive(Clone, Copy, Debug)]
 pub struct QueueInput {
     pub presentation_time_us: i64,

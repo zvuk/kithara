@@ -40,11 +40,9 @@ impl DrawBuffers {
     ///
     /// # Panics
     ///
-    /// Panics if the internally generated schema configuration is invalid. Only
-    /// [`DrawPoolLimits::default`] was ever handed to this until a configuration
-    /// document could name one; a caller building from document-supplied values
-    /// should use [`Self::try_new`] instead, which reports the same failure
-    /// rather than aborting.
+    /// Panics if the internally generated schema configuration is invalid. This
+    /// once took only [`DrawPoolLimits::default`]. Callers using
+    /// document-supplied values must use [`Self::try_new`] to handle errors.
     #[must_use]
     pub fn new(limits: DrawPoolLimits) -> Self {
         match Self::try_new(limits) {

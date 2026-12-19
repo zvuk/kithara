@@ -186,7 +186,7 @@ impl HostTransport for JniTransport {
 
 /// Stop a call Kithara could not bind, so its terminal callback settles the slot.
 ///
-/// A failed bind may leave its exception pending, so this clears it before cancelling.
+/// A failed bind can leave its exception pending, so this clears it before cancelling.
 fn cancel_unbound(env: &mut Env<'_>, call: &JObject<'_>) {
     env.exception_clear();
     if let Err(error) = env.call_method(call, jni_str!("cancel"), JniCall::CANCEL, &[]) {
@@ -230,7 +230,7 @@ impl JniCall {
         })
     }
 
-    /// The transport may answer before `read` returns, so the buffer is lent first.
+    /// The transport can answer before `read` returns, so the buffer is lent first.
     fn lend(&self, env: &mut Env<'_>, buffer: HostBuffer) -> Result<(), AndroidBackendError> {
         let buffer = DirectBuffer::new(env, buffer)?;
         let argument = env

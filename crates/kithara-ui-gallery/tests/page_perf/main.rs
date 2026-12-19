@@ -138,11 +138,10 @@ impl TryFrom<Host> for Gpu {
     }
 }
 
-/// The two hosts a gallery page is measured on, each driven with the input
-/// its symptom names and rasterised every frame through the passes the
-/// application uses: `ShaderPass` and `VisPass` around the Vello scene on the
-/// retained host, and iced's own shader primitive prepare and draw, which only
-/// run at present, on the immediate one.
+/// The two hosts a gallery page is measured on, each driven with its
+/// symptom input and rasterised every frame. The retained host runs
+/// `ShaderPass` and `VisPass` around the Vello scene. The immediate host
+/// runs iced's shader primitive prepare and draw at present.
 #[derive(Clone, Copy)]
 enum Host {
     Immediate,
@@ -152,9 +151,9 @@ enum Host {
 /// One run of one page: warm up, fingerprint, measure under a guard,
 /// fingerprint again.
 ///
-/// Nothing here judges. Every number is printed; the assertions are only that a
-/// run did the thing it claims to measure, because a device-less, wheel-less or
-/// motionless run otherwise reports a beautiful number for nothing.
+/// Nothing here judges. Every number is printed. Assertions only check that
+/// the run did its work, because an empty run otherwise reports a clean
+/// number for nothing.
 fn measure(
     fixture: Rc<Fixture>,
     page: &'static Page,
@@ -188,19 +187,18 @@ fn measure(
     }
 }
 
-/// Each frame is timed by `WallInstant`, the one clock the platform crate leaves
-/// real on both lanes: `Instant` is virtual under flash, and a virtual clock
-/// reports a frame that took no time.
+/// Each frame is timed by `WallInstant`, which stays real on both lanes.
+/// `Instant` is virtual under flash and would report zero frame time.
 fn frames(driver: &mut dyn PageHost, page: &Page, run: Run, fence: bool) -> Tally {
-    /// How many frames one direction lasts, for a wheel and for a drag alike. Both
-    /// run into an end and stop consuming there, which is a different code path: a
-    /// monotonic scroll measures a clamped no-op after about six frames, and a
-    /// monotonic drag measures a fader pinned at one end of its rail.
+    /// How many frames one direction lasts, for a wheel and for a drag alike.
+    /// Both hit an end and stop consuming, which is a different path. A
+    /// monotonic scroll clamps after about six frames, and a drag pins the
+    /// fader at one end.
     const REVERSAL: usize = 20;
 
-    /// How far one pointer move carries a drag, in page points. Small enough that a
-    /// frame's worth of moves stays on the rail at every sweep step, and large
-    /// enough that each one lands on a different pixel of it.
+    /// How far one pointer move carries a drag, in page points. It is small
+    /// enough to stay on the rail at every sweep step. It is large enough to
+    /// land on a different pixel each time.
     const DRAG_STEP: f32 = 1.5;
 
     let mut tally = Tally::default();
@@ -352,11 +350,10 @@ fn prove(label: &str, outcome: &Outcome<'_>, baseline: Option<u64>) {
 
 /// Pins the measured table to the gallery's own list of pages.
 ///
-/// A page that quietly left the table is not reported fast, it is not reported
-/// at all. Which of the gallery's pages are worth measuring is a decision, so
-/// the unmeasured ones are printed rather than asserted away; what is asserted
-/// is that every measured page is one the gallery really has, or the harness's
-/// own, and that it compiles.
+/// A page that quietly left the table is not reported fast, it is not
+/// reported at all. Unmeasured pages are printed rather than asserted away
+/// because choosing them is a decision. The test asserts only that every
+/// measured page exists in the gallery or harness and compiles.
 fn the_page_table_is_pinned_to_the_gallery() {
     let fixture = Fixture::default();
     let tabs = sections::pages();

@@ -3,17 +3,15 @@ use kithara_ui_shaping::{FontId, FontPolicy, GlyphFace, TextContext, TextResourc
 
 use crate::support::{DISPLAY, glyph_ids};
 
-/// The words these tests shape, spelled in escapes: this file is checked
-/// for non-English text, and what a fallback test needs is the codepoints
-/// rather than the letters.
+/// Test words are spelled with escapes because this file is checked for
+/// non-English text. A fallback test needs codepoints, not literal letters.
 struct Words {
     /// A script the display face does not carry, so shaping falls back to
     /// an embedded face that does.
     cyrillic: &'static str,
-    /// Scripts no embedded face covers. Which of them a given machine can
-    /// answer is the machine's business; that the production policy reaches
-    /// *some* of them, and the harness policy reaches none, is the
-    /// contract.
+    /// Scripts no embedded face covers. Each machine determines which scripts
+    /// it can answer. The contract is that production reaches *some* of them
+    /// and harness reaches none.
     outside_the_catalog: [&'static str; 5],
 }
 

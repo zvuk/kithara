@@ -10,11 +10,9 @@ use crate::geom::{Pt, Rect, Transform};
 
 /// The upright rectangle that holds this one after the transform.
 ///
-/// Exact while the transform keeps the axes — which is the only case a caller
-/// is allowed to keep a `Rect` for. Where a rectangle must stay a rectangle
-/// even though the transform turned it, this is the box it fits in: a clip
-/// region and an image destination have nowhere else to go, because neither
-/// the neutral command nor either toolkit's image carries a matrix.
+/// Exact while the transform keeps the axes - which is the only case a caller
+/// is allowed to keep a `Rect` for. It also bounds turned rectangles for
+/// clips and image destinations, since neither carries a matrix.
 pub(super) fn bounds(rect: Rect, by: Transform) -> Rect {
     let corners = [
         by.apply(Pt {
@@ -52,11 +50,9 @@ pub(super) fn bounds(rect: Rect, by: Transform) -> Rect {
 
 /// The box a picture lands in, and how far it is turned inside it.
 ///
-/// A picture is not flattened to an outline the way a shape is: both
-/// rasterisers draw it into a rectangle and turn it about that rectangle's
-/// centre, so that is the pair this reads off the transform. Exact for a
-/// transform built from a move, a turn and a scale, which is every pose a
-/// document can write.
+/// Pictures stay rectangular rather than flattening into outlines. Both
+/// rasterisers draw into a box and rotate about its centre. Exact for move,
+/// turn, and scale transforms.
 pub(super) fn turned(rect: Rect, by: Transform) -> (Rect, f32) {
     let centre = by.apply(Pt {
         x: rect.x + rect.w / 2.0,
@@ -97,9 +93,8 @@ pub(super) fn turned_ink(rect: Rect, turn: f32) -> Rect {
 /// The upright rectangle every command in `list` draws inside, if it draws.
 ///
 /// A painter is asked to draw inside the box it was handed, so this is the
-/// answer for a control nobody moved. It stops being the answer the moment a
-/// pose carries the drawing somewhere else, which is the one case a caller
-/// needs it for: a host that clipped to the box would drop what left it.
+/// answer for a control nobody moved. Poses can move ink outside that box;
+/// clipping to the box would drop it.
 pub fn ink(list: &DrawList) -> Option<Rect> {
     list.commands().iter().filter_map(command_ink).reduce(union)
 }
@@ -139,9 +134,8 @@ fn geom_ink(geom: &Geom) -> Option<Rect> {
     Some(rect)
 }
 
-/// An outline covers the points it names, and a path that names none — which a
-/// painter emits for an icon it has no art for — covers nothing rather than
-/// everything.
+/// An outline covers the points it names. An empty path (for example, an icon
+/// without art) covers nothing, not everything.
 fn path_ink(path: &Path) -> Option<Rect> {
     path.verbs()
         .iter()
@@ -359,10 +353,9 @@ mod tests {
         assert_eq!(verbs.last(), Some(&Verb::Close));
     }
 
-    /// A quarter turn sends the near corner `(10, 5)` to `(-5, 10)`. A quarter
-    /// turn has no exact `sin_cos` in `f32`, so the corner is read at the pixel
-    /// it falls in rather than at its bits; the property being checked is where
-    /// the rotation puts it, not how the library rounds.
+    /// A quarter turn sends the near corner `(10, 5)` to `(-5, 10)`. `f32`
+    /// lacks exact `sin_cos` for quarter turns, so corners check at pixel
+    /// resolution rather than exact bits.
     #[kithara::test]
     fn a_quarter_turn_puts_the_first_corner_where_the_rotation_sends_it() {
         let verbs = rect_verbs(consts::BOX, Transform::rotate(core::f32::consts::FRAC_PI_2));
@@ -405,9 +398,8 @@ mod tests {
         assert_eq!(inked.x, consts::BOX.x - 2.0);
     }
 
-    /// The one case the caller needs: a pose carried the drawing out of the box
-    /// it was handed, and the answer has to follow it rather than stop at the
-    /// box.
+    /// A pose moved the drawing outside its original box. The bounds must
+    /// follow the drawing instead of stopping at the box.
     #[kithara::test]
     fn a_transformed_list_inks_where_the_transform_put_it() {
         let mut list = DrawListBuilder::default();
@@ -467,8 +459,8 @@ mod tests {
         );
     }
 
-    /// A picture is drawn turned rather than flattened, so what it reaches is
-    /// wider than the box it was given — which is what a host must not clip to.
+    /// Turned pictures stay rotated rather than flattened. Their extent grows
+    /// wider than the source box, so hosts must not clip to it.
     #[kithara::test]
     fn a_turned_picture_reaches_outside_its_own_box() {
         let reached = turned_ink(consts::BOX, std::f32::consts::FRAC_PI_4);

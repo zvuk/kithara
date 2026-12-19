@@ -472,10 +472,9 @@ pub(super) fn dtrace_script() -> String {
     )
 }
 
-/// Fold a `DTrace` event log through the collector and require exactly `expected`
-/// complete callback intervals with no integrity loss, counting the recorder drops
-/// that `dtrace` reports in `diagnostics`. An empty log is a disabled emitter, never
-/// a pass.
+/// Fold a `DTrace` log through the collector and require `expected` complete
+/// intervals without loss. Counts recorder drops from `diagnostics`. An empty
+/// log means a disabled emitter, never a pass.
 pub(super) fn verify_event_log(log: &str, diagnostics: &str, expected: u64) -> Result<()> {
     let mut collector = CallbackTailCollector::new(
         consts::DEFAULT_MAX_INTERVALS,

@@ -46,9 +46,9 @@ const COLLECT_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// The enabled records one admitted run must publish, interval by interval.
 ///
-/// `end_subchunks` counts chunks whose samples reached the device buffer, so an
-/// end record emitted before the trailing conversion closes publishes a smaller
-/// count and is rejected here.
+/// `end_subchunks` counts chunks whose samples reached the device buffer.
+/// An end record emitted before trailing conversion finishes reports a smaller
+/// count and fails here.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct EnabledRecords {
     pub(super) format_code: u64,
@@ -125,9 +125,8 @@ const UNREGISTERED_TEST: &str = "an_unsupported_pause_disables_pausing_for_the_s
 ///
 /// # Errors
 ///
-/// Returns an error when the host is unsupported, a control does not execute,
-/// the guard does not abort, or an enabled run does not publish the expected
-/// records.
+/// Returns an error if the host is unsupported or a control does not run.
+/// Also fails if the guard does not abort or enabled records mismatch.
 pub(super) fn run_admission(root: &Path) -> Result<()> {
     ensure!(
         env::consts::OS == "macos",
@@ -423,9 +422,9 @@ fn reject_zero_records(
 }
 
 /// An emitter that never registers cannot be enabled at all, so the same
-/// admission must not accept it either. Only a `dtrace` that refused the probe
-/// description counts as that rejection; a timeout, an unreadable log or a
-/// traced command that did run is an error.
+/// admission must not accept it either. Only a `dtrace` probe refusal counts
+/// as rejection. Timeouts, unreadable logs, or running traced commands are
+/// errors.
 fn reject_unregistered(
     step: &Step<'_>,
     binary: &Path,
@@ -576,15 +575,14 @@ fn run_dtrace(
     })
 }
 
-/// Verify the enabled `KTH_CB` records of one admitted run: interval count,
+/// Check the enabled `KTH_CB` records of one admitted run: interval count,
 /// per-interval geometry, and begin/end ordering.
 ///
 /// # Errors
 ///
-/// Returns an error when the log holds a different number of intervals, a
-/// geometry the case does not declare, an interleaved or inverted interval, a
-/// pair from another stream, an out-of-order sequence, or any stream-error
-/// record.
+/// Fails if interval count differs or geometry is undeclared. Also fails on
+/// interleaved, inverted, foreign-stream, out-of-order, or stream-error
+/// records.
 pub(super) fn verify_enabled_records(log: &str, expect: &EnabledRecords) -> Result<()> {
     let rows = parse_rows(log)?;
     let begins = records_of(&rows, consts::OP_OUTPUT_CALLBACK_BEGIN);
@@ -887,7 +885,7 @@ impl Backend {
         env
     }
 
-    /// Environment an `RTSan` test run or a traced run executes with.
+    /// Environment an `RTSan` test run or a traced run runs with.
     pub(super) fn run_env(&self, rtsan_options: &str) -> Vec<(String, OsString)> {
         let mut env = self.build_env();
         env.push(("RTSAN_OPTIONS".to_owned(), OsString::from(rtsan_options)));

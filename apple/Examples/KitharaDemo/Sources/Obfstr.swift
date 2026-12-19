@@ -8,7 +8,7 @@ import Foundation
 /// plain UTF-8 bytes, so `strings KitharaDemo` does not yield the
 /// cipher key or auth token literals.
 ///
-/// This is a `strings`-resistant obfuscation, not encryption — anyone
+/// This is a `strings`-resistant obfuscation, not encryption - anyone
 /// with the binary plus a debugger can still recover the secret. Use
 /// it for internal demos, not for shipping production secrets.
 enum Obfstr {

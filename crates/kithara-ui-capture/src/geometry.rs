@@ -14,9 +14,8 @@ mod consts {
 
 /// The pixel geometry one capture set was taken at.
 ///
-/// Written beside the pages so another host can be photographed on exactly the
-/// same terms, which is the only way a comparison between the two means
-/// anything. A caller builds one, so its fields stay open.
+/// Written beside the pages so another host captures on the same terms and
+/// stays comparable. A caller builds one, so its fields stay open.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Geometry {
     pub scale: f64,
@@ -54,9 +53,8 @@ pub fn read_geometry(dir: &Path) -> Option<Geometry> {
 
 /// Encodes tightly packed RGBA8 rows as a PNG.
 ///
-/// The rows are handed to the encoder as they come rather than gathered into a
-/// buffer first, so a picture cut out of a photograph costs no storage beyond
-/// the photograph it was cut from.
+/// Rows stream straight into the encoder without buffering, so cutting a
+/// region costs no extra storage beyond the source photograph.
 ///
 /// # Errors
 /// Fails when the file cannot be written or the rows do not fill the frame.

@@ -10,7 +10,7 @@ pub(crate) fn resolve(args: &TestArgs) -> Expr {
     resolve_budget(&budget)
 }
 
-/// The real time a test may take: the tier's allowance on the real clock,
+/// The real time a test can take: the tier's allowance on the real clock,
 /// one second under Flash for every tier.
 pub(crate) fn resolve_wall(args: &TestArgs) -> Expr {
     let budget = args

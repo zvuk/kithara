@@ -2,8 +2,8 @@ use super::Geometry;
 
 /// One host, turned to a page at a time and photographed.
 ///
-/// The two hosts this toolkit draws with — the immediate one and the retained
-/// one — are photographed by the same walk. What differs between them is only
+/// The two hosts this toolkit draws with - the immediate one and the retained
+/// one - are photographed by the same walk. What differs between them is only
 /// what this trait names: how a page is opened, how time is advanced, and what
 /// rasterises. Everything around that is the walk in [`super::shoot_set`].
 pub trait Stage {
@@ -18,9 +18,8 @@ pub trait Stage {
 
     /// Rasterises the open page and answers with its pixels, RGBA8, row major,
     /// borrowed from whatever storage the stage rasterised into. The stage owns
-    /// them because only the stage knows how they are produced: one host reads
-    /// them back from a texture it keeps, the other is handed them by its
-    /// renderer.
+    /// them: one host reads a kept texture, while the other receives them from
+    /// its renderer.
     ///
     /// # Errors
     /// Fails when no page is open, or when the page cannot be drawn or read

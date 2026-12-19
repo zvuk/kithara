@@ -15,7 +15,7 @@ struct InterruptionAction: Equatable {
 
 /// Decides what an interruption notification means, apart from carrying it out.
 ///
-/// The decision is pure so the notification sequences iOS actually delivers can
+/// The decision is pure so the notification sequences iOS delivers can
 /// be pinned directly. Carrying it out is covered where the effects live: the
 /// stream rebuild in the session's restart path, the transport in playback.
 enum InterruptionPolicy {
