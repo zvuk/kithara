@@ -197,9 +197,8 @@ async fn build_resource(
     tokio,
     multi_thread,
     timeout(Heavy),
-    // Native decode and disk checkpoints spend real time across iterations.
-    flash(false),
-    ignore(flash, "real-clock disk and CPU work; runs in real-clock lane")
+    // Keep native decode on real time in the Flash-enabled Apple MR lane.
+    flash(false)
 )]
 #[case::symphonia_auto(platform = not(android), DecoderBackend::Symphonia, AbrMode::Auto(None))]
 #[case::symphonia_locked_low(platform = not(android), DecoderBackend::Symphonia, AbrMode::manual(0))]
