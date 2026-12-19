@@ -7,7 +7,7 @@ use crate::{
     ActiveBounds, AnalysisFingerprint, BeatArtifact, BeatGridModel, BeatSnapshot, BeatState,
     EnergyMap, LoudnessSummary, PercussionEvent, PercussionObservations, PeriodWitness,
     TrackAnalysis, Waveform, WeightedLoudness,
-    artifact::{BeatEvidence, InferredSeam},
+    artifact::{BeatEvidence, InferredSeam, LocalPeakRms},
     blob::{BlobError, Reader, Writer},
     consts,
 };
@@ -24,6 +24,7 @@ pub(super) struct Sections {
     pub(super) loudness: Option<LoudnessSummary>,
     pub(super) bounds: Option<ActiveBounds>,
     pub(super) weighted: Option<WeightedLoudness>,
+    pub(super) local: Option<LocalPeakRms>,
 }
 
 impl Sections {
@@ -37,14 +38,15 @@ impl Sections {
             mut loudness_tag,
             mut bounds_tag,
             mut weighted_tag,
-        ) = (None, None, None, None, None, None, None);
+            mut local_tag,
+        ) = (None, None, None, None, None, None, None, None);
         let mut beat_evidence: Option<(BeatEvidence, Option<PercussionObservations>)> = None;
         let mut seen = 0u16;
         while reader.remaining() > 0 {
             let id = reader.read_u8()?;
             if !matches!(
                 id,
-                1..=7 | WeightedLoudness::TLV | consts::BEAT_EVIDENCE_TLV
+                1..=7 | WeightedLoudness::TLV | consts::BEAT_EVIDENCE_TLV | LocalPeakRms::TLV
             ) {
                 return Err(BlobError::Corrupt);
             }
@@ -68,6 +70,7 @@ impl Sections {
                 5 => bounds_tag = tag,
                 6 => wave_tag = tag,
                 WeightedLoudness::TLV => weighted_tag = tag,
+                LocalPeakRms::TLV => local_tag = tag,
                 _ => return Err(BlobError::Corrupt),
             }
             if id == consts::BEAT_EVIDENCE_TLV {
@@ -87,6 +90,7 @@ impl Sections {
             .maybe_loudness(loudness_tag)
             .maybe_bounds(bounds_tag)
             .maybe_weighted_loudness(weighted_tag)
+            .maybe_local_peak_rms(local_tag)
             .build();
         Ok(sections)
     }
@@ -123,6 +127,11 @@ impl Sections {
             WeightedLoudness::TLV => {
                 self.weighted = (!bytes.is_empty())
                     .then(|| WeightedLoudness::read_section(bytes, rate))
+                    .transpose()?;
+            }
+            LocalPeakRms::TLV => {
+                self.local = (!bytes.is_empty())
+                    .then(|| LocalPeakRms::read_section(bytes, rate))
                     .transpose()?;
             }
             2..=6 => {}
@@ -216,6 +225,13 @@ impl Sections {
             analysis.weighted_loudness(),
             WeightedLoudness::write_section,
         )?;
+        write_tagged(
+            out,
+            LocalPeakRms::TLV,
+            tags.local_peak_rms(),
+            analysis.local_peak_rms(),
+            LocalPeakRms::write_section,
+        )?;
         Ok(())
     }
 }
@@ -273,6 +289,7 @@ impl TrackAnalysis {
     pub(super) fn validate_archive(&self) -> Result<(), BlobError> {
         self.validate_metrics()?;
         self.validate_weighted()?;
+        self.validate_local_peak_rms()?;
         self.validate_observed_extent()?;
         self.validate_beat_evidence()?;
         self.validate_period_witness()

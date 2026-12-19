@@ -74,6 +74,7 @@ impl TryFrom<&[u8]> for TrackAnalysis {
             .maybe_energy(sections.energy)
             .maybe_loudness(sections.loudness)
             .maybe_weighted_loudness(sections.weighted)
+            .maybe_local_peak_rms(sections.local)
             .maybe_active_bounds(sections.bounds)
             .build_snapshot();
         analysis.validate_archive()?;

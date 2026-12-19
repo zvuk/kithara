@@ -58,6 +58,7 @@ fn narrow(
         .maybe_key(served(tags.key(), active.key()))
         .maybe_energy(served(tags.energy(), active.energy()))
         .maybe_weighted_loudness(served(tags.weighted_loudness(), active.weighted_loudness()))
+        .maybe_local_peak_rms(served(tags.local_peak_rms(), active.local_peak_rms()))
         .maybe_loudness(served(tags.loudness(), active.loudness()))
         .maybe_bounds(served(tags.bounds(), active.bounds()))
         .build();
@@ -70,6 +71,7 @@ fn narrow(
         && stored.energy().is_none()
         && stored.loudness().is_none()
         && stored.weighted_loudness().is_none()
+        && stored.local_peak_rms().is_none()
         && stored.active_bounds().is_none();
     if nothing_served && !(blank && *active == AnalysisFingerprint::default()) {
         return Err(BlobError::Fingerprint);
@@ -99,6 +101,12 @@ fn narrow(
             fingerprint
                 .weighted_loudness()
                 .and_then(|_| stored.weighted_loudness())
+                .cloned(),
+        )
+        .maybe_local_peak_rms(
+            fingerprint
+                .local_peak_rms()
+                .and_then(|_| stored.local_peak_rms())
                 .cloned(),
         )
         .maybe_loudness(
@@ -143,6 +151,7 @@ mod tests {
 
     use kithara_key::KeyEstimator;
     use kithara_platform::time::Duration;
+    use kithara_signal::ChannelLayout;
     use kithara_test_utils::kithara;
     use rangemap::RangeSet;
 
@@ -150,6 +159,7 @@ mod tests {
     use crate::{
         AnalysisToken, BeatArtifact, BeatSnapshot, BeatState, Bucket, KeyEstimate, Mode,
         MusicalKey, PitchClass, Waveform,
+        artifact::{LocalPeakRms, LocalPeakRmsBlock, local::PROFILE},
     };
 
     fn analysis(settled: bool) -> TrackAnalysis {
@@ -453,5 +463,52 @@ mod tests {
             Some(&beat()),
             "the beat result stays usable"
         );
+    }
+
+    #[kithara::test]
+    fn a_foreign_local_peak_rms_tag_is_a_local_miss() {
+        let series = LocalPeakRms::new(
+            std::num::NonZeroU32::new(100).expect("rate"),
+            ChannelLayout::MONO,
+            50,
+            vec![LocalPeakRmsBlock::new(0..200, 0.5, 0.1).expect("block")],
+        )
+        .expect("series");
+        let tags = |local: &str| {
+            AnalysisFingerprint::builder()
+                .waveform("wave:fold1:v2")
+                .beat(crate::consts::BEAT_TAG)
+                .key("key:test:v1")
+                .local_peak_rms(local)
+                .build()
+        };
+        let mut coverage = RangeSet::new();
+        coverage.insert(0..50);
+        let want = TrackAnalysis::builder()
+            .token(crate::consts::TRACK_TOKEN.into())
+            .revision(3)
+            .source_sample_rate(std::num::NonZeroU32::new(100).expect("rate"))
+            .extent(50)
+            .settled(true)
+            .coverage(coverage)
+            .fingerprint(tags(PROFILE))
+            .waveform(wave())
+            .beat(BeatSnapshot::new(beat(), BeatState::Final, Vec::new()))
+            .key(a_minor())
+            .local_peak_rms(series)
+            .build();
+
+        let got = cached(want.clone(), want.fingerprint()).expect("decodes");
+        assert!(got.local_peak_rms().is_some());
+        assert_eq!(got.fingerprint().local_peak_rms(), Some(PROFILE));
+
+        let other = cached(want, &tags("other-profile:v1"))
+            .expect("the beat, waveform and key tags still match");
+        assert!(
+            other.local_peak_rms().is_none(),
+            "another local profile is a local miss"
+        );
+        assert_eq!(other.fingerprint().local_peak_rms(), None);
+        assert_eq!(other.waveform(), Some(&wave()));
     }
 }

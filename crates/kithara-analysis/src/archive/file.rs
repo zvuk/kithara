@@ -657,6 +657,7 @@ fn serves(stored: &AnalysisFingerprint, active: &AnalysisFingerprint) -> bool {
         (stored.loudness(), active.loudness()),
         (stored.bounds(), active.bounds()),
         (stored.weighted_loudness(), active.weighted_loudness()),
+        (stored.local_peak_rms(), active.local_peak_rms()),
     ];
     tags.iter().any(|(own, _)| own.is_some())
         && tags
@@ -673,6 +674,7 @@ fn validate_fingerprint(fingerprint: &AnalysisFingerprint) -> Result<(), Analysi
         fingerprint.loudness(),
         fingerprint.bounds(),
         fingerprint.weighted_loudness(),
+        fingerprint.local_peak_rms(),
     ] {
         if value.is_some_and(str::is_empty) {
             return Err(AnalysisFileError::Config);
@@ -688,7 +690,7 @@ fn validate_fingerprint(fingerprint: &AnalysisFingerprint) -> Result<(), Analysi
     Ok(())
 }
 
-fn tags(fingerprint: &AnalysisFingerprint) -> [(u8, Option<&str>); 7] {
+fn tags(fingerprint: &AnalysisFingerprint) -> [(u8, Option<&str>); 8] {
     [
         (1, fingerprint.beat()),
         (2, fingerprint.key()),
@@ -699,6 +701,10 @@ fn tags(fingerprint: &AnalysisFingerprint) -> [(u8, Option<&str>); 7] {
         (
             crate::WeightedLoudness::TLV,
             fingerprint.weighted_loudness(),
+        ),
+        (
+            crate::artifact::LocalPeakRms::TLV,
+            fingerprint.local_peak_rms(),
         ),
     ]
 }
@@ -714,7 +720,7 @@ fn header_len(fingerprint: &AnalysisFingerprint) -> usize {
 }
 
 fn read_fingerprints(reader: &mut Reader<'_>) -> Result<AnalysisFingerprint, AnalysisFileError> {
-    let mut tags: [Option<String>; 7] = [None, None, None, None, None, None, None];
+    let mut tags: [Option<String>; 8] = [None, None, None, None, None, None, None, None];
     let count = reader.read_u8()?;
     if usize::from(count) > tags.len() {
         return Err(AnalysisFileError::Corrupt);
@@ -728,6 +734,7 @@ fn read_fingerprints(reader: &mut Reader<'_>) -> Result<AnalysisFingerprint, Ana
             4 => 4,
             5 => 5,
             crate::WeightedLoudness::TLV => 6,
+            crate::artifact::LocalPeakRms::TLV => 7,
             _ => return Err(AnalysisFileError::Corrupt),
         };
         if tags[index].is_some() {
@@ -743,7 +750,16 @@ fn read_fingerprints(reader: &mut Reader<'_>) -> Result<AnalysisFingerprint, Ana
                 .to_owned(),
         );
     }
-    let [beat, key, waveform, energy, loudness, bounds, weighted] = tags;
+    let [
+        beat,
+        key,
+        waveform,
+        energy,
+        loudness,
+        bounds,
+        weighted,
+        local,
+    ] = tags;
     Ok(AnalysisFingerprint::builder()
         .maybe_beat(beat)
         .maybe_key(key)
@@ -752,6 +768,7 @@ fn read_fingerprints(reader: &mut Reader<'_>) -> Result<AnalysisFingerprint, Ana
         .maybe_loudness(loudness)
         .maybe_bounds(bounds)
         .maybe_weighted_loudness(weighted)
+        .maybe_local_peak_rms(local)
         .build())
 }
 
@@ -795,6 +812,33 @@ mod tests {
         assert_eq!(
             decoded.fingerprint.weighted_loudness(),
             Some("sha256:0123abcd")
+        );
+    }
+
+    #[kithara::test]
+    fn local_peak_rms_tag_round_trips_in_the_archive_header() {
+        let fingerprint = AnalysisFingerprint::builder()
+            .local_peak_rms("sinc-kaiser-66:cutoff0.97:beta9:tp4:v1")
+            .build();
+        let header = Header {
+            fingerprint: fingerprint.clone(),
+            source_sample_rate: NonZeroU32::new(48_000).expect("rate"),
+            chunk_frames: NonZeroU64::MIN,
+            settled: false,
+            chunk_count: 1,
+            extent: 1,
+            index_offset: u64::try_from(header_len(&fingerprint)).expect("header len"),
+            latest_payload_len: 0,
+            latest_payload_offset: 0,
+            latest_revision: 0,
+            payload_end: 0,
+            payload_offset: 0,
+        };
+        let bytes = header.encode().expect("header");
+        let decoded = Header::decode(&bytes).expect("decode");
+        assert_eq!(
+            decoded.fingerprint.local_peak_rms(),
+            Some("sinc-kaiser-66:cutoff0.97:beta9:tp4:v1")
         );
     }
 }
