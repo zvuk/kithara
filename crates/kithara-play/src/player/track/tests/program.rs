@@ -398,7 +398,7 @@ fn an_ongoing_ramp_keeps_its_unfinished_phase_across_seek() {
 }
 
 #[kithara::test]
-async fn a_failed_seek_keeps_the_previous_anchor_and_future_fade() {
+async fn admission_refusal_keeps_the_previous_anchor_and_future_fade() {
     let mut rig = rig();
     let (mut track, _) = loaded(&mut rig, A, "failed-seek").await;
     play_loaded(&mut track, &mut rig);
