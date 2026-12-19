@@ -10,6 +10,7 @@ use kithara_effects::{
     phaser::PhaserConfig,
     reverb::ReverbConfig,
     saturator::SaturatorConfig,
+    spectral::SpectralDelayConfig,
     sub_mono::SubMonoConfig,
 };
 use kithara_platform::sync::Arc;
@@ -63,7 +64,8 @@ impl<S: HasPool<f32>> FxSlot<S> for ProductionDelaySlot {
     }
 }
 
-/// Builds the canonical 4-slot production FX rack (`Reverb`, `FeedbackDelay`, `Chorus`, `Phaser`)
+/// Builds the canonical 5-slot production FX rack
+/// (`Reverb`, `FeedbackDelay`, `Chorus`, `Phaser`, `SpectralDelay`)
 /// tuned to `sample_rate` with delay storage sized for sample rates up to `max_sample_rate`.
 ///
 /// # Panics
@@ -91,6 +93,7 @@ pub fn production_fx_rack<S: HasPool<f32> + 'static>(
         Arc::new(delay),
         Arc::new(ChorusConfig::default()),
         Arc::new(PhaserConfig::default()),
+        Arc::new(SpectralDelayConfig::default()),
     ]
 }
 

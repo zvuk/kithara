@@ -1318,3 +1318,130 @@ async fn deck_fx_phaser_follows_audio_time() {
         "phaser output is finite and audible"
     );
 }
+
+#[kithara::test(tokio, platform = all)]
+async fn deck_fx_spectral_delay_follows_audio_time() {
+    use kithara::{
+        effects::spectral::{Longest, SpectralDelay, SpectralDelayConfig, Tilt},
+        play::{FxSlotAddress::Rack, FxSlotChange},
+    };
+
+    const CHANGE_AT: usize = LEAD + 1000 + 37;
+    const FFT_FRAMES: usize = 2048;
+
+    let asset = assets::sine_wav_a440_2s;
+    let rack = || -> Vec<FxSlot> { vec![Arc::new(SpectralDelayConfig::default())] };
+    let make_delay = || {
+        SpectralDelay::new(
+            NonZeroU32::new(SAMPLE_RATE).expect("fixture rate"),
+            NonZeroU32::new(96_000).expect("max rate"),
+            SpectralDelayConfig::default(),
+            &pools(),
+        )
+        .expect("prepared spectral delay fits test pools")
+    };
+    let make_changes = || {
+        vec![
+            FxSlotChange::new(Rack(0), 0, f64::from(Longest::MAX)),
+            FxSlotChange::new(Rack(0), 1, f64::from(f32::from(Tilt::MAX))),
+            FxSlotChange::new(Rack(0), 2, f64::from(f32::from(Feedback::MAX))),
+        ]
+    };
+
+    let dry = plain_take(asset(), Vec::new()).await;
+    let unchanged = plain_take(asset(), rack()).await;
+    let regular = take_slot_params(
+        deck(rack(), DeckMixSettings::default()).await,
+        asset(),
+        wet_units(1),
+        vec![(CHANGE_AT, make_changes())],
+        TAKE,
+    )
+    .await;
+
+    let harness = deck(rack(), DeckMixSettings::default()).await;
+    set_up(&harness, wet_units(1)).await;
+    let harness = load_source(harness, asset_source(&asset()).into()).await;
+    let base = harness.host().position();
+    let mut irregular = render(&harness, LEAD).await;
+    harness
+        .host()
+        .fx(at(base, CHANGE_AT), make_changes())
+        .await
+        .expect("host accepts timed spectral delay slot changes");
+    let mut rendered = LEAD;
+    for &block in [37, 64, 13, 50, 1, 63].iter().cycle() {
+        if rendered >= TAKE {
+            break;
+        }
+        let block = block.min(TAKE - rendered);
+        irregular.extend(render(&harness, block).await);
+        rendered += block;
+    }
+    assert_eq!(harness.metrics().underruns(), 0);
+    harness.close().await;
+
+    let mut reference = make_delay();
+    assert_eq!(
+        reference.latency(),
+        FFT_FRAMES,
+        "spectral delay latency is one analysis window"
+    );
+    // The setup callback opens INSERT on silence and advances the STFT history.
+    let _ = wet(&mut reference, &vec![0.0; transition() * CHANNELS]);
+    let mut expected_wet = wet(&mut reference, &dry[..CHANGE_AT * CHANNELS]);
+    for change in [
+        (0, f64::from(Longest::MAX)),
+        (1, f64::from(f32::from(Tilt::MAX))),
+        (2, f64::from(f32::from(Feedback::MAX))),
+    ] {
+        DeckEffect::set(
+            &mut reference,
+            FxParamChange {
+                index: change.0,
+                value: change.1,
+            },
+        );
+    }
+    expected_wet.extend(wet(&mut reference, &dry[CHANGE_AT * CHANNELS..]));
+
+    assert_eq!(
+        regular.iter().map(|s| s.to_bits()).collect::<Vec<_>>(),
+        irregular.iter().map(|s| s.to_bits()).collect::<Vec<_>>(),
+        "spectral delay output is bit-identical regardless of block partition"
+    );
+    assert_same(
+        &regular,
+        &expected_wet,
+        "regular spectral delay matches the standalone reference",
+    );
+    assert_eq!(
+        regular[..CHANGE_AT * CHANNELS]
+            .iter()
+            .map(|s| s.to_bits())
+            .collect::<Vec<_>>(),
+        unchanged[..CHANGE_AT * CHANNELS]
+            .iter()
+            .map(|s| s.to_bits())
+            .collect::<Vec<_>>(),
+        "before CHANGE_AT the spectral delay output matches the unchanged take"
+    );
+    let first_diff_frame = regular
+        .as_chunks::<CHANNELS>()
+        .0
+        .iter()
+        .zip(unchanged.as_chunks::<CHANNELS>().0)
+        .position(|(r, u)| r[0].to_bits() != u[0].to_bits() || r[1].to_bits() != u[1].to_bits());
+    assert!(
+        first_diff_frame.is_some_and(|frame| frame >= CHANGE_AT),
+        "the spectral delay stays with the unchanged take until CHANGE_AT"
+    );
+    assert!(
+        regular.iter().all(|s| s.is_finite()),
+        "spectral delay output is finite"
+    );
+    assert!(
+        regular.iter().any(|s| s.abs() > FLOOR),
+        "spectral delay output is not silent"
+    );
+}
