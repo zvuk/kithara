@@ -946,13 +946,111 @@ mod tests {
         }
     }
 
+    fn encode_witness_tlv(
+        ranges: &[Range<i64>],
+        obs: Option<&crate::PercussionObservations>,
+        witness: Option<&crate::PeriodWitness>,
+    ) -> Vec<u8> {
+        let (v2, f_ext, f_obs, f_wit) = (
+            consts::BEAT_EVIDENCE_VERSION_V2,
+            consts::BEAT_EVIDENCE_FLAG_EXTRAPOLATED,
+            consts::BEAT_EVIDENCE_FLAG_OBSERVATIONS,
+            consts::BEAT_EVIDENCE_FLAG_PERIOD_WITNESS,
+        );
+        let flags = (u8::from(!ranges.is_empty()) * f_ext)
+            | (u8::from(obs.is_some()) * f_obs)
+            | (u8::from(witness.is_some()) * f_wit);
+        let mut out = vec![v2, flags];
+        let mut w = Writer::new(&mut out);
+        if !ranges.is_empty() {
+            w.write_varint(u64::try_from(ranges.len()).expect("len"));
+            for range in ranges {
+                let raw = u64::from_le_bytes(range.start.to_le_bytes());
+                let zz = if range.start >= 0 {
+                    raw << 1
+                } else {
+                    ((!raw) << 1) | 1
+                };
+                w.write_varint(zz);
+                w.write_varint(range.start.abs_diff(range.end));
+            }
+        }
+        if let Some(obs) = obs {
+            w.write_bool(obs.is_available());
+            w.write_varint(obs.observed_frames());
+            w.write_varint(u64::try_from(obs.events().len()).expect("events len"));
+            let mut prev = 0_u64;
+            for ev in obs.events() {
+                w.write_varint(ev.frame() - prev);
+                prev = ev.frame();
+                let [k, s, a] = ev.raw_voices();
+                let mask = (u8::from(k > 0) * consts::PERCUSSION_VOICE_KICK)
+                    | (u8::from(s > 0) * consts::PERCUSSION_VOICE_SNARE)
+                    | (u8::from(a > 0) * consts::PERCUSSION_VOICE_ACCENT);
+                w.write_u8(mask);
+                for v in [k, s, a] {
+                    if v > 0 {
+                        w.write_u16(v);
+                    }
+                }
+            }
+        }
+        if let Some(wit) = witness {
+            w.write_f64(wit.period_seconds());
+            w.write_f32(wit.coherence());
+            w.write_f32(wit.spread_seconds());
+            w.write_u8(wit.harmonic());
+        }
+        out
+    }
+
+    fn encode_grid_tlv(grid: &crate::BeatGridModel) -> Vec<u8> {
+        let mut out = vec![0_u8];
+        serde_json::to_writer(&mut out, grid).expect("serialize grid");
+        out
+    }
+
+    fn strip_tlv_9(body: &[u8]) -> Vec<u8> {
+        let (header_len, tlvs) = split_kad_tlvs(body);
+        rebuild_tlvs(
+            &body[..header_len],
+            tlvs.iter()
+                .filter(|(id, _, _)| *id != 9)
+                .map(|(id, tag, data)| (*id, tag.as_str(), data.as_slice())),
+        )
+    }
+
+    fn replace_grid_and_evidence(body: &[u8], grid_bytes: &[u8], ev_bytes: &[u8]) -> Vec<u8> {
+        let (header_len, tlvs) = split_kad_tlvs(body);
+        rebuild_tlvs(
+            &body[..header_len],
+            tlvs.iter().map(|(id, tag, data)| {
+                let bytes = match *id {
+                    1 => grid_bytes,
+                    9 => ev_bytes,
+                    _ => data.as_slice(),
+                };
+                (*id, tag.as_str(), bytes)
+            }),
+        )
+    }
+
     fn confirmed_extrapolated_doc() -> TrackAnalysis {
+        confirmed_extrapolated_doc_with_jitter(0.0)
+    }
+
+    fn confirmed_extrapolated_doc_with_jitter(jitter_seconds: f64) -> TrackAnalysis {
         use crate::{PercussionEvent, PercussionObservations};
         let extent = 96 * consts::PERIOD_44_1;
         let rate_f = f64::from(rate().get());
         let events: Vec<_> = (0_u32..64)
             .map(|i| {
-                let t = f64::from(i).mul_add(0.4995, 8.0);
+                let jitter = if i % 2 == 0 {
+                    jitter_seconds
+                } else {
+                    -jitter_seconds
+                };
+                let t = f64::from(i).mul_add(0.4995, 8.0) + jitter;
                 let frame =
                     num_traits::ToPrimitive::to_u64(&(t * rate_f).round()).expect("valid frame");
                 PercussionEvent::from_raw(frame, [32_000, 0, 0])
@@ -988,62 +1086,10 @@ mod tests {
     #[kithara::test]
     fn evidence_tlv_round_trips_observations_without_grid_and_validates_witness() {
         use crate::{BeatGridModel, PercussionEvent, PercussionObservations, PeriodWitness};
-        let (v2, f_ext, f_obs, f_wit) = (
+        let (v2, f_obs) = (
             consts::BEAT_EVIDENCE_VERSION_V2,
-            consts::BEAT_EVIDENCE_FLAG_EXTRAPOLATED,
             consts::BEAT_EVIDENCE_FLAG_OBSERVATIONS,
-            consts::BEAT_EVIDENCE_FLAG_PERIOD_WITNESS,
         );
-        let encode_witness_tlv =
-            |ranges: &[Range<i64>],
-             obs: Option<&PercussionObservations>,
-             witness: Option<&PeriodWitness>| {
-                let flags = (u8::from(!ranges.is_empty()) * f_ext)
-                    | (u8::from(obs.is_some()) * f_obs)
-                    | (u8::from(witness.is_some()) * f_wit);
-                let mut out = vec![v2, flags];
-                let mut w = Writer::new(&mut out);
-                if !ranges.is_empty() {
-                    w.write_varint(u64::try_from(ranges.len()).expect("len"));
-                    for range in ranges {
-                        let raw = u64::from_le_bytes(range.start.to_le_bytes());
-                        let zz = if range.start >= 0 {
-                            raw << 1
-                        } else {
-                            ((!raw) << 1) | 1
-                        };
-                        w.write_varint(zz);
-                        w.write_varint(range.start.abs_diff(range.end));
-                    }
-                }
-                if let Some(obs) = obs {
-                    w.write_bool(obs.is_available());
-                    w.write_varint(obs.observed_frames());
-                    w.write_varint(u64::try_from(obs.events().len()).expect("events len"));
-                    let mut prev = 0_u64;
-                    for ev in obs.events() {
-                        w.write_varint(ev.frame() - prev);
-                        prev = ev.frame();
-                        let [k, s, a] = ev.raw_voices();
-                        let mask = (u8::from(k > 0) * consts::PERCUSSION_VOICE_KICK)
-                            | (u8::from(s > 0) * consts::PERCUSSION_VOICE_SNARE)
-                            | (u8::from(a > 0) * consts::PERCUSSION_VOICE_ACCENT);
-                        w.write_u8(mask);
-                        for v in [k, s, a] {
-                            if v > 0 {
-                                w.write_u16(v);
-                            }
-                        }
-                    }
-                }
-                if let Some(wit) = witness {
-                    w.write_f64(wit.period_seconds());
-                    w.write_f32(wit.coherence());
-                    w.write_f32(wit.spread_seconds());
-                    w.write_u8(wit.harmonic());
-                }
-                out
-            };
         let obs_only_doc = |obs: &PercussionObservations| {
             let mut snap = BeatSnapshot::new(
                 BeatArtifact::new(0.0, Vec::new(), Vec::new()),
@@ -1158,15 +1204,6 @@ mod tests {
             *rev_doc.grid().expect("grid")
         );
 
-        let strip_tlv_9 = |body: &[u8]| {
-            let (header_len, tlvs) = split_kad_tlvs(body);
-            rebuild_tlvs(
-                &body[..header_len],
-                tlvs.iter()
-                    .filter(|(id, _, _)| *id != 9)
-                    .map(|(id, tag, data)| (*id, tag.as_str(), data.as_slice())),
-            )
-        };
         let confirmed_without_9 = strip_tlv_9(&confirmed_body);
         let kicks = |n: u64| {
             PercussionObservations::new(
@@ -1274,24 +1311,6 @@ mod tests {
             );
         }
 
-        let encode_grid_tlv = |grid: &BeatGridModel| {
-            let mut out = vec![0_u8];
-            serde_json::to_writer(&mut out, grid).expect("serialize grid");
-            out
-        };
-        let replace_grid_and_evidence = |grid_bytes: &[u8], ev_bytes: &[u8]| {
-            rebuild_tlvs(
-                &confirmed_body[..conf_header_len],
-                conf_tlvs.iter().map(|(id, tag, data)| {
-                    let bytes = match *id {
-                        1 => grid_bytes,
-                        9 => ev_bytes,
-                        _ => data.as_slice(),
-                    };
-                    (*id, tag.as_str(), bytes)
-                }),
-            )
-        };
         let exact_120_obs = PercussionObservations::new(
             (16..80)
                 .map(|i| PercussionEvent::from_raw(i * consts::PERIOD_44_1, [32_000, 0, 0]))
@@ -1304,6 +1323,7 @@ mod tests {
         let half_grid = BeatGridModel::try_from(half_raw).expect("valid half bpm grid");
         let half_witness = PeriodWitness::try_new(1.0, 0.95, 0.002, 2).expect("valid half witness");
         let half_body = replace_grid_and_evidence(
+            &confirmed_body,
             &encode_grid_tlv(&half_grid),
             &encode_witness_tlv(confirmed_ranges, Some(&exact_120_obs), Some(&half_witness)),
         );
@@ -1327,6 +1347,7 @@ mod tests {
         let double_witness =
             PeriodWitness::try_new(0.25, 0.95, 0.002, 1).expect("valid double witness");
         let double_body = replace_grid_and_evidence(
+            &confirmed_body,
             &encode_grid_tlv(&double_grid),
             &encode_witness_tlv(&[], Some(&exact_120_obs), Some(&double_witness)),
         );
@@ -1349,6 +1370,7 @@ mod tests {
             .collect();
         let max_grid = BeatGridModel::try_from(max_raw).expect("valid max-ordinal grid");
         let max_body = replace_grid_and_evidence(
+            &confirmed_body,
             &encode_grid_tlv(&max_grid),
             &encode_witness_tlv(&[], Some(confirmed_obs), Some(&confirmed_witness)),
         );
@@ -1356,6 +1378,96 @@ mod tests {
             decode(&wrap_kad(&max_body)),
             Err(BlobError::Corrupt)
         ));
+    }
+
+    #[kithara::test]
+    fn evidence_tlv_rejects_forged_witness_outside_nn_search_interval() {
+        use crate::{BeatGridModel, PercussionEvent, PercussionObservations, PeriodWitness};
+        const FORGED_PERIOD: f64 = 0.490;
+
+        let confirmed = confirmed_extrapolated_doc();
+        let confirmed_obs = confirmed
+            .beat()
+            .and_then(BeatSnapshot::observations)
+            .expect("observations present");
+        let rate_f = f64::from(rate().get());
+        let mut forged_raw = confirmed.grid().expect("grid").as_raw().clone();
+        forged_raw.bpm = consts::SECONDS_PER_MINUTE / FORGED_PERIOD;
+        forged_raw.meter = None;
+        forged_raw.beats = (0_i64..64)
+            .map(|i| kithara_beat::GridBeat {
+                ordinal: i,
+                at: num_traits::ToPrimitive::to_f64(&i)
+                    .expect("ord")
+                    .mul_add(FORGED_PERIOD, 8.0),
+            })
+            .collect();
+        let forged_grid = BeatGridModel::try_from(forged_raw).expect("valid 2% grid");
+        let forged_obs = PercussionObservations::new(
+            (0_u32..64)
+                .map(|i| {
+                    let t = f64::from(i).mul_add(FORGED_PERIOD, 8.0);
+                    let frame =
+                        num_traits::ToPrimitive::to_u64(&(t * rate_f).round()).expect("frame");
+                    PercussionEvent::from_raw(frame, [32_000, 0, 0])
+                })
+                .collect(),
+            confirmed_obs.observed_frames(),
+            true,
+        );
+        let forged_witness =
+            PeriodWitness::try_new(FORGED_PERIOD, 0.95, 0.002, 1).expect("valid 2% witness");
+        let forged_body = replace_grid_and_evidence(
+            &kad_body(&confirmed),
+            &encode_grid_tlv(&forged_grid),
+            &encode_witness_tlv(&[], Some(&forged_obs), Some(&forged_witness)),
+        );
+        assert!(matches!(
+            decode(&wrap_kad(&forged_body)),
+            Err(BlobError::Corrupt)
+        ));
+    }
+
+    #[kithara::test]
+    fn evidence_tlv_rejects_forged_witness_quality_metrics() {
+        use crate::PeriodWitness;
+
+        let noisy_doc = confirmed_extrapolated_doc_with_jitter(0.004);
+        let live_witness = *noisy_doc
+            .beat()
+            .and_then(BeatSnapshot::period_witness)
+            .expect("live period witness confirmed");
+        let live_obs = noisy_doc
+            .beat()
+            .and_then(BeatSnapshot::observations)
+            .expect("observations present");
+        let live_ranges = evidence_ranges(&noisy_doc).expect("extrapolated ranges");
+        assert!(
+            live_witness.coherence() < 0.9995,
+            "coherence={}",
+            live_witness.coherence()
+        );
+        assert!(
+            live_witness.spread_seconds() > 0.003,
+            "spread={}",
+            live_witness.spread_seconds()
+        );
+        assert!(decode(&encode(&noisy_doc)).is_ok());
+
+        let forged_witness = PeriodWitness::try_new(
+            live_witness.period_seconds(),
+            1.0,
+            0.0,
+            live_witness.harmonic(),
+        )
+        .expect("valid forged metrics");
+        let payload = encode_witness_tlv(live_ranges, Some(live_obs), Some(&forged_witness));
+        assert_corrupt_with_tlv(
+            &strip_tlv_9(&kad_body(&noisy_doc)),
+            9,
+            consts::BEAT_TAG,
+            &payload,
+        );
     }
 
     #[kithara::test]

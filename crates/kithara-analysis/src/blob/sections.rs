@@ -1,14 +1,13 @@
 use std::{num::NonZeroU32, ops::Range};
 
 use kithara_key::{KeyEstimate, Mode, MusicalKey, PitchClass};
-use kithara_signal::{AudioSpec, ChannelLayout};
 
 use super::track::{read_ranges, write_ranges};
 use crate::{
     ActiveBounds, AnalysisFingerprint, BeatArtifact, BeatGridModel, BeatSnapshot, BeatState,
     EnergyMap, LoudnessSummary, PercussionEvent, PercussionObservations, PeriodWitness,
     TrackAnalysis, Waveform, WeightedLoudness,
-    artifact::{BeatEvidence, BeatSpan, PeriodWitnessInput, verify_period_witness},
+    artifact::BeatEvidence,
     blob::{BlobError, Reader, Writer},
     consts,
 };
@@ -245,16 +244,13 @@ fn attach_beat_evidence(
         let Some(grid) = sections.grid.as_ref() else {
             return Err(BlobError::Corrupt);
         };
-        let raw = grid.as_raw();
-        let _ = validate_extrapolated_edges(&raw.beats, evidence.extrapolated())?;
-        if let Some(witness) = evidence.period_witness() {
-            validate_period_witness_bpm(raw.bpm, witness)?;
-            if !observations
+        validate_extrapolated_edges(&grid.as_raw().beats, evidence.extrapolated())?;
+        if evidence.period_witness().is_some()
+            && !observations
                 .as_ref()
                 .is_some_and(PercussionObservations::is_available)
-            {
-                return Err(BlobError::Corrupt);
-            }
+        {
+            return Err(BlobError::Corrupt);
         }
         beat.set_evidence(Some(evidence));
     }
@@ -272,104 +268,38 @@ impl TrackAnalysis {
     }
 
     fn validate_period_witness(&self) -> Result<(), BlobError> {
-        let Some(beat) = self.beat() else {
+        let Some(evidence) = self.beat().and_then(BeatSnapshot::evidence) else {
             return Ok(());
         };
-        let Some(evidence) = beat.evidence() else {
+        if evidence.period_witness().is_none() {
             return Ok(());
-        };
-        let Some(witness) = evidence.period_witness() else {
-            return Ok(());
-        };
-        let (Some(observations), Some(grid), Some(media_origin)) =
-            (beat.observations(), self.grid(), self.media_origin())
-        else {
+        }
+        let Some(grid) = self.grid() else {
             return Err(BlobError::Corrupt);
         };
-        let spec = AudioSpec::new(ChannelLayout::unspecified(1), self.source_sample_rate());
-        let origin = spec
-            .frame_at(media_origin)
-            .map_err(|_| BlobError::Corrupt)?;
-        let rate = f64::from(spec.sample_rate.get());
-        let raw = grid.as_raw();
-        validate_period_witness_bpm(raw.bpm, witness)?;
-        validate_source_tempo_envelope(beat.artifact().bpm(), witness)?;
-        let (prefix, suffix) = validate_extrapolated_edges(&raw.beats, evidence.extrapolated())?;
-        let measured = &raw.beats[prefix..raw.beats.len() - suffix];
-        let nominal_period = measured_period(measured)?;
-        validate_period_witness_bpm(consts::SECONDS_PER_MINUTE / nominal_period, witness)?;
-        let valid = verify_period_witness(
-            &PeriodWitnessInput {
-                observations,
-                stretch_beats: BeatSpan::Archived(measured),
-                nominal_period,
-                origin,
-                rate,
-                coverage: self.coverage(),
-                unanalysed: beat.unanalysed(),
-                regions: beat.artifact().regions(),
-            },
-            witness,
-        );
-        valid.then_some(()).ok_or(BlobError::Corrupt)
+        let projected = crate::artifact::project(self).map_err(|_| BlobError::Corrupt)?;
+        if projected.evidence.as_ref() != Some(evidence) || projected.grid != *grid {
+            return Err(BlobError::Corrupt);
+        }
+        Ok(())
     }
-}
-
-fn measured_period(measured: &[kithara_beat::GridBeat]) -> Result<f64, BlobError> {
-    let (Some(first), Some(last)) = (measured.first(), measured.last()) else {
-        return Err(BlobError::Corrupt);
-    };
-    let span = last
-        .ordinal
-        .checked_sub(first.ordinal)
-        .filter(|&span| span > 0)
-        .ok_or(BlobError::Corrupt)?;
-    let span_f = num_traits::ToPrimitive::to_f64(&span).ok_or(BlobError::Corrupt)?;
-    let period = (last.at - first.at) / span_f;
-    (period.is_finite() && period > 0.0)
-        .then_some(period)
-        .ok_or(BlobError::Corrupt)
-}
-
-fn validate_source_tempo_envelope(
-    artifact_bpm: f64,
-    witness: &PeriodWitness,
-) -> Result<(), BlobError> {
-    const SOURCE_PERIOD_TOLERANCE_RATIO: f64 = 0.06;
-    if !artifact_bpm.is_finite() || artifact_bpm <= 0.0 {
-        return Err(BlobError::Corrupt);
-    }
-    let source_period = consts::SECONDS_PER_MINUTE / artifact_bpm;
-    let rel = (witness.period_seconds() - source_period).abs() / source_period;
-    (rel <= SOURCE_PERIOD_TOLERANCE_RATIO)
-        .then_some(())
-        .ok_or(BlobError::Corrupt)
-}
-
-fn validate_period_witness_bpm(grid_bpm: f64, witness: &PeriodWitness) -> Result<(), BlobError> {
-    const WITNESS_BPM_REL_TOLERANCE: f64 = 1e-6;
-    let witness_bpm = witness.bpm();
-    let bpm_ok = grid_bpm.is_finite()
-        && grid_bpm > 0.0
-        && (witness_bpm - grid_bpm).abs() <= grid_bpm * WITNESS_BPM_REL_TOLERANCE;
-    bpm_ok.then_some(()).ok_or(BlobError::Corrupt)
 }
 
 fn validate_extrapolated_edges(
     beats: &[kithara_beat::GridBeat],
     ranges: &[Range<i64>],
-) -> Result<(usize, usize), BlobError> {
+) -> Result<(), BlobError> {
     match ranges {
-        [] => Ok((0, 0)),
-        [only] => contiguous_prefix_len(beats, only)
-            .map(|prefix| (prefix, 0))
-            .or_else(|| contiguous_suffix_len(beats, only).map(|suffix| (0, suffix)))
-            .ok_or(BlobError::Corrupt),
+        [] => Ok(()),
+        [only] => (contiguous_prefix_len(beats, only).is_some()
+            || contiguous_suffix_len(beats, only).is_some())
+        .then_some(())
+        .ok_or(BlobError::Corrupt),
         [first, second] => match (
             contiguous_prefix_len(beats, first),
             contiguous_suffix_len(beats, second),
         ) {
-            (Some(prefix), Some(suffix)) if prefix + suffix < beats.len() => Ok((prefix, suffix)),
+            (Some(prefix), Some(suffix)) if prefix + suffix < beats.len() => Ok(()),
             _ => Err(BlobError::Corrupt),
         },
         _ => Err(BlobError::Corrupt),

@@ -20,10 +20,8 @@ pub(crate) use beat::FitRegion;
 pub(crate) use beat::MarkedBeat;
 pub use energy::EnergyMap;
 pub use fingerprint::AnalysisFingerprint;
+pub(crate) use grid::project;
 pub use grid::{BeatGridUnavailable, GridSupport, ORDINAL_TOLERANCE_BEATS, PeriodWitness};
-pub(crate) use grid::{
-    BeatSpan, PeriodWitnessInput, confirm_period, project, verify_period_witness,
-};
 pub use metrics::{ActiveBounds, LoudnessSummary};
 pub use percussion::{PercussionEvent, PercussionObservations};
 pub(crate) use snapshot::BeatEvidence;

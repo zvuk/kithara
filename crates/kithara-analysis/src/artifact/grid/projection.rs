@@ -11,13 +11,13 @@ use thiserror::Error;
 use super::{
     extrapolate::{ExtrapolateCtx, extrapolate_edges},
     fit::{self, Placement},
+    witness::{PeriodWitnessInput, confirm_period},
 };
 use crate::artifact::{
-    BeatSpan, PeriodWitness, PeriodWitnessInput, confirm_period,
+    PeriodWitness,
     meter::{CentralBarInput, SpanBoundaries, central_four, voted_bar},
     snapshot::{BeatEvidence, BeatSnapshot, BeatState},
     track::TrackAnalysis,
-    verify_period_witness,
 };
 
 /// How far a marker may sit from a whole beat and still name that beat without
@@ -291,7 +291,7 @@ fn apply_period_witness(
     let (pin_ord, pin_at) = (pin.ordinal, pin.at);
     let witness = confirm_period(&PeriodWitnessInput {
         observations,
-        stretch_beats: BeatSpan::Placed(slice),
+        stretch_beats: slice,
         nominal_period,
         origin,
         rate,
@@ -304,23 +304,6 @@ fn apply_period_witness(
         (pin_ord, pin_at),
         new_period,
         (origin, rate, duration),
-    ) || !verify_period_witness(
-        &PeriodWitnessInput {
-            observations,
-            stretch_beats: BeatSpan::Retimed {
-                slice,
-                pin_ord,
-                pin_at,
-                period: new_period,
-            },
-            nominal_period: new_period,
-            origin,
-            rate,
-            coverage: analysis.coverage(),
-            unanalysed: snapshot.unanalysed(),
-            regions: snapshot.artifact().regions(),
-        },
-        &witness,
     ) {
         return None;
     }
