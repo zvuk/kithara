@@ -1,106 +1,96 @@
 # Testing kithara
 
-How to run the tests and what the test harness gives you. Commands live in
-`.config/just/test.just`, lanes in `.config/xtask.toml`, nextest profiles in
+How to run tests and use the test harness. Commands live in
+`.config/just/test.just`, lanes in `.config/xtask.toml`, and nextest profiles in
 `.config/nextest.toml`.
 
 ## Running tests
 
 ```sh
 just test                                # product suite: all decoders, virtual clock
-just test run seek                       # tests whose name contains "seek"
-just test run -E 'package(kithara-hls)'  # a nextest filter expression
-just test run --flash=off                # the same suite on the real clock
-just test run --profile ci               # a nextest profile
-just test run --lane=doc                 # doc-tests (nextest does not run them)
+just test run seek                       # tests matching "seek"
+just test run -E 'package(kithara-hls)'  # nextest filter expression
+just test run --flash=off                # same suite on real clock
+just test run --profile ci               # named nextest profile
+just test run --lane=doc                 # doc-tests (outside nextest)
 just test all                            # suite + doc-tests
 ```
 
-A positional argument is a substring of the test name; filter expressions go
-after `-E`. Decoder backends (Symphonia, Apple, Android) are enabled by
-`tests/Cargo.toml`, so one run covers every backend the platform compiles.
+A positional argument matches a test-name substring. Filter expressions follow
+`-E`. `tests/Cargo.toml` enables Symphonia, Apple, and Android decoders, so one
+run tests every backend compiled on the host.
 
-Tests of the tooling and of the harness itself are separate lanes; CI runs them
-on every `main` push and nightly:
+Tooling and harness tests run in separate lanes on every `main` push and nightly:
 
 ```sh
 just test run --lane=tooling    # kithara-devtools, xtask
 just test run --lane=harness    # kithara-test-utils, kithara-test-macros
-just test run --lane=fixtures   # fixture library, local test server, signal oracles
+just test run --lane=fixtures   # fixture library, local server, signal oracles
 ```
 
 ## Virtual clock (`flash`)
 
-By default tests run under `flash`, a virtual clock in `kithara-platform`.
-Sleeps, timeouts, `Instant::now`, and the tokio sync primitives are replaced by
-versions that park on an engine; the engine advances time only when no task can
-make progress without it.
+Tests default to `flash`, a virtual clock in `kithara-platform`. It replaces
+sleeps, timeouts, `Instant::now`, and tokio sync primitives with engine-backed
+versions. The engine advances time only when no task can progress.
 
-- **Fast.** A test that models minutes of playback runs in milliseconds.
-- **Deterministic.** Seek, ABR switch, and underrun ordering does not depend on
-  machine load.
-- **Catches lost wakeups.** A primitive the engine cannot see lets virtual time
-  jump to the deadline, so the bug fails every run instead of rarely.
+- **Fast.** Minutes of playback run in milliseconds.
+- **Deterministic.** Seek, ABR switch, and underrun order ignores machine load.
+- **Catches lost wakeups.** Unseen primitives let virtual time jump to the
+  deadline, so the bug fails every run.
 
-Rules that follow from it:
+Rules:
 
-- A primitive that crosses between a real thread and a virtual-time task must
-  be the flash-aware one from `kithara-platform`; a plain tokio primitive there
-  makes virtual time run past the handoff.
-- A production async helper whose sleep must take part in virtual time carries
+- Use flash-aware primitives from `kithara-platform` between real threads and
+  virtual-time tasks. Plain tokio primitives skip the handoff.
+- Mark production async helpers that sleep in virtual time with
   `#[kithara::flash(true)]`.
-- `flash` does not fix logic: a bug on the real clock fails the same way on the
-  virtual one. Run `--flash=off` for time-sensitive changes, after the
-  `--flash=on` run and not concurrently with it, so one run's load does not
-  disturb the other.
+- `flash` does not fix logic bugs. For time-sensitive changes, run `--flash=off`
+  after `--flash=on`, never in parallel.
 
-A test that fails in the full suite but passes alone is load-dependent; one
-that fails alone is deterministic.
+A test that fails only in the full suite is load-dependent. One that fails
+alone is deterministic.
 
 ## Test attributes
 
-From `kithara-test-macros`, re-exported as `kithara::*`:
+`kithara-test-macros` re-exports these as `kithara::*`:
 
-- `#[kithara::test]` — one attribute for sync, async, native, and wasm tests.
-  Options: `tokio`, `multi_thread`, `browser`, `timeout(Duration)`,
-  `hang_timeout_secs(N)`. Under `flash` the timeout is virtual.
-- `#[kithara::fixture]`, `#[kithara::mock]`, `#[kithara::probe]` — fixtures,
-  `unimock` mocks, USDT probes; compiled out of production builds.
-- `#[kithara::hang_watchdog]` — fails a stuck loop with the source location of
-  the last progress point instead of waiting for the global timeout. The budget
-  is `hang_timeout_secs(N)`, else `KITHARA_HANG_TIMEOUT_SECS`, else the
-  default. Set it per test, not globally: a tight global value trips slow
-  network tests. A deadlock in `Drop` or runtime shutdown is caught by the
-  nextest hard timeout instead.
+- `#[kithara::test]`: sync, async, native, and wasm tests. Options: `tokio`,
+  `multi_thread`, `browser`, `timeout(Duration)`, `hang_timeout_secs(N)`. Under
+  `flash`, the timeout is virtual.
+- `#[kithara::fixture]`, `#[kithara::mock]`, `#[kithara::probe]`: fixtures,
+  `unimock` mocks, and USDT probes. Production builds compile them out.
+- `#[kithara::hang_watchdog]`: fails a stuck loop with the last progress site.
+  Budget order: `hang_timeout_secs(N)`, `KITHARA_HANG_TIMEOUT_SECS`, then the
+  default. Set it per test so slow network tests do not trip. Nextest hard
+  timeouts catch deadlocks in `Drop` or shutdown.
 
 ## Audio fixtures
 
-Test audio is generated at build time by `kithara-fixture-gen` and stored in a
-content-addressed cache; tests receive it through `#[kithara::fixture]`
-parameters and never encode audio themselves. `KITHARA_FIXTURE_CACHE` selects
-the cache directory and must be set before the build.
+`kithara-fixture-gen` generates test audio at build time in a
+content-addressed cache. Tests receive assets through `#[kithara::fixture]`
+parameters and never encode audio directly. Set `KITHARA_FIXTURE_CACHE` before
+the build to pick the cache directory.
 
-Catalogue MP3 and FLAC sources come from Zvuk. On a cold cache, FLAC URLs
-are resolved through GraphQL with `KITHARA_DRM_PROD_AUTH_TOKEN` and
-`KITHARA_DRM_PROD_SP_ZV_TOKEN`; the downloaded MP4 and the losslessly
-unwrapped FLAC each have pinned lengths and SHA-256 digests. Session-rate
-48 kHz variants are resampled locally from those verified sources.
+Catalogue MP3 and FLAC sources come from Zvuk. On a cold cache, GraphQL resolves
+FLAC URLs with `KITHARA_DRM_PROD_AUTH_TOKEN` and `KITHARA_DRM_PROD_SP_ZV_TOKEN`.
+Downloaded MP4 and unwrapped FLAC files have pinned lengths and SHA-256 digests.
+Session-rate 48 kHz variants resample locally from those checked sources.
 
 Real-track HLS playlists and segments come from the Zvuk CDN. Only keyserver
-requests use the production credentials, including `KITHARA_DRM_PROD_KEY`;
-plain ladders are derived from the cached encrypted snapshot. Missing
-credentials leave optional remote assets unavailable, and a consumer that
-requires one fails rather than substituting another source. Warm builds reuse
-the verified entries without network access or credentials.
+requests use production credentials (`KITHARA_DRM_PROD_KEY`). Plain ladders
+derive from the cached encrypted snapshot. Missing credentials leave optional
+remote assets unavailable; consumers fail instead of substituting sources. Warm
+builds reuse cached entries without network access or credentials.
 
-Synthetic signals, packaged test streams, and the five-variant tones ladder
-are generated locally. A cold validation run selects a new empty absolute
-`KITHARA_FIXTURE_CACHE` instead of deleting a shared cache. Live network tests
-remain explicitly gated and require their declared CDN route and credentials.
+Synthetic signals, packaged streams, and the five-variant tones ladder build
+locally. For cold validation, pick a new empty absolute `KITHARA_FIXTURE_CACHE`.
+Do not delete a shared cache. Live network tests stay gated behind their CDN
+route and credentials.
 
 ## Nextest profiles
 
-- `default` — 120 s slow timeout; a hung test is killed, not retried.
-- `fast` — quick local iteration.
-- `ci` — CI settings and JUnit output.
-- `stress` — repeated runs (`--stress-count N` or `--stress-duration`).
+- `default`: 120 s slow timeout; hung tests stop without retry.
+- `fast`: quick local iteration.
+- `ci`: CI settings and JUnit output.
+- `stress`: repeated runs (`--stress-count N` or `--stress-duration`).

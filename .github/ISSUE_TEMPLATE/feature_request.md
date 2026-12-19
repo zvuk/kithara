@@ -8,16 +8,16 @@ assignees: ''
 
 ## Problem
 
-What problem does this feature solve? Is it related to a frustration?
+What problem does this feature solve?
 
 ## Proposed Solution
 
-A clear description of what you'd like to happen.
+Clear description of the change you want.
 
 ## Alternatives Considered
 
-Any alternative solutions or features you've considered.
+Other solutions or features you considered.
 
-## Additional Context
+## Other Context
 
-Any other context, references, or screenshots.
+Other context, references, or screenshots.

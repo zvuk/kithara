@@ -86,8 +86,8 @@ pub(super) mod paths {
 /// The failures the account row shows.
 pub(super) mod faults {
     pub(crate) const SESSION: &str = "Zvuk refused the sign-in request";
-    pub(crate) const BROWSER: &str = "the browser did not open the sign-in page";
-    pub(crate) const STORE: &str = "the secret store failed";
+    pub(crate) const BROWSER: &str = "The browser did not open the sign-in page";
+    pub(crate) const STORE: &str = "The secret store failed";
     pub(crate) const REJECTED: &str = "Zvuk rejected the authentication token";
 }
 

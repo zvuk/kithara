@@ -6,7 +6,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version = "1.88"
-description = "Architecture call-graph extraction, trace correlation, and LOD visualization"
+description = "Architecture call-graph extraction, trace correlation, and LOD visualization."
 
 [dependencies]
 kithara-devtools-context = { workspace = true }

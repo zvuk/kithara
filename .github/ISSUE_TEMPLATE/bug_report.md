@@ -12,11 +12,11 @@ kithara version (git tag or commit SHA):
 
 ## Platform
 
-OS and architecture (e.g., macOS 14.0 aarch64, Ubuntu 24.04 x86_64):
+OS and architecture (for example, macOS 14.0 aarch64, Ubuntu 24.04 x86_64):
 
 ## Description
 
-A clear description of the bug.
+Clear description of the bug.
 
 ## Steps to Reproduce
 
@@ -26,8 +26,8 @@ A clear description of the bug.
 
 ## Expected Behavior
 
-What you expected to happen.
+What you expect to happen.
 
 ## Actual Behavior
 
-What actually happened. Include error messages or logs if available.
+What happened. Include error messages or logs if available.

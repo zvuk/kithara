@@ -6,7 +6,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version = "1.88"
-description = "Idiomatic Rust AST lint checks and autofix rules for devtools"
+description = "Idiomatic Rust AST lint checks and autofix rules for devtools."
 
 [dependencies]
 kithara-devtools-context = { workspace = true }

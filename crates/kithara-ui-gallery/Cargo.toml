@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Every page the UI toolkit draws, the demo host behind them, and the harnesses that photograph and compare two hosts."
+description = "UI toolkit gallery pages, demo host, and cross-host visual harnesses."
 publish = false
 autotests = false
 

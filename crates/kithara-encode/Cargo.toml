@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Portable and native audio encoding with continuous and finite outputs"
+description = "Portable and native audio encoding with continuous and finite outputs."
 
 [features]
 default = ["ffmpeg", "fdk-aac", "client-reqwest", "tls-rustls"]

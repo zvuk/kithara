@@ -21,9 +21,9 @@
         "zvuk.account.cancel": "CANCEL",
         "zvuk.account.disconnect": "DISCONNECT",
         "zvuk.account.fault.session": "Zvuk refused the sign-in request",
-        "zvuk.account.fault.browser": "the browser did not open the sign-in page",
+        "zvuk.account.fault.browser": "The browser did not open the sign-in page",
         "zvuk.account.fault.confirmation": "Zvuk did not confirm the sign-in",
-        "zvuk.account.fault.store": "the secret store failed",
+        "zvuk.account.fault.store": "The secret store failed",
         "zvuk.account.fault.rejected": "Zvuk rejected the authentication token",
     },
 )

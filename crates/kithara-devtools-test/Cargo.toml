@@ -6,7 +6,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version = "1.88"
-description = "Workspace test lane planning, nextest execution, census, and retried-evidence checking"
+description = "Workspace test lane planning, nextest runs, census, and retried-evidence checks."
 
 [dependencies]
 kithara-devtools-context = { workspace = true }

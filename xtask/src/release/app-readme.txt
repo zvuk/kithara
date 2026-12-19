@@ -1,25 +1,25 @@
 Kithara for macOS
 
-Requires macOS 13 or later. This universal application contains Apple Silicon
-and Intel code. Move Kithara.app to Applications or another writable folder.
-The application includes its UI package, default skin, pictures and licenses.
-Zvuk catalogue and account connection are included. Connect your own account
-through the application's account settings; its token stays in macOS Keychain.
-Application DRM parameters use the existing intentional obfuscated embedding.
-User configuration is stored outside the signed application at
+Requires macOS 13 or later. This universal app runs on Apple Silicon and
+Intel. Move Kithara.app to Applications or another writable folder.
+
+The app includes its UI package, default skin, images, and licenses. Zvuk
+catalogue and account connection are included. Connect your account in the
+account settings. Your token stays in macOS Keychain. DRM parameters use the
+intentional obfuscated embedding. User config lives at
 ~/Library/Application Support/Kithara/kithara.yaml.
 
-The application is signed with the certificate selected by its builder.
-This archive has not been notarized. An Apple Development signature verifies
-who signed these bytes, but does not grant Developer ID distribution trust.
-Gatekeeper can block a downloaded copy. On macOS versions that offer it, use
-System Settings > Privacy & Security > Open Anyway after checking the sender
-and archive checksum. Managed Macs may prohibit that override.
+The builder signs the app with its chosen certificate. This archive is not
+notarized. An Apple Development signature confirms who signed the bytes, not
+Developer ID trust.
 
-For public distribution without that manual approval, the publisher needs a
-Developer ID Application certificate and Apple notarization. This build does
-not claim either. Do not disable Gatekeeper globally.
+Gatekeeper can block a downloaded copy. Check the sender and archive checksum
+first. On macOS versions that offer it, open System Settings > Privacy &
+Security > Open Anyway. Managed Macs can block that override.
 
-Modifying anything inside the application invalidates its signature. Supply
-an external configuration with --config or an external UI package with
---ui-package when experimenting with a different skin.
+Public distribution without manual approval needs a Developer ID Application
+certificate and Apple notarization. This build does not claim either. Do not
+disable Gatekeeper globally.
+
+Editing files inside the app breaks its signature. Pass --config for external
+config or --ui-package for another skin.
