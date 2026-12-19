@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Component, Path},
     time::{SystemTime, UNIX_EPOCH},
@@ -20,7 +20,7 @@ use super::{clock_inventory, lanes::RunPaths};
 pub(super) type LaneCases = (
     String,
     Vec<CaseTiming>,
-    BTreeSet<kithara_devtools_test::TestId>,
+    BTreeMap<kithara_devtools_test::TestId, clock_inventory::ClockDeclaration>,
 );
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -271,12 +271,12 @@ pub(super) fn read_matrix(paths: &RunPaths, run_id: &str) -> Result<(MatrixPlan,
                 1,
                 &StressRenderBudgets::default(),
             )?;
-            let instrumented = clock_inventory::declared(&read_bounded_utf8(
+            let declarations = clock_inventory::declared(&read_bounded_utf8(
                 &inventory_path,
                 kithara_devtools_context::consts::MAX_INVENTORY_BYTES,
                 "clock inventory",
             )?)?;
-            let inventory = (inventory, instrumented.clone());
+            let inventory = (inventory, declarations.clone());
             if let Some(previous) = &selected {
                 ensure!(
                     previous == &inventory,
@@ -305,7 +305,7 @@ pub(super) fn read_matrix(paths: &RunPaths, run_id: &str) -> Result<(MatrixPlan,
                     "matrix JUnit lies outside its recorded execution interval"
                 );
             }
-            runs.push((lane.name.clone(), report.cases, instrumented));
+            runs.push((lane.name.clone(), report.cases, declarations));
         }
     }
     Ok((plan, runs))
@@ -366,7 +366,7 @@ mod tests {
             fs::create_dir(&dir).expect("repetition");
             fs::copy(&config_path, dir.join("nextest.toml")).expect("invocation config");
             let inventory = json!({"kithara-clock-metadata-version": 1, "rust-suites": {"demo::tests": {
-                "binary-id": "demo::tests", "status": "listed", "testcases": {
+                "binary-id": "demo::tests", "binary-name": "demo", "status": "listed", "testcases": {
                     "one": {"ignored": false, "filter-match": {"status": "matches"}, "kithara-clock-instrumented": true}
                 }
             }}});

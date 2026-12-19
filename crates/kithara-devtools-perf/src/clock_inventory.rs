@@ -8,6 +8,12 @@ use kithara_devtools_test::{TestId, parse_inventory};
 use kithara_test_args::CLOCK_TEST_MARKER;
 use serde_json::Value;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ClockDeclaration {
+    pub(crate) identity: String,
+    pub(crate) instrumented: bool,
+}
+
 fn binary_identities(bytes: &[u8]) -> BTreeSet<String> {
     let marker = CLOCK_TEST_MARKER.as_bytes();
     let offsets: Vec<_> = bytes
@@ -23,6 +29,14 @@ fn binary_identities(bytes: &[u8]) -> BTreeSet<String> {
         .collect()
 }
 
+fn crate_namespace(suite: &Value) -> Result<String> {
+    let name = suite["binary-name"]
+        .as_str()
+        .context("clock inventory binary name")?;
+    ensure!(!name.is_empty(), "empty clock inventory binary name");
+    Ok(name.replace('-', "_"))
+}
+
 /// Bind every selected case to its compiled clock declaration before execution.
 pub(crate) fn annotate(json: &str) -> Result<String> {
     let selected = parse_inventory(json)?;
@@ -35,10 +49,7 @@ pub(crate) fn annotate(json: &str) -> Result<String> {
                 .context("clock inventory binary path")?;
             let bytes =
                 fs::read(path).with_context(|| format!("read clock metadata from {path}"))?;
-            let name = inventory["rust-suites"][suite]["binary-name"]
-                .as_str()
-                .context("clock inventory binary name")?;
-            let prefix = format!("{}::", name.replace('-', "_"));
+            let prefix = format!("{}::", crate_namespace(&inventory["rust-suites"][suite])?);
             entry.insert(
                 binary_identities(&bytes)
                     .into_iter()
@@ -56,22 +67,28 @@ pub(crate) fn annotate(json: &str) -> Result<String> {
 }
 
 /// Read declarations from the verified inventory, never from test output.
-pub(crate) fn declared(json: &str) -> Result<BTreeSet<TestId>> {
+pub(crate) fn declared(json: &str) -> Result<BTreeMap<TestId, ClockDeclaration>> {
     let selected = parse_inventory(json)?;
     let inventory: Value = serde_json::from_str(json).context("parse clock inventory")?;
     ensure!(
         inventory["kithara-clock-metadata-version"] == 1,
         "missing clock inventory metadata"
     );
-    let mut declared = BTreeSet::new();
+    let mut declared = BTreeMap::new();
     for (suite, name) in selected {
         let instrumented =
             inventory["rust-suites"][&suite]["testcases"][&name]["kithara-clock-instrumented"]
                 .as_bool()
                 .with_context(|| format!("missing clock declaration for {suite} {name}"))?;
-        if instrumented {
-            declared.insert((suite, name));
-        }
+        let namespace = crate_namespace(&inventory["rust-suites"][&suite])?;
+        let identity = format!("{namespace}::{name}");
+        declared.insert(
+            (suite, name),
+            ClockDeclaration {
+                identity,
+                instrumented,
+            },
+        );
     }
     Ok(declared)
 }
@@ -114,7 +131,7 @@ mod tests {
         }
         let inventory = serde_json::json!({"rust-suites": {"perf::tests": {
             "binary-id": "perf::tests", "binary-path": binary,
-            "binary-name": "kithara_devtools_perf",
+            "binary-name": "kithara-devtools-perf",
             "status": "listed", "testcases": cases
         }}});
         assert!(declared(&inventory.to_string()).is_err());
@@ -122,12 +139,16 @@ mod tests {
         let clocks = declared(&annotated).expect("clock inventory");
         assert_eq!(
             clocks,
-            BTreeSet::from([
-                ("perf::tests".to_owned(), sync.to_owned()),
-                ("perf::tests".to_owned(), asynchronous.to_owned()),
-                ("perf::tests".to_owned(), first.to_owned()),
-                ("perf::tests".to_owned(), second.to_owned()),
-            ])
+            [sync, asynchronous, first, second, plain]
+                .into_iter()
+                .map(|name| (
+                    ("perf::tests".to_owned(), name.to_owned()),
+                    ClockDeclaration {
+                        identity: format!("kithara_devtools_perf::{name}"),
+                        instrumented: name != plain
+                    },
+                ))
+                .collect()
         );
     }
 }
