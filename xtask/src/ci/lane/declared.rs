@@ -47,7 +47,7 @@ pub(crate) fn run(
     let required: Vec<&str> = lane
         .tools
         .iter()
-        .filter(|role| role.as_str() != Tool::Nextest.name())
+        .filter(|role| ![Tool::Nextest.name(), Tool::Samply.name()].contains(&role.as_str()))
         .map(|role| tools.program(role))
         .collect();
     if !required.is_empty() {
@@ -66,6 +66,11 @@ pub(crate) fn run(
     }
     let nextest_bin = if lane.tools.iter().any(|role| role == Tool::Nextest.name()) {
         nextest::prepare(process, pins, tools.program("cargo"))?
+    } else {
+        None
+    };
+    let samply_bin = if lane.tools.iter().any(|role| role == Tool::Samply.name()) {
+        super::tools::prepare(process, pins, tools.program("cargo"), Tool::Samply)?
     } else {
         None
     };
@@ -120,6 +125,9 @@ pub(crate) fn run(
         )?;
         if let Some(bin) = &nextest_bin {
             nextest::prepend(&mut command, bin)?;
+        }
+        if let Some(bin) = &samply_bin {
+            super::tools::prepend(&mut command, bin)?;
         }
         process.run_command(&mut command, &step.label)?;
         if step.rebuild_check {

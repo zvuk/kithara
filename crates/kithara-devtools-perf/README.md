@@ -28,6 +28,16 @@ just perf compare
 
 Runs perf targets and prints suite timings, slow-test rankings, or allocation baseline deltas.
 
+`just perf census wreq /absolute/output` collects three zero-retry workspace
+runs per clock and profiles each offender. Use backend `apple` on macOS.
+Pass `integration-regressions` as the third argument for that separate suite.
+The runner lanes `flash-census-linux` and `flash-census-apple` collect both
+selections. Request them by name; ordinary CI does not start them.
+The Apple runner also measures the Apple lane's native feature selection.
+Each run retains inventories, JUnit, clock receipts, source and host metadata,
+and sampler output. The reports describe measurements; they do not declare
+global performance acceptance or reconcile historical identities.
+
 Select the underlying allocator explicitly when collecting a candidate report:
 
 ```sh

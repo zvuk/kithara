@@ -6,14 +6,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use kithara_devtools_context::common::project::ProjectConfig;
+use kithara_devtools_test::{NextestAction, inventory_args};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    lanes::{Lane, RunPaths, sanitize},
-    list::nextest_list,
+    evidence,
+    lanes::{RunPaths, sanitize},
+    list::parse_list,
+    matrix::ensure_source,
     slow,
 };
 
@@ -305,31 +308,62 @@ fn wait_with_timeout(child: &mut Child, timeout: Duration) -> Result<(Option<i32
     }
 }
 
-pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig) -> Result<()> {
+pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig, root: &Path) -> Result<()> {
     let paths = RunPaths::new(&params.data_dir, &params.run_id);
     let slow = slow::load_report(&paths, &params.run_id)?;
-    let Some(lane) = Lane::by_name(&project.perf, &params.lane) else {
-        bail!("unknown lane `{}`", params.lane);
-    };
+    let (plan, _) = evidence::read_matrix(&paths, &params.run_id)?;
+    ensure_source(root, &plan.commit)?;
+    let lane = plan
+        .lanes
+        .iter()
+        .find(|lane| lane.name == params.lane)
+        .with_context(|| format!("lane {} has no measured inventory", params.lane))?;
     let target_dir = params.target_root.join(&params.lane);
-    let suites = nextest_list(project, lane.flash, &lane.backend, &target_dir)?;
+    let listed = lane
+        .runner
+        .command(NextestAction::List, &inventory_args(&lane.arguments)?)?
+        .current_dir(root)
+        .env("CARGO_TARGET_DIR", target_dir)
+        .output()
+        .context("list measured profile selection")?;
+    ensure!(
+        listed.status.success(),
+        "profile inventory failed: {}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let suites = parse_list(&String::from_utf8(listed.stdout).context("profile inventory UTF-8")?)?;
     let out_root = paths.profiles_dir(&params.lane);
     let mut isolated = Vec::new();
-    let selected = slow.tests.iter().take(params.limit.unwrap_or(usize::MAX));
+    let selected = slow
+        .tests
+        .iter()
+        .filter(|test| {
+            test.lanes
+                .get(&params.lane)
+                .is_some_and(|stat| stat.max_ms >= slow.threshold_ms)
+        })
+        .take(params.limit.unwrap_or(usize::MAX));
     let program = project.tools.program("samply");
     for test in selected {
-        let Some(suite) = suites.get(&test.suite) else {
-            println!(
-                "[perf profile] SKIP {} {} (suite not in list)",
-                test.suite, test.name
-            );
-            continue;
-        };
+        ensure_source(root, &plan.commit)?;
+        let suite = suites.get(&test.suite).with_context(|| {
+            format!(
+                "measured suite {} is missing from profile inventory",
+                test.suite
+            )
+        })?;
         let dir = out_root.join(sanitize(&test.suite));
         fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
         let out = dir.join(format!("{}.profile.json", sanitize(&test.name)));
+        ensure!(
+            !out.exists(),
+            "profile output already exists: {}",
+            out.display()
+        );
         let mut cmd = samply_command(program, &out, &suite.binary_path, &test.name);
-        cmd.current_dir(&suite.cwd);
+        cmd.current_dir(&suite.cwd)
+            .envs(&lane.runner.env)
+            .env("KITHARA_TEST_CLOCK_MEASUREMENT", "1");
         let clock = Instant::now();
         let mut child = match cmd.spawn() {
             Ok(child) => child,
@@ -365,6 +399,23 @@ pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig) -> Result<()>
     fs::create_dir_all(&out_root).with_context(|| format!("create {}", out_root.display()))?;
     let json = serde_json::to_vec_pretty(&isolated).context("serialize isolated runs")?;
     fs::write(out_root.join("isolated.json"), json).context("write isolated.json")?;
+    validate_profiles(&isolated)?;
+    ensure_source(root, &plan.commit)?;
+    Ok(())
+}
+
+fn validate_profiles(runs: &[IsolatedRun]) -> Result<()> {
+    for run in runs {
+        ensure!(
+            run.exit_code == Some(0) && !run.timed_out && run.profile_path.is_file(),
+            "incomplete profile for {} {}: exit={:?}, timed_out={}, path={}",
+            run.suite,
+            run.name,
+            run.exit_code,
+            run.timed_out,
+            run.profile_path.display()
+        );
+    }
     Ok(())
 }
 
@@ -373,6 +424,28 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    #[test]
+    fn unsuccessful_profile_cannot_complete_collection() {
+        let output = tempfile::NamedTempFile::new().expect("profile output");
+        let mut run = IsolatedRun {
+            exit_code: Some(0),
+            profile_path: output.path().to_owned(),
+            name: "offender".to_owned(),
+            suite: "suite".to_owned(),
+            timed_out: false,
+            secs: 1.5,
+        };
+        validate_profiles(std::slice::from_ref(&run)).expect("complete profile");
+        run.exit_code = Some(1);
+        assert!(validate_profiles(std::slice::from_ref(&run)).is_err());
+        run.exit_code = Some(0);
+        run.timed_out = true;
+        assert!(validate_profiles(std::slice::from_ref(&run)).is_err());
+        run.timed_out = false;
+        run.profile_path = output.path().with_extension("missing");
+        assert!(validate_profiles(&[run]).is_err());
+    }
 
     #[test]
     fn cached_slow_report_requires_raw_matrix_before_listing() {
@@ -393,7 +466,7 @@ mod tests {
             timeout_secs: 1,
         };
 
-        let error = run(&params, &ProjectConfig::default())
+        let error = run(&params, &ProjectConfig::default(), temp.path())
             .expect_err("cached statistics cannot authorize profile execution");
 
         assert!(format!("{error:#}").contains("matrix.json"));

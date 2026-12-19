@@ -38,6 +38,15 @@ enum PerfCommand {
 
 #[derive(Debug, Args)]
 struct MatrixCli {
+    /// Test lane whose complete selection is measured.
+    #[arg(long)]
+    suite_lane: Option<String>,
+    /// Nextest policy used for the measurement and its inventory.
+    #[arg(long)]
+    profile: Option<String>,
+    /// Enable the lane's blocking checks, as in the native CI gates.
+    #[arg(long)]
+    no_block: bool,
     /// Identifier for this measurement run; default: run-<unix-secs>.
     #[arg(long)]
     run_id: Option<String>,
@@ -133,6 +142,9 @@ pub fn run(args: &PerfArgs, ctx: &Ctx) -> Result<()> {
                 None => default_run_id()?,
             };
             let params = MatrixParams {
+                suite_lane: cli.suite_lane.clone(),
+                profile: cli.profile.clone(),
+                no_block: cli.no_block,
                 run_id,
                 data_dir: cli.data_dir.clone(),
                 target_root: cli.target_root.clone(),
@@ -159,7 +171,7 @@ pub fn run(args: &PerfArgs, ctx: &Ctx) -> Result<()> {
                 timeout_secs: cli.timeout_secs,
                 limit: cli.limit,
             };
-            profile::run(&params, &ctx.config)
+            profile::run(&params, &ctx.config, &ctx.root)
         }
         PerfCommand::Report(cli) => {
             let data_dir = ctx.root.join(&cli.data_dir);

@@ -35,6 +35,40 @@ deep:rtsan:
     - !reference [.linux-pool, rules]
     - !reference [.rules-nightly, rules]
 
+deep:flash-census-linux:
+  rules:
+    - !reference [.catalog-flash-census-linux, rules]
+  extends: .deep-linux-job
+  timeout: 180 minutes
+  script:
+    - just ci lane flash-census-linux --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/flash-census/
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
+
+deep:flash-census-apple:
+  rules:
+    - !reference [.catalog-flash-census-apple, rules]
+  extends: .deep-job
+  timeout: 180 minutes
+  script:
+    - just ci run flash-census-apple
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/flash-census/
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
+
 deep:perf:
   rules:
     - !reference [.catalog-deep-perf, rules]
