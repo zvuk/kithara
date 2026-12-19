@@ -569,6 +569,7 @@ mod owns {
     use kithara_test_utils::kithara;
 
     use super::{ControlSpec, InputOwner, pointer_owner};
+    use crate::module::{KnobStyle, VuVerticalStyle};
 
     /// A control this host still mounts as an empty box has an engine plan
     /// behind it. Handing its leaf a gesture as well would put two recognizers
@@ -576,7 +577,13 @@ mod owns {
     #[kithara::test]
     fn a_control_this_host_does_not_paint_is_left_to_the_engine() {
         assert_eq!(
-            pointer_owner(InputOwner::Leaf, &ControlSpec::VuVertical { ticks: false }),
+            pointer_owner(
+                InputOwner::Leaf,
+                &ControlSpec::VuVertical {
+                    ticks: false,
+                    style: VuVerticalStyle::default(),
+                },
+            ),
             InputOwner::Engine
         );
     }
@@ -584,7 +591,13 @@ mod owns {
     #[kithara::test]
     fn a_control_this_host_paints_keeps_the_leaf_the_document_gave_it() {
         assert_eq!(
-            pointer_owner(InputOwner::Leaf, &ControlSpec::Knob { label: None }),
+            pointer_owner(
+                InputOwner::Leaf,
+                &ControlSpec::Knob {
+                    label: None,
+                    style: KnobStyle::default(),
+                },
+            ),
             InputOwner::Leaf
         );
         assert_eq!(
@@ -598,7 +611,13 @@ mod owns {
     #[kithara::test]
     fn an_engine_owned_control_stays_engine_owned() {
         assert_eq!(
-            pointer_owner(InputOwner::Engine, &ControlSpec::Knob { label: None }),
+            pointer_owner(
+                InputOwner::Engine,
+                &ControlSpec::Knob {
+                    label: None,
+                    style: KnobStyle::default(),
+                },
+            ),
             InputOwner::Engine
         );
     }

@@ -26,6 +26,36 @@ pub(super) fn segment_color(
     }
 }
 
+/// Number of lit segments for `level`, keeping zone transitions aligned across
+/// meter lengths.
+pub(super) fn lit_segments(level: f32, count: f32, thresholds: (f32, f32)) -> f32 {
+    let (danger, warning) = thresholds;
+    let level = level.clamp(0.0, 1.0);
+    if level <= 0.0 || count <= 0.0 {
+        return 0.0;
+    }
+    let ok_end = (warning * count).floor().min(count);
+    let warn_end = (danger * count).floor().clamp(ok_end, count);
+    let raw = (level * count).round();
+    if level > danger {
+        raw.clamp((warn_end + 1.0).min(count), count)
+    } else if level > warning {
+        raw.clamp((ok_end + 1.0).min(warn_end), warn_end)
+    } else {
+        raw.min(ok_end)
+    }
+}
+
+/// Number of whole segments of `size` separated by `gap` that fit in `length`.
+pub(super) fn segment_count(length: f32, size: f32, gap: f32) -> usize {
+    let step = size + gap;
+    if step <= 0.0 || length < size {
+        return 0;
+    }
+    let count = ((length + gap) / step).floor();
+    count.max(0.0).as_()
+}
+
 #[derive(Clone, PartialEq, kithara_derive::ControlPainter)]
 #[control_painter(
     data = StereoLevels,
@@ -67,28 +97,28 @@ impl VerticalVu {
     }
 
     fn paint_segments(&self, list: &mut DrawListBuilder, bounds: Rect, levels: StereoLevels) {
-        let step = self.metrics.segment_height + self.metrics.segment_gap;
-        let count = ((bounds.h + self.metrics.segment_gap) / step).floor();
-        if count <= 0.0 {
+        let count_usize = segment_count(
+            bounds.h,
+            self.metrics.segment_height,
+            self.metrics.segment_gap,
+        );
+        if count_usize == 0 {
             return;
         }
+        let count: f32 = count_usize.as_();
 
-        let count_usize: usize = count.as_();
+        let step = self.metrics.segment_height + self.metrics.segment_gap;
         let level = (levels.l.max(levels.r) * levels.volume).clamp(0.0, 1.0);
-        let lit = (level * count).round();
+        let thresholds = (
+            self.metrics.danger_threshold,
+            self.metrics.warning_threshold,
+        );
+        let lit = lit_segments(level, count, thresholds);
         let width = (bounds.w - self.metrics.segment_inset_x * 2.0).max(0.0);
         for index in 0..count_usize {
             let index: f32 = index.as_();
-            let ratio = index / count;
-            let color = segment_color(
-                &self.palette,
-                index >= lit,
-                ratio,
-                (
-                    self.metrics.danger_threshold,
-                    self.metrics.warning_threshold,
-                ),
-            );
+            let ratio = (index + 1.0) / count;
+            let color = segment_color(&self.palette, index >= lit, ratio, thresholds);
             list.fill_rect(
                 Rect {
                     h: self.metrics.segment_height,

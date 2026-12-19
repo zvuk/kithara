@@ -17,7 +17,8 @@ pub use self::{
     node::{AdaptiveStep, ControlNode, CrossfaderSide, Include, Magnet},
     style::{
         ButtonStyle, ChipStyle, Deck, DeckSummaryStyle, FaderStyle, GlyphStyle, IconName,
-        PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat, TableColumn, TableColumnStyle,
-        TableFrame, TextAlign, TextStyle, Tone, WaveStyle, WindowControlsStyle,
+        KnobStyle, PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat, TableColumn,
+        TableColumnStyle, TableFrame, TextAlign, TextStyle, Tone, VuStereoStyle, VuVerticalStyle,
+        WaveStyle, WindowControlsStyle,
     },
 };

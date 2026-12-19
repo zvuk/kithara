@@ -11,5 +11,5 @@ pub(crate) mod fader;
 pub(crate) mod knob;
 mod meter;
 mod range;
-mod vu_stereo;
+pub(crate) mod vu_stereo;
 pub(crate) mod vu_vertical;

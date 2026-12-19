@@ -221,7 +221,7 @@ fn engine_descriptor_kind(spec: &ControlSpec) -> Option<&'static str> {
         }
         ControlSpec::Crossfader { .. } => Some("crossfader"),
         ControlSpec::Knob { .. } => Some("knob"),
-        ControlSpec::VuStereo => Some("stereo-meter"),
+        ControlSpec::VuStereo { .. } => Some("stereo-meter"),
         ControlSpec::VuVertical { .. } => Some("vertical-vu"),
         ControlSpec::Wave {
             style: WaveStyle::Hero,
@@ -2328,7 +2328,7 @@ const fn publishes(spec: &ControlSpec) -> bool {
             | ControlSpec::Fader { .. }
             | ControlSpec::Knob { .. }
             | ControlSpec::Vis
-            | ControlSpec::VuStereo
+            | ControlSpec::VuStereo { .. }
             | ControlSpec::VuVertical { .. }
             | ControlSpec::Wave { .. }
             | ControlSpec::Range

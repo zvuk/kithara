@@ -1883,7 +1883,7 @@ mod tests {
                 ControlSpec::Knob { .. } => {
                     components.push("knob");
                 }
-                ControlSpec::VuStereo => {
+                ControlSpec::VuStereo { .. } => {
                     components.push("stereo-meter");
                 }
                 ControlSpec::VuVertical { .. } => {
@@ -2686,7 +2686,10 @@ mod tests {
         assert!(ui.includes_module(*instance, &Address::Root.child(1), "gallery-meters"));
         let mut components = Vec::new();
         claimed_components(meters, &mut components);
-        assert_eq!(components, ["stereo-meter", "vertical-vu", "vertical-vu"]);
+        assert_eq!(
+            components,
+            ["stereo-meter", "stereo-meter", "vertical-vu", "vertical-vu"]
+        );
 
         let full = render_compiled(&ui.root, ctx(&ui, &reads), builtin::skin());
         let full_tree = Tree::new(full.as_widget());
@@ -2697,7 +2700,7 @@ mod tests {
         );
 
         let renderer = headless_renderer();
-        let viewport = Size::new(160.0, 180.0);
+        let viewport = Size::new(400.0, 180.0);
         let child = hosted_child(&ui.root, meters, ctx(&ui, &reads), builtin::skin());
         let mut element = host(child, meters, ctx(&ui, &reads), builtin::skin());
         let (mut tree, node) = layout_tree(&mut element, &renderer, viewport);
@@ -2707,6 +2710,7 @@ mod tests {
             targets.iter().map(|target| target.path).collect::<Vec<_>>(),
             [
                 "atoms/meters/stereo",
+                "atoms/meters/recorder",
                 "atoms/meters/vertical-120",
                 "atoms/meters/vertical-64",
             ]
@@ -2716,7 +2720,7 @@ mod tests {
             .find(|target| target.path == "atoms/meters/stereo")
             .expect("the hosted stereo meter target must exist");
         let area = stereo.hit.area();
-        assert_eq!((area.w, area.h), (64.0, 22.0));
+        assert_eq!((area.w, area.h), (129.0, 9.0));
         let expected_path = stereo.path.to_owned();
         let cursor = Cursor::Available(Point::new(area.x + area.w * 0.25, area.y + area.h / 2.0));
         let mut clipboard = clipboard::Null;

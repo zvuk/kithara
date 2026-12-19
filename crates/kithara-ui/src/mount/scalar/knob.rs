@@ -1,7 +1,19 @@
+use crate::{module::KnobStyle, mount::Control, size::SizeSpec, skin::SkinDoc};
+
 /// A rotary control dragged along the vertical axis.
-#[derive(kithara_derive::Control)]
-#[control(size = skin.knob.size)]
-pub(crate) struct Knob;
+pub(crate) struct Knob {
+    pub(crate) style: KnobStyle,
+}
+
+impl Control for Knob {
+    fn size(&self, skin: &SkinDoc) -> SizeSpec {
+        match self.style {
+            KnobStyle::Default => skin.knob.size,
+            KnobStyle::Medium => skin.knob.medium_size,
+            KnobStyle::Large => skin.knob.large_size,
+        }
+    }
+}
 
 #[cfg(any(feature = "iced", feature = "masonry"))]
 pub(crate) mod host {
