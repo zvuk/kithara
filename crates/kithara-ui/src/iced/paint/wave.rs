@@ -101,9 +101,8 @@ mod tests {
         );
     }
 
-    /// The deck window and the overview place a region on the same audio: each
-    /// pixel span maps back to the fractions it was drawn from, outward by at
-    /// most the pixel each side was rounded by.
+    /// The deck window and overview align regions on the same audio. Each pixel
+    /// span maps back to its fraction range, expanded by rounding error.
     #[kithara::test]
     fn the_deck_and_the_overview_mark_the_same_track_positions() {
         const WIDTH: f32 = 400.0;
@@ -125,8 +124,8 @@ mod tests {
         assert_within(overview.map(|x| x / WIDTH), hole, 1.0 / WIDTH);
     }
 
-    /// The panel steps aside for a pointer on it, not for one anywhere on the
-    /// wave, so the box a host tests against has to be the panel's own.
+    /// The panel moves aside only for a pointer over itself, not over the whole
+    /// wave. Hosts must hit-test the panel's own box.
     #[kithara::test]
     fn the_panel_covers_the_top_of_the_wave_and_no_more() {
         let skin = builtin::skin();

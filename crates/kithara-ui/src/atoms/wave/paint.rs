@@ -632,9 +632,8 @@ mod tests {
             .any(|command| matches!(command, DrawCmd::Fill { paint: Paint::Solid(found), .. } if *found == color))
     }
 
-    /// A rule the painter drew in `color`: a mark down the wave is filled on
-    /// the columns it covers rather than stroked astride them, so it reads as a
-    /// rectangle taller than it is wide.
+    /// A rule drawn in `color`. Marks fill the columns they cover instead of
+    /// stroking astride them, producing a tall crisp rectangle.
     fn has_rule(commands: &[DrawCmd], color: Rgba) -> bool {
         commands.iter().any(|command| {
             matches!(

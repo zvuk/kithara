@@ -22,18 +22,17 @@ pub enum Repaint {
 
 /// Public drawing and intrinsic-measurement contract for hosted content.
 ///
-/// Intrinsic measurement is authoritative only on document axes declared
-/// `Shrink`. A `Fill` axis receives the resolved document rectangle in
-/// [`Self::paint`]. Content that preserves an authored aspect ratio must
-/// letterbox itself inside that rectangle; the host never stretches or applies
-/// an affine compensation behind the document's back.
+/// Intrinsic measurement applies only on axes declared `Shrink`. A
+/// `Fill` axis receives the resolved rectangle in [`Self::paint`].
+/// Aspect-preserving content must letterbox inside that rectangle. The
+/// host never stretches or compensates.
 pub trait CustomWidget: 'static {
     /// Consumer-owned action emitted by this component.
     type Action: std::fmt::Debug + Send + 'static;
 
-    /// Whether focusing this component should start a platform input-method
-    /// session. Only the retained host opens one; iced owns that session in the
-    /// immediate host, so the question is asked there.
+    /// Whether focusing this component must start a platform input-method
+    /// session. Only the retained host asks; iced owns that session in the
+    /// immediate host.
     fn accepts_text_input(&self) -> bool {
         false
     }
@@ -71,9 +70,8 @@ pub trait CustomWidget: 'static {
 
     /// Appends drawing commands for the resolved local rectangle.
     ///
-    /// The dressing comes in with the drawing rather than at the widget's own
-    /// making, so an extension holds no copy of it and cannot go on drawing
-    /// itself in a skin the host has stopped wearing.
+    /// The dressing arrives at draw time, not construction. Extensions
+    /// keep no stale copy after the host switches skins.
     fn paint(
         &mut self,
         list: &mut DrawListBuilder,
@@ -82,7 +80,7 @@ pub trait CustomWidget: 'static {
         skin: &CustomSkin,
     );
 
-    /// Declares whether the host should schedule animation frames.
+    /// Declares whether the host must schedule animation frames.
     fn repaint(&self) -> Repaint {
         Repaint::None
     }

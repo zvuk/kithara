@@ -29,21 +29,17 @@ pub trait Host {
 
     /// Whether a block the document hides is mounted anyway.
     ///
-    /// The reason is the one a shut popover is mounted for: a host that
-    /// rebuilds its tree every frame leaves a hidden block out and pays
-    /// nothing, while one that mounts a tree and keeps it has to mount the
-    /// block while it is hidden, because a block missing from the tree could
-    /// never come back without rebuilding everything around it. A flow tells
-    /// such a host which of its children are blocks, and it hides them the way
-    /// it hides a child the room did not reach.
+    /// Rebuilding hosts skip hidden blocks at zero cost. Retained hosts
+    /// must mount them while hidden, because missing blocks cannot return
+    /// without a rebuild. Flows mark block children so retained hosts hide
+    /// them like out-of-room children.
     const MOUNTS_HIDDEN: bool = false;
 
     /// Mounts one compiled control leaf.
     ///
-    /// `transform` is every enclosing object's pose folded into one offset,
-    /// expressed in the box this control paints into. A host applies it to the
-    /// neutral draw list rather than asking its toolkit to turn the widget:
-    /// only one of the two toolkits can, and the two would disagree.
+    /// `transform` folds every enclosing object pose into this control's
+    /// box. Hosts apply it to the neutral draw list, not the toolkit
+    /// widget. Only one toolkit rotates widgets, so doing both would differ.
     fn control(
         &mut self,
         path: InternId,
@@ -56,8 +52,8 @@ pub trait Host {
 
     /// Mounts a row or column around its already-produced visible children.
     ///
-    /// A group that names a `measure` shows only the children whose band holds
-    /// the room it turned out to have; the rest are mounted and stand aside.
+    /// A group with `measure` shows only children whose band fits the
+    /// measured room. Other children stay mounted and hidden.
     fn group(&mut self, group: Group<'_>, children: Vec<GroupMount<Self::Output>>) -> Self::Output;
 
     /// Mounts the retained interaction owner around one produced subtree.
@@ -69,10 +65,9 @@ pub trait Host {
     /// the host draws, measures, and drives only the one that stands.
     fn measured(&mut self, plan: Measured, branches: Vec<Self::Output>) -> Self::Output;
 
-    /// Mounts a modal, which takes no room in flow. While it stands open the
-    /// host covers the whole window with a scrim and centres the content
-    /// `content` expands above it; the content is handed over unexpanded for
-    /// the reason [`Self::popover`] gives.
+    /// Mounts a modal outside flow. While open, the host draws a
+    /// window-wide scrim and centers expanded `content` above it.
+    /// `content` stays unexpanded for the reason [`Self::popover`] gives.
     fn modal(
         &mut self,
         modal: Modal<'_>,
@@ -84,21 +79,18 @@ pub trait Host {
 
     /// Mounts one placement of a stage around the subtree it holds.
     ///
-    /// The host puts that subtree at the placement's point and, where the
-    /// placement has somewhere to write, lets the pointer carry it: what a
-    /// drag publishes is [`Snap::take`] of where it was left, so the magnet
-    /// answers the same in both hosts.
+    /// Places the subtree at the placement point. Writable placements can
+    /// be dragged. A drag publishes [`Snap::take`] of its final position so
+    /// magnets match in both hosts.
     fn placed(&mut self, placement: PlacedMount<'_>, child: Self::Output) -> Self::Output;
 
     /// Mounts an anchored popover around its produced anchor, and around the
     /// content it expands from `content` if it wants it.
     ///
-    /// The content is handed over unexpanded because the two kinds of host want
-    /// opposite things from a closed surface. One that rebuilds its tree every
-    /// frame gains nothing by producing content nobody sees, and pays for every
-    /// endpoint read below it. One that mounts a tree and keeps it has to mount
-    /// the content while it is shut, because a surface missing from the tree
-    /// could never be opened without rebuilding everything around it.
+    /// `content` stays unexpanded because hosts handle closed surfaces
+    /// differently. Rebuilding hosts skip hidden work and endpoint reads.
+    /// Retained hosts must mount closed content so it can open without a
+    /// rebuild.
     fn popover(
         &mut self,
         popover: Popover<'_>,
@@ -118,17 +110,17 @@ pub trait Host {
 
     /// Mounts a bounded viewport over one taller subtree.
     ///
-    /// The document declares the window, not the travel: how far the content
-    /// may move, and what a wheel is worth, belong to the host that laid the
-    /// child out, because only it knows how tall the child turned out to be.
+    /// The document declares the viewport, not scroll travel. Scroll bounds
+    /// and wheel steps belong to the host, because only it knows the child
+    /// height.
     fn scroll(&mut self, id: InternId, child: Self::Output, size: Option<SizeSpec>)
     -> Self::Output;
 
     /// Mounts a vertical slot around its already-produced children.
     ///
-    /// A slot is a flow like any other, so it is handed every child this host
-    /// mounts and stands the ones the document does not hide - the block a
-    /// host keeps in its tree is the host's to hide, not the facade's to drop.
+    /// A slot works like any flow and receives every mounted child. It
+    /// shows visible children. Retained hosts hide blocks themselves
+    /// instead of the facade dropping them.
     fn slot(
         &mut self,
         children: Vec<GroupMount<Self::Output>>,
@@ -137,9 +129,8 @@ pub trait Host {
 
     /// Mounts a weighted layout split.
     ///
-    /// A split that names a `measure` shows only the cells whose band holds the
-    /// room it turned out to have, which is a question only the layout pass can
-    /// answer: every cell is mounted either way.
+    /// A split with `measure` shows only cells whose band fits the room.
+    /// Only layout knows that size, so every cell mounts either way.
     fn split(
         &mut self,
         axis: Axis,
@@ -149,9 +140,8 @@ pub trait Host {
 
     /// Mounts children that all share one box, in document order.
     ///
-    /// The host decides nothing about where they land: that is the business of
-    /// whatever object wraps each of them, and a stage with no objects in it
-    /// simply draws its children on top of one another. Hidden blocks are skipped.
+    /// Enclosing objects control child positions; the host does not. A
+    /// stage without objects stacks its children. Hidden blocks are skipped.
     fn stage(
         &mut self,
         children: Vec<StageMount<Self::Output>>,

@@ -49,12 +49,11 @@ struct ChildLayout {
 
 /// The storage one flow keeps between layout passes: which children stood the
 /// last time the room was measured, and which slots the solver was given. Both
-/// are refilled in place, because a flow is laid out again for every frame that
-/// resizes it and its widget is rebuilt from the document each time.
+/// refill in place on each resizing frame when widgets rebuild.
 #[derive(Default)]
 struct State {
     shown: Vec<bool>,
-    /// Which child each item the solver asks about actually is.
+    /// Which child each item the solver asks about is.
     slots: Vec<usize>,
 }
 
@@ -202,9 +201,8 @@ impl<'a> Flex<'a> {
     }
 }
 
-/// What a flow remembers between passes, and how it reads it back. A flow is
-/// built afresh from the document for every view, so the storage below lives
-/// in the state its tree keeps for it rather than in the flow itself.
+/// What a flow remembers between passes, and how it reads it back. Views rebuild
+/// flows from documents, so storage lives in tree state.
 impl<'a> Flex<'a> {
     /// Refills what this flow keeps between passes: which children the room
     /// reached, and which child each item the solver asks about is.
@@ -278,7 +276,7 @@ impl<'a> Flex<'a> {
     }
 }
 
-/// The padding a box of this room can actually spend.
+/// The padding a box of this room can spend.
 fn fitted_padding(padding: Padding, room: Size) -> Padding {
     let left = padding.left.min(room.width);
     let top = padding.top.min(room.height);
@@ -290,9 +288,8 @@ fn fitted_padding(padding: Padding, room: Size) -> Padding {
     }
 }
 
-/// What the last layout recorded, or nothing when the recording does not
-/// describe this many children: a flow that has not been laid out yet stands
-/// all of them, so a missing reading is every child rather than none.
+/// Returns the last layout record, or `None` if child counts differ. Unlaid
+/// flows show all children, so missing data means every child.
 fn stood(state: &widget::tree::State, count: usize) -> Option<&[bool]> {
     let shown = &state.downcast_ref::<State>().shown;
     (shown.len() == count).then_some(shown.as_slice())
@@ -543,7 +540,7 @@ struct IcedMeasure<'a, 'element> {
     child_layouts: &'a [ChildLayout],
     children: &'a mut [Element<'element, Published>],
     trees: &'a mut [Tree],
-    /// Which child each item the solver asks about actually is: the solver sees
+    /// Which child each item the solver asks about is: the solver sees
     /// only the cells that stand.
     slots: &'a [usize],
     nodes: Vec<layout::Node>,
@@ -579,9 +576,9 @@ impl Measure for IcedMeasure<'_, '_> {
 
 /// The branches of a node that draws whichever one fits its room.
 ///
-/// Every branch is mounted, because the choice belongs to the layout pass: only
-/// the branch that stands is measured, drawn, and driven, and the others keep an
-/// empty node so a branch holds the same place from one frame to the next.
+/// Every branch is mounted because layout picks the active one. Only that
+/// branch is measured, drawn, and driven. Others keep empty nodes to hold slot
+/// positions.
 pub(super) struct Measured<'a> {
     plan: Plan,
     size: Size<Length>,
@@ -979,8 +976,8 @@ mod tests {
         assert_eq!(reached, vec![(0.0, 0.0), (0.0, 30.0)], "350 is the wave");
     }
 
-    /// The room a threshold is read against is the box the flow was given, not
-    /// what is left of it once its own padding is spent. `render/masonry/flex.rs`
+    /// Thresholds compare against the flow's outer box, before subtracting
+    /// padding. `render/masonry/flex.rs`
     /// reads the same number, so a document means one thing on both hosts.
     #[kithara::test]
     fn a_threshold_is_read_against_the_declared_box() {

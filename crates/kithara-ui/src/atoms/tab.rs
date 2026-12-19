@@ -28,11 +28,10 @@ impl TabLarge {
 
     /// The box a tab asks for, said once for both hosts.
     ///
-    /// A tab is as wide as its own word: a strip of tabs is a row of headings,
-    /// not a set of equal columns, so one that filled its share would move its
-    /// neighbours whenever a word changed. The retained host settles a row while
-    /// it is still walking the document, before it holds a painter, so it reads
-    /// this rather than restating it.
+    /// A tab is as wide as its word. Tab strips are heading rows, not equal
+    /// columns, so filling equal shares would shift neighbors on word changes.
+    /// The retained host lays out rows before holding a painter, so it reads
+    /// this helper directly.
     pub(crate) const fn declared_length(height: f32) -> Size<Length> {
         Size::new(Length::Shrink, Length::Fixed(height))
     }

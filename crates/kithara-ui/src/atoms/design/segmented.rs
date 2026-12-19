@@ -103,8 +103,8 @@ impl Segmented {
         }
     }
 
-    /// One cell's word, centred and clipped to the room the cell leaves it: a
-    /// word longer than its cell is cut off rather than spilling into the next.
+    /// One cell's word, centred and clipped to the cell. Long words cut off
+    /// instead of spilling into the next cell.
     fn paint_word(
         &self,
         list: &mut DrawListBuilder,

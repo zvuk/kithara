@@ -8,8 +8,8 @@ use crate::{
 /// The closed face of a scope picker: a framed box holding the picked word,
 /// with a chevron on its closing edge.
 ///
-/// The open menu is a layer each host raises for itself; the face is part of
-/// the bar it sits in, so it is drawn wherever that bar is drawn.
+/// The open menu is a layer raised by each host. The face belongs to its bar
+/// and draws wherever that bar draws.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Picker {
     frame: FrameSkin,
@@ -114,8 +114,8 @@ impl Picker {
         );
     }
 
-    /// How wide the face has to be to hold any of these words: the longest of
-    /// them, the padding on both edges, and the chevron with its own gap.
+    /// Width needed to fit any word: longest word, padding on both edges,
+    /// chevron, and gap.
     pub(crate) fn width<'a>(
         &self,
         text: &mut TextContext,

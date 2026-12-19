@@ -25,9 +25,8 @@ pub(crate) struct PortalMap {
 
 /// The tempi a portal map draws, owned for as long as the control is mounted.
 ///
-/// The renderer-facing view borrows its targets from the frame that built it,
-/// while a retained host keeps its leaf across frames, so the map owns the
-/// snapshot rather than the slice behind it.
+/// The renderer view borrows targets from its build frame. Retained hosts keep
+/// the leaf across frames, so the map owns a snapshot instead of a slice.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct PortalMapData {
     pub(crate) targets: Vec<PortalTarget>,
@@ -63,8 +62,8 @@ impl PortalMap {
         }
     }
 
-    /// One arc between two tempi, rising by a share of the distance between
-    /// them so a near portal reads as a short hop and a far one as a long one.
+    /// One arc between two tempi, rising proportionally with their distance.
+    /// Near portals look like short hops; far ones look tall.
     fn arc(
         &self,
         list: &mut DrawListBuilder,
@@ -312,8 +311,8 @@ mod tests {
         assert_eq!(master_marker(&skin), skin.palette.danger);
     }
 
-    /// The arc is the map's whole claim: a target at another tempo is drawn as
-    /// a curve reaching it from the master, not as two unrelated marks.
+    /// The arc is the map's core claim. A target at another tempo connects to
+    /// the master by a curve, not two unrelated marks.
     #[kithara::test]
     fn a_target_is_drawn_as_a_curve_from_the_master_tempo() {
         let skin = builtin::skin();

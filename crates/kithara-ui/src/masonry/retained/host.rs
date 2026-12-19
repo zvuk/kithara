@@ -117,11 +117,10 @@ impl MasonryState {
 
     /// The window one scroll of the document looks through.
     ///
-    /// Where a window is scrolled to belongs to the host and not to the
-    /// document, and this host builds another tree whenever the application
-    /// turns to a different document. A window kept only by the tree would
-    /// start over at the top every time that happened, which throws the hand
-    /// back to the first row whenever it picks one of the last.
+    /// Where a window scrolls belongs to the host, not the document. This
+    /// host builds a new tree when the application turns to a new document.
+    /// Keeping scroll state only in the tree resets the list to the top on
+    /// every swap, throwing the hand back to the first row.
     fn window(&self, path: &str) -> Rc<RefCell<Window>> {
         Rc::clone(
             self.windows
@@ -138,9 +137,9 @@ impl MasonryState {
             pub(crate) fn widget_id(&self, path: &str) -> Option<WidgetId>;
             /// Every widget the document tagged with one path, in mount order.
             ///
-            /// The branches of an adaptive block repeat the paths of the controls
-            /// they share, and only the branch the room reaches is laid out, so one
-            /// path can name several widgets at once.
+            /// Adaptive block branches repeat the paths of shared controls. Only
+            /// the branch that fits the room is laid out, so one path can name
+            /// more than one widget.
             #[expr($.cloned().unwrap_or_default())]
             #[call(get)]
             pub(crate) fn widget_ids(&self, path: &str) -> Vec<WidgetId>;
@@ -210,11 +209,11 @@ impl<Action> MasonryHost<'_, Action>
 where
     Action: std::fmt::Debug + Send + 'static,
 {
-    /// The state one child of a flow is hidden by, read once for the tree it
-    /// is mounted into and kept for the root to read again.
+    /// The state that hides one child of a flow. The host reads it once
+    /// at mount and keeps it so the root can read it again.
     ///
-    /// The child is mounted whether the document hides it or not, so the flow
-    /// above it can show it again without anything being rebuilt.
+    /// The child mounts even when hidden, so the flow can show it again
+    /// without a rebuild.
     fn block(
         &self,
         binding: Option<Binding>,
@@ -229,11 +228,10 @@ where
 
     /// A leaf drawing content this toolkit does not own.
     ///
-    /// The dressing is taken here rather than at paint because the leaf
-    /// outlives the skin it was mounted from: this host rebuilds its tree when
-    /// the skin changes, which is the same moment every other leaf takes its
-    /// colours at. A widget installed at a path has no kind for the skin to
-    /// dress and is dressed in nothing.
+    /// The leaf takes its dressing here because it outlives the skin it
+    /// mounted from. This host rebuilds its tree when the skin changes,
+    /// matching when other leaves take their colours. A widget installed
+    /// at a path has no kind for the skin to dress, so it gets none.
     pub(crate) fn custom_leaf(
         &self,
         widget: Box<dyn CustomWidget<Action = HostAction>>,
@@ -255,8 +253,8 @@ where
         )
     }
 
-    /// One flow's children, split into the layout each asks for and the node
-    /// it is, with the state of every block among them collected on the way.
+    /// One flow's children, split into each child's layout and node.
+    /// Also collects the hiding state of each block among them.
     fn flow(
         &self,
         children: Vec<GroupMount<MasonryNode<Action>>>,
@@ -276,9 +274,9 @@ where
         (layouts, nodes)
     }
 
-    /// The content the application installed at `path`, mounted where the
-    /// document's control would have stood and kept findable by that path so
-    /// the application can say when the state it shows changed.
+    /// Content the application installed at `path`, mounted in place of
+    /// the document control. It stays findable by `path` so the
+    /// application can report state changes.
     fn installed(
         &self,
         widget: Box<dyn CustomWidget<Action = HostAction>>,
@@ -392,12 +390,10 @@ where
         )
     }
 
-    /// The text leaf `spec` describes, carrying `content` and the flag it is
-    /// dressed by, in `skin`: the one its path wears, so an override the skin
-    /// names for this text dresses it as it dresses any other control. The
-    /// content is resolved by the caller, which is the only thing that can
-    /// reach the reading; the flag travels so that this host can read it again
-    /// into the tree it keeps.
+    /// The text leaf `spec` describes, carrying `content` and its dressing
+    /// flag in `skin`. Overrides in `skin` for this text apply like any
+    /// other control. The caller resolves `content` from the reading. The
+    /// flag travels so this host can re-read it into its kept tree.
     pub(crate) fn text_leaf(
         &self,
         spec: &Text<'_>,
@@ -515,9 +511,9 @@ where
         Box::new(move || map(event()))
     }
 
-    /// Hangs a surface's layer, built from its content and the state it
-    /// stands by, on the node that mounts it, with the layers, registrations,
-    /// boxes, native leaves and window tracker the content carries.
+    /// Hangs a surface layer built from its content and state on the
+    /// mounting node. Also attaches its layers, registrations, boxes,
+    /// native leaves, and window tracker.
     fn hang_surface(
         &self,
         output: &mut MasonryNode<Action>,
@@ -579,9 +575,8 @@ where
 {
     type Output = MasonryNode<Action>;
 
-    /// A retained tree mounts a hidden block and hides it in the flow above
-    /// it, because a block left out of the tree could never come back without
-    /// the tree being rebuilt around it.
+    /// A retained tree mounts a hidden block and hides it in the flow
+    /// above. A block left out of the tree cannot return without a rebuild.
     const MOUNTS_HIDDEN: bool = true;
 
     fn control(

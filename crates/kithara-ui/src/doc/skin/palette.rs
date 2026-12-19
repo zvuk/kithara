@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{error::UiDocError, ids::SourceUri};
 
-/// The design tokens a skin names, written once and expanded wherever the set
-/// has to appear again: the palette a document declares, the role a control
-/// points at, and the resolved palette a renderer indexes.
+/// The design tokens a skin names, defined once and expanded as needed. Covers
+/// the declared palette, the role a control targets, and the resolved palette a
+/// renderer indexes.
 macro_rules! color_roles {
     ($expand:ident) => {
         $expand! {

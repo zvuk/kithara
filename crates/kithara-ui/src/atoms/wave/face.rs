@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// The waveform a deck shows: the track's shape, where the playhead is in it,
-/// and — on the hero wave — the panel naming what is loaded.
+/// and - on the hero wave - the panel naming what is loaded.
 pub(crate) struct Wave {
     render_palette: Arc<RenderPalette>,
     overlay_palette: OverlayPalette,
@@ -187,9 +187,8 @@ impl Drawn {
     /// What a reading shows when there is nothing to show.
     pub(crate) const EM_DASH: &str = "\u{2014}";
 
-    /// Reads what a deck's wave shows: the shape from its own endpoint, the
-    /// playhead and — on the hero wave — the words beside it from siblings in
-    /// the same scope.
+    /// Reads deck wave state: shape from its endpoint, playhead, and on hero
+    /// waves, adjacent words from scope siblings.
     pub(crate) fn read(
         style: WaveStyle,
         zoom: impl Into<Zoom>,
@@ -268,9 +267,8 @@ fn overlay_palette(skin: &Skin) -> OverlayPalette {
 
 /// How far the track is held, as a share of its length.
 ///
-/// The host owns the answer and a deck that answers nothing is not behind:
-/// the playhead is the floor, so a wave with no cache endpoint draws the
-/// played part alone.
+/// The host owns the answer, and a silent deck is not behind. Playhead is the
+/// floor, so waves without a cache endpoint draw only the played part.
 pub(crate) fn cached_extent(reads: &dyn Reads, scope: &str, progress: f32) -> f32 {
     let played = if progress.is_finite() {
         progress.clamp(0.0, 1.0)

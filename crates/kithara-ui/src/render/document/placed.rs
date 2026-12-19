@@ -2,10 +2,9 @@ use crate::{draw::Pt, expand::Binding, ids::InternId};
 
 /// One placement of a stage, as its host mounts it.
 ///
-/// The point is where the child's box goes inside the stage, not an offset on
-/// what it draws, so the region that answers the pointer travels with it. A
-/// placement with somewhere to write may be carried; one without stands where
-/// the document puts it.
+/// The point sets the child box inside the stage, not a paint offset.
+/// Hit-testing moves with it. Writable placements can be dragged;
+/// read-only ones stay fixed.
 #[non_exhaustive]
 pub struct PlacedMount<'a> {
     pub path: InternId,

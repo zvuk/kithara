@@ -21,15 +21,12 @@ use crate::{
 /// Where this frame puts every control the document shows.
 ///
 /// A host that rebuilds its output each frame learns this from the mount
-/// itself. One that keeps a tree between frames does not: it re-reads the
-/// endpoints into widgets it already has, and an object's pose is not any
-/// widget's endpoint — it is worked out by the document walk. So the walk is
-/// run again, through a host that mounts nothing, and the answers are pushed
-/// into the tree that is already standing.
+/// itself. Retained hosts re-read endpoints into existing widgets. The document
+/// walk computes object poses, so a non-mounting walk pushes them into the
+/// existing tree.
 ///
-/// This is the same walk and the same [`crate::render::document::facade`] arithmetic the mount
-/// used, not a second implementation of it, which is the whole reason it is a
-/// [`Host`] rather than a bespoke traversal.
+/// Reuses the mount walk and [`crate::render::document::facade`] arithmetic.
+/// Implementing [`Host`] avoids maintaining a second traversal.
 #[must_use]
 pub(crate) fn placements(node: &CompiledNode, ctx: Ctx<'_, '_>) -> BTreeMap<InternId, Transform> {
     let mut poses = Poses {
@@ -77,9 +74,8 @@ impl Host for &mut Poses {
     /// from where it stands, so there is no pose here to collect.
     fn placed(&mut self, _placement: PlacedMount<'_>, _child: Self::Output) {}
 
-    /// Poses only what the document shows. A host that mounts a shut surface
-    /// anyway keeps its content in the tree, but placing objects nobody can see
-    /// would be work on every refresh for a menu that is standing aside.
+    /// Poses only what the document shows. Hosts can keep closed surface
+    /// content mounted. Skipping hidden objects avoids wasted refresh work.
     fn popover(
         &mut self,
         popover: Popover<'_>,

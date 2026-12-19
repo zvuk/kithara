@@ -29,10 +29,9 @@ use crate::{
 
 /// One registered extension drawn straight into an iced canvas.
 ///
-/// The widget owns its own state, so nothing outside it can say whether its
-/// picture moved. It is built every frame and the tessellated geometry is
-/// dropped only when the list that came out differs, which is the same bargain
-/// the retained host takes for the same leaf.
+/// The widget owns its state, so callers cannot tell if its picture changed.
+/// Each frame rebuilds the list and drops geometry only on change. Retained
+/// hosts do the same.
 pub(crate) struct Custom<'a> {
     skin: &'a Skin,
     kind: &'a str,
@@ -47,9 +46,8 @@ impl<'a> Custom<'a> {
 
 /// A picture nothing outside the widget can key.
 ///
-/// The probe never holds, so the list is built each frame; `Marks` then
-/// compares the list itself, so a frame that drew the same thing still costs no
-/// tessellation.
+/// The probe never holds, so each frame rebuilds the list. `Marks` compares
+/// lists so unchanged drawings skip tessellation.
 struct Redrawn;
 
 impl Probe for Redrawn {
@@ -109,9 +107,8 @@ impl Custom<'_> {
         list.finish()
     }
 
-    /// The state for this leaf, rebuilt when the place it stands in changed
-    /// hands: every custom leaf shares one state tag, so the kind is the only
-    /// thing that says whether the widget behind it is still the right one.
+    /// State for this leaf, rebuilt when ownership of the slot changes. All
+    /// custom leaves share one state tag, so `kind` identifies the widget.
     fn state_for<'s>(&self, tree: &'s mut Tree) -> &'s mut CustomState {
         let state = tree.state.downcast_mut::<CustomState>();
         if state.kind != self.kind {

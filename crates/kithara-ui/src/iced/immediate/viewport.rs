@@ -26,11 +26,9 @@ use crate::{
 
 /// A window over a child taller than itself.
 ///
-/// This host had been borrowing the toolkit's own scrollable, which keeps its
-/// offset where nothing else can read it: an indicator beside it would have
-/// been a second copy of the same number. A viewport of this toolkit's own
-/// keeps the one window both hosts keep, so the wheel means the same distance
-/// on either and the bar comes out of the same three numbers.
+/// Iced's built-in scrollable hides its offset, which would force duplicate
+/// state for a scrollbar. This viewport shares the common window with Masonry,
+/// keeping wheel distance and scrollbar math identical.
 pub(crate) struct Viewport<'a> {
     skin: &'a Skin,
     child: Element<'a, Published>,
@@ -115,10 +113,9 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
     /// The window is the declared box; the child keeps whatever height it asked
     /// for and the window moves it under itself.
     ///
-    /// The scrolled axis is measured uncompressed, which is what makes a `Fill`
-    /// child report the content it has rather than claim the window: a
-    /// compressed limit would make the content exactly as tall as the window,
-    /// and there would be nothing to scroll to.
+    /// Measures the scrolled axis uncompressed so a `Fill` child reports its
+    /// content size. A compressed limit would match the window height, leaving
+    /// nothing to scroll.
     fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &Limits) -> Node {
         let size = limits.resolve(self.width, self.height, limits.max());
         let inner = Limits::with_compression(
@@ -210,8 +207,8 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         Tag::of::<Window>()
     }
 
-    /// A wheel over the window is the window's own while it still has somewhere
-    /// to go; at either end of the travel it is left for whatever encloses it.
+    /// The window consumes wheel events while it can scroll. At either travel
+    /// limit, events pass to the enclosing container.
     fn update(
         &mut self,
         tree: &mut Tree,

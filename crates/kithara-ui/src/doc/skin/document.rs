@@ -36,9 +36,9 @@ use crate::{
     source::{Limits, SourceResolver},
 };
 
-/// Every section a skin document declares, written once and expanded wherever
-/// the set has to appear again: the document itself, the patch a second skin
-/// writes over it, and the resolved skin a renderer reads.
+/// Every section a skin document declares, defined once and expanded as needed.
+/// Covers the full document, a patch skin overlay, and the resolved skin a
+/// renderer reads.
 macro_rules! skin_sections {
     ($expand:ident) => {
         $expand! {
@@ -101,7 +101,7 @@ macro_rules! define_skin_doc {
             #[skin(skip_frames, skip_roles)]
             pub palette: PaletteDoc,
             /// The pictures this skin carries, which is the whole set a
-            /// document may name.
+            /// document can name.
             #[skin(skip_frames, skip_roles)]
             pub pictures: PictureDoc,
             /// Named Lottie JSON sources owned by this skin.
@@ -110,7 +110,7 @@ macro_rules! define_skin_doc {
             pub artworks: BTreeMap<String, String>,
             /// Font files replacing a style family in this skin. Paths stand
             /// beside the declaring skin; one variable font or static faces
-            /// may supply the family's weights.
+            /// can supply the family's weights.
             #[serde(default)]
             #[skin(skip_frames, skip_roles)]
             pub fonts: BTreeMap<FontFamily, Vec<String>>,
@@ -256,10 +256,9 @@ pub fn parse_skin(text: &str, origin: &SourceUri) -> Result<SkinDoc, UiDocError>
 
 /// Parses a skin that restates only part of `base`.
 ///
-/// A skin document names every field it declares; a patch names only what it
-/// changes, and inherits the rest from the skin it is written over. That is
-/// what lets one palette or one control be re-skinned without copying the
-/// six hundred values around it.
+/// A skin document names every field it declares. A patch names only what it
+/// changes and inherits the rest from its base. This lets a palette or control
+/// change without copying six hundred values.
 ///
 /// # Errors
 /// Returns [`UiDocError`] when the envelope, body, or resulting palette is
@@ -322,10 +321,9 @@ struct SkinLineage {
 
 /// Loads a skin and every skin it is written over, newest last.
 ///
-/// A skin that names no base is a whole document. A skin that names one
-/// restates only what it changes, which is what lets a theme ship as a
-/// handful of colours instead of a copy of the six hundred values it leaves
-/// alone.
+/// A skin that names no base is a whole document. A skin that names a base
+/// restates only changes, so a theme ships a few colours instead of six hundred
+/// unchanged values.
 ///
 /// # Errors
 /// Returns [`UiDocError`] when a document in the chain is missing, invalid, or

@@ -106,7 +106,7 @@ mod tests {
         assert_ne!(idle, pressed);
     }
 
-    /// The mark sits in the middle of the box across as well as down, whatever
+    /// The mark sits in the middle of the box across and down, whatever
     /// the box it was given.
     #[kithara::test]
     fn the_mark_is_centred_in_the_box() {

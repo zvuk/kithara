@@ -32,9 +32,9 @@ use crate::{
 
 /// Whether the document hides one block right now.
 ///
-/// The flow that holds the block reads this at layout, and the root writes it
-/// when the document says otherwise: the block itself is mounted either way, so
-/// nothing below it is rebuilt when it comes and goes.
+/// The enclosing flow reads this flag at layout, and the root updates
+/// it from the document. The block stays mounted either way, avoiding
+/// rebuilds when visibility toggles.
 #[derive(Default)]
 pub(crate) struct BlockState {
     hidden: Cell<bool>,
@@ -208,10 +208,9 @@ pub(crate) struct BlockRegistration {
 /// One popover the tree mounted, and what a root needs to keep it in step with
 /// the document it came from.
 ///
-/// A retained tree mounts the surface whether the document holds it open or
-/// shut, because the shape it mounts is the shape it keeps. So the flag is kept
-/// beside it: the surface opening is not a value inside the content, it is
-/// whether the content stands in the picture at all.
+/// A retained tree mounts surfaces open or shut to keep its shape.
+/// The flag sits beside it because opening controls visibility of the
+/// whole surface, not an internal value.
 pub(crate) struct PopoverRegistration {
     /// What the document reads to know whether the surface stands open.
     pub(crate) flag: Binding,
@@ -220,11 +219,10 @@ pub(crate) struct PopoverRegistration {
     /// The engine-driven controls the open surface answers for: the anchor it
     /// opens from, and everything the surface itself holds.
     ///
-    /// An engine answers the pointer against its own box and cannot see what
-    /// stands above it, while the document lays out siblings the open surface
-    /// hangs across. So the surface names the controls it covers the room for.
-    /// The anchor is one of them because a surface is closed by the control
-    /// that opened it, and a surface wide enough covers that control too.
+    /// Engines hit-test their own box without seeing overlapping surfaces
+    /// laid over siblings. The surface lists the controls it covers. That
+    /// includes its anchor, because a wide surface can cover the control
+    /// that closes it.
     pub(crate) controls: Vec<WidgetId>,
     /// The node the surface opens from.
     pub(crate) anchor: WidgetId,
@@ -345,9 +343,8 @@ impl Watched {
     }
 }
 
-/// Edits the node `id` names with `show`, which answers whether the node
-/// changed and whether that change moved a box: a moved box asks for a layout,
-/// any other change for a repaint.
+/// Edits node `id` with `show`, returning change and box-move flags.
+/// A moved box requests a layout; any other change requests a repaint.
 fn show_node(
     root: &mut RenderRoot,
     id: WidgetId,
@@ -367,11 +364,9 @@ fn show_node(
 
 /// Where one node stands, as the root reads it out of the tree.
 ///
-/// A mounted surface that answers a hand - a control an engine drives, a
-/// window layer - needs the box its node stands in, and that box moves
-/// without the node being told: Masonry recomputes a whole subtree itself
-/// when a window above it scrolls and calls no widget back. So the node
-/// carries a cell instead of a box, and the root fills it.
+/// Engine controls and window layers need their node's box, which can
+/// move without notice. Masonry shifts scrolled subtrees with no widget
+/// callback. Each node carries a cell that the root fills.
 pub(crate) struct NodeBox {
     pub(crate) area: Rc<Cell<MasonryRect>>,
     pub(crate) node: WidgetId,
@@ -407,10 +402,9 @@ pub struct MasonryNode<Action> {
     registrations: Registrations,
     /// The block this node is, registered with the flow that takes it in.
     block: Option<(Binding, Rc<BlockState>)>,
-    /// The cell this node's own box is read into, made on first ask. Only a
-    /// node that answers a hand is worth a cell, and one node stands in one
-    /// box however many surfaces it carries, so the cell appears when the
-    /// first of them asks and is shared by the rest.
+    /// The cell holding this node's box, allocated on first ask. Only
+    /// interactive nodes need one. One node can back many surfaces, so they
+    /// share the cell once created.
     geometry: Option<Rc<Cell<MasonryRect>>>,
     boxes: Vec<NodeBox>,
     native: Vec<WidgetId>,
@@ -510,8 +504,8 @@ impl<Action> MasonryNode<Action> {
 
     /// The module shell's own bars, and whatever they hold.
     ///
-    /// Chrome is furniture that holds furniture: it names no document path, so
-    /// it is not announced as a document node, and neither is anything it holds.
+    /// Chrome holds shell furniture and names no document path. Neither
+    /// chrome nor its descendants are announced as document nodes.
     pub(crate) fn chrome(
         layout: NodeLayout,
         declared: solve::Size<solve::Length>,
@@ -528,9 +522,9 @@ impl<Action> MasonryNode<Action> {
 
     /// A node standing for one node of the document.
     ///
-    /// Announced as it is built, with whether the nodes it holds stand for
-    /// document nodes of their own: a wrapper that only places, presses or
-    /// scrolls its child speaks for the whole subtree it holds.
+    /// Announced at build time with whether its children are document
+    /// nodes. Wrappers that only place, press, or scroll a child speak for
+    /// their whole subtree.
     pub(crate) fn document(
         layout: NodeLayout,
         natural: impl Into<Natural>,
@@ -621,12 +615,11 @@ impl<Action> MasonryNode<Action> {
         self.registrations.watch(Watched::Lit { flag, id });
     }
 
-    /// Stands the mounted leaf in every enclosing object's pose. The pose is
-    /// the node's Masonry transform, so what the leaf draws and the region
-    /// that answers the pointer move as one, and a press lands in the leaf's
-    /// own space through the inverse of the very transform it was painted
-    /// with. A pose with no inverse is reported here: such a leaf still
-    /// paints, but the node refuses every pointer it is offered.
+    /// Places the mounted leaf in every enclosing object's pose. The pose
+    /// sets the Masonry transform, moving paint and hit-test regions
+    /// together. Presses invert that transform into leaf space.
+    /// Non-invertible poses are reported; they still paint but reject
+    /// pointers.
     pub(crate) fn place(&mut self, path: &str, transform: Transform) {
         if !transform.is_invertible() {
             tracing::warn!(%path, "`{path}` will not take the pointer: its pose has no inverse");
@@ -638,9 +631,8 @@ impl<Action> MasonryNode<Action> {
     /// Rounds the corners of this node's own box that the layout says are the
     /// window's own.
     ///
-    /// The shape belongs to the node that paints the box, so it is set on the
-    /// node after it is built rather than threaded through every constructor
-    /// that never rounds anything.
+    /// The shape belongs to the painting node. It is set after build
+    /// instead of threading through constructors that never round corners.
     pub(crate) fn rounded(mut self, round: FrameCorners, radius: f32) -> Self {
         self.widget.widget.set_round(round, radius);
         self
@@ -847,9 +839,9 @@ fn merge_window(
     }
 }
 
-/// Stacks every modal above the other surfaces and layers, under only the
-/// window's own layer, whatever its place in the document: the layer order is
-/// the paint order, and the surface order is the order input finds them in.
+/// Stacks every modal above other surfaces and under the window layer,
+/// regardless of document order. Layer order controls paint order;
+/// surface order controls input routing.
 pub(crate) fn stack_modals_on_top(
     layers: &mut [NewWidget<dyn Widget>],
     popovers: &mut [Within<PopoverRegistration>],

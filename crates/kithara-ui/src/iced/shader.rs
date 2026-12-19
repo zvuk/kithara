@@ -59,9 +59,8 @@ impl shader::Primitive for Primitive {
     type Pipeline = Pipeline;
 
     /// The immediate host draws the document shader in two passes: this one
-    /// pastes the offscreen image [`Self::prepare`] filled. The retained host
-    /// has no counterpart - it hands Vello the same image and Vello composites
-    /// it - so this cost belongs to the split, not to either host being slower.
+    /// pastes the offscreen image [`Self::prepare`] filled. Retained hosts hand
+    /// the image straight to Vello, so this cost belongs to the split.
     fn draw(&self, pipeline: &Self::Pipeline, render_pass: &mut wgpu::RenderPass<'_>) -> bool {
         let Some(slot) = pipeline.slots.get(self.0.image()) else {
             return true;

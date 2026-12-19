@@ -23,8 +23,8 @@ use crate::{
 /// The frame a module wears: the bar across its top, the strip under it, and
 /// the marks on both.
 ///
-/// Its own file so the chrome does not drag the rest of the host over the size
-/// gate, the way the leaf helpers already have their own block.
+/// Lives in its own file to keep the host under the size gate, like
+/// the leaf helpers.
 impl<Action> MasonryHost<'_, Action>
 where
     Action: std::fmt::Debug + Send + 'static,

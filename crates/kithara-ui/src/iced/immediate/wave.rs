@@ -378,11 +378,9 @@ impl MiniWaveCanvas<'_> {
 /// The whole-pixel box the painter draws into, in the coordinates of the canvas
 /// it is placed at.
 ///
-/// iced lays the geometry down at the box the solver arrived at, fractions and
-/// all, so a painter drawing from the canvas origin would put its bars half a
-/// pixel off the grid the retained host - which is handed the snapped box -
-/// draws them on. Carrying the snap across as an offset lands the same ink on
-/// the same pixels in both hosts.
+/// Iced uses fractional solver bounds, while retained hosts receive snapped
+/// boxes. Drawing from the canvas origin would shift bars half a pixel off-grid.
+/// Passing the snap delta as an offset aligns pixels on both hosts.
 const fn local_bounds(bounds: &Rectangle, placed: Rectangle) -> Rect {
     Rect {
         h: bounds.height,

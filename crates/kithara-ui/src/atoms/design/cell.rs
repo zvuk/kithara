@@ -97,8 +97,8 @@ mod tests {
         draw::{DrawCmd, Geom},
     };
 
-    /// The caption sits in a band below the box, so the box has to give up
-    /// exactly that band plus the gap — otherwise the two overlap.
+    /// The caption sits below the box. The box shrinks by that band plus the
+    /// gap to prevent overlap.
     #[kithara::test]
     fn the_box_gives_up_the_band_its_caption_needs() {
         let skin = builtin::skin();

@@ -22,9 +22,8 @@ pub(crate) enum Marked {
 /// and dropped again. Only the frame that misses pays for a key the cache can
 /// hold, which is what keeps a frame that changed nothing free of copying.
 ///
-/// Both sides of the comparison are probes, so an implementor can derive its
-/// equality rather than hand-write a field-by-field check that could quietly
-/// stop reading one.
+/// Both sides of the comparison are probes. Implementors can derive equality
+/// instead of writing a manual check that can miss a field.
 pub(crate) trait Probe {
     /// What the cache keeps when this probe misses.
     type Key: PartialEq;
@@ -55,10 +54,9 @@ where
 /// One drawn picture kept beside the key it was built from, and the geometry
 /// tessellated from that picture.
 ///
-/// The key is what the drawing was made from, compared whole. A hash would be
-/// cheaper to carry, but it would have to be taught every field the drawing
-/// reads, and a field it was never taught freezes the control on the screen;
-/// derived equality cannot forget one. The picture is compared as well, because
+/// The key is what the drawing was made from, compared whole. A hash is
+/// cheaper to carry, but it must list every field read. A missing field
+/// freezes the control, while derived equality cannot forget one. The picture is compared as well, because
 /// that answers the other question: a key that moved without changing the
 /// drawing must not cost a tessellation.
 pub(crate) struct Marks<Key>
@@ -104,14 +102,12 @@ where
             .map(|list| with(&self.geometry, &self.layers, list))
     }
 
-    /// Builds the picture only when the key it hangs on moved, drops the kept
-    /// geometry only when the picture that came out differs, and reports which
-    /// of the two it had to do. Those answers are the whole of this cache, so
-    /// they are returned rather than inferred from the pixels.
+    /// Rebuilds the picture only when the key changes, and drops geometry only
+    /// when the picture differs. Returns which steps ran, because callers need
+    /// those answers directly.
     ///
-    /// The frame asks with a [`Probe`] and hands over a key only once it has
-    /// missed: a frame that changed nothing must not copy what it drew from in
-    /// order to find out that it did not.
+    /// The frame checks with a [`Probe`] and supplies a key only on a miss.
+    /// Unchanged frames must not copy inputs just to check equality.
     pub(crate) fn mark<Asked>(&self, probe: Asked, build: impl FnOnce() -> DrawList) -> Marked
     where
         Asked: Probe<Key = Key>,
@@ -187,7 +183,7 @@ mod tests {
     }
 
     /// The whole point of the key: a control nothing touched must not be drawn
-    /// from again, however cheap the drawing would have been.
+    /// from again, but cheap the drawing would have been.
     #[kithara::test]
     fn a_key_that_held_builds_nothing() {
         let marks = Marks::default();
@@ -199,8 +195,8 @@ mod tests {
         );
     }
 
-    /// A key the frame never has to own: a probe that stands for the kept key
-    /// answers the question, and refuses to be turned into one.
+    /// A key the frame never owns. A probe standing for the kept key answers
+    /// equality checks and refuses conversion to an owned key.
     struct Costly(u8);
 
     impl Probe for Costly {
@@ -215,8 +211,8 @@ mod tests {
         }
     }
 
-    /// The saving the probe exists for: a hit reads the kept key where it lies
-    /// and copies nothing, however much the key would have cost to own.
+    /// A hit reads the kept key in place and copies nothing. This saves the
+    /// cost of owning the key on unchanged frames.
     #[kithara::test]
     fn a_key_that_held_is_never_paid_for() {
         let marks = Marks::default();
@@ -225,9 +221,9 @@ mod tests {
         assert_eq!(marks.mark(Costly(1), || filled(1.0)), Marked::Kept);
     }
 
-    /// The second stage answers what the key cannot: a key may move without the
-    /// picture moving with it, and tessellating again for the same picture is
-    /// the cost the list comparison exists to spare.
+    /// The second stage checks whether the picture changed. A key can change
+    /// without altering the picture, and comparing lists skips needless
+    /// tessellation.
     #[kithara::test]
     fn a_key_that_moved_onto_the_same_picture_keeps_it() {
         let marks = Marks::default();

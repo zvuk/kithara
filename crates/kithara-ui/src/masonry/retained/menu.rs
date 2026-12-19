@@ -16,15 +16,13 @@ use crate::{hosts::picker::PickerMenu, render::Skin, shaping::TextContext};
 
 /// The open scope menu, drawn above the tree that raised it.
 ///
-/// The menu is not part of any control's box: it hangs below the closed face
-/// and over whatever the document put underneath, so it is a layer rather than
-/// a child. Its state lives in the engine — a press on the face opens it, a
-/// press on an option closes it — and this layer only draws what is open, which
-/// is why it holds the engine rather than a picture.
+/// The menu sits outside any control box. It hangs over content below
+/// as a layer, not a child. Its state lives in the engine: pressing the
+/// face opens it and pressing an option closes it. This layer draws only
+/// open state, so it holds the engine instead of a picture.
 ///
-/// It takes no pointer events. The root answers an open menu before the tree
-/// sees the press, so a second recognizer here would be a second owner of the
-/// same gesture.
+/// It takes no pointer events. The root handles an open menu before the
+/// tree sees the press. A recognizer here would duplicate ownership.
 pub(crate) struct PickerLayer {
     menu: PickerMenu,
     engine: Rc<HostedEngine>,

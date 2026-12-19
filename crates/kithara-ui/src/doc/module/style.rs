@@ -134,9 +134,9 @@ pub enum WindowControlsStyle {
     CloseFramed,
 }
 
-/// The typographic roles a document may name, written once and expanded
-/// wherever the set has to appear again: the word a document writes, the entry
-/// a skin gives it, and the lookup that joins the two.
+/// The typographic roles a document can name, defined once and expanded as
+/// needed. Covers the document word, the skin entry, and the lookup joining
+/// both.
 macro_rules! text_roles {
     ($expand:ident) => {
         $expand! {

@@ -6,7 +6,7 @@ use crate::{
 
 /// Borrowed access to Kithara's canonical text shaper.
 ///
-/// This facade owns no cache and no font collection. Custom widgets therefore
+/// This facade owns no cache and no font collection. Custom widgets so
 /// receive the same metrics as built-in Kithara controls instead of creating a
 /// second text answer at the host boundary.
 pub struct TextMeasurer<'a> {

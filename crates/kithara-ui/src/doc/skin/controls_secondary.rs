@@ -18,7 +18,7 @@ pub struct MenuSkin {
     pub small_icon_size: f32,
 }
 
-/// What a skin may restate of [`MenuSkin`].
+/// What a skin can restate of [`MenuSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -54,7 +54,7 @@ pub struct SegmentedSkin {
     pub padding_x: f32,
 }
 
-/// What a skin may restate of [`SegmentedSkin`].
+/// What a skin can restate of [`SegmentedSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -95,7 +95,7 @@ pub struct SelectSkin {
     pub padding_y: f32,
 }
 
-/// What a skin may restate of [`SelectSkin`].
+/// What a skin can restate of [`SelectSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -135,7 +135,7 @@ pub struct StatusDotSkin {
     pub gap: f32,
 }
 
-/// What a skin may restate of [`StatusDotSkin`].
+/// What a skin can restate of [`StatusDotSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -171,7 +171,7 @@ pub struct SwatchSkin {
     pub label_hex_gap: f32,
 }
 
-/// What a skin may restate of [`SwatchSkin`].
+/// What a skin can restate of [`SwatchSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -210,7 +210,7 @@ pub struct CellSkin {
     pub label_height: f32,
 }
 
-/// What a skin may restate of [`CellSkin`].
+/// What a skin can restate of [`CellSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -274,7 +274,7 @@ pub struct FaderSkin {
     pub segment_count: usize,
 }
 
-/// What a skin may restate of [`FaderSkin`].
+/// What a skin can restate of [`FaderSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]

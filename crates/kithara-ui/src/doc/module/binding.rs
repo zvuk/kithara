@@ -28,9 +28,8 @@ pub enum BindingRef {
         #[serde(default)]
         with: BTreeMap<String, String>,
     },
-    /// State the view keeps for itself, which no application declares or is
-    /// told about. `set` is what a press does to it, and is read only on the
-    /// side that writes: which side a binding sits on is the slot it fills.
+    /// State the view keeps for itself, hidden from applications. `set` runs on
+    /// press and only applies on the write side of a slot.
     View {
         id: StateId,
         #[serde(default)]

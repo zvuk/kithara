@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// Puts one child of a stage at a point in it, and lets the pointer carry it
-/// where the document says it may be carried.
+/// where the document says it can be carried.
 pub(crate) fn placed<'a>(
     path: String,
     at: Pt,
@@ -137,9 +137,8 @@ impl IcedWidget<Published, Theme, Renderer> for Placed<'_> {
         )
     }
 
-    /// A placement fills the stage it is in and puts its child inside that,
-    /// which is what lets the child stand anywhere in the scene rather than
-    /// only where a container would have put it.
+    /// A placement fills its stage and places its child inside it. This lets
+    /// the child stand anywhere instead of following container flow.
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Fill)
     }

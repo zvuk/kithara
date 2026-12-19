@@ -1,10 +1,8 @@
 //! The placed geometry of one source document layout, as the preview draws it.
 //!
-//! A source host places its document once its layout settles; the rectangles it
-//! answers for the split and module nodes it mounted are the geometry here, in
-//! the coordinates its own viewport stands in. The preview consumes this and
-//! nothing else, so the boundary it draws is the boundary the document layout
-//! really placed.
+//! A source host places its document once layout settles. It exports
+//! split and module rectangles in viewport coordinates. The preview
+//! reads only this data, so drawn bounds match the real layout.
 
 use crate::draw::Rect;
 
@@ -34,10 +32,9 @@ impl PlacedArea {
 /// The solved geometry of one source document layout: the viewport it was
 /// placed in, and the split and module rectangles that layout stands in.
 ///
-/// This is the shared layout answer as the source host placed it, so a preview
-/// drawn from it shows the boundary the document layout really placed -
-/// constraints, minimums, and the branch the source viewport selected among
-/// them - rather than the shares the document declared.
+/// Holds the layout placed by the source host. Previews show real
+/// placed bounds, including constraints, minimums, and the active
+/// branch, instead of raw declared shares.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct LayoutGeometry {
@@ -53,9 +50,8 @@ impl LayoutGeometry {
         Self { viewport, areas }
     }
 
-    /// The placed rectangles projected into the unit square of the source
-    /// viewport: the source origin is taken out of them, and they are scaled
-    /// to the viewport they were placed in.
+    /// Projects placed rectangles into the source viewport's unit square.
+    /// Subtracts the source origin and scales by the viewport size.
     ///
     /// A viewport with no width or no height has no unit square to project
     /// into, so it projects nothing rather than dividing by zero.

@@ -44,12 +44,9 @@ pub(crate) fn snap(value: f32) -> f32 {
 
 /// A rule down `bounds`, drawn on the pixel columns it covers.
 ///
-/// A stroked line is centred on its own coordinate, so a rule one pixel wide
-/// lands half on each side of it. A backend that samples area then draws two
-/// dim columns while one that snaps hairlines draws a single crisp one, which
-/// is two hosts drawing the same mark differently - and neither is the mark the
-/// skin asked for. Filling the columns the rule covers puts the same pixels on
-/// both.
+/// A stroked line centers on its coordinate, splitting a 1 px rule across two
+/// columns. Area-sampling backends draw two dim columns while snapping backends
+/// draw one crisp line. Filling the covered columns matches pixels on both.
 pub(crate) fn rule(list: &mut DrawListBuilder, bounds: Rect, x: f32, width: f32, color: Rgba) {
     let left = snap(x - width / 2.0);
     list.fill_rect(
@@ -116,8 +113,8 @@ mod tests {
         }
     }
 
-    /// A frame with a corner radius of its own, so the roundness a skin asks
-    /// for is not confused with the roundness the box happens to have.
+    /// A frame with its own corner radius. This keeps the skin's roundness
+    /// distinct from the box's roundness.
     const fn rounded(border_width: f32, radius: f32) -> FrameSkin {
         FrameSkin {
             border_width,
@@ -169,8 +166,8 @@ mod tests {
         assert!(framed_commands(-2.0, 0.0, consts::INK).is_empty());
     }
 
-    /// A frame wider than the box it frames has nowhere to sit, so its inner
-    /// edges collapse onto the middle of the box rather than inverting.
+    /// If a frame is wider than its box, its inner edges collapse to the center
+    /// instead of inverting.
     #[kithara::test]
     fn a_border_wider_than_its_box_clamps_the_inner_edges() {
         let commands = framed_commands(64.0, 0.0, consts::INK);

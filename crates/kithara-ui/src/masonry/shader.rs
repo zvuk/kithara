@@ -32,7 +32,7 @@ impl ShaderDeclaration {
     }
 }
 
-/// Executes retained document shaders into reusable textures before Vello.
+/// Runs retained document shaders into reusable textures before Vello.
 #[non_exhaustive]
 pub struct ShaderPass {
     programs: BTreeMap<Arc<str>, wgpu::RenderPipeline>,
@@ -44,7 +44,7 @@ pub struct ShaderPass {
 
 impl ShaderPass {
     /// Creates an empty pass. Programs and images are allocated lazily from the
-    /// declarations actually present in a frame.
+    /// declarations present in a frame.
     #[must_use]
     pub fn new(device: &wgpu::Device) -> Self {
         Self {

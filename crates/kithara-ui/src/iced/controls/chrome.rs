@@ -31,8 +31,8 @@ use crate::{
     shaping::{TextContext, TextResources},
 };
 
-/// The footer carries the one word a module resolves for itself, so it owns it
-/// where the rest of the chrome borrows what the document already interned.
+/// The footer owns the word resolved by its module. Other chrome borrows
+/// strings already interned by the document.
 #[derive(Clone)]
 pub(crate) enum ChromeLeaf<'a> {
     Chip(&'a str),

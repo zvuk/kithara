@@ -29,8 +29,8 @@ use crate::{
     render::Skin,
 };
 
-/// The layer a modal stands in: a scrim over the whole window and the framed
-/// content centred on it, taking every press the content does not.
+/// The modal layer: a window-wide scrim with framed content centered
+/// on it. It captures every press outside the content.
 pub(crate) struct ModalLayer {
     chrome: ModalChrome,
     state: Rc<PopoverState>,

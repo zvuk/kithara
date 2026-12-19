@@ -34,15 +34,14 @@ use crate::{
 
 /// One control an engine drives: what it is and where it sits.
 ///
-/// The box is a carrier, not a truth of its own: the tree owns where a node
-/// stands, and the root fills this cell out of the tree after every event.
+/// The box is a carrier, not a source of truth. The tree owns node
+/// positions, and the root fills this cell after every event.
 pub(crate) struct EngineTarget {
     pub(crate) plan: HostedControlPlan<MasonryHostedState>,
     pub(crate) area: Rc<Cell<MasonryRect>>,
-    /// The widget that draws this control. It is the engine's own node only
-    /// when the control hosts its engine itself; a module handed to an engine
-    /// hosts one engine above every control in it, and Masonry paints the
-    /// widget that asked for paint rather than its children.
+    /// The widget that draws this control. It matches the engine node only
+    /// for self-hosted controls. A module owns one engine above all its
+    /// controls, and Masonry paints only the widget that requested paint.
     pub(crate) node: WidgetId,
 }
 
@@ -56,7 +55,7 @@ impl EngineTarget {
     }
 }
 
-/// The menu an engine currently shows, ready to be drawn.
+/// The menu an engine shows now, ready to draw.
 pub(crate) struct OpenPicker {
     pub(crate) highlighted: Option<usize>,
     pub(crate) anchor: Rect,
@@ -75,10 +74,9 @@ pub(crate) struct Routed {
 
 /// The face one control an engine drives shows right now.
 ///
-/// A face is read from the engine rather than kept, so it is the one thing that
-/// says whether an event changed what a control looks like. A control whose
-/// face the engine cannot answer for shows the value it was mounted with and
-/// is repainted when that value is re-read, not here.
+/// The host reads faces from the engine instead of caching them. That
+/// tells whether an event changed a control's look. Controls without an
+/// engine face show their mount value and repaint on re-read.
 #[derive(PartialEq)]
 enum Face {
     Table(Option<Drawn>),
@@ -91,10 +89,9 @@ enum Face {
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct HostedEngine {
-    /// The layer that draws this engine's open menu, and whether that menu has
-    /// changed since the layer last drew it. The layer sits outside the tree
-    /// this engine belongs to, so nothing below marks it: the root reads this
-    /// after every event and repaints the layer itself.
+    /// The layer that draws this engine's open menu and its dirty flag.
+    /// The layer sits outside this engine's tree, so nothing below marks
+    /// it. The root checks this flag after each event and repaints it.
     menu: Cell<Option<WidgetId>>,
     menu_changed: Cell<bool>,
     engine: Rc<RefCell<Engine>>,
@@ -173,12 +170,11 @@ impl HostedEngine {
 
     /// Whether this engine holds the pointer, so the event is its alone.
     ///
-    /// A gesture that took the pointer keeps it until it lets go, and the
-    /// event that lets go is still the gesture's: a double click ends a drag
-    /// and is answered by the control that was being dragged, not by whatever
-    /// the release happens to be over. An item being carried out of a list is
-    /// the other kind of gesture — it never takes the pointer, so what the
-    /// hand is over hears the event as well.
+    /// A gesture that captured the pointer keeps it until release, and the
+    /// release stays with it. A double click ends a drag on the dragged
+    /// control, not the widget under the release. Carrying an item out of
+    /// a list never captures the pointer, so widgets underneath also hear
+    /// the event.
     pub(crate) fn captures_pointer(&self) -> bool {
         self.engine.borrow().captures_pointer()
     }
@@ -232,8 +228,8 @@ impl HostedEngine {
         engine.input_method(&targets).map(|request| request.caret)
     }
 
-    /// The one menu this engine currently shows, if any: where it hangs, what
-    /// it offers, and which option the pointer or the keyboard is on.
+    /// The one menu this engine shows now, if any: its anchor, options,
+    /// and active option.
     ///
     /// A control shows at most one menu and a host raises at most one at a
     /// time, so the first open one is the answer.
@@ -257,10 +253,9 @@ impl HostedEngine {
 
     /// Re-reads every plan this engine drives against the frame just read.
     ///
-    /// The tree stands between frames, so a plan resolved when the tree was
-    /// built would measure every later gesture against a moment that has since
-    /// passed. Nothing is reconciled here: the descriptors are rebuilt from
-    /// these plans on the next event anyway.
+    /// The tree persists between frames, so a build-time plan goes stale
+    /// for later gestures. Nothing reconciles here because descriptors
+    /// rebuild from these plans on the next event.
     pub(crate) fn reread(&self, ctx: Ctx<'_, '_>) {
         for target in self.standing() {
             target.plan.reread(ctx);
@@ -425,8 +420,8 @@ impl EngineProjection {
 
 /// Whether a menu one of these controls raises has changed.
 ///
-/// The menu is drawn by a layer of its own, outside the tree the control sits
-/// in, so it is repainted by the root rather than by the widget that raised it.
+/// A separate layer outside the control's tree draws the menu. The
+/// root repaints that layer, not the widget that raised it.
 fn menu_changed(before: &[Face], after: &[Face]) -> bool {
     before
         .iter()
@@ -476,11 +471,10 @@ pub(crate) fn at(event: &PointerEvent) -> Option<Pt> {
 /// One pointer event in the neutral vocabulary, and where the hand was when
 /// the window reported it.
 ///
-/// The phases a control answers are not the phases the window reports: a
-/// second press inside the platform's interval arrives as another press, and
-/// is a double click only once the release that follows it is in hand. So the
-/// count is carried across the two events here, where the whole document is
-/// routed from, rather than inside any one control.
+/// Control phases differ from window phases. A second press inside the
+/// platform interval arrives as a press and becomes a double click on
+/// release. Routing carries the count across both events here instead
+/// of inside one control.
 pub(crate) fn pointing(
     event: &PointerEvent,
     double_click: &mut bool,

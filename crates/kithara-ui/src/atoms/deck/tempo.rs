@@ -123,8 +123,8 @@ mod tests {
         list.finish()
     }
 
-    /// A tempo is one reading; a position is a caption and a reading, because
-    /// a bare clock in a tempo's place would read as a tempo.
+    /// A tempo is one reading. A position includes a caption so a bare clock
+    /// does not look like a tempo.
     #[kithara::test]
     fn a_position_is_captioned_and_a_tempo_is_not() {
         assert_eq!(drawn(Reading::Bpm(128.0)).commands().len(), 2);

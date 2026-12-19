@@ -18,7 +18,7 @@ pub struct CustomKinds {
 }
 
 impl CustomKinds {
-    /// The names this registry answers for, which is what a document may name.
+    /// The names this registry answers for, which a document can reference.
     #[must_use]
     pub fn names(&self) -> std::collections::BTreeSet<String> {
         self.kinds.keys().cloned().collect()

@@ -10,8 +10,8 @@ use crate::{
 
 /// One picture a skin carries: where the file is, and the grid it is cut on.
 ///
-/// The grid is named rather than guessed because a sheet and a single picture
-/// are the same file to everything below: one frame is a grid of one.
+/// The grid is explicit because sheets and single pictures use the same file
+/// format. A single picture is a grid of one frame.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -24,9 +24,8 @@ pub struct SheetDoc {
 
 /// Every picture a skin carries, by the name a document asks for it by.
 ///
-/// A document names a picture and never carries one, so this is where the
-/// names it may use come from: change the skin and the same document draws
-/// another set of pictures, which is the whole point of a skin carrying them.
+/// A document names pictures without embedding them, so this defines the names
+/// it can use. Changing the skin swaps the pictures for the same document.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[non_exhaustive]
 #[serde(transparent)]
@@ -45,11 +44,9 @@ pub struct PicturePatch {
 /// Rewrites every picture path to stand on its own, against the document that
 /// named it.
 ///
-/// A skin names its pictures the way it names the skin it is written over -
-/// beside itself. Once one skin is written over another the two came from two
-/// places, so a path is resolved while it is still next to the document that
-/// spelled it, and what is kept is a path from the root that any later reader
-/// can follow.
+/// A skin names pictures relative to itself, like its base skin. Stacked skins
+/// come from different directories, so paths resolve beside their declaring
+/// document. Stored paths are rooted for any later reader.
 pub(crate) fn rebase_sources<'a>(
     sources: impl IntoIterator<Item = &'a mut String>,
     origin: &SourceUri,
@@ -73,9 +70,8 @@ pub(crate) fn rebase_sources<'a>(
 impl PictureDoc {
     /// Takes every picture the patch names, keeping the rest.
     ///
-    /// A name the patch restates is the picture that name now means, which is
-    /// how one skin re-draws another's spinner without listing the pictures it
-    /// leaves alone.
+    /// A name restated by the patch replaces that picture. This lets one skin
+    /// redraw another skin's spinner without listing unchanged pictures.
     pub(crate) fn patch(&mut self, patch: PicturePatch) {
         self.sheets.extend(patch.sheets);
     }

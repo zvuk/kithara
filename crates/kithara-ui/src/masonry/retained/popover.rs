@@ -105,12 +105,10 @@ impl PopoverState {
     /// The box this surface hangs on while it stands, and nothing when it does
     /// not stand at all.
     ///
-    /// A surface stands when the document holds it open *and* the node it opens
-    /// from is itself in the picture. One document can mount the same menu on
-    /// two anchors and show whichever one the room reaches, and both read the
-    /// one flag: a surface hanging on the anchor that stands aside has no box
-    /// to hang on, and one that opened anyway would take the window origin and
-    /// cover the room the standing anchor is using.
+    /// A surface stands when open *and* its anchor is visible. One document
+    /// can mount a menu on two anchors sharing one flag, showing the one
+    /// that fits. A hidden anchor has no box; opening there would use the
+    /// window origin and cover the visible anchor.
     pub(crate) fn standing(&self) -> Option<MasonryRect> {
         self.open.get().then(|| self.anchor.get()).flatten()
     }

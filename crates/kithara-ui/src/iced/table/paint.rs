@@ -29,10 +29,9 @@ use crate::{
 };
 
 pub(super) struct TablePaint {
-    /// Shared with the marks cache, which keeps the face it last drew from.
-    /// The host builds a fresh face every frame, so the cache would otherwise
-    /// have to clone all the rows to remember one - a price paid on exactly
-    /// the frames that were already the expensive ones.
+    /// Shared with the marks cache holding the last drawn face. Hosts rebuild
+    /// faces every frame, so sharing avoids cloning every row on expensive
+    /// frames.
     pub(super) face: Rc<TableFace>,
     pub(super) path: String,
 }
@@ -161,10 +160,9 @@ pub(super) struct TableState {
 /// The state the table's marks were built from, kept whole so that the next
 /// frame can ask whether any of it moved.
 ///
-/// What the table drew and the face it drew from are a type parameter each, so
-/// that the probe a frame asks with borrows both and only a miss copies them:
-/// the rows are a vector, and a table nothing touched must not copy it to find
-/// out that nothing did.
+/// Drawn content and source face are type parameters so probes borrow both.
+/// Only misses copy them. Unchanged tables must not copy their row vector just
+/// to check equality.
 #[derive(PartialEq)]
 struct TableKey<Drawing, Face> {
     drawn: Drawing,

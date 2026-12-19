@@ -55,9 +55,8 @@ impl Fader {
         }
     }
 
-    /// The caption, kept inside the band the rail leaves it. A word wider than
-    /// the band is cut at it: line breaking alone never splits one word, so an
-    /// unclipped caption paints straight over the rail it names.
+    /// The caption, kept inside the band the rail leaves it. Long words clip at
+    /// that band because line breaking does not split single words over rails.
     fn caption(
         &self,
         list: &mut DrawListBuilder,
@@ -234,7 +233,7 @@ impl Fader {
     }
 }
 
-/// Where the rail a pointer grabs actually sits inside the control. Both the
+/// Where the rail a pointer grabs sits inside the control. Both the
 /// painter and the engine that drags it read this, so the picture and the grab
 /// area cannot drift apart.
 /// The rail this fader draws inside the box it was given. The free function
@@ -402,9 +401,8 @@ mod tests {
         );
     }
 
-    /// The rail is what a pointer drives, so its rectangle is pinned: the
-    /// caption or the icon is taken off the left, the padding off both sides,
-    /// and the band is centred.
+    /// The rail is pointer-driven, so its rectangle is fixed. Caption or icon
+    /// space comes off the left, padding off both sides, then it centers.
     #[kithara::test]
     fn the_rail_is_the_visible_rail_or_strip() {
         let skin = builtin::skin();
@@ -501,9 +499,8 @@ mod tests {
         );
     }
 
-    /// One word is never broken across lines, so a caption wider than the room
-    /// the skin reserves for it would paint straight over the rail it names.
-    /// The band it is cut at is what keeps the two apart.
+    /// Single words never break across lines. An oversized caption would paint
+    /// over the rail without clipping. The band cut keeps them apart.
     #[kithara::test]
     fn a_caption_wider_than_its_band_is_cut_at_it() {
         let rail = rail_bounds(

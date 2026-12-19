@@ -27,10 +27,9 @@ impl<'data, 'skin> Text<'data, 'skin> {
         }
     }
 
-    /// Returns the width and height in logical pixels this text takes in a box
-    /// at most `room` wide: its one line where that fits, and the lines it
-    /// wraps to where it does not, so the box it asks for holds every line
-    /// [`Self::paint`] then breaks it into.
+    /// Returns logical pixel dimensions for this text within width `room`. Uses
+    /// one line if it fits, or wrapped lines otherwise. Matches the line breaks
+    /// made by [`Self::paint`].
     pub(crate) fn measure(&self, text: &mut TextContext, room: f32) -> (f32, f32) {
         if self.content.is_empty() {
             return (0.0, 0.0);

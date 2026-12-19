@@ -47,9 +47,8 @@ pub(crate) enum Width {
     Portion(u16),
 }
 
-/// How the button looks in one of its two states. Both are resolved from the
-/// skin when the button is built, so the endpoint behind it flipping is a
-/// repaint rather than a reason to rebuild the control.
+/// How the button looks in one of its two states. Both resolve from the skin at
+/// build time, so endpoint flips repaint without rebuilding.
 #[derive(Clone, PartialEq)]
 struct Face {
     fill: Fill,

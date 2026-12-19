@@ -642,9 +642,8 @@ where
         .collect()
 }
 
-/// The cells of a split, in the order the host mounts them: every cell for a
-/// host that hides a block itself, and only the standing ones for a host that
-/// leaves a hidden cell out of the tree.
+/// Returns split cells in mount order. Hosts that hide blocks receive
+/// every cell; others receive only visible cells.
 fn split_cells<'a, H>(
     children: &'a [SplitCell],
     snapshot: &'a dyn Snapshot,
@@ -685,10 +684,9 @@ struct Track<'a> {
 impl Track<'_> {
     /// The pose to draw this object at, this frame.
     ///
-    /// A phase an endpoint answers moves the object between one frame and the
-    /// next; a motion works the same scalar out from the seconds its clock
-    /// hands over. An object with no track, or one nobody drives, sits at the
-    /// pose the document wrote down and stays there.
+    /// An endpoint phase animates the object across frames. A motion computes
+    /// the same scalar from clock seconds. Undriven objects stay at their
+    /// authored pose.
     fn resolve(self, ctx: Ctx<'_, '_>) -> Pose {
         let along = match (self.phase, self.motion) {
             (Some(phase), None) => scalar(ctx, phase),
@@ -712,8 +710,8 @@ fn scalar(ctx: Ctx<'_, '_>, binding: &Binding) -> Option<f32> {
 
 /// Composes an object's pose onto whatever its subtree draws.
 ///
-/// The object mounts nothing of its own: the child goes straight to the host,
-/// carrying an offset the host applies to the picture and to nothing else.
+/// The object mounts no node of its own. Its child passes straight to
+/// the host with a paint-only offset.
 fn mount_object<H>(
     track: Track<'_>,
     child: &ExpandedNode,
@@ -740,9 +738,8 @@ where
 
 /// Where every placement of one stage stands this frame.
 ///
-/// A magnet names placements, and what it needs of them is the point each is
-/// on now, so the stage answers that once for all its children rather than
-/// every carried placement asking the document again.
+/// Magnets need each placement's current point. The stage resolves all
+/// points once so carried placements do not re-query the document.
 struct Scene {
     at: Vec<(InternId, Pt)>,
 }

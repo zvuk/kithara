@@ -4,12 +4,9 @@ use crate::geom::{Pt, Transform};
 
 /// How an object is offset from the box its container placed it in.
 ///
-/// Composed as `translate(position)` then `rotate(rotation)` then
-/// `scale(scale)` then `translate(-anchor)`, read right to left the way a point
-/// travels through it, so a rotation turns about the object's own anchor rather
-/// than about the corner of its box. The anchor is measured from that corner,
-/// and a pose left at its defaults leaves the object exactly where the
-/// container put it.
+/// Composed as `translate(position)`, `rotate(rotation)`, `scale(scale)`, and
+/// `translate(-anchor)`, read right to left. Rotation pivots on the anchor
+/// measured from the box corner. Defaults leave the object unchanged.
 ///
 /// The offset reaches the picture and nothing else: not the layout the
 /// container computed, and not the region that answers the pointer.
@@ -58,9 +55,8 @@ impl Pose {
         }
     }
 
-    /// Whether this leaves its object where the container put it, so a caller
-    /// can skip the work entirely and — more importantly — so a document with
-    /// no objects in it draws exactly the list it drew before.
+    /// Whether this leaves the object at its container position. Lets callers
+    /// skip work and keeps object-free documents emitting the exact same list.
     #[must_use]
     pub fn is_still(&self) -> bool {
         *self == Self::default()
@@ -110,10 +106,9 @@ pub enum Repeat {
 
 /// The curve a motion travels its track along.
 ///
-/// The named curves are the CSS ones, and CSS defines every one of them as a
-/// cubic Bézier from `(0, 0)` to `(1, 1)`, so there is one solver here and the
-/// names are control points for it. `Cubic` is that same solver with the points
-/// written out, which is what a curve the names do not cover has to be.
+/// Named curves match CSS cubic Beziers from `(0, 0)` to `(1, 1)`, using one
+/// solver with named control points. `Cubic` passes explicit points to the same
+/// solver.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[non_exhaustive]
 pub enum Easing {
@@ -153,15 +148,14 @@ fn curve(first: f32, second: f32, t: f32) -> f32 {
 
 /// The parameter at which a curve's x axis reads `phase`.
 ///
-/// A Bézier is a pair of parametric axes, so the answer is not read off y
-/// directly: the parameter comes from x, and y is taken at it. A CSS curve's x
-/// axis only ever rises with its parameter, which is what lets plain halving
-/// find it without ever diverging.
+/// A Bezier has two parametric axes, so y cannot be read directly. Solve x for
+/// the parameter, then evaluate y. CSS curves rise monotonically, so bisection
+/// always converges.
 fn parameter_at(phase: f32, x1: f32, x2: f32) -> f32 {
     /// Halvings of the parameter range when solving a curve for its phase.
     ///
-    /// The range starts one unit wide and halves each step, so twenty-four of them
-    /// land inside what an `f32` can tell apart and a twenty-fifth changes nothing.
+    /// Starting at unit width, 24 halvings reach `f32` precision. A 25th step
+    /// changes nothing.
     const CURVE_STEPS: u32 = 24;
 
     let (x1, x2) = (x1.clamp(0.0, 1.0), x2.clamp(0.0, 1.0));
@@ -179,10 +173,9 @@ fn parameter_at(phase: f32, x1: f32, x2: f32) -> f32 {
 
 /// A track's timing, and the clock that runs it.
 ///
-/// This *computes* the phase; it never becomes a second one. An object is posed
-/// by one scalar either way — a `phase` endpoint hands that scalar in ready
-/// made, and a motion works it out from seconds instead, which is what lets a
-/// document say how long and along which curve rather than only how far.
+/// This *computes* the phase instead of storing a second one. Objects pose from
+/// one scalar: a `phase` endpoint gives it directly, while motion derives it
+/// from seconds and a curve.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -224,9 +217,8 @@ impl<B> Motion<B> {
 
     /// This motion with its clock written another way, the timing untouched.
     ///
-    /// A document names its clock by an endpoint reference and an expanded one
-    /// by an interned binding; the duration, curve and repeat are the same
-    /// numbers in both, and this is the one place that says so.
+    /// Documents name clocks by endpoint reference; expanded ones use interned
+    /// bindings. Duration, curve, and repeat stay identical in both forms.
     pub fn with_clock<C>(&self, clock: C) -> Motion<C> {
         Motion {
             clock,

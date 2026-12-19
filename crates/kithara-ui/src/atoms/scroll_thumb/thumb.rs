@@ -6,9 +6,8 @@ use crate::{
     interact::ScrollAxis,
 };
 
-/// What a list's use says about its scroll thumb: whether the pointer is over
-/// the list, whether the thumb is held, and how long ago the offset last
-/// changed.
+/// List use state for the scroll thumb: pointer hover, drag hold, and time
+/// since the offset last changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct ThumbUse {
     pub(crate) held: bool,
@@ -38,8 +37,8 @@ impl ThumbUse {
                 .is_some_and(|idle| idle < SCROLL_THUMB_LINGER + SCROLL_THUMB_FADE)
     }
 
-    /// The share of the thumb's colour to draw: all of it while the list is in
-    /// use, none once it has been idle past the fade.
+    /// Share of thumb color to draw: full opacity during use, zero after idle
+    /// fade expires.
     pub(crate) fn opacity(self) -> f32 {
         if self.held || self.over {
             return 1.0;
@@ -71,8 +70,8 @@ pub(crate) fn span(
     Some((start, length))
 }
 
-/// Draws the thumb over `track`, the strip it travels along, and nothing else:
-/// no rail, and nothing when the content fits or the list is idle.
+/// Draws only the thumb over `track`. No rail draws, and nothing draws if the
+/// content fits or the list is idle.
 pub(crate) fn paint(
     list: &mut DrawListBuilder,
     track: Rect,

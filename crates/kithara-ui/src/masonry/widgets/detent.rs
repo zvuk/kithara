@@ -17,10 +17,9 @@ use crate::{
 /// The stepping surface a flow declares over itself: a detent anywhere on it
 /// moves the value the document named, and so does a held drag.
 ///
-/// The gesture is the one the immediate host puts over the same flow, so the
-/// two hosts step alike; only the way it is mounted differs. Where the document
-/// declares an entry, `entry` holds the text the number field opens with and
-/// the skin it is drawn in.
+/// Matches the immediate host's gesture so both step alike; only
+/// mounting differs. When an entry is declared, `entry` holds the
+/// initial field text and skin.
 pub(crate) struct Detent {
     pub(crate) surface: SteppingSurface,
     entry: Option<(String, Skin)>,
@@ -63,10 +62,9 @@ impl Detent {
 
     /// Offers one input to this surface, answering whether the surface took it.
     ///
-    /// The surface holds the pointer for as long as the drag lasts. Routing
-    /// here is hit-tested, so without that a drag walking off the flow would
-    /// stop arriving and the release ending it would land on whatever the
-    /// pointer wandered onto, leaving this one armed for the next hover.
+    /// The surface holds the pointer for the full drag. Without capture,
+    /// hit-testing drops events once the drag leaves the flow. Releases
+    /// would miss and leave this surface armed.
     pub(crate) fn step(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>, hit: &Hit) -> bool {
         let held = self.surface.dragging();
         let was_editing = self.surface.editing();

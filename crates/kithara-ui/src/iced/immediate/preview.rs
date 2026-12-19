@@ -170,9 +170,8 @@ mod tests {
         }
     }
 
-    /// The preview draws the solved bounds scaled to the unit rectangle of the
-    /// source viewport, so a boundary the document layout moved off its weight
-    /// share stays moved in the preview.
+    /// Scales solved bounds into the source viewport's unit rectangle.
+    /// Boundaries moved off their weight shares stay moved in the preview.
     #[kithara::test]
     fn solved_bounds_are_projected_into_the_unit_square() {
         let geometry = LayoutGeometry::new(
@@ -224,8 +223,8 @@ mod tests {
         );
     }
 
-    /// The preview takes the source origin out of the placed rectangles before
-    /// it scales them, so a layout solved at an origin is projected the same.
+    /// Subtracts the source origin before scaling placed rectangles. Layouts
+    /// solved at any origin project identically.
     #[kithara::test]
     fn the_source_origin_is_taken_out_of_the_placed_rectangles() {
         let geometry = LayoutGeometry::new(
@@ -253,9 +252,8 @@ mod tests {
         );
     }
 
-    /// A viewport with no width or no height has no unit square to project
-    /// into: it projects no areas at all rather than dividing by zero into
-    /// coordinates nothing can draw.
+    /// A zero-width or zero-height viewport has no unit square. It projects no
+    /// areas instead of dividing by zero.
     #[kithara::test]
     fn a_degenerate_viewport_projects_no_areas() {
         for viewport in [

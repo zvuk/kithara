@@ -35,7 +35,7 @@ pub struct KnobSkin {
     pub wheel_step: f32,
 }
 
-/// What a skin may restate of [`KnobSkin`].
+/// What a skin can restate of [`KnobSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -117,7 +117,7 @@ pub struct CrossfaderSkin {
     pub thumb_width: f32,
 }
 
-/// What a skin may restate of [`CrossfaderSkin`].
+/// What a skin can restate of [`CrossfaderSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -182,7 +182,7 @@ pub struct VuStereoSkin {
     pub warning_threshold: f32,
 }
 
-/// What a skin may restate of [`VuStereoSkin`].
+/// What a skin can restate of [`VuStereoSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -231,7 +231,7 @@ pub struct VuVerticalSkin {
     pub warning_threshold: f32,
 }
 
-/// What a skin may restate of [`VuVerticalSkin`].
+/// What a skin can restate of [`VuVerticalSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -292,7 +292,7 @@ pub struct VisSkin {
     pub nav_padding_y: f32,
 }
 
-/// What a skin may restate of [`VisSkin`].
+/// What a skin can restate of [`VisSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -359,7 +359,7 @@ pub struct PortalMapSkin {
     pub tick_step: f32,
 }
 
-/// What a skin may restate of [`PortalMapSkin`].
+/// What a skin can restate of [`PortalMapSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -425,7 +425,7 @@ pub struct RangeSkin {
     pub thumb_width: f32,
 }
 
-/// What a skin may restate of [`RangeSkin`].
+/// What a skin can restate of [`RangeSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -466,7 +466,7 @@ pub struct ToggleSkin {
     pub thumb_size: f32,
 }
 
-/// What a skin may restate of [`ToggleSkin`].
+/// What a skin can restate of [`ToggleSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -506,7 +506,7 @@ pub struct CheckboxSkin {
     pub size: SizeSpec,
 }
 
-/// What a skin may restate of [`CheckboxSkin`].
+/// What a skin can restate of [`CheckboxSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -543,7 +543,7 @@ pub struct ReadoutSkin {
     pub spacing: f32,
 }
 
-/// What a skin may restate of [`ReadoutSkin`].
+/// What a skin can restate of [`ReadoutSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -596,7 +596,7 @@ pub struct ChipSkin {
     pub pivot_multiplier_padding_y: f32,
 }
 
-/// What a skin may restate of [`ChipSkin`].
+/// What a skin can restate of [`ChipSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -663,7 +663,7 @@ pub struct DeckTagSkin {
     pub text: TextRoleSkin,
 }
 
-/// What a skin may restate of [`DeckTagSkin`].
+/// What a skin can restate of [`DeckTagSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -709,7 +709,7 @@ pub struct ButtonSkin {
     pub transport_portion: u16,
 }
 
-/// What a skin may restate of [`ButtonSkin`].
+/// What a skin can restate of [`ButtonSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -785,7 +785,7 @@ pub struct NavSkin {
     pub text_pad_x: f32,
 }
 
-/// What a skin may restate of [`NavSkin`].
+/// What a skin can restate of [`NavSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -843,7 +843,7 @@ pub struct TabLargeSkin {
     pub underline_width: f32,
 }
 
-/// What a skin may restate of [`TabLargeSkin`].
+/// What a skin can restate of [`TabLargeSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -880,7 +880,7 @@ macro_rules! define_text_skin {
             $(pub $field: TextRoleSkin,)*
         }
 
-        /// What a skin may restate of [`TextSkin`].
+        /// What a skin can restate of [`TextSkin`].
         #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
         #[serde(default, deny_unknown_fields)]
         #[non_exhaustive]
