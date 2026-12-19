@@ -739,16 +739,7 @@ async fn stale_rebuild_completion_retires_decoder_shell_side() {
 #[kithara::test(tokio, timeout(Long))]
 async fn rebuild_factory_panic_fails_track_without_hang(route_pcm: RoutePcm) {
     let RebuildFixture { mut source, .. } = test_source(1).await;
-    source.factory = DecoderFactory::new(
-        |_reader, _info, _rate| {
-            // This injected panic is caught by the factory, not a hang failure.
-            kithara_test_utils::hang::suppress_soft_fail_panic_dumps(&[
-                "decoder construction blew up",
-            ]);
-            panic!("decoder construction blew up");
-        },
-        None,
-    );
+    install_panicking_factory(&mut source);
     let wake = PreparationWake::install(&mut source);
     source.set_host_sample_rate(NonZeroU32::new(consts::ROUTE_SAMPLE_RATE).expect("host rate"));
     wait_for_source_change(&mut source, &wake).await;

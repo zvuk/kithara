@@ -18,8 +18,9 @@ use crate::{
         AudioEvent, AudioLaneEvent, AudioSource, DecoderFactory, DecoderGeneration, OwnerPhase,
         RecreateCause, RecreateState, TrackFailureKind, TrackStep, WaitingReason,
         rebuild::{
-            PreparationWake, media_info, produced_data, route_signal_source,
-            route_signal_source_with_gapless_eof, test_source, wait_for_source_change,
+            PreparationWake, install_panicking_factory, media_info, produced_data,
+            route_signal_source, route_signal_source_with_gapless_eof, test_source,
+            wait_for_source_change,
         },
         transition::wait_for_incoming_priming,
     },
@@ -354,7 +355,7 @@ async fn decode_error_precedes_track_failure_on_event_bus() {
 #[kithara::test(tokio, timeout(Long))]
 async fn rebuild_factory_panic_fails_track_without_hang() {
     let mut source = test_source(1).await.source;
-    source.factory = DecoderFactory::new(|_, _, _| panic!("decoder construction blew up"), None);
+    install_panicking_factory(&mut source);
     let wake = PreparationWake::install(&mut source);
     source.set_host_sample_rate(NonZeroU32::new(96_000).expect("host rate"));
     wait_for_source_change(&mut source, &wake).await;
