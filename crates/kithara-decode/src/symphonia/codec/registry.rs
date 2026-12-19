@@ -32,10 +32,9 @@ pub(crate) fn get_codecs() -> &'static CodecRegistry {
 /// registers its own reader in the same tier, and a tier is resolved by the
 /// first candidate whose marker matches and whose score accepts.
 ///
-/// That makes the order load-bearing — ADTS and MPEG audio share a `0xFF`
-/// sync prefix, so ADTS must stay ahead of MPA. This list is Symphonia's own
-/// registration order with its MPA reader replaced in place, so probing
-/// resolves exactly as it did before the fork was introduced.
+/// That makes the order load-bearing - ADTS and MPEG audio share a`0xFF`
+/// sync prefix, so ADTS must stay ahead of MPA. This keeps Symphonia's
+/// registration order with MPA replaced in place, preserving probe order.
 pub(crate) fn get_probe() -> &'static Probe {
     static PROBE: OnceLock<Probe> = OnceLock::new();
     PROBE.get_or_init(|| build_probe(true))

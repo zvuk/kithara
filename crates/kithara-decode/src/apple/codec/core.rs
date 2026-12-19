@@ -65,14 +65,13 @@ pub(crate) struct AppleCodec {
     tail_compensation_enabled: bool,
     /// `AudioConverter`'s expected output packets-per-callback. Used to
     /// pre-grow the caller's `out` buffer before invoking the FFI so the
-    /// converter writes directly into pool memory — no internal scratch
+    /// converter writes directly into pool memory - no internal scratch
     /// buffer needed.
     frames_per_packet: u32,
     /// Input ASBD `bytes_per_packet` snapshot, copied at open. Non-zero
     /// for CBR codecs (`LinearPCM`); zero for VBR (AAC/MP3/ALAC/FLAC).
-    /// `decode_frame` uses this to size the `AudioConverter` output to
-    /// match the actual input packet count when the demuxer batched
-    /// multiple packets into one `Frame`.
+    /// `decode_frame` uses this to size `AudioConverter` output when the
+    /// demuxer batched more than one packet into one `Frame`.
     input_bytes_per_packet: u32,
     /// Source-domain sample rate from `TrackInfo`; `spec.sample_rate`
     /// is the actual output/device-domain rate.
@@ -418,7 +417,7 @@ impl AppleCodec {
     }
 
     /// Whether the Apple `AudioConverter` accepts this codec at the
-    /// codec layer alone (i.e. without an external container parser).
+    /// codec layer alone (that is without an external container parser).
     ///
     /// Scope: AAC-LC and FLAC over fMP4 (HLS), standalone MP3 behind the
     /// MPEG audio demuxer, plus standalone WAV/PCM and ALAC paired with
@@ -610,9 +609,9 @@ const fn audio_toolbox_status(err: &AudioToolboxError) -> i32 {
 }
 
 /// Per-codec priming requirements for the Apple `AudioConverter` backend.
-/// `AudioConverter` does not strip its own MDCT/SBR warm-up — these values
-/// represent how far back the demuxer must park before the seek target so
-/// the codec can decode-and-discard the right number of warm-up packets.
+/// `AudioConverter` does not strip its own MDCT/SBR warm-up. These values show
+/// how far back the demuxer must park before a seek target. The codec then
+/// decodes and discards the warm-up packets.
 /// `FrameCodec::priming` delegates here; the free function exists so tests
 /// can pin the table without needing a live `AudioConverterRef`.
 #[must_use]
@@ -647,8 +646,8 @@ pub(crate) fn apple_codec_priming(codec: AudioCodec) -> CodecPriming {
 /// `AudioConverter` for MP3 leaves the LAME-convention 529-frame
 /// algorithmic delay un-compensated. Symphonia `mpa` declares the
 /// same number; mirror it here so gapless priming matches across
-/// backends. Non-MP3 codecs default to 0 — AAC priming is captured
-/// via `AudioConverterPrimeInfo` in the gapless capture path.
+/// backends. Non-MP3 codecs default to 0 - AAC priming is captured
+/// through `AudioConverterPrimeInfo` in the gapless capture path.
 #[must_use]
 pub(crate) const fn apple_decoder_algo_delay(codec: AudioCodec) -> u64 {
     match codec {
@@ -974,10 +973,10 @@ mod aac_lc_decode_tests {
     }
 
     /// RED (device repro): the Apple AAC-LC decoder must turn real fMP4
-    /// access units into finite PCM with no symphonia fallback compiled in
-    /// — the exact decode path the size-reduced iOS framework exercises.
-    /// The module already lives under the `apple` + macOS/iOS gate, so no
-    /// per-item `cfg` is needed.
+    /// access units into finite PCM with no symphonia fallback compiled in.
+    /// This matches the decode path that the size-reduced iOS framework runs.
+    /// The module lives under the `apple` + macOS/iOS gate, so no per-item
+    /// `cfg` is needed.
     #[kithara::test(platform = apple)]
     fn apple_aac_lc_decode_produces_finite_pcm(aac_init: Vec<u8>, aac_segment: Vec<u8>) {
         let init_bytes = aac_init;

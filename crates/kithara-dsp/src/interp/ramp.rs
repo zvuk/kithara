@@ -2,13 +2,10 @@ use std::num::NonZeroU32;
 
 use num_traits::ToPrimitive;
 
-/// Per-frame read rates moving linearly from `from` to `to` over `frames`
-/// frames, then holding `to`: frame `j` advances the cursor by
-/// `from + j·(to − from)/frames` while `j < frames` and by `to` after. The
-/// cursor offset after `k` frames has the closed form
-/// `s·from + step·s(s − 1)/2 + (k − s)·to` with `s = min(k, frames)`, so a
-/// block of positions needs no running sum and the ramp lands on `to`
-/// exactly.
+/// Per-frame read rates moving linearly from `from` to `to` over `frames`.
+/// Frame `j` steps by `from + j*(to - from)/frames` while `j < frames`, then
+/// `to`. Offset after `k` frames is `s*from + step*s(s - 1)/2 + (k - s)*to`
+/// with `s = min(k, frames)`, needing no running sum.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RateRamp {
     from: f64,
@@ -89,10 +86,9 @@ impl RateRamp {
 
     /// Writes the accepted prefix of `start + offset(k)` into `output`.
     ///
-    /// Evaluates `start + offset(k)` in `f64`, checks `< end` then `f32`
-    /// conversion, stops at the first rejected frame, leaves every later
-    /// element of `output` untouched, and returns the exact written prefix
-    /// length.
+    /// Evaluates `start + offset(k)` in `f64`, checks `< end`, and converts to
+    /// `f32`. Stops at the first rejection, keeps later elements untouched,
+    /// and returns the written length.
     pub fn positions(self, start: f64, end: f64, output: &mut [f32]) -> usize {
         crate::backend::rate_ramp_positions(self, start, end, output)
     }

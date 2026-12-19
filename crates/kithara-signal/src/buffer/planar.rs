@@ -15,7 +15,7 @@ pub struct PlanarBuffer {
 }
 
 impl PlanarBuffer {
-    /// Acquire one channel-major buffer from the caller's pool region.
+    /// Get one channel-major buffer from the caller's pool region.
     ///
     /// # Errors
     ///
@@ -171,7 +171,7 @@ impl PlanarBuffer {
     }
 
     /// Compact channel stride and release pooled capacity beyond the logical frames.
-    /// This may reallocate and must run outside real-time rendering.
+    /// This can reallocate and must run outside real-time rendering.
     pub fn shrink_to_fit(&mut self) {
         let frames = self.frames.get();
         let channels = usize::from(self.spec.channels());

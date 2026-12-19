@@ -180,11 +180,10 @@ async fn route_change_recreate_preserves_position_and_output_rate_continuity_met
     );
 }
 
-/// A route change swaps the resampler over the SAME container, so the
-/// rebuilt demuxer has to be rooted where the live one is — the container
-/// origin the running session was installed at. Deriving that origin from
-/// the seek anchor instead hands an init-bearing demuxer a media byte; the
-/// recreate then fails outright and takes the track with it.
+/// A route change swaps the resampler over the SAME container. The rebuilt
+/// demuxer must stay rooted at the live container origin. Using the seek
+/// anchor instead hands an init-bearing demuxer a media byte. Recreate then
+/// fails and drops the track.
 #[kithara::test(tokio)]
 async fn route_change_recreate_roots_the_demuxer_at_the_container_origin(route_pcm: RoutePcm) {
     let RouteFixture { mut source, .. } = route_source(

@@ -28,12 +28,11 @@ impl Protocol for DeckProtocol {
         at.frames_since(start)
     }
 
-    /// A later batch replaces an earlier one when it starts every slot that
-    /// earlier batch starts, and its basis does not name the earlier batch on
-    /// any of those slots. A later batch that starts only some of them leaves
-    /// the earlier batch in place: a batch is applied or retired whole, so a
-    /// partial match would drop a start the replacement does not cover.
-    /// Gain, fade, clock and effects do not replace a batch.
+    /// A later batch replaces an earlier one when it starts all the same slots
+    /// and its basis omits the earlier batch on them.
+    /// A partial overlap leaves the earlier batch in place.
+    /// Batches apply or retire whole, so partial replacement would drop uncovered starts.
+    /// Gain, fade, clock, and effects do not replace a batch.
     fn replaces(
         (later_seq, _, later): (Seq, When<SessionFrame>, &Batch<Self>),
         (earlier_seq, _, earlier): (Seq, When<SessionFrame>, &Batch<Self>),
@@ -258,8 +257,8 @@ pub enum DeckEqChange {
     Reset,
 }
 
-/// An FX unit's route: a positive value opens its INSERT at that mix of its
-/// effect's wet signal, and zero or a negative value closes it.
+/// An FX unit's route. A positive value opens its INSERT at that wet mix.
+/// Zero or a negative value closes it.
 #[derive(Clone, Copy, Debug, PartialEq, Ranged)]
 #[ranged(min = -1.0, max = 1.0, default = 0.0)]
 pub struct RouteKnob(f32);
@@ -268,9 +267,8 @@ pub struct RouteKnob(f32);
 /// equaliser, each holding its effect for the deck's lifetime.
 #[derive(Clone, Copy, Debug)]
 pub enum DeckFxChange {
-    /// Moves `unit` to `value`, its INSERT opening, closing or changing its
-    /// mix and its post-fader SEND changing level over a short linear
-    /// transition that keeps the effect's history.
+    /// Moves `unit` to `value` over a short linear transition that keeps effect history.
+    /// Updates its INSERT gate or mix and its post-fader SEND level.
     Route { unit: usize, value: RouteKnob },
 }
 

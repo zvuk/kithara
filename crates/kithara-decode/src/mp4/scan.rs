@@ -34,10 +34,9 @@ pub(crate) enum Mp4MetadataError {
 /// callbacks as relevant boxes are encountered. The reader position is always
 /// restored before returning, both on success and on error.
 ///
-/// The scanner does not pull large payloads into memory: `mdat` is skipped via
-/// forward seeks, standard `ilst` items (including cover art) are walked past
-/// without reading their data, and freeform tags are inspected only up to a
-/// strict size ceiling.
+/// The scanner avoids loading large payloads. It skips `mdat` with forward
+/// seeks and walks past standard `ilst` items (including cover art). It reads
+/// freeform tags only up to a strict size limit.
 pub(crate) fn scan_mp4<S>(
     reader: &mut dyn DecoderInput,
     visitor: &mut dyn FnMut(Mp4Event<'_>) -> ControlFlow<()>,
@@ -87,8 +86,8 @@ where
     }
 
     /// Walks `ilst` children but only descends into freeform (`----`) atoms.
-    /// Standard items (`covr`, `aART`, `trkn`, …) are skipped without reading
-    /// their `data` payloads — that is what keeps cover art out of memory.
+    /// Standard items (`covr`, `aART`, `trkn`, ...) are skipped without reading
+    /// their `data` payloads - that is what keeps cover art out of memory.
     fn parse_ilst(&mut self, end: u64) -> Result<ControlFlow<()>, Mp4MetadataError> {
         self.walk_matching_child(end, consts::BOX_FREEFORM, |this, header| {
             Ok(match read_itunsmpb(this.reader, header.end, this.pools)? {
@@ -127,10 +126,9 @@ where
     }
 
     /// Handles both ISO/IEC 14496-12 `meta` (with a `FullBox` header) and
-    /// `QuickTime` `meta` (no `FullBox` header). The two are distinguished by
-    /// peeking at the first four bytes: ISO `meta` always starts with
-    /// `[version=0, flags=0,0,0]`, while `QuickTime` `meta` starts with the
-    /// size of its first sub-box, which is never zero.
+    /// `QuickTime` `meta` (no `FullBox` header). Peek at the first four bytes
+    /// to distinguish them. ISO `meta` starts with `[0, 0, 0, 0]`. `QuickTime`
+    /// `meta` starts with a non-zero sub-box size.
     fn parse_meta(&mut self, end: u64) -> Result<ControlFlow<()>, Mp4MetadataError> {
         let payload_start = self.reader.stream_position()?;
         if end.saturating_sub(payload_start) >= 4 {

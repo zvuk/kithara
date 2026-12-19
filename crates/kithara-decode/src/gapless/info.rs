@@ -6,9 +6,8 @@ use crate::{DecodeError, DecodeResult};
 
 /// Gapless trim contract for one decoded track.
 ///
-/// The values are expressed in PCM frames, not scalar samples:
-/// `leading_frames` are dropped from the start of the track and
-/// `trailing_frames` are dropped from the end at EOF.
+/// Values are in PCM frames, not scalar samples. Drop `leading_frames` from
+/// track start and `trailing_frames` from track end at EOF.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GaplessInfo {

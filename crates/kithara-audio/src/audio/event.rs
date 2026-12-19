@@ -44,9 +44,9 @@ pub(crate) fn map_playback_resampler_kind(name: &'static str) -> PlaybackResampl
 /// Reduce a decoder error to the `Copy` code that can travel on the audio thread.
 ///
 /// `DecodeError` owns strings and a boxed source, so it cannot cross a render
-/// callback that must not allocate or drop. This crate owns `DecodeErrorKind`
-/// and `kithara-decode` owns `DecodeError`, so neither can carry an inherent
-/// conversion: the mapping is published here, next to the kind it produces.
+/// callback that must not allocate or drop. This crate owns `DecodeErrorKind`,
+/// and `kithara-decode` owns `DecodeError`. Neither can carry an inherent
+/// conversion, so this crate publishes the mapping beside `DecodeErrorKind`.
 #[must_use]
 pub fn map_decode_error_kind(error: &DecodeError) -> DecodeErrorKind {
     if let Some((status, retry_after_secs)) = kithara_stream::net_refusal(error) {

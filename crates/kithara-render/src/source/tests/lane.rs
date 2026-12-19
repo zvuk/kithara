@@ -168,9 +168,8 @@ fn a_speed_change_continues_the_source_at_the_new_step(quarter: Vec<f32>) {
     }
 }
 
-/// A quantum at a speed other than unity cannot end on an arbitrary frame
-/// by rounding whole source frames; the lane still lands it on the
-/// batch's frame, so the batch applies there.
+/// A non-unity quantum cannot hit arbitrary frames by rounding whole source frames.
+/// The lane still lands it on the batch frame so the batch applies there.
 #[cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
@@ -208,10 +207,8 @@ fn a_speed_batch_lands_on_its_frame_from_any_speed(quarter: Vec<f32>) {
     );
 }
 
-/// A keylock speed change that lands while the previous change's tail
-/// still fades out fades from what sounds on its frame, so the output
-/// never jumps: no step between two samples exceeds three times the
-/// sine's largest step.
+/// A keylock speed change during a prior fade starts from the sounding signal.
+/// The output never jumps: sample steps stay within three times the sine's peak step.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
 fn a_speed_change_within_a_tail_fade_fades_from_what_sounds() {
@@ -257,10 +254,9 @@ fn a_speed_change_within_a_tail_fade_fades_from_what_sounds() {
     }
 }
 
-/// A keylock engine that changes speed on lane frame X changes it there for
-/// the listener: the quantum on X starts on X's source frame, a kick sounds
-/// where the speeds on either side of X put it, and a tone keeps its level
-/// through X.
+/// A keylock speed change on lane frame X takes effect at X.
+/// The quantum starts on X's source frame and keeps a tone's level steady.
+/// A kick sounds where the speeds on either side of X place it.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
 fn a_keylock_speed_change_sounds_on_its_frame_at_its_level() {
@@ -341,11 +337,9 @@ fn a_keylock_speed_change_sounds_on_its_frame_at_its_level() {
     }
 }
 
-/// Keylock speed changes that each reach the lane one engine latency ahead
-/// never retire the engine. A retired engine's tail fades against its
-/// re-primed successor, which moves a tone's level; here the tone holds it
-/// through every change, and each change still applies on its frame under
-/// its own revision.
+/// Keylock speed changes arriving one engine latency ahead never retire the engine.
+/// A retired tail crossfade shifts a tone's level.
+/// Here the tone stays steady, and each change applies under its own revision.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
 fn keylock_speed_changes_known_a_latency_ahead_keep_the_engine() {
@@ -418,8 +412,8 @@ fn keylock_speed_changes_known_a_latency_ahead_keep_the_engine() {
     }
 }
 
-/// A transpose under keylock on lane frame X starts on X and its source
-/// frame, and the lane renders a different pitch from the unshifted one.
+/// A keylock transpose on lane frame X starts on X and its source frame.
+/// The lane renders a different pitch from the unshifted signal.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
 fn a_transpose_lands_on_its_frame_and_moves_the_pitch() {
@@ -481,10 +475,9 @@ fn a_transpose_lands_on_its_frame_and_moves_the_pitch() {
     }
 }
 
-/// A batch that changes the engine on lane frame X renders from X on what
-/// the new engine started at X's source frame renders: the engine changes
-/// on its frame, the source does not jump, and the receipt names X. The
-/// old engine's tail fades out within `SETTLE` frames.
+/// An engine-change batch on frame X swaps to the new engine at X's source frame.
+/// Output matches the new engine from X, without source jumps.
+/// The receipt names X, and the old tail fades within `SETTLE` frames.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
 fn an_engine_batch_renders_on_as_its_engine_started_on_its_frame() {
@@ -590,9 +583,8 @@ fn an_engine_batch_renders_on_as_its_engine_started_on_its_frame() {
     }
 }
 
-/// An engine batch and a speed batch on the same lane frame X of a lane at
-/// unity render from X on what the new engine started at X with the new
-/// speed renders: the old engine never renders the new speed.
+/// An engine batch and a speed batch on frame X start together at unity.
+/// From X onward, only the new engine renders the new speed.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
 fn an_engine_and_a_speed_batch_on_one_frame_engage_the_new_engine() {

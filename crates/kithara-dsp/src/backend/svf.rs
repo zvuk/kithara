@@ -40,9 +40,8 @@ pub(super) fn step<S: Simd>(
     (state, output)
 }
 
-/// One channel-pair step in two-lane `f64x2`: gathers state and input, runs the
-/// TPT recurrence, scatters state and output back, and reports whether the pair
-/// stayed silent.
+/// One channel-pair step in `f64x2`. Gathers state and input, runs the TPT
+/// recurrence, scatters outputs, and reports whether the pair stayed silent.
 #[inline(always)]
 pub(crate) fn step_pair<S: Simd>(
     simd: S,

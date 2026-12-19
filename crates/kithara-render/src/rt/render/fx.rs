@@ -418,9 +418,9 @@ impl FxUnit {
             .fold(false, |changes, &value| changes | (opens(value) != open))
     }
 
-    /// Open the INSERT at a positive `value`, or close it, from the next
-    /// frame: opening takes the gate to one and the mix to `value`, closing
-    /// takes both to zero, and a new amount while open moves the mix alone.
+    /// Open the INSERT at a positive `value`, or close it, from the next frame.
+    /// Opening sets gate to one and mix to `value`; closing sets both to zero.
+    /// A new value while open moves the mix alone.
     fn route_to(&mut self, value: f64) {
         self.route = value;
         self.gate.retarget(f32::from(opens(value)), self.steps);

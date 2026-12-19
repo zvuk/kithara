@@ -118,8 +118,8 @@ impl FxSlotStore {
         }
     }
 
-    /// Frames from `cur` to the next rack slot change of the block, the only
-    /// slots a deck reads; master slot changes split their own nodes alone.
+    /// Frames from `cur` to the next rack slot change in the block.
+    /// Decks read only rack slots; master changes split their own nodes.
     pub(crate) fn frames_until_rack_change(&self, cur: usize, frames: usize) -> usize {
         if !self.has_block_changes {
             return frames.saturating_sub(cur);

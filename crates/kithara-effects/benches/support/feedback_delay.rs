@@ -1,6 +1,6 @@
-//! Shared pilot inputs for the feedback-delay benchmark artifacts: the same
-//! prepared delay, case parameters and process step, so the timing, guard and
-//! heap artifacts measure one workload with matching case boundaries.
+//! Shared pilot inputs for feedback-delay benchmark artifacts. Keeps one
+//! prepared delay, case setup, and step so timing, guard, and heap artifacts
+//! share identical case boundaries.
 
 use std::{
     fs::OpenOptions,
@@ -34,7 +34,7 @@ pub(crate) struct Prepared {
 }
 
 /// Build one delay at `frames` and its impulse/scratch buffers outside the
-/// measured work. The delay owns its pooled history, so the region may drop.
+/// measured work. The delay owns its pooled history, so the region can drop.
 pub(crate) fn prepare(frames: f64) -> Prepared {
     let region = pools();
     let config = FeedbackDelayConfig::builder()

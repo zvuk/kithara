@@ -125,7 +125,7 @@ impl Motion {
 }
 
 /// Compare the actual already rendered trajectories over the whole entry
-/// window. Packet boundaries may partition the two trajectories differently.
+/// window. Packet boundaries can partition the two trajectories differently.
 pub(in crate::rt) fn same_motion<'a>(
     old: impl Iterator<Item = (&'a PcmPacket, usize)>,
     incoming: impl Iterator<Item = (&'a PcmPacket, usize)>,

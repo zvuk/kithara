@@ -357,11 +357,10 @@ impl SourceSpan {
     /// [`elapsed_at`](Self::elapsed_at) `origin` is nearest to `elapsed`; an
     /// exact midpoint rounds to the earlier boundary.
     ///
-    /// Boundary `from` also owns the half step before it, sized by its own
-    /// first output frame; an `elapsed` earlier than that rounds before the
-    /// range and returns `Some(None)`. Every validated mapping is
-    /// non-decreasing, so this inverts nonlinear spans too. An empty range and
-    /// unrepresentable positions return `None`.
+    /// Boundary `from` also owns the preceding half step of its first frame.
+    /// An earlier `elapsed` rounds before the range and returns `Some(None)`.
+    /// Every validated mapping is non-decreasing, so this inverts nonlinear spans too.
+    /// An empty range and unrepresentable positions return `None`.
     #[must_use]
     pub fn output_nearest_since(
         self,
@@ -518,9 +517,8 @@ impl SourceSpan {
     /// # Panics
     /// Panics if the private validated mapping invariant is violated.
     ///
-    /// Constructors accept `u64` endpoints, slicing stays within them, and joining requires the
-    /// exact boundary of another validated interval — together they uphold the private mapping
-    /// invariant this panics on.
+    /// Constructors accept `u64` endpoints, and slicing stays within them.
+    /// Joining requires matching boundaries, upholding the private mapping invariant.
     #[must_use]
     pub fn start(self) -> u64 {
         let Some(start) = self.mapping.ratio_at(0).and_then(Ratio::source_frame) else {
@@ -973,10 +971,9 @@ mod tests {
         );
     }
 
-    /// Both spans follow one `step / denominator` law; the outgoing one
-    /// starts at zero and the incoming one at origin frame 1024, so the
-    /// incoming boundary after `incoming_start` is the outgoing `consumed`.
-    /// The incoming origin may carry a sub-nanosecond residue on either side
+    /// Both spans follow one `step / denominator` law.
+    /// Outgoing starts at 0 and incoming at 1024, matching boundaries at `consumed`.
+    /// The incoming origin can carry a sub-nanosecond residue on either side
     /// of the outgoing position; the matching boundary is still the nearest.
     #[kithara::test]
     #[case::whole_frame(1, 1, 48_002, 49_025, 0, 0)]

@@ -14,10 +14,9 @@ use super::{
 };
 use crate::DecodeResult;
 
-/// Inputs to [`SymphoniaDemuxer::open_file`] besides the reader: the
-/// format `hint` (file extension), an explicit `container` format that
-/// skips probing when known, the bootstrap `byte_len_handle`, and an
-/// optional `byte_map` over the underlying source.
+/// Inputs to [`SymphoniaDemuxer::open_file`] besides the reader: format
+/// `hint` (extension), explicit `container` (skips probing), bootstrap
+/// `byte_len_handle`, and optional `byte_map`.
 pub(crate) struct FileOpen {
     pub(crate) byte_len_handle: Option<Arc<AtomicU64>>,
     pub(crate) byte_map: Option<Arc<dyn ByteMap>>,
@@ -28,7 +27,7 @@ pub(crate) struct FileOpen {
 
 impl SymphoniaDemuxer {
     /// Build a demuxer for a file-like source: probe the container if
-    /// no [`ContainerFormat`] hint is provided, otherwise wire the
+    /// no [`ContainerFormat`] hint is given, otherwise wire the
     /// matching reader directly. Returns a [`SymphoniaDemuxer`] plus the
     /// bootstrap byte-length handle (so the factory can keep updating it
     /// across the decoder's lifetime).

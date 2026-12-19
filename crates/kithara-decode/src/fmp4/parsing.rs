@@ -40,7 +40,7 @@ pub(crate) struct Fmp4InitInfo {
     pub(crate) config: CodecConfig,
     /// Container-level gapless info derived from the init segment
     /// (`elst` edit-list trim or `udta` `iTunSMPB`). `None` when the
-    /// init blob carries neither — codec-side capture (Apple `PrimeInfo`
+    /// init blob carries neither - codec-side capture (Apple`PrimeInfo`
     /// refresh) supplements this when the codec exposes priming.
     pub(crate) gapless: Option<crate::gapless::DeclaredGapless>,
     pub(crate) channels: u16,
@@ -134,9 +134,9 @@ where
 impl Fmp4InitInfo {
     /// Time of the native sample a `timescale` tick count stands for.
     ///
-    /// A timescale that does not count native samples rounds each sample
-    /// time to its nearest tick, so a tick count stands for the sample
-    /// nearest to it. Every packet then starts on one sample lattice, and
+    /// A non-sample timescale rounds each sample time to the nearest tick.
+    /// Each tick count maps to its nearest sample. Every packet then starts on
+    /// one sample lattice, and
     /// every variant of a source places a sample at the same time. A track
     /// without a sample rate keeps the tick time.
     pub(crate) fn time_at(&self, ticks: u64) -> Duration {
@@ -158,12 +158,11 @@ impl Fmp4InitInfo {
 /// Walk a media segment's `(moof, mdat)` pairs and emit per-frame
 /// descriptors. The returned offsets are relative to `segment_bytes`.
 ///
-/// The box walk itself belongs to `kithara-mp4`; what stays here is the
-/// projection of its samples onto the buffer-relative view the demuxer
-/// slices frames out of.
+/// `kithara-mp4` owns the box walk. This projects its samples onto the
+/// buffer-relative view the demuxer slices frames from.
 ///
-/// The frame vector is presized and filled by hand, since collecting into a `Result<Vec<_>>` would
-/// lose the exact capacity, and a segment must cost exactly one allocation.
+/// Presizes and fills the frame vector manually. Collecting into
+/// `Result<Vec<_>>` loses exact capacity, and segments allow one allocation.
 pub(crate) fn parse_segment_frames(
     init: &Fmp4InitInfo,
     segment_bytes: &[u8],
@@ -182,9 +181,9 @@ pub(crate) fn parse_segment_frames(
     Ok(frames)
 }
 
-/// Random-access view of one media segment already held in memory. The walk
-/// takes a [`kithara_mp4::ReadAt`] because it is written for sources it must
-/// not pull whole; a segment buffer simply answers from the slice it is.
+/// Random-access view of one segment in memory. The walk takes
+/// [`kithara_mp4::ReadAt`] for sources it cannot read whole. A segment buffer
+/// answers from its slice.
 struct SegmentBytes<'a>(&'a [u8]);
 
 impl kithara_mp4::ReadAt for SegmentBytes<'_> {
@@ -287,9 +286,8 @@ mod tests {
         }
     }
 
-    /// R-remp4: the per-frame `Vec<Fmp4Frame>` must be presized from the
-    /// `trun` sample count, so a single-moof segment is built with exactly
-    /// one allocation — capacity equals the frame count, no realloc churn.
+    /// R-remp4: presize per-frame `Vec<Fmp4Frame>` from the `trun` sample
+    /// count. A single-moof segment uses one allocation with exact capacity.
     #[kithara::test]
     fn parse_segment_frames_presizes_vec_to_sample_count(aac_init: Vec<u8>, aac_segment: Vec<u8>) {
         let init_bytes = aac_init;

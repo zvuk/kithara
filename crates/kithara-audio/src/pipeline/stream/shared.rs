@@ -20,16 +20,15 @@ use super::offset::OffsetReader;
 /// Shared stream wrapper for format change detection.
 ///
 /// Wraps Stream in `Arc<Mutex>` to allow:
-/// - Decoder to read via Read + Seek
+/// - Decoder to read through Read + Seek
 /// - `StreamAudioSource` to check `media_info()` for format changes
 #[derive_where::derive_where(Clone; T: StreamType)]
 pub(crate) struct SharedStream<T: StreamType> {
     inner: Arc<Mutex<Stream<T>>>,
-    /// Narrow byte-space handle. RT polls — phase, cursor, length, byte
-    /// map — answer from here and never take `inner`: off-RT holders (a
-    /// construction reader parked in `Stream::read`, a consumer query)
-    /// hold that mutex across waits, and any contended acquire blocks the
-    /// forbid-blocking produce core.
+    /// Narrow byte-space handle. RT polls (phase, cursor, length, byte map)
+    /// answer here and never take `inner`. Off-RT holders hold that mutex
+    /// across waits (for example a construction reader in `Stream::read` or a
+    /// consumer query). A contended lock blocks the forbid-blocking produce core.
     probe: Arc<dyn SourceProbe>,
     /// Fixed-at-open handles the produce core reaches without `inner`;
     /// resolved once in [`Self::new`] before the stream enters the mutex.
@@ -63,7 +62,7 @@ impl<T: StreamType> SharedStream<T> {
         }
     }
 
-    /// Header byte range for decoder recreate after a format change — via
+    /// Header byte range for decoder recreate after a format change - through
     /// the fixed variant-control handle; same answer as
     /// [`Stream::format_change_segment_range`].
     pub(crate) fn format_change_segment_range(&self) -> StreamResult<Range<u64>> {
@@ -128,14 +127,13 @@ impl<T: StreamType> SharedStream<T> {
         ))
     }
 
-    /// Real-time on-core seek (FSM recreate/boundary, decoder
-    /// `OffsetReader`): cursor math + cursor set through the probe, no
-    /// lock and no `prime_seek_range` spin on the forbid-blocking produce
-    /// core — the same [`resolve_seek_target`] math as the off-RT
-    /// [`Seek::seek`]. The load→resolve→store is not atomic: it relies on
-    /// the single-cursor-writer invariant — the produce core owns the
-    /// cursor except while it is parked in `RebuildingDecoder`, the only
-    /// window where the off-RT rebuild reader moves it instead.
+    /// Real-time on-core seek (FSM recreate or boundary, decoder
+    /// `OffsetReader`). Runs cursor math and updates cursor through the probe
+    /// without locking or spinning in `prime_seek_range`. Uses the same
+    /// [`resolve_seek_target`] math as off-RT [`Seek::seek`]. The
+    /// load-resolve-store is not atomic. It relies on one cursor writer: the
+    /// produce core, except during `RebuildingDecoder`. In that window only
+    /// the off-RT rebuild reader moves the cursor.
     ///
     /// # Errors
     ///
@@ -173,9 +171,9 @@ impl<T: StreamType> SharedStream<T> {
     delegate! {
         to self.probe {
             pub(crate) fn phase(&self) -> kithara_stream::SourcePhase;
-            /// Current read position — the source's atomic cursor.
+            /// Current read position - the source's atomic cursor.
             pub(crate) fn position(&self) -> u64;
-            /// Absolute byte cursor set — forwards to the inner source's
+            /// Absolute byte cursor set - forwards to the inner source's
             /// atomic, used post-seek when the audio FSM lands at a known
             /// byte position.
             pub(crate) fn set_position(&self, pos: u64);
@@ -186,12 +184,12 @@ impl<T: StreamType> SharedStream<T> {
             pub(crate) fn byte_map(&self) -> Option<Arc<dyn ByteMap>>;
         }
         to self.abr {
-            /// Runtime ABR handle — `Some` for adaptive sources (HLS).
+            /// Runtime ABR handle -`Some` for adaptive sources (HLS).
             #[call(clone)]
             pub(crate) fn abr_handle(&self) -> Option<AbrHandle>;
         }
         to self.peer_wake {
-            /// The reader→peer wake handle — `Some` for segmented sources
+            /// The reader->peer wake handle -`Some` for segmented sources
             /// (HLS) that push a downloader peer.
             #[call(clone)]
             pub(crate) fn peer_wake(&self) -> Option<Arc<DeferredWake>>;
@@ -213,11 +211,10 @@ impl<T: StreamType> SharedStream<T> {
 
 impl<T: StreamType> Read for SharedStream<T> {
     /// Steady state (RT worker / `OffsetReader`): the non-blocking
-    /// [`Stream::probe_read`] — a not-ready range surfaces immediately so the
-    /// scheduler parks and re-ticks. During this reader's construction only,
-    /// routes through the blocking off-RT [`Stream::read`] adapter so
-    /// construction waits for residual init lateness instead of erroring on
-    /// the first not-ready probe.
+    /// [`Stream::probe_read`] - a not-ready range surfaces immediately so the
+    /// scheduler parks and re-ticks. During construction only, routes through
+    /// blocking off-RT [`Stream::read`]. Construction waits for residual init
+    /// lateness instead of failing on the first not-ready probe.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let mut stream = self.inner.lock();
         if self.is_blocking() {

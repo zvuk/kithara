@@ -30,7 +30,7 @@ where
 ///
 /// Priority follows the established contract:
 /// 1. A track-level edit list (`elst`) that yields a positive leading/trailing
-///    pair — emitted at track end. Once seen, the scan is told to stop.
+///    pair - emitted at track end. Once seen, the scan is told to stop.
 /// 2. An iTunSMPB freeform tag in the first audio track's media timescale.
 ///    It never overrides that track's `elst`.
 #[derive(Default)]

@@ -51,7 +51,7 @@ pub struct PlayWorkerConfig<S> {
     #[field(get, copy)]
     pub(crate) capacity: NonZeroUsize,
     /// Batches one track's render lane holds in flight: speed changes the
-    /// player sent and the lane has not yet executed.
+    /// player sent and the lane has not yet run.
     #[config(value, builder(default = consts::LANE_CAPACITY))]
     pub(crate) lane_capacity: NonZeroUsize,
     /// Parent cancellation token for this playback dispatcher lifetime. Not a

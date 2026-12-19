@@ -147,9 +147,9 @@ mod tests {
     const WAV_HEADER: [u8; 12] = *b"RIFF\x24\x00\x00\x00WAVE";
 
     /// Serves the first bytes, then waits like a shared stream until its
-    /// reader is cancelled. Like a shared stream, it refuses a seek from a
-    /// cancelled reader while no retired seek is in progress, and it reports
-    /// where its cursor ends up.
+    /// reader is cancelled. Like a shared stream, it refuses seeks from a
+    /// cancelled reader when no retired seek runs. It also reports its final
+    /// cursor.
     struct StallingSource {
         cursor: Cursor<Vec<u8>>,
         control: ReaderControl,

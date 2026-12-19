@@ -539,9 +539,8 @@ async fn an_ending_track_starts_only_the_track_chained_to_it(constant_half: &'st
     assert_eq!(state(other_id), Some(SlotState::Stopped));
 }
 
-/// A stitched-in successor that ends before its stitch block does hands the
-/// rest of the block to the next preloaded track, as a longer one would at
-/// its own end: once it has ended, no leading track is left to stitch it.
+/// A stitched-in successor that ends mid-block hands the rest to the next preload.
+/// Once it ends, no leading track remains to stitch it.
 #[kithara::test(tokio)]
 async fn render_audio_handover_continues_past_a_preload_that_ends_in_its_stitch_block(
     constant_half: &'static [u8],

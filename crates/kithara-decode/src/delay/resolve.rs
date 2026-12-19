@@ -267,7 +267,7 @@ impl EncoderDelays {
     /// Resolve a playing decoder once, using independent source inputs.
     /// Cached and metadata-final decisions need no PCM preparation.
     /// A table decision waits for successfully prepared PCM before settling.
-    /// Candidate metadata is inspected sequentially; only a verified anchor and
+    /// Candidate metadata is inspected sequentially; only a checked anchor and
     /// the playing variant are decoded for comparison.
     ///
     /// # Errors

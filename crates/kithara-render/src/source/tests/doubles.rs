@@ -325,9 +325,8 @@ pub(in crate::source) fn stretch_lane(
     )
 }
 
-/// A lane over `chunks` source chunks of [`consts::LANE_CHUNK_FRAMES`] frames, the
-/// `index`th copied from the front of `samples(index)`, starting at `speed` on
-/// `backend`, with keylock when `keylock`.
+/// A lane over `chunks` source chunks of [`consts::LANE_CHUNK_FRAMES`] frames.
+/// Copies chunk `index` from `samples(index)`, starting at `speed` on `backend` with `keylock`.
 pub(in crate::source) fn lane_over<'a>(
     pools: &PoolRegion<TestPools>,
     chunks: u32,
@@ -484,8 +483,8 @@ pub(in crate::source) fn alignment(
         )
 }
 
-/// A stereo train of kicks 24000 frames apart, the first on frame 4800, in
-/// silence: each kick sounds on the lane frame its source frame renders on.
+/// A stereo kick train spaced 24000 frames apart in silence, starting at frame 4800.
+/// Each kick sounds on the lane frame its source frame renders on.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 pub(in crate::source) fn kicks() -> Vec<f32> {
     kithara_test_fixtures::unit_fixtures::stretch_kick_body()
@@ -530,9 +529,8 @@ pub(in crate::source) fn tone_level_db(rendered: &[f32], tone: &[f32]) -> f32 {
         })
 }
 
-/// A stereo 440 Hz sine at half scale: a keylock engine keeps its pitch at
-/// any speed, so its output moves between two samples by at most the
-/// sine's own step.
+/// A half-scale stereo 440 Hz sine.
+/// Keylock keeps its pitch at any speed, bounding sample steps to the sine's step.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 pub(in crate::source) fn sine(frames: usize) -> Vec<f32> {
     let signal = kithara_test_fixtures::unit_fixtures::render_sine();

@@ -95,14 +95,13 @@ impl LimiterConfig {
 /// Stereo-linked peak limiter: immediate attack, exponential release toward unity, and a unity
 /// bypass below the ceiling that is exact for normal finite samples.
 ///
-/// With a lookahead of `L` frames the output trails the input by `L`: each output frame is the
-/// input `L` frames earlier under a gain that holds the largest peak of those `L + 1` frames
-/// under the ceiling of the output frame, so the gain is down before a peak leaves the delay.
-/// A lookahead of zero frames is the same law with no delay.
+/// With lookahead `L`, output trails input by `L` frames. Each output holds
+/// the largest peak of those `L + 1` frames under its ceiling before leaving.
+/// Zero lookahead uses the same law without delay.
 ///
-/// The ceiling and an on/off switch move to their targets within 5 ms; the latency stays. Off,
-/// the delayed input leaves at unity while the detector, the window and the envelope keep
-/// following it, so switching on returns to the limiting gain.
+/// The ceiling and switch move to targets within 5 ms without changing latency.
+/// While off, delayed input passes at unity. Detector, window, and envelope
+/// still track input so switching on restores limiting gain.
 #[derive(Debug, kithara_config::ConfigOwner)]
 #[config_owner(config)]
 #[non_exhaustive]
@@ -136,9 +135,8 @@ pub struct PeakLimiter {
 impl PeakLimiter {
     const CHUNK_FRAMES: usize = 256;
 
-    /// Channels the detector keeps history for. The limiter links its channels into one
-    /// gain, so a block wider than a small surround layout has no caller here; the extra
-    /// channels would silently lose their inter-sample peaks, so `new` rejects them.
+    /// Channels the detector tracks. Blocks wider than small surround have no
+    /// caller here and would lose inter-sample peaks, so `new` rejects them.
     const DETECTOR_CHANNELS: usize = 8;
 
     /// Half the detector kernel length in input samples. Eight taps per side keep the
@@ -146,9 +144,8 @@ impl PeakLimiter {
     /// while staying within a real-time budget.
     const DETECTOR_HALF_WIDTH: usize = 8;
 
-    /// Oversampling factor of the inter-sample peak detector: the reconstruction is
-    /// evaluated at every eighth-sample phase, close enough that a probe never misses
-    /// the crest of a partial sitting between two samples.
+    /// Inter-sample peak detector oversampling factor. Evaluates reconstruction
+    /// at every eighth-sample phase to catch crests between samples.
     const DETECTOR_PHASES: usize = 8;
 
     /// Storage for the immediate and older seventeen-tap branches.
@@ -158,10 +155,9 @@ impl PeakLimiter {
     /// latency storage for every rate up to `max_rate` taken from `pools` once.
     ///
     /// # Errors
-    /// Returns [`LimiterError::Channels`] when `channels` exceeds what the detector tracks,
-    /// [`LimiterError::Pool`] when `pools` cannot hold the latency storage, and
-    /// [`LimiterError::Latency`] when the latency at `sample_rate` is longer than at
-    /// `max_rate`.
+    /// Returns [`LimiterError::Channels`] if `channels` exceeds detector width.
+    /// Returns [`LimiterError::Pool`] if `pools` cannot fit latency storage, or
+    /// [`LimiterError::Latency`] if latency exceeds `max_rate`.
     pub fn new<S>(
         sample_rate: NonZeroU32,
         max_rate: NonZeroU32,
@@ -206,9 +202,9 @@ impl PeakLimiter {
         Ok(limiter)
     }
 
-    /// Move to `sample_rate` in the storage taken by [`new`](Self::new) and restart from
-    /// unity gain and empty history, as a limiter built at that rate, its ceiling and its
-    /// switch at their targets; a switch so brought to rest off ends the reported interval.
+    /// Retunes to `sample_rate` inside storage from [`new`](Self::new).
+    /// Restarts at unity gain with empty history, ceiling and switch at target.
+    /// A switch resting off ends the reported interval.
     ///
     /// # Errors
     /// Returns [`LimiterError::Latency`] when the latency at `sample_rate` is longer than at
@@ -288,16 +284,15 @@ impl PeakLimiter {
         argument.sin() / argument * window
     }
 
-    /// Delay the common prefix by the latency and apply linked gains, without allocation,
-    /// setting each of `controls`, in their order, from its frame: the detector sees the
-    /// whole block however the controls split it. A control's frame is clamped into the
-    /// block: one before the frame of the control ahead of it holds from that frame, and
-    /// one at or past the end of the block from the first frame of the next block. An
-    /// empty `controls` keeps those in force.
+    /// Delays the common prefix by latency and applies linked gains without
+    /// allocation. Controls split the block in order, though the detector sees
+    /// it whole. Frames before the prior control clamp to it; frames past the
+    /// end apply next block. Empty `controls` keep current settings.
+    ///
     /// Keep sanitized current and raw future separate until pre-gain history is recorded.
-    /// With a lookahead every frame keeps its reconstructed peak, since a ceiling set later
-    /// may fall under it before it leaves; without one a block whose reconstruction cannot
-    /// reach the lowest ceiling of the block needs none.
+    /// With lookahead, every frame saves its peak because later ceilings can
+    /// fall under it. Without lookahead, peaks below the block's lowest ceiling
+    /// skip storage.
     pub fn process_planar<I>(&mut self, channels: &mut [&mut [f32]], controls: I)
     where
         I: IntoIterator<Item = LimiterControls>,
@@ -375,8 +370,8 @@ impl PeakLimiter {
         self.set_enabled(control.enabled);
     }
 
-    /// Apply to `frames` of every channel the gains that hold the negated window peaks in
-    /// `gains` under the ceiling; end the reported interval once the switch rests off.
+    /// Applies gains holding negated window peaks in `gains` under the ceiling
+    /// across `frames`. Ends the reported interval once the switch rests off.
     fn limit(&mut self, channels: &mut [&mut [f32]], frames: Range<usize>, gains: &mut [f32]) {
         self.targets(gains);
         if self.envelope.gain() == 1.0 && gains.iter().all(|gain| *gain == 1.0) {
@@ -462,9 +457,9 @@ impl PeakLimiter {
         self.bypass.has_settled() && self.bypass.current_value() == 1.0
     }
 
-    /// Move the ceiling to `ceiling`. Each output frame from the next one processed leaves
-    /// under the ceiling of its own frame, which reaches `ceiling` within 5 ms without a
-    /// step; the latency stays.
+    /// Move the ceiling to `ceiling`. Subsequent output frames stay under their
+    /// frame's ceiling, reaching `ceiling` within 5 ms with no step or latency
+    /// change.
     pub fn set_ceiling(&mut self, ceiling: Ceiling) {
         self.config.ceiling = ceiling;
         self.glide.set(ceiling);
@@ -513,9 +508,9 @@ impl PeakLimiter {
         );
     }
 
-    /// Reset the gain envelope to unity, forget detector, peak and delayed-input history,
-    /// and bring the ceiling and the switch to their targets; a switch so brought to rest
-    /// off ends the reported interval.
+    /// Resets gain envelope to unity and clears detector, peak, and delayed
+    /// history. Snaps ceiling and switch to targets; resting off ends the
+    /// reported interval.
     pub fn reset(&mut self) {
         self.envelope.reset();
         self.window.reset();

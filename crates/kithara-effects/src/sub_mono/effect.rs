@@ -34,11 +34,10 @@ pub enum SubMonoError {
 /// Prepared stereo sub-bass mono processor.
 ///
 /// A fixed 25 Hz low cut removes rumble from both channels with one gain and
-/// one phase. The stereo difference is then high-passed at the crossover and
-/// added back to the sum: below the crossover both channels carry the same
-/// signal, above it the image is untouched, and a mono source passes with
-/// only the low cut. Both slopes are 12 dB per octave. The crossover glides
-/// to a new value, and the tail starts exhausted and retires once both
+/// one phase. The stereo difference is high-passed at the crossover and added
+/// back to the sum. Below crossover both channels match; above it the image
+/// stays intact. Mono passes with low cut only. Both slopes are 12 dB per
+/// octave. The crossover glides to a new value, and the tail starts exhausted and retires once both
 /// filters fall silent.
 #[non_exhaustive]
 pub struct SubMono {

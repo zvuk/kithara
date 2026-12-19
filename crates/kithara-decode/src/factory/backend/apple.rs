@@ -689,9 +689,9 @@ mod apple_factory_tests {
 /// LABA-417 (device repro): an audiobook encoded as plain CBR MP3 carries no
 /// Xing/Info frame, so only the resource length over the bitrate gives its
 /// duration. Without one a seek has nothing to scale a byte offset from, and
-/// `pipeline/seek/emit.rs` never moves the stream's byte cursor. What only the
-/// factory owns is handing the resource length from `config.byte_len_handle`
-/// to the MPEG demuxer while it opens, so that is all this test asserts.
+/// `pipeline/seek/emit.rs` never moves the stream's byte cursor. This test
+/// checks only that the factory passes `config.byte_len_handle` to the MPEG
+/// demuxer on open.
 #[cfg(test)]
 mod apple_headerless_cbr_mp3_tests {
     use std::{io::Cursor, sync::atomic::AtomicU64};

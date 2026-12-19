@@ -12,14 +12,11 @@ fn to_f32(x: f64) -> f32 {
 
 /// Live cost of producing one deck's audio: busy time over audio time.
 ///
-/// Each chunk's busy time is spread evenly over its audio, and older audio
-/// decays exponentially with audio time at one fixed time constant. The same
-/// audio produced at the same cost reads the same however it is chunked, and
-/// one short chunk moves a settled reading by at most its busy time over the
-/// time constant. There is a single writer (the worker thread; every track's
-/// node ticks on it). The load stays `0.0` until a chunk that took time to
-/// produce, so `realtime == 0` means "no measurement yet" (paused / not
-/// started).
+/// Each chunk's busy time spreads evenly over its audio.
+/// Older audio decays exponentially with one fixed time constant.
+/// One short chunk moves a settled reading by at most busy time over constant.
+/// The worker thread is the single writer across all track nodes.
+/// Load stays `0.0` until work runs, meaning no measurement yet.
 #[derive(Debug)]
 pub struct EngineLoad {
     /// Decayed audio seconds measured so far (writer only); `0.0` until the
@@ -116,7 +113,7 @@ mod tests {
             "empty chunk leaves load at zero"
         );
 
-        // 5 ms of CPU to produce 100 ms of audio → load ≈ 0.05, realtime ≈ 20x.
+        // 5 ms of CPU to produce 100 ms of audio -> load ≈ 0.05, realtime ≈ 20x.
         for _ in 0..8 {
             meter.record(Duration::from_millis(5), 4_410, 44_100);
         }

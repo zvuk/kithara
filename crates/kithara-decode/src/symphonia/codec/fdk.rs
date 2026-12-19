@@ -121,7 +121,7 @@ struct AacStreamConfig {
     channels: u8,
     /// Encoded AAC `channel_configuration`, distinct from the decoded channel count.
     channel_configuration: u8,
-    /// MPEG-4 Audio Object Type (1=Main, 2=LC, 5=SBR, 29=PS, …).
+    /// MPEG-4 Audio Object Type (1=Main, 2=LC, 5=SBR, 29=PS, ...).
     object_type: u8,
     /// Index into [`consts::AAC_SAMPLE_RATES`](consts::AAC_SAMPLE_RATES).
     sample_rate_index: u8,
@@ -277,10 +277,9 @@ pub(crate) struct AacDecoder {
     /// Algorithmic-delay frames still to drop from the head of the
     /// PCM stream. Initialised from `stream_info.outputDelay` on the
     /// first successful decode, decremented as each chunk consumes it.
-    /// Always applied — the decoder is the sole owner of its own
-    /// algorithmic delay (`outputDelay`); container-level gapless
-    /// trim (`elst`, iTunSMPB) operates on top of the time-aligned
-    /// PCM stream this adapter produces.
+    /// Always applied. This adapter owns its algorithmic delay
+    /// (`outputDelay`). Container gapless trim (`elst`, iTunSMPB) runs on top
+    /// of the aligned PCM.
     delay_remaining: u32,
     tail_remaining: u32,
 }

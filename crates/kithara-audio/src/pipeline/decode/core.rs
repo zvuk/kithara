@@ -330,9 +330,8 @@ impl ActiveDecode {
         self.discard_incoming()
     }
 
-    /// A landing that restarted the decoder's output clock re-decodes PCM no
-    /// earlier pass produced at the same output frame, so it opens a new
-    /// source revision.
+    /// A landing that restarted the decoder output clock re-decodes new PCM at
+    /// the same output frame. It opens a new source revision.
     const fn observe_landing(&mut self, outcome: &DecoderSeekOutcome) {
         if let DecoderSeekOutcome::Landed {
             clock: LandingClock::Restarted,

@@ -373,7 +373,7 @@ impl super::core::ActiveDecode {
     }
 
     /// Land incoming content at the exact outgoing decode frontier, never the lagging playhead.
-    /// A landing behind it cannot catch up; one ahead assumes progress a paused consumer may refuse.
+    /// A landing behind it cannot catch up; one ahead assumes progress a paused consumer can refuse.
     /// Non-exact frontiers return `None`, preserving the source's seek-derived target.
     pub(crate) fn landing_for(&self, outgoing_frontier: OutgoingFrontier) -> Option<Duration> {
         let OutgoingFrontier::Exact { frame, rate } = outgoing_frontier else {
@@ -719,8 +719,8 @@ const fn hard_cut_at(incoming_first: u64, incoming_next: u64) -> PromotionReadin
     })
 }
 
-/// An exhausted outgoing can never establish or advance a frontier, so every case waiting on it
-/// below is a dead end; the switch degrades to a hard cut instead of wedging forever.
+/// An exhausted outgoing cannot establish or advance a frontier, so every wait
+/// below is a dead end. The switch degrades to a hard cut instead of stalling.
 fn resolve_frontier(
     outgoing_exhausted: bool,
     frontier: OutgoingFrontier,

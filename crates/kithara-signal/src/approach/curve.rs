@@ -114,9 +114,8 @@ impl ExponentialApproach {
 
     /// The same course entered `elapsed` units later.
     ///
-    /// A course that holds one rate still carries its phase: the phase anchors
-    /// the rounded advance lattice, so a resumed course lands on the source
-    /// coordinates of the original course frame for frame.
+    /// A constant-rate course still carries its phase to anchor rounding.
+    /// A resumed course matches the original source coordinates frame for frame.
     #[must_use]
     pub fn resumed(self, elapsed: u64) -> Option<Self> {
         Some(Self {

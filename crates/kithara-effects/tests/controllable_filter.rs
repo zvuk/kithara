@@ -430,8 +430,8 @@ fn refused_plane_geometry_leaves_history_untouched() {
     assert_eq!(bits(&actual), bits(&expected));
 }
 
-/// Below 44.1 kHz the map holds its cutoffs under 0.45 of the rate: the
-/// filter runs at the ends of both sides, and the center stays transparent.
+/// Below 44.1 kHz, the map caps cutoffs under 0.45 of the rate.
+/// Filter runs at both ends; center stays transparent.
 #[kithara::test]
 #[case(32_000)]
 #[case(1_000)]
@@ -472,8 +472,8 @@ fn low_rates_hold_the_cutoff_below_nyquist(#[case] rate: u32) {
     }
 }
 
-/// At 44.1 and 48 kHz no default cutoff reaches the limit, so the deck
-/// filter is the kernel at the unclamped geometric map, bit for bit.
+/// At 44.1 and 48 kHz, no default cutoff hits the limit.
+/// Deck filter matches the unclamped geometric map bit for bit.
 #[kithara::test]
 #[case(44_100)]
 #[case(48_000)]

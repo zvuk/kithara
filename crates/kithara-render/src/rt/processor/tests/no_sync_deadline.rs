@@ -17,15 +17,13 @@ use super::{
 use crate::worker::{PcmPacket, packet_tests::PacketRing};
 
 mod consts {
-    /// Callbacks one census window covers. A mix that walked its track list per
-    /// frame would fire the probe `block_frames` times per track per callback,
-    /// and this window keeps even that history inside `usdt::MAX_EVENTS`, so
-    /// the walk count is what fails there, not the recorder.
+    /// Callbacks one census window covers.
+    /// A per-frame track walk fires the probe `block_frames` times per track per callback.
+    /// This window fits even that inside `usdt::MAX_EVENTS`, so walk count fails directly.
     pub(in crate::rt) const CENSUS_BLOCKS: usize = 32;
     /// Callbacks a cell renders after warmup, read as
-    /// `MEASURED_BLOCKS / CENSUS_BLOCKS` windows. Every one of them is checked
-    /// for the exact sum of all its tracks, so the length is the PCM evidence;
-    /// the walk count is already exact inside a single window.
+    /// `MEASURED_BLOCKS / CENSUS_BLOCKS` windows. Each window checks the exact track sum
+    /// for PCM evidence; walk count is already exact in one window.
     pub(in crate::rt) const MEASURED_BLOCKS: usize = 4_096;
     pub(in crate::rt) const SAMPLE_RATE: u32 = 48_000;
     pub(in crate::rt) const TRACK_SECONDS: f64 = 300.0;
@@ -284,17 +282,14 @@ fn census(block_frames: u32, tracks: usize, deadline_tracks: [&'static [u8]; 4])
     );
 }
 
-/// Mixing a track costs the same however many tracks play.
+/// Mixing a track costs the same but many tracks play.
 ///
-/// The hot path scans the active tracks again inside its per-track loop, so a
-/// stray per-frame step there turns the mix quadratic and the audio deadline
-/// stops holding as the queue fills. The `render` probe fires on every walk the
-/// mix makes over a track, so a callback's firings are that work itself: one
-/// per playing track, each covering the whole block. A mix that walks per frame
-/// multiplies both by the block size. Counting walks asks no clock, so the
-/// verdict holds whatever else the runner is doing. Absolute block cost belongs
-/// to the `rt_block_budget` bench, which times this processor and asks the
-/// clock for no verdict.
+/// The hot path scans active tracks inside its per-track loop.
+/// A stray per-frame step turns mixing quadratic and breaks the audio deadline.
+/// Each `render` probe marks one track walk covering the whole block.
+/// A per-frame walk multiplies both counts by the block size.
+/// Counting walks uses no clock, so runner load cannot distort the verdict.
+/// The `rt_block_budget` bench measures absolute block cost.
 #[kithara::test(
     native,
     serial,

@@ -8,9 +8,9 @@ use crate::consts;
 
 enum JoinState {
     Steady,
-    /// Ramp counters are `u16` so the per-frame gain is an exact
-    /// [`f32::from`] conversion: at 20 ms the ramp is under 4 000 frames even
-    /// at 192 kHz, and the saturating conversion pins the pathological case.
+    /// Ramp counters are `u16` so per-frame gain uses an exact [`f32::from`]
+    /// conversion. At 20 ms the ramp stays under 4 000 frames even at 192 kHz.
+    /// The saturating conversion pins the pathological case.
     Active {
         frame: u16,
         frames: u16,

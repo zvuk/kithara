@@ -8,7 +8,7 @@ pub(super) fn invalid(message: impl Into<String>) -> Mp4MetadataError {
 }
 
 /// Extract the four-character codec tag of the first sample entry of an
-/// `stsd` (`mp4a`, `fLaC`, `alac`, …). Layout: 4-byte version+flags,
+/// `stsd` (`mp4a`, `fLaC`, `alac`, ...). Layout: 4-byte version+flags,
 /// 4-byte entry count, then the sample entry (4-byte size, 4-byte format
 /// tag). Returns `None` if the payload is too short.
 pub(super) fn parse_stsd_codec(payload: &[u8]) -> Option<[u8; 4]> {

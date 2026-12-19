@@ -668,9 +668,8 @@ fn pull_one_chunk(
     None
 }
 
-/// An HLS variant between the playlist landing and the first segment
-/// settling: it counts its segments and states its extent, but has not
-/// described any segment yet.
+/// An HLS variant after playlist load and before segment settle. It counts
+/// segments and gives its extent, but describes no segment yet.
 struct PublishedButUndescribed {
     init_range: Range<u64>,
     count: u32,
@@ -709,11 +708,10 @@ impl ByteMap for PublishedButUndescribed {
 }
 
 /// A segment the layout has not described yet is a segment still owed, not
-/// the end of the stream. Run 33752112563 lost
-/// `packaged_abr_switch_keeps_player_continuity` to the other reading: the
-/// incoming variant of an ABR up-switch reported EOF on its first chunk,
-/// the transition was discarded with `abort_intent`, and the player never
-/// switched.
+/// the end of the stream. Run 33752112563 failed
+/// `packaged_abr_switch_keeps_player_continuity` on the other reading. The
+/// incoming variant reported EOF on chunk one, `abort_intent` dropped the
+/// transition, and playback never switched.
 #[kithara::test]
 fn an_undescribed_segment_is_not_the_end_of_the_stream(aac_three: (Vec<u8>, FakeSegmented)) {
     let (blob, segmented) = aac_three;
@@ -783,13 +781,11 @@ fn resampled_preparation_of_undescribed_segment_is_bounded(aac_three: (Vec<u8>, 
     assert_undescribed_segment_preparation_is_bounded(aac_three, wrap_with_mismatched_resampler);
 }
 
-/// RED scaffold: a freshly opened `Fmp4SegmentDemuxer` always restarts at
-/// the layout's seg-0 (`open` hardcodes `next_segment_index = 0`), so ABR
-/// variant-switch `recreate_decoder` restarts playback at the new variant's
-/// seg-0 instead of resuming. Pins the broken observable; invert to
-/// `timestamp >= resume_point` when a non-zero resume API lands. Timestamp
-/// is bounded (not 0) because the fdk-aac adapter strips ~1024 frames of
-/// algo delay, landing the first chunk at packet 1 (≈46 ms @ 44.1 kHz).
+/// RED scaffold: a new `Fmp4SegmentDemuxer` starts at seg-0 (`open`
+/// hardcodes `next_segment_index = 0`). ABR `recreate_decoder` restarts at
+/// seg-0 instead of resuming. Invert to `timestamp >= resume_point` once
+/// resume exists. The bound is non-zero because fdk-aac strips ~1024 delay
+/// frames (~46 ms at 44.1 kHz).
 #[kithara::test]
 fn red_open_always_starts_at_layout_seg_0(aac_three: (Vec<u8>, FakeSegmented)) {
     let (blob, segmented) = aac_three;
@@ -812,9 +808,8 @@ fn red_open_always_starts_at_layout_seg_0(aac_three: (Vec<u8>, FakeSegmented)) {
 }
 
 /// RED scaffold (cursor freshness): `SegmentCursor::read.byte_range` is
-/// frozen at `ensure_cursor`/`seek` time. If `ByteMap` updates the
-/// descriptor before `fill_segment_buffer` (HEAD estimate → committed size,
-/// or pre- → post-DRM), the cursor fills against the stale range and
+/// frozen at `ensure_cursor`/`seek` time. If `ByteMap` shrinks or grows
+/// before `fill_segment_buffer`, the cursor fills a stale range and
 /// `parse_segment_frames` panics ("sample byte range past segment end").
 /// Fix must re-query the layout each fill (and grow) or version-cookie the
 /// cursor. `#[ignore]`d: reproducing the panic needs bespoke moof bytes.
@@ -826,12 +821,10 @@ fn red_cursor_byte_range_freezes_when_layout_size_grows() {
     panic!("RED scaffold — see doc comment");
 }
 
-/// A boundary seek for an SBR codec backs up into the immediately
-/// preceding segment (the codec requests AAC pre-roll, so
-/// `Fmp4SegmentDemuxer::seek` lands at `target − warmup`) and decodes that
-/// segment as decode-and-discard warm-up before reaching `target`. Reads
-/// must stay confined to the pre-roll segment plus the target segment —
-/// never a prefix walk from seg-0.
+/// A boundary seek for an SBR codec backs up into the prior segment.
+/// AAC pre-roll makes `Fmp4SegmentDemuxer::seek` land at `target - warmup`.
+/// That segment runs decode-and-discard warm-up before `target`. Reads stay
+/// inside the pre-roll and target segments, never walking from seg-0.
 #[kithara::test]
 fn seek_backs_up_one_segment_for_aac_preroll(aac_five: (Vec<u8>, FakeSegmented)) {
     let (blob, segmented) = aac_five;
@@ -940,12 +933,10 @@ fn seek_emits_notneeded_for_first_segment_flac(flac_three: (Vec<u8>, FakeSegment
 }
 
 /// A seek into the middle of a segment starts just ahead of the target, not
-/// at the segment's first frame. Landing on the segment start left every
-/// frame in between to be decoded and dropped — a whole segment of codec work
-/// per seek, during which the pipeline publishes nothing and a blocked
-/// consumer sees no progress. The run-up is bounded by
-/// `seek_warmup_access_units`, so the first frame sits within a few access
-/// units of the target rather than seconds before it.
+/// at the segment's first frame. Starting at segment start forced decoding
+/// and dropping every frame up to the target. That stalled a blocked
+/// consumer during wasted work. `seek_warmup_access_units` bounds run-up to
+/// a few access units before the target.
 #[kithara::test]
 fn seek_starts_just_ahead_of_the_target(aac_five: (Vec<u8>, FakeSegmented)) {
     let (blob, segmented) = aac_five;
@@ -981,8 +972,8 @@ fn seek_starts_just_ahead_of_the_target(aac_five: (Vec<u8>, FakeSegmented)) {
 }
 
 /// EXTINF is rounded, so its running sum drifts from the segments' own decode
-/// times. The segment the playlist names for a target can start after it; a
-/// seek that landed there lost the audio between the target and that start.
+/// times. The playlist's segment for a target can start after it. A seek
+/// landing there lost the audio between target and segment start.
 /// The first PCM after a seek is the target's, whatever the playlist rounded.
 #[kithara::test]
 #[case::inside_a_drifted_segment(Duration::from_millis(11_900))]
@@ -1287,13 +1278,11 @@ fn symphonia_aac_warm_decode_keeps_pool_bytes_stable(aac_init: Vec<u8>, aac_segm
 /// The fdk-aac adapter drops `stream_info.outputDelay`, 1685 frames on this
 /// fixture, from the head of the PCM it emits. That delay is lookahead latency,
 /// not stripped signal: the first emitted frame is the first packet's first
-/// frame. The codec clock therefore labels each chunk with the time of the
-/// first packet's frame plus the frames emitted before it, rounded once like
-/// every demuxer time, and models no timestamp bias.
+/// frame. The codec clock labels each chunk from the first packet's frame
+/// plus prior emitted frames. It rounds once and models no timestamp bias.
 ///
-/// A clock that put the dropped frames on top of the packet time placed this
-/// backend 1685 frames later than every other decoder of the same stream, and
-/// an exact variant splice cut where that offset said.
+/// Adding dropped frames to packet time put this backend 1685 frames late.
+/// An exact variant splice then cut at that wrong offset.
 #[cfg(feature = "fdk-aac")]
 #[kithara::test]
 fn aac_head_strip_exceeds_the_bias_the_timeline_models(aac_init: Vec<u8>, aac_segment: Vec<u8>) {

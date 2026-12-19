@@ -10,7 +10,7 @@ pub enum ServiceClass {
     Idle,
     /// Preloading or about to play.
     Warm,
-    /// Currently audible.
+    /// Audible now.
     Audible,
 }
 

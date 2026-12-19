@@ -14,11 +14,11 @@ use super::{
 };
 
 impl Lane {
-    /// Shows the renderer the speed law of the next timed batch of this segment
-    /// ahead of its frame, so that a live keylock engine can render through the
-    /// step the law opens with, and returns whether the renderer's law changed.
-    /// The batch stays in the inbox and applies whole on its frame; the
-    /// renderer decides whether the lead lets it take the step.
+    /// Previews the next timed batch's speed law for this segment ahead of its frame.
+    /// A live keylock engine can then render through the opening step.
+    /// Returns whether the renderer's law changed.
+    /// The batch stays in the inbox and applies whole on its frame.
+    /// The renderer decides whether the lead lets it take the step.
     pub(crate) fn anticipate_speed<S: HasPool<f32>>(
         &self,
         warp: &mut WarpRenderer<S>,
@@ -76,14 +76,13 @@ impl Lane {
         Ok(())
     }
 
-    /// Executes the batches due at the cursor. A control keeps the renderer on
+    /// Runs the batches due at the cursor. A control keeps the renderer on
     /// `spec`, the format the stage renders; only a new source entry takes the
     /// decoder's format.
     ///
-    /// `rendering` says whether the lane produces after this service. A
-    /// proposal that came due before its decision was published is expired
-    /// only then: a lane that cannot produce has not crossed the frame, and
-    /// keeps no refill waiting.
+    /// `rendering` says whether the lane produces after this service.
+    /// Only then does an unpublished due proposal expire.
+    /// A non-producing lane has not crossed the frame and keeps no refill waiting.
     pub(crate) fn execute_due<T, S>(
         &mut self,
         source: &mut T,

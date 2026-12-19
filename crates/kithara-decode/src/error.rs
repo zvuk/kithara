@@ -11,12 +11,12 @@ use kithara_stream::{
 /// This error type is backend-agnostic, wrapping decoder-specific errors
 /// in the `Backend` variant.
 ///
-/// The real-time decode core constructs [`InvalidData`](Self::InvalidData),
+/// The real-time core constructs [`InvalidData`](Self::InvalidData),
 /// [`Signal`](Self::Signal), [`SeekFailed`](Self::SeekFailed), and
 /// [`SeekOutOfRange`](Self::SeekOutOfRange) on the
-/// `#[kithara::rtsan_forbid_blocking]` produce path, so those variants carry
-/// only `&'static str` / `Copy` fields - construction never allocates. `Display`
-/// formatting may allocate, but only off-RT when actually rendered.
+/// `#[kithara::rtsan_forbid_blocking]` path. Those variants carry only
+/// `&'static str` or `Copy` fields, so construction never allocates.
+/// `Display` formatting can allocate off-RT when rendered.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum DecodeError {
@@ -55,14 +55,13 @@ pub enum DecodeError {
     #[error("Seek failed: {detail}")]
     SeekFailed { detail: &'static str },
 
-    /// The seek target is invalid for this stream — past EOF, beyond the
+    /// The seek target is invalid for this stream - past EOF, beyond the
     /// indexed sample range, or otherwise out of the addressable space.
     ///
-    /// Distinct from [`SeekFailed`](Self::SeekFailed) because there is no
-    /// recovery action that helps: the duration/length come from the
-    /// stream itself, not from decoder state, so a freshly built decoder
-    /// rejects the same target with the same answer. Pipeline must
-    /// surface this to the caller (fail the seek) rather than retry.
+    /// Distinct from [`SeekFailed`](Self::SeekFailed) because no recovery
+    /// helps. Duration and length come from the stream itself, so a new
+    /// decoder rejects the same target. The pipeline must fail the seek
+    /// instead of retrying.
     #[error("Seek target out of range: {detail}")]
     SeekOutOfRange { detail: &'static str },
 
@@ -80,12 +79,11 @@ pub enum DecodeError {
     #[error("Probe failed: could not detect codec")]
     ProbeFailed,
 
-    /// The caller selected a backend that is not compiled in for the
-    /// current target/feature combination (e.g. `DecoderBackend::Apple`
-    /// on Linux, or `DecoderBackend::Symphonia` without the `symphonia`
-    /// feature). Distinct from [`UnsupportedCodec`](Self::UnsupportedCodec)
-    /// (codec/container the backend cannot handle): `BackendUnavailable`
-    /// means the backend itself is absent from the binary.
+    /// The caller chose a backend not compiled for this target and features
+    /// (for example `DecoderBackend::Apple` on Linux, or
+    /// `DecoderBackend::Symphonia` without `symphonia`). Distinct from
+    /// [`UnsupportedCodec`](Self::UnsupportedCodec): here the backend itself is
+    /// absent from the binary.
     #[error("Backend unavailable: {backend}")]
     BackendUnavailable { backend: &'static str },
 
@@ -108,21 +106,20 @@ pub enum DecodeError {
     /// `frames * channels` does not fit a `usize`. Carries both operands so
     /// the caller reads the numbers instead of parsing them back out of a
     /// formatted message. Reachable only where `usize` is narrower than
-    /// `u64` — on 64-bit targets the conversion is total.
+    /// `u64` - on 64-bit targets the conversion is total.
     #[error("frame count {frames} x {channels} channels overflows usize")]
     SampleCountOverflow { frames: u64, channels: u64 },
 
-    /// A planar read found the cursor's interleaved scratch buffer absent —
-    /// the buffer is taken and restored within one call, so its absence
-    /// means re-entry, not bad stream data.
+    /// A planar read found the cursor's interleaved scratch buffer absent. The
+    /// buffer is taken and restored in one call, so absence means re-entry,
+    /// not bad stream data.
     #[error("cursor scratch buffer detached during a planar read")]
     ScratchDetached,
 
-    /// The decoded-audio stream feeding a consumer ended in failure, carrying the
-    /// producer-side cause as a typed source plus a `&'static str` tag for
-    /// the site that observed it. Distinct from [`Io`](Self::Io): a channel
-    /// that closed without a marker is not an IO fault, and collapsing the
-    /// causes into one message leaves them separable only by string.
+    /// The decoded-audio stream ended in failure, carrying the producer cause
+    /// and a `&'static str` observer tag. Distinct from [`Io`](Self::Io): a
+    /// closed channel without a marker is not IO, and sharing one message
+    /// leaves them separable only by string.
     #[error("decoded-audio stream failed at {what}: {source}")]
     AudioStream {
         what: &'static str,
@@ -198,7 +195,7 @@ fn error_chain_is_variant_change(err: &(dyn StdError + 'static)) -> bool {
 
 /// Single-discriminant classification of a [`DecodeError`].
 ///
-/// Walking the source chain via separate per-class boolean predicates
+/// Walking the source chain through separate per-class boolean predicates
 /// in sequence forces the chain to be traversed twice on the failure
 /// path. [`DecodeError::classify`] runs the walk once and returns this
 /// tag so callers can `match` instead of cascading boolean predicates.
@@ -207,9 +204,9 @@ fn error_chain_is_variant_change(err: &(dyn StdError + 'static)) -> bool {
 pub enum ErrorClass {
     /// Transient source interruption or cooperative pending.
     Interrupted,
-    /// Cross-variant boundary — caller must recreate the decoder.
+    /// Cross-variant boundary - caller must recreate the decoder.
     VariantChange,
-    /// Anything else — caller surfaces as terminal failure.
+    /// Anything else - caller surfaces as terminal failure.
     Other,
 }
 
@@ -273,7 +270,7 @@ impl DecodeError {
     }
 
     /// Wrap an upstream parser / io error as a [`DecodeError::Parse`] with a
-    /// `&'static str` site tag. For off-RT init-segment / box parsing only —
+    /// `&'static str` site tag. For off-RT init-segment / box parsing only -
     /// preserves the typed source chain without stringifying it.
     #[must_use]
     pub fn parse<E>(what: &'static str, err: E) -> Self
@@ -456,10 +453,10 @@ mod symphonia {
     /// Inspect `err` for a Symphonia-wrapped error.
     ///
     /// Returns:
-    /// - `Some(true)` / `Some(false)` — `err` IS a Symphonia error and was
-    ///   classified via `check_io` (for its wrapped `io::Error`) or
+    /// - `Some(true)` / `Some(false)` -`err` IS a Symphonia error and was
+    ///   classified through `check_io` (for its wrapped `io::Error`) or
     ///   `check_leaf` (for other variants).
-    /// - `None` — `err` is not a Symphonia error; the caller should keep
+    /// - `None` -`err` is not a Symphonia error; the caller must keep
     ///   walking its source chain.
     pub(crate) fn inspect<I, L>(
         err: &(dyn StdError + 'static),

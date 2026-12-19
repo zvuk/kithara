@@ -163,10 +163,9 @@ impl DeckEffect for FeedbackDelay {
         }
     }
 
-    /// Keeps the history, the delay time in frames and the feedback, and
-    /// retunes the high-pass, the cross length and the tail window to
-    /// `sample_rate`; only the design cutoff saturates at the DSP ceiling.
-    /// A cross already past its new length ends here.
+    /// Keeps history, delay frames, and feedback. Retunes high-pass, cross
+    /// length, and tail window to `sample_rate`; only cutoff saturates at the
+    /// DSP ceiling. Ends any cross past its new length.
     fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
         if sample_rate == self.sample_rate {
             return;

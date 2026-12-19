@@ -30,9 +30,9 @@ const DRIVE: f32 = 2.0;
 const TOLERANCE_DB: f32 = 0.1;
 /// Caller blocks of uneven lengths, down to a single frame.
 const BLOCKS: [usize; 8] = [7, 64, 1, 128, 100, 333, 256, 512];
-/// Caller blocks of the lengths an audio callback hands over. Without a
-/// lookahead the detector cannot see past a seam, and the shorter the blocks
-/// the further their seams leak; seams this far apart hold the tolerance.
+/// Caller blocks of callback lengths. Without lookahead, the detector cannot
+/// see past seams; shorter blocks leak more. Seams this far apart stay within
+/// tolerance.
 const CALLBACK_BLOCKS: [usize; 6] = [64, 128, 100, 333, 256, 512];
 /// Frames the reconstruction of the last samples cannot see past.
 const TAIL: usize = 32;
@@ -139,9 +139,9 @@ fn ceilings(frames: usize, controls: &[(usize, Control)]) -> Vec<f32> {
         .collect()
 }
 
-/// The first output frame of `plane` in `frames` whose true peak, the interval
-/// up to the next frame included, exceeds the ceiling of either frame by more
-/// than [`TOLERANCE_DB`]: the frame, its peak and its ceiling.
+/// Finds the first frame in `frames` whose true peak (up to the next frame)
+/// exceeds either ceiling by over [`TOLERANCE_DB`]. Returns frame, peak, and
+/// ceiling.
 fn over_ceiling(
     plane: &[f32],
     ceilings: &[f32],
@@ -155,8 +155,8 @@ fn over_ceiling(
         .find(|(_, peak, ceiling)| *peak > ceiling * margin)
 }
 
-/// A loud mix whose true peak sits between its samples: a 997 Hz tone and a
-/// quarter-rate tone an eighth of a cycle off its samples.
+/// Loud mix with inter-sample true peaks: a 997 Hz tone plus a quarter-rate
+/// tone shifted an eighth cycle.
 fn loud_mix(frames: usize, scale: f32, phase: f32) -> Vec<f32> {
     let rate = usize::try_from(RATE).expect("the rate fits usize");
     let turn = |hz: usize, frame: usize| {
@@ -286,9 +286,8 @@ fn limiter_control_a_ceiling_step_reaches_its_target_in_5_ms_without_a_click() {
     }
 }
 
-/// A step between the lowest ceilings glides as long and as smoothly as one
-/// near full scale: a constant the limiter always cuts follows it and keeps
-/// its true peak under the ceiling of each frame.
+/// Low-ceiling steps glide as smoothly and long as full-scale steps.
+/// A constant input always stays with its true peak below each frame ceiling.
 #[kithara::test(native)]
 fn limiter_control_a_step_near_the_lowest_ceiling_glides_over_5_ms() {
     const DOWN: usize = 4_837;
@@ -345,10 +344,9 @@ fn limiter_control_a_step_near_the_lowest_ceiling_glides_over_5_ms() {
     }
 }
 
-/// Each output frame holds its true peak under the ceiling of its own frame:
-/// with a lookahead in caller blocks of any length, without one in callback
-/// blocks. In blocks of a single frame the detector without a lookahead sees no
-/// sample past the one it judges, so there only the samples hold the ceiling.
+/// Each output frame keeps its true peak under its own ceiling (any block
+/// with lookahead, callback blocks without). Single-frame blocks without
+/// lookahead only bound samples.
 #[kithara::test(native)]
 fn limiter_control_a_moving_ceiling_bounds_the_true_peak_of_a_loud_mix() {
     const DOWN: usize = 4_837;
@@ -402,9 +400,9 @@ fn limiter_control_a_moving_ceiling_bounds_the_true_peak_of_a_loud_mix() {
     }
 }
 
-/// The lookahead-limiting stress corpus under a ceiling that falls and rises:
-/// peaks between alternating samples, an overloaded sine, loud uneven tones,
-/// and a transient in one channel.
+/// Lookahead stress corpus under a falling and rising ceiling. Includes
+/// inter-sample peaks, overloaded sine, uneven tones, and one-channel
+/// transients.
 #[kithara::test(native)]
 fn limiter_control_a_moving_ceiling_bounds_the_true_peak_of_the_stress_corpus(
     limiter_intersample: Vec<f32>,
@@ -461,9 +459,8 @@ fn limiter_control_a_moving_ceiling_bounds_the_true_peak_of_the_stress_corpus(
     }
 }
 
-/// A control holds from its frame clamped into its block: one before the
-/// control ahead of it from that one's frame, one at or past the end of the
-/// block from the first frame of the next.
+/// A control holds from its frame clamped into the block. Earlier frames
+/// clamp to the prior control; past-end frames apply first next block.
 #[kithara::test(native)]
 fn limiter_control_controls_out_of_order_or_past_the_block_clamp_into_it() {
     const BLOCK: usize = 128;
@@ -793,8 +790,8 @@ fn limiter_control_resting_off_inside_a_block_ends_the_interval_there() {
     );
 }
 
-/// Bringing the switch to rest off, as a retune or a reset does on its way
-/// off, ends the reported interval as resting off inside a block does.
+/// Turning the switch off during retune or reset ends the reported interval,
+/// matching resting off inside a block.
 #[kithara::test(native)]
 fn limiter_control_a_switch_brought_to_rest_off_ends_the_interval() {
     const BLOCK: usize = 512;

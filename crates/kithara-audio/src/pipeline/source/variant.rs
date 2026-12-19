@@ -250,10 +250,10 @@ impl<T: StreamType> StreamAudioSource<T> {
         }
     }
 
-    /// Hang classification for a transition-pending decode tick: a pending
-    /// transition whose incoming byte is serviced by an in-flight fetch is
-    /// upstream work (`WaitingDemand`, watchdog-quiet); one with nothing in
-    /// flight stays `Waiting` so a wedged switch still surfaces as a hang.
+    /// Hang classification for a transition-pending decode tick. When an
+    /// in-flight fetch services the incoming byte, report `WaitingDemand`
+    /// (watchdog-quiet). With nothing in flight, stay `Waiting` so a stalled
+    /// switch surfaces as a hang.
     pub(crate) fn transition_wait_reason(&self) -> WaitingReason {
         let demand_backed = self
             .variant_control

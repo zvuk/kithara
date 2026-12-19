@@ -211,7 +211,7 @@ pub fn outcome_of(receipts: &[DeckReply], seq: Seq) -> &Outcome<DeckProtocol> {
         .expect("the batch is answered")
 }
 
-/// Verifies an applied verdict at the exact session frame.
+/// Checks an applied verdict at the exact session frame.
 ///
 /// # Panics
 /// Panics if the outcome is not applied at the specified frame.

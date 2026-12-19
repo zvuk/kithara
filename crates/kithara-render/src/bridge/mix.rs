@@ -28,9 +28,9 @@ pub struct CrossfaderGain(f32);
 
 /// How loud a deck sounds, changed while it plays.
 ///
-/// A change of one field goes to the deck as one [`DeckPart::Mix`](super::DeckPart::Mix); the
-/// deck applies it on its frame and ramps its trim to [`DeckMixSettings::trim`], its filter
-/// knob to [`DeckMixSettings::filter`] and its output to [`DeckMixSettings::output_gain`].
+/// Each field change goes to the deck as one [`DeckPart::Mix`](super::DeckPart::Mix).
+/// The deck ramps [`DeckMixSettings::trim`], [`DeckMixSettings::filter`], and
+/// [`DeckMixSettings::output_gain`] on its frame.
 #[derive(Clone, Copy, Debug, PartialEq, Config, Patch)]
 #[config(default, fields(value, get(copy)))]
 pub struct DeckMixSettings {

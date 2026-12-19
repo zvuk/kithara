@@ -15,16 +15,15 @@ use crate::{
 /// Configuration for audio pipeline with stream config.
 ///
 /// Generic over `StreamType` to include stream-specific configuration. Holds
-/// the pipeline's own tunables beside the per-call wiring a caller hands over:
-/// the stream configuration, the event bus, the cancel token, the format hints
-/// and the optional PCM observer.
+/// pipeline tunables beside caller wiring: stream config, event bus, cancel
+/// token, format hints, and optional PCM observer.
 ///
-/// [`AudioConfigPatch`] is what a configuration document may say about it.
+/// [`AudioConfigPatch`] is what a configuration document can say about it.
 #[derive(Config, Patch)]
 #[config(construction, builder(start_fn = for_stream))]
 #[non_exhaustive]
 pub struct AudioConfig<T: StreamType, B = NoResamplerBackend> {
-    /// Stream configuration (`HlsConfig`, `FileConfig`, etc.)
+    /// Stream configuration (for example `HlsConfig` or `FileConfig`)
     #[config(
         skip = "transferred to the stream",
         builder(start_fn),
@@ -33,10 +32,10 @@ pub struct AudioConfig<T: StreamType, B = NoResamplerBackend> {
     )]
     pub(crate) stream: T::Config,
     /// Target sample rate of the audio host (for resampling). Not a document
-    /// key: this is the rate the audio host actually opened, and the
-    /// resource-preparation step that shares a player's engine always
-    /// overwrites it with the engine's master or configured rate. A document
-    /// value would be overwritten by the first host that disagrees with it.
+    /// key: this is the rate the audio host opened. Resource preparation that
+    /// shares a player engine overwrites it with the engine master or
+    /// configured rate. A document value would be overwritten by the first
+    /// disagreeing host.
     #[config(
         skip = "transferred to the host sample-rate owner",
         patch(skip),
@@ -52,7 +51,7 @@ pub struct AudioConfig<T: StreamType, B = NoResamplerBackend> {
         get(ref)
     )]
     pub(crate) decoder: AudioDecoderConfig<B>,
-    /// Unified event bus (optional — if not provided, one is created internally).
+    /// Unified event bus (optional - if not given, one is created internally).
     #[config(skip = "transferred to the event bus", builder(name = events), patch(skip))]
     pub(crate) bus: Option<EventBus>,
     /// Master cancel token for the audio pipeline.

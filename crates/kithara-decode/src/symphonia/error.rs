@@ -7,11 +7,9 @@ use crate::DecodeError;
 
 /// Re-cast a Symphonia failure so its typed source chain survives.
 ///
-/// Symphonia's `Error` reports its payload only through the deprecated
-/// `cause()`; [`std::error::Error::source`] walks past it to nothing, so a
-/// failure classifier would see an opaque wrapper around the typed reader
-/// error. An I/O failure becomes [`DecodeError::Io`] and reaches the chain
-/// beneath it; other payloads keep their wrapper.
+/// Symphonia's `Error` exposes its payload only through deprecated `cause()`.
+/// [`std::error::Error::source`] skips it, hiding typed reader errors. I/O
+/// failures become [`DecodeError::Io`]; other payloads stay wrapped.
 #[must_use]
 pub(super) fn from_symphonia(err: SymphoniaError) -> DecodeError {
     match err {

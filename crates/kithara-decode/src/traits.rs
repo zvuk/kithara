@@ -33,10 +33,9 @@ pub enum InputReadOutcome {
 /// Whether the output clock a landed seek resumes on is the one an earlier
 /// pass produced at the same output frame.
 ///
-/// `Restarted` means PCM after the landing is not a pure function of the
-/// landing frame: a resampler restarted at an integer source frame emits
-/// output at a phase no linear pass shares, so output coordinates from
-/// before the seek no longer name the same PCM.
+/// `Restarted` means post-seek PCM is not a pure function of the landing
+/// frame. A resampler restarted at an integer frame changes phase. Earlier
+/// output coordinates no longer name the same PCM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LandingClock {
     Kept,
@@ -45,8 +44,8 @@ pub enum LandingClock {
 
 /// Outcome of a [`Decoder::seek`] call.
 ///
-/// `Landed.landed_at` is the position the decoder actually parked at
-/// (often the granule boundary nearest the requested target — never
+/// `Landed.landed_at` is the position the decoder parked at
+/// (often the granule boundary nearest the requested target - never
 /// the requested target itself unless it coincides). `PastEof` carries
 /// the decoder's known total duration so the caller can park at EOF
 /// without rounding.
@@ -65,11 +64,9 @@ pub enum DecoderSeekOutcome {
         landed_byte: Option<u64>,
         /// Hint from the demuxer: an earlier byte position the source must
         /// still hold so the decoder can warm MDCT overlap-add state before
-        /// emitting user-visible samples. `NotNeeded` until a demuxer
-        /// computes a meaningful pre-roll hint (file backend by byte offset
-        /// back, HLS by prev segment start); consumed by the audio pipeline
-        /// to warm MDCT overlap-add state before emitting user-visible
-        /// chunks.
+        /// emitting user-visible samples. `NotNeeded` until a demuxer computes
+        /// a pre-roll hint (byte offset on file, previous segment start on
+        /// HLS). Pipeline code consumes it to warm MDCT overlap-add state.
         preroll: PrerollHint,
         clock: LandingClock,
     },
@@ -81,7 +78,7 @@ pub enum DecoderSeekOutcome {
 
 /// Outcome of an [`Decoder::next_chunk`] call.
 ///
-/// A decoder may advance internal work before PCM is available. `Advanced`
+/// A decoder can advance internal work before PCM is available. `Advanced`
 /// requests another preparation pass; `Pending` retains the typed source or
 /// input condition that must change before preparation can continue.
 #[derive(Debug)]
@@ -94,7 +91,7 @@ pub enum DecoderChunkOutcome {
     /// Decoder is alive but produced no chunk this call. See
     /// [`PendingReason`] for the precise cause.
     Pending(PendingReason),
-    /// Natural end of stream — no more chunks will be produced.
+    /// Natural end of stream - no more chunks will be produced.
     Eof,
 }
 
@@ -126,11 +123,11 @@ impl TryFrom<DecoderChunkOutcome> for AudioChunk {
 /// [`try_read`] returning [`InputReadOutcome`] so decoders never
 /// confuse "0 bytes" between EOF and `Pending(...)`.
 /// `kithara_stream::Stream` packages its typed status (`VariantChange`,
-/// `NotReady`/`Retry`) into `io::Error` payloads via
+/// `NotReady`/`Retry`) into `io::Error` payloads through
 /// `impl Read for Stream`; the default `try_read` here downcasts those
 /// payloads back into [`PendingReason`]. Arbitrary `Read + Seek`
-/// sources (test cursors, fixtures) take the same default impl —
-/// raw `io::Error` becomes [`StreamReadError::Source`], `Ok(0)` →
+/// sources (test cursors, fixtures) take the same default impl -
+/// raw `io::Error` becomes [`StreamReadError::Source`], `Ok(0)` ->
 /// [`InputReadOutcome::Eof`].
 pub trait DecoderInput: Read + Seek + Send + Sync {
     /// Typed read.
@@ -181,7 +178,7 @@ impl<T: Read + Seek + Send + Sync + ?Sized> DecoderInput for T {}
 
 /// Boxed [`DecoderInput`] alias used by demuxer constructors. The factory
 /// dispatch path materialises the input as a `BoxedSource` so concrete
-/// demuxers don't have to be generic over the byte source.
+/// demuxers do not have to be generic over the byte source.
 pub(crate) type BoxedSource = Box<dyn DecoderInput>;
 
 /// Waiting policy of one front-side preparation or seek settlement.
@@ -209,7 +206,7 @@ pub enum InputState {
 /// Trait for runtime-polymorphic audio decoders.
 ///
 /// This trait is used by kithara-audio for dynamic dispatch when the
-/// decoder type is determined at runtime (e.g., based on media info).
+/// decoder type is determined at runtime (for example, based on media info).
 #[kithara::mock(api = DecoderMock)]
 pub trait Decoder: Send + 'static {
     /// Prepared decoded profile, independent of container signalling.
@@ -251,7 +248,7 @@ pub trait Decoder: Send + 'static {
 
     /// Whether prepared consumption can deliver PCM, EOF, or an error without more input.
     ///
-    /// Provisional Pending and Advanced outcomes are not ready. This observation performs no work and
+    /// Provisional Pending and Advanced outcomes are not ready. This observation does no work and
     /// leaves the retained result owned by the decoder until consumption or a seek.
     fn has_prepared_result(&self) -> bool {
         false
@@ -303,7 +300,7 @@ pub trait Decoder: Send + 'static {
     /// Prepare input and storage before entering a checked decode quantum.
     ///
     /// Completed PCM, EOF, and errors remain unchanged until the following decode call
-    /// consumes them. Pending and Advanced are provisional and may be refreshed by later
+    /// consumes them. Pending and Advanced are provisional and can be refreshed by later
     /// preparation, which continues the Advanced work without waiting for input.
     fn prepare_next_chunk(&mut self) {}
 
@@ -347,7 +344,7 @@ pub trait Decoder: Send + 'static {
     /// Seek to a time position.
     ///
     /// On success, [`DecoderSeekOutcome::Landed`] is the authoritative landed
-    /// position, often a granule boundary near the requested target — never
+    /// position, often a granule boundary near the requested target - never
     /// assume `landed_at == pos`. [`DecoderSeekOutcome::PastEof`] means the target
     /// is beyond the decoder's known duration. [`DecoderSeekOutcome::Pending`]
     /// carries no landing coordinate; use [`Self::prepare_seek`] to continue it.
@@ -408,15 +405,15 @@ pub trait Decoder: Send + 'static {
     /// Get the decoded audio output specification.
     fn spec(&self) -> AudioSpec;
 
-    /// Number of frames between a packet's timestamp and the audio this decoder has
-    /// actually produced for it. Live: it settles as the decoder works
+    /// Number of frames between a packet's timestamp and the audio this decoder
+    /// produced for it. Live: it settles as the decoder works
     /// through its head strip, so a caller that cached it at construction
     /// would hold the pre-strip value forever.
     fn timeline_gap_frames(&self) -> u64 {
         0
     }
 
-    /// Decoder-owned playback contract — currently the captured
+    /// Decoder-owned playback contract - the captured
     /// [`crate::GaplessInfo`] (encoder priming + trailing padding in
     /// decoded frames) when `DecoderConfig.gapless = true` and the codec
     /// reports it. Default implementation returns the empty contract,
@@ -424,7 +421,7 @@ pub trait Decoder: Send + 'static {
     ///
     /// The audio-pipeline gapless stage reads this once per track and
     /// constructs a [`crate::GaplessTrimmer`] when the contract is
-    /// non-empty. Returned by-value (clone) so callers don't pin a
+    /// non-empty. Returned by-value (clone) so callers do not pin a
     /// borrow on `&self` across `next_chunk`/`seek`.
     fn track_info(&self) -> crate::DecoderTrackInfo {
         crate::DecoderTrackInfo::default()

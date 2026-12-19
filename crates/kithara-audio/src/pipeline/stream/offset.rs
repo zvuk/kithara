@@ -6,9 +6,8 @@ use kithara_stream::SessionReader;
 /// Reader that offsets all positions by a base offset.
 ///
 /// When Symphonia seeks to position X, the real stream position is `base_offset + X`.
-/// This is needed when recreating a decoder after ABR variant switch:
-/// the new segment starts at `base_offset` in the virtual stream, but Symphonia
-/// expects positions starting from 0.
+/// Recreating a decoder after an ABR variant switch needs this. The new
+/// segment starts at `base_offset`, while Symphonia expects offset 0.
 pub(crate) struct OffsetReader<R: SessionReader> {
     shared: R,
     base_offset: u64,

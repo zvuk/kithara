@@ -78,8 +78,8 @@ impl ActiveDecode {
         self.outgoing_holdback_cut().is_some()
     }
 
-    /// A finished incoming may trim to an empty tail: the end-of-track hard cut proves nothing
-    /// exists past the cut, and an empty tail is exactly consistent with that proof.
+    /// A finished incoming can trim to an empty tail. The end-of-track hard
+    /// cut proves nothing follows the cut, matching an empty tail.
     pub(crate) fn prepare_promotion(&mut self) -> Option<PreparedPromotion> {
         let (transition, span, incoming_end) = {
             let IncomingDecode::Priming {

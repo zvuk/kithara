@@ -210,9 +210,8 @@ async fn leaving_session_time_forgives_the_debt() {
     assert_eq!(rig.underrun_ends(), [(4, true)]);
 }
 
-/// Two frames play on session frames 0 and 1, then the track starves through
-/// session frame 5; the mark it publishes on frame 6 maps frame 8 onto the
-/// lane frame that will sound there.
+/// Two frames play on session frames 0 and 1, then starve through frame 5.
+/// The mark on frame 6 maps frame 8 to the lane frame that sounds there.
 #[kithara::test(native, tokio)]
 #[case::media_time(TrackClock::Media, 4)]
 #[case::session_time(TrackClock::Session, 8)]
@@ -236,9 +235,8 @@ async fn the_mark_of_a_starving_track_maps_the_session_by_its_clock(
     );
 }
 
-/// The clock in force when PCM returns decides the dropout, so a switch to
-/// session time one block into it drops the whole dropout, as a track on
-/// session time from the start does.
+/// The active clock when PCM returns decides the dropout.
+/// Switching to session time mid-dropout skips it, just like starting on session time.
 #[kithara::test(native, tokio)]
 async fn a_switch_to_session_time_inside_a_dropout_drops_the_whole_dropout() {
     let mut rig = Rig::new(TrackClock::Media).await;

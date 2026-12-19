@@ -34,8 +34,8 @@ pub enum PhaserError {
 ///
 /// The cutoff is `center · 2^(2 · depth · sin(2π · phase))`, two octaves either
 /// side of the center at full depth, limited to 0.45 of the sample rate. The
-/// tail starts exhausted, arms on any nonzero input and retires on the first
-/// silent frame whose residual energy falls to −120 dBFS on both channels.
+/// tail starts exhausted and arms on nonzero input. It retires on the first
+/// silent frame with residual energy <= -120 dBFS per channel.
 #[derive(Debug)]
 pub struct Phaser {
     cascade: AllPassCascade<{ consts::STEREO.get() }, { consts::PHASER_STAGES }>,

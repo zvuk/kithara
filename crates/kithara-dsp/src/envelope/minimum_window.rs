@@ -11,9 +11,8 @@ use kithara_bufpool::{HasPool, PoolError, PoolRegion, SampleBuffer};
 /// `len - 1` outputs are at most 1.0. Capacity for the longest window is taken once
 /// from the caller's region by [`new`](Self::new); [`set_len`](Self::set_len) picks
 /// any length up to it without touching the region. Targets run in blocks of
-/// `len - 1`: slots ahead of the current position hold the previous block's minimums
-/// to its end, and a full block folds once from its end, so `n` targets fold fewer
-/// than `n + len` stored ones.
+/// `len - 1`. Ahead slots hold prior block minimums; a full block folds once
+/// from its end, folding under `n + len` stored targets.
 pub struct MinimumWindow {
     /// The current block's targets, then the previous block's minimums to its end, in the
     /// first `span` slots.

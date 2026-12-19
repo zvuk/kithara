@@ -197,9 +197,9 @@ fn autocorrelation() -> Autocorrelation {
     .expect("the padding fits the region")
 }
 
-/// Lag `k` is `Σ x[k + j]·x[j] / (N − k)` within the reduction bound
-/// `(N + 1)·ε·Σ|terms| / (N − k)`; a short frame is zero-extended, a long
-/// one cut to `N`, and a reused instance forgets the frame before.
+/// Lag `k` equals `sum x[k + j]*x[j] / (N - k)` within
+/// `(N + 1)*eps*sum|terms| / (N - k)`. Short frames zero-extend, long ones
+/// truncate to `N`, and reuse clears prior state.
 #[kithara::test]
 fn autocorrelation_tracks_the_unbiased_f64_estimate() {
     const SHORT_LAGS: usize = 300;

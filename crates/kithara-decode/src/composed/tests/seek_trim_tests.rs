@@ -394,7 +394,7 @@ fn pre_target_frames_are_decoded_and_dropped_by_pending_seek_target(
         "expected Chunk, got {outcome:?}"
     );
 
-    // WHY: 2 calls — frame[0] (end=20ms ≤ 30ms target) dropped by the guard; frame[1] (end=40ms) emitted with leading 10ms trimmed.
+    // WHY: 2 calls - frame[0] (end=20ms <= 30ms target) dropped by the guard; frame[1] (end=40ms) emitted with leading 10ms trimmed.
     assert_eq!(
         calls.load(Ordering::SeqCst),
         2,

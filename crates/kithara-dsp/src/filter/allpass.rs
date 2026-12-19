@@ -18,15 +18,13 @@ use crate::{
 /// `STAGES` normalized TPT first-order all-pass sections in series per channel, fed by
 /// `sample + feedback·prev_output`, `|feedback| < 1`.
 ///
-/// One gain `g = tan(π·fc/fs)` per channel and frame drives every stage,
-/// `a = (1−g)/(1+g)`, `b = 2·√g/(1+g)`: a stage maps `x, s` to `y = b·s − a·x`,
-/// `s' = b·x + a·s`, transfer `(z⁻¹ − a)/(1 − a·z⁻¹)`; `a² + b² = 1` keeps
-/// `x² + s² = y² + s'²`, so moving the cutoff on any frame never adds energy.
+/// One gain `g = tan(pi*fc/fs)` drives every stage (`a = (1-g)/(1+g)`,
+/// `b = 2*sqrt(g)/(1+g)`). Stages map `x, s` to `y = b*s - a*x` and
+/// `s' = b*x + a*s`. Since `a^2 + b^2 = 1`, changing cutoffs adds no energy.
 ///
-/// State is `f64`, inline in channel pairs; gains prepared per chunk on the stack,
-/// so nothing allocates. After a zero-input frame a cascade whose squared state sum
-/// and previous output stay at or below `1e-12` per channel clears its history, then
-/// skips silent frames and writes zero.
+/// State is `f64` in channel pairs with stack gains and no allocations.
+/// After zero input, a cascade with squared state and previous output <=
+/// `1e-12` clears history and writes zero.
 #[derive(Debug)]
 pub struct AllPassCascade<const CHANNELS: usize, const STAGES: usize> {
     state: [[f64; CHANNELS]; STAGES],
@@ -67,11 +65,10 @@ impl<const CHANNELS: usize, const STAGES: usize> AllPassCascade<CHANNELS, STAGES
     /// and channel.
     ///
     /// # Errors
-    /// [`FilterError::Shape`] when the plane count differs from the channel
-    /// count, a plane does not cover `range` or a cutoff slice has another
-    /// length; [`FilterError::Parameters`] when a cutoff is not positive or
-    /// reaches the Nyquist frequency of `rate`, or `feedback` is not finite
-    /// with magnitude below one. A refused call changes no sample and no state.
+    /// [`FilterError::Shape`] if plane count mismatches, a plane misses
+    /// `range`, or cutoff slices mismatch. [`FilterError::Parameters`] if a
+    /// cutoff is non-positive or >= Nyquist, or `feedback` is non-finite or
+    /// `|feedback| >= 1`. Refused calls change nothing.
     pub fn process<P: DerefMut<Target = [f32]>>(
         &mut self,
         planes: &mut [P],

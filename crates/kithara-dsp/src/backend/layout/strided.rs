@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 use crate::consts;
 
 /// Writes `plane` into every `stride`-th slot of `output` from slot 0, bit for
-/// bit; the last frame may be partial (`output.len().div_ceil(stride)` frames
+/// bit; the last frame can be partial (`output.len().div_ceil(stride)` frames
 /// fit). Returns the frames written.
 pub(crate) fn scatter(plane: &[f32], output: &mut [f32], stride: NonZeroUsize) -> usize {
     let done = scatter_quads(plane, output, stride);
@@ -18,7 +18,7 @@ pub(crate) fn scatter(plane: &[f32], output: &mut [f32], stride: NonZeroUsize) -
 }
 
 /// Reads every `stride`-th slot of `input` from slot 0 into `plane`, bit for
-/// bit; the last frame may be partial, as in [`scatter`]. Returns the frames
+/// bit; the last frame can be partial, as in [`scatter`]. Returns the frames
 /// read.
 pub(crate) fn gather(input: &[f32], stride: NonZeroUsize, plane: &mut [f32]) -> usize {
     let done = gather_quads(input, stride, plane);

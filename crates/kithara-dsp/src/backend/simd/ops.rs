@@ -9,7 +9,7 @@ use num_traits::AsPrimitive;
 use super::padded;
 use crate::backend::route::{route, table};
 
-/// Replaces `NaN`, ±infinity, subnormals and −0.0 with `+0.0` in place; every
+/// Replaces `NaN`, +/-infinity, subnormals and -0.0 with`+0.0` in place; every
 /// other value keeps its bits.
 pub fn sanitize(samples: &mut [f32]) {
     route!(table::sanitize => (samples));
@@ -125,8 +125,7 @@ pub(in crate::backend) fn update<S: Simd, I: Inputs<S>>(
 }
 
 /// The slices an element-wise kernel reads beside its target. Each arity
-/// destructures its array, so a block loads its vectors without a loop over
-/// the inputs, which the size profile would neither unroll nor inline.
+/// destructures its array to avoid loops that the size profile skips.
 pub(in crate::backend) trait Inputs<S: Simd>: Copy {
     /// One vector per input.
     type Vectors;
@@ -188,7 +187,7 @@ impl<S: Simd> Inputs<S> for [&[f32]; 2] {
 }
 
 /// Calls `f(start, end)` for each vector-wide block of `0..len`, the last one
-/// shorter when `len` is not a multiple of the lane count. An index loop:
+/// shorter when `len` is not divisible by the lane count. An index loop:
 /// the size profile leaves slice splitting and chunk iterators as calls.
 #[inline(always)]
 pub(in crate::backend) fn blocks<S: Simd>(len: usize, mut f: impl FnMut(usize, usize)) {

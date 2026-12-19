@@ -117,8 +117,8 @@ fn live_epoch(ends: &mut TestEnds) -> SessionEpoch {
     ends.deck.snapshot.read().epoch.expect("live axis")
 }
 
-/// A program of `parameter` through `knots`, each a frame, a value and the
-/// shape leaving it, on the live axis and taking over from no owner.
+/// A program of `parameter` through `knots` on the live axis with no prior owner.
+/// Each knot gives a frame, value, and outgoing shape.
 fn unowned(
     ends: &mut TestEnds,
     parameter: DeckParameter,

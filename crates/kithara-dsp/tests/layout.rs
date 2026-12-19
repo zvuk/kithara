@@ -17,7 +17,7 @@ fn count(value: usize) -> NonZeroUsize {
     NonZeroUsize::new(value).expect("channel counts are non-zero")
 }
 
-/// Scrambled bit patterns, so `NaN` payloads, infinities, subnormals and −0.0
+/// Scrambled bit patterns, so `NaN` payloads, infinities, subnormals and -0.0
 /// all pass through the kernels.
 fn sample(channel: usize, frame: usize) -> f32 {
     let key = u32::try_from(channel << 16 | frame).expect("fixture index fits u32");

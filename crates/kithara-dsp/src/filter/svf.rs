@@ -114,17 +114,13 @@ pub(crate) fn coefficients(gain: f64, damping: f64) -> [f64; 3] {
 }
 
 /// Second-order TPT state-variable filter applied in place to channel planes.
-/// Trapezoidal integrators in transposed direct form II carry `g = tan(π·fc/fs)`
-/// before each integrator; `k = 1/Q` damps band-pass feedback. One cutoff per frame;
-/// `g` is computed for a chunk in one pass. A frame solves
-/// `y = (I − g·A)⁻¹·(s + g·b·x)` for `A = [[−k, −1], [1, 0]]` and stores
-/// `s' = 2·y − s`, the Cayley transform of `g·A`. Since `A + Aᵀ ≤ 0`, that step
-/// never grows the state for `g ≥ 0` and `k ≥ 0`, and `g` may change every frame.
-/// Two inline `f64` planes, `CHANNELS` wide, are processed in pairs. Gain prep
-/// uses Accelerate on Apple and portable SIMD elsewhere; scratch stays on the
-/// stack and nothing allocates. Low-pass, high-pass and all-pass are the same
-/// state and match the RBJ cookbook at fixed `g` and `k`. Two frames at or below
-/// `1e-9` in and out reset the state, so silence never decays into denormals.
+/// Trapezoidal integrators carry `g = tan(pi*fc/fs)`; `k = 1/Q` damps
+/// band-pass feedback. Each frame solves `y = (I - g*A)^-1*(s + g*b*x)` for
+/// `A = [[-k, -1], [1, 0]]` and stores `s' = 2*y - s`. Since `A + A^T <= 0`,
+/// state never grows for `g >= 0`, `k >= 0`, and `g` can change per frame.
+/// Inline `f64` planes run in pairs using Accelerate or SIMD with no
+/// allocations. Low-pass, high-pass, and all-pass match RBJ at fixed `g`, `k`;
+/// two frames <= `1e-9` reset state.
 pub struct StateVariableFilter<const CHANNELS: usize> {
     state: [[f64; CHANNELS]; 2],
     quiet: usize,
@@ -250,11 +246,10 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
     /// Filters `range` of every plane in place with one cutoff in Hz per frame.
     ///
     /// # Errors
-    /// [`FilterError::Shape`] when the plane count differs from the channel
-    /// count, a plane does not cover `range` or `cutoffs` has another length;
-    /// [`FilterError::Parameters`] when `q` is not positive and finite or a
-    /// cutoff is not positive or reaches the Nyquist frequency of `rate`. A
-    /// refused call changes no sample and no state.
+    /// [`FilterError::Shape`] if plane count mismatches, a plane misses
+    /// `range`, or `cutoffs` length mismatches. [`FilterError::Parameters`] if
+    /// `q` is non-positive or non-finite, or a cutoff is non-positive or >=
+    /// Nyquist. Refused calls change nothing.
     pub fn process<P: DerefMut<Target = [f32]>>(
         &mut self,
         planes: &mut [P],

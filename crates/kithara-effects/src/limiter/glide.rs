@@ -6,9 +6,9 @@ use num_traits::ToPrimitive;
 use super::Ceiling;
 use crate::consts;
 
-/// A limiter ceiling on its way to its target, frame by frame: the ceiling a
-/// [`PeakLimiter`](super::PeakLimiter) holds each output frame under, for any
-/// signal that follows it. It moves in decibels, so a step near the lowest
+/// Frame-by-frame limiter ceiling moving toward its target. Holds each
+/// [`PeakLimiter`](super::PeakLimiter) output frame under this ceiling.
+/// It moves in decibels, so a step near the lowest
 /// ceiling takes as long and moves as smoothly as one near full scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CeilingGlide {

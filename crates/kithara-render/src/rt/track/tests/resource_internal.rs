@@ -203,7 +203,7 @@ async fn reset_for_seek_drops_buffered_samples() {
     );
 }
 
-/// When the reader returns 0 frames and is NOT at EOF (e.g. async seek
+/// When the reader returns 0 frames and is NOT at EOF (for example async seek
 /// in progress), `read()` must zero-fill the output buffers. Otherwise
 /// the caller's stale samples from the previous audio-thread cycle leak
 /// through, heard as a looped/glitched frame during seek.

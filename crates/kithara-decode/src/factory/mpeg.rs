@@ -22,8 +22,9 @@ use crate::{
     traits::BoxedSource,
 };
 
-/// MPEG audio through the demuxer that rolls a packet read back when it meets bytes still in
-/// flight, so a stalled read resumes at the same packet and a seek reads only from where it lands.
+/// MPEG audio through a demuxer that rolls back a packet read on in-flight
+/// bytes. Stalled reads resume at the same packet, and seeks read only from
+/// the landing offset.
 pub(super) fn build_mpeg_decoder<C>(
     mut source: BoxedSource,
     container: Option<ContainerFormat>,

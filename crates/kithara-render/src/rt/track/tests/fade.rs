@@ -109,8 +109,8 @@ fn rendered_linear_fade_reaches_both_exact_endpoints() {
     assert!(fade.settled());
 }
 
-/// Frame `i` of a fade over `n` frames sounds `gains(i / (n − 1))` of its input: the incoming
-/// gain on the way up from silence, the outgoing one on the way down from full level.
+/// Frame `i` of a fade over `n` frames applies `gains(i / (n - 1))`.
+/// Incoming gain ramps up from silence; outgoing gain ramps down from full level.
 #[kithara::test]
 fn a_fade_sounds_its_crossfade_gains_frame_by_frame() {
     const LAW_FRAMES: usize = 16;

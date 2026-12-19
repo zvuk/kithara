@@ -68,9 +68,8 @@ pub fn quadratic(taps: [f32; 3], fraction: f64) -> f32 {
 /// zero. Callers supply finite distances inside that radius and a cutoff in
 /// `(0, 1]`.
 ///
-/// Both the sinc numerator and the window advance by a fixed angle per tap, so
-/// each is rotated from its first tap instead of evaluated: four sine/cosine
-/// pairs per call however many taps.
+/// The sinc numerator and window advance by a fixed angle per tap. Each
+/// rotates from its first tap, using four sine/cosine pairs per call.
 /// The rotation multiplies and adds plainly: `mul_add` lowers to software FMA
 /// on x86 without the FMA target feature.
 #[inline(never)]

@@ -769,9 +769,9 @@ mod tests {
         ]
     }
 
-    /// (a) two-sample cycle blocks: the warmup locks the cycle, even blocks
-    /// settle `Some(2)`, and odd blocks pin `frames.is_multiple_of` to false so
-    /// the probe falls through to the recurrence.
+    /// (a) Two-sample cycle blocks. Warmup locks the cycle, even blocks settle
+    /// `Some(2)`, and odd blocks make `frames.is_multiple_of` false so the
+    /// probe runs the recurrence.
     fn cycle_script() -> Vec<Block> {
         let steady = std::f32::consts::E;
         vec![
@@ -819,9 +819,9 @@ mod tests {
             .collect()
     }
 
-    /// Drives one scripted block through the scalar, native-SIMD and fallback
-    /// chains plus a one-frame-at-a-time reference, asserting bit-exact output
-    /// and carried-state parity and the state cycle the shortcut probe observes.
+    /// Drives one scripted block through scalar, SIMD, fallback, and a
+    /// one-frame reference. Asserts bit-exact output, carried-state parity,
+    /// and the observed shortcut state cycle.
     fn settled_block<const N: usize>(gain: f64, response: Response, script: &[Block]) {
         let mut scalar = chain::<N>(gain);
         let mut native = chain::<N>(gain);
@@ -916,10 +916,9 @@ mod tests {
         }
     }
 
-    /// (a)(b)(c): settled silence and DC blocks, a two-sample cycle that pins
-    /// `frames.is_multiple_of` on odd and even lengths, asymmetric stereo with
-    /// one constant and one varying lane, and resumed non-constant excitation
-    /// immediately after shortcutted blocks.
+    /// Tests (a)(b)(c): settled silence, DC blocks, and a two-sample cycle
+    /// checking `frames.is_multiple_of`. Also checks asymmetric stereo and
+    /// resumed non-constant input right after shortcutted blocks.
     #[kithara::test]
     fn settled_constant_cycles_match_scalar_simd_and_fallback_state() {
         /// `tan(π/8)`: constant DC converges to exact steady states within a warmup.

@@ -192,8 +192,8 @@ fn bands(layout: Option<Box<EqLayout>>) -> Option<usize> {
     layout.map(|layout| layout.channels.band_count())
 }
 
-/// Every layout taken hands one back, the waiting one it displaces or the one the last
-/// crossover retired, so the audio thread never frees a layout.
+/// Each taken layout returns the displaced waiting or retired one, so the
+/// audio thread never frees a layout.
 #[kithara::test]
 fn a_layout_taken_hands_back_the_one_it_displaces() {
     let mut eq = StereoEq::new(&EqConfig::builder(pools()).build(), TEST_RATE);

@@ -108,9 +108,8 @@ fn quarter_wave<S: Simd>(
     )
 }
 
-/// `(cos x, sin x)` for `x` in `[0, pi/2]`: above `pi/4` the polynomials run on
-/// `pi/2 - x`, an exact `f64` subtraction, so the side tending to zero keeps
-/// its relative precision.
+/// `(cos x, sin x)` for `x` in `[0, pi/2]`. Above `pi/4`, polynomials run
+/// on `pi/2 - x` so the side near zero keeps relative precision.
 #[inline(always)]
 fn cos_sin<S: Simd>(simd: S, x: S::f64s) -> (S::f64s, S::f64s) {
     let near = x.simd_le(S::f64s::splat(simd, EIGHTH_TURN));

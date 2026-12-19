@@ -34,15 +34,11 @@ pub(crate) struct ReaderBootstrap {
 
 /// Create a format reader directly from a known container format.
 ///
-/// Seek is disabled while a streaming-friendly reader is built, because its
+/// Seek is disabled while building a streaming-friendly reader, because its
 /// headers are at the start. `IsoMp4Reader` (fMP4) and `WavReader` would
-/// otherwise probe the tail and stall an HLS source. Seek is re-enabled
-/// unconditionally once the reader is built, so later decode and seek work.
-/// MPEG audio, MP4, and Ogg still require seek during construction: MPEG
-/// estimates duration from the source length and bitrate with no Xing/VBRI
-/// header, Ogg reads the terminal granule to establish the track duration, and
-/// MP4 must seek to the `moov` atom at the tail. That seek is safe because
-/// standard-MP4 consumers pass a fully materialised source.
+/// otherwise probe the tail and stall an HLS source. Seek turns back on once
+/// built. MPEG, MP4, and Ogg still seek on open for duration, final granule,
+/// or tail `moov`. That seek is safe on materialised MP4 sources.
 pub(crate) fn new_direct<R, S: HasPool<u8>>(
     source: R,
     config: &SymphoniaConfig,
@@ -108,11 +104,10 @@ where
     })
 }
 
-/// Create a format reader via Symphonia's probe mechanism.
+/// Create a format reader through Symphonia's probe mechanism.
 ///
-/// When `seek_enabled` is false, seek is disabled during probe to avoid
-/// readers seeking to end to validate file size (e.g. WAV over HLS after
-/// an ABR switch). Seek is re-enabled after probe succeeds.
+/// When `seek_enabled` is false, probe disables seek to avoid end seeks
+/// (for example WAV over HLS after ABR switch). Seek resumes after probe.
 pub(crate) fn probe_with_seek<R, S: HasPool<u8>>(
     source: R,
     config: &SymphoniaConfig,

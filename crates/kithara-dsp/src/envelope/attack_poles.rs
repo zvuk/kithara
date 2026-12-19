@@ -1,9 +1,8 @@
 use crate::consts;
 
-/// Two cascaded attack poles over a reduction request: the first pole follows the
-/// request with the attack coefficient while the request exceeds it and with the
-/// release coefficient otherwise; the second pole follows the first with the attack
-/// coefficient and drops to it instantly. The request is gain reduction in dB (f64).
+/// Two cascaded attack poles over a reduction request in dB (`f64`).
+/// The first follows input with attack when rising and release otherwise.
+/// The second follows with attack and drops instantly.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct AttackPoles {

@@ -2,9 +2,9 @@
 
 //! Public sub-mono contract.
 //!
-//! Difference energy one octave below the crossover falls by at least 12 dB,
-//! difference one octave above stays within half a decibel, and a fixed 25 Hz
-//! high-pass removes rumble from a mono source.
+//! Difference energy one octave below crossover drops at least 12 dB.
+//! Energy one octave above stays within 0.5 dB. A fixed 25 Hz high-pass
+//! removes mono rumble.
 
 use std::{f64::consts::TAU, fmt::Debug, num::NonZeroU32};
 

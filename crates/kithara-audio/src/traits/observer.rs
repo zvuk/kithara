@@ -35,18 +35,17 @@ pub trait AudioObserver: Send + 'static {
     ///
     /// # Errors
     ///
-    /// Returns [`AudioObserveError::Full`] when the bounded input is saturated,
-    /// [`AudioObserveError::Closed`] when its consumer has stopped, or
-    /// [`AudioObserveError::UnsupportedSampleRate`] when the chunk is measured
-    /// on an incompatible sample-rate axis.
+    /// Returns [`AudioObserveError::Full`] when input is full,
+    /// [`AudioObserveError::Closed`] when its consumer stopped, or
+    /// [`AudioObserveError::UnsupportedSampleRate`] on a mismatched sample-rate axis.
     fn try_observe(&mut self, chunk: &AudioChunk) -> Result<(), AudioObserveError>;
 }
 
 /// Persistent per-track slot for a decoded-audio observer.
 ///
-/// The capacity is one and replacement is latest-wins: a pass restarted before
-/// the decoder's next chunk replaces the obsolete producer rather than being
-/// stranded behind it. The slot survives individual resource lifetimes.
+/// Capacity is one with latest-wins replacement. A pass restarted before the
+/// next chunk replaces the old producer instead of waiting behind it. The slot
+/// survives individual resource lifetimes.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct AudioObserverSlot {

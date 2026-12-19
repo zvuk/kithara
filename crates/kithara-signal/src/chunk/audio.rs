@@ -54,9 +54,8 @@ pub struct AudioChunkInfo {
 impl AudioChunkInfo {
     /// The decoded source frames this chunk carries, `[start, end)`.
     ///
-    /// Read off the chunk's own metadata: `frame_offset` is absolute from the
-    /// start of the track and a seek landing rewrites it to the landed frame,
-    /// so a span never depends on arrival order.
+    /// Read from the chunk's own metadata so spans ignore arrival order.
+    /// `frame_offset` is track-absolute and rewrites to the landed frame on seek.
     #[must_use]
     pub const fn frame_range(&self) -> Range<u64> {
         self.frame_offset..self.frame_offset.saturating_add(self.frames as u64)

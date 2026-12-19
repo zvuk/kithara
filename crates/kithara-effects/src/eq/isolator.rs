@@ -277,7 +277,7 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
     /// Retunes the crossover and smoothers, clearing filter history.
     ///
     /// # Panics
-    /// Panics if the previously validated crossover cannot be retuned.
+    /// Panics if the before validated crossover cannot be retuned.
     pub fn update_sample_rate(&mut self, sample_rate: u32) {
         let rate = NonZeroU32::new(sample_rate).unwrap_or(NonZeroU32::MIN);
         if self.sample_rate == rate.get() {
@@ -499,10 +499,9 @@ mod tests {
         assert_eq!(denormals, 0, "impulse tail leaked {denormals} denormals");
     }
 
-    /// A gain move from unity is a ramp at the sample rate: no output sample
-    /// steps by more than the tone's own slope plus the smoother's per-sample
-    /// share. That share is the smoothing filter's first step over the whole
-    /// gain range, which is what a move from unity to silence asks of it.
+    /// Gain moves from unity ramp at sample rate. Output steps never exceed
+    /// tone slope plus the smoother's per-sample share. That share is the
+    /// smoothing filter's first step over the whole gain range.
     #[kithara::test]
     fn a_gain_move_from_unity_never_steps() {
         const SAMPLE_RATE: u32 = 48_000;

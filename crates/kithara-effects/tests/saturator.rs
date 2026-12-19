@@ -3,9 +3,8 @@
 //! Public saturator contract.
 //!
 //! One Drive glides from an exact bypass to 12 dB into a soft curve. On the
-//! peaky reference mix the crest factor falls as Drive rises and the sample
-//! peak never rises; at full Drive every in-band fold-back of a full-scale
-//! sine up to 10 kHz stays 80 dB under its fundamental.
+//! peaky mix, crest factor drops as Drive rises and sample peak never rises.
+//! At full Drive, fold-back of sines to 10 kHz stays 80 dB under fundamental.
 
 use std::{f64::consts::TAU, fmt::Debug, num::NonZeroU32};
 
@@ -23,8 +22,8 @@ const IRREGULAR: [usize; 8] = [0, 1, 37, 64, 13, 50, 3, 257];
 const AMPLITUDE: f64 = 0.5;
 /// Three seconds of the reference mix: it repeats every second.
 const MIX_FRAMES: usize = 144_000;
-/// Two full periods of the reference mix for the five-drive crest-factor sweep:
-/// one second for the 0.3 s power matcher to settle plus one settled cycle.
+/// Two reference mix periods for the crest-factor sweep: one second to settle
+/// the 0.3 s power matcher, plus one measured cycle.
 const CREST_MIX_FRAMES: usize = 2 * FS as usize;
 const MIX_TONES: [f64; 4] = [80.0, 320.0, 997.0, 3_001.0];
 /// The cosines align every whole second; the render starts half a second
@@ -39,8 +38,8 @@ const QUIET_GAIN: f32 = 0.125_892_54;
 /// a second.
 const RECOVERED_AT: usize = 120_000;
 const RECOVERED_DB: f64 = 1.0;
-/// Frames per second of every rate on the 100 Hz grid divided by this give a
-/// whole number of grid periods for the settle and for the measured window.
+/// Divides every 100 Hz-grid sample rate into whole grid periods for settle
+/// and measurement windows.
 const ALIAS_WINDOWS_PER_SECOND: usize = 4;
 /// Width of the tone band each fold-back case sweeps.
 const ALIAS_BAND_HZ: u32 = 1_000;
@@ -63,13 +62,13 @@ const BLACKMAN_HARRIS: [f64; 4] = [0.358_75, 0.488_29, 0.141_28, 0.011_68];
 /// Drive this small leaves the curve linear while the signal still runs
 /// through both filters.
 const NEAR_ZERO_DRIVE: f64 = 1.0e-6;
-/// Drive this small leaves the curve almost linear; any steady Drive above
-/// zero plays only the shaped output, never a comb of it with the input.
+/// Small Drive leaves the curve nearly linear. Any steady Drive above zero
+/// plays shaped output only, never mixed with dry input.
 const SMALL_DRIVE: f64 = 1.0 / 128.0;
 const FLAT_TONES_HZ: [f64; 6] = [100.0, 1_000.0, 4_000.0, 10_000.0, 16_000.0, 18_000.0];
 const FLAT_DB: f64 = 0.25;
-/// A glide from full to zero Drive settles into bypass this long after it
-/// starts: 62 ms of glide, then the 20 ms fade to the input.
+/// Time for a full-to-zero Drive glide to settle into bypass. Includes
+/// 62 ms of glide and the 20 ms fade to input.
 const GLIDE_SECONDS: f64 = 0.082;
 /// A Drive already inside its settling step of zero fades into bypass within
 /// this time, without the 62 ms glide.
@@ -292,9 +291,8 @@ fn held_second_difference(drives: &[f64]) -> f64 {
 
 /// Amplitudes of the 100 Hz bins of a Hann-weighted coherent window.
 ///
-/// A sine on the 100 Hz grid repeats every `fs / 100` frames, so its steady
-/// state is a sum of 100 Hz bins; the weighted window folds onto one such
-/// period before the transform. The Hann weight leaves those bins exact and
+/// A 100 Hz-grid sine repeats every `fs / 100` frames as 100 Hz bins.
+/// Folds the weighted window onto one period before transforming. The Hann weight leaves those bins exact and
 /// keeps the slow drift of the matching gain out of the neighbouring ones.
 fn grid_spectrum(window: &[f32], fs: u32) -> Vec<f64> {
     let period = usize::try_from(fs / GRID_HZ).expect("period fits usize");
@@ -816,8 +814,8 @@ fn saturator_matches_loudness_again_soon_after_a_loud_passage_ends() {
     );
 }
 
-/// Each case sweeps one rate and one 1 kHz band of the 100 Hz grid, settling
-/// for a quarter second before a coherent quarter second is measured.
+/// Sweeps one rate and 1 kHz band on the 100 Hz grid. Settles a quarter
+/// second before measuring a coherent quarter second.
 #[kithara::test]
 #[case(44_100, 0)]
 #[case(44_100, 1)]

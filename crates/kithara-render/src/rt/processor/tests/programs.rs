@@ -375,9 +375,9 @@ fn held_output_factor_stays_outside_later_manual_remainder_ramps() {
     );
 }
 
-/// Checked-block witness for curved `SlotOutput` automation: a descending
-/// linear and an ascending odd cubic segment, subdivided across two render
-/// calls, match the scalar law at every frame.
+/// Checked-block witness for curved `SlotOutput` automation.
+/// Descending linear and ascending odd cubic segments split across two renders
+/// match the scalar law at every frame.
 #[kithara::test]
 fn slot_output_automation_renders_curves_inside_the_checked_block() {
     use num_traits::ToPrimitive;

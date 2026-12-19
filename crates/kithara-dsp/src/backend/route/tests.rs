@@ -259,7 +259,7 @@ pub(crate) mod gen_probe {
         false
     }
 
-    /// The entry obtains the prepared S via the ordinary outer dispatch once, then routes with it.
+    /// The entry gets the prepared S through the ordinary outer dispatch once, then routes with it.
     pub(crate) fn prepared_entry<S: Simd>(prepared: S, state: &mut State<2>) -> bool {
         route!(super::prepared_probe => (prepared, state))
     }
@@ -362,7 +362,7 @@ fn generic_bool_entry_routes_to_selected_form() {
     }
 }
 
-/// Prepared-S witness: entry obtains S via ordinary outer dispatch once, then routes with it.
+/// Prepared-S witness: entry gets S through ordinary outer dispatch once, then routes with it.
 #[kithara::test]
 fn generic_prepared_s_entry_routes_to_selected_form() {
     use std::mem::discriminant;
@@ -386,7 +386,7 @@ fn generic_prepared_s_entry_routes_to_selected_form() {
     }
 }
 
-/// Platform portability: Apple-aarch64 executes the real platform form; every other target
+/// Platform portability: Apple-aarch64 runs the real platform form; every other target
 /// compiles without the platform path and selects Scalar.
 #[kithara::test]
 fn generic_platform_entry_routes_to_selected_form() {

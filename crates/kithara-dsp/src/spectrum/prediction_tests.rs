@@ -2,10 +2,8 @@ use kithara_test_utils::kithara;
 
 use super::prediction_difference;
 
-/// The phase law in `f64`: each bin predicted from the previous magnitude and
-/// the previous phase advanced by the last step, a silent bin at phase zero.
-/// Returns the difference and the summed magnitudes of the current and
-/// previous bins, which scale its admissible error.
+/// Phase law in `f64`. Predicts each bin from prior magnitude and phase step;
+/// silent bins use phase zero. Returns difference and summed magnitudes.
 fn law(re: &[f32], im: &[f32], state: &mut [Vec<f64>; 3]) -> (f64, f64) {
     let [magnitudes, phases, steps] = state;
     let (mut total, mut scale) = (0.0, 0.0);

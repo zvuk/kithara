@@ -11,14 +11,11 @@ use crate::backend;
 
 /// Planar frame history with one write cursor shared by every channel.
 ///
-/// Reads come before the write of the same frames: a delay of `d` frames
-/// returns what was written `d` frames before the next write, so the valid
-/// delays are `1..=capacity` and zero is refused. A span of `n` frames read at
-/// delay `d` needs `n ≤ d`, which keeps every frame it touches already written;
-/// a feedback loop therefore runs in spans no longer than its delay. A fresh
-/// or reset line holds silence. Storage is taken once from the caller's
-/// region in [`new`](Self::new); reading, writing and resetting never
-/// allocate.
+/// Reads come before writes of the same frames. A delay of `d` frames reads
+/// `d` frames back, so valid delays are `1..=capacity`. A span of `n` frames
+/// needs `n <= d` so feedback loops match their delay. Fresh or reset lines
+/// hold silence. [`new`](Self::new) allocates storage once; reads, writes,
+/// and resets never allocate.
 pub struct DelayLine {
     samples: SampleBuffer,
     channels: NonZeroUsize,
@@ -122,10 +119,9 @@ impl DelayLine {
     /// `newer + fraction · (older − newer)`.
     ///
     /// # Errors
-    /// [`DelayError::OutOfRange`] when `tap` reaches past this line's
-    /// capacity, as a tap made by a longer line can;
-    /// [`DelayError::Shape`] when `channel` is out of range or `output` is
-    /// longer than [`Tap::whole`]. `output` is untouched on either.
+    /// [`DelayError::OutOfRange`] if `tap` exceeds this line's capacity.
+    /// [`DelayError::Shape`] if `channel` is out of range or `output` exceeds
+    /// [`Tap::whole`]. Errors leave `output` untouched.
     pub fn read(&self, channel: usize, tap: Tap, output: &mut [f32]) -> Result<(), DelayError> {
         if tap.reach() > self.capacity.get() {
             return Err(DelayError::OutOfRange);
@@ -196,8 +192,8 @@ impl DelayLine {
     }
 
     /// Appends `range` of every plane as the newest frames and advances the
-    /// cursor by its length; a range longer than the capacity keeps its last
-    /// `capacity` frames. Draining is a write of silent planes.
+    /// cursor. Longer ranges keep only the last `capacity` frames. Draining
+    /// writes silent planes.
     ///
     /// # Errors
     /// [`DelayError::Shape`] when the plane count differs from the channel

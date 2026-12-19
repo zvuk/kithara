@@ -647,7 +647,7 @@ mod oracle {
 }
 
 /// Largest error of a cascade against the `f64` oracle, relative to the
-/// oracle's peak: −100 dB.
+/// oracle's peak: -100 dB.
 const PARITY: f64 = 1.0e-5;
 
 /// Section coefficients per half of the stream: the second half retunes.
@@ -718,9 +718,8 @@ fn oracle(input: &[Vec<f32>], halves: &[Vec<[f32; 5]>; 2]) -> Vec<Vec<f64>> {
 
 type RunCascade = fn(&mut [Vec<f32>], &[Vec<[f32; 5]>; 2]);
 
-/// Drives a cascade through its whole interface the way glide does: a stale
-/// state cleared by `reset`, then the second half on a twin that took over
-/// the state and retuned.
+/// Drives a cascade like glide does. Clears stale state with `reset`, then
+/// runs the second half on a retuned twin holding the state.
 macro_rules! handover_run {
     ($cascade:ty) => {
         |planes: &mut [Vec<f32>], halves: &[Vec<[f32; 5]>; 2]| {

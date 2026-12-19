@@ -397,10 +397,9 @@ fn smoothed(value: f32, sample_rate: NonZeroU32) -> SmoothedParam {
     SmoothedParam::new(value, GAIN_SPAN, SmootherConfig::default(), sample_rate)
 }
 
-/// Retune `param` to `sample_rate`. The smoother keeps its target scaled by
-/// the coefficient of the rate the target was set at, so the target is set
-/// again at the new rate; otherwise a ramp in flight converges short of or past
-/// its target and never settles.
+/// Retune `param` to `sample_rate`.
+/// The smoother scales its target by the coefficient of the original rate.
+/// Re-applying it at the new rate keeps active ramps on target until they settle.
 fn retune(param: &mut SmoothedParam, sample_rate: NonZeroU32) {
     param.update_sample_rate(sample_rate);
     param.set_value(param.target_value());
@@ -837,9 +836,8 @@ mod tests {
         assert_ne!(actual_left, [0.25, -0.5, 0.75, -1.0]);
     }
 
-    /// A ramp a sample-rate change catches goes on toward its target at the
-    /// new rate: one ramp later the deck sounds its settled chain and its unit
-    /// no longer rings.
+    /// A ramp caught by a sample-rate change continues at the new rate.
+    /// One ramp later, the deck sounds settled and its unit stops ringing.
     #[kithara::test]
     fn a_ramp_caught_by_a_sample_rate_change_settles_on_its_target() {
         const BLOCK: usize = 512;

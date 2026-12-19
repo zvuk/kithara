@@ -1087,11 +1087,11 @@ async fn finite_incoming_latches_cut_while_outgoing_fills_the_join_tail(route_pc
 
 /// A variant switch outlives the gap between the two sides reporting that they ran out.
 ///
-/// The plan pins the incoming landing at the decode head of the moment it was made, and the head
-/// keeps moving while the reader is fetched. Both variants of one track end on the same frame, so
-/// an incoming let in late stages right up to the frontier and reports its end first; the outgoing
-/// reports its own only on its next decode. Abandoning the switch inside that window discards a
-/// click the listener already made.
+/// The plan pins the incoming landing at the current decode head. That head
+/// keeps moving while the reader is fetched. Both variants end on the same
+/// frame. A late incoming stages up to the frontier and reports EOF first;
+/// the outgoing reports EOF on its next decode. Abandoning the switch in that
+/// window discards a listener click.
 #[kithara::test(tokio)]
 async fn an_incoming_finishing_on_the_frontier_outlives_the_exhaustion_gap(route_pcm: RoutePcm) {
     const TOTAL_CHUNKS: usize = 8;
@@ -1303,12 +1303,11 @@ async fn promotion_preserves_the_normalized_timeline_gap(route_pcm: RoutePcm) {
 
 /// The incoming lands *on* the outgoing decode frontier, never ahead of it.
 ///
-/// A promotion proof is only minted once the outgoing walks into the incoming's
-/// staged span, and the outgoing stops decoding the moment its PCM ring is
-/// full: a landing placed ahead of the frontier waits on motion nobody owes it,
-/// and the switch never commits. The frontier advances one whole chunk at a
-/// time here, so a landing that is not a whole number of chunks is a landing
-/// that was pushed past it.
+/// A promotion proof mints only when the outgoing enters the incoming staged
+/// span. The outgoing stops decoding when its PCM ring fills. A landing ahead
+/// of the frontier waits on progress nobody owes, so the switch stalls. The
+/// frontier moves one chunk at a time here. A non-whole-chunk landing was
+/// pushed past it.
 #[kithara::test(tokio)]
 async fn incoming_lands_on_the_outgoing_frontier_not_ahead_of_it(route_pcm: RoutePcm) {
     let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;

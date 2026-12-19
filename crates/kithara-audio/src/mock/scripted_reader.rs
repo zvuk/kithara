@@ -300,7 +300,7 @@ impl AudioControl for MockReader {
 pub enum Fault {
     /// Every read returns a decoder error.
     DecodeError,
-    /// Every read reports no frames without reaching EOF — the underrun path.
+    /// Every read reports no frames without reaching EOF - the underrun path.
     Stall,
     /// Reads succeed; seeks are refused.
     RefuseSeek,

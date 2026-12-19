@@ -16,10 +16,9 @@ pub enum Kind {
 
 /// The deck filter's fixed sweep ranges and resonance.
 ///
-/// The low-pass cutoff falls from `low_edge` next to the center to
-/// `low_extreme` at the left end; the high-pass cutoff rises from `high_edge`
-/// to `high_extreme` at the right end. Both follow a geometric map of the
-/// knob's distance from center.
+/// Low-pass cutoff falls from `low_edge` near center to `low_extreme` left.
+/// High-pass cutoff rises from `high_edge` to `high_extreme` right. Both follow
+/// a geometric map from center.
 #[derive(Clone, Copy, Debug, PartialEq, Config)]
 #[config(builder(existing), fields(value, get(copy)))]
 #[non_exhaustive]

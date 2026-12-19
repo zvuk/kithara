@@ -340,11 +340,9 @@ where
         }
     }
 
-    /// Half a packet while a full lead holds a packet behind the consumer's next
-    /// one. The consumer frees lead without waking the worker and can read
-    /// faster than real time, so the recheck never outgrows the packet it
-    /// refills; a one-quantum lead has none to spare and keeps the configured
-    /// poll.
+    /// Half a packet while a full lead holds one behind the consumer's next.
+    /// Consumers free lead without waking the worker and can read faster than real time.
+    /// Rechecks stay within one packet; a one-quantum lead keeps the configured poll.
     fn backpressure_recheck(&self) -> Option<Duration> {
         let packet = self
             .last_output
@@ -515,10 +513,9 @@ mod tests {
         }
     }
 
-    /// A one-quantum lane leads the reader's packet by one quantum of frames. A
-    /// short packet ending a source revision takes only its own frames, so the
-    /// whole packet after it enters once the reader returns the packet it
-    /// spent, and the block at the cut finds a full quantum queued.
+    /// A one-quantum lane leads the reader's packet by one quantum of frames.
+    /// A short revision-ending packet counts only its own frames.
+    /// Once the spent packet returns, the next full packet queues for the cut block.
     #[kithara::test(tokio)]
     async fn a_short_packet_leaves_the_next_quantum_room_in_the_lead() {
         const QUANTUM: usize = 512;
@@ -555,9 +552,8 @@ mod tests {
         );
     }
 
-    /// A source whose packets stay below the render quantum, such as a decoder
-    /// emitting its own chunk size at unity speed, queues the configured
-    /// `chunks` packets and one more slot, never twice that many.
+    /// A sub-quantum source, such as a unity-speed decoder emitting smaller chunks,
+    /// queues `chunks` packets plus one slot, never twice that many.
     #[kithara::test(tokio)]
     async fn packets_below_the_quantum_queue_one_slot_past_the_configured_chunks() {
         const CHUNKS: usize = 3;
@@ -579,10 +575,8 @@ mod tests {
         assert_eq!(queued, CHUNKS + 1);
     }
 
-    /// The lead past the reader's mark stays below `chunks + 1` quanta, the
-    /// ring depth commands are scheduled against: a packet the reader spent
-    /// and returned frees its frames, and a packet it still holds has frames
-    /// behind the mark.
+    /// Lead past the reader's mark stays below `chunks + 1` quanta.
+    /// Returned packets free their frames; held packets stay behind the mark.
     #[kithara::test(tokio)]
     async fn the_lead_past_the_read_mark_stays_below_the_ring_depth() {
         const QUANTUM: usize = 512;
@@ -614,7 +608,7 @@ mod tests {
         );
     }
 
-    /// A reader may trim the frames it read off a packet before handing it
+    /// A reader can trim the frames it read off a packet before handing it
     /// back; the lead still releases everything the packet took.
     #[kithara::test(tokio)]
     async fn a_trimmed_return_releases_the_whole_packet() {
@@ -652,7 +646,7 @@ mod tests {
         assert_eq!(admit(&mut fixture, PART), TickResult::Backpressured);
     }
 
-    /// A reader may keep the packets it takes: taking the next one spends
+    /// A reader can keep the packets it takes: taking the next one spends
     /// every packet before it, so the lead keeps moving without returns.
     #[kithara::test(tokio)]
     async fn a_packet_the_reader_keeps_is_spent_by_the_next_take() {

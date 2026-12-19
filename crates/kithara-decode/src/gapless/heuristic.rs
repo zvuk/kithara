@@ -2,11 +2,9 @@ use serde::Deserialize;
 
 /// How gapless PCM trimming is applied on top of decoder-reported [`GaplessInfo`].
 ///
-/// Adjacently tagged (`mode` + `params`) rather than internally tagged:
-/// serde cannot honour `deny_unknown_fields` on an internally tagged enum
-/// (the tag field itself reads as unknown, which silently disables the
-/// check for every variant), and a typo in a document key must be refused,
-/// not ignored.
+/// Adjacently tagged (`mode` + `params`), not internally tagged. Serde ignores
+/// `deny_unknown_fields` on internally tagged enums because the tag field
+/// reads as unknown. Config typos must fail, not pass silently.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
 #[serde(tag = "mode", content = "params", rename_all = "snake_case")]
 #[serde(deny_unknown_fields)]
@@ -36,9 +34,9 @@ mod document_tests {
         assert_eq!(mode, expected);
     }
 
-    /// `deny_unknown_fields` is inert on an internally tagged enum (the tag
-    /// field itself reads as unknown, per Ruling 153), which is why
-    /// `GaplessMode` is adjacently tagged instead. Prove the refusal holds
+    /// `deny_unknown_fields` is inert on an internally tagged enum (Ruling
+    /// 153). That is why `GaplessMode` is adjacently tagged. Prove the
+    /// refusal holds
     /// on the outer `mode`/`params` object, not just assume it from the
     /// container attribute being present.
     #[kithara::test(native)]

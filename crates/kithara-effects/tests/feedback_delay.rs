@@ -19,7 +19,7 @@ const RATE: u32 = 44_100;
 const RAMP: u32 = 882;
 /// The -120 dBFS floor at or under which a sample counts as silent.
 const FLOOR: f32 = 1e-6;
-/// How far the effect may sit from the `f64` model of its loop.
+/// How far the effect can sit from the `f64` model of its loop.
 const MODEL: f64 = 1e-6;
 const REGULAR: [usize; 1] = [64];
 const IRREGULAR: [usize; 6] = [37, 64, 13, 50, 1, 63];

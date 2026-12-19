@@ -427,8 +427,8 @@ async fn a_fade_to_silence_stops_the_slot_and_reports_faded(constant_half: &'sta
     );
 }
 
-/// A replace on a frame plays the old consumer's next frames out of the slot's tail, ramped down
-/// to silence under the new consumer that starts on the same frame, and returns the old one.
+/// A replace ramps the old consumer's next frames to silence in the slot's tail.
+/// The new consumer starts on the same frame, and the old consumer is returned.
 #[kithara::test(tokio)]
 #[case::different_item(false)]
 #[case::same_item(true)]

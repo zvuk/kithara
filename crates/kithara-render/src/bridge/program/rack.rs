@@ -184,9 +184,8 @@ impl FxRackSnapshot {
     /// Validates the starting values the slots negotiate at a sample rate
     /// against the declared schema.
     ///
-    /// Each target must restate its declared slots in order, every slot its
-    /// parameters, each with an equal descriptor and a starting value inside
-    /// the declared domain.
+    /// Each target must restate its declared slots in order.
+    /// Each slot must restate its parameters with matching descriptors and in-domain values.
     ///
     /// # Errors
     /// Returns [`FxSlotRefusal::NegotiatedMismatch`] for the first slot that has

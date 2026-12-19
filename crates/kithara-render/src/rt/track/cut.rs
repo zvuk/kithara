@@ -153,7 +153,7 @@ impl PlayerResource {
     }
 }
 
-/// Reads only the currently admitted packets, in FIFO order. A packet of the
+/// Reads only admitted packets, in FIFO order. A packet of the
 /// current segment counts against the limit even if the head is already held.
 /// The cut lands on the incoming boundary nearest to the consumed position.
 /// A receiver whose first boundary is nearer to a later outgoing position
@@ -240,10 +240,9 @@ mod tests {
     use super::scan_cut;
     use crate::{PcmPacket, worker::packet_tests::chunk};
 
-    /// Both sides follow one `step / denominator` law; the outgoing source
-    /// starts at zero and the incoming one at origin frame 1024, so incoming
-    /// boundary `matched` is the outgoing `consumed` boundary. A residue of
-    /// one millionth of a source frame on either side, below the nanosecond
+    /// Both sides follow one `step / denominator` law.
+    /// Outgoing starts at 0 and incoming at 1024, matching `matched` to `consumed`.
+    /// A residue of one millionth of a source frame on either side, below the nanosecond
     /// an anchor carries, still cuts on that boundary.
     #[kithara::test]
     #[case::whole_frame(1, 1, 48_002, 49_025, 0, 0, 1)]

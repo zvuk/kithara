@@ -79,9 +79,9 @@ impl AndroidMediaExtractorDemuxer {
         ))
     }
 
-    /// Inject encoder priming/padding metadata the factory probed from the
-    /// container, so delay resolution reads it as declared rather than
-    /// falling back to the codec's profile table.
+    /// Inject encoder priming and padding metadata probed from the container.
+    /// Delay resolution then reads it as declared instead of using the profile
+    /// table.
     pub(crate) const fn set_gapless(&mut self, gapless: Option<crate::gapless::DeclaredGapless>) {
         self.track_info.gapless = gapless;
     }

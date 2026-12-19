@@ -84,9 +84,8 @@ pub struct DeckProgram {
 impl DeckProgram {
     pub const MAX_KNOTS: usize = ParameterCurve::MAX_KNOTS;
 
-    /// Checks ordered knots and the addressed control's native range off the
-    /// audio thread; an effect parameter's range is its descriptor's, checked
-    /// by the deck against the effect it holds.
+    /// Checks ordered knots and native control range off the audio thread.
+    /// The deck checks effect parameter ranges against its active effect descriptor.
     /// # Errors
     /// Refuses malformed knots and nonfinite or out-of-range values.
     pub fn new(

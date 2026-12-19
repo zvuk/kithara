@@ -204,9 +204,9 @@ impl PlayerTrack {
         (self.resource.receiver, self.resource.packet)
     }
 
-    /// The lane frame sounding on `session` with its source position. A
-    /// session-time track in a dropout still stands on the session frame where
-    /// its lane stopped, because it re-enters as if the lane had kept going.
+    /// The lane frame sounding on `session` with its source position.
+    /// During a dropout, a session-time track holds its stop frame.
+    /// It re-enters as if the lane had kept running.
     #[must_use]
     pub fn mark(&self, session: SessionFrame) -> Option<SlotMark> {
         self.resource

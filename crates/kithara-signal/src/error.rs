@@ -40,17 +40,17 @@ pub enum SignalError {
     /// A requested channel does not exist.
     #[display("channel {channel} exceeds {channels} available channels")]
     ChannelRange { channel: usize, channels: usize },
-    /// Caller-provided planar channels do not match the signal channel count.
+    /// Caller-given planar channels do not match the signal channel count.
     #[display("signal requires {expected} channels but caller provided {actual}")]
     ChannelCount { expected: usize, actual: usize },
-    /// Caller-provided planar channels do not have one common frame extent.
+    /// Caller-given planar channels do not have one common frame extent.
     #[display("channel {channel} has {actual} frames; expected {expected}")]
     ChannelFrames {
         channel: usize,
         expected: usize,
         actual: usize,
     },
-    /// Caller-provided output storage is too small.
+    /// Caller-given output storage is too small.
     #[display(
         "caller storage contains {available_samples} samples but {required_samples} are required"
     )]
