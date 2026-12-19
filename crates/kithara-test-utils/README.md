@@ -14,7 +14,7 @@
 
 # kithara-test-utils
 
-Cross-crate test-runtime support: `#[kithara::test]` macro re-exports, USDT probe helpers, hang-watchdog, and `unimock` glue. It carries the test runtime only — the integration-test fixtures themselves (synthetic servers, builders) live in `kithara-integration-tests`, and the waveforms they serve come from `kithara-test-fixtures`. Probe/mock emissions are cfg-gated and hang/probe modules use feature-controlled no-op fallbacks, so production code can depend on it normally.
+Cross-crate test-runtime support: `#[kithara::test]` macro re-exports, USDT probe helpers, hang-watchdog, and `unimock` glue. Integration-test fixtures (synthetic servers, builders) live in `kithara-integration-tests`; waveforms live in `kithara-test-fixtures`. Probe and mock emissions are cfg-gated with feature-controlled no-op fallbacks, so production code can depend on it.
 
 ## Usage
 
@@ -28,9 +28,7 @@ async fn smoke() {
 }
 ```
 
-With `test` enabled, browser suites can install `test::OutputStartupProbe` before
-constructing an output and await `snapshot()` before checking startup readiness. Collection is
-bounded to 100ms and restores the observed browser hooks, including on timeout.
+With `test` enabled, browser suites can install `test::OutputStartupProbe` before creating an output and await `snapshot()` (bounded to 100ms, restores browser hooks even on timeout).
 
 `#[kithara::mock]` generates a `<Trait>Mock` API under `cfg(test)` or the
 declaring crate's `mock` feature. A test sets the expected calls on a
@@ -57,129 +55,78 @@ fn main() {
 }
 ```
 
-Probe sites compile to no-ops unless the emitting crate's `usdt` feature is
-enabled. On macOS, `usdt` emits native DTrace probes; on other targets, it
-emits the same probe records through `tracing`.
+Probe sites are no-ops without `usdt`. On macOS, `usdt` emits DTrace probes; elsewhere it emits records through `tracing`.
 
-`TestBudget` resolves named wall-time allowances for real, Flash and Miri
-execution. On real clocks the levels are `Quick` (1 s, 5 s on Windows), `Long`
-(30 s), `Heavy` (90 s) and `Network` (600 s, live-network and hand-run tests only). Every level
-is 1 s under Flash (5 s on Windows). Coverage, RTSan and Android use the
-real-clock tiers for both clocks, with a 10 s floor for `Quick`, because
-Flash cannot accelerate instrumented CPU work or emulated native codecs.
-Under Miri `Quick` is 1 min and the
-other levels are 8 min. Explicit `timeout(...)` accepts these tier names
-(`Quick`, `Long`, `Heavy`, `Network`); legacy duration expressions and untimed
-`#[kithara::test]` attributes remain supported during the staged workspace
-budget migration. With defaults disabled, enable `test` for these APIs.
+`TestBudget` sets wall-time limits for real, Flash, and Miri runs. `timeout(...)` takes `Quick`, `Long`, `Heavy`, or `Network` (with `test` enabled); legacy durations and untimed `#[kithara::test]` still compile during migration.
 
-Set `KITHARA_TEST_CLOCK_MEASUREMENT=1` to emit per-body clock receipts. Native
-tests read it at invocation time; Wasm tests read it at build time and report
-through the browser console without an OS process ID.
+| Level | Real clock | Flash | Coverage / RTSan / Android | Miri |
+| --- | --- | --- | --- | --- |
+| `Quick` | 1 s (5 s Win) | 1 s (5 s Win) | 10 s floor | 1 min |
+| `Long` | 30 s | 1 s (5 s Win) | 30 s | 8 min |
+| `Heavy` | 90 s | 1 s (5 s Win) | 90 s | 8 min |
+| `Network` | 600 s | 1 s (5 s Win) | 600 s | 8 min |
+
+Flash cannot speed up instrumented CPU work or emulated codecs, so Coverage, RTSan, and Android use real-clock tiers for both clocks. Set `KITHARA_TEST_CLOCK_MEASUREMENT=1` for per-body clock receipts (read at run time on native, build time on Wasm).
 
 ## Key Types
 
-<table>
-
-<tr><th>Module</th><th>Feature</th><th>Role</th></tr>
-
-<tr><td><code>test</code></td><td><code>test</code>; tracing also needs <code>subscriber</code> on <code>wasm32</code></td><td>Test tracing, clock measurement and USDT subscriber helpers</td></tr>
-
-<tr><td><code>hang</code></td><td><code>hang</code> (default)</td><td>Hang-watchdog primitives used by <code>#[kithara::test]</code>; <code>noop</code> fallback when the feature is off</td></tr>
-
-<tr><td><code>probe</code></td><td><code>usdt</code></td><td>USDT runtime helpers consumed by code annotated with <code>#[kithara::probe(...)]</code>; <code>noop</code> fallback when disabled</td></tr>
-
-<tr><td><code>mock</code></td><td><code>mock</code></td><td><code>unimock</code> glue for trait-level mocks</td></tr>
-
-<tr><td><code>rtsan</code></td><td>always on</td><td>RealtimeSanitizer permit helper used by the RTSan macros</td></tr>
-
-<tr><td><code>kithara_platform</code></td><td>always on</td><td>Re-export used by macro expansions that need flash control paths</td></tr>
-
-<tr><td><code>kithara</code></td><td>instrumentation always; test DSL with <code>test</code></td><td>Re-exports macros from <code>kithara-test-macros</code> so consumers can write <code>#[kithara::test]</code>, <code>#[kithara::probe]</code>, <code>#[kithara::mock]</code>, <code>#[kithara::fixture]</code>, <code>#[kithara::flash]</code>, <code>#[kithara::hang_watchdog]</code>, <code>#[kithara::rtsan_allow_blocking]</code>, <code>#[kithara::rtsan_forbid_blocking]</code>, and the <code>Probe</code> derive</td></tr>
-
-</table>
+| Module | Feature | Role |
+| --- | --- | --- |
+| `test` | `test` (`subscriber` on `wasm32`) | Test tracing, clock receipts, USDT subscriber helpers |
+| `hang` | `hang` (default) | Hang-watchdog primitives; `noop` when off |
+| `probe` | `usdt` | USDT runtime helpers; `noop` when off |
+| `mock` | `mock` | `unimock` trait-mock glue |
+| `rtsan` | always on | RTSan permit helper |
+| `kithara_platform` | always on | Re-export for flash control paths |
+| `kithara` | always / `test` | Re-exports `kithara-test-macros` (`#[kithara::test]`, `#[kithara::probe]`, `#[kithara::mock]`, `#[kithara::fixture]`, `#[kithara::flash]`, `#[kithara::hang_watchdog]`, `#[kithara::rtsan_allow_blocking]`, `#[kithara::rtsan_forbid_blocking]`, `Probe`) |
 
 ## Features
 
-<table>
+| Feature | Default | Effect |
+| --- | --- | --- |
+| `test` | yes | Test/fixture/asset macros and helpers; implied by `mock`, `http-server`, `temp-dir` |
+| `android` | no | Links Android JNI transport adapter for device tests |
+| `flash` | no | Forwards flash virtual time to `kithara-platform` |
+| `hang` | yes | Real hang watchdog (no-op when off) |
+| `http-server` | no | Local axum HTTP server (native only) |
+| `temp-dir` | no | Temporary-directory fixtures |
+| `load` | no | Spins one thread per CPU per test (`just test run --load=on`) |
+| `no-block` | no | Forwards blocking-call detector to `kithara-platform` |
+| `mock` | no | Adds `unimock` and enables `kithara::mock` |
+| `subscriber` | no | Enables `setup_tracing` subscriber on `wasm32` (always on native) |
+| `usdt` | no | Enables USDT probes: DTrace on macOS, `tracing` elsewhere |
+| `client-reqwest`, `client-wreq`, `tls-rustls`, `tls-native` | no | Empty compatibility features; add no HTTP/TLS deps |
 
-<tr><th>Feature</th><th>Default</th><th>Effect</th></tr>
-
-<tr><td><code>test</code></td><td>yes</td><td>Test, fixture and asset macros, test runtime helpers and cancel-token fixtures; also enabled by <code>mock</code>, <code>http-server</code> and <code>temp-dir</code></td></tr>
-
-<tr><td><code>android</code></td><td>no</td><td>Links the Android JNI transport adapter into device test images; enabled by the Android native test builder</td></tr>
-
-<tr><td><code>flash</code></td><td>no</td><td>Forward flash virtual-time support to <code>kithara-platform</code></td></tr>
-
-<tr><td><code>hang</code></td><td>yes</td><td>Real hang-watchdog implementation (otherwise no-op)</td></tr>
-
-<tr><td><code>http-server</code></td><td>no</td><td>Local axum HTTP server for tests (native only)</td></tr>
-
-<tr><td><code>temp-dir</code></td><td>no</td><td>Temporary-directory fixtures</td></tr>
-
-<tr><td><code>load</code></td><td>no</td><td>One spinning thread per CPU during every <code>#[kithara::test]</code> body; enabled by <code>just test run --load=on</code></td></tr>
-
-<tr><td><code>no-block</code></td><td>no</td><td>Forward the blocking-call detector to <code>kithara-platform</code></td></tr>
-
-<tr><td><code>mock</code></td><td>no</td><td>Pulls <code>unimock</code> into the dependency graph; enables real <code>kithara::mock</code> expansion</td></tr>
-
-<tr><td><code>subscriber</code></td><td>no</td><td>The test log subscriber on <code>wasm32</code>, where <code>setup_tracing</code> and its siblings exist only with it; native builds always carry it</td></tr>
-
-<tr><td><code>usdt</code></td><td>no</td><td>Enables USDT probe emission: native DTrace on macOS and <code>tracing</code> on other targets (otherwise no-op)</td></tr>
-
-<tr><td><code>client-reqwest</code>, <code>client-wreq</code>, <code>tls-rustls</code>, <code>tls-native</code></td><td>no</td><td>Empty compatibility features; select no HTTP or TLS dependencies</td></tr>
-
-</table>
-
-Consumer crates enable `usdt` only when they need real USDT emission.
-
-With defaults disabled, instrumentation remains available without `test`; the
-test, fixture and asset macro entrypoints are absent. Test-utils defaults
-enable `hang` and `test`. The public `kithara` facade has its own `test`
-feature for its test and fixture exports.
+Defaults enable `hang` and `test`. With defaults off, instrumentation stays available without `test`. Enable `usdt` only when needed; the `kithara` facade has its own `test` feature.
 
 ## Integration
 
-Consumed by workspace `[dev-dependencies]` and independent native/wasm test suites.
+Consumed by workspace `[dev-dependencies]` and independent native/wasm suites.
 
 ### Independent consumers
 
-The minimal native test consumer needs only `kithara-test-utils` with default
-features disabled and `test` enabled. Plain tests, `#[case]` parameterization, fixture injection, `serial`, and
-current-thread async tests use its re-exported runtime. Generated serialization
-wrappers require no direct `serial_test` dependency.
+Minimal native consumers need `kithara-test-utils` with defaults off and `test` enabled. Plain, `#[case]`, fixture, `serial`, and current-thread async tests need no direct `serial_test` dependency.
 
 ```toml
 [dev-dependencies]
 kithara-test-utils = { git = "https://github.com/zvuk/kithara", rev = "<tested-commit>", default-features = false, features = ["test"] }
 ```
 
-Use the same tested commit for all Kithara dependencies. Optional capabilities
-have these additional requirements:
+Pin all Kithara deps to the same commit. Other capabilities need:
 
-| Capability | Consumer requirements |
+| Capability | Requirements |
 | --- | --- |
-| Trait mocks | Enable test-utils `mock`; add direct `unimock = { version = "0.6", features = ["std"] }` because generated attributes refer to `::unimock` |
-| Native `#[kithara::test(tokio, multi_thread)]` | Add direct `kithara-platform` with `tokio-rt-multi-thread` enabled |
-| Hang watchdog | Enable test-utils `hang`; use `#[kithara::hang_watchdog]` and its progress checks |
-| Wasm wrappers | Add target-specific `wasm-bindgen-test = "=0.3.70"` and enable test-utils `subscriber` on `wasm32` |
+| Trait mocks | Enable `mock`; add `unimock = { version = "0.6", features = ["std"] }` |
+| Native `#[kithara::test(tokio, multi_thread)]` | Add `kithara-platform` with `tokio-rt-multi-thread` |
+| Hang watchdog | Enable `hang`; use `#[kithara::hang_watchdog]` |
+| Wasm wrappers | Add `wasm-bindgen-test = "=0.3.70"` and enable `subscriber` on `wasm32` |
 
-With `hang` disabled, hang helpers are no-ops. An explicit test `timeout(...)`
-is a separate timeout mechanism; it does not prove an active hang watchdog.
-`hang_timeout_secs(N)` sets the budget for watchdog helpers called inside the
-test. With `usdt` disabled, native consumers need no DTrace or USDT tooling.
+With `hang` off, hang helpers are no-ops; `timeout(...)` is separate from watchdog checks. `hang_timeout_secs(N)` sets the watchdog budget inside a test. Without `usdt`, no DTrace tooling is needed.
 
-The [standalone tests](../../xtask/tests/fixtures/test_utils.rs) build these
-modes (minimal, mock, multithread, hang, config/derive) in a temporary workspace
-outside the checkout; wasm wrapper checks establish compilation only. Run
-`just test test-utils` for the matrix. To verify a published git revision, set
-`KITHARA_TEST_UTILS_REV` to its full SHA and `KITHARA_TEST_UTILS_GIT_URL` to its
-repository URL without credentials.
+The [standalone tests](../../xtask/tests/fixtures/test_utils.rs) build these modes in a temp workspace (wasm checks compile only). Run `just test test-utils`. To check a published commit, set `KITHARA_TEST_UTILS_REV` and credential-free `KITHARA_TEST_UTILS_GIT_URL`.
 
 ### Integration tests live elsewhere
 
-The integration-test domain (synthetic HLS servers, `TestHttpServer`, `TestServerHelper`, `HlsFixtureBuilder`, the `hls_server` presets, …) lives in `kithara-integration-tests` (`tests/`), over the waveforms and encoded assets `kithara-test-fixtures` produces. To use it from another crate's tests, depend on `kithara-integration-tests` (it is `publish = false`) rather than re-implementing fixtures here.
-
-See `tests/README.md` for the integration-test suite layout, the standalone `test_server` binary, the WASM flow, and the available fixture builders.
+Synthetic HLS servers (`TestHttpServer`, `TestServerHelper`, `HlsFixtureBuilder`, `hls_server` presets, and others) live in `kithara-integration-tests` (`tests/`, `publish = false`) over `kithara-test-fixtures` assets. See `tests/README.md` for suite layout, `test_server`, WASM flow, and fixture builders.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-test-utils) for detailed contracts, invariants, and internals.

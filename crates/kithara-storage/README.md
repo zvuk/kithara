@@ -14,7 +14,7 @@
 
 # kithara-storage
 
-Storage primitives for kithara. Provides a unified `StorageResource` enum (`Mmap` | `Mem`) with random-access `read_at`/`write_at`, blocking `wait_range`, and convenience `read_into`/`write_all`. `MmapResource` is file-backed via `mmap-io`; `MemResource` is fully in-memory. `OpenMode` controls file access for mmap: `Auto` (default), `ReadWrite`, or `ReadOnly`.
+Storage primitives for kithara. Gives a unified `StorageResource` enum (`Mmap` | `Mem`) with random-access `read_at`/`write_at`, blocking `wait_range`, and convenience `read_into`/`write_all`. `MmapResource` is file-backed through `mmap-io`; `MemResource` is fully in-memory. `OpenMode` controls file access for mmap: `Auto` (default), `ReadWrite`, or `ReadOnly`.
 
 ## Usage
 
@@ -53,11 +53,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 <tr><td><code>ResourceStatus</code></td><td><code>Active</code>, <code>Committed { final_len }</code>, <code>Failed(String)</code>, or <code>Cancelled</code></td></tr>
 
-<tr><td><code>WaitOutcome</code></td><td><code>Ready</code>, <code>Eof</code>, or <code>Interrupted</code>; storage core returns ready/EOF/errors, and higher-level wrappers may surface interruption</td></tr>
+<tr><td><code>WaitOutcome</code></td><td><code>Ready</code>, <code>Eof</code>, or <code>Interrupted</code>; storage core returns ready/EOF/errors, and higher-level wrappers can surface interruption</td></tr>
 
-<tr><td><code>Atomic&lt;R&gt;</code></td><td>Decorator for crash-safe writes via write-temp-rename</td></tr>
+<tr><td><code>Atomic&lt;R&gt;</code></td><td>Decorator for crash-safe writes with write-temp-rename</td></tr>
 
-<tr><td><code>AvailabilityObserver</code> (trait)</td><td>Hook for downstream layers (e.g. <code>kithara-assets</code>) to observe coverage changes as new ranges land</td></tr>
+<tr><td><code>AvailabilityObserver</code> (trait)</td><td>Hook for downstream layers (for example <code>kithara-assets</code>) to observe coverage changes as new ranges land</td></tr>
 
 <tr><td><code>Driver</code> / <code>DriverIo</code> (traits)</td><td>Backend abstraction; <code>Resource&lt;S, D&gt;</code> is parameterised by lifecycle phase and driver</td></tr>
 
@@ -65,9 +65,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Features
 
-- `client-reqwest` / `client-wreq` and `tls-rustls` / `tls-native` — forward network backend selection for standalone test-utils builds.
-- `mock` — enables generated mocks for tests.
-- `perf` — enables `hotpath` instrumentation.
+- `client-reqwest` / `client-wreq` and `tls-rustls` / `tls-native` - forward network backend selection for standalone test-utils builds.
+- `mock` - enables generated mocks for tests.
+- `perf` - enables `hotpath` instrumentation.
 
 ## Integration
 

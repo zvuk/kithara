@@ -15,14 +15,14 @@
 # kithara-stretch
 
 Time-stretch engines behind one `ElasticEngine` contract. Each engine reports
-its frame limits, latency, and whether it supports rate change and key lock
-(`ElasticCapabilities`, `BackendCapabilities`), so callers plan against
-capabilities rather than a library name.
+its frame limits, latency, rate-change support, and key-lock support
+(`ElasticCapabilities`, `BackendCapabilities`). Callers plan against
+capabilities instead of a library name.
 
-- `stretch-signalsmith` (default) — Signalsmith Stretch, key lock, native only.
-- `stretch-bungee` — Bungee, key lock, native only.
-- `stretch-glide` — selector for Warp's pure-Rust varispeed adapter, also on wasm.
-- `stretch-identity` — copies samples at unity rate.
+- `stretch-signalsmith` (default) - Signalsmith Stretch, key lock, native only.
+- `stretch-bungee` - Bungee, key lock, native only.
+- `stretch-glide` - selector for Warp's pure-Rust varispeed adapter, also on wasm.
+- `stretch-identity` - copies samples at unity rate.
 
 `kithara-warp` owns engine selection and the Glide resampler adapter. With key
 lock off, its `build_varispeed_engine` changes duration and pitch together.

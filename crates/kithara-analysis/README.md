@@ -14,13 +14,11 @@
 
 # kithara-analysis
 
-Progressive per-track waveform, beat and musical key analysis over decoded
-source audio.
-It accepts both a dedicated `AudioReader` and already-decoded chunks through
-`AudioObserver`, so playback warms the same analysis pass without decoding its
-source twice. It owns analysis state, scheduling, DSP, and pure versioned bytes;
-the source reader remains in `kithara-audio` and caching results is the
-application's job.
+Progressive per-track waveform, beat, and musical key analysis over decoded source
+audio. Accepts a dedicated `AudioReader` or decoded chunks through
+`AudioObserver`, so playback warms analysis without a second decode. Owns state,
+scheduling, DSP, and versioned bytes; `kithara-audio` keeps the source reader
+and applications own caching.
 
 ## Usage
 
@@ -59,122 +57,93 @@ async fn waveform_buckets(audio: Box<dyn AudioReader>) -> Result<usize, Box<dyn 
 
 ### Runnable energy examples
 
-Produce a binary document from a local audio file, then query a source-time
-range using the reader API with analyzer features disabled:
+Produce a binary document from local audio, then query a source-time range
+without analyzer features:
 
 ```sh
 cargo run -p kithara-analysis --no-default-features --features analysis-energy,analysis-loudness,symphonia --example energy -- track.wav track.kta
 cargo run -p kithara-analysis --no-default-features --example read -- track.kta 0 30
 ```
 
-The writer requires a complete pass and preserves the decoder's original time
-mapping. The reader reports five dBFS channels in broadband/low/low-mid/high-mid/high
-order; `None` means no covered energy. Bar profiles require both a stored grid
-and a known media origin. The writer also requests native K windows without bar bounds and does not invent a grid, so bar
-queries use documents delivered by passes that also measured beats.
+The writer needs a complete pass and keeps the decoder's original time mapping.
+The reader reports five dBFS channels in broadband, low, low-mid, high-mid, and
+high order; `None` means uncovered energy. Bar profiles need a stored grid and a
+known media origin. The writer requests native K windows without a grid, so bar
+queries need documents from beat passes.
 
-Examples build with this crate's analyzer-enabled dev-dependencies; check the
-engine-free dependency guarantee in a separate consumer's normal/build graph.
+Examples build with analyzer dev-dependencies; check the engine-free graph in a
+separate consumer.
 
 ## Key Types
 
 - `AnalyzerBuilder` / `AnalysisWorkerConfig` / `AnalysisWorker` - configure
-  analysis and run progressive per-track passes on a domain dispatcher.
-  `with_key()` turns on the key estimate.
+  analysis and run passes on a domain dispatcher. `with_key()` enables the key
+  estimate.
 - `AnalysisProducer` - non-blocking decoded-chunk ingress for an open pass.
-- `TrackAnalysis` - self-contained published snapshot: token, revision, source
-  axis, coverage, fingerprint, stored beat grid with optional raw markers,
-  waveform, and key estimate
-  (`KeyEstimate` from `kithara-key`, final once the snapshot is settled).
+- `TrackAnalysis` - published snapshot with token, revision, source axis,
+  coverage, fingerprint, beat grid, raw markers, waveform, and key estimate.
+  `KeyEstimate` comes from `kithara-key` and settles with the snapshot.
 - `Waveform` / `BeatArtifact` - analysis artifacts with versioned byte codecs.
-- `EnergyMap` - five quantized raw-power channels with measured source coverage
-  and the native `ChannelLayout`: the first admitted range fixes it, other
-  layouts are refused, and only mono or stereo is measured. Channel zero is
-  broadband; channels `1 + Band::idx()` follow the four waveform bands.
-  `mean_db_in_range` averages linear power over covered source time.
-  `energy_per_bar` explicitly takes the track's `media_origin` to join media-time
-  bars to the raw source axis. These queries need no analysis engine.
-- `LoudnessSummary` / `ActiveBounds` - finite loudness/true-peak values and inclusive
-  active source-frame bounds with engine-free binary codecs. Energy analysis
-  derives bounds from native broadband windows at -48 dBFS; a loudness pass
-  without energy derives them from its unweighted 100 ms segments.
-  `with_loudness()` measures the summary.
-- `WeightedPreparation` / `WeightedLoudness` - confirmed exact source-frame bar
-  bounds and their immutable native DeMan mean-channel powers. Configure
+- `EnergyMap` - five quantized raw-power channels with coverage and native
+  `ChannelLayout`. Only mono or stereo is measured; other layouts fail once set.
+  Channel zero is broadband; `1 + Band::idx()` matches waveform bands.
+  `mean_db_in_range` averages covered linear power; `energy_per_bar` joins bars
+  with `media_origin`. Queries need no engine.
+- `LoudnessSummary` / `ActiveBounds` - loudness, true peak, and active frame
+  bounds with engine-free codecs. Energy uses broadband windows at -48 dBFS;
+  loudness-only uses 100 ms segments. `with_loudness()` enables the summary.
+- `WeightedPreparation` / `WeightedLoudness` - bar bounds and immutable DeMan
+  mean-channel powers. Call
   `with_weighted_loudness(WeightedPreparation::new(clock_revision, bars)?)`
-  before opening the pass. It also retains every complete un-gated 3 s window
-  on a 100 ms media-zero cadence; zero power has no logarithmic value.
-  This demand accepts a contiguous source prefix from zero and changes that
-  pass's schedule to source order. Unprepared bounds return no measurement;
-  incomplete declared bars retain their bounds with unavailable power.
-  `TrackAnalysis` supplies source identity, axis and coverage. Raw ENERGY is
-  an independent request; target levels and active percentiles belong to callers.
-- `BlobError` - format, corruption, and pooled restore errors from the artifact
-  and composite byte codecs.
+  before the pass. Retains un-gated 3 s windows every 100 ms; zero power has no
+  dB value. Accepts a prefix from zero; incomplete bars lack power.
+  `TrackAnalysis` supplies identity, axis, and coverage.
+- `BlobError` - format, corruption, and pooled restore errors.
 
 ## Features
 
 - `analysis-waveform` (default) - four-band waveform analyzer.
-- `analysis-energy` (opt-in) - source-addressed energy using the waveform owner's
-  shared LR4 window pass. `with_energy()` enables four windows per energy frame
-  (256 ms at 48 kHz); `with_energy_windows(...)` selects another integer count.
-  A combined waveform/energy pass filters each window once; energy-only passes
-  allocate no peak columns.
-- `analysis-loudness` (opt-in) - ITU-R BS.1770-4 / EBU R128 summary:
-  K-weighted integrated loudness gated at -70 LUFS and -10 LU over 400 ms
-  blocks, loudness range from 3 s blocks gated at -20 LU, and true peak from
-  the samples and three windowed-sinc phases between them (4x). Channels are
-  weighted by the decoded layout: front 1.0, surround 1.41, LFE excluded;
-  unspecified channels weigh 1.0. Power is summed per 100 ms source segment.
-  A frame is measured once the 100 ms of source before it, or everything from
-  frame zero, has arrived: the filters forget their state within that span, so
-  any arrival order gives the in-order result. Silence or a track below the
-  absolute gate has no summary.
-- `analysis-beat` (default) - beat-analysis pass; pick a detector with
-  `beat-dsp` (no model) or `beat-nn` (neural network). `beat-nn-small`,
-  `beat-nn-full`, `beat-nn-full-int8` embed a model; `beat-cuda` runs it on
-  CUDA.
-- `symphonia` (default), `apple`, `android`, `webcodecs`, `fdk-aac` - decoder
-  for the reader this crate opens.
+- `analysis-energy` (opt-in) - energy sharing the LR4 pass. `with_energy()`
+  uses four windows per frame (256 ms at 48 kHz); `with_energy_windows(...)`
+  sets another count. Combined passes filter once.
+- `analysis-loudness` (opt-in) - BS.1770-4 and R128 summary. Computes integrated
+  loudness (-70 LUFS, -10 LU, 400 ms), range (3 s, -20 LU), and 4x true peak.
+  Weights front 1.0, surround 1.41, unspecified 1.0; drops LFE. Sums 100 ms
+  segments after 100 ms prior source or frame zero. Order-independent; silence
+  below gate yields no summary.
+- `analysis-beat` (default) - beat pass: `beat-dsp` or `beat-nn`.
+  `beat-nn-small`, `beat-nn-full`, and `beat-nn-full-int8` embed models;
+  `beat-cuda` uses CUDA.
+- `symphonia` (default), `apple`, `android`, `webcodecs`, `fdk-aac` - decoders.
 - `client-reqwest` (default), `client-wreq`, `tls-rustls` (default),
   `tls-native` - HTTP and TLS.
 - `mock`, `usdt` - test mocks and USDT probes.
 
-Either analyzer feature compiles the analysis engine: the worker, analyzers,
-resume state, `AnalysisFile` and the key estimator. A build without both
-(`default-features = false`) holds only `TrackAnalysis`, its artifacts and the
-document reader `TrackAnalysis::try_from(&[u8])`: it reads analysis documents
-and computes nothing.
+Either analyzer feature compiles the worker, analyzers, resume state,
+`AnalysisFile`, and key estimator. With `default-features = false`, only
+`TrackAnalysis`, artifacts, and `TrackAnalysis::try_from(&[u8])` compile.
 
 ## Integration
 
-Reads decoded audio through `kithara-audio`'s `AudioReader` or observes the
-chunks playback already decodes (`AudioObserver`). Scratch buffers come from
-the caller's `PoolRegion`, so analysis shares the application's memory budget.
-Storing a `TrackAnalysis`, its cache key, and eviction are up to the
-application; `write_to` serializes it as an analysis document, and
-`TrackAnalysis::try_from(&[u8])` reads every artifact under the tag it was
-written with. With `beat-cuda`, pass the caller-owned
-ONNX Runtime environment through `BeatAnalysisConfig::builder().cuda_environment(...)`.
+Reads `kithara-audio`'s `AudioReader` or observes `AudioObserver` chunks using
+caller `PoolRegion` scratch. Callers own `TrackAnalysis` storage and eviction.
+`write_to` encodes documents; `TrackAnalysis::try_from(&[u8])` decodes tagged
+artifacts. With `beat-cuda`, pass ONNX Runtime through
+`BeatAnalysisConfig::builder().cuda_environment(...)`.
 
-Binary v1 documents use fresh magic headers and bounded DEFLATE bodies (16 MiB
-maximum decoded size). Grids use the lossless beat-run wire law; raw marker
-confidence uses normalized u16 values. Waveform v1 transposes wrapping deltas
-into eight band planes before document compression. Archives carry only their
-variable-length tags. Older document and checkpoint versions are refused.
+Binary v1 uses fresh magic and DEFLATE bodies (16 MiB decoded cap). Grids use
+beat runs; markers use u16 confidence. Waveform v1 uses eight wrapping-delta
+planes. Archives store variable-length tags; older versions fail.
 
-Energy section `0x03` holds the source layout (u8 tag: 0 absent, 1 speaker
-bits, 2 unspecified count; then a u16), a u32 source-frame step, two f32 dB
-limits, a u32 frame count, five wrapping-delta byte planes, and measured ranges.
-Quantized values span -72 to 0 dBFS; uncovered ranges remain missing even when
-their stored byte is zero. Native window powers and partial PCM survive resume,
-so coarse bins continue without quantization drift. The 3 KiB document budget
-is qualified on a fixed six-case synthetic PCM corpus.
-Loudness section `0x04` stores two f32 levels plus an optional f32 loudness range;
-active-bounds section `0x05` stores two u64 source frames and its f32 threshold.
-Weighted section `0x08` stores native layout, clock revision, valid source prefix
-and exact bar/window powers as optional f64 values. The composite fingerprint
-identifies weighting, zero initial state, window geometry and prepared bounds.
+Energy `0x03` stores layout (tag 0 absent, 1 speaker bits, 2 unspecified; u16).
+It then stores u32 step, two f32 dB limits, u32 count, five delta planes, and
+measured ranges. Values span -72 to 0 dBFS; uncovered ranges stay missing.
+Native powers and partial PCM survive resume within the 3 KiB corpus budget.
 
-See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-analysis) for the scheduling, ingest, waveform, and codec
-contracts.
+Loudness `0x04` stores two f32 levels and optional f32 range. Active bounds
+`0x05` store two u64 frames and f32 threshold. Weighted `0x08` stores layout,
+clock revision, valid prefix, and optional f64 powers. The fingerprint binds
+weighting, initial state, window geometry, and prepared bounds.
+
+See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-analysis) for
+scheduling, ingest, waveform, and codec contracts.

@@ -12,16 +12,16 @@
 
 # kithara-ffi
 
-Cross-platform FFI adapter for the kithara audio player. Not published — consumed by Apple (Swift via UniFFI), Android (Kotlin via UniFFI / JNI), and browser (wasm-bindgen) build flows.
+Cross-platform FFI adapter for the kithara audio player. Not published - consumed by Apple (Swift with UniFFI), Android (Kotlin with UniFFI / JNI), and browser (wasm-bindgen) build flows.
 
 ## Usage
 
 See the workspace tooling for end-to-end builds:
 
-- `just platform apple xcframework` — builds the Apple XCFramework (release).
-- `just platform android aar` — builds Android AARs (release).
-- `just platform wasm build` — builds the browser demo via Trunk (output in `dist/`).
-- `just tooling xtask wasm postbuild` — post-build patches for the wasm output.
+- `just platform apple xcframework` - builds the Apple XCFramework (release).
+- `just platform android aar` - builds Android AARs (release).
+- `just platform wasm build` - builds the browser demo through Trunk (output in `dist/`).
+- `just tooling xtask wasm postbuild` - post-build patches for the wasm output.
 
 Apple and Android builds use the `standard` feature set unless
 `KITHARA_FFI_FEATURES` supplies a comma-separated replacement. Apple and Android
@@ -79,26 +79,26 @@ fn start_player(path_or_url: &str) -> Result<Arc<AudioPlayer>, FfiError> {
 
 ## Integration
 
-- Exposes a stable, language-agnostic surface over `kithara-play` so platform shims (`kithara/apple`, `kithara/android`, and the browser demo) can talk to the engine without depending on internal Rust types.
+- Exposes a stable, language-agnostic surface over `kithara-play`. Platform shims (`kithara/apple`, `kithara/android`, and the browser demo) use it without depending on internal Rust types.
 - Owns the UniFFI definitions used by `just platform apple xcframework` and `just platform android aar`.
 - Exposes native Rust-owned `FfiAssetLayoutRegistry` and `FfiAssetStore` objects. The store snapshots protocol layouts, owns the cache root and runtime resources, and is injected through the single `FfiPlayerConfig.store` field.
 - Owns the wasm-bindgen / Web Worker glue under [`src/web/`](src/web/) and the Trunk-driven demo (`index.html` + `Trunk.toml`).
 
-Do not depend on this crate directly from application code — use the platform-specific shims (`kithara/apple`, `kithara/android`).
+Do not depend on this crate directly from application code - use the platform-specific shims (`kithara/apple`, `kithara/android`).
 
 ### Layout
 
-- `src/` — UniFFI bindings + error mapping (native targets).
-- `src/native/asset/` — Rust-owned native layout registry and shareable asset-store lifetime.
-- `src/web/` — wasm-bindgen / Web Worker bindings (compiled only for `target_arch = "wasm32"`).
-- `uniffi.toml` — UniFFI configuration consumed by the xtask build flows.
+- `src/` - UniFFI bindings + error mapping (native targets).
+- `src/native/asset/` - Rust-owned native layout registry and shareable asset-store lifetime.
+- `src/web/` - wasm-bindgen / Web Worker bindings (compiled only for `target_arch = "wasm32"`).
+- `uniffi.toml` - UniFFI configuration consumed by the xtask build flows.
 - `Trunk.toml` / `index.html` / `_headers` / `coi-serviceworker.js` - wasm demo app shell (used by `just platform wasm build` and selenium tests); the `kithara-app` web shell copies the same `_headers` and `coi-serviceworker.js`.
 
 The browser surface is the cross-platform [`AudioPlayer`](src/player/facade.rs) facade with a `#[wasm_bindgen] impl` in [`src/web/surface.rs`](src/web/surface.rs).
 
 Native callers create a registry, register file and HLS layout callbacks, then
 create one `FfiAssetStore` from the outer cache root and a registry snapshot.
-The same store object can be supplied to multiple player configurations. The
+The same store object can be supplied to more than one player configuration. The
 browser worker instead owns its in-memory `AssetStore`; the native UniFFI store
 and registry are not part of the wasm API.
 

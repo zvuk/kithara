@@ -29,4 +29,4 @@ Generates workspace architecture views and prints the path to `manifest.json`, L
 ## Key Types
 
 - `VizArgs`: CLI arguments for crate/module selection, LOD depth, and runtime tracing.
-- `run`: Executes architecture graph extraction and report generation for a workspace `Ctx`.
+- `run`: Runs architecture graph extraction and report generation for a workspace `Ctx`.

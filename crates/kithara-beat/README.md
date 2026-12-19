@@ -14,9 +14,9 @@
 
 # kithara-beat
 
-Beat and downbeat detection, with two detectors: a neural network ported from
-the `beat_this` pipeline (CPJKU, ISMIR 2024) via `danigb/beat-this-rs` @
-`089b509`, and a model-free DSP detector. Upstream code and model weights are
+Beat and downbeat detection with two detectors. One is a neural network ported
+from `beat_this` (CPJKU, ISMIR 2024) through `danigb/beat-this-rs` @ `089b509`.
+The other is a model-free DSP detector. Upstream code and model weights are
 MIT-licensed; this crate keeps that attribution.
 
 ## Usage
@@ -51,33 +51,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Key Types
 
-- `BeatThis::builder()` — load models from bytes (caller chooses embed vs file
+- `BeatThis::builder()` - load models from bytes (caller chooses embed vs file
   vs download), inject a sample-capable pool facade, and pick the decoding policy.
-- `BeatThis::analyze(&mono_22050)` — run the mel, inference and peak-pick pipeline.
-- `BeatBackend` — `Cpu` (default) or, with `cuda`, `Cuda { device_id }`.
-- `BeatConfig` — backend, ONNX Runtime library path, peak threshold, and
+- `BeatThis::analyze(&mono_22050)` - run the mel, inference and peak-pick pipeline.
+- `BeatBackend` - `Cpu` (default) or, with `cuda`, `Cuda { device_id }`.
+- `BeatConfig` - backend, ONNX Runtime library path, peak threshold, and
   peak-picking widths. The defaults are what the golden fixtures are held to.
-- `RawBeats { beats, downbeats }` — pooled output positions in seconds, sorted
+- `RawBeats { beats, downbeats }` - pooled output positions in seconds, sorted
   and deduplicated.
-- `BeatDetector` — one window of mono audio in, beat marks out. Both
+- `BeatDetector` - one window of mono audio in, beat marks out. Both
   backends implement it and a caller can supply its own; `mock` exposes
   `BeatDetectorMock`.
-- `RawBeatGrid` / `BeatGridModel` — a beat grid as received and as
+- `RawBeatGrid` / `BeatGridModel` - a beat grid as received and as
   validated; `BeatGridModel` is only built through `TryFrom<RawBeatGrid>`
   (serde included), and needs none of the detector code.
 
 ## Features
 
-- `nn` — the neural-network detector on RTen (CPU).
-- `dsp` — a detector that needs no model, on `kithara-dsp`.
-- `cuda` — run the network through ONNX Runtime on CUDA. Supply the ONNX
+- `nn` - the neural-network detector on RTen (CPU).
+- `dsp` - a detector that needs no model, on `kithara-dsp`.
+- `cuda` - run the network through ONNX Runtime on CUDA. Supply the ONNX
   Runtime, CUDA, and cuDNN libraries; nothing is downloaded. The library path
   comes from `ORT_DYLIB_PATH` or `BeatConfig::builder().ort_library_path(...)`.
   Create one environment per process with
   `ort::init_from(config.ort_library_path())?.build()?` and pass it to each
   detector with `.environment(&environment)`. Mel extraction and peak picking
   stay on CPU.
-- `embed-small-model`, `embed-full-model`, `embed-full-int8-model` — embed one
+- `embed-small-model`, `embed-full-model`, `embed-full-int8-model` - embed one
   model (`MEL_MODEL_BYTES`, `BEAT_MODEL_BYTES`) so mobile builds need no asset
   files. The build downloads it once into `KITHARA_BEAT_MODEL_CACHE` (default
   `~/.cargo/kithara-beat-models`) and checks a pinned SHA-256. The int8 model

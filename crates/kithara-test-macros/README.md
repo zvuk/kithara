@@ -14,7 +14,7 @@
 
 # kithara-test-macros
 
-Proc-macro crate providing unified test attributes (`#[kithara::test]`,
+Proc-macro crate giving unified test attributes (`#[kithara::test]`,
 `#[kithara::probe]`, `#[kithara::mock]`) for native and wasm test suites. Probe
 emission is gated by the `usdt` feature; mock emission is gated by
 `cfg(any(test, feature = "mock"))`; flash is gated by the `flash` feature.
@@ -55,38 +55,39 @@ fn writes_playlist_into_the_harness_dir(
 
 Attribute macros:
 
-- `#[kithara::test(...)]` — unified async/wasm test attribute (see flags below)
-- `#[kithara::fixture]` — rstest-style fixture helper
-- `#[kithara::probe(...)]` — USDT probe-point emitter consumed by `kithara-test-utils::probes`
-- `#[kithara::mock(...)]` — wraps trait or impl with `unimock` mock generation
-- `#[kithara::hang_watchdog(...)]` — wraps test bodies with the hang-detector watchdog
-- `#[kithara::measure(...)]` — `hotpath` measurement gated by the caller's `perf` feature
-- `#[kithara::flash]` / `#[kithara::flash(true|false)]` — dynamic-flash guard for production functions
-- `#[kithara::facade_flash]` — facade-path variant of `flash`, re-exported by the `kithara` crate
-- `#[kithara::rtsan_forbid_blocking]` — mark a function as an RTSan nonblocking entry point
-- `#[kithara::rtsan_allow_blocking]` — permit a blocking function inside an RTSan nonblocking context
+- `#[kithara::test(...)]` - unified async/wasm test attribute (see flags below)
+- `#[kithara::fixture]` - rstest-style fixture helper
+- `#[kithara::probe(...)]` - USDT probe-point emitter consumed by `kithara-test-utils::probes`
+- `#[kithara::mock(...)]` - wraps trait or impl with `unimock` mock generation
+- `#[kithara::hang_watchdog(...)]` - wraps test bodies with the hang-detector watchdog
+- `#[kithara::measure(...)]` - `hotpath` measurement gated by the caller's `perf` feature
+- `#[kithara::flash]` / `#[kithara::flash(true|false)]` - dynamic-flash guard for production functions
+- `#[kithara::facade_flash]` - facade-path variant of `flash`, re-exported by the `kithara` crate
+- `#[kithara::rtsan_forbid_blocking]` - mark a function as an RTSan nonblocking entry point
+- `#[kithara::rtsan_allow_blocking]` - permit a blocking function inside an RTSan nonblocking context
 
 Derive macros:
 
-- `#[derive(Probe)]` — generate probe glue for an enum
-- `#[derive(IntoProbeArg)]` — generate the conversion required to pass a value as a probe argument
+- `#[derive(Probe)]` - generate probe glue for an enum
+- `#[derive(IntoProbeArg)]` - generate the conversion required to pass a value as a probe argument
 
 ### `#[kithara::test]` flags
 
 A bare `#[kithara::test]` is a sync test on native + wasm; flags can be combined
-(e.g. `#[kithara::test(native, tokio, timeout(Long))]`). Flags
-include `tokio`, `wasm`, `native`, `browser`, `timeout(...)`,
-`hang_timeout_secs(N)`,
-`tracing(...)`, `soft_fail(...)`, `serial`, `multi_thread`, `selenium`, and
-`loom`, and `flash(true|false)`. `loom` is a synchronous, unit-returning,
-opt-in model marker run by `just test run --loom=on`; ordinary test lanes execute it once
-without Loom exploration. Supports `#[case]` / `#[case::name]` parameterization and
-fixture injection. The `miri` flag opts a test into the interpreter lane;
-unmarked tests still compile under Miri and are reported ignored. Native execution
-is unchanged. `#[future]` injects an unpolled async fixture;
-`#[future(awt)]` awaits the fixture before the test body and retains its value
-until test teardown. See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-test-macros) for per-flag semantics and the
-Flash/Loom debugging rules.
+(for example `#[kithara::test(native, tokio, timeout(Long))]`). Flags include
+`tokio`, `wasm`, `native`, `browser`, `timeout(...)`, `hang_timeout_secs(N)`,
+`tracing(...)`, `soft_fail(...)`, `serial`, `multi_thread`, `selenium`, `loom`,
+and `flash(true|false)`. `loom` is a synchronous, unit-returning, opt-in model
+marker run by `just test run --loom=on`; ordinary test lanes run it once without
+Loom exploration. It supports `#[case]` / `#[case::name]` parameterization and
+fixture injection.
+
+The `miri` flag opts a test into the interpreter lane; unmarked tests still
+compile under Miri and are reported ignored. Native execution is unchanged.
+`#[future]` injects an unpolled async fixture; `#[future(awt)]` awaits the
+fixture before the test body and retains its value until test teardown. See
+[crate contracts](https://github.com/zvuk/kithara/wiki/kithara-test-macros) for
+per-flag semantics and the Flash/Loom debugging rules.
 
 `timeout(...)` accepts `TestBudget` tier names `Quick`, `Long`, `Heavy`, or
 `Network`, including per-case `#[case(...; timeout(<Level>))]` overrides.
@@ -94,10 +95,11 @@ Duration expressions are compile errors. An omitted timeout uses `Quick`.
 The tier names the allowance a scenario gets on its own clock: real seconds
 on the real clock, virtual seconds under Flash. Real time is bounded separately:
 under Flash every tier gets one second of wall time, on the real clock its own
-allowance. Under Flash the allowance is read off the virtual clock and never
-armed on it: a scenario spends it only by moving that clock, and a wait the
-engine cannot see, such as an OS thread, a socket or a `flash(false)` region,
-spends wall time instead.
+allowance.
+
+Under Flash, the allowance is read from the virtual clock and never armed on it.
+A scenario spends it only by moving that clock. Waits the engine cannot see,
+such as an OS thread, socket, or `flash(false)` region, spend wall time instead.
 
 `#[kithara::test]` and `#[kithara::test(platform = default)]` use the shared
 `DEFAULT_TEST_PLATFORMS` selection in `kithara-test-args`. Its initial empty
@@ -117,7 +119,7 @@ The macro import must remain available when the guarded feature is off.
 `platform = all` declares a shared contract for every platform lane and emits
 each case once on the current target. `platform = [linux, android]` declares
 target-specific variants from the same cases. `platform = not(android)` excludes
-Android. A case may override the function's selection with its own leading
+Android. A case can override the function's selection with its own leading
 `platform = ...` argument. Positive selections use `platform_<name>_` test names;
 `all` uses `platform_all_`, and exclusions use `platform_not_<name>_`.
 
@@ -134,17 +136,17 @@ async fn default_decoder_reads(#[case] frames: usize) {
 
 ### `#[kithara::probe(...)]` arguments
 
-A bare `#[kithara::probe]` is a marker probe (cheap auto-fields only); parenthesized forms record parameter idents, computed `name = expr` values, an opt-in `caller`, or `probe_return`, up to the 6-arg USDT ceiling. See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-test-macros) for the full argument contract.
+A bare `#[kithara::probe]` is a marker probe with cheap auto-fields only. Parenthesized forms record parameter idents, computed `name = expr` values, opt-in `caller`, or `probe_return`, up to 6 USDT args. See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-test-macros) for the full argument contract.
 
 ## Integration
 
-Use the `kithara_test_utils::kithara` re-export in independent consumers as well as
+Use the `kithara_test_utils::kithara` re-export in independent consumers and
 workspace tests. With test-utils defaults disabled and `test` enabled, plain, parameterized,
 fixture, serialized, and current-thread async tests need no direct Tokio or
 `serial_test` dependency.
 
 Mock expansion requires test-utils `mock` and direct `unimock` (`0.6`, feature
-`std`). Native `multi_thread` tests additionally require
+`std`). Native `multi_thread` tests also require
 `kithara-platform/tokio-rt-multi-thread`. Generated wasm wrappers require direct
 `wasm-bindgen-test` (`=0.3.70`) and test-utils `subscriber` on `wasm32`; compiling
 those wrappers does not establish browser execution.

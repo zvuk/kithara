@@ -31,7 +31,7 @@ the same name (`kithara::hls`, `kithara::play`, `kithara::queue`, ...).
 ## Usage
 
 Play a list of tracks on the default audio device (features `queue` and the
-defaults). The snippet stays `no_run` because executing it opens an audio output
+defaults). The snippet stays `no_run` because running it opens an audio output
 device and fetches remote URLs. The pool schema derive names the crate that owns
 the pool types, so a crate that depends on the facade declares its schema
 against `kithara::bufpool`:
@@ -81,15 +81,15 @@ The defaults give the desktop stack: file and HLS sources, Symphonia decoding,
 Rubato resampling, Signalsmith time-stretch, CPAL output, reqwest with rustls.
 Commonly added:
 
-- `queue` — playlists and crossfade between tracks (`kithara::queue`).
-- `link` — beat sync between decks (`kithara::link`).
-- `pack` — verified static-resource archive reader and writer (`kithara::pack`),
+- `queue` - playlists and crossfade between tracks (`kithara::queue`).
+- `link` - beat sync between decks (`kithara::link`).
+- `pack` - checked static-resource archive reader and writer (`kithara::pack`),
   disabled by default and included in `all`.
-- `apple` / `android` — hardware decoders; `apple-net` uses `NSURLSession`.
-- `fdk-aac` — HE-AAC through libfdk-aac.
-- `offline` / `record` — render without an audio device, record the output.
-- `all` — every module with one compatible backend set.
-- `test` — test and fixture macro exports with the shared test runtime; select
+- `apple` / `android` - hardware decoders; `apple-net` uses `NSURLSession`.
+- `fdk-aac` - HE-AAC through libfdk-aac.
+- `offline` / `record` - render without an audio device, record the output.
+- `all` - every module with one compatible backend set.
+- `test` - test and fixture macro exports with the shared test runtime; select
   it explicitly in test consumers.
 
 With `default-features = false`, enable the engine modules you import.

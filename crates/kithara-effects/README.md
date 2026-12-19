@@ -14,14 +14,14 @@
 
 # kithara-effects
 
-Deck and master audio effects for Kithara. The crate owns the band equaliser
-and the DJ isolator, the stereo equaliser a deck runs, the deck feedback delay,
-the peak limiter, and the Firewheel node that puts the limiter on a session bus. It does not decode
-audio, own player or session state, or reach the network.
+Deck and master audio effects for Kithara. The crate owns the band equaliser,
+the DJ isolator, and the deck stereo equaliser. It also owns the deck feedback
+delay, the peak limiter, and the Firewheel limiter node on a session bus. It
+does not decode audio, own player or session state, or reach the network.
 
-`filter::FilterEffect` is the deck filter knob: transparent at its center,
-low-pass to the left and high-pass to the right, on the DSP owner's stereo
-state-variable filter. `FilterSettings` fixes the cutoff ranges and Q; the knob
+`filter::FilterEffect` is the deck filter knob on the DSP owner's stereo
+state-variable filter. It is transparent at its center, low-pass to the left,
+and high-pass to the right. `FilterSettings` fixes the cutoff ranges and Q; the knob
 maps geometrically into them and the cutoff stays below 0.45 of the sample
 rate. A manual knob glides; a program sets one knob position per frame without
 another smoothing pass. Planar processing retains history across calls, and
@@ -86,7 +86,7 @@ assert!(left.iter().chain(&right).all(|s| s.is_finite()));
 
 <tr><td><code>chorus::Chorus</code></td><td>Bounded stereo deck chorus with ranged BaseDelay, Rate, Depth, and StereoPhase; storage reserved up to constructor maximum rate, retune preserving history</td></tr>
 
-<tr><td><code>phaser::Phaser</code></td><td>Wet stereo phaser over six DSP all-pass stages per channel with ranged Rate, Depth, Center and PhaserFeedback; a quadrature LFO sweeps two octaves either side of the center below 0.45 of the rate, retune keeps history, and the tail retires on the first silent frame whose residual energy reaches −120 dBFS</td></tr>
+<tr><td><code>phaser::Phaser</code></td><td>Wet stereo phaser over six DSP all-pass stages per channel with ranged Rate, Depth, Center, and PhaserFeedback. A quadrature LFO sweeps two octaves around the center below 0.45 of the rate. Retune keeps history. The tail retires on the first silent frame whose residual energy reaches -120 dBFS</td></tr>
 
 <tr><td><code>reverb::Reverb</code></td><td>Bounded stereo deck reverb with ranged RT60 decay, damping and width; rings are reserved through the constructor's maximum rate and retune preserves their history</td></tr>
 
@@ -118,9 +118,9 @@ the requested 20..=4000 Hz setting remains readable and returns at higher rates.
 ## Integration
 
 Effects belong to the deck: a track contributes only its slot gain and fader.
-`kithara-play` builds the band layouts its deck takes; `kithara-render` runs a
-`StereoEq` and the `DeckEffect` of each FX unit on every deck; `kithara-host` puts
-`LimiterNode` on the session bus. The limiter's reconstruction, input history,
+`kithara-play` builds the band layouts for its deck. `kithara-render` runs a
+`StereoEq` and the `DeckEffect` of each FX unit on every deck. `kithara-host`
+puts `LimiterNode` on the session bus. The limiter's reconstruction, input history,
 interval peaks and release recursion belong to `kithara-dsp`; effects owns its
 tap design, ceiling, channel linking and per-frame sanitization policy.
 `LimiterConfig` takes checked `Ceiling` (0.001..=1.0) and `ReleaseMs`

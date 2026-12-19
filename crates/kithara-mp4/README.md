@@ -16,7 +16,7 @@
 
 Fragmented-mp4 box walk over a random-access byte source.
 
-An mp4 index needs box headers, not payload. The walk reads each header and seeks over the box it does not need, so `mdat` — every byte of the track — is never transferred. Peak memory tracks the layout rather than the track length: an eight-megabyte file yields its layout from a hundred and twenty-eight kilobytes of reads, and a longer track costs the same.
+An mp4 index needs box headers, not payload. The walk reads each header and seeks over the box it does not need, so `mdat` - every byte of the track - is never transferred. Peak memory tracks the layout, not the track length. An eight-megabyte file yields its layout from 128 kilobytes of reads, and a longer track costs the same.
 
 ## Usage
 
@@ -55,11 +55,11 @@ if let Some(layout) = Fmp4Layout::read(&source, total) {
 }
 ```
 
-A media segment carries no `moov`, so it has no layout to read; `read_samples` walks its `(moof, mdat)` pairs over the same `ReadAt` source instead and enumerates the individual samples a decoder feeds its codec.
+A media segment carries no `moov`, so it has no layout to read. `read_samples` walks its `(moof, mdat)` pairs over the same `ReadAt` source and enumerates individual samples for a decoder.
 
-`Fmp4Layout::read` returns `None` for anything it cannot index: bytes that do not parse as mp4, a classic non-fragmented file with no `moof` chain, a track whose timescale is unavailable, or a malformed fragment.
+`Fmp4Layout::read` returns `None` for inputs it cannot index. This includes invalid mp4 bytes, non-fragmented files without a `moof` chain, tracks without a timescale, and malformed fragments.
 
-Times come out as media ticks against the track's timescale. Converting them to a clock type, and projecting fragments onto whatever per-segment descriptor a protocol speaks, belongs to the caller — a file source fills in its own single-variant descriptor, an HLS variant has no use for this crate at all because its segment boundaries come from the playlist.
+Times come out as media ticks against the track's timescale. The caller converts them to a clock type and projects fragments onto protocol segment descriptors. A file source fills in its single-variant descriptor. An HLS variant does not use this crate because its segment boundaries come from the playlist.
 
 ## Key Types
 
@@ -71,11 +71,11 @@ Times come out as media ticks against the track's timescale. Converting them to 
 
 <tr><td><code>Fmp4Layout</code></td><td>struct</td><td>Fragment layout of one file: the init range, the audio timescale, and every fragment in file order</td></tr>
 
-<tr><td><code>Fragment</code></td><td>struct</td><td>One <code>moof</code> + <code>mdat</code> fragment — byte range, decode ticks, duration ticks</td></tr>
+<tr><td><code>Fragment</code></td><td>struct</td><td>One <code>moof</code> + <code>mdat</code> fragment - byte range, decode ticks, duration ticks</td></tr>
 
 <tr><td><code>read_samples</code></td><td>fn</td><td>Walks a <code>moov</code>-less media segment and enumerates one track's samples</td></tr>
 
-<tr><td><code>Sample</code></td><td>struct</td><td>One access unit — byte range, absolute decode ticks, duration ticks</td></tr>
+<tr><td><code>Sample</code></td><td>struct</td><td>One access unit - byte range, absolute decode ticks, duration ticks</td></tr>
 
 <tr><td><code>Mp4Error</code></td><td>struct</td><td>Why a walk could not deliver; carries a fixed phrase a caller wraps in its own error vocabulary</td></tr>
 
@@ -83,7 +83,7 @@ Times come out as media ticks against the track's timescale. Converting them to 
 
 ## Features
 
-The crate has no cargo features. It carries no decoder, no allocator policy, and no protocol vocabulary: it depends on `re_mp4` for box shapes and `tracing` for the reasons a walk gave nothing back, and a fixed sixteen-kilobyte window is the whole of its scratch.
+The crate has no cargo features. It carries no decoder, no allocator policy, and no protocol vocabulary. It depends on `re_mp4` for box shapes and `tracing` for walk errors. Its scratch buffer is a fixed sixteen-kilobyte window.
 
 ## Integration
 

@@ -14,7 +14,7 @@
 
 # kithara-drm
 
-AES-128-CBC segment decryption for encrypted HLS streams. Provides a single processing function that integrates with `kithara-assets`' `ProcessingAssets` layer for transparent decryption on commit.
+AES-128-CBC segment decryption for encrypted HLS streams. Gives a single processing function that integrates with `kithara-assets`' `ProcessingAssets` layer for transparent decryption on commit.
 
 ## Usage
 
@@ -46,7 +46,7 @@ assert_eq!(decrypted, b"kithara");
 
 <tr><td><code>aes128_cbc_process_chunk</code></td><td>fn</td><td>Decrypts a chunk in place; handles PKCS7 padding on the final chunk</td></tr>
 
-<tr><td><code>UniqueBinaryCipher</code></td><td>struct</td><td>Helper cipher used by app-side key processors (e.g. to unwrap server-encrypted keys with an app-embedded master key)</td></tr>
+<tr><td><code>UniqueBinaryCipher</code></td><td>struct</td><td>Helper cipher used by app-side key processors (for example to unwrap server-encrypted keys with an app-embedded master key)</td></tr>
 
 <tr><td><code>KeyProcessor</code></td><td>type alias</td><td><code>Arc&lt;dyn Fn(Bytes) -&gt; KeyProcessResult + Send + Sync&gt;</code> invoked before decryption to transform / unwrap a fetched key</td></tr>
 
@@ -69,7 +69,7 @@ assert_eq!(decrypted, b"kithara");
 ## Integration
 
 Used by `kithara-hls` through per-resource processing context: encrypted segment
-acquires pass `Option<ProcessCtx>` to `acquire_resource_with_ctx`, with
+requests pass `Option<ProcessCtx>` to `acquire_resource_with_ctx`, with
 `DecryptContext` wrapped as a `ResourceProcessor`. IV derivation and optional key
 unwrapping happen in `kithara-hls`'s `KeyStore` before a `DecryptContext` is
 built. Concrete URL and domain policies live in the composition layer

@@ -1,8 +1,7 @@
 # kithara-test-dylib
 
-One dynamic library that bundles the product and harness crates every test
-binary would otherwise link statically, so test binaries link fast and stay
-small on host and iOS test lanes.
+One dynamic library bundles product and harness crates shared by test binaries.
+This keeps host and iOS test binaries small and fast to link.
 
 On Windows the crate is empty and tests link their ordinary dependencies
 statically. The combined graph exceeds the PE import library's 65535-object

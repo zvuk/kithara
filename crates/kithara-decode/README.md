@@ -14,9 +14,9 @@
 
 # kithara-decode
 
-Audio decoding library with explicit, typed backend selection. `DecoderFactory` creates `Decoder` instances that convert compressed audio (MP3, AAC, FLAC, WAV, ALAC, …) into pool-backed decoded-audio chunks. A native container parser owns one persistent off-core worker; prepared PCM consumption remains synchronous.
+Audio decoding library with explicit, typed backend selection. `DecoderFactory` creates `Decoder` instances that convert compressed audio (MP3, AAC, FLAC, WAV, ALAC, ...) into pool-backed decoded-audio chunks. A native container parser owns one persistent off-core worker; prepared PCM consumption remains synchronous.
 
-The public surface centres on one trait - `Decoder`. Concrete backends (Symphonia / Apple / Android) implement it directly. Internally, container parsing and frame decoding are split: the `Demuxer` trait owns container framing, the `FrameCodec` trait owns codec decoding, and `ComposedDecoder<D, C, S>` (internal) pairs them with the registered pool schema so backends can be mixed and matched. The factory hides this detail - callers only ever see `Box<dyn Decoder>`.
+The public surface centres on one trait - `Decoder`. Concrete backends (Symphonia / Apple / Android) implement it directly. Internally, `Demuxer` owns container framing and `FrameCodec` owns codec decoding. `ComposedDecoder<D, C, S>` (internal) pairs them with the pool schema for mixing backends. The factory hides this detail - callers only ever see `Box<dyn Decoder>`.
 
 ## Usage
 
@@ -59,7 +59,7 @@ loop {
 assert!(decoded_samples > 0);
 ```
 
-For HLS / cross-codec recreate paths, prefer `DecoderFactory::create_from_media_info(reader, &media_info, config)` — it skips probing and uses the carried `MediaInfo` to pick the backend.
+For HLS / cross-codec recreate paths, prefer `DecoderFactory::create_from_media_info(reader, &media_info, config)` - it skips probing and uses the carried `MediaInfo` to pick the backend.
 
 ## Features
 
@@ -71,7 +71,7 @@ For HLS / cross-codec recreate paths, prefer `DecoderFactory::create_from_media_
 
 <tr><td><code>apple</code></td><td>Apple AudioToolbox</td><td>Hardware-accelerated; fMP4, MPEG-TS AAC, ADTS, MP3, FLAC, CAF</td><td>macOS / iOS</td></tr>
 
-<tr><td><code>android</code></td><td>Android MediaCodec</td><td>Hardware frame decoding with native container readers; PCM WAV uses the RIFF parser and PCM converter to preserve its original sample precision; no runtime backend fallback</td><td>Android</td></tr>
+<tr><td><code>android</code></td><td>Android MediaCodec</td><td>Hardware frame decoding with native container readers. PCM WAV uses the RIFF parser and PCM converter to preserve original precision; no runtime fallback.</td><td>Android</td></tr>
 
 </table>
 
@@ -98,28 +98,29 @@ flushes prior-format PCM before the next format. PCM offers copy signal-owned me
 
 ## Integration
 
-`kithara-play` owns the playback worker and effects. Decoder sample-rate conversion is configured
-through `kithara-audio` and implemented with `kithara-resampler`; this crate stays a synchronous
-decoder over `R: Read + Seek + Send + Sync + 'static` inputs such as `Stream<File<S>>`, `Stream<Hls<S>>`,
-cursors, or plain files. Shared `AudioSpec`, `AudioChunkInfo`, `AudioChunk`, frame/sample units, and
+`kithara-play` owns the playback worker and effects. `kithara-audio` configures
+sample-rate conversion and `kithara-resampler` implements it. This crate stays a
+synchronous decoder over `R: Read + Seek + Send + Sync + 'static` inputs such as
+`Stream<File<S>>`, `Stream<Hls<S>>`, cursors, or files. Shared `AudioSpec`, `AudioChunkInfo`, `AudioChunk`, frame/sample units, and
 pure sample/time math are owned by `kithara-signal`; decoder-specific profiles and errors remain here.
 
 Native parser input uses blocking `Read` semantics. Nonblocking custom inputs share a
 `ReaderControl` through decoder configuration and signal it after publishing availability.
 Kithara stream readers pass cancellation into their actual waits. An opaque user `Read`
-implementation must provide its own way to unblock; standard `Read` cannot be interrupted externally.
+implementation must give its own way to unblock; standard `Read` cannot be interrupted externally.
 
 ### Native Parser Preparation
 
-The Symphonia container parser (`symphonia::packets::Packets`) amortizes cross-thread
-packet coordination through one bounded owner-local prepared window: at most `4` packet
-credits covering the current active packet, queued ready backlog, and in-flight reads,
-plus a `64 KiB` encoded-byte read-ahead target tracked independently from `kithara-bufpool`
-PCM budgets. Each completed packet is published immediately without waiting to fill the
-window, and a single valid packet whose size crosses the encoded-byte target stays admitted
-in order while halting further read-ahead until capacity returns. All local-file and
-in-memory inputs share this owner path with no synchronous local or protocol bypass, no
-public tuning knob, and unchanged codec, timeline, gapless-trim, and preroll contracts.
+The Symphonia parser (`symphonia::packets::Packets`) amortizes cross-thread
+packet coordination with one bounded window. It allows up to `4` packet credits
+(active, ready backlog, and in-flight) plus a `64 KiB` read-ahead target
+separate from `kithara-bufpool` PCM budgets. Completed packets publish right
+away without filling the window. A single valid packet past the byte target
+stays admitted in order, halting read-ahead until capacity returns.
+
+All local-file and in-memory inputs share this owner path. There is no
+synchronous bypass, no public tuning knob, and no change to codec, timeline,
+gapless-trim, or preroll contracts.
 
 Input readiness and parser operation state remain separate contracts:
 
@@ -127,9 +128,10 @@ Input readiness and parser operation state remain separate contracts:
   `Decoder::release_input()` are the canonical operation-state seam. Stale replies arriving
   during `Retiring` are discarded without restoring `Idle`, and worker teardown completes
   separately on `Retired`.
-- `ReaderControl::notify()` publishes byte availability only and does not replace parser
-  operation identity or trigger readiness progress; `ReaderControl::notify_progress()` and
-  `wait_for_progress()` fire on actual parser completion/retirement transitions (and
-  coalesced `Poll` handoffs when ready backlog coexists with in-flight I/O).
+- `ReaderControl::notify()` publishes byte availability only. It does not
+  replace parser operation identity or trigger readiness progress.
+  `ReaderControl::notify_progress()` and `wait_for_progress()` fire on parser
+  completion or retirement, and coalesced `Poll` handoffs with backlog and
+  in-flight I/O.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-decode) for detailed contracts, invariants, and internals.

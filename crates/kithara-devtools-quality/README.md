@@ -27,7 +27,9 @@ just quality lab run audio-callback-tails
 just ci report --artifacts target/ci-artifacts
 ```
 
-Prints assessment scores, available Quality Lab analyzers/budgets (or runs the native macOS `audio-callback-tails` USDT/DTrace collector, failing non-zero on findings or unavailable collection), or the consolidated Markdown CI report path.
+Prints assessment scores, Quality Lab analyzers and budgets, or the CI Markdown
+report path. On macOS, it also runs the `audio-callback-tails` USDT/DTrace
+collector and fails non-zero on findings or missing collection.
 
 ## Key Types
 

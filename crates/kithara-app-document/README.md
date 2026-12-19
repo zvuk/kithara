@@ -41,5 +41,5 @@ assert_eq!(baked.resolved, [("KITHARA_KEY".to_owned(), "secret".to_owned())]);
 
 ## Integration
 
-`kithara-app` depends on this crate twice: as a build dependency for `bake`,
-and as a normal dependency for `merge` when an overlay is loaded at startup.
+`kithara-app` depends on this crate twice. It uses `bake` as a build dependency
+and `merge` as a normal dependency to load a startup overlay.

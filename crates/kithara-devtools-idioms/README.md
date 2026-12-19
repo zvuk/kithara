@@ -31,4 +31,4 @@ Prints AST idiom findings against `.config/idioms/baseline.toml`, or applies com
 
 - `IdiomsArgs`: CLI arguments controlling check selection, baselines, and `--fix`.
 - `RedundantAccessorsLookup`: Callback signature injected for cross-file accessor exclusion.
-- `run`: Executes idiomatic checks against a workspace `Ctx`.
+- `run`: Runs idiomatic checks against a workspace `Ctx`.

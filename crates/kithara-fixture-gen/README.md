@@ -13,16 +13,16 @@
 # kithara-fixture-gen
 
 Workspace crate (`publish = false`) that generates the audio test assets. Every
-`#[kithara::asset]` definition here registers itself at link time; `generate`
-orders the definitions by what they are built from, materializes each case into
-the shared store, and writes the accessors `kithara-test-fixtures` compiles.
+`#[kithara::asset]` definition here registers itself at link time. `generate`
+orders definitions by their inputs, materializes each case into the shared
+store, and writes the accessors `kithara-test-fixtures` compiles.
 
 It is only ever a build dependency, which keeps the encoders, the analysers and
 the HTTP client out of every target build.
 
-Catalogue tracks are acquired from Zvuk on a cache miss. Progressive MP3 files
-are stored unchanged; lossless FLAC-in-MP4 is verified and unwrapped without
-re-encoding, then verified again as raw FLAC. The 48 kHz variants are derived
+Catalogue tracks are got from Zvuk on a cache miss. Progressive MP3 files
+are stored unchanged; lossless FLAC-in-MP4 is checked and unwrapped without
+re-encoding, then checked again as raw FLAC. The 48 kHz variants are derived
 locally through the workspace resampler. Real-track HLS retains separate
 playlists, init segments, media segments and keys; its plain variant is derived
 from the encrypted snapshot. Synthetic streams and tones are built locally.
@@ -34,15 +34,17 @@ need neither network nor credentials. Missing credentials report an unavailable
 optional asset; they do not select a replacement source.
 
 A build reuses every entry the store already holds.
-`KITHARA_FIXTURE_REFRESH` overrides that reuse for one build: `all` rebuilds the
-whole revision, and a comma-separated list rebuilds only what it names: an
-accessor (`{func}_{case}`), or a producing function (`{func}`), which stands for
-every case it registers. Every asset derived from a selected one is rebuilt with
-it, so the cache never holds a dependent that disagrees with its source. A name no
-enabled family registers is reported as a build warning, not an error: the asset
-set follows the enabled families, so one selection is read by builds that
-register different halves of it. When remote hydration is disabled, fetching
-families retain their cached entries even when selected for refresh.
+`KITHARA_FIXTURE_REFRESH` overrides that reuse for one build. `all` rebuilds
+the whole revision. A comma-separated list rebuilds only the named accessor
+(`{func}_{case}`) or producing function (`{func}`), including every case it
+registers.
+
+Every asset derived from a selected one is rebuilt with it, so the cache never
+holds a dependent that disagrees with its source. A name no enabled family
+registers is reported as a build warning, not an error. The asset set follows
+the enabled families, so one selection is read by builds that register different
+halves of it. When remote hydration is disabled, fetching families retain their
+cached entries even when selected for refresh.
 
 ## Usage
 
@@ -71,12 +73,12 @@ fn main() {
 Each family registers the assets declared for it; a build with none registers
 only the synthetic PCM they all build on.
 
-- `wav`, `encoded`, `signal` — synthetic PCM and its encoded forms.
-- `packaged`, `hls`, `hls-inputs` — fMP4 packaging, timestamped broadcast ADTS,
+- `wav`, `encoded`, `signal` - synthetic PCM and its encoded forms.
+- `packaged`, `hls`, `hls-inputs` - fMP4 packaging, timestamped broadcast ADTS,
   MPEG-TS AAC radio fragments, and HLS variants. Radio reference PCM is decoded
   at build time; live origins serve the prepared bytes.
-- `rhythm` — generated rhythm tracks and the beat analysis of every whole track.
-- `remote`, `library` — assets fetched at build time and verified by digest.
+- `rhythm` - generated rhythm tracks and the beat analysis of every whole track.
+- `remote`, `library` - assets fetched at build time and checked by digest.
 
 ## Integration
 

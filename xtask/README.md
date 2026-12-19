@@ -1,6 +1,6 @@
 # xtask
 
-Workspace automation binary for Kithara. It provides repo-local formatting,
+Workspace automation binary for Kithara. It gives repo-local formatting,
 lint, test, audit, release, and agent-hook commands that go beyond raw Cargo
 commands.
 
@@ -19,30 +19,27 @@ cargo run --locked --profile test-release -p xtask --bin xtask -- --help
 ```
 
 All higher-level Just recipes that need xtask delegate to this entry point. It
-uses a worktree-local self-cache: a warm invocation runs an immutable cached
-binary directly, a stale invocation refreshes it once, and a missing cache uses
-Cargo for the cold bootstrap. Force a rebuild after an undeclared environment
-change with `just tooling refresh`.
+uses a worktree-local self-cache. A warm run uses an immutable cached binary, a
+stale cache refreshes once, and a missing cache uses Cargo for cold bootstrap.
+Force a rebuild after an undeclared environment change with
+`just tooling refresh`.
 
 Self-cache commands read `[ext.xtask.cache]` and ignore the rest of
-`.config/xtask.toml`. A cached binary therefore keeps reporting its own
-freshness after the project schema gains a field that binary predates: the
-sources that carry the new field are part of the cache inputs, so the
-generation reports stale and refreshes itself. Reading the whole schema would
-make that generation fail before it could say so, leaving the refresh path
-unreachable.
+`.config/xtask.toml`. So a cached binary keeps reporting its own freshness after
+the schema gains a new field. The sources holding that field are cache inputs,
+so the generation reports stale and refreshes. Reading the full schema would
+fail first and block refresh.
 
 The ignored `xtask/.xtask-cache` file locates the active generation owned by
 the concrete worktree. Cached commands do not use another worktree's binary or
 the shared `target/debug/xtask`. Cache policy is configured under
 `[ext.xtask.cache]` in `.config/xtask.toml`.
 
-Refresh builds are supervised and fail closed. Cargo returns an artifact but
-does not publish it; the parent verifies that declared inputs stayed unchanged
-throughout the build before atomically activating the new generation. The
-cancellation half of that supervision is Unix-only: there the build runs in its
-own process group and the parent relays signals and parent death into it, while
-on Windows Cargo shares the console and receives the control event directly.
+Refresh builds are supervised and fail closed. Cargo returns an artifact
+without publishing it. The parent checks that declared inputs stayed unchanged
+before activating the new generation atomically. Cancellation is Unix-only: the
+build runs in its own process group, and the parent relays signals and parent
+death. On Windows, Cargo shares the console and gets control events directly.
 
 ## Bootstrap
 
@@ -110,6 +107,7 @@ final kernel lifetime footprint before reaping, periodic RSS/physical footprint,
 identified descendant samples, and raw power, thermal and process snapshots.
 CPU accounting identifies the child and descendants reaped by it. Memory values
 are OS observations, distinct from logical Rust heap or player-release budgets.
+
 Observation failures retain their evidence and stop only the owned direct child.
 The exit status describes the measured command. Consumers must also require
 complete observation records; final observation failures emit

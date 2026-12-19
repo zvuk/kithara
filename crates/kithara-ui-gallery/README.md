@@ -12,10 +12,10 @@
 
 # kithara-ui-gallery
 
-Workspace crate (`publish = false`) that holds every page the UI toolkit's
-documents draw, the demo host that answers what those pages read, and the
-harnesses that photograph the pages and compare two hosts. The `gallery` binary
-opens the pages in a window; the suites beside it check the same modules.
+Workspace crate (`publish = false`) holding the UI toolkit's pages and demo
+host. It also holds harnesses that photograph pages and compare two hosts. The
+`gallery` binary opens the pages in a window; the suites beside it check the
+same modules.
 
 ## Usage
 

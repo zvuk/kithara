@@ -16,8 +16,8 @@
 
 Sample-rate conversion backends behind one `ResamplerBackend` trait:
 
-- `resample-rubato` — Rubato; the algorithm is chosen by `rubato::RubatoConfig`.
-- `resample-glide` — Glide: fixed ratio, variable ratio, and gliding between
+- `resample-rubato` - Rubato; the algorithm is chosen by `rubato::RubatoConfig`.
+- `resample-glide` - Glide: fixed ratio, variable ratio, and gliding between
   ratios (`glide::GlideConfig`), on `kithara-dsp` kernels.
 - Apple AudioConverter on macOS and iOS.
 

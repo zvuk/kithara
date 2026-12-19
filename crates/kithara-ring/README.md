@@ -15,9 +15,9 @@
 # kithara-ring
 
 Lock-free single-producer single-consumer ring over caller-owned storage. Any
-owner of a contiguous slice of `Copy` values, such as a pooled buffer, becomes
-the slots of a `ringbuf` ring; the owner is dropped through its own logic once
-both halves are gone, so the memory never leaves the allocator it came from.
+owner of a contiguous `Copy` slice, such as a pooled buffer, backs the `ringbuf`
+ring slots. The owner drops through its own logic after both halves drop, so
+memory stays in its original allocator.
 
 ## Usage
 
@@ -42,7 +42,7 @@ assert_eq!(out, [1.0, 2.0]);
 
 <tr><td><code>split</code></td><td>Turns a non-empty owner into the producer and consumer halves</td></tr>
 
-<tr><td><code>RingProd</code> / <code>RingCons</code></td><td>Halves of the shared ring; either may drop first</td></tr>
+<tr><td><code>RingProd</code> / <code>RingCons</code></td><td>Halves of the shared ring; either can drop first</td></tr>
 
 <tr><td><code>OwnedSlice</code></td><td>Ring storage that keeps the owner alive and addresses its slice in place</td></tr>
 

@@ -31,15 +31,18 @@ let bytes = writer.finish()?;
 
 Construct `Decoder::new(trusted_pin, limits)` before accepting bytes. It refuses
 a pin outside the configured framing/payload budget. Feed each received network
-chunk through `Decoder::next(&mut remaining)` until
-the input is consumed. `Event::Entry` announces a canonical relative UTF-8 name
-and its payload range in the archive. `Event::Data` borrows sequential payload bytes and their file
-offset. The reader keeps one 512-byte header plus at most `Limits::entries`
-names of at most 255 bytes. It never keeps payload bytes. Consumers must stage
-events and publish only after `finish()` returns a verified `Directory` and
-their own resource checks succeed. `Directory::range` and `entries` expose only
-verified payload bounds; `Directory::pin` identifies the checked backing. Any decoding error invalidates the reader;
-dropping the reader and staged owner cancels the transfer.
+chunk through `Decoder::next(&mut remaining)` until the input is consumed.
+`Event::Entry` announces a canonical relative UTF-8 name and its payload range
+in the archive. `Event::Data` borrows sequential payload bytes and their file
+offset.
+
+The reader keeps one 512-byte header plus at most `Limits::entries` names of
+at most 255 bytes. It never keeps payload bytes. Consumers must stage events and
+publish only after `finish()` returns a checked `Directory` and their own
+resource checks succeed. `Directory::range` and `entries` expose only checked
+payload bounds; `Directory::pin` identifies the checked backing. Any decoding
+error invalidates the reader; dropping the reader and staged owner cancels the
+transfer.
 
 Only regular USTAR entries are supported. Links, extension records, duplicate
 or unsafe names, corrupt headers, invalid padding, truncation and trailing bytes
@@ -67,12 +70,14 @@ the application's existing immutable HTTP cache policy. Do not combine the whole
 catalog into a single download when only one resource group is demanded.
 
 The `web` feature exports `WebDecoder` through wasm-bindgen, using this same
-reader. Construct `WebDecoder(length, digestBytes, maxEntries, maxEntryBytes, maxPayloadBytes)` and call `push(chunk, callback)` with chunks up to 64 KiB. Entry callbacks
+reader. Construct `WebDecoder(length, digestBytes, maxEntries, maxEntryBytes, maxPayloadBytes)`
+and call `push(chunk, callback)` with chunks up to 64 KiB. Entry callbacks
 receive `(path, size, undefined)` and data callbacks `(null, offset, Uint8Array)`.
 The adapter checks the host array length before copying into one reusable
-64 KiB scratch buffer; it never marshals an oversized input into WASM first. Call
-`finish()` before publishing, then `free()` on every path.
-Callback exceptions close the reader permanently. Hosts use the same reader
-without imposing application-specific payload formats.
+64 KiB scratch buffer; it never marshals an oversized input into WASM first.
+
+Call `finish()` before publishing, then `free()` on every path. Callback
+exceptions close the reader permanently. Hosts use the same reader without
+imposing application-specific payload formats.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/Crates) for the workspace ownership map.

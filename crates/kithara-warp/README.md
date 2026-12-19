@@ -14,9 +14,9 @@
 
 # kithara-warp
 
-Tempo for a playing track. `Warp<S>` wraps a decoded source and
-`WarpRenderer` renders it at a speed, a ramp, or a sequence of steps
-(`SpeedCurve`), with or without key lock, through a `kithara-stretch` engine.
+Tempo for a playing track. `Warp<S>` wraps a decoded source. `WarpRenderer`
+renders it at a speed, ramp, or `SpeedCurve` through a `kithara-stretch` engine,
+with or without key lock.
 `WarpMap` maps a track's beat grid onto the session grid for beat sync.
 
 Every rendered chunk reports exactly which source frames it came from

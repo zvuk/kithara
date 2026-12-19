@@ -15,7 +15,7 @@
 # kithara-play
 
 The player. A `PlayerImpl` holds a playlist of items, controls transport
-(play, pause, seek, rate), and hands decoded tracks to its deck; `PlayWorker`
+(play, pause, seek, rate), and hands decoded tracks to its deck. `PlayWorker`
 is the shared worker that decodes, resamples, and time-stretches every loaded
 track. A player plays once it is inserted into a `kithara-host` Host.
 
@@ -69,25 +69,25 @@ For a playlist with crossfade use `kithara-queue`, which drives a player.
 
 ## Key Types
 
-- `PlayerImpl` / `PlayerConfig` — the player and its builder.
-- `PlayWorker` / `PlayWorkerConfig` — shared decode worker and its buffer pools.
-- `ResourceConfig` / `ResourceSrc` — one track: source, cache, network,
+- `PlayerImpl` / `PlayerConfig` - the player and its builder.
+- `PlayWorker` / `PlayWorkerConfig` - shared decode worker and its buffer pools.
+- `ResourceConfig` / `ResourceSrc` - one track: source, cache, network,
   decoder options.
-- `Resource` — decoded PCM from one source through the `AudioReader`
+- `Resource` - decoded PCM from one source through the `AudioReader`
   read/seek interface.
-- `HostedDeck` / `DeckPass` — how a Host takes and returns a player's deck.
-- `PlayerEvent`, `EngineEvent`, `SessionEvent`, `DjEvent` — events on
+- `HostedDeck` / `DeckPass` - how a Host takes and returns a player's deck.
+- `PlayerEvent`, `EngineEvent`, `SessionEvent`, `DjEvent` - events on
   `player.subscribe()` and the Host subscriptions.
 
 ## Features
 
-- `symphonia` (default), `apple`, `webcodecs`, `fdk-aac` — decoders.
-- `resample-rubato` (default), `resample-glide` — resamplers.
+- `symphonia` (default), `apple`, `webcodecs`, `fdk-aac` - decoders.
+- `resample-rubato` (default), `resample-glide` - resamplers.
 - `stretch-signalsmith` (default), `stretch-bungee`, `stretch-glide`,
-  `stretch-identity` — time-stretch engines.
+  `stretch-identity` - time-stretch engines.
 - `client-reqwest` (default), `client-wreq`, `tls-rustls` (default),
-  `tls-native` — HTTP and TLS.
-- `mock` — test helpers in `kithara_play::mock` (also enables the audio, render, and stream mocks).
+  `tls-native` - HTTP and TLS.
+- `mock` - test helpers in `kithara_play::mock` (also enables the audio, render, and stream mocks).
 
 ## Integration
 
@@ -95,13 +95,15 @@ For a playlist with crossfade use `kithara-queue`, which drives a player.
 preferences. Its `analysis` field is an `ArtifactRequest`: the address of the
 track's analysis document and the headers its download sends, never the
 audio's. `ArtifactFetch::read` stores that document in the track's asset store
-under `AssetResource::Url(<request URL>)` inside the track's own scope: a
-stored document is read without the network, a missing one is downloaded once
-and kept only when it reads, a stored one that no longer reads is removed and
-downloaded again, and concurrent reads share one download.
-`ArtifactState` is what a track knows of the document. `ResourcePrep` binds the worker, session geometry and Warp policy
-and creates a `ResourceLoad`; direct `Resource` readers use source inputs alone.
-`kithara-queue` owns playlist progression and crossfades. The output graph and
-audio device belong to `kithara-host`; the audio-thread deck to `kithara-render`.
+under `AssetResource::Url(<request URL>)` inside the track's own scope. A stored
+document is read without the network, and a missing one is downloaded once and
+kept only when it reads. A stored document that no longer reads is removed and
+downloaded again. Concurrent reads share one download.
+
+`ArtifactState` is what a track knows of the document. `ResourcePrep` binds the
+worker, session geometry, and Warp policy and creates a `ResourceLoad`; direct
+`Resource` readers use source inputs alone. `kithara-queue` owns playlist
+progression and crossfades. The output graph and audio device belong to
+`kithara-host`; the audio-thread deck belongs to `kithara-render`.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-play) for detailed contracts, invariants, and internals.

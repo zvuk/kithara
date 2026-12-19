@@ -12,11 +12,11 @@
 
 # kithara-fixture-media
 
-Workspace crate (`publish = false`) that owns the media both halves of the
-fixture pipeline agree on: the synthetic signals a fixture is rendered from,
-the fMP4 and HLS shapes it is packaged in, and the content-addressed store it
-is kept in. `kithara-fixture-gen` writes fixtures with these types at build
-time; `kithara-test-fixtures` reads them back with the same types at run time.
+Workspace crate (`publish = false`) that owns the media shared by both halves of
+the fixture pipeline. It defines synthetic signals, fMP4 and HLS packaging
+shapes, and the content-addressed store. `kithara-fixture-gen` writes fixtures
+with these types at build time; `kithara-test-fixtures` reads them back with the
+same types at run time.
 
 The `cache-version` file here selects the shared store revision.
 
@@ -51,12 +51,12 @@ assert_eq!(body.len(), 44 + 4_410 * 2 * 2);
 
 ## Features
 
-- `native` — the store, the fMP4 muxer and the packaged-variant shapes:
+- `native` - the store, the fMP4 muxer and the packaged-variant shapes:
   everything that touches the host filesystem or the encoder. Without it only
   the portable signals compile, which is what a wasm build reads.
 
 ## Integration
 
-`kithara-fixture-gen` depends on this crate with `native` at build time, and
-`kithara-test-fixtures` re-exports `signal`, `fmp4` and `store` from it, so a
-test names them through the fixture crate.
+`kithara-fixture-gen` depends on this crate with `native` at build time.
+`kithara-test-fixtures` re-exports `signal`, `fmp4`, and `store` from it, so
+tests name them through the fixture crate.

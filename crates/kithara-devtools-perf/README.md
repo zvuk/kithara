@@ -43,7 +43,7 @@ across records also reject rather than replacing an earlier observation.
 
 ### Paired allocator diagnostics
 
-`just perf bench qualify` builds separate System/mimalloc targets, performs an
+`just perf bench qualify` builds separate System/mimalloc targets, runs an
 untimed exact-case preflight, then runs the frozen order in fresh allocation
 processes. Pass the declaration JSON in `BENCH_QUALIFICATION`:
 
@@ -96,13 +96,15 @@ Replace both target selectors with complete IDs from `just perf bench list`,
 including required features. Copy the exact System `cases` array to the
 candidate arm; unequal or empty declarations reject. Freeze the declaration
 and pair budget after the System pilot, before observing candidate results.
-Run from a clean source checkout. Every case must supply one allocator selection,
-its effective `case` declaration, nonempty `phases` (named nanoseconds), `cpu`
-(`user_seconds`, `system_seconds`), positive `frames.rendered`, and `os_memory`
-(`rss_bytes`, optional `physical_footprint_bytes`) through the existing observation
-stream. Its `host` observation uses the power/thermal/competing-CPU fields produced
-by the host observation owner. Missing observations or a host-policy violation
-reject. Heap/guard windows retain their original policy/backend restrictions.
+Run from a clean source checkout.
+
+Every case must supply one allocator selection, its `case` declaration, and
+nonempty `phases`. It must also supply `cpu` (`user_seconds`, `system_seconds`),
+positive `frames.rendered`, and `os_memory` (`rss_bytes`, optional
+`physical_footprint_bytes`). Its `host` observation uses power, thermal, and
+competing-CPU fields from the host observation owner. Missing observations or
+host-policy violations reject. Heap and guard windows keep their original
+restrictions.
 
 Each unique `bench-results/qualification-*` directory retains the declaration,
 source/toolchain provenance, exact executables, preflight output, every planned
@@ -127,11 +129,11 @@ verdict. This command does not change shipping defaults.
 
 `just _xtask perf callback-tail controls` runs deterministic collector and
 verdict controls over raw USDT callback-begin/end and stream-error events. Each
-hardware run records period-normalized cost ratios (p50, p95, p99, max),
-hard misses, inferred scheduling gaps vs. device-reported errors, unavailable
-hardware xrun counters, bounded off-core collection losses, topology scope, and
-overhead notes into retained per-attempt artifacts without changing allocator
-`host_policy` or qualification decisions (`callback_tail` on `CanonicalCase`).
+hardware run records period-normalized cost ratios (p50, p95, p99, max), hard
+misses, and scheduling gaps compared to device-reported errors. It also records
+unavailable xrun counters, off-core losses, topology scope, and overhead notes.
+Artifacts stay per run without changing allocator `host_policy` or qualification
+decisions (`callback_tail` on `CanonicalCase`).
 
 ## Key Types
 

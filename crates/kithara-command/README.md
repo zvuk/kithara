@@ -15,10 +15,9 @@
 # kithara-command
 
 Timestamped command batches for real-time executors. A sender numbers each
-batch and hands it over with the frame it applies at; the executor takes the
-batches due inside each block in time order, judges each against the basis it
-was computed from, and returns every batch whole in a receipt, so the
-executor's thread never allocates or drops.
+batch and supplies its target frame. The executor takes due batches in time
+order and checks each against its basis. It returns every batch whole in a
+receipt, so the executor thread never allocates or drops.
 
 ## Usage
 
@@ -77,22 +76,20 @@ assert_eq!(sender.receipts().next().map(|receipt| receipt.seq()), Some(seq));
 ### More
 
 - **Scoped channels.** `scoped_channel::<Root, Scope>(ScopedConfig)` adds
-  reusable scope slots beside the root level; a pass of sends becomes visible
-  at once on `publish()`, and `close(id)` retires a scope, returning leftover
-  batches as Unanswered.
+  reusable scope slots beside the root level. A pass of sends becomes visible on
+  `publish()`. `close(id)` retires a scope and returns leftover batches as
+  Unanswered.
 - **Deferred batches.** `When::Deferred` waits until the executor names its
   moment: `next_deferred()`, `park()`, then `resume(seq, start, at)`.
-- **Shared timed admission.** `Publication::new(count)` gives the owner one
-  decision and a unique participant per proposal. `Sender::propose(at, batch, participant)` reserves the ordinary batch and receipt credit. The executor
-  validates with `Inbox::prepare_timed` without recording or executing the batch;
-  the owner calls `publish()` only after every participant is ready. An
-  unpublished proposal expires when due, aborting all siblings without waiting.
-  The level is exclusive until execution: an existing future refuses a new
-  candidate, and accepted publication excludes later conflicting arrivals.
-  Preparation, publication and applied receipts are separate observations.
+- **Shared timed admission.** `Publication::new(count)` gives one decision and a
+  unique participant per proposal. `Sender::propose(at, batch, participant)`
+  reserves credit; `Inbox::prepare_timed` validates without recording or running
+  the batch. `publish()` waits until all participants are ready; unpublished
+  proposals expire when due and abort siblings. The level stays exclusive until
+  run, and preparation, publication, and applied receipts stay separate.
 - **Two-phase apply.** `Due::commit()` records the batch now;
   `complete(seq, data)` answers it later.
-- **Basis.** `Port::basis(target, when)` gives the state a new batch should be
+- **Basis.** `Port::basis(target, when)` gives the state a new batch must be
   computed from; a batch computed from an outdated basis comes back Stale.
 
 ## Key Types
@@ -124,7 +121,7 @@ the deadline and distinguish an owner refusal from an unanswered post.
 The executor owns an `Inbox` (or a `LevelInbox` of a `ScopedInbox`) and the
 owner that computes commands holds the `Port`. `Live` keeps a configuration on
 the owner side that changes only when the executor confirms it, so getters read
-what is actually running. The crate has no audio types: frames, targets, and
+what is running. The crate has no audio types: frames, targets, and
 commands belong to the executor's `Protocol`.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-command) for detailed contracts, invariants, and internals.

@@ -1,33 +1,27 @@
 # Tests
 
-Domain suites live in `tests/crates/<domain>/tests/`, with each package's
-`Cargo.toml` beside that directory. Suite entrypoints select focused modules;
-subdirectories group scenarios rather than repeat the package name.
+Domain suites live in `tests/crates/<domain>/tests/` beside each `Cargo.toml`.
+Suite roots select focused modules; subdirectories group scenarios.
 
-The contract under test determines the package: `warp` owns tempo, pitch and
-rate response; `sync` owns musical synchronization across Host, Player and Queue;
-`play` owns playback, mixing, seeking and lifecycle. Using Player or Host as a
-test driver does not change that ownership.
+The contract under test picks the package. `warp` owns tempo, pitch, and rate.
+`sync` owns Host, Player, and Queue sync. `play` owns playback, mixing, seek,
+and lifecycle. The test driver does not change ownership.
 
-The root `kithara-integration-tests` package owns shared fixture helpers in
-`tests/src`, support binaries, performance scenarios and benches. Domain
-packages consume that library. `tests/crates/integration` contains only the
-cross-component test targets: multi-instance, phase continuity, thread budgets
-and integration regressions.
-`tests/crates/harness` owns fixture-artifact, browser-runner, blocking-detector,
-flash and timeout tests. ABR contracts live in `abr`; platform loom models live
-in `platform`. Fuzz targets remain in `tests/fuzz`.
+`kithara-integration-tests` owns shared helpers in `tests/src`, support
+binaries, perf scenarios, and benches. `tests/crates/integration` holds only
+cross-component targets (multi-instance, phase continuity, thread budgets,
+regressions). `tests/crates/harness` owns fixture, browser-runner, blocking,
+`flash`, and timeout tests. `abr` owns ABR contracts, `platform` owns loom
+models, and `tests/fuzz` owns fuzz targets.
 
-Binaries: `test_server` serves
-`/assets/*` (checked-in regression files), `/signal/*` (procedural encoded audio)
-and `/stream/*` (synthetic HLS). `wasm_test_runner` (package `tests/wasm-runner`)
-is the `wasm32` runner in `.cargo/config.toml`: it starts `test_server`,
-generates the bindings itself and drives a headless browser over WebDriver, on
-the page or in a dedicated worker, with the capabilities in its `webdriver.json`. Its `protocol` test runs the
-`tests/wasm-runner-fixture` binaries in the browser lanes.
+`test_server` serves `/assets/*`, `/signal/*`, and `/stream/*`.
+`wasm_test_runner` (`tests/wasm-runner`) is the `wasm32` runner in
+`.cargo/config.toml`. It starts `test_server`, builds bindings, and drives a
+headless browser over WebDriver using `webdriver.json`. Its `protocol` test runs
+`tests/wasm-runner-fixture` binaries in browser lanes.
 
-Command surface and harness rules: `AGENTS.md`, `docs/guides/test-harness.md`.
-This file carries what they cannot — which lane builds a suite.
+Harness rules live in `AGENTS.md` and `docs/guides/test-harness.md`. This file
+maps suites to lanes.
 
 ## Usage
 
@@ -39,156 +33,128 @@ just test wasm chrome
 
 ## Which suite runs where
 
-A suite behind `required-features` is invisible to `just test` **and**
-`just test run <filter>`: the filter matches nothing, the target was never
-built. Lanes are `just test run --lane=<name>`, from `[test.lanes.*]` in
-`.config/xtask.toml`; the gating feature is in parentheses.
+Targets behind `required-features` are hidden from `just test` and
+`just test run <filter>`. Use `just test run --lane=<name>` from
+`[test.lanes.*]` in `.config/xtask.toml`. Gating features are in parentheses.
 
 | Suite | Built by |
 |---|---|
 | `suite_light`, `suite_heavy`, `suite_stress` | `just test` |
-| `suite_perf`, `memory_rss` (`perf`) | `just perf`; two `[[test]]` targets |
+| `suite_perf`, `memory_rss` (`perf`) | `just perf` (two `[[test]]` targets) |
 | `suite_harness` in `harness` (`harness`) | lane `fixtures` |
-| `broadcast` in `broadcast` (`broadcast`) | lane `broadcast` |
-| `e2e` in `play` (`e2e`) | lane `e2e`; needs a real output device |
-| `network` in `play` and `queue` (`network`) | lane `network`; needs `KITHARA_DRM_PROD_*`; CI runs it only by hand, as `live:network` on a default-branch GitLab pipeline |
-| `network_manual` in `play` and `queue` (`network-manual`) | lane `network-manual`; corporate DNS + a device, so no CI runner |
-| `suite_integration_regressions` | own lane; some tests are red on purpose |
-| selenium tests (`selenium`) | lane `selenium-firefox` |
-| `loom` models in `platform` | lane `loom`; `just test` builds the target, explores nothing |
+| `broadcast` (`broadcast`) | lane `broadcast` |
+| `e2e` in `play` (`e2e`) | lane `e2e` (needs output device) |
+| `network` in `play`, `queue` (`network`) | lane `network` (`KITHARA_DRM_PROD_*`; manual CI `live:network`) |
+| `network_manual` in `play`, `queue` (`network-manual`) | lane `network-manual` (corp DNS + device; no CI) |
+| `suite_integration_regressions` | own lane (some tests fail on purpose) |
+| selenium (`selenium`) | lane `selenium-firefox` |
+| `loom` in `platform` | lane `loom` (`just test` builds only) |
 
-`just test` also covers neither `kithara-ui`, nor `kithara-app` GUI tests, nor
-this crate's own lib tests and the `flash` harness binaries: `default-filter` in
-`.config/nextest.toml` removes them; `just test ui` and lane `harness` own them.
+`default-filter` in `.config/nextest.toml` also excludes `kithara-ui`,
+`kithara-app` GUI tests, this crate's lib tests, and `flash` binaries.
+`just test ui` and lane `harness` own them.
 
 ## Where a test runs: `#[kithara::test]`
 
-`browser` and `wasm` run native and in the browser; `native`, plain `tokio` and
-`selenium` are native-only. Modifiers: `serial` (exclusive), `multi_thread`
-(multi-thread tokio instead of current-thread), `timeout(...)`. `selenium`
-implies native + tokio + serial + multi_thread and auto-ignores the test.
+`browser` and `wasm` run native and in browsers. `native`, `tokio`, and
+`selenium` are native-only. Modifiers: `serial`, `multi_thread`, `timeout(...)`.
+`selenium` implies native, `tokio`, `serial`, and `multi_thread` and sets
+`#[ignore]`.
 
-`timeout(...)` is the real per-test bound — its watchdog aborts at budget+3s. The
-default profile's 120s slow-timeout only backstops a test with no budget of its
-own.
+`timeout(...)` aborts at budget+3s. The 120s default slow-timeout only backs up
+tests with no budget.
 
 ## Fixtures
 
-Native tests take in-process URLs from `TestServerHelper::create_hls`, which
-serves any `HlsFixtureBuilder`; `hls_server` names the presets suites share
-(test-pattern, AES-128, ABR binary, packaged and mixed-codec ladders), and the
-returned `CreatedHls` hands out typed URLs and the expected-byte oracle. WASM tests hit
-the same binary on `http://127.0.0.1:3444`, which `TEST_SERVER_URL` overrides.
-Complex `/signal` and `/stream` specs register through `POST /token`; helpers
-hand back ordinary `Url`s, so a test never sees the token.
+Native tests use in-process URLs from `TestServerHelper::create_hls` and
+`HlsFixtureBuilder`. `hls_server` holds shared presets (test-pattern, AES-128,
+ABR, mixed-codec ladders). `CreatedHls` gives typed URLs and byte oracles. WASM
+uses `http://127.0.0.1:3444` (`TEST_SERVER_URL` overrides). Complex `/signal`
+and `/stream` specs register through `POST /token` behind returned `Url` values.
 
-`tests/src/fixture_protocol.rs` owns the synthetic-HLS wire types (`DataMode`,
-`InitMode`, `DelayRule`, `EncryptionRequest`) and the deterministic byte oracles,
-so byte assertions agree across helpers. Audio inputs, including small PCM
-arrays and encoded `/signal/*` assets, are prepared by `kithara-test-fixtures`
-at build time and injected through `#[kithara::fixture]` parameters. Encoding
-under test remains part of the test action.
-
-The build uses `kithara-encode` and system FFmpeg. Set `KITHARA_FIXTURE_CACHE`
-before building to select the prepared-asset store; use an empty, separate
-directory for a cold build. Runtime helpers serve the prepared bytes.
+`tests/src/fixture_protocol.rs` owns synthetic-HLS types (`DataMode`,
+`InitMode`, `DelayRule`, `EncryptionRequest`) and byte oracles.
+`kithara-test-fixtures` builds audio inputs and `/signal/*` assets with
+`kithara-encode` and FFmpeg. `#[kithara::fixture]` injects them. Set
+`KITHARA_FIXTURE_CACHE` to pick the cache directory.
 
 ## WASM
 
-`just test wasm [chrome|firefox|safari] [all|webcodecs]`. `just platform wasm` is
-check/build/size-check only and runs no tests.
+`just test wasm [chrome|firefox|safari] [all|webcodecs]`. `just platform wasm`
+skips tests.
 
-- A package opts its library unit tests into every `just test wasm` run,
-  whatever the browser, suite or route, with
-  `[package.metadata.kithara.wasm-lib-tests]`. Both keys are required:
-  `default-features` (`true` or `false`) and `features` (a list, possibly
-  empty). An entry that lacks either stops the recipe before it builds
-  anything.
-- A `wasm32` build makes no host binary and the runner looks for `test_server`
-  beside itself, so the recipe builds it first.
-- Only `suite_heavy` is built for `wasm32`, with every native module compiled
-  out — `kithara_ffi_web` and `kithara_play::offline_browser` are the
-  browser-visible coverage.
-- The offline harness in `tests/src/offline` builds on both targets; only
-  `app.rs`, which needs `kithara-app`, is gated to native.
-- `OfflineWorker` owns the `OfflinePlayer`, on wasm from a Web Worker, because
-  `Platform::offline` refuses a Host on the browser main thread. Open the
-  resource inside a command, not on the driver.
-- `webcodecs` belongs to `kithara-decode`, not any integration suite, and is
-  Chromium-only.
+- Opt lib tests into all `just test wasm` runs with
+  `[package.metadata.kithara.wasm-lib-tests]`. Both `default-features` and
+  `features` are required; missing either stops the recipe.
+- The recipe builds host `test_server` first because the runner expects it
+  beside itself.
+- Only `suite_heavy` builds for `wasm32`, covering `kithara_ffi_web` and
+  `kithara_play::offline_browser`.
+- `tests/src/offline` builds on native and wasm; only `app.rs` is native-only.
+- `OfflineWorker` owns `OfflinePlayer` in a Web Worker because
+  `Platform::offline` rejects a main-thread Host. Open resources inside
+  commands.
+- `webcodecs` belongs to `kithara-decode` and is Chromium-only.
 
 ### Selenium
 
-Player scenarios drive the real page via thirtyfour:
-`tests/crates/ffi-web/tests/selenium.rs`, auto-ignored by the macro flag.
-`KITHARA_SELENIUM_PAGE_URL` and `KITHARA_SELENIUM_WEBDRIVER_URL` attach to an
-already-running page or driver instead of starting one.
+`tests/crates/ffi-web/tests/selenium.rs` drives a real page with thirtyfour. It
+is auto-ignored. `KITHARA_SELENIUM_PAGE_URL` and `KITHARA_SELENIUM_WEBDRIVER_URL`
+attach to running instances.
 
 ## Perf and benches
 
-Perf scenarios are `#[ignore]`d. Criterion targets in `tests/benches` set
-`harness = false` and are compiled only by `just perf bench`, which only builds
-in its default mode. No test lane touches them, so a changed signature breaks
-them silently.
+Perf tests are `#[ignore]`d. Criterion benches in `tests/benches` set
+`harness = false`. Only `just perf bench` compiles them in default mode, so
+signature changes break them silently.
 
 Fuzzing: `fuzz/README.md`.
 
 ## Adding a test
 
-- Name the module in its suite root (`tests/crates/integration/tests/suite_*.rs`,
-  `tests/perf/suite_perf.rs`). A file nobody names compiles into nothing and
-  passes silently. A perf file also needs `#![cfg(feature = "perf")]` and a
-  `[[test]]` entry carrying `required-features = ["perf"]`.
-- Pick the suite and `#[kithara::test]` flags from the contract under test,
-  not from convenience: a feature gate takes that contract off the default run.
-- Test the owner boundary. A fixture that quietly compensates for production
-  behaviour pins the compensation, not the contract.
+- List the module in its suite root (`tests/crates/integration/tests/suite_*.rs`,
+  `tests/perf/suite_perf.rs`). Unlisted files never compile. Perf files need
+  `#![cfg(feature = "perf")]` and `required-features = ["perf"]`.
+- Pick the suite and `#[kithara::test]` flags from the contract, not
+  convenience.
+- Test the owner boundary. Do not hide production bugs in fixtures.
 
 ## No-SYNC audio safety
 
-`just test` carries two functional playback guards with SYNC disabled: unity
-time-stretch transparency under bounded shared-worker load
-(`no_sync_passthrough`), and real MP3 and local HLS through the shared session
-graph at 44.1/48 kHz with 1/2/4 decks (`no_sync_real_media`). Both run
-`CochleaReport` over rendered PCM and fail on decoder errors, event loss,
-underruns, silence, clipping, or non-finite samples. Render hot-path budget
-tests are opt-in and not part of default `just test`.
+`just test` runs two no-SYNC playback guards. `no_sync_passthrough` tests unity
+time-stretch under shared-worker load. `no_sync_real_media` tests MP3 and local
+HLS at 44.1/48 kHz with 1/2/4 decks. Both check `CochleaReport` for decode
+errors, event loss, underruns, silence, clipping, and non-finite PCM. Hot-path
+budget tests are opt-in.
 
-Neither suite measures physical device callback deadlines. Hardware callback
-tail headroom on macOS CoreAudio is collected and gated via raw USDT/DTrace:
+Physical callback headroom on macOS CoreAudio is gated with USDT/DTrace:
 
-- `just quality lab run audio-callback-tails` (retains every attempt ledger and
-  exits non-zero on headroom failure or unavailable native DTrace collection)
-- `just test rtsan-callback-tail` (enabled macOS + USDT RTSan positive and
-  forbidden-allocation negative controls for `F32Output` and `ConvertedOutput`,
-  then each positive case again under `dtrace` on the same RTSan binary with an
-  exact count of complete begin/end records; a disabled emitter or a host where
-  `dtrace` cannot attach fails)
-- `just _xtask perf callback-tail controls` / `callback_tail_verdict_controls`
-  (deterministic collector, variable-block headroom, integrity-loss, and scope
-  substitution controls)
+- `just quality lab run audio-callback-tails`: keeps every run ledger and fails
+  on headroom loss or missing DTrace.
+- `just test rtsan-callback-tail`: runs macOS USDT RTSan controls for
+  `F32Output` and `ConvertedOutput`, then repeats positive cases under `dtrace`
+  with exact begin/end counts.
+- `just _xtask perf callback-tail controls` / `callback_tail_verdict_controls`:
+  deterministic collector and verdict controls.
 
-Executable scope limits: native callback-tail admission covers macOS desktop
-CoreAudio under DTrace only; Linux, Windows, iOS, Android, WASM/Web Audio,
-offline, and paced-null scopes remain unqualified, and macOS hardware xrun
-counters remain `unavailable` unless a platform counter exists.
+Scope: native callback-tail admission covers only macOS CoreAudio with DTrace.
+Other platforms, WASM, offline, and paced-null stay unqualified. Hardware xrun
+counters stay `unavailable` without a platform counter.
 
-`just test audio-artifacts /absolute/output` replays the no-SYNC functional
-scenes through opt-in recorder twins, keeping float WAV and JSON manifests.
+`just test audio-artifacts /absolute/output` saves float WAV and JSON manifests
+for the no-SYNC scenes.
 
 ## Nextest profiles
 
-`.config/nextest.toml`: `default` (all threads, 120s backstop), `fast` (skips
-`suite_heavy`), `stress` (no thread cap, because a player must pass under
-contention; failure bodies land in the JUnit, not the console), `ci` (one retry),
-plus `android`, `perf`, `rtsan`.
+`.config/nextest.toml`: `default` (all threads, 120s), `fast` (skips
+`suite_heavy`), `stress` (uncapped threads; failure bodies go to JUnit), `ci`
+(one retry), `android`, `perf`, `rtsan`.
 
-`default-filter` intersects with a command-line filter, and so does a lane's
-`runner.nextest.filter`: the caller's `-E` narrows it rather than joining it.
-Suite exclusions live in `default-filter`, which every lane inherits; a lane
-that exists to run excluded targets sets `runner.nextest.ignore_default_filter`.
+`default-filter` and `runner.nextest.filter` intersect with `-E`. Every lane
+inherits `default-filter`; lanes for excluded targets set
+`runner.nextest.ignore_default_filter`.
 
 ## Troubleshooting
 
-- WASM cannot connect — port 3444 taken, or no host `test_server` was built.
-- Encode timeouts in a cluster — cold fixture cache; the second run is honest.
+- WASM cannot connect: port 3444 is busy, or host `test_server` is missing.
+- Encode timeouts: cold fixture cache; rerun to warm it.

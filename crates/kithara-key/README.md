@@ -15,11 +15,10 @@
 # kithara-key
 
 Estimates one global musical key, a tonic and a mode, from decoded PCM. The
-estimator folds each frame of the source to a pitch-class profile, sums the
-profiles over an absolute frame grid and correlates the sum with the 24 key
-profiles, so ranges may arrive in any order, with gaps or twice. Its state
-round-trips through versioned bytes, and a restored estimator continues where
-it stopped.
+estimator folds each frame to a pitch-class profile and sums the profiles over
+an absolute frame grid. It correlates that sum with the 24 key profiles, so
+ranges can arrive in any order, with gaps, or twice. Its state round-trips
+through versioned bytes, and a restored estimator continues where it stopped.
 
 ## Usage
 
@@ -73,9 +72,9 @@ assert_eq!(
 
 ## Key Types
 
-- `MusicalKey` - one of the 24 keys, a tonic and a mode, with semitone transposition,
-  Open Key notation (`1d`..`12d`, `1m`..`12m`) and Camelot notation
-  (`1B`..`12B`, `1A`..`12A`). `Display` writes names such as `C major`,
+- `MusicalKey` - one of the 24 keys (a tonic and a mode). It supports semitone
+  transposition, Open Key notation (`1d`..`12d`, `1m`..`12m`), and Camelot
+  notation (`1B`..`12B`, `1A`..`12A`). `Display` writes names such as `C major`,
   `F# major` and `A minor`. `from_camelot` and `from_open_key` parse exact,
   case-sensitive codes and return `KeyParseError` for invalid input. These
   conversions need no `dsp` feature.

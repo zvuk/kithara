@@ -15,10 +15,9 @@
 # kithara-ui-draw
 
 A toolkit-neutral picture: points and affine transforms, and a draw list of
-fills, strokes, glyph runs and images that any backend can replay. The crate
-owns the list's pooled buffers and their byte budget, the capabilities a
-backend declares, where ink lands after a transform, and reading an SVG into an
-outline. It knows no toolkit; iced conversions sit behind a feature.
+fills, strokes, glyph runs and images that any backend can replay. The crate owns the list's pooled buffers, their byte budget, and backend
+capabilities. It also tracks transformed ink bounds and reads SVGs into
+outlines. It knows no toolkit; iced conversions sit behind a feature.
 
 ## Usage
 
@@ -67,8 +66,8 @@ assert_eq!(list.commands().len(), 1);
 ## Integration
 
 `kithara-ui` re-exports this crate as `kithara_ui::draw` and its geometry as
-`kithara_ui::geom`. Its `render` feature turns `list` on and its `iced`
-feature turns `iced` on; a build that parses documents without drawing them
-carries only the geometry and the pool limits.
+`kithara-ui::geom`. Its `render` feature enables `list`, and its `iced` feature
+enables `iced`. A build that only parses documents carries just geometry and
+pool limits.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-ui-draw) for detailed contracts, invariants, and internals.

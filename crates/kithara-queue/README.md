@@ -15,9 +15,8 @@
 # kithara-queue
 
 A playlist deck in the style of `AVQueuePlayer`. A `Queue` drives a
-`kithara-play` player: it loads tracks ahead in the background, moves through
-them in order or shuffled, repeats, and crossfades from one track into the
-next.
+`kithara-play` player and preloads upcoming tracks in the background. It
+supports ordered or shuffled playback, repeat, and crossfades between tracks.
 
 ## Usage
 
@@ -72,34 +71,37 @@ handover it returns `NotReady` until that handover settles.
 
 `next` starts the prepared automatic successor without waiting for track end.
 An accepted manual target remains the cursor for later `next` calls.
-For an exact future output frame, use `post(QueueCommand::Next { transition, at: When::At(frame) })`, with `When` from `kithara-command`. The successor must
-already be prepared. A late frame or unavailable successor is refused before
-changing playback or an accepted transition; an accepted exact start is never
-shifted to a later frame. `next(transition)` keeps its untimed behavior.
 
-The queue is the one reader of analysis documents. A track whose
-`ResourceConfig` carries an `analysis` request is read as it is added, under a
-child of the queue's master cancel, through the track's asset store and
-downloader; no load or play waits for it, and loads and replays never read it
-again. `TrackEntry::analysis()` states the read: not requested, loading, ready
-with the analysis, or failed, and each change is announced as
-`QueueEvent::TrackAnalysisChanged`. A failed read stays failed and does not
-touch playback. Removing the track cancels its read; a committed replacement
-source with another request cancels the old read and starts its own, and its
-old answer is dropped; the same request keeps the state.
+For an exact future output frame, use `post(QueueCommand::Next { transition, at: When::At(frame) })`, with `When` from `kithara-command`. The successor must
+already be prepared. A late frame or unavailable successor is refused without
+changing playback or an accepted transition. An accepted exact start never
+shifts to a later frame. `next(transition)` keeps its untimed behavior.
+
+The queue is the one reader of analysis documents. When a track's
+`ResourceConfig` carries an `analysis` request, the queue reads it on add. The
+read runs under a child of the queue's master cancel through the track's asset
+store and downloader. No load or play waits for it, and loads or replays never
+read it again.
+
+`TrackEntry::analysis()` reports the state: not requested, loading, ready with
+the analysis, or failed. Each change emits `QueueEvent::TrackAnalysisChanged`.
+A failed read stays failed and does not affect playback. Removing the track
+cancels its read. A replacement source with a new request cancels the old read,
+drops its answer, and starts the new read. The same request keeps the current
+state.
 
 ## Key Types
 
-- `Queue` / `QueueConfig` — the deck and its builder: playback order, repeat,
+- `Queue` / `QueueConfig` - the deck and its builder: playback order, repeat,
   action at item end, crossfade, preload lead, concurrent loads.
-- `QueueControl` — the handle `Host::insert` returns: add and remove tracks,
+- `QueueControl` - the handle `Host::insert` returns: add and remove tracks,
   `select`, `next`, `previous`, `seek`, `play`, `pause`, rate, volume.
-- `TrackSource` — a URL, or a full `ResourceConfig` for headers, DRM keys, or
+- `TrackSource` - a URL, or a full `ResourceConfig` for headers, DRM keys, or
   format hints.
-- `TrackId` — stable identity of a queue entry.
-- `CrossfadeSettings` — duration, curve (linear or equal-power), and shape of
+- `TrackId` - stable identity of a queue entry.
+- `CrossfadeSettings` - duration, curve (linear or equal-power), and shape of
   a crossfade.
-- `QueueEvent` — queue events, delivered on the same `EventBus` as player,
+- `QueueEvent` - queue events, delivered on the same `EventBus` as player,
   audio, and network events.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-queue) for detailed contracts, invariants, and internals.

@@ -14,7 +14,10 @@
 
 # kithara-broadcast
 
-Live HLS origin. It encodes master PCM to AAC-LC, frames the access units as ADTS behind the RFC 8216 section 3.4 timestamp tag, rotates segments on the media clock, keeps a sliding playlist window, and serves master playlist, media playlist, and segments over HTTP. Segments live in memory as `bytes::Bytes`.
+Live HLS origin. It encodes master PCM to AAC-LC and frames access units as
+ADTS behind the RFC 8216 section 3.4 timestamp tag. It rotates segments on the
+media clock, keeps a sliding playlist window, and serves playlists and segments
+over HTTP. Segments live in memory as `bytes::Bytes`.
 
 ## Usage
 

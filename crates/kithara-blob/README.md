@@ -15,8 +15,8 @@
 # kithara-blob
 
 Versioned little-endian byte framing for stored artifacts. An artifact owner
-writes and reads only its own body; this crate frames the version header and
-hands the body a cursor that never trusts a length prefix.
+writes and reads only its own body. This crate frames the version header and
+gives the body a cursor that rejects untrusted length prefixes.
 
 ## Usage
 
@@ -73,8 +73,7 @@ fn main() -> Result<(), BlobError> {
 
 ## Integration
 
-Artifact owners implement `Blob` beside the value they encode; the domain
-meaning of what the bytes carry stays with that owner, and this crate stays
-free of any domain.
+Artifact owners implement `Blob` beside the value they encode. The domain
+meaning stays with that owner, and this crate stays domain-free.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-blob) for detailed contracts, invariants, and internals.
