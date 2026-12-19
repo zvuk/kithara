@@ -49,6 +49,12 @@ pub(crate) struct Kithara {
     overlay: Overlay,
     commands: UnboundedSender<Envelope>,
     seq: u64,
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
+    pub(super) ui_wake: crate::media_session::UiWake,
 }
 
 impl Kithara {
@@ -81,6 +87,12 @@ impl Kithara {
             window_id,
             overlay: Overlay::default(),
             seq: 0,
+            #[cfg(all(
+                not(target_arch = "wasm32"),
+                not(target_os = "ios"),
+                not(target_os = "android")
+            ))]
+            ui_wake: boot.ui_wake,
         };
         state.refresh();
         state
@@ -118,6 +130,17 @@ impl Kithara {
     /// Time-tick subscription for player state sync plus keyboard. Tick
     /// interval scales with playback state to save CPU while idle.
     pub(crate) fn subscription(&self) -> Subscription<Message> {
+        #[cfg(all(
+            not(target_arch = "wasm32"),
+            not(target_os = "ios"),
+            not(target_os = "android")
+        ))]
+        const SUBSCRIPTION_CAPACITY: usize = 5;
+        #[cfg(not(all(
+            not(target_arch = "wasm32"),
+            not(target_os = "ios"),
+            not(target_os = "android")
+        )))]
         const SUBSCRIPTION_CAPACITY: usize = 4;
         let playing = self.snapshot.decks.iter().any(|deck| deck.playing);
         let cfg = subscription_config(playing);
@@ -135,6 +158,12 @@ impl Kithara {
                 _ => None,
             }));
         }
+        #[cfg(all(
+            not(target_arch = "wasm32"),
+            not(target_os = "ios"),
+            not(target_os = "android")
+        ))]
+        subs.push(wake::subscription(&self.ui_wake));
         Subscription::batch(subs)
     }
 
@@ -146,6 +175,48 @@ impl Kithara {
     /// Window title.
     pub(crate) fn title(_state: &Self, _window: window::Id) -> String {
         "Kithara".to_string()
+    }
+}
+
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    not(target_os = "ios"),
+    not(target_os = "android")
+))]
+mod wake {
+    use std::hash::{Hash, Hasher};
+
+    use iced::{
+        Subscription,
+        futures::{SinkExt, StreamExt, stream::BoxStream},
+    };
+
+    use super::Message;
+
+    /// Clones share one notify allocation, which is the subscription identity.
+    struct WakeKey(crate::media_session::UiWake);
+
+    impl Hash for WakeKey {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            std::ptr::from_ref(self.0.notify()).hash(state);
+        }
+    }
+
+    fn ticks(key: &WakeKey) -> BoxStream<'static, Message> {
+        let wake = key.0.clone();
+        iced::stream::channel(1, async move |mut output| {
+            loop {
+                wake.notify().notified().await;
+                if output.send(Message::Tick).await.is_err() {
+                    break;
+                }
+            }
+        })
+        .boxed()
+    }
+
+    pub(super) fn subscription(ui_wake: &crate::media_session::UiWake) -> Subscription<Message> {
+        Subscription::run_with(WakeKey(ui_wake.clone()), ticks)
     }
 }
 

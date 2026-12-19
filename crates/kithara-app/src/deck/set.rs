@@ -84,23 +84,25 @@ impl DeckSet {
         let Some(record) = self.records.iter_mut().find(|record| record.id() == id) else {
             return;
         };
-        let queue = record.queue();
 
         match cmd {
-            DeckCmd::TogglePlay if queue.is_playing() => queue.pause(),
-            DeckCmd::TogglePlay => queue.play(),
-            DeckCmd::Pause => queue.pause(),
+            DeckCmd::Play | DeckCmd::TogglePlay if !record.queue().is_playing() => {
+                record.queue().play();
+            }
+            DeckCmd::Pause | DeckCmd::TogglePlay => record.queue().pause(),
+            DeckCmd::Play => {}
             DeckCmd::Next => {
-                if let Err(error) = queue.next(Transition::Crossfade) {
+                if let Err(error) = record.queue().next(Transition::Crossfade) {
                     error!(%error, "advance to next track failed");
                 }
             }
             DeckCmd::Prev => {
-                if let Err(error) = queue.previous(Transition::Crossfade) {
+                if let Err(error) = record.queue().previous(Transition::Crossfade) {
                     error!(%error, "return to previous track failed");
                 }
             }
             DeckCmd::SeekFraction(fraction) => record.seek(fraction),
+            DeckCmd::SeekSeconds(seconds) => record.seek_seconds(seconds),
             DeckCmd::SetEqGain { layout, band, gain } if layout == eq_mode => {
                 record.set_eq_gain(band, gain);
             }
@@ -113,10 +115,11 @@ impl DeckSet {
                 );
             }
             DeckCmd::RemoveTrack(track) => {
-                if let Err(e) = queue.remove(track) {
+                if let Err(e) = record.queue().remove(track) {
                     error!(?track, error = %e, "remove failed");
                 } else {
                     record.catalogue.remove(track);
+                    record.bump_queue_rev();
                 }
             }
             DeckCmd::SetTempo(tempo) => record.set_tempo(tempo),

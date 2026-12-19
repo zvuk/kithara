@@ -163,9 +163,21 @@ iced = { workspace = true, optional = true }
 tracing-log = { workspace = true }
 tracing-wasm = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 kithara = { workspace = true, default-features = false, features = ["download", "apple", "opus", "ape", "client-wreq"] }
+
+block2 = { workspace = true }
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true }
+objc2-foundation = { workspace = true, features = ["NSData", "NSDictionary", "NSGeometry", "NSString", "NSValue", "std"] }
+objc2-media-player = { workspace = true }
 tracing-oslog = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true }
 
 [build-dependencies]
 kithara-app-document = { workspace = true }

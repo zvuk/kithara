@@ -1,0 +1,313 @@
+use std::io::Cursor;
+
+use image::{ImageFormat, ImageReader};
+use tracing::warn;
+
+use super::bridge::{MediaAdapterError, ProjectedMediaState};
+
+pub(crate) fn transcode_webp_to_png(bytes: &[u8]) -> Result<Vec<u8>, MediaAdapterError> {
+    let image = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| MediaAdapterError::Backend(e.to_string()))?
+        .decode()
+        .map_err(|e| MediaAdapterError::Backend(e.to_string()))?;
+    let mut png = Vec::new();
+    image
+        .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+        .map_err(|e| MediaAdapterError::Backend(e.to_string()))?;
+    Ok(png)
+}
+
+pub(crate) trait SmtcBackend {
+    fn set_metadata(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError>;
+    fn set_thumbnail_png(&mut self, png_bytes: &[u8]) -> Result<(), MediaAdapterError>;
+    fn clear_thumbnail(&mut self) -> Result<(), MediaAdapterError>;
+    fn update(&mut self) -> Result<(), MediaAdapterError>;
+}
+
+pub(crate) fn publish_smtc<B: SmtcBackend>(
+    backend: &mut B,
+    state: &ProjectedMediaState,
+) -> Result<(), MediaAdapterError> {
+    backend.set_metadata(state)?;
+    if let Some(artwork) = &state.metadata.artwork {
+        let png = if artwork.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+            Ok(artwork.to_vec())
+        } else {
+            transcode_webp_to_png(artwork)
+        };
+        match png {
+            Ok(png) => match backend.set_thumbnail_png(&png) {
+                Ok(()) => return backend.update(),
+                Err(error) => {
+                    warn!(%error, "Windows SMTC artwork rejected; publishing without cover");
+                }
+            },
+            Err(error) => {
+                warn!(%error, "Windows SMTC artwork transcode failed; publishing without cover");
+            }
+        }
+    }
+    backend.clear_thumbnail()?;
+    backend.update()
+}
+
+#[cfg(target_os = "windows")]
+mod smtc {
+    use std::fmt::Display;
+
+    use kithara::platform::{CancelToken, tokio::sync::mpsc::UnboundedSender};
+    use num_traits::cast::AsPrimitive;
+    use windows::{
+        Foundation::{TimeSpan, TypedEventHandler},
+        Media::{
+            MediaPlaybackStatus, MediaPlaybackType, Playback::MediaPlayer,
+            PlaybackPositionChangeRequestedEventArgs, SystemMediaTransportControls,
+            SystemMediaTransportControlsButton as SmtcBtn,
+            SystemMediaTransportControlsButtonPressedEventArgs as SmtcBtnArgs,
+            SystemMediaTransportControlsTimelineProperties,
+        },
+        Storage::Streams::{DataWriter, InMemoryRandomAccessStream, RandomAccessStreamReference},
+        core::{HSTRING, Ref},
+    };
+
+    use super::{
+        super::bridge::{
+            MediaAdapterError, MediaRemoteEvent, MediaSessionAdapter, PlaybackStatus,
+            ProjectedMediaState,
+        },
+        SmtcBackend, publish_smtc,
+    };
+
+    mod consts {
+        pub(super) const TICKS_PER_SEC: f64 = 10_000_000.0;
+    }
+
+    fn win_err(error: impl Display) -> MediaAdapterError {
+        MediaAdapterError::Backend(error.to_string())
+    }
+
+    /// Windows `SystemMediaTransportControls` media-session adapter.
+    pub(crate) struct WindowsSmtcAdapter {
+        _cancel: CancelToken,
+        _player: MediaPlayer,
+        controls: SystemMediaTransportControls,
+        button_token: Option<i64>,
+        seek_token: Option<i64>,
+        thumbnail_stream: Option<InMemoryRandomAccessStream>,
+    }
+
+    impl WindowsSmtcAdapter {
+        pub(crate) fn new(
+            remote: UnboundedSender<MediaRemoteEvent>,
+            cancel: CancelToken,
+        ) -> Result<Self, MediaAdapterError> {
+            let player = MediaPlayer::new().map_err(win_err)?;
+            player
+                .CommandManager()
+                .and_then(|m| m.SetIsEnabled(false))
+                .map_err(win_err)?;
+            let controls = player.SystemMediaTransportControls().map_err(win_err)?;
+            controls.SetIsEnabled(true).map_err(win_err)?;
+            controls.SetIsPlayEnabled(true).map_err(win_err)?;
+            controls.SetIsPauseEnabled(true).map_err(win_err)?;
+            controls.SetIsNextEnabled(true).map_err(win_err)?;
+            controls.SetIsPreviousEnabled(true).map_err(win_err)?;
+
+            let button_remote = remote.clone();
+            let handler = TypedEventHandler::<SystemMediaTransportControls, SmtcBtnArgs>::new(
+                move |_, args: Ref<SmtcBtnArgs>| {
+                    if let Some(args) = args.as_ref()
+                        && let Ok(button) = args.Button()
+                    {
+                        let event = match button {
+                            SmtcBtn::Play => Some(MediaRemoteEvent::Play),
+                            SmtcBtn::Pause => Some(MediaRemoteEvent::Pause),
+                            SmtcBtn::Next => Some(MediaRemoteEvent::Next),
+                            SmtcBtn::Previous => Some(MediaRemoteEvent::Previous),
+                            _ => None,
+                        };
+                        if let Some(event) = event {
+                            let _ = button_remote.send(event);
+                        }
+                    }
+                    Ok(())
+                },
+            );
+            let button_token = controls.ButtonPressed(&handler).map_err(win_err)?;
+
+            let seek_handler = TypedEventHandler::<
+                SystemMediaTransportControls,
+                PlaybackPositionChangeRequestedEventArgs,
+            >::new(
+                move |_, args: Ref<PlaybackPositionChangeRequestedEventArgs>| {
+                    if let Some(args) = args.as_ref()
+                        && let Ok(pos) = args.RequestedPlaybackPosition()
+                    {
+                        let _ = remote.send(MediaRemoteEvent::SetPosition {
+                            track_key: None,
+                            position_secs: ticks_to_secs(pos.Duration),
+                        });
+                    }
+                    Ok(())
+                },
+            );
+            let seek_token = controls
+                .PlaybackPositionChangeRequested(&seek_handler)
+                .map_err(win_err)?;
+
+            Ok(Self {
+                _cancel: cancel,
+                _player: player,
+                controls,
+                button_token: Some(button_token),
+                seek_token: Some(seek_token),
+                thumbnail_stream: None,
+            })
+        }
+    }
+
+    impl SmtcBackend for WindowsSmtcAdapter {
+        fn set_metadata(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
+            let status = match state.status {
+                PlaybackStatus::Playing => MediaPlaybackStatus::Playing,
+                PlaybackStatus::Paused => MediaPlaybackStatus::Paused,
+                PlaybackStatus::Waiting => MediaPlaybackStatus::Changing,
+                PlaybackStatus::Stopped => MediaPlaybackStatus::Stopped,
+            };
+            self.controls.SetPlaybackStatus(status).map_err(win_err)?;
+            self.controls.SetPlaybackRate(state.rate).map_err(win_err)?;
+
+            let updater = self.controls.DisplayUpdater().map_err(win_err)?;
+            updater.SetType(MediaPlaybackType::Music).map_err(win_err)?;
+            let music = updater.MusicProperties().map_err(win_err)?;
+            music
+                .SetTitle(&HSTRING::from(state.metadata.title.as_str()))
+                .map_err(win_err)?;
+            music
+                .SetArtist(&HSTRING::from(
+                    state.metadata.artist.as_deref().unwrap_or_default(),
+                ))
+                .map_err(win_err)?;
+            music
+                .SetAlbumTitle(&HSTRING::from(
+                    state.metadata.album.as_deref().unwrap_or_default(),
+                ))
+                .map_err(win_err)?;
+            update_timeline(&self.controls, state)
+        }
+
+        fn set_thumbnail_png(&mut self, png_bytes: &[u8]) -> Result<(), MediaAdapterError> {
+            let stream = InMemoryRandomAccessStream::new().map_err(win_err)?;
+            let writer = DataWriter::CreateDataWriter(&stream).map_err(win_err)?;
+            writer.WriteBytes(png_bytes).map_err(win_err)?;
+            writer
+                .StoreAsync()
+                .and_then(|op| op.get())
+                .map_err(win_err)?;
+            writer
+                .FlushAsync()
+                .and_then(|op| op.get())
+                .map_err(win_err)?;
+            let _ = writer.DetachStream();
+            stream.Seek(0).map_err(win_err)?;
+            let thumb = RandomAccessStreamReference::CreateFromStream(&stream).map_err(win_err)?;
+            self.controls
+                .DisplayUpdater()
+                .and_then(|u| u.SetThumbnail(&thumb))
+                .map_err(win_err)?;
+            self.thumbnail_stream = Some(stream);
+            Ok(())
+        }
+
+        fn clear_thumbnail(&mut self) -> Result<(), MediaAdapterError> {
+            self.controls
+                .DisplayUpdater()
+                .and_then(|u| u.SetThumbnail(None::<&RandomAccessStreamReference>))
+                .map_err(win_err)?;
+            self.thumbnail_stream = None;
+            Ok(())
+        }
+
+        fn update(&mut self) -> Result<(), MediaAdapterError> {
+            self.controls
+                .DisplayUpdater()
+                .map_err(win_err)?
+                .Update()
+                .map_err(win_err)
+        }
+    }
+
+    impl MediaSessionAdapter for WindowsSmtcAdapter {
+        fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
+            publish_smtc(self, state)
+        }
+
+        fn shutdown(&mut self) {
+            let _ = self
+                .button_token
+                .take()
+                .map(|t| self.controls.RemoveButtonPressed(t));
+            let _ = self
+                .seek_token
+                .take()
+                .map(|t| self.controls.RemovePlaybackPositionChangeRequested(t));
+            if let Ok(u) = self.controls.DisplayUpdater() {
+                let _ = (u.ClearAll(), u.Update());
+            }
+            let _ = self.controls.SetPlaybackStatus(MediaPlaybackStatus::Closed);
+            let _ = self.controls.SetIsEnabled(false);
+            self.thumbnail_stream = None;
+            let _ = self._player.Close();
+        }
+    }
+
+    impl Drop for WindowsSmtcAdapter {
+        fn drop(&mut self) {
+            self.shutdown();
+        }
+    }
+
+    fn update_timeline(
+        controls: &SystemMediaTransportControls,
+        state: &ProjectedMediaState,
+    ) -> Result<(), MediaAdapterError> {
+        let timeline = SystemMediaTransportControlsTimelineProperties::new().map_err(win_err)?;
+        let pos = secs_to_ticks(state.position_secs);
+        let dur = secs_to_ticks(state.metadata.duration_secs.unwrap_or(0.0));
+        timeline
+            .SetStartTime(TimeSpan { Duration: 0 })
+            .map_err(win_err)?;
+        timeline
+            .SetMinSeekTime(TimeSpan { Duration: 0 })
+            .map_err(win_err)?;
+        timeline
+            .SetPosition(TimeSpan { Duration: pos })
+            .map_err(win_err)?;
+        timeline
+            .SetEndTime(TimeSpan { Duration: dur })
+            .map_err(win_err)?;
+        timeline
+            .SetMaxSeekTime(TimeSpan { Duration: dur })
+            .map_err(win_err)?;
+        controls
+            .UpdateTimelineProperties(&timeline)
+            .map_err(win_err)
+    }
+
+    fn secs_to_ticks(secs: f64) -> i64 {
+        if secs.is_finite() {
+            (secs.max(0.0) * consts::TICKS_PER_SEC).round().as_()
+        } else {
+            0
+        }
+    }
+
+    fn ticks_to_secs(ticks: i64) -> f64 {
+        let ticks: f64 = ticks.as_();
+        ticks / consts::TICKS_PER_SEC
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) use smtc::WindowsSmtcAdapter;

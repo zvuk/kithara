@@ -15,6 +15,13 @@ pub mod document;
 mod engine;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod logging;
+#[cfg(all(
+    feature = "gui",
+    not(target_arch = "wasm32"),
+    not(target_os = "ios"),
+    not(target_os = "android")
+))]
+mod media_session;
 pub mod memory;
 #[cfg(feature = "gui")]
 pub mod mix;
