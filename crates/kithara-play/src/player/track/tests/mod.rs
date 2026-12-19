@@ -10,6 +10,7 @@ mod legacy_rate;
 mod lifecycle;
 mod media_time;
 mod publication;
+mod publication_retention;
 mod seating;
 
 use std::num::NonZeroU32;

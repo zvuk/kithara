@@ -12,7 +12,7 @@ use crate::{CrossfadeLength::Seconds, CurveShape};
 #[global_allocator]
 static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
-const ORIGIN: i64 = (1 << 25) + 128;
+pub(super) const ORIGIN: i64 = (1 << 25) + 128;
 
 fn knot(at: i64, value: f64, shape: CurveShape) -> ParameterKnot {
     ParameterKnot::new(frame(at), value, shape).expect("finite fixture knot")
@@ -45,14 +45,14 @@ fn settle_outputs(
     }
 }
 
-struct PreparedOutputs {
-    mixer: mock::MixerRig,
-    dispatcher: Sender<DispatcherProtocol<ResourceLoad>>,
-    tracks: [Track; 2],
-    _lanes: [Inbox<LaneProtocol>; 2],
+pub(super) struct PreparedOutputs {
+    pub(super) mixer: mock::MixerRig,
+    pub(super) dispatcher: Sender<DispatcherProtocol<ResourceLoad>>,
+    pub(super) tracks: [Track; 2],
+    pub(super) _lanes: [Inbox<LaneProtocol>; 2],
 }
 
-fn prepared_outputs() -> PreparedOutputs {
+pub(super) fn prepared_outputs() -> PreparedOutputs {
     let mut declick = DeckMixerConfig::default().declick();
     declick.smooth_seconds = 0.0;
     let config = DeckMixerConfig::builder()
