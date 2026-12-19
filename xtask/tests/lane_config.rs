@@ -135,10 +135,9 @@ fn config_reads_follow_the_running_checkout() {
     );
 }
 
-/// Every test package — the integration-tests root and each package under
-/// `tests/crates/` — keeps its own code at `opt-level = 1` under
-/// `test-release`, so a release test run optimises the product it exercises
-/// and not the test bodies.
+/// Every test package (integration-tests root and `tests/crates/`) uses
+/// `opt-level = 1` under `test-release`. Release test runs optimise the
+/// product, not the test bodies.
 #[test]
 fn every_test_package_keeps_its_code_at_opt_level_one_under_test_release() {
     let root = workspace_root();
@@ -608,11 +607,9 @@ fn both_hosts_restore_lint_builds_after_local_eviction() {
     }
 }
 
-/// On GitHub a push with a pull request ready for review is a `merge-request`
-/// pipeline and any other push a `branch` one. They differ in how much of the
-/// suite a lane runs, never in which lanes run: a ready pull request that also
-/// started what only the default branch pays for would make every review wait
-/// on suites no merge request needs.
+/// On GitHub, a ready PR push is `merge-request`; other pushes are `branch`.
+/// They differ in suite scope, never in which lanes run. Running
+/// default-branch suites on ready PRs would delay every review.
 #[test]
 fn a_ready_pull_request_schedules_exactly_the_lanes_a_branch_push_does() {
     let config = xtask_config();
@@ -754,11 +751,9 @@ fn the_product_suite_lanes_differ_only_in_their_toggles_and_run_one_command_on_e
     }
 }
 
-/// The suites `just test` does not carry run under their own configuration,
-/// each in a lane of its own that names it alone: whole on a ready pull
-/// request and the default branch, and over the draft scope on a branch push,
-/// which the branch kind alone asks for. Either provider may be the one that
-/// runs them.
+/// Suites outside `just test` run under their own configuration in dedicated
+/// lanes. Ready PRs and default branch run them whole; branch pushes run draft
+/// scope. Either provider can run them.
 #[test]
 fn every_own_configuration_suite_is_a_lane_of_every_reviewed_kind() {
     let config = xtask_config();
@@ -851,9 +846,8 @@ fn apple_test_lane_matches_target_dependencies() {
 }
 
 /// The deep-fuzz lane keeps its custody envelope through the existing artifact
-/// contract: the catalog declares the directory, GitHub's shared lane uploader
-/// reads that declaration, and the GitLab job mirrors it. Evidence that has to
-/// outlive the worker needs all three to agree.
+/// contract. The catalog declares the directory, GitHub uploads it, and
+/// GitLab mirrors it. All three must agree for evidence to outlive the worker.
 #[test]
 fn deep_fuzz_artifact_declaration_matrix() {
     let config = xtask_config();

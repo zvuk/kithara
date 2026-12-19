@@ -15,9 +15,8 @@ type UnitPaths<T> = BTreeMap<PathBuf, BTreeSet<T>>;
 
 /// The fuzz evidence custody contract one affected route declares: the input
 /// classes a campaign and its retrieval consume, and the trust/key scope that
-/// binds them. Declared inputs are paths; the trust scope names the identities
-/// in the sealed custody envelope, so a verdict keyed only on static source can
-/// never satisfy a campaign.
+/// binds them. Declared inputs are paths. Trust scope names identities in
+/// the sealed envelope, so static source verdicts never satisfy a campaign.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CustodyDeclaration {
@@ -109,7 +108,7 @@ impl Workspace {
         })
     }
 
-    /// Index the module trees of Cargo units actually used by this configuration.
+    /// Index the module trees of Cargo units used by this configuration.
     fn index(
         &mut self,
         package: &str,

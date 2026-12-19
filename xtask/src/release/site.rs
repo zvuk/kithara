@@ -36,9 +36,9 @@ fn repo_parts(repo: &str) -> Result<(&str, &str)> {
         .with_context(|| format!("invalid GitHub repository name: {repo:?}"))
 }
 
-/// Lay the site out in `out`: the player at the root and every documentation
-/// set under its own path, unpacked from the release artifacts, with the
-/// release section `latest` added beside the player on its page.
+/// Lay the site out in `out`, with the player at the root. Documentation sets
+/// unpack from release artifacts under their own paths. The `latest` release
+/// section is added beside the player.
 pub(super) fn assemble(
     cfg: &ReleaseConfig,
     tools: &ToolsConfig,
@@ -150,9 +150,8 @@ pub(super) fn deploy(cfg: &ReleaseConfig, out: &Path, version: &str) -> Result<(
     .map(drop)
 }
 
-/// The release section added to the player's page: the documentation of every
-/// platform, the release archives with their checksums, and every crate on
-/// crates.io and docs.rs, each behind its own tab.
+/// The release section added to the player's page. It has tabs for platform
+/// docs, release archives with checksums, and crates.io or docs.rs links.
 pub(super) fn section(
     cfg: &ReleaseConfig,
     version: &str,
@@ -316,9 +315,9 @@ mod tests {
         assert!(!section.contains("gitlab.internal"));
     }
 
-    /// The section lands beside the player in its page, every class it uses is
-    /// styled by the section or by that page, every tab it opens has a panel
-    /// the page shows, and it paints with the palette the page declares.
+    /// The section lands beside the player in its page. Every class it uses is
+    /// styled by the section or page. Every tab has a panel, and it paints
+    /// with the page palette.
     #[test]
     fn the_release_section_joins_the_player_page() {
         let player = fs::read_to_string(

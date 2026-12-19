@@ -18,19 +18,19 @@ use crate::{
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct PublishArgs {
-    /// Perform a dry run (pass --dry-run to cargo publish).
+    /// Run a dry run (pass --dry-run to cargo publish).
     #[arg(long)]
     dry_run: bool,
 
     /// Delay in seconds between publishes. Skipped during dry-run. New crates
-    /// additionally keep to the registry's pace from `[ext.publish]`.
+    /// also keep to the registry's pace from `[ext.publish]`.
     #[arg(long)]
     delay: Option<u64>,
 
     /// Skip the verification build (`cargo publish --no-verify`). Required for
-    /// workspace library crates that leave the HTTP backend to the consumer:
-    /// an isolated default-feature build selects no backend and fails to
-    /// compile even though the packaged source is correct.
+    /// workspace crates that leave the HTTP backend to consumers. Isolated
+    /// default-feature builds pick no backend and fail to compile even when
+    /// packaged right.
     #[arg(long)]
     no_verify: bool,
 }
@@ -285,11 +285,11 @@ fn locate_versions(order: &[String]) -> Result<HashMap<String, String>> {
     Ok(out)
 }
 
-/// HEAD-equivalent check via curl: GET .../api/v1/crates/<name>/<version>,
+/// HEAD-equivalent check through curl: GET .../api/v1/crates/<name>/<version>,
 /// or .../api/v1/crates/<name> for the crate at any version when `version` is
 /// `None`. Returns true if status is 200. Any non-2xx/non-404 is reported as
-/// an error so transient failures don't silently lead to duplicate-publish
-/// attempts.
+/// an error so transient failures do not silently lead to duplicate-publish
+/// tries.
 fn registry_has(
     name: &str,
     version: Option<&str>,
@@ -389,14 +389,11 @@ enum PublishMode<'a> {
     Upload(&'a str),
 }
 
-/// Cargo verifies each packaged crate against the crates packaged before it,
-/// which it builds as registry crates. It fingerprints a registry crate by
-/// name and version alone, and it unpacks the overlay registry under the
-/// shared cargo home in a directory keyed by the overlay's path, reusing an
-/// earlier unpack of the same version. A verification target outliving one
-/// run, or sharing its path with an earlier run, therefore compiles an
-/// earlier run's sources or links an earlier run's build. Every run verifies
-/// in its own new directory, removed when the run ends.
+/// Cargo checks each packaged crate against earlier ones built as registry
+/// crates. It fingerprints crates by name and version alone and reuses overlay
+/// unpacks keyed by path. A reused or lasting verification target can compile
+/// or link an earlier run's output. Every run checks in its own new directory,
+/// removed when the run ends.
 fn fresh_verification_target(target: &Path) -> Result<tempfile::TempDir> {
     fs::create_dir_all(target).with_context(|| format!("create {}", target.display()))?;
     let target = target
@@ -546,12 +543,11 @@ impl PublishLockfile {
 /// section. Preserves all other content byte-for-byte.
 /// The manifest `cargo publish` sees, or `None` when it needs no change.
 ///
-/// `cargo hakari publish` only strips the workspace-hack from the default
-/// `[dependencies]` table, and kithara places it under a target table, so it is
-/// removed from every dependency table here. Workspace dev-dependencies carry a
-/// version, so cargo would resolve each against crates.io before its turn in
-/// the publish order; they are removed as cargo removes version-less path
-/// dev-dependencies, which keeps the order free of dev-dependency cycles.
+/// `cargo hakari publish` strips the workspace-hack only from default
+/// `[dependencies]`. Kithara puts it under a target table, so this removes it
+/// from every table. Workspace dev-dependencies carry versions, so cargo would
+/// resolve them on crates.io early. Removing them like version-less path
+/// dev-dependencies avoids dev-dependency cycles.
 fn publish_manifest(
     manifest: &str,
     hack_crate: &str,
@@ -598,9 +594,9 @@ fn strip_dependency_tables(
     removed
 }
 
-/// Cargo rejects a manifest whose feature names a dependency it does not list,
-/// so a feature that enabled the removed workspace-hack keeps its name and
-/// loses that entry.
+/// Cargo rejects features naming dependencies that the manifest omits. A
+/// feature enabling the removed workspace-hack keeps its name and drops that
+/// entry.
 fn strip_feature_references(features: &mut toml::Table, dependency: &str) -> bool {
     let names_dependency = |entry: &str| {
         let entry = entry.strip_prefix("dep:").unwrap_or(entry);
@@ -1269,7 +1265,7 @@ kithara-workspace-hack = { version = \"0.0.1-alpha1\", path = \"../kithara-works
     }
 
     /// Once the burst is spent, each new crate waits out the interval from the
-    /// last one registered, however long the run spent in between.
+    /// last one registered, but long the run spent in between.
     #[test]
     fn new_crates_past_the_burst_keep_the_registry_pace() {
         let publish = PublishConfig {

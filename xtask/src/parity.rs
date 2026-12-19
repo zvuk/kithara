@@ -21,8 +21,8 @@ pub(crate) struct ParityArgs {
 /// Photographs the same documents through both hosts and compares the sets.
 ///
 /// # Errors
-/// Fails when a set cannot be photographed, when a page differs by more than
-/// its budget allows, or when a page is missing from one of the two sets.
+/// Fails when a set cannot be photographed or a page is missing. Also fails
+/// when a page differs by more than its budget.
 pub(crate) fn run(args: &ParityArgs, ctx: &Ctx) -> Result<()> {
     let profile = ui_profile(&ctx.config.test)?;
     let dir = ctx.root.join(&args.dir);
@@ -130,8 +130,8 @@ impl Gallery<'_> {
     }
 }
 
-/// The two sets of the pages the app ships, taken by the app's own test: the
-/// documents are the app's, and only the app knows what to read behind them.
+/// The two sets of app pages, taken by the app's own test. The documents
+/// belong to the app, and only it knows what to read behind them.
 fn studio_command(root: &Path, dir: &Path, profile: &str) -> Command {
     let mut command = Command::new("cargo");
     command
@@ -206,9 +206,9 @@ mod tests {
     /// them is a difference between the hosts rather than between two builds.
     ///
     /// The feature is named bare, for the package `-p` selects. The gallery
-    /// has a dev-dependency on itself, and `kithara-ui-gallery/masonry` turns
-    /// the feature on for that dependency alone, which `cargo run` never
-    /// builds, so the binary would carry the immediate host only.
+    /// has a self dev-dependency, and `kithara-ui-gallery/masonry` enables the
+    /// feature only there. `cargo run` never builds that path, leaving only
+    /// the immediate host.
     #[test]
     fn every_step_runs_the_gallery_built_with_both_hosts() {
         let command = Gallery {

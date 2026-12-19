@@ -21,10 +21,9 @@ use super::{
 };
 use crate::{ci::build_cache, consts};
 
-/// A job's hold on its build directory: a slot of its lane, taken, leased,
-/// with the alias naming it and the checkout claimed for it, for as long as
-/// this lives. The claim settles before the lease goes, and the lease before
-/// the slot.
+/// A job's hold on its build directory: a taken, leased lane slot with the
+/// alias and checkout claim. The claim settles before the lease drops, and the
+/// lease drops before the slot.
 #[derive(Debug, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get, deref = false)]
 pub(crate) struct BuildDir {
@@ -37,18 +36,16 @@ pub(crate) struct BuildDir {
 }
 
 impl BuildDir {
-    /// Enters a build of `lane` under `slots`: takes the lane's first slot no
-    /// other job holds, leases it, points `alias` at it, removes the units its
-    /// builds no longer ask for, by `window` (see [`super::garbage`]), removes
-    /// the timing reports earlier jobs left, and claims `checkout` for it
-    /// (see [`super::sources`]).
+    /// Enters a build of `lane` under `slots`. Takes the first free slot,
+    /// leases it, and points `alias` at it. Cleans old units with `window`
+    /// (see [`super::garbage`]), removes old timing reports, and claims
+    /// `checkout` (see [`super::sources`]).
     ///
     /// # Errors
     ///
-    /// When `alias` is not named `build`, `lane` is not one plain name that is
-    /// not hidden, or the slot, the lease, the link or the claim cannot be
-    /// made, or earlier timing reports cannot be removed. A garbage pass that
-    /// fails is logged: it only saves disk.
+    /// Fails if `alias` is not `build`, or `lane` is hidden or nested. Also
+    /// fails if creating the slot, lease, link, claim, or report cleanup fails.
+    /// Garbage pass errors are logged only.
     pub(crate) fn enter(
         checkout: &Path,
         alias: &Path,
@@ -301,10 +298,9 @@ mod tests {
         assert!(root.path().join("lint-0/debug").is_dir());
     }
 
-    /// Runners that share one directory of lane builds each name theirs through
-    /// an alias of their own. A build one job holds is not another's to build
-    /// in, so the next job of the lane takes the next slot rather than wait,
-    /// and a slot let go is the first the job after takes.
+    /// Runners sharing one lane build directory each use their own alias. If
+    /// one job holds a slot, the next takes another slot without waiting. A
+    /// released slot is reused first.
     #[test]
     fn a_held_slot_sends_the_next_job_of_the_lane_to_the_next_slot() {
         let slots = tempfile::tempdir().unwrap();
@@ -332,10 +328,9 @@ mod tests {
         assert!(lease::evict(build.path()).unwrap().is_none());
     }
 
-    /// A directory standing where the alias goes is a build Cargo made for a
-    /// job that named the alias as its directory without entering a build.
-    /// The root's directories are the build cache's, so it leaves the way an
-    /// evicted build does, and the next lane still enters its own.
+    /// A directory at the alias path came from Cargo running without entering
+    /// a build. It is evicted like a cached build, so the next lane enters its
+    /// own slot.
     #[test]
     fn a_directory_at_the_alias_is_moved_aside_for_the_build_cache_to_remove() {
         let root = tempfile::tempdir().unwrap();

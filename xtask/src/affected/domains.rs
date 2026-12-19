@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::consts;
 
-/// Evidence for preserving a head's verified result across a base advance.
+/// Evidence for preserving a head's checked result across a base advance.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DisjointCheck {
@@ -46,16 +46,15 @@ pub(crate) struct Member {
     pub(crate) dependencies: Vec<String>,
 }
 
-/// Whether what moved on the default branch reaches what a pull request
-/// changed. `members` describe the default branch. Each side's paths map to
-/// the member whose manifest directory holds them, and each set grows by every
-/// member that depends on it, directly or not; the move reaches the pull
-/// request when the two sets meet.
+/// Whether changes on the default branch reach a pull request. `members`
+/// describe the default branch. Each side maps paths to their owning member.
+/// Each set expands to reverse dependents. The move reaches the pull request
+/// when both sets overlap.
 ///
-/// CI configuration, configured tooling and workspace-wide inputs reach
-/// everything on either side. Manifests may change graph edges. Main moves
-/// through `kithara-stream` or `kithara-signal` reach everything as shared type owners.
-/// Shared files intersect even outside members; other non-member paths reach nothing.
+/// CI config, configured tooling, and workspace inputs reach both sides.
+/// Manifests can change graph edges. Main moves through `kithara-stream` or
+/// `kithara-signal` reach everything as shared type owners. Shared files
+/// intersect outside members. Other non-member paths reach nothing.
 pub(crate) fn reaches(
     main_changed: &[String],
     pr_changed: &[String],
@@ -271,8 +270,8 @@ mod tests {
         ));
     }
 
-    /// A manifest the pull request changes may add an edge the default
-    /// branch's members do not know, or a member they do not have.
+    /// A manifest changed by the pull request can add an edge or member
+    /// unknown to the default branch.
     #[test]
     fn a_manifest_or_a_lockfile_in_the_pull_request_reaches_everything() {
         for changed in [

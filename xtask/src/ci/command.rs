@@ -29,7 +29,7 @@ enum CiCommand {
     },
     /// Run lint, tests and mutations with independent stage logs.
     Full { output: PathBuf },
-    /// Provision and verify the shared compiler cache.
+    /// Provision and check the shared compiler cache.
     Cache(CacheArgs),
     /// Reconcile the public GitHub and private `GitLab` repositories.
     Bridge(BridgeArgs),
@@ -47,7 +47,7 @@ enum CiCommand {
     Lanes(LanesArgs),
     /// Resolve a read-only logical plan and its trusted placement.
     Plan(PlanArgs),
-    /// Execute one repository CI lane.
+    /// Run one repository CI lane.
     Run(RunArgs),
     /// Check a draft's pull request test block, read from `KITHARA_PR_TESTS`,
     /// before any lane runs.

@@ -20,16 +20,15 @@ enum Mutation {
     InjectRecordKey,
 }
 
-/// Proves custody end to end on a deliberate failing fixture: the producer
-/// leaves, a fresh consumer verifies the retrieved envelope, the retained
-/// finding replays through the canonical resolver, and every state that must
-/// not become a clean verdict is refused.
+/// Proves custody end to end on a deliberate failing fixture. The producer
+/// leaves, a fresh consumer checks the envelope, and the finding replays
+/// through the canonical resolver. Every state that must not become a clean
+/// verdict is refused.
 ///
 /// The fixture is seeded into a corpus directory rather than replayed as a
-/// single file. libFuzzer runs a lone positional file without the loop that
-/// writes an artifact, so a single-file replay fails and leaves custody
-/// nothing to retain; over a corpus directory its own death handler writes the
-/// input and names it.
+/// single file. libFuzzer runs a lone file without its artifact loop, leaving
+/// custody nothing to retain. With a corpus directory, its death handler
+/// writes and names the input.
 pub(crate) fn run(root: &Path) -> Result<()> {
     let inventory = Inventory::load(root)?;
     let target = inventory.target(consts::ACCEPTANCE_TARGET)?;

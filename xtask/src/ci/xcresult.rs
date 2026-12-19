@@ -7,9 +7,9 @@ use super::process::Process;
 
 /// Turn the result bundle `xcodebuild` leaves behind into a `JUnit` report.
 ///
-/// Xcode writes no `JUnit` of its own, so without this the simulator lane — the
-/// one carrying every iOS regression — contributes nothing to a merge request's
-/// test report, and a reviewer sees a green job with no tests behind it.
+/// Xcode writes no `JUnit` report of its own. Without this, the simulator lane
+/// carrying iOS regressions adds no tests to a merge request report. Reviewers
+/// would see a green job with no tests behind it.
 pub(crate) fn write_junit(
     process: &Process,
     program: &str,
@@ -131,9 +131,9 @@ fn collect(node: &Value, suite: &str, suites: &mut BTreeMap<String, Vec<Case>>) 
     }
 }
 
-/// A case identifies itself as `Suite/testName()`, which names the type that
-/// holds the test rather than the display name of the suite it was grouped
-/// under. Prefer it, and fall back to the enclosing node when it is absent.
+/// A case identifies itself as `Suite/testName()`, naming the type that holds
+/// the test, not its display group. Prefer it, and fall back to the enclosing
+/// node when it is absent.
 fn split_identifier(node: &Value, suite: &str, name: &str) -> (String, String) {
     node["nodeIdentifier"]
         .as_str()

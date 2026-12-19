@@ -28,10 +28,10 @@ pub(super) fn write(
 }
 
 /// `CHANGELOG.md` at `head`: one git-cliff render per release range, joined
-/// newest first. A release tag sits on the stamp commit the tag step makes on
-/// top of the built commit, outside the branch history, so one range over that
-/// history never meets it and folds every release into a single section.
-/// `version` names the commits after the last release tag as that release.
+/// newest first. A release tag sits on the stamp commit outside branch
+/// history. One range over branch history never meets it and folds releases
+/// together. `version` names the commits after the last release tag as that
+/// release.
 pub(super) fn render(
     root: &Path,
     cfg: &ChangelogConfig,

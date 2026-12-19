@@ -7,11 +7,11 @@ use std::{
 
 /// Put the workspace's `fake-tool` where the code under test will look.
 ///
-/// A unit test cannot ask Cargo where a binary target landed, so it resolves
-/// the owning profile directory via [`kithara_devtools::cargo::profile_dir`]
-/// across both legacy `deps/` and Cargo 1.100+ unit-dir `build/<pkg>/<hash>/out/`
-/// layouts. `--bins` builds the binary as a harness rather than as itself,
-/// which is why the message names the build command.
+/// Unit tests cannot ask Cargo where a binary target landed. This resolves
+/// the profile directory through [`kithara_devtools::cargo::profile_dir`]
+/// across legacy `deps/` and Cargo 1.100+ `build/<pkg>/<hash>/out/`. `--bins`
+/// builds the binary as a harness rather than as itself, so the error names
+/// the build command.
 pub(crate) fn install_double(bin: &Path, role: &str) -> PathBuf {
     let exe = std::env::current_exe().expect("current test executable");
     let source = kithara_devtools::cargo::profile_dir(&exe)
@@ -32,9 +32,9 @@ pub(crate) fn install_double(bin: &Path, role: &str) -> PathBuf {
 mod publish_platform {
     use std::path::Path;
 
-    /// A copy is written, and a test thread that forks while the copy is open for
-    /// writing hands that descriptor to its child; executing the copy then fails
-    /// with "Text file busy" until the child execs. A link writes nothing.
+    /// A test thread forking during a write hands the open descriptor to its
+    /// child. Running the copy then fails with "Text file busy" until exec. A
+    /// link writes nothing.
     pub(super) fn publish(source: &Path, destination: &Path) {
         std::os::unix::fs::symlink(source, destination).expect("publish the fake tool");
     }
@@ -60,26 +60,23 @@ pub(super) mod native {
 
     /// Hold the process's stop signals for one test.
     ///
-    /// A stop signal reaches every [`Cancel`](crate::child::Cancel) installed in
-    /// the process, and `cargo test` runs every test in one process: a test that
-    /// raises one would cancel its neighbours. A test that installs a `Cancel`
-    /// holds this for as long as the `Cancel` lives.
+    /// A stop signal reaches every [`Cancel`](crate::child::Cancel) in the
+    /// process. `cargo test` shares one process, so raising one cancels
+    /// neighbours. Tests installing a `Cancel` hold this guard for its
+    /// lifetime.
     pub(crate) fn signals() -> MutexGuard<'static, ()> {
         static SIGNALS: Mutex<()> = Mutex::new(());
         SIGNALS.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Install the workspace's `fake-tool` at `bin/<role>` running `body`, for a
-    /// double the code under test runs by that absolute path and whose behaviour
-    /// that code's environment cannot select.
+    /// Install `fake-tool` at `bin/<role>` running `body` for tests where the
+    /// environment cannot select behaviour.
     ///
-    /// The body is written beside the double as `<role>.sh`, and the double runs
-    /// it with `/bin/sh`: the body is only read, and the program executed is the
-    /// tool every other double already ran. A CI Mac holds the first run of an
-    /// executable it has not run before for seconds, longer than a bounded call
-    /// waits for its answer, so a newly written executable answering such a call
-    /// fails the call instead of answering it. A file that is only read cannot be
-    /// "Text file busy" either, so this process writes it.
+    /// The body is written beside the double as `<role>.sh` and run with
+    /// `/bin/sh`. The body is only read; the program that runs is the existing
+    /// double tool. A CI Mac stalls the first run of any new executable past
+    /// short timeouts. Because the script is only read, it avoids "Text file
+    /// busy" too.
     pub(crate) fn install_scripted_double(bin: &Path, role: &str, body: &str) -> PathBuf {
         let double = super::install_double(bin, role);
         let mut script = double.clone().into_os_string();
@@ -91,15 +88,14 @@ pub(super) mod native {
     /// Install `body` as an executable script at `path`, for a double whose
     /// behaviour the environment of the code under test cannot select.
     ///
-    /// Its first run waits on a host that checks every new executable, which a
-    /// call bounded by a shorter deadline does not outlast; a double installed
-    /// with [`install_scripted_double`] runs nothing newly written.
+    /// Its first run waits on host checks for new executables, exceeding
+    /// short deadlines. [`install_scripted_double`] runs nothing newly
+    /// written.
     ///
-    /// Writing it from this process would open the "Text file busy" window
-    /// [`super::publish_platform::publish`] avoids, and a rename cannot close
-    /// it: the leaked descriptor names the inode.
-    /// A child shell writes it instead and is reaped before this returns, so no
-    /// process that could still hold a writable descriptor for it remains.
+    /// Writing from this process opens the "Text file busy" window
+    /// [`super::publish_platform::publish`] avoids. Renaming cannot close it
+    /// because the leaked descriptor names the inode. A child shell writes it
+    /// and is reaped before returning, leaving no writable descriptor.
     pub(crate) fn install_script(path: &Path, body: &str) {
         let status = Command::new("sh")
             .args([
@@ -114,8 +110,8 @@ pub(super) mod native {
         assert!(status.success(), "write the script {}", path.display());
     }
 
-    /// Copy the program at `source` to `path`, for a double that must be a file of
-    /// its own rather than a link the test may later overwrite through.
+    /// Copy `source` to `path` for a double that must be its own file, not a
+    /// link the test can overwrite.
     ///
     /// A copy written from this process opens the window [`install_script`] closes,
     /// so a child `cp` writes it and is reaped before this returns.
@@ -154,7 +150,7 @@ mod tests {
     }
 
     /// A scripted double runs its script on its own arguments, while the program
-    /// executed is the built tool rather than anything newly written.
+    /// that runs is the built tool rather than anything newly written.
     #[test]
     fn a_scripted_double_runs_its_body_through_the_built_tool() {
         let directory = tempfile::tempdir().expect("temporary directory");
@@ -181,7 +177,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&said).expect("the body ran"), "a b");
     }
 
-    /// Only Linux refuses to execute a file some process can still write to, so
+    /// Only Linux refuses to run a file some process can still write to, so
     /// only Linux can tell this writer from a direct one.
     #[cfg(target_os = "linux")]
     #[test]

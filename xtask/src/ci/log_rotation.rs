@@ -7,8 +7,8 @@ use std::{
 use anyhow::{Context, Result};
 
 /// Rotates a `.log` file in place once it exceeds `limit_bytes`, keeping up to
-/// five numbered generations and truncating the active file in place so writers
-/// holding append file descriptors continue writing to the same inode.
+/// five numbered generations. It truncates the active file in place so append
+/// writers keep the same inode.
 pub(super) fn rotate_log(
     path: &Path,
     limit_bytes: u64,

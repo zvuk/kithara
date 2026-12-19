@@ -113,13 +113,12 @@ pub(crate) fn build_pinned(
     Ok(())
 }
 
-/// The tag a host actually runs, derived from a pin by dropping its
-/// generation: `kithara-ci:linux-20260915a` becomes `kithara-ci:linux-latest`.
+/// The tag a host runs, derived from a pin by dropping its generation:
+/// `kithara-ci:linux-20260915a` becomes `kithara-ci:linux-latest`.
 ///
-/// A runner configuration that names the pin goes dead the moment the pin
-/// moves, because the machine still holds only the generation it built, and a
-/// job dies before it prints anything. The floating tag moves with the build
-/// instead, so the pin says what to build and this says what to run.
+/// Naming a pin breaks runners once the pin advances past the installed image.
+/// The floating tag tracks the built image, separating build pins from run
+/// tags.
 pub(crate) fn floating_tag(pinned: &str) -> Result<String> {
     let (repository, generation) = pinned
         .split_once(':')
@@ -294,10 +293,8 @@ pub(crate) fn runner_build_args(pins: &CiPins, base: &str) -> Vec<(&'static str,
     ])
 }
 
-/// The emulator this image carries is the one the Android lane boots, and the
-/// lane names it by the pin the Mac runner creates, so both hosts read one name.
-/// Two names for one device is a machine that builds an emulator nothing asks
-/// for.
+/// Both the image and the Android lane share the Mac runner emulator pin.
+/// Using one pin avoids building an emulator nobody launches.
 fn android_build_args(pins: &CiPins) -> Result<Vec<(&'static str, String)>> {
     let mut args = owned_args(&[
         ("CI_IMAGE", &pins.linux_image),
@@ -355,9 +352,8 @@ mod tests {
             .collect()
     }
 
-    /// Every pinned image the fleet runs resolves to one floating tag per
-    /// repository: the generation is what a rebuild replaces, and what a host
-    /// runs must not carry it.
+    /// Every pinned image resolves to one floating tag per repository. Rebuilds
+    /// replace the generation, so run tags must omit it.
     #[test]
     fn a_pin_floats_onto_its_repository_without_the_generation() {
         let pins = &fixture().pins;

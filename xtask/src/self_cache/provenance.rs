@@ -2,9 +2,9 @@ use crate::consts;
 
 /// Where the running `xtask` came from, for the job's cache summary.
 ///
-/// The bootstrap is the most expensive cache miss a job can have - it is a
-/// cargo build of this binary, ahead of the lane's own work - and until now a
-/// log gave no way to tell a job that paid it from one that did not.
+/// The bootstrap is the costliest cache miss: a cargo build of this binary
+/// before the lane starts. Until now, logs could not distinguish jobs that
+/// paid it.
 pub(crate) fn provenance() -> (&'static str, String) {
     let Ok(binary) = std::env::current_exe() else {
         return ("unknown", "this executable has no path".to_owned());

@@ -187,9 +187,8 @@ fn required(results: &str, lanes: &str, ready_ui: &str, raw_plan: &str) -> io::R
 /// `kithara-tests`, or none when it carries no such block.
 ///
 /// # Errors
-/// Rejects a second block and a block that is never closed: either way the
-/// author asked for something this cannot read, and running without it would
-/// hide that.
+/// Rejects a second block or an unclosed block. Either case means the author
+/// asked for something this parser cannot read.
 pub fn pr_tests_block(body: &str) -> io::Result<Option<String>> {
     let mut found = None;
     let mut lines = body.lines().map(|line| line.trim_end_matches('\r'));
@@ -227,10 +226,9 @@ pub fn pr_tests_block(body: &str) -> io::Result<Option<String>> {
 
 type PullSelection = (&'static str, Option<String>, Option<String>);
 
-/// The pipeline kind of a push whose branch has the open pull requests
-/// `pulls` (the GitHub pulls API's JSON array), the test block a draft runs,
-/// and the pull request's base revision. A ready pull request is a
-/// `merge-request`; a draft, or no pull request, is a `branch`.
+/// Computes the pipeline kind from open `pulls` (GitHub API JSON), draft test
+/// block, and base revision. A ready pull request is `merge-request`; a draft
+/// or none is `branch`.
 fn pull_kind(pulls: &str) -> io::Result<PullSelection> {
     let pulls: Vec<Value> =
         serde_json::from_str(pulls).map_err(|error| io::Error::other(format!("PULLS: {error}")))?;

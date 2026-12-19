@@ -240,9 +240,9 @@ fn jobs_carrying_reuse(config: &GitlabConfig) -> BTreeSet<String> {
         .collect()
 }
 
-/// Jobs a draft already answered: automatic in both `branch` and `quarantine`,
-/// the same lane arguments, no suite the draft scope narrows, and no artifacts
-/// another job reads.
+/// Jobs a draft already answered. They are automatic in `branch` and
+/// `quarantine`, use the same args, skip draft narrowing, and expose no
+/// downstream artifacts.
 fn jobs_the_draft_answered(config: &GitlabConfig, catalog: &toml::Table) -> BTreeSet<String> {
     let producers = artifact_producers(config, "quarantine");
     let mut answered = BTreeSet::new();
@@ -312,9 +312,9 @@ fn assert_blocking(decision: &EffectiveRuleDecision, job: &str) {
     );
 }
 
-/// A ready run skips exactly the jobs its draft already ran on the same merge
-/// tree as the very same plan: admitted in both kinds, the same arguments, no
-/// suite the draft scope narrows, and no artifacts another job reads.
+/// A ready run skips the jobs its draft already ran on the same merge tree.
+/// Those jobs are admitted in both kinds with matching args, no draft
+/// narrowing, and no downstream artifacts.
 #[test]
 fn a_ready_run_skips_exactly_the_jobs_its_draft_answered_for() {
     let root = workspace_root();
@@ -357,10 +357,8 @@ fn a_same_head_ready_run_reuses_draft_answered_jobs_and_still_runs_ios() {
     }
 }
 
-/// A repeat of a rejected run creates the jobs it names and nothing else, so
-/// every job a ready run admits refuses an unnamed repeat before admitting -
-/// except a job whose artifacts another reads, which the reader cannot do
-/// without.
+/// A repeat of a rejected run creates only the jobs it names. Ready-run jobs
+/// refuse unnamed repeats unless another job reads their artifacts.
 #[test]
 fn a_repeat_creates_only_the_jobs_it_names_and_what_they_read() {
     let config = GitlabConfig::load(&workspace_root());

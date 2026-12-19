@@ -24,14 +24,12 @@ use crate::consts;
 struct CacheEntry {
     path: PathBuf,
     size_bytes: u64,
-    /// The bytes its files claim, before the holes and shared blocks
-    /// `size_bytes` skips. They answer different questions and neither is
-    /// inferred from the other: what a reclaim frees is what was allocated,
-    /// and a sparse or cloned build can claim far more than it pays.
+    /// Bytes files claim before holes and shared blocks `size_bytes` skips.
+    /// They answer different questions. Reclaim frees allocated bytes, and
+    /// sparse or cloned builds can claim far more than they pay.
     logical_bytes: u64,
-    /// When a job last used the entry's lease. A directory no job ever leased
-    /// is left from a layout no lane builds in any more, and dates from the
-    /// epoch, before every directory a lane has used.
+    /// When a job last used the lease. Unleased directories come from old
+    /// layouts and use the epoch, sorting before any used lane directory.
     used: SystemTime,
 }
 
@@ -52,15 +50,12 @@ fn eviction_order(mut entries: Vec<CacheEntry>) -> Vec<CacheEntry> {
     entries
 }
 
-/// The budget is what the host can afford in total, not what one checkout may
+/// The budget is what the host can afford in total, not what one checkout can
 /// keep.
 ///
-/// Applied per directory it never fires on a machine that is running out:
-/// three checkouts holding 14, 7 and 22 GB were each under a 25 GB budget, so
-/// every hourly pass reported `bytes_freed=0` while the volume they share sat
-/// at `Aggressive` and jobs were already being refused. A directory an active
-/// job holds cannot be evicted, but the room it occupies is still spent, so it
-/// is charged against the ceiling rather than excused from it.
+/// Applied per directory, three checkouts under 25 GB skipped eviction while
+/// the shared volume hit `Aggressive`. Active directories cannot be evicted,
+/// but their room is charged against the ceiling instead of excused.
 pub(crate) fn enforce_budget(target_dirs: &[PathBuf], budget_bytes: u64) -> Result<Accounting> {
     enforce_budget_preserving(target_dirs, budget_bytes, &[])
 }
@@ -68,11 +63,9 @@ pub(crate) fn enforce_budget(target_dirs: &[PathBuf], budget_bytes: u64) -> Resu
 /// Reclaim builds while retaining the owner's configured mount directories,
 /// and account for what the budget owns as the pass found it.
 ///
-/// The accounting is measured before this reclaims anything: it is the state
-/// the budget was judged against, the configured target beside the physical
-/// and logical bytes under it. The bytes a live job holds are charged against
-/// the ceiling and counted as protected rather than reclaimable, so no reader
-/// mistakes active data for room.
+/// Accounting runs before reclaim and records configured target, physical, and
+/// logical bytes. Live-job bytes count against the ceiling as protected, not
+/// reclaimable, so readers never mistake active data for free room.
 pub(crate) fn enforce_budget_preserving(
     target_dirs: &[PathBuf],
     budget_bytes: u64,
@@ -92,20 +85,15 @@ pub(crate) fn enforce_budget_preserving(
     Ok(accounting)
 }
 
-/// Evict until at least `bytes_needed` is gone, whatever the ceiling says.
+/// Evict until at least `bytes_needed` is gone, ignoring the ceiling.
 ///
-/// A job that cannot fit asks a different question than the hourly pass does.
-/// The ceiling answers "may the host keep this much"; caches under it are left
-/// alone, which is right for a scheduled sweep and useless for a job standing
-/// in front of a full volume — 15.7 GB of caches under a 25 GB ceiling freed
-/// nothing while the job needed one more gigabyte and was refused. Here the
-/// shortfall is the budget: the oldest entries go until it is covered, or until
-/// nothing evictable is left and the caller reports the volume as it is.
+/// The ceiling leaves caches below it alone. A job needing 1 GB fails on a
+/// full volume with 15.7 GB below a 25 GB ceiling. Here the shortfall is the
+/// budget: oldest entries go until covered or nothing evictable remains.
 ///
-/// Published iOS builds stay protected until their consumer releases them or
-/// their retention expires, including across the queue gap with no live lease.
-/// If reclaimable caches cannot cover the shortfall, admission must wait or fail
-/// without destroying a successful producer's handoff.
+/// Published iOS builds stay protected across the queue gap until released or
+/// expired. If reclaim cannot cover the shortfall, admission waits or fails
+/// without destroying that handoff.
 pub(crate) fn reclaim_at_least(target_dirs: &[PathBuf], bytes_needed: u64) -> Result<()> {
     let (candidates, held) = collect(target_dirs, &[])?;
     let held_bytes = total_bytes(&held);
@@ -119,31 +107,17 @@ pub(crate) fn reclaim_at_least(target_dirs: &[PathBuf], bytes_needed: u64) -> Re
     Ok(())
 }
 
-/// Admit a job once `volume`, the one it builds on, has `required` bytes free,
-/// and refuse it only once there is nothing left to reclaim and nothing left to
-/// wait for.
+/// Admit a job once `volume` has `required` bytes free. Refuse only when
+/// nothing remains to reclaim or wait for.
 ///
-/// The gate and the periodic cleanup never spoke: cleanup ran on a timer and
-/// the job arrived when it arrived, so whether a job started came down to how
-/// long ago the timer fired. A host under a build loses gigabytes a minute,
-/// enough to spend a whole pass's worth of reclaimed space before the next one,
-/// and the job landing in that window was refused while tens of gigabytes of
-/// evictable compiler cache sat beside it. Growing the disk only moves the
-/// window; asking for the space back closes it.
+/// Cleanup ran on a timer, so busy hosts spent space between passes and
+/// refused jobs beside evictable caches. Asking on admission closes that gap.
+/// Active leased builds stay skipped, so full hosts report "no room" when
+/// space is only held. Re-asking until space frees or `wait` expires avoids
+/// manual retries.
 ///
-/// Asking once does not, because what a reclaim cannot touch is not lost — it
-/// is held. A build an active job leases is skipped by design, so a host whose
-/// slots are all compiling offers no candidate at all, and the refusal reads as
-/// "no room" when it means "not yet". Six merge requests were refused this way
-/// in one afternoon while the branches beside them went green on the same base;
-/// one was 53 MB short, and every one passed on a manual retry against
-/// unchanged code. So the gate re-asks until the room appears or `wait` runs
-/// out, and the retry it was asking a human for costs a poll instead of a
-/// whole job.
-///
-/// `searched` are the directories the executor keeps builds under, named in a
-/// refusal. `roots` lists the build roots under them as they stand, asked again
-/// on every pass: a job that ends hands its build to the reclaim.
+/// `searched` names executor build directories for refusals. `roots` re-lists
+/// build roots each pass as jobs finish.
 pub(crate) fn admit(
     volume: &Path,
     searched: &[&Path],
@@ -239,16 +213,13 @@ fn admit_named_build(build: &Path, var: &dyn Fn(&str) -> Option<OsString>) -> Re
     )
 }
 
-/// Return what the host accumulated for itself before deciding there is no
-/// room for the job, and say how many build roots there were to take it from.
+/// Reclaim host space before deciding no room exists, and report the number of
+/// build roots.
 ///
-/// What is reclaimed is the shortfall, not the host's ceiling. The ceiling is
-/// the periodic pass's question and it answers "nothing to do" whenever the
-/// caches happen to sit under it — which is exactly the state a refused job
-/// finds itself in, since a full volume is rarely full of build caches alone.
+/// Reclaim uses the shortfall, not the host ceiling. The ceiling skips caches
+/// under it even when other files fill the volume.
 ///
-/// Failing to reclaim is not itself a refusal — the gate re-reads free space
-/// and answers on that.
+/// Failing to reclaim is not a refusal. The gate re-reads free space to decide.
 fn reclaim_shortfall(
     roots: &[PathBuf],
     searched: &[&Path],
@@ -276,15 +247,11 @@ fn reclaim_shortfall(
     Ok(roots.len())
 }
 
-/// Why the job is refused, in the terms of what the reclaim could act on.
+/// Why the job is refused, in terms of what reclaim could touch.
 ///
-/// Saying "after reclaiming build caches" when there was nothing to reclaim
-/// pointed every reading of this refusal at the compiler cache, which was
-/// neither holding the space nor able to give any back: a build a live job
-/// leases is skipped, so on a host whose only build is the running one the
-/// reclaim has no candidate at all and the sentence described work that never
-/// happened. What an operator needs at that point is the opposite — that the
-/// space is held somewhere this gate does not look.
+/// Saying "after reclaiming build caches" misled readers when nothing was
+/// evictable because live jobs held every build. Operators need to know that
+/// space sits outside this gate's view.
 fn refusal(
     volume: &Path,
     free: u64,
@@ -316,14 +283,10 @@ fn listed(paths: &[&Path]) -> String {
         .join(" or ")
 }
 
-/// How much room the volume holding `path` still has. A job reads this through
-/// whatever the executor mounted the cache with — a virtiofs share into an
-/// ephemeral macOS guest, a bind mount into a container — and those report the
-/// filesystem backing the share, which is the host's whole disk rather than the
-/// CI volume. Free space survives that translation and still answers the
-/// question a job asks; occupancy does not, and comparing the host's disk
-/// against a threshold sized for the CI volume rejected every macOS job while
-/// the volume was barely half full.
+/// Free space on the volume holding `path`. Virtiofs shares and bind mounts
+/// report the host disk instead of the CI volume. Free space stays valid
+/// through that translation, while occupancy does not. Using host occupancy
+/// rejected macOS jobs while the CI volume was half full.
 fn free_bytes(path: &Path) -> Result<u64> {
     fs4::available_space(path)
         .with_context(|| format!("reading available space for {}", path.display()))
@@ -397,9 +360,8 @@ fn evict_to_budget(candidates: Vec<CacheEntry>, held_bytes: u64, budget_bytes: u
 /// Removes one entry and returns the bytes it held, or nothing when a job took
 /// it after the scan.
 ///
-/// The entry is moved aside under the eviction's exclusive lease before
-/// anything in it is removed, so a job that enters it meanwhile finds its path
-/// free and builds in a new directory instead of one being emptied under it.
+/// Eviction moves the entry aside under an exclusive lease before deletion. A
+/// job arriving meanwhile sees a free path and builds in a new directory.
 fn evict(entry: &CacheEntry) -> Result<u64> {
     let slot = cargo_slot(&entry.path);
     let _slot = match try_hold(&lock_beside(&slot))? {
@@ -464,8 +426,8 @@ fn fence_entry(path: &Path) -> Result<Option<lease::Eviction>> {
     }
 }
 
-/// The `.cargo-lock` of every profile in `entry`, held so Cargo cannot start
-/// building in one while it is removed, or `None` when Cargo already holds one.
+/// Holds every profile's `.cargo-lock` in `entry` so Cargo cannot build during
+/// removal. Returns `None` if Cargo holds one.
 pub(super) fn hold_cargo_locks(entry: &Path) -> Result<Option<Vec<FileLock>>> {
     let mut held = Vec::new();
     for dir in levels(entry, consts::CARGO_LOCK_DEPTH)? {
@@ -478,9 +440,8 @@ pub(super) fn hold_cargo_locks(entry: &Path) -> Result<Option<Vec<FileLock>>> {
     Ok(Some(held))
 }
 
-/// Whether a job has taken `entry` since the scan where the fence on its top
-/// level cannot see it: a fresh heartbeat at any level, or a lease held below
-/// the top.
+/// Whether a job took `entry` after the scan without the top-level fence
+/// seeing it. Checks for a fresh heartbeat or a lower-level lease.
 fn taken_below(entry: &Path) -> Result<bool> {
     let levels = levels(entry, consts::LEASE_DEPTH)?;
     Ok(levels
@@ -491,9 +452,8 @@ fn taken_below(entry: &Path) -> Result<bool> {
             .any(|dir| lock_is_held(&dir.join(lease::FILE))))
 }
 
-/// Where `entry` goes before it is removed: a hidden name in the same root,
-/// which no build takes, unique to this move, and swept by the next pass when
-/// whoever moved it there does not remove it.
+/// Temporary path for `entry` before removal. Uses a unique hidden name in the
+/// same root so builds ignore it. The next pass sweeps leftovers.
 pub(crate) fn aside(entry: &Path) -> Result<PathBuf> {
     let (Some(root), Some(name)) = (entry.parent(), entry.file_name()) else {
         bail!("build directory {} names no root", entry.display());
@@ -508,9 +468,8 @@ pub(crate) fn aside(entry: &Path) -> Result<PathBuf> {
     Ok(root.join(aside))
 }
 
-/// Removes a directory an eviction moved aside, its lease last: a pass that
-/// finds the lease finds the eviction holding it, and one that finds no lease
-/// finds only the empty directory left to remove.
+/// Removes a directory moved aside by eviction, deleting its lease last. A
+/// later pass sees either the held lease or an empty leftover directory.
 fn remove_aside(aside: &Path) -> Result<()> {
     let listing =
         fs::read_dir(aside).with_context(|| format!("reading build cache {}", aside.display()))?;
@@ -563,11 +522,9 @@ fn remove_leftover(aside: &Path) -> Result<()> {
 
 /// What a listed path still is, or nothing when it is already gone.
 ///
-/// The cache being measured is one a job may be building in, and a compiler
-/// writes a temporary file and removes it again. A name the listing returned
-/// and the build has since deleted is that race, not a broken cache: there is
-/// nothing left to count or to reclaim. Any other failure is a real one, and
-/// stopping the sweep on it is why the budget went unenforced.
+/// A job can build in the measured cache and remove temporary files mid-scan.
+/// Missing entries after listing are that race, not corruption. Other errors
+/// are real and stopped sweeps from enforcing budgets.
 fn still_there<T>(found: io::Result<T>) -> io::Result<Option<T>> {
     match found {
         Ok(found) => Ok(Some(found)),
@@ -717,21 +674,18 @@ fn inspect_entry(path: PathBuf) -> Result<(CacheEntry, bool)> {
 }
 
 /// Cargo writes no hidden directory at the top of a build directory, so one
-/// there belongs to something else. On the Linux fleet it is the CI cache root,
-/// Cargo home included, which the per-runner build directory carries: evicted
-/// as the oldest entry, it took every running job's registry sources and git
-/// checkouts with it on each two-hourly pass.
+/// there belongs to something else. On Linux runners, that is the CI cache root
+/// and Cargo home. Evicting it deleted running jobs' registry sources and git
+/// checkouts every two hours.
 fn is_hidden(path: &Path) -> bool {
     path.file_name()
         .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
 }
 
-/// What one path costs, in the two currencies it is listed in: the bytes its
-/// files allocate on the volume, and the bytes they claim without the holes
-/// and shared blocks allocation leaves out. What a reclaim frees is the
-/// allocated sum, capacity is judged on the same number, and a sparse or
-/// cloned tree can claim far more than it pays — so neither sum is ever
-/// inferred from the other.
+/// Path size in two forms: allocated volume bytes and logical bytes including
+/// holes and shared blocks. Reclaim and capacity use allocated bytes. Sparse
+/// or cloned trees can claim more than they pay, so never infer one from the
+/// other.
 fn directory_sizes(path: &Path) -> Result<(u64, u64)> {
     let Some(metadata) = still_there(fs::symlink_metadata(path))
         .with_context(|| format!("reading build cache metadata for {}", path.display()))?
@@ -779,20 +733,17 @@ mod allocated {
 /// Whether a live job holds the lock file at `path`: a lease, a lane slot's
 /// lock, or Cargo's.
 ///
-/// `.cargo-lock` alone cannot answer for a job: Cargo holds it only while it
-/// compiles, so a directory whose tests are already running looks abandoned. A
-/// reclaim that believed it deleted a live `target` out from under a sibling
-/// job, and the 1869 tests that then failed to exec their own binaries looked
-/// like the product breaking rather than the CI eating itself. It answers only
-/// for a build no lease names. Lease holders take the lease shared so several
-/// coexist, so only an exclusive request sees them. The file is only opened,
-/// never made: a directory the scan merely looked at is not one a job took.
+/// `.cargo-lock` only protects compilation, so running tests look idle. A
+/// reclaim deleted a live `target`, causing 1869 test exec failures. It only
+/// covers unleased builds. Shared leases coexist, so only an exclusive request
+/// detects them. Opening never creates the file, so scans do not claim
+/// directories.
 fn lock_is_held(path: &Path) -> bool {
-    // Held by a live job, or unreadable — either way, not ours to remove.
+    // Held by a live job, or unreadable - either way, not ours to remove.
     !matches!(try_hold(path), Ok(Hold::Absent | Hold::Taken(_)))
 }
 
-/// A lock file a job may hold its build by, as an eviction finds it.
+/// A lock file a job can hold its build by, as an eviction finds it.
 enum Hold {
     /// There is no such file, so nothing holds the build by it.
     Absent,
@@ -943,24 +894,15 @@ pub(crate) struct HeldTarget {
     _lease: lease::Lease,
 }
 
-/// Holds the directory `var` names as `CARGO_TARGET_DIR`, if one is named,
-/// for `checkout`'s builds.
+/// Holds the `CARGO_TARGET_DIR` named by `var` for `checkout`'s builds.
 ///
-/// The checkout lease cannot protect it: on Linux runners the target is a
-/// per-runner Docker volume the host budgets directly, and a lease on the
-/// checkout says nothing about a directory outside it. A lane that builds into
-/// a directory of its own claims that one where it names it, so both claims are
-/// the one protocol [`lease`] owns and [`lock_is_held`] asks about.
+/// Linux targets live outside the checkout lease on per-runner Docker volumes.
+/// Each lane claims its own directory through [`lease`] and [`lock_is_held`],
+/// and CI jobs claim theirs as [`claim_beside_alias`] describes.
 ///
-/// A CI job claims the directory for `checkout` too where its lanes claim
-/// theirs, as [`claim_beside_alias`] says.
-///
-/// An idle CI target collects superseded Cargo units before the shared lease
-/// is taken. Another holder keeps all its units; nested commands share that
-/// holder's target without collecting files it may still be executing.
-///
-/// A build alias is skipped: it is a link `ci lane` points at the lane's own
-/// directory, and holds that directory itself once it knows the lane.
+/// Idle CI targets collect superseded Cargo units before taking the shared
+/// lease. Active holders keep all units so nested commands stay safe. Build
+/// aliases are skipped; `ci lane` holds their target directories directly.
 pub(crate) fn hold_target(
     checkout: &Path,
     var: &dyn Fn(&str) -> Option<OsString>,
@@ -1000,18 +942,14 @@ fn collection_directory(target: &Path) -> Result<PathBuf> {
     Ok(directory)
 }
 
-/// Every build root under `root`, so a caller can hand them to
-/// [`enforce_budget`]: a directory holding the build alias or xtask's own
-/// build, as the one an executor names beside each checkout does. Shared with
-/// the environment gate: refusing a job is only honest once these have been
+/// Every build root under `root` for [`enforce_budget`]: directories holding
+/// the build alias or xtask's own build beside checkouts. Shared with the
+/// environment gate: refusing a job is only honest once these have been
 /// reclaimed.
 ///
-/// The walk inspects only direct children of a checkout for leased Cargo
-/// targets, leaving its sources and report directories alone. It stops
-/// at a root, whose entries are the builds the budget weighs. A root a job
-/// is building in is listed like any other: the lease on the build it entered
-/// keeps that one, and its bytes are charged against the ceiling, which is
-/// what leaves the idle builds beside it payable.
+/// The walk checks only direct checkout children for leased Cargo targets,
+/// stopping at each root. Active roots are listed too. Their leases keep them
+/// and charge their bytes against the ceiling, leaving idle builds payable.
 pub(crate) fn build_roots(root: &Path) -> Result<Vec<PathBuf>> {
     let metadata = still_there(fs::symlink_metadata(root))
         .with_context(|| format!("reading CI workspace metadata for {}", root.display()))?;
@@ -1060,7 +998,7 @@ pub(crate) fn build_roots(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(roots)
 }
 
-/// Only a leased Cargo output directory may be reclaimed as a whole.
+/// Only a leased Cargo output directory can be reclaimed as a whole.
 fn is_leased_cargo_target(directory: &Path) -> bool {
     fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.file_type().is_dir())
         && !directory.join("Cargo.toml").exists()
@@ -1080,9 +1018,8 @@ pub(crate) fn budget_roots(workspaces: &Path, cache: &Path) -> Result<Vec<PathBu
     Ok(roots)
 }
 
-/// The build roots `production/main` keeps under its cache root while a host
-/// deployed from this branch serves it: its lane slots, where it keeps them
-/// there, and one directory per trust it bootstraps xtask for.
+/// Build roots `production/main` keeps under its cache root while this host
+/// serves it. Includes lane slots and one directory per xtask bootstrap trust.
 pub(crate) fn previous_build_roots(cache: &Path) -> Result<Vec<PathBuf>> {
     let slots = cache.join(consts::PREVIOUS_TARGET_SLOTS);
     let mut roots: Vec<PathBuf> = slots.is_dir().then_some(slots).into_iter().collect();
@@ -1202,10 +1139,9 @@ mod tests {
         dir
     }
 
-    /// A logical total is not capacity: a sparse file claims bytes no volume
-    /// pays for, and a target written in logical bytes proves nothing about
-    /// the physical room left. The accounting keeps the two views apart so
-    /// neither can be read as the other.
+    /// Logical totals are not capacity. Sparse files claim bytes no volume pays
+    /// for, so a logical target says nothing about physical room. Accounting
+    /// keeps both views separate.
     #[cfg(unix)]
     #[test]
     fn budget_accounting_measures_physical_apart_from_logical() {
@@ -1230,9 +1166,8 @@ mod tests {
         );
     }
 
-    /// Active data stays: what a live job holds is measured, charged against
-    /// the budget and kept out of its reclaimable share, never excused as
-    /// room another job may spend.
+    /// Active data stays: live-job bytes count against the budget outside the
+    /// reclaimable share. They are never treated as room another job can spend.
     #[test]
     fn held_builds_are_protected_and_charged_against_the_budget() {
         let root = tempfile::tempdir().unwrap();
@@ -1455,11 +1390,9 @@ mod tests {
         assert!(!slot.exists(), "idle lane build was retained");
     }
 
-    /// A runner always has some job, so a root held whole was 1.4 TB the
-    /// ceiling could never reclaim, and every pass answered the shortfall by
-    /// evicting every warm lane directory instead. The scan has to see the
-    /// lease where the lane takes it, and charge that one directory only. The
-    /// alias beside it is a link to it, and is neither followed nor counted.
+    /// Runners always have active work, so holding whole roots locked 1.4 TB
+    /// and evicted warm lanes. Scans check the lane's lease and charge only
+    /// that directory. The alias link is neither followed nor counted.
     #[cfg(unix)]
     #[test]
     fn a_lease_held_in_an_entry_keeps_that_entry_and_not_its_siblings() {
@@ -1493,9 +1426,8 @@ mod tests {
     }
 
     /// `production/main` takes a lane slot by locking the file beside it, and
-    /// builds in the slot before it leases it. A host deployed from this
-    /// branch serves main too, so its budget leaves a taken slot alone, takes
-    /// an idle one, and leaves both locks where main's next claim opens them.
+    /// builds in the slot before it leases it. This host serves main too, so it
+    /// skips taken slots, evicts idle ones, and preserves both locks.
     #[test]
     fn a_slot_whose_lock_is_held_beside_it_survives_the_budget() {
         let root = tempfile::tempdir().unwrap();
@@ -1860,9 +1792,9 @@ mod tests {
         assert!(derived.is_dir());
     }
 
-    /// A build no lease names, an unleased lane's or a bootstrap of xtask, is
-    /// held by Cargo itself while it runs: its lock sits in each profile it
-    /// builds, with or without a target triple.
+    /// Unleased builds (unleased lanes or xtask bootstraps) are held by Cargo
+    /// while running. Cargo's lock sits in each built profile, with or without
+    /// a target triple.
     #[test]
     fn a_build_cargo_is_running_in_survives_the_budget() {
         let root = tempfile::tempdir().unwrap();
@@ -1921,9 +1853,8 @@ mod tests {
         assert!(slot.exists(), "a slot a job builds in was evicted");
     }
 
-    /// The same tree without a holder: the guard above must not answer "held"
-    /// about a directory that was merely left behind, or nothing is ever
-    /// reclaimed.
+    /// The same tree without a holder. The guard must not treat a leftover
+    /// directory as held, or nothing is ever reclaimed.
     #[test]
     fn an_unheld_lease_leaves_its_entry_evictable() {
         let root = tempfile::tempdir().unwrap();
@@ -2017,9 +1948,9 @@ mod tests {
         }
     }
 
-    /// Only a job's lease dates an entry. A directory no job ever leased is
-    /// left from a layout no lane builds in any more, so it goes before any
-    /// directory a lane has used, however recently something wrote into it.
+    /// Only a job's lease dates an entry. Unleased directories come from old
+    /// layouts, so they evict before any used lane directory despite recent
+    /// writes.
     #[test]
     fn an_entry_no_job_ever_leased_goes_before_any_leased_one() {
         let root = tempfile::tempdir().unwrap();
@@ -2052,9 +1983,8 @@ mod tests {
         );
     }
 
-    /// A job inside a virtual machine leases its build directory where the
-    /// host cannot see the lock, so the heartbeat it beats into the directory
-    /// is what tells the host evictor the job lives.
+    /// A job inside a VM leases its build directory where the host cannot see
+    /// the lock. Its heartbeat tells the host evictor that the job is alive.
     #[test]
     fn a_fresh_heartbeat_inside_an_entry_keeps_it() {
         let root = tempfile::tempdir().unwrap();
@@ -2168,11 +2098,10 @@ mod tests {
         assert!(occupied(&first) + occupied(&second) <= budget);
     }
 
-    /// The refused job's state, which the ceiling cannot see: caches sit under
-    /// it, so an `enforce_budget` pass frees nothing, while the volume is short
-    /// of what one job needs because the rest of it is spent on checkouts,
-    /// toolchains and guests. That is how a job was refused over one missing
-    /// gigabyte with 15.7 GB of evictable cache beside it.
+    /// The refused job's state, invisible to the ceiling. Caches sit under the
+    /// ceiling, so `enforce_budget` frees nothing while checkouts, toolchains,
+    /// and guests fill the volume. That refused a job for 1 GB beside 15.7 GB
+    /// of cache.
     #[test]
     fn a_shortfall_is_reclaimed_even_though_the_caches_are_under_the_ceiling() {
         let root = tempfile::tempdir().unwrap();
@@ -2203,8 +2132,8 @@ mod tests {
         );
     }
 
-    /// What the ceiling does with a live entry and an idle one: the live one
-    /// survives, and its bytes are still spent, so the idle one is what pays.
+    /// Ceiling behavior with one live and one idle entry: the live entry stays
+    /// and counts against the budget, so the idle entry is evicted.
     #[test]
     fn the_directory_a_lane_runs_from_survives_and_the_idle_one_pays() {
         let root = tempfile::tempdir().unwrap();
@@ -2300,11 +2229,9 @@ mod tests {
         assert!(!left.exists());
     }
 
-    /// A directory a pass cannot remove - a build left part of it read-only,
-    /// say - is that directory's problem. The pass still evicts the others,
-    /// and so does every later pass that meets it again as a leftover: one
-    /// stuck directory must not leave the host's budget unenforced or refuse
-    /// every job its room.
+    /// A directory a pass cannot remove - for example, read-only files - is
+    /// isolated. Later passes still evict other entries, so one stuck directory
+    /// cannot block the budget or starve jobs.
     #[cfg(unix)]
     #[test]
     fn a_directory_that_cannot_be_removed_holds_back_no_other() {
@@ -2371,12 +2298,9 @@ mod tests {
         assert_eq!(build_roots(root.path()).unwrap(), expected);
     }
 
-    /// The build root a GitLab job is told sits beside its checkout under a
-    /// hidden name. A host serves `production/main` until this layout merges,
-    /// and main's room gate walks every directory a builds tree holds that is
-    /// not hidden: in a root a job is building in, that walk meets names gone
-    /// before it reads them and refuses main's job. The budget still finds the
-    /// root.
+    /// The hidden build root beside a GitLab checkout. Until this layout
+    /// merges, `production/main` walks non-hidden build dirs and can fail on
+    /// vanished names mid-build. The budget still finds the hidden root.
     #[cfg(unix)]
     #[test]
     fn a_gitlab_jobs_build_root_is_hidden_beside_its_checkout_and_budgeted() {
@@ -2433,10 +2357,9 @@ mod tests {
         );
     }
 
-    /// A job that names its own build directory in the build root, beside
-    /// the alias the lanes build through, claims it as a lane claims its own:
-    /// left unclaimed, it would build against the stamps the last lane's claim
-    /// gave the checkout, which say nothing about what it built.
+    /// A job with its own build directory beside the lane alias claims it like
+    /// a lane. Otherwise it builds against stale checkout stamps from the last
+    /// lane.
     #[cfg(unix)]
     #[test]
     fn a_ci_job_claims_the_directory_it_names_beside_the_alias() {
@@ -2460,10 +2383,9 @@ mod tests {
         );
     }
 
-    /// A sweep runs over a cache a job is building in, so a name the listing
-    /// returned can be gone before it is read. Treating that as a failure
-    /// aborted the whole sweep, and the budget it exists to enforce was never
-    /// applied: the disk kept growing while the timer reported a failed unit.
+    /// A sweep runs over a live cache, so listed names can vanish mid-read.
+    /// Treating that as fatal aborted sweeps, skipped budget enforcement, and
+    /// let the disk grow.
     #[test]
     fn an_entry_a_live_build_removed_mid_sweep_is_skipped() {
         let gone = still_there::<()>(Err(io::Error::from(io::ErrorKind::NotFound)))

@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, path::Path, process::Command};
 
 use anyhow::{Context, Result, bail};
 
-/// The tree of a clean three-way merge, without checking out or executing the head.
+/// The tree of a clean three-way merge, without checking out or running the head.
 pub(crate) fn merge_tree(root: &Path, base: &str, head: &str) -> Result<Option<String>> {
     let output = Command::new("git")
         .current_dir(root)

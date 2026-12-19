@@ -30,16 +30,14 @@ use crate::{
     consts,
 };
 
-/// One CI job. Lanes are deliberately narrow: a job that does one thing can be
-/// retried, skipped, or read on its own, and the step that failed is the job
-/// name rather than a line buried in an hour of output. Where two lanes need
-/// the same build, they repeat it — the executor keeps a warm target directory,
-/// so repeating is cheaper than threading artifacts between jobs.
+/// One CI job. Lanes are narrow so a job can retry, skip, or be read alone.
+/// The job name identifies the failed step rather than burying it in an hour
+/// of output. Lanes needing the same build repeat it against the warm target
+/// directory. That is cheaper than passing artifacts between jobs.
 ///
-/// The variants left here are the ones that are programs rather than
-/// invocations: they take the workspace context and produce artifacts, or hold
-/// something open for the length of a run. Everything else a pipeline schedules
-/// is `Declared`, and lives in `.config/xtask.toml`.
+/// The remaining variants are programs, not plain invocations. They take
+/// workspace context to produce artifacts or hold resources open for a run.
+/// Everything else is `Declared` and lives in `.config/xtask.toml`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Lane {
     AppleSwiftTest,
@@ -115,7 +113,7 @@ impl Lane {
     }
 
     /// A lane name from the command line, against the lanes this repository
-    /// actually has. An unknown one fails here rather than on the runner, and
+    /// has. An unknown one fails here rather than on the runner, and
     /// says what it could have been.
     pub(crate) fn parse(name: &str, lanes: &BTreeMap<String, CiLaneConfig>) -> Result<Self> {
         if let Some(lane) = Self::RESIDUAL
@@ -188,9 +186,9 @@ impl PipelineKind {
         }
     }
 
-    /// Whether this kind is a full run rather than one narrowed to a change:
-    /// a branch, merge-request or quarantine pipeline is there for what one
-    /// change can affect.
+    /// Whether this kind is a full run, not one narrowed to a change. Branch,
+    /// merge-request, and quarantine pipelines cover what one change can
+    /// affect.
     pub(crate) const fn is_full(self) -> bool {
         matches!(
             self,
@@ -201,7 +199,7 @@ impl PipelineKind {
 
 #[derive(Debug, Args)]
 pub(crate) struct RunArgs {
-    /// CI lane to execute, as `.config/xtask.toml` and the pipeline name it.
+    /// CI lane to run, as `.config/xtask.toml` and the pipeline name it.
     lane: String,
     /// Pipeline policy used by lanes with fast and full variants.
     #[arg(
@@ -248,8 +246,8 @@ fn retire_sccache_server(process: &Process, tools: &ToolsConfig) -> Result<()> {
 
 /// Run the lane's work, then say where its time went.
 ///
-/// The summary is printed whether the lane passed or failed: a lane that ran
-/// out of its hour is exactly the one whose breakdown is worth reading.
+/// The summary prints whether the lane passed or failed. A lane that ran out
+/// of its hour needs that breakdown most.
 fn execute_lane(
     process: &Process,
     tools: &ToolsConfig,
@@ -286,14 +284,12 @@ fn execute_lane(
     })
 }
 
-/// Run a lane's work with the evidence of its caches around it: where this
-/// xtask itself came from, before anything else is asked, and what every step
-/// and every cache layer cost, after the last one has answered.
+/// Run a lane with cache evidence around it. Report where `xtask` came from
+/// first, and step plus cache costs after the last step.
 ///
-/// Both entry points a job can take need this. `ci run` prepares the
-/// environment itself; `ci lane` is handed one by the executor and dispatches
-/// the lane directly, and a journal reported from only one of them describes
-/// whichever half of the fleet happens to use it.
+/// Both job entry points need this. `ci run` prepares the environment itself,
+/// while `ci lane` receives one from the executor. Reporting from only one
+/// would describe half the fleet.
 pub(crate) fn journalled(
     process: &Process,
     lane: &str,
@@ -311,12 +307,11 @@ pub(crate) fn journalled(
 
 /// Say what the compiler cache carried for the lane.
 ///
-/// kache answers from the events of this job's own daemon, and sccache from
-/// the counts its server kept for what kache handed on to it. A cache that
-/// stores nothing looks like a working one in every number but one: its
-/// build takes as long as a cold one, and only the write errors say that
-/// nothing it compiled will be there for the next job. That number is raised
-/// to the job's summary rather than left in a table of thirty.
+/// kache reports its daemon events, and sccache reports counts for handed-on
+/// work. A cache that stores nothing resembles a working one except for cold
+/// build times. Only write errors show that compiled outputs will be missing
+/// for the next job. That count is raised to the job summary instead of a
+/// 30-row table.
 pub(crate) fn note_compiler_cache(
     process: &Process,
     tools: &ToolsConfig,
@@ -522,7 +517,7 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
     }
     let process = Process::new(&ctx.root, vars).with_toolchain(&ci_config.pins.stable_toolchain);
     // sccache is a daemon, and a running one keeps the cache directory it was
-    // started with — a client inherits the server's configuration, not its
+    // started with - a client inherits the server's configuration, not its
     // own. An executor that outlives a job therefore carries the previous
     // job's cache location into this one, and a stale location that no longer
     // exists fails every compilation while reporting only that a C compiler
@@ -596,7 +591,7 @@ fn declared_report(
 }
 
 /// What the lane would ask of the executor, without asking. Answers "what does
-/// this job actually run" from a laptop.
+/// this job run" from a laptop.
 fn report_lane(
     lane: &Lane,
     kind: PipelineKind,
@@ -629,9 +624,9 @@ fn report_lane(
     outcome
 }
 
-/// What a recorded lane is told when it asks the executor something: enough to
-/// get past the checks a real executor answers, and a stand-in where the
-/// answer is an identity only a real run produces.
+/// What a recorded lane gets when it asks the executor something. It gets
+/// enough to pass checks, plus stand-ins where only a real run produces an
+/// identity.
 fn executor_replies(tools: &ToolsConfig) -> Recording {
     Recording::default()
         .with_reply(
@@ -652,10 +647,10 @@ fn executor_replies(tools: &ToolsConfig) -> Recording {
 
 /// Every lane that resolves to commands on the executor.
 ///
-/// `release` and `verdict` are absent on purpose: they take the workspace
-/// context and produce artifacts - checksums, a release tag, the verdict
-/// journal - so they are programs rather than invocations, and they stay with
-/// the caller.
+/// `release` and `verdict` are absent on purpose. They take workspace context
+/// and produce artifacts such as checksums, release tags, or the verdict
+/// journal. They are programs rather than invocations, so the caller handles
+/// them.
 fn command_lane(
     lane: &Lane,
     kind: PipelineKind,
@@ -747,8 +742,8 @@ mod tests {
         );
     }
 
-    /// A cache that cannot store what it compiled looks like a working one in
-    /// every other number, and two days of full builds went unnoticed that way.
+    /// A cache that cannot store outputs resembles a working one in every
+    /// other metric. Two days of full builds went unnoticed that way.
     #[test]
     fn a_cache_that_could_not_store_its_misses_is_named_a_failure() {
         assert_eq!(
@@ -812,12 +807,11 @@ mod tests {
         );
     }
 
-    /// The checkout a lane resolves against. Routing asks the filesystem
-    /// questions - `apple-ios-test` converts a result bundle only when a run
-    /// left one behind - so resolving against the repository would make the
-    /// answer depend on what an earlier build wrote into `target/`. An
-    /// executor keeps that directory between jobs on purpose, so there the
-    /// bundle is always present and the recorded answer never matched.
+    /// The checkout a lane resolves against. Routing reads the filesystem:
+    /// `apple-ios-test` converts a result bundle only when one exists.
+    /// Resolving against the repository would depend on old files in
+    /// `target/`. Executors keep that directory between jobs, so the bundle
+    /// stayed present and recordings drifted.
     fn checkout() -> TempDir {
         let checkout = tempfile::tempdir().expect("create a resolution checkout");
         fs::copy(
@@ -1047,9 +1041,9 @@ mod tests {
         }
     }
 
-    /// A branch push and a draft pull request are not judged in full: the one
-    /// Mac host ran the whole Apple suite for every one of them. A draft runs
-    /// the gate's own command over the draft scope.
+    /// Branch pushes and draft pull requests are not judged in full. The Mac
+    /// host ran the whole Apple suite for each one. A draft runs the gate
+    /// command over the draft scope.
     #[test]
     fn a_branch_runs_the_apple_gate_over_the_draft_scope() {
         let (args, _) = gate("apple-test", PipelineKind::Branch);
@@ -1082,9 +1076,9 @@ mod tests {
         );
     }
 
-    /// Saying that a lane does not run on this pipeline is an answer about the
-    /// pipeline, so it costs nothing the machine has to provide: no platform
-    /// check, no tool lookup, no version probe.
+    /// Saying a lane does not run on this pipeline answers a pipeline
+    /// question. It needs no platform check, no tool lookup, and no version
+    /// probe.
     #[test]
     fn a_refused_kind_asks_the_machine_for_nothing() {
         let (_, steps) = resolve("apple-test", PipelineKind::Weekly);
@@ -1581,10 +1575,10 @@ mod tests {
     }
 
     /// The iOS simulator suite runs on one Mac mini and nowhere else, so no
-    /// other lane answers for that surface. A `.judged` lane only reports, and
-    /// a rule set without the quarantine kind skips the pipeline that judges an
-    /// imported pull request — together they let an iOS regression merge. A
-    /// branch push or a draft pull request is not judged in full and skips it.
+    /// other lane answers for that surface. A `.judged` lane only reports.
+    /// Without the quarantine kind, a rule set skips imported pull requests,
+    /// letting an iOS regression merge. A branch push or a draft pull request
+    /// is not judged in full and skips it.
     #[test]
     fn the_ios_suite_blocks_every_pipeline_that_judges_a_change() {
         let root = crate::testing::workspace::root();
@@ -1772,9 +1766,9 @@ mod tests {
         ));
     }
 
-    /// The lane name is no longer a Rust type, so the check that it names
-    /// something moved from clap to `Lane::parse` - and it happens before the
-    /// executor is touched, with the list of names it could have been.
+    /// The lane name is no longer a Rust type, so validation moved from clap
+    /// to `Lane::parse`. It runs before touching the executor and lists the
+    /// valid names.
     #[test]
     fn an_unknown_lane_fails_with_the_names_it_could_have_been() {
         assert!(Cli::try_parse_from(["xtask", "ci", "run", "apple-lint"]).is_ok());
@@ -1864,9 +1858,8 @@ mod tests {
         }
     }
 
-    /// The lanes that are still Rust are GitLab's by construction, so this
-    /// only has to answer for the declared ones: a lane belongs to a fleet, or
-    /// it belongs to the list above.
+    /// The remaining Rust lanes are GitLab's by construction. This test covers
+    /// only declared lanes: each belongs to a fleet or to the list above.
     #[test]
     fn every_declared_lane_is_claimed_by_a_fleet_or_named_as_by_name_only() {
         let scheduled = scheduled_lanes();
@@ -1915,9 +1908,9 @@ args = ['-c', 'echo driver > "$(eval "set -- $CHROMEDRIVER_ARGS"; echo "$2" | cu
         (ctx, ext, lane)
     }
 
-    /// A run that ends without finishing its report, as an unwinding one
-    /// does, removes nothing: whatever its capture's name points at by then
-    /// need not be the capture.
+    /// A run that ends without finishing its report, such as an unwinding run,
+    /// removes nothing. Whatever its capture name points to by then need not
+    /// be the capture.
     #[cfg(unix)]
     #[test]
     fn a_report_left_unfinished_removes_nothing_its_name_points_at() {
@@ -1945,10 +1938,9 @@ args = ['-c', 'echo driver > "$(eval "set -- $CHROMEDRIVER_ARGS"; echo "$2" | cu
         );
     }
 
-    /// A named `ci run` of a lane with a Chromium report tells its steps
-    /// where to write through the same owner as `ci lane`, and a local failed
-    /// lane keeps the report where every other report is written: the
-    /// checkout's `target`, not the directory `CARGO_TARGET_DIR` names.
+    /// A named `ci run` with a Chromium report shares `ci lane`'s path owner.
+    /// A local failed lane writes the report in the checkout's `target`, not
+    /// `CARGO_TARGET_DIR`.
     #[cfg(unix)]
     #[test]
     fn a_named_run_of_a_report_lane_keeps_a_failed_report_in_the_checkout_target() {

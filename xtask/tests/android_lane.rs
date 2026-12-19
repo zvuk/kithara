@@ -15,10 +15,9 @@ const SERIAL: &str = "phone-1";
 const REFUSAL_STDOUT: &str = "Error: no such package";
 const REFUSAL_STDERR: &str = "am: denied";
 
-/// A repository with an Android SDK, a device that refuses to stop the demo,
-/// and Cargo and Gradle, all recording every call into one trace in the order
-/// the lane makes them. The same Cargo is on `PATH` and in `$CARGO`, and
-/// everything except the demo stop succeeds.
+/// A repository with an Android SDK, Cargo, Gradle, and a device refusing demo
+/// stop. All calls record into one trace in lane order. The same Cargo is on
+/// `PATH` and in `$CARGO`, and everything except the demo stop succeeds.
 struct Lane {
     _temp: TempDir,
     root: PathBuf,

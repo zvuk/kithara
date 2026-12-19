@@ -3,7 +3,7 @@ use serde_json::Value;
 /// One measured budget or store, in bytes, as its owner measured it.
 ///
 /// Unknown stays unknown: a field is `None` when no measurement reported it,
-/// and it must not be read as zero. `reclaimable_bytes` is what eviction may
+/// and it must not be read as zero. `reclaimable_bytes` is what eviction can
 /// still free from the physical bytes, so it is unknown whenever either side
 /// of that subtraction is.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -16,7 +16,7 @@ pub(crate) struct Accounting {
     pub(crate) logical_bytes: Option<u64>,
     /// What active work holds and eviction keeps.
     pub(crate) protected_bytes: Option<u64>,
-    /// What eviction may still free from it.
+    /// What eviction can still free from it.
     pub(crate) reclaimable_bytes: Option<u64>,
 }
 
@@ -82,10 +82,9 @@ mod tests {
         assert_eq!(accounting.logical_bytes, None);
     }
 
-    /// The store states its target, the physical bytes it pays, and the
-    /// bytes active work holds; what eviction may free is the rest of the
-    /// physical bytes, and the logical sum stays its own number so no reader
-    /// mistakes one for capacity.
+    /// The store states its target, physical bytes paid, and bytes held by
+    /// active work. Eviction can free the rest of the physical bytes. The
+    /// logical sum stays separate so readers do not confuse it with capacity.
     #[test]
     fn reclaimable_bytes_keep_the_bytes_active_work_holds() {
         let accounting = store_accounting(&json!({
@@ -101,7 +100,7 @@ mod tests {
         assert_eq!(accounting.reclaimable_bytes, Some(70));
     }
 
-    /// What eviction may free cannot be known from physical bytes alone: the
+    /// What eviction can free cannot be known from physical bytes alone: the
     /// protected share it subtracts has to be measured too.
     #[test]
     fn reclaimable_bytes_stay_unknown_alongside_unknown_protected_bytes() {

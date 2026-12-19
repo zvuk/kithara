@@ -49,11 +49,10 @@ enum MutantsCommand {
         jobs: usize,
         /// Run only the suites in this group; omit to run every suite.
         ///
-        /// A group is one CI lane. Ten suites in one lane are more than its
-        /// window: the run reached the ninth at 100 minutes and was cut with
-        /// the last two unread. Groups also keep a lane's builds down to the
-        /// packages its own suites name, and leave a green group alone while
-        /// another is still red.
+        /// A group is one CI lane. Ten suites in one lane exceed its window.
+        /// The run hit the ninth at 100 minutes and cut the last two unread.
+        /// Groups also scope builds to their own packages and leave green
+        /// groups alone.
         #[arg(long)]
         group: Option<String>,
         /// Run only this slice of each suite's mutants, written `k/n`,
@@ -68,17 +67,13 @@ enum MutantsCommand {
 
 /// One slice of a suite's mutants, written `k/n` on the command line.
 ///
-/// `cargo-mutants` numbers shards from zero, so `k` runs from `0` to `n - 1`
-/// and `n/n` names nothing. A lane that asked for `4/4` was refused outright,
-/// which also means the `0/4` nobody asked for would have gone untested while
-/// every lane reported success.
+/// `cargo-mutants` numbers shards from zero, so `k` runs `0..n` and `n/n` is
+/// invalid. A lane asking for `4/4` was refused; otherwise `0/4` could go
+/// untested while lanes passed.
 ///
-/// A group divides suites between lanes, but a suite over a single file cannot
-/// be divided that way: the UI size rules are 128 mutants in one file, and each
-/// rebuilds a heavy crate. Two runs in a row spent the lane's whole window and
-/// were cut without reporting a verdict. A shard divides the mutants of the
-/// suites a lane already holds, so the lane finishes inside its window without
-/// the window being widened.
+/// Groups split suites across lanes, but cannot split a single-file suite. The
+/// UI size rules are 128 heavy mutants in one file, which timed out twice. A
+/// shard splits those mutants so the lane finishes within its window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, derive_more::Display)]
 #[display("{index}/{total}")]
 struct Shard {
@@ -406,13 +401,10 @@ mod tests {
         fs::write(root.join(consts::CONFIG_PATH), content).unwrap();
     }
 
-    /// The suites the repository ships, not a fixture. Every other test here
-    /// proves the machinery against a synthetic config and never opens the file
-    /// the `deep-mutants` lanes run, which is how `crossfader` came to name a
-    /// production file that had moved. Validation covers the whole config
-    /// before any suite runs, so one stale path failed `list`, `run` and
-    /// `run-all` alike: the lane spent its week reporting an error instead of
-    /// a surviving mutant, and nothing on the push gate could say so.
+    /// The suites the repository ships, not a fixture. Other tests use
+    /// synthetic configs, so `crossfader` once named a moved file. Validation
+    /// covers the whole config before any suite runs. One stale path failed
+    /// `list`, `run`, and `run-all`, blinding the lane for a week.
     #[test]
     fn the_shipped_suites_still_name_the_files_they_mutate() {
         let root = crate::testing::workspace::root();
@@ -625,9 +617,9 @@ timeout_seconds = 30
         assert!(config.in_group(Some("no-such-group")).is_err());
     }
 
-    /// A lane addresses its slice on the command line, so the flag has to reach
-    /// cargo-mutants verbatim; a shard the tool never sees would run the whole
-    /// suite twice and report it as two verdicts.
+    /// A lane addresses its slice on the command line, so the flag must reach
+    /// cargo-mutants verbatim. A dropped shard would run the whole suite twice
+    /// as two verdicts.
     #[test]
     fn a_shard_reaches_the_mutation_tool() {
         let root = tempdir().unwrap();
@@ -655,10 +647,9 @@ timeout_seconds = 30
         assert!(args.windows(2).any(|args| args == ["--shard", "2/4"]));
     }
 
-    /// Shards are numbered from zero, the way the tool numbers them, so `4/4`
-    /// names nothing. A lane that asked for it was refused by cargo-mutants
-    /// itself -- and had the count been read the other way, the `0/4` nobody
-    /// asked for would have gone untested while every lane reported success.
+    /// Shards are numbered from zero, so `4/4` names nothing. `cargo-mutants`
+    /// refused a lane asking for it. Had the count been read otherwise, `0/4`
+    /// would go untested while lanes passed.
     #[test]
     fn a_shard_outside_its_own_count_is_refused() {
         assert!(Shard::from_str("4/4").is_err());

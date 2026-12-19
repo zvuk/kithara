@@ -8,7 +8,7 @@ use super::{EffectiveRuleDecision, GitlabConfig, effective_rule_decision, worksp
 
 /// GitLab matches `changes:paths` with Ruby's `File.fnmatch?` under
 /// `FNM_PATHNAME | FNM_DOTMATCH`: `*` and `?` stop at `/`, and only `**/`
-/// spans directories. A trailing `/**` therefore reaches one level only.
+/// spans directories. A trailing `/**` so reaches one level only.
 pub(super) fn gitlab_glob(pattern: &[u8], path: &[u8]) -> bool {
     if let Some(rest) = pattern.strip_prefix(b"**/") {
         return gitlab_glob(rest, path)
@@ -49,8 +49,8 @@ fn the_glob_reaches_nested_files_only_through_a_double_star_directory() {
     assert!(gitlab_glob(b".cargo/config.toml", b".cargo/config.toml"));
 }
 
-/// A trailing `/**` is a gate GitLab never opens for a nested file, which is
-/// how Safari stayed out of every review that changed its driver.
+/// A trailing `/**` never opens for a nested file in GitLab. That kept Safari
+/// out of every review touching its driver.
 #[test]
 fn no_path_gate_ends_in_a_double_star_that_stops_one_level_down() {
     let config = GitlabConfig::load(&workspace_root());

@@ -478,7 +478,7 @@ fn github_ci_is_fail_closed_and_aggregates_every_job() {
     let authorize = workflow_job(jobs, "authorize");
     assert_hosted_authorization(authorize);
     // The one condition this job may carry. Anything else here, and a push that
-    // should have been judged is skipped instead — reported as a green run. Both
+    // should have been judged is skipped instead - reported as a green run. Both
     // halves are load-bearing: the variable admits a repository that declares
     // runners, the fork flag admits one whose settings this repository cannot
     // read.
@@ -1608,10 +1608,10 @@ fn dispatch_kinds(workflow: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// Eleven crons fired the same workflow so that one job ran and ten skipped,
-/// and the collector then reported on each nearly-empty run. What a night runs
-/// is a property of the lanes, not of which cron fired, so there is one cron
-/// per cadence and the cadence is an input every job reads the same way.
+/// Eleven crons fired the same workflow so one job ran and ten skipped. The
+/// collector then reported on each nearly-empty run. What a night runs depends
+/// on the lanes, not which cron fired. One cron per cadence now passes the
+/// cadence as an input.
 #[test]
 fn the_dispatcher_has_one_cron_per_cadence() {
     let workflow = github_workflow("dispatch.yml");
@@ -1738,12 +1738,10 @@ fn the_dispatcher_has_one_cron_per_cadence() {
     }
 }
 
-/// The dispatcher had no group of its own, so nothing superseded a run: a
-/// branch that dispatched its night on every push queued a whole night per
-/// push, each waiting its turn on the fleet behind the last. A run started
-/// again for the same branch, cadence and selection makes the one before it
-/// obsolete; a different selection, or the other cadence, is another question
-/// and keeps its run.
+/// The dispatcher had no concurrency group, so nothing superseded older runs.
+/// Pushing to a branch queued one full night per push behind the last.
+/// Restarting the same branch, cadence, and selection supersedes the prior
+/// run. A different selection or cadence keeps its own run.
 #[test]
 fn a_newer_dispatch_of_one_selection_supersedes_the_older() {
     let workflow = github_workflow("dispatch.yml");
@@ -3218,10 +3216,9 @@ fn mutation_suites_run_only_when_asked_for() {
 // have no selection to render, so they answer it in their own condition. A
 // request for one lane that also started the Windows guest, the emulator and
 // the stress campaign would be a request for one lane in name only.
-/// A dispatch narrowed to a filterset narrows every lane it runs: each call
-/// passes the filterset on, and the executor hands it to the lane through the
-/// environment, never spliced into the script, since a filterset is shell
-/// syntax.
+/// A dispatch narrowed to a filterset narrows every lane it runs. Each call
+/// passes the filterset through the environment, never spliced into shell
+/// scripts.
 #[test]
 fn a_dispatched_narrowing_reaches_every_lane_it_runs() {
     let calls = local_workflow_calls();
@@ -3525,12 +3522,10 @@ fn the_ui_workflow_names_its_lane_instead_of_repeating_it() {
 
 /// A job checks out the commit it runs, never every branch.
 ///
-/// `actions/checkout` at depth zero fetches every branch and tag, and a fleet
-/// runner keeps its checkout between jobs with garbage collection off. Every
-/// lane defaulted to depth zero, so each runner's Git directory carried the
-/// history of every branch the fork ever had, 12 to 20 GB a runner. A lane
-/// that compares against an earlier revision reads the history of the commit
-/// it checked out, which is the only history it compares against.
+/// `actions/checkout` at depth zero fetches every branch and tag, and fleet
+/// runners keep checkouts with GC off. Default depth zero filled each runner's
+/// Git directory with 12 to 20 GB of fork history. A lane comparing revisions
+/// reads only the history of the checked-out commit.
 #[test]
 fn a_checkout_never_fetches_every_branch() {
     for name in workflow_file_names() {
@@ -3629,10 +3624,9 @@ fn lane_uploads_bootstrap_evidence_when_the_lane_has_not_started() {
     );
 }
 
-/// A runner keeps its checkout for every later job, and checkout turns garbage
-/// collection off in it, so each job's fetch left one more pack behind: up to
-/// 670 of them on one runner. The lane collects that checkout's garbage on
-/// Git's own thresholds once it has fetched everything it reads.
+/// A runner keeps its checkout across jobs with GC off. Each fetch left
+/// another pack behind, reaching 670 packs on one runner. The lane runs Git
+/// garbage collection on default thresholds after fetching.
 #[test]
 fn a_kept_checkout_is_collected_on_gits_own_thresholds() {
     let workflow = github_workflow("lane.yml");
@@ -3754,11 +3748,10 @@ fn the_lane_executor_runs_a_named_lane_and_nothing_else() {
     );
 }
 
-/// A report lane's executor names its job's copy only once it is copied, so
-/// the upload reads that copy alone, and a wanted report it did not name fails
-/// its own step instead of being skipped or read from the shared build.
-/// Whether the report is wanted is the lane step's own outcome, and the upload
-/// takes only the path the check step passed.
+/// A report lane's executor names its job copy only after copying. The upload
+/// reads that copy alone. A missing wanted report fails its step instead of
+/// falling back. The lane step decides whether a report is wanted, and upload
+/// uses the checked path.
 #[cfg(unix)]
 #[test]
 fn a_report_lane_uploads_its_job_copy_and_fails_a_missing_one() -> anyhow::Result<()> {
@@ -3890,12 +3883,10 @@ for case in json.loads(os.environ["CASES"]):
     Ok(())
 }
 
-/// The report check passes only the whole copy the lane made in this job's
-/// `RUNNER_TEMP`, and tells the upload that path alone. The job's storage sits
-/// under directories whose names end as a report's does, so a value cut short
-/// at an ancestor ends that way too. A copy the check cannot read through is
-/// not whole, and a `RUNNER_TEMP` whose name reads as a pattern still holds
-/// a whole copy, told to the upload escaped for its glob.
+/// The report check passes only the whole copy made in `RUNNER_TEMP`. Ancestor
+/// directories can share a report's suffix, matching truncated values. An
+/// unreadable copy is not whole. A `RUNNER_TEMP` matching a glob pattern is
+/// escaped before passing to upload.
 #[cfg(unix)]
 #[test]
 fn a_report_check_passes_only_the_whole_copy_in_the_jobs_storage() -> anyhow::Result<()> {
@@ -4112,11 +4103,10 @@ fn the_fan_out_names_each_branch_without_reading_the_matrix() {
     }
 }
 
-/// A caller and a called workflow agree on inputs across two files, and
-/// nothing in the repository checked that they still do. A renamed input is
-/// not a compile error and not a failing test: GitHub rejects the run at
-/// validation time, the calling job never starts, and the aggregate reads a
-/// job that never ran as a failure with no cause named in it.
+/// Caller and called workflows agree on inputs across two files. Nothing in
+/// the repository checked that they still match. A renamed input fails at
+/// GitHub validation, not compile or test time. The calling job never starts,
+/// and the aggregate reports an unexplained failure.
 fn called_workflow_inputs(name: &str) -> Option<Mapping> {
     let workflow = github_workflow(name);
     let on = workflow.as_mapping()?.get("on")?.as_mapping()?;
@@ -4462,11 +4452,9 @@ fn mandatory_audio_captures_are_uploaded_even_when_tests_fail() {
     }
 }
 
-/// `wreq` is the backend the Apple desktop app ships, and asking for it
-/// builds `BoringSSL` through cmake. The Windows guest carries neither that
-/// toolchain nor the product that would use the backend, so the lane names the
-/// one the platform actually carries; without that the suite stops in a build
-/// script, which is where it stopped the first time it ever got that far.
+/// `wreq` is the Apple desktop backend and builds `BoringSSL` through cmake.
+/// The Windows guest lacks that toolchain and product, so the lane selects the
+/// platform backend. Without that, the suite fails in a build script.
 #[test]
 fn the_windows_lane_runs_the_backend_the_platform_ships() {
     let workflow = github_workflow("windows.yml");
@@ -4487,8 +4475,8 @@ fn the_windows_lane_runs_the_backend_the_platform_ships() {
 }
 
 /// xtask builds itself before the lane's first phase. The guest wipes the
-/// checkout on every run, so a build left there compiled xtask from source each
-/// time; inside the build directory the guest keeps, it is reused.
+/// checkout every run, forcing full rebuilds there. Inside the kept build
+/// directory, xtask is reused.
 #[test]
 fn the_windows_lane_keeps_the_xtask_build_the_guest_keeps() {
     let workflow = github_workflow("windows.yml");
@@ -4632,10 +4620,9 @@ const HANG_PREKILL: &str = "KITHARA_HANG_PREKILL_SECS";
 
 /// Why a Linux lane would lose its hang dumps or mix in another job's.
 ///
-/// A step that names a dump directory, or arms the pre-kill dump, writes
-/// dumps. They belong in the job's own checkout and in the lane's artifact.
-/// The checkout's `target` is a link into a lane slot that the job releases
-/// before its artifacts upload and that later jobs of the lane reuse.
+/// A step naming a dump directory or pre-kill dump writes dumps. They belong
+/// in the job checkout and lane artifact. The checkout's `target` links into a
+/// lane slot released before upload and reused later.
 fn hang_dump_violations(name: &str, lane: &toml::Value) -> Vec<String> {
     let uploaded: Vec<&Path> = lane
         .get("artifact")
@@ -4974,9 +4961,8 @@ fn the_guest_alone_says_where_its_libraries_are() {
     }
 }
 
-/// Provisioning writes to the machine that serves the fleet, so it is never
-/// something a push starts: it is started by hand, on the machine itself, and
-/// one pass at a time.
+/// Provisioning writes to the machine serving the fleet, so pushes never start
+/// it. Operators start it by hand on that machine, one pass at a time.
 #[test]
 fn the_host_provisions_itself_only_when_someone_asks_it_to() {
     let workflow = github_workflow("host.yml");

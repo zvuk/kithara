@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 
 /// The sha256 of a file, hex-encoded. For the framework zip this is also the
-/// checksum Swift Package Manager verifies a binary target against.
+/// checksum Swift Package Manager checks a binary target against.
 pub(crate) fn sha256(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut digest = Sha256::new();

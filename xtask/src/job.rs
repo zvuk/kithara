@@ -53,8 +53,8 @@ pub(crate) fn github_in(var: &dyn Fn(&str) -> Option<String>) -> bool {
     var("GITHUB_ACTIONS").is_some_and(|value| value == "true")
 }
 
-/// Names this process to a job that waits on a lock it holds: the link to
-/// the CI job it runs in, or the local command that took the lock.
+/// Names this process to a job waiting on a lock it holds. Uses the CI job
+/// link or the local command that took the lock.
 ///
 /// A variable the CI job left unset is named in its place as
 /// `<NAME unset>`. The name only serves a waiter's log, and a job never
@@ -174,8 +174,8 @@ mod tests {
         assert_eq!(holder_in(&var), "https://gitlab.example/-/jobs/29");
     }
 
-    /// Naming the holder serves a waiter's log: a variable the CI job left
-    /// unset is named in its place, and the job that takes the lock works on.
+    /// Naming the holder serves a waiter's log. An unset CI variable is named
+    /// in its place, and the job keeps working.
     #[test]
     fn a_holder_names_in_place_what_its_ci_job_left_unset() {
         let github = environment(&[

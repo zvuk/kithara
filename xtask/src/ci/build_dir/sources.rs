@@ -84,9 +84,9 @@ pub(crate) fn claim(checkout: &Path, dir: &Path) -> Result<Claim> {
     })
 }
 
-/// Claims `dir` when it is a CI build directory in a build root, beside the
-/// alias the root's lanes build through: only there does every build
-/// directory of the checkout claim. `var` reads the job's environment.
+/// Claims `dir` when it is a CI build directory beside its root's alias. Only
+/// there does every build directory claim the checkout. `var` reads the job's
+/// environment.
 ///
 /// # Errors
 ///
@@ -106,15 +106,12 @@ pub(crate) fn claim_beside_alias(
 }
 
 impl Drop for Claim {
-    /// Settles the claim. A file whose mtime moved was written during the
-    /// job, so what was built from it read content no claim stamped, and the
-    /// record lets it go.
+    /// Settles the claim. Files whose mtime changed were written during the
+    /// job, so the record drops them.
     ///
-    /// Every other file, and every directory the job left as stamped, gets
-    /// back the mtime it had before the claim. A build
-    /// that claims nothing judges the checkout by when git wrote each file,
-    /// and a stamp older than that write would call a build of other content
-    /// fresh.
+    /// Unchanged files and directories regain their pre-claim mtimes. Builds
+    /// without claims judge files by git write time. Older stamps would treat
+    /// stale outputs as fresh.
     fn drop(&mut self) {
         let checkout = &self.checkout;
         let untouched = |path: &str, given: SystemTime| {
@@ -169,8 +166,8 @@ fn trusted(dir: &Path, record: &Path) -> Result<BTreeMap<String, Stamped>> {
     Ok(recorded)
 }
 
-/// Each directory holding a listed file, with the stamp it reads as: the
-/// newest of the files below it, or `now` once a file in `gone` left it.
+/// Each directory holding a listed file and its stamp. The stamp is the newest
+/// child file, or `now` after removing a file in `gone`.
 fn directory_stamps(
     stamped: &BTreeMap<String, Stamped>,
     gone: &[&String],
@@ -201,8 +198,8 @@ fn directories_of(path: &str) -> impl Iterator<Item = String> + '_ {
         .map(|directory| directory.to_string_lossy().into_owned())
 }
 
-/// Gives `path` the mtime `at` unless it reads so already, and returns the
-/// mtime it had and the one the file system kept, which may be coarser.
+/// Sets `path`'s mtime to `at` if different. Returns the previous mtime and the
+/// stored mtime, which can be coarser.
 fn stamp(path: &Path, at: SystemTime) -> Result<(SystemTime, SystemTime)> {
     let modified = || {
         fs::metadata(path)
@@ -284,9 +281,8 @@ fn write(record: &Path, stamped: &BTreeMap<String, Stamped>, held: bool) -> Resu
     fs::rename(&partial, record).with_context(|| format!("replacing {}", record.display()))
 }
 
-/// The checkout's files as the worktree holds them, which is what Cargo
-/// reads: the index, with every unstaged edit, deletion and untracked file
-/// git does not ignore applied.
+/// Checkout files as seen in the worktree (and by Cargo). Includes the index
+/// with unstaged edits, deletions, and non-ignored untracked files.
 fn list(checkout: &Path) -> Result<Contents> {
     let mut contents = parse_stage(&git(checkout, &["ls-files", "--stage", "-z"])?);
     let changed = git(
@@ -321,7 +317,7 @@ fn list(checkout: &Path) -> Result<Contents> {
 }
 
 /// Runs git in the checkout and returns what it printed. A hook or a caller
-/// may point git at another repository through its environment, so those
+/// can point git at another repository through its environment, so those
 /// variables are dropped and git names this checkout alone.
 fn git(checkout: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
@@ -419,9 +415,8 @@ mod tests {
         })
     }
 
-    /// What claims are for: Cargo builds a package again only when its
-    /// content changed since this directory built it, though git wrote the
-    /// file again in between.
+    /// What claims are for: Cargo rebuilds a package only when content changed
+    /// since the last build, even if git rewrote the file in between.
     #[test]
     fn cargo_reuses_what_the_directory_built_from_the_same_content() {
         let checkout = git_checkout(&[
@@ -448,9 +443,9 @@ mod tests {
         );
     }
 
-    /// A build script that watches a directory reruns when anything below it
-    /// is newer than its last run, the directories included, and git moves a
-    /// directory whenever it writes a file into it.
+    /// A build script watching a directory reruns if anything below it is
+    /// newer, including subdirectories. Git updates a directory mtime whenever
+    /// it writes a file inside.
     #[test]
     fn cargo_reuses_a_build_script_whose_directory_holds_what_it_built_from() {
         let checkout = git_checkout(&[
@@ -507,10 +502,9 @@ mod tests {
         assert!(mtime(&assets.join("kept.ron")) < claimed);
     }
 
-    /// A branch checked out in between writes a file again with the content
-    /// the directory built from: the claim gives it back the mtime that
-    /// content was stamped with, and stamps what the directory never built
-    /// from with the time of the claim.
+    /// A checkout between runs rewrites files with the built content. The claim
+    /// restores each stamped mtime for matching content. Unbuilt files get the
+    /// claim time.
     #[test]
     fn a_claim_gives_content_the_directory_built_from_its_stamp_back() {
         let checkout = git_checkout(&[("kept.rs", "same"), ("changed.rs", "before")]);
@@ -535,11 +529,10 @@ mod tests {
         );
     }
 
-    /// A settled claim gives each file the job left as it stamped it the
-    /// mtime it had before. A build that claims nothing, `production/main`'s
-    /// among them on a host that serves both, judges the checkout by when git
-    /// wrote each file, and a stamp older than that write calls a build of
-    /// other content fresh. A file the job wrote keeps the mtime it wrote.
+    /// A settled claim restores pre-claim mtimes for unchanged files. Unclaimed
+    /// builds, like `production/main`, judge files by git write time. Older
+    /// stamps would treat stale outputs as fresh. Written files keep their new
+    /// mtimes.
     #[test]
     fn a_settled_claim_gives_the_checkout_its_mtimes_back() {
         let checkout = git_checkout(&[("src/kept.rs", "same"), ("written.rs", "before")]);
@@ -568,8 +561,8 @@ mod tests {
         assert_eq!(mtime(&written), job_wrote);
     }
 
-    /// The job wrote a file and put its content back: what it built in
-    /// between read other content, so the file is no longer the record's.
+    /// The job wrote a file and restored its content. Builds in between saw
+    /// other content, so the file drops from the record.
     #[test]
     fn a_file_written_during_the_job_is_stamped_at_the_next_claim() {
         let checkout = git_checkout(&[("lib.rs", "one")]);
@@ -588,7 +581,7 @@ mod tests {
         assert!(mtime(&file) >= claimed);
     }
 
-    /// A job that died never settled its claim, and may have written what it
+    /// A job that died never settled its claim, and can have written what it
     /// built from: nothing in the record is trusted.
     #[test]
     fn after_a_claim_no_job_settled_every_file_is_stamped() {
@@ -625,7 +618,7 @@ mod tests {
     }
 
     /// Only a CI build directory beside its root's alias claims: everywhere
-    /// else a build that never claims may share the checkout.
+    /// else a build that never claims can share the checkout.
     #[cfg(unix)]
     #[test]
     fn only_a_ci_build_directory_beside_the_alias_claims() {
@@ -661,9 +654,8 @@ mod tests {
         );
     }
 
-    /// Cargo reads the worktree, not the index: an unstaged edit, a deleted
-    /// file and an untracked one are named as the worktree holds them, as if
-    /// every change were staged, and an ignored file is not named at all.
+    /// Cargo reads the worktree, not the index. Unstaged edits, deletions, and
+    /// untracked files appear as if staged, while ignored files are omitted.
     #[test]
     fn the_listing_names_what_the_worktree_holds() {
         let checkout = git_checkout(&[

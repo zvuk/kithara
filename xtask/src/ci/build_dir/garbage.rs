@@ -394,8 +394,8 @@ fn profiles(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// `dir` and each directory in it: Cargo writes `tmp` and `cargo-timings` at
-/// the top of a target directory, and a lane may nest one target in another.
+/// `dir` and each subdirectory. Cargo writes `tmp` and `cargo-timings` at
+/// target top level, and lanes can nest targets.
 pub(super) fn targets(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut targets: Vec<PathBuf> = root_subdirectories(dir)?
         .into_iter()
@@ -547,8 +547,8 @@ mod tests {
     use super::{built_after, collect, filter_directories, profiles, read_build};
     use crate::consts;
 
-    /// One build unit the way Cargo lays it out in `profile`: its fingerprint
-    /// directory with the hash file it wrote last at `built`, and its library.
+    /// One Cargo build unit in `profile`. Holds its fingerprint directory, the
+    /// last hash file written at `built`, and its library.
     struct Unit<'a> {
         package: &'a str,
         hash: &'a str,
@@ -733,8 +733,8 @@ mod tests {
         assert!(exist(&earlier) && exist(&newest));
     }
 
-    /// A unit is never rewritten while it stays fresh, so its date says
-    /// nothing about its use: one a kept unit depends on stays at any age.
+    /// Fresh units are never rewritten, so mtime does not reflect use. A
+    /// dependency of a kept unit stays at any age.
     #[test]
     fn a_dependency_a_kept_unit_reaches_stays_however_old() {
         let dir = tempfile::tempdir().unwrap();
@@ -857,7 +857,7 @@ mod tests {
         }
     }
 
-    /// The format is Cargo's own and may change under a toolchain update; a
+    /// The format is Cargo's own and can change under a toolchain update; a
     /// pass that cannot read it removes nothing.
     #[test]
     fn an_unknown_layout_removes_nothing() {

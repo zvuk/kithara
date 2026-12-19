@@ -76,13 +76,13 @@ enum Command {
     },
     /// Dedicated `GitLab` CI automation.
     Ci(CiArgs),
-    /// Verify test utilities outside workspace feature unification.
+    /// Check test utilities outside workspace feature unification.
     TestUtils,
     /// Explain which test builds and targets a change can affect.
     Affected(affected::AffectedArgs),
     /// Run libFuzzer targets under the policy their manifest declares.
     Fuzz(fuzz::FuzzArgs),
-    /// Verify or replay the fuzz custody envelope a CI artifact carried.
+    /// Check or replay the fuzz custody envelope a CI artifact carried.
     FuzzCustody(fuzz::CustodyArgs),
     /// Run or validate the declared Miri selection.
     Miri(miri::MiriArgs),
@@ -111,7 +111,7 @@ fn main() -> std::process::ExitCode {
     match work() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         // A check that ran and found something is not a crash. Printing it as
-        // one — `Error:` and a backtrace through the Rust runtime — reads as a
+        // one -`Error:` and a backtrace through the Rust runtime - reads as a
         // broken tool, which sends the reader looking for a defect that is not
         // there. See `kithara_devtools::verdict`.
         Err(error) => std::process::ExitCode::from(

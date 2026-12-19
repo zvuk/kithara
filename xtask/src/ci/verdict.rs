@@ -319,9 +319,9 @@ fn stage_report(root: &Path, lane: &str, raw: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The journal lives below the shared cache root resolved for this executor,
-/// outside the trust- and platform-specific compiler caches, unless the
-/// executor names an explicit journal path through `KITHARA_VERDICT_JOURNAL`.
+/// The journal lives below this executor's shared cache root, outside trust-
+/// and platform-specific compiler caches. `KITHARA_VERDICT_JOURNAL` can
+/// override the path.
 fn journal_path(shared_root: &Path) -> PathBuf {
     shared_root.join("verdict/journal.json")
 }
@@ -622,15 +622,13 @@ fn check(
     )
 }
 
-/// The window is what a failure has to be new against: it unions the last runs
-/// of the default branch, so a test that fails a quarter of the time does not
-/// read as a regression whenever the run it is compared with happened to be
-/// green.
+/// The window defines what counts as a new failure. It unions the last runs
+/// of the default branch, so a 25% flaky test does not look like a regression
+/// against one green run.
 ///
-/// The base commit does not widen it — that run is already one of the five —
-/// but it is what makes a known failure arguable: "this was failing at the
-/// commit you branched from" is evidence, "this failed sometime last week" is
-/// not. Returned separately for exactly that.
+/// The base commit is already among those five, so it does not widen the
+/// window. It still shows whether a failure existed when you branched, unlike a
+/// week-old failure. It is returned separately for that reason.
 fn attested_at_base(
     journal: &Journal,
     base: Option<&str>,
@@ -700,10 +698,9 @@ struct Observed {
     cases: usize,
 }
 
-/// Every lane that can name its tests contributes them; a lane that cannot —
-/// the browser suites, the sanitiser runs, mutation — contributes its own name
-/// instead, so a failure there is still something a merge request can be held
-/// on rather than a silence.
+/// Every lane that can name its tests contributes them. Browser, sanitiser,
+/// and mutation lanes contribute their lane name instead. A failure there can
+/// still hold a merge request instead of going silent.
 fn observe(
     common: &Common,
     aliases: &BTreeMap<String, String>,
@@ -741,9 +738,9 @@ struct ExpectedProducer<'a> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Share {
     Whole,
-    /// A draft's share, which may be nothing.
+    /// A draft's share, which can be nothing.
     Draft,
-    /// What a passed draft of the same merge left, which may be nothing and
+    /// What a passed draft of the same merge left, which can be nothing and
     /// need not hold the required cases the draft already ran.
     Rest,
 }
@@ -859,7 +856,7 @@ fn no_applicable_suites(
     Ok(empty)
 }
 
-/// A lane that failed leaves its name behind, whether or not it could name a
+/// A lane that failed leaves its name behind, whether it could name a
 /// test. `GitLab` hands a job no status for the jobs it needed, so the marker is
 /// what carries that across.
 fn failed_markers(root: &Path) -> Result<BTreeSet<String>> {
@@ -1066,9 +1063,9 @@ mod tests {
         );
     }
 
-    /// A draft lane that holds none of the draft scope reports "skipped: not
-    /// required" and leaves an empty selection; the verdict counts that as a
-    /// pass, and only for the producer a branch expects.
+    /// A draft lane outside the draft scope reports "skipped: not required"
+    /// with an empty selection. The verdict counts that as a pass only for the
+    /// producer a branch expects.
     #[test]
     fn a_draft_lane_skipped_as_not_required_passes_without_junit() {
         let directory = tempfile::tempdir().unwrap();

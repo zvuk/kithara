@@ -417,7 +417,7 @@ fn clear_derived_data_contents(derived: &FsPath) -> Result<()> {
     Ok(())
 }
 
-/// Clears any unmarked or stale `DerivedData` root (e.g. one seeded before
+/// Clears any unmarked or stale `DerivedData` root (for example one seeded before
 /// canonicalizing `-derivedDataPath`) once, then records the canonical root.
 pub(super) fn prepare_derived_data(process: &Process) -> Result<PreparedDerivedData> {
     let layout = derived_data_layout(process);

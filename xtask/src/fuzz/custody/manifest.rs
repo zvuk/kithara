@@ -697,8 +697,8 @@ mod tests {
         );
     }
 
-    /// The declared input classes cover what a collected envelope actually
-    /// retains, and the declared keys bind those inputs' content.
+    /// The declared input classes cover what a collected envelope retains,
+    /// and the declared keys bind those inputs' content.
     #[test]
     fn fuzz_custody_route_inputs_match_the_retained_envelope() {
         let (_guard, root, target, outcome) = fixture();

@@ -71,9 +71,9 @@ pub(crate) fn run(args: &CustodyArgs, ctx: &Ctx) -> Result<()> {
     }
 }
 
-/// Proves a retrieved envelope before anything consumes it: every retained
-/// byte, the relayed records, the recorded invocation's admission, the
-/// declared retention and the collection's own status.
+/// Checks a retrieved envelope before anything consumes it. It checks retained
+/// bytes, relayed records, invocation admission, declared retention, and
+/// collection status.
 fn verify(root: &Path, args: &VerifyArgs) -> Result<Verified> {
     let path = invoke::resolve_path(&args.manifest)?;
     let sealed = manifest::read(&path)?;
@@ -124,7 +124,7 @@ fn envelope_root(path: &Path, manifest: &CustodyManifest) -> Result<PathBuf> {
 }
 
 /// Replays one retained finding with the record it was produced under, and
-/// refuses to call it reproduced when the attempted settings or the outcome
+/// refuses to call it reproduced when the tried settings or the outcome
 /// differ. The envelope itself is never rewritten.
 fn replay(root: &Path, args: &ReplayArgs) -> Result<()> {
     let verified = verify(root, &args.verify)?;

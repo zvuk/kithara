@@ -174,8 +174,8 @@ fn report_path(evidence: &Path, binary: &Path) -> PathBuf {
     evidence.join("reports").join(format!("{key}.json"))
 }
 
-/// nextest asks each binary for the same two list shapes in both its list and
-/// its run phase, and every ask is a fresh runner process.
+/// nextest asks each binary for the same two list shapes in list and run
+/// phases. Each request starts a fresh runner process.
 fn list_path(evidence: &Path, binary: &Path, args: &[String]) -> Option<PathBuf> {
     if !args.iter().any(|arg| arg == "--list") {
         return None;
@@ -258,8 +258,8 @@ fn resolve(
     })
 }
 
-/// A device process that died mid-batch leaves the test it was running without
-/// a verdict; the remainder runs in a fresh process that skips what is known.
+/// A device process that died mid-batch leaves its current test without a
+/// verdict. The remainder runs in a fresh process that skips known tests.
 fn extend(
     previous: report::Report,
     filters: &[String],
@@ -293,9 +293,9 @@ fn extend(
     })
 }
 
-/// One device shell carries the force-stop, the instrumentation call and the
-/// read-back of the device log; the marker separates the two outputs and
-/// carries the instrumentation's own exit status.
+/// One device shell runs force-stop, instrumentation, and the device log read.
+/// The marker splits the two outputs and carries the instrumentation exit
+/// status.
 fn batch_command(package: &str, request: &str, remote: &str, marker: &str) -> String {
     [
         shell_command(&["am", "force-stop", package]),

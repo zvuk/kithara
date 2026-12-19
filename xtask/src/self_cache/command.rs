@@ -32,10 +32,9 @@ enum SelfCacheCommand {
     /// `--config` that it can also read this checkout's project config.
     ///
     /// The two callers ask different questions. `_xtask-ready` asks the first
-    /// and must not ask the second: a config this checkout cannot parse is the
-    /// user's own error, which `status` reports without starting a build. The
-    /// `optional` transport asks the second, because it never reaches `status`
-    /// and hands the binary a subcommand that loads the config first.
+    /// and skips the second, because an unparseable config is reported by
+    /// `status`. The `optional` transport asks the second, because its
+    /// subcommand loads the config first.
     Probe {
         #[arg(long)]
         config: bool,
@@ -489,11 +488,11 @@ mod platform {
 
     /// Move the running executable out of the way of the build that replaces it.
     ///
-    /// Cargo writes the new binary over the old one, and the old one is this
-    /// process: Windows refuses to remove a file that is open for execution, where
-    /// Unix unlinks it and leaves the running image alone. Renaming it is allowed
-    /// while it runs, and both processes keep the image they opened, so the build
-    /// writes a fresh file and the displaced one is removed by the next refresh.
+    /// Cargo writes the new binary over the running one. Windows blocks
+    /// deleting open executables, while Unix unlinks them safely. Renaming
+    /// works while running, and both processes keep their opened images. The
+    /// build writes a fresh file, and the next refresh removes the displaced
+    /// one.
     fn displace_running_executable(root: &Path) -> Result<()> {
         let Ok(executable) = env::current_exe().and_then(fs::canonicalize) else {
             return Ok(());
@@ -530,7 +529,7 @@ mod platform {
         })
     }
 
-    /// Unix execute bits do not exist here, so a built artifact has nothing to reject.
+    /// Unix run bits do not exist here, so a built artifact has nothing to reject.
     pub(super) fn require_executable(_metadata: &std::fs::Metadata) -> Result<()> {
         Ok(())
     }
@@ -556,8 +555,8 @@ mod tests {
         self_cache::{manifest::CacheManifest, publish},
     };
 
-    /// A job that rebuilds this binary before its lane spends a minute or two
-    /// on it, and a quiet build left that minute as a gap in the job's log.
+    /// Rebuilding this binary before a lane takes a minute or two. A quiet
+    /// build left that minute as a gap in the job log.
     #[test]
     fn a_rebuild_shows_its_progress_in_the_job_log() {
         let command = cargo_build_command(std::path::Path::new("/repo"), false);
