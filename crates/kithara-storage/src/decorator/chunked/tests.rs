@@ -22,6 +22,8 @@ use kithara_platform::{flash, tokio::task};
 use tempfile::TempDir;
 
 use super::core::{AtomicChunked, OpenIntent, make_tmp_path};
+#[cfg(feature = "flash")]
+use crate::ResourceRead;
 use crate::{
     AvailabilityObserver, MmapDriver, MmapOptions, OpenMode, Resource, ResourceStatus,
     StorageError, StorageResult,
