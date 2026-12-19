@@ -48,7 +48,7 @@ pub(super) type ResponseValidator = fn(&Headers) -> NetResult<()>;
 ///
 /// Built by protocol code through [`FetchCmd::get`] / [`FetchCmd::head`]
 /// constructors and run through
-/// [`PeerHandle::execute`](super::PeerHandle::run). The downloader
+/// [`PeerHandle::execute`](super::PeerHandle::execute). The downloader
 /// establishes the HTTP connection and returns a
 /// [`FetchResponse`](super::FetchResponse) with headers and a body stream.
 #[derive(Builder)]
