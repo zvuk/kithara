@@ -1,6 +1,5 @@
 //! The reader outruns the detector. It reads until the beat pass holds all it
 //! can. The detector reads held audio only when the reader stops.
-//! Long budgets cover whole-track reads; tick bounds detect stalls.
 
 use std::num::{NonZeroU32, NonZeroUsize};
 

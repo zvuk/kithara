@@ -18,7 +18,10 @@ use kithara_sync::{
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
-use crate::{AnalysisFingerprint, BeatArtifact, BeatSnapshot, BeatState, TrackAnalysis};
+use crate::{
+    AnalysisFingerprint, BeatArtifact, BeatGridState, BeatSnapshot, BeatState, GRID_SCHEMA_VERSION,
+    RawBeatGrid, TrackAnalysis,
+};
 
 const RATE: u32 = 48_000;
 const DETECTOR_FPS: f64 = 50.0;
@@ -60,6 +63,16 @@ fn publication(
     marks: Vec<(u64, Option<f32>)>,
     extent: u64,
 ) -> TrackAnalysis {
+    publication_on_grid(token, bpm, marks, extent, None)
+}
+
+fn publication_on_grid(
+    token: &str,
+    bpm: f64,
+    marks: Vec<(u64, Option<f32>)>,
+    extent: u64,
+    grid: Option<BeatGridModel>,
+) -> TrackAnalysis {
     TrackAnalysis::builder()
         .token(token.into())
         .revision(11)
@@ -68,6 +81,7 @@ fn publication(
         .extent(extent)
         .coverage(std::iter::once(0..extent).collect())
         .settled(true)
+        .maybe_grid(grid)
         .fingerprint(
             AnalysisFingerprint::builder()
                 .beat("steady-lattice-fixture:v1")
@@ -194,7 +208,9 @@ fn quantized_127_14_markers_keep_detector_gaps_before_the_fit() {
 
 #[kithara::test]
 fn quantized_127_14_fit_stays_on_one_lattice_with_held_out_onsets() {
-    let marks = quantized_marks(BEAT_COUNT, Some(1.0));
+    // The final 32 source observations never enter the artifact or fitter.
+    let training_count = BEAT_COUNT - 32;
+    let marks = quantized_marks(training_count, Some(1.0));
     let analysis = publication(
         "steady-lattice-v1",
         STEADY_BPM,
@@ -216,7 +232,7 @@ fn quantized_127_14_fit_stays_on_one_lattice_with_held_out_onsets() {
     assert_eq!(published.as_raw().beats, projected.as_raw().beats);
     let beats = &published.as_raw().beats;
     assert!(
-        beats.len() >= usize::try_from(BEAT_COUNT).expect("count"),
+        beats.len() >= usize::try_from(training_count).expect("training count"),
         "the published grid keeps the observed span"
     );
 
@@ -259,12 +275,22 @@ fn quantized_127_14_fit_stays_on_one_lattice_with_held_out_onsets() {
     }
 
     let mut held_out = 0_u32;
-    for ordinal in (1..BEAT_COUNT).step_by(2) {
-        let fitted = beats
-            .iter()
-            .find(|beat| beat.ordinal == i64::from(ordinal))
-            .unwrap_or_else(|| panic!("invariant: held-out ordinal {ordinal} is published"));
-        let error = (fitted.at - true_onset_seconds(ordinal)).abs();
+    let source = source_grid(published);
+    for ordinal in training_count..BEAT_COUNT {
+        assert!(
+            !analysis
+                .beat()
+                .expect("training artifact")
+                .artifact()
+                .beats()
+                .contains(&quantized_frame(ordinal)),
+            "held-out marker entered training"
+        );
+        let fitted = source
+            .frame_at_beat(f64::from(ordinal))
+            .expect("fitted lattice predicts the withheld beat")
+            / f64::from(RATE);
+        let error = (fitted - true_onset_seconds(ordinal)).abs();
         assert!(
             error <= ONSET_LIMIT_SECONDS,
             "held-out onset {ordinal} missed by {error} s"
@@ -495,4 +521,93 @@ fn none_confidence_markers_do_not_confirm_or_shift_the_fitted_lattice() {
             .is_none_or(|grid| grid.as_raw().beats.is_empty()),
         "synthetic None-confidence marks cannot state a measured lattice"
     );
+}
+
+fn window_shift(
+    count: u32,
+    changed: std::ops::Range<u32>,
+    grid: Option<BeatGridModel>,
+) -> TrackAnalysis {
+    // Immutable 48 kHz fixture: first onset at 2 s, 24,000-frame intervals,
+    // with exactly 24 extra frames per interval in the declared ordinal range.
+    let mut frame = 2 * u64::from(RATE);
+    let marks: Vec<_> = (0..count)
+        .map(|ordinal| {
+            let marker = (frame, Some(1.0));
+            frame += if changed.contains(&ordinal) {
+                24_024
+            } else {
+                24_000
+            };
+            marker
+        })
+        .collect();
+    publication_on_grid("steady-lattice-v1", 120.0, marks, frame, grid)
+}
+
+fn assert_variable_source_law(analysis: &TrackAnalysis) {
+    let model = published_grid(analysis);
+    let source = source_grid(model);
+    let first = model.as_raw().beats.first().expect("observed grid");
+    let (curve, _) = speed_curve(
+        &host(),
+        &source,
+        media_duration(first.at),
+        SessionFrame::new(0),
+        None,
+        u64::MAX,
+    )
+    .expect("variable source law");
+    assert!(
+        matches!(curve, SpeedCurve::ApproachSteps(_)),
+        "measured tempo changes must retain variable geometry: {curve:?}"
+    );
+}
+
+#[kithara::test]
+fn window_to_window_drift_rejects_a_global_average_lattice() {
+    // Both extreme windows are 8 ms from this averaged line, but they
+    // disagree with each other by 16 ms over 32 beat intervals.
+    let period = 0.50025;
+    let grid = BeatGridModel::try_from(RawBeatGrid {
+        state: BeatGridState::Final,
+        duration: None,
+        meter: None,
+        model_id: "average-lattice".into(),
+        beats: (0..65_i32)
+            .map(|ordinal| GridBeat {
+                at: 2.0 + f64::from(ordinal) * period,
+                ordinal: i64::from(ordinal),
+            })
+            .collect(),
+        bpm: 60.0 / period,
+        schema_version: GRID_SCHEMA_VERSION,
+        revision: 11,
+    })
+    .expect("one averaged lattice");
+    let analysis = window_shift(65, 32..64, Some(grid));
+    let support = analysis.grid_support();
+    assert_eq!(support.observed_beats(), 65);
+    assert_eq!(support.classification(), crate::GridSupportClass::NonSteady);
+    assert!(support.max_window_drift_seconds().expect("extreme windows") >= 0.016 - 1e-9);
+}
+
+#[kithara::test]
+fn window_to_window_drift_keeps_the_65_marker_step_variable() {
+    let analysis = window_shift(65, 32..64, None);
+    assert_eq!(
+        analysis.grid_support().classification(),
+        crate::GridSupportClass::NonSteady
+    );
+    assert_variable_source_law(&analysis);
+}
+
+#[kithara::test]
+fn short_tempo_island_keeps_the_161_marker_source_variable() {
+    let analysis = window_shift(161, 64..96, None);
+    assert_eq!(
+        analysis.grid_support().classification(),
+        crate::GridSupportClass::NonSteady
+    );
+    assert_variable_source_law(&analysis);
 }

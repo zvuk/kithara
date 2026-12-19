@@ -1,7 +1,7 @@
 use kithara_beat::GridBeat;
 use num_traits::ToPrimitive;
 
-use super::fit::ols_period;
+use super::fit::window_ols_period;
 use crate::consts::{self, STEADY_WINDOW_DRIFT_SECONDS};
 
 /// Steady-fit class of one immutable publication.
@@ -37,29 +37,12 @@ pub(super) fn lattice_residual_seconds(
     residual.is_finite().then_some(residual)
 }
 
-pub(super) fn measured_window_drift_seconds(
-    times: &[f64],
-    window_beats: usize,
-    period_seconds: f64,
-) -> Option<f64> {
-    if window_beats < 2 || times.len() <= window_beats || period_seconds <= 0.0 {
-        return None;
-    }
-    let window_period = ols_period(times[..=window_beats].iter().copied(), window_beats)?;
-    let drift = window_beats.to_f64()? * (window_period - period_seconds).abs();
-    drift.is_finite().then_some(drift)
-}
-
-pub(super) fn collect_window_drifts(
+pub(super) fn collect_window_periods(
     times: &[f64],
     window_beats: usize,
     step_beats: usize,
-    period_seconds: Option<f64>,
     out: &mut Vec<f64>,
 ) {
-    let Some(period_seconds) = period_seconds else {
-        return;
-    };
     if times.len() <= window_beats || step_beats == 0 {
         return;
     }
@@ -68,10 +51,8 @@ pub(super) fn collect_window_drifts(
         .step_by(step_beats)
         .chain((last % step_beats != 0).then_some(last));
     for start in starts {
-        if let Some(drift) =
-            measured_window_drift_seconds(&times[start..], window_beats, period_seconds)
-        {
-            out.push(drift);
+        if let Some(period) = window_ols_period(&times[start..], window_beats) {
+            out.push(period);
         }
     }
 }

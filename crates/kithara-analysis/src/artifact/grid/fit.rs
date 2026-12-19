@@ -316,7 +316,7 @@ fn stretches<'a>(
     }
 }
 
-pub(super) fn ols_period(times: impl IntoIterator<Item = f64>, window_beats: usize) -> Option<f64> {
+fn ols_period(times: impl IntoIterator<Item = f64>, window_beats: usize) -> Option<f64> {
     if window_beats < 2 {
         return None;
     }
@@ -341,11 +341,49 @@ pub(super) fn ols_period(times: impl IntoIterator<Item = f64>, window_beats: usi
     (period.is_finite() && period > 0.0).then_some(period)
 }
 
-fn window_ols_period(times: &[f64], window_beats: usize) -> Option<f64> {
-    if times.len() <= window_beats {
+pub(super) fn window_ols_period(times: &[f64], window_beats: usize) -> Option<f64> {
+    if window_beats < 2 || times.len() <= window_beats {
         return None;
     }
-    ols_period(times[..=window_beats].iter().copied(), window_beats)
+    let times = &times[..=window_beats];
+    let correction = isolated_phase_step(times);
+    ols_period(
+        times.iter().enumerate().map(|(index, at)| {
+            at - correction.map_or(
+                0.0,
+                |(start, delta)| {
+                    if index >= start { delta } else { 0.0 }
+                },
+            )
+        }),
+        window_beats,
+    )
+}
+
+/// One large interval correction between equal periods changes phase, not tempo.
+/// Repeated interval changes remain measured tempo evidence.
+fn isolated_phase_step(times: &[f64]) -> Option<(usize, f64)> {
+    let intervals = times.len().checked_sub(1)?;
+    if intervals < 2 {
+        return None;
+    }
+    let mut candidates =
+        [0, intervals / 2, intervals - 1].map(|index| times[index + 1] - times[index]);
+    candidates.sort_by(f64::total_cmp);
+    let period = candidates[1];
+    let mut correction = None;
+    for (index, pair) in times.windows(2).enumerate() {
+        let delta = pair[1] - pair[0] - period;
+        let precision = 1e-9 + 8.0 * f64::EPSILON * pair[0].abs().max(pair[1].abs());
+        if delta.abs() <= precision {
+            continue;
+        }
+        if correction.is_some() {
+            return None;
+        }
+        correction = Some((index + 1, delta));
+    }
+    correction.filter(|(_, delta)| delta.abs() > STEADY_WINDOW_DRIFT_SECONDS)
 }
 
 fn supported_windows(markers: &[(u64, GridBeat)], line: TempoLine) -> Vec<(usize, f64)> {
@@ -394,33 +432,24 @@ fn window_drift_seconds(window_period: f64, period: f64) -> Option<f64> {
     drift.is_finite().then_some(drift)
 }
 
-fn max_window_drift(windows: &[(usize, f64)], period: f64) -> Option<f64> {
-    let mut max_drift: Option<f64> = None;
-    for &(_, window_period) in windows {
-        let drift = window_drift_seconds(window_period, period)?;
-        max_drift = Some(max_drift.map_or(drift, |previous| previous.max(drift)));
+pub(super) fn maximum_window_drift(
+    periods: impl IntoIterator<Item = f64>,
+    selected_period: f64,
+) -> Option<f64> {
+    if !selected_period.is_finite() || selected_period <= 0.0 {
+        return None;
     }
-    max_drift
-}
-
-fn separated_window_change(windows: &[(usize, f64)]) -> bool {
-    let (Some(first), Some(last)) = (windows.first(), windows.last()) else {
-        return false;
-    };
-    let changed = |period| {
-        window_drift_seconds(first.1, period)
-            .is_some_and(|drift| drift > STEADY_WINDOW_DRIFT_SECONDS)
-    };
-    if changed(last.1) {
-        return true;
-    }
-    // One phase correction can move overlapping windows. A tempo island
-    // must also change two separated windows before it splits the lattice.
-    let mut departures = windows.iter().filter(|(_, period)| changed(*period));
-    let Some(&(start, _)) = departures.next() else {
-        return false;
-    };
-    departures.any(|(next, _)| next - start >= consts::DRIFT_WINDOW_BEATS)
+    let (minimum, maximum, observed) = periods.into_iter().try_fold(
+        (selected_period, selected_period, false),
+        |(minimum, maximum, _), period| {
+            (period.is_finite() && period > 0.0).then_some((
+                minimum.min(period),
+                maximum.max(period),
+                true,
+            ))
+        },
+    )?;
+    observed.then_some((maximum - minimum) * consts::DRIFT_WINDOW_BEATS.to_f64()?)
 }
 
 fn period_change_split(markers: &[(u64, GridBeat)], windows: &[(usize, f64)]) -> Option<usize> {
@@ -453,10 +482,11 @@ fn split_window_drift<'a>(
     out: &mut Vec<Stretch<'a>>,
 ) -> Option<bool> {
     let windows = supported_windows(markers, line);
-    let Some(drift) = max_window_drift(&windows, line.period) else {
+    let Some(drift) = maximum_window_drift(windows.iter().map(|(_, period)| *period), line.period)
+    else {
         return Some(false);
     };
-    if drift <= STEADY_WINDOW_DRIFT_SECONDS || !separated_window_change(&windows) {
+    if drift <= STEADY_WINDOW_DRIFT_SECONDS {
         return Some(false);
     }
     let Some(split) = period_change_split(markers, &windows) else {
@@ -602,6 +632,22 @@ mod tests {
         let live = place(&steady, 120.0, None, None).expect("live fits");
         assert!(bounded.archive_witness_eligible);
         assert_eq!(bounded.measured, live.measured);
+    }
+
+    #[kithara::test]
+    #[case::early_forward(8, 0.02)]
+    #[case::late_backward(24, -0.02)]
+    fn one_phase_correction_does_not_change_the_measured_period(
+        #[case] start: i32,
+        #[case] correction: f64,
+    ) {
+        let times: Vec<_> = (0..=32)
+            .map(|ordinal| {
+                f64::from(ordinal) * 0.5 + if ordinal >= start { correction } else { 0.0 }
+            })
+            .collect();
+        let period = window_ols_period(&times, 32).expect("measured window period");
+        assert!((period - 0.5).abs() < 1e-12);
     }
 
     #[kithara::test]

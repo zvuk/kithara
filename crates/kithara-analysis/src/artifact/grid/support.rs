@@ -5,9 +5,12 @@ use kithara_signal::{AudioSpec, ChannelLayout, FrameCoverage};
 use num_traits::ToPrimitive;
 
 pub use super::support_lattice::GridSupportClass;
-use super::support_lattice::{
-    classify, collect_window_drifts, continues_measured_run, lattice_residual_seconds, median,
-    selected_period_seconds, selected_phase_seconds,
+use super::{
+    fit::maximum_window_drift,
+    support_lattice::{
+        classify, collect_window_periods, continues_measured_run, lattice_residual_seconds, median,
+        selected_period_seconds, selected_phase_seconds,
+    },
 };
 use crate::{AnalysisFingerprint, AnalysisToken, TrackAnalysis, consts};
 
@@ -68,7 +71,8 @@ pub struct GridSupport<'analysis> {
     /// Snapped geometry does not replace this measured value.
     #[field(get, copy)]
     median_window_drift_seconds: Option<f64>,
-    /// Maximum measured window drift in seconds.
+    /// Maximum accumulated drift between any measured window periods or the
+    /// selected period, in seconds.
     #[field(get, copy)]
     max_window_drift_seconds: Option<f64>,
     /// Measured drift gate used for [`classification`](Self::classification).
@@ -130,7 +134,7 @@ impl TrackAnalysis {
         let mut run: Vec<(u64, GridBeat)> = Vec::new();
         let mut measured_run: Vec<f64> = Vec::new();
         let mut last_measured_frame: Option<u64> = None;
-        let mut window_drifts = Vec::new();
+        let mut window_periods = Vec::new();
         let mut measured_observations: Vec<(u64, f64, Option<i64>)> = Vec::new();
         support.phase_seconds = self
             .grid()
@@ -155,10 +159,9 @@ impl TrackAnalysis {
                 finish_run(&mut support, &mut run);
                 finish_measured_run(
                     &mut measured_run,
-                    &mut window_drifts,
+                    &mut window_periods,
                     support.drift_window_beats,
                     support.drift_step_beats,
-                    support.period_seconds,
                 );
                 last_measured_frame = None;
                 continue;
@@ -193,10 +196,9 @@ impl TrackAnalysis {
                 if broken {
                     finish_measured_run(
                         &mut measured_run,
-                        &mut window_drifts,
+                        &mut window_periods,
                         support.drift_window_beats,
                         support.drift_step_beats,
-                        support.period_seconds,
                     );
                 }
                 measured_run.push(observed_at);
@@ -219,10 +221,9 @@ impl TrackAnalysis {
         finish_run(&mut support, &mut run);
         finish_measured_run(
             &mut measured_run,
-            &mut window_drifts,
+            &mut window_periods,
             support.drift_window_beats,
             support.drift_step_beats,
-            support.period_seconds,
         );
         support.coherence = support.inlier_beats.and_then(|inliers| {
             if support.observed_beats == 0 {
@@ -259,8 +260,15 @@ impl TrackAnalysis {
             support.max_residual_seconds = max_residual;
             support.rms_residual_seconds = (count > 0.0).then_some((sum_sq / count).sqrt());
         }
-        support.max_window_drift_seconds = window_drifts.iter().copied().reduce(f64::max);
-        support.median_window_drift_seconds = median(&mut window_drifts);
+        if let Some(period) = support.period_seconds {
+            support.max_window_drift_seconds =
+                maximum_window_drift(window_periods.iter().copied(), period);
+            let mut drifts: Vec<_> = window_periods
+                .iter()
+                .map(|window| (window - period).abs() * 32.0)
+                .collect();
+            support.median_window_drift_seconds = median(&mut drifts);
+        }
         support.classification = classify(
             support.period_seconds,
             support.max_window_drift_seconds,
@@ -378,12 +386,11 @@ fn finish_run(support: &mut GridSupport<'_>, run: &mut Vec<(u64, GridBeat)>) {
 
 fn finish_measured_run(
     run: &mut Vec<f64>,
-    window_drifts: &mut Vec<f64>,
+    window_periods: &mut Vec<f64>,
     window_beats: usize,
     step_beats: usize,
-    period_seconds: Option<f64>,
 ) {
-    collect_window_drifts(run, window_beats, step_beats, period_seconds, window_drifts);
+    collect_window_periods(run, window_beats, step_beats, window_periods);
     run.clear();
 }
 
