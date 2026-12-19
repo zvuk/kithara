@@ -159,32 +159,45 @@ impl AudioChunk {
         if drop_samples > len {
             return None;
         }
-        let total_frames = u64::try_from(len / channels).ok()?;
-        let drop_u64 = u64::try_from(drop_frames).ok()?;
-        let original_offset = self.meta.frame_offset;
-        let frame_offset = original_offset.checked_add(drop_u64)?;
-        let (source_span, timestamp, end_timestamp) = if let Some(span) = self.meta.source_span {
+        let meta = self.meta.trimmed(len / channels, drop_frames)?;
+        self.samples.copy_within(drop_samples..len, 0);
+        self.samples.truncate(len - drop_samples);
+        self.meta = meta;
+        Some(())
+    }
+}
+
+impl AudioChunkInfo {
+    pub(super) fn trimmed(self, total_frames: usize, drop_frames: usize) -> Option<Self> {
+        if drop_frames > total_frames {
+            return None;
+        }
+        let total_frames = u64::try_from(total_frames).ok()?;
+        let drop_frames = u64::try_from(drop_frames).ok()?;
+        let frame_offset = self.frame_offset.checked_add(drop_frames)?;
+        let lane_frame = self.lane_frame.checked_add(drop_frames)?;
+        let (source_span, timestamp, end_timestamp) = if let Some(span) = self.source_span {
             let (span, timestamp, end_timestamp) =
-                trim_mapped_timeline(span, drop_u64, total_frames, self.meta.frames)?;
+                trim_mapped_timeline(span, drop_frames, total_frames, self.frames)?;
             (Some(span), timestamp, end_timestamp)
         } else {
             let timestamp = trim_unmapped_timestamp(
-                self.meta.spec,
-                self.meta.timestamp,
-                original_offset,
+                self.spec,
+                self.timestamp,
+                self.frame_offset,
                 frame_offset,
             )?;
-            (None, timestamp, self.meta.end_timestamp)
+            (None, timestamp, self.end_timestamp)
         };
-        let remaining_frames = u32::try_from((len - drop_samples) / channels).ok()?;
-        self.samples.copy_within(drop_samples..len, 0);
-        self.samples.truncate(len - drop_samples);
-        self.meta.frame_offset = frame_offset;
-        self.meta.timestamp = timestamp;
-        self.meta.end_timestamp = end_timestamp;
-        self.meta.source_span = source_span;
-        self.meta.frames = remaining_frames;
-        Some(())
+        Some(Self {
+            lane_frame,
+            frame_offset,
+            timestamp,
+            end_timestamp,
+            source_span,
+            frames: u32::try_from(total_frames - drop_frames).ok()?,
+            ..self
+        })
     }
 }
 

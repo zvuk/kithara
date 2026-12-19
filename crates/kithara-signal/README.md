@@ -21,6 +21,13 @@ output axis. `SourceSpan` keeps the exact source-to-output mapping through
 nested slices. No I/O, no threads, no DSP dependency, and no backend features.
 `kithara-dsp` gives layout conversion operations over these types.
 
+`Chunk<T, P>`, `Planar<T, P>`, `PlanarRef<T, P>`, and `Interleaved<T, P>`
+keep the PCM representation and policy. Typed owners use pooled `Sample<T, P>`
+carriers. Front trims retain active ranges. New silent regions use the
+representation equilibrium. Borrowed ranges do not scan samples or allocate.
+`AudioChunk`, `PlanarBuffer`, and `InterleavedView` keep raw float callers available.
+Storage types do not select accumulator or filter precision.
+
 ## Usage
 
 ```rust
