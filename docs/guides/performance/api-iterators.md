@@ -108,7 +108,7 @@ Live sites: `analysis/beat/grid.rs`, `analysis/beat/analyzer.rs`, `kithara-beat/
 *tier: hot | detector: proposed ast-grep `perf.no-stable-sort-total-cmp` (M3); today manual | present in kithara*
 
 **Full sort for top-k / median.**
-Watch for: `v.sort(); &v[..k]` - use `v.select_nth_unstable_by(k, cmp)`. Not currently present.
+Watch for: `v.sort(); &v[..k]` - use `v.select_nth_unstable_by(k, cmp)`. Not present.
 *tier: n/a | detector: manual | preventive*
 
 **`for ... { out.push(x) }` over an iterator.**
@@ -164,7 +164,7 @@ out.sort_by_key(|(k, _)| *k);
 let ordered_keys: Vec<_> = ordered.keys().copied().collect();
 ```
 
-Only switch when you *repeatedly* iterate in key order; a one-shot sort of a small Vec (abr candidates) is fine, don't over-rotate to BTreeMap.
+Only switch when you *repeatedly* iterate in key order. A one-shot sort of a small Vec (abr candidates) is fine; do not over-rotate to BTreeMap.
 *tier: warm | detector: manual | preventive (not present)*
 
 **Vec::remove(0) / insert(0,..) as a FIFO (O(n) shift)**
@@ -179,4 +179,4 @@ let next = queue.pop_front();   // queue.push_back(item)
 The hot gapless trimmer queue was moved off `remove(0)` in W1; remaining `remove(0)` lives only in cold sim waker lists (`kithara-platform/src/flash/tokio/mpsc.rs`).
 *tier: hot | detector: manual (backlog ast-grep `audit.vec-as-queue`, promotable) | hot instance already fixed*
 
-**ZST map values** - watch for `HashMap<K, ()>` used as a set; use `HashSet<K>`. Absent today (sets are declared `HashSet`); would surface via the opt-in pedantic sweep if introduced. *tier: n/a | detector: clippy `zero_sized_map_values` (pedantic, opt-in) | preventive*
+**ZST map values** - watch for `HashMap<K, ()>` used as a set; use `HashSet<K>`. Absent today (sets are declared `HashSet`). The opt-in pedantic sweep flags it if introduced. *tier: n/a | detector: clippy `zero_sized_map_values` (pedantic, opt-in) | preventive*

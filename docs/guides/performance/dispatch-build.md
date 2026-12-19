@@ -4,7 +4,7 @@
 
 ## Dispatch & compile-time
 
-**Per-sample virtual dispatch** - hoist `dyn`/`Box<dyn>` calls to block or track granularity so the concrete impl's inner loop can inline and vectorize.
+**Per-sample virtual dispatch** - hoist `dyn`/`Box<dyn>` calls to block or track granularity so inner loops inline and vectorize.
 
 ```text
 // bad: one vtable call per sample
@@ -13,10 +13,10 @@ for x in buf.iter_mut() { *x = effect.process_sample(*x); }
 for effect in &mut self.effects { effect.process(buf); } // Vec<Box<dyn Stage>>
 ```
 
-Closed sets -> `enum` + `match`; keep `dyn` only where the backend is runtime-selected (`Box<dyn Decoder>` per track, `Box<dyn StretchBackend>` per stream).
-*tier: hot | detector: manual (dyn-in-hot-loop rule proposed, not wired) | present in kithara (Decoder/StretchBackend dispatch coarsely)*
+Use `enum` + `match` for closed sets. Keep `dyn` only for runtime backends (`Box<dyn Decoder>` per track, `Box<dyn StretchBackend>` per stream).
+*tier: hot | manual (dyn-in-hot-loop proposed) | present (Decoder/StretchBackend)*
 
-**Monomorphization bloat** - split a large generic fn so a tiny type-parametric shell delegates to one non-generic core; only the shell is duplicated per instantiation.
+**Monomorphization bloat** - delegate from a thin generic shell to one non-generic core so only the shell duplicates.
 
 ```text
 // bad: whole 500-line body monomorphized for every <D, C>
@@ -26,10 +26,10 @@ fn run<D: Demux, C: Codec>(d: D, c: C) -> Pcm { run_core(&mut erase(d, c)) }
 #[inline(never)] fn run_core(io: &mut dyn DecodeIo) -> Pcm { /* 500 lines */ }
 ```
 
-Relevant only to the iOS-size axis and only after `cargo llvm-lines` / `cargo bloat --release` (justfile exposes bloat) prove a specific generic dominates.
-*tier: hot | detector: manual (opt-in census, unmeasured) | preventive*
+Applies to iOS size only after `cargo llvm-lines` or `cargo bloat --release` (in justfile) proves a generic dominates.
+*tier: hot | manual (census unmeasured) | preventive*
 
-**Recomputing statics per call** - cache registries/tables once, don't rebuild them on the hot path.
+**Recomputing statics per call** - cache registries and tables once; never rebuild on the hot path.
 
 ```text
 // bad: rebuild the codec registry every call
@@ -39,43 +39,51 @@ static CODEC_REGISTRY: OnceLock<CodecRegistry> = OnceLock::new();
 fn registry() -> &'static CodecRegistry { CODEC_REGISTRY.get_or_init(CodecRegistry::build) }
 ```
 
-*tier: hot | detector: manual | present in kithara (symphonia `CODEC_REGISTRY: OnceLock`)*
+*tier: hot | manual | present (symphonia `CODEC_REGISTRY: OnceLock`)*
 
-**`Box<dyn T>` return where `impl Trait` fits** - watch for boxing a single concrete return type; absent here - every `Box<dyn>` return (`build_backend`, `create_decoder`) is a runtime-selected, *stored* trait object that `impl Trait` cannot express. *tier: hot | detector: opt-in `just lint audit-clippy` (`unnecessary_box_returns`, pedantic) | already clean*
+**`Box<dyn T>` return where `impl Trait` fits** - avoid boxing one concrete type. Every `Box<dyn>` return here (`build_backend`, `create_decoder`) is a runtime-selected, stored trait object that `impl Trait` cannot express.
+*tier: hot | `just lint audit-clippy` (`unnecessary_box_returns`, pedantic) | clean*
 
 ## Build/codegen/LTO
 
-**Size profile starves DSP autovectorization** (FIXED) - the workspace ships `opt-level = "z"`, which disables loop autovectorization and lowers inline thresholds; with no SIMD crate, autovectorization is the *only* vector path, so anything left at `"z"` ships scalar. Release now optimizes every third-party package for speed and keeps `"z"` for the workspace's own crates:
+**Size profile starves DSP autovectorization** (FIXED) - workspace ships `opt-level = "z"`, disabling autovectorization and lowering inline thresholds. Without a SIMD crate, `"z"` ships scalar. Release sets speed opt for third-party crates; workspace crates stay `"z"`:
 
 ```toml
 [profile.release.package."*"]
 opt-level = 3
 ```
 
-A per-package override reaches two units, not one: the crate's own codegen, and its build script's `OPT_LEVEL` environment variable. That second unit is what carries the change into C++ - but only for a build script that reads `OPT_LEVEL`, which is not universal:
+Overrides reach crate codegen and build script `OPT_LEVEL`. Only scripts reading `OPT_LEVEL` pass it to C++.
 
-| crate | build system | what the override reaches |
+| crate | build | override effect |
 | --- | --- | --- |
-| `signalsmith-stretch`, `fdk-aac-sys`, `zstd-sys` | `cc` | all of it: `OPT_LEVEL` goes straight to the compiler, and `fdk-aac-sys` moves 171 files `-Oz` -> `-O3`, `aacdecoder.cpp` included |
-| `btls-sys`, `aws-lc-sys` | `cmake` | `CMAKE_BUILD_TYPE` moves `MinSizeRel` (`-Os -DNDEBUG`) -> `Release` (`-O3 -DNDEBUG`) |
-| `bungee-sys` | `cmake` + `cpp_build` | the Rust side and the `cpp_build` wrapper glue only - `build.rs` picks the CMake config from `PROFILE`, not `OPT_LEVEL`, so the vendored bungee core and kissfft were already `Release` |
+| `signalsmith-stretch`, `fdk-aac-sys`, `zstd-sys` | `cc` | All C/C++ with `OPT_LEVEL`; `fdk-aac-sys` moves 171 files `-Oz` -> `-O3` (`aacdecoder.cpp` included). |
+| `btls-sys`, `aws-lc-sys` | `cmake` | `CMAKE_BUILD_TYPE`: `MinSizeRel` (`-Os -DNDEBUG`) -> `Release` (`-O3 -DNDEBUG`). |
+| `bungee-sys` | `cmake` + `cpp_build` | Rust + wrapper only; `build.rs` reads `PROFILE` (not `OPT_LEVEL`), so bungee core and kissfft stay `Release`. |
 
-The rule generalises: before claiming an override moved a native dependency, read its `build.rs` for which environment variable it consults. Capture the result rather than inferring it - `CC_ENABLE_DEBUG_OUTPUT=1 cargo build --release -p <crate> -vv` and grep for `running:`. `cc` invokes the compiler as `cc`/`c++`, never as `clang`, so grepping for the toolchain name finds nothing.
+Check `build.rs` first. Confirm with `CC_ENABLE_DEBUG_OUTPUT=1 cargo build --release -p <crate> -vv` and grep `running:` (`cc` invokes `cc`/`c++`, never `clang`).
 
-What the glob costs, measured rather than argued:
-
-| lane family | cost |
+| lane | measured glob cost |
 | --- | --- |
-| `test-release` (seventeen lanes) | +82% compile CPU on `-p kithara`; the profile inherits the release overrides, moving 319 of 676 units from opt-level 0 to 3 - build scripts, proc-macros, and the build-dependency copies of normal deps |
-| Apple release | 476 -> 1105 CPU-seconds (2.32x); linked `__text` +4.9% |
-| `web-size` | +42% compile CPU; dist 3137 -> 3565 KiB |
+| `test-release` (17 lanes) | +82% CPU on `-p kithara`; 319/676 units move opt 0 -> 3 (build scripts, proc-macros, build-deps). |
+| Apple release | 476 -> 1105 CPU-s (2.32x); linked `__text` +4.9%. |
+| `web-size` | +42% CPU; dist 3137 -> 3565 KiB. |
 
-Two things the glob reaches that a named list would not. The rebuilt sysroot under `-Z build-std` is non-workspace, so its codegen moves to 3 while `build-std-features = ["optimize_for_size"]` in `crates/kithara-ffi/.cargo/config.toml` still applies. And the TLS natives grow without any symmetric-crypto gain: their AES, ChaCha20-Poly1305 and SHA kernels are hand-written assembly (123 assembled `.S` objects in `btls-sys`, 98 in `aws-lc-sys`), and those objects are byte-identical at `-Os` and `-O3` - assembling is transliteration, not compilation. The growth is all C glue: BoringSSL `libcrypto` `__TEXT` +55%. `[profile.release.package.<name>]` beats the glob, so pinning one back is a three-line change; `build-override` does *not* beat it and cannot be used to keep build scripts cheap.
+Extra glob effects:
 
-Verify kernels vectorize with `cargo-show-asm`. Cargo caveat: a per-package override sets `opt-level` but *not* `lto`/`panic`.
-*tier: hot | detector: manual (Cargo.toml census) | every third-party package is at 3, including the pure-Rust DSP (`rubato`, `rustfft`, `symphonia*`) the `[profile.dev.package.*]` block names as hot. `kithara-dsp` is at 3 by name: its 206 Criterion benches run 1.54x faster (geometric mean, Mac), Apple release build CPU goes 835 -> 829 s (run-to-run noise), linked `__text` moves 2142868 -> 2142076 bytes, the `web-size` dist moves 4207 -> 4201 KiB, and `test-release` is untouched because it already builds every unit at 3. Its generic kernels still monomorphize in the calling crate and take that crate's level. `kithara-warp` is at 3 by name too: its per-frame varispeed source kernel goes 225-263 -> 192-211 ns per output frame above unity and 31-33 -> 22-23 ns below it (Linux x86-64 release, 48 kHz stereo) at +21 KiB of `libkithara_ffi.so` `.text` (+0.17%); the window and tap bookkeeping around the `kithara-dsp` kernels otherwise outline and stay scalar. The other workspace crates (`kithara-audio`, `-decode`, `-resampler`) stay at `"z"` - moving them is a separate measured change*
+- Rebuilt `-Z build-std` sysroot moves to 3; `build-std-features = ["optimize_for_size"]` (`crates/kithara-ffi/.cargo/config.toml`) still applies.
+- TLS natives grow with zero crypto gain. AES, ChaCha20-Poly1305, SHA are hand-written assembly (123 `.S` in `btls-sys`, 98 in `aws-lc-sys`), byte-identical at `-Os`/`-O3`. Growth is C glue: BoringSSL `libcrypto` `__TEXT` +55%.
+- `[profile.release.package.<name>]` beats the glob (3 lines); `build-override` does not.
+- Check vectorization with `cargo-show-asm`. Overrides set `opt-level`, not `lto` or `panic`.
 
-**wasm ships scalar** (pairs with the above) - no wasm lane enables `+simd128` and the trunk `wasm-opt` params omit `--enable-simd`.
+Status (*tier: hot | manual Cargo.toml census*):
+
+- Third-party crates build at 3, including DSP (`rubato`, `rustfft`, `symphonia*`) marked hot in `[profile.dev.package.*]`.
+- `kithara-dsp` at 3: 206 Criterion benches 1.54x faster (geomean, Mac). Apple CPU 835 -> 829 s (noise); `__text` 2142868 -> 2142076 B. `web-size` 4207 -> 4201 KiB; `test-release` unchanged (all at 3). Generic kernels inherit caller opt-level.
+- `kithara-warp` at 3: varispeed kernel 225-263 -> 192-211 ns/frame above unity, 31-33 -> 22-23 ns below (Linux x86-64 release, 48 kHz stereo). Cost: +21 KiB `libkithara_ffi.so` `.text` (+0.17%); otherwise window/tap code outlines scalar.
+- `kithara-audio`, `-decode`, `-resampler` stay `"z"`; moving them needs measurement.
+
+**wasm ships scalar** - no wasm lane enables `+simd128`; trunk `wasm-opt` omits `--enable-simd`.
 
 ```toml
 # bad: wasm32 rustflags = +atomics,+bulk-memory,+mutable-globals   (no SIMD)
@@ -83,10 +91,10 @@ Verify kernels vectorize with `cargo-show-asm`. Cargo caveat: a per-package over
 rustflags = ["-C", "target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128"]
 ```
 
-Also add `--enable-simd` to the `wasm-opt` params. Only pays off *with* the opt-3 fix above (opt-z otherwise defeats the autovectorizer).
-*tier: hot | detector: manual (build-config census) | present in kithara (.cargo/config.toml + kithara-ffi index.html)*
+Add `--enable-simd` to `wasm-opt`. Needs opt-3 above; opt-z defeats autovectorization.
+*tier: hot | manual config census | present (`.cargo/config.toml` + `kithara-ffi` `index.html`)*
 
-**Benchmarking a binary nobody ships** - keep the benchmark profile pinned to the shipping opt-level, LTO and codegen-unit settings. The workspace now declares those settings explicitly; inspect the actual compiler commands when qualifying a result.
+**Benchmarking a binary nobody ships** - pin bench opt-level, LTO, and cgu to release. Inspect compiler commands to qualify results.
 
 ```toml
 # good: pin the bench profile to the shipping knobs, then assert it in CI
@@ -98,31 +106,26 @@ debug-assertions = false
 overflow-checks = false
 ```
 
-At opt-3 the `tests/benches/perf_audit.rs` gate can never surface the opt-z vectorization loss above.
-*tier: n/a | detector: manual (Cargo.toml and compiler-command census) | bench codegen settings match release*
+At opt-3, `tests/benches/perf_audit.rs` misses the opt-z vectorization loss.
+*tier: n/a | manual Cargo.toml/cmd census | bench matches release*
 
-**Distributed `target-cpu=native`** - never on a shipped binary; pin an explicit floor matching the deploy target instead.
+**Distributed `target-cpu=native`** - never on shipped binaries; pin a deploy-target floor.
 
 ```toml
 # bad: -C target-cpu=native   -> SIGILL on older CPUs in the field
 # good: -C target-cpu=apple-a14   (matches the iOS deployment floor)
 ```
 
-kithara ships none (good). x86_64 is desktop-macOS only; if that DSP ever matters, add AVX2/FMA *runtime dispatch* (multiversion/pulp) at kernel entry rather than a global `target-cpu`. Covers O9 + O10.
-*tier: hot | detector: manual | preventive (absent)*
+Kithara ships none. `x86_64` is desktop-macOS only; use AVX2/FMA runtime dispatch (`multiversion`/`pulp`) at kernel entry, not global `target-cpu`. Covers O9 + O10.
+*tier: hot | manual | preventive*
 
-**fat-LTO + cgu=1 cargo-cult** - release pins `lto="fat"` + `codegen-units=1` with no recorded thin-vs-fat A/B. Defensible for a shipped SDK, but measure once on the real perf suite (blocked by the bench-profile fix) and keep thin unless fat shows a reproducible win; reserve fat+cgu1 for tagged release artifacts. *tier: n/a | detector: manual | present in kithara (unmeasured)*
-
-**Size-lane `build-std-features`** - iOS/wasm rebuild std via the `[unstable]` sections in `.cargo/config.toml` / `crates/kithara-ffi/.cargo/config.toml` with `build-std-features = ["optimize_for_size"]` (no default std features, so std's backtrace machinery is out). `panic_immediate_abort` is no longer a std feature; it is the `-Cpanic=immediate-abort` strategy, applied per lane (wasm target rustflags; apple release RUSTFLAGS in `xtask apple`). *tier: cold | detector: manual | already-enforced*
-
-**Cross-crate calls without LTO** - watch for hot cross-crate boundaries not being whole-program-optimized. Release is `lto="fat"` (wasm-release too), but the profile setting alone does not mean LTO ran: cargo skips LTO for any unit that also emits an rlib, so `kithara-ffi` (`crate-type = ["lib", "staticlib", "cdylib"]`) linked un-optimized until `xtask apple` began relinking each slice as a `staticlib`-only unit. Read the artifact, not the profile - `ar t` on a fat-LTO archive lists a handful of objects, not one per crate. *tier: hot | detector: `ar t` on the slice | already-enforced*
-
-**Nightly `std::simd` / dead SIMD crates** - watch for `feature(portable_simd)`, `faster`, or `packed_simd`; absent. If explicit SIMD is ever added, use `wide` on stable (NEON + simd128 + SSE/AVX matches kithara's target matrix), not nightly `std::simd`. *tier: hot | detector: manual | preventive*
-
-**Unexamined FFI panic strategy** - watch for default unwind crossing the uniffi/wasm surface; already decided: release `panic="abort"` + apple `panic_immediate_abort` + `unwrap_used=deny`. Do not rely on uniffi `catch_unwind` under abort. Covers O6 + O11. *tier: cold | detector: manual | already-enforced*
-
-**Untuned release codegen** - watch for a shipped default profile; non-issue, `[profile.release]` is fully tuned (fat-LTO, cgu=1, `panic="abort"`, `strip="symbols"`, opt-z) - if anything too aggressive on the size axis (see the opt-z item). *tier: n/a | detector: manual | already-enforced*
-
-**Unstripped mobile symbols** - watch for shipping symbols in the artifact; non-issue, release `strip="symbols"` + `debug=false` and apple strips slices. Keep archiving dSYM separately for crash symbolication. *tier: n/a | detector: manual | already-enforced*
-
-**PGO/BOLT as a magic last mile** - watch for reaching for profile-guided opt before source fixes plateau; absent. If pursued, feed `cargo-pgo` real HLS/decode workloads (not unit tests); BOLT is ELF-only, so off the table for Mach-O iOS/macOS. *tier: n/a | detector: manual | preventive*
+| item | rule / status | tier | detector | state |
+| --- | --- | --- | --- | --- |
+| fat-LTO + cgu=1 | Release pins `lto="fat"`, `codegen-units=1` (no thin-vs-fat A/B). Measure on perf suite; keep thin unless fat wins; reserve fat+cgu1 for tagged releases. | n/a | manual | unmeasured |
+| `build-std-features` | iOS/wasm use `[unstable]` in `.cargo/config.toml` and `crates/kithara-ffi/.cargo/config.toml` with `build-std-features = ["optimize_for_size"]` (no backtrace). Use `-Cpanic=immediate-abort` per lane (wasm rustflags; `xtask apple`); `panic_immediate_abort` is gone from std. | cold | manual | enforced |
+| Cross-crate LTO | Release/wasm-release set `lto="fat"`, but Cargo skips LTO when emitting rlib. `kithara-ffi` (`crate-type = ["lib", "staticlib", "cdylib"]`) lacked LTO until `xtask apple` relinked `staticlib`-only slices. `ar t` must show a few objects, not one per crate. | hot | `ar t` | enforced |
+| Nightly `std::simd`/dead SIMD | No `feature(portable_simd)`, `faster`, `packed_simd`. Use stable `wide` (NEON + simd128 + SSE/AVX) if explicit SIMD is added. | hot | manual | preventive |
+| FFI panic strategy | Release `panic="abort"`, apple `panic_immediate_abort`, `unwrap_used=deny`. Do not rely on uniffi `catch_unwind`. Covers O6 + O11. | cold | manual | enforced |
+| Untuned release | `[profile.release]` is tuned (fat-LTO, cgu=1, `panic="abort"`, `strip="symbols"`, opt-z), leaning hard to size. | n/a | manual | enforced |
+| Unstripped symbols | Release sets `strip="symbols"`, `debug=false`; apple strips slices. Archive dSYM separately for symbolication. | n/a | manual | enforced |
+| PGO/BOLT | Absent. Feed `cargo-pgo` real HLS/decode workloads, not unit tests. BOLT is ELF-only (not Mach-O iOS/macOS). | n/a | manual | preventive |

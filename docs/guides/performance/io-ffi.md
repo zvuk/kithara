@@ -19,7 +19,7 @@ bus.publish(Event::Progress(format!("read {read}/{total}")));
 bus.enqueue(ReadProgress { read, total });          // one per chunk, flushed later
 ```
 
-Also floor out verbosity in ship builds via tracing's `release_max_level_info` (not set in any Cargo.toml today).
+Also floor out verbosity in ship builds with tracing's `release_max_level_info` (not set in any Cargo.toml today).
 *tier: warm | detector: manual | present in kithara (EventBus enqueue/flush; hot loops already field-clean)*
 
 **Premature itoa/ryu for control-rate numbers**
@@ -45,7 +45,7 @@ let mut buf = BytesMut::with_capacity(content_length);
 buf.freeze()
 ```
 
-Reusable byte scratch comes from the injected `PoolRegion<S>` via `get::<u8>()` and grows through `try_extend_from_slice`; a durable payload that crosses ownership stays `Bytes`. *tier: warm | detector: enforced-ast-grep (perf.prefer-primitive-pool) | present in kithara*
+Reusable byte scratch comes from the injected `PoolRegion<S>` through `get::<u8>()` and grows through `try_extend_from_slice`; a durable payload that crosses ownership stays `Bytes`. *tier: warm | detector: enforced-ast-grep (perf.prefer-primitive-pool) | present in kithara*
 
 Absent in kithara today - watch for regressions:
 
@@ -53,7 +53,7 @@ Absent in kithara today - watch for regressions:
 - **`serde_json::from_reader` on a raw File** - use `from_str`/`from_slice` over in-memory bytes; if a file path appears, `fs::read` then `from_slice`. *(All JSON is `from_str` today.)*
 - **Unbuffered byte-at-a-time IO** - container/ADTS parsing goes through symphonia's buffered `MediaSourceStream` over in-memory `Bytes`/mmap, never raw `File`/`TcpStream` per-field reads.
 - **mmap cargo-cult for sequential reads** - mmap only for random-access index/cache behind the owning `AtomicChunked<MmapDriver>`; stream segments with sized reads/`Bytes`.
-- **`println!` re-locking stdout in a loop** - dev-tooling `println!` is sanctioned (`rust.no-debug-prints` bans it in prod); in a chatty loop lock stdout once into a `BufWriter` and `writeln!`.
+- **`println!` re-locking stdout in a loop** - dev-tooling `println!` is allowed (`rust.no-debug-prints` bans it in prod). In a chatty loop, lock stdout once into a `BufWriter` and call `writeln!`.
 - **Vectored-IO / concat-before-write** - for header+payload writes prefer `bytes::Buf::chain` or a sized `BufWriter` over `[hdr, body].concat()`; check `is_write_vectored()` before trusting `write_vectored` (std default writes only the first slice).
 
 ## FFI & platform boundaries
@@ -72,11 +72,9 @@ Absent in kithara today - watch for regressions:
 #[wasm_bindgen] pub fn current_time_ms_js(&self) -> f64 { ... }
 ```
 
-Why: UniFFI lowers every `String`/`Vec`/record/enum through a copying RustBuffer (UTF-8 per call); wasm-bindgen copies via TextEncoder/TextDecoder per crossing. The RT audio callback stays entirely in Rust behind opaque `Arc<AudioPlayerItem>` handles.
+Why: UniFFI lowers every `String`/`Vec`/record/enum through a copying RustBuffer (UTF-8 per call). wasm-bindgen copies with TextEncoder/TextDecoder per crossing. The RT audio callback stays entirely in Rust behind opaque `Arc<AudioPlayerItem>` handles.
 *tier: cold | detector: manual | present in kithara (facade scalars + snapshot + observer)*
 
 Absent in kithara today - watch for regressions:
 
 - **Mobile periodic-polling wakeup storm** - drive buffer-health/position/ABR from events, not independent `tokio::time::interval` polls; coalesce/stop timers when paused or backgrounded; route all timing through kithara-platform. *(Prevented by arch.no-direct-time / no-implicit-clock / no-implicit-sleep.)*
-
-All three sections are in hand. Here is the dense markdown for the assigned sections.

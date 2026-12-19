@@ -139,7 +139,7 @@ for x in buf.drain(..n) { tiny(x); }
 ```
 
 One spawn per network fetch stays fine - that is bounded IO concurrency, not per-item CPU.
-*tier: warm | detector: ast-grep `arch.no-raw-tokio-task` (routes spawns, doesn't detect per-item) / manual | preventive*
+*tier: warm | detector: ast-grep `arch.no-raw-tokio-task` (routes spawns, does not detect per-item) / manual | preventive*
 
 **Unbounded channel without backpressure** (L11 folds here)
 

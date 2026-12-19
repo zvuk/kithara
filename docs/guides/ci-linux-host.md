@@ -1,46 +1,29 @@
 # Linux CI host provisioning
 
-Linux `compiler_cache_root` can place the scoped compiler stores on a separate
-volume from build outputs; when omitted, they live under `cache_root/kache`.
+Common storage, cache service, and room-admission policy live in [Dedicated CI host](ci-host.md).
 
-A Linux runner requires an explicit `[runners.target]` with `provider = "github"`
-and `repository`, or `provider = "gitlab"`, `url`, numeric `project` and
-`token_file`. There is no default provider. GitHub profiles list each served
-repository with its own credential file. A GitHub registration reaches one repository, so
-repositories are peers with no default. A runner naming an uncredentialed
-repository is refused at profile read; otherwise it registers against whatever
-token is present and reports to the wrong repository. Write each token with
-`install -m 600 -o root -g root /dev/stdin`: `sudo` overrides an inherited
-umask, so `tee` leaves it world-readable.
+## Profiles and runner targets
 
-Existing Linux profiles must move each runner's `repository` into its explicit
-GitHub target before installing the matching binary. Do not overwrite a live
-profile or executable during this migration. Installation stages the validated
-profile, pins and executable together under a content-addressed directory in
-`cache_root/services`; future systemd starts name that immutable deployment.
-Current jobs keep their executable, configuration and output ownership.
+- `compiler_cache_root` places scoped compiler stores on a separate volume from build outputs (default: `cache_root/kache`).
+- Every Linux runner requires an explicit `[runners.target]` (no default provider):
+  - GitHub: `provider = "github"` and `repository`.
+  - GitLab: `provider = "gitlab"`, `url`, numeric `project`, and `token_file`.
+- GitHub profiles list each served repo with its own credential file. One registration reaches one repo (peers, no default). Uncredentialed repos fail profile read instead of reporting to the wrong repo.
+- Write each token with `install -m 600 -o root -g root /dev/stdin`. `sudo` overrides inherited umask, so `tee` leaves it world-readable.
+- Migration: move each runner's `repository` into its explicit GitHub target before installing the matching binary. Do not overwrite a live profile or binary. Install stages validated profile, pins, and binary under a content-addressed dir in `cache_root/services`. Future systemd starts use that immutable deployment; active jobs keep their binary, config, and output ownership.
 
-Declare private control/cache destinations as exact TCP socket addresses in
-`private_egress`, for example `["10.20.30.40:443", "172.18.0.2:9000"]`.
-These are protected deployment bindings, not additional coverage switches.
-Only the runner subnet enters its two owned filter chains; unlisted private
-networks and other host services remain blocked. Applying replaces those
-chains and their scoped jumps in one `iptables-restore --noflush` transaction;
-it never flushes unrelated rules. Established connections and declared endpoints return to the enclosing host policy;
-foreign denies still apply. Endpoint or network changes require the safe
-admission boundary and a new reviewed deployment snapshot. Resolve/verify the
-actual addresses before application; no entire private CIDR is opened.
+## Private egress
 
-Corporate Linux profiles declare GitLab targets only, omit `repositories`, and
-hold no GitHub credentials. `[gitlab]` names the installed native runner binary,
-owned systemd service, active configuration file and helper image by immutable
-repository digest. The installed runner must match `gitlab_runner_version` in
-the reviewed pins. Install that native prerequisite through host setup; a missing
-binary or mismatched version blocks configuration rather than downloading a substitute.
+- Declare private control/cache destinations as exact TCP socket addresses in `private_egress`, for example `["10.20.30.40:443", "172.18.0.2:9000"]`. These are protected deployment bindings, not coverage switches.
+- Only the runner subnet enters its two owned filter chains; unlisted private networks and other host services stay blocked.
+- Apply replaces those chains and scoped jumps in one `iptables-restore --noflush` transaction without flushing unrelated rules. Established connections and declared endpoints return to the enclosing host policy; foreign denies still apply.
+- Changes require the safe admission boundary and a new reviewed deployment snapshot. Check actual resolved addresses before applying; never open an entire private CIDR.
 
-Project-scoped registrations are issued through the existing GitLab project
-control plane. Keep its API credentials on the operator controller, outside jobs.
-Each target's mode-0600 JSON enrollment receipt binds the issued native identity:
+## Corporate GitLab runners
+
+- Corporate profiles declare GitLab targets only, omit `repositories`, and hold no GitHub credentials.
+- `[gitlab]` names the installed native runner binary, owned systemd service, active config file, and helper image by immutable repo digest. The installed runner must match `gitlab_runner_version` in reviewed pins. Missing or mismatched binaries block setup (no substitute download).
+- Issue project-scoped registrations through the GitLab project control plane; keep API credentials on the operator controller, outside jobs. Each target's mode-0600 JSON enrollment receipt binds its issued identity:
 
 ```json
 {
@@ -53,19 +36,13 @@ Each target's mode-0600 JSON enrollment receipt binds the issued native identity
 }
 ```
 
-Record tags and protection from the actual project registration; generating TOML
-does not change those server-side properties. Trusted cache workers require a
-protected registration. Once installed, the native manager owns token rotation;
-reconfiguration retains its current token and expiry metadata. Enrollment receipts
-must still identify the same server, project and runner. Never print receipts,
-cache environment values or generated native configuration into CI logs.
+- Record tags and protection from the actual project registration; TOML generation does not change server-side properties. Trusted cache workers require a protected registration.
+- Native manager owns token rotation; reconfiguration keeps current token and expiry metadata. Receipts must still match server, project, and runner. Never print receipts, cache env values, or generated native config to CI logs.
 
-For first standalone setup, prepare the existing scoped cache service and its
-image-build environment, then build the reviewed image outside CI. Ordinary CI
-keeps its required-cache gate. Plain Linux checks need neither nested virtualization
-nor QEMU/GPU host packages. Optional devices are checked before setup; a missing
-device blocks that worker. GPU runtime preparation is an explicit host operation
-and this provisioner never restarts Docker to configure it.
+## Standalone setup and runtime
+
+- Prepare the scoped cache service and image-build environment first, then build the reviewed image outside CI. Ordinary CI keeps its required-cache gate.
+- Plain Linux checks need no nested virtualization or QEMU/GPU host packages. Missing optional devices block that worker. GPU runtime setup is explicit; this provisioner never restarts Docker for it.
 
 ```sh
 just ci host linux --config /etc/kithara-ci/linux-host.toml install-tools
@@ -75,62 +52,19 @@ just ci host linux --config /etc/kithara-ci/linux-host.toml gitlab-config --out 
 just ci host linux --config /etc/kithara-ci/linux-host.toml install-services
 ```
 
-Stage the candidate separately from the active file; physical path aliases are rejected.
-Cache configuration and the loaded resource slice precede native admission. Native parsing runs without
-printing tokens. Applying validates the declared manager binding and rejects
-installed workers outside the profile; it retains native global settings and a
-protected rollback copy. Existing managers reload configuration without restart;
-occupied GitHub ephemeral units also retain their current processes. If the active
-file changes during preparation, application stops before replacement.
-
-Both backends reuse Container CPU/memory/nice limits, scoped Cargo/compiler storage,
-target slots, leases and room admission. Native nice serialization is
-`[runners.docker.ulimit] nice = "40:40"`, never a `nice=40` key. Jobs use UID/GID1000
-without a Docker control socket; the operator manager uses the local Docker API.
-The job image must declare `USER runner` so standard native checkout/tmp ownership
-works. Optional `ca_file` names an existing approved bundle; provisioning changes
-neither trust stores nor certificate verification.
-
-Stage/install success is preparation. Require actual pinned-image jobs with
-checkout, resource, cache-reuse, report/artifact and concurrent-output witnesses
-before production placement. A manager's active service state alone is not that proof.
+- Stage the candidate separately from the active file (physical path aliases fail). Cache config and loaded resource slice precede native admission; native parsing runs without printing tokens.
+- Applying checks declared manager binding, rejects installed workers outside the profile, keeps native global settings, and saves a protected rollback copy. Existing managers reload without restart; occupied GitHub ephemeral units keep current processes. If the active file changes during preparation, application stops before replacement.
+- Both backends share container CPU/memory/nice limits, scoped Cargo/compiler storage, target slots, leases, and room admission. Native nice syntax is `[runners.docker.ulimit] nice = "40:40"`, never `nice=40`.
+- Jobs run as UID/GID 1000 without a Docker control socket; the operator manager uses the local Docker API. The job image must declare `USER runner` for native checkout/tmp ownership. Optional `ca_file` names an existing approved bundle; provisioning changes neither trust stores nor certificate checks.
+- Stage/install success is preparation only. Require pinned-image jobs with checkout, resource, cache-reuse, report/artifact, and concurrent-output witnesses before production placement.
 
 ## Trusted action archives
 
-A GitHub runner container mounts `/etc/kithara-ci/action-archives` read-only at
-`/cache/action-archives` and is told `ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE` before
-its entrypoint starts. The official runner looks up
-`<owner>_<repository>/<resolved-sha>.tar.gz` under it, copies a hit and extracts
-it; it never writes there and never populates it. An absent archive keeps the
-runner's own download path and failure reporting. A commit in a filename is a
-lookup key, not a content digest.
-
-Seed a directory tree of root-owned files and directories that the job user
-can read and traverse — a runner mounts the tree and is not root, so an entry
-only root can read is an archive no runner can consume — writable by nobody but
-root, with no symlink or special entry anywhere in it or above it. Every
-command that provisions or registers refuses a tree it cannot trust, refuses a
-job mount that resolves into it or contains it, and refuses a machine whose
-seed is missing — before it creates a directory, hands one to the job user,
-prunes or mints a runner, writes a unit or reloads systemd. A machine that runs
-no GitHub runner reads no archive and needs none seeded. Bootstrap and cleanup
-never touch the seed.
-
-Provenance is the operator's, not the mount's: download over verified TLS, check
-that the gzip holds a single root, verify SHA-256 before and after transfer, and
-publish into a fresh root-owned non-writable path. Ownership and permissions
-prove access policy only; they do not authenticate downloaded bytes. Publish
-through trusted staging and an atomic move, never while a provisioning run is
-validating the tree.
-
-Install from a reviewed revision. Writing units and reloading systemd does not
-change a running container, and the next natural job exit starts the updated
-command. Installing services does restart a GitHub runner whose running
-container image digest differs from its pinned tag, and it does not check
-whether that container is serving a job: activate only where every target
-runner's container already runs the pinned image or is not running, and never
-while a job is on it. A rotated canary must report the read-only mount, the
-environment and a native cache hit before the fleet is claimed to use it. The
-host-native image runner is outside this mechanism.
-
-Common storage, cache service and room-admission policy remain in [Dedicated CI host](ci-host.md).
+- A GitHub runner container mounts `/etc/kithara-ci/action-archives` read-only at `/cache/action-archives` and receives `ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE` before entrypoint start.
+- The runner looks up `<owner>_<repository>/<resolved-sha>.tar.gz`, copies hits, and extracts them (never writes or populates). Absent archives keep normal download and failure reporting. The filename commit is a lookup key, not a content digest.
+- Seed a root-owned tree writable only by root, readable and traversable by the non-root job user. Forbid symlinks and special entries inside or above it.
+- Provision and register commands check the seed before mutating dirs, ownership, runners, units, or systemd. They refuse missing seeds, untrusted trees, or mounts overlapping the tree. Non-GitHub machines need no seed; bootstrap and cleanup never touch it.
+- Operator owns provenance: download over checked TLS and confirm one gzip root. Check SHA-256 before and after transfer. Publish through trusted staging and atomic move to a fresh root-owned non-writable path, never during provisioning. Ownership and permissions prove access policy only, not downloaded bytes.
+- Install from a reviewed revision. Writing units and reloading systemd does not change a running container; the next natural job exit starts the updated command.
+- `install-services` restarts a GitHub runner whose running container image digest differs from its pinned tag without checking for active jobs. Activate only when every target runner uses the pinned image or is stopped.
+- A rotated canary must report the read-only mount, env var, and native cache hit before claiming fleet use. The host-native image runner is outside this mechanism.
