@@ -39,6 +39,8 @@ pub use limiter::{
 pub use slot::{FxPrepareError, FxSlot, FxSlotParam};
 pub use switch::Switch;
 mod consts;
+#[cfg(test)]
+mod spectral_delay_tests;
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

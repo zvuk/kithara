@@ -552,7 +552,7 @@ fn reset_clears_history_and_shape_errors_leave_the_wet_planes() {
 
     let (mut left, mut right) = ([0.125_f32; 8], [-0.25_f32; 7]);
     let error = delay
-        .process([&silence, &silence], [&mut left, &mut right])
+        .process([&silence, &silence], [&mut left[..], &mut right[..]])
         .expect_err("mismatched wet planes");
     assert!(matches!(error, SpectralDelayError::Shape));
     assert_eq!((left, right), ([0.125; 8], [-0.25; 7]));
