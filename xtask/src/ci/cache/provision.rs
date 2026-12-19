@@ -72,7 +72,7 @@ fn rc(program: &Path, arguments: &[&str], cancel: &Cancel) -> Result<()> {
 /// fleet.
 ///
 /// The trusted scope holds shared layers, while review scopes hold branch
-/// outputs. Hand-sized buckets differed (200 and 800 GiB against a 50 GiB
+/// outputs. Hand-sized buckets differed (200 and 800 `GiB` against a 50 `GiB`
 /// default), so one `CACHE_BUCKET_QUOTA` flattened them. Each scope can name
 /// its own quota; otherwise it uses the shared value.
 pub(super) fn scope_quota(scope: &str, shared: &str) -> Result<u64> {

@@ -620,11 +620,11 @@ pub(crate) const WAIT_SECONDS: u32 = 7200;
 /// Maximum jobs a guest serves before replacement. The kept build directory
 /// grows on each job until the guest disk fills.
 ///
-/// Measured on one nightly: a 90 GB disk gives a 78 GiB container. macOS and
-/// swap take 20 GiB; eleven jobs left 44 GiB in `target`. That left 114 MiB
-/// free, failing `apple:ios` in `lipo` with no space.
+/// Measured on one nightly: a 90 GB disk gives a 78 `GiB` container. macOS and
+/// swap take 20 `GiB`; eleven jobs left 44 `GiB` in `target`. That left
+/// 114 `MiB` free, failing `apple:ios` in `lipo` with no space.
 ///
-/// Six jobs cap peak usage near 30 GiB, leaving room for universal links. It
+/// Six jobs cap peak usage near 30 `GiB`, leaving room for universal links. It
 /// adds one cold build per nightly. Raising this needs more CI quota.
 pub(crate) const MAX_BUILDS: u32 = 6;
 

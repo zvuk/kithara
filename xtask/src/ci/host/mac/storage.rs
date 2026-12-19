@@ -817,8 +817,9 @@ impl<'a> HostStorage<'a> {
     ///
     /// `CiEnvironment` points `TMPDIR` under [`scratch_root`], outside both CI
     /// roots, so earlier steps missed it. Cancelled jobs leak temporaries
-    /// there steadily. On 2026-08-22, 68k directories held 3.5 GiB across three
-    /// namespaces, growing about 660 MiB per day on the shared APFS container.
+    /// there steadily. On 2026-08-22, 68k directories held 3.5 `GiB`
+    /// across three namespaces, growing about 660 `MiB` per day on the shared
+    /// APFS container.
     ///
     /// Age alone decides eviction because entries belong to one job. One day is
     /// over ten times the longest lane. `prune_old_trees` visits children only,
@@ -1071,9 +1072,9 @@ impl<'a> HostStorage<'a> {
     ///
     /// On 2026-08-22, a ten-day-old stopped clone sat uncollected. Because
     /// `tart clone` copies on write, deleting it frees only diverged blocks,
-    /// not the apparent 38 GiB. Named deletion with `tart` avoids touching the
-    /// base bundle; both idle signals are required to spare booting or waiting
-    /// guests.
+    /// not the apparent 38 `GiB`. Named deletion with `tart` avoids touching
+    /// the base bundle; both idle signals are required to spare booting or
+    /// waiting guests.
     fn prune_abandoned_job_vms(&self, age: Duration) {
         let tart = self.config.host.brew_tool("tart");
         let Ok(Some(home)) = self.config.host.tart_home() else {
@@ -2419,9 +2420,9 @@ mod tests {
         entry
     }
 
-    /// On 2026-08-22, 68k directories (3.5 GiB) sat under lane `TMPDIR` roots.
-    /// Every namespace is checked so none leaks. Driven through `cleanup` to
-    /// prove the step is wired up.
+    /// On 2026-08-22, 68k directories (3.5 `GiB`) sat under lane `TMPDIR`
+    /// roots. Every namespace is checked so none leaks. Driven through
+    /// `cleanup` to prove the step is wired up.
     #[test]
     fn scratch_no_job_is_using_is_pruned() {
         let directory = tempfile::tempdir().unwrap();
