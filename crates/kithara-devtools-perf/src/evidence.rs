@@ -15,9 +15,13 @@ use kithara_devtools_test::ResolvedLane;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
-use super::lanes::RunPaths;
+use super::{clock_inventory, lanes::RunPaths};
 
-pub(super) type LaneCases = (String, Vec<CaseTiming>);
+pub(super) type LaneCases = (
+    String,
+    Vec<CaseTiming>,
+    BTreeSet<kithara_devtools_test::TestId>,
+);
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -267,6 +271,12 @@ pub(super) fn read_matrix(paths: &RunPaths, run_id: &str) -> Result<(MatrixPlan,
                 1,
                 &StressRenderBudgets::default(),
             )?;
+            let instrumented = clock_inventory::declared(&read_bounded_utf8(
+                &inventory_path,
+                kithara_devtools_context::consts::MAX_INVENTORY_BYTES,
+                "clock inventory",
+            )?)?;
+            let inventory = (inventory, instrumented.clone());
             if let Some(previous) = &selected {
                 ensure!(
                     previous == &inventory,
@@ -295,7 +305,7 @@ pub(super) fn read_matrix(paths: &RunPaths, run_id: &str) -> Result<(MatrixPlan,
                     "matrix JUnit lies outside its recorded execution interval"
                 );
             }
-            runs.push((lane.name.clone(), report.cases));
+            runs.push((lane.name.clone(), report.cases, instrumented));
         }
     }
     Ok((plan, runs))
@@ -355,9 +365,9 @@ mod tests {
             let dir = paths.repeat_dir(LANE, repeat);
             fs::create_dir(&dir).expect("repetition");
             fs::copy(&config_path, dir.join("nextest.toml")).expect("invocation config");
-            let inventory = json!({"rust-suites": {"demo::tests": {
+            let inventory = json!({"kithara-clock-metadata-version": 1, "rust-suites": {"demo::tests": {
                 "binary-id": "demo::tests", "status": "listed", "testcases": {
-                    "one": {"ignored": false, "filter-match": {"status": "matches"}}
+                    "one": {"ignored": false, "filter-match": {"status": "matches"}, "kithara-clock-instrumented": true}
                 }
             }}});
             write_json(&dir.join("inventory.json"), &inventory).expect("inventory");
@@ -494,6 +504,26 @@ mod tests {
     }
 
     #[test]
+    fn clock_declarations_cannot_change_between_repetitions() {
+        let (_temp, paths) = fixture();
+        let dir = paths.repeat_dir(LANE, 2);
+        let path = dir.join("inventory.json");
+        let mut inventory: serde_json::Value = read_json(&path).expect("inventory");
+        inventory["rust-suites"]["demo::tests"]["testcases"]["one"]["kithara-clock-instrumented"] =
+            json!(false);
+        write_json(&path, &inventory).expect("changed declaration");
+        let mut meta: RepeatMeta = read_json(&dir.join("meta.json")).expect("receipt");
+        meta.inventory_sha256 = digest(
+            &path,
+            kithara_devtools_context::consts::MAX_INVENTORY_BYTES,
+            "inventory",
+        )
+        .expect("new inventory digest");
+        write_json(&dir.join("meta.json"), &meta).expect("updated receipt");
+        assert!(read_matrix(&paths, "run").is_err());
+    }
+
+    #[test]
     fn complete_matrix_retains_every_measurement_and_outlier() {
         let (_temp, paths) = fixture();
         let (plan, runs) = read_matrix(&paths, "run").expect("complete matrix");
@@ -501,7 +531,7 @@ mod tests {
         assert_eq!(runs.len(), 3);
         assert_eq!(
             runs.iter()
-                .map(|(_, cases)| cases[0].secs)
+                .map(|(_, cases, _)| cases[0].secs)
                 .collect::<Vec<_>>(),
             [0.1, 0.1, 1.5]
         );

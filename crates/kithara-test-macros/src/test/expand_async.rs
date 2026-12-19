@@ -7,10 +7,10 @@ use super::{
     fixture_args::Preamble,
     shared::{
         finalize_body, make_ambient_stmt, make_binary_resident_stmt, make_clock_measurement_stmt,
-        make_dedicated_worker_config, make_hang_budget, make_hard_timeout_watchdog,
-        make_runtime_builder, make_selenium_attrs, make_serial_attr, make_test_setup,
-        make_timeout_diagnostic, make_wasm_serial_guard, sync_test_body, wrap_with_model,
-        wrap_with_soft_fail, wrap_with_timeout,
+        make_clock_metadata_stmt, make_dedicated_worker_config, make_hang_budget,
+        make_hard_timeout_watchdog, make_runtime_builder, make_selenium_attrs, make_serial_attr,
+        make_test_setup, make_timeout_diagnostic, make_wasm_serial_guard, sync_test_body,
+        wrap_with_model, wrap_with_soft_fail, wrap_with_timeout,
     },
 };
 
@@ -97,6 +97,7 @@ pub(crate) fn emit_async_timeout_test(
     // before the future exists.
     let test_setup = make_test_setup(args, remaining_attrs);
     let clock_measurement = make_clock_measurement_stmt(args, fn_name);
+    let clock_metadata = make_clock_metadata_stmt(fn_name);
     let resident = make_binary_resident_stmt();
     // The body future is boxed where it enters the chain. Every wrapper
     // above would otherwise store the whole body again, and a body that
@@ -171,6 +172,7 @@ pub(crate) fn emit_async_timeout_test(
         #[cfg(not(target_arch = "wasm32"))]
         #[test]
         #vis fn #fn_name() #ret_type {
+            #clock_metadata
             #resident
             #hang_budget
 

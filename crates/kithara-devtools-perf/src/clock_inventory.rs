@@ -1,0 +1,133 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    fs,
+};
+
+use anyhow::{Context, Result, ensure};
+use kithara_devtools_test::{TestId, parse_inventory};
+use kithara_test_args::CLOCK_TEST_MARKER;
+use serde_json::Value;
+
+fn binary_identities(bytes: &[u8]) -> BTreeSet<String> {
+    let marker = CLOCK_TEST_MARKER.as_bytes();
+    let offsets: Vec<_> = bytes
+        .windows(marker.len())
+        .enumerate()
+        .filter_map(|(offset, window)| (window == marker).then_some(offset))
+        .collect();
+    offsets
+        .windows(2)
+        .filter_map(|pair| bytes.get(pair[0] + marker.len()..pair[1]))
+        .filter_map(|identity| std::str::from_utf8(identity).ok())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Bind every selected case to its compiled clock declaration before execution.
+pub(crate) fn annotate(json: &str) -> Result<String> {
+    let selected = parse_inventory(json)?;
+    let mut inventory: Value = serde_json::from_str(json).context("parse clock inventory")?;
+    let mut binaries = BTreeMap::new();
+    for (suite, _) in &selected {
+        if let Entry::Vacant(entry) = binaries.entry(suite.clone()) {
+            let path = inventory["rust-suites"][suite]["binary-path"]
+                .as_str()
+                .context("clock inventory binary path")?;
+            let bytes =
+                fs::read(path).with_context(|| format!("read clock metadata from {path}"))?;
+            let name = inventory["rust-suites"][suite]["binary-name"]
+                .as_str()
+                .context("clock inventory binary name")?;
+            let prefix = format!("{}::", name.replace('-', "_"));
+            entry.insert(
+                binary_identities(&bytes)
+                    .into_iter()
+                    .filter_map(|identity| identity.strip_prefix(&prefix).map(str::to_owned))
+                    .collect::<BTreeSet<_>>(),
+            );
+        }
+    }
+    for (suite, name) in selected {
+        inventory["rust-suites"][&suite]["testcases"][&name]["kithara-clock-instrumented"] =
+            Value::Bool(binaries[&suite].contains(&name));
+    }
+    inventory["kithara-clock-metadata-version"] = Value::from(1);
+    serde_json::to_string(&inventory).context("serialize clock inventory")
+}
+
+/// Read declarations from the verified inventory, never from test output.
+pub(crate) fn declared(json: &str) -> Result<BTreeSet<TestId>> {
+    let selected = parse_inventory(json)?;
+    let inventory: Value = serde_json::from_str(json).context("parse clock inventory")?;
+    ensure!(
+        inventory["kithara-clock-metadata-version"] == 1,
+        "missing clock inventory metadata"
+    );
+    let mut declared = BTreeSet::new();
+    for (suite, name) in selected {
+        let instrumented =
+            inventory["rust-suites"][&suite]["testcases"][&name]["kithara-clock-instrumented"]
+                .as_bool()
+                .with_context(|| format!("missing clock declaration for {suite} {name}"))?;
+        if instrumented {
+            declared.insert((suite, name));
+        }
+    }
+    Ok(declared)
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test(native, platform = all, flash(false))]
+    fn declared_sync() {}
+
+    #[kithara::test(tokio, native, platform = all, flash(false))]
+    async fn declared_async() {}
+
+    #[kithara::test(native, platform = all, flash(false))]
+    #[case::first(1)]
+    #[case::second(2)]
+    fn declared_case(#[case] value: u8) {
+        assert!(value == 1 || value == 2);
+    }
+
+    #[test]
+    fn compiled_metadata_distinguishes_macro_and_plain_tests() {
+        let binary = std::env::current_exe().expect("test binary");
+        let mut cases = serde_json::Map::new();
+        let sync = "clock_inventory::tests::platform_all_declared_sync";
+        let asynchronous = "clock_inventory::tests::platform_all_declared_async";
+        let plain = "clock_inventory::tests::compiled_metadata_distinguishes_macro_and_plain_tests";
+        let first = "clock_inventory::tests::platform_all_declared_case_first";
+        let second = "clock_inventory::tests::platform_all_declared_case_second";
+        for name in [sync, asynchronous, first, second, plain] {
+            cases.insert(
+                name.to_owned(),
+                serde_json::json!({
+                    "ignored": false, "filter-match": {"status": "matches"}
+                }),
+            );
+        }
+        let inventory = serde_json::json!({"rust-suites": {"perf::tests": {
+            "binary-id": "perf::tests", "binary-path": binary,
+            "binary-name": "kithara_devtools_perf",
+            "status": "listed", "testcases": cases
+        }}});
+        assert!(declared(&inventory.to_string()).is_err());
+        let annotated = annotate(&inventory.to_string()).expect("independent binary declarations");
+        let clocks = declared(&annotated).expect("clock inventory");
+        assert_eq!(
+            clocks,
+            BTreeSet::from([
+                ("perf::tests".to_owned(), sync.to_owned()),
+                ("perf::tests".to_owned(), asynchronous.to_owned()),
+                ("perf::tests".to_owned(), first.to_owned()),
+                ("perf::tests".to_owned(), second.to_owned()),
+            ])
+        );
+    }
+}

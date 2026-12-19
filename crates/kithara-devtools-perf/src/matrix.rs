@@ -22,7 +22,7 @@ use kithara_devtools_test::{LaneChoice, LaneToggles, NextestAction, inventory_ar
 use toml::{Table, Value};
 
 use crate::{
-    evidence,
+    clock_inventory, evidence,
     evidence::{MatrixPlan, PlannedLane, RepeatMeta},
     lanes::{Lane, RunPaths, primary_lane_name, sanitize},
 };
@@ -213,6 +213,8 @@ fn run_repeat(
     }
     let json = read_bounded_utf8(&inventory_path, MAX_INVENTORY_BYTES, "matrix inventory")?;
     validate_inventory(&json)?;
+    fs::write(&inventory_path, clock_inventory::annotate(&json)?)
+        .context("retain compiled clock declarations")?;
     let preparation_secs = prepared.elapsed().as_secs_f64();
     let mut command = lane.runner.command(NextestAction::Run, &arguments)?;
     command
@@ -875,7 +877,7 @@ fn selected() {
             git_head(subject.path()).expect("subject revision")
         );
         assert_eq!(runs.len(), 2);
-        for (lane, cases) in &runs {
+        for (lane, cases, _) in &runs {
             assert_eq!(lane, LANE);
             assert_eq!(cases.len(), 1);
             assert_eq!(cases[0].name, "passes");

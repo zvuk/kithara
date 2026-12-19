@@ -40,8 +40,10 @@ Each run retains inventories, JUnit, clock receipts, source and host metadata,
 and sampler output. The reports describe measurements; they do not declare
 global performance acceptance or reconcile historical identities.
 
-Every selected inventory identity must retain a valid clock receipt in each
-repeat. Tests without clock instrumentation cannot pass this census gate.
+Compiled test-entry metadata declares which selected identities require clock
+receipts. The collector records this classification in the bound inventory
+before execution. Each instrumented identity must retain a valid receipt in
+every repeat. Plain and property tests remain valid without synthetic receipts.
 
 Select the underlying allocator explicitly when collecting a candidate report:
 
