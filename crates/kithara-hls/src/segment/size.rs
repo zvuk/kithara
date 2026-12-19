@@ -8,7 +8,7 @@ bitflags! {
     struct SizeFlags: u8 {
         /// Set iff the segment's byte length has been established (HEAD-seeded
         /// with a positive estimate, a byterange seed, or a committed
-        /// `final_len`). Non-exact placeholders may still carry a non-zero byte
+        /// `final_len`). Non-exact placeholders can still carry a non-zero byte
         /// count for routing, so completeness is the flag, not `bytes > 0`.
         const EXACT = 1 << 0;
     }
@@ -19,9 +19,8 @@ bitflags! {
 /// stored separately so callers name the ownership boundary explicitly; commit
 /// keeps them equal for the contiguous HLS byte map.
 ///
-/// **R1 ordering:** every mutator stores `bytes` (Release) **strictly before**
-/// touching `flags`, and every reader loads with Acquire — so a thread that
-/// observes the EXACT flag also observes the byte store that precedes it.
+/// **R1 ordering:** mutators store `bytes` (`Release`) **strictly before** touching `flags`.
+/// Readers load with `Acquire`, so observing the EXACT flag also observes that byte store.
 #[derive(Debug)]
 pub(crate) struct SegmentSize {
     read_bytes: AtomicU64,
@@ -71,7 +70,7 @@ impl SegmentSize {
     }
 
     /// Seed the size from an exact playlist/probe value.
-    /// Stores `n` then sets EXACT iff `n > 0` — preserving the parity that a
+    /// Stores `n` then sets EXACT iff `n > 0` - preserving the parity that a
     /// non-zero seed counts as "known" exactly as the old `size > 0` did.
     pub(crate) fn seed(n: u64) -> Self {
         let size = Self::default();
@@ -86,7 +85,7 @@ impl SegmentSize {
 
     /// Store the committed/loaded byte length and mark it EXACT. Always called
     /// with a real `final_len`. Byte store (Release) strictly before the flag
-    /// store (Release) — R1.
+    /// store (Release) - R1.
     pub(crate) fn set_exact(&self, n: u64) {
         self.route_bytes.store(n, Ordering::Release);
         self.read_bytes.store(n, Ordering::Release);

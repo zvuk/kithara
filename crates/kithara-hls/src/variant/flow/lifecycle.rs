@@ -14,15 +14,13 @@ where
 {
     /// Settle hook: shrinks the appropriate size atom to `actual` and
     /// rebuilds the offset map. Called from
-    /// [`FetchSlot::settle`] via `Weak<HlsVariant>::upgrade()` once the
-    /// resource commits — for DRM, this is where the post-PKCS7 length
+    /// [`FetchSlot::settle`] through `Weak<HlsVariant>::upgrade()` once the
+    /// resource commits - for DRM, this is where the post-PKCS7 length
     /// replaces the encrypted estimate.
     ///
-    /// Size store and offset recompute happen under the same Layout write
-    /// lock — a reader that races in between would see a new size with
-    /// stale offsets and fall into a non-existent gap, hanging on
-    /// `range_ready`. The closure performs the caller-owned size store and
-    /// reports the post-store `init_size` to seed the recompute.
+    /// Size store and offset recompute share the Layout write lock.
+    /// Racing readers could otherwise see new sizes with stale offsets and hang on `range_ready`.
+    /// The closure runs the caller-owned size store and returns the post-store `init_size`.
     pub(crate) fn apply_commit(&self, loaded: &FetchClaim<Loaded, S>) {
         self.layout.apply_commit(|| {
             if !self.defer_prefix_settle(loaded.planned(), loaded.final_len()) {
@@ -55,17 +53,11 @@ where
         }
     }
 
-    /// Post-seek frame stability: while a segment-aware seek tail is
-    /// active, the reader, the demuxer's byte map, and the peer's cursor
-    /// all hold bytes minted on the frame the seek anchored, so a settle
-    /// for a media segment behind the tail must not re-key that space —
-    /// its size parks in `deferred_prefix` and the next space re-mint
-    /// applies it. The init is never parked: init reads gate on its size
-    /// being exact, so a parked init starves every consumer that still
-    /// needs its bytes (the demuxer probe of an ABR pending variant
-    /// deadlocks before activation can drain it). Runs inside the
-    /// [`Layout`] write lock, so the freeze decision cannot race a seek
-    /// re-minting the space.
+    /// Post-seek frame stability: settles behind an active segment-aware seek tail cannot re-key byte space.
+    /// Their sizes park in `deferred_prefix` until the next space re-mint applies them.
+    /// Init is never parked because init reads gate on exact sizes.
+    /// Parking init would deadlock an ABR pending variant probe before activation drains it.
+    /// Runs inside the [`Layout`] write lock to serialize with seek re-mints.
     pub(in crate::variant) fn defer_prefix_settle(
         &self,
         planned: PlannedFetch,

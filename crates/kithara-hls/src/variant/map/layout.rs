@@ -55,17 +55,13 @@ where
             && (self.sizes_complete() || self.segment_aware_seek_tail_complete())
     }
 
-    /// Reader-facing lookup in **virtual** byte space. A live seek alias
-    /// answers first; otherwise the [`Layout`] subtracts `byte_shift`, runs
-    /// the natural-space search and gates against `[served_from..served_until)`,
-    /// returning `None` outside the served range so cross-variant lookups fall
-    /// through to the previous variant.
+    /// Reader-facing lookup in **virtual** byte space.
+    /// A live seek alias answers first; otherwise [`Layout`] subtracts `byte_shift` and checks `[served_from..served_until)`.
+    /// Outside that range it returns `None`, falling through to the previous variant.
     ///
-    /// The probe mirrors the body rather than re-running the table arm alone:
-    /// a byte an alias answers resolves elsewhere in the table, so the table's
-    /// answer would name a segment this call never returned. `is_aliased` says
-    /// which arm answered, and `served_from` names the table's frame — a
-    /// re-mint between a fetch plan and a later wait moves every byte.
+    /// The probe mirrors the body because aliases resolve elsewhere than the table.
+    /// `is_aliased` names the answering arm, and `served_from` names the table frame.
+    /// A re-mint between planning and waiting moves every byte.
     #[kithara::probe(
         variant = self.variant as u64,
         byte_offset,
@@ -132,16 +128,13 @@ where
             pub(crate) fn segment_end(&self) -> u32;
         }
         to self {
-            /// Init segment range in **natural** byte space — always
+            /// Init segment range in **natural** byte space - always
             /// `0..init_size`, regardless of post-commit `served_from`. Returns
             /// an empty range (`0..0`) when the variant has no `#EXT-X-MAP`
             /// init (raw TS/AAC/MPEG-ES).
             ///
-            /// The "is this init addressable in the merged virtual space?"
-            /// question lives in the *caller* (e.g. `init_descriptor_at`) which
-            /// combines this with `served_from()` — keeping virtual-space
-            /// concerns out of a per-variant primitive avoids silently dropping
-            /// post-commit inits at the `ByteMap` boundary.
+            /// The caller checks virtual addressability (for example `init_descriptor_at`), combining this with `served_from()`.
+            /// Keeping virtual-space concerns out avoids dropping post-commit inits at the `ByteMap` boundary.
             #[kithara::probe(variant = self.variant as u64, size = self.init_size())]
             #[expr(0..$)]
             #[call(init_size)]
@@ -158,16 +151,13 @@ where
         }
         to self.layout {
             /// Virtual byte offset of segment `seg_idx` in the combined stream.
-            /// For the initial variant (`byte_shift == 0`) this equals the natural
-            /// offset; after an Auto-mode switch this places the segment relative
-            /// to the reader's current byte position at the switch boundary.
+            /// Equals the natural offset when `byte_shift == 0`.
+            /// After an Auto-mode switch, places the segment relative to the switch boundary.
             pub(crate) fn segment_byte_offset(&self, seg_idx: u32) -> Option<u64>;
             pub(crate) fn served_from(&self) -> u32;
-            /// Whether every served segment's byte size is known. While `false`,
-            /// [`Self::total_bytes`] is a lower bound (a segment's size estimate is
-            /// missing), so the byte-EOF gates must hold `Waiting`/`Pending` rather
-            /// than mint EOF for an in-range offset that only looks past-the-end
-            /// against the under-count.
+            /// Whether every served segment's byte size is known.
+            /// While `false`, [`Self::total_bytes`] is a lower bound because a size estimate is missing.
+            /// Byte-EOF gates must hold `Waiting`/`Pending` instead of minting EOF against the under-count.
             pub(crate) fn sizes_complete(&self) -> bool;
         }
     }

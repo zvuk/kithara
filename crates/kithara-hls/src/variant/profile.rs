@@ -27,7 +27,7 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Last segment an inactive session may fetch while it is being built.
+    /// Last segment an inactive session can fetch while building.
     ///
     /// Covers the planned forward window and the first segment; the header is
     /// fetched separately before an init-bearing reader is transferred.
@@ -37,15 +37,11 @@ where
             .max(preparation.first_segment)
     }
 
-    /// Media window planned while the decoder is being constructed.
+    /// Media window planned during decoder construction.
     ///
-    /// Named by *segment*, resolved to bytes on every call. Segment lengths
-    /// start as placeholders and are replaced by the committed ones, which moves
-    /// every byte-to-segment boundary — most visibly when the init segment
-    /// lands, since its real length re-keys everything after it. A window frozen
-    /// in placeholder bytes at plan time stops describing the segments it was
-    /// built from: readiness then waits on bytes that now belong elsewhere and
-    /// never becomes true, so the reader is never handed over.
+    /// Named by *segment*, resolved to bytes on every call.
+    /// Placeholder lengths change on commit, shifting byte boundaries (especially after the init segment lands).
+    /// A window frozen in placeholder bytes stops matching its segments, so readiness never triggers.
     fn forward_window(&self, preparation: &VariantReaderPreparation) -> Range<u64> {
         let landing = self
             .segment_byte_offset(preparation.landing_segment)
@@ -56,15 +52,11 @@ where
         start..end.max(start)
     }
 
-    /// Segment the plan must carry so a reader can parse its container header,
-    /// or `None` when the plan owes none.
+    /// Segment the plan must carry so a reader can parse its container header, or `None`.
     ///
-    /// [`reader_is_ready`](Self::reader_is_ready) gates the handover on the
-    /// header range, and a variant without an
-    /// `EXT-X-MAP` keeps that header in its first segment — behind the tail the
-    /// plan is aimed at, where nothing else would fetch it. A separate init is
-    /// carried by [`PlannedFetch::Init`](crate::segment::PlannedFetch::Init)
-    /// already, and a self-framing reader waits on no header at all.
+    /// [`reader_is_ready`](Self::reader_is_ready) gates handover on the header range.
+    /// Variants without `EXT-X-MAP` keep that header in segment 0, behind the tail.
+    /// [`PlannedFetch::Init`](crate::segment::PlannedFetch::Init) carries separate inits; self-framing readers need no header.
     fn header_segment(&self, input: ReaderInput) -> StreamResult<Option<u32>> {
         if !matches!(input, ReaderInput::InitOnly) || self.has_init() {
             return Ok(None);
@@ -72,9 +64,8 @@ where
         Ok(self.demand_segment_at_offset(self.header_byte_range()?.start))
     }
 
-    /// The plan covers one segment behind the landing, bounded by the retained prefix: a demuxer parks at
-    /// the packet boundary at or before the landing time, so when the landing is a segment start,
-    /// the first packet read begins in the prior segment.
+    /// The plan covers one segment behind the landing, bounded by the retained prefix.
+    /// Demuxers park at the packet boundary at or before landing, which can start earlier.
     pub(crate) fn prepare_reader(
         &self,
         profile: ReaderProfile,

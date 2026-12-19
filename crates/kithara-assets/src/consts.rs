@@ -7,9 +7,9 @@ use kithara_platform::time::Duration;
 /// committing most resources in a handful of passes.
 pub(crate) const DEFAULT_CHUNK_SIZE: usize = 64 * 1024;
 
-/// Default backstop between [`ReadinessGate`] wakeups. The gate is woken by
-/// `notify_all` on every state change, so this only bounds how long a waiter
-/// sleeps before rechecking an abort it was not signalled for.
+/// Default backstop between [`ReadinessGate`] wakeups. `notify_all` wakes the
+/// gate on every state change. This bounds only how long a waiter sleeps
+/// before checking an unsignaled abort.
 pub(crate) const DEFAULT_GATE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The asset root an absolute key is filed under.

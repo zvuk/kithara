@@ -17,12 +17,12 @@ where
     }
 
     /// True when every fetch a rebuild from `from_seg` would enqueue is
-    /// already `Loaded` — the init (if any) plus every media segment in
+    /// already `Loaded` - the init (if any) plus every media segment in
     /// `[from_seg, num_segments)`. In that state a rebuild only reseeds
     /// entries `dispatch` immediately skips, so it is pure churn on a
     /// fully-cached seek. A partial cache returns `false` and rebuilds, so
     /// the prefetch tail is still re-aimed at the seek target whenever a
-    /// fetch is actually outstanding.
+    /// fetch is outstanding.
     pub(in crate::variant) fn fetch_plan_satisfied(&self, from_seg: u32) -> bool {
         if self.needs_init_fetch() {
             return false;
@@ -58,9 +58,8 @@ where
         from_seg,
         old_queue_len = self.flow.queue.lock().len() as u64
     )]
-    /// A rebuild with nothing to re-plan still claims plan ownership, so a fetch the triggering
-    /// rearm cancelled in flight settles into a foreign plan instead of resurrecting a prefix
-    /// behind the target.
+    /// An empty rebuild still claims plan ownership.
+    /// So an in-flight fetch cancelled by that rearm settles into a foreign plan.
     pub(crate) fn rebuild(&self, _ctx: &PlanCtx<S>, from_seg: u32) {
         if self.queue_matches_plan(from_seg) {
             self.flow.queue.lock().supersede();
@@ -138,16 +137,11 @@ where
 
     /// Put a fetch that failed recoverably back on the plan.
     ///
-    /// Freeing the slot is only half of it: dispatch popped the entry when it
-    /// sent the fetch, so a slot returned to `Missing` describes work nobody
-    /// holds. The peer then wakes to an empty plan and asks for nothing, and
-    /// the segment is never fetched again — playback stops at that gap even
-    /// once the network is back. In plan order, not at the front: dispatch
-    /// bounds read the queue head, and a retired look-ahead entry parked
-    /// there would wall off every nearer segment behind it. Only work from
-    /// the current plan revision may return, and only when absent, so a seek
-    /// cannot resurrect an obsolete prefix or duplicate a fetch that its
-    /// replacement plan already contains.
+    /// Freeing the slot alone loses the work because dispatch popped its entry.
+    /// The peer wakes to an empty plan, so playback stops at that gap.
+    /// Entries return in plan order so retired look-ahead entries cannot block nearer segments.
+    /// Only absent work from the current plan revision can return.
+    /// This stops seeks from resurrecting obsolete prefixes or duplicating planned fetches.
     pub(crate) fn requeue_planned(&self, planned: PlannedFetch, revision: PlanRevision) -> bool {
         let requeued = self.flow.queue.lock().requeue_if_current(planned, revision);
         if !requeued {

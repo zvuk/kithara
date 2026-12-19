@@ -20,7 +20,7 @@ pub enum PinDurability {
     /// must not evict before the pending resource becomes ready. Persisted.
     Durable,
     /// Bounded by the process: a reader holding committed bytes open.
-    /// In-memory only — a pin that cannot survive a restart has nothing
+    /// In-memory only - a pin that cannot survive a restart has nothing
     /// to say to the next one.
     Local,
 }
@@ -40,7 +40,7 @@ impl PinCounts {
         self.durable > 0 || self.local > 0
     }
 
-    /// Add one pin; `true` when the durable count went 0→1.
+    /// Add one pin; `true` when the durable count went 0->1.
     const fn pin(&mut self, durability: PinDurability) -> bool {
         match durability {
             PinDurability::Durable => {
@@ -54,7 +54,7 @@ impl PinCounts {
         }
     }
 
-    /// Drop one pin; `true` when the durable count went 1→0.
+    /// Drop one pin; `true` when the durable count went 1->0.
     const fn unpin(&mut self, durability: PinDurability) -> bool {
         match durability {
             PinDurability::Durable => {
@@ -73,7 +73,7 @@ impl PinCounts {
 /// In-memory + best-effort disk-backed index of pinned `asset_root`s.
 ///
 /// Refcounted per root, lazily persisted. Only durable pins reach disk, and only on
-/// their 0→1 / 1→0 transitions.
+/// their 0->1 / 1->0 transitions.
 #[derive(Clone)]
 pub struct PinsIndex {
     pub(super) inner: Arc<IndexCell<DashMap<String, PinCounts>>>,
@@ -94,7 +94,7 @@ impl std::fmt::Debug for PinsIndex {
 }
 
 impl PinsIndex {
-    /// Pin an `asset_root`. Returns `true` on the 0→1 transition (newly pinned),
+    /// Pin an `asset_root`. Returns `true` on the 0->1 transition (newly pinned),
     /// `false` when an existing pin's refcount was incremented.
     ///
     /// Disk-backed instances synchronously publish the durable 0->1 transition.
@@ -162,12 +162,11 @@ impl PinsIndex {
         )
     }
 
-    /// Unpin an `asset_root`. Returns `true` on the 1→0 transition (entry
-    /// removed), `false` when the refcount was decremented but the asset
-    /// is still pinned by other holders or was not pinned at all.
+    /// Unpin an `asset_root`. Returns `true` on the 1->0 transition (entry
+    /// removed). Returns `false` if other holders remain or if it was unpinned.
     ///
     /// Same durability contract as [`Self::add`]: the flush fires when the
-    /// durable count goes 1→0, not when the last reader lets go.
+    /// durable count goes 1->0, not when the last reader lets go.
     ///
     /// # Errors
     ///
@@ -195,7 +194,7 @@ impl PinsIndex {
         Ok(fully_unpinned)
     }
 
-    /// Snapshot of currently pinned `asset_root`s (keys only — refcounts stay
+    /// Snapshot of pinned `asset_root`s (keys only - refcounts stay
     /// internal). Covers both durabilities: eviction must respect a reader's
     /// pin exactly as it respects a writer's.
     #[must_use]
@@ -455,9 +454,8 @@ mod tests {
         assert!(!idx.inner.state.contains_key("from_first"));
     }
 
-    /// Membership as `pins.bin` holds it right now, read straight off the
-    /// file — the cheap check the stress loop below needs thousands of
-    /// times, without opening a second index per round.
+    /// Current membership of `pins.bin`, read straight off disk. The stress
+    /// loop runs this thousands of times without opening a second index.
     fn on_disk_contains(path: &std::path::Path, root: &str) -> bool {
         let Ok(bytes) = fs::read(path) else {
             return false;
@@ -482,11 +480,9 @@ mod tests {
     /// removed: 3 to 8 resurrections in 200 rounds.
     ///
     /// The barrier releases each flusher into the round it races instead of
-    /// letting it spin. Overlap is what the property needs; a free-running
-    /// flusher buys it with `fsync`s it issues faster the longer a round
-    /// takes, so its cost climbs with the load it is already competing with
-    /// — 500 spun rounds took 3.8 s to 16.5 s idle, 200 gated ones 4.2 s to
-    /// 5.3 s.
+    /// letting it spin. Overlap is what the property needs. Free-running
+    /// flushers issue more `fsync`s as rounds slow. 500 spun rounds took
+    /// 3.8 s to 16.5 s; 200 gated ones took 4.2 s to 5.3 s.
     #[kithara::test(timeout(Heavy))]
     fn an_eager_unpin_is_never_resurrected_by_a_concurrent_flush() {
         use std::sync::Barrier;

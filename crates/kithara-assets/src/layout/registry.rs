@@ -15,7 +15,7 @@ pub struct AssetLayoutRegistry {
 }
 
 impl AssetLayoutRegistry {
-    /// Create a registry with a caller-provided default layout.
+    /// Create a registry with a caller-given default layout.
     #[must_use]
     pub fn new(default: Arc<dyn AssetLayout>) -> Self {
         Self {

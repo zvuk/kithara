@@ -41,7 +41,7 @@ where
     }
 }
 
-/// HLS peer — one per track. Pre-init: `poll_next` returns Pending.
+/// HLS peer - one per track. Pre-init:`poll_next` returns Pending.
 /// After [`activate`](Self::activate): each `poll_next` drains seek/ABR
 /// commit/eviction events and asks the active [`HlsVariant`] for the
 /// next batch of `FetchCmd`s (thin event router per spec).
@@ -51,13 +51,11 @@ where
 {
     abr: Arc<AbrState>,
     /// Narrow activity handle. Used by `priority()` to check whether
-    /// the track is currently playing.
+    /// the track is playing.
     activity: Activity,
-    /// Reader→peer wake channel. The HLS `Source` fires this whenever it
-    /// advances the byte cursor or completes a seek, so `poll_next` runs
-    /// again without waiting for the next downloader-driven wakeup. Owned
-    /// here (not on `HlsCoord`) because the wake mechanism is a property
-    /// of the peer, not of shared state.
+    /// Reader->peer wake channel.
+    /// The HLS `Source` fires this on cursor advance or seek completion so `poll_next` runs without waiting.
+    /// Owned here rather than on `HlsCoord` because waking belongs to the peer.
     reader_advanced: Arc<DeferredWake>,
     reader_segment: Arc<AtomicU32>,
     state: Mutex<Option<HlsTrackState<S>>>,
@@ -65,7 +63,7 @@ where
     /// Resume a downloader poll made before track activation.
     pending_waker: Mutex<Option<Waker>>,
     /// Single source of truth for variant metadata visible to ABR
-    /// controller via [`Abr::variants()`] and to UI/FFI via
+    /// controller through [`Abr::variants()`] and to UI/FFI through
     /// `AbrHandle::current_variant()`. Populated once by
     /// [`Self::set_abr_variants`] after the master + media playlists
     /// have been parsed; never mutated again for the peer's lifetime.
@@ -151,8 +149,8 @@ where
         drop(state);
     }
 
-    /// A wake that finds no waker is silently dropped; the caller has no way to tell that apart
-    /// from a wake that landed and produced nothing.
+    /// A wake with no waker is silently dropped.
+    /// The caller cannot distinguish it from a wake that produced nothing.
     fn wake_poll(&self) {
         let waker = self
             .state
@@ -193,9 +191,8 @@ where
         self.variants.lock().clone()
     }
 
-    /// The ABR controller runs off the real-time produce core: the peer owns fetch dispatch while
-    /// the audio worker owns the exact incoming-session plan, so publishing a decision wakes both
-    /// consumers.
+    /// The ABR controller runs off the real-time produce core.
+    /// The peer owns fetch dispatch while the audio worker plans the incoming session, so publishing wakes both.
     fn wake(&self) {
         let signal = self.state.lock().as_ref().map(|state| state.coord.signal());
         self.reader_advanced.notify_now();
@@ -210,9 +207,8 @@ impl<S> Peer for HlsPeer<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// The active session feeds the speaker while the incoming one is only preparation, so the
-    /// active session is served first and a single slot is reserved for the incoming one, so a
-    /// switch can never starve the audio currently playing.
+    /// The active session feeds the speaker while the incoming session only prepares.
+    /// Active fetches go first and one slot stays reserved, so switches never starve playing audio.
     #[kithara::probe]
     fn poll_next(&self, cx: &mut Context<'_>, budget: usize) -> Poll<Option<Vec<FetchCmd>>> {
         let outcome = match self.poll_state_phase(cx) {
@@ -252,11 +248,8 @@ where
     }
 }
 
-/// Outcome of [`HlsPeer::poll_state_phase`]. Discriminates the three
-/// terminal possibilities the caller must distinguish:
-/// `Pending` (pre-activation), `Ready(None)` (stopped/cancelled), and
-/// the normal continuation with everything `poll_next`'s lock-free
-/// tail needs to dispatch + broadcast evictions.
+/// Outcome of [`HlsPeer::poll_state_phase`].
+/// Separates `Pending` (pre-activation), `Ready(None)` (stopped or cancelled), and normal continuation for `poll_next`.
 enum PollPhase<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,

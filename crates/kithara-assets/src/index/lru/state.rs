@@ -92,8 +92,8 @@ impl LruState {
         }
     }
 
-    /// Returns `true` if the entry exists and `bytes` actually changed.
-    /// Does NOT touch the clock — recency stays exactly where it was.
+    /// Returns `true` if the entry exists and `bytes` changed.
+    /// Does NOT touch the clock - recency stays exactly where it was.
     pub(super) fn update_bytes(&mut self, asset_root: &str, bytes: u64) -> bool {
         let Some(entry) = self.by_root.get_mut(asset_root) else {
             return false;

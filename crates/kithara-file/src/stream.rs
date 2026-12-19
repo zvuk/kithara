@@ -240,14 +240,12 @@ impl<S> File<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Cache a remote file without opening a decoder. A session transferred from
-    /// protocol detection is adopted with its initial response; otherwise the
-    /// store's pending resource is claimed here. Either way the cache demands the
-    /// whole file, and a cancelled prefetch that has not written yet releases a
-    /// transferred session's writer role instead of failing the session, so
-    /// playback that joined the resolving session takes it over.
-    /// A returned lease keeps a cancelled prefix alive until playback attaches;
-    /// its owner must hold it through the handoff.
+    /// Cache a remote file without opening a decoder.
+    /// A transferred session keeps its initial response; otherwise the pending resource is claimed here.
+    /// Either way, the cache demands the whole file.
+    /// An unwritten cancelled prefetch releases a transferred writer role, so joined playback takes over.
+    /// A returned lease keeps a cancelled prefix alive until playback attaches.
+    /// Its owner must hold it through the handoff.
     ///
     /// # Errors
     /// Returns source configuration, storage, or transfer failures.
@@ -346,10 +344,10 @@ where
     /// Claim a remote file session before awaiting protocol detection.
     ///
     /// Returns no reservation when the resource is already committed or its
-    /// writer is settling. Only the reservation's writer should probe the URL.
+    /// writer is settling. Only the reservation's writer must probe the URL.
     ///
     /// # Errors
-    /// Returns an error when the remote key or pending resource cannot be acquired.
+    /// Returns an error when the remote key or pending resource cannot be got.
     pub fn reserve_remote(
         config: &FileConfig<S>,
         context: Option<Arc<dyn Any + Send + Sync>>,
@@ -418,7 +416,7 @@ where
     /// Create a source for a remote file.
     ///
     /// Registers the source with the [`Downloader`] and returns immediately.
-    /// Content-Length and Content-Type are discovered asynchronously via the
+    /// Content-Length and Content-Type are discovered asynchronously through the
     /// `on_connect` callback when the HTTP response arrives. Until then,
     /// `len()` returns `None`.
     fn create_remote(
@@ -478,7 +476,7 @@ where
 
     /// Wait for a live tmp claimant to settle, then open; dead owners' advisory locks are reclaimed.
     /// The caller's cancellation/deadline bounds the wait. Tmp growth is not a liveness signal:
-    /// a paced download may stop filling its playback buffer while its holder remains alive.
+    /// a paced download can stop filling its playback buffer while its holder remains alive.
     async fn create_remote_wait_for_claim(
         url: Url,
         config: Arc<FileConfig<S>>,

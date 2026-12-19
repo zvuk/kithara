@@ -92,10 +92,9 @@ pub struct LeaseAssets<A> {
     event_bus: LeaseEvents,
     #[debug(skip)]
     byte_recorder: Option<Arc<dyn ByteRecorder>>,
-    /// Shared pins index — same instance held by `EvictAssets` and
-    /// `DiskAssetDeleter`. A writer's pin is durable and flushes on its
-    /// 0→1 / 1→0 transitions; a reader's pin is process-local and stays
-    /// in memory, so the decoder read loop never reaches disk.
+    /// Shared pins index - same instance held by `EvictAssets` and
+    /// `DiskAssetDeleter`. Writer pins are durable and flush on 0->1 and 1->0.
+    /// Reader pins stay in memory so the decoder loop skips disk.
     pins: PinsIndex,
 }
 

@@ -7,7 +7,7 @@ use crate::{FileReaderEvent, coord::FileCoord};
 pub(crate) struct FileReaderEventSink {
     coord: Arc<FileCoord>,
     bus: DeferredBus<FileReaderEvent>,
-    /// See `HlsReaderEventSink::initial_cursor` — same recreate-after-
+    /// See `HlsReaderEventSink::initial_cursor` - same recreate-after-
     /// seek-failure scenario.
     last_cursor: u64,
 }
@@ -89,15 +89,15 @@ mod tests {
         dropped
     }
 
-    /// The ring depth is the caller's, not a crate constant: a one-slot ring
-    /// keeps the first chunk of a burst and reports the rest as dropped.
+    /// The ring depth is the caller's, not a crate constant.
+    /// A one-slot ring keeps the first chunk of a burst and drops the rest.
     #[kithara::test]
     fn a_one_slot_ring_drops_the_rest_of_the_burst() {
         assert_eq!(dropped_in(&EventBus::new(16), 3, 1), 2);
     }
 
-    /// The same burst through a ring deep enough to hold it drops nothing, so
-    /// what the first test observes is the depth and not the burst.
+    /// The same burst through a deep enough ring drops nothing.
+    /// This shows the first test observes the depth, not the burst.
     #[kithara::test]
     fn a_ring_deeper_than_the_burst_drops_nothing() {
         assert_eq!(dropped_in(&EventBus::new(16), 3, 4), 0);

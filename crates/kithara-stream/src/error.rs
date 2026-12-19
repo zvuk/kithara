@@ -7,11 +7,10 @@ use thiserror::Error;
 
 /// Unified source error, surfaced by every `Source` impl.
 ///
-/// Concrete adapters (file, HLS, mocks) flatten their crate-local error
-/// types into one of these variants at the `Source` impl boundary so that
-/// `Source` itself stays object-safe (no associated `Error` type).
+/// Concrete adapters (file, HLS, mocks) flatten local errors into these variants.
+/// This keeps `Source` object-safe with no associated `Error` type.
 ///
-/// Adapter-specific failures that don't map to a generic variant flow
+/// Adapter-specific failures that do not map to a generic variant flow
 /// through [`SourceError::Other`], which boxes the original typed error
 /// for `downcast` access.
 #[derive(Debug, Error)]
@@ -47,22 +46,17 @@ pub enum SourceError {
     #[error("timeout: {0}")]
     Timeout(String),
 
-    /// Cooperative `wait_range` budget exceeded — caller passed
+    /// Cooperative `wait_range` budget exceeded - caller passed
     /// `Some(timeout)` and the source did not become ready within it.
     /// Hot-path classifier for the audio worker's retry loop; diagnostic
     /// detail is intentionally absent so emission allocates nothing.
     #[error("wait_range budget exceeded")]
     WaitBudgetExceeded,
 
-    /// The data a reader is waiting on is permanently unavailable: the
-    /// downloader exhausted its retry budget on a stall or a fatal fetch
-    /// error, so the byte range will never arrive. Distinct from
-    /// [`WaitBudgetExceeded`](Self::WaitBudgetExceeded) (cooperative,
-    /// transient — the reader retries) — this is terminal, so the reader
-    /// stops with an error instead of spinning. The message is fixed and
-    /// carries no transport detail (the typed cause is logged at the
-    /// settle site) so it never conflates "broken" with a synthetic
-    /// timeout.
+    /// Requested data is permanently unavailable after retries exhausted or a fatal fetch.
+    /// Unlike transient [`WaitBudgetExceeded`](Self::WaitBudgetExceeded), this is terminal.
+    /// The reader stops with an error instead of spinning.
+    /// The message is fixed with no transport detail; logs carry the typed cause.
     #[error("segment data not ready")]
     SegmentUnavailable,
 
@@ -109,9 +103,8 @@ where
 /// Result type for `kithara-stream`.
 pub type StreamResult<T> = Result<T, StreamError>;
 
-/// The HTTP refusal named anywhere in `error`'s chain: the response status
-/// and its `Retry-After` hint, recovered from a typed [`NetError`] through
-/// `source()` and `io::Error` payloads rather than from formatted text.
+/// HTTP refusal status and `Retry-After` hint found in `error`'s chain.
+/// Recovered from a typed [`NetError`] through `source()` and `io::Error`, not text.
 #[must_use]
 pub fn net_refusal(error: &(dyn StdError + 'static)) -> Option<(u16, Option<u64>)> {
     let mut current: Option<&(dyn StdError + 'static)> = Some(error);

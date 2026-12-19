@@ -26,7 +26,7 @@ impl ConstructionGate {
         self.armed.store(false, Ordering::Release);
     }
 
-    /// Whether construction reads should wait for source bytes.
+    /// Whether construction reads wait for source bytes.
     #[must_use]
     pub fn is_armed(&self) -> bool {
         self.armed.load(Ordering::Acquire)

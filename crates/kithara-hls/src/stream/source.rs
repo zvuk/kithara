@@ -18,12 +18,10 @@ use crate::{event::HlsEvents, peer::HlsPeer, reader::HlsReaderEventSink};
 
 /// HLS source: thin façade over [`HlsCoord`].
 ///
-/// Owns the per-track event bus and the bound peer handle / wake. Every `Source` trait method that
-/// touches segments, byte ranges, or timeline state is forwarded to `HlsCoord` via `delegate!` —
-/// coord is the single owner of the active-variant atomic, the cross-variant history, and the asset
-/// store. `HlsSource` keeps only what coord legitimately should not know about: the
-/// [`EventBus`](kithara_events::EventBus) (for [`HlsReaderEventSink`]) and the [`HlsPeer`] handle
-/// (for teardown on drop and for the ABR handle the audio FSM consumes).
+/// Owns the per-track event bus and bound peer handle / wake.
+/// `delegate!` forwards segment, byte-range, and timeline `Source` methods to `HlsCoord`.
+/// Coord owns the active-variant atomic, cross-variant history, and asset store.
+/// `HlsSource` keeps only [`EventBus`](kithara_events::EventBus) and [`HlsPeer`] for teardown and ABR.
 pub struct HlsSource<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -40,10 +38,9 @@ where
     /// eviction routing entry from the store (shared or private).
     invalidation_guard: Option<EvictionSubscription>,
     peer_handle: Option<PeerHandle>,
-    /// Reader→peer wake handle. Cloned from the owning [`HlsPeer`] once it is
-    /// bound via [`Self::set_hls_peer`], and returned by [`Source::peer_wake`]
-    /// so the reader drivers (`Stream::probe_read` / `read` / `prime_seek_range`
-    /// and the audio FSM) can arm or notify the peer themselves.
+    /// Reader->peer wake handle.
+    /// Cloned from the owning [`HlsPeer`] after [`Self::set_hls_peer`].
+    /// [`Source::peer_wake`] returns it so reader drivers and the audio FSM can wake the peer.
     peer_wake: Option<Arc<DeferredWake>>,
 }
 
@@ -103,18 +100,12 @@ where
         self.peer_handle.as_ref().map(|h| h.abr().clone())
     }
 
-    /// The reader consumed `n` bytes. `dispatch` anchors the look-ahead window
-    /// on the live cursor, so consumption is what makes its decision stale —
-    /// and therefore what must re-open it. `take_prefetch_resume` reports the
-    /// cursor crossing the byte `dispatch` itself named when it turned a
-    /// segment away, so the wake fires once per deferred segment rather than
-    /// once per read. Without it the decision taken at the old cursor stands
-    /// until the reader hits a missing range, and a bounded look-ahead never
-    /// refills *ahead* of playback — it only refills after playback starved.
+    /// The reader consumed `n` bytes. `dispatch` anchors look-ahead on the live cursor, so consumption makes decisions stale.
+    /// `take_prefetch_resume` fires once per deferred segment when the cursor crosses the byte `dispatch` named.
+    /// Without it, look-ahead refills only after playback starves on a missing range.
     ///
-    /// Armed, not notified: `advance` runs on the forbid-blocking produce core
-    /// (`Stream::probe_read`), so the cross-thread `notify_one` belongs to the
-    /// scheduler shell, which flushes this same handle once per pass.
+    /// Armed, not notified: `advance` runs on the forbid-blocking produce core (`Stream::probe_read`).
+    /// The scheduler shell owns the cross-thread `notify_one` and flushes this handle once per pass.
     fn advance(&self, n: u64) {
         self.coord.advance(n);
         if self.coord.take_prefetch_resume()
@@ -675,13 +666,9 @@ mod tests {
         drop(opening_commands);
     }
 
-    /// The look-ahead window is anchored on the reader cursor, so the reader
-    /// consuming bytes is the only thing that can make it stale - and therefore
-    /// the only thing that can make it advance. Both halves of that contract are
-    /// asserted here: a segment the window turned away becomes dispatchable once
-    /// the cursor moves past the first one, and the cursor move itself wakes the
-    /// peer, so the re-dispatch needs no external event (no seek, no ABR tick, no
-    /// stalled fetch, and above all no timer).
+    /// The look-ahead window anchors on the reader cursor, so consumption alone advances it.
+    /// A turned-away segment becomes dispatchable once the cursor passes the first one.
+    /// The cursor move itself wakes the peer without seeks, ABR ticks, stalls, or timers.
     #[kithara::test(tokio)]
     async fn reader_consumption_advances_the_prefetch_window() {
         // One and a half segments: wide enough for segments 0 and 1 from the

@@ -15,11 +15,9 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Contiguous cached timeline span available without more network, measured
-    /// from the start of the active variant. Takes the maximum of the cached
-    /// prefix from the window start and any contiguous cached run starting at
-    /// the reader's current segment, gated on the `#EXT-X-MAP` init segment
-    /// when present.
+    /// Contiguous cached timeline span available without more network, measured from the active variant start.
+    /// Takes the max of the window-start prefix and cached run at the current segment.
+    /// Gated on the `#EXT-X-MAP` init segment when present.
     pub(crate) fn cached_duration(&self, byte_offset: u64) -> Duration {
         let init_cached = self
             .resources
@@ -52,7 +50,7 @@ where
     }
 
     /// Committed on-disk length for media segment `seg_idx` when its resource
-    /// is `Committed` with a known `final_len` — the skip-fetch guard's size
+    /// is `Committed` with a known `final_len` - the skip-fetch guard's size
     /// source. `None` when the index is out of range.
     pub(in crate::variant) fn committed_final_len(&self, seg_idx: u32) -> Option<u64> {
         self.segments()
@@ -108,7 +106,7 @@ where
     }
 
     /// Whether every byte in `range` is already present on disk for media
-    /// segment `seg_idx` — routed through the [`Segment`] cascade.
+    /// segment `seg_idx` - routed through the [`Segment`] cascade.
     pub(in crate::variant) fn segment_contains(&self, seg_idx: u32, range: Range<u64>) -> bool {
         self.segments()
             .segment(seg_idx as usize)
@@ -131,7 +129,7 @@ where
     }
 
     /// The typed fetch cause segment `seg_idx` settled with, when it failed on
-    /// one — a refused request names its HTTP status for the reader.
+    /// one - a refused request names its HTTP status for the reader.
     pub(in crate::variant) fn segment_fetch_cause(&self, seg_idx: u32) -> Option<NetError> {
         self.segments()
             .segment(seg_idx as usize)
@@ -149,7 +147,7 @@ where
             .is_some_and(|s| s.state().is_loaded())
     }
 
-    /// Read `range` of media segment `seg_idx` into `dst` via the [`Segment`]
+    /// Read `range` of media segment `seg_idx` into `dst` through the [`Segment`]
     /// cascade. `Ok(None)` when the segment is out of range or its bytes are
     /// not on disk yet.
     pub(in crate::variant) fn segment_read_at(
@@ -175,19 +173,15 @@ where
         )
     }
 
-    /// Media size of segment `idx` — pure media only; the init prefix lives
+    /// Media size of segment `idx` - pure media only; the init prefix lives
     /// in its own `[0, init.size)` range.
     pub(in crate::variant) fn segment_size(&self, idx: usize) -> Option<u64> {
         Some(self.segments().segment(idx)?.read_len())
     }
 
-    /// ABR stalled-escape gate: media segment `seg_idx` is the reader's
-    /// current segment at a clean boundary (`reader_pos` sits exactly at the
-    /// segment's start byte — nothing read past it), and its in-flight fetch
-    /// has crossed the downloader's `soft_timeout` (`on_slow` fired) without
-    /// settling. True ⇒ this variant cannot deliver the byte range the reader
-    /// is parked on, so a pending switch is safe to commit off the boundary
-    /// gate (no mid-segment splice).
+    /// ABR stalled-escape gate: true when `seg_idx` is the reader's current segment at a clean boundary.
+    /// Its in-flight fetch must have crossed `soft_timeout` (`on_slow` fired) without settling.
+    /// This variant cannot deliver the parked range, so a pending switch can commit safely.
     pub(crate) fn segment_stalled_at_boundary(&self, seg_idx: u32, reader_pos: u64) -> bool {
         self.segment_byte_offset(seg_idx) == Some(reader_pos)
             && self

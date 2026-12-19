@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::consts;
 
-/// Byte end of the range the reader is currently parked on.
+/// Byte end of the range the reader is parked on.
 pub(super) struct ReaderRuntime {
     /// End of the unready range the last `wait_range` parked on; `NO_WAIT`
     /// when the reader is not waiting. A parked reader names bytes the splice

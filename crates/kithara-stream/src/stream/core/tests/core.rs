@@ -19,7 +19,7 @@ pub(super) use crate::{
     SourcePhase, SourceProbe, StreamError,
 };
 
-/// Test helper — script entry that maps to either `Bytes(N)` (with
+/// Test helper - script entry that maps to either`Bytes(N)` (with
 /// the source slicing actual `data`) or a terminal `Eof`. Pending
 /// causes are exercised through the seek state (`begin`) and
 /// the wait-outcome script, not the read script.
@@ -38,7 +38,7 @@ pub(super) fn bytes(count: usize) -> ReadOutcome {
 
 /// Constant-phase probe for the scripted test sources below; shares the
 /// source's cursor cell and mirrors its `len`. The byte map is not
-/// scripted — nothing in these tests reads it through the probe.
+/// scripted - nothing in these tests reads it through the probe.
 pub(super) struct FixedProbe {
     position: Arc<AtomicU64>,
     len: Option<u64>,
@@ -417,7 +417,7 @@ fn probe_read_yields_retry_before_consuming_more_source_steps() {
 #[kithara::test]
 fn probe_wait_probes_the_source_without_reading() {
     // The parked reader's demand channel: a single zero-budget
-    // `Source::wait_range` probe — readiness without blocking, and the
+    // `Source::wait_range` probe - readiness without blocking, and the
     // cursor stays put so it can never masquerade as a read.
     let source = ScriptSource::new(ActivityWriter::new(), [], [], Vec::new())
         .with_segments([Range { start: 0, end: 8 }], 4);
@@ -447,7 +447,7 @@ fn probe_wait_probes_the_source_without_reading() {
 #[kithara::test]
 fn probe_read_arms_peer_wake_on_core_without_notifying() {
     // Worker read path: a not-ready probe ARMS the deferred wake (lock-free)
-    // instead of waking the downloader cross-thread — that `notify_one` is a
+    // instead of waking the downloader cross-thread - that`notify_one` is a
     // `kevent` the RT produce core must not make. The scheduler shell flushes
     let wake = Arc::new(DeferredWake::default());
     let source = ScriptSource::new(
@@ -477,7 +477,7 @@ fn read_notifies_peer_wake_immediately_off_core() {
     // Consumer read path: a not-ready probe wakes the peer IMMEDIATELY (the
     // consumer is off the RT core), so a blocking read is not stalled
     // waiting for the worker's next pass. An immediate notify leaves nothing
-    // armed — the distinguishing signal from the worker's deferred arm.
+    // armed - the distinguishing signal from the worker's deferred arm.
     let wake = Arc::new(DeferredWake::default());
     let source = ScriptSource::new(
         ActivityWriter::new(),

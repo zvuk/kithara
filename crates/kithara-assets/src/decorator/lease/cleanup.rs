@@ -6,7 +6,7 @@ use crate::resource::AssetResourceState;
 /// Cleanup hook for an abandoned writer. Lives as a field so the writer
 /// has no `Drop` impl, allowing its terminal operations to move the inner
 /// handle. A committed resource, or one another handle still views, stays: the
-/// next acquire resumes it through that shared resource and its tmp claim.
+/// next get resumes it through that shared resource and its tmp claim.
 pub(super) struct WriterCleanup {
     pub(super) binding: LeaseBinding,
     armed: bool,

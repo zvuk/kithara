@@ -2,7 +2,7 @@ use std::{io::Error as IoError, num::NonZeroUsize};
 
 use crate::{PendingReason, SourcePhase};
 
-/// Real error from [`crate::Stream::try_read`] — the underlying source
+/// Real error from [`crate::Stream::try_read`] - the underlying source
 /// surfaced an I/O failure.
 ///
 /// Status conditions (seek pending, data not ready, variant change,
@@ -20,11 +20,9 @@ pub enum StreamReadError {
 
 /// Outcome of a [`crate::Stream::try_read`] call.
 ///
-/// Mirrors the [`crate::ReadOutcome`] shape from
-/// [`Source::read_at`](crate::Source::read_at), but extends each variant
-/// with the authoritative `byte_position` from the source cursor for
-/// callers that don't want to read it back themselves.
-/// `Bytes` carries a [`NonZeroUsize`] count — the type system
+/// Mirrors [`crate::ReadOutcome`] from [`Source::read_at`](crate::Source::read_at).
+/// Adds the source cursor's `byte_position` to each variant.
+/// `Bytes` carries a [`NonZeroUsize`] count - the type system
 /// guarantees forward progress.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamReadOutcome {

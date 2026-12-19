@@ -91,8 +91,8 @@ fn read_archived_availability(path: &Path, asset_root: &str, key: &str) -> Archi
     }
 }
 
-/// End-to-end persistence contract: realistic acquire → write →
-/// commit → read lifecycle, checking every index file at every
+/// End-to-end persistence contract: realistic open -> write ->
+/// commit -> read lifecycle, checking every index file at every
 /// observable step.
 #[kithara::test(timeout(Long))]
 fn index_files_persisted_during_real_workload(temp_dir: kithara_test_utils::TestTempDir) {
@@ -165,7 +165,7 @@ fn index_files_persisted_during_real_workload(temp_dir: kithara_test_utils::Test
         .commit(Some(payload.len() as u64))
         .expect("commit segment-a");
     // After a commit, availability.bin MAY be background-persisted (non-durable,
-    // best-effort) by the flush worker — its on-disk presence here is
+    // best-effort) by the flush worker - its on-disk presence here is
     // timing-dependent (see kithara-assets README "Byte Availability"). The
     // durable, authoritative snapshot is asserted after checkpoint() below;
     // the in-memory aggregate is the deterministic post-commit check.
@@ -224,9 +224,8 @@ fn index_files_persisted_during_real_workload(temp_dir: kithara_test_utils::Test
     );
 }
 
-/// Minimal contract test: no reliance on eviction or lease configuration
-/// fine-print — just asserts the three files appear in the spots the
-/// documented API promises they will.
+/// Minimal contract test without eviction or lease configuration details.
+/// It checks that the three files appear where the documented API promises.
 #[kithara::test(timeout(Long))]
 fn index_files_land_under_root_dir_index(temp_dir: kithara_test_utils::TestTempDir) {
     let root = temp_dir.path().to_path_buf();

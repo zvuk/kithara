@@ -14,9 +14,9 @@ use crate::{PendingReason, Source, SourcePhase};
 ///
 /// Surfaced as the typed payload of an `io::Error` (kind
 /// [`ErrorKind::InvalidInput`]) so consumers like Symphonia preserve it
-/// through their own error chain. Decoders downcast to recover the
-/// structured info and classify the failure as caller-side (the seek
-/// target is invalid for this stream, not a decoder state corruption).
+/// through their own error chain. Decoders downcast to get the structured
+/// info and classify the failure as caller-side: the seek target is invalid
+/// for this stream, not corrupted decoder state.
 #[derive(Debug, Clone, Copy, derive_more::Display)]
 #[display("seek past EOF: new_pos={new_pos} len={len} current_pos={current_pos}")]
 #[non_exhaustive]
@@ -43,16 +43,14 @@ impl StreamSeekPastEof {
 
 impl<T: StreamType> Stream<T> {
     /// Prime metadata for a seek target by blocking on
-    /// [`Source::wait_range`]`(range, None)` until the range resolves
-    /// (`Ready`/`Eof`), a segment fails, or the source's cancel fires —
-    /// event-driven, **no** wall-clock budget. Runs on the consumer/seek
-    /// thread, never the RT worker. The one-time peer wake re-aims the
-    /// prefetch window at the new cursor so the awaited range starts
-    /// downloading; give-up authority lives lower in the stack (the
-    /// downloader's per-fetch inactivity timeout / the cancel hierarchy),
-    /// which is why a timer here would only fire on a legitimately in-flight
-    /// fetch. The outcome is advisory; `seek` re-checks `source.len()`
-    /// afterwards.
+    /// [`Source::wait_range`]`(range, None)`.
+    /// Waits until the range resolves (`Ready`/`Eof`), a segment fails, or
+    /// the source cancel fires, with **no** wall-clock budget. Runs on the
+    /// consumer/seek thread, never the RT worker. The one-time peer wake
+    /// re-aims the prefetch window at the new cursor to start downloading the
+    /// awaited range. Give-up authority lives lower in the downloader timeout
+    /// and cancel hierarchy, so a timer here would hit in-flight fetches.
+    /// The outcome is advisory; `seek` re-checks `source.len()` afterwards.
     #[kithara::flash(true)]
     fn prime_seek_range(
         &mut self,
@@ -80,7 +78,7 @@ impl<T: StreamType> Stream<T> {
         Ok(())
     }
 
-    /// Resolve a [`SeekFrom`] against the live cursor — the shared math
+    /// Resolve a [`SeekFrom`] against the live cursor - the shared math
     /// behind the off-RT [`Seek::seek`] and the on-core probe seek
     /// (the audio worker's shared-stream wrapper).
     ///

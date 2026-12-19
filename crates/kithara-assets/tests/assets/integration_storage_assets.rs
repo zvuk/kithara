@@ -360,7 +360,7 @@ fn multiple_resources_same_asset_root_independently_accessible(
     }
 }
 
-/// Test sequential deletion of multiple assets in the same `root_dir`.
+/// Test sequential deletion of more than one asset in the same `root_dir`.
 #[kithara::test(
     native,
     timeout(Long),
@@ -431,7 +431,7 @@ fn delete_assets_sequentially(temp_dir: kithara_test_utils::TestTempDir) {
     }
 }
 
-/// Test that deleting a non-existent asset doesn't affect other assets.
+/// Test that deleting a non-existent asset does not affect other assets.
 #[kithara::test(native, timeout(Long), hang_timeout_secs(1))]
 fn delete_nonexistent_asset_is_idempotent(temp_dir: kithara_test_utils::TestTempDir) {
     let root_path = temp_dir.path();

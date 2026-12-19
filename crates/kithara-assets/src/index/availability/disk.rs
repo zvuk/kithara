@@ -59,7 +59,7 @@ impl AvailabilityIndex {
     /// Enable disk persistence rooted at `path`. Hydrates the in-memory
     /// aggregate from the existing on-disk snapshot (if any). Idempotent.
     ///
-    /// A failed load collapses silently — the aggregate stays empty and the
+    /// A failed load collapses silently - the aggregate stays empty and the
     /// file is replaced on the first flush.
     pub(crate) fn enable_persistence(&self, path: PathBuf, mut buffer: ByteBuffer) {
         let file = IndexFile::new(path);
@@ -149,9 +149,9 @@ impl AvailabilityIndex {
 
 impl InnerIndex {
     /// Force the detached cohort before publishing its selected availability.
-    /// Only a missing file whose key has already left both the selected and
-    /// live aggregate is a completed deletion; every other barrier error
-    /// preserves the obligations and prevents manifest publication.
+    /// Only a missing file dropped from both selected and live aggregates is a
+    /// completed deletion. Every other barrier error keeps obligations and
+    /// blocks manifest publication.
     fn barrier_pending_files(&self, index: &AvailabilityFile) -> AssetsResult<()> {
         let paths: Vec<PathBuf> = self
             .pending_durability
@@ -199,8 +199,8 @@ impl InnerIndex {
     }
 }
 
-/// Force the opened file, then verify the canonical path still names those
-/// bytes at the extent selected for this manifest. A rewrite may replace the
+/// Force the opened file, then check the canonical path still names those
+/// bytes at the extent selected for this manifest. A rewrite can replace the
 /// path or shrink its payload while a flush is holding an older snapshot.
 fn sync_selected_file(
     file: File,

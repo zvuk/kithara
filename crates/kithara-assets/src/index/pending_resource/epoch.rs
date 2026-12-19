@@ -150,7 +150,7 @@ where
             .is_some_and(|slot| Arc::ptr_eq(slot.value(), &session.slot))
     }
 
-    /// Acquire the slot entry and state lock while this epoch is the current writer.
+    /// Get the slot entry and state lock while this epoch is the current writer.
     fn current_guard(&self) -> Option<CurrentGuard<'_, S>> {
         let session = &self.identity.session;
         let Entry::Occupied(occupied) = session.inner.slots.entry(session.key.clone()) else {
@@ -187,11 +187,10 @@ where
         self.fail_with_cause(reason, None)
     }
 
-    /// Fail and remove the canonical writer when this epoch is current,
-    /// recording the typed cause behind the failure so every lease sharing
-    /// the resource classifies it. Only the current writer's failure
-    /// records: a stale epoch left over from a handoff cannot fill the
-    /// shared cause ahead of the real one.
+    /// Fail and remove the canonical writer when this epoch is current.
+    /// Records the typed failure cause so shared leases classify it. Only the
+    /// current writer records: stale handoff epochs cannot overwrite the real
+    /// cause.
     pub fn fail_with_cause(
         &self,
         reason: String,
@@ -213,12 +212,10 @@ where
     /// Release writer ownership while keeping the bytes `[0, written_offset)`
     /// this epoch wrote, for a successor consumer.
     ///
-    /// The session keeps its writer and outlives its consumers until one of
-    /// them attaches, so the prefix stays in storage and in the availability
-    /// index in between. A store keeps one such session at a time: leaving
-    /// another discards the prefix nobody claimed. The prefix is retained
-    /// under the session's locks, before a successor can observe the released
-    /// writer, so the successor's first write is never truncated.
+    /// The session keeps its writer until a consumer attaches, keeping the
+    /// prefix in storage and availability. A store keeps one such session at a
+    /// time: leaving another discards the unclaimed prefix. The prefix stays
+    /// locked until release so the successor's first write is never truncated.
     pub fn leave(&self, written_offset: u64) -> WriterOutcome<()> {
         let session = &self.identity.session;
         let slot = &session.slot;
@@ -298,9 +295,9 @@ where
     /// Write through the current epoch and commit complete extents before notifying readers.
     ///
     /// `final_len` is the validated resource extent; `None` leaves completion to the producer.
-    /// A write that completes the extent commits from inside its producer's delivery, so it
-    /// leaves the session's cancellation alone: that producer finishes its own response, and
-    /// any other producer of the session finds its next write stale.
+    /// A write that completes the extent commits inside its producer delivery
+    /// and leaves cancellation alone. That producer finishes its response, and
+    /// other producers see their next write as stale.
     ///
     /// # Panics
     /// Panics if an active session loses its canonical writer.

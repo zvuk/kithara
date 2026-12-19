@@ -3,7 +3,7 @@ use kithara_platform::sync::Arc;
 /// RAII guard for a pin.
 ///
 /// Dropping this guard unpins the corresponding `asset_root` and persists the new pin set
-/// to disk (best-effort) via the decorator.
+/// to disk (best-effort) through the decorator.
 ///
 /// Uses `Arc` internally for reference counting - unpin happens only when the last clone is dropped.
 /// When `inner` is `None`, the guard is a no-op (used when the lease is bypassed).

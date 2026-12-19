@@ -42,14 +42,10 @@ struct PendingPublication {
     media: std::ops::Range<u32>,
 }
 
-/// One coherent coordinate frame: the cross-variant byte-address-space
-/// geometry. Published as an immutable [`ArcSwap`] snapshot so every reader
-/// observes the shift, served range, init seed and offset table from the SAME
-/// activation — the split-lock torn read (shift from one activation, served
-/// bounds from the next) is impossible by construction. Off-RT writers
-/// serialize through [`Layout::write_lock`] (load-clone-mutate-store) so no
-/// concurrent writer drops an update; the produce-core reads load the snapshot
-/// lock-free and allocation-free.
+/// One coherent coordinate frame: the cross-variant byte-address-space geometry.
+/// Published as an immutable [`ArcSwap`] snapshot, so readers see consistent shift, bounds, seed, and offsets.
+/// Writers serialize through [`Layout::write_lock`] (load-clone-mutate-store) to prevent lost updates.
+/// Produce-core reads stay lock-free and allocation-free.
 #[derive(Clone, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(in crate::variant) struct Frame {
@@ -153,7 +149,7 @@ impl Frame {
             .map(|(index, segment)| (self.first_segment as usize + index, segment))
     }
 
-    /// Binary search in **natural** byte space — no shift, no served-range
+    /// Binary search in **natural** byte space - no shift, no served-range
     /// gate. Returns `(idx, natural_offset, size)`.
     fn find_natural(&self, byte: u64) -> Option<(u32, u64, u64)> {
         let segments = &self.segments;
@@ -258,10 +254,8 @@ impl Frame {
             .get(from.checked_sub(self.first_segment as usize)?..)
     }
 
-    /// Whether every served segment `[served_from, served_until)` has an
-    /// exact byte size. Non-exact placeholders may contribute to routing
-    /// geometry, but until this holds `total_bytes` is not the authoritative
-    /// stream end and must not be used to mint EOF.
+    /// Whether every served segment `[served_from, served_until)` has an exact byte size.
+    /// Placeholders can aid routing, but `total_bytes` cannot mint EOF until all sizes are exact.
     ///
     /// Treats an init-only or empty stream as complete: with no served segments, the offset table
     /// alone bounds the stream.
@@ -312,16 +306,12 @@ impl Frame {
     }
 }
 
-/// Coherent owner of the five coordinate fields. Reads `load` the published
-/// frame snapshot lock-free; the `activate_*` / `reset` / `apply_commit`
-/// mutators serialize through `write_lock`, clone the live frame, mutate the
-/// owned copy, and `store` it back as a fresh immutable snapshot.
+/// Coherent owner of the five coordinate fields.
+/// Reads `load` the published frame lock-free.
+/// Mutators (`activate_*`, `reset`, `apply_commit`) serialize on `write_lock`, clone, mutate, and `store` a fresh frame.
 ///
-/// `total` is a lock-free snapshot of `total_bytes`, republished from the
-/// frame at the end of every write-lock mutation. The produce-core read path
-/// (`wait_range` / `range_ready` / `read_at`) loads it without taking the
-/// lock — closing the contended frame-lock spin the `rtsan` lane flagged on the
-/// decode core.
+/// `total` is a lock-free snapshot of `total_bytes`, republished after every write-lock mutation.
+/// Produce-core reads (`wait_range`, `range_ready`, `read_at`) load it lock-free, avoiding `rtsan` spin contention.
 pub(in crate::variant) struct Layout {
     /// Immutable published geometry. Readers `load` it lock-free and
     /// allocation-free; writers swap in a fresh `Arc<Frame>` under `write_lock`.
@@ -470,11 +460,9 @@ impl Layout {
         })
     }
 
-    /// Apply a settled size and recompute offsets in one frame swap. `store`
-    /// performs the caller-owned size store (init or segment atom) and returns
-    /// the post-store `init_size` to seed the recompute — so a reader never
-    /// observes a new size against a stale offset table. The store runs under
-    /// `write_lock` so it serializes with the frame mutation.
+    /// Apply a settled size and recompute offsets in one frame swap.
+    /// `store` runs the caller-owned size store and returns post-store `init_size` for recompute.
+    /// It runs under `write_lock`, so readers never see new sizes with stale offsets.
     pub(in crate::variant) fn apply_commit(&self, store: impl FnOnce() -> u64) {
         self.apply_commit_with(store, || {});
     }
@@ -516,15 +504,10 @@ impl Layout {
         self.publication_seq.fetch_add(1, Ordering::Release);
     }
 
-    /// True when the frame is already the canonical single-variant
-    /// full-range layout (`byte_shift == 0`, `served = [first_segment, segment_end)`, no
-    /// `init_seed`, offsets sized to `segments`) AND every served size is
-    /// already exact. In that state a [`Self::reset`] would recompute the
-    /// identical offset table; the skip decision lives in
-    /// `HlsVariant::layout_seek_invariant`, which also weighs the parked
-    /// settles this type cannot see. A shifted/shrunk/size-incomplete
-    /// frame returns `false` — cross-variant and partial-download seeks
-    /// keep their reset.
+    /// True when the frame is the canonical full-range layout (`byte_shift == 0`, `served = [first_segment, segment_end)`, no `init_seed`, full offsets).
+    /// Also requires every served size to be exact.
+    /// Then [`Self::reset`] would produce identical offsets; `HlsVariant::layout_seek_invariant` decides skips using parked settles.
+    /// Shifted, shrunk, or incomplete frames return `false` and keep their reset.
     pub(in crate::variant) fn is_canonical_complete(&self) -> bool {
         if !self.sizes_complete.load(Ordering::Acquire) {
             return false;
@@ -546,12 +529,9 @@ impl Layout {
         matches!(self.frame.load().tail, PlaylistTail::Failed)
     }
 
-    /// Serialized load-clone-mutate-store for off-RT writers. Takes
-    /// `write_lock`, runs the caller-owned `store` (size stores + the
-    /// post-store `init_size`) under it, clones the live frame, applies `f`
-    /// to the owned copy, materialises the EOF snapshot, swaps the new frame
-    /// in, and republishes the atomics. Concurrent writers cannot lose an
-    /// update because each runs the whole cycle under `write_lock`.
+    /// Serialized load-clone-mutate-store for off-RT writers.
+    /// Takes `write_lock`, runs `store`, clones the frame, applies `f`, and builds EOF state.
+    /// Then swaps the new frame in and republishes atomics, preventing lost updates.
     fn mutate_frame<T>(
         &self,
         store: impl FnOnce() -> u64,
@@ -602,12 +582,9 @@ impl Layout {
             .store(snapshot.sizes_complete, Ordering::Release);
     }
 
-    /// Collapse to a single-variant layout: `byte_shift = 0`,
-    /// `served = [first_segment, segment_end)`, offsets recomputed from the existing
-    /// seed. `store` runs under the write lock before the recompute — the
-    /// caller applies size stores deferred while the old byte space was
-    /// live (see `HlsVariant::apply_commit`) and returns the post-store
-    /// `init_size`, so the fresh frame and those sizes publish atomically.
+    /// Collapse to a single-variant layout: `byte_shift = 0`, `served = [first_segment, segment_end)`, recomputed offsets.
+    /// `store` runs under the write lock first to apply deferred sizes (see `HlsVariant::apply_commit`).
+    /// It returns post-store `init_size` so frame and sizes publish atomically.
     pub(in crate::variant) fn reset(&self, store: impl FnOnce() -> u64) {
         self.mutate_frame(store, |frame, init_size| {
             frame.byte_shift = 0;
@@ -630,7 +607,7 @@ impl Layout {
     }
 
     /// Lock-free `total_bytes` read for the produce-core. Returns the value
-    /// published by the most recent write-lock mutation — never takes the
+    /// published by the most recent write-lock mutation - never takes the
     /// frame lock, so it cannot spin on a concurrent activation/commit.
     pub(in crate::variant) fn total_bytes(&self) -> u64 {
         self.total.load(Ordering::Acquire)

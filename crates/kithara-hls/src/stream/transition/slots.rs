@@ -247,7 +247,7 @@ where
         pending && self.variant_index() == transition.active_variant().get()
     }
 
-    /// Logging here is the only witness that a variant switch ended via `abort_intent` without ever
+    /// Logging here is the only witness that a variant switch ended through `abort_intent` without ever
     /// committing, since no tick source re-derives that pending decision afterward.
     #[kithara::probe(abort_intent)]
     pub(super) fn discard_incoming(
@@ -306,10 +306,9 @@ where
 {
     /// Fetches for the variant that is audible right now.
     ///
-    /// While an incoming slot exists the audible session is held to its owed
-    /// window: its look-ahead was retired when the slot was installed, and
-    /// letting the next poll refill it would starve the construction all over
-    /// again — the downloader runs a queued pack only when a slot frees.
+    /// While an incoming slot exists, the audible session stays within its owed window.
+    /// Its look-ahead was retired at slot install; refilling it would starve construction.
+    /// The downloader runs queued packs only when a slot frees.
     pub(crate) fn dispatch_active(
         &self,
         ctx: &crate::variant::PlanCtx<S>,
@@ -534,8 +533,8 @@ where
         self.active_session().take_prefetch_resume()
     }
 
-    /// Defers the peer wake until this lock is released: `wake_peer` needs the peer's state lock,
-    /// which the peer holds across `prepare_for_seek` while blocked on this transition lock.
+    /// Defers the peer wake until this lock is released.
+    /// `wake_peer` needs the peer's state lock, which `prepare_for_seek` holds while awaiting this lock.
     pub(in crate::stream) fn take_prepared_variant_reader(
         &self,
         transition: VariantTransition,

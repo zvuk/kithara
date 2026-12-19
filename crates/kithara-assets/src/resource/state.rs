@@ -9,7 +9,7 @@ use kithara_storage::ResourceStatus;
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AssetResourceState {
-    /// No resource is currently present for this key.
+    /// No resource is present for this key.
     Missing,
     /// A live resource exists and is still writable.
     Active,

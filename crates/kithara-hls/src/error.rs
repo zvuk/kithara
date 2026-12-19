@@ -36,19 +36,15 @@ pub enum HlsError {
     #[error("Timeout: {0}")]
     Timeout(String),
 
-    /// Cooperative `wait_range` budget exceeded — surfaces as
+    /// Cooperative `wait_range` budget exceeded - surfaces as
     /// [`SourceError::WaitBudgetExceeded`] for hot-path classification.
     #[error("wait_range budget exceeded")]
     WaitBudgetExceeded,
 
-    /// A segment the reader needs failed terminally: the downloader
-    /// exhausted its retry budget (the net layer's resilient body) and
-    /// settled the slot into the `Failed` typestate. Surfaces as the
-    /// terminal [`SourceError::SegmentUnavailable`] so the reader stops
-    /// instead of spinning on a slot that will never load. When the fetch
-    /// settled on a typed transport cause — a refusal's HTTP status and
-    /// `Retry-After` — that cause surfaces in its place, on the same chain
-    /// the settle site logs.
+    /// A needed segment failed terminally after the downloader exhausted its retry budget.
+    /// The slot settled into `Failed` and surfaces as [`SourceError::SegmentUnavailable`] so the reader stops.
+    /// When a typed transport cause exists (HTTP status and `Retry-After`), it surfaces instead.
+    /// That matches the chain logged at the settle site.
     #[error("segment data not ready")]
     SegmentUnavailable,
 }

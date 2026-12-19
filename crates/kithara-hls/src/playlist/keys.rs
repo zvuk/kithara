@@ -186,7 +186,7 @@ where
         Ok(decrypted)
     }
 
-    /// Synchronous key lookup — no network I/O.
+    /// Synchronous key lookup - no network I/O.
     ///
     /// Keys normally come from the in-memory map populated by a prior [`Self::get_raw_key`] call on
     /// this session. The persistent [`AssetStore`](kithara_assets::AssetStore) remains a fallback
@@ -194,7 +194,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error when the key hasn't been fetched yet.
+    /// Returns an error when the key has not been fetched yet.
     pub fn get_cached_key(&self, url: &Url) -> HlsResult<Bytes> {
         if let Some(cached) = self.keys.get(url).map(|entry| entry.value().clone()) {
             publish_key_acquired(&self.bus, url, KeySource::MemCache, cached.len(), None);
@@ -452,7 +452,7 @@ pub(crate) fn derive_iv(
 /// Build a [`DecryptContext`] from a pre-fetched key. Glues
 /// `resolve_key_url` + `get_cached_key` + `derive_iv` into a single
 /// sync step that runs after [`KeyStore::get_raw_key`] has populated the
-/// cache. Caller invokes this only for AES-128 segments — the
+/// cache. Caller invokes this only for AES-128 segments - the
 /// presence of [`KeyInfo`](crate::playlist::parse::KeyInfo) means a key is
 /// required, so every failure path here is a real error.
 ///
@@ -484,9 +484,8 @@ where
 }
 
 /// Resolve the [`DecryptContext`] for a variant's init segment.
-/// Returns `None` when the playlist has no init segment, when the
-/// init segment carries no key (cleartext), or when key resolution
-/// fails (same fallback policy as media segments).
+/// Returns `None` for no init segment, cleartext init, or key resolution failure.
+/// This matches the media-segment fallback policy.
 pub(crate) fn resolve_init_decrypt_ctx<S>(
     key_store: &KeyStore<S>,
     playlist: &crate::playlist::parse::MediaPlaylist,
@@ -560,13 +559,10 @@ where
     }
 }
 
-/// Resolve one [`DecryptContext`] per segment of `playlist`, using
-/// keys already pre-fetched by [`KeyStore::prefetch_aes128_keys`].
-/// Cleartext segments map to `None`; AES-128 segments map to
-/// `Some(ctx)`. A resolution failure on an encrypted segment is
-/// logged and the segment falls back to `None` — the dispatch path
-/// will surface a decoder error, which is preferable to silently
-/// shipping garbage bytes.
+/// Resolve one [`DecryptContext`] per segment of `playlist`, using keys pre-fetched by [`KeyStore::prefetch_aes128_keys`].
+/// Cleartext segments map to `None`; AES-128 segments map to `Some(ctx)`.
+/// Resolution failures log and fall back to `None`.
+/// Dispatch then surfaces a decoder error instead of shipping garbage bytes.
 pub(crate) fn resolve_variant_decrypt_contexts<S>(
     key_store: &KeyStore<S>,
     playlist: &crate::playlist::parse::MediaPlaylist,

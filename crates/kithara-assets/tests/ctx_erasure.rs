@@ -1,6 +1,6 @@
 //! One non-generic `AssetStore` serves both `ctx = None` (file passthrough) and
-//! `ctx = Some(ProcessCtx)` (per-acquire processing): covers chunk chaining and
-//! per-acquire application of the processor.
+//! `ctx = Some(ProcessCtx)` (per-open processing): covers chunk chaining and
+//! per-open application of the processor.
 
 mod support;
 
@@ -18,7 +18,7 @@ use kithara_test_utils::{bufpool::TestPools, kithara};
 use support::{Test, resource, source};
 use tempfile::tempdir;
 
-/// Processing chunk size (64KB); a larger payload spans multiple chunks.
+/// Processing chunk size (64KB); a larger payload spans more than one chunk.
 const CHUNK_SIZE: usize = 64 * 1024;
 
 #[derive(Debug)]

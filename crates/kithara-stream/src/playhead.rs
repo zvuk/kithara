@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
 
-/// Download-side cache coverage published via [`PlayheadWrite::set_cached`].
+/// Download-side cache coverage published through [`PlayheadWrite::set_cached`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CachedSpan {
@@ -26,7 +26,7 @@ pub enum CachedSpan {
 /// layer owned by `kithara-signal`; playback converts the richer chunk metadata
 /// at the boundary.
 ///
-/// Decoder backends fill it from their own meta — see
+/// Decoder backends fill it from their own meta - see
 /// the playback-side conversion from `AudioChunkInfo` to `ChunkPosition`.
 #[derive(Debug, Clone, Copy)]
 pub struct ChunkPosition {
@@ -35,7 +35,7 @@ pub struct ChunkPosition {
     pub source_byte_offset: Option<u64>,
     /// Decoder-reported wall-clock position **after** the chunk has
     /// been emitted (or, for a seek landing, the landed position).
-    /// Authoritative — derived from the decoder's own frame counter
+    /// Authoritative - derived from the decoder's own frame counter
     /// inside its own arithmetic, so the playhead never recomputes
     /// `frames * 1e9 / sample_rate`. Always strictly greater than (or
     /// equal to, for seek landings) the chunk start.
@@ -51,13 +51,12 @@ pub struct ChunkPosition {
 }
 
 /// Source-agnostic playback playhead. The committed position is the single
-/// coherent value readers need — a lone atomic, no torn read across fields.
+/// coherent value readers need - a lone atomic, no torn read across fields.
 #[derive(Debug)]
 pub struct PlayheadState {
-    /// Packed download-side cache coverage: bit 63 clear stores parts per
-    /// million (`0..=1_000_000`, projected onto `total_duration_ns` at read
-    /// time); bit 63 set stores an exact nanosecond span clamped to
-    /// `total_duration_ns` when known.
+    /// Packed download-side cache coverage.
+    /// Bit 63 clear stores ppm (`0..=1_000_000`), projected onto `total_duration_ns`.
+    /// Bit 63 set stores nanoseconds, clamped to `total_duration_ns` when known.
     cached: AtomicU64,
     decoded_frontier_ns: AtomicU64,
     position_ns: AtomicU64,
@@ -81,7 +80,7 @@ pub trait PlayheadRead: Send + Sync {
     fn position(&self) -> Duration;
 }
 
-/// Mutating view — the decode/produce path holds this. It is the ONLY mutator;
+/// Mutating view - the decode/produce path holds this. It is the ONLY mutator;
 /// no à-la-carte field setters to desync.
 pub trait PlayheadWrite: PlayheadRead {
     /// Advance to a consumed raw endpoint, capped in the chunk's source clock.
@@ -323,7 +322,7 @@ mod tests {
     #[kithara::test]
     fn no_duration_allows_any_position_via_advance() {
         let s = PlayheadState::new();
-        // No duration set — cap is u64::MAX, advance goes through freely
+        // No duration set - cap is u64::MAX, advance goes through freely
         let pos = ChunkPosition {
             frame_offset: 0,
             frames: 44100,

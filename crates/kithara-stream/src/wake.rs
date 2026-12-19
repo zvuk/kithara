@@ -16,7 +16,7 @@ pub struct DeferredWake {
 
 impl DeferredWake {
     /// Record a pending wake without touching the runtime. Lock-free and
-    /// syscall-free — safe to call from the forbid-blocking produce core.
+    /// syscall-free - safe to call from the forbid-blocking produce core.
     /// Repeated arms before a [`flush`](Self::flush) coalesce into one.
     pub fn arm(&self) {
         self.pending.store(true, Ordering::Release);

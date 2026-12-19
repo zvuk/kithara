@@ -25,9 +25,9 @@ bitflags::bitflags! {
 
 /// Explicit public contract for the assets abstraction.
 ///
-/// Acquisition is **phase-typed**: `acquire_resource*` hands back an
-/// [`AcquisitionResult`] — a `Pending` [`WriteSide`] writer that must `commit` before
-/// any read, or a `Ready` [`ReadSide`] reader when the resource is already committed.
+/// Acquisition is **phase-typed**: `acquire_resource*` returns an
+/// [`AcquisitionResult`]. It is either a `Pending` [`WriteSide`] writer that
+/// must `commit` first, or a `Ready` [`ReadSide`] reader for committed data.
 /// `open_resource*` always returns a `Ready` reader. The decrypt-readiness gate is
 /// carried in these types, not behind a runtime `is_readable()` probe; storage
 /// lifecycle `status()` stays a runtime facade on the reader.
@@ -40,7 +40,7 @@ pub trait Assets: Clone + Send + Sync + 'static {
     /// arm of `acquire_resource*`.
     type ReadyRes: ReadSide<Writer = Self::ActiveRes>;
 
-    /// Acquire a resource for mutation (no identity, no context).
+    /// Get a resource for mutation (no identity, no context).
     ///
     /// # Errors
     /// Returns `AssetsError` if the resource cannot be opened.
@@ -52,7 +52,7 @@ pub trait Assets: Clone + Send + Sync + 'static {
         self.acquire_resource_with_ctx(key, identity, None)
     }
 
-    /// Acquire a resource for mutation with optional processing context.
+    /// Get a resource for mutation with optional processing context.
     ///
     /// # Errors
     /// Returns `AssetsError` if the resource cannot be opened.

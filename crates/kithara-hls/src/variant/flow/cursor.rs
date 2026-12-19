@@ -55,13 +55,11 @@ where
     /// decision stale. Consumes the threshold, so it answers `true` exactly once
     /// per deferred segment: the next `dispatch` publishes the threshold for the
     /// segment after it. This is the reader's own progress re-opening a decision
-    /// that was taken against an older cursor — no timer re-checks it.
+    /// that was taken against an older cursor - no timer re-checks it.
     ///
-    /// The caller supplies the position because the two facts have different
-    /// owners: the variant plans, so it owns the threshold; the session reads,
-    /// so it owns the byte cursor. Reading the variant's own prefetch anchor
-    /// instead answers a different question — where the reader is *aimed*, not
-    /// how far it has *consumed* — and leaves the peer asleep on real progress.
+    /// The caller gives the position because ownership differs.
+    /// The variant owns the threshold; the session owns the byte cursor.
+    /// The variant's prefetch anchor tracks aim, not consumed bytes, and would miss real progress.
     pub(crate) fn take_prefetch_resume_at(&self, consumed: u64) -> bool {
         let at = self.flow.prefetch_resume_at.load(Ordering::SeqCst);
         at != consts::NO_PREFETCH_DEFERRAL

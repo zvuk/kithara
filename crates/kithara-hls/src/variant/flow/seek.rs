@@ -25,9 +25,8 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Called from `reset_layout_to_full_range` inside the Layout write
-    /// lock: the tail retires atomically with the byte-space re-mint, so a
-    /// settle can never park behind a tail whose space is already gone.
+    /// Called from `reset_layout_to_full_range` inside the Layout write lock.
+    /// The tail retires atomically with re-minting so settles never park behind a dead space.
     pub(in crate::variant) fn clear_segment_aware_seek_tail(&self) {
         self.seek
             .segment_aware_tail
@@ -93,14 +92,10 @@ where
         Ok(Some(anchor))
     }
 
-    /// Reset variant to a "fresh" single-variant layout: `byte_shift = 0`,
-    /// `served_from = first_segment`, `served_until = segment_end`. Called from
-    /// [`HlsCoord::reset_for_seek`] so a random seek collapses the
-    /// cross-variant byte continuity layering — variants archived from
-    /// earlier auto-switches no longer co-serve the byte address space,
-    /// and the (single) active variant addresses its segments by their
-    /// natural offsets. Subsequent ABR commits at boundary will re-build
-    /// the layering as usual.
+    /// Reset variant to a "fresh" single-variant layout: `byte_shift = 0`, `served_from = first_segment`, `served_until = segment_end`.
+    /// Called from [`HlsCoord::reset_for_seek`] to collapse cross-variant byte continuity.
+    /// Earlier archived variants stop co-serving, and the active variant uses natural offsets.
+    /// Subsequent ABR commits at boundary will re-build the layering as usual.
     pub(crate) fn reset_to_full_range(&self) {
         self.clear_seek_alias();
         self.clear_exact_seek();
@@ -108,8 +103,8 @@ where
         self.reset_layout_to_full_range();
     }
 
-    /// Off-RT, lock-free store of the resolved exact anchor onto the matching base, tagged with the
-    /// base generation so a stale resolver cannot attach to a newer alias.
+    /// Off-RT, lock-free store of the resolved exact anchor onto the matching base.
+    /// Tagged with the base generation so stale resolvers cannot attach to newer aliases.
     pub(in crate::variant) fn resolve_seek_alias(
         &self,
         demand: ExactSeekDemand,
@@ -247,9 +242,8 @@ where
             pub(in crate::variant) fn set_seek_alias(&self, anchor: u64, segment: u32);
         }
         to self {
-            /// Seek reset is layout-only. Active body fetches stay live: segment-aware
-            /// decoders re-resolve media ranges by segment index, and canceling the
-            /// in-flight target segment would put a streaming seek behind tail prefetch.
+            /// Seek reset is layout-only. Active body fetches stay live.
+            /// Segment-aware decoders re-resolve by index; canceling target fetches would stall seeks behind prefetch.
             #[call(reset_layout_to_full_range)]
             pub(crate) fn reset_for_seek(&self);
             #[expr($.and_then(|idx| u32::try_from(idx).ok()))]

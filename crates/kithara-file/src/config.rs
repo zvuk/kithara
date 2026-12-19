@@ -13,7 +13,7 @@ use url::Url;
 /// Source of a file stream: either a remote URL or a local path.
 #[derive(Clone, Debug, derive_more::From, PartialEq, Eq)]
 pub enum FileSrc {
-    /// Remote file accessed via HTTP(S).
+    /// Remote file accessed through HTTP(S).
     Remote(Url),
     /// Local file accessed directly from disk.
     Local(PathBuf),
@@ -52,13 +52,12 @@ where
     )]
     pub(crate) store: AssetStore<S>,
     /// Poll interval while a sibling `AssetStore` instance holds the
-    /// atomic-chunked tmp for this file's canonical path. The default is short
-    /// enough that the observed ~67 ms race window in
-    /// `local_queue_playlist_behavior` resolves in a handful of ticks, long
-    /// enough not to busy-spin a tokio worker.
+    /// atomic-chunked tmp for this file's canonical path. The default resolves
+    /// the ~67 ms `local_queue_playlist_behavior` race quickly without
+    /// spinning a tokio worker.
     #[config(value, builder(default = Duration::from_millis(10)), patch(humantime))]
     pub(crate) tmp_claim_poll_interval: Duration,
-    /// Event bus (optional - if not provided, one is created internally).
+    /// Event bus (optional - if not given, one is created internally).
     #[config(skip = "transferred to the file event bus", builder(name = events), patch(skip))]
     pub(crate) bus: Option<EventBus>,
     /// Cancellation token for graceful shutdown.
@@ -77,23 +76,22 @@ where
     /// Explicit source-extension hint used before the URL-path extension.
     #[config(skip = "consumed by the codec probe")]
     pub(crate) extension: Option<String>,
-    /// Additional HTTP headers to include in all requests.
+    /// Other HTTP headers to include in all requests.
     #[config(
         skip = "retained request headers have no patch representation",
         patch(skip),
         get(ref)
     )]
     pub(crate) headers: Option<Headers>,
-    /// Max bytes the downloader may be ahead of the reader before it pauses.
+    /// Max bytes the downloader can be ahead of the reader before it pauses.
     #[config(value)]
     pub(crate) look_ahead_bytes: Option<u64>,
-    /// Event bus channel capacity (used when `bus` is not provided).
+    /// Event bus channel capacity (used when `bus` is not given).
     #[config(value, builder(default = kithara_events::DEFAULT_EVENT_BUS_CAPACITY))]
     pub(crate) event_channel_capacity: usize,
     /// Ring depth for the decode-core to shell reader-event hand-off. A decode
-    /// pass emits at most one progress event per decoded chunk, so the default
-    /// bounds the worst-case post-seek skip burst without blocking the decode
-    /// core.
+    /// pass emits at most one progress event per decoded chunk. The default
+    /// bounds post-seek skip bursts without blocking the decode core.
     #[config(value, builder(default = 256), get(copy))]
     pub(crate) reader_event_capacity: usize,
 }
@@ -271,10 +269,9 @@ mod tests {
             );
         }
 
-        /// `reader_event_capacity_bytes` contains a real field name, which is
-        /// what makes the assertion meaningful: serde's "expected one of" list
-        /// names the real key, so a `contains` on the real name alone would pass
-        /// vacuously.
+        /// `reader_event_capacity_bytes` contains a real field name for the
+        /// assertion. Serde's "expected one of" lists real keys, so a plain
+        /// `contains` would pass vacuously.
         #[kithara::test(native)]
         fn an_unknown_field_is_rejected_and_named() {
             let error =

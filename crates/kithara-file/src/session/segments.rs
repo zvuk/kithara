@@ -40,10 +40,9 @@ impl FileSegmentIndex {
         })
     }
 
-    /// Try to derive a fragmented-mp4 index for the `total`-byte file behind
-    /// `source`. The walk lives in `kithara-mp4` and seeks over `mdat`, so a
-    /// long track costs no more than a short one; what happens here is the
-    /// projection of its media ticks onto the stream layer's vocabulary.
+    /// Try to derive a fragmented-mp4 index for the `total`-byte file behind `source`.
+    /// The walk lives in `kithara-mp4` and seeks over `mdat`, so long tracks cost the same.
+    /// This projects its media ticks onto the stream layer's vocabulary.
     ///
     /// Returns `None` when the file yields no fragment layout, or when it
     /// holds more fragments than a segment index can address.

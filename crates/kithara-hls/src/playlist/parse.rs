@@ -49,10 +49,9 @@ fn canonical_program_dates(input: &str) -> Cow<'_, str> {
     Cow::Owned(output)
 }
 
-/// Rejects an attribute list whose quoted strings are not well formed. A
-/// quoted string opens a value and closes before the next attribute; the
-/// parser behind [`parse_master_playlist`] and [`parse_media_playlist`]
-/// panics on a quote it cannot pair, and a playlist comes from a server.
+/// Rejects an attribute list whose quoted strings are not well formed.
+/// A quoted string opens a value and closes before the next attribute.
+/// The parser behind [`parse_master_playlist`] and [`parse_media_playlist`] panics on unpaired server quotes.
 fn check_quoted_strings(input: &str) -> HlsResult<()> {
     /// Tags whose payload is an attribute list (RFC 8216, section 4.2).
     const ATTRIBUTE_LIST_TAGS: [&str; 9] = [
@@ -235,11 +234,9 @@ fn detect_container_from_uri(uri: &str) -> Option<ContainerFormat> {
     }
 }
 
-/// Container inferred from a CODECS attribute string. HLS / RFC 6381
-/// have no standard fourcc for raw RIFF WAV, so the recognised tokens
-/// here are deliberately conservative — `wav` / `pcm` / `lpcm` cover
-/// internal byte-continuity fixtures that ship PCM payloads under
-/// arbitrary URI extensions.
+/// Container inferred from a CODECS attribute string.
+/// HLS and RFC 6381 lack a fourcc for raw RIFF WAV, so recognition stays conservative.
+/// `wav`, `pcm`, and `lpcm` cover internal PCM continuity fixtures under arbitrary URI extensions.
 fn detect_container_from_codecs(codecs: &str) -> Option<ContainerFormat> {
     let normalised = codecs.to_lowercase();
     normalised
@@ -308,10 +305,8 @@ pub fn parse_master_playlist(data: &[u8]) -> HlsResult<ParsedMaster> {
     Ok(ParsedMaster { variants })
 }
 
-/// Parses a media playlist (M3U8) into [`MediaPlaylist`]. `url` is the
-/// absolute URL the playlist was fetched from; it is stored on the
-/// returned [`MediaPlaylist`] so downstream consumers do not have to
-/// keep it in a side channel.
+/// Parses a media playlist (M3U8) into [`MediaPlaylist`].
+/// Stores the fetched absolute `url` on [`MediaPlaylist`], so consumers need no side channel.
 ///
 /// # Errors
 /// Returns an error when UTF-8 decoding or playlist parsing fails.
@@ -439,7 +434,7 @@ pub fn parse_media_playlist(url: Url, data: &[u8]) -> HlsResult<MediaPlaylist> {
 impl FromWithParams<&ParsedMaster, &[MediaPlaylist]> for Vec<VariantInfo> {
     /// `media_playlists` must align with `master.variants` by index. Each
     /// produced [`VariantInfo`] carries duration shape derived from the
-    /// matching media playlist's segments — `Segmented(per-segment)` when
+    /// matching media playlist's segments -`Segmented(per-segment)` when
     /// segments are present, otherwise `Unknown`.
     fn build(master: &ParsedMaster, media_playlists: &[MediaPlaylist]) -> Self {
         master

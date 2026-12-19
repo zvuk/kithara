@@ -21,7 +21,7 @@ impl LruIndex {
     /// Construct a disk-backed index rooted at `path`.
     ///
     /// An existing file is read and hydrated synchronously. Otherwise the
-    /// disk file is **not** materialised — it appears on the first
+    /// disk file is **not** materialised - it appears on the first
     /// [`LruIndex::touch`] or [`LruIndex::remove`].
     pub(crate) fn with_persist_at(path: PathBuf, mut buffer: ByteBuffer) -> Self {
         Self {

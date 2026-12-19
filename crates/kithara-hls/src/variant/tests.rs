@@ -58,8 +58,8 @@ pub(crate) fn test_ctx(prefetch_budget: usize) -> PlanCtx {
     )
 }
 
-/// A memory store too small to retain any media: every commit evicts its own
-/// bytes, the way a byte-capped cache drops the entry with the fewest hits.
+/// A memory store too small to retain media.
+/// Every commit evicts its own bytes, like a byte-capped cache dropping cold entries.
 fn evicting_ctx() -> PlanCtx {
     ctx_over(
         &AssetStore::builder(crate::test_pools::pools())
@@ -274,7 +274,7 @@ fn queue_seg_indices(v: &HlsVariant) -> Vec<u32> {
         .collect()
 }
 
-/// Whether a seek is still unresolved — the reader has not yet landed on the
+/// Whether a seek is still unresolved - the reader has not yet landed on the
 /// target it was aimed at.
 fn seek_projection_is_live(v: &HlsVariant) -> bool {
     v.seek.alias.load().is_some() || v.seek.exact_seek.load().is_some()
@@ -778,7 +778,7 @@ async fn find_at_offset_reflects_post_commit_size_shrink() {
 }
 
 /// `total_bytes()` is a lock-free `AtomicU64` snapshot (RT produce-core read).
-/// It must still track every write-lock mutation — a post-commit size shrink
+/// It must still track every write-lock mutation - a post-commit size shrink
 /// republishes the cached total.
 #[kithara::test(tokio)]
 async fn total_bytes_lock_free_tracks_commit() {
@@ -799,7 +799,7 @@ async fn total_bytes_lock_free_tracks_commit() {
 
 /// The produce-core lookup takes only a shared read-lock on the Layout
 /// frame, so it can never resize the offset table (resize needs the
-/// exclusive lock). Verify repeated lookups stay self-consistent across
+/// exclusive lock). Check repeated lookups stay self-consistent across
 /// the whole virtual range.
 #[kithara::test(tokio)]
 async fn find_at_offset_is_stable_over_repeated_lookups() {
@@ -841,10 +841,8 @@ async fn init_byte_range_empty_when_size_zero() {
     assert!(v.init_byte_range().is_empty());
 }
 
-/// `init_size == 0` (no `#EXT-X-MAP`, byte-range-embedded init, or a failed
-/// separate init URL) is exactly a `None` init slot (old `VariantInit::NotApplicable`):
-/// no separate init resource, no `about:blank` acquire, and `rebuild` never
-/// enqueues `PlannedFetch::Init`.
+/// `init_size == 0` matches a `None` init slot (old `VariantInit::NotApplicable`).
+/// No separate init resource, no `about:blank` get, and `rebuild` never enqueues `PlannedFetch::Init`.
 #[kithara::test(tokio)]
 async fn variant_init_not_applicable_no_acquire() {
     let ctx = test_ctx(3);
@@ -930,9 +928,8 @@ async fn metadata_only_head_dispatches_init_until_the_reader_demands_media(
     );
 }
 
-/// `init_size > 0` (fMP4 `#EXT-X-MAP` with a known size) is a present
-/// `Some(Segment::Init)`: a real, separately-fetched init segment that is
-/// enqueued first and acquired exactly as before.
+/// `init_size > 0` (fMP4 `#EXT-X-MAP` with known size) is `Some(Segment::Init)`.
+/// It is enqueued first and fetched separately, as before.
 #[kithara::test(tokio)]
 async fn variant_init_pending_for_fmp4() {
     let ctx = test_ctx(3);
@@ -958,11 +955,8 @@ async fn variant_init_pending_for_fmp4() {
     assert_eq!(cmds[0].url().clone(), init_url, "init dispatched first");
 }
 
-/// Frozen-discriminator guard: `init.size` only ever shrinks post-commit
-/// (known/probed size -> committed `final_len`); it never crosses 0 -> positive.
-/// So a present `Some(Segment::Init)` constructed with `init_size > 0` stays
-/// present even after a commit shrink — the `Option<Segment>` discriminant is
-/// equivalent to the old dynamic `init_size() > 0` check at every later read.
+/// Frozen-discriminator guard: `init.size` only shrinks post-commit; it never crosses 0 -> positive.
+/// A present `Some(Segment::Init)` stays present after shrink, matching `init_size() > 0`.
 #[kithara::test(tokio)]
 async fn variant_init_pending_stays_pending_after_commit_shrink() {
     let ctx = test_ctx(3);
@@ -981,12 +975,9 @@ async fn variant_init_pending_stays_pending_after_commit_shrink() {
     assert!(v.init_resource().is_some());
 }
 
-/// Regression: an `#EXT-X-MAP` init whose size is not yet known is still a real
-/// init that must be fetched. Existence follows the EXT-X-MAP URL, not the byte
-/// size. Misclassifying it as
-/// a `None` init slot drops the init: `read_at(0)` then routes to the media
-/// loop and serves segment 0's container where the demuxer expects `ftyp`
-/// ("`re_mp4`: ftyp not found"), or the reader wedges ("no progress").
+/// Regression: an unsized `#EXT-X-MAP` init must still be fetched.
+/// Existence follows the EXT-X-MAP URL, not byte size.
+/// A `None` slot drops it, making `read_at(0)` serve segment 0 or stall.
 #[kithara::test(tokio)]
 async fn init_with_url_but_unknown_size_is_pending() {
     let ctx = test_ctx(3);
@@ -1008,13 +999,10 @@ async fn init_with_url_but_unknown_size_is_pending() {
     );
 }
 
-/// Regression for the `read_at` init-prefix guard. While an `#EXT-X-MAP` init
-/// is declared but not yet sized (`init_size() == 0` — a failed/absent init
-/// HEAD, or the window before the init commits), the offset table seeds
-/// segment 0 at offset 0. A read at offset 0 must NOT serve that media — doing
-/// so hands the demuxer segment 0's container where the init's `ftyp` belongs
-/// ("`re_mp4`: ftyp not found"). The read is held pending until the init sizes
-/// the prefix.
+/// Regression for the `read_at` init-prefix guard.
+/// While an `#EXT-X-MAP` init has `init_size() == 0`, offsets seed segment 0 at 0.
+/// Reads at offset 0 must NOT serve segment 0 where `ftyp` belongs (`re_mp4`).
+/// Reads stay pending until the init sizes the prefix.
 #[kithara::test(tokio)]
 #[case::initial(false)]
 #[case::retained(true)]
@@ -1072,7 +1060,7 @@ async fn read_at_zero_holds_pending_while_init_unsized(#[case] retained: bool) {
     );
 
     // Commit a full 1024-byte segment (matching the size atom) so an unguarded
-    // read_at(0) resolves a satisfiable range and returns the bytes — making
+    // read_at(0) resolves a satisfiable range and returns the bytes - making
     // this a genuine red-without-the-guard regression, not a range-pending
     // artifact. The `RIFF` magic stands in for "segment 0's container, not the
     // init's `ftyp`".
@@ -1161,10 +1149,8 @@ async fn failed_init_prevents_loaded_media_from_satisfying_the_read(#[case] init
     ));
 }
 
-/// A terminal fetch failure surfaces the typed cause it settled with: a
-/// refused segment reports its HTTP status and `Retry-After` through the
-/// reader, so the loader classifies the refusal instead of an untyped
-/// absence.
+/// A terminal fetch failure surfaces its settled typed cause.
+/// A refused segment reports HTTP status and `Retry-After` so the loader classifies it.
 #[kithara::test(tokio)]
 async fn a_refused_segment_surfaces_its_typed_fetch_cause() {
     let ctx = test_ctx(3);
@@ -1445,9 +1431,9 @@ async fn incoming_reader_preparation_keeps_the_landing_fetch_anchor() {
     // sizes are exact: a demuxer parks at the packet boundary at or before the
     // landing, and the landing is a segment start, so its first packet begins in
     // segment 1. Exactness of byte sizes says nothing about the packet grid.
-    // Nothing else precedes the landing — no head-of-stream decoder probe.
+    // Nothing else precedes the landing - no head-of-stream decoder probe.
     assert_eq!(queue_seg_indices(&v), vec![1, 2, 3, 4]);
-    // Only the plan reaches back — the anchor the reader is opened at, and the
+    // Only the plan reaches back - the anchor the reader is opened at, and the
     // prefetch it drives, both stay on the landing.
     assert_eq!(v.prefetch_anchor(), 248);
 }
@@ -1474,7 +1460,7 @@ async fn an_init_less_reader_plans_the_header_segment_behind_its_tail() {
 
     assert!(!v.reader_is_ready(&preparation).expect("readiness poll"));
     // Readiness waits on the header as well as the forward window, and without an
-    // `EXT-X-MAP` the header is segment 0 — behind the tail, so only this plan can
+    // `EXT-X-MAP` the header is segment 0 - behind the tail, so only this plan can
     // owe it. Dropped, it is neither downloading nor planned, and the wait never ends.
     assert_eq!(queue_seg_indices(&v), vec![0, 1, 2, 3, 4]);
 }
@@ -1541,7 +1527,7 @@ async fn incoming_session_leads_with_the_landing_and_skips_everything_before_it(
     assert_eq!(session.position(), 0);
     assert!(!seek_projection_is_live(&v));
     assert!(queue_has_init(&v));
-    // The landing's backoff, the landing, then forward — and nothing before
+    // The landing's backoff, the landing, then forward - and nothing before
     // them. No head-of-stream decoder probe: this reader opens on the landing
     // anchor and seeks straight to it, so it never reads segment 0, and
     // fetching it only delays the segment readiness is waiting for.
@@ -1778,7 +1764,7 @@ async fn dispatch_skips_non_missing_segments() {
 async fn dispatch_requeues_orphaned_downloading_segment() {
     // Root C seek-rebuild race: a seek re-queues the target segment while an
     // old (now-orphaned) prefetch still holds it `Downloading`. `dispatch`
-    // pops the segment then fails `try_claim` (slot is Downloading) — it must
+    // pops the segment then fails `try_claim` (slot is Downloading) - it must
     // NOT silently drop the popped-but-unclaimed segment. Once the orphaned
     // fetch settles back to `Missing`, a later dispatch must re-fetch it, else
     // the reader blocked on that segment hangs forever (`recv_outcome_blocking`
@@ -1811,7 +1797,7 @@ async fn dispatch_requeues_orphaned_downloading_segment() {
         "seg 0 and seg 2 dispatch; seg 1 is in-flight"
     );
 
-    // The orphaned fetch settles back to Missing (cancel before commit) — the
+    // The orphaned fetch settles back to Missing (cancel before commit) - the
     // unsettled `DownloadClaim` Drop reverts the slot to Missing.
     drop(orphan);
     assert!(
@@ -2080,11 +2066,9 @@ async fn a_planned_segment_is_owed_not_escalated() {
     );
 }
 
-/// Register an exact-seek demand on `EXACT_SEEK_LANDING`, then report the URL
-/// of every fetch one plan emits. The fetch queue is left empty on purpose:
-/// with no body planned, the only thing a dispatch can emit is a size probe,
-/// so the returned list *is* the probe list. `sizes_known` seeds the segments
-/// exact, standing for a variant whose lengths the machine already learned.
+/// Register an exact-seek demand on `EXACT_SEEK_LANDING`, then report every emitted fetch URL.
+/// The empty queue means dispatch can emit only size probes.
+/// `sizes_known` seeds exact segment sizes, standing for an already-learned variant.
 fn exact_seek_probe_urls(
     codec: Option<AudioCodec>,
     container: Option<ContainerFormat>,
@@ -2145,9 +2129,8 @@ fn init_url() -> Url {
     "https://example.com/init.mp4".parse().expect("valid url")
 }
 
-/// A file-like container reaches a seek target by adding byte lengths up, so
-/// it must learn the ones it does not know — the init and the segments before
-/// the landing, and none past it.
+/// A file-like container reaches a seek target by summing byte lengths.
+/// It must learn only the unknown init and segments before the landing.
 #[kithara::test(tokio)]
 async fn an_exact_seek_probes_the_unknown_prefix_and_nothing_else() {
     let probed = exact_seek_probe_urls(Some(AudioCodec::Pcm), Some(ContainerFormat::Wav), false);
@@ -2163,9 +2146,8 @@ async fn an_exact_seek_probes_the_unknown_prefix_and_nothing_else() {
     );
 }
 
-/// A length already known is not worth a request. This is the run the stress
-/// lane keeps hitting: a warm-up that committed every body leaves the seek
-/// nothing to ask, and that silence is the contract, not a lost race.
+/// A length already known is not worth a request.
+/// Stress-lane warm-ups commit every body, leaving nothing to ask; that silence is the contract.
 #[kithara::test(tokio)]
 async fn an_exact_seek_over_known_sizes_probes_nothing() {
     let probed = exact_seek_probe_urls(Some(AudioCodec::Pcm), Some(ContainerFormat::Wav), true);
@@ -3070,11 +3052,9 @@ async fn rebuild_retires_a_loaded_prefix_before_eviction() {
 /// A rebuild whose forward window is already cached must still drop the
 /// fetches a previous epoch left *behind* the new target.
 ///
-/// The cheap early return reasons from `fetch_plan_satisfied`, which only
-/// inspects `[from_seg, num_segments)` — it never sees the prefix entries and
-/// its "dispatch skips them" argument does not cover them, because nothing
-/// says a segment behind the target is loaded. Returning early there keeps
-/// dispatching prefix fetches after a seek has moved past them.
+/// The early return uses `fetch_plan_satisfied`, which inspects only `[from_seg, num_segments)`.
+/// It misses prefix entries behind the target, which are not guaranteed loaded.
+/// Returning early keeps dispatching stale prefix fetches after a seek.
 #[kithara::test(tokio)]
 async fn rebuild_drops_prefix_fetches_when_forward_window_is_cached() {
     let ctx = test_ctx(3);
@@ -3320,8 +3300,8 @@ fn seg_idx_by_url(v: &HlsVariant, url: &Url) -> u32 {
     u32::try_from(idx).expect("segment index fits u32")
 }
 
-/// While a variant transition is building, the audible session may hold only
-/// its owed window — the playing segment and the next. The look-ahead it
+/// While a variant transition is building, the audible session can hold only
+/// its owed window - the playing segment and the next. The look-ahead it
 /// would otherwise queue is what starves the incoming construction. A latch
 /// inside the playing segment adds nothing to that window.
 #[kithara::test(tokio)]
@@ -3341,10 +3321,8 @@ async fn dispatch_owed_stops_after_the_next_segment() {
     );
 }
 
-/// The look-ahead caps are an option, the owed window is a debt: while a
-/// transition builds, the outgoing must still fetch every segment up to the
-/// latch even when the prefetch segment window is narrower — the splice
-/// cannot land without those bytes.
+/// Look-ahead caps are optional, but the owed window is a debt.
+/// During a transition, outgoing fetches must cover up to the latch for the splice to land.
 #[kithara::test(tokio)]
 async fn dispatch_owed_overrides_the_segment_lookahead_cap() {
     let mut ctx = test_ctx(10);
@@ -3395,11 +3373,8 @@ async fn dispatch_owed_overrides_the_byte_lookahead_cap() {
     );
 }
 
-/// The owed window follows the transition latch when the cut lies ahead of
-/// the reader: the outgoing must decode every byte up to the cut, and a seek
-/// can park its reads segments ahead of the byte cursor. Starving those
-/// fetches parks the outgoing decoder forever, and the incoming prime waits
-/// on its frontier just as long.
+/// The owed window follows the latch when the cut lies ahead of the reader.
+/// A seek can park reads past the cursor; starving them stalls both outgoing and incoming.
 #[kithara::test(tokio)]
 async fn dispatch_owed_reaches_the_transition_latch() {
     let ctx = test_ctx(8);
@@ -3423,12 +3398,9 @@ async fn dispatch_owed_reaches_the_transition_latch() {
     );
 }
 
-/// A parked read is owed no matter where the projection points: the outgoing
-/// demuxer consumes past the projected byte cursor and waits on segments the
-/// stale owed window refuses to dispatch, leaving the queue head one past the
-/// cap forever (the `phase_continuity` livelock: `queue_head=27 cap=26`). The
-/// range the reader waits on is what the splice still consumes, so the owed
-/// window must run through it.
+/// A parked read is owed regardless of the projection.
+/// The demuxer consumes past the projected cursor, which otherwise livelocks (`phase_continuity`: `queue_head=27 cap=26`).
+/// The owed window must include the waited range.
 #[kithara::test(tokio)]
 async fn dispatch_owed_covers_the_range_the_reader_waits_on() {
     let ctx = test_ctx(8);
@@ -3548,9 +3520,8 @@ async fn an_init_prefix_reader_keeps_media_lookahead_cancellable(#[case] positio
     drop(stale);
 }
 
-/// A session seek retires the parked-read debt: the wait belonged to reads
-/// the seek abandoned, and dragging it forward would hold look-ahead capacity
-/// against the new position.
+/// A session seek retires the parked-read debt.
+/// That wait belonged to abandoned reads and must not hold capacity at the new position.
 #[kithara::test(tokio)]
 async fn a_session_seek_clears_the_parked_read_debt() {
     let ctx = test_ctx(8);
@@ -3578,9 +3549,8 @@ async fn a_session_seek_clears_the_parked_read_debt() {
     );
 }
 
-/// Retiring the look-ahead burns the tokens of fetches past the owed window,
-/// so the downloader frees their slots instead of finishing bytes the latched
-/// cut already declared dead.
+/// Retiring look-ahead burns tokens past the owed window.
+/// The downloader frees those slots instead of finishing dead bytes past the latched cut.
 #[kithara::test(tokio)]
 async fn retire_lookahead_burns_fetches_beyond_the_owed_window() {
     let ctx = test_ctx(8);
@@ -3637,9 +3607,8 @@ async fn retire_lookahead_spares_the_owed_window() {
     }
 }
 
-/// A reader still inside the init prefix owes segment 0, so the prefetch
-/// dispatched from there is look-ahead like any other: a transition retires it
-/// instead of letting it hold downloader capacity the construction waits on.
+/// A reader inside the init prefix owes segment 0.
+/// Prefetch dispatched from there is look-ahead, so a transition retires it to free capacity.
 #[kithara::test(tokio)]
 async fn retire_lookahead_burns_prefetch_dispatched_from_the_init_prefix() {
     let ctx = test_ctx(8);
@@ -3762,9 +3731,8 @@ async fn unchanged_pending_tail_is_not_rebuilt_across_cached_seeks() {
     );
 }
 
-/// A recoverably failed fetch re-enters the plan in plan order, not at the
-/// front: dispatch caps read the queue head, and a far look-ahead entry
-/// parked there would wall off every nearer segment behind it.
+/// A recoverably failed fetch re-enters the plan in plan order, not at the front.
+/// A far look-ahead entry at head would block nearer segments behind it.
 #[kithara::test(tokio)]
 async fn requeue_planned_reenters_in_plan_order() {
     let ctx = test_ctx(3);
@@ -3794,9 +3762,8 @@ async fn requeue_planned_reenters_in_plan_order() {
     );
 }
 
-/// Near-end time seek on a segment-aware (fMP4) variant whose segments are
-/// still placeholder-sized: the anchor byte is minted against the placeholder
-/// frame, so a late prefix size commit would re-key every raw offset under it.
+/// Near-end time seek on a placeholder-sized segment-aware (fMP4) variant.
+/// The anchor byte uses the placeholder frame, so late prefix commits would re-key raw offsets.
 fn drifting_seek_session() -> (PlanCtx, Arc<HlsVariant>, HlsSession, u64) {
     let ctx = test_ctx(3);
     let segments: Vec<Segment> = (0..12)
@@ -3825,7 +3792,7 @@ fn drifting_seek_session() -> (PlanCtx, Arc<HlsVariant>, HlsSession, u64) {
     (ctx, v, session, anchor)
 }
 
-/// Settle a segment through the production path (`into_loaded` →
+/// Settle a segment through the production path (`into_loaded` ->
 /// `HlsVariant::apply_commit`), exactly like a fetch completing.
 fn settle_seg(v: &Arc<HlsVariant>, ctx: &PlanCtx, idx: u32, len: u64) {
     let claim = v
@@ -3847,7 +3814,7 @@ fn settle_seg(v: &Arc<HlsVariant>, ctx: &PlanCtx, idx: u32, len: u64) {
 async fn post_seek_prefix_settle_does_not_move_the_frame() {
     let (ctx, v, session, anchor) = drifting_seek_session();
 
-    // A stale in-flight prefix fetch (planned before the seek — a rebuild
+    // A stale in-flight prefix fetch (planned before the seek - a rebuild
     // never cancels in-flight work) settles after the anchor was minted.
     settle_seg(&v, &ctx, 1, 600);
     session.advance(64);
@@ -4212,9 +4179,8 @@ async fn an_evicted_slot_is_opened_again() {
     );
 }
 
-/// The peer drains evictions on its own thread, so the eviction a commit triggers
-/// can reach the slot before that fetch settles; a loaded slot over dropped bytes
-/// is skipped by dispatch, and a reader parked on it waits forever.
+/// The peer drains evictions on its own thread, so a commit eviction can race settle.
+/// A loaded slot over dropped bytes stalls waiting readers forever.
 #[kithara::test(tokio)]
 async fn an_eviction_that_overtakes_the_settle_keeps_the_segment_owed() {
     let ctx = evicting_ctx();

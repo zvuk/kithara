@@ -26,7 +26,7 @@ pub(crate) struct DispatchTokens<'a> {
     pub(crate) lookahead: &'a Mutex<BTreeMap<u32, CancelToken>>,
 }
 
-/// What a dispatch-side acquire failure does to the slot.
+/// What a dispatch-side get failure does to the slot.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum AcquireSettle {
     /// Back onto the plan, so `dispatch_from` tries this segment again.
@@ -35,7 +35,7 @@ enum AcquireSettle {
     Fail,
 }
 
-/// Settle an acquisition error after `failures` attempts, including this one.
+/// Settle an acquisition error after `failures` tries, including this one.
 /// A live tmp claimant owns release, so `TmpClaimed` requeues without spending the budget.
 /// Other errors spend [`crate::HlsConfig::acquire_attempt_budget`] then fail; endless requeues
 /// would leave a planned slot permanently `WaitingDemand` without a visible terminal error.
@@ -173,15 +173,12 @@ where
     )]
     /// Emits prioritized fetches within construction and look-ahead bounds.
     ///
-    /// Owed fetches ride `tokens.fetch`; an audible session's prefetches past
-    /// the owed window (the playing segment and the next, a cursor in the
-    /// init prefix playing segment 0) ride
-    /// individual children registered in `tokens.lookahead`, which a variant
-    /// transition retires without touching what playback waits on.
+    /// Owed fetches ride `tokens.fetch`.
+    /// Prefetches past the owed window ride `tokens.lookahead`, so transitions retire them without hurting playback.
+    /// (The owed window holds the playing segment and next; init prefix counts as segment 0.)
     ///
-    /// A construction bound is a hard debt: fetches up to it must land for the build to finish, so
-    /// look-ahead-only caps step aside within that window; a popped entry already requeued by a
-    /// concurrent claim's drop is never double-planned.
+    /// Construction bounds are hard debt: look-ahead caps step aside until the build finishes.
+    /// Popped entries already requeued by a dropped claim are never double-planned.
     #[kithara::hang_watchdog]
     pub(crate) fn dispatch_from(
         self: &Arc<Self>,
@@ -329,7 +326,7 @@ where
             .map(|descriptor| descriptor.byte_range.start)
     }
 
-    /// Settle a claim whose resource could not be acquired, per
+    /// Settle a claim whose resource could not be got, per
     /// [`settle_for`].
     fn settle_unacquirable(
         &self,
@@ -433,7 +430,7 @@ mod tests {
     }
 
     /// The holder of a claimed tmp always settles and releases it, so this
-    /// retry resolves on its own however long it takes.
+    /// retry resolves on its own but long it takes.
     #[kithara::test]
     fn a_claimed_tmp_requeues_without_a_budget() {
         for failures in [1, consts::BUDGET, u8::MAX] {
@@ -479,9 +476,8 @@ mod tests {
         );
     }
 
-    /// The budget is a config field, not a constant: a caller that raises it
-    /// gets the extra rounds, and one that zeroes it settles on the first
-    /// failure.
+    /// The budget is a config field, not a constant.
+    /// Callers can raise it for extra rounds or zero it to settle on the first failure.
     #[kithara::test]
     fn the_budget_comes_from_the_caller() {
         assert_eq!(

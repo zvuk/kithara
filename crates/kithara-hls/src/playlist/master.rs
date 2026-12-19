@@ -28,7 +28,7 @@ where
         Ok(Self { cache, key, url })
     }
 
-    /// Fetch + parse the master playlist (deduped + disk-cached via the
+    /// Fetch + parse the master playlist (deduped + disk-cached through the
     /// `PlaylistCache`).
     ///
     /// # Errors

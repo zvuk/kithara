@@ -19,15 +19,11 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Builds the variant's init slot. The slot exists (`Some(Segment::Init)`) iff the
-    /// playlist carries an `#EXT-X-MAP` URL — NOT iff the init's byte length is already
-    /// known (R5). A not-yet-resolved init leaves `init_size() == 0` while the URL is
-    /// present; the init is still a real segment that must be fetched (its committed
-    /// `final_len` sets the real size). Keying existence on known size drops such an
-    /// init, and `read_at(0)` then serves segment 0's container where the demuxer
-    /// expects `ftyp` ("`re_mp4`: ftyp not found") or wedges with no progress. `None`
-    /// is the old `VariantInit::NotApplicable`: no `#EXT-X-MAP`, or a
-    /// byte-range-embedded init living in segment 0's byte range.
+    /// Builds the variant's init slot.
+    /// `Some(Segment::Init)` exists iff the playlist carries an `#EXT-X-MAP` URL, regardless of known byte length (R5).
+    /// An unsized init still leaves `init_size() == 0` until its committed `final_len` arrives.
+    /// Keying on size drops it, causing `read_at(0)` to serve segment 0 or stall.
+    /// `None` means no `#EXT-X-MAP`, or a byte-range init inside segment 0.
     pub(in crate::variant) fn build_init_entry(
         playlist_state: &PlaylistState,
         variant_idx: usize,
@@ -101,7 +97,7 @@ where
         self.has_init() && self.init_size() == 0 && self.header_is_addressable()
     }
 
-    /// Read `range` of the init segment into `dst` via the [`Segment`]
+    /// Read `range` of the init segment into `dst` through the [`Segment`]
     /// cascade. `Ok(None)` when there is no init or its bytes are not on disk
     /// yet.
     pub(in crate::variant) fn init_read_at(
@@ -126,7 +122,7 @@ where
         )
     }
 
-    /// Resource key for the variant's init segment — `None` when the
+    /// Resource key for the variant's init segment -`None` when the
     /// playlist has no `#EXT-X-MAP` (raw TS/AAC). Test-only assertion helper;
     /// the reader paths read the init through its segment resource.
     #[cfg(test)]
@@ -134,9 +130,8 @@ where
         Some(self.resources.init.as_ref()?.resource_id().clone())
     }
 
-    /// Whether the next dispatch should issue the separate init fetch
-    /// (CMAF `EXT-X-MAP`) — true only if the variant advertises a
-    /// non-zero init segment that hasn't been loaded yet.
+    /// Whether the next dispatch must issue the separate init fetch (CMAF `EXT-X-MAP`).
+    /// True only if the variant has a non-zero unloaded init segment.
     pub(in crate::variant) fn needs_init_fetch(&self) -> bool {
         self.resources
             .init
@@ -150,7 +145,7 @@ where
             /// regardless of whether its size is yet known.
             #[call(is_some)]
             pub(crate) const fn has_init(&self) -> bool;
-            /// Borrow the init slot — the fetch path matches on it, reading the init
+            /// Borrow the init slot - the fetch path matches on it, reading the init
             /// `Segment`'s `url` / `content` / `resource_id` and claiming its state
             /// atom. `None` for a variant with no separate init.
             #[call(as_ref)]

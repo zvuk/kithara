@@ -67,7 +67,7 @@ impl From<String> for OtherFailure {
 /// Events emitted during HLS playback.
 ///
 /// All variants describe **reader-side** facts. For HTTP request
-/// lifecycle (enqueue → started → completed/failed/cancelled),
+/// lifecycle (enqueue -> started -> completed/failed/cancelled),
 /// subscribe to `DownloaderEvent` on the same bus scope.
 #[derive(Clone, Debug, Event)]
 pub enum HlsEvent {
@@ -91,12 +91,9 @@ pub enum HlsEvent {
     },
     /// Reader byte-level progress through the virtual byte stream.
     ReadProgress { position: u64, total: Option<u64> },
-    /// Reader byte cursor jumped (driven by the decoder calling
-    /// `Seek::seek` after a user-facing seek). Captures both endpoints
-    /// of the jump plus the resolved segment-side coordinates so a
-    /// subscriber can verify the reader actually moved into the target
-    /// region of the stream (and not, e.g., toward the prefix while
-    /// it waits for in-flight prefix fetches to drain).
+    /// Reader byte cursor jumped after a decoder `Seek::seek` call.
+    /// Records both jump endpoints and resolved segment coordinates.
+    /// Subscribers can check whether the reader moved into the target region rather than waiting in the prefix.
     ReaderSeek {
         from_offset: u64,
         to_offset: u64,

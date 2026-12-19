@@ -6,9 +6,8 @@ use kithara_stream::{AudioCodec, ContainerFormat};
 
 /// Errors specific to the file stream layer.
 ///
-/// [`FileError::Io`] keeps the typed network failure behind a refused HTTP
-/// request so a failure classifier reads the kind and its `Retry-After`
-/// hint from the cause instead of the formatted reason.
+/// [`FileError::Io`] keeps the typed HTTP refusal cause. Failure classifiers
+/// read its kind and `Retry-After` hint instead of formatted text.
 #[derive(Debug, Clone, derive_more::Display, PartialEq, Eq)]
 pub enum FileError {
     /// Local I/O / storage failure (mmap, write, eviction).
@@ -103,7 +102,7 @@ pub enum FileEvent {
 /// Reader activity emitted by file streams.
 #[derive(Debug, Clone, PartialEq, Eq, Event)]
 pub enum FileReaderEvent {
-    /// Reader progressed through the stream — bytes consumed by the
+    /// Reader progressed through the stream - bytes consumed by the
     /// reader, not bytes written to disk and not bytes played by the
     /// sink. Sink-truth lives in `AudioEvent::PlaybackProgress`.
     ReadProgress { position: u64, total: Option<u64> },

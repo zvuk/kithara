@@ -29,9 +29,8 @@ where
         Self { scope, key, url }
     }
 
-    /// Acquire the resource for the write path, branching on the segment's
-    /// decryption disposition: `Plain` acquires cleartext; `Encrypted` carries
-    /// the AES-128 [`DecryptContext`] forward as the processing context.
+    /// Get the resource for the write path by decryption disposition.
+    /// `Plain` gets cleartext; `Encrypted` forwards the AES-128 [`DecryptContext`] as processing context.
     pub(crate) fn acquire(&self, content: &SegmentContent) -> AssetsResult<ResourceAcquisition<S>> {
         match content {
             SegmentContent::Plain => self.scope.store().acquire_resource(self.key, None),
@@ -56,7 +55,7 @@ where
     }
 
     /// Open the resource for reading. `Ok(None)` means it is not on disk yet
-    /// (`NotFound`) — the caller treats that as a pending read.
+    /// (`NotFound`) - the caller treats that as a pending read.
     pub(crate) fn open(&self) -> StreamResult<Option<AssetReader<S>>> {
         match self.scope.store().open_resource(self.key, None) {
             Ok(res) => Ok(Some(res)),

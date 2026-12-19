@@ -8,8 +8,8 @@ use kithara_storage::{ResourceStatus, StorageError, StorageResult, WaitOutcome};
 
 /// A clone-able raw-byte write handle, decoupled from the non-`Clone` commit
 /// owner. A streaming raw-write closure holds one to write *pre-processing*
-/// (e.g. ciphertext) bytes into the backing storage while the [`WriteSide`]
-/// writer retains sole ownership of [`commit`](WriteSide::commit). Writes land
+/// (for example ciphertext) bytes into backing storage. The [`WriteSide`]
+/// writer keeps sole ownership of [`commit`](WriteSide::commit). Writes land
 /// on the same generation the writer will commit.
 #[derive(Clone, derive_more::Debug)]
 #[debug("RawWriteHandle")]
@@ -36,16 +36,16 @@ impl RawWriteHandle {
     }
 }
 
-/// Outcome of an acquire/open through the [`Assets`](crate::Assets) stack.
+/// Outcome of opening a resource through the [`Assets`](crate::Assets) stack.
 ///
-/// The phase is carried in the type, not a runtime flag: `Pending` hands back a
+/// The type carries the phase, not a runtime flag. `Pending` returns a
 /// write-only [`WriteSide`] handle that must [`commit`](WriteSide::commit)
-/// before any read, `Ready` hands back a read-only [`ReadSide`] handle. Callers
+/// before reads. `Ready` returns a read-only [`ReadSide`] handle. Callers
 /// pattern-match; there is no runtime `is_readable()` probe.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum AcquisitionResult<A, R> {
-    /// Resource is pending — the writer must `commit` to make it readable.
+    /// Resource is pending - the writer must`commit` to make it readable.
     Pending(A),
     /// Resource is readable now.
     Ready(R),
@@ -101,10 +101,10 @@ pub trait ReadSide: Clone + Send + Sync + Debug + 'static {
 
     /// Read **raw** bytes from the active working storage, bypassing both the
     /// processing gate and any committed snapshot. This is the writer's own
-    /// in-flight read-back: a replacement pending generation keeps the prior snapshot
-    /// published for concurrent [`read_at`](Self::read_at) callers, so on-commit
-    /// processing (decrypt) reads here to transform the freshly-written
-    /// generation rather than the stale snapshot. Mint it from the writer via
+    /// in-flight read-back. A replacement pending generation keeps the prior
+    /// snapshot published for concurrent [`read_at`](Self::read_at) callers.
+    /// On-commit processing (decrypt) reads here to transform the new
+    /// generation, not the stale snapshot. Mint it from the writer through
     /// [`WriteSide::reader`]; external consumers use [`read_at`](Self::read_at).
     ///
     /// # Errors
@@ -167,10 +167,10 @@ pub trait WriteSide: Send + Sync + Debug + 'static {
     /// Release the writer without marking the resource failed and without
     /// removing what it wrote.
     ///
-    /// For a caller whose write was cancelled and who knows a successor is
-    /// already refilling the same resource: a failure stamp or a cleanup sweep
-    /// would hit that successor, not this writer. Every other release keeps
-    /// both — see [`fail`](Self::fail) and the drop paths.
+    /// Use this when a write was cancelled and a successor is refilling the
+    /// same resource. A failure stamp or cleanup sweep would hit that
+    /// successor, not this writer. Every other release keeps both; see
+    /// [`fail`](Self::fail) and the drop paths.
     fn abandon(self);
 
     /// Finalize the resource (running any processing) and consume the writer
@@ -186,11 +186,11 @@ pub trait WriteSide: Send + Sync + Debug + 'static {
     /// Release the writer while keeping the contiguous bytes `[0, written_offset)`
     /// it wrote for a successor that resumes the resource from `written_offset`.
     ///
-    /// The bytes stay in storage and stay recorded in the store's availability
-    /// index, so a later acquire answers for them and the successor writes from
-    /// `written_offset` instead of `0`. Ranges at or after `written_offset` are
-    /// dropped. A processed (encrypted) writer keeps its prefix raw and gated:
-    /// nothing of it becomes readable before a successor commits.
+    /// The bytes stay in storage and in the store's availability index. A later
+    /// open finds them, so the successor writes from `written_offset` instead
+    /// of `0`. Ranges at or after `written_offset` are dropped. A processed
+    /// (encrypted) writer keeps its prefix raw and gated: nothing becomes
+    /// readable before a successor commits.
     fn leave(self, written_offset: u64);
 
     /// A clone-able raw-write handle for streaming pre-processing bytes into

@@ -46,7 +46,7 @@ impl MemCacheKey {
 /// In-memory [`Assets`] implementation.
 ///
 /// Shares existing [`MemResource`] instances for the same composite key
-/// (`asset_root`, `ResourceKey`, `RequestIdentity`) via an internal weak
+/// (`asset_root`, `ResourceKey`, `RequestIdentity`) through an internal weak
 /// cache. Distinct `asset_roots` stay isolated by construction.
 #[derive_where::derive_where(Clone)]
 #[derive(derive_more::Debug, kithara_config::ConfigOwner)]
@@ -55,7 +55,7 @@ pub struct MemAssetStore<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Weak cache of active resources to ensure sharing.
+    /// Weak cache of active resources to make sure sharing.
     #[debug("{:?}", self.active_resources.len())]
     active_resources: Arc<DashMap<MemCacheKey, Weak<StorageResource>>>,
     /// Single canonical removal channel. Synchronises in-memory

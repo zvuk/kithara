@@ -36,10 +36,8 @@ use crate::{
     variant::{HlsVariant, PlanCtx},
 };
 
-/// Infrastructure handles shared with every [`HlsCoord`]:
-/// the parent cancel token (cancel hierarchy owner of `HlsCoord.cancel`)
-/// and the per-track [`AssetStore`] used by reader paths and by every
-/// variant's `dispatch` closures.
+/// Infrastructure handles shared with every [`HlsCoord`].
+/// Holds the parent cancel token and per-track [`AssetStore`] for readers and variant `dispatch` closures.
 pub(crate) struct HlsCoordEnv<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -72,7 +70,7 @@ where
     /// One authoritative active session and at most one exact incoming session.
     pub(super) sessions: SessionSlots<S>,
     pub(super) inactive: super::inactive::InactiveSlot<S>,
-    /// Backing playhead state — the coord owns the `Arc` directly and
+    /// Backing playhead state - the coord owns the`Arc` directly and
     /// vends narrow trait-object handles from it.
     playhead: Arc<PlayheadState>,
     activity: Activity,
@@ -183,9 +181,8 @@ where
 
     /// Resolve the segment whose fetch queue owns the reader cursor.
     ///
-    /// Deliberately wider than [`Self::find_at_offset`]: a cursor inside the
-    /// active variant's init prefix is not inside any media segment, but it
-    /// still demands the segment-0 decoder probe plan.
+    /// Wider than [`Self::find_at_offset`].
+    /// A cursor in the active init prefix still needs the segment-0 decoder probe plan.
     pub(crate) fn demand_segment_at_offset(&self, byte_offset: u64) -> Option<u32> {
         self.active().demand_segment_at_offset(byte_offset)
     }
@@ -198,10 +195,9 @@ where
         self.dispatch_generation.fetch_add(1, Ordering::Release);
     }
 
-    /// A failed live refresh settles as the typed transport failure it
-    /// arrived as: a refused fetch reports its HTTP status and `Retry-After`
-    /// so it classifies, a malformed playlist keeps the `UnsupportedMedia`
-    /// story, and anything else settles untyped rather than as media.
+    /// A failed live refresh settles as its typed transport failure.
+    /// Refusals keep HTTP status and `Retry-After`; malformed playlists keep `UnsupportedMedia`.
+    /// Anything else settles untyped rather than as media.
     fn live_refresh_failure(error: &crate::HlsError) -> HlsFailure {
         match error {
             crate::HlsError::Net(net) => HlsFailure::Other(OtherFailure::net(
@@ -230,8 +226,8 @@ where
     }
 
     /// Track-level phase. Master-cancel takes precedence (terminal
-    /// `Cancelled`); otherwise the variant that currently serves
-    /// `range.start` decides — mid-buffer boundary cross resolves to
+    /// `Cancelled`); otherwise the variant that serves
+    /// `range.start` decides - mid-buffer boundary cross resolves to
     /// the right `range_ready` / `total_bytes` view.
     pub(crate) fn phase_at(&self, range: Range<u64>) -> SourcePhase {
         if self.cancel.is_cancelled() {
@@ -278,14 +274,11 @@ where
         self.active().read_at(offset, buf)
     }
 
-    /// Reconcile the ABR escape flag against the live stall geometry. Edge-
-    /// detected against [`AbrHandle::is_escaping`]: a rising edge — the reader
-    /// is newly parked at a clean boundary on a non-delivering segment — marks
-    /// escape and returns `true`, signalling the caller to trigger a controller
-    /// re-tick OUTSIDE the HLS state lock (the tick reads `peer.progress()`,
-    /// which re-locks it, so a synchronous tick here would deadlock). A falling
-    /// edge — the segment now delivers, or a switch was published — clears it.
-    /// Idempotent in the steady state.
+    /// Reconcile the ABR escape flag against the live stall geometry.
+    /// Edge-detected against [`AbrHandle::is_escaping`]; steady state is idempotent.
+    /// On a rising edge, mark escape and return `true` so the caller ticks outside the HLS lock.
+    /// Ticking inside would deadlock because `peer.progress()` re-locks it.
+    /// On a falling edge (segment delivers or switch published), clear escape.
     pub(crate) fn reconcile_escape(&self, reader_seg: u32) -> bool {
         let stalled = self
             .active()
@@ -353,7 +346,7 @@ where
         self.signal.set_peer_wake(deferred, direct);
     }
 
-    /// Install the audio worker's data-arrival wake (idempotent — only the
+    /// Install the audio worker's data-arrival wake (idempotent - only the
     /// first set sticks). Called by `HlsSource::set_worker_wake` once the
     /// worker exists; downloader fetch closures read it lock-free thereafter.
     pub(crate) fn set_worker_wake(&self, wake: Arc<dyn kithara_stream::WorkerWake>) {
@@ -426,10 +419,8 @@ pub(super) fn variant_switch_target_time(
     landing.unwrap_or_else(|| playhead_read.position())
 }
 
-/// Narrow byte-space handle: the coord is the single owner of phase,
-/// cursor, length, and layout, so the forbid-blocking audio core reads
-/// them here without the stream mutex. Wraps the `Arc` because the byte
-/// map IS the coord — vending it is an allocation-free `Arc` clone.
+/// Narrow byte-space handle over the coord's phase, cursor, length, and layout.
+/// The forbid-blocking audio core reads it lock-free; cloning clones the `Arc`.
 pub(crate) struct HlsProbe<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -471,7 +462,7 @@ where
 
 /// `VariantControl` exposes the cross-variant fence/format-change surface
 /// to the stream layer. The bodies are the coord's existing inherent
-/// methods — non-adaptive sources vend `None` instead of implementing
+/// methods - non-adaptive sources vend`None` instead of implementing
 /// these.
 impl<S> VariantControl for HlsCoord<S>
 where
@@ -613,10 +604,9 @@ pub(super) mod tests {
     type TestHlsVariant = HlsVariant<crate::test_pools::TestPools>;
     type TestPlanCtx = PlanCtx<crate::test_pools::TestPools>;
 
-    /// A failed live refresh classifies by the failure it arrived as: a
-    /// refused fetch carries its HTTP status and `Retry-After` so it keeps
-    /// its recovery story, a malformed playlist keeps the `UnsupportedMedia`
-    /// story, and nothing else claims to be media.
+    /// A failed live refresh classifies by its arrived failure.
+    /// Refusals keep HTTP status and `Retry-After`; malformed playlists keep `UnsupportedMedia`.
+    /// Anything else does not claim to be media.
     #[kithara::test]
     fn a_live_refresh_failure_keeps_the_typed_transport_cause() {
         let refused = crate::HlsError::Net(kithara_net::NetError::Status {
@@ -681,9 +671,8 @@ pub(super) mod tests {
         (coord, bus, ctx, abr_state)
     }
 
-    /// Same fixture, plus the audible variant's segment slot states — the
-    /// handles a test needs to drive a slot into the slow-in-flight shape the
-    /// stalled-escape reconciliation reads.
+    /// Same fixture, plus the audible variant's segment slot states.
+    /// Tests use them to put a slot in the slow-in-flight state for stalled-escape reconciliation.
     fn switch_coord_slots(
         reason: AbrReason,
         v0_segments: u32,
@@ -1153,9 +1142,8 @@ pub(super) mod tests {
     }
 
     /// Mint an intent that supersedes the one already queued for variant 1.
-    /// `request_target` keeps its ticket while the target is unchanged — the
-    /// ticket names the transition a consumer builds against — so the intent
-    /// has to leave and come back for its identity to advance.
+    /// `request_target` keeps its ticket while the target stays unchanged.
+    /// The intent must leave and return for its ticket identity to advance.
     fn renew_switch_intent(abr_state: &AbrState) {
         abr_state.request_target(VariantIndex::new(0), AbrReason::ManualOverride);
         abr_state.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
@@ -1730,9 +1718,8 @@ pub(super) mod tests {
             peer
         }
 
-        /// A peer parked on an unchanged dispatch generation re-plans only when the
-        /// generation moves, so a transition that changes what the peer serves has to
-        /// move it.
+        /// A peer parked on an unchanged dispatch generation re-plans only when it moves.
+        /// So a transition changing served content must advance the generation.
         pub(super) fn dispatch_generation_after(
             coord: &Arc<TestHlsCoord>,
             act: impl FnOnce(),
@@ -2575,10 +2562,8 @@ pub(super) mod tests {
     }
 
     /// Installing the incoming slot retires the outgoing session's look-ahead.
-    /// Those fetches hold the downloader capacity the construction is waiting
-    /// on, and their bytes lie past the cut the transition latches — measured
-    /// on an urgent down-switch, five in-flight look-ahead prefetches kept the
-    /// incoming variant's construction queued for seconds.
+    /// Those fetches hold capacity needed for construction and lie past the latched cut.
+    /// Five in-flight prefetches stalled an urgent down-switch construction for seconds.
     #[kithara::test(tokio)]
     async fn prepare_retires_the_outgoing_lookahead() {
         let (coord, _bus, ctx, _abr) = switch_coord_sized(AbrReason::ManualOverride, 6);
@@ -2653,9 +2638,8 @@ pub(super) mod tests {
         }
     }
 
-    /// While the incoming slot exists, the audible session re-dispatches only
-    /// its owed window; a retire that refills the look-ahead on the next poll
-    /// would starve the construction all over again.
+    /// While the incoming slot exists, the audible session re-dispatches only its owed window.
+    /// Refilling look-ahead on the next poll would starve construction again.
     #[kithara::test(tokio)]
     async fn dispatch_active_is_capped_while_a_transition_builds() {
         let (coord, _bus, ctx, _abr) = switch_coord_sized(AbrReason::ManualOverride, 6);
@@ -2680,7 +2664,7 @@ pub(super) mod tests {
         );
     }
 
-    /// Counting data-arrival wake — the observable end of a wake install.
+    /// Counting data-arrival wake - the observable end of a wake install.
     #[derive(Default)]
     struct CountingWake {
         woken: AtomicUsize,

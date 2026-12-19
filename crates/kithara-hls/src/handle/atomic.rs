@@ -96,7 +96,7 @@ where
         download_atomic_bytes(&self.downloader, url.clone(), headers).await
     }
 
-    /// Execute a custom fetch command through the underlying downloader.
+    /// Run a custom fetch command through the underlying downloader.
     ///
     /// # Errors
     /// Returns the underlying [`NetError`] when the fetch fails.
@@ -142,7 +142,7 @@ where
     }
 
     /// Cache `bytes` under the URL's resource key.
-    /// Acquires the writer after the bytes are in hand. An already committed
+    /// Gets the writer after the bytes are in hand. An already committed
     /// resource is left unchanged.
     ///
     /// # Errors

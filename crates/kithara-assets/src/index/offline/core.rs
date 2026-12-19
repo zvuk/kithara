@@ -38,7 +38,7 @@ impl OfflinePinState {
     ///
     /// A known `total` reserves that target. An unknown total reserves the
     /// committed `bytes`, which the download manager advances before writing
-    /// more. Failed pins retain their verified stored-byte accounting.
+    /// more. Failed pins retain their checked stored-byte accounting.
     pub(crate) fn reserved_bytes(&self) -> u64 {
         match self {
             Self::Downloading { bytes, total } => total.unwrap_or(*bytes).max(*bytes),
@@ -69,9 +69,8 @@ impl IndexState for Mutex<OfflineState> {
 
 /// Durable offline-pin manifest. Ephemeral on the memory backend.
 ///
-/// Mutations publish under the index publication lock and roll the in-memory
-/// map back if that publish fails, so callers never observe a pin the disk
-/// does not hold.
+/// Mutations publish under the publication lock and roll back the in-memory
+/// map on failure. Callers never see a pin absent from disk.
 #[derive(Clone)]
 pub(crate) struct OfflinePinIndex {
     pub(super) inner: Arc<IndexCell<Mutex<OfflineState>>>,
@@ -134,7 +133,7 @@ impl OfflinePinIndex {
     ///
     /// `CorruptOfflineManifest` when the on-disk manifest could not be read.
     /// `OfflineQuotaExceeded` when the reservation does not fit.
-    /// `InvalidKey` when completion has no verified committed required payloads.
+    /// `InvalidKey` when completion has no checked committed required payloads.
     /// `Io` when the durable publish fails; the previous map stays in memory.
     pub(crate) fn pin(
         &self,

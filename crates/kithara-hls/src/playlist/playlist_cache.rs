@@ -212,7 +212,7 @@ where
     }
 
     /// Load and parse the media playlist for `variant_id`. Deduplicated
-    /// via a per-variant `OnceCell`.
+    /// through a per-variant `OnceCell`.
     ///
     /// # Errors
     /// Returns an error when fetching or parsing fails.

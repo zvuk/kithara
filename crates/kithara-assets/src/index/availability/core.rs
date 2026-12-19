@@ -110,25 +110,22 @@ pub(crate) struct AvailabilityIndex {
 
 /// One resource's availability, readable without blocking.
 ///
-/// The decode produce path asks `contains_range` from the audio thread (the
-/// `phase_at` cascade), where taking a lock is a real-time violation: under
-/// write contention `parking_lot` parks or yields, and the audio thread stalls
-/// on the downloader. Readers therefore get a snapshot; writers publish a new
-/// one. A reader racing a writer sees the state from a moment ago, which for
-/// "is this byte on disk yet" is indistinguishable from having asked a moment
-/// ago.
+/// The decode produce path calls `contains_range` from the audio thread
+/// (`phase_at`), where locking violates real-time bounds. Under contention,
+/// `parking_lot` parks or yields and stalls audio on downloads. Readers get a
+/// snapshot; writers publish a new one. Racing readers see a slightly older
+/// state, equivalent to asking moments earlier.
 pub(super) type Entry = Arc<ArcSwap<Availability>>;
 
 /// Immutable snapshot tree: `asset_root` -> `RelativePath` -> [`Entry`].
 ///
 /// Structural changes (a new resource, a deletion) publish a rebuilt tree;
 /// range updates swap only the resource's own [`Entry`]. Both happen on
-/// download and deletion paths, never on the audio thread. A reader racing a
-/// writer must never end up the last owner of a displaced generation, so
-/// writers hold what they displace in [`Retired`] lists until quiesced. An
-/// [`Entry`] shared across tree generations dies with the last tree holding
-/// it, on the writer: readers reach an entry only through a tree guard and
-/// drop the snapshot guard first.
+/// download and deletion paths, never on the audio thread. Racing readers
+/// must never be the last owner of a displaced generation. Writers keep
+/// displaced values in [`Retired`] lists until quiesced. A shared [`Entry`]
+/// drops with its last tree on the writer. Readers access entries only through
+/// a tree guard and drop the snapshot guard first.
 pub(super) type AssetTree = HashMap<String, Arc<HashMap<String, Entry>>>;
 
 pub(super) struct InnerIndex {
@@ -160,9 +157,8 @@ impl AvailabilityIndex {
     /// Used by deletion paths that wipe an entire asset directory at
     /// once (`DiskAssetStore::delete_asset`, `MemAssetStore::delete_asset`,
     /// the LRU evictor's `delete_asset_dir`). Without this, stale
-    /// `final_len` / `ranges` survive on the index map and
-    /// `contains_range` answers `true` for bytes that no longer exist
-    /// on disk — producing the HLS hang pinned by
+    /// `final_len` / `ranges` stay on the index map. `contains_range` then
+    /// returns `true` for deleted bytes, causing the HLS hang pinned by
     /// `red_test_delete_asset_strands_availability_index`.
     pub(crate) fn clear_root(&self, asset_root: &str) {
         let mut removed = false;
@@ -173,9 +169,9 @@ impl AvailabilityIndex {
     }
 
     /// Drop uncommitted ranges when an active writer ends without committing.
-    /// A committed entry stays intact because its canonical backing remains
-    /// readable on disk even if a reactivated rewrite is discarded, and so does
-    /// the prefix a writer left for a successor.
+    /// Committed entries stay intact because canonical backing stays readable
+    /// on disk even if a rewrite drops. The prefix left for a successor stays
+    /// too.
     pub(crate) fn clear_uncommitted(&self, key: &ResourceKey) {
         let (root, path) = Self::resolve_refs(key);
         let Some(entry) = self.entry(root, path) else {
@@ -202,7 +198,7 @@ impl AvailabilityIndex {
     ///
     /// Rebuilds under [`ArcSwap::rcu`]: readers keep loading complete trees
     /// throughout, and a racing edit re-runs against the tree that won. The
-    /// closure must therefore be idempotent - every caller here is (map
+    /// closure must so be idempotent - every caller here is (map
     /// inserts and removals).
     pub(super) fn edit_tree(&self, mut edit: impl FnMut(&mut AssetTree)) {
         let displaced = self.inner.state.assets.rcu(|tree| {
@@ -366,7 +362,7 @@ impl AvailabilityIndex {
             .collect()
     }
 
-    /// Verified present bytes, including an active transfer's ranges.
+    /// Checked present bytes, including an active transfer's ranges.
     pub(crate) fn offline_bytes(&self, root: &str, required: &[String]) -> u64 {
         let tree = self.inner.state.assets.load();
         let Some(asset) = tree.get(root) else {
@@ -701,13 +697,13 @@ mod tests {
         assert!(!idx.contains_range(&k, 0..10));
     }
 
-    /// A read never takes ownership of a generation, however long the write
+    /// A read never takes ownership of a generation, but long the write
     /// side stays quiet.
     ///
-    /// The produce path reads at audio-tick cadence (~94 ticks/s at 48 kHz
-    /// with 512-frame blocks) while writes arrive at download cadence, so a
-    /// stretch served from cache issues thousands of reads with no write in
-    /// between. The burst is ten seconds of ticks over both snapshot reads.
+    /// The produce path reads at audio-tick cadence (~94 ticks/s at 48 kHz,
+    /// 512 frames). Writes arrive at download cadence, so cached playback runs
+    /// thousands of reads between writes. The burst is ten seconds of ticks
+    /// over both snapshot reads.
     #[kithara::test(timeout(Long))]
     fn a_read_burst_never_leaks_a_generation() {
         const TICKS_PER_SECOND: usize = 94;
@@ -744,9 +740,8 @@ mod tests {
         );
     }
 
-    /// A reader overlapping range writes is never the last owner of a snapshot
-    /// they displaced: its guard drop leaves the snapshot to the writer, and
-    /// the first write after that drop frees it.
+    /// A reader overlapping range writes never owns a displaced snapshot last.
+    /// Guard drop leaves it to the writer, and the next write frees it.
     #[kithara::test(timeout(Quick))]
     fn displaced_snapshot_is_freed_by_the_writer() {
         let idx = AvailabilityIndex::new();
@@ -776,9 +771,8 @@ mod tests {
         );
     }
 
-    /// A reader overlapping structural edits is never the last owner of a tree
-    /// they displaced: its guard drop leaves the tree to the writer, and the
-    /// first edit after that drop frees it.
+    /// A reader overlapping structural edits never owns a displaced tree last.
+    /// Guard drop leaves it to the writer, and the next edit frees it.
     #[kithara::test(timeout(Quick))]
     fn displaced_tree_is_freed_by_the_writer() {
         let idx = AvailabilityIndex::new();
@@ -813,17 +807,17 @@ mod tests {
         let k2 = ResourceKey::relative("test_asset", "file2");
         let k3 = ResourceKey::relative("test_asset", "file3");
 
-        // k1: written then committed — a committed range round-trips.
+        // k1: written then committed - a committed range round-trips.
         idx1.record_write(&k1, 0..10);
         idx1.record_commit(&k1, 10);
-        // k2: committed via final length — round-trips.
+        // k2: committed via final length - round-trips.
         idx1.record_commit(&k2, 50);
-        // k3: written but NEVER committed — the snapshot is a committed-only
+        // k3: written but NEVER committed - the snapshot is a committed-only
         // crash-recovery contract, so an uncommitted partial write must NOT
         // round-trip (it would otherwise resurrect a partial segment whose
         // `.tmp` was never renamed).
         idx1.record_write(&k3, 0..10);
-        // k4: written, then left for a successor — retained in memory, but
+        // k4: written, then left for a successor - retained in memory, but
         // still uncommitted, so a restart must not resurrect its tmp bytes.
         let k4 = ResourceKey::relative("test_asset", "file4");
         idx1.record_write(&k4, 0..10);

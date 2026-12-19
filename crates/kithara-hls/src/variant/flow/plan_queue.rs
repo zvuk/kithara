@@ -116,8 +116,8 @@ impl PlanQueue {
         }
     }
 
-    /// Lock-free membership probe for the produce core. May observe a
-    /// mutation slightly early or late relative to the deque — the same
+    /// Lock-free membership probe for the produce core. Can observe a
+    /// mutation slightly early or late relative to the deque - the same
     /// temporal slack a racing lock acquisition always had.
     pub(in crate::variant) fn planned(&self, planned: PlannedFetch) -> bool {
         match planned {
@@ -207,12 +207,10 @@ impl PlanGuard<'_> {
         }
     }
 
-    /// Re-enter work popped off a still-current plan. The insert keeps plan
-    /// order (`Init` first, segments ascending) rather than taking the front:
-    /// dispatch bounds read the queue head, and a retired look-ahead entry
-    /// parked there would wall off every nearer segment behind it. Work from
-    /// a superseded plan is refused, so a seek cannot resurrect an obsolete
-    /// prefix, and an entry the current plan already holds is never doubled.
+    /// Re-enter work popped off a still-current plan.
+    /// Keeps plan order (`Init` first, segments ascending) instead of taking the front.
+    /// Putting a retired look-ahead entry at head would block nearer segments behind it.
+    /// Refuses superseded plans and skips entries already present.
     pub(in crate::variant) fn requeue_if_current(
         &mut self,
         planned: PlannedFetch,
@@ -235,10 +233,9 @@ impl PlanGuard<'_> {
         true
     }
 
-    /// Declare a new plan identity without touching the queue. Every rebuild
-    /// supersedes — including one that leaves the plan as-is — so a fetch
-    /// cancelled by the rearm that triggered it settles into a foreign plan
-    /// and stays off it.
+    /// Declare a new plan identity without touching the queue.
+    /// Every rebuild supersedes, even unchanged plans.
+    /// So a fetch cancelled by that rearm settles into a foreign plan and stays off it.
     pub(in crate::variant) fn supersede(&mut self) {
         self.revision.fetch_add(1, Ordering::Relaxed);
     }

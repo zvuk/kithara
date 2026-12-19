@@ -44,7 +44,7 @@ where
         })
     }
 
-    /// Fetch + parse this variant's media playlist (deduped + disk-cached via
+    /// Fetch + parse this variant's media playlist (deduped + disk-cached through
     /// the `PlaylistCache`).
     ///
     /// # Errors
@@ -64,7 +64,7 @@ where
 
 /// Load every variant's media playlist for `master`, in master order, by
 /// constructing one [`VariantPlaylist`] per variant and loading variants
-/// concurrently via `try_join_all`. `try_join_all` preserves input order, so
+/// concurrently through `try_join_all`. `try_join_all` preserves input order, so
 /// the returned playlists stay in master order.
 ///
 /// # Errors

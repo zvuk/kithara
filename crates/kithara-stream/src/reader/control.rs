@@ -82,7 +82,7 @@ impl ReaderControl {
         self.state.readiness.lock().pending = None;
     }
 
-    /// End the window in which a cancelled reader may still seek.
+    /// End the window in which a cancelled reader can still seek.
     pub fn end_retired_seek(&self) {
         self.state.retired_seek.store(false, Ordering::Release);
     }
@@ -186,7 +186,7 @@ impl ReaderControl {
             pub fn is_cancelled(&self) -> bool;
         }
         to self.state.readiness {
-            /// Observe the readiness edge before attempting a read.
+            /// Observe the readiness edge before trying a read.
             #[must_use]
             #[expr($.revision)]
             #[call(lock)]
