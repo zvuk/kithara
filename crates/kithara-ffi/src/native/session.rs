@@ -4,7 +4,7 @@ use kithara::{
     effects::Ceiling,
     host::{
         DEFAULT_MAX_SAMPLE_RATE, HostConfig, HostOwned, HostSettings, HostSettingsControl,
-        RealtimeOutput, production_fx_rack, production_master_fx,
+        MasterEqMeter, RealtimeOutput, production_fx_rack, production_master_fx,
     },
     link::LinkedDeck,
     platform::{CancelScope, sync::Mutex},
@@ -81,7 +81,7 @@ impl ProcessHost {
             let rate = HostSettings::default().sample_rate();
             let config = HostConfig::builder(pools.clone())
                 .fx_rack(production_fx_rack(rate, DEFAULT_MAX_SAMPLE_RATE))
-                .master_fx(production_master_fx(None))
+                .master_fx(production_master_fx(MasterEqMeter::Off))
                 .output(self.output)
                 .build();
             self.session = Some(SessionHost::new(config, pools)?);

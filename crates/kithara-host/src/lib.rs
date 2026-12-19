@@ -29,8 +29,8 @@ pub use output_device::{
     output_devices,
 };
 pub use rt::{
-    FxRack, MetronomeConfig, MetronomeConfigChange, MetronomeConfigControl, production_fx_rack,
-    production_master_fx,
+    FxRack, MasterEqMeter, MasterFx, MetronomeConfig, MetronomeConfigChange,
+    MetronomeConfigControl, production_fx_rack, production_master_fx,
 };
 pub use session::TransportEvent;
 pub use settings::{HostSettings, HostSettingsChange, HostSettingsControl, HostSettingsExec};

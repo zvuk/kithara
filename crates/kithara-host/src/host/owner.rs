@@ -3,7 +3,7 @@ use std::{marker::PhantomData, ops::Deref};
 use kithara_bufpool::HasPool;
 use kithara_command::{Live, Ticket, When};
 use kithara_config::{ConfigOwner, Configure};
-use kithara_effects::graphic_eq::{BANDS, BandLevelReader};
+use kithara_effects::graphic_eq::BANDS;
 use kithara_output::OutputGroup;
 use kithara_platform::{maybe_send::MaybeSend, sync::Arc};
 use kithara_play::{FxRackSnapshot, FxSlotChange, PlayError};
@@ -21,6 +21,7 @@ use crate::{
     HostSettingsChange,
     api::Tap,
     output_device::RealtimeStreamConfig,
+    rt::MasterBandLevels,
     session::{HostDispatcher, HostRoot, RootView, SessionError, SessionSampleRate, ask},
 };
 
@@ -271,7 +272,7 @@ impl<S, O: HostOwner<S>> Host<S, O> {
 
     pub(in crate::host) fn session_root(
         settings: HostSettings,
-        levels: Option<BandLevelReader>,
+        levels: Option<MasterBandLevels>,
     ) -> Result<SessionRoot, PlayError> {
         let id = BeatGridId::allocate().map_err(SessionError::from)?;
         let root = HostRoot::new(id, settings.sample_rate());
@@ -308,8 +309,8 @@ impl<S, O: HostOwner<S>> Host<S, O> {
             /// Zero when none applied, off, or silent. Each call starts the next interval.
             #[must_use]
             pub fn take_limiter_reduction(&self) -> f32;
-            /// The largest absolute sample in each band of the production master EQ since the last call, in ascending frequency order.
-            /// `None` while the confirmed Enabled of the EQ is 0 or the session has no band level reader. Each call starts the next interval.
+            /// The largest absolute sample in each band of the master EQ since the last call, in ascending frequency order.
+            /// `None` while the confirmed Enabled of the EQ is 0 or the master chain carries no band level reader. Each call starts the next interval.
             #[must_use]
             pub fn take_master_band_levels(&self) -> Option<[f32; BANDS]>;
         }

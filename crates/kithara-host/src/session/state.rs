@@ -9,7 +9,7 @@ use firewheel::{
 use kithara_bufpool::HasPool;
 use kithara_command::{Live, ScopedConfig, ScopedSender, Seq, When};
 use kithara_config::ConfigOwner;
-use kithara_effects::graphic_eq::{BANDS, BandLevelReader};
+use kithara_effects::graphic_eq::BANDS;
 use kithara_events::EventBus;
 use kithara_output::OutputGroup;
 use kithara_platform::{sync::Arc, time::Duration};
@@ -40,21 +40,12 @@ use crate::{
     DeckId,
     api::Tap,
     rt::{
-        LimiterNode, LimiterReduction, MasterNode, MetronomeNode, SendNode, SessionLimiter,
-        SessionOutput,
+        LimiterNode, LimiterReduction, MasterBandLevels, MasterNode, MetronomeNode, SendNode,
+        SessionLimiter, SessionOutput,
     },
     session::context::{FxActivationInit, SessionGraph},
     settings::HostSettings,
 };
-
-/// Whether `fx` confirms the production master EQ on. Its switch declares
-/// Enabled last.
-fn master_eq_on(fx: &FxRackSnapshot) -> bool {
-    let enabled = fx
-        .slot(crate::consts::MASTER_EQ)
-        .and_then(|slot| slot.params().last());
-    enabled.is_some_and(|enabled| enabled.value() == 1.0)
-}
 
 pub(crate) enum TapSlot {
     Requested(OutputGroup),
@@ -147,15 +138,15 @@ pub(crate) struct RootView {
     pub(crate) output: SessionOutputView,
     /// The deepest reduction of the session limiter since the last read.
     reduction: LimiterReduction,
-    /// The band peaks of the production master EQ since the last read.
-    levels: Option<BandLevelReader>,
+    /// The band level reader the master chain carries.
+    levels: Option<MasterBandLevels>,
 }
 
 impl RootView {
     pub(crate) fn new(
         root: &HostRoot,
         settings: HostSettings,
-        levels: Option<BandLevelReader>,
+        levels: Option<MasterBandLevels>,
     ) -> Self {
         Self {
             root: Arc::new(ArcSwap::from_pointee(RootSnapshot {
@@ -178,11 +169,10 @@ impl RootView {
         self.reduction.take()
     }
 
-    /// The band peaks of the production master EQ since the last read;
-    /// `None` while its confirmed Enabled is 0. A read clears the peaks.
+    /// The band peaks of the master EQ since the last read; `None` while its
+    /// confirmed Enabled is 0 or the chain carries no reader.
     pub(crate) fn take_master_band_levels(&self) -> Option<[f32; BANDS]> {
-        let levels = self.levels.as_ref()?.take();
-        master_eq_on(&self.root.load().fx).then_some(levels)
+        self.levels.as_ref()?.take(&self.root.load().fx)
     }
 
     pub(crate) fn output_device(&self) -> crate::OutputDeviceSnapshot {
@@ -245,18 +235,10 @@ impl RootView {
         self.root.store(Arc::new(next));
     }
 
-    /// Publishes `fx`. When it switches the production master EQ, clears the
-    /// band peaks first: the fade and drain of the last state do not reach
-    /// the next read.
     pub(crate) fn publish_fx(&self, fx: &FxRackSnapshot) {
         let snapshot = self.root.load();
         if &snapshot.fx == fx {
             return;
-        }
-        if let Some(levels) = &self.levels
-            && master_eq_on(&snapshot.fx) != master_eq_on(fx)
-        {
-            let _ = levels.take();
         }
         let next = RootSnapshot {
             applied: snapshot.applied,

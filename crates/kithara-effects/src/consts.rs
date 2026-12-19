@@ -96,6 +96,15 @@ pub(crate) const GRAPHIC_EQ_CENTRES: [f32; BANDS] = [
 ];
 /// Largest cut or boost of the graphic EQ preamp and band gains, in dB.
 pub(crate) const GRAPHIC_EQ_RANGE_DB: f64 = 12.0;
+/// Glide of the graphic EQ preamp and band gains, like the other master
+/// processors: a one-pole that snaps onto its target within the smallest
+/// share of its span.
+pub(crate) const GRAPHIC_EQ_SMOOTHING: SmootherConfig = SmootherConfig {
+    smooth_seconds: DEFAULT_SMOOTH_SECONDS,
+    settle_ratio: MIN_SETTLE_RATIO,
+};
+/// Frames between two retunes of a gliding graphic EQ band.
+pub(crate) const GRAPHIC_EQ_RETUNE_FRAMES: usize = 16;
 /// Q of the octave-spaced graphic EQ peaks and of each band-pass filter
 /// that measures a band level: about one octave wide.
 pub(crate) const GRAPHIC_EQ_PEAK_Q: f32 = core::f32::consts::SQRT_2;

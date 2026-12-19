@@ -2,7 +2,7 @@ use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
 
 use kithara_bufpool::PoolRegion;
 use kithara_command::{ChannelConfig, ScopedConfig};
-use kithara_effects::{LimiterConfig, graphic_eq::BandLevelReader};
+use kithara_effects::LimiterConfig;
 use kithara_render::rt::DeckMixerConfig;
 #[cfg(feature = "offline")]
 use {
@@ -12,7 +12,7 @@ use {
 
 use crate::{
     HostSettings, PlayError, RealtimeOutput, consts,
-    rt::{FxRack, SessionOutput},
+    rt::{FxRack, MasterBandLevels, MasterFx, SessionOutput},
 };
 
 /// Configuration for the shared output session owned by `Host`.
@@ -39,9 +39,7 @@ pub enum HostConfig<S> {
         /// Effects installed on each deck, in signal order.
         fx_rack: FxRack<S>,
         /// Effects the mix passes through ahead of ducking, in signal order.
-        master_fx: FxRack<S>,
-        /// Reader paired with the band level writer of the production master EQ.
-        master_band_levels: Option<BandLevelReader>,
+        master_fx: MasterFx<S>,
         /// Session output limiter policy.
         limiter: LimiterConfig,
         /// Highest output rate the session serves. Default: 192 kHz. Ceiling: 768 kHz.
@@ -70,9 +68,7 @@ pub enum HostConfig<S> {
         /// Effects installed on each deck, in signal order.
         fx_rack: FxRack<S>,
         /// Effects the mix passes through ahead of ducking, in signal order.
-        master_fx: FxRack<S>,
-        /// Reader paired with the band level writer of the production master EQ.
-        master_band_levels: Option<BandLevelReader>,
+        master_fx: MasterFx<S>,
         /// Session output limiter policy.
         limiter: LimiterConfig,
         /// Highest output rate the session serves. Default: 192 kHz. Ceiling: 768 kHz.
@@ -105,8 +101,7 @@ impl<S> HostConfig<S> {
         #[builder(default = consts::DECK_CAPACITY)] deck_capacity: NonZeroUsize,
         #[builder(default = DeckMixerConfig::default().slots())] max_deck_slots: NonZeroUsize,
         #[builder(default)] fx_rack: FxRack<S>,
-        #[builder(default)] master_fx: FxRack<S>,
-        master_band_levels: Option<BandLevelReader>,
+        #[builder(default, into)] master_fx: MasterFx<S>,
         #[builder(default)] limiter: LimiterConfig,
         #[builder(default = consts::DEFAULT_MAX_SAMPLE_RATE)] max_sample_rate: NonZeroU32,
         #[builder(default)] settings: HostSettings,
@@ -121,7 +116,6 @@ impl<S> HostConfig<S> {
             max_deck_slots,
             fx_rack,
             master_fx,
-            master_band_levels,
             limiter,
             max_sample_rate,
             settings: settings.started(limiter),
@@ -215,23 +209,19 @@ impl<S> HostConfig<S> {
         SessionOutput::new(
             *limiter,
             fx_rack.clone(),
-            master_fx.clone(),
+            master_fx.slots().clone(),
             *max_sample_rate,
             settings.sample_rate(),
             pools.clone(),
         )
     }
 
-    /// The reader of the production master EQ band levels.
-    pub(crate) fn master_band_levels(&self) -> Option<BandLevelReader> {
+    /// The band level reader the master chain carries.
+    pub(crate) fn master_band_levels(&self) -> Option<MasterBandLevels> {
         match self {
-            Self::Realtime {
-                master_band_levels, ..
-            } => master_band_levels.clone(),
+            Self::Realtime { master_fx, .. } => master_fx.band_levels().cloned(),
             #[cfg(feature = "offline")]
-            Self::Offline {
-                master_band_levels, ..
-            } => master_band_levels.clone(),
+            Self::Offline { master_fx, .. } => master_fx.band_levels().cloned(),
         }
     }
 

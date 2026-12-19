@@ -1,10 +1,11 @@
 use std::{
-    array,
+    array, mem,
     num::{NonZeroU32, NonZeroUsize},
 };
 
 use kithara_dsp::{
     filter::{Biquad, Coefficients, FilterError, Hertz, Type},
+    param::SmoothedParam64,
     scale_in_place,
 };
 use num_traits::AsPrimitive;
@@ -20,13 +21,17 @@ use crate::{
 ///
 /// The preamp scales the input once. Ten biquad sections in series then
 /// apply a low shelf, eight peaks and a high shelf. A section that cannot
-/// sit below half the rate passes the signal unchanged. A gain change
-/// retunes its section from the next frame. The tail ends when the sections
-/// retire their history on silence.
+/// sit below half the rate passes the signal unchanged. A change glides:
+/// the preamp moves each frame, and a moving band retunes its section each
+/// few frames. The tail ends when the sections retire their history on
+/// silence. Then the EQ rests: changes apply at once, and the meter clears
+/// and starts a new interval.
 pub(super) struct GraphicEq {
     bands: [EqBandConfig; BANDS],
-    gains: [f64; BANDS],
-    preamp: f32,
+    /// Band gains in dB.
+    gains: [SmoothedParam64; BANDS],
+    /// Preamp as an amplitude ratio.
+    preamp: SmoothedParam64,
     rate: NonZeroU32,
     sections: Biquad,
     meter: Option<Meter>,
@@ -38,6 +43,8 @@ pub(super) struct GraphicEq {
 struct Meter {
     filters: Box<[Biquad]>,
     levels: BandLevelWriter,
+    /// Whether the EQ rested since the last report, which ends that interval.
+    restarted: bool,
 }
 
 impl GraphicEq {
@@ -50,10 +57,13 @@ impl GraphicEq {
         levels: Option<BandLevelWriter>,
     ) -> Result<Self, FilterError> {
         let sections = NonZeroUsize::new(BANDS).ok_or(FilterError::Shape)?;
+        let range = consts::GRAPHIC_EQ_RANGE_DB;
+        let smoother =
+            |value, span| SmoothedParam64::new(value, span, consts::GRAPHIC_EQ_SMOOTHING, rate);
         let mut eq = Self {
             bands: bands(),
-            gains: [0.0; BANDS],
-            preamp: 1.0,
+            gains: array::from_fn(|_| smoother(0.0, 2.0 * range)),
+            preamp: smoother(1.0, amplitude(range) - amplitude(-range)),
             rate,
             sections: Biquad::new(consts::STEREO, sections)?,
             meter: levels.map(Meter::try_new).transpose()?,
@@ -68,16 +78,39 @@ impl GraphicEq {
         let [left, right] = wet;
         for (plane, out) in input.into_iter().zip([&mut *left, &mut *right]) {
             out.copy_from_slice(plane);
-            scale_in_place(out, self.preamp);
         }
-        self.sections
-            .process(&mut [&mut *left, &mut *right], 0..frames)?;
-        self.meter
-            .as_mut()
-            .map_or(Ok(()), |meter| meter.measure([left, right]))
+        let mut start = 0;
+        while start < frames {
+            let end = if self.gains.iter().all(SmoothedParam64::has_settled) {
+                frames
+            } else {
+                frames.min(start.saturating_add(consts::GRAPHIC_EQ_RETUNE_FRAMES))
+            };
+            let span = start..end;
+            self.move_bands(|gain| glide(gain, span.len()))?;
+            let planes = (left.get_mut(span.clone()), right.get_mut(span.clone()));
+            let (Some(span_left), Some(span_right)) = planes else {
+                return Err(FilterError::Shape);
+            };
+            amplify(&mut self.preamp, [span_left, span_right]);
+            self.sections
+                .process(&mut [&mut *left, &mut *right], span)?;
+            start = end;
+        }
+        if let Some(meter) = &mut self.meter {
+            meter.measure([left, right])?;
+        }
+        if self.sections.is_reset() {
+            self.settle()?;
+            if let Some(meter) = &mut self.meter {
+                meter.rest();
+            }
+        }
+        Ok(())
     }
 
-    /// Applies a declared preamp or band gain in dB.
+    /// Starts a glide of the preamp or a band gain to a declared value in dB.
+    /// A resting EQ takes the value at once.
     fn set(&mut self, change: FxParamChange) -> Result<(), FilterError> {
         let declared = self
             .parameters
@@ -86,23 +119,47 @@ impl GraphicEq {
         if !declared {
             return Err(FilterError::Parameters);
         }
-        let Some(band) = change.index.checked_sub(1) else {
-            self.preamp = amplitude(change.value);
-            return Ok(());
-        };
-        let (Some(config), Some(gain)) = (self.bands.get(band), self.gains.get_mut(band)) else {
-            return Err(FilterError::Shape);
-        };
-        *gain = change.value;
-        let design = shape(config, change.value, self.rate);
-        tune(&mut self.sections, band, design, consts::BIQUAD_IDENTITY)
+        if let Some(band) = change.index.checked_sub(1) {
+            let gain = self.gains.get_mut(band).ok_or(FilterError::Shape)?;
+            gain.set_value(change.value);
+        } else {
+            self.preamp.set_value(amplitude(change.value));
+        }
+        if self.sections.is_reset() {
+            self.settle()?;
+        }
+        Ok(())
+    }
+
+    /// Brings the preamp and every band gain to its target at once.
+    fn settle(&mut self) -> Result<(), FilterError> {
+        self.preamp.reset_to_target();
+        self.move_bands(SmoothedParam64::reset_to_target)
+    }
+
+    /// Moves each gliding band gain with `step` and retunes its section to
+    /// the gain it reaches.
+    fn move_bands(&mut self, step: impl Fn(&mut SmoothedParam64)) -> Result<(), FilterError> {
+        let bands = self.bands.iter().zip(&mut self.gains).enumerate();
+        for (band, (config, gain)) in bands {
+            if gain.has_settled() {
+                continue;
+            }
+            step(gain);
+            let design = shape(config, gain.current_value(), self.rate);
+            tune(&mut self.sections, band, design, consts::BIQUAD_IDENTITY)?;
+        }
+        Ok(())
     }
 
     /// Designs every section and band-pass filter for `rate`.
     fn retune(&mut self, rate: NonZeroU32) -> Result<(), FilterError> {
         self.rate = rate;
-        for (band, (config, gain)) in self.bands.iter().zip(self.gains).enumerate() {
-            let design = shape(config, gain, rate);
+        self.preamp.update_sample_rate(rate);
+        let bands = self.bands.iter().zip(&mut self.gains).enumerate();
+        for (band, (config, gain)) in bands {
+            gain.update_sample_rate(rate);
+            let design = shape(config, gain.current_value(), rate);
             tune(&mut self.sections, band, design, consts::BIQUAD_IDENTITY)?;
         }
         if let Some(meter) = &mut self.meter {
@@ -144,7 +201,11 @@ impl Meter {
     fn try_new(levels: BandLevelWriter) -> Result<Self, FilterError> {
         let filter = |_| Biquad::new(consts::STEREO, NonZeroUsize::MIN);
         let filters = (0..BANDS).map(filter).collect::<Result<_, _>>()?;
-        Ok(Self { filters, levels })
+        Ok(Self {
+            filters,
+            levels,
+            restarted: false,
+        })
     }
 
     /// Designs each band-pass filter for `rate`. A band that cannot sit below
@@ -158,8 +219,8 @@ impl Meter {
         Ok(())
     }
 
-    /// Raises each band level to the largest absolute sample its band-pass
-    /// filter gives for `signal`.
+    /// Reports the largest absolute sample each band-pass filter gives for
+    /// `signal`. After a rest, the report replaces the levels.
     fn measure(&mut self, [left, right]: [&[f32]; 2]) -> Result<(), FilterError> {
         let mut peaks = [0.0_f32; BANDS];
         let mut scratch = [[0.0_f32; consts::EQ_BLOCK_FRAMES]; consts::STEREO.get()];
@@ -181,8 +242,45 @@ impl Meter {
                 *peak = band.fold(*peak, |max, sample| max.max(sample.abs()));
             }
         }
-        self.levels.report(peaks);
+        if mem::take(&mut self.restarted) {
+            self.levels.replace(peaks);
+        } else {
+            self.levels.raise(peaks);
+        }
         Ok(())
+    }
+
+    /// Clears the band-pass history and ends the reported interval.
+    fn rest(&mut self) {
+        self.filters.iter_mut().for_each(Biquad::reset);
+        self.restarted = true;
+    }
+}
+
+/// Scales both planes by the preamp, moving it each frame while it glides.
+fn amplify(preamp: &mut SmoothedParam64, [left, right]: [&mut [f32]; 2]) {
+    if preamp.has_settled() {
+        let gain = preamp.current_value().as_();
+        scale_in_place(left, gain);
+        scale_in_place(right, gain);
+        return;
+    }
+    for (left, right) in left.iter_mut().zip(right) {
+        preamp.next_smoothed();
+        preamp.settle();
+        let gain: f32 = preamp.current_value().as_();
+        *left *= gain;
+        *right *= gain;
+    }
+}
+
+/// Moves `gain` up to `frames` frames towards its target.
+fn glide(gain: &mut SmoothedParam64, frames: usize) {
+    for _ in 0..frames {
+        gain.next_smoothed();
+        if gain.settle() {
+            break;
+        }
     }
 }
 
@@ -260,7 +358,7 @@ fn tune(
 }
 
 /// The amplitude ratio of `db` decibels.
-fn amplitude(db: f64) -> f32 {
-    let db: f32 = db.as_();
-    consts::DB_LOG_BASE.powf(db / consts::DB_DIVISOR)
+fn amplitude(db: f64) -> f64 {
+    let base = f64::from(consts::DB_LOG_BASE);
+    base.powf(db / f64::from(consts::DB_DIVISOR))
 }
