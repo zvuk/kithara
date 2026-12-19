@@ -16,6 +16,8 @@ publish = false
 ### BEGIN HAKARI SECTION
 [dependencies]
 arrayvec = { version = "0.7" }
+clap = { version = "4" }
+clap_builder = { version = "4", default-features = false, features = ["color", "help", "std", "suggestions", "usage"] }
 crc32fast = { version = "1" }
 crossbeam-utils = { version = "0.8" }
 derive_more = { version = "2", features = ["as_ref", "debug", "deref", "deref_mut", "display", "error", "from", "into"] }
@@ -34,6 +36,8 @@ once_cell = { version = "1" }
 percent-encoding = { version = "2" }
 portable-atomic = { version = "1", default-features = false, features = ["fallback", "float", "require-cas", "std"] }
 rand = { version = "0.10" }
+regex = { version = "1", default-features = false, features = ["perf", "std", "unicode"] }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
 ringbuf = { version = "0.5", features = ["portable-atomic"] }
 serde = { version = "1", features = ["alloc", "derive"] }
@@ -52,6 +56,8 @@ url = { version = "2", features = ["serde"] }
 
 [build-dependencies]
 arrayvec = { version = "0.7" }
+clap = { version = "4" }
+clap_builder = { version = "4", default-features = false, features = ["color", "help", "std", "suggestions", "usage"] }
 crc32fast = { version = "1" }
 crossbeam-utils = { version = "0.8" }
 derive_more = { version = "2", features = ["as_ref", "debug", "deref", "deref_mut", "display", "error", "from", "into"] }
@@ -71,6 +77,8 @@ once_cell = { version = "1" }
 percent-encoding = { version = "2" }
 portable-atomic = { version = "1", default-features = false, features = ["fallback", "float", "require-cas", "std"] }
 rand = { version = "0.10" }
+regex = { version = "1", default-features = false, features = ["perf", "std", "unicode"] }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
 ringbuf = { version = "0.5", features = ["portable-atomic"] }
 serde = { version = "1", features = ["alloc", "derive"] }
@@ -93,8 +101,8 @@ url = { version = "2", features = ["serde"] }
 [target.x86_64-unknown-linux-gnu.dependencies]
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
-clap = { version = "4", features = ["derive", "env"] }
-clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
+clap = { version = "4", default-features = false, features = ["derive", "env"] }
+clap_builder = { version = "4", default-features = false, features = ["env"] }
 dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 digest = { version = "0.10", features = ["mac", "std"] }
@@ -117,7 +125,7 @@ num-rational = { version = "0.4", features = ["num-bigint-std", "serde"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
-regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-build"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["event", "mm", "net", "pipe", "process", "shm", "system", "termios", "time"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
@@ -137,8 +145,8 @@ aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
-clap = { version = "4", features = ["derive", "env"] }
-clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
+clap = { version = "4", default-features = false, features = ["derive", "env"] }
+clap_builder = { version = "4", default-features = false, features = ["env"] }
 dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 digest = { version = "0.10", features = ["mac", "std"] }
@@ -161,7 +169,7 @@ num-rational = { version = "0.4", features = ["num-bigint-std", "serde"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
-regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-build"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["event", "mm", "net", "pipe", "process", "shm", "system", "termios", "time"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
@@ -180,8 +188,8 @@ zeroize = { version = "1", features = ["derive"] }
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 block2 = { version = "0.6" }
-clap = { version = "4", features = ["derive", "env"] }
-clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
+clap = { version = "4", default-features = false, features = ["derive", "env"] }
+clap_builder = { version = "4", default-features = false, features = ["env"] }
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
 dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
@@ -207,7 +215,7 @@ objc2-uniform-type-identifiers = { version = "0.3", default-features = false, fe
 parking_lot = { version = "0.12", features = ["send_guard"] }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
-regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-build"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 rustls-pki-types = { version = "1", features = ["std"] }
@@ -230,8 +238,8 @@ bitflags = { version = "2", default-features = false, features = ["std"] }
 block2 = { version = "0.6" }
 cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
-clap = { version = "4", features = ["derive", "env"] }
-clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
+clap = { version = "4", default-features = false, features = ["derive", "env"] }
+clap_builder = { version = "4", default-features = false, features = ["env"] }
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
 dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
@@ -257,7 +265,7 @@ objc2-uniform-type-identifiers = { version = "0.3", default-features = false, fe
 parking_lot = { version = "0.12", features = ["send_guard"] }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
-regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-build"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 rustls-pki-types = { version = "1", features = ["std"] }
@@ -278,8 +286,8 @@ zerofrom = { version = "0.1", default-features = false, features = ["alloc", "de
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 block2 = { version = "0.6" }
-clap = { version = "4", features = ["derive", "env"] }
-clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
+clap = { version = "4", default-features = false, features = ["derive", "env"] }
+clap_builder = { version = "4", default-features = false, features = ["env"] }
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
 dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
@@ -305,7 +313,7 @@ objc2-uniform-type-identifiers = { version = "0.3", default-features = false, fe
 parking_lot = { version = "0.12", features = ["send_guard"] }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
-regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-build"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 rustls-pki-types = { version = "1", features = ["std"] }
@@ -328,8 +336,8 @@ bitflags = { version = "2", default-features = false, features = ["std"] }
 block2 = { version = "0.6" }
 cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
-clap = { version = "4", features = ["derive", "env"] }
-clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
+clap = { version = "4", default-features = false, features = ["derive", "env"] }
+clap_builder = { version = "4", default-features = false, features = ["env"] }
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
 dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
@@ -355,7 +363,7 @@ objc2-uniform-type-identifiers = { version = "0.3", default-features = false, fe
 parking_lot = { version = "0.12", features = ["send_guard"] }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
-regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-build"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 rustls-pki-types = { version = "1", features = ["std"] }
@@ -388,7 +396,6 @@ libc = { version = "0.2", features = ["extra_traits"] }
 objc2-foundation = { version = "0.3" }
 parking_lot = { version = "0.12", features = ["send_guard"] }
 regex = { version = "1" }
-regex-automata = { version = "0.4", default-features = false, features = ["dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
 rustix = { version = "1", features = ["fs", "termios"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
@@ -415,7 +422,6 @@ libc = { version = "0.2", features = ["extra_traits"] }
 objc2-foundation = { version = "0.3" }
 parking_lot = { version = "0.12", features = ["send_guard"] }
 regex = { version = "1" }
-regex-automata = { version = "0.4", default-features = false, features = ["dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
 rustix = { version = "1", features = ["fs", "termios"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
@@ -427,8 +433,8 @@ tower = { version = "0.5", default-features = false, features = ["log", "make", 
 [target.aarch64-linux-android.dependencies]
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
-clap = { version = "4", features = ["derive", "env"] }
-clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
+clap = { version = "4", default-features = false, features = ["derive", "env"] }
+clap_builder = { version = "4", default-features = false, features = ["env"] }
 dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 futures = { version = "0.3" }
@@ -450,7 +456,7 @@ ndk = { version = "0.9", features = ["audio"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
-regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-build"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
@@ -469,8 +475,8 @@ aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
-clap = { version = "4", features = ["derive", "env"] }
-clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
+clap = { version = "4", default-features = false, features = ["derive", "env"] }
+clap_builder = { version = "4", default-features = false, features = ["env"] }
 dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 futures = { version = "0.3" }
@@ -492,7 +498,7 @@ ndk = { version = "0.9", features = ["audio"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
-regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-build"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
@@ -509,8 +515,8 @@ zerofrom = { version = "0.1", default-features = false, features = ["alloc", "de
 [target.x86_64-linux-android.dependencies]
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
-clap = { version = "4", features = ["derive", "env"] }
-clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
+clap = { version = "4", default-features = false, features = ["derive", "env"] }
+clap_builder = { version = "4", default-features = false, features = ["env"] }
 dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 futures = { version = "0.3" }
@@ -532,7 +538,7 @@ ndk = { version = "0.9", features = ["audio"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
-regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-build"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
@@ -551,8 +557,8 @@ aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
-clap = { version = "4", features = ["derive", "env"] }
-clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
+clap = { version = "4", default-features = false, features = ["derive", "env"] }
+clap_builder = { version = "4", default-features = false, features = ["env"] }
 dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 futures = { version = "0.3" }
@@ -574,7 +580,7 @@ ndk = { version = "0.9", features = ["audio"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
-regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-build"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }

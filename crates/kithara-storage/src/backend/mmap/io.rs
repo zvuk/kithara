@@ -253,8 +253,9 @@ impl MmapDriver {
             unreachable!("commit unmapped the driver")
         };
         let file = file.try_clone()?;
-        if let Some(path) = temp.take() {
+        if temp.is_some() {
             self.replace_file(|| {
+                let path = temp.take().expect("staging path present");
                 path.persist(&self.config.path).map_err(|error| {
                     *temp = Some(error.path);
                     error.error.into()
@@ -268,16 +269,14 @@ impl MmapDriver {
 
     fn replace_file(&self, replace: impl FnOnce() -> StorageResult<()>) -> StorageResult<()> {
         #[cfg(windows)]
-        let previous = if let Some(old) = self.committed.load_full() {
+        let previous = if let Some(old) = &*self.committed.load() {
             let mut copy = tempfile::tempfile()?;
             std::io::copy(&mut old.reader(), &mut copy)?;
-            let copy =
-                MemoryMappedFile::from_file(copy, ReadOnly, &self.config.path).map(Arc::new)?;
-            drop(old);
+            let map = MemoryMappedFile::from_file(copy, ReadOnly, "<snapshot>").map(Arc::new)?;
             if let Some(old) = self.committed.swap(None) {
                 self.retired.lock().retire(old);
             }
-            Some(copy)
+            Some(map)
         } else {
             None
         };
