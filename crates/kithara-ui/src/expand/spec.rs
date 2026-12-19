@@ -84,8 +84,9 @@ pub(super) fn control_spec(
                 items: intern_texts(context, machine.interner, &items, path, &context.origin)?,
             })
         }
-        ControlNode::Select { label, .. } => Ok(ControlSpec::Select {
+        ControlNode::Select { label, options, .. } => Ok(ControlSpec::Select {
             label: req_label!(context, machine, label, path),
+            options: intern_texts(context, machine.interner, options, path, &context.origin)?,
         }),
         ControlNode::StatusDot {
             label,

@@ -1989,7 +1989,7 @@ fn one_template_carries_a_different_glyph_per_include() {
     r#""label""#,
     r#""label": "CHOOSE AN ITEM""#,
     |ui: &CompiledUi, spec: &ControlSpec| {
-        let ControlSpec::Select { label } = spec else {
+        let ControlSpec::Select { label, .. } = spec else {
             panic!("expected a select control, got {spec:?}");
         };
         assert_eq!(ui.resolve(*label), "CHOOSE AN ITEM");

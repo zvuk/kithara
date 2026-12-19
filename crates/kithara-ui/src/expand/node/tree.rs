@@ -280,6 +280,7 @@ pub enum ControlSpec {
     },
     Select {
         label: InternId,
+        options: Vec<InternId>,
     },
     StatusDot {
         label: InternId,

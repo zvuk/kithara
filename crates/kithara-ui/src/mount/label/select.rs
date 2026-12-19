@@ -10,22 +10,39 @@ pub(crate) mod host {
     use crate::ids::InternId;
 
     #[derive(Builder)]
-    pub(crate) struct Select {
+    pub(crate) struct Select<'a> {
         pub(crate) label: InternId,
+        pub(crate) options: &'a [InternId],
     }
 
     use crate::{
-        atoms::design::select::Select as Face,
+        atoms::design::select::{Select as Face, SelectData},
         hosts::controls::{Draws, Reading},
-        render::Skin,
+        render::{ReadValue, Skin},
     };
 
-    impl Draws for Select {
+    impl Draws for Select<'_> {
         type Painter = Face;
 
-        /// A select shows the word the document wrote; no endpoint moves it.
-        fn data(&self, read: Reading<'_>) -> Option<String> {
-            Some(read.ctx.ui.resolve(self.label).to_owned())
+        /// A select shows the bound word, or the declared label, or the first
+        /// option when that label is empty. The option list rides along so the
+        /// box is measured against every option rather than the word on show.
+        fn data(&self, read: Reading<'_>) -> Option<SelectData> {
+            let declared = read.ctx.ui.resolve(self.label);
+            let label = match read.value {
+                Some(ReadValue::Text(value)) => (*value).to_owned(),
+                _ if !declared.is_empty() => declared.to_owned(),
+                _ => self
+                    .options
+                    .first()
+                    .map_or_else(String::new, |item| read.ctx.ui.resolve(*item).to_owned()),
+            };
+            let options = self
+                .options
+                .iter()
+                .map(|item| read.ctx.ui.resolve(*item).to_owned())
+                .collect();
+            Some(SelectData { label, options })
         }
 
         fn painter(&self, skin: &Skin) -> Face {

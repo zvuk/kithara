@@ -42,7 +42,12 @@
                             style: BrandSmall,
                             label: "@menu.brand",
                         ),
-                        Text(id: "version", style: MicroLabel, read: Model(id: "ui.app.version")),
+                        Text(
+                            id: "version",
+                            size: (w: Fixed(80.0), h: Fill),
+                            style: MicroLabel,
+                            read: Model(id: "ui.app.version"),
+                        ),
                         Pressable(
                             id: "header-close",
                             press: View(id: "menu", set: Off),
@@ -71,6 +76,7 @@
                         ),
                         Text(
                             id: "windows-head-count",
+                            size: (w: Fixed(56.0), h: Fill),
                             style: MicroLabel,
                             read: Model(id: "ui.window.count"),
                         ),
@@ -102,6 +108,7 @@
                             ),
                             Text(
                                 id: "modules-count",
+                                size: (w: Fixed(40.0), h: Fill),
                                 style: MicroLabel,
                                 read: Model(id: "ui.modules.count"),
                             ),
@@ -185,6 +192,7 @@
                             ),
                             Text(
                                 id: "layouts-active",
+                                size: (w: Fixed(48.0), h: Fill),
                                 style: MicroLabel,
                                 color: Accent,
                                 read: Model(id: "ui.layouts.active"),
@@ -303,6 +311,7 @@
                                         ),
                                         Text(
                                             id: "cast-hint",
+                                            size: (w: Fixed(64.0), h: Fill),
                                             style: MicroLabel,
                                             read: Telemetry(id: "broadcast.hint"),
                                         ),

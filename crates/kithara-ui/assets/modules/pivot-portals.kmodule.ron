@@ -22,7 +22,7 @@
                     ]),
                     Row(id: "master", size: (w: Fixed(125.0), h: Fill), gap: 6.0, pad_x: 11.0, frame: (top: false, right: true, bottom: false, left: false), frame_color: LineInner, children: [
                         Text(id: "master-label", style: PivotLabel, label: "@pivot.master_label", size: (w: Shrink, h: Fill)),
-                        Text(id: "master-value", style: Mono, color: Accent, read: Model(id: "pivot.master.label"), size: (w: Shrink, h: Fill)),
+                        Text(id: "master-value", style: Mono, color: Accent, read: Model(id: "pivot.master.label"), size: (w: Fill, h: Fill)),
                     ]),
                     Slot(id: "header-space", size: (w: Fill, h: Fill)),
                     Row(id: "family", size: (w: Fixed(154.0), h: Fill), gap: 8.0, pad_x: 11.0, frame: (top: false, right: false, bottom: false, left: true), frame_color: LineInner, children: [
@@ -34,9 +34,9 @@
                     ]),
                     Row(id: "range-cell", size: (w: Fixed(280.0), h: Fill), gap: 9.0, pad_x: 12.0, frame: (top: false, right: false, bottom: false, left: true), frame_color: LineInner, children: [
                         Text(id: "range-label", style: PivotLabel, label: "@pivot.range_label", size: (w: Fill, h: Fill)),
-                        Text(id: "range-min", style: PivotSmall, color: TextDim, align: End, read: Model(id: "pivot.range.min_label"), size: (w: Shrink, h: Fill)),
+                        Text(id: "range-min", style: PivotSmall, color: TextDim, align: End, read: Model(id: "pivot.range.min_label"), size: (w: Fixed(28.0), h: Fill)),
                         Range(id: "range", read: Model(id: "pivot.range"), write: Parameter(id: "pivot.range"), size: (w: Fill, h: Fixed(16.0))),
-                        Text(id: "range-max", style: PivotSmall, color: TextDim, read: Model(id: "pivot.range.max_label"), size: (w: Shrink, h: Fill)),
+                        Text(id: "range-max", style: PivotSmall, color: TextDim, read: Model(id: "pivot.range.max_label"), size: (w: Fixed(28.0), h: Fill)),
                     ]),
                 ],
             ),
@@ -89,12 +89,12 @@
                             Slot(id: "selected-ratio-gap", size: (w: Fill, h: Fixed(2.0))),
                             Row(id: "selected-bpm", size: (w: Fill, h: Fixed(26.0)), gap: 10.0, children: [
                                 Slot(id: "selected-left-space", size: (w: Fill, h: Fill)),
-                                Text(id: "selected-master", style: PivotValue, color: Text, read: Model(id: "pivot.selected.master"), size: (w: Shrink, h: Fill)),
+                                Text(id: "selected-master", style: PivotValue, color: Text, read: Model(id: "pivot.selected.master"), size: (w: Fixed(100.0), h: Fill)),
                                 Column(id: "selected-arrow-column", size: (w: Shrink, h: Fill), gap: 0.0, children: [
                                     Slot(id: "selected-arrow-space", size: (w: Fill, h: Fixed(7.0))),
                                     Text(id: "selected-arrow", style: PivotArrow, color: Muted, label: "↔", size: (w: Shrink, h: Fixed(19.0))),
                                 ]),
-                                Text(id: "selected-target", style: PivotValue, color: WaveHigh, read: Model(id: "pivot.selected.target"), size: (w: Shrink, h: Fill)),
+                                Text(id: "selected-target", style: PivotValue, color: WaveHigh, read: Model(id: "pivot.selected.target"), size: (w: Fixed(100.0), h: Fill)),
                                 Slot(id: "selected-right-space", size: (w: Fill, h: Fill)),
                             ]),
                             Slot(id: "selected-value-gap", size: (w: Fill, h: Fixed(2.0))),

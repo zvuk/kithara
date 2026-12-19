@@ -161,3 +161,18 @@ fn an_empty_family_or_malformed_font_is_an_explicit_error() {
         })
     ));
 }
+
+#[kithara::test]
+fn tabular_digits_keep_equal_width_across_figures() {
+    let mut text = TextContext::new().unwrap();
+    for family in [FontFamily::Mono, FontFamily::Sans] {
+        let face = style(family, FontWeight::Normal);
+        let zeros = text.shape("00:00:00", face, None);
+        let ones = text.shape("11:11:11", face, None);
+        assert_eq!(
+            zeros.width(),
+            ones.width(),
+            "{family:?} digits 0-9 must share one advance"
+        );
+    }
+}
