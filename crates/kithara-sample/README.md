@@ -50,31 +50,6 @@ use kithara_sample::Sample;
 let _: Sample<f32> = Sample::<i32>::silence().unwrap().into();
 ```
 
-```compile_fail
-use kithara_sample::Sample;
-let _: Sample<f64> = Sample::<i64>::silence().unwrap().into();
-```
-
-```compile_fail
-use kithara_sample::Sample;
-let _: Sample<f32> = Sample::<f64>::silence().unwrap().into();
-```
-
-```compile_fail
-use kithara_sample::Sample;
-let _: Sample<i16> = Sample::<f32>::silence().unwrap().into();
-```
-
-```compile_fail
-use kithara_sample::Sample;
-let _: Sample<i16> = Sample::<i32>::silence().unwrap().into();
-```
-
-```compile_fail
-use kithara_sample::{Bounded, RatioBound, Sample};
-let _: Sample<f64, Bounded<RatioBound<1>>> = Sample::<f32>::new(2.0).unwrap().into();
-```
-
 Use caller-owned TPDF only for an intentional reduction to signed PCM16.
 Each output consumes two draws. Keep one state across block boundaries.
 

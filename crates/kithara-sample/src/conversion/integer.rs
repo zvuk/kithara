@@ -1,8 +1,8 @@
 use num_traits::cast;
 
 use crate::{
-    ConvertFrom, I24, IntSample, RoundNearest, Sample, SampleError, SamplePolicy, SampleRepr, Truncate,
-    U24,
+    ConvertFrom, I24, IntSample, RoundNearest, Sample, SampleError, SamplePolicy, SampleRepr,
+    Truncate, U24,
 };
 
 trait IntegerRounding {
@@ -85,8 +85,8 @@ fn float<D: IntSample, Q: SamplePolicy<D>, Mode: IntegerRounding>(
 
 macro_rules! integer_pair {
     ($src:ty, $dst:ty, $mode:ty) => {
-        impl<P: SamplePolicy<$src>, Q: SamplePolicy<$dst>>
-            ConvertFrom<Sample<$src, P>, $mode> for Sample<$dst, Q>
+        impl<P: SamplePolicy<$src>, Q: SamplePolicy<$dst>> ConvertFrom<Sample<$src, P>, $mode>
+            for Sample<$dst, Q>
         {
             #[inline]
             fn convert_from(source: Sample<$src, P>, _: $mode) -> Result<Self, SampleError> {
@@ -113,8 +113,8 @@ integer_matrix!(i8, u8, i16, u16, I24, U24, i32, u32, i64, u64);
 
 macro_rules! float_to_integer {
     ($src:ty, $dst:ty, $mode:ty) => {
-        impl<P: SamplePolicy<$src>, Q: SamplePolicy<$dst>>
-            ConvertFrom<Sample<$src, P>, $mode> for Sample<$dst, Q>
+        impl<P: SamplePolicy<$src>, Q: SamplePolicy<$dst>> ConvertFrom<Sample<$src, P>, $mode>
+            for Sample<$dst, Q>
         {
             #[inline]
             fn convert_from(source: Sample<$src, P>, _: $mode) -> Result<Self, SampleError> {

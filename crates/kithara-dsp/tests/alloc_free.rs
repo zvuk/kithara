@@ -666,7 +666,10 @@ fn pcm16_dither_preserves_state_without_allocations() {
     let mut output = [123; 516];
     let mut state = kithara_sample::TpdfDither::new(0);
     assert_no_alloc(|| {
-        assert_eq!(kithara_dsp::f32_to_pcm16_dithered(&input, &mut output, &mut state), 513);
+        assert_eq!(
+            kithara_dsp::f32_to_pcm16_dithered(&input, &mut output, &mut state),
+            513
+        );
     });
     assert_eq!(&output[..8], &[1, -1, 0, 0, 0, 0, 0, 0]);
     assert_eq!(&output[513..], &[123; 3]);
