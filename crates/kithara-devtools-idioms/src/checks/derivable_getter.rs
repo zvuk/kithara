@@ -165,6 +165,9 @@ impl Check<crate::config::IdiomsConfig> for DerivableGetter {
                 &cfg.qualified_deref_remaps,
             );
             for finding in analysis.findings {
+                if !finding.lint {
+                    continue;
+                }
                 let detail = finding.skip.map_or_else(
                     || {
                         format!(
@@ -205,6 +208,7 @@ fn emit(severity: Severity, key: String, message: String) -> Violation {
 enum AccessorKind {
     Get,
     GetMut,
+    Set,
     With,
 }
 
@@ -213,6 +217,7 @@ impl AccessorKind {
         match self {
             Self::Get => "read",
             Self::GetMut => "mutable",
+            Self::Set => "mutating setter",
             Self::With => "owned chainable setter",
         }
     }
@@ -237,6 +242,7 @@ enum BodyKind {
     Move,
     BorrowMut,
     Assign,
+    AssignUnit,
     OptionSetSome,
 }
 
@@ -246,6 +252,7 @@ enum Adjustment {
     CopyFalse,
     CopyTrue,
     DerefFalse,
+    SetChainFalse,
 }
 
 #[derive(Clone, Copy)]
@@ -255,7 +262,7 @@ struct MethodPlan {
 }
 
 struct DetectedAccessor<'a> {
-    return_ty: &'a Type,
+    return_ty: Option<&'a Type>,
     kind: AccessorKind,
     body: BodyKind,
     value_ty: Option<&'a Type>,
@@ -266,7 +273,7 @@ struct DetectedAccessor<'a> {
 struct RawAccessor<'a> {
     method: &'a ImplItemFn,
     impl_block: &'a ItemImpl,
-    return_ty: &'a Type,
+    return_ty: Option<&'a Type>,
     kind: AccessorKind,
     body: BodyKind,
     block: Option<Range<usize>>,
@@ -279,6 +286,7 @@ struct RawAccessor<'a> {
 struct Converted<'a> {
     plan: MethodPlan,
     raw: RawAccessor<'a>,
+    const_fn: bool,
 }
 
 struct Finding {
@@ -288,6 +296,7 @@ struct Finding {
     method: String,
     type_name: String,
     line: usize,
+    lint: bool,
 }
 
 struct Edit {
@@ -319,6 +328,7 @@ struct FieldMethods<'a> {
     field: Option<&'a syn::Field>,
     get: Option<&'a Converted<'a>>,
     get_mut: Option<&'a Converted<'a>>,
+    set: Option<&'a Converted<'a>>,
     with: Option<&'a Converted<'a>>,
 }
 
@@ -359,11 +369,23 @@ fn analyze(
                 let Some(detected) = detect(method) else {
                     continue;
                 };
-                if method
+                if let Some(attr) = method
                     .attrs
                     .iter()
-                    .any(|attr| !method_attr_is_reproducible(attr, detected.kind))
+                    .find(|attr| !method_attr_is_reproducible(attr, detected.kind))
                 {
+                    findings.push(Finding {
+                        kind: detected.kind,
+                        skip: Some(format!(
+                            "fieldwork cannot reproduce the `{}` method attribute",
+                            attr.path().to_token_stream()
+                        )),
+                        field: detected.field,
+                        method: method.sig.ident.to_string(),
+                        type_name: type_name.clone(),
+                        line: method.sig.fn_token.span.start().line,
+                        lint: false,
+                    });
                     continue;
                 }
                 let key = format!("{rel}::{mod_prefix}{type_name}::{}", method.sig.ident);
@@ -424,6 +446,36 @@ fn analyze(
     FileAnalysis { edits, findings }
 }
 
+fn const_getter_reason(
+    strukt: Option<&ItemStruct>,
+    accessor: &RawAccessor<'_>,
+    field_accessors: Option<usize>,
+) -> Option<&'static str> {
+    const ROUTE: &str = "const accessor requires delegate::delegate! field forwarding";
+    if accessor.kind != AccessorKind::Get {
+        return Some(ROUTE);
+    }
+    if field_accessors != Some(1) {
+        return Some("const getter shares the field with another accessor");
+    }
+    if accessor.body != BodyKind::Move {
+        return Some("const getter does not return the field by value");
+    }
+    let Some(strukt) = strukt else {
+        return Some(ROUTE);
+    };
+    let Some(field) = struct_field(strukt, &accessor.field) else {
+        return Some(ROUTE);
+    };
+    if !is_copy_type(&field.ty) {
+        return Some("const getter field type is not Copy");
+    }
+    if accessor.return_ty != Some(&field.ty) {
+        return Some("const getter return type differs from the field type");
+    }
+    None
+}
+
 fn complete_type<'a>(
     completion: &mut Completion<'_, '_>,
     strukt: Option<&'a ItemStruct>,
@@ -431,12 +483,22 @@ fn complete_type<'a>(
 ) {
     let mut claimed = BTreeSet::new();
     let mut converted = Vec::new();
+    let mut field_counts = BTreeMap::<String, usize>::new();
+    for accessor in &raw {
+        *field_counts.entry(accessor.field.clone()).or_default() += 1;
+    }
     for accessor in raw {
-        let (plan, skip) = if accessor.method.sig.constness.is_some() {
-            (
-                None,
-                Some("const accessor requires delegate::delegate! field forwarding".to_owned()),
+        let const_gate = if accessor.method.sig.constness.is_some() {
+            const_getter_reason(
+                strukt,
+                &accessor,
+                field_counts.get(&accessor.field).copied(),
             )
+        } else {
+            None
+        };
+        let (plan, skip) = if let Some(reason) = const_gate {
+            (None, Some(reason.to_owned()))
         } else {
             match conversion_reason(completion, strukt, &accessor, &claimed) {
                 Ok(plan) => qualification_guard_reason(completion, strukt, &accessor, plan)
@@ -444,6 +506,7 @@ fn complete_type<'a>(
                 Err(reason) => (None, Some(reason.to_owned())),
             }
         };
+        let const_fn = accessor.method.sig.constness.is_some() && plan.is_some();
         completion.findings.push(Finding {
             skip,
             field: accessor.field.clone(),
@@ -451,12 +514,14 @@ fn complete_type<'a>(
             line: accessor.method.sig.fn_token.span.start().line,
             method: accessor.method.sig.ident.to_string(),
             type_name: accessor.type_name.clone(),
+            lint: true,
         });
         if let Some(plan) = plan {
             claimed.insert((accessor.field.clone(), accessor.kind));
             converted.push(Converted {
                 plan,
                 raw: accessor,
+                const_fn,
             });
         }
     }
@@ -482,6 +547,7 @@ fn complete_type<'a>(
         match conversion.raw.kind {
             AccessorKind::Get => entry.get = Some(conversion),
             AccessorKind::GetMut => entry.get_mut = Some(conversion),
+            AccessorKind::Set => entry.set = Some(conversion),
             AccessorKind::With => entry.with = Some(conversion),
         }
     }
@@ -688,12 +754,29 @@ fn field_is_line_aligned(src: &str, field: &syn::Field) -> bool {
 
 fn plan_method(
     field_ty: &Type,
-    return_ty: &Type,
+    return_ty: Option<&Type>,
     value_ty: Option<&Type>,
     kind: AccessorKind,
     body: BodyKind,
     path_in_scope: bool,
 ) -> Result<MethodPlan, &'static str> {
+    if kind == AccessorKind::Set {
+        if value_ty != Some(field_ty) {
+            return Err("fieldwork cannot reproduce the exact setter parameter");
+        }
+        let adjustment = match body {
+            BodyKind::Assign => Adjustment::Default,
+            BodyKind::AssignUnit => Adjustment::SetChainFalse,
+            _ => return Err("fieldwork cannot reproduce the exact mutating setter"),
+        };
+        return Ok(MethodPlan {
+            adjustment,
+            option_set_some: false,
+        });
+    }
+    let Some(return_ty) = return_ty else {
+        return Err("fieldwork cannot reproduce an accessor without a return type");
+    };
     if kind == AccessorKind::With {
         if body == BodyKind::Assign && value_ty == Some(field_ty) && is_self_type(return_ty) {
             return Ok(MethodPlan {
@@ -722,7 +805,7 @@ fn plan_method(
     let default = match kind {
         AccessorKind::Get => Some(get_return_type(field_ty, true, true, path_in_scope)),
         AccessorKind::GetMut => get_mut_return_type(field_ty, true, path_in_scope),
-        AccessorKind::With => unreachable!(),
+        AccessorKind::Set | AccessorKind::With => unreachable!(),
     };
     if default.as_ref().is_some_and(|ty| ty == return_ty) {
         return Ok(MethodPlan {
@@ -752,7 +835,7 @@ fn plan_method(
         let deref_false = match kind {
             AccessorKind::Get => Some(get_return_type(field_ty, true, false, path_in_scope)),
             AccessorKind::GetMut => get_mut_return_type(field_ty, false, path_in_scope),
-            AccessorKind::With => unreachable!(),
+            AccessorKind::Set | AccessorKind::With => unreachable!(),
         };
         if deref_false.as_ref().is_some_and(|ty| ty == return_ty) {
             return Ok(MethodPlan {
@@ -777,6 +860,9 @@ fn detect(method: &ImplItemFn) -> Option<DetectedAccessor<'_>> {
     }
     if signature.ident.to_string().starts_with("with_") {
         return detect_with(method);
+    }
+    if signature.ident.to_string().starts_with("set_") {
+        return detect_set(method);
     }
     if signature.inputs.len() != 1 {
         return None;
@@ -805,7 +891,7 @@ fn detect(method: &ImplItemFn) -> Option<DetectedAccessor<'_>> {
         let field = direct_self_field(&reference.expr)?;
         return Some(DetectedAccessor {
             field,
-            return_ty,
+            return_ty: Some(return_ty),
             body: BodyKind::BorrowMut,
             kind: AccessorKind::GetMut,
             value_ty: None,
@@ -814,14 +900,14 @@ fn detect(method: &ImplItemFn) -> Option<DetectedAccessor<'_>> {
 
     match body {
         Expr::Reference(reference) if reference.mutability.is_none() => Some(DetectedAccessor {
-            return_ty,
+            return_ty: Some(return_ty),
             body: BodyKind::Borrow,
             field: direct_self_field(&reference.expr)?,
             kind: AccessorKind::Get,
             value_ty: None,
         }),
         Expr::Field(_) => Some(DetectedAccessor {
-            return_ty,
+            return_ty: Some(return_ty),
             body: BodyKind::Move,
             field: direct_self_field(body)?,
             kind: AccessorKind::Get,
@@ -878,11 +964,66 @@ fn detect_with(method: &ImplItemFn) -> Option<DetectedAccessor<'_>> {
     };
     Some(DetectedAccessor {
         body,
-        return_ty,
+        return_ty: Some(return_ty),
         field: direct_self_field(&assign.left)?,
         kind: AccessorKind::With,
         value_ty: Some(&value.ty),
     })
+}
+
+fn detect_set(method: &ImplItemFn) -> Option<DetectedAccessor<'_>> {
+    let signature = &method.sig;
+    if signature.inputs.len() != 2 {
+        return None;
+    }
+    let FnArg::Receiver(receiver) = signature.inputs.first()? else {
+        return None;
+    };
+    let ReceiverKind::Reference(_, lifetime, mutability) = &receiver.kind else {
+        return None;
+    };
+    if lifetime.is_some() || mutability.is_none() {
+        return None;
+    }
+    let FnArg::Typed(value) = signature.inputs.iter().nth(1)? else {
+        return None;
+    };
+    let Pat::Ident(argument) = value.pat.as_ref() else {
+        return None;
+    };
+    if argument.by_ref.is_some() || argument.mutability.is_some() || argument.subpat.is_some() {
+        return None;
+    }
+    let (return_ty, body_kind) = match &signature.output {
+        ReturnType::Default => (None, BodyKind::AssignUnit),
+        ReturnType::Type(_, ty) if is_mut_self_reference(ty) => (Some(&**ty), BodyKind::Assign),
+        ReturnType::Type(..) => return None,
+    };
+    let assign = match method.block.stmts.as_slice() {
+        [Stmt::Expr(Expr::Assign(assign), _)] if return_ty.is_none() => assign,
+        [
+            Stmt::Expr(Expr::Assign(assign), Some(_)),
+            Stmt::Expr(tail, None),
+        ] if return_ty.is_some() && expr_is_ident(tail, "self") => assign,
+        _ => return None,
+    };
+    if !expr_is_ident(&assign.right, &argument.ident.to_string()) {
+        return None;
+    }
+    Some(DetectedAccessor {
+        body: body_kind,
+        return_ty,
+        field: direct_self_field(&assign.left)?,
+        kind: AccessorKind::Set,
+        value_ty: Some(&value.ty),
+    })
+}
+
+fn is_mut_self_reference(ty: &Type) -> bool {
+    let Type::Reference(reference) = ty else {
+        return false;
+    };
+    reference.mutability.is_some() && is_self_type(&reference.elem)
 }
 
 fn expr_is_ident(expr: &Expr, ident: &str) -> bool {
@@ -961,12 +1102,18 @@ fn add_struct_attributes(
     let has_with = converted
         .iter()
         .any(|conversion| conversion.raw.kind == AccessorKind::With);
+    let has_set = converted
+        .iter()
+        .any(|conversion| conversion.raw.kind == AccessorKind::Set);
     let mut methods = Vec::new();
     if has_get || has_mut {
         methods.push("get");
     }
     if matches!(mode, FieldworkMode::OptIn) && has_mut {
         methods.push("get_mut");
+    }
+    if has_set {
+        methods.push("set");
     }
     if has_with {
         methods.push("with");
@@ -988,6 +1135,12 @@ fn add_struct_attributes(
 }
 
 fn fieldwork_mode(strukt: &ItemStruct, converted: &[Converted<'_>]) -> FieldworkMode {
+    if converted
+        .iter()
+        .any(|conversion| conversion.raw.kind == AccessorKind::Set || conversion.const_fn)
+    {
+        return FieldworkMode::OptIn;
+    }
     let has_get = converted
         .iter()
         .any(|conversion| conversion.raw.kind == AccessorKind::Get);
@@ -1140,11 +1293,13 @@ fn method_override_config(
     let method = match kind {
         AccessorKind::Get => "get",
         AccessorKind::GetMut => "get_mut",
+        AccessorKind::Set => "set",
         AccessorKind::With => "with",
     };
     let default_name = match kind {
         AccessorKind::Get => field.to_owned(),
         AccessorKind::GetMut => format!("{field}_mut"),
+        AccessorKind::Set => format!("set_{field}"),
         AccessorKind::With => format!("with_{field}"),
     };
     let actual_name = conversion.raw.method.sig.ident.to_string();
@@ -1161,6 +1316,7 @@ fn method_override_config(
         Adjustment::CopyFalse => options.push("copy = false".to_owned()),
         Adjustment::CopyTrue => options.push("copy".to_owned()),
         Adjustment::DerefFalse => options.push("deref = false".to_owned()),
+        Adjustment::SetChainFalse => options.push("chain = false".to_owned()),
     }
     if options.is_empty() {
         return required.then(|| method.to_owned());
@@ -1182,7 +1338,12 @@ fn field_config(methods: &FieldMethods<'_>) -> String {
     let with_vis = methods
         .with
         .map(|value| visibility_text(&value.raw.method.vis));
-    let mut visibilities = [get_vis, get_mut_vis, with_vis].into_iter().flatten();
+    let set_vis = methods
+        .set
+        .map(|value| visibility_text(&value.raw.method.vis));
+    let mut visibilities = [get_vis, get_mut_vis, with_vis, set_vis]
+        .into_iter()
+        .flatten();
     let common_vis = visibilities.next().and_then(|first| {
         visibilities
             .all(|visibility| visibility == first)
@@ -1235,8 +1396,21 @@ fn field_config(methods: &FieldMethods<'_>) -> String {
             common_deref,
         ));
     }
+    if let Some(set) = methods.set {
+        parts.push(method_config(
+            AccessorKind::Set,
+            set,
+            &field_name,
+            common_vis.as_deref(),
+            common_copy,
+            common_deref,
+        ));
+    }
     if methods.with.is_some_and(|with| with.plan.option_set_some) {
         parts.push("option_set_some".to_owned());
+    }
+    if methods.get.is_some_and(|get| get.const_fn) {
+        parts.push("const_fn".to_owned());
     }
     if let Some(visibility) = common_vis
         && visibility != "pub"
@@ -1263,11 +1437,13 @@ fn method_config(
     let method = match kind {
         AccessorKind::Get => "get",
         AccessorKind::GetMut => "get_mut",
+        AccessorKind::Set => "set",
         AccessorKind::With => "with",
     };
     let default_name = match kind {
         AccessorKind::Get => field.to_owned(),
         AccessorKind::GetMut => format!("{field}_mut"),
+        AccessorKind::Set => format!("set_{field}"),
         AccessorKind::With => format!("with_{field}"),
     };
     let actual_name = conversion.raw.method.sig.ident.to_string();
@@ -1285,6 +1461,7 @@ fn method_config(
         }
         Adjustment::CopyTrue if common_copy != Some(true) => options.push("copy".to_owned()),
         Adjustment::DerefFalse if !common_deref => options.push("deref = false".to_owned()),
+        Adjustment::SetChainFalse => options.push("chain = false".to_owned()),
         _ => {}
     }
     if options.is_empty() {
@@ -1600,11 +1777,117 @@ mod tests {
 
         assert_eq!(findings.len(), 2);
         assert!(outcome.changes.is_empty());
-        assert!(
-            outcome
-                .skipped
-                .iter()
-                .all(|reason| reason.contains("delegate::delegate!"))
+        assert_eq!(
+            outcome.skipped,
+            [
+                "const getter shares the field with another accessor",
+                "const accessor requires delegate::delegate! field forwarding",
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn const_getter_alone_on_copy_field_converts() -> Result<()> {
+        let source = "struct S {\n    value: u8,\n}\nimpl S {\n    pub const fn value(&self) -> u8 { self.value }\n}\n";
+        let (fixed, outcome, findings) = fix(source)?;
+
+        assert!(outcome.skipped.is_empty());
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].skip.is_none());
+        assert!(fixed.contains("#[field(get, const_fn)]"), "{fixed}");
+        assert!(!fixed.contains("pub const fn value"), "{fixed}");
+        Ok(())
+    }
+
+    #[test]
+    fn const_getter_on_non_copy_field_is_skipped() -> Result<()> {
+        let source = "struct S {\n    name: String,\n}\nimpl S {\n    pub const fn name(&self) -> String { self.name }\n}\n";
+        let (_, outcome, _) = fix(source)?;
+
+        assert!(outcome.changes.is_empty());
+        assert_eq!(
+            outcome.skipped,
+            ["const getter does not return the field by value"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn chained_setter_converts_to_field_set() -> Result<()> {
+        let source = "struct S {\n    value: u8,\n}\nimpl S {\n    pub fn set_value(&mut self, value: u8) -> &mut Self { self.value = value; self }\n}\n";
+        let (fixed, outcome, findings) = fix(source)?;
+
+        assert!(outcome.skipped.is_empty(), "{:?}", outcome.skipped);
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].skip.is_none());
+        assert!(fixed.contains("#[field(set)]"), "{fixed}");
+        assert!(!fixed.contains("pub fn set_value"), "{fixed}");
+        Ok(())
+    }
+
+    #[test]
+    fn unit_setter_converts_to_field_set_without_chain() -> Result<()> {
+        let source = "struct S {\n    value: u8,\n}\nimpl S {\n    pub fn set_value(&mut self, value: u8) { self.value = value; }\n}\n";
+        let (fixed, outcome, findings) = fix(source)?;
+
+        assert!(outcome.skipped.is_empty(), "{:?}", outcome.skipped);
+        assert_eq!(findings.len(), 1);
+        assert!(fixed.contains("#[field(set(chain = false))]"), "{fixed}");
+        Ok(())
+    }
+
+    #[test]
+    fn setter_with_converted_parameter_type_is_skipped() -> Result<()> {
+        let source = "struct S {\n    value: u8,\n}\nimpl S {\n    pub fn set_value(&mut self, value: u16) -> &mut Self { self.value = value; self }\n}\n";
+        let (_, outcome, _) = fix(source)?;
+
+        assert!(outcome.changes.is_empty());
+        assert_eq!(
+            outcome.skipped,
+            ["fieldwork cannot reproduce the exact setter parameter"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn setter_with_unexpected_return_type_is_not_detected() -> Result<()> {
+        let source = "struct S {\n    value: u8,\n}\nimpl S {\n    pub fn set_value(&mut self, value: u8) -> u8 { self.value = value; self.value }\n}\n";
+        let (_, outcome, findings) = fix(source)?;
+
+        assert!(outcome.changes.is_empty());
+        assert!(findings.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn must_use_getter_reports_an_explicit_skip_reason() -> Result<()> {
+        let source = "struct S {\n    value: u8,\n}\nimpl S {\n    #[must_use]\n    pub fn value(&self) -> u8 { self.value }\n}\n";
+        let (fixed, outcome, findings) = fix(source)?;
+
+        assert_eq!(fixed, source);
+        assert!(outcome.changes.is_empty());
+        assert_eq!(findings.len(), 1);
+        assert!(!findings[0].lint);
+        assert_eq!(
+            outcome.skipped,
+            ["fieldwork cannot reproduce the `must_use` method attribute"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn inline_getter_reports_an_explicit_skip_reason() -> Result<()> {
+        let source = "struct S {\n    value: u8,\n}\nimpl S {\n    #[inline]\n    pub fn value(&self) -> u8 { self.value }\n}\n";
+        let (fixed, outcome, findings) = fix(source)?;
+
+        assert_eq!(fixed, source);
+        assert!(outcome.changes.is_empty());
+        assert_eq!(findings.len(), 1);
+        assert!(!findings[0].lint);
+        assert_eq!(
+            outcome.skipped,
+            ["fieldwork cannot reproduce the `inline` method attribute"]
         );
         Ok(())
     }

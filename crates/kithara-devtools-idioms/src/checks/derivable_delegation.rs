@@ -2129,6 +2129,64 @@ mod tests {
         Ok(())
     }
 
+    fn attribute_before<'a>(fixed: &'a str, signature: &str) -> Option<&'a str> {
+        let lines: Vec<&str> = fixed.lines().map(str::trim).collect();
+        let index = lines.iter().position(|line| *line == signature)?;
+        lines.get(index.checked_sub(1)?).copied()
+    }
+
+    #[test]
+    fn tuple_field_target_with_inline_forwarder_is_delegated() -> Result<()> {
+        let source = "impl Wrapper {\n    #[inline]\n    fn a(&self) -> u32 { self.0.a() }\n    #[inline]\n    fn b(&self) -> u32 { self.0.b() }\n}\n";
+        let (fixed, outcome) = fix_source(source)?;
+        assert_eq!(outcome.writes, 1);
+        assert!(fixed.contains("to self.0 {"));
+        assert_eq!(
+            attribute_before(&fixed, "fn a(&self) -> u32;"),
+            Some("#[inline]")
+        );
+        assert_eq!(
+            attribute_before(&fixed, "fn b(&self) -> u32;"),
+            Some("#[inline]")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn inline_forwarder_on_named_field_keeps_inline() -> Result<()> {
+        let source = "impl Wrapper {\n    #[inline]\n    fn a(&self) -> u32 { self.inner.a() }\n    #[inline]\n    fn b(&self) -> u32 { self.inner.b() }\n}\n";
+        let (fixed, outcome) = fix_source(source)?;
+        assert_eq!(outcome.writes, 1);
+        assert!(fixed.contains("to self.inner {"));
+        assert_eq!(
+            attribute_before(&fixed, "fn a(&self) -> u32;"),
+            Some("#[inline]")
+        );
+        assert_eq!(
+            attribute_before(&fixed, "fn b(&self) -> u32;"),
+            Some("#[inline]")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn inline_attribute_is_not_dropped_or_duplicated() -> Result<()> {
+        let source = "impl Wrapper {\n    #[inline]\n    fn a(&self) -> u32 { self.0.a() }\n    #[inline]\n    fn b(&self) -> u32 { self.0.b() }\n}\n";
+        let (fixed, outcome) = fix_source(source)?;
+        assert_eq!(outcome.writes, 1);
+        assert_eq!(fixed.matches("#[inline]").count(), 2);
+        assert!(!fixed.contains("#[inline(always)]"));
+        assert_eq!(
+            attribute_before(&fixed, "fn a(&self) -> u32;"),
+            Some("#[inline]")
+        );
+        assert_eq!(
+            attribute_before(&fixed, "fn b(&self) -> u32;"),
+            Some("#[inline]")
+        );
+        Ok(())
+    }
+
     #[test]
     fn nested_field_access_emits_field_modifier() -> Result<()> {
         let source = "impl Wrapper {\n    fn value(&self) -> u8 { self.0.value }\n}\n";
