@@ -190,6 +190,31 @@ mod tests {
         .expect("BUG: open test resource with hard-coded params must succeed")
     }
 
+    /// Windows unmaps the driver before it replaces the canonical path, so a
+    /// failed empty commit leaves the file pending. Elsewhere the map stays
+    /// active through the failure.
+    #[cfg(windows)]
+    fn empty_commit_failure_leaves(mmap: &MmapState) -> bool {
+        matches!(mmap, MmapState::Pending(..))
+    }
+
+    #[cfg(not(windows))]
+    fn empty_commit_failure_leaves(mmap: &MmapState) -> bool {
+        matches!(mmap, MmapState::Active(..))
+    }
+
+    /// Windows refuses to replace a file that a mapping holds, so the second
+    /// driver's snapshot of the canonical path must go before the replace.
+    /// Elsewhere the snapshot stays mapped, as a reader of the old generation
+    /// keeps it.
+    #[cfg(windows)]
+    fn release_snapshot_for_replace(driver: &MmapDriver) {
+        drop(driver.committed.swap(None));
+    }
+
+    #[cfg(not(windows))]
+    fn release_snapshot_for_replace(_: &MmapDriver) {}
+
     #[kithara::test(timeout(Quick))]
     fn test_create_new_resource() {
         let dir = TempDir::new().unwrap();
@@ -474,8 +499,10 @@ mod tests {
         driver.config.path = dir.path().join("blocked");
         fs::create_dir(&driver.config.path).unwrap();
         assert!(driver.commit(Some(0)).is_err());
-        #[cfg(windows)]
-        assert!(matches!(&*driver.mmap.lock(), MmapState::Pending(..)));
+        assert!(
+            empty_commit_failure_leaves(&driver.mmap.lock()),
+            "the failed empty commit must leave the driver ready to retry"
+        );
         assert_eq!(driver.read_committed(0, &mut bytes).unwrap(), Some(7));
         assert_eq!(&bytes, b"payload");
         driver.config.path = path.clone();
@@ -629,8 +656,7 @@ mod tests {
         let expected = if cfg!(windows) { b"first" } else { b"fextt" };
         assert_eq!(fs::read(&path).unwrap(), expected);
         drop(blocker);
-        #[cfg(windows)]
-        drop(second.committed.swap(None));
+        release_snapshot_for_replace(&second);
         driver.commit(final_len).unwrap();
         assert!(old.upgrade().is_none(), "next writer must close mapping");
         assert_eq!(fs::read(&path).unwrap(), b"fextt");

@@ -35,12 +35,7 @@ impl DriverIo for MmapDriver {
 
         if let Some(len) = final_len {
             if len > 0 {
-                #[cfg(windows)]
-                if rewrite_temp.is_some()
-                    && let Some(m) = mmap_guard.as_readable()
-                {
-                    m.flush()?;
-                }
+                platform::flush_rewrite(&mmap_guard, rewrite_temp.is_some())?;
 
                 self.prepare(&mut mmap_guard, Some(len))?;
 
@@ -59,12 +54,7 @@ impl DriverIo for MmapDriver {
         } else {
             let active = matches!(*mmap_guard, MmapState::Active(..) | MmapState::Pending(..));
             if active {
-                #[cfg(windows)]
-                if rewrite_temp.is_some()
-                    && let Some(m) = mmap_guard.as_readable()
-                {
-                    m.flush()?;
-                }
+                platform::flush_rewrite(&mmap_guard, rewrite_temp.is_some())?;
                 self.prepare(&mut mmap_guard, None)?;
                 displaced = self.publish(&mut mmap_guard)?;
             }
@@ -146,15 +136,7 @@ impl DriverIo for MmapDriver {
 
     fn release_backing(&self, final_len: Option<u64>) -> StorageResult<()> {
         let mut mmap_guard = self.mmap.lock();
-        #[cfg(windows)]
-        if let MmapState::Active(mmap, _) = &*mmap_guard {
-            match final_len.filter(|len| *len < mmap.len()) {
-                Some(len) => mmap.schedule_flush_range(0, len)?,
-                None => mmap.schedule_flush()?,
-            }
-        }
-        #[cfg(not(windows))]
-        let _ = final_len;
+        platform::schedule_release_flush(&mmap_guard, final_len)?;
         let displaced = self.committed.swap(None);
         *mmap_guard = MmapState::Empty;
         drop(mmap_guard);
@@ -237,9 +219,10 @@ impl MmapDriver {
         let generation = tempfile::tempdir_in(parent)?;
         let empty = generation.path().join("empty");
         File::create(&empty)?;
-        #[cfg(windows)]
-        self.prepare(mmap, Some(0))?;
-        self.replace_file(|| fs::rename(&empty, &self.config.path).map_err(Into::into))?;
+        platform::unmap_for_replace(self, mmap)?;
+        platform::replace_file(self, || {
+            fs::rename(&empty, &self.config.path).map_err(Into::into)
+        })?;
         let displaced = self.committed.swap(None);
         *mmap = MmapState::Empty;
         if let Some(temp) = rewrite_temp {
@@ -254,7 +237,7 @@ impl MmapDriver {
         };
         let file = file.try_clone()?;
         if temp.is_some() {
-            self.replace_file(|| {
+            platform::replace_file(self, || {
                 let path = temp.take().expect("staging path present");
                 path.persist(&self.config.path).map_err(|error| {
                     *temp = Some(error.path);
@@ -265,28 +248,6 @@ impl MmapDriver {
         let arc = MemoryMappedFile::from_file(file, ReadOnly, &self.config.path).map(Arc::new)?;
         *state = MmapState::Committed(Arc::clone(&arc));
         Ok(self.committed.swap(Some(arc)))
-    }
-
-    fn replace_file(&self, replace: impl FnOnce() -> StorageResult<()>) -> StorageResult<()> {
-        #[cfg(windows)]
-        let previous = if let Some(old) = &*self.committed.load() {
-            let mut copy = tempfile::tempfile()?;
-            std::io::copy(&mut old.reader(), &mut copy)?;
-            let map = MemoryMappedFile::from_file(copy, ReadOnly, "<snapshot>").map(Arc::new)?;
-            if let Some(old) = self.committed.swap(None) {
-                self.retired.lock().retire(old);
-            }
-            Some(map)
-        } else {
-            None
-        };
-        self.retired.lock().collect();
-        let result = replace();
-        #[cfg(windows)]
-        if result.is_err() {
-            self.committed.store(previous);
-        }
-        result
     }
 
     fn prepare(&self, state: &mut MmapState, len: Option<u64>) -> StorageResult<()> {
@@ -303,5 +264,111 @@ impl MmapDriver {
         let parent = self.config.path.parent();
         let parent = parent.ok_or_else(|| StorageError::Failed("rewrite needs parent".into()))?;
         Ok(tempfile::NamedTempFile::new_in(parent)?.into_temp_path())
+    }
+}
+
+/// A rename leaves a live mapping on the old file, and the page cache carries
+/// every write. A mapping needs no step around a replace or a drop.
+#[cfg(not(windows))]
+mod platform {
+    use super::{MmapDriver, MmapState, StorageResult};
+
+    /// Does nothing. The page cache carries the writes of a re-download.
+    pub(super) fn flush_rewrite(_: &MmapState, _: bool) -> StorageResult<()> {
+        Ok(())
+    }
+
+    /// Does nothing. A mapped file can be replaced.
+    pub(super) fn unmap_for_replace(_: &MmapDriver, _: &mut MmapState) -> StorageResult<()> {
+        Ok(())
+    }
+
+    /// Replaces the canonical path. No mapping holds the path, so the driver
+    /// collects retired mappings and runs the replace.
+    pub(super) fn replace_file(
+        driver: &MmapDriver,
+        replace: impl FnOnce() -> StorageResult<()>,
+    ) -> StorageResult<()> {
+        driver.retired.lock().collect();
+        replace()
+    }
+
+    /// Does nothing. The page cache carries the writes of the active view.
+    pub(super) fn schedule_release_flush(_: &MmapState, _: Option<u64>) -> StorageResult<()> {
+        Ok(())
+    }
+}
+
+/// Windows keeps a file open while a mapping holds it, and it writes a dirty
+/// view back only on request. The driver flushes a mapping before a replace
+/// of its file and releases it, so the replace can go through. The committed
+/// snapshot waits on a private copy during the replace.
+#[cfg(windows)]
+mod platform {
+    use std::io;
+
+    use kithara_platform::sync::Arc;
+    use mmap_io::{MemoryMappedFile, MmapMode::ReadOnly};
+
+    use super::{MmapDriver, MmapState, StorageResult};
+
+    /// Writes the dirty pages of a re-download to its file before the driver
+    /// drops the map and renames the file onto the canonical path.
+    pub(super) fn flush_rewrite(state: &MmapState, rewriting: bool) -> StorageResult<()> {
+        if rewriting && let Some(map) = state.as_readable() {
+            map.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Releases the active mapping before an empty file moves onto the
+    /// canonical path. Windows refuses the replace while the file is mapped.
+    pub(super) fn unmap_for_replace(
+        driver: &MmapDriver,
+        state: &mut MmapState,
+    ) -> StorageResult<()> {
+        driver.prepare(state, Some(0))
+    }
+
+    /// Replaces the canonical path. Windows refuses the replace while the
+    /// committed mapping holds the path, so the snapshot waits on a private
+    /// copy and returns if the replace fails.
+    pub(super) fn replace_file(
+        driver: &MmapDriver,
+        replace: impl FnOnce() -> StorageResult<()>,
+    ) -> StorageResult<()> {
+        let previous = if let Some(old) = &*driver.committed.load() {
+            let mut copy = tempfile::tempfile()?;
+            io::copy(&mut old.reader(), &mut copy)?;
+            let map = MemoryMappedFile::from_file(copy, ReadOnly, "<snapshot>").map(Arc::new)?;
+            if let Some(old) = driver.committed.swap(None) {
+                driver.retired.lock().retire(old);
+            }
+            Some(map)
+        } else {
+            None
+        };
+        driver.retired.lock().collect();
+        let result = replace();
+        if result.is_err() {
+            driver.committed.store(previous);
+        }
+        result
+    }
+
+    /// Writes the dirty pages of the active view back before the driver drops
+    /// it. A final length shorter than the view limits the write to that
+    /// range.
+    pub(super) fn schedule_release_flush(
+        state: &MmapState,
+        final_len: Option<u64>,
+    ) -> StorageResult<()> {
+        if let MmapState::Active(map, _) = state {
+            match final_len.filter(|len| *len < map.len()) {
+                Some(len) => map.schedule_flush_range(0, len)?,
+                None => map.schedule_flush()?,
+            }
+        }
+        Ok(())
     }
 }
