@@ -6,7 +6,7 @@ use kithara_encode::EncodeConfig;
 use kithara_platform::time::Duration;
 use kithara_worker::{Priority, Worker};
 
-use crate::{PartSinkFactory, consts};
+use crate::{PartSinkFactory, consts, live::PartCommittedCallback};
 
 /// Configuration for one independently playable recording part.
 #[derive(Clone, Debug, Config)]
@@ -91,4 +91,7 @@ where
     /// Encoding and container profile for every independently playable part.
     #[config(nested, builder(default = RecordingConfig::builder().build()))]
     pub(crate) recording: RecordingConfig,
+    /// Optional callback invoked on the worker thread after each part commits.
+    #[config(skip = "callback invoked on the recorder worker when a part commits")]
+    pub(crate) on_part_committed: Option<PartCommittedCallback>,
 }

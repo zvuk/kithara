@@ -15,9 +15,10 @@ use num_traits::cast::AsPrimitive;
 
 use crate::{
     analysis::{TrackArtifacts, TrackFacts},
-    broadcast::Broadcaster,
+    broadcast::{BroadcastBindMode, Broadcaster, qr},
     deck::{EqMode, TempoPercent},
     mix::{MixState, MixStrip},
+    recording::RecordingPhase,
     state::{AbrVariant, UiState},
 };
 
@@ -31,6 +32,7 @@ pub struct OfflinePinView {
 #[derive(Clone)]
 pub struct EngineSnapshot {
     pub(crate) broadcast: BroadcastPhase,
+    pub(crate) recording: RecordingPhase,
     pub(crate) output_device: OutputDeviceSnapshot,
     pub(crate) output_devices: Vec<kithara::host::OutputDeviceInfo>,
     pub(crate) eq_mode: EqMode,
@@ -55,6 +57,7 @@ impl EngineSnapshot {
     pub(crate) fn unpublished() -> Self {
         Self {
             broadcast: BroadcastPhase::default(),
+            recording: RecordingPhase::default(),
             output_device: OutputDeviceSnapshot::default(),
             output_devices: Vec::new(),
             eq_mode: EqMode::default(),
@@ -68,17 +71,40 @@ impl EngineSnapshot {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct BroadcastPhase {
-    pub(crate) url: String,
-    pub(crate) is_on_air: bool,
+/// Published live-broadcast phase, bind mode, telemetry, and join QR.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct BroadcastPhase {
+    pub url: String,
+    pub is_on_air: bool,
+    pub bind_mode: BroadcastBindMode,
+    pub segments: u64,
+    pub dropped_samples: u64,
+    pub active_listeners: u32,
+    pub served_requests: u64,
+    pub last_error: Option<String>,
+    pub qr_ascii: String,
 }
 
 impl BroadcastPhase {
-    pub(crate) fn new(broadcaster: &Broadcaster) -> Self {
+    pub(crate) fn new(broadcast: &Broadcaster) -> Self {
+        let url = broadcast.url().unwrap_or_default().to_owned();
+        let is_on_air = broadcast.is_on_air();
+        let telemetry = broadcast.telemetry();
+        let qr_ascii = if is_on_air && !url.is_empty() {
+            qr::encode(&url).to_string()
+        } else {
+            String::new()
+        };
         Self {
-            url: broadcaster.url().unwrap_or_default().to_owned(),
-            is_on_air: broadcaster.is_on_air(),
+            url,
+            is_on_air,
+            bind_mode: broadcast.bind_mode(),
+            segments: telemetry.segments,
+            dropped_samples: telemetry.dropped_samples,
+            active_listeners: telemetry.active_listeners,
+            served_requests: telemetry.served_requests,
+            last_error: telemetry.last_error,
+            qr_ascii,
         }
     }
 }

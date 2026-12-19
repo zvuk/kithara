@@ -1,11 +1,19 @@
 use kithara::{
     broadcast::{Broadcast, BroadcastHandle},
-    host::Tap,
-    output::OutputGroup,
+    output::LiveOutput,
 };
+#[cfg(test)]
+use kithara::{host::Tap, output::OutputGroup};
 
-use super::state::{BroadcastResult, Packager};
-use crate::{config::AppBroadcastConfig, pools::AppHost};
+use super::{
+    BroadcastBindMode,
+    state::{BroadcastResult, BroadcastTelemetry, Packager},
+};
+use crate::{
+    config::AppBroadcastConfig,
+    master_outputs::{MasterOutputsHandle, MasterSlot},
+    pools::AppHost,
+};
 
 pub(crate) struct Backend;
 
@@ -14,12 +22,14 @@ pub(crate) struct Stream {
     handle: BroadcastHandle,
 }
 
+#[cfg(test)]
 trait BroadcastHost {
     fn disable_outputs(&self) -> BroadcastResult<()>;
     fn enable_outputs(&self, outputs: OutputGroup) -> BroadcastResult<()>;
     fn measured_sample_rate(&self) -> BroadcastResult<Option<u32>>;
 }
 
+#[cfg(test)]
 impl BroadcastHost for AppHost {
     fn disable_outputs(&self) -> BroadcastResult<()> {
         AppHost::detach_outputs(self, Tap::Master)?;
@@ -46,19 +56,41 @@ impl Packager for Backend {
         live.handle.status().is_live
     }
 
-    fn release(host: &AppHost) -> BroadcastResult<()> {
-        release(host)
+    fn release(master: &mut MasterOutputsHandle) -> BroadcastResult<()> {
+        master.clear_slot(MasterSlot::Broadcast);
+        Ok(())
     }
 
-    fn start(host: &AppHost, config: &AppBroadcastConfig) -> BroadcastResult<Option<Stream>> {
-        let Some(config) = measured_config(host, config)? else {
+    fn start(
+        host: &AppHost,
+        master: &mut MasterOutputsHandle,
+        config: &AppBroadcastConfig,
+        bind_mode: BroadcastBindMode,
+    ) -> BroadcastResult<Option<Stream>> {
+        let Some(sample_rate) = host.output_sample_rate().measured else {
             return Ok(None);
         };
-        start(host, config).map(Some)
+        let mut config = config.with_sample_rate(sample_rate);
+        config.bind = bind_mode.into();
+        let (output, handle) = Broadcast::start(config)?;
+        let output: Box<dyn LiveOutput> = Box::new(output);
+        master.set_slot(host, MasterSlot::Broadcast, Some(output))?;
+        Ok(Some(Stream { handle }))
     }
 
     fn stop(live: Stream) {
         live.handle.stop();
+    }
+
+    fn telemetry(live: &Stream) -> BroadcastTelemetry {
+        let status = live.handle.status();
+        BroadcastTelemetry {
+            segments: status.segments,
+            dropped_samples: status.dropped_samples,
+            active_listeners: status.active_listeners,
+            served_requests: status.served_requests,
+            last_error: status.last_error.map(|error| error.to_string()),
+        }
     }
 
     fn url(live: &Stream) -> &str {
@@ -66,6 +98,7 @@ impl Packager for Backend {
     }
 }
 
+#[cfg(test)]
 fn start<H: BroadcastHost>(host: &H, config: AppBroadcastConfig) -> BroadcastResult<Stream> {
     let (output, handle) = Broadcast::start(config)?;
     let mut outputs = OutputGroup::new();
@@ -74,10 +107,12 @@ fn start<H: BroadcastHost>(host: &H, config: AppBroadcastConfig) -> BroadcastRes
     Ok(Stream { handle })
 }
 
+#[cfg(test)]
 fn release<H: BroadcastHost>(host: &H) -> BroadcastResult<()> {
     host.disable_outputs()
 }
 
+#[cfg(test)]
 fn measured_config<H: BroadcastHost>(
     host: &H,
     config: &AppBroadcastConfig,

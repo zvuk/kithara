@@ -1,4 +1,9 @@
-use kithara::ui::{error::UiDocError, module::IconName, render::TableRow, text::TextDoc};
+use kithara::ui::{
+    error::UiDocError,
+    module::IconName,
+    render::{TableRow, WriteValue},
+    text::TextDoc,
+};
 use kithara_app_library::{
     BranchNode, LibrarySource, PageStatus, Registration, SourceCapabilities, worded,
 };
@@ -15,7 +20,7 @@ pub(in crate::gui) struct StartupSource {
 
 impl StartupSource {
     const COLLECTION: &str = "collection";
-    const ID: &'static str = "startup";
+    pub(in crate::gui) const ID: &'static str = "startup";
 
     pub(in crate::gui) fn new(urls: Vec<String>, text: &TextDoc) -> Result<Self, UiDocError> {
         let mut tracks: Vec<Track> = Vec::with_capacity(urls.len());
@@ -40,6 +45,17 @@ impl StartupSource {
 
     pub(in crate::gui) fn registered(urls: Vec<String>) -> Registration {
         super::listed(Self::ID, move |text| Ok(Box::new(Self::new(urls, text)?)))
+    }
+
+    pub(in crate::gui) fn add_track(&mut self, url: String) -> bool {
+        if self.tracks.iter().any(|track| track.url() == url) {
+            return false;
+        }
+        self.tracks.push(Track::new(display_name(&url), url));
+        if let Some(startup) = self.branch.children.first_mut() {
+            startup.count = u32::try_from(self.tracks.len()).ok();
+        }
+        true
     }
 }
 
@@ -98,4 +114,12 @@ impl LibrarySource for StartupSource {
     }
 
     fn tick(&mut self) {}
+
+    fn write(&mut self, endpoint: &str, value: &WriteValue) {
+        if endpoint == "add"
+            && let WriteValue::Text(url) = value
+        {
+            self.add_track(url.clone());
+        }
+    }
 }

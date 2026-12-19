@@ -4,6 +4,7 @@ mod clock;
 mod deck;
 mod library;
 mod mix;
+mod recording;
 mod root;
 mod stage;
 mod ui;

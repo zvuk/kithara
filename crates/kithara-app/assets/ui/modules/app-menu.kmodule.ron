@@ -254,6 +254,37 @@
                         ),
                     ),
                 ),
+                Column(
+                    id: "record-block",
+                    size: (w: Fill, h: Shrink),
+                    gap: 0.0,
+                    children: [
+                        Row(id: "record-label", size: (w: Fill, h: Fixed(22.0)), pad_x: 10.0, gap: 0.0, background: BgFooter, frame: (top: true, right: false, bottom: true, left: false), frame_color: LineInner, children: [Text(id: "record-label-text", size: (w: Fill, h: Fill), style: MicroLabel, label: "@menu.section.recording")]),
+                        Pressable(id: "record", press: Command(id: "recording.toggle"), child: Row(size: (w: Fill, h: Fixed(26.0)), pad_x: 10.0, gap: 8.0, children: [
+                            Glyph(id: "record-icon", icon: Circle, style: Menu, color: Line, active_color: Accent, active: Telemetry(id: "recording.active")),
+                            Text(id: "record-caption", size: (w: Fill, h: Fill), style: Mono, label: "@menu.record"),
+                            Text(id: "record-elapsed", style: MicroLabel, read: Telemetry(id: "recording.elapsed")),
+                        ])),
+                        Pressable(id: "record-cut", press: Command(id: "recording.cut"), child: Row(size: (w: Fill, h: Fixed(26.0)), pad_x: 10.0, gap: 8.0, children: [
+                            Glyph(id: "record-cut-icon", icon: SkipForward, style: Menu, color: Muted),
+                            Text(id: "record-cut-label", size: (w: Fill, h: Fill), style: Mono, label: "@menu.record_cut"),
+                        ])),
+                        Pressable(id: "record-clip", press: Command(id: "recording.clear_clip"), child: Row(size: (w: Fill, h: Fixed(26.0)), pad_x: 10.0, gap: 8.0, children: [
+                            Glyph(id: "record-clip-icon", icon: Activity, style: Menu, color: Line, active_color: Accent, active: Telemetry(id: "recording.clipped")),
+                            Text(id: "record-clip-label", size: (w: Fill, h: Fill), style: Mono, label: "@menu.record_clip"),
+                            Text(id: "record-bytes", style: MicroLabel, read: Telemetry(id: "recording.bytes")),
+                        ])),
+                        Row(id: "record-gain", size: (w: Fill, h: Fixed(26.0)), pad_x: 10.0, gap: 8.0, children: [
+                            Text(id: "record-gain-label", size: (w: Fill, h: Fill), style: Mono, label: "@menu.record_gain"),
+                            Column(id: "record-gain-ctrl", size: (w: Fixed(56.0), h: Fill), write: Command(id: "recording.gain.set"), children: [
+                                Scalar(id: "record-gain-value", size: (w: Fill, h: Fill), framed: false, read: Telemetry(id: "recording.gain")),
+                            ]),
+                        ]),
+                        Row(id: "record-error-row", size: (w: Fill, h: Shrink), pad_x: 10.0, gap: 0.0, children: [
+                            Text(id: "record-error", size: (w: Fill, h: Shrink), style: MicroLabel, read: Telemetry(id: "recording.last_error")),
+                        ]),
+                    ],
+                ),
                 Optional(
                     id: "set-block",
                     hidden: Telemetry(id: "broadcast.hidden"),
@@ -309,6 +340,26 @@
                                     ],
                                 ),
                             ),
+                            Pressable(id: "cast-lan", press: Command(id: "broadcast.toggle_lan"), child: Row(size: (w: Fill, h: Fixed(26.0)), pad_x: 10.0, gap: 8.0, children: [
+                                Glyph(id: "cast-lan-icon", icon: Monitor, style: Menu, color: Line, active_color: Accent, active: Telemetry(id: "broadcast.lan_enabled")),
+                                Text(id: "cast-lan-label", size: (w: Fill, h: Fill), style: Mono, label: "@menu.broadcast_lan"),
+                            ])),
+                            Pressable(id: "cast-copy", press: Command(id: "broadcast.copy_url"), child: Row(size: (w: Fill, h: Fixed(26.0)), pad_x: 10.0, gap: 8.0, children: [
+                                Glyph(id: "cast-copy-icon", icon: Save, style: Menu, color: Muted),
+                                Text(id: "cast-copy-label", size: (w: Fill, h: Fill), style: Mono, label: "@menu.broadcast_copy"),
+                                Text(id: "cast-copy-url", style: MicroLabel, read: Telemetry(id: "broadcast.url")),
+                            ])),
+                            Row(id: "cast-stats", size: (w: Fill, h: Fixed(22.0)), pad_x: 10.0, gap: 8.0, children: [
+                                Text(id: "cast-listeners", style: MicroLabel, read: Telemetry(id: "broadcast.active_listeners")),
+                                Text(id: "cast-segments", style: MicroLabel, read: Telemetry(id: "broadcast.segments")),
+                                Text(id: "cast-drops", style: MicroLabel, read: Telemetry(id: "broadcast.dropped_samples")),
+                            ]),
+                            Row(id: "cast-error-row", size: (w: Fill, h: Shrink), pad_x: 10.0, gap: 0.0, children: [
+                                Text(id: "cast-error", size: (w: Fill, h: Shrink), style: MicroLabel, read: Telemetry(id: "broadcast.last_error")),
+                            ]),
+                            Row(id: "cast-qr-row", size: (w: Fill, h: Shrink), pad_x: 10.0, gap: 0.0, children: [
+                                Text(id: "cast-qr", size: (w: Fill, h: Shrink), style: Mono, read: Telemetry(id: "broadcast.qr")),
+                            ]),
                         ],
                     ),
                 ),

@@ -27,6 +27,12 @@ pub(crate) enum Message {
     #[cfg(not(target_arch = "wasm32"))]
     AddMusicFolder,
     BroadcastToggle,
+    BroadcastToggleLan,
+    BroadcastCopyUrl,
+    RecordingToggle,
+    RecordingCut,
+    RecordingClearClip,
+    RecordingSetGain(f32),
     AudioOutput(crate::engine::AppCmd),
     /// Move the host tempo.
     SetTempo(Tempo),

@@ -5,12 +5,17 @@ use kithara::platform::{
     tokio::task,
 };
 
-use super::Packager;
-use crate::pools::AppHost;
+use super::{BroadcastTelemetry, Packager};
+use crate::{broadcast::BroadcastBindMode, master_outputs::MasterOutputsHandle, pools::AppHost};
 
+#[derive(fieldwork::Fieldwork)]
 pub(crate) struct Broadcaster<P: Packager> {
     pub(super) phase: Phase<P>,
+    #[fieldwork(get(vis = "pub(crate)", copy))]
+    bind_mode: BroadcastBindMode,
     config: P::Config,
+    last_error: Option<String>,
+    restart_after_stop: bool,
 }
 
 pub(super) enum Phase<P: Packager> {
@@ -26,14 +31,21 @@ pub(crate) struct BroadcastStop<P: Packager>(pub(super) P::Live);
 impl<P: Packager> Broadcaster<P> {
     pub(crate) const fn new(config: P::Config) -> Self {
         Self {
+            bind_mode: BroadcastBindMode::Loopback,
             config,
+            last_error: None,
             phase: Phase::Off,
+            restart_after_stop: false,
         }
     }
 
     pub(crate) fn complete_stop(&mut self) {
         if matches!(self.phase, Phase::Stopping) {
-            self.phase = Phase::Off;
+            self.phase = if mem::take(&mut self.restart_after_stop) {
+                Phase::Requested
+            } else {
+                Phase::Off
+            };
         }
     }
 
@@ -50,42 +62,73 @@ impl<P: Packager> Broadcaster<P> {
         matches!(self.phase, Phase::Requested | Phase::Stopping)
     }
 
-    pub(crate) fn poll(&mut self, host: &AppHost) {
-        if matches!(&self.phase, Phase::Running { live } if !P::is_live(live)) {
-            if let Err(error) = P::release(host) {
-                tracing::error!(%error, "failed to release stopped broadcast output group");
+    pub(crate) fn poll(&mut self, host: &AppHost, master: &mut MasterOutputsHandle) {
+        if let Phase::Running { live } = &self.phase {
+            let is_live = P::is_live(live);
+            self.last_error = P::telemetry(live).last_error;
+            if !is_live {
+                if let Err(error) = P::release(master) {
+                    tracing::error!(%error, "failed to release stopped broadcast output group");
+                }
+                self.phase = Phase::Off;
             }
-            self.phase = Phase::Off;
             return;
         }
         if !matches!(self.phase, Phase::Requested) {
             return;
         }
-        match P::start(host, &self.config) {
+        match P::start(host, master, &self.config, self.bind_mode) {
             Ok(Some(live)) => {
                 tracing::info!(url = P::url(&live), "broadcast is live");
+                self.last_error = None;
                 self.phase = Phase::Running { live };
             }
             Ok(None) => {}
             Err(error) => {
                 tracing::error!(%error, "broadcast did not start");
+                self.last_error = Some(error.to_string());
                 self.phase = Phase::Off;
             }
         }
     }
 
-    pub(crate) fn release(&mut self, host: &AppHost) {
+    pub(crate) fn release(&mut self, master: &mut MasterOutputsHandle) {
         if matches!(self.phase, Phase::Running { .. })
-            && let Err(error) = P::release(host)
+            && let Err(error) = P::release(master)
         {
             tracing::error!(%error, "failed to release broadcast output group during shutdown");
         }
     }
 
-    pub(crate) fn shut_down(&mut self, host: &AppHost) -> Option<BroadcastStop<P>> {
+    pub(crate) fn set_bind_mode(
+        &mut self,
+        master: &mut MasterOutputsHandle,
+        mode: BroadcastBindMode,
+    ) -> Option<BroadcastStop<P>> {
+        if self.bind_mode == mode {
+            return None;
+        }
+        self.bind_mode = mode;
+        match mem::replace(&mut self.phase, Phase::Off) {
+            Phase::Running { live } => {
+                self.restart_after_stop = true;
+                Some(self.stop(master, live))
+            }
+            other => {
+                self.phase = other;
+                None
+            }
+        }
+    }
+
+    pub(crate) fn shut_down(
+        &mut self,
+        master: &mut MasterOutputsHandle,
+    ) -> Option<BroadcastStop<P>> {
+        self.restart_after_stop = false;
         match mem::replace(&mut self.phase, Phase::Off) {
             Phase::Off | Phase::Requested => None,
-            Phase::Running { live } => Some(self.stop(host, live)),
+            Phase::Running { live } => Some(self.stop(master, live)),
             Phase::Stopping => {
                 self.phase = Phase::Stopping;
                 None
@@ -93,19 +136,33 @@ impl<P: Packager> Broadcaster<P> {
         }
     }
 
-    fn stop(&mut self, host: &AppHost, live: P::Live) -> BroadcastStop<P> {
-        if let Err(error) = P::release(host) {
+    fn stop(&mut self, master: &mut MasterOutputsHandle, live: P::Live) -> BroadcastStop<P> {
+        if let Err(error) = P::release(master) {
             tracing::error!(%error, "failed to release broadcast output group");
         }
         self.phase = Phase::Stopping;
         BroadcastStop(live)
     }
 
-    pub(crate) fn toggle(&mut self, host: &AppHost) -> Option<BroadcastStop<P>> {
+    pub(crate) fn telemetry(&self) -> BroadcastTelemetry {
+        match &self.phase {
+            Phase::Running { live } => P::telemetry(live),
+            Phase::Off | Phase::Requested | Phase::Stopping => BroadcastTelemetry {
+                last_error: self.last_error.clone(),
+                ..BroadcastTelemetry::default()
+            },
+        }
+    }
+
+    pub(crate) fn toggle(&mut self, master: &mut MasterOutputsHandle) -> Option<BroadcastStop<P>> {
+        self.restart_after_stop = false;
         match mem::replace(&mut self.phase, Phase::Off) {
-            Phase::Off => self.phase = Phase::Requested,
+            Phase::Off => {
+                self.last_error = None;
+                self.phase = Phase::Requested;
+            }
             Phase::Requested => {}
-            Phase::Running { live } => return Some(self.stop(host, live)),
+            Phase::Running { live } => return Some(self.stop(master, live)),
             Phase::Stopping => self.phase = Phase::Stopping,
         }
         None

@@ -1,4 +1,7 @@
 mod recorder;
 mod task;
 
-pub use recorder::{LiveRecorder, LiveRecordingHandle, LiveRecordingReport, RecordingOutput};
+pub use recorder::{
+    LiveRecorder, LiveRecordingHandle, LiveRecordingReport, LiveRecordingStatus, PartCommitted,
+    PartCommittedCallback, RecordingOutput,
+};

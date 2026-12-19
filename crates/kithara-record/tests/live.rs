@@ -13,7 +13,8 @@ use kithara_platform::{
 };
 use kithara_record::{
     LiveRecorder, LiveRecordingConfig, LiveRecordingError, LiveRecordingHandle,
-    LiveRecordingReport, PartSinkFactory, RecordingConfig, RecordingSink,
+    LiveRecordingReport, PartCommitted, PartCommittedCallback, PartSinkFactory, RecordingConfig,
+    RecordingSink,
 };
 use kithara_signal::AudioSpec;
 use kithara_test_fixtures::unit_fixtures::{record_labels, record_signed};
@@ -88,6 +89,17 @@ fn wav_samples(bytes: &[u8]) -> Vec<f32> {
         .iter()
         .map(|sample| f32::from_le_bytes(*sample))
         .collect()
+}
+
+fn wait_parts(handle: &LiveRecordingHandle, parts: u64) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while handle.status().parts < parts {
+        assert!(
+            Instant::now() < deadline,
+            "live recorder did not commit {parts} parts"
+        );
+        thread::yield_now();
+    }
 }
 
 fn wait_result(handle: &LiveRecordingHandle) -> Result<LiveRecordingReport, LiveRecordingError> {
@@ -313,4 +325,76 @@ fn sink_failure_does_not_stop_a_sibling_output(record_signed: Vec<f32>) {
 
     assert_eq!(sibling_frames.load(Ordering::Relaxed), 2);
     assert!(lifecycle.aborted.load(Ordering::Acquire));
+}
+
+fn live_config(
+    parts: &Parts,
+    on_commit: Option<PartCommittedCallback>,
+) -> LiveRecordingConfig<TestFactory, kithara_test_utils::bufpool::TestPools> {
+    LiveRecordingConfig::builder(
+        Worker::new(WorkerConfig::new()),
+        pools(),
+        TestFactory {
+            parts: parts.clone(),
+        },
+    )
+    .recording(RecordingConfig::builder().build())
+    .buffer_frames(NonZeroUsize::new(32).expect("buffer"))
+    .tick_frames(NonZeroUsize::new(8).expect("tick"))
+    .maybe_on_part_committed(on_commit)
+    .build()
+}
+
+#[kithara::test(native)]
+fn pre_gain_overload_latches_clip_until_cleared() {
+    let parts = Parts::default();
+    let (mut output, handle) = LiveRecorder::start(live_config(&parts, None)).expect("start");
+    handle.set_pre_gain(2.0);
+    assert_eq!(handle.pre_gain(), 2.0);
+    write(&mut output, &[0.6, 0.6, 0.6, 0.6]);
+    assert!(handle.status().clipped);
+    handle.clear_clip();
+    assert!(!handle.status().clipped);
+    write(&mut output, &[0.2, 0.2, 0.2, 0.2]);
+    assert!(!handle.status().clipped);
+    assert_eq!(wait_result(&handle).expect("finish").parts, 1);
+    let recorded = parts.0.lock().clone();
+    assert_eq!(
+        wav_samples(&recorded[0]),
+        [1.2, 1.2, 1.2, 1.2, 0.4, 0.4, 0.4, 0.4]
+    );
+}
+
+#[kithara::test(native)]
+fn double_cut_during_continuous_tone_produces_seamless_parts_and_telemetry() {
+    let input: Vec<f32> = (0_u8..24).map(f32::from).collect();
+    let parts = Parts::default();
+    let commits = Arc::new(Mutex::new(Vec::<PartCommitted>::new()));
+    let observed = Arc::clone(&commits);
+    let cb: PartCommittedCallback = Arc::new(move |c| observed.lock().push(c));
+    let (mut output, handle) = LiveRecorder::start(live_config(&parts, Some(cb))).expect("start");
+
+    write(&mut output, &input[..8]);
+    handle.cut();
+    handle.cut();
+    write(&mut output, &input[8..16]);
+    wait_parts(&handle, 1);
+    write(&mut output, &input[16..24]);
+    wait_parts(&handle, 2);
+
+    let report = wait_result(&handle).expect("finish");
+    let status = handle.status();
+    assert_eq!((report.frames, report.parts, status.parts), (12, 3, 3));
+    let recorded = parts.0.lock().clone();
+    let decoded: Vec<f32> = recorded.iter().flat_map(|p| wav_samples(p)).collect();
+    assert_eq!((recorded.len(), decoded), (3, input));
+    let commits = commits.lock().clone();
+    assert_eq!(commits.len(), 3);
+    assert_eq!(
+        status.bytes_written,
+        commits.iter().map(|c| c.bytes).sum::<u64>()
+    );
+    for (commit, part) in commits.iter().zip(&recorded) {
+        assert_eq!(commit.bytes, u64::try_from(part.len()).expect("len"));
+    }
 }

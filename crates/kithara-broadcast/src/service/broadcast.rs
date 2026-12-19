@@ -1,4 +1,4 @@
-use std::num::NonZeroU32;
+use std::{net::SocketAddr, num::NonZeroU32};
 
 use kithara_bufpool::{HasPool, RingProd, SampleBuffer};
 use kithara_output::LiveOutput;
@@ -24,6 +24,7 @@ use crate::{
     BroadcastError, BroadcastResult,
     config::BroadcastConfig,
     server::{self, Origin},
+    window::PlaylistSnapshot,
 };
 
 mod consts {
@@ -48,6 +49,14 @@ pub struct BroadcastStatus {
     /// Leading decoded PCM frames before this encoder's first input frame.
     /// The value comes from the native encoder and is refreshed on reconfigure.
     pub encoder_delay_frames: Option<u32>,
+    /// Address the origin socket was bound to.
+    pub bind_addr: SocketAddr,
+    /// Distinct peers that fetched the origin inside the listener window.
+    pub active_listeners: u32,
+    /// Playlist and segment responses served since start.
+    pub served_requests: u64,
+    /// Latest origin or packager fault, when one has been recorded.
+    pub last_error: Option<Arc<str>>,
 }
 
 #[derive(Default)]
@@ -172,6 +181,10 @@ impl Broadcast {
         let (completed_tx, completed_rx) = mpsc::channel();
         let scope = CancelScope::new(config.cancel.clone());
         let bind = config.bind;
+        let origin = Arc::new(Origin::new(
+            Arc::from(server::master_playlist(config.bit_rate)),
+            PlaylistSnapshot::empty(),
+        ));
         let channels = config.channels;
         let sample_rate = config.sample_rate;
         let stop_timeout = config.stop_timeout;
@@ -198,20 +211,34 @@ impl Broadcast {
             Arc::clone(&control),
             scratch,
             completed_tx,
+            Arc::clone(&origin),
         )?;
-        let origin = task.origin();
         let counters = task.counters();
-        let addr = match server::start(bind, Arc::clone(&origin), scope.token()) {
-            Ok(addr) => addr,
-            Err(error) => {
-                scope.cancel();
-                return Err(error);
-            }
+        let (bind_addr, server_thread) =
+            match server::start(bind, Arc::clone(&origin), scope.token()) {
+                Ok(started) => started,
+                Err(error) => {
+                    scope.cancel();
+                    return Err(error);
+                }
+            };
+        let Some(url_addr) = server::reachable_url_addr(bind_addr, server::resolve_lan_ip()) else {
+            scope.cancel();
+            let _ = server_thread.join();
+            return Err(BroadcastError::Bind {
+                addr: bind_addr,
+                source: std::io::Error::new(
+                    std::io::ErrorKind::AddrNotAvailable,
+                    "no reachable LAN interface found",
+                ),
+            });
         };
+        let url: Arc<str> = Arc::from(format!("http://{url_addr}/master.m3u8"));
         let task = match dispatcher.register(task_config, move |_| task) {
             Ok(task) => task,
             Err(error) => {
                 scope.cancel();
+                let _ = server_thread.join();
                 return Err(error.into());
             }
         };
@@ -238,7 +265,9 @@ impl Broadcast {
             task,
             wake,
             completed: Mutex::new(Some(completed_rx)),
-            url: Arc::from(format!("http://{addr}/master.m3u8")),
+            server_thread: Mutex::new(Some(server_thread)),
+            url,
+            bind_addr,
         };
         Ok((output, handle))
     }
@@ -250,10 +279,12 @@ pub struct BroadcastHandle {
     counters: Arc<Counters>,
     origin: Arc<Origin>,
     url: Arc<str>,
+    bind_addr: SocketAddr,
     scope: CancelScope,
     dispatcher: Dispatcher,
     stop_timeout: Duration,
     completed: Mutex<Option<mpsc::Receiver<()>>>,
+    server_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     task: TaskHandle,
     wake: Wake,
 }
@@ -266,9 +297,13 @@ impl BroadcastHandle {
         BroadcastStatus {
             url: Arc::clone(&self.url),
             is_live: !snapshot.is_finished,
-            segments: self.counters.segments.load(Ordering::Relaxed),
             dropped_samples: self.counters.dropped.load(Ordering::Relaxed),
+            segments: self.counters.segments.load(Ordering::Relaxed),
             encoder_delay_frames: snapshot.encoder_delay_frames,
+            bind_addr: self.bind_addr,
+            active_listeners: self.origin.active_listeners(),
+            served_requests: self.origin.served_requests(),
+            last_error: self.origin.last_error(),
         }
     }
 
@@ -290,10 +325,12 @@ impl BroadcastHandle {
                 tracing::error!(timeout = ?self.stop_timeout, "the broadcast tail did not drain");
                 self.task.cancel();
                 self.scope.cancel();
+                self.join_server();
             }
             Err(RecvTimeoutError::Disconnected) => {
                 tracing::error!("the broadcast worker stopped without a completion report");
                 self.scope.cancel();
+                self.join_server();
             }
         }
     }
@@ -309,6 +346,18 @@ impl BroadcastHandle {
     pub fn url(&self) -> &str {
         &self.url
     }
+
+    /// Address the origin socket was bound to.
+    #[must_use]
+    pub fn bind_addr(&self) -> SocketAddr {
+        self.bind_addr
+    }
+
+    fn join_server(&self) {
+        if let Some(thread) = self.server_thread.lock().take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl Drop for BroadcastHandle {
@@ -317,14 +366,21 @@ impl Drop for BroadcastHandle {
         self.scope.cancel();
         self.task.cancel();
         self.dispatcher.shutdown();
+        self.join_server();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        io::{Read, Write},
+        net::{Ipv4Addr, SocketAddr, TcpStream},
+    };
+
     use kithara_output::LiveOutput;
     use kithara_stream::{AudioCodec, ContainerFormat};
     use kithara_test_utils::{
+        TestBudget,
         bufpool::{TestPools, pools},
         kithara,
     };
@@ -439,5 +495,32 @@ mod tests {
 
         assert!(!after_first.is_live);
         assert_eq!(handle.status().segments, after_first.segments);
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn origin_defaults_to_loopback_and_lan_bind_counts_requests() {
+        let (_out, lb) = start();
+        let lb_s = lb.status();
+        assert!(lb_s.bind_addr.ip().is_loopback() && lb_s.url.starts_with("http://127.0.0.1:"));
+        assert_eq!(lb.bind_addr(), lb_s.bind_addr);
+
+        let cfg = BroadcastConfig::builder(Worker::new(WorkerConfig::new()), pools())
+            .bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
+            .build();
+        let (_lan_out, h) = Broadcast::start(cfg).expect("on air");
+        let bound = h.bind_addr();
+        assert!(bound.ip().is_unspecified() && h.status().served_requests == 0);
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, bound.port())).expect("connect");
+        stream
+            .set_read_timeout(Some(TestBudget::Long.timeout(false)))
+            .expect("timeout");
+        stream
+            .write_all(b"GET /master.m3u8 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .expect("write");
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).expect("read");
+        assert!(resp.starts_with(b"HTTP/1.1 200") && resp.windows(7).any(|w| w == b"#EXTM3U"));
+        let s = h.status();
+        assert!(s.served_requests >= 1 && s.active_listeners >= 1);
     }
 }

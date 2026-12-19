@@ -11,6 +11,7 @@ use kithara::{
         },
     },
     play::{OfflineDownloadManager, OfflinePinRequest},
+    worker::{Worker, WorkerConfig},
 };
 use kithara_app_library::{Playable, ResolvedStream};
 use kithara_config::ConfigOwner;
@@ -26,7 +27,9 @@ use crate::{
     broadcast::Broadcaster,
     config::AppConfig,
     deck::{DeckRecord, DeckSet, EqMode},
+    master_outputs::MasterOutputsHandle,
     pools::AppPools,
+    recording::{RecordingController, RecordingStopOutcome},
 };
 
 #[derive(fieldwork::Fieldwork)]
@@ -39,11 +42,14 @@ pub(crate) struct Engine {
     analysis: AnalysisHandle,
     snapshots: Arc<ArcSwap<EngineSnapshot>>,
     broadcast: Broadcaster,
+    master_outputs: MasterOutputsHandle,
+    recording: RecordingController,
     session: DeckSet,
     eq_mode: EqMode,
     #[field(get = is_shut_down, vis = "pub(super)", copy)]
     has_shut_down: bool,
     drain: Option<UnboundedReceiver<Option<Duration>>>,
+    recording_drain: Option<UnboundedReceiver<RecordingStopOutcome>>,
     applied_seq: u64,
     accepted_tempo: Tempo,
 }
@@ -66,11 +72,20 @@ impl Engine {
             &config.shutdown,
         );
         let eq_mode = EqMode::from(config.eq_bands);
+        let recording = RecordingController::new(
+            config.worker.pools().clone(),
+            config
+                .base_worker
+                .clone()
+                .unwrap_or_else(|| Worker::new(WorkerConfig::new())),
+        );
         let engine = Self {
             accepted_tempo,
             output_devices: probe_output_devices(),
             probe_output_devices,
             broadcast,
+            master_outputs: MasterOutputsHandle::default(),
+            recording,
             analysis,
             config,
             offline,
@@ -79,6 +94,7 @@ impl Engine {
             eq_mode,
             has_shut_down: false,
             drain: None,
+            recording_drain: None,
             applied_seq: 0,
         };
 
@@ -112,7 +128,16 @@ impl Engine {
             AppCmd::ResetEqMode(mode) => self.set_eq_mode(mode, false),
             AppCmd::SetTempo(tempo) => self.set_tempo(tempo),
             AppCmd::StepTempo(steps) => self.step_tempo(steps),
-            AppCmd::BroadcastToggle => self.toggle_broadcast(),
+            AppCmd::BroadcastToggle => self.change_broadcast(None),
+            AppCmd::SetBroadcastBindMode(mode) => self.change_broadcast(Some(mode)),
+            AppCmd::StartRecording => {
+                self.recording
+                    .start(self.session.host(), &mut self.master_outputs);
+            }
+            AppCmd::StopRecording => self.stop_recording(),
+            AppCmd::CutRecording => self.recording.cut(),
+            AppCmd::SetRecordingGain(gain) => self.recording.set_pre_gain(gain),
+            AppCmd::ClearRecordingClip => self.recording.clear_clip(),
             AppCmd::PinOffline { source, variant } => self.pin_offline(source, variant),
             AppCmd::UnpinOffline { key } => self.unpin_offline(&key),
             AppCmd::Shutdown => self.shut_down(),
@@ -156,7 +181,7 @@ impl Engine {
         const ACTIVE: Duration = Duration::from_millis(16);
         const IDLE: Duration = Duration::from_millis(500);
         let playing = self.snapshots.load().decks.iter().any(|deck| deck.playing);
-        if playing || self.broadcast.is_pending() {
+        if playing || self.broadcast.is_pending() || self.recording.is_active() {
             ACTIVE
         } else {
             IDLE
@@ -184,6 +209,19 @@ impl Engine {
         };
         self.drain = None;
         self.complete_stop(elapsed);
+    }
+
+    fn finish_recording_drain(&mut self) {
+        if let Some(drain) = self.recording_drain.as_mut() {
+            match drain.try_recv() {
+                Err(TryRecvError::Empty) => {}
+                Ok(outcome) => {
+                    self.recording_drain = None;
+                    self.recording.complete_stop(outcome);
+                }
+                Err(TryRecvError::Disconnected) => self.recording_drain = None,
+            }
+        }
     }
 
     fn load(&mut self, id: DeckId, track: &Playable, resolved: Option<ResolvedStream>) {
@@ -248,10 +286,15 @@ impl Engine {
     }
 
     fn shut_down(&mut self) {
-        if let Some(stop) = self.broadcast.shut_down(self.session.host()) {
+        if let Some(stop) = self.broadcast.shut_down(&mut self.master_outputs) {
             let elapsed = stop.drain();
             self.complete_stop(Some(elapsed));
         }
+        if let Some(stop) = self.recording.stop(&mut self.master_outputs) {
+            self.recording.complete_stop(stop.drain());
+        }
+        self.finish_recording_drain();
+        self.master_outputs.detach(self.session.host());
 
         self.session.close();
         #[cfg(not(target_arch = "wasm32"))]
@@ -273,6 +316,7 @@ impl Engine {
                 .map(DeckRecord::snapshot)
                 .collect(),
             broadcast: BroadcastPhase::new(&self.broadcast),
+            recording: self.recording.snapshot(),
             eq_mode: self.eq_mode,
             mix: *self.session.mix(),
             tempo: self.session.host().tempo(),
@@ -301,30 +345,52 @@ impl Engine {
         }
     }
 
-    pub(crate) fn tick(&mut self) {
-        self.broadcast.poll(self.session.host());
-        self.finish_drain();
-
-        for record in self.session.records() {
-            record.refresh();
-        }
-    }
-
-    fn toggle_broadcast(&mut self) {
-        let Some(stop) = self.broadcast.toggle(self.session.host()) else {
+    fn stop_recording(&mut self) {
+        let Some(stop) = self.recording.stop(&mut self.master_outputs) else {
             return;
         };
         let (done, drain) = mpsc::unbounded_channel();
         task::spawn(async move {
             let _ = done.send(stop.run().await);
         });
-        self.drain = Some(drain);
+        self.recording_drain = Some(drain);
+    }
+
+    pub(crate) fn tick(&mut self) {
+        self.master_outputs.drain_retired();
+        self.broadcast
+            .poll(self.session.host(), &mut self.master_outputs);
+        self.finish_drain();
+        self.recording.poll(&mut self.master_outputs);
+        self.finish_recording_drain();
+
+        for record in self.session.records() {
+            record.refresh();
+        }
+    }
+
+    fn change_broadcast(&mut self, mode: Option<crate::broadcast::BroadcastBindMode>) {
+        let stop = match mode {
+            Some(mode) => self.broadcast.set_bind_mode(&mut self.master_outputs, mode),
+            None => self.broadcast.toggle(&mut self.master_outputs),
+        };
+        if let Some(stop) = stop {
+            let (done, drain) = mpsc::unbounded_channel();
+            task::spawn(async move {
+                let _ = done.send(stop.run().await);
+            });
+            self.drain = Some(drain);
+        }
     }
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.broadcast.release(self.session.host());
+        self.finish_recording_drain();
+        if let Some(stop) = self.recording.stop(&mut self.master_outputs) {
+            self.recording.complete_stop(stop.drain());
+        }
+        self.broadcast.release(&mut self.master_outputs);
     }
 }
 
@@ -373,9 +439,11 @@ mod tests {
 
     use crate::{
         analysis::fixtures::tone_mp3,
-        engine::{AppCmd, Command, DeckCmd, Envelope},
+        broadcast::BroadcastBindMode,
+        engine::{AppCmd, BroadcastPhase, Command, DeckCmd, EngineSnapshot, Envelope},
         gui::rig::Rig,
         pools::AppStore,
+        recording::RecordingPhase,
     };
 
     fn projects_owner(rig: &Rig) -> bool {
@@ -652,5 +720,34 @@ mod tests {
         .await;
 
         rig.close().await;
+    }
+
+    #[kithara::test(native)]
+    fn recording_and_broadcast_commands_project_into_engine_snapshot() {
+        let unpublished = EngineSnapshot::unpublished();
+        assert_eq!(unpublished.recording, RecordingPhase::default());
+        assert_eq!(unpublished.broadcast, BroadcastPhase::default());
+
+        let mut rig = Rig::offline();
+        assert_eq!(
+            rig.snapshots.load().broadcast.bind_mode,
+            BroadcastBindMode::Loopback
+        );
+        for (seq, command) in [
+            (1, AppCmd::SetBroadcastBindMode(BroadcastBindMode::Lan)),
+            (2, AppCmd::SetRecordingGain(0.5)),
+            (3, AppCmd::ClearRecordingClip),
+        ] {
+            rig.engine.apply(Envelope {
+                command: Command::App(command),
+                seq,
+            });
+        }
+        rig.engine.publish();
+        let snapshot = rig.snapshots.load();
+        assert_eq!(snapshot.broadcast.bind_mode, BroadcastBindMode::Lan);
+        assert!(snapshot.broadcast.qr_ascii.is_empty());
+        assert!((snapshot.recording.pre_gain - 0.5).abs() < f32::EPSILON);
+        assert!(!snapshot.recording.clipped && !snapshot.recording.is_recording);
     }
 }

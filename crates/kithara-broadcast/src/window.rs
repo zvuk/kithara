@@ -18,6 +18,17 @@ pub struct PlaylistSnapshot {
 }
 
 impl PlaylistSnapshot {
+    /// No retained segments and no encoder delay.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            playlist: Arc::from(""),
+            segments: Arc::<[Segment]>::from([]),
+            is_finished: false,
+            encoder_delay_frames: None,
+        }
+    }
+
     /// Bytes of the retained segment `seq`.
     #[must_use]
     pub fn segment(&self, seq: u64) -> Option<Bytes> {

@@ -2573,6 +2573,12 @@ mod answered {
                 Some(Message::Window(WindowCommand::ToggleFullScreen))
             ),
             "broadcast.toggle" => matches!(answer, Some(Message::BroadcastToggle)),
+            "broadcast.toggle_lan" => matches!(answer, Some(Message::BroadcastToggleLan)),
+            "broadcast.copy_url" => matches!(answer, Some(Message::BroadcastCopyUrl)),
+            "recording.toggle" => matches!(answer, Some(Message::RecordingToggle)),
+            "recording.cut" => matches!(answer, Some(Message::RecordingCut)),
+            "recording.clear_clip" => matches!(answer, Some(Message::RecordingClearClip)),
+            "recording.gain.set" => matches!(answer, Some(Message::RecordingSetGain(_))),
             "audio.refresh" => matches!(
                 answer,
                 Some(Message::AudioOutput(AppCmd::RefreshOutputDevices))
@@ -4369,4 +4375,55 @@ mod stage_visibility {
         rig.frame();
         assert!((rig.ui.snapshot.mix.group_master - 0.35).abs() < f32::EPSILON);
     }
+
+    #[kithara::test(native)]
+    fn recording_gain_writes_accept_scalar_and_step() {
+        let mut rig = Rig::offline();
+        let key = "recording.gain.set";
+        let scalar = translate(
+            &mut rig.ui,
+            UiEvent::Write {
+                value: WriteValue::Scalar(0.5),
+                key: key.into(),
+            },
+        );
+        let step = translate(
+            &mut rig.ui,
+            UiEvent::Write {
+                value: WriteValue::Step(1.0),
+                key: key.into(),
+            },
+        );
+        assert!(
+            matches!(scalar, Some(Message::RecordingSetGain(g)) if (g - 0.5).abs() < f32::EPSILON)
+        );
+        assert!(matches!(step, Some(Message::RecordingSetGain(g)) if (g - 1.05).abs() < 1e-5));
+    }
+}
+
+#[kithara::test]
+fn app_menu_recording_lan_and_library_registration_work() {
+    for layout in LAYOUTS {
+        let ui = compile_ui(layout).unwrap();
+        let pressed = pressables(&ui);
+        for p in [
+            ("bar/menu/record", "recording.toggle"),
+            ("bar/menu/record-cut", "recording.cut"),
+            ("bar/menu/record-clip", "recording.clear_clip"),
+            ("bar/menu/cast-lan", "broadcast.toggle_lan"),
+            ("bar/menu/cast-copy", "broadcast.copy_url"),
+            ("bar/menu/cast", "broadcast.toggle"),
+        ] {
+            assert!(pressed.contains(&p), "{layout:?}: missing {p:?}");
+        }
+        let guarded = guarded_by(&ui, "broadcast.hidden");
+        assert!(!guarded.contains(&"bar/menu/record"));
+        assert!(guarded.contains(&"bar/menu/cast-lan") && guarded.contains(&"bar/menu/cast-copy"));
+    }
+    let (_, mut lib) =
+        test_fixture::mount(None, vec![StartupSource::registered(Vec::new())]).expect("mount");
+    let path = Path::new("/tmp/kithara-take.wav");
+    assert!(lib.register_recording(path) && !lib.register_recording(path));
+    let at = lib.index_of("startup").expect("startup");
+    assert_eq!(lib.source(at).expect("page").rows(None).len(), 1);
 }

@@ -1,33 +1,130 @@
-use std::net::{SocketAddr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 
 use arc_swap::ArcSwap;
 use axum::{
     Router,
-    extract::{Path, State},
+    extract::{ConnectInfo, Path, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
 use kithara_platform::{
     CancelToken,
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::WallInstant,
     tokio::{net::TcpListener as TokioListener, runtime::Builder as RuntimeBuilder},
 };
 use tower_http::cors::CorsLayer;
 
-use crate::{BroadcastError, BroadcastResult, window::PlaylistSnapshot};
+use crate::{
+    BroadcastError, BroadcastResult,
+    consts::{LISTENER_WINDOW, MAX_TRACKED_PEERS},
+    window::PlaylistSnapshot,
+};
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
+pub(crate) struct ListenerTracker {
+    peers: Vec<(IpAddr, WallInstant)>,
+}
+
+impl ListenerTracker {
+    fn active_count(&mut self, now: WallInstant) -> u32 {
+        self.prune(now);
+        u32::try_from(self.peers.len()).unwrap_or(u32::MAX)
+    }
+
+    fn prune(&mut self, now: WallInstant) {
+        self.peers
+            .retain(|(_, seen)| now.saturating_duration_since(*seen) <= LISTENER_WINDOW);
+    }
+
+    fn record(&mut self, ip: IpAddr, now: WallInstant) {
+        self.prune(now);
+        if let Some((_, seen)) = self.peers.iter_mut().find(|(p, _)| *p == ip) {
+            *seen = now;
+            return;
+        }
+        if self.peers.len() >= MAX_TRACKED_PEERS
+            && let Some((idx, _)) = self.peers.iter().enumerate().min_by_key(|(_, (_, s))| *s)
+        {
+            self.peers.swap_remove(idx);
+        }
+        self.peers.push((ip, now));
+    }
+}
+
+pub(crate) fn resolve_lan_ip() -> Option<IpAddr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    if socket
+        .connect(SocketAddr::from(([192, 0, 2, 1], 80)))
+        .is_err()
+        && socket
+            .connect(SocketAddr::from(([10, 255, 255, 255], 1)))
+            .is_err()
+    {
+        return None;
+    }
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
+pub(crate) fn reachable_url_addr(bind: SocketAddr, lan: Option<IpAddr>) -> Option<SocketAddr> {
+    if !bind.ip().is_unspecified() {
+        return Some(bind);
+    }
+    lan.filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+        .map(|ip| SocketAddr::new(ip, bind.port()))
+}
+
 pub(crate) struct Origin {
     pub(crate) master: Arc<str>,
     pub(crate) snapshot: ArcSwap<PlaylistSnapshot>,
+    served_requests: AtomicU64,
+    listeners: Mutex<ListenerTracker>,
+    last_error: Mutex<Option<Arc<str>>>,
+}
+
+impl Origin {
+    pub(crate) fn new(master: Arc<str>, snapshot: PlaylistSnapshot) -> Self {
+        Self {
+            master,
+            snapshot: ArcSwap::from_pointee(snapshot),
+            served_requests: AtomicU64::new(0),
+            listeners: Mutex::new(ListenerTracker::default()),
+            last_error: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn active_listeners(&self) -> u32 {
+        self.listeners.lock().active_count(WallInstant::now())
+    }
+
+    pub(crate) fn last_error(&self) -> Option<Arc<str>> {
+        self.last_error.lock().clone()
+    }
+
+    pub(crate) fn record_request(&self, peer: IpAddr) {
+        self.served_requests.fetch_add(1, Ordering::Release);
+        self.listeners.lock().record(peer, WallInstant::now());
+    }
+
+    pub(crate) fn served_requests(&self) -> u64 {
+        self.served_requests.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_last_error(&self, message: impl Into<Arc<str>>) {
+        *self.last_error.lock() = Some(message.into());
+    }
 }
 
 pub(crate) fn start(
     bind: SocketAddr,
     origin: Arc<Origin>,
     token: CancelToken,
-) -> BroadcastResult<SocketAddr> {
+) -> BroadcastResult<(SocketAddr, std::thread::JoinHandle<()>)> {
     let listener =
         TcpListener::bind(bind).map_err(|source| BroadcastError::Bind { source, addr: bind })?;
     let addr = listener
@@ -35,11 +132,11 @@ pub(crate) fn start(
         .and_then(|addr| listener.set_nonblocking(true).map(|()| addr))
         .map_err(|source| BroadcastError::Bind { source, addr: bind })?;
 
-    std::thread::Builder::new()
+    let handle = std::thread::Builder::new()
         .name(consts::THREAD.to_owned())
         .spawn(move || serve(listener, origin, token))
         .map_err(|source| BroadcastError::Serve { addr, source })?;
-    Ok(addr)
+    Ok((addr, handle))
 }
 
 pub(crate) fn master_playlist(bit_rate: u64) -> String {
@@ -67,6 +164,7 @@ fn serve(listener: TcpListener, origin: Arc<Origin>, token: CancelToken) {
         Ok(runtime) => runtime,
         Err(error) => {
             tracing::error!(%error, "the broadcast origin has no runtime");
+            origin.set_last_error(error.to_string());
             return;
         }
     };
@@ -76,6 +174,7 @@ fn serve(listener: TcpListener, origin: Arc<Origin>, token: CancelToken) {
             Ok(listener) => listener,
             Err(error) => {
                 tracing::error!(%error, "the broadcast origin cannot take its socket");
+                origin.set_last_error(error.to_string());
                 return;
             }
         };
@@ -84,22 +183,34 @@ fn serve(listener: TcpListener, origin: Arc<Origin>, token: CancelToken) {
             .route("/v/0/live.m3u8", get(live))
             .route("/v/0/seg/{name}", get(segment))
             .layer(CorsLayer::permissive())
-            .with_state(origin);
+            .with_state(Arc::clone(&origin));
 
-        let served = axum::serve(listener, router)
-            .with_graceful_shutdown(async move { token.cancelled().await })
-            .await;
+        let served = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move { token.cancelled().await })
+        .await;
         if let Err(error) = served {
             tracing::error!(%error, "the broadcast origin stopped serving");
+            origin.set_last_error(error.to_string());
         }
     });
 }
 
-async fn master(State(origin): State<Arc<Origin>>) -> Response {
+async fn master(
+    State(origin): State<Arc<Origin>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Response {
+    origin.record_request(peer.ip());
     playlist(&origin.master)
 }
 
-async fn live(State(origin): State<Arc<Origin>>) -> Response {
+async fn live(
+    State(origin): State<Arc<Origin>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Response {
+    origin.record_request(peer.ip());
     let snapshot = origin.snapshot.load();
     if snapshot.segments.is_empty() {
         return StatusCode::NOT_FOUND.into_response();
@@ -107,7 +218,12 @@ async fn live(State(origin): State<Arc<Origin>>) -> Response {
     playlist(&snapshot.playlist)
 }
 
-async fn segment(State(origin): State<Arc<Origin>>, Path(name): Path<String>) -> Response {
+async fn segment(
+    State(origin): State<Arc<Origin>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(name): Path<String>,
+) -> Response {
+    origin.record_request(peer.ip());
     let seq = name
         .strip_suffix(consts::SEGMENT_SUFFIX)
         .and_then(|seq| seq.parse().ok());
@@ -128,4 +244,54 @@ fn playlist(text: &str) -> Response {
         text.to_owned(),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use kithara_platform::time::{Duration, WallInstant};
+    use kithara_test_utils::kithara;
+
+    use super::{LISTENER_WINDOW, ListenerTracker, MAX_TRACKED_PEERS, reachable_url_addr};
+
+    fn peer(index: u32) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::from(index + 1))
+    }
+
+    #[kithara::test(native)]
+    fn reachable_url_and_listener_tracker_enforce_bounds() {
+        let lan = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 42));
+        let (lb, unspec) = (
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 8080)),
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 8080)),
+        );
+        assert_eq!(reachable_url_addr(lb, Some(lan)), Some(lb));
+        assert_eq!(
+            reachable_url_addr(unspec, Some(lan)),
+            Some(SocketAddr::new(lan, 8080))
+        );
+        assert_eq!(reachable_url_addr(unspec, None), None);
+
+        let (now, mut tracker) = (WallInstant::now(), ListenerTracker::default());
+        let refreshed = now + Duration::from_secs(10);
+        tracker.record(peer(0), now);
+        tracker.record(peer(0), refreshed);
+        tracker.record(peer(1), refreshed);
+        assert_eq!(tracker.active_count(refreshed + LISTENER_WINDOW), 2);
+        assert_eq!(
+            tracker.active_count(refreshed + LISTENER_WINDOW + Duration::from_nanos(1)),
+            0
+        );
+
+        let cap = u32::try_from(MAX_TRACKED_PEERS).expect("cap");
+        tracker.record(peer(0), now);
+        for index in 1..=cap {
+            tracker.record(peer(index), refreshed);
+        }
+        assert_eq!(
+            tracker.active_count(now + LISTENER_WINDOW + Duration::from_nanos(1)),
+            cap
+        );
+    }
 }

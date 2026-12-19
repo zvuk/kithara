@@ -49,6 +49,7 @@ pub(crate) struct Kithara {
     overlay: Overlay,
     commands: UnboundedSender<Envelope>,
     seq: u64,
+    seen_recordings: usize,
 }
 
 impl Kithara {
@@ -81,9 +82,18 @@ impl Kithara {
             window_id,
             overlay: Overlay::default(),
             seq: 0,
+            seen_recordings: 0,
         };
         state.refresh();
         state
+    }
+
+    pub(in crate::gui) fn register_committed_recordings(&mut self) {
+        let files = self.snapshot.recording.committed_files.clone();
+        for path in files.iter().skip(self.seen_recordings) {
+            self.library.register_recording(path);
+        }
+        self.seen_recordings = files.len();
     }
 
     pub(crate) fn refresh(&mut self) {
