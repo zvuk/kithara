@@ -89,7 +89,7 @@ fn integer_gain_routes_match_independent_codes_in_bodies_and_tails() {
     }
     check!(i8, i8s, false);
     check!(u8, u8s, false);
-    check!(i16, i16s, true);
+    check!(i16, i16s, crate::backend::route::simd_target() != "sse2");
     check!(u16, u16s, true);
     check!(I24, i32s, !cfg!(target_arch = "aarch64"));
     check!(U24, u32s, true);

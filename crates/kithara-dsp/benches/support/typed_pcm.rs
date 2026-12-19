@@ -65,12 +65,12 @@ where
             assert!(joined[size..].iter().all(|code| *code == poison));
             throughput(&mut group, size);
             let id = case_id(channels.get(), off, "split", size, lane_width(wide));
-            let owned = input[start..].to_vec();
+            let owned = input;
             let mut work = planes.clone();
             group.bench_function(id, move |b| {
                 b.iter(|| {
                     let source = kithara_signal::Interleaved::<T>::new(
-                        kithara_sample::SampleSlice::try_from_samples(&owned).expect("samples"),
+                        kithara_sample::SampleSlice::try_from_samples(&owned[start..]).expect("samples"),
                         spec,
                         FrameCount::new(frames),
                     ).expect("stereo shape");

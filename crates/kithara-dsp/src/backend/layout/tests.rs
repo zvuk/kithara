@@ -147,9 +147,15 @@ fn probe_pair<E: Copy + PartialEq + core::fmt::Debug>(
     simd_dl: impl Fn(&[E], &mut [E], &mut [E]) -> usize,
 ) {
     let frames = left.len();
-    let mut expected = vec![left.first().copied().expect("left"); frames.wrapping_mul(2)];
+    let first = *left.first().expect("left");
+    let other = *right.first().expect("right");
+    assert_ne!(first, other);
+    let mut expected = vec![first; frames.wrapping_mul(2)];
     lanes::interleave_pair_scalar(left, right, &mut expected);
-    let mut actual = expected.clone();
+    let mut actual: Vec<_> = expected
+        .iter()
+        .map(|&v| if v == first { other } else { first })
+        .collect();
     assert_eq!(simd_il(left, right, &mut actual), frames);
     assert_eq!(actual, expected);
     let mut lo = vec![*left.first().expect("l"); frames];

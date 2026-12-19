@@ -336,7 +336,7 @@ fn no_int_simd(_: BinaryGain) -> bool {
     false
 }
 fn i16_simd(gain: BinaryGain) -> bool {
-    i16::try_from(gain.mantissa()).is_ok()
+    i16::try_from(gain.mantissa()).is_ok() && simd_target() != "sse2"
 }
 fn i32_simd(gain: BinaryGain) -> bool {
     // `fearless_simd` implements NEON `i64` multiplication with scalar lanes.
