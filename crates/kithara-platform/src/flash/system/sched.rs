@@ -132,19 +132,34 @@ impl WakeBatch {
 impl Core {
     /// Where the next advance lands. Picks the earliest deadline when paced or
     /// when a yielder waits for the first due item. Otherwise picks the first
-    /// owed stop, or else the earliest deadline. `None` when nothing is timed.
-    fn advance_target(&self, paced: bool, posts: u64) -> Option<u64> {
-        let (&(earliest, _), _) = self.sched.timed.iter().next()?;
-        if paced || !self.sched.yielders.is_empty() {
-            return Some(earliest);
+    /// owed stop, or else the earliest deadline. `None` when nothing is timed,
+    /// or when pacing still owes real time for that deadline.
+    fn paced_minimum(&mut self, clock: &Clock, paced: bool) -> Option<u64> {
+        let posts = clock.posts();
+        let Some((&(earliest, _), _)) = self.sched.timed.iter().next() else {
+            self.sched.advance_counts.no_deadline += 1;
+            return None;
+        };
+        let min = if paced || !self.sched.yielders.is_empty() {
+            earliest
+        } else {
+            self.sched
+                .timed
+                .iter()
+                .find(|(_, e)| e.role.owes_stop(posts))
+                .map(|(&(deadline, _), _)| deadline)
+                .unwrap_or(earliest)
+        };
+        if paced && self.pace_owed(min) > 0 {
+            if let Some(t) = &self.sched.pacer_wake
+                && t.id() != std::thread::current().id()
+            {
+                t.unpark();
+            }
+            self.sched.advance_counts.paced_wait += 1;
+            return None;
         }
-        let owed = self
-            .sched
-            .timed
-            .iter()
-            .find(|(_, e)| e.role.owes_stop(posts))
-            .map(|(&(deadline, _), _)| deadline);
-        Some(owed.unwrap_or(earliest))
+        Some(min)
     }
 
     /// Bounds how far the paced clock can trail real time when a deadline is
@@ -201,10 +216,7 @@ impl Core {
         self.try_advance(clock)
     }
 
-    /// Pop every timed waiter due at `min` plus all yielders and account
-    /// them. Polls woken by their own deadline are accounted apart so they
-    /// leave [`Clock::posts`] alone.
-    fn release_due(&mut self, clock: &Clock, min: u64) -> Vec<Wake> {
+    fn drain_timed_until(&mut self, min: u64) -> (Vec<Wake>, Vec<Wake>) {
         let mut woken: Vec<Wake> = Vec::new();
         let mut polls: Vec<Wake> = Vec::new();
         while let Some((&(d, _), _)) = self.sched.timed.iter().next() {
@@ -218,6 +230,14 @@ impl Core {
                 }
             }
         }
+        (woken, polls)
+    }
+
+    /// Pop every timed waiter due at `min` plus all yielders and account
+    /// them. Polls woken by their own deadline are accounted apart so they
+    /// leave [`Clock::posts`] alone.
+    fn release_due(&mut self, clock: &Clock, min: u64) -> Vec<Wake> {
+        let (mut woken, polls) = self.drain_timed_until(min);
         woken.extend(std::mem::take(&mut self.sched.yielders).into_values());
         self.registry.account_woken(clock, &woken);
         self.registry.account_poll_woken(&polls);
@@ -271,21 +291,9 @@ impl Core {
             self.registry.account_woken(clock, &woken);
             return WakeBatch(woken);
         }
-        let Some(min) = self.advance_target(paced, clock.posts()) else {
-            self.sched.advance_counts.no_deadline += 1;
+        let Some(min) = self.paced_minimum(clock, paced) else {
             return WakeBatch(Vec::new());
         };
-        if paced {
-            if self.pace_owed(min) > 0 {
-                if let Some(t) = &self.sched.pacer_wake
-                    && t.id() != std::thread::current().id()
-                {
-                    t.unpark();
-                }
-                self.sched.advance_counts.paced_wait += 1;
-                return WakeBatch(Vec::new());
-            }
-        }
         debug_assert!(
             min >= clock.now_nanos(),
             "virtual clock must not move backward"

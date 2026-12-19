@@ -1,7 +1,7 @@
 use std::fmt;
 
 use super::{
-    FlashInner, Registry,
+    Core, FlashInner, Registry,
     entry::{Entry, WaitKind},
     wake::Wake,
 };
@@ -52,6 +52,89 @@ fn pins_quiescence(entry: &Entry, reg: &Registry) -> bool {
         .is_some_and(|p| reg.bridged.contains(&p.thread))
 }
 
+fn write_async_holders(f: &mut fmt::Formatter<'_>, core: &Core) -> fmt::Result {
+    for (id, loc) in &core.registry.active_async_holders {
+        write!(f, "  active_async holder task={id} spawned_at={loc}")?;
+        if let Some(task) = core.registry.task_diag.get(id) {
+            let diag = &task.diag;
+            write!(f, " state={:?} polls={}", diag.state.load(), diag.polls())?;
+            if let Some(driver) = diag.driver() {
+                write!(f, " driver={driver:?}")?;
+            }
+        }
+        writeln!(f)?;
+    }
+    Ok(())
+}
+
+fn write_timed_waiters(f: &mut fmt::Formatter<'_>, now: u64, core: &Core) -> fmt::Result {
+    for ((deadline, id), entry) in &core.sched.timed {
+        write!(
+            f,
+            "  timed id={id:?} kind={:?} deadline_in_ns={}",
+            entry.kind,
+            deadline.saturating_sub(now),
+        )?;
+        write_waiter_detail(f, &entry.kind, &entry.wake, &core.registry)?;
+        writeln!(f)?;
+    }
+    Ok(())
+}
+
+fn write_indef_waiters(f: &mut fmt::Formatter<'_>, core: &Core) -> fmt::Result {
+    for (id, entry) in &core.sched.indef {
+        write!(f, "  indef id={id:?} kind={:?}", entry.kind)?;
+        write_waiter_detail(f, &entry.kind, &entry.wake, &core.registry)?;
+        if let Some(parked) = entry
+            .parked
+            .as_ref()
+            .filter(|_| entry.wake.task().is_none())
+        {
+            write!(f, " thread={:?}", parked.thread)?;
+        }
+        let pins = pins_quiescence(entry, &core.registry);
+        if pins {
+            write!(f, " pins_clock")?;
+        }
+        writeln!(f)?;
+        if let Some(bt) = entry.parked.as_ref().and_then(|p| p.stack.as_ref())
+            && pins
+        {
+            writeln!(f, "    parked at:\n{bt}")?;
+        }
+    }
+    Ok(())
+}
+
+fn write_primitives(f: &mut fmt::Formatter<'_>, core: &Core) -> fmt::Result {
+    if !core.registry.cv_desc.is_empty() {
+        writeln!(f, "  engine primitives ({}):", core.registry.cv_desc.len())?;
+        for (cvid, d) in &core.registry.cv_desc {
+            writeln!(
+                f,
+                "    cvid={cvid} {:?} created_at={} by {}",
+                d.kind,
+                d.created_at,
+                d.created_on.as_deref().unwrap_or("<unnamed>"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn write_pending_sets(f: &mut fmt::Formatter<'_>, core: &Core) -> fmt::Result {
+    if !core.registry.bridged.is_empty() {
+        writeln!(f, "  bridged={:?}", core.registry.bridged)?;
+    }
+    if !core.sched.unpark_pending.is_empty() {
+        writeln!(f, "  unpark_pending={:?}", core.sched.unpark_pending)?;
+    }
+    if !core.sched.notify_permits.is_empty() {
+        writeln!(f, "  notify_permits={:?}", core.sched.notify_permits)?;
+    }
+    Ok(())
+}
+
 impl FlashInner {
     fn write_sync_holders(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Ok(holders) = self.sync_holders.try_lock() else {
@@ -73,6 +156,11 @@ impl FlashInner {
             }
         }
         Ok(())
+    }
+
+    fn write_holders(&self, f: &mut fmt::Formatter<'_>, core: &Core) -> fmt::Result {
+        write_async_holders(f, core)?;
+        self.write_sync_holders(f)
     }
 }
 
@@ -106,70 +194,11 @@ impl fmt::Display for FlashInner {
             s.sched.yielders.len(),
             s.sched.advance_counts,
         )?;
-        for (id, loc) in &s.registry.active_async_holders {
-            write!(f, "  active_async holder task={id} spawned_at={loc}")?;
-            if let Some(task) = s.registry.task_diag.get(id) {
-                let diag = &task.diag;
-                write!(f, " state={:?} polls={}", diag.state.load(), diag.polls())?;
-                if let Some(driver) = diag.driver() {
-                    write!(f, " driver={driver:?}")?;
-                }
-            }
-            writeln!(f)?;
-        }
-        self.write_sync_holders(f)?;
-        for ((deadline, id), entry) in &s.sched.timed {
-            write!(
-                f,
-                "  timed id={id:?} kind={:?} deadline_in_ns={}",
-                entry.kind,
-                deadline.saturating_sub(now),
-            )?;
-            write_waiter_detail(f, &entry.kind, &entry.wake, &s.registry)?;
-            writeln!(f)?;
-        }
-        for (id, entry) in &s.sched.indef {
-            write!(f, "  indef id={id:?} kind={:?}", entry.kind)?;
-            write_waiter_detail(f, &entry.kind, &entry.wake, &s.registry)?;
-            if let Some(parked) = entry
-                .parked
-                .as_ref()
-                .filter(|_| entry.wake.task().is_none())
-            {
-                write!(f, " thread={:?}", parked.thread)?;
-            }
-            let pins = pins_quiescence(entry, &s.registry);
-            if pins {
-                write!(f, " pins_clock")?;
-            }
-            writeln!(f)?;
-            if let Some(bt) = entry.parked.as_ref().and_then(|p| p.stack.as_ref())
-                && pins
-            {
-                writeln!(f, "    parked at:\n{bt}")?;
-            }
-        }
-        if !s.registry.cv_desc.is_empty() {
-            writeln!(f, "  engine primitives ({}):", s.registry.cv_desc.len())?;
-            for (cvid, d) in &s.registry.cv_desc {
-                writeln!(
-                    f,
-                    "    cvid={cvid} {:?} created_at={} by {}",
-                    d.kind,
-                    d.created_at,
-                    d.created_on.as_deref().unwrap_or("<unnamed>"),
-                )?;
-            }
-        }
-        if !s.registry.bridged.is_empty() {
-            writeln!(f, "  bridged={:?}", s.registry.bridged)?;
-        }
-        if !s.sched.unpark_pending.is_empty() {
-            writeln!(f, "  unpark_pending={:?}", s.sched.unpark_pending)?;
-        }
-        if !s.sched.notify_permits.is_empty() {
-            writeln!(f, "  notify_permits={:?}", s.sched.notify_permits)?;
-        }
+        self.write_holders(f, &s)?;
+        write_timed_waiters(f, now, &s)?;
+        write_indef_waiters(f, &s)?;
+        write_primitives(f, &s)?;
+        write_pending_sets(f, &s)?;
         Ok(())
     }
 }
