@@ -6,12 +6,11 @@ use super::{
     wake::Wake,
 };
 
-/// Append the diagnostic detail of one parked waiter to `f`: the real async
-/// primitive behind a `Condvar(CvId)` waiter (kind + creation site, recorded by
-/// [`FlashInner::describe_cvid`](super::FlashInner::describe_cvid)) and the async
-/// task parked on it (id + spawn site, captured at registration). Both are
-/// best-effort — absent when sync tracing was off at construction / no task
-/// context was active.
+/// Append diagnostic detail for one parked waiter to `f`. Includes the real
+/// async primitive behind `Condvar(CvId)` (recorded by
+/// [`FlashInner::describe_cvid`](super::FlashInner::describe_cvid)) and the
+/// parked task (id + spawn site). Both are best-effort and absent without
+/// tracing or task context.
 fn write_waiter_detail(
     f: &mut fmt::Formatter<'_>,
     kind: &WaitKind,
@@ -35,13 +34,12 @@ fn write_waiter_detail(
     Ok(())
 }
 
-/// Whether a deadline-less waiter is PINNING quiescence right now — the only
-/// case where its parking stack is a diagnosis rather than noise (a flash test
-/// parks hundreds of these legitimately). One test per waiter class:
+/// Whether a deadline-less waiter pins quiescence now. That is the only case
+/// where its parking stack is diagnostic rather than noise (flash tests park
+/// hundreds legitimately). One test per waiter class:
 ///
-/// - an ASYNC waiter whose task still holds an `active_async` slot: the clock
-///   may not advance past a counted task, and nothing but a signal for this
-///   waiter can release it;
+/// - an async waiter whose task still holds `active_async`: the clock cannot
+///   advance past it, and only a signal for this waiter releases it;
 /// - a SYNC waiter parked from inside an async poll (its thread is `bridged`):
 ///   while it waits, every task that thread owes a poll is stranded.
 fn pins_quiescence(entry: &Entry, reg: &Registry) -> bool {
@@ -78,12 +76,12 @@ impl FlashInner {
     }
 }
 
-/// Diagnostic snapshot of the engine for hang dumps: counters, who pins
-/// quiescence, every parked waiter (with the async primitive it is parked on and
-/// the task waiting), plus every recorded engine primitive. Uses `try_lock` so a
-/// dump from a panic/abort path can never itself hang on a held `core` lock.
+/// Diagnostic snapshot of the engine for hang dumps. Lists counters,
+/// quiescence pinners, parked waiters (with primitive and task), and recorded
+/// engine primitives. Uses `try_lock` so panic/abort dumps never hang on a
+/// held `core` lock.
 impl fmt::Display for FlashInner {
-    /// Diagnostic dump: marks each parked entry that currently pins the quiescence clock, and
+    /// Diagnostic dump: marks each parked entry that pins the quiescence clock, and
     /// backtraces only print for a pinning waiter when `KITHARA_FLASH_SYNC_BT` was set.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let now = self.clock.now_nanos();

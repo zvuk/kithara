@@ -5,8 +5,8 @@ pub use web_time::Instant;
 use crate::backend::tokio::backend::time as tokio_time;
 pub use crate::common::time::{Duration, SystemTime, TimeoutError, WallInstant};
 
-/// Await `future` with a real `tokio` timer deadline. This is the deadline a
-/// PROGRAM imposes on its own async work (e.g. a fetch total-timeout); every
+/// Await `future` with a real `tokio` timer deadline. Programs impose this
+/// deadline on async work (for example a fetch total-timeout). Every
 /// backend keeps it on the same clock as the awaited work.
 ///
 /// # Errors

@@ -15,11 +15,11 @@ use crate::sync::Arc;
 
 /// OR-combinator for cancellation tokens.
 ///
-/// Fires when **any** source token is cancelled. No spawn — `is_cancelled()`
+/// Fires when **any** source token is cancelled. No spawn -`is_cancelled()`
 /// polls each source, and [`cancelled`](CancelGroup::cancelled) is a single
 /// future that parks one slot on every source (no per-source boxed futures).
 ///
-/// Supports composition via `|`:
+/// Supports composition through `|`:
 /// ```ignore
 /// let cancel = token_a | token_b;
 /// let cancel = group | extra_token;
@@ -41,7 +41,7 @@ impl CancelGroup {
     }
 
     /// Future resolving once any source is cancelled. An empty group never
-    /// resolves. One future with a slot per source — dropping it unregisters
+    /// resolves. One future with a slot per source - dropping it unregisters
     /// every slot (cancel-safe in `select!`).
     #[must_use]
     pub fn cancelled(&self) -> GroupCancelled<'_> {

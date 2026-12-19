@@ -95,7 +95,7 @@ mod tests {
 
     #[kithara::test(timeout(Long))]
     fn drop_is_passive() {
-        // Dropping a scope must NOT cancel its subtree — teardown is explicit.
+        // Dropping a scope must NOT cancel its subtree - teardown is explicit.
         let parent = CancelToken::never();
         let live = {
             let scope = CancelScope::new(Some(parent.clone()));

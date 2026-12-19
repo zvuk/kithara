@@ -88,7 +88,7 @@ impl NetError {
 
     /// Whether a later resource request can answer differently, distinct from retrying this request now.
     /// Classifies spent budgets by their underlying cause: transient status/reachability with no delivered
-    /// resource may recover. Timeout means the resumed transfer stalled and is terminal for blocking reads;
+    /// resource can recover. Timeout means the resumed transfer stalled and is terminal for blocking reads;
     /// missing, undecodable or cancelled resources cannot answer differently.
     #[must_use]
     pub fn can_answer_later(&self) -> bool {
@@ -122,7 +122,7 @@ impl NetError {
         parse_retry_after(header_value?, now)
     }
 
-    /// Classifies the error for retry decisioning via its typed variant.
+    /// Classifies the error for retry decisioning through its typed variant.
     #[must_use]
     pub fn retryability(&self) -> Retryability {
         self.into()
@@ -163,9 +163,9 @@ impl From<&NetError> for Retryability {
 }
 
 /// Parse an HTTP `Retry-After` header value into whole seconds to wait from
-/// `now`. A delay-seconds value is read exactly; an HTTP-date is measured
-/// against `now` and rounded up, clamped to `Some(0)` once it has passed so
-/// clock skew never erases the hint. A value that is neither answers `None`.
+/// `now`. A delay-seconds value is read exactly. An HTTP-date is measured
+/// against `now`, rounded up, and clamped to `Some(0)` once past so clock
+/// skew keeps the hint. A value that is neither answers `None`.
 pub(crate) fn parse_retry_after(raw: &str, now: SystemTime) -> Option<u64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -266,10 +266,10 @@ mod tests {
         assert_eq!(error.retryability(), expected);
     }
 
-    /// A spent budget says nothing about the resource, so the question is put to
-    /// what the budget was retrying — however many times the promotion was
-    /// applied. A refusal and an absent host can answer differently later; a
-    /// stalled transfer, a missing resource and a cancel cannot.
+    /// A spent budget says nothing about the resource. The question goes to
+    /// what the budget retried, no matter how often promotion applied. A
+    /// refusal or absent host can answer differently later; a stalled transfer,
+    /// missing resource, or cancel cannot.
     #[kithara::test(tokio)]
     #[case::refused(NetError::Status { status: nz(503), url: None, body: None, retry_after_secs: None }, true)]
     #[case::exhausted_on_refusal(NetError::RetryExhausted { max_retries: 3, source: Box::new(NetError::Status { status: nz(503), url: None, body: None, retry_after_secs: Some(15) }) }, true)]

@@ -12,7 +12,7 @@ pub(in crate::flash) fn trace_enabled() -> bool {
     *STATE.get_or_init(|| env_on("KITHARA_FLASH_SYNC_TRACE"))
 }
 
-/// Whether the dump should capture the current thread's backtrace
+/// Whether the dump must capture the current thread's backtrace
 /// (`KITHARA_FLASH_SYNC_BT`). Read once on first call, then cached.
 pub(in crate::flash) fn bt_enabled() -> bool {
     static STATE: OnceLock<bool> = OnceLock::new();

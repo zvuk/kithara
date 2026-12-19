@@ -14,13 +14,12 @@ use kithara_platform::{
 };
 use kithara_test_utils::kithara;
 
-/// A backstop, not a scheduling budget. The gate tests assert that a signal
-/// published after the waiter's snapshot wakes that waiter; a correct gate
-/// returns as soon as the signal lands, so this deadline never becomes runtime.
-/// Under the flash engine the deadline is virtual: the clock jumps straight to
-/// it the moment no counted participant is left running. The test body itself
-/// is NOT counted, so every peer a waiter depends on must be spawned (its slot
-/// reserved) BEFORE the waiter can park — otherwise the jump fires in the gap.
+/// A backstop, not a scheduling budget. Gate tests assert that a signal
+/// published after the snapshot wakes the waiter. Correct gates return on
+/// signal, so this deadline never runs. Under the flash engine, the clock
+/// jumps straight to it once no counted participant runs. The test body is
+/// NOT counted, so peers must spawn before the waiter parks, or the jump
+/// fires in the gap.
 #[cfg(feature = "flash")]
 const SIGNAL_BACKSTOP: Duration = Duration::from_secs(5);
 
@@ -38,11 +37,10 @@ fn platform_mutex_is_explored_by_loom() {
     assert_eq!(*value.lock(), 2);
 }
 
-/// `platform_condvar_is_explored_by_loom`'s loop body: the guard enters as a
-/// parameter and drops on return — same hold window as an in-line loop, but
-/// keeps clippy's `significant_drop_tightening` from mis-suggesting an early
-/// drop inside the loop. Mirrors
-/// `kithara_platform::flash::system::wake::wait_set`.
+/// `platform_condvar_is_explored_by_loom`'s loop body: the guard enters as
+/// a parameter and drops on return (same hold window as an in-line loop).
+/// This avoids clippy's `significant_drop_tightening` false positive inside
+/// the loop. Mirrors `kithara_platform::flash::system::wake::wait_set`.
 fn wait_until_ready(condvar: &Condvar, mut ready: MutexGuard<'_, bool>) {
     while !*ready {
         ready = condvar.wait(ready);
@@ -129,7 +127,7 @@ fn thread_gate_refreshes_waiter_after_thread_handoff() {
     let (snapshot_tx, snapshot_rx) = mpsc::channel();
     // Spawn the signaller FIRST: `spawn_named` reserves its engine slot on this
     // (engine-invisible) thread, so the waiter is never the last credit holder while
-    // parked on the backstop — the send's `notify_one` bumps `active` for the woken
+    // parked on the backstop - the send's`notify_one` bumps `active` for the woken
     // signaller under the core lock before the waiter's own park drops its credit.
     // Waiter first, and it parks with nothing counted: the clock jumps the whole
     // backstop before the signaller exists.

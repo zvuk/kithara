@@ -124,7 +124,7 @@ pub(crate) fn signal_channel(cvid: CvId, all: bool) {
     FLASH.signal_channel(cvid, all);
 }
 
-/// Process-engine diagnostic dump of [`FlashInner`](super::FlashInner) via its
+/// Process-engine diagnostic dump of [`FlashInner`](super::FlashInner) through its
 /// `Display` impl.
 pub(crate) fn dump() -> String {
     FLASH.to_string()

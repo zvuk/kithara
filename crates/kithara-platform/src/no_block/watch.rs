@@ -21,10 +21,9 @@ pub(super) enum Tier {
     /// A budget on the work a poll did, not on the wall it sat in.
     ///
     /// A descheduled poll and a blocked one read the same from the wall: both
-    /// spend it and neither spends CPU. A site whose subject is arithmetic,
-    /// already sanctioned wherever it blocks, has nothing left for a wall
-    /// budget to measure except the host, so it is judged on the CPU its
-    /// unsanctioned remainder spends. A build with no thread CPU clock cannot
+    /// spend it and neither spends CPU. An arithmetic site sanctioned where it
+    /// blocks leaves nothing for wall time except host load. It is judged on
+    /// unsanctioned CPU instead. A build with no thread CPU clock cannot
     /// make that statement and makes none.
     Work,
 }
@@ -60,8 +59,8 @@ impl<F: Future> Future for PermitPoll<F> {
 impl<F: Future> Future for Watched<F> {
     type Output = F::Output;
 
-    /// The CPU snapshot can be up to 1 ms stale, which is safe given the 25 ms strict and 3000 ms
-    /// blanket budgets it is checked against.
+    /// The CPU snapshot can be up to 1 ms stale. That is safe against the
+    /// 25 ms strict and 3000 ms blanket budgets.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         if mode::is_off() {

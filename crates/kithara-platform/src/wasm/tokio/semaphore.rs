@@ -37,7 +37,7 @@ impl Semaphore {
         }
     }
 
-    /// Acquires a permit bound to the `Arc`, awaiting one if none is free.
+    /// Gets a permit bound to the `Arc`, awaiting one if none is free.
     pub fn acquire_owned(self: Arc<Self>) -> AcquireOwned {
         AcquireOwned {
             pending: None,

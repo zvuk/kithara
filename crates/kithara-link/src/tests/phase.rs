@@ -123,8 +123,8 @@ fn analysis_revisions_correct_speed_without_relocating_audio(
     }
 }
 
-/// The RT keeps a synced track on session time through a dropout, so a
-/// recovery near the covered end, where no slew could finish, moves nothing.
+/// The RT keeps a synced track on session time across a dropout. Recovery
+/// near the covered end, where no slew can finish, moves nothing.
 #[kithara::test]
 fn an_underrun_recovery_near_the_covered_end_leaves_the_deck_in_place() {
     let model = grid(consts::BEAT, 0, Some((4, 0)), 480_000);
@@ -164,8 +164,8 @@ fn a_correction_leaves_a_parked_seek_to_land(#[case] underrun: bool) {
     assert!(off.abs() <= 1.0, "{landing:?}");
 }
 
-/// What asks a synced deck for a speed no law reaches: a revision to a beat
-/// every 2.5 s, a grid with a beat every 3 s after a refusal, or 600 BPM.
+/// Conditions asking a synced deck for an unreachable speed: a revision
+/// with beats every 2.5 s, beats every 3 s after refusal, or 600 BPM.
 #[derive(Clone, Copy)]
 enum Unreachable {
     Revision,
@@ -210,9 +210,9 @@ fn a_speed_no_law_reaches_refuses_sync_once(#[case] asks: Unreachable, #[case] s
     assert!(control.commands().is_empty(), "{:?}", control.commands());
 }
 
-/// A deck takes no correction while silent; once it sounds it owes one only
-/// for a revision that moved its phase after it entered: a fade-in admitted
-/// before the revision owes it, a Play admitted on the revised grid does not.
+/// A deck ignores corrections while silent. Once sounding, it owes one only
+/// for a revision shifting phase after entry. A fade-in admitted before
+/// revision owes it; a Play admitted on the revised grid does not.
 #[kithara::test]
 #[case::a_fade_in_revised_off_the_beat(true, bars(24_000, 6_000))]
 #[case::a_play_on_the_revised_grid(false, bars(24_000, 0))]

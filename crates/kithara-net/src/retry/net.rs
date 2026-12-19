@@ -24,9 +24,9 @@ impl<N> RetryNet<N> {
         }
     }
 
-    /// Promotes a transient error to a terminal `RetryExhausted` once a non-zero retry budget has
-    /// been spent, so downstream (HLS settle, readers) treats it as a give-up rather than a
-    /// transient signal.
+    /// Promotes a transient error to terminal `RetryExhausted` once a non-zero
+    /// retry budget is spent. Downstream (HLS settle, readers) then treats it
+    /// as final, not transient.
     pub(crate) async fn retry_loop<F, Fut, T>(
         &self,
         observer: Option<&Observer>,

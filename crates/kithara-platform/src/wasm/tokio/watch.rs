@@ -26,7 +26,7 @@ struct Meta {
 }
 
 struct Shared<T> {
-    /// Lock order: always acquire `value` BEFORE `meta` whenever both are held.
+    /// Lock order: always lock `value` BEFORE `meta` whenever both are held.
     value: RwLock<T>,
     meta: Mutex<Meta>,
 }
@@ -240,7 +240,7 @@ impl<T> Receiver<T> {
         }
     }
 
-    /// Reports whether an unseen value is currently available.
+    /// Reports whether an unseen value is available.
     ///
     /// # Errors
     ///

@@ -16,7 +16,7 @@ use crate::{
 /// Redirecting hosts report the final URL through [`HostEvents::response_at`].
 /// Answers every [`HostCall::read`] with [`HostEvents::read`] or [`HostEvents::end`].
 /// Every call, including cancellation, ends once with end or fail (Transport/Permanent),
-/// and no lent buffer may be written after that terminal event.
+/// and no lent buffer can be written after that terminal event.
 pub trait HostTransport: fmt::Debug + Send + Sync {
     /// Start `request` without blocking; its progress goes to `events`.
     ///
@@ -146,7 +146,7 @@ impl fmt::Debug for HostBuffer {
 /// Why a call ended without the end of its body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostFailure {
-    /// The exchange failed in transit; the request may be retried.
+    /// The exchange failed in transit; the request can be retried.
     Transport(String),
     /// The host refused the request for good, for example by its network or
     /// trust policy; the request is not retried.

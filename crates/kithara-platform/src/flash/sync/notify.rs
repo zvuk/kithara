@@ -19,9 +19,9 @@ use crate::{
     sync::Arc,
 };
 
-/// Real-wake state for the off-flash path: FIFO queue of parked waiters (each a
-/// grant flag + waker, mirroring the engine's `granted`) plus a pending
-/// `notify_one` permit (consumed by the next `notified()`).
+/// Real-wake state for the off-flash path: FIFO queue of parked waiters (each
+/// a grant flag and waker, mirroring `granted`). Also holds a pending
+/// `notify_one` permit consumed by the next `notified()`.
 #[derive(Default)]
 struct RealNotify {
     waiters: VecDeque<(Arc<AtomicBool>, Waker)>,
@@ -82,11 +82,10 @@ impl Notify {
     }
 }
 
-/// Park state of a [`Notified`] future, so re-poll and `Drop` use the matching
-/// teardown. `Real` carries this future's grant flag so re-poll resolves on a
-/// grant (never re-parks past a `notify_one`) and `Drop` removes EXACTLY its own
-/// entry from the shared waiter queue (leaving a stale one would steal a
-/// `notify_one` from a still-parked waiter — a lost wakeup).
+/// Park state of a [`Notified`] future, so re-poll and `Drop` use matching
+/// teardown. `Real` carries this future's grant flag so re-poll resolves on
+/// a grant without re-parking. `Drop` removes only its own queue entry so
+/// stale entries never steal a `notify_one`.
 enum NotifiedState {
     Init,
     Engine(system::AsyncHandle),
@@ -103,9 +102,9 @@ pub struct Notified<'a> {
 impl Future for Notified<'_> {
     type Output = ();
 
-    /// Resolution is grant-driven: a waiter resolves only when `notify_one`/`notify_all` sets its
-    /// flag, never from a bare re-check, so a spurious re-poll before that grant stays parked
-    /// instead of resolving early or racing a lost wakeup.
+    /// Resolution is grant-driven: a waiter resolves only when `notify_one` or
+    /// `notify_all` sets its flag, never from a bare re-check. Spurious
+    /// re-polls before grant stay parked instead of racing a lost wakeup.
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         match &self.state {
             NotifiedState::Done => return Poll::Ready(()),
@@ -161,9 +160,9 @@ impl Future for Notified<'_> {
 }
 
 impl Drop for Notified<'_> {
-    /// Removes only this future's own entry by grant-flag identity, so `notify_one` cannot steal a
-    /// wake from a still-parked peer via an already-dropped future; a grant observed only after
-    /// drop is handed to the next waiter or stored as a permit.
+    /// Removes only this future's own entry by grant-flag identity. Dropping a
+    /// future cannot let `notify_one` steal a wake from a still-parked peer.
+    /// Grants observed after drop pass to the next waiter or become a permit.
     fn drop(&mut self) {
         match std::mem::replace(&mut self.state, NotifiedState::Done) {
             NotifiedState::Engine(handle) => drop(handle),

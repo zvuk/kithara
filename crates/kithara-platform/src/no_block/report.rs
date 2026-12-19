@@ -105,12 +105,11 @@ pub(super) fn over_budget(
 
 /// Record one census observation on the single sink the lane configured.
 ///
-/// A configured log takes the whole stream. It was introduced as an extra sink
-/// because nextest swallowed the stderr of a passing test, but the stress
-/// profile retains that stderr now, so emitting on both sinks copies every
-/// census line into the JUnit as well. A workspace-wide census then writes a
-/// JUnit past the reporter's size limit and the lane yields no evidence at all,
-/// while the copy that survives the limit is the log this writes.
+/// A configured log takes the whole stream. This extra sink existed
+/// because nextest swallowed passing stderr. The stress profile now keeps
+/// stderr, so dual sinks copy census lines into JUnit. Oversized JUnit
+/// output exceeds the reporter limit and drops evidence, leaving only this
+/// log.
 fn census_emit(line: &str) {
     let line = format!("{}{line}", nextest_prefix());
 

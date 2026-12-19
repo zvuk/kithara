@@ -43,9 +43,9 @@ where
 }
 
 /// Spawn a future on a SPECIFIC runtime [`Handle`] through the chokepoint.
-/// Same quiescence + ambient wrapping as [`spawn`], but
-/// onto a stored runtime handle rather than the implicit current runtime — for
-/// orchestrators (e.g. the downloader run loop) that own their runtime. A raw
+/// Same quiescence and ambient wrapping as [`spawn`], queued onto a stored
+/// handle instead of the current runtime. Used by orchestrators (for
+/// example the downloader run loop) that own their runtime. A raw
 /// `handle.spawn(fut)` here would run UNCOUNTED and let the virtual clock race
 /// past the orchestrator's event waits, freezing the clock.
 #[track_caller]
@@ -109,8 +109,8 @@ where
 /// Same ambient propagation and quiescence accounting as [`spawn_blocking`],
 /// but queued onto the captured runtime handle.
 ///
-/// Reserves the `active` slot before the pool queues the closure, covering the queue wait; the
-/// slot's `Drop` returns the reservation if the pool never runs it.
+/// Reserves the `active` slot before queuing the closure, covering the
+/// queue wait. The slot's `Drop` returns it if the pool never runs it.
 #[track_caller]
 pub fn spawn_blocking_on<F, R>(handle: &Handle, f: F) -> JoinHandle<R>
 where
@@ -127,10 +127,10 @@ where
 
 /// Hand the worker back to the scheduler once while this task stays runnable.
 ///
-/// The fairness yield of a task that still has work. Unlike [`yield_now`], it
-/// never parks on the quiescence engine: the task wakes itself before it
-/// returns `Pending`, so its slot carries over to the re-poll and the virtual
-/// clock cannot advance past the work it holds. `tokio`'s own yield defers
+/// The fairness yield of a task that still has work. Unlike [`yield_now`],
+/// it never parks on the quiescence engine. The task wakes itself before
+/// returning `Pending`, carrying its slot to re-poll without clock advance.
+/// `tokio`'s own yield defers
 /// that wake until after the poll, which leaves the slot free in between.
 pub fn yield_runnable() -> Yield {
     Yield::Real { yielded: false }

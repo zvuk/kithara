@@ -17,7 +17,7 @@ impl<T> RwLock<T> {
         Self(WstRwLock::new(value), PhantomData)
     }
 
-    /// Acquires a read guard, reporting contention before waiting for its owner.
+    /// Gets a read guard, reporting contention before waiting for its owner.
     #[inline]
     pub fn read(&self) -> RwLockReadGuard<'_, T> {
         let guard = self.0.try_lock_read().unwrap_or_else(|_| {
@@ -27,7 +27,7 @@ impl<T> RwLock<T> {
         RwLockReadGuard(guard, PhantomData)
     }
 
-    /// Acquires a write guard, reporting contention before waiting for its owners.
+    /// Gets a write guard, reporting contention before waiting for its owners.
     #[inline]
     pub fn write(&self) -> RwLockWriteGuard<'_, T> {
         let guard = self.0.try_lock_write().unwrap_or_else(|_| {

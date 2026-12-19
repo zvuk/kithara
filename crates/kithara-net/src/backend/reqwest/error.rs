@@ -6,8 +6,9 @@ use super::BackendError;
 use crate::error::NetError;
 
 impl From<BackendError> for NetError {
-    /// Non-status reqwest errors (connect, body-EOF, decode) stay retryable so an early stream
-    /// close can resume; a fatal `Decode` here is reserved for a local sink write failure.
+    /// Non-status reqwest errors (connect, body-EOF, decode) stay retryable so
+    /// an early stream close can resume. Fatal `Decode` marks local sink write
+    /// failure only.
     fn from(e: BackendError) -> Self {
         if e.is_timeout() {
             return Self::Timeout;

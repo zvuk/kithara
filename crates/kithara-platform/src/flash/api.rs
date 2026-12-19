@@ -18,15 +18,13 @@ pub use crate::common::time::Duration;
 /// Whether this build contains the Flash clock backend.
 pub const AVAILABLE: bool = true;
 
-/// RAII bracket for ONE real I/O operation in flight (a socket send / response
-/// or body-chunk await in `kithara-net`). While at least one scope is live the
-/// virtual clock is PACED: it may not advance beyond the real time elapsed
-/// since the first scope opened, so a virtual watchdog or timeout racing the
-/// real-world transit fires only after the equivalent REAL time — never
-/// spuriously ahead of bytes still on the wire. Pace, not pin: a deliberate
-/// virtual delay behind the op (a virtually-delayed test server) still
-/// elapses at real pace, so the peer stays live. Dropping the last scope
-/// resumes full-speed collapse.
+/// RAII bracket for one real I/O operation (socket send, response, or
+/// body-chunk await in `kithara-net`). While any scope is live, the virtual
+/// clock is paced to real elapsed time since the first scope opened. Virtual
+/// timeouts racing real transit fire only after real time elapses, never
+/// ahead of wire bytes. Pace, not pin: a virtual delay behind the op still
+/// elapses at real pace so peers stay live. Dropping the last scope resumes
+/// full-speed collapse.
 #[must_use]
 pub struct RealIoScope {
     _priv: (),
@@ -44,12 +42,12 @@ impl Drop for RealIoScope {
     }
 }
 
-/// Engine-backed `sleep` future: registers a virtual deadline + the task waker
-/// on the quiescence engine on its first poll, then resolves once the engine
-/// crosses that deadline. Collapses to zero wall-clock (the clock jumps when all
-/// participants park). Resolution is GRANT-driven (`handle.granted()`), never a
-/// bare clock check. Its unique handle retains the grant credit until consumed
-/// or dropped; the task's separate async slot belongs to its poll-wrapper gate.
+/// Engine-backed `sleep` future. On first poll, it registers a virtual
+/// deadline and waker on the quiescence engine, resolving when that deadline
+/// passes. Collapses to zero wall-clock (the clock jumps when all
+/// participants park). Resolution is grant-driven (`handle.granted()`), never
+/// a bare clock check. Its unique handle keeps the grant credit until
+/// consumed or dropped; the async slot belongs to its poll-wrapper gate.
 pub(crate) struct FlashSleep {
     handle: Option<system::AsyncHandle>,
     delta_nanos: u64,
@@ -63,12 +61,11 @@ impl FlashSleep {
         }
     }
 
-    /// Register the deadline (and run the advance rule) WITHOUT consuming a
-    /// grant. The engine computes a deadline from the clock it reads at
-    /// registration, so a caller whose deadline must bound work that can itself
-    /// move the clock has to arm before running that work - see
-    /// [`crate::flash::time::FlashTimeout`].
-    /// Idempotent: arming an already-armed sleep is a no-op.
+    /// Register the deadline (and run the advance rule) without consuming a
+    /// grant. The engine computes the deadline from the clock at registration.
+    /// Callers bounding work that can advance the clock must arm first; see
+    /// [`crate::flash::time::FlashTimeout`]. Idempotent: arming an armed sleep
+    /// is a no-op.
     pub(crate) fn arm(mut self: Pin<&mut Self>, cx: &mut Context<'_>) {
         if self.handle.is_some() {
             return;
@@ -82,9 +79,9 @@ impl FlashSleep {
 impl Future for FlashSleep {
     type Output = ();
 
-    /// Resolves only when the engine grants this waiter, never from a bare clock read past the
-    /// deadline, so another advance that jumps the clock past this deadline cannot resolve it
-    /// early.
+    /// Resolves only when the engine grants this waiter, never from a bare
+    /// clock read. Another advance jumping past the deadline cannot resolve
+    /// it early.
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         if let Some(handle) = self.handle.as_ref() {
             if handle.granted() {
@@ -99,14 +96,11 @@ impl Future for FlashSleep {
 }
 
 /// Engine-backed `tokio::task::yield_now` under `flash`. A cooperative async
-/// yield must let the virtual clock advance — in real time, time passes while a
-/// task yields and other work (a server throttle) makes progress. This parks the
-/// task as a yield-waiter (its `active_async` slot is released by the spawn gate
-/// when the future returns Pending), so the clock is free to reach the next
-/// event, then re-polls on the next advance. There is deliberately NO
-/// resolve-at-once path: re-polling immediately would re-arm a busy-poll loop
-/// that pins `active_async` and freezes the clock (the bug a naive `yield_now`
-/// causes under quiescence).
+/// yield must let the virtual clock advance while other work makes progress.
+/// It parks the task as a yield-waiter, releasing `active_async` when the
+/// future returns `Pending`. The clock can then reach the next event and
+/// re-poll on the next advance. No resolve-at-once path exists: immediate
+/// re-poll would busy-loop, pinning `active_async` and freezing the clock.
 pub struct FlashYield {
     handle: Option<system::AsyncHandle>,
     done: bool,
@@ -137,10 +131,10 @@ impl Future for FlashYield {
 /// Cooperatively yields through [`FlashYield`] only when [`flash_ambient`] is
 /// true, otherwise through real `tokio::task::yield_now`. Unlike stateful
 /// primitives, yield has no signal partner and can consult ambient per call.
-/// Engine resolution requires `active_async == 0`; a flash(false) task retains
-/// its active slot through real primitives, so an engine yield there would
-/// wait forever on its own credit. The ambient gate keeps flash(false) tests
-/// and production behaviour-transparent.
+/// Engine resolution requires `active_async == 0`. A `flash(false)` task
+/// keeps its active slot through real primitives, so an engine yield would
+/// deadlock on its own credit. The ambient gate keeps `flash(false)` tests
+/// and production behavior-transparent.
 pub fn yield_now() -> Yield {
     if flash_ambient() {
         Yield::Flash(FlashYield {
@@ -186,11 +180,10 @@ impl Future for Yield {
     }
 }
 
-/// Build the full hang report: the dumping thread's context, the quiescence
-/// engine snapshot (every parked participant, deadline and pending signal), and
-/// the sync-primitive registry snapshot (every live Mutex/RwLock with its
-/// holder/waiters + the engine-backed kinds). Pure (no I/O), so a caller can
-/// route it to `tracing`, a durable file dump, or both.
+/// Build the full hang report: dumping thread context, engine snapshot
+/// (parked participants, deadlines, pending signals), and registry snapshot.
+/// Registry entries cover live `Mutex` and `RwLock` state plus engine kinds.
+/// Pure (no I/O), so callers can route it to `tracing`, a file dump, or both.
 #[must_use]
 pub fn hang_dump(context: &str) -> String {
     format!(
@@ -202,14 +195,14 @@ pub fn hang_dump(context: &str) -> String {
     )
 }
 
-/// Emit [`hang_dump`] via `tracing` at ERROR. The `#[kithara::test]` harness
-/// also uses [`hang_dump`] as the rendering owner for durable timeout evidence,
-/// so a wedged run can retain the same wait-for picture outside captured logs.
+/// Emit [`hang_dump`] through `tracing` at ERROR. The `#[kithara::test]`
+/// harness also uses [`hang_dump`] for durable timeout evidence, keeping the
+/// same wait-for picture outside captured logs.
 pub fn log_hang_dump(context: &str) {
     tracing::error!(target: "flash::hang", "{}", hang_dump(context));
 }
 
-/// Folds seconds and subsec nanoseconds via `u64` arithmetic rather than a `u128` intermediate,
+/// Folds seconds and subsec nanoseconds through `u64` arithmetic rather than a `u128` intermediate,
 /// avoiding a cast.
 pub(super) fn duration_to_nanos(d: Duration) -> u64 {
     const NANOS_PER_SEC: u64 = 1_000_000_000;
@@ -229,7 +222,7 @@ pub(crate) fn advance(delta: Duration) {
 }
 
 /// Reset a drained unit-test/loom run. No old waiter, grant receipt or
-/// participant may remain reachable; nextest isolates product tests.
+/// participant can remain reachable; nextest isolates product tests.
 #[cfg(any(test, feature = "loom"))]
 #[inline]
 pub(crate) fn reset() {
@@ -243,7 +236,7 @@ pub enum AmbientMode {}
 /// RAII guard for a `#[kithara::flash(bool)]` or test-body region. `on=true` activates
 /// flash for the dynamic extent IFF the test is flash-eligible (ambient);
 /// `on=false` carves REAL inside a flash region. Saves/restores the previous
-/// whole `Mode` so regions nest bidirectionally (LIFO premise — see
+/// whole `Mode` so regions nest bidirectionally (LIFO premise - see
 /// `flash/ctx.rs`). `!Send`: it restores THIS thread's mode, so moving it to
 /// another thread would restore the wrong thread's state.
 pub type FlashScope = ModeScope<DynamicMode>;
@@ -261,7 +254,7 @@ impl<Tag> Drop for ModeScope<Tag> {
 /// always carves real. Returns a guard that restores the previous mode on drop.
 ///
 /// MACRO-INTERNAL: this is the private expansion target of the
-/// `#[kithara::flash(bool)]` and `#[kithara::test]` macros. Do NOT call it by hand —
+/// `#[kithara::flash(bool)]` and `#[kithara::test]` macros. Do NOT call it by hand -
 /// annotate the function with `#[kithara::flash(true|false)]` instead. Direct
 /// use is rejected by `just lint`. It stays `pub` only because the macro
 /// expands `::kithara_platform::flash::enter_dynamic` into the annotated crate.
@@ -279,16 +272,16 @@ pub fn flash_real() -> FlashScope {
 
 /// RAII guard setting the per-test ambient gate (test macro + spawn
 /// propagation). Saves/restores the previous whole `Mode` on drop (LIFO
-/// premise — see `flash/ctx.rs`). `!Send`: it restores THIS thread's mode.
+/// premise - see`flash/ctx.rs`). `!Send`: it restores THIS thread's mode.
 /// Sanctioned exception to "never hold a scope across `.await`": the test
-/// macro's WASM body may hold one (single-threaded driver, sole ambient
+/// macro's WASM body can hold one (single-threaded driver, sole ambient
 /// writer there). Async-native emissions hold NONE: a body-held scope inside
 /// the cancellable timeout would tear down non-LIFO on `Elapsed`.
 pub type AmbientScope = ModeScope<AmbientMode>;
 
 /// Set the per-test ambient gate; restores the previous mode on drop. The test
 /// macro sets it for the test body; the platform spawn wrappers re-establish it
-/// on each spawned child via [`set_ambient_for_spawn`].
+/// on each spawned child through [`set_ambient_for_spawn`].
 pub fn ambient_scope(on: bool) -> AmbientScope {
     ModeScope(ctx::push_ambient(on), PhantomData)
 }
@@ -308,12 +301,11 @@ pub fn set_ambient_for_spawn(on: bool) -> AmbientScope {
 }
 
 pin_project! {
-    /// Per-poll ambient assertion for a spawned async task. A tokio task can be
-    /// polled on different worker threads across its lifetime, so a one-time ambient
-    /// set on the spawning thread would not stick; this re-asserts the snapshotted
-    /// ambient for the duration of each poll (the guard drops when the poll returns,
-    /// restoring the worker thread's previous ambient). Installed at the async spawn
-    /// chokepoint composed around [`participate`].
+    /// Per-poll ambient assertion for a spawned async task. A tokio task can
+    /// be polled on different worker threads, so a one-time ambient set on
+    /// spawn does not stick. This re-asserts the snapshotted ambient during
+    /// each poll and restores the worker's previous ambient on drop. Installed
+    /// at the async spawn chokepoint around [`participate`].
     pub struct WithAmbient<F> {
         on: bool,
         #[pin]
@@ -340,13 +332,12 @@ pub fn with_ambient<F: Future>(on: bool, fut: F) -> WithAmbient<F> {
 }
 
 pin_project! {
-    /// Per-poll dynamic-flash assertion for an async PROD `#[kithara::flash(bool)]`
-    /// region. The async analogue of the sync [`enter_dynamic`] RAII guard: an async
-    /// fn can be polled across `.await` on different worker threads, so a one-time
-    /// `enter_dynamic` on the first poll would not survive a yield. This re-asserts
-    /// the mode for the duration of EACH poll (the guard drops when the poll returns,
-    /// restoring the thread's previous mode — no leak across tasks). Same shape as
-    /// [`WithAmbient`], with `enter_dynamic` in place of the ambient set.
+    /// Per-poll dynamic-flash assertion for an async prod
+    /// `#[kithara::flash(bool)]` region. Mirrors sync [`enter_dynamic`]: an
+    /// async fn can migrate across worker threads on `.await`, so a first-poll
+    /// guard would not survive a yield. This re-asserts the mode for each
+    /// poll and restores the previous mode on drop. Same shape as
+    /// [`WithAmbient`], replacing ambient set with `enter_dynamic`.
     pub struct FlashDynamic<F> {
         on: bool,
         #[pin]
@@ -370,7 +361,7 @@ impl<F: Future> Future for FlashDynamic<F> {
 /// [`FlashDynamic`]).
 ///
 /// MACRO-INTERNAL: this is the private expansion target of the
-/// `#[kithara::flash(bool)]` guard macro (async arm). Do NOT call it by hand —
+/// `#[kithara::flash(bool)]` guard macro (async arm). Do NOT call it by hand -
 /// annotate the async function with `#[kithara::flash(true|false)]` instead.
 /// Direct use is rejected by `just lint`. It stays `pub` only because the
 /// macro expands `::kithara_platform::flash::dynamic` into the annotated crate.
@@ -379,21 +370,21 @@ pub fn dynamic<F: Future>(on: bool, fut: F) -> FlashDynamic<F> {
     FlashDynamic { on, fut }
 }
 
-/// Drop-in for `web_time::Instant` backed by the virtual clock. Exposes exactly
-/// the API surface the workspace uses on instants (`now`, `elapsed`,
-/// `duration_since`, `saturating_duration_since`, `+`/`+=`/`-`, ordering); all
-/// arithmetic saturates so misuse never panics or wraps.
+/// Drop-in for `web_time::Instant` backed by the virtual clock. Exposes the
+/// workspace instant API (`now`, `elapsed`, `duration_since`,
+/// `saturating_duration_since`, `+`/`+=`/`-`, ordering). All arithmetic
+/// saturates so misuse never panics or wraps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Instant(u64);
 
 impl Instant {
     /// Timeline origin: one day in, so realistic backward offsets from `now()`
-    /// (e.g. crossfade start instants) stay positive; arithmetic saturates anyway.
-    /// Real instants are reported in the same nanos space (`BASE_NANOS + elapsed`
-    /// since the engine clock's real anchor, see `Clock::real_now_nanos`), so a
-    /// thread in a [`FlashScope`] sees a forward-moving clock either way (the two
-    /// arms are never compared across the boundary — a watchdog samples both its
-    /// start and its checks in the same mode).
+    /// (for example crossfade start instants) stay positive; arithmetic saturates anyway.
+    /// Real instants use the same nanos space (`BASE_NANOS + elapsed` from the
+    /// engine's real anchor; see `Clock::real_now_nanos`). Threads in a
+    /// [`FlashScope`] always see a forward-moving clock. The two arms are never
+    /// compared across the boundary. A watchdog samples start and checks in
+    /// the same mode.
     pub(in crate::flash) const BASE_NANOS: u64 = 86_400_000_000_000;
 
     /// Absolute virtual nanoseconds this instant represents. Used by the

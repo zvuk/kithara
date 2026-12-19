@@ -20,9 +20,9 @@ use crate::{
     sync::Arc,
 };
 
-/// Handle of a platform-spawned thread. Joining waits for the thread's exit on
-/// a flash condvar, so under flash the joiner parks on the quiescence engine
-/// and the virtual clock keeps serving the thread it waits for.
+/// Handle of a platform-spawned thread. Joining waits on a flash condvar.
+/// Under flash, the joiner parks on the quiescence engine so the virtual
+/// clock keeps serving the thread.
 #[derive(derive_more::Debug)]
 pub struct JoinHandle<T> {
     native: crate::backend::thread::JoinHandle<T>,
@@ -49,10 +49,9 @@ impl Drop for ExitSignal {
 
 impl<T> JoinHandle<T> {
     /// Whether the thread's closure has returned. This reads the exit that
-    /// [`Self::join`] waits on, published while the thread still holds its
-    /// participant credit: the OS thread ends later, after that credit is
-    /// released, so polling its end under flash lets the virtual clock run
-    /// ahead of a thread that has not finished.
+    /// [`Self::join`] waits on, published while holding participant credit.
+    /// The OS thread ends after releasing credit, so polling OS exit lets the
+    /// clock run ahead.
     #[must_use]
     pub fn is_finished(&self) -> bool {
         *self.exit.done.lock()
@@ -111,11 +110,10 @@ impl Default for GateBackend {
 }
 
 impl GateBackend {
-    /// A gate park is a backstop under the gate's edge: the signal releases it,
-    /// while the timeout only guards a missed edge from wedging the waiter. A
-    /// poll (`poll_posts`, the [`Self::posts`] count read before its edge check)
-    /// also observes deferred edges, so it owes the clock a stop once one is
-    /// posted after that read.
+    /// A gate park is a backstop under the gate's edge. The signal releases it;
+    /// the timeout guards against a missed edge. A poll (`poll_posts`, read from
+    /// [`Self::posts`] before the edge check) also observes deferred edges. It
+    /// owes the clock a stop once one posts after that read.
     #[inline]
     pub(crate) fn park_timeout(&self, duration: Duration, poll_posts: Option<u64>) {
         match self {
@@ -143,8 +141,8 @@ impl GateBackend {
         }
     }
 
-    /// Deferred edges posted so far under the engine, read before an edge
-    /// check so a poll parked after it owes a stop for any later post.
+    /// Deferred edges posted under the engine, read before an edge check so a
+    /// poll parked after it owes a stop for later posts.
     #[inline]
     pub(crate) fn posts(&self) -> u64 {
         match self {
@@ -249,8 +247,8 @@ where
 /// the next clock advance; real-time scopes otherwise use an OS yield.
 /// OS yielding leaves running credit held, so virtual-deadline busy loops would
 /// freeze the clock they need to advance. Dedicated pooled closures hold that
-/// credit even without an active flash region; `flash_enabled()` alone would
-/// select the OS path for the thread capable of freezing the engine.
+/// credit without an active flash region; `flash_enabled()` alone would
+/// pick the OS path and freeze the engine.
 #[inline]
 pub fn yield_now() {
     if yields_to_engine() {
@@ -262,9 +260,9 @@ pub fn yield_now() {
 
 /// Give other threads the CPU while this one stays runnable.
 ///
-/// The fairness yield of a loop that still has work. Unlike [`yield_now`], it
-/// never parks on the quiescence engine: the thread stays a counted
-/// participant, so the virtual clock cannot advance past the work it holds. A
+/// The fairness yield of a loop that still has work. Unlike [`yield_now`],
+/// it never parks on the quiescence engine. The thread stays counted, so
+/// the clock cannot advance past its work. A
 /// loop that waits for another participant yields with [`yield_now`] or
 /// [`paced_backoff`] instead.
 #[inline]
@@ -278,21 +276,18 @@ pub fn yield_runnable() {
 /// region. Its credit is what holds the clock still, and
 /// [`credit::DedicatedSlot::claim_pooled`](crate::flash::system::credit) states
 /// the term it is held on: an engine park releases it. A pooled
-/// `spawn_blocking` closure inherits the ambient gate and the credit but never
-/// pushes an active region, so `flash_enabled()` alone would hand the one
-/// thread that can freeze the engine the one wait that cannot thaw it.
+/// `spawn_blocking` closure inherits the ambient gate and credit without
+/// pushing an active region. Using `flash_enabled()` alone would hand a
+/// clock-freezing thread the wait that cannot thaw it.
 fn yields_to_engine() -> bool {
     crate::flash::flash_enabled() || crate::flash::ctx::dedicated()
 }
 
-/// Wrap `f` to bracket its execution with the named-thread counter and the
-/// quiescence credit, both owned by a [`credit::DedicatedSlot`] reserved at
-/// the call site (before spawn) and claimed by the child. The claim's
-/// [`credit::Participant`] settles the exit on Drop — including an unwind
-/// through a panicking `f()`, which previously leaked both the counter and a
-/// `Running` pacer's `active` slot (wedging the engine). This makes
-/// participant accounting intrinsic to the platform spawn — no consumer
-/// registers anything. Off the sim path the credit half does not exist.
+/// Wrap `f` with the named-thread counter and quiescence credit, owned by a
+/// [`credit::DedicatedSlot`]. The call site reserves the slot before spawn,
+/// and the child claims it. [`credit::Participant`] settles the exit on
+/// Drop, including panics that used to leak the slot. This keeps accounting
+/// intrinsic to platform spawn. Off the sim path, the credit half is absent.
 fn counted<F, T>(f: F, origin: &'static Location<'static>) -> impl FnOnce() -> T + Send + 'static
 where
     F: FnOnce() -> T + Send + 'static,
@@ -342,12 +337,11 @@ where
     JoinHandle { native, exit }
 }
 
-/// Under `flash`, a sleep registers a pure timed waiter on the quiescence
-/// engine (deadline = virtual now + `duration`) and blocks off-lock until the
-/// engine crosses it — collapsing to zero real wall-clock like every other
-/// virtual wait, so a thread that sleeps to delay a state change cannot be raced
-/// by a peer's virtual wait advancing the clock past it. Real-time scopes keep a
-/// true wall-clock sleep. Unlike [`park_timeout`] a sleep has no early wake. See
+/// Under `flash`, a sleep registers a pure timed waiter (deadline = virtual
+/// now + `duration`) and blocks off-lock until crossed. Like other virtual
+/// waits, it uses zero wall-clock, preventing peers from racing past the
+/// delay. Real-time scopes keep a true wall-clock sleep. Unlike
+/// [`park_timeout`], a sleep has no early wake. See
 /// `crate::flash::system::sleep_timed`.
 #[inline]
 #[track_caller]
@@ -377,9 +371,9 @@ pub fn paced_backoff(duration: Duration) {
     }
 }
 
-/// Under `flash`, a timed park registers an unparkable waiter on the quiescence engine
-/// (deadline = virtual now + `duration`) and blocks off-lock until the engine crosses
-/// that deadline OR a peer [`unpark`]s this thread. The wait consumes no real
+/// Under `flash`, a timed park registers an unparkable waiter (deadline =
+/// virtual now + `duration`) and blocks off-lock. It wakes when the engine
+/// crosses the deadline or a peer calls [`unpark`]. The wait consumes no real
 /// wall-clock: when every participant is parked the engine jumps the virtual clock to
 /// the earliest deadline.
 ///
@@ -401,11 +395,10 @@ pub fn park_timeout(duration: Duration) {
 /// Unpark a thread parked in [`park_timeout`].
 ///
 /// Native (non-sim) / wasm: delegates to the OS/runtime `Thread::unpark`.
-/// Under `flash`: the park MODE is decided by the TARGET's own thread
-/// flags, which may disagree with this caller's (a no-ambient pool thread
-/// parks on the real OS slot while a flash worker wakes it). A flash-ACTIVE
-/// caller therefore fires BOTH slots: the engine entry (serialized with clock
-/// jumps under the engine lock, or armed pending) AND the OS park slot. The
+/// Under `flash`, the TARGET's own thread flags decide the park MODE. Those
+/// flags can disagree with the caller's (for example a no-ambient pool
+/// thread). A flash-ACTIVE caller fires both the engine entry (serialized
+/// or armed pending) and the OS park slot. The
 /// redundant token costs at most one spurious early return, which the std
 /// park contract already permits.
 #[inline]

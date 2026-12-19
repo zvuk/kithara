@@ -13,8 +13,8 @@ pub struct Pause {
     _not_send: PhantomData<*mut ()>,
 }
 
-/// Nothing is watched in this build, so there is no mode to force: the guard
-/// exists only so a test that asks for `panic` mode still compiles.
+/// Nothing is watched in this build, so no mode exists to force. The guard
+/// exists only so tests asking for `panic` mode still compile.
 #[derive(Debug)]
 #[must_use]
 pub struct PanicMode;

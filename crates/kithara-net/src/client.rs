@@ -97,7 +97,7 @@ pub struct RawHttp {
 
 impl RawHttp {
     /// Establish ONE body stream (no self-healing) for `range` (`None` = full
-    /// GET). Shared by the first attempt and by the resume re-fetch — keeping
+    /// GET). Shared by the first try and by the resume re-fetch - keeping
     /// it un-wrapped is what prevents the resilient wrapper recursing.
     async fn raw_body(
         &self,
@@ -214,14 +214,14 @@ impl RawHttp {
             .map_err(|_| NetError::Timeout)?
     }
 
-    /// Wrap a freshly-established body in the self-healing stream: on a stall
-    /// (no chunk within `inactivity_timeout`) or transient body error it
-    /// re-fetches `bytes=base_start+consumed-end` up to the retry policy, then
-    /// surfaces a terminal error. A resume is always a partial (206) request.
+    /// Wraps a fresh body in the self-healing stream. On a stall (no chunk
+    /// within `inactivity_timeout`) or transient error, it re-fetches
+    /// `bytes=base_start+consumed-end` up to the retry policy, then fails.
+    /// Resumes are always partial (206) requests.
     ///
-    /// On a `206` response the body already starts at the requested offset (skip 0); on `200` the
-    /// server ignored the Range and resent from the start, so the already-consumed prefix is
-    /// dropped.
+    /// On `206`, the body starts at the requested offset (skip 0). On `200`,
+    /// the server ignored `Range` and resent from zero, so the consumed prefix
+    /// is dropped.
     fn wrap_resumable(
         &self,
         first: crate::ByteStream,
@@ -275,10 +275,9 @@ impl RawHttp {
 
 /// Production HTTP client used across the workspace. Runs every
 /// [`Net`](crate::Net) method (`head`/`get_bytes`/`post_bytes`/`get_range`/`stream`)
-/// through [`RetryNet`]'s retry loop over a raw `Client`, honouring
-/// `options.retry_policy`: retryable errors (TLS-close, timeout,
-/// 5xx, IO) are re-issued with exponential backoff; non-retryable
-/// errors (HTTP 4xx, cancellation) propagate immediately.
+/// through [`RetryNet`] over a raw `Client`, following `options.retry_policy`.
+/// Retryable errors (TLS-close, timeout, 5xx, IO) retry with exponential
+/// backoff. Non-retryable errors (HTTP 4xx, cancellation) return immediately.
 pub type HttpClient = RetryClient<RawHttp>;
 
 impl std::fmt::Debug for RetryClient<RawHttp> {
@@ -293,7 +292,7 @@ impl RetryClient<RawHttp> {
     /// Build an HTTP client rooted on `cancel`. The `RetryNet` retry
     /// loop aborts pending retries when that token is
     /// cancelled. Callers MUST pass a token that lives in the
-    /// consumer-crate's cancel tree — typically
+    /// consumer-crate's cancel tree - typically
     /// `master_cancel.child()` derived at the consumer-crate top
     /// (`App`, `Queue`, FFI player). The workspace cancel hierarchy
     /// forbids orphan tokens in production code.

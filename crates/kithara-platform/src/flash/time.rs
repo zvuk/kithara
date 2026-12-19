@@ -24,9 +24,8 @@ pub async fn sleep(duration: Duration) {
     }
 }
 
-/// Await `future` with a deadline on the SAME clock as the awaited work — under
-/// `flash` an engine-backed virtual deadline (see the off-feature [`timeout`]
-/// for the full contract).
+/// Await `future` with a deadline on the same clock. Under `flash`, it uses
+/// a virtual deadline (see the off-feature [`timeout`] contract).
 ///
 /// # Errors
 ///
@@ -49,10 +48,8 @@ where
 pin_project! {
     /// Races `future` against an engine-backed [`crate::flash::FlashSleep`] deadline
     /// (see the `flash` [`timeout`]). The deadline is ARMED before `future` is
-    /// polled: the engine dates a deadline from the clock it reads at
-    /// registration, and the guarded work registers waits of its own, so arming
-    /// afterwards would date the deadline from a clock that work had already
-    /// moved - a longer inner wait would then outlive the shorter timeout. Once
+    /// polled because the engine reads the clock at registration. Arming after
+    /// inner waits run would let a longer wait outlive a shorter timeout. Once
     /// armed, the future is polled first, so a ready result wins a tie with the
     /// deadline. `pub(crate)`: also constructed by the platform's clock tests.
     pub(crate) struct FlashTimeout<F> {

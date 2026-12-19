@@ -18,10 +18,10 @@ use crate::{
 };
 
 /// Outcome of a resume re-fetch: a fresh body plus how many leading bytes to
-/// DROP before yielding. `skip = 0` when the server honoured the range (`206`,
-/// body already starts at the resume point); `skip = base_start + consumed`
-/// when it ignored the range (`200`, body restarts at zero) so the consumer
-/// still sees one continuous, non-duplicated byte stream — see [`resumable_body`].
+/// DROP before yielding. `skip = 0` when the server honored `Range` (`206`,
+/// starting at the resume point). `skip = base_start + consumed` when it
+/// ignored `Range` (`200`), keeping one continuous byte stream (see
+/// [`resumable_body`]).
 pub(crate) struct Resumed {
     pub(crate) stream: ByteStream,
     pub(crate) skip: u64,
@@ -39,11 +39,11 @@ struct State {
     policy: RetryPolicy,
     resource: Url,
     partial: bool,
-    /// Resume attempts charged against `policy.max_retries`.
+    /// Resume tries charged against `policy.max_retries`.
     resumes: u32,
     consumed: u64,
     /// Leading bytes of the current (post-resume) body to discard before
-    /// yielding — the already-consumed prefix a non-range server re-sent.
+    /// yielding - the already-consumed prefix a non-range server re-sent.
     to_skip: u64,
 }
 
@@ -103,7 +103,7 @@ impl State {
                 .map_or(self.partial, |_| !self.body_complete())
     }
 
-    /// Re-establish from the consumed offset, charging each attempt to the same budget.
+    /// Re-establish from the consumed offset, charging each try to the same budget.
     async fn resume(&mut self, mut cause: NetError) -> Result<(), NetError> {
         drop(self.inner.take());
         loop {
@@ -144,14 +144,14 @@ impl State {
         }
     }
 
-    /// Account one received chunk: drop the already-consumed prefix a
-    /// non-range (`200`) resume re-sent, advance `consumed`, and return the
-    /// bytes to yield — `None` when the chunk was prefix only (still
-    /// progress: the stall timer re-arms on the next chunk await).
+    /// Accounts one received chunk. Drops the consumed prefix re-sent by a
+    /// non-range (`200`) resume, advances `consumed`, and returns remaining
+    /// bytes. Returns `None` for prefix-only chunks (progress still re-arms
+    /// the stall timer).
     ///
-    /// `usize -> u64` widens losslessly; `u64 -> usize` narrows and goes through checked
-    /// conversion, with `min` capping the skip at the chunk length so the fallback split point is
-    /// always valid.
+    /// `usize -> u64` widens losslessly. `u64 -> usize` narrows with checked
+    /// conversion, and `min` caps the skip at chunk length so the fallback
+    /// split point stays valid.
     fn take(&mut self, mut bytes: Bytes) -> Option<Bytes> {
         let received: u64 = bytes.len().as_();
         let skip = self.to_skip.min(received);
@@ -198,10 +198,10 @@ async fn next_chunk(st: &mut State) -> Option<Result<Bytes, NetError>> {
 }
 
 /// Wrap a freshly-established body in the self-healing stream. On a stall
-/// (no chunk within `stall`) or a transient chunk error, it re-fetches from the
-/// consumed offset up to `policy.max_retries` times (with `policy` backoff),
-/// then yields a terminal [`NetError::RetryExhausted`]. A clean EOF, a
-/// non-transient error, or cancellation end the stream immediately.
+/// (no chunk within `stall`) or transient error, it re-fetches from the
+/// consumed offset up to `policy.max_retries` times with backoff. Exhausting
+/// retries yields [`NetError::RetryExhausted`]. A clean EOF, a non-transient
+/// error, or cancellation end the stream immediately.
 ///
 /// `Option<State>` doubles as the unfold's alive/finished switch: a terminal error is yielded
 /// together with `None`, so the next poll ends the stream.
@@ -448,7 +448,7 @@ mod tests {
         );
     }
 
-    /// Slow-but-live body (chunks arrive within the stall window) → all bytes,
+    /// Slow-but-live body (chunks arrive within the stall window) -> all bytes,
     /// no retry, no error.
     #[kithara::test(tokio, timeout(Long))]
     async fn live_body_passes_through() {
@@ -472,9 +472,8 @@ mod tests {
         assert_eq!(out, b"abcdef");
     }
 
-    /// First attempt yields one chunk then stalls; resume (from the consumed
-    /// offset) yields the rest → full body, and `refetch` is called with the
-    /// correct resume offset.
+    /// First try yields one chunk then stalls. Resume from the consumed offset
+    /// yields the rest, giving the full body, and `refetch` gets that offset.
     #[kithara::test(tokio, timeout(Long))]
     async fn resumes_from_consumed_offset() {
         let resume_off = Arc::new(AtomicU64::new(u64::MAX));
@@ -494,7 +493,7 @@ mod tests {
                 ))
             })
         });
-        // First yields "abc" then stalls (pending) → resume from offset 3.
+        // First yields "abc" then stalls (pending) -> resume from offset 3.
         let first = ByteStream::new(
             Headers::default(),
             Box::pin(
@@ -771,7 +770,7 @@ mod tests {
 
     #[kithara::test(tokio, multi_thread, timeout(Quick))]
     async fn cancellation_interrupts_retry_backoff() {
-        // `delay_for_attempt(0)` is ZERO — the first retry is immediate, so a
+        // `delay_for_attempt(0)` is ZERO - the first retry is immediate, so a
         // cancel aimed at it races a sleep of no length and proves nothing about
         // a backoff. The SECOND stall is the first one followed by a real wait,
         // so that is the one this test cancels: the 60s the cancel must cut
@@ -944,7 +943,7 @@ mod tests {
                 ))
             })
         });
-        // First yields "abc" then stalls → resume; the full re-stream's "abc"
+        // First yields "abc" then stalls -> resume; the full re-stream's "abc"
         // prefix is skipped, leaving "def".
         let first = ByteStream::new(
             Headers::default(),

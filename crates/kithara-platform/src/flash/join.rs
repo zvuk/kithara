@@ -209,7 +209,7 @@ impl<T> JoinHandle<T> {
         to self.task {
             /// Cancel the task at its next yield point; a finished task keeps its value.
             pub fn abort(&self);
-            /// Obtain an independent native cancellation handle.
+            /// Get an independent native cancellation handle.
             pub fn abort_handle(&self) -> AbortHandle;
             /// Whether native work has finished, whatever its outcome.
             pub fn is_finished(&self) -> bool;

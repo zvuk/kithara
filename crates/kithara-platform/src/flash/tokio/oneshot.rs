@@ -33,10 +33,10 @@ pub mod error {
 pub use error::RecvError;
 
 struct Inner<T> {
-    /// Real-wake slot for the single receiver (off the flash path). Stored under
-    /// this mutex, after the receiver re-checks `value`/`sender_alive`, so a
-    /// concurrent `send`/sender-drop (which takes the same mutex, then wakes)
-    /// cannot slip its wake between the receiver's check and its park.
+    /// Real-wake slot for the single receiver (off the flash path). Stored
+    /// under this mutex after re-checking `value`/`sender_alive`. Concurrent
+    /// `send`/sender-drop takes this mutex, preventing a lost wake between
+    /// check and park.
     real_waker: Option<Waker>,
     value: Option<T>,
     receiver_alive: bool,
@@ -45,15 +45,15 @@ struct Inner<T> {
 
 struct Shared<T> {
     /// Park/wake mechanism latched ONCE at `channel()` (see
-    /// [`crate::flash::ids::Backend`]): both halves use it regardless of the
-    /// calling thread's ambient, so a sender on a thread that did not inherit
-    /// the test's ambient still reaches an engine-parked receiver.
+    /// [`crate::flash::ids::Backend`]). Both halves use it regardless of
+    /// ambient, so senders without ambient still reach an engine-parked
+    /// receiver.
     backend: Backend,
     inner: Mutex<Inner<T>>,
 }
 
 /// How the [`Receiver`] future parked, so re-poll and `Drop` use the matching
-/// teardown — engine cancel vs. clearing the stored real waker.
+/// teardown - engine cancel compared to clearing the stored real waker.
 enum Parked {
     Engine(system::AsyncHandle),
     Real,
@@ -100,8 +100,8 @@ impl<T> Sender<T> {
     /// # Errors
     /// Returns `Err(value)` when the receiver has already dropped.
     ///
-    /// Takes the receiver's waker under the same lock it parks under, so storing the value and
-    /// waking it stay atomic with respect to a receiver poll.
+    /// Takes the receiver's waker under its park lock, keeping value store and
+    /// wake atomic for a receiver poll.
     pub fn send(mut self, value: T) -> Result<(), T> {
         let Some(shared) = self.shared.take() else {
             return Err(value);
@@ -156,8 +156,8 @@ pub struct Receiver<T> {
 impl<T> Future for Receiver<T> {
     type Output = Result<T, RecvError>;
 
-    /// Stores its waker under the lock, after re-checking value and alive state, so a concurrent
-    /// send or sender-drop either observes the waker or has not yet stored what this poll missed.
+    /// Stores the waker under the lock after re-checking value and alive state.
+    /// A concurrent send or drop sees the waker or has not stored yet.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         if let Some(Parked::Engine(handle)) = this.pending.as_ref() {
@@ -193,8 +193,8 @@ impl<T> Future for Receiver<T> {
 }
 
 impl<T> Drop for Receiver<T> {
-    /// Drops its stored waker on a real park exit, so a late `send` does not wake an
-    /// already-dropped future; the slot holds at most this receiver's waker.
+    /// Drops the stored waker on a real park exit so a late `send` cannot wake
+    /// a dropped future. The slot holds at most this receiver's waker.
     fn drop(&mut self) {
         let mut inner = self.shared.inner.lock();
         inner.receiver_alive = false;
@@ -224,7 +224,7 @@ mod tests {
     /// work then `send`s the result on a oneshot; an awaiter parks on the
     /// receiver. A lost wakeup would leave the awaiter parked forever (engine
     /// deadlock, real-time hang). Many concurrent rounds across worker threads
-    /// stress the register-under-lock vs. send race.
+    /// stress the register-under-lock compared to send race.
     #[kithara::test(tokio, multi_thread)]
     async fn round_trip_no_lost_wakeup() {
         flash::reset();

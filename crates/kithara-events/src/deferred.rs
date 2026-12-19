@@ -4,7 +4,7 @@ use portable_atomic::{AtomicU64, Ordering};
 
 use crate::{BusEvent, EventBus, EventSet, bus::ts_micros};
 
-/// Decode-core → shell hand-off for reader-hook events.
+/// Decode-core -> shell hand-off for reader-hook events.
 ///
 /// Reader hooks record observations on the worker's forbid-blocking decode core,
 /// where `tokio::broadcast::Sender::send` cannot run: it takes an internal
@@ -47,9 +47,8 @@ impl<E> DeferredBus<E> {
     /// Lock-free, alloc-free and clock-free, so it is safe to call from the
     /// decode core.
     ///
-    /// Drops the event if the ring is full: the only high-volume producer is
-    /// monotonic progress, where the next pass's event supersedes a dropped
-    /// one, so a drop under burst is self-healing.
+    /// Drops the event if the ring is full. Only monotonic progress is
+    /// high-volume, and the next event replaces a dropped one.
     pub fn enqueue<T: Into<E>>(&self, event: T) {
         let pending = DeferredEvent {
             event: event.into(),
@@ -138,7 +137,7 @@ mod tests {
 
         deferred.enqueue(progress(1));
         deferred.enqueue(progress(2));
-        // Ring full — the third enqueue drops rather than blocking or growing.
+        // Ring full - the third enqueue drops rather than blocking or growing.
         deferred.enqueue(progress(3));
 
         deferred.flush();

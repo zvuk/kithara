@@ -176,9 +176,9 @@ impl LinkedDeck<TestPools> for ObservedDeck {
 
 pub(super) struct HostScript {
     pub clock: Option<PassClock>,
-    /// The accepted tempo map the scripted Host lends its decks: an accepted
-    /// timed tempo puts its step on it, an accepted tempo without a pass clock
-    /// sets its first tempo, and a new axis starts it from the axis anchor.
+    /// The accepted tempo map the scripted Host lends its decks. A timed tempo
+    /// adds a step. A tempo without a pass clock sets the first tempo. A new
+    /// axis starts from its anchor.
     pub planned: TempoTrajectory,
     pub transport: Option<SessionTransportSnapshot>,
     pub room: usize,

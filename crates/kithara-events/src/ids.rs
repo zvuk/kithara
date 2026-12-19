@@ -19,10 +19,9 @@ impl SlotId {
 
 /// Monotonic identifier for a track across the entire process.
 ///
-/// Allocated from a single global counter so [`Queue`](crate::queue) and
-/// FFI items share one address space — the value `audioId` reports
-/// over the FFI boundary is exactly the value the queue uses
-/// internally. Stable across removals: removing a track and adding a
+/// Allocated from one global counter so [`Queue`](crate::queue) and FFI items
+/// share an address space. `audioId` matches the queue ID exactly.
+/// Stable across removals: removing a track and adding a
 /// new one yields a fresh id.
 #[derive(
     Clone,
@@ -48,10 +47,9 @@ impl From<TrackId> for u64 {
 impl TrackId {
     /// Allocate the next monotonic id from the process-wide counter.
     ///
-    /// This is the single allocation site: the FFI item layer reserves
-    /// an id at construction so caller-visible `audioId` is stable from
-    /// day one, and `Queue::insert` consumes that same id without
-    /// re-allocating. The counter starts at `0` and is never reset.
+    /// Single allocation site. FFI reserves an ID at construction so `audioId`
+    /// stays stable, and `Queue::insert` reuses it. Counter starts at `0` and
+    /// never resets.
     #[must_use]
     pub fn allocate() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);

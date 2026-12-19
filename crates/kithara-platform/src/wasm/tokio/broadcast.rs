@@ -226,7 +226,7 @@ impl<T: Clone> Receiver<T> {
         }
     }
 
-    /// Attempts to receive the next message without awaiting.
+    /// Tries to receive the next message without awaiting.
     ///
     /// # Errors
     ///

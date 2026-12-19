@@ -17,8 +17,8 @@ pub async fn sleep(duration: Duration) {
 /// Unlike [`Instant`] (which reads `performance.now()` and traps in an
 /// `AudioWorkletGlobalScope`, where `performance` is undefined), `Date.now()`
 /// is valid on the audio render thread. wasm-only: native code with the same
-/// need should use [`Instant`] directly, which is cheap there. Coarse
-/// (millisecond, wall-clock) — for second-scale deadlines, not precise
+/// need must use [`Instant`] directly, which is cheap there. Coarse
+/// (millisecond, wall-clock) - for second-scale deadlines, not precise
 /// interval timing.
 #[must_use]
 pub fn coarse_now_ms() -> f64 {

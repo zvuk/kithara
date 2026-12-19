@@ -23,7 +23,7 @@ use crate::{
 /// HTTP byte stream with response headers.
 ///
 /// Wraps a streaming body together with the HTTP response headers so that
-/// callers can inspect metadata (e.g. `Content-Length`) without an extra
+/// callers can inspect metadata (for example `Content-Length`) without an extra
 /// HEAD request.
 ///
 /// Implements [`Stream`] by delegating to the inner body, so it can be
@@ -93,10 +93,10 @@ pub trait Net: MaybeSend + MaybeSync {
         headers: Option<Headers>,
     ) -> Result<ByteStream, NetError>;
 
-    /// Perform a HEAD request.
+    /// Run a HEAD request.
     ///
-    /// This is intended for lightweight metadata probes (e.g. `Content-Length`,
-    /// `Accept-Ranges`, `Content-Type`). Implementations should return response headers.
+    /// This is intended for lightweight metadata probes (for example `Content-Length`,
+    /// `Accept-Ranges`, `Content-Type`). Implementations must return response headers.
     async fn head(&self, url: Url, headers: Option<Headers>) -> Result<Headers, NetError>;
 
     /// POST `body` to a URL and return the full response body.

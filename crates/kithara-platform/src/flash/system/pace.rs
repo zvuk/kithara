@@ -3,15 +3,15 @@ use std::sync::{Once, Weak};
 use super::{FLASH, FlashInner};
 use crate::common::time::Instant as RealInstant;
 
-/// Per-instance lazily-spawned pacer thread. The pacer is woken lock-free via
+/// Per-instance lazily-spawned pacer thread. The pacer is woken lock-free through
 /// `Thread::unpark` from under `core` using `sched.pacer_wake`.
 pub(super) struct Pacer {
     /// One-shot lazy spawn of the pacer thread, on the first arm
     /// ([`FlashInner::real_io_enter`]).
     spawn: Once,
-    /// Weak self-reference installed by `Arc::new_cyclic` at construction; the
-    /// spawn site upgrades it ONCE to hand the eternal pacer thread a strong
-    /// `Arc` to its OWN instance (a `&self` method cannot mint an `Arc`).
+    /// Weak self-reference installed by `Arc::new_cyclic` at construction. The
+    /// spawn site upgrades it ONCE to hand the pacer thread a strong `Arc` to
+    /// its instance (`&self` cannot mint an `Arc`).
     owner: Weak<FlashInner>,
 }
 
@@ -60,8 +60,8 @@ impl FlashInner {
     /// Mark ONE real I/O operation in flight. The first op anchors the pace to
     /// the current (real, virtual) instant and spawns the pacer thread lazily.
     ///
-    /// Spawns the pacer with a raw `std::thread`, never `spawn_named`, so the pacer itself stays
-    /// invisible to the engine and does not pin the clock it exists to advance.
+    /// Spawns the pacer with a raw `std::thread`, never `spawn_named`. The
+    /// pacer stays invisible to the engine so it does not pin the clock.
     pub(in crate::flash) fn real_io_enter(&self) {
         self.pacer.spawn.call_once(|| {
             let owner = self
@@ -154,10 +154,9 @@ mod tests {
         flash.on_participant_exit();
     }
 
-    /// The handle carries the park's own span. A caller that starts its clock
-    /// before `spawn` and stops it after `join` charges the park with thread
-    /// lifecycle, which on a loaded host is tens of milliseconds of scheduling
-    /// latency the engine never spent.
+    /// The handle carries the park's own span. Starting the clock before
+    /// `spawn` and stopping after `join` charges thread lifecycle to the park.
+    /// On a loaded host that adds tens of milliseconds the engine never spent.
     fn spawn_park_for(flash: &Arc<FlashInner>, duration: Duration) -> thread::JoinHandle<Duration> {
         let flash = Arc::clone(flash);
         thread::spawn(move || {
@@ -905,8 +904,8 @@ mod tests {
     /// Tests sharing one process share the engine, so an op in flight for one
     /// test can span a deadline another test registers much later. Real time
     /// banked before that deadline existed pays for it only up to the lag
-    /// bound: a 30 s harness timeout fired a second after a 37 s neighbour
-    /// began.
+    /// bound. Otherwise a 30 s harness timeout fired a second after a 37 s
+    /// neighbor began.
     #[kithara::test(native, flash(false), timeout(Long))]
     fn a_deadline_does_not_inherit_real_time_from_before_it_was_set() {
         let _guard = guard();
@@ -924,9 +923,9 @@ mod tests {
         assert_paced_elapsed(elapsed + lag, 200);
     }
 
-    /// A timer that fires late leaves the clock trailing real time, and the
-    /// next short deadline is paid from that lag rather than slept again;
-    /// otherwise every short timer costs a whole OS sleep quantum.
+    /// A timer that fires late leaves the clock trailing real time. The next
+    /// short deadline draws from that lag instead of sleeping again, avoiding
+    /// a whole OS sleep quantum per short timer.
     #[kithara::test(native, flash(false))]
     fn a_deadline_is_paid_from_the_lag_a_late_timer_left() {
         let _guard = guard();
@@ -983,7 +982,7 @@ mod tests {
         // deadline is owed 80ms of real time from the ANCHOR: real time spent
         // while the blocker still runs (thread spawns, channel handshakes) is
         // credit the pacer legally releases the instant quiescence begins.
-        // Measure from the anchor — a post-handshake start is owed less than
+        // Measure from the anchor - a post-handshake start is owed less than
         // the full target by exactly that credit, which host-scheduler
         // perturbation stretches past the assert's slack.
         flash.real_io_enter();
@@ -1055,18 +1054,14 @@ mod tests {
         assert_eq!(flash.clock.now_nanos(), rearm_base + ms(30));
     }
 
-    /// Every case above holds SYNC waiters only, so the pace promise was pinned
-    /// just where no async slot exists. [`crate::flash::real_io`] promises pace,
-    /// NOT pin: a deliberate virtual delay behind the op "still elapses at real
-    /// pace, so the peer stays live". A task holding its slot across the op
-    /// breaks it — `try_advance` vetoes on `pinning_async()` before it ever
-    /// consults the pace limit, so the delay behind the op never elapses. That
-    /// is the delayed-CDN hang: four stress tests, one dump signature
-    /// (`active=0 active_async=2 real_io=5 pace_anchor=set`), the test server's
-    /// own delay sitting unfired in `timed` while the tasks awaiting its
-    /// response hold the very slots that freeze the clock it waits on. Those
-    /// dumps name a `Running` holder — mid-poll — which the stranded-task rule
-    /// cannot release, since that one requires `Runnable`.
+    /// Earlier cases hold SYNC waiters only, pinning pace where no async slot
+    /// exists. [`crate::flash::real_io`] promises pace, NOT pin: a virtual
+    /// delay behind the op elapses at real pace. A task holding its slot
+    /// breaks that promise. `try_advance` vetoes on `pinning_async()` before
+    /// checking the pace limit, so the delay never elapses. That caused the
+    /// delayed-CDN hang (`active=0 active_async=2 real_io=5 pace_anchor=set`).
+    /// Waiters held `Running` mid-poll slots that froze the server's own delay
+    /// in `timed`, which the `Runnable`-only stranded-task rule cannot release.
     #[kithara::test(native, flash(false))]
     fn a_held_async_slot_does_not_veto_a_paced_deadline() {
         let _guard = guard();

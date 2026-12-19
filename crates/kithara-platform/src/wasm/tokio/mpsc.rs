@@ -151,7 +151,7 @@ impl<T> Sender<T> {
         }
     }
 
-    /// Attempts to send `value` without awaiting capacity.
+    /// Tries to send `value` without awaiting capacity.
     ///
     /// # Errors
     ///
@@ -350,7 +350,7 @@ mod receiver {
             to self.0 {
                 /// Polls for the next queued item, returning `None` when closed and drained.
                 pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<T>>;
-                /// Attempts to receive without awaiting.
+                /// Tries to receive without awaiting.
                 ///
                 /// # Errors
                 ///

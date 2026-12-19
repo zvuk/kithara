@@ -13,7 +13,7 @@ const DEPTHS: [usize; 4] = [1, 4, 16, 64];
 const WIDTHS: [usize; 3] = [1, 64, 512];
 
 /// A leaf `depth` `child()` derivations below a fresh root. The root handle is
-/// dropped here; the chain stays alive via the node parent-liveness `Arc`s.
+/// dropped here; the chain stays alive through the node parent-liveness `Arc`s.
 fn chain(depth: usize) -> CancelToken {
     let root = CancelToken::root();
     let mut tok = root.child();
@@ -110,7 +110,7 @@ fn bench_cancel_propagate(c: &mut Criterion) {
 }
 
 /// `select!` cancel-safety path: build a `cancelled()` future, poll it once to
-/// register a waiter, then drop it to unregister. Polled with a noop waker — no
+/// register a waiter, then drop it to unregister. Polled with a noop waker - no
 /// async runtime (the token is uncancelled, so the poll is `Pending`).
 fn bench_cancelled_poll_churn(c: &mut Criterion) {
     let token = CancelToken::never();

@@ -1,25 +1,25 @@
 /// Participant credit accounting (dedicated pacers, bridged waits, blocking
-/// pacer bracket and async waiter receipts) split out of the scheduler — see
+/// pacer bracket and async waiter receipts) split out of the scheduler - see
 /// `credit.rs`.
 pub(super) mod credit;
 /// Hang-dump rendering: the `fmt::Display for FlashInner` snapshot of counters,
-/// quiescence pinners, parked waiters and engine primitives — see `dump.rs`.
+/// quiescence pinners, parked waiters and engine primitives - see`dump.rs`.
 pub(super) mod dump;
 /// Parked-waiter records ([`entry::Entry`], [`entry::ParkRole`]) the
-/// scheduler queues and the hang dump reads — see `entry.rs`.
+/// scheduler queues and the hang dump reads - see`entry.rs`.
 pub(super) mod entry;
 /// The process-engine facade: one thin `FLASH.method(...)` free fn per engine
-/// method, the only way code outside `system/` reaches the engine — see
+/// method, the only way code outside `system/` reaches the engine - see
 /// `forward.rs`.
 pub(super) mod forward;
-/// Per-task gate FSM ([`gate::TaskGate`]) — the waker-interception state
+/// Per-task gate FSM ([`gate::TaskGate`]) - the waker-interception state
 /// machine behind [`crate::flash::Participating`].
 pub(super) mod gate;
 /// The engine-state owner: `FlashInner` + `Clock` + `Core{Registry, Scheduler}`
 /// + the `FLASH` process instance.
 pub(super) mod inner;
 /// Real-I/O pacing (the `real_io` count, pace anchor maintenance and the
-/// per-instance pacer thread) — see `pace.rs` and [`crate::flash::RealIoScope`].
+/// per-instance pacer thread) - see`pace.rs` and [`crate::flash::RealIoScope`].
 pub(super) mod pace;
 /// Quiescence-driven virtual-clock mechanics: the advance rule plus the
 /// `register_*`/`signal_*`/park surface, as `FlashInner` methods. Consumers
@@ -27,9 +27,8 @@ pub(super) mod pace;
 /// async `FlashSleep`/`Notify`) plus the harness.
 pub(super) mod sched;
 /// Per-task gate state: the [`state::TaskState`] alphabet, the typed cell
-/// holding it, the park/wake outcomes, and the [`state::TaskDiag`] record the
-/// gate shares with the registry (poll count and the thread that owes the next
-/// poll).
+/// holding it, and park/wake outcomes. Also holds the [`state::TaskDiag`]
+/// record shared with the registry (poll count and next-poll thread).
 pub(super) mod state;
 /// Waiter wake handles ([`wake::Token`] / [`wake::Wake`]).
 pub(super) mod wake;

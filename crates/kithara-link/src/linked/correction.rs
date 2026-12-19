@@ -264,9 +264,9 @@ impl<P: Track> Linked<P> {
         }
     }
 
-    /// A sounding deck owes a drift correction once the earliest frame it can
-    /// command comes within half a horizon of its plan's end; in phase, that
-    /// correction continues the same law.
+    /// A sounding deck owes a drift correction once its earliest commandable
+    /// frame comes within half a horizon of plan end. In phase, that correction
+    /// continues the same law.
     pub(super) fn renew_plan(&mut self, out: &Outbox<'_>) {
         let Some(end) = self.plan_end else {
             return;

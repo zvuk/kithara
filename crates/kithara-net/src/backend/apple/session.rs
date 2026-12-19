@@ -162,8 +162,8 @@ fn shared_session(options: &NetOptions) -> SharedSession {
 
 /// SAFETY: `AppleTask` wraps an `NSURLSessionDataTask` through its
 /// `NSURLSessionTask` superclass. Apple documents URL session tasks as safe to
-/// use from multiple threads; moving the retained task across await points is
-/// sound under that Foundation contract.
+/// use from more than one thread. Moving the retained task across await points
+/// is sound under that Foundation contract.
 #[derive(Clone)]
 pub(super) struct AppleTask {
     task: Retained<NSURLSessionTask>,

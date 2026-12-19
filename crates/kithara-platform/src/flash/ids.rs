@@ -17,15 +17,12 @@ pub(in crate::flash) enum Backend {
     Native,
 }
 
-/// Diagnostic for the [`Backend::Native`] arms: a wait/signal reaching a
-/// NATIVE-latched primitive from a flash-ambient thread means the primitive
-/// was created BEFORE `ambient_scope` took effect, so it is invisible to the
-/// quiescence engine — a class of stalls that is otherwise undiagnosable
-/// (the test wedges on a real wait the virtual clock knows nothing about).
-/// The reverse direction (Engine-latched primitive signaled from a
-/// non-ambient thread) is by design (see [`Backend`]) and stays silent.
-/// `debug`, not `warn`: legitimate real carve-outs in `flash(false)` tests
-/// land here too and must not scream.
+/// Diagnostic for [`Backend::Native`] arms. A wait or signal reaching a
+/// native-latched primitive from a flash-ambient thread means it was created
+/// before `ambient_scope`, hiding stalls from the quiescence engine.
+/// Engine-latched primitives signaled from non-ambient threads are intentional
+/// (see [`Backend`]) and stay silent. Uses `debug`, not `warn`, because
+/// legitimate carve-outs in `flash(false)` tests land here too.
 #[inline]
 pub(in crate::flash) fn trace_native_from_ambient(primitive: &'static str, op: &'static str) {
     if crate::flash::flash_ambient() {

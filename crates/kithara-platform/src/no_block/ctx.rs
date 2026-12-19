@@ -38,10 +38,9 @@ pub(super) fn paused_nanos() -> u128 {
 
 /// Thread CPU spent inside sanctioned regions, the twin of [`paused_nanos`].
 ///
-/// A pause removes its region from the poll's wall, so the CPU that region
-/// burned has to leave with it: a budget that subtracts one and not the other
-/// weighs a net wall against a gross CPU, and every sanctioned pass of real
-/// arithmetic then reads as a spin.
+/// A pause removes its region from the poll's wall, so that region's CPU
+/// must leave too. Otherwise a budget weighs net wall against gross CPU,
+/// reading sanctioned arithmetic as a spin.
 pub(super) fn paused_cpu_nanos() -> u128 {
     CTX.with(|c| c.paused_cpu_nanos.get())
 }

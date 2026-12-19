@@ -15,7 +15,7 @@ impl<T> Mutex<T> {
         Self(WasmMutex::new(value))
     }
 
-    /// Acquires the mutex, reporting contention before waiting for its owner.
+    /// Gets the mutex, reporting contention before waiting for its owner.
     #[inline]
     pub fn lock(&self) -> MutexGuard<'_, T> {
         let guard = self.0.try_lock().unwrap_or_else(|_| {
@@ -27,7 +27,7 @@ impl<T> Mutex<T> {
 
     delegate::delegate! {
         to self.0 {
-            /// Try to acquire the lock without blocking.
+            /// Try to get the lock without blocking.
             ///
             /// # Errors
             ///
