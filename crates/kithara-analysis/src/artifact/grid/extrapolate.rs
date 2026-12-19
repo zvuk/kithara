@@ -1,22 +1,17 @@
 use std::ops::Range;
 
 use kithara_beat::GridBeat;
-use kithara_signal::FrameCoverage;
 use num_traits::ToPrimitive;
 use rangemap::RangeSet;
 
 use super::fit::{PlacedStretch, Placement, TempoLine};
-use crate::{
-    artifact::{FitRegion, meter::crosses_fit_region_split},
-    consts,
-};
+use crate::{artifact::meter::SpanBoundaries, consts};
 
 pub(super) struct ExtrapolateCtx<'a> {
     pub(super) measured_markers: &'a [(u64, GridBeat)],
     pub(super) placement: &'a Placement,
-    pub(super) unanalysed: &'a [Range<u64>],
+    pub(super) boundaries: &'a SpanBoundaries,
     pub(super) coverage: &'a RangeSet<u64>,
-    pub(super) regions: &'a [FitRegion],
     pub(super) origin: u64,
     pub(super) extent: Option<u64>,
     pub(super) duration: Option<f64>,
@@ -350,15 +345,7 @@ fn span_crosses_boundary(ctx: &ExtrapolateCtx<'_>, start_frame: u64, end_frame: 
         return true;
     };
     let span = start_frame..end;
-    overlaps_any(ctx.unanalysed, &span)
-        || !ctx.coverage.covers(&span)
-        || crosses_fit_region_split(ctx.regions, &span)
-}
-
-fn overlaps_any(ranges: &[Range<u64>], span: &Range<u64>) -> bool {
-    ranges
-        .iter()
-        .any(|gap| gap.start < span.end && span.start < gap.end)
+    !ctx.boundaries.clean(ctx.coverage, &span)
 }
 
 fn extrapolated_ordinal_range(beats: &[GridBeat]) -> Option<Range<i64>> {

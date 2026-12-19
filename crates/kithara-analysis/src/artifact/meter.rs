@@ -1,20 +1,87 @@
 use std::{collections::BTreeMap, ops::Range};
 
 use kithara_beat::GridBeat;
-use kithara_signal::FrameCoverage;
 use num_traits::ToPrimitive;
 use rangemap::RangeSet;
 
 use super::grid::PlacedStretch;
 use crate::{artifact::FitRegion, consts};
 
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+struct SeamFrame(u64);
+
+pub(in crate::artifact) struct SpanBoundaries {
+    gaps: Vec<Range<u64>>,
+    seams: Vec<SeamFrame>,
+}
+
+impl SpanBoundaries {
+    pub(in crate::artifact) fn new(unanalysed: &[Range<u64>], regions: &[FitRegion]) -> Self {
+        let mut gaps: Vec<Range<u64>> = unanalysed
+            .iter()
+            .filter(|gap| gap.start < gap.end)
+            .cloned()
+            .collect();
+        let mut seams: Vec<SeamFrame> = Vec::new();
+        for pair in regions.windows(2) {
+            let low = pair[0].end_frame().min(pair[1].start_frame());
+            let high = pair[0].end_frame().max(pair[1].start_frame());
+            if low < high {
+                gaps.push(low..high);
+            } else {
+                seams.push(SeamFrame(low));
+            }
+        }
+        Self::merge_gaps(&mut gaps);
+        seams.sort_unstable();
+        seams.dedup();
+        Self { gaps, seams }
+    }
+
+    pub(in crate::artifact) fn blocks(&self, span: &Range<u64>) -> bool {
+        if span.start >= span.end {
+            return false;
+        }
+        let gap_idx = self.gaps.partition_point(|r| r.end <= span.start);
+        if self.gaps.get(gap_idx).is_some_and(|r| r.start < span.end) {
+            return true;
+        }
+        let seam_idx = self.seams.partition_point(|&x| x.0 <= span.start);
+        self.seams.get(seam_idx).is_some_and(|&x| x.0 < span.end)
+    }
+
+    pub(in crate::artifact) fn clean(&self, coverage: &RangeSet<u64>, span: &Range<u64>) -> bool {
+        let covered = span.is_empty()
+            || coverage
+                .get(&span.start)
+                .is_some_and(|run| span.end <= run.end);
+        covered && !self.blocks(span)
+    }
+
+    fn merge_gaps(gaps: &mut Vec<Range<u64>>) {
+        if gaps.len() <= 1 {
+            return;
+        }
+        gaps.sort_unstable_by_key(|r| (r.start, r.end));
+        let mut write = 0_usize;
+        for read in 1..gaps.len() {
+            if gaps[read].start <= gaps[write].end {
+                gaps[write].end = gaps[write].end.max(gaps[read].end);
+            } else {
+                write += 1;
+                gaps[write] = gaps[read].clone();
+            }
+        }
+        gaps.truncate(write + 1);
+    }
+}
+
 pub(crate) struct CentralBarInput<'a> {
     pub(crate) measured: &'a [(u64, GridBeat)],
     pub(crate) stretches: &'a [PlacedStretch],
     pub(crate) downbeats: &'a [(i64, f32)],
-    pub(crate) unanalysed: &'a [Range<u64>],
+    pub(crate) boundaries: &'a SpanBoundaries,
     pub(crate) coverage: &'a RangeSet<u64>,
-    pub(crate) regions: &'a [FitRegion],
     pub(crate) origin: u64,
     pub(crate) rate: f64,
 }
@@ -115,30 +182,7 @@ fn window_eligible(window: &[(u64, GridBeat)], input: &CentralBarInput<'_>) -> b
         return false;
     };
     let span = window[0].0..end;
-    if input
-        .unanalysed
-        .iter()
-        .any(|gap| gap.start < span.end && span.start < gap.end)
-    {
-        return false;
-    }
-    if !input.coverage.covers(&span) {
-        return false;
-    }
-    !crosses_fit_region_split(input.regions, &span)
-}
-
-pub(in crate::artifact) fn crosses_fit_region_split(
-    regions: &[FitRegion],
-    span: &Range<u64>,
-) -> bool {
-    regions.windows(2).any(|pair| {
-        let low = pair[0].end_frame().min(pair[1].start_frame());
-        let high = pair[0].end_frame().max(pair[1].start_frame());
-        (span.start < low && low < span.end)
-            || (span.start < high && high < span.end)
-            || (low < high && low < span.end && span.start < high)
-    })
+    input.boundaries.clean(input.coverage, &span)
 }
 
 fn window_downbeat_phase(window: &[(u64, GridBeat)], downbeats: &[(i64, f32)]) -> Option<usize> {
@@ -186,7 +230,46 @@ fn sole_mode(values: impl Iterator<Item = i64>) -> Option<i64> {
 mod tests {
     use kithara_test_utils::kithara;
 
-    use super::{bar_spacing, voted_bar};
+    use super::{SpanBoundaries, bar_spacing, voted_bar};
+    use crate::artifact::FitRegion;
+
+    #[kithara::test]
+    fn span_boundary_queries_scale_with_many_irrelevant_gaps_and_regions() {
+        let gaps: Vec<_> = (0..50_000_u64).map(|i| i * 4..i * 4 + 2).collect();
+        let regions: Vec<_> = (0..50_000_u64)
+            .map(|i| FitRegion::new(200_000 + i * 4, 200_004 + i * 4, 1.0))
+            .collect();
+        let boundaries = SpanBoundaries::new(&gaps, &regions);
+        let coverage = std::iter::once(400_000..500_001).collect();
+        for frame in 400_000..500_000 {
+            assert!(boundaries.clean(&coverage, &(frame..frame + 1)));
+        }
+    }
+
+    #[kithara::test]
+    fn span_boundaries_handles_unsorted_overlapping_gaps_seams_and_fragmented_coverage() {
+        let unanalysed = [50..60, 20..30, 25..40, 40..45, 70..70];
+        let regions = [
+            FitRegion::new(0, 100, 1.0),
+            FitRegion::new(100, 150, 1.0),
+            FitRegion::new(160, 200, 1.0),
+            FitRegion::new(190, 220, 1.0),
+        ];
+        let b = SpanBoundaries::new(&unanalysed, &regions);
+        let cov: rangemap::RangeSet<u64> = [0..10, 12..14, 15..250].into_iter().collect();
+        assert!(b.clean(&cov, &(15..20)));
+        assert!(!b.clean(&cov, &(15..21)));
+        assert!(!b.clean(&cov, &(42..46)));
+        assert!(b.clean(&cov, &(60..75)));
+        assert!(b.clean(&cov, &(90..100)));
+        assert!(b.clean(&cov, &(100..110)));
+        assert!(!b.clean(&cov, &(99..101)));
+        assert!(!b.clean(&cov, &(149..151)));
+        assert!(!b.clean(&cov, &(155..156)));
+        assert!(!b.clean(&cov, &(195..196)));
+        assert!(!b.clean(&cov, &(8..16)));
+        assert!(b.clean(&cov, &(220..240)));
+    }
 
     #[kithara::test]
     fn adjacent_downbeats_do_not_state_one_beat_bar() {

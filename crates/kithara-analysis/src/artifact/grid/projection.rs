@@ -13,7 +13,7 @@ use super::{
     fit::{self, Placement},
 };
 use crate::artifact::{
-    meter::{CentralBarInput, central_four, voted_bar},
+    meter::{CentralBarInput, SpanBoundaries, central_four, voted_bar},
     snapshot::{BeatEvidence, BeatSnapshot, BeatState},
     track::TrackAnalysis,
 };
@@ -77,14 +77,14 @@ pub(crate) fn project(analysis: &TrackAnalysis) -> Result<ProjectedBeat, BeatGri
 
     let measured_markers = measured_markers(snapshot, rate, duration, origin);
     let placement = fit::place(&measured_markers, bpm, duration);
-    let meter = bars(analysis, snapshot, &placement, origin, rate);
+    let boundaries = SpanBoundaries::new(snapshot.unanalysed(), snapshot.artifact().regions());
+    let meter = bars(analysis, snapshot, &placement, &boundaries, (origin, rate));
 
     let extrapolate_ctx = ExtrapolateCtx {
         measured_markers: &measured_markers,
         placement: &placement,
-        unanalysed: snapshot.unanalysed(),
+        boundaries: &boundaries,
         coverage: analysis.coverage(),
-        regions: snapshot.artifact().regions(),
         origin,
         extent: analysis.extent(),
         duration,
@@ -153,8 +153,8 @@ fn bars(
     analysis: &TrackAnalysis,
     snapshot: &BeatSnapshot,
     placement: &Placement,
-    origin: u64,
-    rate: f64,
+    boundaries: &SpanBoundaries,
+    (origin, rate): (u64, f64),
 ) -> Option<Meter> {
     let artifact = snapshot.artifact();
     let placed_downbeats: Vec<(i64, f32)> = artifact
@@ -178,9 +178,8 @@ fn bars(
             measured: &placement.measured,
             stretches: &placement.stretches,
             downbeats: &placed_downbeats,
-            unanalysed: snapshot.unanalysed(),
+            boundaries,
             coverage: analysis.coverage(),
-            regions: artifact.regions(),
             origin,
             rate,
         };
