@@ -192,15 +192,13 @@ pub(crate) fn substitute_map(
 
 /// The name one view state answers to, read the way a path is read.
 ///
-/// A bare name is the module instance's own: two includes of one module are
-/// two instances at two prefixes, so a state named inside that module is a
-/// different state in each without the document saying so, and nodes of one
-/// instance share the prefix - which is what lets a popover and the button
-/// that closes it name the same state.
+/// A bare name belongs to its module instance. Two includes of one module use
+/// distinct prefixes, so the same name refers to different states in each.
+/// Nodes inside one instance share the prefix, so a popover and its close
+/// button name the same state.
 ///
-/// A name led by `/` is the screen's, named from the layout that holds every
-/// instance. That is how a nav in one module turns a `Tabs` in another: the
-/// two are not one instance, so the state they share can only be the screen's.
+/// A name led by `/` is screen-scoped, from the root layout. That lets a nav in
+/// one module switch a `Tabs` in another module.
 pub(crate) fn scoped_state(instance: &str, id: &str) -> String {
     match id.strip_prefix('/') {
         Some(screen) => screen.to_owned(),

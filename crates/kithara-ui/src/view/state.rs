@@ -16,11 +16,9 @@ enum Stands {
 /// State a screen keeps for itself, which no application declares, answers, or
 /// is told about.
 ///
-/// A state lives under the name the document gave it inside the module instance
-/// that named it, so two includes of one module keep two states without the
-/// document saying so. What is not in the map has never been written: a flag
-/// reads false, and a page-turning state stands at whichever page its `Tabs`
-/// calls initial.
+/// States scope to their module instance, so two includes keep
+/// separate states automatically. Missing entries are unwritten: flags
+/// read false, and page states use their initial `Tabs` page.
 #[derive(Clone, Debug, Default)]
 pub struct ViewState {
     stands: BTreeMap<String, Stands>,
@@ -61,9 +59,8 @@ impl ViewState {
 
     /// Drops every state the screen now being shown does not name.
     ///
-    /// A state belongs to the document that declared it. Another document is
-    /// another declaration, so what it does not name is gone rather than
-    /// carried over to answer for a state that no longer exists.
+    /// Each state belongs to its declaring document. Switching documents
+    /// drops unnamed states instead of carrying stale entries forward.
     pub fn retain(&mut self, named: &BTreeSet<String>) {
         self.stands.retain(|state, _| named.contains(state));
     }

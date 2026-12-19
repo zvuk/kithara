@@ -4,10 +4,9 @@ use crate::{compile::CompiledUi, view::ViewState};
 
 /// Whether one compiled screen is the one this view stands at.
 ///
-/// A screen answers for the pages it showed. A state standing nowhere asks for
-/// the page its `Tabs` calls initial, which is the same screen, so a document
-/// just mounted and one turned back to its first page are one screen rather
-/// than two.
+/// Matches a screen to its shown pages. An unset state selects the
+/// initial `Tabs` page. Mount state and returning to the first page
+/// share one screen.
 fn fits(view: &ViewState, ui: &CompiledUi) -> bool {
     let views = ui.views();
     views.pages().iter().all(|(state, at)| {
@@ -19,11 +18,10 @@ fn fits(view: &ViewState, ui: &CompiledUi) -> bool {
 
 /// The compiled screens one host keeps while its document turns between pages.
 ///
-/// A page names a document of its own, and an [`crate::ids::InternId`] is valid
-/// only inside the compiled screen that made it, so what is kept is a whole
-/// screen rather than a fragment to splice into another tree. The screen being
-/// shown is one of them: turning to a page already visited costs nothing, and
-/// the least recently shown is dropped once the configured depth is full.
+/// Each page owns a document, and [`crate::ids::InternId`] belongs to
+/// its compiled screen. The cache stores whole screens, including the
+/// active one. Revisiting a cached page is free; full caches drop the
+/// least recently shown screen.
 pub struct Screens {
     shown: CompiledUi,
     kept: Vec<CompiledUi>,

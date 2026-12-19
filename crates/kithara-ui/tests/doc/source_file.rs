@@ -72,7 +72,7 @@ fn a_name_that_spells_its_way_out_is_refused() {
     assert!(matches!(error, UiDocError::RootEscape { .. }));
 }
 
-/// A name may stay inside the root and still be led out of it. The root is
+/// A name can stay inside the root and still be led out of it. The root is
 /// real, so the file it opens has to be real under the same prefix.
 #[cfg(unix)]
 #[kithara::test]
@@ -91,8 +91,8 @@ fn a_symlink_leading_out_of_the_root_is_refused() {
     assert!(matches!(error, UiDocError::RootEscape { .. }));
 }
 
-/// A directory is present, so it is not missing; it simply does not open as
-/// a document, and the two refusals must not read the same.
+/// A directory exists, so it is not missing. It does not open as a document,
+/// and both refusals must differ.
 #[kithara::test]
 fn a_directory_is_unreadable_rather_than_missing() {
     let (_root, resolver) = rooted();

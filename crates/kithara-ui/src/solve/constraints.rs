@@ -38,8 +38,8 @@ impl Length {
 
 /// The document's word for an axis in the solver's own vocabulary.
 ///
-/// A range is a fill with a floor: the solver has no word for the floor, so the
-/// node that declares one keeps it and the solver is told to fill.
+/// A range is a fill with a minimum. The solver lacks a floor concept,
+/// so the node enforces it while the solver fills.
 pub(crate) const fn length(dim: Dim) -> Length {
     match dim {
         Dim::Fixed(value) => Length::Fixed(value),
@@ -53,10 +53,9 @@ pub(crate) const fn declared(size: SizeSpec) -> Size<Length> {
     Size::new(length(size.w), length(size.h))
 }
 
-/// The box one cell of a split declares to the solver: the size it states
-/// along the split's axis, and a share of the room for anything else. A cell
-/// that would only shrink still stands that way, so a host that lays the
-/// split out and a walk that asks what it places answer the same.
+/// The box a split cell declares to the solver. Uses its size on the
+/// split axis and a share otherwise. Shrink cells stay shrink so layout
+/// and queries match.
 pub(crate) const fn cell(axis: Axis, size: SizeSpec) -> Size<Length> {
     match axis {
         Axis::Horizontal => Size::new(main_length(size.w), Length::Fill),
@@ -74,10 +73,9 @@ const fn main_length(dim: Dim) -> Length {
 
 /// The box one axis turns out to be once the document says how big it is.
 ///
-/// A dimension the document states outright answers for the axis; one that only
-/// bounds it keeps the share the control asked for, because a share is the one
-/// length a document cannot state and dropping it would flatten every weighted
-/// row the skin sized.
+/// An explicit dimension sets the axis directly. Bounded dimensions
+/// keep the control's share, which documents cannot express. Dropping
+/// that share would flatten weighted rows sized by the skin.
 #[cfg(any(feature = "iced", feature = "masonry"))]
 pub(crate) const fn over(dim: Dim, intrinsic: Length) -> Length {
     match dim {

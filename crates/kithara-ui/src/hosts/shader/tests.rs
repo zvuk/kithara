@@ -21,7 +21,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 ";
 
 /// One endpoint per supported kind, so the packing under test is the one the
-/// document actually reaches: a fraction and a pair of levels.
+/// document reaches: a fraction and a pair of levels.
 #[derive(Default)]
 struct Fixture {
     meter: StereoLevels,
@@ -110,16 +110,16 @@ fn bound(level: &str) -> CompiledUi {
 }
 
 /// A shader draws its uniforms, so a page whose uniforms hold still draws one
-/// picture however often it is asked. Declaring motion for the control's sake
-/// costs the window every frame it has: it rasterises and presents the same
-/// bytes sixty times a second and never sleeps.
+/// picture every time it is asked. Declaring motion unnecessarily costs every
+/// frame: the window rasterises and presents identical bytes sixty times a
+/// second.
 #[kithara::test]
 fn a_shader_bound_to_still_endpoints_declares_no_motion() {
     assert!(!document().animates);
 }
 
-/// The other half of the same rule: bound to the host's own clock, the very
-/// same shader does move with nothing else changing, and the document says so.
+/// The other half of the rule: when bound to the host clock, the same shader
+/// moves with nothing else changing, and the document reports it.
 #[kithara::test]
 fn a_shader_bound_to_the_host_clock_declares_motion() {
     assert!(bound(r#""level": Model(id: "ui.clock.seconds")"#).animates);
@@ -220,8 +220,8 @@ fn moving_an_endpoint_moves_the_uniform_block() {
     );
 }
 
-/// The image identity is the control's, not the values': a frame that minted a
-/// new one per read would rebuild the GPU target every time a number moved.
+/// The image identity belongs to the control, not its values. Minting a new
+/// identity per read would rebuild the GPU target on every change.
 #[kithara::test]
 fn the_image_identity_survives_a_value_change() {
     let ui = document();
@@ -287,8 +287,8 @@ fn a_wrongly_typed_endpoint_names_itself_instead_of_degrading() {
     ));
 }
 
-/// An endpoint nobody answers is the same kind of failure: the shader does not
-/// run at all rather than running against whatever the buffer held last.
+/// An unanswered endpoint fails the same way: the shader skips running instead
+/// of reading stale buffer values.
 #[kithara::test]
 fn an_unanswered_endpoint_stops_the_frame() {
     let ui = document();

@@ -76,7 +76,7 @@ impl ModalChrome {
     }
 
     /// The largest content the window holds: the window less the margin a
-    /// modal keeps from every edge. The shadow may reach past the window when
+    /// modal keeps from every edge. The shadow can reach past the window when
     /// the modal stands at that size.
     pub(crate) fn room(viewport: Size) -> Size {
         Size::new(

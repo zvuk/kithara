@@ -87,9 +87,8 @@ fn redraw(root: &mut MasonryRoot<Out>) {
         .unwrap_or_else(|error| panic!("the route must redraw: {error}"));
 }
 
-/// One pass of a window's frame loop, made the way the window runner makes
-/// it: the frame is handed out, the picture is drawn only if something
-/// changed, and the frame is completed. Returns whether the root asked for
+/// Runs one frame-loop pass like the window runner. It gets the frame, draws
+/// only on change, and completes it. Returns whether the root requested
 /// another pass.
 fn pass(root: &mut MasonryRoot<Out>) -> bool {
     root.handle_window_event(WindowEvent::AnimFrame(FRAME))

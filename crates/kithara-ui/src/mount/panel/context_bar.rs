@@ -29,9 +29,8 @@ pub(crate) mod host {
     impl Draws for ContextBar<'_> {
         type Painter = Context;
 
-        /// The path in view is what this strip is for: without one there is
-        /// nothing to name, and the scope beside it is what the document
-        /// offered rather than what an endpoint reports.
+        /// This strip names the path in view, so nothing draws without one.
+        /// The scope beside it comes from the document, not an endpoint.
         fn data(&self, read: Reading<'_>) -> Option<Viewed> {
             let ReadValue::Text(breadcrumb) = read.value? else {
                 return None;

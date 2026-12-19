@@ -106,9 +106,9 @@ fn a_package_written_for_another_contract_is_refused() {
     ));
 }
 
-/// The contract is the entrance check. A package that is wrong in both ways
-/// must be told about the contract, because that is the one an author can
-/// act on: the rest of the manifest was written for a different build.
+/// The contract is the entrance check. A package wrong in both ways must hear
+/// about the contract first. That is actionable; the rest of the manifest
+/// targets another build.
 #[kithara::test]
 fn a_foreign_contract_is_reported_before_anything_else_about_the_package() {
     let manifest = MANIFEST.replace("contract: 1,", "contract: 7,").replace(

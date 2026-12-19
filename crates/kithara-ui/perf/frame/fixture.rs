@@ -310,7 +310,7 @@ fn models(registry: &mut CensusRegistry) {
 }
 
 /// Everything a host is handed that is not the host: the documents, the
-/// endpoints they may bind to, and nothing that differs between the two.
+/// endpoints they can bind to, and nothing that differs between the two.
 pub(crate) struct Fixture {
     registry: CensusRegistry,
     kinds: CustomKinds,
@@ -346,9 +346,9 @@ impl CustomWidget for CensusExtension {
 }
 
 pub(crate) fn census_kinds() -> CustomKinds {
-    /// The kind the `Custom` scenario names, so what is measured is the mount path
-    /// through a registered widget rather than the empty box a host falls to when
-    /// the registry does not hold the name.
+    /// The kind named by the `Custom` scenario. This measures mounting a
+    /// registered widget instead of falling back to an empty box when the name
+    /// is missing from the registry.
     const KIND: &str = "census-extension";
 
     CustomKinds::default().with(

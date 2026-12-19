@@ -54,8 +54,8 @@ fn a_name_the_skin_carries_nothing_for_answers_nothing() {
     assert!(spinner_skin().sheet("no-such-picture").is_none());
 }
 
-/// The picture is cut once and shared: a frame drawn on one screen and the
-/// same frame drawn on the next are one picture to whatever uploads it.
+/// The picture is cut once and shared. A frame drawn on consecutive screens
+/// refers to one picture when uploaded.
 #[kithara::test]
 fn asking_twice_gives_back_the_same_cut() {
     let skin = spinner_skin();
@@ -89,8 +89,8 @@ fn a_grid_the_picture_does_not_divide_is_an_error() {
     assert!(matches!(error, UiDocError::Picture { .. }), "{error:?}");
 }
 
-/// The picture is named beside the skin that declares it, so a skin in a
-/// directory of its own reaches the picture beside it and nothing else.
+/// Pictures live beside the skin that declares them. A skin in its own
+/// directory reaches only the picture beside it.
 #[kithara::test]
 fn a_picture_is_named_beside_the_skin_that_declares_it() {
     let document = pictured_over(

@@ -6,9 +6,9 @@ pub(crate) fn flatten<T>(groups: impl IntoIterator<Item = Vec<T>>) -> Vec<T> {
     groups.into_iter().flatten().collect()
 }
 
-/// The `Host` methods of a recording host whose output is a `Vec`: `slot`,
-/// `split` and `stage` concatenate their children, `pressable`, `scroll` and
-/// `window` pass their child on.
+/// `Host` methods for a recording host returning `Vec`. `slot`, `split`, and
+/// `stage` concatenate children; `pressable`, `scroll`, and `window` pass
+/// their child on.
 macro_rules! pass_through_mounts {
     () => {
         fn pressable(

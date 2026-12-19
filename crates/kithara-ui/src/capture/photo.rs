@@ -25,9 +25,8 @@ use crate::iced::fonts::{SANS, load_once};
 
 /// Photographs a page through iced with no window and no display.
 ///
-/// wgpu and not the software rasteriser, because a window draws through wgpu:
-/// a set taken through a different engine answers a different question, and
-/// the one an offscreen set is here to answer is what the window shows.
+/// Uses wgpu, not the software rasteriser, because windows draw with wgpu.
+/// Another engine would answer a different question than what the window shows.
 pub struct Photographer {
     renderer: iced::Renderer,
 }
@@ -62,10 +61,9 @@ impl Photographer {
 
     /// One page, laid out and rasterised at the frame's geometry.
     ///
-    /// The runtime's own interface does the drawing rather than a hand-rolled
-    /// layout-then-draw. Two things this needs come only from there: `update`
-    /// is what builds the overlay every window layer paints from, and `draw`
-    /// is what resets the renderer between pages.
+    /// The runtime's own interface draws instead of a hand-rolled pass.
+    /// `update` builds window-layer overlays, and `draw` resets the renderer
+    /// between pages.
     ///
     /// # Errors
     /// Fails when the renderer fell back to the software rasteriser, which

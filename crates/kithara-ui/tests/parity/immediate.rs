@@ -41,9 +41,8 @@ pub(crate) struct Immediate<'a, A> {
     #[field(get, vis = "pub(crate)")]
     app: A,
     /// What the interface kept of the tree it built last time. An immediate
-    /// host forgets the tree between frames, so what a widget remembers of a
-    /// gesture - a press it has begun, a surface it has latched - lives here
-    /// and nowhere else.
+    /// host forgets the tree between frames. Widget gesture state (a started
+    /// press or latched surface) lives only here.
     cache: Cache,
     /// The hand the tree last asked the window to show.
     #[field(get(copy), vis = "pub(crate)")]
@@ -61,8 +60,8 @@ pub(crate) struct Immediate<'a, A> {
 }
 
 impl<'a, A: App> Immediate<'a, A> {
-    /// A whole press at one point of the window: the pointer arrives, presses
-    /// and lets go, each one its own frame the way a runtime hands them over.
+    /// A full press at one window point. The pointer arrives, presses, and
+    /// releases, each in its own frame like a runtime delivers them.
     pub(crate) fn click_at(&mut self, at: Pt) -> bool {
         let cursor = Point::new(at.x, at.y);
         [
@@ -74,9 +73,8 @@ impl<'a, A: App> Immediate<'a, A> {
         .fold(false, |took, event| self.play(cursor, &event) || took)
     }
 
-    /// Builds the tree, hands it the events, and keeps what it remembered,
-    /// answering with what the document published and whether any widget took
-    /// an event for itself.
+    /// Builds the tree, delivers events, and stores state. Returns published
+    /// events and whether any widget claimed an event.
     fn deliver(&mut self, cursor: Point, events: &[Event]) -> (Vec<Published>, bool) {
         let Self {
             app,
@@ -343,13 +341,11 @@ impl<'a, A: App> Immediate<'a, A> {
         }
     }
 
-    /// One notch of the wheel over a point of the window, the pointer having
-    /// arrived there first: a detent is aimed by wherever the hand already is,
-    /// so a wheel played without a move lands where the last one left it.
+    /// One wheel notch over a window point after moving the pointer there.
+    /// Without a move, the wheel lands at the prior pointer position.
     ///
-    /// The arrival is aim rather than gesture, so what it took is not counted:
-    /// a widget that takes every move it is offered would otherwise answer for
-    /// a wheel it never read.
+    /// Arrival is aim, not gesture, so its consumption is ignored. Otherwise a
+    /// widget taking every move would answer for an unread wheel.
     pub(crate) fn wheel_at(&mut self, at: Pt, notches: f32) -> bool {
         let cursor = Point::new(at.x, at.y);
         self.hover_at(at);

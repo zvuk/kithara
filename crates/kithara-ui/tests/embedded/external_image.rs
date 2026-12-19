@@ -58,11 +58,11 @@ impl CustomWidget for Preview {
     }
 }
 
-/// A preview that clips its one picture twice inside its own box and answers
-/// a press, so a host that lost a clip, a turn or the press would show it.
+/// A preview that clips its picture twice and answers a press. A host losing a
+/// clip, turn, or press shows it.
 ///
-/// The same widget paints either the device picture or a CPU twin with the
-/// same identity and extent, which is what makes the two scenes comparable.
+/// The widget paints either the device picture or a CPU twin. Both share
+/// identity and extent so the scenes are comparable.
 struct Framed {
     declaration: Option<ExternalImageDeclaration>,
     image: Image,
@@ -105,9 +105,8 @@ impl CustomWidget for Framed {
     }
 }
 
-/// A widget that answers its one declaration whatever identity it is asked
-/// about, and paints a second device picture under another identity with the
-/// same extent. Only the host's own identity check keeps the stray picture
+/// A widget that returns one declaration for any identity. It also paints a
+/// second device picture under another identity at equal extent. Only the host's own identity check keeps the stray picture
 /// from sampling the declared texture.
 struct Greedy {
     declaration: ExternalImageDeclaration,
@@ -173,9 +172,9 @@ impl CustomWidget for Misfit {
     }
 }
 
-/// A preview whose producer resized its texture: each press swaps the shown
-/// declaration for a spare one under the same identity at another extent, and
-/// the widget paints whichever it shows.
+/// A preview whose producer resized its texture. Each press swaps the shown
+/// declaration with a spare of the same identity at another extent, and the
+/// widget paints it.
 struct Swapping {
     shown: ExternalImageDeclaration,
     spare: ExternalImageDeclaration,
@@ -368,7 +367,7 @@ fn drawn_after_pictures(scene: &Scene) -> Vec<DrawTag> {
 }
 
 /// The device scene encodes the CPU scene's geometry, clips, transforms and
-/// draw order exactly: only where the pixels come from may differ.
+/// draw order exactly: only where the pixels come from can differ.
 fn assert_same_placement(cpu: &Scene, device: &Scene) {
     let (cpu, device) = (cpu.encoding(), device.encoding());
     assert!(cpu.path_tags == device.path_tags, "path tags must match");
@@ -443,9 +442,8 @@ fn embedded_nested_custom_image_keeps_its_token_through_action_mapping_and_repai
     }
 }
 
-/// A device picture inside a scrolled viewport, under a turned object and
-/// inside the widget's own two clips lands exactly where its CPU twin does,
-/// before and after the viewport scrolls.
+/// A device picture in a scrolled viewport, under a turned object, and inside
+/// two clips matches its CPU twin. This holds before and after scrolling.
 #[kithara::test]
 fn embedded_device_image_matches_its_cpu_twin_under_scroll_rotation_and_nested_clips() {
     let declaration = declaration();
@@ -709,9 +707,9 @@ fn embedded_popover_covers_the_device_preview_and_keeps_its_presses_until_dismis
 }
 
 /// The host binds a declaration only to the picture that names it. A widget
-/// that answers the same declaration whatever identity it is asked about
-/// still gets the token on its own picture alone; the stray picture is
-/// refused rather than drawn with another producer's texture.
+/// returning one declaration for any identity still gets the token only on its
+/// own picture. The stray picture is refused instead of borrowing another
+/// texture.
 #[kithara::test]
 fn embedded_host_binds_a_declaration_only_to_the_picture_it_names() {
     let declaration = declaration();
@@ -747,9 +745,8 @@ fn embedded_host_binds_a_declaration_only_to_the_picture_it_names() {
     assert_eq!(tokens(&frame), [token]);
 }
 
-/// A picture painted at an extent other than the one its declaration names is
-/// refused, and the frame does not ask the host to bind a token its scene
-/// never samples.
+/// A picture painted at an extent that mismatches its declaration is refused.
+/// The frame does not ask the host to bind an unsampled token.
 #[kithara::test]
 fn embedded_frame_does_not_declare_a_picture_refused_for_its_extent() {
     let declaration = declaration();

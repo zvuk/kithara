@@ -25,8 +25,8 @@ pub(crate) mod host {
     impl Draws for Tab {
         type Painter = TabLarge;
 
-        /// A tab heads a page, so one whose endpoint has not said whether its
-        /// page is the current one draws nothing rather than a tab at rest.
+        /// A tab heads a page. If its endpoint reports no active state, it
+        /// draws nothing instead of rendering at rest.
         fn data(&self, read: Reading<'_>) -> Option<Labelled> {
             let Some(ReadValue::Bool(active)) = read.value else {
                 return None;

@@ -51,8 +51,8 @@ pub(crate) struct Immediate {
 
 impl Immediate {
     /// The renderer is the one the application draws through. tiny-skia has no
-    /// custom-shader primitive: under it the Vis and Shader passes never run
-    /// and their frame times are times for work that did not happen.
+    /// custom-shader primitive. Under it, Vis and Shader passes do not run, so
+    /// their times skip that work.
     pub(crate) fn new(fixture: &Fixture, reads: Rc<CensusReads>, engine: &Engine) -> Self {
         Self {
             reads,
@@ -182,10 +182,9 @@ fn redraw_asked(state: &State) -> bool {
 /// The rect the fixture's layout gives the one control in it.
 ///
 /// This is the only laid-out rect an integration test can reach. The retained
-/// host resolves a control's rect from its own mounted widget tree, but the
-/// call that does it (`Ui::rect_of`) is `#[cfg(test)]` inside the crate, and
-/// the index it reads is only filled there too, so both hosts are driven at
-/// the geometry measured here and each is made to prove it was hit.
+/// host uses its mounted tree, but `Ui::rect_of` and its index are
+/// `#[cfg(test)]` inside the crate. Both hosts run at this geometry and prove
+/// each hit.
 pub(crate) fn laid_out_rect(
     fixture: &Fixture,
     reads: &CensusReads,
@@ -219,9 +218,8 @@ pub(crate) fn laid_out_rect(
 }
 
 /// The fixture is fixed: a plain module whose root is a Row that fills it and
-/// holds the control alone. That shape is two wrappers - the row's own size,
-/// then its padding - above the control, and every step asserts, so a change
-/// in how a Row is wrapped fails here instead of silently naming another node.
+/// holds the control alone. Two wrappers (row size, then padding) sit above the
+/// control. Every step asserts so Row-wrapping changes fail loudly.
 fn control_rect(ui: &CompiledUi, root: Layout<'_>) -> Rect {
     assert!(
         !ui.resize_edges,

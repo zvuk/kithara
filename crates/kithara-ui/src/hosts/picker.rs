@@ -11,11 +11,9 @@ use crate::{
 
 /// The open menu, drawn from the skin alone.
 ///
-/// Both hosts raise this layer for themselves — the immediate one as an iced
-/// overlay, the retained one as a Masonry layer above the tree — so the menu
-/// keeps its own painter rather than one copy per host. Everything it needs is
-/// taken from the skin here, because a layer outlives the borrow the document
-/// walk had.
+/// Both hosts raise this layer directly: iced uses an overlay, and Masonry uses
+/// a layer above the tree. The menu keeps one shared painter. It copies what it
+/// needs from the skin because layers outlive the walk borrow.
 pub(crate) struct PickerMenu {
     face: Picker,
     background: Rgba,

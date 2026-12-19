@@ -30,9 +30,8 @@ pub(crate) mod host {
     impl Draws for NavItem {
         type Painter = Face;
 
-        /// A rail item is nothing without the page it points at, so an item
-        /// whose endpoint has not said which page is current draws nothing —
-        /// and neither does one whose art could not be read.
+        /// A rail item requires its target page. It draws nothing when the
+        /// endpoint reports no current page or when its art fails to load.
         fn data(&self, read: Reading<'_>) -> Option<NavData> {
             let (Some(ReadValue::Bool(active)), Some(mark)) = (read.value, self.icon.mark()) else {
                 return None;

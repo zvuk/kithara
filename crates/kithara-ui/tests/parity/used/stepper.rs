@@ -32,8 +32,8 @@ mod consts {
     pub(super) const DETENT: f32 = -1.0;
 }
 
-/// A document whose whole content is a row that names what it writes, the way a
-/// deck's tempo block is the surface its readings stand on.
+/// A document containing a row that names what it writes, mirroring a deck
+/// tempo block.
 fn documents() -> MemResolver {
     let mut resolver = MemResolver::default();
     resolver.insert(

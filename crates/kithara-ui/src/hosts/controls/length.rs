@@ -2,9 +2,8 @@
 //!
 //! A painter states its own neutral length in [`PainterLength`]; a control
 //! with its own mount keeps its box in the size its skin gives it. Both hosts
-//! ask [`declared_box`] before they convert that answer to their own toolkit
-//! or measure anything against it, so the same control can never be weighed
-//! twice in two places.
+//! call [`declared_box`] before converting or measuring, so each control is
+//! weighed in one place.
 
 use crate::{
     atoms::{
@@ -45,9 +44,9 @@ pub(crate) trait PainterLength: ControlPainter {
     /// The box it asks for when the skin, rather than the row it sits in,
     /// settles an axis.
     ///
-    /// A share of the row is the one length a document cannot state — `Dim` has
-    /// no portion, and the portions in this repository all come from the skin —
-    /// so it is said once here rather than once per host.
+    /// A row share cannot be stated in a document because `Dim` has no portion.
+    /// All portions come from the skin, so this states them once for both
+    /// hosts.
     fn length(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Fill)
     }
@@ -192,8 +191,8 @@ pub(crate) fn declared_box(
     })
 }
 
-/// Whose answer a control's box is: the painter says it where a control draws
-/// itself, and the size its skin gives it where a control has its own mount.
+/// Source of a control's box size. Painters decide for self-drawn controls;
+/// skin size decides for controls with their own mount.
 struct Intrinsic<'a> {
     spec: &'a ControlSpec,
     skin: &'a Skin,

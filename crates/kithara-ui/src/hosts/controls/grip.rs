@@ -20,7 +20,7 @@ pub(crate) enum Grip {
     /// A drag along one axis that sets a scalar.
     Drag(Drag),
     /// A press that picks one indexed cell. Painters use equal horizontal cells
-    /// by default and may narrow the hit geometry to what they actually draw.
+    /// by default and can narrow the hit geometry to what they draw.
     Index { count: usize },
     /// A drag over an interval, setting whichever of its two ends the press
     /// landed nearer to.
@@ -30,7 +30,7 @@ pub(crate) enum Grip {
 /// A two-handled interval drag, described rather than built.
 ///
 /// The description carries the interval itself because the press has to know
-/// where the two handles currently are to pick one. A host that rebuilds its
+/// where the two handles are to pick one. A host that rebuilds its
 /// tree every frame gets that for free; a host that keeps its widgets is told
 /// the new interval through [`Self::at`].
 #[derive(Clone, Copy, bon::Builder)]
@@ -47,10 +47,9 @@ impl Span {
 
 /// A scalar drag, described rather than built.
 ///
-/// A host that rebuilds its tree every frame could hold the recognizer itself,
-/// because the value it counts from is fresh each time. A host that keeps its
-/// widgets cannot: it is told the new value instead, and has to re-make the
-/// recognizer from it — which it can only do from the description.
+/// A host that rebuilds its tree each frame can keep the recognizer because the
+/// start value is fresh. A retained host cannot. It receives the new value and
+/// rebuilds the recognizer from this description.
 #[derive(Clone, Copy, bon::Builder)]
 pub(crate) struct Drag {
     pub(crate) cursor: CursorShape,

@@ -25,8 +25,8 @@ pub(crate) mod host {
     impl Draws for Segmented<'_> {
         type Painter = Face;
 
-        /// The picked cell is the reading rounded to a whole cell; a reading
-        /// past the end of the row picks nothing rather than the last one.
+        /// The picked cell is the reading rounded to an integer. A reading
+        /// past the end selects nothing instead of clamping.
         fn data(&self, read: Reading<'_>) -> Option<SegmentedData> {
             let Some(ReadValue::Scalar(value)) = read.value else {
                 return None;

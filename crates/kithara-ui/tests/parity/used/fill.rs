@@ -817,8 +817,8 @@ fn refusals(resolver: &dyn SourceResolver, case: &str) -> [String; 2] {
     [retained, immediate.to_string()]
 }
 
-/// A selection by page state stands at the first fill until an item of the
-/// list beside it turns the state; the list draws its items, not the fills.
+/// Selection by page state starts at the first fill until a list item turns
+/// state. The list draws its items, not the fills.
 #[kithara::test]
 fn a_selection_by_page_state_stands_at_the_first_fill_until_an_item_turns_it() {
     let resolver = documents_in(
@@ -899,10 +899,9 @@ fn turning_a_selection_keeps_its_screen() {
     );
 }
 
-/// Fills that cannot stand fail loading in both hosts, naming why: fills
-/// drawn nowhere name their collection, a write to a page no fill has names
-/// the page and its state, and a missing or undeclared item value names the
-/// value and its fill.
+/// Invalid fills fail loading on both hosts with reasons. Unplaced fills name
+/// their collection. Missing page writes name page and state. Missing or
+/// undeclared item values name the value and fill.
 #[kithara::test]
 fn a_fill_that_cannot_stand_fails_loading_naming_why() {
     const BARE_ITEM: &str = r#"(schema: "kithara.module", version: 1, id: "item", chrome: Plain,

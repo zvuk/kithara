@@ -61,7 +61,7 @@ impl VisFrame {
         })
     }
 
-    /// Host-provided animation time in seconds.
+    /// Host-given animation time in seconds.
     #[must_use]
     pub(crate) const fn time(self) -> f32 {
         self.time

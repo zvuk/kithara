@@ -76,9 +76,8 @@ pub struct Fill {
 pub trait SourceResolver {
     /// Loads `rel` as bytes, resolved against `base` on the same terms.
     ///
-    /// A picture is not a document: a skin that names one reads it through
-    /// this door rather than the one every text source comes through, because
-    /// PNG bytes are not valid UTF-8 and would be refused on the way in.
+    /// Skins load pictures here instead of the text loader. PNG bytes are
+    /// not valid UTF-8, so text loading would reject them.
     ///
     /// # Errors
     /// Returns [`UiDocError`] when the path escapes the root or is unavailable.

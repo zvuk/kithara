@@ -40,15 +40,14 @@ pub(super) struct Declared {
 
 /// Where one page-turning state stood when a screen was compiled.
 ///
-/// A screen shows the page its state stands at, and the document's own initial
-/// page while it stands at none. Both are kept: a host looking for a screen it
-/// already compiled has only the state to go by, and a state standing nowhere
-/// asks for the same screen as one standing at the initial page.
+/// A screen shows its state's page, or the initial page when unset.
+/// Both values stay so cache lookups match unset state with the initial
+/// page.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct PageStanding {
-    /// Every page the screen offers, so what a harness may turn to comes from
-    /// the document rather than from a list beside it that can disagree.
+    /// Every page the screen offers. Harnesses read allowed targets from
+    /// the document instead of a separate list.
     pub offered: BTreeSet<String>,
     pub initial: String,
     /// The page that picked this screen. A selection picks none: it turns on
@@ -58,8 +57,8 @@ pub struct PageStanding {
 
 /// Where each press writes, by the path of the control that publishes it.
 ///
-/// A host draining a press looks it up here before the application is told, so
-/// a document turning its own state needs no application code to do it.
+/// Hosts check this map before notifying the application. Document
+/// state transitions need no application code.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ViewWrites {
     by_path: BTreeMap<String, BTreeMap<Gesture, Target>>,
@@ -93,9 +92,8 @@ impl ViewWrites {
         &self.pages
     }
 
-    /// The page one state stands at on this screen: the page the view was
-    /// turned to, or the one the document calls initial while it has been
-    /// turned nowhere.
+    /// The page a state selects on this screen. Uses the selected page,
+    /// or the initial page if unset.
     #[must_use]
     pub fn standing<'a>(&'a self, view: &'a ViewState, state: &str) -> Option<&'a str> {
         let at = self.pages.get(state)?;
@@ -147,11 +145,8 @@ struct Named {
 
 /// What one document says about the states it names, gathered while it expands.
 ///
-/// A state the document writes and never reads is a name nothing shows, which
-/// is a typo rather than a screen: a misspelt name on either side leaves the
-/// one it was meant to be unwritten and the one it became unread. A state only
-/// read is left alone, because an application is allowed to be the only thing
-/// that moves it.
+/// A state written but never read indicates a typo. Read-only states
+/// are allowed because the application can update them directly.
 #[derive(Default)]
 pub(crate) struct Census {
     declared: BTreeMap<String, BTreeSet<String>>,

@@ -19,8 +19,8 @@ use num_traits::cast::AsPrimitive;
 
 use crate::shared::{Endpoints, collect_rows, renderer, snapped};
 
-/// A strip carrying one run wider than the room the window leaves it, so each
-/// host has to say what a squeezed run asks its parent for.
+/// A strip carrying one run wider than the window leaves it. Each host must
+/// report what a squeezed run requests.
 struct Squeeze;
 
 impl Squeeze {
@@ -30,9 +30,8 @@ impl Squeeze {
     /// and one with room to spare.
     const WIDTHS: [u32; 3] = [40, 60, 200];
 
-    /// A document whose whole content is one run of words in a strip across the
-    /// window, so the only thing either host has to decide is how wide that run
-    /// is.
+    /// A document containing only one run of words across the window. Each host
+    /// only decides how wide that run is.
     fn document() -> MemResolver {
         let mut resolver = MemResolver::default();
         resolver.insert(
@@ -150,11 +149,9 @@ impl App for Strip {
 
 /// A run asks both hosts for the same box, whatever room it is offered.
 ///
-/// A run says how wide it wants to be before it can know how much room there
-/// is. Shaped against the room instead, it asks for the width its broken lines
-/// happen to need, which is narrower than the room it was already offered: the
-/// same words then land on a different number of lines on the two hosts, and
-/// everything beside them moves.
+/// A run reports its desired width before knowing available room. Shaping to
+/// room returns wrapped-line width, narrower than offered. The same words then
+/// break differently across hosts, shifting neighbours.
 #[kithara::test]
 fn both_hosts_give_a_squeezed_run_the_same_box() {
     for width in Squeeze::WIDTHS {

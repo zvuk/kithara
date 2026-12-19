@@ -80,9 +80,8 @@ pub(crate) mod host {
     impl Draws for Button {
         type Painter = Face;
 
-        /// A button always draws. Unlike a switch, one whose endpoint has not
-        /// spoken is a button at rest rather than an empty box — it still shows
-        /// its word, and pressing it is how the endpoint first gets a value.
+        /// A button always draws. Unlike a switch, an unset endpoint renders
+        /// at rest instead of empty. Pressing it sets the first value.
         fn data(&self, read: Reading<'_>) -> Option<ButtonData> {
             Some(ButtonData {
                 active: matches!(read.value, Some(ReadValue::Bool(true))),
@@ -123,9 +122,8 @@ pub(crate) mod host {
 
         use super::{ButtonStyle, IconName, Mark, mark};
 
-        /// The one style that names its own icon keeps naming it, and every
-        /// other style draws the authored art rather than handing it to a
-        /// toolkit.
+        /// The style that names its own icon keeps it. All other styles draw
+        /// the authored art directly.
         #[kithara::test]
         fn micro_primary_keeps_its_forced_lucide_icon() {
             assert!(matches!(

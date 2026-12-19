@@ -20,22 +20,20 @@ use num_traits::cast::AsPrimitive;
 
 use crate::shared::{Endpoints, collect_rows, renderer};
 
-/// The shape of the document below: the bars it hangs a menu on, the rows each
-/// menu is made of, and the windows the two hosts are compared at.
+/// Shape of the document below: bars hosting a menu, each menu's rows, and
+/// the windows where both hosts are compared.
 mod consts {
     /// Every bar the document hangs a menu on.
     pub(super) const BARS: [&str; 2] = ["narrow", "wide"];
-    /// A window short enough that only the narrow bar's band is reached and one
-    /// tall enough that only the wide bar's is, each carrying the bar the room
-    /// reaches there.
+    /// A short window reaching only the narrow bar, and a tall window reaching
+    /// only the wide bar. Each carries the bar reached there.
     pub(super) const CASES: [(u32, u32, &str); 2] = [(400, 240, "narrow"), (400, 480, "wide")];
     /// The rows the menu is made of, in the order the document holds them.
     pub(super) const ROWS: [&str; 2] = ["head", "item"];
 }
 
-/// A document that hangs one menu on two bars and reaches whichever the window
-/// is tall enough for, the way the shipped app bar carries a wide strip and a
-/// narrow one.
+/// A document hanging one menu on two bars. The window height selects which
+/// bar is reached, matching the shipped app bar.
 fn documents() -> MemResolver {
     let mut resolver = MemResolver::default();
     resolver.insert(
@@ -176,9 +174,8 @@ fn compiled() -> CompiledUi {
 /// Every menu the retained host has standing, each one holding the boxes its
 /// rows were laid out into.
 ///
-/// The menu is opened by pressing the burger the room reached, so the boxes
-/// below are the boxes a person sees after using the bar rather than a state
-/// the test declared.
+/// Pressing the reached burger opens the menu. The boxes below match user
+/// interaction, not a test-declared state.
 fn retained_menus(standing: &str, width: u32, height: u32) -> Vec<Vec<Rect>> {
     let endpoints = Endpoints::default();
     let resolver = documents();
@@ -200,11 +197,11 @@ fn retained_menus(standing: &str, width: u32, height: u32) -> Vec<Vec<Rect>> {
         .collect()
 }
 
-/// Every menu the immediate host has standing, read from the overlay it hands
-/// its renderer, each one holding the boxes its rows were laid out into.
+/// Every menu standing on the immediate host, read from its overlay. Each
+/// entry holds the boxes laid out for its rows.
 ///
-/// This host has no pointer of its own here: it reads the same flag the press
-/// on the other host set, and builds its whole tree from that reading.
+/// This host has no pointer here. It reads the flag set by the other host's
+/// press and builds its tree from that reading.
 fn neutral_menus(width: u32, height: u32) -> Vec<Vec<Rect>> {
     let ui = compiled();
     let reads = Bars { open: true };
@@ -250,9 +247,8 @@ fn neutral_menus(width: u32, height: u32) -> Vec<Vec<Rect>> {
 
 /// Gathers each surface the overlay put on top of the document.
 ///
-/// The overlay a document hands over is a nest of groups, one for every level
-/// that forwarded it, and each of those takes the whole window. A surface is
-/// the first node under them that asked for a box of its own.
+/// The overlay nests full-window groups for each forwarding level. A surface
+/// is the first node under them that asked for its own box.
 fn collect_menus(layout: Layout<'_>, viewport: Size, menus: &mut Vec<Vec<Rect>>) {
     for child in layout.children() {
         if fills(child.bounds(), viewport) {
@@ -272,11 +268,9 @@ fn fills(bounds: Rectangle, viewport: Size) -> bool {
 
 /// A menu that stands on one host has to stand on the other.
 ///
-/// One document can hang the same menu on two bars and reach whichever the
-/// window is tall enough for. The host that throws its tree away every frame
-/// only ever builds the bar it reached; the host that keeps its tree mounts
-/// both and stands one aside, and a surface hanging on the bar that stands
-/// aside would open on the one flag they share.
+/// One document can hang one menu on two bars and reach one by height. The
+/// immediate host builds only the reached bar. The retained host mounts both
+/// and sets one aside; an aside surface would open on their shared flag.
 #[kithara::test]
 fn both_hosts_stand_the_same_number_of_menus() {
     for (width, height, standing) in consts::CASES {

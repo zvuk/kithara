@@ -19,16 +19,13 @@ use crate::{
 
 /// Reads sources from one directory on disk.
 ///
-/// The root is made real once, when the resolver is built, so every later read
-/// compares against a path that already exists. A name reaching outside it is
-/// refused on the same terms whether it spelled its way out with `..` or was
-/// led out by a symlink.
+/// Canonicalizes the root at build time so reads check an existing
+/// path. Paths escaping the root fail the same way with `..` or
+/// symlinks.
 ///
-/// What it has read, it keeps. A document graph names the same module from
-/// several places, and parsing is already deduplicated by uri while reading is
-/// not; without this the application would open a third of its files twice and
-/// the gallery nearly two thirds. A name that was not there is not kept, so a
-/// file appearing later is still found.
+/// Caches successful reads. Parsing deduplicates by URI, but reading
+/// does not; caching avoids duplicate opens across module graphs.
+/// Missing paths are not cached, so new files are found.
 #[derive(Debug)]
 pub struct FileResolver {
     root: PathBuf,

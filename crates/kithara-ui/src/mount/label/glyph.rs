@@ -25,9 +25,8 @@ impl Control for Glyph {
     }
 }
 
-/// An icon renders as a text glyph, whose line box is taller than the icon
-/// size; the row it sits in owns the height so the glyph centres against its
-/// siblings.
+/// Icons render as text glyphs whose line box exceeds the icon size.
+/// The enclosing row owns the height so the glyph centers with siblings.
 fn cell(side: f32) -> SizeSpec {
     SizeSpec::new(Dim::Fixed(side), Dim::Fill)
 }

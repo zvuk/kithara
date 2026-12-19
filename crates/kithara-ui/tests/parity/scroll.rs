@@ -761,8 +761,8 @@ fn paused_wave_still_picture_keeps_crisp_edges_and_dark_gaps(
 }
 
 /// Finds the sub-pixel centre of a bright vertical mark in `profile` near
-/// `approx_x`, using a background-subtracted brightness centroid in a small
-/// window around the expected position.
+/// `approx_x`. Uses a background-subtracted brightness centroid around the
+/// expected position.
 fn mark_centroid(profile: &[f64], approx_x: f64, radius: usize) -> f64 {
     let center: usize = approx_x.round().max(0.0).as_();
     let lo = center.saturating_sub(radius);

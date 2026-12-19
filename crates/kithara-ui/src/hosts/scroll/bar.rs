@@ -4,8 +4,8 @@ use crate::{
     render::Skin,
 };
 
-/// What a viewport's thumb looks like, resolved once from the skin so a
-/// host that has no skin at paint time still draws the same bar.
+/// A viewport thumb's appearance, resolved once from the skin. Hosts without a
+/// skin at paint time still draw the same bar.
 #[derive(Clone, Copy)]
 pub(crate) struct Bar {
     thumb_color: Rgba,
@@ -25,12 +25,11 @@ impl Bar {
         }
     }
 
-    /// Draws the bar over the right edge of `bounds`: a thumb covering `share`
-    /// of the track, `at` of the way down whatever the track leaves it.
+    /// Draws the bar over the right edge of `bounds`. The thumb covers `share`
+    /// of the track, positioned `at` along the remaining travel.
     ///
-    /// Whole rows on both hosts: two rasterisers agree about a rectangle that
-    /// starts and ends on a pixel, and need not about one that stops halfway
-    /// through a row.
+    /// Both hosts use whole pixel rows. Rasterisers agree on pixel-aligned
+    /// rectangles, not on rectangles that stop mid-row.
     pub(super) fn draw(
         self,
         bounds: Rect,
@@ -70,15 +69,14 @@ impl Bar {
         Some((track, thumb))
     }
 
-    /// Where the strip the pointer may press to take the thumb starts: wider
+    /// Where the strip the pointer can press to take the thumb starts: wider
     /// than the thumb itself, which is only a few pixels across.
     pub(super) fn lane_start(self, bounds: Rect) -> f32 {
         bounds.x + bounds.w - (self.width + self.inset * 2.0).max(8.0)
     }
 
-    /// The track hangs inside the window it belongs to, the way a frame side
-    /// does: a bar centred on the edge would put half of itself outside the
-    /// window, on whatever is drawn beside it.
+    /// The track sits inside its window like a frame side. A bar centred on the
+    /// edge would spill half its width onto neighbouring content.
     fn track(self, bounds: Rect) -> Rect {
         Rect {
             x: (bounds.x + bounds.w - self.width - self.inset).round(),

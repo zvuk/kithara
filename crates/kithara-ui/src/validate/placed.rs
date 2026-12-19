@@ -20,10 +20,9 @@ pub(super) fn placements(children: &[ControlNode]) -> BTreeSet<&str> {
 
 /// What a placement has to declare for the parts of it to mean anything.
 ///
-/// A point the document reads, somewhere to publish the point a drag ends on,
-/// and a magnet are three halves of one contract: publishing without reading
-/// leaves the placement standing still while the endpoint moves, and a magnet
-/// on a placement no pointer carries never has an occasion to pull.
+/// Read point, publish target, and magnet form one contract.
+/// Publishing without reading leaves the placement frozen. A magnet
+/// without dragging never runs.
 pub(super) fn check_placement(
     read: Option<&BindingRef>,
     write: Option<&BindingRef>,

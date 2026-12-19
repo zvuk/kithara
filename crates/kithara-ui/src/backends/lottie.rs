@@ -11,9 +11,9 @@ use crate::{
 };
 
 mod consts {
-    /// One artwork with a merged pair of contours under one fill, a stroked
-    /// open contour, a ramp, a turned layer and a layer opacity — one of each
-    /// thing the pairing rule and the alpha fold decide.
+    /// Artwork containing merged contours under one fill, a stroked open
+    /// contour, a ramp, a rotated layer, and layer opacity. Covers each rule
+    /// for pairing and alpha folding.
     pub(super) const PROBE: &str =
         include_str!("../../../kithara-ui-lottie/tests/lottie/probe.json");
 }
@@ -51,13 +51,10 @@ fn seam(rasteriser: &mut Rasteriser, artwork: &Composition, frame: f64, scale: f
 
 /// What the two pictures disagree about.
 ///
-/// The two paths reach one rasteriser through different arithmetic — `f64`
-/// and a transform stream through velato, `f32` and baked points through this
-/// list — so a wrong pairing rule and one antialiased edge rounded to the
-/// other side of a byte read alike from a count alone. What tells them apart
-/// is how far a pixel is off and whether it sits in flat paint, and both are
-/// carried here so a failure on a machine this branch cannot rasterise on is
-/// still evidence.
+/// The two paths differ in arithmetic (`f64` transforms in velato, `f32` baked
+/// points here). A bad pairing rule and a rounded edge look alike in counts
+/// alone. Recording pixel delta and flat-fill hits preserves useful failure
+/// evidence without local rasterisation.
 struct Apart {
     first: Option<(usize, [u8; 4], [u8; 4])>,
     /// The largest single-channel difference anywhere.
@@ -165,11 +162,9 @@ fn admitted_external_animation_preserves_the_reference_at_authored_checkpoints()
     }
 }
 
-/// A fill is a fill: where the artwork is one flat colour, nothing is
-/// part-covered, so both paths write the fill's own bytes and the rounding an
-/// edge is allowed cannot reach. This is where a mispaired contour, a layer
-/// alpha folded into the wrong place or a ramp read the wrong way round would
-/// show, and it is asserted with no slack at all.
+/// In flat fills, nothing is part-covered, so both paths write identical bytes
+/// with no edge rounding. Mispaired contours, misplaced layer alpha, or
+/// reversed ramps fail here with zero slack.
 #[kithara::test]
 fn the_flat_paint_of_the_artwork_is_the_same_colour_in_both() {
     let apart = Apart::at(0.0);
@@ -177,12 +172,10 @@ fn the_flat_paint_of_the_artwork_is_the_same_colour_in_both() {
     assert_eq!(apart.flat, 0, "{apart}");
 }
 
-/// The other half of the same picture: the edges. Coverage comes back
-/// quantised to one part in 255, and two coverages that differ by less than
-/// half of that still land either side of a rounding boundary — on one
-/// adapter and not on another. Asking for identical bytes asks the instrument
-/// for precision it does not have; this asks for all of the precision it
-/// does, and a wrong rule is worth many steps rather than one.
+/// The other half of the picture: edges. Coverage quantises to 1/255, so tiny
+/// differences can cross rounding boundaries across adapters. Exact bytes
+/// over-constrain the instrument; this checks all available precision while
+/// catching wrong rules.
 #[kithara::test]
 fn no_pixel_of_the_artwork_is_off_by_more_than_the_target_can_hold() {
     let apart = Apart::at(0.0);

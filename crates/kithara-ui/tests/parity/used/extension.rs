@@ -29,8 +29,8 @@ use crate::shared::{Endpoints, collect_rows, renderer, snapped};
 struct Extension;
 
 impl Extension {
-    /// What the extension shapes to say how big it is, so the box it is given
-    /// carries the host's own text metrics rather than a number it invented.
+    /// Caption shaped to report size. The assigned box reflects host text
+    /// metrics instead of a hardcoded number.
     const CAPTION: &'static str = "MEASURED BY THE HOST";
     /// The room the window leaves, wider and taller than the caption needs.
     const CASE: (u32, u32) = (200, 60);
@@ -192,8 +192,8 @@ impl App for Page {
     fn update(&mut self, _event: UiEvent) {}
 }
 
-/// An extension that says how big it is by shaping a caption through the host's
-/// own measurer, which is the one thing both hosts must answer alike.
+/// An extension reporting size by shaping a caption through the host measurer.
+/// Both hosts must answer alike.
 struct Caption;
 
 impl CustomWidget for Caption {
@@ -215,11 +215,9 @@ impl CustomWidget for Caption {
 
 /// An extension asks both hosts for the same box.
 ///
-/// What it draws is the application's, but what it is measured into is the
-/// host's: the size it asks for is shaped through the toolkit's own text
-/// measurer, so a host that hands it a different shaper - or resolves a
-/// `Shrink` axis its own way - puts the same widget in a different box, and
-/// everything beside it moves.
+/// The application draws it, but the host measures it through toolkit text
+/// metrics. A different shaper or `Shrink` axis rule resizes the widget and
+/// shifts everything beside it.
 #[kithara::test]
 fn both_hosts_give_a_registered_extension_the_same_box() {
     assert_eq!(

@@ -1,6 +1,6 @@
-//! The low-level retained route an application outside this workspace mounts
-//! its own widget on: `MasonryHost::with_custom`, `MasonryRoot`, and its
-//! actions out of `MasonryRoot::take_actions`, driven only through public API.
+//! The low-level retained route for external applications:
+//! `MasonryHost::with_custom`, `MasonryRoot`, and actions from
+//! `MasonryRoot::take_actions`, driven only through public API.
 
 use std::{
     cell::{Cell, RefCell},
@@ -437,9 +437,9 @@ fn buttons_and_click_counts_arrive_as_the_platform_reported_them() {
     );
 }
 
-/// The widget that claimed a pointer keeps it until that pointer is
-/// cancelled; a second pointer cannot finish the first one's press, and once
-/// the cancel ends the capture, input elsewhere no longer reaches the widget.
+/// The widget that claimed a pointer keeps it until cancel. A second pointer
+/// cannot end that press. Once cancel ends capture, input elsewhere stops
+/// reaching the widget.
 #[kithara::test]
 fn a_cancelled_capture_ends_and_no_other_pointer_completes_it() {
     let (ui, skin) = (document(SLOT), skin());
@@ -562,9 +562,8 @@ fn pose(position: (f32, f32), anchor: (f32, f32), scale: (f32, f32), rotation: f
     pose
 }
 
-/// A point the widget painted at `local` is pressed where the pose put it on
-/// screen, worked out forward from the document's own pose; the widget must
-/// be handed `local` back. The moved case lands wholly outside the box the
+/// A point painted at `local` is pressed at its posed screen position. Routing
+/// follows the document pose and hands `local` back. The moved case lands wholly outside the box the
 /// row laid out, which only reaches the widget if routing follows the pose.
 #[kithara::test]
 #[case::unposed(pose((0.0, 0.0), (0.0, 0.0), (1.0, 1.0), 0.0))]
@@ -639,9 +638,9 @@ fn a_pose_without_an_inverse_is_refused_rather_than_hit() {
     );
 }
 
-/// The pose can also go flat under a gesture already held. The widget is not
-/// handed the pointer through a transform that no longer names a point of it:
-/// it is told its gesture was cancelled, and the capture ends there.
+/// The pose can also go flat under a gesture already held. The widget never
+/// gets a pointer through a degenerate transform. Its gesture cancels, and
+/// capture ends.
 #[kithara::test]
 fn a_held_gesture_is_cancelled_when_its_pose_goes_flat() {
     let (ui, skin) = (

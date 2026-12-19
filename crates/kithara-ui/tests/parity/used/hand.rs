@@ -107,10 +107,9 @@ fn compiled() -> CompiledUi {
 
 /// A point on the surface, and one well below it.
 ///
-/// The retained host is asked where the surface stands because it is the one
-/// that can be asked, and only a leaf carries a path, so the reading inside the
-/// row answers for the row. Whether the hosts agree on where a control stands
-/// is what the rect corpus is for.
+/// Only the retained host can report surface location, and only leaves carry
+/// paths. A reading inside the row stands for the row. The rect corpus checks
+/// cross-host agreement.
 fn over_and_off() -> (Pt, Pt) {
     let (endpoints, resolver) = (Endpoints::default(), documents());
     let ui = mounted(&endpoints, &resolver);

@@ -108,9 +108,8 @@ impl Host for Spy<'_> {
 }
 
 /// One scalar the document can be driven by, standing in for whatever the app
-/// advances between frames. The same number answers both endpoints, so a
-/// document that asks for seconds and one that asks for a phase differ in what
-/// they asked for and in nothing else.
+/// advances between frames. Both endpoints return the same number. Documents
+/// asking for seconds or a phase differ only in the request.
 struct Phase(Option<f64>);
 
 impl Reads for Phase {
@@ -212,9 +211,8 @@ fn nested_objects_compose_into_one_offset() {
     assert_eq!(moved, Transform::translate(Pt { x: 10.0, y: 4.0 }));
 }
 
-/// A move applies to a whole subtree because every box in it shifts by the same
-/// vector, so two siblings under one object carry the same offset rather than a
-/// share of it.
+/// A move shifts every box in a subtree by the same vector. Two siblings
+/// under one object carry equal offsets, not shares.
 #[kithara::test]
 fn two_controls_under_one_moved_object_carry_the_same_offset() {
     let placed = placed(
@@ -257,16 +255,15 @@ fn moving_the_endpoint_moves_the_control() {
     );
 }
 
-/// A track nobody drives is not half-applied: the object sits at the pose the
-/// document wrote down, which is where it would sit with no track at all.
+/// A track with no driver is not half-applied. The object stays at its
+/// authored pose, just as with no track.
 #[kithara::test]
 fn a_track_with_no_answer_sits_at_its_written_pose() {
     assert!(only(TRACK, &STILL).is_identity());
 }
 
-/// The same journey the phase above makes, said the other way: four seconds
-/// end to end, so the endpoint hands over a time and the document works out
-/// how far along that puts it.
+/// The same journey as the phase above, expressed in time. Four seconds span
+/// end to end; the endpoint gives time and the document computes progress.
 const RUN: &str = r#"Object(id: "travel",
     to: (position: (100.0, 0.0)),
     motion: (clock: Model(id: "gallery.clock"), duration: 4.0),
@@ -277,8 +274,8 @@ fn a_motion_starts_where_the_document_wrote_it() {
     assert!(only(RUN, &Phase(Some(0.0))).is_identity());
 }
 
-/// The whole of what a motion adds: the endpoint says one second and the
-/// document — not the application — decides that is a quarter of the way.
+/// The whole contribution of a motion. The endpoint gives one second, and the
+/// document (not the app) resolves that to a quarter.
 #[kithara::test]
 fn a_motion_turns_seconds_into_the_distance_travelled() {
     assert_eq!(
@@ -295,9 +292,8 @@ fn a_motion_that_runs_once_arrives_at_its_duration() {
     );
 }
 
-/// The settle, measured where it matters rather than in the arithmetic: a
-/// clock that runs on for an hour leaves the object exactly where it arrived,
-/// so a host redrawing it draws the same picture it drew at four seconds.
+/// Checks settle in the rendered result, not arithmetic. An hour-long clock
+/// leaves the object at its endpoint, matching the four-second frame.
 #[kithara::test]
 fn a_motion_that_arrived_never_moves_again() {
     assert_eq!(
@@ -311,9 +307,8 @@ fn a_motion_with_no_clock_answer_sits_at_its_written_pose() {
     assert!(only(RUN, &STILL).is_identity());
 }
 
-/// Frame stability, stated where a host would see it: a document with nothing
-/// in motion mounts to the same offsets however far the clock has run, so a
-/// page that declares no motion cannot be the reason a host keeps repainting.
+/// Checks frame stability from a host's view. A motionless document keeps the
+/// same offsets at any clock value, so it never triggers repaints.
 #[kithara::test]
 fn a_document_with_no_motion_mounts_the_same_at_any_time() {
     const STILL_PAGE: &str = r#"Row(children: [
@@ -327,8 +322,8 @@ fn a_document_with_no_motion_mounts_the_same_at_any_time() {
     );
 }
 
-/// And the same page with a motion in it does not, which is what makes the
-/// test above a measurement rather than a tautology about the harness.
+/// The same page with motion changes over time. That makes the test above a
+/// real measurement instead of a harness tautology.
 #[kithara::test]
 fn a_document_with_a_motion_mounts_differently_as_the_clock_runs() {
     assert_ne!(
@@ -337,8 +332,8 @@ fn a_document_with_a_motion_mounts_differently_as_the_clock_runs() {
     );
 }
 
-/// What a host that keeps its tree across frames asks the compiled document,
-/// so it can leave the poses alone entirely on a page that has none to move.
+/// What a retained host asks the compiled document. On a page with no motion,
+/// it can leave poses untouched.
 #[kithara::test]
 fn a_document_that_places_nothing_off_an_endpoint_is_not_driven() {
     assert!(
@@ -349,9 +344,8 @@ fn a_document_that_places_nothing_off_an_endpoint_is_not_driven() {
     );
 }
 
-/// A far pose nobody travels towards is not motion either: both ends and a
-/// driver are what it takes to move, and two of the three leave the object
-/// exactly where the document wrote it.
+/// A far pose with no driver is not motion. Motion needs both ends and a
+/// driver; any two leave the object at its authored pose.
 #[kithara::test]
 fn a_far_pose_with_nothing_driving_it_is_not_driven() {
     assert!(
@@ -419,8 +413,8 @@ fn running_the_host_clock_moves_an_object_the_application_knows_nothing_about() 
     );
 }
 
-/// The determinism claim, stated as a test: the pose is a function of the clock
-/// and nothing else, so the same reading twice draws the same frame.
+/// Checks determinism. The pose depends only on the clock, so the same reading
+/// twice draws the same frame.
 #[kithara::test]
 fn the_same_clock_twice_puts_the_object_at_the_same_pose() {
     let clock = Clock::new(90, Duration::from_millis(1500));

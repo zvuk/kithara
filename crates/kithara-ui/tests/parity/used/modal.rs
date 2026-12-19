@@ -115,8 +115,8 @@ fn hosted_listing() -> String {
         )
 }
 
-/// What the page holds: no modal, a modal whose content asks for a size, or
-/// the listing modal, the last in a module whose input an engine owns.
+/// Page variants: no modal, a sized content modal, or the listing modal. The
+/// last runs in an engine-owned module.
 #[derive(Clone, Copy, Debug)]
 enum Holds {
     Nothing,
@@ -163,8 +163,8 @@ mod small {
     };
 }
 
-/// The geometry content larger than the window shrinks to: the window less
-/// the reach of the shadow on every side, so the whole shadow stays in it.
+/// Shrunk geometry for content larger than the window: window size minus
+/// shadow reach on all sides, keeping the shadow inside.
 mod oversize {
     use super::Rect;
 
@@ -700,8 +700,8 @@ fn assert_retained_draws(holds: Holds, content: Rect) {
     });
 }
 
-/// A shown modal centres its surface on the window and draws the scrim, the
-/// frame, the corner ticks and the shadow, at the same geometry on both hosts.
+/// A shown modal centers its surface on the window. It draws the scrim, frame,
+/// corner ticks, and shadow identically on both hosts.
 #[kithara::test]
 fn a_shown_modal_draws_its_scrim_surface_ticks_and_shadow_on_the_immediate_host() {
     assert_immediate_draws(Holds::SMALL, small::SURFACE, true);
@@ -720,10 +720,8 @@ fn oversize_content_shrinks_to_the_window_with_its_shadow_whole() {
     assert_retained_draws(Holds::OVERSIZE, oversize::CONTENT);
 }
 
-/// A gesture on the scrim reaches nothing under it and leaves the modal open,
-/// in a plain module and in one whose input an engine owns, though with the
-/// modal shut each
-/// reaches the control it lands on.
+/// A scrim gesture hits nothing below and keeps the modal open in plain and
+/// engine-owned modules. When shut, each gesture hits the underlying control.
 #[kithara::test]
 fn a_gesture_on_the_scrim_reaches_nothing_under_it() {
     let (face, dial) = page_points();
@@ -768,8 +766,8 @@ fn escape_closes_the_modal() {
     );
 }
 
-/// A press inside the content belongs to the content: on a quiet part of it
-/// nothing is written, and on its pressable row that row's binding is.
+/// A press inside content stays with content. Quiet areas write nothing; the
+/// pressable row fires its binding.
 #[kithara::test]
 fn a_press_inside_the_modal_reaches_its_content_and_never_closes_it() {
     let resolver = Holds::SMALL.documents();
@@ -789,10 +787,9 @@ fn a_press_inside_the_modal_reaches_its_content_and_never_closes_it() {
     );
 }
 
-/// The header's press publishes the header's own write and not the close, a
-/// button an engine drives publishes its own, and the wheel over the list
-/// scrolls it: the row under the list's top edge after the notches is a later
-/// row than the one standing there before. A plain and a hosted module alike.
+/// Header presses publish their own write, not close. Engine buttons publish
+/// their own writes. Wheel notches scroll the list so a later row moves to
+/// the top. Checked in plain and hosted modules.
 #[kithara::test]
 fn presses_and_the_wheel_inside_the_modal_reach_its_content() {
     for (holds, button) in [(Holds::Listing, false), (Holds::HostedListing, true)] {
@@ -848,8 +845,8 @@ fn presses_and_the_wheel_inside_the_modal_reach_its_content() {
     }
 }
 
-/// A modal its flag holds shut draws nothing, takes no room and no press: the
-/// page is the page it would be with no modal in it.
+/// A shut modal draws nothing, takes no room, and blocks no press. The page
+/// matches one with no modal.
 #[kithara::test]
 fn a_hidden_modal_leaves_the_page_as_if_it_were_not_there() {
     let (face, _) = page_points();
@@ -878,9 +875,8 @@ fn a_hidden_modal_leaves_the_page_as_if_it_were_not_there() {
     );
 }
 
-/// A key, or text an input method commits as a paste does, belongs to the
-/// modal even while a field under it holds the keyboard: the field typed into
-/// before the modal opened takes nothing more.
+/// Keys and IME-committed text go to the modal even if an underlying field
+/// holds focus. That prior field accepts nothing further.
 #[kithara::test(timeout(Long))]
 fn a_standing_modal_keeps_keys_and_commits_from_the_field_under_it() {
     use iced::keyboard::key::Code;
@@ -910,9 +906,8 @@ fn a_standing_modal_keeps_keys_and_commits_from_the_field_under_it() {
     );
 }
 
-/// The cursor each host shows once the pointer arrives at a point, retained
-/// first: what the retained host asked its window for, and the hand the
-/// immediate tree answers with.
+/// Cursor shown by each host at a point, retained first: the retained window
+/// request and the immediate tree answer.
 fn cursors(resolver: &MemResolver, open: bool, at: Pt) -> (String, String) {
     let retained = with_retained(resolver, Page::with(open), |ui| {
         pointer(ui, PointerPhase::Move, at);
@@ -924,9 +919,8 @@ fn cursors(resolver: &MemResolver, open: bool, at: Pt) -> (String, String) {
     (retained, format!("{:?}", host.hand()))
 }
 
-/// Hover over the scrim reaches nothing under it: above the knob and above the
-/// search field each host shows the cursor it shows over a quiet part of the
-/// scrim, not the one the control beneath asks for.
+/// Hover over the scrim hits nothing below. Over the knob and search field,
+/// both hosts show the scrim cursor instead of the underlying control cursor.
 #[kithara::test(timeout(Long))]
 fn hover_over_the_scrim_shows_nothing_of_the_controls_under_it() {
     let (face, dial) = page_points();
@@ -981,10 +975,8 @@ enum Among {
     Last,
 }
 
-/// A row of two boxes ten apart, `{between}` and `{last}` naming where a modal
-/// stands among them, and a third box right after the row: the row takes the
-/// room its boxes and gaps need, so a gap the modal charged would move the
-/// box after it.
+/// Two boxes ten apart, `{between}` and `{last}` placing a modal, and a third
+/// box after the row. A modal charging a gap would move the third box.
 const FLOW: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, align: Start, children: [
     Row(id: "line", gap: 0.0, pad: 0.0, align: Start, children: [
         Row(id: "strip", size: (w: Shrink, h: Fixed(20.0)), gap: 10.0, pad: 0.0, align: Start,
@@ -1041,8 +1033,8 @@ fn laid_boxes(resolver: &MemResolver, open: bool) -> [[Rect; 2]; 2] {
     [retained, immediate]
 }
 
-/// A modal takes no room in a flow and charges it no gap, shown or shut: the
-/// boxes after it stand where they stand with no modal there at all.
+/// A modal takes no flow room or gap, shown or shut. Boxes after it stay in
+/// place.
 #[kithara::test]
 fn a_modal_takes_no_room_and_no_gap_in_a_flow() {
     let [retained, immediate] = laid_boxes(&flow(Among::Nowhere), false);
@@ -1112,10 +1104,9 @@ fn titled(order: Titled) -> MemResolver {
     page("page", &over_page(&children), false)
 }
 
-/// A title bar and window controls drawn by the document lie under the scrim
-/// whatever their place in it: the retained host paints the strip before the
-/// scrim, a press on one reaches nothing and moves, shrinks or closes no
-/// window, and hover over one shows the cursor a quiet part of the scrim shows.
+/// Document title bars and window controls lie under the scrim regardless of
+/// order. Retained paints them first. Presses do nothing, and hover shows the
+/// quiet scrim cursor.
 #[kithara::test]
 fn a_drawn_title_strip_lies_under_the_modal_whatever_its_order() {
     let title_ink = packed(role(builtin::skin().window.titlebar_text.color));
@@ -1161,9 +1152,8 @@ fn a_drawn_title_strip_lies_under_the_modal_whatever_its_order() {
     }
 }
 
-/// A menu standing after the modal in the document lies under it like the
-/// rest of the page: a press on the menu's row reaches nothing of the menu
-/// and leaves the modal open, and hover over the row shows what the scrim shows.
+/// A menu after the modal in the document still lies under it. Presses on the
+/// menu row do nothing and leave the modal open. Hover shows the scrim cursor.
 #[kithara::test]
 fn a_menu_after_the_modal_lies_under_it() {
     let menu = r#"Popover(id: "menu", open: Model(id: "fixture.open"), align: Start,
@@ -1188,10 +1178,9 @@ fn a_menu_after_the_modal_lies_under_it() {
     );
 }
 
-/// A stage with no size of its own holding a box, `{modal}` naming a modal
-/// written before the box, and a second box after the stage: the stage takes
-/// the box's room, so a stage sized by anything else would move the box
-/// after it.
+/// An unsized stage holding a box, a `{modal}` placed before it, and a box
+/// after the stage. The stage takes the box's room, keeping the following box
+/// steady.
 const STAGED: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, align: Start, children: [
     Stage(id: "stage", children: [
         {modal}
@@ -1211,10 +1200,9 @@ fn staged(modal_first: bool) -> MemResolver {
     page("page", &STAGED.replace("{modal}", &modal), false)
 }
 
-/// A stage with no size of its own takes the room of its first child in the
-/// flow, so a modal written before that child changes nothing: shown or shut,
-/// the box in the stage and the box after it stand where they stand with no
-/// modal there, on both hosts.
+/// An unsized stage takes the room of its first flow child. A modal before
+/// that child changes nothing: shown or shut, both boxes keep their positions
+/// on both hosts.
 #[kithara::test]
 fn an_unsized_stage_takes_the_room_of_its_first_child_in_the_flow() {
     let [retained, immediate] = laid_boxes(&staged(false), false);
@@ -1232,10 +1220,9 @@ fn an_unsized_stage_takes_the_room_of_its_first_child_in_the_flow() {
     }
 }
 
-/// A modifier pressed while the modal stands reaches the page all the same,
-/// since it types nothing: once a press on its header shuts the modal, a
-/// shift-press just before the first letter of the field typed into before it
-/// opened selects what it typed, and the next key replaces it.
+/// A modifier pressed while a modal is open still reaches the page because it
+/// types nothing. After closing the modal, shift-press before typing selects
+/// and replaces prior field text.
 #[kithara::test]
 fn a_modifier_held_under_the_modal_reaches_the_page_once_it_shuts() {
     use iced::keyboard::key::Code;

@@ -41,8 +41,8 @@ pub struct StateId(pub String);
 #[serde(transparent)]
 pub struct ScreenRole(pub String);
 
-/// A role is its own name, so a map keyed by one is looked up with a plain
-/// `&str` and no key is built to ask.
+/// A role is its own name. Maps keyed by it accept a plain `&str` lookup
+/// without building a key.
 impl Borrow<str> for ScreenRole {
     fn borrow(&self) -> &str {
         &self.0
@@ -178,9 +178,9 @@ impl Interner {
 
     /// Notes one binding key on its way into the arena.
     ///
-    /// Every binding a document holds passes its key through here, which is what
-    /// makes the answer below exhaustive rather than a census kept by hand: a
-    /// control added tomorrow binds the same way, or it has no binding at all.
+    /// Every document binding passes its key here, keeping the answer below
+    /// exhaustive without manual tracking. New controls bind here or not at
+    /// all.
     pub(crate) fn note_binding_key(&mut self, key: &str) {
         self.reads_clock = self.reads_clock || key == SECONDS;
         if let Some(instance) = key

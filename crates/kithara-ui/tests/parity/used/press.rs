@@ -17,9 +17,8 @@ use crate::immediate::Immediate;
 /// A burger menu hanging over a control of the page.
 ///
 /// The surface a menu opens is drawn above the document, and the document goes
-/// on laying controls out under it. The page control here is exactly the one a
-/// menu row covers, which is the arrangement both shipped menus - the burger
-/// and the quality picker - stand in.
+/// on laying controls out under it. The page control sits directly under a
+/// menu row, mirroring both shipped menus (burger and quality picker).
 const OVER_THE_PAGE: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
     Popover(id: "menu", open: View(id: "menu"), align: Start,
         anchor: Pressable(id: "burger", press: View(id: "menu"),
@@ -44,8 +43,8 @@ struct Played {
     open: bool,
 }
 
-/// An application that answers nothing and keeps every event published to it:
-/// what a press reaches here is the host's own doing, which is the question.
+/// An application that answers nothing and records published events. What a
+/// press reaches is the host's doing.
 #[derive(Default)]
 pub(super) struct Menu {
     pub(super) published: Vec<UiEvent>,
@@ -123,12 +122,10 @@ pub(super) fn trigger(key: &str) -> UiEvent {
 }
 
 /// Plays the gesture through the retained host, answering with the point each
-/// press landed on as well as what it published.
+/// press landed on and what it published.
 ///
-/// The points come from here because only this host can be asked where a
-/// control stands. Pressing the other one at those same points is what makes
-/// the two answers comparable; whether the two agree on where a control stands
-/// is a separate question the rect corpus already asks.
+/// Only this host can report where a control stands. Reusing those points
+/// compares both answers; the rect corpus checks layout agreement separately.
 fn retained(steps: &[&str]) -> Played {
     let (endpoints, resolver) = (Commands::default(), documents());
     let mut ui = Ui::new(

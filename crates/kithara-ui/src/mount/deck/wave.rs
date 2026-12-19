@@ -40,7 +40,7 @@ pub(crate) mod host {
         type Painter = Face;
 
         /// A deck with no track loaded still draws its wave: an empty shape in
-        /// the frame, and — on the hero wave — the panel saying so.
+        /// the frame, and - on the hero wave - the panel saying so.
         fn data(&self, read: Reading<'_>) -> Option<Drawn> {
             Some(Drawn::read(
                 self.style,

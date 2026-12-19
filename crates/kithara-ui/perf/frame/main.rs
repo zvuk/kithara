@@ -57,13 +57,13 @@ trait FrameHost {
 
     /// What the control did with the gesture, in whatever this host can see: a
     /// captured event, a published document event. Reported, never judged - a
-    /// control may legitimately take a gesture and publish nothing.
+    /// control can legitimately take a gesture and publish nothing.
     fn receipts(&self) -> usize;
 
     /// Whether this host asked for the frame [`Self::frame`] has just produced.
     ///
-    /// A host that can decline to draw is a host whose lag is a count of
-    /// frames, not a cost per frame, and the two hosts differ here.
+    /// A host that can decline to draw tracks lag as a frame count, not cost
+    /// per frame. The two hosts differ here.
     fn scheduled(&self) -> bool;
 }
 
@@ -73,9 +73,9 @@ enum Host {
     Retained,
 }
 
-/// The device is boxed because the other variant carries nothing: a wgpu
-/// `Engine` is a few hundred bytes, and every `Backend` the retained cases
-/// build would otherwise be sized for a device it never opens.
+/// The device is boxed because the other variant carries nothing. A wgpu
+/// `Engine` is hundreds of bytes, so boxing keeps retained `Backend` values
+/// small.
 enum Backend {
     Immediate(Box<Engine>),
     Retained,

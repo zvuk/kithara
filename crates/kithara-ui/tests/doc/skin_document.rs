@@ -145,9 +145,8 @@ fn a_font_source_cannot_escape_its_configured_root() {
     }
 }
 
-/// An override is restated whole. A skin written over another that already
-/// dresses a control says everything it means about that control, rather
-/// than half of it and half of what it inherited.
+/// An override is restated whole. A skin layered over another states every
+/// property of that control, not half of it and half inherited.
 #[kithara::test]
 fn a_patch_replaces_the_override_it_restates() {
     let base = parse_skin_over(

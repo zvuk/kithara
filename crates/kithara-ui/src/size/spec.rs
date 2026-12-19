@@ -224,8 +224,8 @@ pub(crate) fn is_hidden<N: BlockNode>(node: &N, snapshot: &dyn Snapshot) -> bool
     node.block().is_some_and(|block| snapshot.hidden(block))
 }
 
-/// Whether a child of a flow stands above it rather than in it, taking no room
-/// and no gap there: a modal covers the whole window wherever it is written.
+/// Whether a flow child floats above layout with no space or gap.
+/// Modals always cover the whole window.
 pub(crate) const fn floats(node: &ExpandedNode) -> bool {
     matches!(node, ExpandedNode::Modal { .. })
 }
@@ -287,7 +287,7 @@ pub(crate) fn compiled_node_size_with_hidden(
 }
 
 /// Both sizing queries follow the same wrappers until they reach a box
-/// or a node whose intrinsic size may be different from what it offers.
+/// or a node whose intrinsic size can differ from what it offers.
 enum SizeSource<'a> {
     Known(SizeSpec),
     Intrinsic(&'a ExpandedNode),
@@ -569,8 +569,8 @@ impl Cells {
             .collect()
     }
 
-    /// Each round only adds cells and covers the last, so the climb terminates at the first size
-    /// that asks for no more room than it already occupies — the widest set the container holds.
+    /// Each round only adds cells. The climb stops at the first size that
+    /// fits its room, giving the widest set the container holds.
     pub(crate) fn settled(&self, measure: Option<MeasureAxis>) -> SizeSpec {
         let Some(axis) = measure else {
             return self.need(None);

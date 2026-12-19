@@ -48,9 +48,8 @@ pub const DARK_SKIN_PATH: &str = "kithara-dark.kskin.ron";
 /// Every skin this crate ships, in the order a picker offers them. The first is
 /// the one a host wears when it names none.
 ///
-/// Paper, neon and soft are written over the dark one. Paper restates its
-/// palette and nothing else; neon and soft restate measurements and frames as
-/// well, which is where a skin stops being a colour scheme.
+/// Paper, neon, and soft build on dark. Paper changes only its palette; neon
+/// and soft also change measurements and frames.
 pub const SKIN_PATHS: [&str; 4] = [
     DARK_SKIN_PATH,
     "kithara-light.kskin.ron",

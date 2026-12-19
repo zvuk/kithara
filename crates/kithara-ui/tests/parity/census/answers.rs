@@ -16,8 +16,8 @@ use crate::immediate::Immediate;
 
 const TRAVEL: f32 = 24.0;
 
-/// The retained host with one row mounted, and what of it has already been
-/// seen: how much the document published, and the picture it last drew.
+/// The retained host with one row mounted and its observed state: what the
+/// document published, and the last drawn picture.
 struct Retained<'a> {
     ui: Ui<'a, Census<'a>>,
     counted: usize,
@@ -34,12 +34,11 @@ impl<'a> Retained<'a> {
         }
     }
 
-    /// The point a fraction of the way across and down the box the control
-    /// was actually laid out into.
+    /// The point a fraction across and down the box where the control was
+    /// laid out.
     ///
-    /// Window chrome answers before the tree and has no document leaf to
-    /// address; the middle of the window is on it, because it is the only
-    /// thing mounted.
+    /// Window chrome answers before the tree and has no document leaf. The
+    /// window center hits it because chrome is the only item mounted.
     fn aim(&self, across: f32, down: f32) -> Pt {
         self.ui.rect_of(CONTROL).map_or_else(
             || {
@@ -65,9 +64,8 @@ impl<'a> Retained<'a> {
     /// Hands the host one event and says what came of it that anything
     /// outside the host can see.
     ///
-    /// Neither observable is sound alone: a control can take an event and
-    /// change only what it shows - a table scrolled, a knob gripped - and a
-    /// control can publish without drawing anything new.
+    /// Neither observable works alone. A control can change only what it shows
+    /// (a scrolled table or gripped knob), or publish without redrawing.
     fn feed(&mut self, input: Input<'_>) -> Answer {
         self.ui.input(input);
         let published = self.ui.app().published().len();
@@ -81,8 +79,8 @@ impl<'a> Retained<'a> {
 
     /// Plays one gesture at one point and says what the document did with it.
     ///
-    /// The hand arrives at the point before the gesture starts, so what the
-    /// control draws for a hand over it is not read as an answer.
+    /// The hand arrives before the gesture starts, so hover drawing is not read
+    /// as an answer.
     fn play(&mut self, named: Named, at: Pt) -> Answer {
         self.pointer(at, PointerPhase::Move, 1);
         match named {
@@ -166,10 +164,9 @@ fn picture(ui: &mut Ui<'_, Census<'_>>) -> Vec<u32> {
 fn retained(named: Named, control: &str, skin: &Skin) -> Answer {
     /// The interior of a box, in fractions of its own width and height.
     ///
-    /// A control is not uniformly live: a strip answers on its crumbs and not
-    /// in the gap between them, and a table answers on a row. Aiming at one
-    /// point measures where the aim landed, not what the control takes, so
-    /// every point gets its own host and the control answers if any does.
+    /// Controls are not uniformly live: strips answer on crumbs and tables on
+    /// rows. One aim checks position, not behavior. Each point gets its own
+    /// host so any hit counts.
     const AIMS: &[f32] = &[0.25, 0.5, 0.75];
 
     let fixture = Fixture::new(control);
@@ -186,14 +183,11 @@ fn retained(named: Named, control: &str, skin: &Skin) -> Answer {
 
 /// Plays one gesture at one point and says what the document did with it.
 ///
-/// A drag is measured by its travel, not by the press that starts it: a
-/// control that answers the press and drops every move would otherwise
-/// pass as a control that drags. The retained driver discards the same
-/// press for the same reason.
+/// A drag is measured by travel, not its starting press. Counting the press
+/// would accept a dropped move. The retained driver discards the press too.
 ///
-/// The travel is two moves rather than one because a recognizer may spend
-/// the first fixing what the rest are measured from, and a drag played as
-/// a single move is then below every threshold by construction.
+/// Travel uses two moves because a recognizer can spend the first fixing an
+/// anchor. A single move stays below every threshold by construction.
 fn played(named: Named, host: &mut Immediate<'_, Census<'_>>, at: Pt) -> Answer {
     match named {
         Named::Press => {
@@ -252,12 +246,10 @@ fn played(named: Named, host: &mut Immediate<'_, Census<'_>>, at: Pt) -> Answer 
 
 /// Drives the same gesture over the whole window on the immediate host.
 ///
-/// The retained driver aims at the box it laid the control into, because
-/// that host keeps a tree that can be asked. This host keeps none, and borrowing the
-/// other host's box would make a control that answers on both look silent
-/// here the moment the two lay it out differently - a question about
-/// geometry, answered as if it were one about gestures. So this sweeps the
-/// window instead, and the control answers if any point of it does.
+/// The retained driver aims at the laid-out box from its kept tree. The
+/// immediate host keeps no tree. Borrowing the other box would misread layout
+/// differences as gesture bugs. This sweeps the window instead, and any hit
+/// counts.
 fn driven_immediate(named: Named, control: &str, skin: &Skin) -> Answer {
     /// How far apart the points the immediate census drives are.
     ///
@@ -291,11 +283,9 @@ fn driven_immediate(named: Named, control: &str, skin: &Skin) -> Answer {
 
 /// Drives, on the retained host, the pointer gesture each control names.
 ///
-/// The census beside this one compares the two hosts' declarations. Saying
-/// a gesture is not answering it: a control declared a drag both hosts
-/// agreed on while the retained one dropped every move, and no test could
-/// see it, because the words matched. This mounts each control alone,
-/// finds the box it was laid out into, and pushes real input at it.
+/// The census beside this one compares the two hosts' declarations. Declaring
+/// a gesture is not answering it: a host can drop moves while words match.
+/// This mounts each control alone, finds its box, and sends real input.
 #[kithara::test]
 fn every_control_answers_the_pointer_gesture_it_names_on_the_retained_host() {
     let skin = skin();
@@ -325,12 +315,9 @@ fn every_control_answers_the_pointer_gesture_it_names_on_the_retained_host() {
 
 /// Drives, on the immediate host, the pointer gesture each control names.
 ///
-/// The twin of the census above. The two hosts route a pointer through
-/// machinery with nothing in common - one against boxes read out of a tree
-/// it keeps, the other by letting iced walk a tree it rebuilt - and a
-/// control that answers on one and not the other draws exactly the same
-/// picture. Driving both against the one table each declared its gestures
-/// in is what makes that visible.
+/// The twin of the census above. The hosts route pointers differently: one
+/// reads kept tree boxes, the other walks rebuilt iced trees. A silent
+/// control draws the same picture. Driving both from one table exposes that.
 #[kithara::test(timeout(Long))]
 fn every_control_answers_the_pointer_gesture_it_names_on_the_immediate_host() {
     let skin = skin();

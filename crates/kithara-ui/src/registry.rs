@@ -82,9 +82,8 @@ pub trait EndpointRegistry {
 
 /// The endpoint a document binds to when it wants the host's own time.
 ///
-/// The name and the declaration live beside the rest of the endpoint vocabulary
-/// rather than beside the host that answers them: a document is compiled, and
-/// its bindings validated, by builds that never draw anything.
+/// Lives beside endpoint definitions, not the host. Builds without a
+/// renderer still compile documents and check bindings.
 pub const SECONDS: &str = "ui.clock.seconds";
 
 /// Built-in endpoint names, and what each of them answers with.
@@ -98,8 +97,8 @@ pub mod consts {
     pub(super) static MODULE_PLACED_DESC: std::sync::LazyLock<EndpointDesc> =
         std::sync::LazyLock::new(|| EndpointDesc::new(ValueKind::Bool).with_scope("instance"));
 
-    /// What the clock endpoint answers with, declared once so a document may bind to it
-    /// without every application having to register it.
+    /// What the clock endpoint answers with. Declared once so a document
+    /// can bind to it without per-app registration.
     pub(super) static SECONDS_DESC: EndpointDesc = EndpointDesc::new(ValueKind::Scalar);
 }
 

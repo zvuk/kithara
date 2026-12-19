@@ -172,9 +172,8 @@ fn expand_posed(inner: &str) -> ExpandedNode {
     expand(&set, &uri, &BTreeMap::new()).unwrap().0
 }
 
-/// The pose survives expansion instead of being folded away, because a
-/// `phase` endpoint can move it between one frame and the next and
-/// expansion runs once.
+/// The pose survives expansion instead of folding away. Expansion runs once,
+/// and a `phase` endpoint can move the pose between frames.
 #[kithara::test]
 fn an_object_keeps_its_pose_through_expansion() {
     let ExpandedNode::Object { pose, .. } = expand_posed(r#"Text(id: "leaf")"#) else {

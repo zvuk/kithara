@@ -1,8 +1,8 @@
 /// One frame of a named artwork, played by whatever answers its endpoint.
 ///
-/// The endpoint hands over seconds, so a document that binds it to the host's
-/// own clock gets an animation without the application owning a timer; one that
-/// binds it to something else scrubs the artwork by hand from the same field.
+/// The endpoint supplies seconds. Binding it to the host clock animates
+/// without an app timer. Binding it elsewhere scrubs the artwork from
+/// the same field.
 /// This is the sheet contract with a drawing in place of a picture.
 #[derive(kithara_derive::Control)]
 #[control(size = skin.vis.size)]

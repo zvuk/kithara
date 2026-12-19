@@ -44,15 +44,12 @@ impl<'frame> IcedBackend<'frame> {
 
 /// Paints a whole list into a frame, keeping the order the list asked for.
 ///
-/// This is the iced host's door, so it is where a list this backend cannot draw
-/// is refused whole, exactly as [`replay`](crate::draw::replay) does for one
-/// that walks the list itself.
+/// This is the iced host entry point. Unsupported lists are refused whole,
+/// matching [`replay`](crate::draw::replay).
 ///
-/// `iced_wgpu` pastes a clipped sub-frame's geometry *ahead* of whatever its
-/// parent drew directly, so a control that fills its own box and then draws
-/// inside a clip would paint over its own clipped content. Nothing is drawn
-/// directly here: every run of commands goes through a sub-frame too, and the
-/// pastes then land in list order.
+/// `iced_wgpu` pastes clipped sub-frames *ahead* of direct parent drawing, so
+/// parent fills would cover clipped content. Every command run uses a sub-frame
+/// here so pastes stay in list order.
 pub(crate) fn replay_ordered(list: &DrawList, frame: &mut Frame, resources: &TextResources) {
     let whole = Rect {
         h: frame.height(),
@@ -65,10 +62,9 @@ pub(crate) fn replay_ordered(list: &DrawList, frame: &mut Frame, resources: &Tex
 
 /// The same, for a frame whose clip does not start at the frame's own origin.
 ///
-/// A sub-frame is opened on a region rather than a size, so this backend has to
-/// be told the one its caller opened: read back off the frame it would say
-/// `0, 0`, and a posed control — one whose drawing the pose carried above or
-/// left of its box — would lose exactly the part that left.
+/// Sub-frames open on regions, not sizes, so callers must pass the region.
+/// Reading back from the frame returns `0, 0`, clipping posed content placed
+/// above or left of its box.
 fn replay_ordered_in(list: &DrawList, frame: &mut Frame, resources: &TextResources, region: Rect) {
     if let Err(error) = <IcedBackend<'_> as Backend>::CAPS.accepts(Needs::from(list)) {
         tracing::error!(%error, "the iced backend refused a draw list it cannot draw");
@@ -80,9 +76,9 @@ fn replay_ordered_in(list: &DrawList, frame: &mut Frame, resources: &TextResourc
 /// Splits `list` into contiguous command slices so an image never shares an
 /// iced layer with non-image commands that follow it.
 ///
-/// Inside one iced layer, `iced_wgpu` draws every mesh before every image;
-/// starting a fresh layer when non-image geometry follows an image keeps the
-/// draw order identical to the neutral list and to Vello.
+/// Inside one iced layer, `iced_wgpu` draws all meshes before all images.
+/// Starting a new layer after an image preserves draw order matching Vello and
+/// the neutral list.
 pub(crate) fn layer_ranges(list: &DrawList) -> Vec<Range<usize>> {
     if let Err(error) = <IcedBackend<'_> as Backend>::CAPS.accepts(Needs::from(list)) {
         tracing::error!(%error, "the iced backend refused a draw list it cannot draw");
@@ -202,10 +198,9 @@ pub(crate) const fn rect_rectangle(region: Rect) -> Rectangle {
 }
 
 impl Backend for IcedBackend<'_> {
-    /// iced 0.14 has one kind of gradient, and it is linear: `iced_core`'s own
-    /// `Gradient` documents the radial one as still to be decided. There is
-    /// nothing below it to reach for either, so a list that asks for a radial
-    /// ramp is refused rather than approximated with a flat colour.
+    /// iced 0.14 only supports linear gradients; `iced_core` leaves radial
+    /// undecided. No lower layer offers them, so radial ramps are refused
+    /// instead of approximated flat.
     const CAPS: Caps = Caps {
         radial_gradient: false,
         ..Caps::EVERYTHING

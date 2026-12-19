@@ -24,9 +24,8 @@ use crate::shared::{Endpoints, collect_rows, renderer};
 mod consts {
     /// The room the window leaves, wide and tall enough for every block.
     pub(super) const CASE: (u32, u32) = (300, 240);
-    /// Every leaf the flow document lays out, in the order it holds them: a
-    /// row of the flow, the block that flow hides, the row after it, and the
-    /// cell the split hides beside them.
+    /// Every leaf in layout order: a flow row, the hidden block in that flow,
+    /// the following row, and the hidden split cell beside them.
     pub(super) const FLOW_LEAVES: [&str; 4] =
         ["flow/head", "flow/body", "flow/tail", "aside/aside"];
     /// The same three leaves of the slot document, the middle one held by a
@@ -54,14 +53,12 @@ impl Case {
     };
 }
 
-/// A document that hides a child of a flow and a cell of a split behind the
-/// same flag, the way the shipped menu hides a group and the shipped layout
-/// hides a module.
+/// Hides a flow child and a split cell behind one flag. This mirrors how
+/// shipped menus hide groups and layouts hide modules.
 ///
-/// The slot stands its children in the middle of the room it is given, so its
-/// heights leave an even number of pixels free: the retained toolkit snaps
-/// every child origin to a whole pixel and the immediate one does not, and a
-/// half-pixel centre would measure that rather than where the block stands.
+/// The slot centers children, so its heights leave even free pixels. Retained
+/// snaps origins to whole pixels; immediate does not. A half-pixel centre
+/// would measure snapping instead of block position.
 fn documents() -> MemResolver {
     let mut resolver = MemResolver::default();
     resolver.insert(
@@ -279,9 +276,8 @@ fn layout_neutral(ui: &kithara_ui::compile::CompiledUi, reads: &Blocks) -> Vec<R
 /// The boxes the retained host laid the document's leaves into once a press
 /// has shown the blocks.
 ///
-/// The blocks are shown by pressing the row the document names for it, so the
-/// boxes below are the ones a person sees after using the document rather than
-/// a state the test declared.
+/// Pressing the named row shows the blocks. These boxes match what a user sees
+/// after interaction, not a test-declared state.
 fn retained(case: Case) -> Vec<Rect> {
     let endpoints = Endpoints::default();
     let resolver = documents();
@@ -302,8 +298,8 @@ fn retained(case: Case) -> Vec<Rect> {
 /// The boxes the immediate host laid the same leaves into, reading the flag the
 /// press on the other host set.
 ///
-/// This host has no pointer of its own here: it builds its whole tree from that
-/// reading, which is exactly what makes a block it never mounts invisible.
+/// This host has no pointer here. It builds the whole tree from that reading,
+/// making any unmounted block invisible.
 fn neutral(case: Case) -> Vec<Rect> {
     let ui = compile_blocks(case.document);
     layout_neutral(
@@ -317,10 +313,9 @@ fn neutral(case: Case) -> Vec<Rect> {
 
 /// A block shown by a press stands in the same box on both hosts.
 ///
-/// The host that throws its tree away every frame builds the block the moment
-/// the document stops hiding it. The host that keeps its tree has to mount the
-/// block while it is hidden and show it in place, because a block missing from
-/// a mounted tree could never come back.
+/// The immediate host builds the block when it becomes visible. The retained
+/// host must mount it while hidden and show it in place, because missing
+/// blocks cannot return.
 #[kithara::test(timeout(Long))]
 fn both_hosts_lay_a_shown_block_out_the_same_way() {
     assert_eq!(
@@ -332,9 +327,8 @@ fn both_hosts_lay_a_shown_block_out_the_same_way() {
 
 /// A slot holds a block the same way, because a slot is a flow.
 ///
-/// The facade used to answer the hiding question for the slot itself, which
-/// left the retained host no block to show: the child was never mounted, and
-/// nothing short of rebuilding the document could bring it back.
+/// The facade once hid the slot itself, leaving no mounted block to show. The
+/// child was never mounted, so only rebuilding the document could restore it.
 #[kithara::test(timeout(Long))]
 fn both_hosts_lay_a_block_a_slot_holds_out_the_same_way() {
     assert_eq!(

@@ -113,9 +113,8 @@ fn external_image_declaration_rejects_blank_identity_and_empty_extent() {
     }
 }
 
-/// A replay that meets no device picture encodes exactly what the plain
-/// backend does, so routing a custom leaf through the lookup changes nothing
-/// for a widget that declares none.
+/// Replaying without a device picture matches the plain backend. Routing a
+/// custom leaf through lookup changes nothing for widgets without one.
 #[kithara::test]
 fn image_backend_without_device_pictures_encodes_what_the_plain_backend_does() {
     let cpu = Image::pixels(

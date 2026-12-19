@@ -275,11 +275,9 @@ fn fixed_and_fill_items_split_the_available_main_extent() {
     );
 }
 
-/// Shares of an extent that does not divide evenly tile it on whole pixels:
-/// each cell starts where the one before it ended, and the last ends on the far
-/// edge. A cell that ended on a fraction would be rounded twice by the host that
-/// places it, once at its own edge and once at its neighbour's, and the pixel
-/// between the two roundings is a pixel neither cell paints.
+/// Uneven shares tile an extent on whole pixels. Each cell starts at
+/// the previous end, and the last hits the edge. Fractional ends round
+/// twice on host placement, leaving unpainted gaps.
 #[kithara::test]
 fn fills_tile_a_fractional_remainder_on_whole_pixels() {
     let fill = TestItem::new(

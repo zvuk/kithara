@@ -30,13 +30,10 @@ fn retained_box(control: &str, skin: &Skin) -> Rect {
 
 /// The box the immediate host laid the same control into.
 ///
-/// The hosts disagree on how many nodes a control is: the retained one
-/// mounts a single widget carrying the resolved size, and the immediate one
-/// wraps the control's own element in a container of that size. Descending
-/// through every node that stands alone reaches the surface both hosts
-/// paint, and stopping at the first node that splits keeps a control that
-/// lays out children - only `Tree` does - measured as the surface they are
-/// painted on.
+/// The hosts count nodes differently. The retained host mounts one sized
+/// widget; the immediate host wraps the element in a sized container. Walking
+/// single-child nodes reaches the shared surface. Stopping at the first split
+/// keeps `Tree` measured as that surface.
 fn immediate_box(control: &str, skin: &Skin) -> Rect {
     let ui = Fixture::new(control).compiled();
     let reads = CensusReads;
@@ -78,13 +75,10 @@ fn immediate_box(control: &str, skin: &Skin) -> Rect {
 
 /// A button given a box paints all of it, on both hosts.
 ///
-/// Every `Button` a shipped document names declares a size, and the census
-/// above cannot see that shape: it drives each control as the document
-/// leaves it. The retained host mounts one widget of the declared box; the
-/// immediate host wraps the button's own element in a container of that box
-/// and lets the element ask for a width of its own, so a button that asks
-/// for the width of its word is painted narrower than the box the document
-/// gave it.
+/// Shipped `Button` declarations set a size, which the census above skips.
+/// The retained host mounts one widget of that box. The immediate host wraps
+/// the button in a sized container. If the element asks for label width, it
+/// paints narrower than its box.
 #[kithara::test]
 fn a_button_given_a_box_paints_all_of_it_on_both_hosts() {
     let skin = skin();
@@ -99,12 +93,10 @@ fn a_button_given_a_box_paints_all_of_it_on_both_hosts() {
 
 /// Both hosts lay the same control into the same box.
 ///
-/// A control's declared box is answered once, by the control owner, and both
-/// mounts read that answer before they convert it to their own toolkit: the
-/// immediate host wraps the element in the box it was answered, the retained
-/// host settles its row shares from the same number. A census over every
-/// control keeps the two mounts reading the one answer rather than letting
-/// one of them grow a table of its own again.
+/// The control owner answers each declared box once. Both mounts read that
+/// value before converting it: immediate wraps the element, retained settles
+/// row shares. A census over all controls keeps both reading that one
+/// answer instead of duplicating tables.
 #[kithara::test]
 fn every_control_is_laid_out_into_the_same_box_on_both_hosts() {
     let skin = skin();
@@ -130,9 +122,8 @@ fn every_control_is_laid_out_into_the_same_box_on_both_hosts() {
 
 /// A dimension the document states answers over the box on both hosts.
 ///
-/// The same control is mounted once as the document leaves it and once with a
-/// size of its own: each host derives the same box for the stated size, and
-/// the size states it rather than the box the skin gives the control.
+/// Each control mounts once as authored and once with a stated size. Both
+/// hosts derive the same box from that size, overriding the skin default.
 #[kithara::test]
 fn a_stated_dimension_answers_alike_on_both_hosts() {
     let skin = skin();

@@ -7,11 +7,9 @@ use crate::{
 /// Two source layers read as one: the package a user installed over the one the
 /// application ships.
 ///
-/// Only a miss falls through. A name the upper layer holds but refuses — one
-/// led out of its root, or one that would not open — is answered by that
-/// refusal, because it is a defect in the package that named it and not an
-/// absence the layer below can fill. Reading it as a miss would let a broken
-/// package quietly wear the base package's face.
+/// Only a miss falls through. If the upper layer rejects a path for
+/// escaping its root or failing to open, that error propagates. Falling
+/// through would mask a broken package behind the base layer.
 #[derive(Clone, Debug)]
 pub struct OverlayResolver<Over, Under> {
     over: Over,
