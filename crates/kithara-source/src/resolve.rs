@@ -274,11 +274,8 @@ async fn await_classification(
     }
 }
 
-fn strip_cross_origin_credentials<S>(
-    config: &mut Resolution<S>,
-    original: &Url,
-    effective: &Url,
-) where
+fn strip_cross_origin_credentials<S>(config: &mut Resolution<S>, original: &Url, effective: &Url)
+where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     if original.origin() != effective.origin() {
@@ -412,10 +409,7 @@ where
                 }
             }
         }
-        if !reservation
-            .as_ref()
-            .is_some_and(FileReservation::is_writer)
-        {
+        if !reservation.as_ref().is_some_and(FileReservation::is_writer) {
             config.file_reservation = reservation;
             return Ok(ResolvedSource::File {
                 src: ResourceSrc::Url(url),
