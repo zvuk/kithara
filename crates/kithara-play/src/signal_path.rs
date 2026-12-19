@@ -598,8 +598,21 @@ fn exclusive_hops_exact(inputs: &PathInputs) -> bool {
             && evidence.graph.is_some_and(|format| format.bit_depth > 0)
             && evidence.significant_bits.is_some_and(|bits| bits > 0)
             && evidence.dither == Some(AppliedDither::None)
-            && (evidence.external_port.is_none() || evidence.return_format.is_some())
-    }) && inputs.device.sample_format.is_some()
+            && evidence.external_port.is_some() == evidence.return_format.is_some()
+            && [
+                evidence.graph,
+                evidence.cache,
+                evidence.external_port,
+                evidence.return_format,
+            ]
+            .into_iter()
+            .flatten()
+            .all(|format| representation_capacity(format).is_some_and(|capacity| capacity > 0))
+    }) && inputs
+        .device
+        .sample_format
+        .and_then(representation_capacity)
+        .is_some_and(|capacity| capacity > 0)
 }
 
 fn stage_list(inputs: &PathInputs) -> [StageEvidence; 7] {
@@ -686,7 +699,10 @@ fn channel_order_changed(inputs: &PathInputs) -> bool {
     ) {
         return true;
     }
-    match (inputs.source_layout, inputs.device.layout) {
+    match (
+        inputs.source_layout.and_then(ChannelLayout::speakers),
+        inputs.device.layout.and_then(ChannelLayout::speakers),
+    ) {
         (Some(source), Some(device)) => source != device,
         _ => false,
     }
@@ -1531,5 +1547,59 @@ mod tests {
             bypassed: Some(true),
         });
         assert_eq!(verdict(&inputs), None);
+    }
+    #[kithara::test]
+    fn unknown_format_capacity_withholds_exclusive_verdict() {
+        let unknown = PcmRepresentation {
+            domain: SampleDomain::Float,
+            bit_depth: 16,
+        };
+        for index in 0..6 {
+            let mut inputs = exclusive_pcm16();
+            match index {
+                0 => inputs.device.sample_format = Some(unknown),
+                1 => inputs.source_format = Some(unknown),
+                2 => inputs.evidence.eq_fx.graph = Some(unknown),
+                3 => inputs.evidence.transport.cache = Some(unknown),
+                4 => {
+                    inputs.evidence.eq_fx.external_port = Some(unknown);
+                    inputs.evidence.eq_fx.return_format = Some(F32);
+                }
+                _ => {
+                    inputs.evidence.eq_fx.external_port = Some(F32);
+                    inputs.evidence.eq_fx.return_format = Some(unknown);
+                }
+            }
+            assert_eq!(verdict(&inputs), None, "unknown format {index}");
+        }
+    }
+
+    #[kithara::test]
+    fn external_adapter_requires_both_port_formats() {
+        for (port, returned) in [(None, Some(F32)), (Some(F32), None)] {
+            let mut inputs = exclusive_pcm16();
+            inputs.evidence.eq_fx.external_port = port;
+            inputs.evidence.eq_fx.return_format = returned;
+            assert_eq!(verdict(&inputs), None, "{port:?} -> {returned:?}");
+        }
+        let mut inputs = exclusive_pcm16();
+        inputs.evidence.eq_fx.external_port = Some(F32);
+        inputs.evidence.eq_fx.return_format = Some(F32);
+        assert_eq!(verdict(&inputs), Some(SignalPathVerdict::BitPerfect));
+    }
+
+    #[kithara::test]
+    fn unknown_channel_order_does_not_prove_a_channel_change() {
+        for (source, device) in [
+            (ChannelLayout::unspecified(2), ChannelLayout::STEREO),
+            (ChannelLayout::STEREO, ChannelLayout::unspecified(2)),
+        ] {
+            let mut inputs = exclusive_pcm16();
+            inputs.source_layout = Some(source);
+            inputs.device.layout = Some(device);
+            assert_eq!(verdict(&inputs), None);
+            inputs.device.mode = OutputMode::SharedMixer;
+            assert_eq!(verdict(&inputs), Some(SignalPathVerdict::Shared));
+        }
     }
 }
