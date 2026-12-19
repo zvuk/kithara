@@ -11,6 +11,8 @@ mod no_sync_deadline;
 mod output_meter;
 mod player_processor_internal;
 mod programs;
+#[cfg(feature = "usdt")]
+mod publication_read;
 mod rt_click;
 mod rt_metrics;
 mod snapshot_contracts;
