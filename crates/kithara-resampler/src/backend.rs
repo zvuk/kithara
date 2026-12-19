@@ -2,8 +2,10 @@ use kithara_bufpool::HasPool;
 
 use crate::{Resampler, ResamplerBuildError, ResamplerCapabilities, ResamplerSettings};
 
-pub trait ResamplerBackend: Clone + Send + Sync + 'static {
-    type Resampler: Resampler;
+pub trait ResamplerBackend<T = f32, K: kithara_bufpool::PoolKey = f32>:
+    Clone + Send + Sync + 'static
+{
+    type Resampler: Resampler<T>;
 
     /// Build a standalone resampler for the supplied settings.
     ///
@@ -16,7 +18,27 @@ pub trait ResamplerBackend: Clone + Send + Sync + 'static {
         settings: &ResamplerSettings<S>,
     ) -> Result<Self::Resampler, ResamplerBuildError>
     where
-        S: HasPool<f32>;
+        S: HasPool<K>;
+
+    /// Reject a format mismatch before any stream state exists.
+    /// No conversion adapter or alternate backend is selected.
+    /// # Errors
+    /// Returns an error when the prepared native boundary differs from `R`.
+    fn validate_format<R: kithara_sample::SampleRepr>(&self) -> Result<(), ResamplerBuildError> {
+        if self.supports_format::<R>() {
+            return Ok(());
+        }
+        Err(ResamplerBuildError::UnsupportedFormat {
+            backend: self.name(),
+            domain: R::DOMAIN,
+            bits: R::BIT_DEPTH,
+        })
+    }
+
+    /// Whether this binding accepts the representation without conversion.
+    fn supports_format<R: kithara_sample::SampleRepr>(&self) -> bool {
+        std::any::TypeId::of::<R>() == std::any::TypeId::of::<f32>()
+    }
 
     fn capabilities(&self) -> ResamplerCapabilities;
 
@@ -29,6 +51,9 @@ pub struct NoResamplerBackend;
 pub struct NoResampler;
 
 impl ResamplerBackend for NoResamplerBackend {
+    fn supports_format<R: kithara_sample::SampleRepr>(&self) -> bool {
+        false
+    }
     type Resampler = NoResampler;
 
     fn build<S>(

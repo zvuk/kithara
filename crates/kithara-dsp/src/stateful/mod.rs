@@ -56,6 +56,23 @@ pub trait StatefulSample: TypedPcm {
         value: Self::History,
         store: Store,
     ) -> Result<Sample<Self, P>, SampleError>;
+    /// Linear interpolation in the unpacked sample domain.
+    fn lerp(
+        a: Self::History,
+        b: Self::History,
+        fraction: f64,
+    ) -> Result<Self::History, SampleError>;
+    /// Add weighted differences to an exact sample anchor.
+    fn weighted_from(
+        base: Self::History,
+        values: &[Self::History],
+        gains: &[Self::History],
+    ) -> Result<Self::History, SampleError>;
+    /// Ordered products without fused float accumulation.
+    fn weighted(
+        values: &[Self::History],
+        gains: &[Self::History],
+    ) -> Result<Self::History, SampleError>;
     #[doc(hidden)]
     fn dot(values: &[Self::History], gains: &[Self::History])
     -> Result<Self::History, SampleError>;
@@ -123,6 +140,24 @@ macro_rules! integer {
             fn output<P: SamplePolicy<Self>>(value: i128, store: Store) -> Result<Sample<Self, P>, SampleError> {
                 math::finish_int(math::round_shift(value, GUARD_BITS)?, store)
             }
+            fn lerp(a: i128, b: i128, fraction: f64) -> Result<i128, SampleError> {
+                let gain = integer_coefficient(fraction).map_err(|_| SampleError::ArithmeticOverflow)?;
+                let difference = b.checked_sub(a).ok_or(SampleError::ArithmeticOverflow)?;
+                a.checked_add(integer_dot(&[difference], &[gain])?)
+                    .ok_or(SampleError::ArithmeticOverflow)
+            }
+            fn weighted_from(base: i128, values: &[i128], gains: &[i128]) -> Result<i128, SampleError> {
+                let mut differences = [0_i128; 4];
+                if values.len() > differences.len() { return Err(SampleError::ArithmeticOverflow); }
+                for (slot, &value) in differences.iter_mut().zip(values) {
+                    *slot = value.checked_sub(base).ok_or(SampleError::ArithmeticOverflow)?;
+                }
+                base.checked_add(integer_dot(&differences[..values.len()], gains)?)
+                    .ok_or(SampleError::ArithmeticOverflow)
+            }
+            fn weighted(values: &[i128], gains: &[i128]) -> Result<i128, SampleError> {
+                integer_dot(values, gains)
+            }
             fn dot(values: &[i128], gains: &[i128]) -> Result<i128, SampleError> {
                 integer_dot(values, gains)
             }
@@ -171,6 +206,32 @@ macro_rules! float {
             ) -> Result<Sample<Self, P>, SampleError> {
                 let raw = value.$convert().ok_or(SampleError::ArithmeticOverflow)?;
                 math::finish_float(raw, store)
+            }
+            fn lerp(a: f64, b: f64, fraction: f64) -> Result<f64, SampleError> {
+                let value = if size_of::<$ty>() == size_of::<f64>()
+                    && a.is_sign_negative() != b.is_sign_negative()
+                {
+                    a * (1.0 - fraction) + b * fraction
+                } else {
+                    (b - a).mul_add(fraction, a)
+                };
+                finite(value)
+            }
+            fn weighted_from(base: f64, values: &[f64], gains: &[f64]) -> Result<f64, SampleError> {
+                finite(
+                    values
+                        .iter()
+                        .zip(gains)
+                        .fold(base, |sum, (x, g)| sum + (x - base) * g),
+                )
+            }
+            fn weighted(values: &[f64], gains: &[f64]) -> Result<f64, SampleError> {
+                finite(
+                    values
+                        .iter()
+                        .zip(gains)
+                        .fold(0.0, |sum, (x, g)| sum + x * g),
+                )
             }
             fn dot(values: &[f64], gains: &[f64]) -> Result<f64, SampleError> {
                 finite(

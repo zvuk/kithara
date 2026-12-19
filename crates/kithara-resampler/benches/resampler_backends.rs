@@ -304,6 +304,7 @@ fn process_once<R: Resampler + ?Sized>(
 fn criterion_benchmarks(c: &mut Criterion) {
     resampler_backends(c);
     resampler_glide_paths(c);
+    native_precision_controls(c);
 }
 
 struct NativePrepared {
@@ -600,3 +601,164 @@ metabench::main!(
     ],
     allocator = std::alloc::System,
 );
+
+#[derive(Pool)]
+struct TypedBenchPools {
+    integer: PoolSlot<kithara_bufpool::VecKey<i128, 8>>,
+    double: PoolSlot<kithara_bufpool::VecKey<f64, 8>>,
+}
+
+fn typed_pools() -> PoolRegion<TypedBenchPools> {
+    TypedBenchPools::builder(OverallBudget(16 * 1024 * 1024))
+        .integer(PoolConfig::builder().max_buffers(64).build())
+        .double(PoolConfig::builder().max_buffers(64).build())
+        .build()
+        .expect("typed bench pools")
+}
+
+fn typed_glide<T: kithara_resampler::glide::GlideSample>() -> GlideResampler<T>
+where
+    TypedBenchPools: kithara_bufpool::HasPool<T::Pool>,
+{
+    let settings = ResamplerSettings::builder()
+        .channels(NonZeroUsize::MIN)
+        .mode(ResamplerMode::VariableRatio {
+            sample_rate: NonZeroU32::new(48_000).expect("rate"),
+            initial_ratio: 1.25,
+            glide: None,
+        })
+        .options(ResamplerOptions::builder().chunk_size(1_024).build())
+        .pools(typed_pools())
+        .build();
+    let backend = GlideBackend::new().for_sample::<T>();
+    create_resampler(
+        &ResamplerConfig::builder()
+            .backend(backend)
+            .settings(settings)
+            .build(),
+    )
+    .expect("typed Glide")
+}
+
+fn bench_typed_glide<T>(c: &mut Criterion, name: &str, sample: T)
+where
+    T: kithara_resampler::glide::GlideSample,
+    TypedBenchPools: kithara_bufpool::HasPool<T::Pool>,
+{
+    let input = vec![sample; 1_024];
+    let mut resampler = typed_glide::<T>();
+    let mut output = vec![sample; resampler.output_frames_max()];
+    let mut group = c.benchmark_group(format!("resampler_native/glide_quadratic_rbj/{name}"));
+    group.throughput(Throughput::Elements(1_024));
+    group.bench_function("startup", |b| {
+        b.iter(|| std::hint::black_box(typed_glide::<T>()))
+    });
+    group.bench_function("steady", |b| {
+        b.iter(|| {
+            std::hint::black_box(
+                resampler
+                    .process_into_buffer(&[&input], &mut [&mut output])
+                    .expect("steady"),
+            );
+        })
+    });
+    group.bench_function("glide", |b| {
+        b.iter(|| {
+            resampler
+                .control_mut()
+                .expect("control")
+                .glide_ratio(RatioGlide::new(NonZeroU32::new(1_024).expect("ramp"), 0.8))
+                .expect("glide");
+            std::hint::black_box(
+                resampler
+                    .process_into_buffer(&[&input], &mut [&mut output])
+                    .expect("ramp"),
+            );
+            resampler.reset();
+        })
+    });
+    group.bench_function("drain_no_tail", |b| {
+        b.iter(|| {
+            std::hint::black_box(
+                resampler
+                    .drain_into_buffer(&mut [&mut output])
+                    .expect("drain"),
+            );
+        })
+    });
+    group.finish();
+}
+
+fn native_precision_controls(c: &mut Criterion) {
+    use kithara_sample::Sample;
+    bench_typed_glide(
+        c,
+        "i64",
+        Sample::<i64>::new((1_i64 << 60) + 1).expect("integer"),
+    );
+    bench_typed_glide(
+        c,
+        "f64",
+        Sample::<f64>::new(0.25 + 2.0_f64.powi(-40)).expect("double"),
+    );
+    let settings = ResamplerSettings::builder()
+        .channels(NonZeroUsize::MIN)
+        .mode(ResamplerMode::FixedRatio {
+            source_sample_rate: NonZeroU32::new(48_000).expect("source"),
+            target_sample_rate: NonZeroU32::new(44_100).expect("target"),
+        })
+        .options(ResamplerOptions::builder().chunk_size(1_024).build())
+        .pools(typed_pools())
+        .build();
+    let config = ResamplerConfig::builder()
+        .backend(RubatoBackend::new().for_sample::<f64>())
+        .settings(settings)
+        .build();
+    let mut resampler = create_resampler(&config).expect("double Rubato");
+    let input = vec![0.25 + 2.0_f64.powi(-40); 1_024];
+    let mut output = vec![0.0; resampler.output_frames_max()];
+    let mut group = c.benchmark_group("resampler_native/rubato_high_blackman_harris2/f64");
+    group.bench_function("startup", |b| {
+        b.iter(|| std::hint::black_box(create_resampler(&config).expect("startup")))
+    });
+    group.bench_function("steady", |b| {
+        b.iter(|| {
+            std::hint::black_box(
+                resampler
+                    .process_into_buffer(&[&input], &mut [&mut output])
+                    .expect("steady"),
+            );
+        })
+    });
+    group.bench_function("drain", |b| {
+        b.iter_batched(
+            || {
+                let mut resampler = create_resampler(&config).expect("drain setup");
+                let mut scratch = vec![0.0; resampler.output_frames_max()];
+                resampler
+                    .flush_into_buffer(&[&input[..13]], &mut [&mut scratch])
+                    .expect("final input");
+                (resampler, scratch)
+            },
+            |(mut resampler, mut scratch)| {
+                std::hint::black_box(
+                    resampler
+                        .drain_into_buffer(&mut [&mut scratch])
+                        .expect("tail"),
+                );
+            },
+            criterion::BatchSize::SmallInput,
+        )
+    });
+    group.finish();
+    // This separate control reports the explicit narrowing cost, not equal precision.
+    let mut adapted = vec![0.0_f32; input.len()];
+    c.bench_function("resampler_adaptation/f64_to_f32", |b| {
+        b.iter(|| {
+            for (slot, &sample) in adapted.iter_mut().zip(&input) {
+                *slot = sample.to_f32().expect("finite fixture");
+            }
+            std::hint::black_box(&adapted);
+        })
+    });
+}

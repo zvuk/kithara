@@ -2,20 +2,23 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use num_traits::cast::ToPrimitive;
 
-use super::{RubatoBackend, RubatoConfig, engine::RubatoEngine};
+use super::{RubatoBackend, RubatoConfig, RubatoSample, engine::RubatoEngine};
 use crate::{
     Resampler, ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerError,
     ResamplerMode, ResamplerProcess, ResamplerSettings,
 };
 
-pub struct RubatoResampler {
+pub struct RubatoResampler<T: RubatoSample = f32> {
     channels: NonZeroUsize,
     mode: ResamplerMode,
     config: RubatoConfig,
-    inner: RubatoEngine,
+    inner: RubatoEngine<T>,
+    total_in: usize,
+    total_out: usize,
+    tail: Option<usize>,
 }
 
-impl RubatoResampler {
+impl<T: RubatoSample> RubatoResampler<T> {
     pub(super) fn new<S>(
         backend: &'static str,
         config: RubatoConfig,
@@ -54,6 +57,9 @@ impl RubatoResampler {
             inner,
             mode,
             channels: settings.channels,
+            total_in: 0,
+            total_out: 0,
+            tail: None,
         })
     }
 
@@ -62,9 +68,11 @@ impl RubatoResampler {
     }
 }
 
-impl Resampler for RubatoResampler {
+impl<T: RubatoSample> Resampler<T> for RubatoResampler<T> {
     fn capabilities(&self) -> ResamplerCapabilities {
-        RubatoBackend::with_config(self.config).capabilities()
+        RubatoBackend::with_config(self.config)
+            .for_sample::<T>()
+            .capabilities()
     }
 
     fn channels(&self) -> NonZeroUsize {
@@ -84,15 +92,81 @@ impl Resampler for RubatoResampler {
 
     fn process_into_buffer(
         &mut self,
-        input: &[&[f32]],
-        output: &mut [&mut [f32]],
+        input: &[&[T]],
+        output: &mut [&mut [T]],
     ) -> Result<ResamplerProcess, ResamplerError> {
-        self.inner
-            .process_into_buffer(input, output)
-            .map_err(|err| ResamplerError::Backend {
-                detail: err.to_string(),
-                op: "rubato process",
-            })
+        if self.tail.is_some() {
+            return Err(ResamplerError::InvalidBuffer {
+                detail: "reset required after final Rubato input",
+            });
+        }
+        let process = self
+            .inner
+            .process_into_buffer(input, output, false)
+            .map_err(process_error)?;
+        self.total_in = self.total_in.saturating_add(process.first());
+        self.total_out = self.total_out.saturating_add(process.second());
+        Ok(process)
+    }
+
+    fn flush_into_buffer(
+        &mut self,
+        input: &[&[T]],
+        output: &mut [&mut [T]],
+    ) -> Result<ResamplerProcess, ResamplerError> {
+        if self.tail.is_some() {
+            return Err(ResamplerError::InvalidBuffer {
+                detail: "Rubato final input was already supplied",
+            });
+        }
+        if input
+            .first()
+            .is_some_and(|p| p.len() > self.input_frames_next())
+        {
+            return Err(ResamplerError::InvalidBuffer {
+                detail: "final Rubato input exceeds the prepared quantum",
+            });
+        }
+        let process = self
+            .inner
+            .process_into_buffer(input, output, true)
+            .map_err(process_error)?;
+        self.total_in = self.total_in.saturating_add(process.first());
+        let expected = self
+            .output_frames_for_input(self.total_in)
+            .saturating_add(self.output_delay().saturating_mul(2));
+        let produced = process
+            .second()
+            .min(expected.saturating_sub(self.total_out));
+        self.total_out = self.total_out.saturating_add(produced);
+        self.tail = Some(expected.saturating_sub(self.total_out));
+        Ok(ResamplerProcess::new(process.first(), produced))
+    }
+
+    fn drain_into_buffer(&mut self, output: &mut [&mut [T]]) -> Result<usize, ResamplerError> {
+        let Some(remaining) = self.tail else {
+            return Ok(0);
+        };
+        if remaining == 0 {
+            return Ok(0);
+        }
+        let channels = self.channels.get();
+        let input: smallvec::SmallVec<[&[T]; 8]> = std::iter::repeat_n(&[][..], channels).collect();
+        let process = self
+            .inner
+            .process_into_buffer(&input, output, true)
+            .map_err(process_error)?;
+        let produced = process.second().min(remaining);
+        self.tail = Some(remaining - produced);
+        self.total_out = self.total_out.saturating_add(produced);
+        Ok(produced)
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+        self.total_in = 0;
+        self.total_out = 0;
+        self.tail = None;
     }
 
     delegate::delegate! {
@@ -102,7 +176,6 @@ impl Resampler for RubatoResampler {
             fn output_delay(&self) -> usize;
             fn output_frames_max(&self) -> usize;
             fn output_frames_next(&self) -> usize;
-            fn reset(&mut self);
         }
     }
 }
@@ -115,4 +188,11 @@ fn non_zero_rate(
         resource,
         rate: sample_rate,
     })
+}
+
+fn process_error(err: rubato::ResampleError) -> ResamplerError {
+    ResamplerError::Backend {
+        detail: err.to_string(),
+        op: "rubato process",
+    }
 }

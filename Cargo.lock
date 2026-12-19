@@ -6851,6 +6851,7 @@ dependencies = [
  "kithara-bufpool",
  "kithara-config",
  "kithara-dsp",
+ "kithara-sample",
  "kithara-signal",
  "kithara-test-fixtures",
  "kithara-test-utils",

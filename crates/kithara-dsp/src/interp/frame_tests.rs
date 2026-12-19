@@ -263,3 +263,65 @@ fn a_consecutive_run_sums_like_its_offsets() {
         Err(InterpError::InvalidShape)
     );
 }
+
+#[kithara::test]
+fn typed_interpolation_keeps_wide_low_bits_and_zero_coordinates() {
+    use kithara_sample::Sample;
+
+    use super::{
+        Interpolation, interpolate_typed_frame, interpolate_working, weighted_typed_frames,
+    };
+    use crate::{pcm::Store, stateful::StatefulSample};
+
+    let a = Sample::<i64>::new(i64::MAX - 2).expect("fixture");
+    let b = Sample::<i64>::new(i64::MAX).expect("fixture");
+    let mut output = [a];
+    interpolate_typed_frame(&[a], &[b], 0.5, &mut output).expect("linear");
+    assert_eq!(output[0].get(), i64::MAX - 1);
+    let taps = [a, b, a, b].map(|s| i64::input(s).expect("unpacked"));
+    for method in [
+        Interpolation::Linear,
+        Interpolation::Quadratic,
+        Interpolation::Hermite,
+        Interpolation::Watte,
+    ] {
+        let value = interpolate_working::<i64>(method, taps, 0.0).expect("zero phase");
+        assert_eq!(
+            i64::output::<kithara_sample::FullScale>(value, Store::Checked)
+                .expect("store")
+                .get(),
+            i64::MAX
+        );
+    }
+    let extremes = [Sample::<i64>::new(i64::MIN).expect("min"), b];
+    interpolate_typed_frame(&extremes[..1], &extremes[1..], 0.5, &mut output)
+        .expect("opposite extremes");
+    assert_eq!(output[0].get(), -1);
+    let mut sums = [0_i128];
+    weighted_typed_frames(&[a, b], &[0, 1], &[0.5, 0.5], 1, &mut sums).expect("ordered sum");
+    assert_eq!(
+        i64::output::<kithara_sample::FullScale>(sums[0], Store::Checked)
+            .expect("store")
+            .get(),
+        i64::MAX - 1
+    );
+    let saved = sums;
+    assert!(weighted_typed_frames(&[a], &[usize::MAX], &[1.0], 1, &mut sums).is_err());
+    assert_eq!(sums, saved);
+    let value = 1.0 + 2.0_f64.powi(-40);
+    let sample = Sample::<f64>::new(value).expect("double");
+    let next = Sample::<f64>::new(value + 2.0_f64.powi(-42)).expect("double");
+    let mut result = [sample];
+    interpolate_typed_frame(&[sample], &[next], 0.5, &mut result).expect("double phase");
+    assert_eq!(result[0].get(), value + 2.0_f64.powi(-43));
+}
+
+#[kithara::test]
+fn typed_double_linear_midpoint_does_not_overflow_the_difference() {
+    use kithara_sample::Sample;
+    let a = Sample::<f64>::new(-f64::MAX).expect("finite");
+    let b = Sample::<f64>::new(f64::MAX).expect("finite");
+    let mut output = [a];
+    super::interpolate_typed_frame(&[a], &[b], 0.5, &mut output).expect("finite midpoint");
+    assert_eq!(output[0].get(), 0.0);
+}

@@ -160,3 +160,105 @@ fn rubato_fft_is_selected_by_backend_config() {
     assert_eq!(resampler.output_delay(), 73);
     assert!(resampler.output_frames_next() > 0);
 }
+
+#[derive(kithara_bufpool::Pool)]
+struct DoublePools {
+    samples: kithara_bufpool::PoolSlot<kithara_bufpool::VecKey<f64, 8>>,
+}
+
+fn double_resampler() -> super::RubatoResampler<f64> {
+    let pools = DoublePools::builder(kithara_bufpool::OverallBudget(4 * 1024 * 1024))
+        .samples(
+            kithara_bufpool::PoolConfig::builder()
+                .max_buffers(64)
+                .build(),
+        )
+        .build()
+        .expect("double pool");
+    let settings = crate::ResamplerSettings::builder()
+        .channels(std::num::NonZeroUsize::MIN)
+        .mode(crate::ResamplerMode::FixedRatio {
+            source_sample_rate: std::num::NonZeroU32::new(48_000).expect("source rate"),
+            target_sample_rate: std::num::NonZeroU32::new(44_100).expect("target rate"),
+        })
+        .options(crate::ResamplerOptions::builder().chunk_size(32).build())
+        .pools(pools)
+        .build();
+    let backend = super::RubatoBackend::new().for_sample::<f64>();
+    crate::create_resampler(
+        &crate::ResamplerConfig::builder()
+            .backend(backend)
+            .settings(settings)
+            .build(),
+    )
+    .expect("native f64 Rubato")
+}
+
+#[kithara::test(native)]
+fn native_double_rejects_mismatches_and_keeps_low_bits() {
+    let backend = super::RubatoBackend::new().for_sample::<f64>();
+    backend.validate_format::<f64>().expect("double capability");
+    assert!(matches!(
+        backend.validate_format::<i64>(),
+        Err(crate::ResamplerBuildError::UnsupportedFormat { .. })
+    ));
+    assert!(backend.validate_format::<f32>().is_err());
+    let mut resampler = double_resampler();
+    let input = [1.0 + 2.0_f64.powi(-40); 32];
+    let mut output = vec![0.0; resampler.output_frames_max()];
+    let mut distinct = false;
+    for _ in 0..16 {
+        let counts = resampler
+            .process_into_buffer(&[&input], &mut [&mut output])
+            .expect("double process");
+        distinct |= output[..counts.second()].iter().any(|&value| {
+            value != f64::from(num_traits::ToPrimitive::to_f32(&value).expect("finite output"))
+        });
+    }
+    assert!(distinct, "native output must retain precision beyond f32");
+}
+
+#[kithara::test(native)]
+fn native_double_partial_tail_drains_once_and_reset_matches_fresh() {
+    let mut live = double_resampler();
+    let mut input = [0.0; 13];
+    input[12] = 1.0 + 2.0_f64.powi(-40);
+    let mut output = vec![0.0; live.output_frames_max()];
+    let expected = live.output_frames_for_input(input.len()) + 2 * live.output_delay();
+    let final_counts = live
+        .flush_into_buffer(&[&input], &mut [&mut output])
+        .expect("partial final block");
+    assert_eq!(final_counts.first(), input.len());
+    let mut total = final_counts.second();
+    let mut energy = output[..final_counts.second()]
+        .iter()
+        .map(|x| x * x)
+        .sum::<f64>();
+    for _ in 0..64 {
+        let produced = live.drain_into_buffer(&mut [&mut output]).expect("tail");
+        total += produced;
+        energy += output[..produced].iter().map(|x| x * x).sum::<f64>();
+        if produced == 0 {
+            break;
+        }
+    }
+    assert_eq!(total, expected);
+    assert!(energy > 0.1);
+    for _ in 0..3 {
+        assert_eq!(
+            live.drain_into_buffer(&mut [&mut output]).expect("drained"),
+            0
+        );
+    }
+    live.reset();
+    let mut fresh = double_resampler();
+    let mut reference = output.clone();
+    let a = live
+        .flush_into_buffer(&[&input], &mut [&mut output])
+        .expect("reset");
+    let b = fresh
+        .flush_into_buffer(&[&input], &mut [&mut reference])
+        .expect("fresh");
+    assert_eq!(a, b);
+    assert_eq!(output[..a.second()], reference[..b.second()]);
+}

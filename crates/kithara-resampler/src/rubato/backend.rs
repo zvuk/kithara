@@ -1,17 +1,21 @@
+use std::marker::PhantomData;
+
 use kithara_bufpool::HasPool;
 
 use super::{RubatoAlgorithm, RubatoConfig, resampler::RubatoResampler};
 use crate::{ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerSettings};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct RubatoBackend {
+pub struct RubatoBackend<T = f32> {
+    sample: PhantomData<T>,
     config: RubatoConfig,
 }
 
-impl RubatoBackend {
+impl RubatoBackend<f32> {
     #[must_use]
     pub const fn new() -> Self {
         Self {
+            sample: PhantomData,
             config: RubatoConfig {
                 algorithm: RubatoAlgorithm::Async,
             },
@@ -20,22 +24,51 @@ impl RubatoBackend {
 
     #[must_use]
     pub const fn with_config(config: RubatoConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            sample: PhantomData,
+        }
     }
 }
 
-impl ResamplerBackend for RubatoBackend {
-    type Resampler = RubatoResampler;
+/// Native Rubato formats. No integer adapter or dither route is implicit.
+pub trait RubatoSample: rubato::Sample + Send + Sync + 'static {
+    type Pool: kithara_bufpool::PoolKey;
+}
+impl RubatoSample for f32 {
+    type Pool = f32;
+}
+impl RubatoSample for f64 {
+    type Pool = kithara_bufpool::VecKey<f64, 8>;
+}
+
+impl<T> RubatoBackend<T> {
+    /// Bind one of Rubato's native float storage types.
+    #[must_use]
+    pub const fn for_sample<U>(self) -> RubatoBackend<U> {
+        RubatoBackend {
+            config: self.config,
+            sample: PhantomData,
+        }
+    }
+}
+
+impl<T: RubatoSample> ResamplerBackend<T, T::Pool> for RubatoBackend<T> {
+    type Resampler = RubatoResampler<T>;
 
     fn build<S>(
         &self,
         settings: &ResamplerSettings<S>,
     ) -> Result<Self::Resampler, ResamplerBuildError>
     where
-        S: HasPool<f32>,
+        S: HasPool<T::Pool>,
     {
         settings.validate(self)?;
         RubatoResampler::new(self.name(), self.config, settings)
+    }
+
+    fn supports_format<R: kithara_sample::SampleRepr>(&self) -> bool {
+        std::any::TypeId::of::<R>() == std::any::TypeId::of::<T>()
     }
 
     fn capabilities(&self) -> ResamplerCapabilities {

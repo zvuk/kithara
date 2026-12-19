@@ -159,6 +159,65 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
         Ok(())
     }
 
+    /// Copy unpacked history between equally shaped prepared filters.
+    /// # Errors
+    /// Rejects different channel counts before mutation.
+    pub fn copy_state(&mut self, source: &Self) -> Result<(), StatefulError> {
+        if self.history.len() != source.history.len() {
+            return Err(StatefulError::Shape);
+        }
+        self.history.copy_from_slice(&source.history);
+        Ok(())
+    }
+
+    /// Set unity-DC section history to constant unpacked input levels.
+    /// # Errors
+    /// Rejects different channel counts before mutation.
+    pub fn settle_working(&mut self, levels: &[T::History]) -> Result<(), StatefulError> {
+        if self.history.len() != levels.len() {
+            return Err(StatefulError::Shape);
+        }
+        for (history, &level) in self.history.iter_mut().zip(levels) {
+            *history = [level; 4];
+        }
+        Ok(())
+    }
+
+    /// Filter unpacked planes without a PCM store between compatible stages.
+    /// # Errors
+    /// Rejects invalid shapes or working arithmetic overflow.
+    pub fn process_working<B: DerefMut<Target = [T::History]>>(
+        &mut self,
+        planes: &mut [B],
+        range: Range<usize>,
+    ) -> Result<(), StatefulError> {
+        if planes.len() != self.history.len()
+            || range.start > range.end
+            || range.len() > self.block.get()
+            || planes.iter().any(|p| p.get(range.clone()).is_none())
+        {
+            return Err(StatefulError::Shape);
+        }
+        // Preflight each recurrence before committing output or history.
+        self.candidate.copy_from_slice(&self.history);
+        for (plane, history) in planes.iter().zip(&mut self.candidate) {
+            for &x in &plane[range.clone()] {
+                let [x1, x2, y1, y2] = *history;
+                let y = T::dot(&[x, x1, x2, y1, y2], &self.coefficients)?;
+                *history = [x, x1, y, y1];
+            }
+        }
+        for (plane, history) in planes.iter_mut().zip(&mut self.history) {
+            for x in &mut plane[range.clone()] {
+                let [x1, x2, y1, y2] = *history;
+                let y = T::dot(&[*x, x1, x2, y1, y2], &self.coefficients)?;
+                *history = [*x, x1, y, y1];
+                *x = y;
+            }
+        }
+        Ok(())
+    }
+
     /// Heap bytes prepared for history, candidate history and output.
     #[must_use]
     pub fn storage_bytes(&self) -> usize {

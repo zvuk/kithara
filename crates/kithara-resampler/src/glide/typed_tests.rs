@@ -1,0 +1,258 @@
+use std::num::{NonZeroU32, NonZeroUsize};
+
+use kithara_bufpool::{HasPool, OverallBudget, Pool, PoolConfig, PoolSlot, VecKey};
+use kithara_dsp::interp::Interpolation;
+use kithara_sample::{I24, Sample, SampleRepr, U24};
+use kithara_test_utils::kithara;
+
+use super::{GlideBackend, GlideConfig, GlideResampler, GlideSample};
+use crate::{
+    RatioGlide, Resampler, ResamplerBackend, ResamplerConfig, ResamplerMode, ResamplerOptions,
+    ResamplerSettings, create_resampler,
+};
+
+#[derive(Pool)]
+struct TypedPools {
+    integer: PoolSlot<VecKey<i128, 8>>,
+    double: PoolSlot<VecKey<f64, 8>>,
+}
+
+fn processor<T: GlideSample>(ratio: f64, anti_alias: bool) -> GlideResampler<T>
+where
+    TypedPools: HasPool<T::Pool>,
+{
+    let pools = TypedPools::builder(OverallBudget(4 * 1024 * 1024))
+        .integer(PoolConfig::builder().max_buffers(64).build())
+        .double(PoolConfig::builder().max_buffers(64).build())
+        .build()
+        .expect("typed pool budget");
+    let backend = GlideBackend::with_config(GlideConfig {
+        anti_alias,
+        interpolation: Interpolation::Linear,
+    })
+    .for_sample::<T>();
+    let settings = ResamplerSettings::builder()
+        .channels(NonZeroUsize::MIN)
+        .mode(ResamplerMode::VariableRatio {
+            sample_rate: NonZeroU32::new(48_000).expect("rate"),
+            initial_ratio: ratio,
+            glide: None,
+        })
+        .options(ResamplerOptions::builder().chunk_size(32).build())
+        .pools(pools)
+        .build();
+    let config = ResamplerConfig::builder()
+        .backend(backend)
+        .settings(settings)
+        .build();
+    create_resampler(&config).expect("typed Glide preparation")
+}
+
+fn native_control<T>(raw: [T::Raw; 5], midpoint: T::Raw)
+where
+    T: SampleRepr,
+    Sample<T>: GlideSample,
+    TypedPools: HasPool<<Sample<T> as GlideSample>::Pool>,
+    T::Raw: PartialEq,
+{
+    let input = raw.map(|raw| Sample::<T>::new(raw).expect("native fixture"));
+    let mut resampler = processor::<Sample<T>>(1.0, false);
+    let mut output = [input[0]; 10];
+    let counts = resampler
+        .process_into_buffer(&[&input], &mut [&mut output[..3]])
+        .expect("identity");
+    assert_eq!((counts.first(), counts.second()), (3, 3));
+    assert_eq!(
+        output[..3].iter().map(|s| s.get()).collect::<Vec<_>>(),
+        raw[..3]
+    );
+    resampler.reset();
+    resampler
+        .process_exact_span(&[&input[..]], &mut [&mut output[..]])
+        .expect("rational span");
+    assert_eq!(output[0].get(), raw[0]);
+    assert_eq!(output[1].get(), midpoint);
+    assert_eq!(output[2].get(), raw[1]);
+    assert_eq!(output[9].get(), raw[4]);
+    let backend = GlideBackend::new().for_sample::<Sample<T>>();
+    backend.validate_format::<T>().expect("native capability");
+    assert!(!backend.supports_format::<u8>() || T::BIT_DEPTH == 8);
+}
+
+macro_rules! native {
+    ($name:ident, $ty:ty, $base:expr) => {
+        #[kithara::test(native)]
+        fn $name() {
+            let base = $base;
+            native_control::<$ty>([base, base + 2, base + 4, base + 6, base + 8], base + 1);
+        }
+    };
+}
+native!(signed_8, i8, 100_i8);
+native!(unsigned_8, u8, 200_u8);
+native!(signed_16, i16, 30_000_i16);
+native!(unsigned_16, u16, 60_000_u16);
+native!(signed_24, I24, 8_000_000_i32);
+native!(unsigned_24, U24, 16_000_000_u32);
+native!(signed_32, i32, i32::MAX - 16);
+native!(unsigned_32, u32, u32::MAX - 16);
+native!(signed_64, i64, i64::MAX - 16);
+native!(unsigned_64, u64, u64::MAX - 16);
+
+#[kithara::test(native)]
+fn float_native_controls() {
+    native_control::<f32>([-0.0, 0.5, 1.0, 1.5, 2.0], 0.25);
+    let base = 1.0 + 2.0_f64.powi(-40);
+    native_control::<f64>(
+        [base, base + 0.5, base + 1.0, base + 1.5, base + 2.0],
+        base + 0.25,
+    );
+}
+
+#[kithara::test(native)]
+fn typed_unity_preserves_signed_zero_and_subnormal_bits() {
+    let input = [-0.0, f64::from_bits(1), 1.0 + 2.0_f64.powi(-40)]
+        .map(|x| Sample::<f64>::new(x).expect("finite"));
+    let mut output = input;
+    processor::<Sample<f64>>(1.0, true)
+        .process_into_buffer(&[&input], &mut [&mut output])
+        .expect("identity");
+    assert_eq!(
+        input.map(|s| s.get().to_bits()),
+        output.map(|s| s.get().to_bits())
+    );
+}
+
+#[kithara::test(native)]
+fn typed_ramp_capacity_and_reset_preserve_phase() {
+    let input: Vec<_> = (0_i64..31)
+        .map(|x| Sample::<i64>::new((1_i64 << 60) + x * 16).expect("native"))
+        .collect();
+    let render = |capacity: usize| {
+        let mut resampler = processor::<Sample<i64>>(0.75, false);
+        resampler
+            .control_mut()
+            .expect("control")
+            .glide_ratio(RatioGlide::new(NonZeroU32::new(9).expect("ramp"), 1.25))
+            .expect("glide");
+        let mut result = Vec::new();
+        let mut consumed = 0;
+        for _ in 0..64 {
+            let mut output = vec![input[0]; capacity];
+            let counts = resampler
+                .process_into_buffer(&[&input[consumed..]], &mut [&mut output])
+                .expect("partial");
+            consumed += counts.first();
+            result.extend(output[..counts.second()].iter().map(|s| s.get()));
+            if counts.first() == 0 && counts.second() == 0 {
+                break;
+            }
+        }
+        (consumed, result)
+    };
+    assert_eq!(render(1), render(32));
+    let (_, actual) = render(32);
+    let mut position = 0.0_f64;
+    let mut reference = Vec::new();
+    for frame in 0..64_u32 {
+        if position >= 30.0 {
+            break;
+        }
+        reference.push(
+            (1_i64 << 60)
+                + num_traits::ToPrimitive::to_i64(&(position * 16.0).round())
+                    .expect("bounded reference"),
+        );
+        position += if frame < 9 {
+            0.75 + f64::from(frame) * (0.5 / 9.0)
+        } else {
+            1.25
+        };
+    }
+    assert_eq!(actual, reference);
+    let mut live = processor::<Sample<i64>>(1.25, true);
+    let mut scratch = vec![input[0]; 32];
+    live.process_into_buffer(&[&input], &mut [&mut scratch])
+        .expect("warm");
+    live.reset();
+    let mut fresh = processor::<Sample<i64>>(1.25, true);
+    let mut expected = scratch.clone();
+    let a = live
+        .flush_into_buffer(&[&input[..13]], &mut [&mut scratch])
+        .expect("reset flush");
+    let b = fresh
+        .flush_into_buffer(&[&input[..13]], &mut [&mut expected])
+        .expect("fresh flush");
+    assert_eq!(a, b);
+    assert_eq!(
+        scratch[..a.second()]
+            .iter()
+            .map(|s| s.get())
+            .collect::<Vec<_>>(),
+        expected[..b.second()]
+            .iter()
+            .map(|s| s.get())
+            .collect::<Vec<_>>()
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            live.drain_into_buffer(&mut [&mut scratch]).expect("drain"),
+            0
+        );
+    }
+}
+
+#[kithara::test(native)]
+fn typed_final_frame_is_emitted_once_and_bad_capacity_preserves_state() {
+    let sample = Sample::<u64>::new(u64::MAX - 3).expect("sample");
+    let mut resampler = processor::<Sample<u64>>(0.5, false);
+    let mut output = [sample; 4];
+    let empty = resampler
+        .flush_into_buffer(&[&[sample]], &mut [&mut []])
+        .expect("empty capacity");
+    assert_eq!((empty.first(), empty.second()), (0, 0));
+    let counts = resampler
+        .flush_into_buffer(&[&[sample]], &mut [&mut output])
+        .expect("final frame");
+    assert_eq!((counts.first(), counts.second()), (1, 2));
+    assert!(output[..2].iter().all(|s| s.get() == sample.get()));
+    for _ in 0..3 {
+        assert_eq!(
+            resampler
+                .drain_into_buffer(&mut [&mut output])
+                .expect("drain"),
+            0
+        );
+    }
+    assert!(
+        resampler
+            .process_into_buffer(&[&[sample]], &mut [&mut output])
+            .is_err()
+    );
+    resampler.reset();
+    assert!(
+        resampler
+            .flush_into_buffer(&[&[sample]], &mut [&mut output])
+            .is_ok()
+    );
+}
+
+#[kithara::test(native)]
+async fn typed_filter_retuning_uses_only_prepared_storage() {
+    let mut resampler = {
+        let _permit = kithara_test_utils::no_block::permit();
+        processor::<Sample<i64>>(1.0, true)
+    };
+    let sample = Sample::<i64>::new((1_i64 << 60) + 1).expect("native fixture");
+    let input = [sample; 16];
+    let mut output = [sample; 16];
+    for frames in [8, 4, 16, 8] {
+        kithara_test_utils::no_block::watch("typed Glide retuning", 1_000, async {
+            resampler.process_exact_span(&[&input[..]], &mut [&mut output[..frames]])
+        })
+        .await
+        .expect("prepared filter and interpolation storage");
+    }
+    let _permit = kithara_test_utils::no_block::permit();
+    drop(resampler);
+}

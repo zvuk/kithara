@@ -468,7 +468,7 @@ mod tests {
         resampler: &mut R,
         input: &[Vec<f32>],
         pump_rubato_tail: bool,
-        silence: &[f32],
+        _silence: &[f32],
     ) -> Rendered
     where
         R: Resampler,
@@ -501,7 +501,11 @@ mod tests {
         }
 
         if pump_rubato_tail {
-            zero_pump_rubato_tail(resampler, &mut output, contract_frames, silence);
+            let delay = resampler.output_delay();
+            for channel in &mut output {
+                channel.drain(..delay.min(channel.len()));
+                channel.truncate(contract_frames);
+            }
         }
 
         let frames = frame_count(&output);
@@ -561,36 +565,6 @@ mod tests {
             .options(ResamplerOptions::builder().chunk_size(frames).build())
             .pools(pools())
             .build()
-    }
-
-    fn zero_pump_rubato_tail<R>(
-        resampler: &mut R,
-        output: &mut [Vec<f32>],
-        contract_frames: usize,
-        silence: &[f32],
-    ) where
-        R: Resampler,
-    {
-        let channels = output.len();
-        let input_frames = resampler.input_frames_next();
-        let zero_input = silence[..input_frames * channels]
-            .chunks_exact(input_frames)
-            .map(<[f32]>::to_vec)
-            .collect::<Vec<_>>();
-        let zero_input_refs = planar_refs(&zero_input);
-        let mut pump_count = 0;
-        while frame_count(output) < contract_frames {
-            let out_frames = resampler.output_frames_next().max(1);
-            let mut zero_output = vec![vec![0.0; out_frames]; channels];
-            let mut zero_output_refs = planar_refs_mut(&mut zero_output);
-            let process = resampler
-                .process_into_buffer(&zero_input_refs, &mut zero_output_refs)
-                .unwrap_or_else(|err| panic!("rubato zero-pump failed: {err}"));
-            pump_count += 1;
-            assert!(pump_count <= consts::DRAIN_LIMIT);
-            let needed = contract_frames.saturating_sub(frame_count(output));
-            append_planar(output, &zero_output, process.second().min(needed));
-        }
     }
 
     fn planar_refs(planar: &[Vec<f32>]) -> Vec<&[f32]> {

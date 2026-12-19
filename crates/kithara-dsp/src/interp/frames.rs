@@ -134,3 +134,126 @@ fn weighted_run_sums<const CHANNELS: usize>(frames: &[f32], weights: &[f64], out
     }
     output.copy_from_slice(&sums);
 }
+
+/// Interpolate unpacked typed taps without an intermediate PCM store.
+/// Integer coefficients use 56 fractional bits and retain 16 sample guard bits.
+/// Exact coordinates return the current tap without arithmetic.
+/// # Errors
+/// Rejects invalid fractions or arithmetic outside the working domain.
+pub fn interpolate_working<T: crate::stateful::StatefulSample>(
+    method: super::Interpolation,
+    taps: [T::History; 4],
+    fraction: f64,
+) -> Result<T::History, crate::stateful::StatefulError> {
+    use super::Interpolation;
+    use crate::stateful::StatefulError;
+    if !(0.0..1.0).contains(&fraction) {
+        return Err(StatefulError::Parameters);
+    }
+    if fraction == 0.0 {
+        return Ok(taps[1]);
+    }
+    if method == Interpolation::Linear {
+        return T::lerp(taps[1], taps[2], fraction).map_err(StatefulError::from);
+    }
+    let x = fraction;
+    let x2 = x * x;
+    let weights = match method {
+        Interpolation::Linear => unreachable!("linear interpolation returned above"),
+        Interpolation::Quadratic => [0.5 * (x2 - x), 1.0 - x2, 0.5 * (x2 + x), 0.0],
+        Interpolation::Hermite => {
+            let x3 = x2 * x;
+            [
+                -0.5 * x + x2 - 0.5 * x3,
+                1.0 - 2.5 * x2 + 1.5 * x3,
+                0.5 * x + 2.0 * x2 - 1.5 * x3,
+                -0.5 * x2 + 0.5 * x3,
+            ]
+        }
+        Interpolation::Watte => [
+            -0.5 * x + 0.5 * x2,
+            1.0 - 0.5 * x - 0.5 * x2,
+            1.5 * x - 0.5 * x2,
+            -0.5 * x + 0.5 * x2,
+        ],
+    };
+    let gains = weights.map(T::coefficient);
+    let gains = [gains[0]?, gains[1]?, gains[2]?, gains[3]?];
+    T::weighted_from(taps[1], &taps, &gains).map_err(StatefulError::from)
+}
+
+/// Interpolate typed frame prefixes. A zero fraction copies sample bits.
+/// # Errors
+/// Rejects invalid fractions, policy limits or working arithmetic overflow.
+pub fn interpolate_typed_frame<T, P>(
+    current: &[kithara_sample::Sample<T, P>],
+    next: &[kithara_sample::Sample<T, P>],
+    fraction: f64,
+    output: &mut [kithara_sample::Sample<T, P>],
+) -> Result<usize, crate::stateful::StatefulError>
+where
+    T: crate::stateful::StatefulSample,
+    P: kithara_sample::SamplePolicy<T>,
+{
+    let channels = current.len().min(next.len()).min(output.len());
+    for ((&a, &b), out) in current.iter().zip(next).zip(output).take(channels) {
+        *out = if fraction == 0.0 {
+            a
+        } else {
+            let value = interpolate_working::<T>(
+                super::Interpolation::Linear,
+                [T::ZERO, T::input(a)?, T::input(b)?, T::ZERO],
+                fraction,
+            )?;
+            T::output(value, crate::pcm::Store::Saturating)?
+        };
+    }
+    Ok(channels)
+}
+
+/// Accumulate resolved typed frames in tap order without packing the result.
+/// # Errors
+/// Rejects invalid shapes before output changes, or working arithmetic overflow.
+pub fn weighted_typed_frames<T, P>(
+    samples: &[kithara_sample::Sample<T, P>],
+    offsets: &[usize],
+    weights: &[f64],
+    channels: usize,
+    output: &mut [T::History],
+) -> Result<(), crate::stateful::StatefulError>
+where
+    T: crate::stateful::StatefulSample,
+    P: kithara_sample::SamplePolicy<T>,
+{
+    use crate::stateful::StatefulError;
+    if channels == 0 {
+        return Ok(());
+    }
+    if output.len() < channels
+        || offsets.is_empty()
+        || offsets.len() != weights.len()
+        || offsets.iter().any(|offset| {
+            offset
+                .checked_add(channels)
+                .is_none_or(|end| end > samples.len())
+        })
+    {
+        return Err(StatefulError::Shape);
+    }
+    // Validate coefficients before writing caller scratch.
+    for &weight in weights {
+        T::coefficient(weight)?;
+    }
+    for (channel, out) in output.iter_mut().take(channels).enumerate() {
+        let mut sum = T::ZERO;
+        let unity = T::coefficient(1.0)?;
+        for (&offset, &weight) in offsets.iter().zip(weights) {
+            sum = T::weighted(
+                &[sum, T::input(samples[offset + channel])?],
+                &[unity, T::coefficient(weight)?],
+            )?;
+        }
+        *out = sum;
+    }
+    Ok(())
+}
