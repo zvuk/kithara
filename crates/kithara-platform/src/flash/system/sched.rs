@@ -132,8 +132,8 @@ impl WakeBatch {
 impl Core {
     /// Where the next advance lands. Picks the earliest deadline when paced or
     /// when a yielder waits for the first due item. Otherwise picks the first
-    /// owed stop, or else the earliest deadline. `None` when nothing is timed,
-    /// or when pacing still owes real time for that deadline.
+    /// owed stop, or else the earliest deadline. Return `None` when no deadline
+    /// exists or pacing still owes real time for that deadline.
     fn paced_minimum(&mut self, clock: &Clock, paced: bool) -> Option<u64> {
         let posts = clock.posts();
         let Some((&(earliest, _), _)) = self.sched.timed.iter().next() else {
@@ -234,8 +234,7 @@ impl Core {
     }
 
     /// Pop every timed waiter due at `min` plus all yielders and account
-    /// them. Polls woken by their own deadline are accounted apart so they
-    /// leave [`Clock::posts`] alone.
+    /// them. Account for expired polls separately to preserve [`Clock::posts`].
     fn release_due(&mut self, clock: &Clock, min: u64) -> Vec<Wake> {
         let (mut woken, polls) = self.drain_timed_until(min);
         woken.extend(std::mem::take(&mut self.sched.yielders).into_values());
