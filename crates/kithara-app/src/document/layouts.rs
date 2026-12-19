@@ -87,16 +87,17 @@ mod tests {
     use url::Url;
 
     use super::asset_layouts;
+    #[cfg(feature = "zvuk")]
+    use crate::baked::BAKED_DOCUMENT;
     use crate::{
-        baked::BAKED_DOCUMENT,
         document::schema::{Document, SeedAlphabet, SeedSpec},
         pools::{self, AppPools, AppStore},
     };
 
-    fn source(id: &str, expires: &str) -> AssetSource {
+    fn source(host: &str, id: &str, expires: &str) -> AssetSource {
         AssetSource::Remote {
             url: Url::parse(&format!(
-                "https://cdn-edge.zvq.me/track/streamhq?id={id}&expires={expires}"
+                "https://{host}/track/streamhq?id={id}&expires={expires}"
             ))
             .expect("valid source URL"),
             discriminator: None,
@@ -132,19 +133,16 @@ mod tests {
             .unwrap()
     }
 
-    #[kithara::test(native)]
-    fn document_query_identity_separates_tracks_without_splitting_renewed_urls() {
-        let document: Document =
-            serde_yaml_ng::from_str(BAKED_DOCUMENT).expect("the baked document parses");
+    fn assert_query_identity_separates_tracks(document: &Document, host: &str) {
         let store = AppStore::builder(
             pools::build(&pools::PoolsSection::default()).expect("valid app pool policy"),
         )
         .backend(StorageBackend::Memory)
         .layouts(asset_layouts(&document.assets, &document.drm))
         .build();
-        let first = source("27390231", "100");
-        let renewed = source("27390231", "200");
-        let second = source("151585912", "100");
+        let first = source(host, "27390231", "100");
+        let renewed = source(host, "27390231", "200");
+        let second = source(host, "151585912", "100");
 
         let file_first = store
             .scope::<kithara::file::File<AppPools>>(&first)
@@ -169,6 +167,23 @@ mod tests {
         assert_ne!(file_first.asset_root(), file_second.asset_root());
         assert_eq!(hls_first.asset_root(), hls_renewed.asset_root());
         assert_ne!(hls_first.asset_root(), hls_second.asset_root());
+    }
+
+    #[kithara::test(native)]
+    fn document_query_identity_separates_tracks_without_splitting_renewed_urls() {
+        let document: Document = serde_yaml_ng::from_str(
+            "assets:\n  cache_identity:\n    - domains: [cdn.example.test]\n      query_parameters: [id]\n",
+        )
+        .expect("the cache-identity document parses");
+        assert_query_identity_separates_tracks(&document, "cdn.example.test");
+    }
+
+    #[kithara::test(native)]
+    #[cfg(feature = "zvuk")]
+    fn baked_zvuk_document_query_identity_separates_tracks_without_splitting_renewed_urls() {
+        let document: Document =
+            serde_yaml_ng::from_str(BAKED_DOCUMENT).expect("the baked document parses");
+        assert_query_identity_separates_tracks(&document, "cdn-edge.zvq.me");
     }
 
     #[kithara::test(native)]
