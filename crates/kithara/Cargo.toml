@@ -92,7 +92,7 @@ all = [
 ]
 abr = ["dep:kithara-abr"]
 analysis = ["waveform", "sync", "dep:kithara-analysis"]
-assets = ["storage", "dep:kithara-assets"]
+assets = ["storage", "dep:kithara-assets", "kithara-record?/assets"]
 beat = ["sync", "dep:kithara-beat"]
 audio = ["dep:kithara-audio"]
 blob = ["dep:kithara-blob"]

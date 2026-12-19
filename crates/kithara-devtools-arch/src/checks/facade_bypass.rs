@@ -13,7 +13,6 @@ use kithara_devtools_ratchet::{
 };
 use syn::{
     File, Item, ItemExternCrate, ItemMod, ItemUse, Path as SynPath, UseTree, Visibility,
-    spanned::Spanned,
     visit::{self, Visit},
 };
 
