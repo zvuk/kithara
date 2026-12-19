@@ -48,7 +48,6 @@ impl Check<crate::config::ArchConfig> for FacadeBypass {
     }
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let _ = &ctx.config.thresholds.facade_bypass;
         let exports = load_facade_exports(ctx.workspace_root)?;
         if exports.is_empty() {
             return Ok(Vec::new());
@@ -72,8 +71,7 @@ impl Check<crate::config::ArchConfig> for FacadeBypass {
                 continue;
             }
             let file = ctx
-                .scan
-                .parse_file(&path)
+                .parsed_file(&path)
                 .with_context(|| format!("parse {rel}"))?;
             for hit in bypass_hits(&file, &exports) {
                 violations.push(

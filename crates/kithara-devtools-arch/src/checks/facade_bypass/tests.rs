@@ -2,8 +2,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use cargo_metadata::MetadataCommand;
 use kithara_devtools_context::common::scope::Scope;
-use kithara_devtools_ratchet::{scan::Scan, violation::Violation, SharedIndexes};
-
+use kithara_devtools_ratchet::{SharedIndexes, scan::Scan, violation::Violation};
 
 use super::*;
 use crate::config::ArchConfig;
