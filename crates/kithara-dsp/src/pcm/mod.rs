@@ -3,7 +3,7 @@
 
 mod api;
 mod gain;
-mod math;
+pub(crate) mod math;
 mod run;
 mod simd;
 #[cfg(test)]

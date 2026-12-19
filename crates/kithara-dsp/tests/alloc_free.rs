@@ -672,3 +672,44 @@ mod pcm16_routes {
         assert_eq!(&encoded[65..], &[123; 2]);
     }
 }
+
+#[kithara::test(native)]
+fn typed_filter_and_delay_commit_retry_and_reset_never_allocate() {
+    use kithara_dsp::{delay::TypedDelay, filter::TypedFilter, pcm::Store};
+    use kithara_sample::Sample;
+
+    let channels = NonZeroUsize::new(2).unwrap();
+    let block = NonZeroUsize::new(17).unwrap();
+    let c = Coefficients {
+        b0: 2.0,
+        b1: 0.0,
+        b2: 0.0,
+        a1: -0.5,
+        a2: 0.0,
+    };
+    let mut filter = TypedFilter::<i16>::new(channels, block, c).unwrap();
+    let mut delay = TypedDelay::<i16>::new(channels, NonZeroUsize::new(3).unwrap(), block).unwrap();
+    let mut planes: [_; 2] = std::array::from_fn(|_| vec![Sample::new(0_i16).unwrap(); 17]);
+    assert_no_alloc(|| {
+        filter.process(&mut planes, 0..17, Store::Checked).unwrap();
+        delay
+            .process(&mut planes, 0..17, 1.5, 0.5, Store::Checked)
+            .unwrap();
+        planes[1][16] = Sample::new(i16::MAX).unwrap();
+        assert!(filter.process(&mut planes, 0..17, Store::Checked).is_err());
+        planes[1][14] = Sample::new(i16::MAX).unwrap();
+        planes[1][15] = Sample::new(i16::MAX).unwrap();
+        assert!(
+            delay
+                .process(&mut planes, 0..17, 1.0, 0.9, Store::Checked)
+                .is_err()
+        );
+        planes[1].fill(Sample::new(0).unwrap());
+        filter.process(&mut planes, 0..17, Store::Checked).unwrap();
+        delay
+            .process(&mut planes, 0..17, 1.5, 0.0, Store::Checked)
+            .unwrap();
+        filter.reset();
+        delay.reset();
+    });
+}

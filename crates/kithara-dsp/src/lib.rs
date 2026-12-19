@@ -35,6 +35,7 @@ pub mod pcm;
 /// Hann-windowed real FFT, complex spectral difference, and frame
 /// autocorrelation.
 pub mod spectrum;
+mod stateful;
 mod vector;
 /// Centred window sums and maxima over caller-owned slices.
 pub mod window;
