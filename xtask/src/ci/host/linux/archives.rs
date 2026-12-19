@@ -1,11 +1,9 @@
-//! What a machine must prove before its runners may read seeded action archives.
+//! What a machine must prove before its runners can read seeded action archives.
 //!
-//! The archives are content a job executes, so the trust they carry is access
-//! policy: root owns the tree, nobody but root may write it, and no mutable job
-//! mount reaches it. That is checked before the command that asks for it
-//! changes anything — a seed a job can already write is not made safe by a
-//! `chown` afterwards, and provisioning that has already handed a directory to
-//! the job user cannot take it back.
+//! Jobs run these archives, so access policy protects them. Root owns the tree,
+//! only root can write it, and no mutable job mount reaches it. Provisioning
+//! checks this before any side effect. A later `chown` cannot fix a writable
+//! seed or undo a directory handoff.
 
 #[cfg(unix)]
 pub(super) use unix::require_trusted_seed;
@@ -39,10 +37,9 @@ mod unix {
     /// Refuse a machine whose seeded archives a job could change, or whose job
     /// mounts reach into them.
     ///
-    /// Call this before the first side effect of a provisioning command: before
-    /// bootstrap creates or hands over a directory, before a registration is
-    /// pruned or minted, before a service is installed, and before a Compose
-    /// command mints, slices, reloads or writes.
+    /// Call this before the first side effect of provisioning. That means
+    /// before bootstrap creates or hands over directories, before registration
+    /// changes, before service install, and before Compose writes or reloads.
     pub(in super::super) fn require_trusted_seed(host: &LinuxHost) -> Result<()> {
         if !reads_seeded_archives(host) {
             // A machine that runs no official runner reads no archive: asking
@@ -117,9 +114,8 @@ mod unix {
     /// The access policy alone, kept free of the filesystem so a lane that
     /// cannot own a root-owned file still proves what it refuses.
     ///
-    /// A job mounts the tree read-only and runs as the image's own user, which
-    /// is not root: an entry only root can read is an archive no runner can
-    /// consume.
+    /// A job mounts the tree read-only as a non-root image user. A runner
+    /// cannot consume an archive that only root can read.
     pub(super) fn require_trusted_access(
         path: &Path,
         uid: u32,
@@ -154,9 +150,8 @@ mod unix {
         Ok(())
     }
 
-    /// No mutable job mount may reach the seed, and the seed may not sit
-    /// inside one: either way a job writes the content its own workflow
-    /// executes.
+    /// No mutable job mount can reach the seed or contain it. Either way, a
+    /// job could write content its own workflow runs.
     pub(super) fn require_separation(seed: &Path, writable: &[PathBuf]) -> Result<()> {
         let seed =
             fs::canonicalize(seed).with_context(|| format!("resolving {}", seed.display()))?;
@@ -176,10 +171,9 @@ mod unix {
 
     /// Where a mutable mount points once everything that exists is resolved.
     ///
-    /// Leaves a job creates later are not there yet, so the deepest ancestor
-    /// that exists stands in for them. An alias is resolved, because a mount
-    /// that reaches the seed through one is the same overlap; an alias that
-    /// resolves nowhere, or a path that walks above its own root, is refused.
+    /// Missing leaves use their deepest existing ancestor. Aliases are resolved
+    /// because an overlap through an alias is still unsafe. Dangling aliases
+    /// and paths above their root are refused.
     pub(super) fn resolve_mutable(source: &Path) -> Result<PathBuf> {
         if source
             .components()

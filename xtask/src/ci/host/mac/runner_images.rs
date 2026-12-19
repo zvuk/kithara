@@ -252,7 +252,7 @@ impl RunnerManager<'_> {
             None,
         )?;
         // One guest serves a run of jobs rather than one, so the second job of
-        // a pipeline does not wait for a new one to boot — but it serves a
+        // a pipeline does not wait for a new one to boot - but it serves a
         // bounded run, because the space each job leaves behind comes back
         // only when the guest is destroyed.
         self.guest_shell(

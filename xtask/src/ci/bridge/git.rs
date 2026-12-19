@@ -24,10 +24,10 @@ pub(super) struct GitRepo {
 
 /// What came of preparing a verification commit.
 ///
-/// A branch that will not merge cannot be verified, and the bridge has no
-/// standing to guess what the author meant by a conflict. It says so and stops
-/// there, which is a verdict the author can act on — unlike a green run of a
-/// pipeline the default branch stopped using.
+/// A branch that will not merge cannot be checked, and the bridge has no
+/// standing to guess what the author meant by a conflict. It reports the
+/// conflict and stops. That gives an actionable verdict, unlike a green run of
+/// an outdated pipeline.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Judged {
     Commit(String),
@@ -221,10 +221,9 @@ impl GitRepo {
             .collect())
     }
 
-    /// The workspace at `commit`: its members read directly from the committed
-    /// Cargo manifests, and its CI catalog. Reading git blobs directly needs no
-    /// `cargo` binary (the bridge runs under the unprivileged sync user, which
-    /// has no Rust toolchain) and keeps no worktree checkout on disk.
+    /// The workspace at `commit`: members read from committed Cargo manifests
+    /// and the CI catalog. Reading git blobs needs no `cargo` binary or
+    /// worktree checkout. The unprivileged sync user has no Rust toolchain.
     pub(super) fn workspace(&self, commit: &str) -> Result<Workspace> {
         let members = self
             .workspace_members(commit)
@@ -370,12 +369,11 @@ impl GitRepo {
     /// base merged into it.
     ///
     /// Judging the head alone holds only while the branch keeps up with the
-    /// host. The host tracks the default branch, so a head that predates it
-    /// arrives with an `xtask` that cannot parse the current host profile and a
-    /// pipeline still naming jobs the default branch has dropped. Both die
-    /// before a single test, and neither failure says anything about the pull
-    /// request. Merging answers it: what the branch changed survives, what it
-    /// never touched comes from the base.
+    /// host. The host tracks the default branch. An older head can carry an
+    /// `xtask` that rejects the current profile, or a pipeline with dropped
+    /// jobs. Both fail before tests without saying anything about the pull
+    /// request. Merging fixes this: branch changes stay, and untouched files
+    /// come from the base.
     pub(super) fn judged_commit(&self, base: &str, head: &str) -> Result<Judged> {
         let tree = self.root.join("quarantine-worktree");
         self.discard_worktree(&tree)?;
@@ -713,13 +711,11 @@ fn head_of(tree: &Path) -> Result<String> {
 
 /// Merge `base` into the checked-out head. `false` means the two conflict.
 ///
-/// A branch that already contains the base is left exactly as it is: merging
-/// then would add an empty commit and change the verified sha for no reason,
-/// and the sha is the key the whole ledger is written against.
+/// A branch that contains the base stays unchanged. Merging it would add an
+/// empty commit and change the checked sha, which keys the entire ledger.
 ///
-/// Only exit code 1 is a conflict. Anything else is git failing at its job, and
-/// reporting that to an author as "resolve your conflict" would send them
-/// looking for one that is not there.
+/// Only exit code 1 is a conflict. Other errors mean git failed. Reporting them
+/// as conflicts sends authors looking for conflicts that do not exist.
 fn merge_base_into(tree: &Path, base: &str) -> Result<bool> {
     if git_in(tree, &["merge-base", "--is-ancestor", base, "HEAD"]).is_ok() {
         return Ok(true);
@@ -1130,7 +1126,7 @@ mod tests {
     }
 
     /// Nothing is guessed at. A branch the base will not merge into cannot be
-    /// verified against it, and saying so is a verdict its author can act on.
+    /// checked against it, and saying so is a verdict its author can act on.
     #[test]
     fn a_branch_that_conflicts_with_the_base_is_reported_not_resolved() {
         let (state, repo, base, _product, head, _additive) = repository();

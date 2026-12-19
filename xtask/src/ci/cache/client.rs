@@ -22,12 +22,10 @@ use crate::{
 
 /// Everything else a client is told, fixed by how a scope is provisioned.
 ///
-/// A host may state these, and what it states is kept; what it leaves out is
-/// filled in here. A host file is written once and outlives the code reading
-/// it, so a key added later is missing from every file that predates it. When
-/// that key was a required one, the prefix, sccache wrote every object to the
-/// bucket root, where nothing expires, and the lane's own client refused to
-/// start.
+/// A host can state these, and stated values stay. Missing keys fill in here.
+/// Host files outlive the code, so newer keys are absent from older files.
+/// When the prefix key was missing, sccache wrote to bucket root where nothing
+/// expires, and clients refused to start.
 fn defaults(endpoint: &str) -> [(&'static str, &'static str); 4] {
     [
         ("SCCACHE_S3_KEY_PREFIX", consts::SCCACHE_PREFIX),
@@ -61,7 +59,7 @@ pub(super) fn provisioned_environment(
     complete_client_environment(environment)
 }
 
-/// Read the restricted environment a cache client may inherit.
+/// Read the restricted environment a cache client can inherit.
 pub(crate) fn client_environment(path: &Path) -> Result<BTreeMap<String, String>> {
     let mut environment = BTreeMap::new();
     for line in read_secret(path)?.lines() {
@@ -90,12 +88,10 @@ pub(crate) fn current_client_environment() -> Result<BTreeMap<String, String>> {
 
 /// The defaults a job's own processes lack, once the job was given a store.
 ///
-/// sccache reads its configuration from the environment it starts in, so a
-/// key the host left out has to be put into the lane's environment rather than
-/// only filled in where this crate reads it. A job with no store keeps its
-/// local cache and is told nothing. An empty value is a missing one: a runner
-/// that forwards an unset variable hands over an empty string, and sccache
-/// reads an empty prefix as the bucket root.
+/// sccache reads its config from its environment, so missing keys go into the
+/// lane environment. Jobs without a store keep local caches. An empty value
+/// counts as missing, because sccache treats an empty prefix as the bucket
+/// root.
 pub(crate) fn missing_defaults(
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Vec<(&'static str, &'static str)> {
@@ -176,11 +172,11 @@ enum CacheCommand {
     /// client credentials, and the evictor keeping each scope's compiler cache
     /// under its budget by last use.
     Serve(serve::ServeArgs),
-    /// Verify cache reuse between two independent compiler daemons.
+    /// Check cache reuse between two independent compiler daemons.
     Verify { env_file: Option<PathBuf> },
     /// Retain bounded observations for a compilation phase outside a lane.
     Record { phase: String },
-    /// Run a compilation phase with a verified, isolated `RustFS` daemon.
+    /// Run a compilation phase with a checked, isolated `RustFS` daemon.
     Exec {
         phase: String,
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
@@ -190,10 +186,9 @@ enum CacheCommand {
     Snapshot(SnapshotArgs),
 }
 
-/// Compose against the host's environment file, which also goes to the stack
-/// whole as `CACHE_ENV_FILE`: the evictor reads a quota under a name built
-/// from each scope the host serves, which the Compose file cannot list.
-/// Compose resolves that path beside the Compose file, so it is made absolute.
+/// Compose against the host's environment file, passed as `CACHE_ENV_FILE`.
+/// The evictor reads per-scope quotas that Compose cannot list. The path is
+/// made absolute because Compose resolves it beside the Compose file.
 fn compose(env_file: &Path) -> Result<Command> {
     let handed = std::path::absolute(env_file)
         .with_context(|| format!("resolving {}", env_file.display()))?;
@@ -555,9 +550,8 @@ mod tests {
     }
 
     /// The stack reads a quota under a name built from each scope the host
-    /// serves. Compose hands a container only the variables its file names,
-    /// so the quota a host named for one scope never reached it, and every
-    /// start flattened that scope to the shared quota.
+    /// serves. Compose passes only listed variables, so per-scope quotas never
+    /// reached the container and flattened to the shared quota.
     #[test]
     fn the_stack_is_handed_the_environment_file_it_is_started_with() {
         let host = Path::new("docker/ci-cache/linux.env");
@@ -578,11 +572,9 @@ mod tests {
         );
     }
 
-    /// A named volume lives wherever the Docker daemon keeps it - inside
-    /// colima's virtual machine on the Mac - so a stack brought up after that
-    /// daemon was reset starts with an empty store and a new admin password,
-    /// and every client key the runners hold stops working. Everything the
-    /// stack keeps has to sit in a directory the host names on its own disk.
+    /// Named volumes live inside the Docker daemon, such as colima's VM on
+    /// macOS. Resetting the daemon wipes the store and admin password, breaking
+    /// runner keys. Stack state must live in a host-named disk directory.
     #[test]
     fn the_stack_keeps_its_state_only_in_directories_the_host_names() {
         let stack: serde_yaml_ng::Value = serde_yaml_ng::from_str(

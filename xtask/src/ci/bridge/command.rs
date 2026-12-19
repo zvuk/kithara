@@ -86,9 +86,9 @@ pub(super) struct BridgeConfig {
     pub(super) github_branch: String,
     pub(super) gitlab_branch: String,
     pub(super) state_dir: PathBuf,
-    /// Numeric GitHub user IDs (`user.id`) whose pull requests may verify on GitLab.
+    /// Numeric GitHub user IDs (`user.id`) whose pull requests can check on GitLab.
     ///
-    /// Entries may be positive integers, decimal ID strings, or `$VAR_NAME`
+    /// Entries can be positive integers, decimal ID strings, or `$VAR_NAME`
     /// references resolved from GitLab CI/CD project variables on each tick.
     /// Empty by default, which skips GitLab verification for every pull request.
     #[serde(default)]
@@ -267,10 +267,9 @@ impl TrustedAuthors {
 /// The secrets a bridge configuration points at, for the installer that has to
 /// check who owns them before activating the service.
 ///
-/// It reads them from here rather than declaring the file's shape a second time:
-/// the copy that did went on asking for the GitHub App private key after the
-/// bridge moved to a token, so activation would have refused every correct
-/// configuration — and only at the last step of the switchover.
+/// It reads them from here instead of declaring the file shape twice. A
+/// separate copy kept asking for the GitHub App private key after the move to
+/// tokens. That would have rejected valid configs at the last switchover step.
 pub(crate) fn secret_files(config: &Path) -> Result<[PathBuf; 2]> {
     let config = BridgeConfig::load(config)?;
     Ok([config.github_token_file, config.gitlab_token_file])
@@ -428,7 +427,7 @@ mod tests {
     }
 
     /// The list is anchored in the host's configuration using immutable numeric
-    /// GitHub user IDs and may include `$VAR` references to GitLab CI/CD project
+    /// GitHub user IDs and can include `$VAR` references to GitLab CI/CD project
     /// variables. Absent by default, so every contributor is treated as
     /// untrusted until configured otherwise.
     #[test]
@@ -538,10 +537,9 @@ mod tests {
     }
 
     /// What the installer checks ownership of before it activates the service.
-    /// It used to read the file through a declaration of its own, which went on
-    /// asking for a GitHub App private key long after the bridge moved to a
-    /// token — so both tokens have to come back from the configuration the
-    /// bridge itself parses, and both have to be there.
+    /// A separate declaration kept asking for a GitHub App private key after the
+    /// bridge moved to a token. Both tokens must come from the parsed config
+    /// and exist.
     #[test]
     fn the_installer_is_handed_both_tokens_from_the_bridge_configuration() {
         let directory = tempfile::tempdir().unwrap();

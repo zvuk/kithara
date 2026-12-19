@@ -36,12 +36,10 @@ impl Snapshot {
     }
 }
 
-/// The dependency sources a job would otherwise fetch from the public
-/// internet. Unlike a target snapshot this layer is content-addressed by
-/// `Cargo.lock` alone: sources do not depend on the toolchain, the flags, the
-/// lane or the checkout path, and they are identical on every platform, so one
-/// object serves both fleets. Each scope's default branch publishes it into
-/// the scope's own bucket, and the scope's branches read it from there.
+/// Dependency sources normally fetched from the internet. Unlike target
+/// snapshots, `Cargo.lock` alone keys this layer across toolchains, flags,
+/// lanes, checkouts, and platforms. Each scope's default branch publishes it to
+/// the scope bucket for branches to read.
 struct Sources;
 
 impl Sources {
@@ -162,9 +160,8 @@ pub(crate) fn publish_for_lane(target: &Path, fingerprint: &str, rc: &Path) -> R
     publish(target, fingerprint, rc)
 }
 
-/// What a restore found. Three outcomes used to arrive as one warning, so a
-/// lane whose `Cargo.lock` simply had no object yet read exactly like a lane
-/// that could not reach the cache at all.
+/// What a restore found. Three outcomes used to share one warning, making a
+/// missing `Cargo.lock` object look like an unreachable cache.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum Restored {
     /// The home already carries this fingerprint; nothing to do.
@@ -332,12 +329,10 @@ fn lock_sources(cargo_home: &Path, cancel: Option<&Cancel>) -> Result<FileLock> 
 
 /// The extraction flag that leaves a file already on disk alone.
 ///
-/// Nothing in this archive is worth overwriting: a registry entry is named by
-/// its content, so a file that is already there already holds the right bytes.
-/// Leaving it keeps restore safe beside compiler readers, which share the
-/// Cargo home while source mutations are locked out. The two
-/// tars disagree on which flag says it: the BSD one errors on `--skip-old-files`
-/// and the GNU one treats `--keep-old-files` as a demand that nothing collide.
+/// Registry entries are content-named, so existing files already hold valid
+/// bytes. Keeping them stays safe beside concurrent compilers sharing the
+/// locked Cargo home. BSD tar rejects `--skip-old-files`, while GNU tar treats
+/// `--keep-old-files` as an error on collisions.
 fn is_gnu_tar() -> Result<bool> {
     let version = Command::new("tar")
         .arg("--version")
@@ -371,7 +366,7 @@ const fn zstd_create_args_for(is_gnu: bool) -> &'static [&'static str] {
 }
 
 /// The lock file is the whole key. It names every crate version and every git
-/// revision the build may reach, and nothing else about the job changes what
+/// revision the build can reach, and nothing else about the job changes what
 /// those bytes are.
 fn sources_fingerprint(root: &Path) -> Result<String> {
     let lock = root.join("Cargo.lock");
@@ -402,7 +397,7 @@ fn write_marker(cargo_home: &Path, fingerprint: &str) -> Result<()> {
 }
 
 /// The object name carries the checksum its bytes must have, which is what
-/// makes a published snapshot immutable rather than merely named.
+/// makes a published snapshot immutable rather than only named.
 fn checksum_of(object: &str) -> Result<&str> {
     object
         .rsplit_once('/')
@@ -541,11 +536,9 @@ fn restore(target: &Path, fingerprint: &str, rc: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// Where a cache archive is written on its way to or from the store: the
-/// scratch of the build directory it belongs to. The job's temporary directory
-/// can be a memory mount sized for test files, and a layer runs to gigabytes;
-/// the build directory sits on the disk that holds the build, and a lane
-/// entering it sweeps whatever a stopped job left in its scratch.
+/// Cache archives stage in the build directory scratch path. Job temp dirs can
+/// be small memory mounts, while layers reach gigabytes. Build directories sit
+/// on the build disk, and entry sweeps stopped-job leftovers.
 fn staged_archive(build: &Path) -> Result<NamedTempFile> {
     let scratch = build.join(consts::BUILD_SCRATCH);
     fs::create_dir_all(&scratch)
@@ -803,13 +796,11 @@ mod tests {
         assert!(validate_component("audio/../trusted", "lane").is_err());
     }
 
-    /// The lock file is the entire key. A lane, a profile or a toolchain that
-    /// changed the fingerprint would manufacture a miss for sources that are
-    /// byte-identical, and the layer would go cold for no reason.
-    /// A restore runs beside a neighbour that is compiling out of the same
-    /// cargo home, so it must never rewrite a file that neighbour may have
-    /// open. Both tars can say that; they disagree on the spelling, and the
-    /// wrong one either fails the extraction or performs it destructively.
+    /// The lock file is the entire key. Varying the fingerprint by lane,
+    /// profile, or toolchain would miss byte-identical sources. Restores share
+    /// Cargo home with concurrent compilers, so they must not overwrite open
+    /// files. Both tars support this differently; the wrong flag fails or
+    /// overwrites.
     #[test]
     fn a_restore_never_overwrites_what_the_cargo_home_already_holds() {
         let flag = keep_existing().unwrap();
@@ -1112,11 +1103,10 @@ mod client_tests {
     use super::*;
     use crate::testing::install_script;
 
-    /// Speaks `rc` the way the snapshot client relies on: an alias takes a
-    /// name, an endpoint and two credentials and nothing more, an object that
-    /// is not there exits 5, a refusal exits 4 with its reason on stderr, a
-    /// listing names the archives stored under its prefix, and anything `rc`
-    /// would not recognise is a usage error.
+    /// Minimal `rc` stub for snapshot client tests. Aliases take a name,
+    /// endpoint, and credentials. Missing objects exit 5, refusals exit 4 with
+    /// stderr reasons, listings return prefix archives, and unknown commands
+    /// exit with usage errors.
     fn rc(directory: &Path) -> PathBuf {
         let store = directory.join("store");
         let program = directory.join("rc");
@@ -1260,10 +1250,9 @@ esac
         Ok(())
     }
 
-    /// A scope's default branch records the dependency sources its own
-    /// branches read: both go through the bucket the job's credentials name,
-    /// so no scope reaches into another's. The client reads its credentials
-    /// from the job's environment, so the body runs in a child that has them.
+    /// A scope's default branch publishes dependency sources for its branches.
+    /// Both use the job's bucket credentials, isolating scopes. The client
+    /// reads environment credentials, so it runs in a child process.
     #[test]
     fn the_source_layer_travels_through_the_jobs_own_bucket() {
         const CHILD: &str = "KITHARA_SOURCE_LAYER_TEST";
@@ -1695,8 +1684,8 @@ exec '{tar}' "$@"
         assert_eq!(fs::read(download).unwrap(), b"snapshot bytes");
     }
 
-    /// Reading a refusal as "absent" sends the job on to an upload the store
-    /// refuses too, and the reason it gives then names the wrong step.
+    /// Treating a refusal as "absent" triggers an upload that the store also
+    /// refuses. The resulting error then blames the wrong step.
     #[test]
     fn a_refused_lookup_is_a_failure_not_an_absent_object() {
         let directory = tempfile::tempdir().unwrap();

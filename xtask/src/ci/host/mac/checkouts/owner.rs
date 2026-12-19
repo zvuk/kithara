@@ -86,8 +86,8 @@ pub(in crate::ci::host::mac) fn prune(config: &CiConfig, process: &Process) -> R
 ///
 /// # Errors
 ///
-/// The clone path is not this host's pipeline checkout, the path is a symlink,
-/// or a consumer cannot see the producer checkout after the lease is held.
+/// The clone path is not this host's pipeline checkout or is a symlink. Also
+/// errors if a consumer cannot see the producer checkout under the lease.
 pub(in crate::ci) fn hold_for_job(config: &CiConfig, process: &Process) -> Result<Option<Lease>> {
     let Some(cleanup) = &config.host.pipeline_checkout_cleanup else {
         return Ok(None);

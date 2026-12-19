@@ -11,18 +11,16 @@ use crate::{
 
 /// What one runner's container is, independent of who starts it.
 ///
-/// systemd starts these through a `docker run` line and Compose through a
-/// service block. Both are renderings of this: a second description would drift
-/// from the first, and the drift would be a runner that quietly ran with the
-/// wrong cores, the wrong image, or no device.
+/// systemd renders this as `docker run`; Compose renders a service block. A
+/// second description would drift and silently run with wrong cores, image, or
+/// missing devices.
 pub(super) struct Container<'a> {
     pub(super) name: String,
-    /// The floating tag, not the pin: the pin says what to build, and a
-    /// container that named it would die the moment the pin moved ahead of
-    /// what this machine has built.
+    /// The floating tag, not the pin. The pin selects what to build; a
+    /// container naming the pin would fail once the pin moves ahead.
     pub(super) image: String,
     pub(super) network: &'a str,
-    /// Which cores its jobs may use, as a set rather than a share. See
+    /// Which cores its jobs can use, as a set rather than a share. See
     /// [`super::cpu::assignments`].
     pub(super) cpuset: String,
     pub(super) memory: &'a str,
@@ -39,19 +37,17 @@ pub(super) struct Container<'a> {
     pub(super) mounts: Vec<Mount>,
 }
 
-/// One volume a runner's container mounts, and what a job may do through it.
+/// One volume a runner's container mounts, and what a job can do through it.
 ///
-/// Access belongs to the description rather than to whoever renders it: a
-/// second statement of "read-only" inside the systemd line and again inside
-/// the Compose block is a mount that is writable in one of them the moment the
-/// two disagree.
+/// Access belongs to the description, not each renderer. Repeating "read-only"
+/// in both systemd and Compose risks a mount turning writable when they drift.
 #[derive(PartialEq, Eq)]
 pub(super) struct Mount {
     /// The host path, or the name of a Docker volume.
     pub(super) source: String,
     /// Where the container sees it.
     pub(super) target: &'static str,
-    /// Whether the job may write through it. Every cache mount is writable;
+    /// Whether the job can write through it. Every cache mount is writable;
     /// content an operator seeds for the runner is not.
     pub(super) read_only: bool,
 }
@@ -94,21 +90,13 @@ impl Container<'_> {
 
     /// The volumes this runner mounts.
     ///
-    /// The build root is the runner's own: one job runs per container, and the
-    /// lane runner re-points the alias inside it at the lane's build, which
-    /// two jobs sharing one root would race. The lanes' builds are not: every
-    /// runner of a cache scope takes its lane's slots in one directory, so a lane
-    /// built on one runner is warm for the next that runs it. Cargo's home is shared by the
-    /// runners of one cache scope, so a crate is downloaded once per scope, while a
-    /// review job never writes what a trusted job reads. It is mounted whole
-    /// rather than as its registry and its git checkouts separately: cargo
-    /// guards both with a lock file kept beside them, and mounting the data
-    /// without the lock leaves two jobs unpacking one crate into one directory.
-    /// Host paths keep these write-heavy caches on the disk the machine profile
-    /// selects instead of wherever Docker stores named volumes. An Android
-    /// runner also keeps its Gradle home, its own rather than its scope's:
-    /// Gradle asks the holder of a cache lock to release it over loopback, and
-    /// separate containers do not share one.
+    /// Each container owns its build root because lane runners re-point its
+    /// alias. Lane slots are shared per cache scope so builds stay warm across
+    /// runners. Cargo home is shared per scope to download crates once and keep
+    /// review isolated from trusted jobs. It is mounted whole so Cargo's lock
+    /// guards registry and git checkouts together. Host paths keep caches on
+    /// the configured disk. Android runners own their Gradle home because
+    /// Gradle releases cache locks over loopback.
     pub(super) fn mounts(host: &LinuxHost, runner: &LinuxRunner) -> Vec<Mount> {
         let mut mounts = Vec::new();
         if matches!(runner.target, RunnerTarget::Gitlab { .. }) {
@@ -217,16 +205,14 @@ impl Container<'_> {
 
     /// What the job is told about where to build and what to reuse.
     ///
-    /// Cargo is told the build root, the same path in every container; a lane
-    /// builds behind the alias in it, so every lane's compilations are keyed
-    /// alike fleet-wide and the compiler cache serves one runner's entries to
-    /// another. The lane is told where its scope's slots are. The store itself is the one the runner's credentials name;
-    /// nothing of it is kept on this disk. `production/main` is told where it
-    /// claims lane directories too, until this layout replaces its own.
+    /// Cargo gets the same build root path in every container. Each lane builds
+    /// behind the alias so compiler-cache keys match fleet-wide. The lane gets
+    /// its scope slot path, and credentials name the store. `production/main`
+    /// also gets its lane claim path until replaced.
     ///
-    /// The linker entries come from [`LINUX_LINKER_ENV`](consts::LINUX_LINKER_ENV), which the GitLab lane
-    /// executor reads too: one statement of what a Linux job links with rather
-    /// than one per way of starting a job.
+    /// Linker entries come from [`LINUX_LINKER_ENV`](consts::LINUX_LINKER_ENV),
+    /// shared with the GitLab lane executor. This keeps one source of Linux
+    /// linker flags.
     pub(super) fn environment(host: &LinuxHost, runner: &LinuxRunner) -> Vec<String> {
         let root = Path::new(consts::BUILD_ROOT_MOUNT);
         let mut environment: Vec<String> = consts::CACHE_ENVIRONMENT
@@ -300,12 +286,10 @@ impl Container<'_> {
         format!("{}:rw,exec,nosuid,nodev,size=4g,mode=1777", Self::TMPDIR)
     }
 
-    /// `RLIMIT_NICE` for every process of a job: 20 minus the lowest nice
-    /// value a thread may set for itself, so 40 allows -20, as Android's init
-    /// grants its processes. The player runs the thread that feeds a deck's
-    /// output ring at nice -16. At 0 the kernel refuses that, and on a machine
-    /// full of compile jobs the thread waits for a CPU longer than the ring
-    /// lasts.
+    /// `RLIMIT_NICE` for job processes: 20 minus the lowest nice value a thread
+    /// can set. Value 40 allows -20, matching Android's init. The deck output
+    /// thread uses nice -16. At 0 the kernel refuses that, and CPU contention
+    /// during builds starves the ring.
     pub(super) const NICE_LIMIT: u8 = 40;
 }
 
@@ -390,8 +374,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The archives an operator seeds are the official runner's to read and no
-    /// job's to write, and a GitLab runner has no mechanism that reads them.
+    /// Official runners can read seeded archives; no job can write them. GitLab
+    /// runners have no mechanism to read seeded archives.
     #[test]
     fn a_runner_reads_seeded_action_archives_without_writing_them() {
         let host = host_fixture();
@@ -469,9 +453,8 @@ pub(crate) mod tests {
     }
 
     /// Every container tells one build root, so every compilation of every
-    /// lane is keyed the same fleet-wide. Behind it is the runner's own: the
-    /// lane runner re-points the alias inside it at the lane's build, and one
-    /// job per container means re-pointing it never races another job.
+    /// lane is keyed the same fleet-wide. Each container owns that root, so
+    /// re-pointing the lane alias never races another job.
     #[test]
     fn a_job_is_told_its_runners_own_build_root() {
         let host = host_fixture();
@@ -531,9 +514,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// A job of the previous layout is told what it was told: its scripts
-    /// derive where to build and lease from these, and the compiler cache keys
-    /// every compilation by Cargo's variables.
+    /// Previous-layout jobs get their expected variables. Their scripts derive
+    /// build and lease paths from these, and the compiler cache keys compiles
+    /// by Cargo variables.
     #[test]
     fn a_job_is_told_what_the_previous_layout_told_it() {
         let host = host_fixture();
@@ -549,9 +532,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The xtask bootstrap is one more build in the runner's build root, under
-    /// the one name no lane may take, so the budget and the evictor see it like
-    /// any lane's.
+    /// The xtask bootstrap is another build in the runner build root. It uses a
+    /// name no lane can take, so budget and eviction track it normally.
     #[test]
     fn a_job_bootstraps_xtask_beside_its_lanes() {
         let host = host_fixture();
@@ -587,9 +569,8 @@ pub(crate) mod tests {
     }
 
     /// Gradle keeps the distribution its wrapper names and every plugin it
-    /// resolves under its user home. A container built for one job starts that
-    /// home empty, so every Android job downloaded the toolchain again and the
-    /// lane went red whenever a download timed out.
+    /// resolves under its user home. Fresh containers start empty, so Android
+    /// jobs would re-download the toolchain and fail on timeouts.
     #[test]
     fn an_android_runner_keeps_its_own_gradle_home_across_jobs() {
         let host = host_fixture();
@@ -615,9 +596,9 @@ pub(crate) mod tests {
         assert!(android > 0, "the fixture serves an Android runner");
     }
 
-    /// Cargo's home holds what jobs download and what they unpack it into, and
-    /// a review job must never write what a trusted job reads: two runners
-    /// share a home exactly when they share a cache scope.
+    /// Cargo home holds downloaded and unpacked crates. Review jobs must not
+    /// write what trusted jobs read, so runners share a home only within one
+    /// cache scope.
     #[test]
     fn runners_share_a_cargo_home_exactly_when_they_share_a_scope() {
         let mut host = host_fixture();
@@ -639,9 +620,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// A lane's build is reused by whichever runner of its scope runs the lane
-    /// next, so runners keep their lanes' slots where every runner of a scope
-    /// sees them, and a review job never builds in a slot a trusted job reads.
+    /// Runners in one scope share lane slots so builds stay warm across them.
+    /// Review jobs never build in a slot that trusted jobs read.
     #[test]
     fn runners_share_lane_slots_exactly_when_they_share_a_scope() {
         let mut host = host_fixture();
@@ -664,10 +644,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// Every compile in a container reaches kache's store and remote through
-    /// the host file the runner writes, whatever command started it: a stress
-    /// run or the xtask bootstrap compiled cold into a store thrown away with
-    /// the container. The store is one per scope, as the Cargo home is.
+    /// Every compile in a container reaches kache through the runner host file.
+    /// Without it, stress runs and xtask bootstraps compiled cold into an
+    /// ephemeral store. Each scope shares one store, matching Cargo home.
     #[test]
     fn every_compile_reaches_its_scopes_kache() {
         let mut host = host_fixture();
@@ -737,9 +716,8 @@ pub(crate) mod tests {
     }
 
     /// Where a job's caches live is the container's to say. A workflow that
-    /// names one of those paths again overrides the container for every job
-    /// it runs: the role runner named the build root itself, so its xtask
-    /// built into the root, beside the lanes rather than as one of them.
+    /// redeclares those paths overrides the container. The role runner once
+    /// named the build root, putting xtask beside lanes instead of inside one.
     #[test]
     fn no_workflow_restates_where_the_container_keeps_a_cache() {
         let host = host_fixture();
@@ -800,10 +778,8 @@ pub(crate) mod tests {
         found
     }
 
-    /// The linker a Linux job links with is part of what a job is told, not a
-    /// property of whichever image happened to be built: an unnamed linker is
-    /// `bfd`, and `bfd` is where a test job spends more time than it spends
-    /// testing.
+    /// The Linux linker is part of job config, not image defaults. An unnamed
+    /// linker falls back to `bfd`, which spends more time linking than testing.
     #[test]
     fn a_job_is_told_which_linker_to_use() {
         let host = host_fixture();

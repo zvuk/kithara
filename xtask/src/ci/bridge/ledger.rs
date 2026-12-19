@@ -66,8 +66,8 @@ pub(super) struct BaseAdvance {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Repeat {
     /// The draft's passed run of the same merge ran its jobs whole and its
-    /// suites for its own scope, `tests` included: a ready run creates none of
-    /// the former and runs the latter less that scope.
+    /// suites for its own scope, `tests` included. A ready run skips those jobs
+    /// and subtracts that scope from suites.
     RestOfDraft { tests: Option<String> },
     /// The default branch moved past a rejection, by ledger key, and reached
     /// every job that failed there: only those run again.
@@ -200,11 +200,10 @@ impl Ledger {
     /// The verification of this head against this base, opened when there is
     /// none. A full verification answers for a draft.
     ///
-    /// A draft that turned ready while its run is going keeps answering until
-    /// that run's verdict: the run is the same merge, and stopping it threw
-    /// its work away. A passed draft then opens its next attempt as a full one
-    /// that runs only what the draft did not; a rejected one, or one with no
-    /// run, opens it whole.
+    /// A draft that turned ready during its run keeps answering until that
+    /// verdict. Stopping it wastes the same merge. A passed draft opens its
+    /// next try as a full run covering only unrun work. A rejected draft or one
+    /// without a run opens it whole.
     pub(super) fn reserve(
         &self,
         head_sha: &str,
@@ -281,7 +280,7 @@ impl Ledger {
         })
     }
 
-    /// The test block an open draft attempt runs with.
+    /// The test block an open draft try runs with.
     pub(super) fn record_tests(
         &self,
         head_sha: &str,
@@ -299,7 +298,7 @@ impl Ledger {
         })
     }
 
-    /// Settle an open attempt with the verdict of `from`, which judged the
+    /// Settle an open try with the verdict of `from`, which judged the
     /// same merge, without a pipeline of its own.
     pub(super) fn carry(
         &self,
@@ -328,7 +327,7 @@ impl Ledger {
         self.with_locked_data(|data| answering_pipeline(data, head_sha, base_sha))
     }
 
-    /// Stand a verified head on a new base whose move reaches none of what
+    /// Stand a checked head on a new base whose move reaches none of what
     /// the head changed.
     pub(super) fn carry_forward(
         &self,
@@ -567,18 +566,16 @@ impl Ledger {
         })
     }
 
-    /// Give a verification its next attempt after the run it owned was stopped.
+    /// Give a verification its next try after its run was stopped.
     ///
-    /// A cancelled pipeline reports nothing, so there is nothing to record and
-    /// nothing to wait for: the pipeline it names will never move again, and
-    /// the entry would sit on it until someone noticed. The attempt advances
-    /// because the branch a verification runs on is named after it, and the
-    /// pipeline query that recovers a lost create would otherwise hand back the
-    /// stopped run.
+    /// A cancelled pipeline reports nothing and never moves again, so the entry
+    /// would stall. The try advances because it names the verification branch.
+    /// Otherwise, recovery queries for a lost create would return the stopped
+    /// run.
     ///
-    /// What the stopped run passed on this merge tree stays answered for: the
-    /// next attempt runs again only the `unpassed` jobs. A run stopped before
-    /// any job of it existed leaves the attempt's plan as it was.
+    /// Jobs passed on this merge tree stay answered. The next try reruns only
+    /// `unpassed` jobs. If no job existed before the stop, the try plan stays
+    /// unchanged.
     pub(super) fn release(
         &self,
         head_sha: &str,
@@ -674,7 +671,7 @@ fn testing_attempt<'a>(
     Ok(entry)
 }
 
-/// Open the next attempt on an entry, forgetting the run the last one owned.
+/// Open the next try on an entry, forgetting the run the last one owned.
 fn reopen(entry: &mut LedgerEntry) -> Result<()> {
     entry.attempt = entry
         .attempt
@@ -692,7 +689,7 @@ fn reopen(entry: &mut LedgerEntry) -> Result<()> {
     Ok(())
 }
 
-/// A first attempt that has run nothing yet.
+/// A first try that has run nothing yet.
 fn answering_pipeline(data: &LedgerData, head_sha: &str, base_sha: &str) -> Result<Option<u64>> {
     let mut key = ledger_key(head_sha, base_sha);
     for _ in 0..=data.verifications.len() {
@@ -1756,8 +1753,8 @@ mod tests {
     }
 
     /// A run someone stopped is released, not recorded. The verification stays
-    /// open on a fresh attempt, so the next tick pushes a branch of its own
-    /// instead of reading a pipeline that will never report again.
+    /// open on a fresh try. The next tick pushes a new branch instead of
+    /// reading a stopped pipeline.
     #[test]
     fn releasing_a_stopped_pipeline_keeps_the_verification_open_on_a_fresh_attempt() {
         let directory = tempfile::tempdir().unwrap();
@@ -1777,8 +1774,8 @@ mod tests {
         assert_eq!(entry.detail, None);
     }
 
-    /// GitHub CI passing again after the bridge stopped the run must not start
-    /// the merge tree over: what passed before the stop is not run again.
+    /// GitHub CI passing again after the bridge stopped the run must not
+    /// restart the merge tree. Work passed before the stop does not rerun.
     #[test]
     fn a_released_attempt_runs_again_only_what_the_stopped_run_had_not_passed() {
         let directory = tempfile::tempdir().unwrap();

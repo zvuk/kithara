@@ -50,10 +50,9 @@ pub(in crate::ci::lane) mod consts {
         .union(OFlag::O_CLOEXEC);
 }
 
-/// One run's Chromium report, captured in a fresh directory: in a GitHub job
-/// under the job's own `RUNNER_TEMP`, outside the build slot other jobs and
-/// their writers reuse; anywhere else in the build the run holds, as a local
-/// diagnostic.
+/// One run's Chromium report, captured in a fresh directory. A GitHub job
+/// places it under `RUNNER_TEMP`, outside reused build slots. Anywhere else,
+/// it stays in the run's build as a local diagnostic.
 pub(super) struct ChromiumReport {
     capture: PathBuf,
     /// What `CHROMEDRIVER_ARGS` holds: the driver's log path as one word.
@@ -68,10 +67,10 @@ pub(super) struct ChromiumReport {
 /// this run's report.
 ///
 /// Making and opening are two steps, and each was found empty after it was
-/// opened and before the lane ran. That says what they held then, not who
-/// wrote what they hold later: the report is whatever reached them through
-/// its steps' paths, from any writer that can reach those paths. Nothing here
-/// removes anything from either; a capture stays where it was made.
+/// opened and before the lane ran. That shows what they held then, not who
+/// wrote later. The report contains whatever writers put at its steps' paths.
+/// Nothing here removes anything from either; a capture stays where it was
+/// made.
 struct Directories {
     capture: File,
     netlog: File,
@@ -79,9 +78,8 @@ struct Directories {
 
 /// Where a wanted report goes once the lane ends.
 enum Destination {
-    /// A GitHub job: a copy in the job's own `RUNNER_TEMP`, which no other
-    /// job taking the released build can reach, told to later steps only once
-    /// every file is copied.
+    /// A GitHub job copies into its own `RUNNER_TEMP`, isolated from other
+    /// jobs. Later steps learn the path only after every file is copied.
     Github { copy: TempDir, env_file: PathBuf },
     /// A GitLab job: staged into `.ci-artifacts/web-chromium/` inside the
     /// checkout so GitLab CI collects failure diagnostics after the job exits.
@@ -215,11 +213,10 @@ impl ChromiumReport {
         ]
     }
 
-    /// Hands a wanted report over before the build is released. A copy that
-    /// stopped part way, or lacks the driver's log, is not told, so the job's
-    /// check fails beside the lane's own result instead of uploading part of
-    /// a report. Each file holds what its writer had written when it was
-    /// opened; nothing here judges whether a network log ended.
+    /// Hands a wanted report over before the build is released. A partial copy
+    /// or missing driver log is not told, so the job check fails instead of
+    /// uploading part of a report. Each file holds what its writer wrote when
+    /// opened; nothing here checks whether a network log ended.
     pub(super) fn hand_over(self) {
         let Some(report) = self.still_named() else {
             return;
@@ -370,10 +367,9 @@ fn single_quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// Copies `name` in `dir` to `destination`, up to the length it had when it
-/// was opened, and says how many bytes that was. A name that is missing, a
-/// link, not a regular file, a file with another name, or empty is not
-/// copied; what is copied is not thereby shown to be this run's own.
+/// Copies `name` in `dir` to `destination` up to its opened length and returns
+/// the byte count. Skips missing, linked, non-regular, multiply-linked, or
+/// empty files; copying does not prove this run owns the file.
 fn copy_leaf(dir: &File, name: &OsStr, destination: &Path) -> Result<Option<u64>> {
     let file = match fcntl::openat(dir, name, consts::LEAF, Mode::empty()) {
         Ok(file) => File::from(file),
@@ -422,8 +418,8 @@ mod tests {
 
     use super::{ChromiumReport, ReportTarget, consts, copy_opened};
 
-    /// The driver's log path reaches the driver as one argument however its
-    /// directory is spelled, split as a shell splits `CHROMEDRIVER_ARGS`.
+    /// The driver receives its log path as one argument for any directory
+    /// spelling, split the way a shell splits `CHROMEDRIVER_ARGS`.
     #[test]
     fn the_driver_is_told_its_log_path_as_one_argument() {
         let root = tempfile::tempdir().expect("create a directory");
@@ -450,9 +446,8 @@ mod tests {
         report.discard();
     }
 
-    /// A report nobody wants removes nothing from its directories: a file
-    /// another writer put in them, under a name its steps also write, stays
-    /// as it was.
+    /// An unwanted report removes nothing from its directories. Files from
+    /// other writers stay untouched, even under names the report also writes.
     #[test]
     fn an_unwanted_report_removes_nothing_from_its_directories() {
         let build = tempfile::tempdir().expect("create a build");
@@ -473,8 +468,8 @@ mod tests {
         assert_eq!(fs::read_to_string(&foreign).unwrap(), "foreign");
     }
 
-    /// A file that held bytes when it was opened and none by the time it is
-    /// copied leaves no copy: an empty file is never part of a report.
+    /// A file emptied between open and copy leaves no copy. Empty files are
+    /// never part of a report.
     #[test]
     fn a_file_emptied_after_it_was_opened_leaves_no_copy() {
         let dir = tempfile::tempdir().expect("create a directory");

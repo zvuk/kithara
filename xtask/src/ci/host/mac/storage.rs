@@ -37,11 +37,9 @@ enum Liveness {
     /// A workspace is leased and handed to job after job, so its timestamp says
     /// nothing about whether one is running in it right now.
     Ask,
-    /// A scratch entry belongs to one job and is never handed to another, so
-    /// its age is the whole answer. Asking anyway costs an `lsof` walk per
-    /// entry, and the backlog this was written for had reached sixty-eight
-    /// thousand of them: hours inside a pass that runs every five minutes,
-    /// with every other step in the ladder waiting behind it.
+    /// A scratch entry belongs to one job, so age alone suffices. Running
+    /// `lsof` per entry on a 68k backlog took hours inside a five-minute pass,
+    /// stalling every later cleanup step.
     Age,
 }
 
@@ -59,9 +57,8 @@ pub(super) enum Pressure {
 pub(super) struct HostStorage<'a> {
     host_root: PathBuf,
     build_root: PathBuf,
-    /// Where the lanes put their temporaries. Absolute and shared by every job
-    /// on the machine, so the test constructor points it inside its own fixture
-    /// rather than let a test sweep the real one.
+    /// Shared absolute path where lanes write temporaries. The test constructor
+    /// points it inside its fixture so tests never sweep real scratch files.
     scratch_root: PathBuf,
     config: &'a CiConfig,
     process: &'a Process,
@@ -74,7 +71,7 @@ pub(super) struct HostStorage<'a> {
 #[derive(Serialize)]
 struct Health<'a> {
     /// What is left where there is least of it. The thresholds are free-space
-    /// floors, so this is the number `pressure` was read from — reporting bytes
+    /// floors, so this is the number `pressure` was read from - reporting bytes
     /// spent instead described a quantity no decision uses.
     free_bytes: u64,
     pressure: Pressure,
@@ -107,7 +104,7 @@ struct Volume {
 
 /// What one cleanup pass measured of the budgets it owns, to record against
 /// the floor the volume keeps. A configured target is a logical budget; only
-/// these measurements say what the host actually pays.
+/// these measurements say what the host pays.
 struct Measured {
     budget: Accounting,
     stores: Vec<StoreAccounting>,
@@ -262,12 +259,9 @@ impl<'a> HostStorage<'a> {
         self.available_sequence = RefCell::new(sequence.into_iter().collect());
     }
 
-    /// Reclaims what it can and checks the directories a job needs, but leaves
-    /// whether the job has room to the job's own gate. That gate waits for room
-    /// a neighbour still holds and reclaims build caches until it appears.
-    /// Refusing here as well was a second, impatient answer to the same
-    /// question: a job that arrived while a peer's cleanup held the lock on a
-    /// full volume was failed at once, though the peer was freeing that room.
+    /// Reclaims what it can and checks job directories, leaving room admission
+    /// to the job gate. That gate waits for peer cleanup and reclaims caches.
+    /// Refusing here failed jobs while a peer held the lock and freed space.
     pub(super) fn preflight(&self) -> Result<()> {
         admit_clone_path(self.process)?;
         let _checkout = super::checkouts::hold_for_job(self.config, self.process)?;
@@ -430,7 +424,7 @@ impl<'a> HostStorage<'a> {
         // host spent hours in: `Aggressive` in, `Aggressive` out, `bytes_freed=0`
         // from each budget, and `cleanup completed` in the log every hour while
         // jobs were already being refused. Reporting success there is what made
-        // it invisible — the steps ran, so nothing looked broken, and the space
+        // it invisible - the steps ran, so nothing looked broken, and the space
         // was held by things no step owns. Relief is the result this is for;
         // performing the steps is not.
         if final_pressure >= Pressure::Aggressive && final_pressure >= pressure {
@@ -488,9 +482,9 @@ impl<'a> HostStorage<'a> {
     /// component is numeric, so skipping numeric second-level directories
     /// leaves runner-managed workspaces untouched.
     ///
-    /// Fails closed on any uncertainty: active leases, any recent modification
-    /// anywhere in the subtree, any `.kithara-ios-build-retained` handoff
-    /// marker, any symlink, or any `lsof` failure/timeout retains the tree.
+    /// Fails closed on uncertainty. Active leases, recent writes,
+    /// `.kithara-ios-build-retained` markers, symlinks, or `lsof` errors all
+    /// retain the tree.
     fn prune_stale_pipeline_checkouts(&self, age: Duration) -> Result<()> {
         self.prune_stale_pipeline_checkouts_with(age, &|path, deadline| {
             super::checkouts::tree_is_idle(self.process, path, deadline)
@@ -598,11 +592,9 @@ impl<'a> HostStorage<'a> {
             || !subtree_is_stale_and_unretained(path, age, check_root_mtime)
     }
 
-    /// Record what the configured targets cost against the floor the volume
-    /// has to keep. A target is a logical budget and says nothing about the
-    /// physical room left, so the measured physical and logical bytes stand
-    /// beside it; what active work holds is recorded as protected rather than
-    /// excused, and what no measurement reported is recorded as unknown.
+    /// Records what configured targets cost against the volume floor. Logical
+    /// targets hide physical free space, so both physical and logical bytes are
+    /// logged. Active work is marked protected, and missing reads stay unknown.
     fn record_capacity(&self, measured: &Measured, volume: &Volume) {
         let free_bytes = volume.available;
         let soft_floor_bytes = self.floor(self.config.host.soft_cleanup_bytes);
@@ -691,25 +683,21 @@ impl<'a> HostStorage<'a> {
         agent_states_from(&listing, &self.config.host.always_on_agents)
     }
 
-    /// What is left on the volume with the least to spare — the one the pressure
-    /// verdict comes from, since every volume is judged against the same floors.
+    /// Free space on the tightest volume, which determines the pressure verdict
+    /// because every volume shares the same floors.
     ///
-    /// Summing bytes spent across volumes measured neither: on a shared APFS
-    /// container a volume's used space counts what its neighbours hold, so the
-    /// total ran past the quota it was being compared with. This host reported
-    /// 470 GB spent on a 300 GB quota while it had 44 GB free.
+    /// Summing used bytes fails on shared APFS containers because volumes count
+    /// neighbour blocks. This host once reported 470 GB used on a 300 GB quota
+    /// with 44 GB free.
     fn free_bytes(&self) -> Result<u64> {
         Ok(least_free_volume(self.volumes()?)?.available)
     }
 
-    /// Every volume CI storage sits on, in the order they should be reported.
+    /// Every volume CI storage sits on, in the order they must be reported.
     ///
-    /// The guest images can be given a volume of their own, so that one guest
-    /// growing cannot refuse work for lanes that never touch it. `df` on the
-    /// checkout root then stops seeing them entirely, and a watchdog blind to
-    /// the largest consumer on the machine is worse than one watching a single
-    /// shared volume. Anything reached through `vm` that turns out to live on
-    /// another filesystem is measured as well.
+    /// Guest images can live on a separate volume so one guest cannot block
+    /// other lanes. `df` on the checkout root then misses them, so any other
+    /// filesystem reached through `vm` is measured too.
     fn volumes(&self) -> Result<Vec<Volume>> {
         let mut volumes = vec![Volume::read(&self.host_root)?];
         if self.build_root != self.host_root
@@ -751,17 +739,13 @@ impl<'a> HostStorage<'a> {
 
     /// Pressure is what is left, not what was spent.
     ///
-    /// The thresholds are written as bytes used against `quota_bytes`, and this
-    /// reads them as the free space each one intends to keep: a volume at the
-    /// reject threshold is one with `quota - reject` bytes to spare. On an APFS
-    /// container the volume shares, the two are not the same question. This one
-    /// measured 279 GB with 170 used — never within 100 GB of a 285 GB reject
-    /// threshold, so cleanup stayed `Normal` and never recycled the guest —
-    /// while jobs were already being refused for having 10 GB free where the
-    /// preflight wants 15.
+    /// Thresholds are written against `quota_bytes`, so this converts each to
+    /// intended free space (`quota - reject`). On shared APFS, used bytes
+    /// mislead: 170 GB used on 279 GB stayed `Normal` despite only 10 GB free.
+    /// Jobs were already failing preflight for wanting 15 GB.
     ///
-    /// Read this way the ladder and the refusal agree by construction:
-    /// `quota - reject` is exactly the free space a job is required to find.
+    /// This aligns the ladder with refusal: `quota - reject` equals required
+    /// free space.
     fn pressure_of(&self, volume: &Volume) -> Pressure {
         pressure_for(
             volume.available,
@@ -778,11 +762,9 @@ impl<'a> HostStorage<'a> {
 
     /// What a volume is short of the floor the soft threshold asks for.
     ///
-    /// The build cache budget is a ceiling, and a ceiling answers a question no
-    /// job asks: it caps one cache without knowing whether the volume has room.
-    /// Two checkouts holding 88 and 95 GB were each under the 100 GB ceiling, so
-    /// every hourly pass reported `bytes_freed=0` while the volume they share
-    /// sat below the floor and jobs were already being refused for space.
+    /// The build-cache budget caps one cache without checking volume space.
+    /// Two checkouts at 88 GB and 95 GB stayed under a 100 GB ceiling. Hourly
+    /// passes freed nothing while jobs failed for low space.
     fn shortfall_to_the_floor(&self, volume: &Volume) -> u64 {
         self.floor(self.config.host.soft_cleanup_bytes)
             .saturating_sub(volume.available)
@@ -833,23 +815,14 @@ impl<'a> HostStorage<'a> {
 
     /// Prune what the lanes leave behind in their scratch root.
     ///
-    /// `CiEnvironment` points every lane's `TMPDIR` at a namespace under
-    /// [`scratch_root`], which sits outside both CI roots for three reasons of
-    /// its own — see its doc comment — so no step in this ladder could reach it
-    /// and nothing ever came back for it. A job killed before its temporaries
-    /// drop leaves them where they are, and cancellation is routine for fork
-    /// branches, so the leak is steady rather than exceptional.
+    /// `CiEnvironment` points `TMPDIR` under [`scratch_root`], outside both CI
+    /// roots, so earlier steps missed it. Cancelled jobs leak temporaries
+    /// there steadily. On 2026-08-22, 68k directories held 3.5 GiB across three
+    /// namespaces, growing about 660 MiB per day on the shared APFS container.
     ///
-    /// Measured on the CI host 2026-08-22: sixty-eight thousand directories
-    /// holding 3.5 gibibytes across the three namespaces, the oldest from
-    /// 18 August, growing by roughly 660 mebibytes a day — on the same APFS
-    /// container whose free space every pressure threshold is read from.
-    ///
-    /// Age is the whole signal here, unlike the workspaces beside it: a
-    /// namespace entry belongs to one job and is never handed to another, so
-    /// its timestamp is its creation, and a day is more than ten times the
-    /// longest lane. The namespaces themselves are never candidates, because
-    /// `prune_old_trees` only ever offers their children.
+    /// Age alone decides eviction because entries belong to one job. One day is
+    /// over ten times the longest lane. `prune_old_trees` visits children only,
+    /// keeping the namespaces intact.
     fn prune_scratch_trees(&self, age: Duration) -> Result<()> {
         for trust in CacheTrust::ALL {
             self.prune_old_entries(&self.scratch_root, trust.as_str(), age, Liveness::Age, true)?;
@@ -1092,36 +1065,15 @@ impl<'a> HostStorage<'a> {
 
     /// Delete the macOS job VM once no runner is serving from it.
     ///
-    /// The macOS lane clones [`JOB_VM_NAME`](consts::JOB_VM_NAME) from the base bundle and destroys
-    /// it at both ends of every runner loop, so the clone is disposable by
-    /// construction: a runner that finds it missing makes another. When the
-    /// runner dies between those ends the clone outlives it, and nothing ever
-    /// comes back for it. `vm/tart/cache` is pruned by age; the bundle
-    /// directory beside it is not, because pruning that directory by age would
-    /// take the base bundle with it, and the base is only rebuildable by hand
-    /// with `tart create --from-ipsw`.
+    /// The lane clones [`JOB_VM_NAME`](consts::JOB_VM_NAME) and destroys it at
+    /// loop boundaries. Dead runners can orphan it, and age pruning skips the
+    /// bundle directory to protect the base bundle (`tart create --from-ipsw`).
     ///
-    /// Seen on the CI host 2026-08-22: a stopped clone from 12 August, ten days
-    /// after the runner that made it was last loaded, while cleanup reported
-    /// `Normal` and freed nothing every five minutes.
-    ///
-    /// What that clone returned is the measure to trust, and it was almost
-    /// nothing: `tart clone` copies on write, so a clone shares its blocks with
-    /// the base until it diverges, and that one had never been booted. A
-    /// directory walk counted its 38 gibibytes twice over — once in each bundle
-    /// — because both files hold the same blocks. So this reclaims what the
-    /// dead runner wrote, not what the bundle appears to weigh: nothing for a
-    /// clone that never ran, and the whole divergence for one that served jobs
-    /// before its runner died. It is worth doing for the second case, and no
-    /// apparent size should be read as the space it will return.
-    ///
-    /// Named rather than swept, so the base bundle is never a candidate, and
-    /// taken apart through `tart` rather than the filesystem, so the tool that
-    /// owns the bundle is the one that dismantles it. Both signals are
-    /// required, because neither can tell an idle runner from a dead one on its
-    /// own: the loop leaves the clone stopped for as long as a boot takes,
-    /// which is longer than the interval this runs on, and a booted guest
-    /// waiting for work writes nothing to its bundle for hours.
+    /// On 2026-08-22, a ten-day-old stopped clone sat uncollected. Because
+    /// `tart clone` copies on write, deleting it frees only diverged blocks,
+    /// not the apparent 38 GiB. Named deletion with `tart` avoids touching the
+    /// base bundle; both idle signals are required to spare booting or waiting
+    /// guests.
     fn prune_abandoned_job_vms(&self, age: Duration) {
         let tart = self.config.host.brew_tool("tart");
         let Ok(Some(home)) = self.config.host.tart_home() else {
@@ -1151,7 +1103,7 @@ impl<'a> HostStorage<'a> {
     /// Whether `tart` reports the job VM as running.
     ///
     /// A question that cannot be answered answers `true`: an unreadable listing
-    /// must not become permission to delete a guest that may be serving jobs.
+    /// must not become permission to delete a guest that can be serving jobs.
     fn job_vm_is_running(&self, tart: &Path) -> bool {
         let Ok(output) = self
             .process
@@ -1265,19 +1217,14 @@ impl<'a> HostStorage<'a> {
 
     /// The largest trees under the CI roots, largest first.
     ///
-    /// Measured two levels down, so an answer names a subsystem — `vm/tart`,
-    /// `cache/trusted`, one runner's workspaces — rather than the volume it is
-    /// already known to be on. A first-level directory with nothing measured
-    /// below it stands for itself.
+    /// Measured two levels down to name subsystems (`vm/tart`, `cache/trusted`,
+    /// or one runner workspace). Empty first-level directories stand for
+    /// themselves.
     ///
-    /// One `du` over every root, with its duration in the log: the walk this
-    /// replaced ran file by file in this process after `cleanup completed`, so
-    /// a pass killed at its deadline left no trace of the step it was in. Sizes
-    /// are allocated, what the volume pays: a sparse disk image counts what it
-    /// holds, not what it could grow to. What `du` cannot read it skips and
-    /// says so, exiting non-zero; the rest of its answer still stands, because
-    /// this runs while jobs are being refused and a tree vanishing under a
-    /// running job is no reason to name nothing.
+    /// Runs one `du` over every root and logs duration, unlike the old
+    /// in-process walk after `cleanup completed`. Sizes report allocated bytes.
+    /// Unreadable paths exit non-zero and log warnings; remaining results still
+    /// stand while jobs run.
     fn largest_trees(&self, count: usize) -> Vec<(PathBuf, u64)> {
         let mut roots = vec![self.host_root.clone()];
         if !self.build_root.starts_with(&self.host_root) {
@@ -1441,9 +1388,9 @@ pub(super) fn pressure_for(available: u64, soft: u64, aggressive: u64, reject: u
     }
 }
 
-/// `launchctl list` prints `PID  status  label`, and the dash in the PID column
-/// is the point: an agent restarted by `KeepAlive` stays loaded while holding no
-/// process, which is what a crash loop looks like from outside.
+/// `launchctl list` prints `PID  status  label`. A dash in the PID column marks
+/// a `KeepAlive` agent that stays loaded without a process, showing a crash
+/// loop.
 fn agent_states_from<'a>(
     listing: &str,
     always_on: &'a [String],
@@ -1562,11 +1509,9 @@ fn subtree_is_stale_and_unretained(root: &Path, age: Duration, check_root_mtime:
 
 /// When the parts of a VM bundle were last written, newest first.
 ///
-/// The bundle's own directory only changes when `tart` adds or removes a part,
-/// which happens when it clones and never again, so its timestamp reads as old
-/// throughout a run that writes gigabytes to the disk image inside it. The
-/// newest part is what says when the guest last did anything. A directory with
-/// no parts is not a bundle, and answers `None` rather than "infinitely old".
+/// The bundle directory mtime changes only when `tart` adds or removes parts
+/// during cloning. It stays old while gigabytes write to the disk image. The
+/// newest part shows last guest activity. Empty directories return `None`.
 fn newest_part_mtime(bundle: &Path) -> Option<SystemTime> {
     fs::read_dir(bundle)
         .ok()?
@@ -1961,9 +1906,8 @@ mod tests {
         );
     }
 
-    /// A job on a full volume waits in its own room gate for the room a
-    /// neighbour holds; preflight refusing it first answered the same question
-    /// without waiting.
+    /// A job on a full volume waits in its room gate for a neighbour to free
+    /// space. Preflight refusing first bypassed that wait.
     #[test]
     fn preflight_leaves_a_full_volume_to_the_jobs_room_gate() {
         let directory = tempfile::tempdir().unwrap();
@@ -2294,8 +2238,8 @@ mod tests {
         assert!(!states.contains_key("colima"));
     }
 
-    /// An agent nobody ever loaded is as unable to take work as one that keeps
-    /// dying, and reads differently so an operator knows which to fix.
+    /// An unloaded agent cannot take work, just like a crashing one. It reports
+    /// differently so operators know what to fix.
     #[test]
     fn an_agent_missing_from_the_listing_reads_as_not_loaded() {
         let host = fixture().host;
@@ -2366,10 +2310,9 @@ mod tests {
         }
     }
 
-    /// A host deployed from a branch serves `production/main` until the branch
-    /// merges, and main keeps its builds and its compiler-cache slot locks in
-    /// namespaces of its own. Taken whole as retired, they send every main job
-    /// back to a cold build.
+    /// A branch-deployed host serves `production/main` until merge. Main keeps
+    /// its builds and cache locks in separate namespaces; deleting them forces
+    /// cold builds.
     #[test]
     fn a_namespace_the_previous_layout_keeps_survives_whatever_the_profile_lists() {
         let directory = tempfile::tempdir().unwrap();
@@ -2476,13 +2419,9 @@ mod tests {
         entry
     }
 
-    /// What the CI host held on 2026-08-22: sixty-eight thousand directories
-    /// and 3.5 gibibytes under the lanes' `TMPDIR`, the oldest four days old,
-    /// on the same container every pressure threshold is read from. Every
-    /// namespace is checked, because a lane runs under whichever one it is
-    /// given and a namespace left out of the sweep leaks exactly as this one
-    /// did. Driven through `cleanup`, because a step nothing calls frees
-    /// nothing.
+    /// On 2026-08-22, 68k directories (3.5 GiB) sat under lane `TMPDIR` roots.
+    /// Every namespace is checked so none leaks. Driven through `cleanup` to
+    /// prove the step is wired up.
     #[test]
     fn scratch_no_job_is_using_is_pruned() {
         let directory = tempfile::tempdir().unwrap();
@@ -2994,13 +2933,12 @@ mod tests {
         }
     }
 
-    /// The hourly pass this host ran for a day: two checkouts held 88 and 95 GB
-    /// under a 100 GB ceiling, so enforcing the budget freed nothing on every
-    /// pass while the volume they share sat below the floor and jobs were
-    /// already being refused for space.
+    /// Two checkouts at 88 GB and 95 GB stayed under a 100 GB ceiling. Hourly
+    /// passes freed nothing while the shared volume fell below its floor and
+    /// jobs failed.
     ///
-    /// A ceiling answers "is any one cache too big"; the volume asks "is there
-    /// room", and only the second question has a job waiting on it.
+    /// A ceiling checks one cache; the volume checks free room. Jobs wait only
+    /// on the second.
     #[cfg(unix)]
     #[test]
     fn a_volume_under_the_floor_reclaims_past_the_build_cache_ceiling() {
@@ -3028,9 +2966,8 @@ mod tests {
 
     /// A host deployed from a branch serves `production/main` until the branch
     /// merges, and main builds in lane slots and xtask bootstraps under the
-    /// cache root. Out of the budget's sight they grow without bound; weighed,
-    /// an idle one is reclaimed and a slot main has taken, by locking the file
-    /// beside it, is not.
+    /// cache root. Out of the budget's sight, they grow without bound. When
+    /// weighed, idle ones are reclaimed; slots locked by main stay protected.
     #[test]
     fn a_volume_under_the_floor_reclaims_the_builds_the_previous_layout_keeps() {
         let directory = tempfile::tempdir().unwrap();
@@ -3079,10 +3016,9 @@ mod tests {
     /// Warm builds are the last rung: a pass whose cheaper steps lift the volume
     /// out of `Aggressive` evicts none of them.
     ///
-    /// Spent first, they went on every `Aggressive` pass, and every job after it
-    /// built the workspace cold, while the stale trees, the Docker cache and the
-    /// guest's unreturned blocks reached for afterwards would have covered the
-    /// shortfall on their own.
+    /// Spent first, they disappeared on every `Aggressive` pass and forced cold
+    /// builds. Reclaiming stale trees, Docker cache, and guest blocks first
+    /// covers the shortfall alone.
     #[cfg(unix)]
     #[test]
     fn an_aggressive_pass_the_cheaper_steps_relieve_keeps_every_build() {
@@ -3106,9 +3042,9 @@ mod tests {
         );
     }
 
-    /// The hourly pass this host actually ran: in at `Aggressive`, every step
-    /// executed, out at `Aggressive`, logged as completed. Reported as success
-    /// it hid a machine that was already refusing jobs.
+    /// The hourly pass this host ran: in at `Aggressive`, every step ran, out
+    /// at `Aggressive`, logged as completed. Reported as success, it hid a
+    /// machine that was already refusing jobs.
     #[test]
     fn a_pass_that_leaves_the_pressure_where_it_found_it_is_a_failure() {
         let directory = tempfile::tempdir().unwrap();
@@ -3128,9 +3064,8 @@ mod tests {
 
     /// A pass that cannot reach the threshold names the tree holding the space.
     ///
-    /// Reporting only that every owned step reached its floor is what let this
-    /// recur: it rules out the caches and names nothing, so the trees no step
-    /// owns are never the thing anyone looks at next.
+    /// Reporting only that owned steps reached their floor hid this bug. It
+    /// ruled out caches without naming unowned trees holding space.
     #[cfg(unix)]
     #[test]
     fn a_pass_that_cannot_reach_the_threshold_names_what_holds_the_space() {
@@ -3371,12 +3306,9 @@ mod tests {
             .unwrap();
     }
 
-    /// The clone the CI host held on 2026-08-22: left behind on 12 August by a
-    /// runner that has not been loaded since, on a volume reporting `Normal`
-    /// and freeing nothing every five minutes. What it returns is the
-    /// divergence the dead runner wrote, not the size a directory walk reads
-    /// off a copy-on-write clone. Driven through `cleanup` rather than the
-    /// step alone, because a step nothing calls frees nothing.
+    /// Reproduces the 2026-08-22 orphaned clone left under `Normal` pressure.
+    /// Deletion frees copy-on-write divergence, not apparent bundle size.
+    /// Driven through `cleanup` to confirm the step is wired up.
     #[test]
     fn an_abandoned_job_vm_is_deleted() {
         let directory = tempfile::tempdir().unwrap();
@@ -3400,9 +3332,8 @@ mod tests {
         );
     }
 
-    /// The base bundle is the one thing here that cannot be remade without a
-    /// person and an IPSW, so it is named out of the sweep rather than aged out
-    /// of it: with no clone beside it, cleanup must ask tart for nothing.
+    /// Rebuilding the base bundle needs a person and an IPSW. It is excluded by
+    /// name; without a clone present, cleanup calls `tart` for nothing.
     #[test]
     fn the_base_bundle_is_never_a_delete_candidate() {
         let directory = tempfile::tempdir().unwrap();
@@ -3458,9 +3389,8 @@ mod tests {
         assert!(foreign.is_dir(), "unrelated VM bundles must stay intact");
     }
 
-    /// A guest serves every job it is offered and writes nothing to its bundle
-    /// while it waits, so an idle runner looks exactly as stale as a dead one.
-    /// Liveness is what separates them.
+    /// A waiting guest writes nothing to its bundle, so an idle runner looks as
+    /// stale as a dead one. Liveness separates them.
     #[test]
     fn a_job_vm_a_runner_serves_from_survives() {
         let directory = tempfile::tempdir().unwrap();
@@ -3478,10 +3408,9 @@ mod tests {
         );
     }
 
-    /// The runner loop leaves the clone stopped from `tart clone` until the
-    /// guest answers, which is up to two hundred seconds — longer than the five
-    /// minutes this runs on. Deleting it there fails the boot and takes the
-    /// runner down with it.
+    /// The runner loop leaves the clone stopped for up to 200 s during boot.
+    /// That exceeds the five-minute cleanup interval; deleting it breaks boot
+    /// and stops the runner.
     #[test]
     fn a_freshly_cloned_job_vm_survives() {
         let directory = tempfile::tempdir().unwrap();

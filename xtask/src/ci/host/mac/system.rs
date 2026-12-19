@@ -174,13 +174,9 @@ impl<'a> SystemSetup<'a> {
         self.disable_indexing()
     }
 
-    /// A mounted volume is indexed by default, and this one holds nothing a
-    /// person searches for: it is where every build writes its artifacts. The
-    /// indexer then queues each of them, so the cost grows with the build
-    /// directory rather than staying constant — the Apple lint job went from
-    /// 419s inside a guest, whose disk the host does not index, to 2156s on
-    /// this volume with an 8.9 GB `target/`. Applied on every run because it is
-    /// the volume's state that matters, not whether this run created it.
+    /// A mounted build volume is indexed by default, though nobody searches it.
+    /// Indexing queues build artifacts, slowing Apple lint from 419s to 2156s
+    /// on an 8.9 GB `target/`. Applied on every run for volume state.
     fn disable_indexing(&self) -> Result<()> {
         let host = self.config.host.host_root.as_path();
         let builds = self.config.host.build_root();
@@ -533,9 +529,8 @@ mod tests {
 
     /// One tool, one address. The privileged bootstrap spells `xcodebuild`
     /// absolutely because it runs as root, where `PATH` must not decide. The
-    /// lane reads the same Xcode's version through the config, so every
-    /// spelling here has to be the one the config answers with — otherwise a
-    /// lane can pass a version check the host never made.
+    /// lane reads the same Xcode version through config. Every spelling here
+    /// must match config so lanes cannot pass a skipped check.
     #[test]
     fn the_bootstrap_spells_xcodebuild_the_way_the_config_resolves_it() {
         let root = crate::testing::workspace::root();

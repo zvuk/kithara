@@ -137,9 +137,9 @@ impl Gitlab {
 pub(in crate::ci::bridge) struct DownstreamJobs(Vec<Value>);
 
 impl DownstreamJobs {
-    /// Every failed job that gates and, when the verdict is one of them, every
-    /// judged lane that failed beside it: the verdict read their reports, and a
-    /// lane it did not hold against the change is red only on its own.
+    /// Every failed gating job. When the verdict failed, this includes failed
+    /// judged lanes beside it. The verdict read their reports; an unheld lane
+    /// is red on its own.
     pub(in crate::ci::bridge) fn failed(&self) -> Result<Vec<String>> {
         let mut gating = Vec::new();
         let mut judged = Vec::new();
@@ -166,8 +166,8 @@ impl DownstreamJobs {
     }
 
     /// Every job of a stopped run that did not pass: failed, stopped or never
-    /// started. A judged lane that failed is among them, since the verdict that
-    /// would have weighed it runs again and expects only the lanes named to it.
+    /// started. Failed judged lanes are included because the rerun verdict
+    /// expects only the lanes named to it.
     /// Optional unclicked manual offers (`status == "manual"` with
     /// `allow_failure: true`) stay excluded so cancelled-run retries repeat
     /// only unpassed required work.

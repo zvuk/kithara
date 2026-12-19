@@ -165,9 +165,9 @@ fn required_packages(host: &LinuxHost) -> Vec<&'static str> {
     packages
 }
 
-/// Every cache mount the runners use, each named once with the image of a
-/// runner that mounts it: the machine holds that image under the tag its unit
-/// names, while a pin is only what the next image build tags.
+/// Every cache mount the runners use, named once with a matching runner image.
+/// The host holds that image under its unit tag, while a pin names the next
+/// build.
 fn job_mounts(host: &LinuxHost, pins: &CiPins) -> Result<Vec<(String, String)>> {
     let mut mounts: Vec<(String, String)> = Vec::new();
     for runner in &host.runners {
@@ -196,13 +196,10 @@ pub(super) fn require_linux() -> Result<()> {
 
 /// Hand a cache mount to the user the job runs as.
 ///
-/// Docker fills a fresh named volume from the image, ownership included — but
-/// only where the image has that directory. A mount point the image does not
-/// carry gets an empty volume owned by root, and a job that is not root then
-/// cannot write to its own cache. That is not a cache being temperamental: it
-/// is a volume nobody gave away. Both existing volumes worked by accident of
-/// their paths existing in the image; this makes it true on purpose, for every
-/// cache mount, on every machine that bootstraps.
+/// Docker copies ownership into a fresh named volume only when the image has
+/// that directory. Missing mount points start root-owned, blocking non-root
+/// jobs from writing caches. Existing volumes worked only by coincidence.
+/// This sets ownership intentionally for every cache mount on bootstrap.
 fn give_to_the_job(process: &Process, volume: &str, image: &str) -> Result<()> {
     let mount_type = super::container::Container::mount_type(volume);
     let mount = format!("type={mount_type},source={volume},target=/volume");

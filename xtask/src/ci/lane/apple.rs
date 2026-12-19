@@ -25,9 +25,9 @@ use crate::{
     test_server::TestServer,
 };
 
-/// The two Apple lanes a parameter cannot describe. Both hold something open
-/// for the length of a run - a package cache, a server, a simulator - and one
-/// of them answers with the test's outcome rather than the build's.
+/// The two Apple lanes a parameter cannot describe. Each keeps resources open
+/// during a run (cache, server, or simulator). One reports the test outcome
+/// instead of the build outcome.
 fn preflight(process: &Process, tools: &ToolsConfig) -> Result<()> {
     process.require_os(&["macos"], "Apple")?;
     let xcodebuild = tools.program("xcodebuild");
@@ -415,9 +415,9 @@ fn ios_rust_from_archive(
     )
 }
 
-/// Shared Simulator SDK lookup, bindgen/env configuration (`SDKROOT` removed because
-/// Cargo builds macOS host dependencies alongside the simulator target), and `JUnit`
-/// verdict for both archive and live iOS Rust test invocations.
+/// Shared Simulator SDK lookup, bindgen/env setup, and `JUnit` verdict for
+/// iOS Rust tests. Removes `SDKROOT` because Cargo builds host dependencies
+/// beside the simulator target.
 fn run_ios_rust_command(
     simulator: &Simulator<'_>,
     command: &mut Command,
@@ -715,10 +715,9 @@ fn install_formatter(
     )
 }
 
-/// A simulator the lane created for one run. A device keeps every app
-/// container a reinstall retires and every symbol cache a run grows, so it
-/// lives exactly as long as the run: deleted when the run ends, and replaced by
-/// name when a killed run could not delete it.
+/// A simulator the lane created for one run. Devices accumulate retired app
+/// containers and symbol caches, so each lives for one run. It is deleted at
+/// exit and replaced if a killed run left it behind.
 struct Simulator<'a> {
     process: &'a Process,
     xcrun: &'a str,
@@ -1765,9 +1764,9 @@ exit 1
         Ok(())
     }
 
-    /// An `xcrun` that creates one device and answers a delete the way
-    /// `simctl` does: the created device goes, an unknown name is an invalid
-    /// device, and a `refused-` name is a refusal of any other kind.
+    /// Fake `xcrun` that creates one device and mimics `simctl` delete.
+    /// Removes the created device, rejects unknown names as invalid, and
+    /// refuses `refused-` names.
     fn xcrun(directory: &Path) -> (PathBuf, PathBuf) {
         let trace = directory.join("trace");
         let program = directory.join("xcrun");
@@ -1849,8 +1848,8 @@ exit 1
         }
     }
 
-    /// No earlier run left a device, which `simctl` answers with a refusal;
-    /// the run still gets a device of its own, and deletes exactly that one.
+    /// `simctl` rejects deleting an absent leftover device. The run still
+    /// creates its own device and deletes that one.
     #[test]
     fn a_run_owns_a_fresh_simulator_and_deletes_it() {
         let directory = tempfile::tempdir().unwrap();
@@ -1892,8 +1891,8 @@ exit 1
         );
     }
 
-    /// Only an absent device lets the run go on: a leftover that refuses to go
-    /// would sit next to the new one under the same name.
+    /// Only an absent device lets the run proceed. A leftover that refuses
+    /// deletion would collide under the same name.
     #[test]
     fn a_leftover_that_refuses_to_go_stops_the_run() {
         let directory = tempfile::tempdir().unwrap();

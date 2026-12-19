@@ -14,7 +14,7 @@ use tempfile::TempDir;
 
 use super::{super::cache_report, consts};
 
-/// Require the effective daemon, rather than merely a configured remote URL.
+/// Require the effective daemon, not only a configured remote URL.
 ///
 /// # Errors
 /// Returns an error for malformed statistics or an unavailable, read-only or non-S3 daemon.

@@ -93,10 +93,9 @@ impl Github {
         }
     }
 
-    /// Starts the `CI` workflow of the repository a pull request's head lives
-    /// in on `branch`, verifying before and after dispatch that the branch
-    /// resolves to `expected_sha` and cancelling any active mismatched dispatch
-    /// runs on that branch.
+    /// Starts the `CI` workflow of the repository holding the pull request head
+    /// on `branch`. Checks before and after dispatch that `branch` matches
+    /// `expected_sha`, and cancels active mismatched dispatch runs.
     pub(in crate::ci::bridge) fn dispatch_ci(
         &self,
         repository: &str,
@@ -300,10 +299,10 @@ impl Gitlab {
 
     /// Stop every run still holding a slot on `reference`.
     ///
-    /// Deleting the branch does not stop its pipeline: a queued run keeps its
-    /// place in the resource group after the ref it names is gone, and on a
-    /// runner that takes one job at a time that slot is the whole cost. A
-    /// finished pipeline refuses the cancel, so only the unfinished are asked.
+    /// Deleting the branch does not stop its pipeline. A queued run keeps its
+    /// resource-group slot after the ref is gone. On a single-job runner, that
+    /// slot is the whole cost. A finished pipeline refuses cancellation, so only
+    /// unfinished runs are asked.
     pub(in crate::ci::bridge) fn cancel_pipelines(&self, reference: &str) -> Result<()> {
         // GitLab omits child pipelines unless source=parent_pipeline is explicit.
         // Cancel both: stopping a trigger alone does not stop its running child.
@@ -455,12 +454,11 @@ pub(in crate::ci::bridge) struct Run<'a> {
     pub(in crate::ci::bridge) repeat: Option<&'a Repeat>,
 }
 
-/// The form that starts a verification run. A draft says so, and the parent
-/// pipeline dispatches it as a branch; its test block, when it has one, reaches
-/// every job of the run as `KITHARA_PR_TESTS`. A full run that follows its
-/// passed draft says so and hands down the draft's block, so the jobs that
-/// draft ran whole are not created and its suites run less its scope. A repeat
-/// of failed jobs names them, and no other job is created.
+/// The form that starts a verification run. A draft declares itself, and the
+/// parent pipeline dispatches it as a branch. Its optional test block reaches
+/// jobs as `KITHARA_PR_TESTS`. A full run after a passed draft hands down that
+/// block. Jobs the draft ran whole are skipped, and suites drop that scope. A
+/// repeat of failed jobs names only them.
 fn pipeline_form(
     reference: &str,
     head_sha: &str,

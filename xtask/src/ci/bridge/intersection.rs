@@ -16,9 +16,9 @@ pub(super) struct Workspace {
     pub(super) lanes: BTreeMap<String, CiLaneConfig>,
 }
 
-/// Whether a move of `moved` paths reaches what a CI job checks. A job that no
-/// binding names, or that runs a lane the catalog does not hold, is reached by
-/// any move: nothing says what it reads.
+/// Whether a move of `moved` paths reaches what a CI job checks. Any move
+/// reaches an unbound job or a lane missing from the catalog, because nothing
+/// lists what it reads.
 pub(super) fn touches(job: &str, moved: &[String], workspace: &Workspace) -> Result<bool> {
     let Some(lanes) = workspace.jobs.get(job) else {
         return Ok(true);

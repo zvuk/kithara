@@ -24,13 +24,12 @@ use crate::{
     consts,
 };
 
-/// Run a lane the way `.config/xtask.toml` declares it: the pipeline kinds it
-/// declines, the platform it refuses to run anywhere but on, the tools it needs,
-/// their readiness checks, then its commands in order. A step
-/// that checks its rebuild is repeated building only.
+/// Run a lane declared in `.config/xtask.toml`. Checks skipped pipeline
+/// kinds, platform, tools, and readiness before running commands. Steps that
+/// check rebuilds repeat as build-only.
 ///
-/// A lane whose whole content is this needs no Rust of its own; the ones that
-/// keep a function are the ones that do something a parameter cannot say.
+/// Parameterized lanes need no Rust function. Functions remain only for logic
+/// parameters cannot express.
 pub(crate) fn run(
     process: &Process,
     lane: &CiLaneConfig,
@@ -157,10 +156,9 @@ pub(crate) fn run(
     Ok(())
 }
 
-/// Whether the lane has anything to run in `kind`: any step but a suite with
-/// nothing of the draft scope `pr_tests` names to run - in a draft, a lane that
-/// holds none of it; after a passed draft, one whose draft ran it whole. A
-/// lane with nothing to run has nothing to build either.
+/// Whether the lane has work to run in `kind`. Skips suites with empty draft
+/// scope in `pr_tests` or suites finished during a passed draft. Empty lanes
+/// skip building too.
 pub(crate) fn runs_anything(
     lane: &CiLaneConfig,
     kind: PipelineKind,
@@ -188,8 +186,8 @@ pub(crate) fn runs_anything(
     Ok(false)
 }
 
-/// The share of the draft scope the lane's suites run: in a draft, that
-/// scope; after a passed draft of the same merge, what the draft left.
+/// Draft scope fraction for the lane's suites. Runs that scope in a draft,
+/// or the remainder after a passed draft on the same merge.
 fn share_flag(lane: &CiLaneConfig, kind: PipelineKind) -> Option<&'static str> {
     match kind {
         PipelineKind::Branch => Some(consts::DRAFT_FLAG),
@@ -231,10 +229,8 @@ fn admit(lane: &CiLaneConfig, kind: &str, narrow: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Asks cargo what the next job of this commit would build: repeats the step
-/// building only, in the same build directory, with cargo saying why it builds
-/// each unit. The timings report is left out: a build that compiles nothing
-/// would still replace the suite's own.
+/// Repeats the step build-only in the same directory to show why Cargo rebuilds
+/// each unit. Omits the timings report so a no-op build does not overwrite it.
 fn rebuild_check(
     process: &Process,
     program: &OsStr,
@@ -322,11 +318,9 @@ fn kind_name(kind: PipelineKind) -> String {
 
 /// Put the dependency sources in place before the lane's first Cargo command.
 ///
-/// A failed restore stays non-fatal: the layer is an accelerator, and a lane
-/// that cannot reach the cache must still be able to fetch and run. What it no
-/// longer does is report every outcome as the same warning. A lane whose
-/// `Cargo.lock` has no object yet is the ordinary case and says so; only a
-/// lane that could not ask warns.
+/// A failed restore stays non-fatal because the cache only accelerates fetching.
+/// Missing `Cargo.lock` objects are normal and log quietly; only query errors
+/// warn.
 fn restore_source_layer(process: &Process, tools: &ToolsConfig) {
     let (cargo_home, rc) = match source_layer_access(process, tools) {
         Ok(access) => access,
@@ -370,7 +364,7 @@ fn restore_source_layer(process: &Process, tools: &ToolsConfig) {
 }
 
 /// Publish fetched sources from Review/Trusted main jobs into their own bucket.
-/// Missing local prerequisites remain nonfatal; an attempted publication must succeed.
+/// Missing local prerequisites remain nonfatal; a tried publication must succeed.
 fn publish_source_layer(process: &Process, tools: &ToolsConfig, kind: &str) -> Result<()> {
     let trust = CacheTrust::read(&|name| process.environment_var(name))?;
     let context = format!("kind={kind} trust={}", trust.as_str());
@@ -438,7 +432,7 @@ fn source_layer_access(process: &Process, tools: &ToolsConfig) -> Result<(PathBu
 }
 
 /// Fill in the things a lane cannot spell for itself: where the checkout is
-/// and what a reviewed pin currently holds.
+/// and what a reviewed pin holds now.
 pub(crate) fn resolve(value: &str, process: &Process, pins: &Value) -> Result<String> {
     let mut filled = value.replace(
         consts::ROOT_PLACEHOLDER,
@@ -470,8 +464,8 @@ pub(crate) fn step_vars(
         .collect()
 }
 
-/// Pins are reviewed as data, so a lane names the one it wants rather than
-/// reaching for a field: a new pin costs a line in `.config/ci-pins.toml`.
+/// Pins are reviewed data, so lanes name them instead of referencing fields.
+/// Adding a pin takes one line in `.config/ci-pins.toml`.
 fn pin(pins: &Value, key: &str) -> Result<String> {
     match pins.get(key) {
         Some(Value::String(value)) => Ok(value.clone()),
@@ -549,9 +543,9 @@ mod tests {
         }
     }
 
-    /// A narrowed lane hands the filterset to the test command, which owns how
-    /// it composes with the lane's own, and its rebuild check asks about the
-    /// same build. A step that runs no suite is not narrowed.
+    /// A narrowed lane passes the filterset to the test command, which composes
+    /// it with lane filters. Its rebuild check uses the same build. Non-suite
+    /// steps stay unnarrowed.
     #[test]
     fn a_narrowed_lane_hands_the_filterset_to_its_suite() {
         let mut lane = suite_lane();
@@ -642,9 +636,8 @@ mod tests {
         );
     }
 
-    /// A lane's build follows one checkout, so cargo judges it by mtime on
-    /// whatever toolchain the step names: the step builds with its own
-    /// variables and nothing else.
+    /// A lane build follows one checkout, so Cargo checks mtimes on the step
+    /// toolchain. The step builds using only its own variables.
     #[test]
     fn a_step_builds_with_its_own_variables_alone() {
         let steps = recorded(&suite_lane());
@@ -658,9 +651,9 @@ mod tests {
         );
     }
 
-    /// The check repeats its step with the same variables, building only, with
-    /// cargo saying in plain text why it builds each unit, and without the
-    /// timings report a build that compiles nothing would still rewrite.
+    /// Repeats the step build-only with the same variables and Cargo rebuild
+    /// reasons in plain text. Omits the timings report so a no-op build cannot
+    /// overwrite it.
     #[test]
     fn a_rebuild_check_repeats_its_step_building_only() {
         let mut lane = suite_lane();

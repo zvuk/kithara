@@ -78,11 +78,9 @@ impl Drop for MaintenanceDaemon {
 
 /// The kache one CI job compiles through.
 ///
-/// The job writes a configuration file into a directory of its own, which is
-/// also where the daemon keeps its socket and the job's events. The remote is
-/// not the job's: kache reads it from its host layer, which the runner writes
-/// for its scope, and the job's file outranks that layer key by key only
-/// where it names a key.
+/// The job writes its config, socket, and events in a private directory. kache
+/// reads the remote from the runner host layer for that scope. Job keys
+/// override that layer only where specified.
 pub(crate) struct KacheJob {
     directory: tempfile::TempDir,
 }
@@ -125,17 +123,13 @@ impl KacheJob {
         Ok(job)
     }
 
-    /// What the job's compilations are told: the configuration, kache as
-    /// the wrapper, and sccache for what kache hands on. cc-rs puts kache in
-    /// front of a build script's C compile on its own, seeing it as the Rust
-    /// wrapper; a `CMake` build takes it as its compiler launcher, so the
-    /// compiler `CMake` records stays the real one whichever job configured the
-    /// build directory.
+    /// Configures kache as the wrapper and sccache behind it. cc-rs wraps
+    /// build-script C compiles automatically. `CMake` uses kache as a compiler
+    /// launcher so the recorded compiler stays unchanged across jobs.
     ///
-    /// The compilations see no CI system: kache keeps a GitHub or GitLab job
-    /// that is not a push to a protected branch from writing, whatever its
-    /// credentials allow, and every branch job of the fork is such a job. The
-    /// scope's credentials are what decide where a job writes.
+    /// Compiles see no CI system. Otherwise kache blocks writes outside
+    /// protected pushes, including fork branches. Scope credentials control
+    /// where a job can write.
     pub(crate) fn environment(&self, tools: &ToolsConfig) -> [(&'static str, OsString); 8] {
         [
             ("CMAKE_CXX_COMPILER_LAUNCHER", tools.program("kache").into()),
@@ -355,16 +349,13 @@ fn reclaim_store(
     Ok(capacity::store_accounting(&report))
 }
 
-/// The kache host layer a runner gives every compile of its jobs, named by
-/// `KACHE_HOST_CONFIG`: the store compiles land in when no job places them
-/// itself, and the remote of the scope `environment` holds the credentials of.
+/// The kache host layer set by `KACHE_HOST_CONFIG`. It names the fallback store
+/// and the remote matching the credentials in `environment`.
 ///
-/// The remote has to be in a file. kache strips a remote named only in the
-/// environment from a daemon it starts itself, because that daemon outlives
-/// the compile that started it, and the daemon then uploads nothing. A job's
-/// own configuration outranks this layer key by key, so a job that places its
-/// store keeps that choice and still shares through this remote. The
-/// credentials stay in the environment, which the daemon inherits.
+/// The remote must live in a file. kache strips env-only remotes from spawned
+/// daemons that outlive the compile, stopping uploads. Job config overrides
+/// keys selectively, keeping custom stores on this remote. Credentials stay in
+/// the inherited environment.
 pub(crate) fn host_config(
     environment: &BTreeMap<String, String>,
     store: &Path,
@@ -505,9 +496,8 @@ mod tests {
         }
     }
 
-    /// The collection accounts for what the store reports in the numbers the
-    /// host records beside its configured target, and derives what eviction
-    /// may free only from measured bytes.
+    /// Records store usage beside the configured target. Eviction amounts can
+    /// come only from measured bytes.
     #[cfg(unix)]
     #[test]
     fn collection_accounts_what_the_store_reports() {
@@ -543,9 +533,8 @@ mod tests {
         );
     }
 
-    /// A store whose accounting cannot be read keeps every value unknown: an
-    /// observation that failed is not a collection that failed, and none of
-    /// its values may be recorded as measured.
+    /// Unreadable store accounting leaves all values unknown. A failed read is
+    /// not a failed collection, and no value can be marked measured.
     #[cfg(unix)]
     #[test]
     fn a_store_reporting_no_accounting_keeps_its_values_unknown() {
@@ -717,9 +706,9 @@ mod tests {
         toml::from_str(&fs::read_to_string(job.config()).unwrap()).unwrap()
     }
 
-    /// The remote is the runner's to name, in kache's host layer, which a
-    /// job's own file outranks key by key: a remote named here would be one
-    /// more place the bucket is spelled, and only lanes would see it.
+    /// The runner sets the remote in kache's host layer, which job files
+    /// override per key. Setting it here would duplicate the bucket name for
+    /// lanes only.
     #[test]
     fn a_jobs_own_file_leaves_the_remote_to_its_runner() {
         let directory = tempfile::tempdir().unwrap();
@@ -833,11 +822,9 @@ mod tests {
         assert!(timeout.is_some_and(|seconds| seconds > 0), "{timeout:?}");
     }
 
-    /// A `CMake` build reaches kache as its compiler launcher, never as its
-    /// compiler: a build directory another job configured with the real
-    /// compiler would otherwise see the compiler change, and `CMake` then
-    /// deletes its cache and configures without the flags `cmake-rs` passed,
-    /// `-fPIC` among them.
+    /// `CMake` uses kache as a compiler launcher, never as its compiler.
+    /// Changing the compiler invalidates the cache and drops `cmake-rs` flags
+    /// such as `-fPIC`.
     #[test]
     fn a_job_compiles_through_kache_and_hands_on_to_sccache() {
         let directory = tempfile::tempdir().unwrap();
@@ -870,9 +857,8 @@ mod tests {
         );
     }
 
-    /// kache keeps a GitHub or GitLab job read-only unless it is a push to a
-    /// protected branch, and every branch job of the fork is a push to an
-    /// unprotected one. The scope's credentials decide what a job may write.
+    /// kache keeps jobs read-only outside protected-branch pushes, which blocks
+    /// fork branches. Scope credentials decide what a job can write.
     #[test]
     fn kache_sees_no_ci_system_whose_policy_would_keep_a_job_read_only() {
         let directory = tempfile::tempdir().unwrap();

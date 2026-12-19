@@ -39,7 +39,7 @@ struct Enrolment<'a> {
 struct GuestSettings<'a> {
     build_tools_url: &'a str,
     /// Empty: Microsoft replaces this bootstrapper in place, so the guest
-    /// verifies its signature instead. See .config/windows/provision.ps1.
+    /// checks its signature instead. See .config/windows/provision.ps1.
     build_tools_sha256: &'a str,
     cargo_tools: BTreeMap<&'a str, &'a str>,
     cmake_sha256: &'a str,
@@ -82,12 +82,10 @@ struct Drive {
 /// Install the Windows guest that serves the Windows lane, and stay until it
 /// is a registered runner.
 ///
-/// Windows Setup reads its answers from any attached volume, so the guest is
-/// built by handing it two disks: the installation media, and a small one
-/// carrying the answer file, the provisioning script, and the pinned versions
-/// that script installs. Nothing is typed into a console. A guest this
-/// replaces is removed first, so the same command builds the first guest and
-/// every one after it.
+/// Windows Setup reads answers from any attached volume. Installation passes
+/// two disks: the installer media and a small disk with the answer file,
+/// provisioning script, and pins. No console input is needed. Any prior guest
+/// is removed first, so fresh installs and rebuilds share one command.
 pub(super) fn install(
     process: &Process,
     host: &LinuxHost,
@@ -236,10 +234,9 @@ fn creation_args(
 
 /// Build the guest again when its evaluation licence is about to run out.
 ///
-/// An expired evaluation shuts itself down every hour, which ends a test run
-/// mid-suite, and the licence can be rearmed only so often. A new guest starts
-/// a new evaluation, so a daily timer runs this and the guest is rebuilt while
-/// there is still a week left, never under a job.
+/// An expired evaluation shuts down hourly, breaking test runs. Rearms are
+/// limited. A daily timer rebuilds the guest while a week remains, never during
+/// an active job.
 pub(super) fn renew(process: &Process, host: &LinuxHost, pins: &CiPins, root: &Path) -> Result<()> {
     let guest = host
         .windows
@@ -286,9 +283,8 @@ pub(super) fn health(process: &Process, host: &LinuxHost) -> Result<()> {
     Ok(())
 }
 
-/// Whether the guest should be built again now. One that has not said when
-/// its licence runs out is left alone: it is still booting, or broken in a way
-/// a nightly rebuild would only hide.
+/// Whether the guest must be rebuilt now. A guest without a reported expiry is
+/// left alone because it is still booting or broken.
 fn needs_renewal(days_left: Option<u64>, busy: bool) -> bool {
     days_left.is_some_and(|days| days < consts::GUEST_RENEWAL_DAYS) && !busy
 }
@@ -351,7 +347,7 @@ fn console_log(host: &LinuxHost) -> PathBuf {
     host.cache_root.join("windows-console.log")
 }
 
-/// The console holds the firmware's output as well as the guest's, which is
+/// The console holds the firmware's output and the guest's, which is
 /// not promised to be text.
 fn read_console(path: &Path) -> Result<String> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
@@ -360,10 +356,8 @@ fn read_console(path: &Path) -> Result<String> {
 
 /// Wait for the guest to say how provisioning itself ended.
 ///
-/// From outside, a guest stuck in an installer and one an hour into compiling
-/// both just look running; its console is the only place the difference
-/// shows. The guest names each step as it starts it, and ends with `done` or
-/// with what failed.
+/// Outside the VM, a stuck installer looks identical to a compiling guest. The
+/// serial console shows each step and ends with `done` or the failure.
 fn await_provisioning(host: &LinuxHost, guest: &WindowsGuest) -> Result<()> {
     let path = console_log(host);
     let mut reported = String::new();
@@ -395,11 +389,9 @@ fn await_provisioning(host: &LinuxHost, guest: &WindowsGuest) -> Result<()> {
     )
 }
 
-/// Take down the guest a previous install left, and everything that was its
-/// alone: the domain with its firmware variables and TPM state, the disk it
-/// installed onto, and what it wrote to its console, which would otherwise
-/// answer for the guest that replaces it. The installation media is the
-/// host's and stays.
+/// Remove the previous guest and its owned state: domain, firmware variables,
+/// TPM state, OS disk, and console log. Removing the console log stops stale
+/// output from answering for the new guest. Host installation media stays.
 fn remove(process: &Process, host: &LinuxHost, guest: &WindowsGuest) -> Result<()> {
     if defined(process, &guest.name)? {
         let listing = process.capture(
@@ -478,11 +470,9 @@ fn answer_drive(listing: &str, host: &LinuxHost) -> Option<String> {
 
 /// Start the guest again after the one power-off the edit above cannot cover.
 ///
-/// libvirt applies an edited event to a domain's next start, and the power-off
-/// that ends the first install phase comes before any start it could apply to —
-/// so the guest goes down still carrying the setting it was created with, and
-/// stays there. Waiting for that one power-off and starting the guest again is
-/// enough: every later phase is covered by the setting, which is now live.
+/// libvirt applies an edited event on the next start. The first install
+/// phase powers off before that start, leaving the old setting active. Wait for
+/// that power-off and restart once so later phases see the live setting.
 fn resume_first_phase(process: &Process, guest: &str) -> Result<()> {
     for _ in 0..consts::GUEST_FIRST_PHASE_ATTEMPTS {
         thread::sleep(Duration::from_secs(30));
@@ -499,15 +489,12 @@ fn resume_first_phase(process: &Process, guest: &str) -> Result<()> {
 
 /// Make the installed guest a runner for this repository.
 ///
-/// The guest reads its answers from a small disc rather than from a network
-/// service the host would have to run, so its credentials arrive the same way:
-/// the disc it already has is replaced with one carrying an enrolment, and the
-/// guest picks it up at its next sign-in. The token never passes through a
-/// command line.
+/// The guest reads answers from a small disc instead of a host network
+/// service. Enrolment replaces that disc so the guest picks up credentials at
+/// next sign-in. The token never appears on a command line.
 ///
-/// The guest is asked to report back rather than assumed to have: a machine
-/// that booted and did nothing looks exactly like one that enrolled, from the
-/// host's side.
+/// The guest reports completion explicitly. From outside, a guest that did
+/// nothing looks identical to one that enrolled.
 pub(super) fn enrol(process: &Process, host: &LinuxHost) -> Result<()> {
     let guest = host
         .windows
@@ -615,15 +602,12 @@ fn build_enrolment_media(
 /// Get past the prompt that stands between a Windows disc and an unattended
 /// install.
 ///
-/// Windows installation media asks for a keypress before it will boot, and
-/// answers nothing if none arrives: the firmware moves on to a disk with no
-/// operating system on it and stops. The prompt appears a few seconds after
-/// the guest starts and lasts a few more, so the key is sent across that
-/// window rather than at a moment that would have to be guessed exactly.
+/// Windows install media waits briefly for a keypress before booting. Without
+/// one, firmware falls through to an empty disk and stops. Send the key across
+/// the prompt window instead of guessing one instant.
 ///
-/// Sending stops the moment the disk starts filling. Past that point Setup is
-/// running and reads the same keys as its own: a stray Enter reaches the
-/// Cancel button and asks whether to abandon the install.
+/// Sending stops once disk writes start. Setup reads keys too, so a stray
+/// Enter can hit Cancel and abort the install.
 fn press_a_key(process: &Process, guest: &str) -> Result<()> {
     let idle = written_bytes(process, guest)?;
     for _ in 0..consts::GUEST_PROMPT_ATTEMPTS {
@@ -829,9 +813,9 @@ mod tests {
         }
     }
 
-    /// The firmware writes to the same serial port before Windows does, so a
-    /// console holds escape sequences and boot chatter around what the guest
-    /// said, sometimes on the same line.
+    /// Firmware writes to the serial port before Windows boots. The console
+    /// mixes escape sequences and boot chatter with guest output, sometimes on
+    /// one line.
     fn console(lines: &[&str]) -> String {
         let mut text = String::from("\u{1b}[2J\u{1b}[01;01HBdsDxe: loading Boot0001\r\n");
         for line in lines {
@@ -880,10 +864,9 @@ mod tests {
         assert_eq!(days_left(now - 86_400, now), 0, "an expired licence");
     }
 
-    /// Building the guest again takes it away for two hours, so it happens
-    /// only for a licence that is about to run out, and never under a job. A
-    /// guest that has not said when its licence ends is left alone: it is
-    /// booting, or broken in a way a rebuild every night would only hide.
+    /// Rebuilding takes the guest offline for two hours, so it runs only when
+    /// the licence is expiring and idle. A guest without a reported expiry is
+    /// left alone because it is booting or broken.
     #[test]
     fn a_guest_is_rebuilt_only_when_its_licence_runs_short_and_it_runs_no_job() {
         let short = consts::GUEST_RENEWAL_DAYS - 1;
@@ -895,10 +878,9 @@ mod tests {
         assert!(!needs_renewal(None, false));
     }
 
-    /// What the host waits for has to be something the guest writes. The
-    /// two halves live in different languages and nothing else ties them:
-    /// a renamed marker would surface as a two-hour timeout on a guest that
-    /// finished long before.
+    /// The host must wait for a marker the guest writes. Both halves
+    /// use different languages with no shared schema. A renamed marker causes a
+    /// two-hour timeout on a finished guest.
     #[test]
     fn the_guest_writes_what_the_host_reads() {
         let root = crate::testing::workspace::root();
@@ -909,11 +891,9 @@ mod tests {
         }
     }
 
-    /// A guest is rebuilt under the same name onto a disk of the same name,
-    /// so whatever the last one left is removed first: the domain with its
-    /// firmware variables and TPM, the disk it installed onto, and its
-    /// console, which would otherwise answer for the new guest. The
-    /// installation media is the host's, and costs a download to replace.
+    /// Rebuilds reuse the guest and disk names, so old state is deleted first:
+    /// domain, firmware variables, TPM state, OS disk, and console log.
+    /// Host installation media stays to avoid another download.
     #[test]
     fn rebuilding_a_guest_takes_what_was_its_own_and_keeps_the_media() {
         let directory = tempfile::tempdir().unwrap();
@@ -963,9 +943,9 @@ mod tests {
         );
     }
 
-    /// The enrolment replaces the disc the guest reads its answers from,
-    /// which after a first enrolment is the previous enrolment: registering
-    /// the guest again has to find it there too.
+    /// Enrolment replaces the guest answer disc. After the first enrolment,
+    /// that disc holds the previous enrolment, so re-registration must detect
+    /// it there too.
     #[test]
     fn an_enrolment_replaces_whichever_answer_disc_the_guest_holds() {
         let host = super::super::profile::tests::host_fixture();
@@ -987,7 +967,7 @@ mod tests {
         }
     }
 
-    /// A drive's source is the last column, and a path may hold spaces.
+    /// A drive's source is the last column, and a path can hold spaces.
     /// Read only up to the first one, it names some other file, and that is
     /// the file a rebuild would delete.
     #[test]
@@ -1079,7 +1059,7 @@ mod tests {
     }
 
     /// Whether the guest exists is libvirt's listing to answer. A state read
-    /// that fails says nothing about that: the daemon may be down, or the
+    /// that fails says nothing about that: the daemon can be down, or the
     /// caller not allowed to ask.
     #[test]
     fn health_reads_the_state_of_a_guest_libvirt_lists_and_of_no_other() {

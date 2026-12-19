@@ -24,12 +24,10 @@ impl Provision<'_> {
     /// Run one of this host's own subcommands again, as root, invoking
     /// `executable` with a fixed argument shape.
     ///
-    /// The provisioning job is served by the unprivileged runner user, so the
-    /// steps that own root-owned files — the installed executable, the service
-    /// definitions — cannot run in-process. `sudo -n` never prompts: a machine
-    /// that has not granted this fails the step with the exact sudoers rule to
-    /// grant instead of hanging the pipeline on a password nobody is there to
-    /// type.
+    /// The provisioning job runs as the unprivileged runner user. Steps that
+    /// touch root-owned binaries or service files cannot run in-process.
+    /// `sudo -n` never prompts; missing grants fail with the required sudoers
+    /// rule instead of hanging.
     pub(super) fn as_root_executable(
         &self,
         executable: &Path,
@@ -130,9 +128,9 @@ mod tests {
         assert!(!rule.contains('*'));
     }
 
-    /// The Mac provisioning step must invoke the stable installed binary under
-    /// `shared-bin/kithara-ci` with a fixed argument shape — never `current_exe`,
-    /// whose `.git/xtask-cache/generation-<hash>` path changes on every build.
+    /// Mac provisioning must run the stable `shared-bin/kithara-ci` binary with
+    /// fixed arguments. It never uses `current_exe`, whose generation path
+    /// changes every build.
     #[cfg(unix)]
     #[test]
     fn mac_provision_sudo_invokes_stable_shared_binary_with_fixed_arguments() {

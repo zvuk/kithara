@@ -27,11 +27,9 @@ pub(super) struct ServeArgs {
     root: PathBuf,
 }
 
-/// Runs the cache stack whole: the store, the setup it is served with, and
-/// the evictor that keeps it under its quotas, in one process tree that
-/// starts and stops together. The evictor listens for the store's audit log
-/// before the store starts, since the store gives up on a webhook that does
-/// not answer as it starts.
+/// Runs the full cache stack in one process tree: store, setup, and evictor.
+/// The evictor listens for the audit log before the store starts, because the
+/// store gives up on an unreachable startup webhook.
 pub(super) fn run(args: &ServeArgs) -> Result<()> {
     ensure!(
         args.root.is_absolute(),
