@@ -413,13 +413,17 @@ fn verify_and_write_report(
     capture_request: &CaptureRequest<'_>,
     report_request: &report::ReportRequest<'_>,
 ) -> Result<report::ArtifactSet> {
+    let _custody = report::begin_publication(report_request.output)?;
+    report::write_payloads(report_request)?;
     match source_identity::verify_closing(capture_request, report_request.source_identity)? {
-        ClosingCheck::Unchanged(_) => report::write(report_request),
+        ClosingCheck::Unchanged(_) => report::publish_manifest(report_request),
         ClosingCheck::Drifted(drift) => {
-            report::write(&report::ReportRequest {
+            let drifted = report::ReportRequest {
                 source_drift: Some(&drift),
                 ..*report_request
-            })?;
+            };
+            report::write_payloads(&drifted)?;
+            report::publish_manifest(&drifted)?;
             bail!(
                 "source identity drifted during similarity analysis: {} -> {}",
                 drift.before().directory(),
@@ -804,5 +808,7 @@ mod tests {
             manifest["source_drift"]["after"]["directory"],
             start_source.directory()
         );
+        let document = fs::read_to_string(output.join("report.md")).expect("read report.md");
+        assert!(document.contains("Source drift:"));
     }
 }

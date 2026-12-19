@@ -1,11 +1,15 @@
 use std::{
     collections::BTreeMap,
-    fs,
+    fs::{self, OpenOptions},
     path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use kithara_devtools_context::common::project::QualityRenderBudgets;
+use kithara_devtools_context::{
+    common::project::QualityRenderBudgets,
+    io::{atomic_write, remove_file_if_exists},
+    lock::FileLock,
+};
 use kithara_devtools_ratchet::source_identity::SourceStamp;
 use serde::{Deserialize, Serialize};
 
@@ -29,41 +33,73 @@ struct Manifest {
     schema_version: u32,
 }
 
-pub(super) fn write(
+const MANIFEST_FILE: &str = "manifest.json";
+const PUBLICATION_LOCK: &str = ".publication.lock";
+
+/// Admits this run as the only writer of `output` and drops earlier acceptance.
+pub(super) fn begin_publication(output: &Path) -> Result<FileLock> {
+    fs::create_dir_all(output)
+        .with_context(|| format!("create assessment output: {}", output.display()))?;
+    let lock_path = output.join(PUBLICATION_LOCK);
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("open assessment publication lock {}", lock_path.display()))?;
+    let custody = FileLock::try_exclusive(file).with_context(|| {
+        format!(
+            "another run holds quality assessment publication custody for {}",
+            output.display()
+        )
+    })?;
+    remove_file_if_exists(&output.join(MANIFEST_FILE))?;
+    Ok(custody)
+}
+
+/// Writes every payload the final manifest requires.
+pub(super) fn write_payloads(
     assessment: &Assessment,
     root: &Path,
     budgets: &QualityRenderBudgets,
-) -> Result<ArtifactSet> {
+) -> Result<()> {
     let output = &assessment.output_directory;
     fs::create_dir_all(output.join("stages"))
         .with_context(|| format!("create assessment stages: {}", output.display()))?;
     fs::create_dir_all(output.join("logs"))
         .with_context(|| format!("create assessment logs: {}", output.display()))?;
     write_json(&output.join("assessment.json"), assessment)?;
-    write_json(
-        &output.join("manifest.json"),
-        &Manifest {
-            schema_version: assessment.schema_version,
-            revision: assessment.revision.clone(),
-            source_identity: assessment.source_identity.clone(),
-            status: assessment.status,
-            profile: assessment.profile,
-            depth: assessment.depth,
-            scope: assessment.scope.name.clone(),
-            verdict: assessment.verdict,
-            files: BTreeMap::from([
-                ("assessment".to_owned(), "assessment.json".to_owned()),
-                ("document".to_owned(), "assessment.md".to_owned()),
-                ("logs".to_owned(), "logs/".to_owned()),
-                ("manifest".to_owned(), "manifest.json".to_owned()),
-                ("stages".to_owned(), "stages/".to_owned()),
-            ]),
-        },
-    )?;
     let document = output.join("assessment.md");
     fs::write(&document, markdown(assessment, root, budgets))
-        .with_context(|| format!("write assessment report: {}", document.display()))?;
-    Ok(ArtifactSet { document })
+        .with_context(|| format!("write assessment report: {}", document.display()))
+}
+
+/// Publishes the final manifest for payloads that are already written.
+pub(super) fn publish_manifest(assessment: &Assessment) -> Result<ArtifactSet> {
+    let output = &assessment.output_directory;
+    let manifest = Manifest {
+        schema_version: assessment.schema_version,
+        revision: assessment.revision.clone(),
+        source_identity: assessment.source_identity.clone(),
+        status: assessment.status,
+        profile: assessment.profile,
+        depth: assessment.depth,
+        scope: assessment.scope.name.clone(),
+        verdict: assessment.verdict,
+        files: BTreeMap::from([
+            ("assessment".to_owned(), "assessment.json".to_owned()),
+            ("document".to_owned(), "assessment.md".to_owned()),
+            ("logs".to_owned(), "logs/".to_owned()),
+            ("manifest".to_owned(), MANIFEST_FILE.to_owned()),
+            ("stages".to_owned(), "stages/".to_owned()),
+        ]),
+    };
+    let json = serde_json::to_string_pretty(&manifest).context("serialize quality assessment")?;
+    atomic_write(&output.join(MANIFEST_FILE), format!("{json}\n").as_bytes())?;
+    Ok(ArtifactSet {
+        document: output.join("assessment.md"),
+    })
 }
 
 pub(super) fn read(directory: &Path) -> Result<Assessment> {

@@ -69,10 +69,8 @@ pub fn run(args: &VizArgs, ctx: &Ctx) -> Result<()> {
     {
         bail!("selected module scope is excluded: {module}");
     }
-    let output = ctx
-        .root
-        .join("target/architecture")
-        .join(start_source.directory());
+    let output = manifest::output_directory(&ctx.root, &start_source);
+    let _custody = manifest::begin_publication(&output)?;
     let runtime = scenario::run(
         &RunRequest {
             metadata,
@@ -298,13 +296,16 @@ fn finalize_artifacts(
     capture_request: &CaptureRequest<'_>,
     request: &ArtifactRequest<'_>,
 ) -> Result<manifest::ArtifactSet> {
+    manifest::write_payloads(request)?;
     match source_identity::verify_closing(capture_request, request.source_identity)? {
-        ClosingCheck::Unchanged(_) => manifest::write(request),
+        ClosingCheck::Unchanged(_) => manifest::publish_manifest(request),
         ClosingCheck::Drifted(drift) => {
-            manifest::write(&ArtifactRequest {
+            let drifted = ArtifactRequest {
                 source_drift: Some(&drift),
                 ..*request
-            })?;
+            };
+            manifest::write_payloads(&drifted)?;
+            manifest::publish_manifest(&drifted)?;
             bail!(
                 "source identity drifted during architecture projection: {} -> {}",
                 drift.before().directory(),
@@ -467,6 +468,10 @@ mod tests {
         )
         .expect("drift edit");
 
+        let _custody =
+            manifest::begin_publication(&manifest::output_directory(root, &start_source))
+                .expect("admit publication");
+
         let error = finalize_artifacts(
             &capture_request,
             &ArtifactRequest {
@@ -511,6 +516,151 @@ mod tests {
         );
         let document = fs::read_to_string(output.join("architecture.md")).expect("read md");
         assert!(document.contains("Source drift:"));
+    }
+
+    #[test]
+    fn a_failed_payload_keeps_diagnostics_without_an_accepted_manifest() {
+        let (temp, _) = init_viz_git_fixture();
+        let root = temp.path();
+        let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("load ctx");
+        let excluded = source_identity::default_excluded_outputs(&ctx);
+        let scope = Scope::default();
+        let capture_request = CaptureRequest::new(root, &scope, &excluded);
+        let start_source = source_identity::capture(&capture_request).expect("starting stamp");
+
+        let args = static_viz_args();
+        let metadata = ctx.metadata().expect("metadata");
+        let filter = ArchitectureFilter::new(&ctx.config.architecture.filters, &[], &[], metadata)
+            .expect("filter");
+        let graph = source::collect(&ctx).expect("graph");
+        let runtime = RuntimeSummary::default();
+        let semantic = SemanticSummary::static_only("semantic resolution disabled");
+        let view_request = ViewRequest {
+            kind: view_kind(args.view),
+            package: None,
+            module: None,
+            scenario: None,
+            lod: detail_level(&args),
+            filter: filter.clone(),
+        };
+        let projector = Projector::new(&graph);
+        let model = projector.project(&view_request);
+        let details = hierarchy::plan(&projector, &view_request, &model);
+        let analyzer = MetricsAnalyzer::new(&graph, &filter, projector.contours());
+        let metrics = analyzer.analyze(&model, None, None);
+        let diagrams = mermaid::render_set(&model, details).expect("diagrams");
+        let filter_summary = filter.summary(&graph);
+
+        let output = manifest::output_directory(root, &start_source);
+        fs::create_dir_all(&output).expect("create output");
+        fs::write(
+            output.join("manifest.json"),
+            "{\"status\":\"static-only\"}\n",
+        )
+        .expect("accepted manifest");
+        fs::create_dir(output.join("architecture.md")).expect("block the final document");
+
+        let _custody = manifest::begin_publication(&output).expect("admit publication");
+        let error = manifest::write_payloads(&ArtifactRequest {
+            args: &args,
+            budgets: &ctx.config.architecture.render,
+            root,
+            source_identity: &start_source,
+            source_drift: None,
+            project: &ctx.config.project.name,
+            graph: &graph,
+            model: &model,
+            diagrams: &diagrams,
+            metrics: &metrics,
+            semantic: &semantic,
+            runtime: &runtime,
+            filter: &filter,
+            filters: &filter_summary,
+        })
+        .expect_err("blocked document must fail");
+
+        assert!(error.to_string().contains("architecture.md"));
+        assert!(!output.join("manifest.json").exists());
+        assert!(output.join("architecture.mmd").is_file());
+    }
+
+    #[test]
+    fn a_successful_publication_resolves_every_manifest_reference() {
+        let (temp, _) = init_viz_git_fixture();
+        let root = temp.path();
+        let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("load ctx");
+        let excluded = source_identity::default_excluded_outputs(&ctx);
+        let scope = Scope::default();
+        let capture_request = CaptureRequest::new(root, &scope, &excluded);
+        let start_source = source_identity::capture(&capture_request).expect("starting stamp");
+
+        let args = static_viz_args();
+        let metadata = ctx.metadata().expect("metadata");
+        let filter = ArchitectureFilter::new(&ctx.config.architecture.filters, &[], &[], metadata)
+            .expect("filter");
+        let graph = source::collect(&ctx).expect("graph");
+        let runtime = RuntimeSummary::default();
+        let semantic = SemanticSummary::static_only("semantic resolution disabled");
+        let view_request = ViewRequest {
+            kind: view_kind(args.view),
+            package: None,
+            module: None,
+            scenario: None,
+            lod: detail_level(&args),
+            filter: filter.clone(),
+        };
+        let projector = Projector::new(&graph);
+        let model = projector.project(&view_request);
+        let details = hierarchy::plan(&projector, &view_request, &model);
+        let analyzer = MetricsAnalyzer::new(&graph, &filter, projector.contours());
+        let metrics = analyzer.analyze(&model, None, None);
+        let diagrams = mermaid::render_set(&model, details).expect("diagrams");
+        let filter_summary = filter.summary(&graph);
+
+        let output = manifest::output_directory(root, &start_source);
+        let _custody = manifest::begin_publication(&output).expect("admit publication");
+        let artifacts = finalize_artifacts(
+            &capture_request,
+            &ArtifactRequest {
+                args: &args,
+                budgets: &ctx.config.architecture.render,
+                root,
+                source_identity: &start_source,
+                source_drift: None,
+                project: &ctx.config.project.name,
+                graph: &graph,
+                model: &model,
+                diagrams: &diagrams,
+                metrics: &metrics,
+                semantic: &semantic,
+                runtime: &runtime,
+                filter: &filter,
+                filters: &filter_summary,
+            },
+        )
+        .expect("finalize artifacts");
+
+        assert_eq!(artifacts.document, output.join("architecture.md"));
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("manifest.json")).expect("read manifest"))
+                .expect("parse manifest");
+        for file in manifest["files"]
+            .as_object()
+            .expect("manifest files")
+            .values()
+        {
+            let name = file.as_str().expect("manifest file name");
+            assert!(output.join(name).is_file(), "missing {name}");
+        }
+        for page in manifest["partition"]["pages"]
+            .as_array()
+            .expect("partition pages")
+        {
+            for key in ["file", "mermaid"] {
+                let name = page[key].as_str().expect("page file name");
+                assert!(output.join(name).is_file(), "missing {name}");
+            }
+        }
     }
 
     #[test]
