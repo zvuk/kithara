@@ -1,4 +1,5 @@
 use std::{
+    alloc::Layout,
     num::NonZeroUsize,
     ops::{DerefMut, Range},
 };
@@ -39,6 +40,8 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
             .get()
             .checked_mul(block.get())
             .ok_or(StatefulError::Shape)?;
+        Layout::array::<[T::History; 4]>(channels.get()).map_err(|_| StatefulError::Shape)?;
+        Layout::array::<Sample<T, P>>(count).map_err(|_| StatefulError::Shape)?;
         let coefficients = prepare::<T>(coefficients)?;
         let silence = Sample::silence()?;
         Ok(Self {
@@ -61,17 +64,19 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
         if !(0.0..1.0).contains(&a) {
             return Err(StatefulError::Parameters);
         }
-        Self::new(
+        let mut filter = Self::new(
             channels,
             block,
             Coefficients {
-                b0: 1.0 - a,
+                b0: 0.0,
                 b1: 0.0,
                 b2: 0.0,
                 a1: -a,
                 a2: 0.0,
             },
-        )
+        )?;
+        filter.coefficients[0] = T::complement(filter.coefficients[3]);
+        Ok(filter)
     }
 
     /// Prepare the first-order all-pass `y = -a*x + x1 + a*y1`.
@@ -167,9 +172,7 @@ fn prepare<T: StatefulSample>(c: Coefficients<f64>) -> Result<[T::History; 5], S
     for (slot, value) in prepared.iter_mut().zip(values) {
         *slot = T::coefficient(value)?;
     }
-    let a1 = -T::coefficient_value(prepared[3]);
-    let a2 = -T::coefficient_value(prepared[4]);
-    if a2.abs() >= 1.0 || a1.abs() >= 1.0 + a2 {
+    if !T::stable_poles(prepared[3], prepared[4]) {
         return Err(StatefulError::Parameters);
     }
     Ok(prepared)

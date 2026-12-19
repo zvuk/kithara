@@ -1,4 +1,5 @@
 use std::{
+    alloc::Layout,
     num::NonZeroUsize,
     ops::{DerefMut, Range},
 };
@@ -44,6 +45,9 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedDelay<T, P> {
             .get()
             .checked_mul(block.get())
             .ok_or(StatefulError::Shape)?;
+        Layout::array::<T::History>(samples).map_err(|_| StatefulError::Shape)?;
+        Layout::array::<T::History>(scratch).map_err(|_| StatefulError::Shape)?;
+        Layout::array::<Sample<T, P>>(scratch).map_err(|_| StatefulError::Shape)?;
         let silence = Sample::silence()?;
         Ok(Self {
             ring: vec![T::ZERO; samples].into_boxed_slice(),

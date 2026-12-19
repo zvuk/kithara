@@ -223,7 +223,18 @@ fn fractional_delay_matches_independent_unbounded_history() {
 
 #[kithara::test]
 fn quantized_poles_and_bad_shapes_are_rejected_without_state_changes() {
-    assert!(TypedFilter::<i64>::one_pole(n(1), n(8), 1.0 - f64::EPSILON / 4.0).is_err());
+    assert!(
+        TypedFilter::<i64>::new(
+            n(1),
+            n(8),
+            Coefficients {
+                a1: 1.0,
+                a2: 2.0_f64.powi(-58),
+                ..identity(1.0)
+            }
+        )
+        .is_err()
+    );
     assert!(TypedFilter::<i16>::new(n(1), n(8), identity(8.01)).is_err());
     let mut filter = TypedFilter::<f64>::one_pole(n(1), n(8), 0.75).unwrap();
     let mut control = TypedFilter::<f64>::one_pole(n(1), n(8), 0.75).unwrap();
@@ -432,4 +443,64 @@ fn state_range_failure_is_atomic_even_with_saturating_output() {
     plane[0].fill(s::<i64>(0));
     filter.process(&mut plane, 0..1024, Store::Checked).unwrap();
     assert!(plane[0].iter().all(|v| v.get() == 0));
+}
+
+#[kithara::test]
+fn one_pole_quantized_complement_preserves_full_scale_dc() {
+    let mut filter = TypedFilter::<i64>::one_pole(n(1), n(64), 0.1).unwrap();
+    let mut plane = [vec![s::<i64>(i64::MAX); 64]];
+    filter.process(&mut plane, 0..64, Store::Checked).unwrap();
+    assert_eq!(plane[0][63].get(), i64::MAX);
+    plane[0].fill(s::<i64>(i64::MAX));
+    filter.process(&mut plane, 0..64, Store::Checked).unwrap();
+    assert!(plane[0].iter().all(|sample| sample.get() == i64::MAX));
+}
+
+#[kithara::test]
+fn pole_stability_uses_exact_quantized_coefficients() {
+    let mut filter = TypedFilter::<i64>::new(
+        n(1),
+        n(4),
+        Coefficients {
+            a1: 1.0,
+            a2: 2.0_f64.powi(-56),
+            ..identity(1.0)
+        },
+    )
+    .unwrap();
+    let mut impulse = [vec![s::<i64>(1), s::<i64>(0), s::<i64>(0), s::<i64>(0)]];
+    filter.process(&mut impulse, 0..4, Store::Checked).unwrap();
+    assert_eq!(impulse[0], codes::<i64>(&[1, -1, 1, -1]));
+    assert!(
+        filter
+            .retune(Coefficients {
+                a1: 1.0,
+                a2: 2.0_f64.powi(-58),
+                ..identity(1.0)
+            })
+            .is_err()
+    );
+}
+
+#[kithara::test]
+fn filter_preparation_rejects_allocation_layout_overflow() {
+    use super::StatefulError;
+    for (channels, block) in [(1, usize::MAX), (usize::MAX, 1)] {
+        assert!(matches!(
+            TypedFilter::<i64>::new(n(channels), n(block), identity(1.0)),
+            Err(StatefulError::Shape)
+        ));
+    }
+}
+
+#[kithara::test]
+fn delay_preparation_rejects_allocation_layout_overflow() {
+    use super::StatefulError;
+    for (channels, capacity, block) in [(1, 1, usize::MAX), (1, usize::MAX, 1), (usize::MAX, 1, 1)]
+    {
+        assert!(matches!(
+            TypedDelay::<i64>::new(n(channels), n(capacity), n(block)),
+            Err(StatefulError::Shape)
+        ));
+    }
 }

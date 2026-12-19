@@ -46,6 +46,10 @@ pub trait StatefulSample: TypedPcm {
     #[doc(hidden)]
     fn coefficient_value(value: Self::History) -> f64;
     #[doc(hidden)]
+    fn complement(value: Self::History) -> Self::History;
+    #[doc(hidden)]
+    fn stable_poles(negative_a1: Self::History, negative_a2: Self::History) -> bool;
+    #[doc(hidden)]
     fn input<P: SamplePolicy<Self>>(sample: Sample<Self, P>) -> Result<Self::History, SampleError>;
     #[doc(hidden)]
     fn output<P: SamplePolicy<Self>>(
@@ -105,6 +109,13 @@ macro_rules! integer {
             fn coefficient_value(value: i128) -> f64 {
                 value.to_f64().expect("bounded coefficient") / 72_057_594_037_927_936.0
             }
+            fn complement(value: i128) -> i128 {
+                (1_i128 << COEFFICIENT_BITS) - value
+            }
+            fn stable_poles(negative_a1: i128, negative_a2: i128) -> bool {
+                let unity = 1_i128 << COEFFICIENT_BITS;
+                negative_a2.abs() < unity && negative_a1.abs() < unity - negative_a2
+            }
             fn input<P: SamplePolicy<Self>>(sample: Sample<Self, P>) -> Result<i128, SampleError> {
                 math::centered(sample)?.checked_mul(1_i128 << GUARD_BITS)
                     .ok_or(SampleError::ArithmeticOverflow)
@@ -144,6 +155,12 @@ macro_rules! float {
             }
             fn coefficient_value(value: f64) -> f64 {
                 value
+            }
+            fn complement(value: f64) -> f64 {
+                1.0 - value
+            }
+            fn stable_poles(negative_a1: f64, negative_a2: f64) -> bool {
+                negative_a2.abs() < 1.0 && negative_a1.abs() < 1.0 - negative_a2
             }
             fn input<P: SamplePolicy<Self>>(sample: Sample<Self, P>) -> Result<f64, SampleError> {
                 Ok(f64::from(sample.get()))
