@@ -190,11 +190,12 @@ pub(crate) fn run(args: &LinuxArgs) -> Result<()> {
             services::install(&process, &host, &pins, executable, &root)
         }
         LinuxCommand::Compose { out, mint } => {
+            let pins = CiPins::load(&args.pins)?;
+            let project = compose::render(&host, &pins)?;
             // Before the project is written and before a registration is
             // minted, a slice installed or systemd reloaded.
             archives::require_trusted_seed(&host)?;
-            let pins = CiPins::load(&args.pins)?;
-            compose::write(&host, &pins, out)?;
+            compose::write(&host, &project, out)?;
             if *mint {
                 for runner in &host.runners {
                     registration::configure(&host, runner, Path::new(&services::env_file(runner)))?;

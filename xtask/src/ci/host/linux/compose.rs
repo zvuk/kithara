@@ -10,7 +10,19 @@ use super::{
 };
 use crate::{ci::config::CiPins, consts};
 
-/// Write the whole fleet as one Compose project, generated from the profile.
+/// Render the whole fleet as one Compose project, generated from the profile.
+///
+/// Pure validation and formatting: writes nothing, so callers can reject an
+/// invalid profile or an untrusted host seed before any file or registration
+/// changes.
+pub(super) fn render(host: &LinuxHost, pins: &CiPins) -> Result<String> {
+    let cores = std::thread::available_parallelism()
+        .context("reading this machine's core count")?
+        .get();
+    project(host, pins, cores)
+}
+
+/// Write a rendered Compose project to disk.
 ///
 /// systemd stays the supervisor. A runner takes one job and exits, and the
 /// registration it came up with is accepted once — so a Compose `restart:`
@@ -19,11 +31,7 @@ use crate::{ci::config::CiPins, consts};
 /// state, take it down, and grow it by editing the profile and generating
 /// again. Both this file and the units come from `linux-host.toml`, so there is
 /// still one description of the machine rather than two.
-pub(super) fn write(host: &LinuxHost, pins: &CiPins, out: &Path) -> Result<()> {
-    let cores = std::thread::available_parallelism()
-        .context("reading this machine's core count")?
-        .get();
-    let project = project(host, pins, cores)?;
+pub(super) fn write(host: &LinuxHost, project: &str, out: &Path) -> Result<()> {
     std::fs::write(out, project).with_context(|| format!("writing {}", out.display()))?;
     info!(
         path = %out.display(),
