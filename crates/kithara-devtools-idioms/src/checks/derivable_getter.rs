@@ -231,9 +231,9 @@ fn method_attr_is_reproducible(attr: &Attribute, kind: AccessorKind) -> bool {
                 if matches!(&value.value, Expr::Lit(literal) if matches!(&literal.lit, syn::Lit::Str(_)))
         );
     }
-    kind == AccessorKind::With
-        && attr.path().is_ident("must_use")
-        && matches!(&attr.meta, syn::Meta::Path(_))
+    matches!(&attr.meta, syn::Meta::Path(_))
+        && (attr.path().is_ident("inline")
+            || (kind == AccessorKind::With && attr.path().is_ident("must_use")))
 }
 
 fn unreproducible_attr_reason(method: &ImplItemFn, kind: AccessorKind) -> Option<String> {
@@ -614,6 +614,9 @@ fn conversion_reason<'a>(
     if cfg_tokens(&strukt.attrs) != cfg_tokens(&accessor.impl_block.attrs) {
         return Err("#[cfg] on impl differs from struct");
     }
+    if !impl_scope_matches_struct(strukt, accessor.impl_block) {
+        return Err("impl generics or bounds differ from struct");
+    }
     if accessor
         .impl_block
         .attrs
@@ -656,6 +659,16 @@ fn conversion_reason<'a>(
         accessor.body,
         remap.is_some(),
     )
+}
+
+fn impl_scope_matches_struct(strukt: &ItemStruct, impl_block: &ItemImpl) -> bool {
+    let (struct_generics, type_generics, struct_where) = strukt.generics.split_for_impl();
+    let (impl_generics, _, impl_where) = impl_block.generics.split_for_impl();
+    let name = &strukt.ident;
+    let expected_type: Type = parse_quote!(#name #type_generics);
+    struct_generics.to_token_stream().to_string() == impl_generics.to_token_stream().to_string()
+        && struct_where == impl_where
+        && *impl_block.self_ty == expected_type
 }
 
 fn qualification_guard_reason(
@@ -2072,6 +2085,50 @@ mod tests {
     }
 
     #[test]
+    fn extra_impl_bounds_stay_manual() -> Result<()> {
+        for header in ["impl<T: Copy> S<T>", "impl<T> S<T> where T: Copy"] {
+            let source = format!(
+                "struct S<T> {{\n    value: T,\n}}\n{header} {{\n    pub fn value(&self) -> T {{ self.value }}\n}}\n"
+            );
+            let (fixed, outcome, _) = fix(&source)?;
+            assert_eq!(fixed, source);
+            assert!(outcome.changes.is_empty());
+            assert_eq!(
+                outcome.skipped,
+                ["impl generics or bounds differ from struct"]
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn specialized_impl_setter_stays_manual() -> Result<()> {
+        let source = "struct S<T> {\n    value: u32,\n    marker: std::marker::PhantomData<T>,\n}\nimpl S<u32> {\n    pub fn set_value(&mut self, value: u32) { self.value = value; }\n}\n";
+        let (fixed, outcome, _) = fix(source)?;
+        assert_eq!(fixed, source);
+        assert!(outcome.changes.is_empty());
+        assert_eq!(
+            outcome.skipped,
+            ["impl generics or bounds differ from struct"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn matching_generic_bounds_and_defaults_convert() -> Result<()> {
+        for source in [
+            "struct S<T> where T: Copy {\n    value: T,\n}\nimpl<T> S<T> where T: Copy {\n    pub fn value(&self) -> T { self.value }\n}\n",
+            "struct S<T = u32> {\n    value: T,\n}\nimpl<T> S<T> {\n    pub fn value(&self) -> &T { &self.value }\n}\n",
+        ] {
+            let (fixed, outcome, _) = fix(source)?;
+            assert_eq!(outcome.changes, ["value"]);
+            assert!(outcome.skipped.is_empty());
+            assert!(!fixed.contains("pub fn value"), "{fixed}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn non_path_getters_convert_when_path_is_imported() -> Result<()> {
         let source = "use std::path::Path;\n\nstruct Foo {\n    name: String,\n    values: Vec<u8>,\n    count: u64,\n}\nimpl Foo {\n    pub fn name(&self) -> &str { &self.name }\n    pub fn values(&self) -> &[u8] { &self.values }\n    pub fn count(&self) -> u64 { self.count }\n}\n";
         let (fixed, outcome, _) = fix(source)?;
@@ -2435,17 +2492,47 @@ mod tests {
     }
 
     #[test]
-    fn inline_getter_reports_an_explicit_skip_reason() {
-        let source = "struct User { name: String }\nimpl User {\n    #[inline]\n    pub fn name(&self) -> &str { &self.name }\n}\n";
-        let (fixed, outcome, findings) = fix(source).expect("fix");
-        assert_eq!(count(source), 0);
+    fn inline_getters_convert() -> Result<()> {
+        let source = "struct User {\n    name: String,\n}\nimpl User {\n    #[inline]\n    pub fn name(&self) -> &str { &self.name }\n    #[inline]\n    pub fn name_mut(&mut self) -> &mut str { &mut self.name }\n}\n";
+        let (fixed, outcome, findings) = fix(source)?;
+        assert_eq!(count(source), 2);
+        assert_eq!(outcome.changes, ["name", "name_mut"]);
+        assert!(outcome.skipped.is_empty());
+        assert_eq!(findings.len(), 2);
+        assert!(fixed.contains("#[fieldwork(get)]"), "{fixed}");
+        assert!(fixed.contains("#[field(get_mut)]"), "{fixed}");
+        assert!(!fixed.contains("pub fn name"), "{fixed}");
+        Ok(())
+    }
+
+    #[test]
+    fn inline_modes_stay_manual() -> Result<()> {
+        for attribute in ["#[inline(always)]", "#[inline(never)]"] {
+            let source = format!(
+                "struct User {{\n    name: String,\n}}\nimpl User {{\n    {attribute}\n    pub fn name(&self) -> &str {{ &self.name }}\n}}\n"
+            );
+            let (fixed, outcome, _) = fix(&source)?;
+            assert_eq!(fixed, source);
+            assert_eq!(outcome.writes, 0);
+            assert_eq!(
+                outcome.skipped,
+                ["fieldwork cannot reproduce the `inline` method attribute"]
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn inline_does_not_drop_must_use() -> Result<()> {
+        let source = "struct User {\n    name: String,\n}\nimpl User {\n    #[inline]\n    #[must_use]\n    pub fn name(&self) -> &str { &self.name }\n}\n";
+        let (fixed, outcome, _) = fix(source)?;
         assert_eq!(fixed, source);
         assert_eq!(outcome.writes, 0);
-        assert_eq!(findings.len(), 1);
         assert_eq!(
             outcome.skipped,
-            ["fieldwork cannot reproduce the `inline` method attribute"]
+            ["fieldwork cannot reproduce the `must_use` method attribute"]
         );
+        Ok(())
     }
 
     #[test]

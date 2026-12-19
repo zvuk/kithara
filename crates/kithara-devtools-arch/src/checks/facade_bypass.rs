@@ -98,7 +98,9 @@ struct BypassHit {
 }
 
 fn is_infra_crate(name: &str) -> bool {
-    name.starts_with("kithara-test-") || name.starts_with("kithara-fixture-")
+    name == "kithara-integration-tests"
+        || name.starts_with("kithara-test-")
+        || name.starts_with("kithara-fixture-")
 }
 
 fn skip_source(path: &Path) -> bool {

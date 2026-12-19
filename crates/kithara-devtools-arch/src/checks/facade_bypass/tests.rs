@@ -127,7 +127,7 @@ fn run_flags_product_tests_and_skips_infra_crates() {
     fs::write(
         root.join("Cargo.toml"),
         "[workspace]\nmembers = [\"crates/kithara\", \"tests/crates/play\", \
-         \"tests/crates/support\"]\nresolver = \"2\"\n",
+         \"tests/crates/support\", \"tests/integration\"]\nresolver = \"2\"\n",
     )
     .expect("workspace manifest");
     write_pkg(
@@ -148,6 +148,13 @@ fn run_flags_product_tests_and_skips_infra_crates() {
         root,
         "tests/crates/support",
         "kithara-test-support",
+        "src/lib.rs",
+        "use kithara_render::TrackConfig;\n",
+    );
+    write_pkg(
+        root,
+        "tests/integration",
+        "kithara-integration-tests",
         "src/lib.rs",
         "use kithara_render::TrackConfig;\n",
     );

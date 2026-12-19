@@ -336,7 +336,6 @@ test = [
     "command",
     "config",
     "key",
-    "render",
     "ring",
     "kithara-test-macros/test",
     "kithara-test-utils/test",

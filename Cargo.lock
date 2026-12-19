@@ -2830,18 +2830,18 @@ dependencies = [
 
 [[package]]
 name = "fieldwork"
-version = "0.5.4"
+version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ed0783f87bbea70cf19343805fc5680601026ba38f7816154644652a04a464a"
+checksum = "f2499e2fde25b65b435d019cda2d539811c498fe6f3a365a30fa1a01a31a15e1"
 dependencies = [
  "fieldwork-derive",
 ]
 
 [[package]]
 name = "fieldwork-derive"
-version = "0.5.4"
+version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62b9a9183a80dfc118d7b62213dcac5b67301d8de435e7be56e5c0f6794f448c"
+checksum = "8725d15cf0ea3f9e1cca062146a95be253bd2b299b3590e1b065b62499f9c8f9"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6318,6 +6318,7 @@ dependencies = [
  "kithara-app-library",
  "kithara-derive",
  "kithara-devtools-trace-format",
+ "kithara-events",
  "kithara-integration-tests",
  "kithara-test-dylib",
  "kithara-test-fixtures",
