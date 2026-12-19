@@ -25,7 +25,7 @@ pub(crate) trait SmtcBackend {
     fn update(&mut self) -> Result<(), MediaAdapterError>;
 }
 
-pub(crate) fn publish_smtc_with_retry<B: SmtcBackend>(
+pub(crate) fn publish_smtc<B: SmtcBackend>(
     backend: &mut B,
     state: &ProjectedMediaState,
 ) -> Result<(), MediaAdapterError> {
@@ -37,17 +37,12 @@ pub(crate) fn publish_smtc_with_retry<B: SmtcBackend>(
             transcode_webp_to_png(artwork)
         };
         match png {
-            Ok(png) => {
-                if let Err(error) = backend
-                    .set_thumbnail_png(&png)
-                    .and_then(|()| backend.update())
-                {
-                    warn!(%error, "Windows SMTC artwork update failed; retrying without cover");
-                    backend.clear_thumbnail()?;
-                    return backend.update();
+            Ok(png) => match backend.set_thumbnail_png(&png) {
+                Ok(()) => return backend.update(),
+                Err(error) => {
+                    warn!(%error, "Windows SMTC artwork rejected; publishing without cover");
                 }
-                return Ok(());
-            }
+            },
             Err(error) => {
                 warn!(%error, "Windows SMTC artwork transcode failed; publishing without cover");
             }
@@ -81,7 +76,7 @@ mod smtc {
             MediaAdapterError, MediaRemoteEvent, MediaSessionAdapter, PlaybackStatus,
             ProjectedMediaState,
         },
-        SmtcBackend, publish_smtc_with_retry,
+        SmtcBackend, publish_smtc,
     };
 
     mod consts {
@@ -245,7 +240,7 @@ mod smtc {
 
     impl MediaSessionAdapter for WindowsSmtcAdapter {
         fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
-            publish_smtc_with_retry(self, state)
+            publish_smtc(self, state)
         }
 
         fn shutdown(&mut self) {

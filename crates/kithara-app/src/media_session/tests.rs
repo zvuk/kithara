@@ -36,7 +36,7 @@ use super::{
         should_publish,
     },
     linux::{format_track_id, parse_track_id},
-    windows::{SmtcBackend, publish_smtc_with_retry, transcode_webp_to_png},
+    windows::{SmtcBackend, publish_smtc, transcode_webp_to_png},
 };
 #[cfg(feature = "mock")]
 use crate::{analysis::fixtures::tone_mp3, gui::rig::Rig};
@@ -264,7 +264,7 @@ fn project_state_and_linux_track_id_contracts() {
 }
 
 #[kithara::test]
-fn windows_webp_transcodes_to_png_and_retries_without_cover_on_failure() {
+fn windows_webp_transcodes_to_png_and_publishes_without_cover_on_failure() {
     let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])));
     let mut webp = Vec::new();
     img.write_to(&mut Cursor::new(&mut webp), ImageFormat::WebP)
@@ -282,6 +282,6 @@ fn windows_webp_transcodes_to_png_and_retries_without_cover_on_failure() {
     );
     state.metadata.artwork = Some(Arc::new(webp));
     let mut backend = MockSmtcBackend(0, 0, 0);
-    publish_smtc_with_retry(&mut backend, &state).expect("retry");
+    publish_smtc(&mut backend, &state).expect("publish");
     assert_eq!((backend.0, backend.1, backend.2), (1, 1, 1));
 }
