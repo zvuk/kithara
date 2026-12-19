@@ -46,26 +46,7 @@ fn read_esds_decoder_specific_info(
     cursor
         .read_exact(&mut header)
         .map_err(|e| DecodeError::parse("read ES_Descriptor header", e))?;
-    let flags = header[2];
-    if flags & 0x80 != 0 {
-        cursor
-            .seek(SeekFrom::Current(2))
-            .map_err(|e| DecodeError::parse("skip dependsOn_ES_ID", e))?;
-    }
-    if flags & 0x40 != 0 {
-        let mut url_len = [0u8; 1];
-        cursor
-            .read_exact(&mut url_len)
-            .map_err(|e| DecodeError::parse("read URL_length", e))?;
-        cursor
-            .seek(SeekFrom::Current(i64::from(url_len[0])))
-            .map_err(|e| DecodeError::parse("skip URL", e))?;
-    }
-    if flags & 0x20 != 0 {
-        cursor
-            .seek(SeekFrom::Current(2))
-            .map_err(|e| DecodeError::parse("skip OCR_ES_ID", e))?;
-    }
+    skip_es_optional_fields(cursor, header[2])?;
 
     let (dc_tag, dc_size) = read_descriptor_header(cursor)?;
     if dc_tag != TAG_DECODER_CONFIG {
@@ -94,6 +75,29 @@ fn read_esds_decoder_specific_info(
         .read_exact(&mut payload)
         .map_err(|e| DecodeError::parse("read DSI body", e))?;
     Ok(payload)
+}
+
+fn skip_es_optional_fields(cursor: &mut Cursor<&[u8]>, flags: u8) -> DecodeResult<()> {
+    if flags & 0x80 != 0 {
+        cursor
+            .seek(SeekFrom::Current(2))
+            .map_err(|e| DecodeError::parse("skip dependsOn_ES_ID", e))?;
+    }
+    if flags & 0x40 != 0 {
+        let mut url_len = [0u8; 1];
+        cursor
+            .read_exact(&mut url_len)
+            .map_err(|e| DecodeError::parse("read URL_length", e))?;
+        cursor
+            .seek(SeekFrom::Current(i64::from(url_len[0])))
+            .map_err(|e| DecodeError::parse("skip URL", e))?;
+    }
+    if flags & 0x20 != 0 {
+        cursor
+            .seek(SeekFrom::Current(2))
+            .map_err(|e| DecodeError::parse("skip OCR_ES_ID", e))?;
+    }
+    Ok(())
 }
 
 /// MPEG-4 descriptor header: 1-byte tag + variable-length size (each
@@ -425,14 +429,52 @@ mod tests {
         ));
     }
 
+    fn es_descriptor_bytes(flags: u8, optional: &[u8]) -> Vec<u8> {
+        let dcd_and_dsi = [
+            0x04, 0x11, 0x40, 0x15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x05, 0x02, 0x12, 0x10,
+        ];
+        let es_size = 3 + optional.len() + dcd_and_dsi.len();
+        let mut bytes = vec![
+            0x03,
+            u8::try_from(es_size).expect("ES_Descriptor size fits one byte"),
+            0,
+            0,
+            flags,
+        ];
+        bytes.extend_from_slice(optional);
+        bytes.extend_from_slice(&dcd_and_dsi);
+        bytes
+    }
+
     #[kithara::test(native)]
-    fn decoder_specific_info_cannot_extend_past_the_es_descriptor() {
-        let bytes = [
+    fn es_descriptor_reads_its_decoder_specific_info() {
+        let rows: [(u8, &[u8]); 5] = [
+            (0, &[]),
+            (0x80, &[0x00, 0x01]),
+            (0x40, &[0x01, b'x']),
+            (0x20, &[0x00, 0x02]),
+            (0xe0, &[0x00, 0x01, 0x01, b'x', 0x00, 0x02]),
+        ];
+        for (flags, optional) in rows {
+            let bytes = es_descriptor_bytes(flags, optional);
+            let mut cursor = Cursor::new(bytes.as_slice());
+            let payload = read_esds_decoder_specific_info(
+                &mut cursor,
+                u64::try_from(bytes.len()).expect("descriptor length"),
+            )
+            .expect("DSI payload");
+            assert_eq!(payload, [0x12, 0x10], "flags {flags:#04x}");
+        }
+
+        let past_parent = [
             0x03, 0x03, 0, 0, 0, 0x04, 0x11, 0x40, 0x15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x05,
             0x02, 0x12, 0x10,
         ];
-        let mut cursor = Cursor::new(bytes.as_slice());
-        let result = read_esds_decoder_specific_info(&mut cursor, bytes.len() as u64);
+        let mut cursor = Cursor::new(past_parent.as_slice());
+        let result = read_esds_decoder_specific_info(
+            &mut cursor,
+            u64::try_from(past_parent.len()).expect("descriptor length"),
+        );
         assert!(matches!(
             result,
             Err(DecodeError::InvalidData {

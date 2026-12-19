@@ -64,36 +64,8 @@ where
         let block_align = channels.checked_mul(2).ok_or(DecodeError::InvalidData {
             detail: "ape: block size overflow",
         })?;
-        if self.pcm_offset == self.pcm.len() {
-            if self.next_frame >= self.decoder.total_frames() {
-                return Ok(DecoderChunkOutcome::Eof);
-            }
-            let blocks = usize::try_from(self.decoder.info().frame_samples(self.next_frame))?;
-            let bytes = blocks
-                .checked_mul(block_align)
-                .ok_or(DecodeError::InvalidData {
-                    detail: "ape: frame size overflow",
-                })?;
-            self.pcm.ensure_len(bytes)?;
-            self.pcm.truncate(bytes);
-            let decoded = self
-                .decoder
-                .decode_frame(self.next_frame)
-                .map_err(DecodeError::backend)?;
-            if decoded.len() != bytes {
-                return Err(DecodeError::InvalidData {
-                    detail: "ape: decoded frame length disagrees with header",
-                });
-            }
-            self.pcm.copy_from_slice(&decoded);
-            self.pcm_offset =
-                self.seek_skip
-                    .checked_mul(block_align)
-                    .ok_or(DecodeError::InvalidData {
-                        detail: "ape: seek offset overflow",
-                    })?;
-            self.seek_skip = 0;
-            self.next_frame += 1;
+        if self.pcm_offset == self.pcm.len() && !self.refill_frame(block_align)? {
+            return Ok(DecoderChunkOutcome::Eof);
         }
         let frames = ((self.pcm.len() - self.pcm_offset) / block_align).min(4_096);
         let samples = frames * channels;
@@ -117,6 +89,39 @@ where
             },
             output,
         ))))
+    }
+
+    fn refill_frame(&mut self, block_align: usize) -> DecodeResult<bool> {
+        if self.next_frame >= self.decoder.total_frames() {
+            return Ok(false);
+        }
+        let blocks = usize::try_from(self.decoder.info().frame_samples(self.next_frame))?;
+        let bytes = blocks
+            .checked_mul(block_align)
+            .ok_or(DecodeError::InvalidData {
+                detail: "ape: frame size overflow",
+            })?;
+        self.pcm.ensure_len(bytes)?;
+        self.pcm.truncate(bytes);
+        let decoded = self
+            .decoder
+            .decode_frame(self.next_frame)
+            .map_err(DecodeError::backend)?;
+        if decoded.len() != bytes {
+            return Err(DecodeError::InvalidData {
+                detail: "ape: decoded frame length disagrees with header",
+            });
+        }
+        self.pcm.copy_from_slice(&decoded);
+        self.pcm_offset =
+            self.seek_skip
+                .checked_mul(block_align)
+                .ok_or(DecodeError::InvalidData {
+                    detail: "ape: seek offset overflow",
+                })?;
+        self.seek_skip = 0;
+        self.next_frame += 1;
+        Ok(true)
     }
 }
 
