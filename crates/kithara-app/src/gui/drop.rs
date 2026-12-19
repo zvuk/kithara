@@ -128,11 +128,11 @@ pub(crate) fn is_supported_drop_file(path: &Path) -> bool {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use std::path::PathBuf;
+    use std::{convert::Infallible, path::PathBuf};
 
     use ::kithara::ui::{draw::Pt, render::Walk};
     use kithara_test_fixtures::assets;
-    use kithara_test_utils::{TestTempDir, kithara};
+    use kithara_test_utils::{TestTempDir, kithara, off_thread::OffThread};
 
     use super::*;
     use crate::{
@@ -141,6 +141,14 @@ mod tests {
         gui::{message::Message, rig::Rig},
         pools::AppQueueControl,
     };
+
+    async fn on_rig(job: impl FnOnce(&mut Rig) + Send + 'static) {
+        let rig = OffThread::spawn("app-host", || Ok::<_, Infallible>(Rig::offline()))
+            .await
+            .expect("rig fixture is infallible");
+        rig.call(job).await;
+        rig.close().await;
+    }
 
     fn drop_path(rig: &mut Rig, path: PathBuf, at: Option<Pt>) {
         rig.message(Message::OsFile(OsFileEvent::Dropped { path, at }));
@@ -238,8 +246,8 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, timeout(Long))]
-    fn dropping_a_directory_adds_a_music_folder_without_stopping_playback(long_wav: String) {
+    #[kithara::test(native, tokio, timeout(Long))]
+    async fn dropping_a_directory_adds_a_music_folder_without_stopping_playback(long_wav: String) {
         let dir = TestTempDir::new();
         let folder = dir.path().to_path_buf();
         let folder_name = folder
@@ -248,129 +256,141 @@ mod tests {
             .expect("utf-8 folder name")
             .to_owned();
 
-        let mut rig = Rig::offline();
-        let queue = start_playing(&mut rig, &long_wav);
-        let before = queue_urls(&rig, 0);
+        on_rig(move |rig| {
+            let queue = start_playing(rig, &long_wav);
+            let before = queue_urls(rig, 0);
 
-        drop_path(&mut rig, folder, None);
-        rig.frame();
-        rig.pump();
+            drop_path(rig, folder, None);
+            rig.frame();
+            rig.pump();
 
-        let rows = tree_rows(&rig);
-        let at = rows
-            .iter()
-            .position(|(_, label)| label == "Music Folders")
-            .unwrap_or_else(|| panic!("the tree draws Music Folders: {rows:?}"));
-        rig.ui.library.toggle(at);
-        let rows = tree_rows(&rig);
-        assert_eq!(
-            rows.get(at + 1),
-            Some(&(2, folder_name)),
-            "the dropped folder appears under Music Folders: {rows:?}"
-        );
-        assert_eq!(queue_urls(&rig, 0), before);
-        assert!(rig.queues[1].tracks().is_empty());
-        assert!(queue.is_playing());
-        assert!(rig.ui.ui.cache.notice().is_none());
+            let rows = tree_rows(rig);
+            let at = rows
+                .iter()
+                .position(|(_, label)| label == "Music Folders")
+                .unwrap_or_else(|| panic!("the tree draws Music Folders: {rows:?}"));
+            rig.ui.library.toggle(at);
+            let rows = tree_rows(rig);
+            assert_eq!(
+                rows.get(at + 1),
+                Some(&(2, folder_name)),
+                "the dropped folder appears under Music Folders: {rows:?}"
+            );
+            assert_eq!(queue_urls(rig, 0), before);
+            assert!(rig.queues[1].tracks().is_empty());
+            assert!(queue.is_playing());
+            assert!(rig.ui.ui.cache.notice().is_none());
+        })
+        .await;
     }
 
-    #[kithara::test(native, timeout(Long))]
+    #[kithara::test(native, tokio, timeout(Long))]
     fn dropping_a_supported_file_over_deck_b_loads_deck_b() {
         let dir = TestTempDir::new();
         let track = dir.write("song.wav", assets::sine_wav_a440_2s().bytes());
         let source = track.to_str().expect("utf-8 wav path").to_owned();
 
-        let mut rig = Rig::offline();
-        rig.pump();
-        rig.ui.ui.cache.focus("a");
-        let at = deck_point(&rig, "deck-b");
-        drop_path(&mut rig, track, Some(at));
+        on_rig(move |rig| {
+            rig.pump();
+            rig.ui.ui.cache.focus("a");
+            let at = deck_point(rig, "deck-b");
+            drop_path(rig, track, Some(at));
 
-        assert_eq!(rig.ui.ui.cache.focus_deck(), "b");
-        let envelope = take_load(&mut rig);
-        match &envelope.command {
-            Command::LoadOntoDeck { deck, track, .. } => {
-                assert_eq!(*deck, rig.deck("b"));
-                assert_eq!(track.source, source);
+            assert_eq!(rig.ui.ui.cache.focus_deck(), "b");
+            let envelope = take_load(rig);
+            match &envelope.command {
+                Command::LoadOntoDeck { deck, track, .. } => {
+                    assert_eq!(*deck, rig.deck("b"));
+                    assert_eq!(track.source, source);
+                }
+                other => panic!("expected LoadOntoDeck for deck B, got {other:?}"),
             }
-            other => panic!("expected LoadOntoDeck for deck B, got {other:?}"),
-        }
-        apply_load(&mut rig, envelope);
-        assert!(rig.queues[0].tracks().is_empty());
-        assert_eq!(rig.queues[1].tracks().len(), 1);
-        assert!(rig.ui.ui.cache.notice().is_none());
+            apply_load(rig, envelope);
+            assert!(rig.queues[0].tracks().is_empty());
+            assert_eq!(rig.queues[1].tracks().len(), 1);
+            assert!(rig.ui.ui.cache.notice().is_none());
+        })
+        .await;
     }
 
-    #[kithara::test(native, timeout(Long))]
+    #[kithara::test(native, tokio, timeout(Long))]
     fn dropping_an_m3u8_outside_deck_bounds_loads_focused_deck_a() {
         let dir = TestTempDir::new();
         let playlist = dir.write("stream.m3u8", b"#EXTM3U\n");
         let source = playlist.to_str().expect("utf-8 playlist path").to_owned();
 
-        let mut rig = Rig::offline();
-        rig.pump();
-        rig.ui.ui.cache.focus("a");
-        drop_path(&mut rig, playlist, None);
+        on_rig(move |rig| {
+            rig.pump();
+            rig.ui.ui.cache.focus("a");
+            drop_path(rig, playlist, None);
 
-        assert_eq!(rig.ui.ui.cache.focus_deck(), "a");
-        let envelope = take_load(&mut rig);
-        match &envelope.command {
-            Command::LoadOntoDeck { deck, track, .. } => {
-                assert_eq!(*deck, rig.deck("a"));
-                assert_eq!(track.source, source);
+            assert_eq!(rig.ui.ui.cache.focus_deck(), "a");
+            let envelope = take_load(rig);
+            match &envelope.command {
+                Command::LoadOntoDeck { deck, track, .. } => {
+                    assert_eq!(*deck, rig.deck("a"));
+                    assert_eq!(track.source, source);
+                }
+                other => panic!("expected LoadOntoDeck for deck A, got {other:?}"),
             }
-            other => panic!("expected LoadOntoDeck for deck A, got {other:?}"),
-        }
-        apply_load(&mut rig, envelope);
-        assert_eq!(rig.queues[0].tracks().len(), 1);
-        assert!(rig.queues[1].tracks().is_empty());
-        assert!(rig.ui.ui.cache.notice().is_none());
+            apply_load(rig, envelope);
+            assert_eq!(rig.queues[0].tracks().len(), 1);
+            assert!(rig.queues[1].tracks().is_empty());
+            assert!(rig.ui.ui.cache.notice().is_none());
+        })
+        .await;
     }
 
-    #[kithara::test(native, timeout(Long))]
-    fn dropping_an_unsupported_file_sets_a_notice_without_touching_playback(long_wav: String) {
+    #[kithara::test(native, tokio, timeout(Long))]
+    async fn dropping_an_unsupported_file_sets_a_notice_without_touching_playback(
+        long_wav: String,
+    ) {
         let dir = TestTempDir::new();
         let notes = dir.write("notes.txt", b"hello");
-        let mut rig = Rig::offline();
-        let queue = start_playing(&mut rig, &long_wav);
-        let before = queue_urls(&rig, 0);
+        on_rig(move |rig| {
+            let queue = start_playing(rig, &long_wav);
+            let before = queue_urls(rig, 0);
 
-        drop_path(&mut rig, notes, None);
-        rig.pump();
+            drop_path(rig, notes, None);
+            rig.pump();
 
-        assert_eq!(
-            rig.ui.ui.cache.notice(),
-            Some("Unsupported file type: notes.txt")
-        );
-        assert_eq!(queue_urls(&rig, 0), before);
-        assert!(rig.queues[1].tracks().is_empty());
-        assert!(queue.is_playing());
+            assert_eq!(
+                rig.ui.ui.cache.notice(),
+                Some("Unsupported file type: notes.txt")
+            );
+            assert_eq!(queue_urls(rig, 0), before);
+            assert!(rig.queues[1].tracks().is_empty());
+            assert!(queue.is_playing());
+        })
+        .await;
     }
 
-    #[kithara::test(native, timeout(Long))]
-    fn dropping_a_missing_path_sets_a_notice_without_touching_decks(long_wav: String) {
+    #[kithara::test(native, tokio, timeout(Long))]
+    async fn dropping_a_missing_path_sets_a_notice_without_touching_decks(long_wav: String) {
         let dir = TestTempDir::new();
         let missing = dir.path().join("does-not-exist.mp3");
-        let mut rig = Rig::offline();
-        let queue = start_playing(&mut rig, &long_wav);
-        let before = queue_urls(&rig, 0);
+        on_rig(move |rig| {
+            let queue = start_playing(rig, &long_wav);
+            let before = queue_urls(rig, 0);
 
-        drop_path(&mut rig, missing, None);
-        rig.pump();
+            drop_path(rig, missing, None);
+            rig.pump();
 
-        let notice = rig.ui.ui.cache.notice();
-        assert!(
-            notice.is_some_and(|text| text.starts_with("Cannot read dropped item:")),
-            "unexpected notice: {notice:?}"
-        );
-        assert_eq!(queue_urls(&rig, 0), before);
-        assert!(rig.queues[1].tracks().is_empty());
-        assert!(queue.is_playing());
+            let notice = rig.ui.ui.cache.notice();
+            assert!(
+                notice.is_some_and(|text| text.starts_with("Cannot read dropped item:")),
+                "unexpected notice: {notice:?}"
+            );
+            assert_eq!(queue_urls(rig, 0), before);
+            assert!(rig.queues[1].tracks().is_empty());
+            assert!(queue.is_playing());
+        })
+        .await;
     }
 
     #[cfg(unix)]
-    #[kithara::test(native, timeout(Long))]
-    fn dropping_unreadable_file_sets_notice_without_touching_decks(long_wav: String) {
+    #[kithara::test(native, tokio, timeout(Long))]
+    async fn dropping_unreadable_file_sets_notice_without_touching_decks(long_wav: String) {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = TestTempDir::new();
@@ -384,22 +404,24 @@ mod tests {
             return;
         }
 
-        let mut rig = Rig::offline();
-        let queue = start_playing(&mut rig, &long_wav);
-        let before = queue_urls(&rig, 0);
+        on_rig(move |rig| {
+            let queue = start_playing(rig, &long_wav);
+            let before = queue_urls(rig, 0);
 
-        drop_path(&mut rig, locked.clone(), None);
-        rig.pump();
+            drop_path(rig, locked.clone(), None);
+            rig.pump();
 
-        let _ = std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644));
+            let _ = std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644));
 
-        let notice = rig.ui.ui.cache.notice();
-        assert!(
-            notice.is_some_and(|text| text.starts_with("Cannot read dropped item:")),
-            "unexpected notice: {notice:?}"
-        );
-        assert_eq!(queue_urls(&rig, 0), before);
-        assert!(rig.queues[1].tracks().is_empty());
-        assert!(queue.is_playing());
+            let notice = rig.ui.ui.cache.notice();
+            assert!(
+                notice.is_some_and(|text| text.starts_with("Cannot read dropped item:")),
+                "unexpected notice: {notice:?}"
+            );
+            assert_eq!(queue_urls(rig, 0), before);
+            assert!(rig.queues[1].tracks().is_empty());
+            assert!(queue.is_playing());
+        })
+        .await;
     }
 }
