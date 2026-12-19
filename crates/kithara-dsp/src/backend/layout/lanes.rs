@@ -1,16 +1,38 @@
 use fearless_simd::prelude::*;
 
-pub(in crate::backend) fn interleave_pair_scalar<E: Copy>(left: &[E], right: &[E], output: &mut [E]) -> usize {
+pub(in crate::backend) fn interleave_pair_scalar<E: Copy>(
+    left: &[E],
+    right: &[E],
+    output: &mut [E],
+) -> usize {
     let frames = left.len().min(right.len()).min(output.len() / 2);
-    for ((pair, left), right) in output.as_chunks_mut::<2>().0.iter_mut().zip(left).zip(right).take(frames) {
+    for ((pair, left), right) in output
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(left)
+        .zip(right)
+        .take(frames)
+    {
         *pair = [*left, *right];
     }
     frames
 }
 
-pub(in crate::backend) fn deinterleave_pair_scalar<E: Copy>(input: &[E], left: &mut [E], right: &mut [E]) -> usize {
+pub(in crate::backend) fn deinterleave_pair_scalar<E: Copy>(
+    input: &[E],
+    left: &mut [E],
+    right: &mut [E],
+) -> usize {
     let frames = (input.len() / 2).min(left.len()).min(right.len());
-    for (([a, b], left), right) in input.as_chunks::<2>().0.iter().zip(left).zip(right).take(frames) {
+    for (([a, b], left), right) in input
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(left)
+        .zip(right)
+        .take(frames)
+    {
         *left = *a;
         *right = *b;
     }
@@ -39,7 +61,8 @@ macro_rules! lane_pair {
             let mut rights = right.chunks_exact(lanes);
             let mut outputs = pairs.chunks_exact_mut(lanes);
             for ((l, r), out) in (&mut lefts).zip(&mut rights).zip(&mut outputs) {
-                let (lo, hi) = S::$vec::from_slice(simd, l).interleave(S::$vec::from_slice(simd, r));
+                let (lo, hi) =
+                    S::$vec::from_slice(simd, l).interleave(S::$vec::from_slice(simd, r));
                 let (out_lo, out_hi) = out.as_flattened_mut().split_at_mut(lanes);
                 lo.store_slice(out_lo);
                 hi.store_slice(out_hi);

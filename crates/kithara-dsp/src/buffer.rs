@@ -47,34 +47,8 @@ pub fn deinterleave_channels_into_at(
 ) -> Result<(), SignalError> {
     let channel_count = source.spec().channel_count()?;
     let channels = channel_count.get();
-    if output.len() != channels {
-        return Err(SignalError::ChannelCount {
-            expected: channels,
-            actual: output.len(),
-        });
-    }
-    let available = output.first().map_or(0, |channel| channel.len());
-    for (channel, samples) in output.iter().enumerate().skip(1) {
-        if samples.len() != available {
-            return Err(SignalError::ChannelFrames {
-                channel,
-                expected: available,
-                actual: samples.len(),
-            });
-        }
-    }
-    let required = offset.checked_add(source.frames().get()).ok_or_else(|| {
-        SignalError::SampleCountOverflow {
-            channels,
-            frames: source.frames().get(),
-        }
-    })?;
-    if available < required {
-        return Err(SignalError::Capacity {
-            required_samples: required.saturating_mul(channels),
-            available_samples: available.saturating_mul(channels),
-        });
-    }
+    check_dest(output, channels, source.frames().get(), offset)?;
+    let required = offset.saturating_add(source.frames().get());
     deinterleave_variable(source.samples(), channel_count, output, offset..required);
     Ok(())
 }
@@ -117,6 +91,7 @@ pub fn append_interleaved_typed<T: SampleRepr, P: SamplePolicy<T>, const N: usiz
     }
     let range = destination.extend_frames(source.frames())?;
     let (frames, width) = (source.frames().get(), channels.get());
+    let samples = source.samples();
     for channel in 0..width {
         let plane = destination.channel_mut(channel)?;
         for frame in 0..frames {
@@ -124,9 +99,12 @@ pub fn append_interleaved_typed<T: SampleRepr, P: SamplePolicy<T>, const N: usiz
                 frame
                     .checked_mul(width)
                     .and_then(|b| b.checked_add(channel))
-                    .and_then(|i| source.samples().get(i))
+                    .and_then(|i| samples.get(i))
                     .copied(),
-                range.start.checked_add(frame).and_then(|i| plane.get_mut(i)),
+                range
+                    .start
+                    .checked_add(frame)
+                    .and_then(|i| plane.get_mut(i)),
             ) {
                 *slot = sample;
             }

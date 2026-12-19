@@ -160,9 +160,10 @@ fn probe_pair<E: Copy + PartialEq + core::fmt::Debug>(
 
 macro_rules! probe_width {
     ($ty:ty, $il:ident, $dl:ident, $code:expr) => {{
+        let code: fn(usize, usize) -> $ty = $code;
         for frames in [1usize, 3, 5, 8, 9, 17] {
-            let left: Vec<$ty> = (0..frames).map(|frame| $code(0, frame)).collect();
-            let right: Vec<$ty> = (0..frames).map(|frame| $code(1, frame)).collect();
+            let left: Vec<$ty> = (0..frames).map(|frame| code(0, frame)).collect();
+            let right: Vec<$ty> = (0..frames).map(|frame| code(1, frame)).collect();
             for level in [Level::fallback(), Level::new()] {
                 probe_pair(&left, &right, |l, r, o| dispatch!(level, simd => lanes::$il(simd, l, r, o)), |i, l, r| {
                     dispatch!(level, simd => lanes::$dl(simd, i, l, r))
@@ -174,17 +175,50 @@ macro_rules! probe_width {
 
 #[kithara::test]
 fn same_width_lane_pairs_match_independent_scalar_codes() {
-    probe_width!(i8, interleave_i8, deinterleave_i8, |ch, fr| i8::try_from(ch.wrapping_add(fr)).unwrap_or(0).wrapping_sub(3));
-    probe_width!(u8, interleave_u8, deinterleave_u8, |ch, fr| 128u8.wrapping_add(u8::try_from(ch.wrapping_add(fr)).unwrap_or(0)));
-    probe_width!(i16, interleave_i16, deinterleave_i16, |ch, fr| i16::try_from(ch.wrapping_add(fr)).unwrap_or(0).wrapping_sub(11));
-    probe_width!(u16, interleave_u16, deinterleave_u16, |ch, fr| 32_768u16.wrapping_add(u16::try_from(ch.wrapping_add(fr)).unwrap_or(0)));
-    probe_width!(i32, interleave_i32, deinterleave_i32, |ch, fr| i32::try_from(ch.wrapping_add(fr)).unwrap_or(0).wrapping_sub(4));
-    probe_width!(u32, interleave_u32, deinterleave_u32, |ch, fr| 0x8000_0000u32.wrapping_add(u32::try_from(ch.wrapping_add(fr)).unwrap_or(0)));
-    probe_width!(i64, interleave_i64, deinterleave_i64, |ch, fr| i64::try_from(ch.wrapping_add(fr)).unwrap_or(0));
-    probe_width!(u64, interleave_u64, deinterleave_u64, |ch, fr| (1u64 << 63).wrapping_add(u64::try_from(ch.wrapping_add(fr)).unwrap_or(0)));
-    probe_width!(f32, interleave_f32, deinterleave_f32, |ch, fr| f32::from(u16::try_from(ch.wrapping_add(fr)).unwrap_or(0)) * 0.25 - 1.0);
-    probe_width!(f64, interleave_f64, deinterleave_f64, |ch, fr| f64::from(u16::try_from(ch.wrapping_add(fr)).unwrap_or(0)) * 0.125 - 0.5);
-    probe_width!(i32, interleave_i32, deinterleave_i32, |ch, fr| I24::try_new(I24::MIN.wrapping_add(i32::try_from(ch.wrapping_add(fr)).unwrap_or(0))).map(I24::get).unwrap_or(0));
-    probe_width!(u32, interleave_u32, deinterleave_u32, |ch, fr| U24::try_new(u32::try_from(ch.wrapping_add(fr)).unwrap_or(0)).map(U24::get).unwrap_or(0));
+    probe_width!(i8, interleave_i8, deinterleave_i8, |ch, fr| i8::try_from(
+        ch.wrapping_add(fr)
+    )
+    .unwrap_or(0)
+    .wrapping_sub(3));
+    probe_width!(u8, interleave_u8, deinterleave_u8, |ch, fr| 128u8
+        .wrapping_add(u8::try_from(ch.wrapping_add(fr)).unwrap_or(0)));
+    probe_width!(i16, interleave_i16, deinterleave_i16, |ch, fr| {
+        i16::try_from(ch.wrapping_add(fr))
+            .unwrap_or(0)
+            .wrapping_sub(11)
+    });
+    probe_width!(u16, interleave_u16, deinterleave_u16, |ch, fr| 32_768u16
+        .wrapping_add(u16::try_from(ch.wrapping_add(fr)).unwrap_or(0)));
+    probe_width!(i32, interleave_i32, deinterleave_i32, |ch, fr| {
+        i32::try_from(ch.wrapping_add(fr))
+            .unwrap_or(0)
+            .wrapping_sub(4)
+    });
+    probe_width!(u32, interleave_u32, deinterleave_u32, |ch, fr| {
+        0x8000_0000u32.wrapping_add(u32::try_from(ch.wrapping_add(fr)).unwrap_or(0))
+    });
+    probe_width!(i64, interleave_i64, deinterleave_i64, |ch, fr| {
+        i64::try_from(ch.wrapping_add(fr)).unwrap_or(0)
+    });
+    probe_width!(u64, interleave_u64, deinterleave_u64, |ch, fr| (1u64 << 63)
+        .wrapping_add(u64::try_from(ch.wrapping_add(fr)).unwrap_or(0)));
+    probe_width!(f32, interleave_f32, deinterleave_f32, |ch, fr| f32::from(
+        u16::try_from(ch.wrapping_add(fr)).unwrap_or(0)
+    ) * 0.25
+        - 1.0);
+    probe_width!(f64, interleave_f64, deinterleave_f64, |ch, fr| f64::from(
+        u16::try_from(ch.wrapping_add(fr)).unwrap_or(0)
+    ) * 0.125
+        - 0.5);
+    probe_width!(i32, interleave_i32, deinterleave_i32, |ch, fr| {
+        I24::try_new(I24::MIN.wrapping_add(i32::try_from(ch.wrapping_add(fr)).unwrap_or(0)))
+            .map(I24::get)
+            .unwrap_or(0)
+    });
+    probe_width!(u32, interleave_u32, deinterleave_u32, |ch, fr| {
+        U24::try_new(u32::try_from(ch.wrapping_add(fr)).unwrap_or(0))
+            .map(U24::get)
+            .unwrap_or(0)
+    });
 }
 
