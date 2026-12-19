@@ -388,8 +388,7 @@ mod tests {
         .await;
     }
 
-    #[cfg(unix)]
-    #[kithara::test(native, tokio, timeout(Long))]
+    #[kithara::test(platform = not(windows), native, tokio, timeout(Long))]
     async fn dropping_unreadable_file_sets_notice_without_touching_decks(long_wav: String) {
         use std::os::unix::fs::PermissionsExt;
 
