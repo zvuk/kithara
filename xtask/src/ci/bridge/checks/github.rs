@@ -224,9 +224,10 @@ fn commit_statuses(statuses: &[Value]) -> Result<Vec<CheckStatus>> {
         let identity = context.to_lowercase();
         if matches!(
             identity.as_str(),
-            "kithara/pr-size" | "kithara/github-ci" | "kithara/gitlab-verification"
+            "kithara/pr-size" | "kithara/github-ci" | "kithara/gitlab-verification" | "kithara/ci"
         ) || identity.starts_with("github /")
             || identity.starts_with("gitlab /")
+            || identity.starts_with("kithara/check/")
         {
             continue;
         }
@@ -960,6 +961,10 @@ mod tests {
             "kithara/pr-size",
             "kithara/github-ci",
             "kithara/gitlab-verification",
+            "kithara/ci",
+            "KITHARA/CI",
+            "kithara/check/linux-lint",
+            "KiThArA/ChEcK/apple-test",
             "GitHub / previous",
             "GitLab / previous",
         ]
@@ -968,22 +973,25 @@ mod tests {
             aggregate(&observe_values(&pull(), &[], &[], &mirrors, &[]).unwrap()),
             "pending"
         );
-        let native = observe_values(
-            &pull(),
-            &[],
-            &[],
-            &mirrors,
-            &[provider_check(1, "kithara/github-ci", "failure")],
-        )
-        .unwrap();
-        assert_eq!(aggregate(&native), "failure");
-        assert!(
-            native
-                .statuses
-                .iter()
-                .any(|status| status.context.starts_with("GitHub / check:")
-                    && status.context.contains("kithara/github-ci"))
-        );
+        for name in ["kithara/github-ci", "kithara/ci", "kithara/check/linux-lint"] {
+            let native = observe_values(
+                &pull(),
+                &[],
+                &[],
+                &mirrors,
+                &[provider_check(1, name, "failure")],
+            )
+            .unwrap();
+            assert_eq!(aggregate(&native), "failure");
+            assert_eq!(native.statuses.len(), 2);
+            assert!(
+                native
+                    .statuses
+                    .iter()
+                    .any(|status| status.context.starts_with("GitHub / check:")
+                        && status.context.contains(name))
+            );
+        }
         assert_eq!(
             aggregate(
                 &observe_values(
@@ -997,6 +1005,30 @@ mod tests {
             ),
             "success"
         );
+    }
+
+    #[test]
+    fn logical_mirrors_cannot_override_independent_source_results() {
+        for mirror in ["kithara/ci", "kithara/check/linux-lint"] {
+            for mirror_state in ["success", "pending", "failure", "error"] {
+                for source_state in ["success", "failure"] {
+                    let observed = observe_values(
+                        &pull(),
+                        &[],
+                        &[],
+                        &[
+                            status(1, mirror, mirror_state),
+                            status(2, "server/test", source_state),
+                        ],
+                        &[],
+                    )
+                    .unwrap();
+                    assert_eq!(aggregate(&observed), source_state);
+                    assert_eq!(observed.statuses.len(), 2);
+                    assert!(observed.complete);
+                }
+            }
+        }
     }
 
     #[test]
