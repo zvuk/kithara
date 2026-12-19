@@ -551,6 +551,7 @@ impl HostedLayout {
             chrome,
             collapsed,
             drop,
+            os_hovered: _,
         } = spec;
         Self::Chrome {
             collapsed,

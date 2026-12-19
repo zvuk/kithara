@@ -46,7 +46,7 @@ impl FolderPicker {
         }));
     }
 
-    pub(in crate::gui::library) fn picked(&self, folder: Option<PathBuf>) {
+    pub(in crate::gui) fn picked(&self, folder: Option<PathBuf>) {
         let Some(folder) = folder else {
             return;
         };

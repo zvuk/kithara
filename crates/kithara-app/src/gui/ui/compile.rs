@@ -5,7 +5,7 @@ use kithara::{
     platform::{time::Duration, tokio::runtime::Handle},
     ui::{
         compile::{CompiledNode, CompiledUi, compile},
-        draw::Rect,
+        draw::{Pt, Rect},
         error::UiDocError,
         expand::ExpandedNode,
         ids::SourceUri,
@@ -70,6 +70,36 @@ impl AppUi {
 
     const fn compiled(&self, layout: DeckLayout) -> &CompiledUi {
         screen(&self.single, &self.dual, layout)
+    }
+
+    pub(in crate::gui) fn drop_zone_at(
+        &self,
+        at: Option<Pt>,
+        reads: &Walk<'_>,
+    ) -> Option<&'static str> {
+        let at = at?;
+        let size = self.cache.window.size();
+        let ctx = Ctx::new(
+            self.compiled(self.cache.layout()),
+            reads,
+            &self.view,
+            self.package.skin().document(),
+            self.clock,
+        );
+        let zone = ctx.drop_zone_at(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: size.width,
+                h: size.height,
+            },
+            at,
+        )?;
+        match zone {
+            "deck-a" => Some("deck-a"),
+            "deck-b" => Some("deck-b"),
+            _ => None,
+        }
     }
 
     pub(in crate::gui) fn module_states(&self) -> [super::modules::Visibility; 4] {
@@ -224,6 +254,10 @@ pub(crate) fn view(state: &Kithara) -> Element<'_, Message> {
         y: 0.0,
         w: size.width,
         h: size.height,
+    }))
+    .with_os_drop_zone(state.ui.cache.os_drop_hover().map(|letter| match letter {
+        "b" => "deck-b",
+        _ => "deck-a",
     }));
     tree::render(&compiled.root, ctx, skin).map(Message::Ui)
 }

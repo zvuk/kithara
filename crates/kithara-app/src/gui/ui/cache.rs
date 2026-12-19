@@ -4,7 +4,7 @@ use kithara::{
     analysis::Waveform,
     platform::tokio::runtime::Handle,
     play::{CrossfadeLength, Pitch},
-    ui::render::WaveBucket,
+    ui::{draw::Pt, render::WaveBucket},
 };
 use num_traits::cast::ToPrimitive;
 
@@ -13,7 +13,7 @@ use crate::{
     analysis::{ArtifactId, TrackArtifacts},
     deck::{DeckSet, TempoPercent},
     engine::{DeckSnapshot, EngineSnapshot},
-    gui::view::track_subtitle,
+    gui::{open_url::OpenUrlState, view::track_subtitle},
 };
 
 mod consts {
@@ -35,6 +35,13 @@ pub(crate) struct ViewCache {
 
     #[field(get, vis = "pub(crate)", copy)]
     focus_deck: &'static str,
+    #[field(get, set, vis = "pub(in crate::gui)")]
+    pointer: Option<Pt>,
+    #[field(get, set, vis = "pub(in crate::gui)")]
+    os_drop_hover: Option<&'static str>,
+    #[field(get, set, vis = "pub(in crate::gui)")]
+    notice: Option<String>,
+    pub(in crate::gui) open_url: OpenUrlState,
 }
 
 impl Default for ViewCache {
@@ -50,6 +57,10 @@ impl Default for ViewCache {
             decks: BTreeMap::new(),
             focus_deck: layout.letters()[0],
             layout,
+            pointer: None,
+            os_drop_hover: None,
+            notice: None,
+            open_url: OpenUrlState::default(),
         }
     }
 }

@@ -28,6 +28,7 @@ pub(crate) fn translate(state: &mut Kithara, event: UiEvent) -> Option<Message> 
     match event {
         UiEvent::Write { key, value } => write(state, &key, value),
         UiEvent::Window(command) => Some(Message::Window(command)),
+        UiEvent::OsFile(os) => Some(Message::OsFile(os)),
         _ => None,
     }
 }
@@ -42,7 +43,7 @@ fn write(state: &mut Kithara, key: &str, value: WriteValue) -> Option<Message> {
             source_write(state, id, scope, &value);
             None
         }
-        "ui" => ui_write(&mut state.ui.cache, id, scope, &value),
+        "ui" => ui_write(state, id, scope, value),
         "broadcast" => broadcast_write(id, &value),
         "recording" => recording_write(state, id, &value),
         "clock" => clock_write(id, &value),
@@ -293,26 +294,83 @@ fn mixer_write(state: &Kithara, id: &str, scope: Scope<'_>, value: &WriteValue) 
     Some(Message::Mix(cmd))
 }
 
-fn ui_write(
-    cache: &mut ViewCache,
-    id: &str,
-    scope: Scope<'_>,
-    value: &WriteValue,
-) -> Option<Message> {
-    if *value != WriteValue::Trigger {
-        return None;
-    }
-    match id {
-        "ui.window.toggle_full_screen" => Some(Message::Window(WindowCommand::ToggleFullScreen)),
+fn ui_write(state: &mut Kithara, id: &str, scope: Scope<'_>, value: WriteValue) -> Option<Message> {
+    match (id, value) {
+        ("ui.window.toggle_full_screen", WriteValue::Trigger) => {
+            Some(Message::Window(WindowCommand::ToggleFullScreen))
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        "ui.library.add_folder" => Some(Message::AddMusicFolder),
-        "ui.module.toggle" => {
-            cache.modules.toggle(scope.get("module")?);
+        ("ui.library.add_folder", WriteValue::Trigger) => Some(Message::AddMusicFolder),
+        ("ui.module.toggle", WriteValue::Trigger) => {
+            state.ui.cache.modules.toggle(scope.get("module")?);
             None
         }
-        "ui.layout.apply" => {
-            cache.set_layout(DeckLayout::from_decks(scope.get("layout")?.parse().ok()?)?);
+        ("ui.layout.apply", WriteValue::Trigger) => {
+            state
+                .ui
+                .cache
+                .set_layout(DeckLayout::from_decks(scope.get("layout")?.parse().ok()?)?);
             Some(Message::PauseHiddenDecks)
+        }
+        ("ui.notice.dismiss", WriteValue::Trigger) => {
+            state.ui.cache.set_notice(None);
+            None
+        }
+        ("ui.open_url.show", WriteValue::Trigger) => {
+            let focus = state.ui.cache.focus_deck();
+            state.ui.cache.open_url.open_modal(focus);
+            None
+        }
+        ("ui.open_url.close", WriteValue::Trigger) => {
+            state.ui.cache.open_url.close_modal();
+            None
+        }
+        ("ui.open_url.set_input", WriteValue::Text(text)) => {
+            state.ui.cache.open_url.set_input(text);
+            state.ui.cache.open_url.set_error(None);
+            None
+        }
+        ("ui.open_url.select_deck", WriteValue::Trigger) => {
+            match scope.get("deck") {
+                Some("a") => {
+                    state.ui.cache.open_url.set_target_deck("a");
+                }
+                Some("b") => {
+                    state.ui.cache.open_url.set_target_deck("b");
+                }
+                _ => {}
+            }
+            None
+        }
+        ("ui.open_url.select_recent", WriteValue::Index(idx)) => {
+            state.ui.cache.open_url.select_recent(idx);
+            None
+        }
+        ("ui.open_url.submit", WriteValue::Trigger) => {
+            if let Ok((url, letter)) = state.ui.cache.open_url.validate_submit()
+                && let Some(shown) = state.snapshot.lettered(letter)
+            {
+                let deck = shown.id;
+                let prior_track_id = shown
+                    .tracks
+                    .iter()
+                    .find(|entry| entry.url.as_deref() == Some(url.as_str()))
+                    .map(|entry| entry.id);
+                state.ui.cache.focus(letter);
+                state.ui.cache.set_notice(None);
+                let track = Playable::new(url);
+                state.send(Command::LoadOntoDeck {
+                    deck,
+                    track: Box::new(track),
+                    resolved: None,
+                });
+                state
+                    .ui
+                    .cache
+                    .open_url
+                    .arm_pending(state.seq(), prior_track_id);
+            }
+            None
         }
         _ => None,
     }
@@ -446,7 +504,17 @@ mod tests {
 
     fn press(cache: &mut ViewCache, key: &str) -> Option<Message> {
         let (id, scope) = Scope::split(key);
-        ui_write(cache, id, scope, &WriteValue::Trigger)
+        match id {
+            "ui.module.toggle" => {
+                cache.modules.toggle(scope.get("module")?);
+                None
+            }
+            "ui.layout.apply" => {
+                cache.set_layout(DeckLayout::from_decks(scope.get("layout")?.parse().ok()?)?);
+                Some(Message::PauseHiddenDecks)
+            }
+            _ => None,
+        }
     }
 
     fn select_layout(cache: &mut ViewCache, layout: DeckLayout) -> Option<Message> {

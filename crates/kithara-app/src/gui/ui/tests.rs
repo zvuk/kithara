@@ -506,6 +506,7 @@ fn the_bar_reveals_its_telemetry_as_the_window_widens() {
                 ((1120.0, None), "bar/cpu-block"),
                 ((860.0, None), "bar/before-master"),
                 ((740.0, None), "bar/broadcast-block"),
+                ((0.0, None), "bar/notice-block"),
                 ((0.0, None), "bar/before-settings"),
                 ((0.0, None), "bar/window-block"),
             ],
@@ -2625,6 +2626,13 @@ mod answered {
                         })
             }
             "deck.eq.mode" => matches!(answer, Some(Message::SetEqMode(_))),
+            "ui.notice.dismiss"
+            | "ui.open_url.show"
+            | "ui.open_url.close"
+            | "ui.open_url.set_input"
+            | "ui.open_url.select_deck"
+            | "ui.open_url.select_recent"
+            | "ui.open_url.submit" => answer.is_none(),
             _ if id.starts_with("settings.") => matches!(answer, Some(Message::Settings(_))),
             _ => {
                 let Some(Message::Deck(target, msg)) = answer else {
@@ -4426,4 +4434,292 @@ fn app_menu_recording_lan_and_library_registration_work() {
     assert!(lib.register_recording(path) && !lib.register_recording(path));
     let at = lib.index_of("startup").expect("startup");
     assert_eq!(lib.source(at).expect("page").rows(None).len(), 1);
+}
+
+mod open_url_and_notice {
+    use std::collections::BTreeSet;
+
+    use ::kithara::{
+        play::{SourceFailure, SourceFailureKind},
+        queue::TrackStatus,
+        ui::render::{ReadValue, Reads, TableValue, UiEvent, Walk, WriteValue},
+    };
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::{engine::Envelope, gui::rig::Rig};
+
+    fn bindings(ui: &CompiledUi) -> BTreeSet<String> {
+        let mut keys = BTreeSet::new();
+        each_node(ui, &mut |node| match node {
+            ExpandedNode::Control { read, write, .. } => {
+                for binding in [read.as_ref(), write.as_ref()].into_iter().flatten() {
+                    keys.insert(ui.resolve(binding.key).to_owned());
+                }
+            }
+            ExpandedNode::Pressable { press, .. } => {
+                keys.insert(ui.resolve(press.key).to_owned());
+            }
+            ExpandedNode::Modal { open, .. } => {
+                keys.insert(ui.resolve(open.key).to_owned());
+            }
+            ExpandedNode::Optional { block, .. } => {
+                keys.insert(ui.resolve(block.hidden.key).to_owned());
+            }
+            ExpandedNode::Row {
+                active: Some(active),
+                ..
+            } => {
+                keys.insert(ui.resolve(active.key).to_owned());
+            }
+            _ => {}
+        });
+        keys
+    }
+
+    fn write(rig: &mut Rig, key: &str, value: WriteValue) {
+        let message = translate(
+            &mut rig.ui,
+            UiEvent::Write {
+                key: key.to_owned(),
+                value,
+            },
+        );
+        assert!(
+            message.is_none(),
+            "{key} is answered on the UI write path: {message:?}"
+        );
+    }
+
+    fn drain(rig: &mut Rig) -> Vec<Envelope> {
+        let mut envelopes = Vec::new();
+        while let Ok(envelope) = rig.commands.try_recv() {
+            envelopes.push(envelope);
+        }
+        envelopes
+    }
+
+    fn recent_urls(rig: &Rig) -> Vec<String> {
+        let root = ReadRoot::new(&rig.ui);
+        match Walk::new(&root).get("ui.open_url.recent") {
+            Some(ReadValue::Table(rows)) => rows
+                .iter()
+                .filter_map(|row| {
+                    row.cells().iter().find_map(|cell| match cell.value() {
+                        TableValue::Text(url) if cell.id() == "url" => Some(url.to_string()),
+                        _ => None,
+                    })
+                })
+                .collect(),
+            other => panic!("ui.open_url.recent reads {other:?}, not a table"),
+        }
+    }
+
+    fn open_invalid(rig: &mut Rig, input: &str) {
+        write(rig, "ui.open_url.show", WriteValue::Trigger);
+        assert!(flag(&rig.ui, "ui.open_url.open"));
+        write(
+            rig,
+            "ui.open_url.set_input",
+            WriteValue::Text(input.to_owned()),
+        );
+        write(rig, "ui.open_url.submit", WriteValue::Trigger);
+        assert!(flag(&rig.ui, "ui.open_url.open"));
+        assert!(!flag(&rig.ui, "ui.open_url.error_hidden"));
+        assert!(
+            rig.text("ui.open_url.error")
+                .is_some_and(|error| !error.is_empty()),
+            "an invalid submit leaves a non-empty error"
+        );
+    }
+
+    fn submit_stream_to_deck_b(rig: &mut Rig) -> String {
+        write(rig, "ui.open_url.show", WriteValue::Trigger);
+        write(rig, "ui.open_url.select_deck@deck=b", WriteValue::Trigger);
+        write(
+            rig,
+            "ui.open_url.set_input",
+            WriteValue::Text("https://example.com/live.m3u8".to_owned()),
+        );
+        write(rig, "ui.open_url.submit", WriteValue::Trigger);
+        recent_urls(rig)
+            .into_iter()
+            .next()
+            .expect("a successful submit records the recent URL")
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn both_layouts_compile_open_url_and_notice_bindings() {
+        for layout in LAYOUTS {
+            let ui = compile_ui(layout).unwrap_or_else(|error| {
+                panic!("{layout:?} compiles with app-open-url.kmodule.ron: {error}")
+            });
+            let keys = bindings(&ui);
+            for key in [
+                "ui.notice.hidden",
+                "ui.notice.text",
+                "ui.notice.dismiss",
+                "ui.open_url.open",
+                "ui.open_url.show",
+                "ui.open_url.close",
+                "ui.open_url.input",
+                "ui.open_url.set_input",
+                "ui.open_url.error_hidden",
+                "ui.open_url.error",
+                "ui.open_url.deck_a",
+                "ui.open_url.deck_b",
+                "ui.open_url.select_deck@deck=a",
+                "ui.open_url.select_deck@deck=b",
+                "ui.open_url.recent",
+                "ui.open_url.select_recent",
+                "ui.open_url.submit",
+            ] {
+                assert!(
+                    keys.contains(key),
+                    "{layout:?}: missing binding {key} in {keys:?}"
+                );
+            }
+            let mut modal = false;
+            each_node(&ui, &mut |node| {
+                if let ExpandedNode::Modal { open, .. } = node
+                    && ui.resolve(open.key) == "ui.open_url.open"
+                {
+                    modal = true;
+                }
+            });
+            assert!(
+                modal,
+                "{layout:?}: compiled UI includes the open-url modal from app-open-url.kmodule.ron"
+            );
+        }
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn invalid_or_empty_open_url_submit_keeps_the_modal_open() {
+        let mut rig = Rig::offline();
+        open_invalid(&mut rig, "not a url");
+        write(&mut rig, "ui.open_url.close", WriteValue::Trigger);
+        open_invalid(&mut rig, "");
+        write(
+            &mut rig,
+            "ui.open_url.set_input",
+            WriteValue::Text("   ".to_owned()),
+        );
+        write(&mut rig, "ui.open_url.submit", WriteValue::Trigger);
+        assert!(flag(&rig.ui, "ui.open_url.open"));
+        assert!(!flag(&rig.ui, "ui.open_url.error_hidden"));
+        assert!(
+            rig.text("ui.open_url.error")
+                .is_some_and(|error| !error.is_empty()),
+            "a blank submit leaves a non-empty error"
+        );
+        assert!(drain(&mut rig).is_empty());
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn valid_open_url_submit_loads_deck_b_and_records_recent() {
+        let mut rig = Rig::offline();
+        rig.pump();
+        let deck_b = rig.deck("b");
+        let recorded = submit_stream_to_deck_b(&mut rig);
+
+        assert!(!flag(&rig.ui, "ui.open_url.open"));
+        assert!(
+            recent_urls(&rig)
+                .iter()
+                .any(|url| url == "https://example.com/live.m3u8" || url == &recorded),
+            "ui.open_url.recent contains the submitted URL"
+        );
+        let loaded = drain(&mut rig);
+        assert!(
+            loaded.iter().any(|envelope| matches!(
+                &envelope.command,
+                Command::LoadOntoDeck { deck, track, .. }
+                    if *deck == deck_b && track.source == recorded
+            )),
+            "submit dispatches LoadOntoDeck for deck B: {loaded:?}"
+        );
+        for envelope in loaded {
+            rig.engine.apply(envelope);
+        }
+        rig.until(
+            "deck B receives the submitted URL",
+            Rig::DEADLINE,
+            |rig| {
+                rig.pump();
+            },
+            |rig| rig.queues[1].tracks().len() == 1,
+        );
+        assert!(rig.queues[0].tracks().is_empty());
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn deck_b_source_failure_surfaces_a_typed_notice_without_interrupting_deck_a() {
+        let mut rig = Rig::offline();
+        rig.pump();
+        let recorded = submit_stream_to_deck_b(&mut rig);
+        for envelope in drain(&mut rig) {
+            rig.engine.apply(envelope);
+        }
+        rig.until(
+            "deck B receives the submitted URL",
+            Rig::DEADLINE,
+            |rig| {
+                rig.pump();
+            },
+            |rig| !rig.queues[1].tracks().is_empty(),
+        );
+
+        let mut entry = rig.queues[1]
+            .tracks()
+            .into_iter()
+            .next()
+            .expect("deck B holds the submitted stream");
+        entry.url = Some(recorded);
+        entry.status = TrackStatus::Failed(SourceFailure {
+            kind: SourceFailureKind::TransientNetwork,
+            detail: "timed out".into(),
+        });
+        rig.shows("b", |deck| {
+            deck.tracks = vec![entry];
+            deck.current_track_index = Some(0);
+        });
+        rig.shows("a", |deck| {
+            deck.playing = true;
+        });
+        rig.ui.refresh();
+
+        assert!(!flag(&rig.ui, "ui.notice.hidden"));
+        assert_eq!(
+            rig.text("ui.notice.text").as_deref(),
+            Some("Network error: timed out")
+        );
+        assert!(
+            flag(&rig.ui, "deck.playback.playing@deck=a"),
+            "deck A playback stays up while deck B reports the typed failure"
+        );
+        assert!(
+            rig.queues[0]
+                .tracks()
+                .iter()
+                .all(|track| track.url.as_deref() != Some("https://example.com/live.m3u8")),
+            "the failed URL must not land on deck A"
+        );
+
+        write(&mut rig, "ui.notice.dismiss", WriteValue::Trigger);
+        assert!(flag(&rig.ui, "ui.notice.hidden"));
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn dismissing_the_notice_hides_it() {
+        let mut rig = Rig::offline();
+        rig.ui
+            .ui
+            .cache
+            .set_notice(Some("Network error: timed out".to_owned()));
+        assert!(!flag(&rig.ui, "ui.notice.hidden"));
+
+        write(&mut rig, "ui.notice.dismiss", WriteValue::Trigger);
+        assert!(flag(&rig.ui, "ui.notice.hidden"));
+    }
 }

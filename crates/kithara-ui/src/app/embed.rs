@@ -36,7 +36,7 @@ use crate::{
     masonry::retained::{MasonryHost, MasonryRoot, MasonryState},
     module::ViewSet,
     render::{
-        Published, Reads, Skin, UiEvent, WindowCommand,
+        OsFileEvent, Published, Reads, Skin, UiEvent, WindowCommand,
         custom::CustomKinds,
         document::{self, Clock, Ctx},
         geometry::{LayoutGeometry, PlacedArea},
@@ -153,6 +153,26 @@ where
         self.screens.shown().draw_pool_stats()
     }
 
+    /// The instance of the module that takes drops and contains `at`.
+    ///
+    /// A missing pointer, or a point over ordinary content, names nothing.
+    #[must_use]
+    pub fn drop_zone_at(&self, at: Option<Pt>) -> Option<String> {
+        let pt = at?;
+        let viewport = logical_viewport(self.size, self.scale);
+        let compiled = self.screens.shown();
+        self.app.reads(|reads| {
+            let ctx = Ctx::new(
+                compiled,
+                reads,
+                &self.view,
+                self.app.skin().document(),
+                self.clock,
+            );
+            ctx.drop_zone_at(viewport, pt).map(str::to_owned)
+        })
+    }
+
     /// Advances one frame's worth of animation.
     ///
     /// Advances the clock before ticking the app, so what this frame draws reflects the time this
@@ -209,6 +229,21 @@ where
         };
         self.settle();
         handled
+    }
+
+    /// Lights the drop zone under an OS file drag and hands the event to the application.
+    pub fn os_file(&mut self, event: OsFileEvent) {
+        match &event {
+            OsFileEvent::Hovered { at, .. } => {
+                let zone = self.drop_zone_at(*at);
+                self.root
+                    .light_zones(zone.as_deref().map(|z| format!("{z}/drop")).as_deref());
+            }
+            OsFileEvent::HoverLeft | OsFileEvent::Dropped { .. } => {
+                self.root.light_zones(None);
+            }
+        }
+        self.app.update(UiEvent::OsFile(event));
     }
 
     /// The pointer leaving the window ends every hover beneath it; without this the control it left

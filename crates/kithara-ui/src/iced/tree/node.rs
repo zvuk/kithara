@@ -189,6 +189,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
                     chrome: module.chrome(),
                     collapsed: module.collapsed(),
                     drop: module.takes_drops().then(|| drop_outline(self.skin)),
+                    os_hovered: module.takes_drops() && self.ctx.os_drop_zone() == Some(instance),
                 },
             )
         } else {

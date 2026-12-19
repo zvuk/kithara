@@ -86,6 +86,8 @@ impl<'a> ReadRoot<'a> {
                 &cache.window,
                 &state.config_path,
                 state.ui.module_states(),
+                cache.notice(),
+                &cache.open_url,
             ),
         }
     }
@@ -108,7 +110,7 @@ impl<'a, 'b: 'a> Node<'a> for &'a ReadRoot<'b> {
             "source" => Box::new(&self.source),
             "tempo" => Box::new(&self.tempo),
             "vis" => Box::new(self.vis),
-            "ui" => Box::new(self.ui),
+            "ui" => Box::new(&self.ui),
             _ => return None,
         };
         Some(node)
@@ -171,6 +173,7 @@ mod tests {
         stage: StageView,
         decks: Vec<(UiState, Vec<GainDb>, DeckCache)>,
         window: WindowState,
+        open_url: crate::gui::open_url::OpenUrlState,
         broadcast_available: bool,
     }
 
@@ -187,6 +190,7 @@ mod tests {
                 facts: std::collections::BTreeMap::new(),
                 modules: Modules::default(),
                 window: WindowState::default(),
+                open_url: crate::gui::open_url::OpenUrlState::default(),
                 broadcast_available: false,
                 mix: MixState::default(),
                 stage: StageView::default(),
@@ -237,6 +241,8 @@ mod tests {
                     &self.window,
                     "",
                     [crate::gui::ui::modules::Visibility::Shown; 4],
+                    None,
+                    &self.open_url,
                 ),
             }
         }
