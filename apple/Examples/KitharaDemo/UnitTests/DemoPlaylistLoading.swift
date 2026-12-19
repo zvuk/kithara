@@ -167,7 +167,9 @@ struct DemoPlaylistLoading {
             try DemoPlaylistCollection.decode(data: emptyCollection)
         }
     }
+}
 
+extension IntegrationRegressionsIOS {
     @MainActor
     @Test("Distinct meter grids accept five early seeks before download completes", arguments: DemoBinding.allCases)
     func playlistTracksAcceptRapidSeeksBeforeDownloadCompletes(binding: DemoBinding) async throws {
