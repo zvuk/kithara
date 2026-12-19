@@ -48,9 +48,6 @@ fn sigmoid(logit: f32) -> f32 {
     1.0 / (1.0 + (-logit).exp())
 }
 
-/// Logits whose neighbourhood maxima one scratch pass covers.
-const MAXIMA_SCRATCH: usize = 256;
-
 /// A candidate beats the threshold and no neighbour is greater. The maxima
 /// are never `NaN`, and `logit > threshold` already rejects a `NaN` logit,
 /// so `largest <= logit` is exactly `!(largest > logit)`.
@@ -59,9 +56,9 @@ fn candidates<'a>(
     config: &'a BeatConfig,
 ) -> impl Iterator<Item = (usize, f32)> + 'a {
     (0..logits.len())
-        .step_by(MAXIMA_SCRATCH)
+        .step_by(consts::MAXIMA_SCRATCH)
         .flat_map(move |first| {
-            let mut maxima = [0.0_f32; MAXIMA_SCRATCH];
+            let mut maxima = [0.0_f32; consts::MAXIMA_SCRATCH];
             let count = centred_maxima(logits, config.peak_half_width, first, &mut maxima);
             maxima
                 .into_iter()

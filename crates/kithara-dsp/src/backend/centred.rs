@@ -129,7 +129,7 @@ pub(crate) fn sums_kernel<S: Simd>(
         Centres { input, half, first },
         output,
         -0.0,
-        |sum, window| sum.add(window),
+        Add::add,
         |sum| sum.add(no_head).add(no_tail),
         |centre| sum_at(input, head, tail, half, centre),
     )
