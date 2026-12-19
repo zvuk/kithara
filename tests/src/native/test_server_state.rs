@@ -81,6 +81,7 @@ pub struct FixtureBehavior {
 struct BehaviorEntry {
     behavior: FixtureBehavior,
     hits: AtomicU64,
+    start_hits: AtomicU64,
     body_gate: Option<Arc<Gate>>,
 }
 
@@ -303,10 +304,20 @@ impl TestServerState {
         map.get(token).map(|e| e.hits.load(Ordering::Relaxed))
     }
 
-    pub(crate) fn bump_behavior(&self, token: &str) -> u64 {
+    pub(crate) fn behavior_start_hits(&self, token: &str) -> Option<u64> {
+        let map = self.behaviors.read().expect("behaviors poisoned");
+        map.get(token).map(|e| e.start_hits.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn bump_behavior(&self, token: &str, range_start: Option<u64>) -> u64 {
         let map = self.behaviors.read().expect("behaviors poisoned");
         match map.get(token) {
-            Some(e) => e.hits.fetch_add(1, Ordering::Relaxed) + 1,
+            Some(e) => {
+                if range_start.unwrap_or(0) == 0 {
+                    e.start_hits.fetch_add(1, Ordering::Relaxed);
+                }
+                e.hits.fetch_add(1, Ordering::Relaxed) + 1
+            }
             None => 0,
         }
     }
@@ -349,6 +360,7 @@ impl TestServerState {
                 behavior,
                 body_gate,
                 hits: AtomicU64::new(0),
+                start_hits: AtomicU64::new(0),
             }),
         );
         token
@@ -534,6 +546,7 @@ mod tests {
             delivery: Delivery::Normal,
         });
         assert_eq!(state.behavior_hits(&token), Some(0));
+        assert_eq!(state.behavior_start_hits(&token), Some(0));
         assert!(state.get_behavior(&token).is_some());
         assert_eq!(state.behavior_hits("nonexistent"), None);
     }
@@ -545,8 +558,10 @@ mod tests {
             content: Content::Status(503),
             delivery: Delivery::Normal,
         });
-        state.bump_behavior(&token);
-        state.bump_behavior(&token);
-        assert_eq!(state.behavior_hits(&token), Some(2));
+        state.bump_behavior(&token, None);
+        state.bump_behavior(&token, Some(0));
+        state.bump_behavior(&token, Some(17));
+        assert_eq!(state.behavior_hits(&token), Some(3));
+        assert_eq!(state.behavior_start_hits(&token), Some(2));
     }
 }

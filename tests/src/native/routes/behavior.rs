@@ -16,7 +16,7 @@ use kithara::platform::{
 };
 
 use crate::{
-    routes::range::build_range_response,
+    routes::range::{build_range_response, parse_range_header},
     test_server_state::{Content, Delivery, FixtureBehavior, NetworkMode, TestServerState},
 };
 
@@ -49,7 +49,7 @@ fn serve(state: &Arc<TestServerState>, token: &str, headers: &HeaderMap) -> Resp
     let Some(behavior) = state.get_behavior(token) else {
         return (StatusCode::NOT_FOUND, "no such behavior").into_response();
     };
-    state.bump_behavior(token);
+    state.bump_behavior(token, parse_range_header(headers).map(|(start, _)| start));
     if let Delivery::Gated { after_bytes } = &behavior.delivery {
         let after_bytes = *after_bytes;
         let gate = state
