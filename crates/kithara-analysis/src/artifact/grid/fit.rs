@@ -162,6 +162,9 @@ impl TempoLine {
     }
 }
 
+/// Accumulated `32`-beat window drift that keeps a stretch from one lattice.
+const STEADY_WINDOW_DRIFT_SECONDS: f64 = 0.010;
+
 fn search(markers: &[(u64, GridBeat)], seed: f64, budget: &mut SearchBudget) -> Option<TempoLine> {
     const SEARCH_DRIFT_FRACTION: f64 = 0.25;
 
@@ -296,8 +299,156 @@ fn stretches<'a>(
             }
         }
     }
-    out.push((markers, line));
-    true
+    match split_window_drift(markers, line, budget, out) {
+        Some(true) => true,
+        Some(false) => {
+            out.push((markers, line));
+            true
+        }
+        None => false,
+    }
+}
+
+fn ols_period(times: impl IntoIterator<Item = f64>, window_beats: usize) -> Option<f64> {
+    if window_beats < 2 {
+        return None;
+    }
+    let mean = window_beats.to_f64()? / 2.0;
+    let mut times = times.into_iter();
+    let origin = times.next()?;
+    let (count, variance, covariance) = std::iter::once(origin).chain(times).enumerate().try_fold(
+        (0_usize, 0.0, 0.0),
+        |(count, variance, covariance), (index, at)| {
+            let centered = index.to_f64()? - mean;
+            Some((
+                count + 1,
+                variance + centered * centered,
+                covariance + centered * (at - origin),
+            ))
+        },
+    )?;
+    if count <= window_beats || variance <= 0.0 {
+        return None;
+    }
+    let period = covariance / variance;
+    (period.is_finite() && period > 0.0).then_some(period)
+}
+
+fn window_ols_period(times: &[f64], window_beats: usize) -> Option<f64> {
+    if times.len() <= window_beats {
+        return None;
+    }
+    ols_period(times[..=window_beats].iter().copied(), window_beats)
+}
+
+fn supported_windows(markers: &[(u64, GridBeat)], line: TempoLine) -> Vec<(usize, f64)> {
+    let window = consts::DRIFT_WINDOW_BEATS;
+    let step = consts::DRIFT_STEP_BEATS;
+    let mut run = Vec::new();
+    let mut windows = Vec::new();
+    let mut previous: Option<f64> = None;
+    for (index, (_, beat)) in markers.iter().enumerate() {
+        let supports = line.supports(beat.at);
+        let broken = previous.is_some_and(|at| {
+            let gap = beat.at - at;
+            !gap.is_finite() || gap <= 0.0 || gap > line.period * 1.5
+        });
+        if !supports || broken {
+            push_run_windows(&run, window, step, &mut windows);
+            run.clear();
+        }
+        if supports {
+            run.push((index, beat.at));
+        }
+        previous = Some(beat.at);
+    }
+    push_run_windows(&run, window, step, &mut windows);
+    windows
+}
+
+fn push_run_windows(run: &[(usize, f64)], window: usize, step: usize, out: &mut Vec<(usize, f64)>) {
+    if run.len() <= window || step == 0 {
+        return;
+    }
+    let times: Vec<f64> = run.iter().map(|(_, at)| *at).collect();
+    let mut start = 0;
+    while start + window < times.len() {
+        if let Some(period) = window_ols_period(&times[start..], window) {
+            out.push((run[start].0, period));
+        }
+        start += step;
+    }
+}
+
+fn window_drift_seconds(window_period: f64, period: f64) -> Option<f64> {
+    let drift = consts::DRIFT_WINDOW_BEATS.to_f64()? * (window_period - period).abs();
+    drift.is_finite().then_some(drift)
+}
+
+fn max_window_drift(windows: &[(usize, f64)], period: f64) -> Option<f64> {
+    let mut max_drift: Option<f64> = None;
+    for &(_, window_period) in windows {
+        let drift = window_drift_seconds(window_period, period)?;
+        max_drift = Some(max_drift.map_or(drift, |previous| previous.max(drift)));
+    }
+    max_drift
+}
+
+fn end_window_drift(windows: &[(usize, f64)]) -> Option<f64> {
+    let first = windows.first()?.1;
+    let last = windows.last()?.1;
+    window_drift_seconds(first, last)
+}
+
+fn period_change_split(markers: &[(u64, GridBeat)], windows: &[(usize, f64)]) -> Option<usize> {
+    let min = consts::MIN_STEADY_BEATS;
+    if markers.len() < min.saturating_mul(2) {
+        return None;
+    }
+    let opening = windows.first()?.1;
+    let split = windows
+        .iter()
+        .skip(1)
+        .find(|(_, period)| {
+            window_drift_seconds(*period, opening)
+                .is_some_and(|drift| drift > STEADY_WINDOW_DRIFT_SECONDS)
+        })
+        .map(|(start, _)| *start)
+        .unwrap_or(markers.len() / 2);
+    (min..=markers.len() - min)
+        .contains(&split)
+        .then_some(split)
+}
+
+/// Split a stretch that drifts. The result is `None` when the search budget
+/// is exceeded, `Some(true)` when both halves are placed, and `Some(false)`
+/// when the stretch stays whole.
+fn split_window_drift<'a>(
+    markers: &'a [(u64, GridBeat)],
+    line: TempoLine,
+    budget: &mut SearchBudget,
+    out: &mut Vec<Stretch<'a>>,
+) -> Option<bool> {
+    let windows = supported_windows(markers, line);
+    let (Some(drift), Some(end_drift)) = (
+        max_window_drift(&windows, line.period),
+        end_window_drift(&windows),
+    ) else {
+        return Some(false);
+    };
+    if drift <= STEADY_WINDOW_DRIFT_SECONDS || end_drift <= STEADY_WINDOW_DRIFT_SECONDS {
+        return Some(false);
+    }
+    let Some(split) = period_change_split(markers, &windows) else {
+        return Some(false);
+    };
+    if !stretches(&markers[..split], line.period, budget, out) {
+        return None;
+    }
+    if !stretches(&markers[split..], line.period, budget, out) {
+        return None;
+    }
+    Some(true)
 }
 
 pub(super) fn place(

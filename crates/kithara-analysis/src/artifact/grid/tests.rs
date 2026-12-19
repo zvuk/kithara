@@ -1302,3 +1302,134 @@ fn extrapolation_horizon_shortens_with_period_uncertainty_across_tempos() {
         "expected shortened horizon under OLS period uncertainty, got {range:?}"
     );
 }
+
+fn detector_quantized_frames(count: u32, tempo: f64, origin_seconds: f64) -> Vec<u64> {
+    const DETECTOR_FPS: f64 = 50.0;
+    (0..count)
+        .map(|beat| {
+            let at = origin_seconds + f64::from(beat) * 60.0 / tempo;
+            let rounded = (at * DETECTOR_FPS).round() / DETECTOR_FPS;
+            (rounded * f64::from(consts::RATE_48))
+                .round()
+                .to_u64()
+                .expect("a beat before the media end is a frame")
+        })
+        .collect()
+}
+
+fn off_global_lattice(beats: &[GridBeat]) -> bool {
+    let first = beats[0];
+    let last = *beats.last().expect("fitted beats");
+    let span = (last.ordinal - first.ordinal)
+        .to_f64()
+        .expect("ordinal span");
+    let period = (last.at - first.at) / span;
+    beats.iter().any(|beat| {
+        let ordinal = (beat.ordinal - first.ordinal).to_f64().expect("ordinal");
+        (beat.at - (first.at + ordinal * period)).abs() > 0.010
+    })
+}
+
+/// Detector-frame gaps of 0.46 s and 0.48 s are quantization, not tempo drift.
+#[kithara::test(native)]
+fn quantized_127_14_markers_snap_to_one_lattice() {
+    const TEMPO: f64 = 127.14;
+    let beats = detector_quantized_frames(80, TEMPO, 2.0);
+    let model = grid(&artifact_analysis(
+        consts::RATE_48,
+        BeatArtifact::new(
+            TEMPO,
+            beats.iter().map(|frame| (*frame, Some(1.0))).collect(),
+            Vec::new(),
+        ),
+        beats.last().copied(),
+        BeatState::Final,
+    ));
+    let kept = &model.as_raw().beats;
+    assert!(
+        kept.len() >= 80,
+        "quantized steady markers stay on the grid"
+    );
+    assert!(
+        !off_global_lattice(kept),
+        "quantized 127.14 BPM must stay on one lattice"
+    );
+    for tempo in tempos(&model) {
+        assert!(
+            (tempo - TEMPO).abs() < 0.2,
+            "local rate {tempo} inherited detector-frame modulation"
+        );
+        assert!(
+            (tempo - 125.0).abs() > 1.0 && (tempo - 130.434_782_608_7).abs() > 1.0,
+            "local rate {tempo} latched to a detector gap"
+        );
+    }
+}
+
+/// A ramp can stay inside the 40 ms snap band while 32-beat windows drift.
+#[kithara::test(native)]
+fn a_tempo_ramp_beyond_window_drift_keeps_piecewise_geometry() {
+    let mut at = 0.0;
+    let beats: Vec<u64> = (0..96)
+        .map(|beat| {
+            let frame = (at * f64::from(consts::RATE_48))
+                .round()
+                .to_u64()
+                .expect("ramp frame");
+            let period = 0.5 + 0.002 * f64::from(beat) / 95.0;
+            at += period;
+            frame
+        })
+        .collect();
+    let model = grid(&analysis(
+        consts::RATE_48,
+        &beats,
+        &[],
+        None,
+        BeatState::Final,
+    ));
+    let tempos = tempos(&model);
+    let opening = tempos[0];
+    let closing = *tempos.last().expect("closing tempo");
+    assert!(
+        (opening - closing).abs() > 0.15,
+        "ramp kept one tempo {opening} -> {closing}"
+    );
+    assert!(
+        off_global_lattice(&model.as_raw().beats),
+        "ramp windows above 10 ms cannot share one lattice"
+    );
+}
+
+/// A 1 ms period step stays inside 40 ms residuals and still exceeds 10 ms
+/// of accumulated drift on each 32-beat side of the boundary.
+#[kithara::test(native)]
+fn a_small_boundary_tempo_step_keeps_both_periods() {
+    let mut frame = 0_u64;
+    let beats: Vec<u64> = (0..96)
+        .map(|beat| {
+            let current = frame;
+            frame += if beat < 48 { 24_000 } else { 24_048 };
+            current
+        })
+        .collect();
+    let model = grid(&analysis(
+        consts::RATE_48,
+        &beats,
+        &[],
+        None,
+        BeatState::Final,
+    ));
+    let tempos = tempos(&model);
+    let opening = tempos[0];
+    let closing = *tempos.last().expect("closing tempo");
+    assert!((opening - 120.0).abs() < 0.1, "opens at {opening} BPM");
+    assert!(
+        (closing - 60.0 / 0.501).abs() < 0.1,
+        "ends at {closing} BPM"
+    );
+    assert!(
+        off_global_lattice(&model.as_raw().beats),
+        "a boundary step above 10 ms cannot share one lattice"
+    );
+}
