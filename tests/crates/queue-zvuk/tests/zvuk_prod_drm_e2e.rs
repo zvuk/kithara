@@ -13,14 +13,14 @@ use kithara_integration_tests::{
 /// `playlist.tracks` so what the binary plays manually is what
 /// the test plays here.
 ///
-/// The track contains HE-AAC v2 fragments — exercise of the
+/// The track contains HE-AAC v2 fragments - exercise of the
 /// `symphonia-adapter-fdk-aac` path for production-grade content
 /// (stage DRM tracks are HE-AAC v1).
 const PROD_TRACK: &str = "https://cdn-hls-slicer.zvuk.com/drm/track/180082552_1/master.m3u8";
 
 static CTX: LazyAppQueueFixture = LazyAppQueueFixture::const_new();
 
-/// Production zvuk DRM end-to-end: load → select → play, asserting
+/// Production zvuk DRM end-to-end: load -> select -> play, asserting
 /// that audio progresses. Pins the production code path the user
 /// drives manually with `cargo run -p kithara-app`. Specifically
 /// validates:
@@ -29,7 +29,7 @@ static CTX: LazyAppQueueFixture = LazyAppQueueFixture::const_new();
 ///    `zvuk.com` keyserver and supplies `X-SP-ZV`; the Zvuk source grants
 ///    `X-Auth-Token` from `KITHARA_DRM_PROD_AUTH_TOKEN`.
 /// 2. HE-AAC v2 fragments decode through `symphonia-adapter-fdk-aac`.
-/// 3. `apply_commit`-via-dispatch shortcut from
+/// 3. `apply_commit`-through-dispatch shortcut from
 ///    `crates/kithara-hls/src/variant.rs` does not regress for
 ///    DRM-encrypted segments (PKCS7 post-decrypt size shrink).
 ///

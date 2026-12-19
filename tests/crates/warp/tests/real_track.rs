@@ -1,6 +1,5 @@
-//! Warp on downloaded library tracks: every beat the fixture build analysed
-//! lands on the Host beat the plan projects it to, at steady, ramped and
-//! retargeted Host tempos.
+//! Warp on downloaded library tracks. Every analysed beat lands on its
+//! projected Host beat at steady, ramped, and retargeted Host tempos.
 
 use std::num::{NonZero, NonZeroU32};
 
@@ -24,9 +23,8 @@ use num_traits::ToPrimitive;
 use crate::region::{CH, Presented, Projection, render_configured_grid_with_updates};
 
 mod consts {
-    /// A presented chunk may publish a source frame this many output frames
-    /// off the Host frame its analysed beat projects to: the renderer rounds
-    /// each endpoint to a whole frame.
+    /// A presented chunk can publish a source frame this many output frames off
+    /// its projected Host frame. The renderer rounds each endpoint whole.
     pub(super) const TOLERANCE_FRAMES: f64 = 2.0;
     /// Source beats fed past the last Host beat: a retarget's transition
     /// consumes source the steady plan would not.
@@ -55,9 +53,8 @@ struct Library {
     name: &'static str,
 }
 
-/// A library track decoded at its native shape from its start beat through
-/// the source the trajectories read, with the build-time analysed
-/// beats as `(ordinal, source frame)` of that slice.
+/// A library track decoded natively from its start beat through the source
+/// read by trajectories. Includes analysed beats as `(ordinal, source frame)`.
 struct Track {
     name: &'static str,
     start: Start,
@@ -269,9 +266,9 @@ fn host_frame(anchors: &[SessionAnchor], beat: f64) -> f64 {
         .expect("frame fits f64")
 }
 
-/// The plan projecting the track onto `anchor`'s Host grid from
-/// `activation`, as the sync owner freezes it when the Host commits
-/// `anchor`: never before the output the member has already presented.
+/// Plan projecting the track onto `anchor`'s Host grid from `activation`.
+/// The sync owner freezes it when committing `anchor`, never before already
+/// presented output.
 fn plan(
     source: &BeatGridSnapshot,
     anchor: SessionAnchor,
@@ -352,10 +349,9 @@ fn render(
     rendered
 }
 
-/// Every presented chunk whose published audible source frame is not where
-/// the Host plays it: the build-time grid names the analysed beat at that
-/// source frame, the Host anchors name the output frame that beat plays at,
-/// and the chunk must have been presented there.
+/// Every presented chunk whose audible source frame does not match the
+/// Host. The build grid names the beat at that frame, Host anchors name its
+/// output frame, and presentation must land there.
 fn misplaced_positions(
     track: &Track,
     anchors: &[SessionAnchor],

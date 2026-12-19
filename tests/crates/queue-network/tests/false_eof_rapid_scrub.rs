@@ -26,23 +26,18 @@ use kithara_integration_tests::{
 use kithara_render::bridge::SlotState;
 use kithara_test_utils::wait_until;
 
-/// `cdn-hls-slicer.zvuk.com` → `zvuk-prod` provider in baked `app.yaml`.
+/// `cdn-hls-slicer.zvuk.com` -> `zvuk-prod` provider in baked `app.yaml`.
 ///
-/// The track the bug was captured on (`171515249_1`, `app.log @ 06:39:13`)
-/// answers 502 — the slicer no longer serves it, so the scenario ran against
-/// the catalogue rather than the player. This is the longest track the
-/// playlist still serves, which is what the scrub needs: somewhere to land
-/// far outside anything the warmup could have buffered.
+/// The original track (`171515249_1`, `app.log @ 06:39:13`) returns 502 now.
+/// This uses the longest playable track so scrubs land past warmup buffering.
 const TARGET_TRACK: &str = "https://cdn-hls-slicer.zvuk.com/drm/track/79829257_2/master.m3u8";
 
-/// Absolute scrub target: the same ~45% of the track the captured slider
-/// position was at, over this track's 480.16s. Fixed in seconds rather than
-/// as a ratio because `Queue::duration_seconds()` is only populated after
-/// the player has decoded at least one frame, and we want the scrub
-/// to land outside the buffered range — the bug precondition.
+/// Absolute scrub target (~45% of 480.16 s). Fixed in seconds because
+/// `Queue::duration_seconds()` fills only after one decoded frame. This makes
+/// sure the scrub lands outside buffered audio.
 const SCRUB_TARGET_SECS: f64 = 216.07;
 
-/// Safety budgets. These are NOT timer-driven control flow — every
+/// Safety budgets. These are NOT timer-driven control flow - every
 /// state transition is probe / event driven. Budgets fail the test
 /// loudly rather than mask a hang. Chosen larger than realistic prod
 /// latency (cold CDN cache, slow CI runner) so flakes surface as
@@ -50,11 +45,8 @@ const SCRUB_TARGET_SECS: f64 = 216.07;
 const LOAD_BUDGET: Duration = Duration::from_secs(45);
 const OUTCOME_BUDGET: Duration = Duration::from_secs(45);
 
-/// Minimum playback growth past `SCRUB_TARGET_SECS` that proves the
-/// engine actually resumed decoding after the seek (i.e. the user
-/// hears audio, not silence). Smaller than the budget window so a
-/// healthy run finishes fast; large enough that a single decoded
-/// chunk's timestamp can't accidentally satisfy it.
+/// Minimum growth past `SCRUB_TARGET_SECS` proving decoding resumed.
+/// Short for fast runs, yet too large for one chunk timestamp.
 const MIN_POST_SEEK_GROWTH_SECS: f64 = 1.0;
 
 async fn build_ctx() -> AppQueueFixture {
@@ -211,10 +203,9 @@ async fn local_selection_reaches_its_native_playing_slot() {
     ctx.close().await;
 }
 
-/// One observed event with a wall-clock relative timestamp. Captured
-/// independently of `src` filtering — auto-advance produces events
-/// for the *next* track, and the test needs to log those just as
-/// loudly as events for the scrubbed track.
+/// One observed event with a relative wall-clock timestamp.
+/// Recorded without `src` filtering so auto-advance events for the next track
+/// are logged just as loudly.
 #[derive(Debug, Clone)]
 struct TimedEvent {
     elapsed: Duration,
@@ -223,17 +214,11 @@ struct TimedEvent {
 
 /// What the engine did with the queue during the observation window.
 ///
-/// `PlaybackContinued` is the *only* acceptable outcome: queue stayed
-/// on the target track AND the position advanced past
-/// `SCRUB_TARGET_SECS + MIN_POST_SEEK_GROWTH_SECS`, i.e. the user
-/// actually hears audio after the scrub.
+/// `PlaybackContinued` is the only valid outcome: same track and position past
+/// `SCRUB_TARGET_SECS + MIN_POST_SEEK_GROWTH_SECS`.
 ///
-/// `AutoAdvanced` and `Stalled` are both production-bug shapes:
-/// `AutoAdvanced` = silent track switch (false-EOF cascade);
-/// `Stalled` = no track switch but the source pipeline froze after
-/// the seek (reader stuck, codec wedged, scheduler not advancing).
-/// The user-visible effect is the same — the track stops playing —
-/// so the test must reject both.
+/// `AutoAdvanced` (silent switch) and `Stalled` (frozen pipeline) both stop
+/// the track, so the test rejects both.
 #[derive(Debug)]
 enum ScrubOutcome {
     PlaybackContinued {
@@ -371,28 +356,15 @@ async fn observe_scrub_outcome(obs: ScrubObservation<'_>) -> ScrubOutcome {
     }
 }
 
-/// Rapid-scrub regression: the user reproduces this by tapping a
-/// track and dragging the slider before the first segment after the
-/// scrub target is fetched. Pre-fix, the decoder error propagated as
-/// `eof_seen=true` and the queue auto-advanced silently. Post-fix,
-/// the same decode error surfaces as `ItemDidFail` and the queue
-/// either keeps the track selected (if the failure is transient at
-/// the source layer) or advances WITH a preceding `ItemDidFail`
-/// (graceful-fail surface). The silent advance must never happen.
+/// Rapid-scrub regression: dragging before the target segment fetches.
+/// Pre-fix, errors set `eof_seen=true` and silently advanced. Post-fix, they
+/// emit `ItemDidFail` and either stay put or advance after failing.
 ///
-/// Why a multi-track queue: single-seek auto-advance is a no-op when
-/// there is no successor to advance to (the queue stays parked at
-/// `current_index == Some(0)` even after `ItemDidFail` fires). The
-/// production cascade always runs against a populated queue; we
-/// match that by prepending a sentinel "before" track and appending
-/// a "after" track around the target, so a forward advance has
-/// somewhere to land and the test can detect it via
-/// `queue.current_index()` change.
+/// Uses sentinel tracks before and after target. Without a successor, auto-
+/// advance is a no-op and `current_index` hides the defect.
 ///
-/// Parametrised on `DecoderBackend` for coverage; both backends share
-/// the same `kithara-audio` source FSM and `kithara-queue` advance
-/// path, so the bug — wherever it lives in those layers — must
-/// surface on both.
+/// Runs on each `DecoderBackend`; both share `kithara-audio` and
+/// `kithara-queue` paths.
 #[kithara::test(tokio, timeout(Network))]
 #[case::symphonia(DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
@@ -403,11 +375,9 @@ async fn rapid_scrub_does_not_silently_advance(#[case] backend: DecoderBackend) 
     let ctx = build_ctx().await;
     let warmup_chunks = Arc::new(AtomicUsize::new(0));
 
-    /// Multi-track playlist that mirrors a real user session. The
-    /// sentinel tracks bracket the target so any single-step queue
-    /// advance (forward or backward) shows up as a `current_index`
-    /// delta — without them, the queue cannot move and the bug
-    /// silently disappears.
+    /// Multi-track playlist mirroring a user session.
+    /// Sentinel tracks bracket the target so any single-step advance changes
+    /// `current_index`. Without them, the bug disappears silently.
     const SENTINEL_BEFORE: &str =
         "https://cdn-hls-slicer.zvuk.com/drm/track/180082552_1/master.m3u8";
     const SENTINEL_AFTER: &str = "https://cdn-hls-slicer.zvuk.com/drm/track/59232754_2/master.m3u8";

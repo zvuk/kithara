@@ -1,7 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! A deck plays the item it was given and nothing else on its own: past the
-//! item's end it still leads that item until its owner selects another.
+//! A deck plays only the item it was given. Past the item's end, it keeps
+//! leading that item until its owner selects another.
 
 use kithara::{
     events::TrackId,

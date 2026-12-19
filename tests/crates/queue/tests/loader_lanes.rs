@@ -1,6 +1,6 @@
-//! Per-track load-attempt contracts around user selection: promotion of
-//! a parked `Pending` track past a hung background lane, single download
-//! session per track, and lane release on a superseded selection.
+//! Per-track load-try contracts around user selection.
+//! Covers promotion of a parked `Pending` track past a hung background lane,
+//! one download session per track, and lane release on supersede.
 #![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
 
@@ -42,7 +42,7 @@ mod consts {
     pub(super) const FAST_DEADLINE: Duration = Duration::from_secs(8);
     pub(super) const PLAY_DEADLINE: Duration = Duration::from_secs(10);
     pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(50);
-    /// Audible-progress threshold proving the selection actually plays.
+    /// Audible-progress threshold proving the selection plays.
     pub(super) const PLAY_POSITION_SECS: f64 = 0.3;
 }
 
@@ -124,8 +124,8 @@ async fn wait_for_status_matching(
 }
 
 /// A `Pending` track parked behind a saturated background lane must be
-/// promoted by `select` and play, without a duplicate download session
-/// from the abandoned parked attempt.
+/// promoted by `select` and play. No duplicate download session can come
+/// from the abandoned parked try.
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all)]
 async fn select_pending_track_parked_behind_hung_load_promotes(tone_mp3: &'static [u8]) {
     let helper = TestServerHelper::new().await;
@@ -273,8 +273,7 @@ async fn superseded_hung_selection_frees_lane_for_next_select(tone_mp3: &'static
 }
 
 /// Setup invariant: the hung track must still be mid-load when the fast
-/// track resolves, otherwise the scenario did not actually exercise lane
-/// isolation.
+/// track resolves, or the scenario did not exercise lane isolation.
 fn assert_hung_still_loading(queue: &QueueControl<TestPools>, hung_id: TrackId) {
     assert!(
         matches!(status_of(queue, hung_id), Some(TrackStatus::Cancelled)),

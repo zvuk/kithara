@@ -55,14 +55,11 @@ async fn hls_server(saw_segments: &'static [u8]) -> CreatedHls {
         .expect("create HLS fixture")
 }
 
-/// Ten HLS→MP3 crossfades in a row leave no silence gap.
+/// Ten HLS->MP3 crossfades in a row leave no silence gap.
 ///
-/// Starting an MP3 while the shared worker is still busy on HLS can starve the
-/// incoming track, and a starved mix runs out of PCM and zero-fills. One
-/// transition rarely shows it, so the run repeats and keeps the worst window.
-/// That the render must underrun rather than wait for the missing PCM is a
-/// claim about the audio thread and is pinned in `rt_metrics`, where such a
-/// wait is a hang instead of a slow block.
+/// Starting MP3 while the worker runs HLS can starve and zero-fill the mix.
+/// Repeats catch rare stalls and keep the worst window. `rt_metrics` pins that
+/// renders must underrun rather than wait for missing PCM.
 #[kithara::test(
     tokio,
     timeout(Long),

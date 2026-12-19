@@ -41,8 +41,8 @@ fn asset_store(temp_dir: &TestTempDir, ephemeral: bool, pools: Pools) -> AssetSt
     }
 }
 
-/// Live remote streams through `ResourceConfig` — same code path as kithara-app.
-/// No hint, no extension manipulation — exactly what the app does.
+/// Live remote streams through `ResourceConfig` - same code path as kithara-app.
+/// No hint, no extension manipulation - exactly what the app does.
 ///
 /// MP3 requests need the Zvuk CDN route. Plain HLS uses the build-time
 /// decrypted catalogue snapshot; cold preparation requires production credentials.

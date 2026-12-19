@@ -78,9 +78,9 @@ mod tests {
         )
     }
 
-    /// Chrome holds six idle keep-alive connections per origin; the module a
-    /// worker imports next arrives on a seventh and must be answered while the
-    /// six stay open; the test's timeout bounds the wait for the seventh.
+    /// Chrome holds six idle keep-alive connections per origin. The next
+    /// worker module arrives on a seventh and must be answered while those
+    /// stay open. The test timeout bounds that wait.
     #[kithara::test(native, tokio, timeout(Quick))]
     async fn answers_a_new_connection_while_six_keep_alive_connections_stay_open() {
         let dir = tempfile::tempdir().unwrap();

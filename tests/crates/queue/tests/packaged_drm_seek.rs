@@ -32,23 +32,17 @@ use kithara_integration_tests::{
 use kithara_test_utils::{TestTempDir, Xorshift64, temp_dir};
 use url::Url;
 
-/// Local mirror of the `track_plays_end_to_end` e2e seek scenario: load →
-/// play past 0.5s → three seed-42 seeks, each of which must land near the
-/// target AND resume audible progress — the exact sequence that hung on
-/// the real CDN with `AbrMode::manual(2)`.
+/// Local mirror of the `track_plays_end_to_end` seek scenario.
+/// Loads, plays past 0.5s, and runs three seed-42 seeks. Each seek must land
+/// near target and resume progress. This hung on CDN with `AbrMode::manual(2)`.
 ///
-/// Variant 2 is the top AAC of the production ladder, not its top variant:
-/// above it sits the FLAC one, which only the auto cases climb to.
+/// Variant 2 is the top AAC variant, below the FLAC variant used by auto.
 ///
-/// Track construction goes through `app_track_source`, the suite's mirror
-/// of the `kithara-app` `build_source` path used by the e2e (same shared
-/// downloader / flush hub / pool region / asset store from `AppConfig`), so
-/// the only axis left between this test and the e2e is the network. Data
-/// and uniform latency alone do NOT
-/// reproduce the production stall — that needs a mid-body network stall,
-/// pinned separately by `playlist_stall_fails_load` and the kithara-net
-/// `*_when_body_stalls` tests. This mirror pins the healthy-path contract
-/// across decoder/ABR-mode axes.
+/// `app_track_source` mirrors `kithara-app` `build_source` using shared
+/// `AppConfig` resources, so only the network differs from e2e. Data and
+/// uniform latency do NOT reproduce the stall. A mid-body stall does, pinned
+/// by `playlist_stall_fails_load` and kithara-net `*_when_body_stalls` tests.
+/// This mirror pins healthy playback across decoder and ABR axes.
 async fn drm_source(delay_ms: Option<u64>) -> (TestServerHelper, Url) {
     let helper = TestServerHelper::new().await;
     let mut builder = mixed_codec_ladder_encrypted();

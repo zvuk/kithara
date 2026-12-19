@@ -10,12 +10,9 @@ const SAMPLE_RATE: u32 = 44_100;
 const BLOCK_FRAMES: usize = 512;
 const WARMUP_BLOCKS: usize = 8;
 
-/// A platform interruption stops the output below the engine: the audio
-/// callback is no longer invoked, so the RT processor cannot observe the
-/// interruption, cannot report it, and leaves every value it publishes frozen
-/// at whatever it wrote last. Rendering nothing here is the whole point — it is
-/// what an interrupted output does, and the first render afterwards is the
-/// output coming back.
+/// A platform interruption stops callbacks below the engine.
+/// The RT processor cannot see or report it, leaving published values frozen.
+/// Rendering nothing models the outage; the next render models recovery.
 #[kithara::test(tokio)]
 async fn a_suspended_output_reports_silence_until_the_rt_processor_runs_again() {
     let harness = loaded_harness().await;

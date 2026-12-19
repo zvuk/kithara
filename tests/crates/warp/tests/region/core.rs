@@ -158,16 +158,15 @@ pub(super) fn render_configured_grid(
 /// function builds the plan from the source frontier and the output frame.
 type PlanSwap = (usize, fn(u64, usize) -> Projection);
 
-/// A render's interleaved output and, for every chunk it presented, the
-/// output frame the chunk starts at with the source frame the renderer
-/// published as audible there.
+/// Interleaved render output and presented chunk markers. Each marker
+/// pairs the chunk's output start frame with the audible source frame.
 pub(crate) struct Presented {
     pub(crate) samples: Vec<f32>,
     pub(crate) positions: Vec<(usize, u64)>,
 }
 
 /// Renders `source` through `plan`, stopping once `output_frames` are
-/// rendered; `updates` may install a new plan at any source/output frontier.
+/// rendered; `updates` can install a new plan at any source/output frontier.
 #[hang_watchdog]
 pub(crate) fn render_configured_grid_with_updates(
     config: WarpConfig,

@@ -28,15 +28,13 @@ mod consts {
     pub(super) const MIN_POSITION_ADVANCE_POST_SEEK_SECS: f64 = 1.0;
     pub(super) const POST_SEEK_WALL_SLACK_MS: u64 = 4_000;
     pub(super) const MAX_FETCHES_PER_SEGMENT: u64 = 4;
-    /// Per-segment delay during stress — mirrors a "good 4G" link so
+    /// Per-segment delay during stress - mirrors a "good 4G" link so
     /// each iteration has a tight but reproducible cold-fetch window.
     /// The flake the user reports happens at this kind of latency.
     pub(super) const STRESS_DELAY_MS: u64 = 500;
-    /// Seek targets cycled across iterations. Each lands inside a
-    /// different segment, so each pass triggers a cold fetch and
-    /// exercises a fresh `recover_from_decoder_seek_error` path:
-    /// 9.0 → segment 2, 5.0 → segment 1, 7.5 → segment 1 mid, 11.0 →
-    /// segment 2 late, 8.1 → segment 2 boundary.
+    /// Seek targets cycled across iterations. Each triggers a cold fetch and
+    /// `recover_from_decoder_seek_error`: 9.0 (seg 2), 5.0 (seg 1), 7.5 (seg 1
+    /// mid), 11.0 (seg 2 late), 8.1 (seg 2 boundary).
     pub(super) const SEEK_TARGETS: [f64; 5] = [9.0, 5.0, 7.5, 11.0, 8.1];
 }
 

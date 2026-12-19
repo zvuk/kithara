@@ -23,9 +23,8 @@ const TRACED_FIXTURES: [&str; 5] = [
     "web_observer-",
 ];
 
-/// `webdriver.json` with Chrome's network and page tracing added for the binaries
-/// whose startup stalls are being traced, and their network log when the lane
-/// names a directory for it.
+/// `webdriver.json` with Chrome network and page tracing for startup-stall
+/// binaries. Includes the network log when the lane names a directory.
 pub(crate) fn load(browser: Browser, wasm: &Path) -> Result<Map<String, Value>> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("webdriver.json");
     let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
@@ -76,9 +75,8 @@ pub(crate) enum NetLogError {
 }
 
 /// Names this invocation's Chrome network log in the CI-owned directory and adds
-/// its switches to `config`. Only once the configuration is accepted is a file a
-/// previous run of the same binary left there removed, so a file present after
-/// the run was written by this run's browser.
+/// its switches to `config`. Only after accepting the config is the previous
+/// run's file removed. Any file left after the run came from this browser.
 pub(crate) fn net_log_file(
     config: &mut Value,
     dir: &Path,

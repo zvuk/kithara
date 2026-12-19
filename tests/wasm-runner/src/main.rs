@@ -79,7 +79,7 @@ async fn main() -> ExitCode {
 }
 
 /// Runs the binary's selected tests within `watchdog`; `false` when any of
-/// them failed. The browser session is closed however the run ends.
+/// them failed. The browser session is always closed at the end of the run.
 async fn run(cli: Cli, watchdog: Duration) -> Result<bool> {
     let deadline = Instant::now() + watchdog;
     let filter = Filter {

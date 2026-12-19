@@ -124,11 +124,9 @@ fn rendered_beats_follow_deck_tempo_and_ignore_manual_speed(
 /// A span the beat pass never marked renders at the rate the projection
 /// prescribes, not at the listener's manual speed.
 ///
-/// A pass that stops half way leaves a grid whose segments end before the axis
-/// the track declares, and the set answers the rest by extending them. The
-/// renderer must take that answer: reading its own target instead would let
-/// the recording change tempo at the frontier the pass happened to reach, and
-/// a manual speed that disagrees with the projection makes that audible.
+/// A partial beat pass leaves segments ending before the declared axis.
+/// The set extends them to cover the rest. The renderer must use that
+/// answer instead of its own target, or tempo shifts at the frontier.
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
@@ -162,13 +160,11 @@ fn an_unmarked_span_renders_at_the_projected_rate(
     }
 }
 
-/// Each queue tempo reaches the Host grid: an asset declared at its own tempo
-/// renders beats at the Host beat interval scaled by `asset_bps / host_bps`,
-/// whatever the manual speed asks for.
+/// Each queue tempo reaches the Host grid. An asset renders beats at the
+/// Host interval scaled by `asset_bps / host_bps`, ignoring manual speed.
 ///
-/// The Host grid stands at `HOST_BPM`, and every case names an asset tempo the
-/// acceptance queue carries, so a rate derived from the wrong member's tempo
-/// moves the interval away from its case by more than the shared tolerance.
+/// The Host grid stands at `HOST_BPM`. Each case names a queue tempo, so
+/// using the wrong member moves the interval past the shared tolerance.
 #[kithara::test(timeout(Long))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
@@ -202,8 +198,8 @@ fn host_sync_stretches_each_asset_tempo_onto_the_host_grid(
     }
 }
 
-/// A renderer that takes a second plan renders the incoming tempo, not the one
-/// it held before: the beats fed after the swap keep the second plan's interval.
+/// A renderer given a second plan renders the incoming tempo, not the old
+/// one. Beats fed after the swap keep the second plan's interval.
 ///
 /// A slot outlives the item loaded into it, so the tempo of a departed item must
 /// not survive in the renderer that served it.

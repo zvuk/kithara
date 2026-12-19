@@ -21,8 +21,8 @@ use kithara::{
 };
 use kithara_integration_tests::memory_source::MemorySource;
 
-/// A reader parked on a range nobody will fetch: every blocking wait sits out
-/// its re-aim interval and reports the budget spent, and no bytes ever arrive.
+/// A reader parked on a range nobody will fetch. Each blocking wait times
+/// out its re-aim interval, reports the spent budget, and gets no bytes.
 struct StalledSource {
     bytes: MemorySource,
     gate: ThreadGate,
@@ -76,8 +76,8 @@ impl StreamType for StalledStream {
     }
 }
 
-/// Each blocking wait returns within its re-aim interval, so only the read as a
-/// whole can tell that nothing arrives: it must trip the hang watchdog instead of
+/// Each blocking wait returns within its re-aim interval. Only the whole
+/// read knows nothing arrives, so it must trip the hang watchdog instead of
 /// re-aiming forever. The watchdog budget is virtual under flash.
 #[kithara::test(timeout(Long))]
 fn a_read_that_never_progresses_trips_the_hang_watchdog() {

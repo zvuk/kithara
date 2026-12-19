@@ -18,8 +18,7 @@ async fn lane_reaches_test_server() {
 /// The network switch is reachable over HTTP and cannot lock itself out:
 /// `/control/*` must keep responding while data routes are offline.
 ///
-/// Runs against a private server because it leaves data routes dead for the
-/// span of the test, which on the shared server every parallel sibling sees.
+/// Uses a private server so dead data routes do not affect parallel tests.
 #[kithara::test(tokio)]
 async fn network_switch_is_reachable_over_http() {
     let server = PrivateTestServer::start().await;

@@ -22,7 +22,7 @@ use crate::bufpool_ext::TestPools;
 const SAMPLE_RATE: u32 = 44_100;
 const CHANNELS: u16 = 2;
 const BLOCK_FRAMES: usize = 512;
-/// ≈ 0.74 s of rendered audio — far short of the 30 s tracks.
+/// ≈ 0.74 s of rendered audio - far short of the 30 s tracks.
 const WARMUP_BLOCKS: usize = 64;
 const CROSSFADE_SECS: f32 = 1.0;
 const OUTGOING_EOF_BLOCKS: usize = 192;
@@ -39,8 +39,8 @@ enum NonLeadingRole {
     Outgoing,
 }
 
-/// Three tracks loaded through the queue, with the first standing in for a
-/// non-leading slot. The files stay alive as long as the queue may read them.
+/// Three tracks loaded through the queue, with the first as a non-leading slot.
+/// Files stay alive while the queue can read them.
 struct NonLeadingFixture {
     harness: OfflinePlayer,
     queue: QueueControl<TestPools>,
@@ -107,10 +107,9 @@ fn publish_completion(
     harness.player().bus().publish(TestEvent::Player(event));
 }
 
-/// Field log, 2026-08-26: a background HLS slot hit EOF 5 s after the
-/// current track started and the queue advanced on it, cutting a track
-/// with minutes left. The queue must key the advance on the track that
-/// ended being the current one.
+/// Field log, 2026-08-26: a background HLS slot hit EOF 5 s after track start.
+/// The queue advanced anyway, cutting minutes off. Advances must key on the
+/// current track ending.
 #[kithara::test(tokio, platform = all)]
 #[case::background_eof(Completion::Eof, NonLeadingRole::Background)]
 #[case::outgoing_eof(Completion::Eof, NonLeadingRole::Outgoing)]

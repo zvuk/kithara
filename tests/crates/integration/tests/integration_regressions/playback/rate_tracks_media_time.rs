@@ -23,9 +23,8 @@ const SETTLE_BLOCKS: usize = 400;
 const MEASURE_BLOCKS: usize = 400;
 const FAST_RATE: f32 = 2.0;
 const DRAIN_BLOCK_BUDGET: usize = 4_000;
-/// The accelerated run must reach EOF within this share of the rate-1.0
-/// output. Deliberately far above the ~0.53 the pipeline actually delivers:
-/// the discrimination that matters is against an unchanged 1.0 ratio.
+/// The accelerated run must reach EOF within this share of rate-1.0 output.
+/// Well above the ~0.53 delivered; mainly catches an unchanged 1.0 ratio.
 const DRAIN_SHARE_NUM: usize = 3;
 const DRAIN_SHARE_DEN: usize = 4;
 
@@ -178,9 +177,8 @@ async fn media_time_advances_with_the_playing_rate(tone_mp3: &'static [u8], temp
     hang_reset!();
 }
 
-/// The other half of the same contract: the faster media clock has to be
-/// backed by the source actually draining faster. Without this, scaling the
-/// clock alone would satisfy the trap above while the audio kept its speed.
+/// Other half of the contract: the source must drain faster with the faster
+/// clock. Otherwise scaling the clock alone passes while audio speed stays flat.
 #[kithara::test(tokio, multi_thread, timeout(Heavy))]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn a_faster_rate_drains_the_real_source_sooner(

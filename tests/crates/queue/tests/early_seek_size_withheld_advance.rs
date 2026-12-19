@@ -34,20 +34,15 @@ const SEEK_TARGET_SECS: f64 = 5.5;
 /// Blocks rendered before the seek so segment 0 starts producing PCM and the
 /// track is genuinely "playing" when the seek arrives (~0.46s at 512 frames).
 const WARMUP_BLOCKS: usize = 40;
-/// Blocks rendered while observing the post-seek outcome. Each block is pulled
-/// synchronously (no sleep). A buggy run flips `current_index` within a few
-/// blocks; a healthy run holds on track 0 (or stalls — the 1s hang budget
-/// catches a stall first).
+/// Blocks rendered while observing the post-seek outcome, pulled
+/// synchronously without sleeping. A buggy run flips `current_index` within
+/// a few blocks. A healthy run holds track 0, or hits the 1s hang budget.
 ///
-/// MUST stay strictly below the genuine post-seek remainder. The packaged
-/// track is 537600 frames (12.19s); seeking to 5.5s leaves ~576 blocks of
-/// real audio. In the body-open mode the gated segment is still delivered and
-/// a producer that keeps pace can legitimately reach the track's genuine end.
-/// That correct `ItemDidPlayToEnd` + advance must not be misread as the
-/// premature-terminal cascade. 500 blocks (5.8s, max position 11.3s) keeps the
-/// genuine end unreachable in-window under any scheduling while still being
-/// orders of magnitude above the few blocks a premature byte-EOF needs to
-/// surface.
+/// MUST stay below the genuine remainder. The track is 537600 frames (12.19s).
+/// Seeking to 5.5s leaves ~576 blocks. In body-open mode, the gated segment
+/// still arrives and can legitimately reach the end. That `ItemDidPlayToEnd`
+/// must not be misread as the premature cascade. 500 blocks (5.8s, max 11.3s)
+/// cannot reach the real end, yet far exceeds a premature byte-EOF.
 const OBSERVE_BLOCKS: usize = 500;
 
 #[derive(Clone, Copy, Debug)]
@@ -142,8 +137,8 @@ enum Trigger {
 // NOTE: the body-withheld / size-known case (seek into a sized-but-undelivered
 // segment) is intentionally NOT covered here. It exercises a *separate*,
 // load-sensitive audio-worker seek-anchor stall (`apply_seek_from_timeline ->
-// seek_time_anchor`) — a distinct root from the byte-EOF under-count this file
-// pins — and is owned by the seek-stall workstream. Mixing it in would make
+// seek_time_anchor`) - a distinct root from the byte-EOF under-count this file
+// pins - and is owned by the seek-stall workstream. Mixing it in would make
 // this otherwise-deterministic guard flaky.
 
 /// Size withheld: the seek lands while only placeholder geometry is
@@ -325,7 +320,7 @@ async fn run_case(gated_source: (CreatedHls, SegmentGateHandle), mode: GateMode)
     }
 
     // Release gates so a healthy pipeline can resume (after observation, so a
-    // bug — if present — is already captured).
+    // bug - if present - is already captured).
     gate.release_head();
     gate.release();
 
@@ -337,8 +332,8 @@ async fn run_case(gated_source: (CreatedHls, SegmentGateHandle), mode: GateMode)
                 "queue must stay on track 0 while the seek target segment is \
                  placeholder-sized/undelivered (mode={mode:?})"
             );
-            // (Post-release behaviour — eventually advancing at the track's
-            // genuine end once needed segments are delivered — is correct and
+            // (Post-release behaviour - eventually advancing at the track's
+            // genuine end once needed segments are delivered - is correct and
             // intentionally NOT asserted here: this guard pins the
             // *in-withheld-window* contract only.)
         }

@@ -119,9 +119,8 @@ impl DeckEffect for Loud {
 /// One frame of count, exact in an `f32` far beyond any take.
 const TICK: f32 = 1.0 / 65_536.0;
 
-/// Its left wet signal counts the frames it has run, so a reset, a missed
-/// frame or a second instance shows in the slope of the output; its right wet
-/// signal is the left input it hears.
+/// Left wet output counts processed frames to expose resets, drops, or extra
+/// instances in its slope. Right wet output echoes the left input.
 #[derive(Default)]
 struct Clock(f32);
 
@@ -210,9 +209,8 @@ fn right(take: &[f32]) -> Vec<f32> {
     take.iter().skip(1).step_by(2).copied().collect()
 }
 
-/// After a deck sending to a delay closes its fader, its main output is gone
-/// while the delayed return still sounds in the master; once the delay has
-/// returned all it held, the master falls silent.
+/// After closing a deck fader, its main output stops while its delay return
+/// continues in master. Once the delay drains, master turns silent.
 #[kithara::test(tokio, platform = all)]
 async fn the_send_tail_sounds_in_the_master_after_the_deck_fader_closes() {
     let dry = closed_take(RouteKnob::DEFAULT, SessionDuckingMode::default()).await;
@@ -258,11 +256,9 @@ async fn the_master_gain_scales_the_send_return() {
 /// Blocks of a master chain take.
 const MASTERED_BLOCKS: usize = 32;
 
-/// The production chain switched on, with Glue at full Amount, runs Sub, Glue
-/// and Drive in that order on the mix of a sine deck, a constant deck and its
-/// nonzero return ahead of hard ducking: full Glue compresses the mix and
-/// would leave the ducked mix alone. Switched off, it leaves the master tap
-/// bit for bit as no chain does.
+/// Enabled production chain with full Glue runs Sub, Glue, and Drive before
+/// hard ducking. Full Glue compresses the sine deck, constant deck, and return.
+/// When off, master tap matches no chain bit for bit.
 #[kithara::test(tokio, platform = all)]
 async fn the_master_chain_processes_the_mix_ahead_of_ducking() {
     let absent = mastered_take(Vec::new(), SessionDuckingMode::Off, Vec::new()).await;
@@ -311,8 +307,8 @@ async fn the_master_chain_processes_the_mix_ahead_of_ducking() {
     assert!(gap > 1e-4, "ducking first would miss by only {gap}");
 }
 
-/// The master tap of a sine deck and a constant deck sending its main at half
-/// to a [`Late`] slot, through `master` ahead of `ducking`, after `edits`.
+/// Master tap of a sine deck and constant deck sending half to [`Late`].
+/// Runs through `master` before `ducking`, after `edits`.
 async fn mastered_take(
     master: Vec<FxSlot>,
     ducking: SessionDuckingMode,
@@ -345,8 +341,8 @@ async fn mastered_take(
 /// The frames a [`Late`] slot holds back.
 const DELAY: usize = 8192;
 
-/// The left channel of a constant deck sending at `route` to a [`Late`] slot,
-/// on a session ducked by `ducking`, from the moment its fader closes.
+/// Left output of a constant deck sending at `route` to [`Late`].
+/// Session uses `ducking`; capture starts when its fader closes.
 async fn closed_take(route: RouteKnob, ducking: SessionDuckingMode) -> Vec<f32> {
     let harness = ducked_deck(vec![Late::slot(DELAY)], ducking).await;
     set_fx(&harness, route_to(0, route)).await;
@@ -410,9 +406,8 @@ async fn second_deck(
     (owned, control)
 }
 
-/// Two decks feed one shared send. Turning one deck's send off neither resets
-/// the shared effect nor stops it serving the other deck: its count goes on
-/// one tick a frame through the switch.
+/// Two decks feed one shared send. Disabling one send leaves the shared effect
+/// active and unreset. Its count keeps ticking once per frame.
 #[kithara::test(tokio, platform = all)]
 async fn one_deck_leaving_the_shared_send_keeps_it_running_for_the_other() {
     let harness = constant_deck(vec![fx_slot(|| Box::<Clock>::default())]).await;
@@ -791,9 +786,8 @@ mod slot_params_and_production_rack {
         h.close().await;
     }
 
-    /// One batch edits the same local index on both targets, each under its
-    /// own address; a batch naming a master slot only the rack has changes
-    /// neither.
+    /// One batch edits the same local index on both targets under separate
+    /// addresses. A master slot unique to the rack changes neither target.
     #[kithara::test(tokio, platform = all)]
     async fn one_batch_addresses_rack_and_master_slots_apart() {
         let rack = vec![SlotScale::slot(0.5), SlotScale::slot(0.5)];

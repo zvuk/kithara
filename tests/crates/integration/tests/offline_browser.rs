@@ -94,13 +94,12 @@ async fn offline_worker_construction_waits_for_its_player() {
     assert_eq!(position, 0.0);
 }
 
-/// One offline player on the fixture sine, playing with no fade. Everything
-/// that waits on the fixture bytes is opened on the harness thread.
+/// One offline player on the fixture sine with no fade. Everything waiting on
+/// fixture bytes opens on the harness thread.
 ///
-/// `block_on_underrun` is the product switch `kithara-app` sets for an offline
-/// host: the render awaits producer PCM before graph processing, so a decoder
-/// underrun cannot appear as a short read. A measurement that needs whole
-/// blocks opts in; a tap comparison that only mirrors the sink does not.
+/// `block_on_underrun` is the `kithara-app` offline-host switch: renders wait
+/// for producer PCM instead of short-reading. Whole-block measurements opt in;
+/// sink-mirroring tap comparisons do not.
 async fn with_playing_worker<R>(
     block_on_underrun: bool,
     work: impl AsyncFnOnce(&OfflineWorker) -> R,

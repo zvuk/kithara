@@ -284,9 +284,9 @@ async fn a_next_press_hands_the_transport_to_the_track_it_crossfades_in(
     harness.close().await;
 }
 
-/// A track at a set tempo keeps sounding while an offline session renders it:
-/// the render waits for the stretched lane rather than outrunning it, so no
-/// window of the output is silence and the playhead moves at the tempo.
+/// A track at a set tempo keeps sounding during an offline render.
+/// The render waits for the stretched lane instead of outrunning it. No
+/// window is silent, and the playhead moves at the tempo.
 #[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_track_at_a_set_tempo_keeps_sounding_through_an_offline_render() {

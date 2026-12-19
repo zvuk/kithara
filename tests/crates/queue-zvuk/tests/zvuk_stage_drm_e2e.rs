@@ -7,17 +7,15 @@ use kithara_integration_tests::{
     waits::{wait_for_loader_done_event, wait_for_position_at_least},
 };
 
-/// Staging zvq.me DRM track — `zvuk-stage` provider in `app.yaml`.
-/// Validates the per-provider X-Encrypted-Key salt shape: stage WAF
-/// requires 16-char alphanumeric (legacy zvqengine format captured
-/// in `zvuk_cipher_check.rs::STAGE_PLAINTEXT`), not the iOS
-/// `randomString(of: 8)` hex format used by prod.
+/// Staging zvq.me DRM track (`zvuk-stage` provider in `app.yaml`).
+/// Checks `X-Encrypted-Key` salt: stage WAF requires 16-char alphanumeric
+/// (`STAGE_PLAINTEXT`), not prod's 8-char hex `randomString(of: 8)`.
 const STAGE_TRACK: &str = "https://ecs-stage-slicer-01.zvq.me/drm/track/95038745_1/master.m3u8";
 
 static CTX: LazyAppQueueFixture = LazyAppQueueFixture::const_new();
 
-/// Staging zvq.me DRM end-to-end: load → select → play, asserting
-/// that audio progresses (position advances by ≥0.9s over 2s wall
+/// Staging zvq.me DRM end-to-end: load -> select -> play, asserting
+/// that audio progresses (position advances by >=0.9s over 2s wall
 /// clock). Mirrors `zvuk_prod_drm_e2e::zvuk_prod_drm_track_plays`
 /// but exercises the `zvuk-stage` provider with legacy 16-char
 /// alphanumeric salt.

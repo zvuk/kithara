@@ -370,7 +370,7 @@ pub(super) async fn read_some(resource: &mut Resource, stage: &str) -> usize {
                 // reports EOF outright when the target is at or past it. A
                 // wrong duration therefore produces this EOF without any
                 // decode, and the startup probe that measures it gives up on
-                // the first byte range that is not ready yet — so print what
+                // the first byte range that is not ready yet - so print what
                 // was measured alongside where we are.
                 panic!(
                     "unexpected EOF while waiting for stage={stage}                      (duration={:?}, position={:?})",

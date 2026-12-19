@@ -4,11 +4,10 @@
 //! User simulations of the queue: seeks, switches and long plays against
 //! decoded tracks.
 //!
-//! Every test here keeps the real clock, whatever clock the lane runs. Under
-//! Flash the wall budget is one second for every tier, and the iOS Simulator
-//! spent more than that on three scenarios of this family that take a fraction
-//! of a second on Linux. `Heavy` is worth its ninety seconds only on the real
-//! clock.
+//! Every test here keeps the real clock, whatever clock the lane runs.
+//! Flash gives every tier a one-second wall budget. The iOS Simulator
+//! exceeded that on three scenarios that finish quickly on Linux. `Heavy`
+//! is worth its ninety seconds only on the real clock.
 
 use kithara::{
     abr::AbrMode,
@@ -55,12 +54,10 @@ const WARMUP: Duration = Duration::from_millis(500);
 const LOADING_IDLE_BUDGET: Duration = Duration::from_millis(500);
 const SOURCE_RESPONSE_GAP: Duration = Duration::from_millis(200);
 
-/// Matrix of track kinds the user-simulation harness exercises. Each
-/// case lights up a different path through the player. Multi-variant
-/// HLS kinds mirror the production `app.yaml` master playlists which
-/// expose 3-4 quality levels (LQ AAC / MQ AAC / HQ AAC / lossless
-/// FLAC) — driving ABR Auto from `enter_track` produces the same
-/// up-switch cascade the user observes in the binary.
+/// Matrix of track kinds the user-simulation harness exercises. Each case
+/// lights up a different path through the player. Multi-variant HLS mirrors
+/// production `app.yaml` playlists with 3-4 tiers (LQ, MQ, HQ AAC, FLAC).
+/// Driving ABR Auto from `enter_track` reproduces the up-switch cascade.
 #[derive(Clone, Copy, Debug)]
 enum TrackKind {
     /// Plain file pipeline, MP3 with extension in URL path.
@@ -76,7 +73,7 @@ enum TrackKind {
     /// exactly like the production `master.m3u8` zvq.me ships.
     /// Forces the variant-switch path to handle a cross-codec move.
     HlsMixedCodecAbr4,
-    /// Same 4-variant AAC-LC ladder under AES-128 — production DRM
+    /// Same 4-variant AAC-LC ladder under AES-128 - production DRM
     /// path. MANDATORY per the DRM-feedback memory.
     HlsAacLcDrmAbr4,
 }
@@ -275,7 +272,7 @@ async fn loading_progress_survives_sequential_source_responses() {
 
 // ─── Repro pins for bugs #5 / #6 / #7 ────────────────────────────────────────
 
-/// Bug #5 — forward seek into the unbuffered tail triggers false EOF
+/// Bug #5 - forward seek into the unbuffered tail triggers false EOF
 /// and auto-advance. HLS cases are exercised under every ABR mode so
 /// the same `seek_forward_unbuffered` path hits Auto's switch-decision
 /// arm AND Manual's no-switch arm.
@@ -301,7 +298,7 @@ async fn user_sim_seek_forward_unbuffered_repro(#[case] kind: PreparedTrack, #[c
     run_single(kind, abr, scenarios::seek_forward_unbuffered_repro()).await;
 }
 
-/// Bug #6 — backward seek causes silent hang. `RenderFor` watchdog in
+/// Bug #6 - backward seek causes silent hang. `RenderFor` watchdog in
 /// the harness panics on stuck position.
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false))]
 #[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None))]
@@ -318,7 +315,7 @@ async fn user_sim_seek_backward_repro(#[case] kind: PreparedTrack, #[case] abr: 
     run_single(kind, abr, scenarios::seek_backward_repro()).await;
 }
 
-/// Bug #7 — seek to 95-99 % crashes the decoder thread. With the
+/// Bug #7 - seek to 95-99 % crashes the decoder thread. With the
 /// 64 s fixture, 97 % = 62.08 s leaves ~2 s before EOF.
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false))]
 #[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None))]
@@ -335,7 +332,7 @@ async fn user_sim_seek_near_end_repro(#[case] kind: PreparedTrack, #[case] abr: 
     run_single(kind, abr, scenarios::seek_near_end_repro()).await;
 }
 
-/// Production symptom: long playback → backward seek → silent hang
+/// Production symptom: long playback -> backward seek -> silent hang
 /// or false-EOF.
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false))]
 #[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None))]
@@ -374,7 +371,7 @@ async fn user_sim_seek_backward_after_natural_eof(
 
 // ─── Scripted "obligatory" scenario ──────────────────────────────────────────
 
-/// Scripted scenario from the plan: 90 % → 10 % → 50 %. Each ABR
+/// Scripted scenario from the plan: 90 % -> 10 % -> 50 %. Each ABR
 /// mode separately because Auto changes variant during the trajectory.
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false))]
 #[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None))]
@@ -420,8 +417,8 @@ async fn user_sim_random_seed_1337(#[case] kind: PreparedTrack, #[case] abr: Abr
 
 // ─── Long-play scenarios ─────────────────────────────────────────────────────
 
-/// 30 s playback then backward seek — the production manual repro.
-/// HLS + DRM matrix; ABR Auto since that's the default users hit.
+/// 30 s playback then backward seek - the production manual repro.
+/// HLS + DRM matrix; ABR Auto since that is the default users hit.
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false), ignore(flash, "real-clock CPU work; runs in real-clock lane"))]
 #[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
 #[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
@@ -432,7 +429,7 @@ async fn user_sim_long_play_then_seek_backward(#[case] kind: PreparedTrack, #[ca
     run_single(kind, abr, scenarios::long_play_then_seek_backward()).await;
 }
 
-/// 30 s playback then forward seek — Bug #5 path on long playback.
+/// 30 s playback then forward seek - Bug #5 path on long playback.
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false), ignore(flash, "real-clock CPU work; runs in real-clock lane"))]
 #[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
 #[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
@@ -448,11 +445,10 @@ async fn user_sim_long_play_then_seek_forward(#[case] kind: PreparedTrack, #[cas
 /// status to `Loaded`, before the demuxer has parsed the mvhd box.
 /// `Queue::duration_seconds()` returns `Some(0.0)` in that window, and
 /// `Player::seek_seconds` then evaluates `target_secs >= dur` as
-/// `0 >= 0 == true` → `SeekOutcome::PastEof` → false-EOF auto-advance.
+/// `0 >= 0 == true` ->`SeekOutcome::PastEof` -> false-EOF auto-advance.
 ///
-/// This test loads a multi-variant HLS DRM track (matching the
-/// production playlist shape) and seeks the moment status flips to
-/// `Loaded`, exactly like the prod UI does.
+/// This test loads a multi-variant HLS DRM track matching production.
+/// It seeks right when status flips to `Loaded`, like the UI.
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false))]
 #[case::aac_drm(track_hls_aac_lc_drm_abr4().await, 0.50)]
 #[case::aac_drm_low(track_hls_aac_lc_drm_abr4().await, 0.20)]
@@ -518,7 +514,7 @@ async fn user_sim_seek_immediately_after_loaded(#[case] kind: PreparedTrack, #[c
         .await
         .expect("select track");
 
-    // IMMEDIATELY (no warmup) seek — exactly like the user's UI click
+    // IMMEDIATELY (no warmup) seek - exactly like the user's UI click
     // right after the track turns "ready" in the playlist.
     let dur_at_seek = queue
         .duration_seconds()
@@ -707,7 +703,7 @@ async fn committed_seek_position(
     }
 }
 
-/// Aggressive seek storm — many seeks in rapid succession, like a
+/// Aggressive seek storm - many seeks in rapid succession, like a
 /// user dragging the slider. Loader has to cancel and restart fetches.
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false))]
 #[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
@@ -719,12 +715,12 @@ async fn user_sim_seek_storm(#[case] kind: PreparedTrack, #[case] abr: AbrMode) 
     run_single(kind, abr, scenarios::seek_storm()).await;
 }
 
-/// **Auto-ABR up-switch + seek burst** — repro for the prod bug user
+/// **Auto-ABR up-switch + seek burst** - repro for the prod bug user
 /// reports in `app.log`: after `commit_variant_switch reason=UpSwitch`
 /// every subsequent seek returns `SeekOutOfRange` / false-EOF / hang.
 /// Manual ABR (no switch) plays + seeks fine.
 ///
-/// Parametrised over Auto (the bug path) AND Manual (the pin — must
+/// Parametrised over Auto (the bug path) AND Manual (the pin - must
 /// always stay green). The Manual cases protect against accidentally
 /// breaking the working path while fixing the Auto one.
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false), ignore(flash, "real-clock CPU work; runs in real-clock lane"))]
@@ -743,7 +739,7 @@ async fn user_sim_auto_abr_upswitch_then_seek_burst(
     run_single(kind, abr, scenarios::auto_abr_upswitch_then_seek_burst()).await;
 }
 
-// ─── Multi-track (DRM ↔ non-DRM) scenarios ──────────────────────────────────
+// ─── Multi-track (DRM <-> non-DRM) scenarios ──────────────────────────────────
 // User reports the seek bug specifically on DRM. To stress the
 // cleanup/re-init seam between encrypted and plain pipelines we
 // queue mixed content and bounce between tracks. The matrix below
@@ -783,14 +779,14 @@ async fn user_sim_long_play_then_switch_then_seek(#[case] kinds: PreparedTracks)
     run_multi(kinds, scenarios::long_play_then_switch_then_seek()).await;
 }
 
-/// Three-track DRM-heavy playlist: DRM → plain → DRM. The second
-/// DRM track must initialise fresh — covers the per-track DRM key
+/// Three-track DRM-heavy playlist: DRM -> plain -> DRM. The second
+/// DRM track must initialise fresh - covers the per-track DRM key
 /// state isolation path.
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false))]
 #[case::drm_plain_drm(tracks_hls_aac_lc_drm_abr4_hls_aac_lc_abr4_hls_aac_lc_drm_abr4().await)]
 #[case::plain_drm_plain(tracks_hls_aac_lc_abr4_hls_aac_lc_drm_abr4_hls_aac_lc_abr4().await)]
 async fn user_sim_three_track_bounce_with_seeks(#[case] kinds: PreparedTracks) {
-    // Walk all three with seeks: 0 → seek mid → 1 → seek mid → 2 → seek mid.
+    // Walk all three with seeks: 0 -> seek mid -> 1 -> seek mid -> 2 -> seek mid.
     let actions = vec![
         Action::RenderFor(Duration::from_secs(2)),
         Action::SeekRatio(0.5),
@@ -807,9 +803,9 @@ async fn user_sim_three_track_bounce_with_seeks(#[case] kinds: PreparedTracks) {
     run_multi(kinds, actions).await;
 }
 
-/// ─── Apple decoder backend (`macOS`/`iOS`) ─────────────────────────────────────
+/// Apple decoder backend (`macOS`/`iOS`).
 /// Hardware-decoder path. Production users on Mac/`iOS` see the
-/// `AudioToolbox` path — repro the seek bugs on this backend too.
+/// `AudioToolbox` path - repro the seek bugs on this backend too.
 #[kithara::test(tokio, multi_thread, platform = apple, timeout(Heavy), flash(false))]
 #[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
 #[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]

@@ -39,7 +39,7 @@ struct Outcome {
     id: usize,
     /// `true` = healthy instance, `false` = cancelled instance.
     healthy: bool,
-    /// Total samples read (may be partial for cancelled instances).
+    /// Total samples read (can be partial for cancelled instances).
     total_samples: u64,
 }
 
@@ -125,11 +125,9 @@ async fn create_hls_audio(
         .expect("create Audio<Stream<Hls>>")
 }
 
-/// Spawn a reader instance whose cancel, when `cancel_after` is set, fires
-/// `delay_ms` after creation completes — modelling a peer cancelled mid
-/// playback. The timer is armed only once `create_hls_audio` returns so a
-/// slow create under load cannot race the cancel into `PlayWorker::load` and
-/// surface as `source error: cancelled` from creation itself.
+/// Spawn a reader whose cancel fires `delay_ms` after creation when
+/// `cancel_after` is set. The timer starts after `create_hls_audio` returns so
+/// slow setup cannot cancel `PlayWorker::load`.
 async fn spawn_instance(
     id: usize,
     wav_data: &Arc<Vec<u8>>,

@@ -66,13 +66,13 @@ async fn fetch(client: &Client, url: &str, headers: &[(&str, String)]) -> Result
         .to_vec())
 }
 
-/// Verify the decrypt-chain on **prod** (where `zvuk_prod_drm_track_plays`
+/// Check the decrypt-chain on **prod** (where `zvuk_prod_drm_track_plays`
 /// is green). Sanity-pins that `UniqueBinaryCipher` + AES-128-CBC + the
 /// 8-char hex seed format produce a key that yields fmp4 magic on the
 /// first segment of track `180082552`. If this ever stops decrypting to
-/// `styp` / `moof`, the prod DRM path is broken — not the test fixture.
+/// `styp` / `moof`, the prod DRM path is broken - not the test fixture.
 ///
-/// Stage DRM equivalent is parked: server returns keys that don't
+/// Stage DRM equivalent is parked: server returns keys that do not
 /// decrypt their corresponding segments (3/3 tracks tested 2026-05-20);
 /// waiting on server-team.
 #[kithara::test(tokio)]

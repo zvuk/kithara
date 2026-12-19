@@ -28,8 +28,8 @@ mod consts {
     /// first two loads complete promptly, but non-zero so the test exercises
     /// real loader timing.
     pub(super) const SEGMENT_DELAY_MS: u64 = 20;
-    /// Each fixture: 4 segments × 2 s = 8 s of media. Enough that the
-    /// loader has to drive multiple fetches per session.
+    /// Each fixture: 4 segments x 2 s = 8 s of media. Enough that the
+    /// loader has to drive more than one fetch per session.
     pub(super) const SEGMENT_COUNT: usize = 4;
     pub(super) const SEGMENT_DURATION_S: f64 = 2.0;
     /// Per-load deadline. Generous to keep the test stable on slow CI;
@@ -101,7 +101,7 @@ async fn wait_for_loader_done(
 }
 
 /// Wait until the queue reports the given track as the current playing
-/// item via [`QueueEvent::CurrentTrackChanged`]. The receiver must be
+/// item through [`QueueEvent::CurrentTrackChanged`]. The receiver must be
 /// subscribed *before* the triggering `select(...)` so the event is not
 /// missed. Bounded by a safety deadline so a stuck switch fails fast
 /// instead of hanging.
@@ -148,20 +148,13 @@ async fn wait_for_current_track(
         .unwrap_or_else(|_| panic!("timeout waiting for CurrentTrackChanged({expected:?})"));
 }
 
-/// Reproduces the bug the user keeps hitting manually: play track A, switch
-/// to B, then switch back to A. The second `select(A)` finds the track in
-/// `Consumed`, so the queue spawns a fresh loader; that loader builds a
-/// new `HlsPeer` which reads the existing committed resources from
-/// `AssetStore` but short-circuits in `HlsVariant::dispatch` via
-/// `resource_already_committed` without ever emitting the init/segment
-/// fetches that the new read path is waiting on. Result in production:
-/// `wait_range` spins until the loader budget is exhausted and the track
-/// enters `Failed("data not ready")`.
+/// Reproduces playing A, switching to B, then back to A.
+/// The second `select(A)` finds `Consumed` and spawns a fresh loader.
+/// `HlsVariant::dispatch` skips fetches through `resource_already_committed`,
+/// so `wait_range` hits `Failed("data not ready")`.
 ///
-/// The DRM case adds the second moving piece: `ProcessedResource` has a
-/// `ReadinessGate` per resource that has to be re-armed for every fresh
-/// `PlayWorker::load`. If the shortcut bypasses re-arming, the new read path
-/// observes a still-closed gate and never makes progress.
+/// In DRM, each `ProcessedResource` has a `ReadinessGate` that must re-arm for
+/// each `PlayWorker::load`. Skipping re-arm stalls reads on a closed gate.
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all)]
 #[case::plain(replay_plain().await)]
 #[case::aes128(replay_encrypted().await)]
@@ -251,10 +244,9 @@ async fn replay_track_after_switch_does_not_hang_loader(
     queue.close().await;
 }
 
-/// Wait until the engine-reported position satisfies `pred`. The position
-/// is written by the audio thread from the track that is *actually
-/// sounding*, so it discriminates "the UI switched but the audio kept
-/// playing the old track".
+/// Wait until the engine position satisfies `pred`.
+/// The audio thread writes it from the sounding track, catching cases where
+/// the UI switched while old audio kept playing.
 #[kithara::flash(true)]
 async fn wait_for_position(
     queue: &QueueControl<TestPools>,

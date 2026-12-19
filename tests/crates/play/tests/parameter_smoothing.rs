@@ -17,11 +17,9 @@ use kithara_test_fixtures::signal::peak;
 
 /// Every window the smoothing oracles read is decoded output.
 ///
-/// A render the decoder cannot fill writes the frames it had and zero-fills the
-/// rest, and the silence lands inside the window as a jump no ramp bound
-/// allows: the oracle then reports an unsmoothed step the DSP never produced.
-/// The fixture parks its reads instead, so the window its siblings measure
-/// carries no block the decoder never produced.
+/// Unfilled renders zero-fill missing frames, causing jumps that look like
+/// unsmoothed DSP steps. This fixture parks reads so every measured block comes
+/// from the decoder.
 #[kithara::test(tokio, timeout(Heavy), platform = all)]
 async fn the_observation_window_carries_no_silent_block() {
     let (harness, _) = sine_queue(SmoothingCase { eq_layout: None }).await;

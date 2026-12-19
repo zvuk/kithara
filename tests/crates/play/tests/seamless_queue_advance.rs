@@ -46,14 +46,11 @@ const GAPLESS_LEADING_TONE_HZ: f64 = 1_000.0;
 /// single analysis window tells them apart.
 const GAPLESS_TRAILING_TONE_HZ: f64 = 3_000.0;
 
-/// Two queued items deliver the same amount of audio and meet without a gap.
+/// Two queued items deliver equal audio and meet without a gap.
 ///
-/// Each item is measured by the audio it delivered, not by the render span it
-/// occupied: a starved fetch makes the mixer zero-fill mid-item, stretching the
-/// span without adding audio. Under stress the first item has been seen taking
-/// eleven thousand extra frames while the second, already prefetched, kept its
-/// normal span - host starvation under load, not a queue-advance defect. The
-/// seam assertion below still pins the gapless property itself.
+/// Items measure delivered audio, not render span, because zero-fills stretch
+/// span under load (once adding 11,000 frames). The seam check below pins
+/// gapless playback itself.
 #[kithara::test(
     native,
     tokio,
@@ -65,14 +62,11 @@ const GAPLESS_TRAILING_TONE_HZ: f64 = 3_000.0;
 async fn seamless_queue_advance_gapless_when_crossfade_is_zero(
     #[future(awt)] gapless_sources: (TestServerHelper, [Url; 2]),
 ) {
-    /// Shortest silence run counted as a gap rather than a zero crossing.
+    /// Shortest silence run counted as a gap, not a zero crossing.
     ///
-    /// A sine dips below the silence threshold around every zero crossing, and how
-    /// many consecutive samples land there depends on the tone: the two items carry
-    /// different frequencies, so counting sub-threshold samples directly would
-    /// measure the tone, not the audio. Two milliseconds is far longer than any
-    /// zero crossing at these frequencies and far shorter than one render block, so
-    /// only mixer silence is ever discounted.
+    /// Zero-crossing dips depend on tone frequency. Two milliseconds exceeds
+    /// any crossing here yet stays below one block, discounting only mixer
+    /// silence.
     const MIN_GAP_FRAMES: usize = 64;
 
     let (server, [first_url, second_url]) = gapless_sources;
@@ -431,7 +425,7 @@ async fn render_until_second_item_end(
     // Pace each rendered block at its real audio duration so the decode worker
     // stays ahead and the ring never underruns. Under flash a fixed sub-block
     // sleep (e.g. 5 ms) advances virtual time faster than one block of audio is
-    // consumed, so the render loop outruns the producer — most visibly at the
+    // consumed, so the render loop outruns the producer - most visibly at the
     // gapless handover, inflating the second track with underrun zero-fill.
     let block_budget =
         Duration::from_secs_f64(f64::from(BLOCK_FRAMES) / f64::from(GAPLESS_SAMPLE_RATE));
@@ -510,14 +504,11 @@ fn item_end_frame(events: &[TimedPlayerEvent], id: TrackId) -> Option<usize> {
         .map(|timed| timed.frame_end)
 }
 
-/// Frame where the output stops carrying the first item's tone and starts
-/// carrying the second's.
+/// Frame where output switches from the first tone to the second.
 ///
-/// Both queued items are pure sines, so the handover is the frame that best
-/// separates them: the leading tone behind it, the trailing tone ahead of it.
-/// Scoring both sides of the candidate keeps the estimate unbiased — a
-/// one-sided detector reports the boundary about half an analysis window late,
-/// which on its own would consume the whole per-track tolerance.
+/// Pure sines place the handover where leading and trailing tones separate
+/// best. Two-sided scoring stays unbiased; one-sided detectors lag by half a
+/// window.
 fn tone_switch_frame(left: &[f32], sample_rate: u32) -> Option<usize> {
     /// Analysis window on each side of a candidate handover frame.
     const TONE_SCAN_WINDOW: usize = BLOCK_FRAMES as usize;
@@ -546,14 +537,14 @@ fn tone_switch_frame(left: &[f32], sample_rate: u32) -> Option<usize> {
     best_frame
 }
 
-/// First frame above the silence threshold, i.e. where the first item became
+/// First frame above the silence threshold, that is where the first item became
 /// audible after any pre-roll the harness rendered while the queue loaded.
 fn first_audible_frame(left: &[f32]) -> Option<usize> {
     left.iter()
         .position(|sample| sample.abs() > SILENCE_THRESHOLD)
 }
 
-/// One past the last frame above the silence threshold, i.e. the end of the
+/// One past the last frame above the silence threshold, that is the end of the
 /// second item before the post-roll blocks.
 fn last_audible_frame(left: &[f32]) -> Option<usize> {
     left.iter()

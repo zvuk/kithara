@@ -209,7 +209,7 @@ async fn decoder_recreation_preserves_sweep_timeline_against_no_switch_control(
     #[future(awt)] sweep_source: (TestServerHelper, CreatedHls),
 ) {
     const CONTROL_CORRELATION_SLACK: f64 = 0.01;
-    /// Every ordered pair of the fixture's variants — see `TRANSITIONS`.
+    /// Every ordered pair of the fixture's variants - see `TRANSITIONS`.
     const PROVENANCE_TRANSITIONS: [Transition; 6] = [
         Transition::new("aac-low-to-aac-high-sweep", AAC_LOW, AAC_HIGH),
         Transition::new("aac-high-to-flac-sweep", AAC_HIGH, FLAC),

@@ -43,15 +43,11 @@ async fn first_sound_source() -> (PrivateTestServer, String) {
     (server, url)
 }
 
-/// An outage that starts before the first sound must not cost the track its
-/// only attempt.
+/// An outage before first sound must not exhaust the track's only try.
 ///
-/// This is the other half of LABA-419 and a different path from
-/// `offline_resume`: there, playback is already running, so a starved segment
-/// re-enters the plan and the reader is there to ask for it again. Here nothing
-/// is playing yet — the load itself fails, so there is no reader, no ring and no
-/// underrun. The track must still be playable once connectivity returns,
-/// without the user selecting it a second time.
+/// Other half of LABA-419, distinct from `offline_resume`. Here load fails
+/// with no reader, ring, or underrun yet. The track must play once connectivity
+/// returns, without re-selecting it.
 #[kithara::test(tokio, multi_thread, timeout(Heavy))]
 async fn first_sound_arrives_after_an_outage_before_playback(
     temp_dir: TestTempDir,
@@ -101,7 +97,7 @@ async fn first_sound_arrives_after_an_outage_before_playback(
     //
     // The refusal is the reachable-server class, not a severed transport, and
     // that is deliberate: what buries the track here is the load failing at
-    // all, and both classes arrive at the queue the same way — as a failure the
+    // all, and both classes arrive at the queue the same way - as a failure the
     // downloader itself reported. A severed transport cannot be used on this
     // path because the playlist body is drained by its consumer, so the outage
     // surfaces as an unreported hang rather than a failure (see

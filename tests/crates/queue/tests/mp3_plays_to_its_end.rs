@@ -61,8 +61,8 @@ fn track_src(server: &TestServerHelper) -> ResourceSrc {
     ResourceSrc::parse(handle.child_url("track.mp3").as_str()).expect("valid track URL")
 }
 
-/// Play a two-track queue from the first track to the end of the queue, and
-/// report what the queue did and which track it moved onto.
+/// Play a two-track queue to its end. Report what the queue did and which
+/// track it moved onto.
 async fn play_queue(
     crossfade: f32,
     temp_dir: &TestTempDir,

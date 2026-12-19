@@ -171,10 +171,9 @@ pub(super) fn delay_time(frames: usize) -> DelayTime {
     .expect("a representable delay")
 }
 
-/// Frames the test delay waits after its last write above the floor before
-/// reporting its tail spent: its capacity, then the frames the slowest pole of
-/// its lowest high-pass takes to decay under the floor. The Butterworth
-/// high-pass has a conjugate pole pair of radius `√a2`.
+/// Frames the test delay waits after its last loud write before its tail
+/// ends. Equals its capacity plus decay frames for the slowest high-pass pole.
+/// That Butterworth pole pair has radius `sqrt(a2)`.
 fn delay_window() -> usize {
     let omega = 2.0 * PI * f64::from(f32::from(FeedbackHighPass::MIN)) / f64::from(SAMPLE_RATE);
     let alpha = omega.sin() / (2.0 * FRAC_1_SQRT_2);
@@ -280,8 +279,8 @@ async fn send(harness: &OfflinePlayer, at: When<SessionFrame>, changes: Vec<Deck
         .expect("the deck takes the FX batch");
 }
 
-/// Frames a deck ramp takes to settle on its target: the product's smoothing
-/// time, and one callback more for a fader, which settles at a callback's end.
+/// Frames a deck ramp takes to settle: the product smoothing time.
+/// Faders add one callback because they settle at callback end.
 fn ramp() -> usize {
     let smoothing =
         Duration::from_secs_f32(DEFAULT_SMOOTH_SECONDS).as_nanos() * u128::from(SAMPLE_RATE);
@@ -296,9 +295,9 @@ fn at(base: u64, offset: usize) -> When<SessionFrame> {
     ))
 }
 
-/// What a deck sounds playing `asset` for `frames` frames from its first
-/// block: `setup` sent before it plays, each of `timed` at its offset into the
-/// take, and the deck paused once `pause` frames have rendered when set.
+/// Captures `asset` output for `frames` frames from block one.
+/// Sends `setup` before play and `timed` commands at their offsets.
+/// Pauses after `pause` frames when set.
 async fn take(
     harness: OfflinePlayer,
     asset: Asset,
@@ -549,9 +548,9 @@ async fn deck_fx_one_state_across_queue_crossfade() {
     );
 }
 
-/// Plays one constant into a second through the queue's crossfade at the end
-/// of the first, and captures what the deck sounded from its first block,
-/// built with `fx`, every unit open fully wet before it plays.
+/// Plays one constant into a second across the queue crossfade.
+/// Builds the deck with `fx`, opens every unit fully wet before play, and
+/// captures output from block one.
 async fn crossfade_take(fx: Vec<FxSlot>) -> Vec<f32> {
     /// Frames a crossfade take renders: the first track's second, the queue's
     /// crossfade at its end, and the echo of that crossfade.
@@ -801,8 +800,8 @@ async fn deck_fx_change_lands_on_its_frame() {
     );
 }
 
-/// A take whose unit 0 clock turns dry at a frame inside a block and wet
-/// again later, rendered in blocks of the sizes `blocks` cycles through.
+/// Take where unit 0 clock turns dry mid-block and wet later.
+/// Renders using block sizes cycled from `blocks`.
 async fn partitioned_take(blocks: &[usize]) -> Vec<f32> {
     let harness = deck(
         vec![fx_slot(|| Box::new(Clock::default()))],

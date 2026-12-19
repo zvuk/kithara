@@ -29,8 +29,8 @@ use crate::bufpool_ext::{TestPools, pools};
 
 const VARIANT_COUNT: usize = 3;
 const TOP_VARIANT: usize = VARIANT_COUNT - 1;
-/// Render this many seconds of sustained playback — long enough to cover the
-/// "10–30 s after switching to FLAC" window where the production skip recurs.
+/// Render this many seconds of sustained playback - long enough to cover the
+/// "10-30 s after switching to FLAC" window where the production skip recurs.
 const PLAY_SECS: f64 = 40.0;
 
 #[derive(Debug, Clone, Copy)]
@@ -66,11 +66,9 @@ fn build_fixture(delay_ms: Option<u64>) -> HlsFixtureBuilder {
     b
 }
 
-/// Render `target_secs` of audio through the real player loop, paced so the
-/// network/decoder have wall-clock time to deliver data (an unpaced pull
-/// starves the decode worker and renders pure silence). Appends the
-/// interleaved stereo capture to `out`. `out_rate` is the player's output
-/// (host) sample rate, used to size the render in output frames.
+/// Render `target_secs` through the player loop, paced for network and decode
+/// delivery. Appends interleaved stereo PCM to `out`. `out_rate` is the host
+/// output rate used to size frames.
 async fn render_into(
     player: &mut OfflinePlayer,
     out: &mut Vec<f32>,
@@ -109,9 +107,8 @@ async fn run_case(
     /// In the switch scenario: play the AAC lower variant this long before
     /// switching to the FLAC top variant.
     const SWITCH_AT_SECS: f64 = 4.0;
-    /// Skip this much post-switch output before scanning, so the one-time
-    /// cross-codec recreate seam (a separate, already-pinned ~1024-sample warmup
-    /// drift) does not mask the periodic sustained-playback skip we are hunting.
+    /// Skip this output after switch before scanning. Prevents the one-time
+    /// ~1024-sample recreate seam from masking periodic playback skips.
     const SWITCH_SETTLE_SECS: f64 = 2.5;
     /// Scan window cadence: one phase check every 1/8 s of rendered output.
     const SCAN_INTERVAL_FRAMES: u64 = SAMPLE_RATE as u64 / 8;
@@ -234,26 +231,16 @@ async fn run_case(
     player.close().await;
 }
 
-/// Phase-continuity guard for the real player loop (`PlayerProcessor` /
-/// `PlayerTrack` / `PlayerResource` — the same path cpal drives), driven
-/// offline via `OfflinePlayer::render`. Captures the rendered stereo output
-/// and scans it for any timeline seam: a forward content skip reads as a
-/// positive phase jump, uncompensated injected silence/lag as a negative one.
+/// Phase-continuity guard for `PlayerProcessor` driven through
+/// `OfflinePlayer::render`. Scans stereo output for seams: positive jumps mark
+/// forward skips; negative jumps mark lag or silence.
 ///
-/// Built to hunt the reported production symptom — a 1–5 s forward position
-/// jump every 10–30 s during sustained FLAC playback (Manual lossless, single
-/// track) on the desktop cpal player.
+/// Targets the desktop cpal bug: 1-5 s forward jumps every 10-30 s during
+/// sustained lossless FLAC playback.
 ///
-/// `#[ignore]`d because it is **not yet deterministic**: when the host is idle
-/// the paced render stays continuous (green), but under machine load the ~4×
-/// pacing starves the decode worker and trips the player's underrun path,
-/// producing phase discontinuities (observed: ~40 jumps, mostly negative = the
-/// by-design zero-fill lag, plus a few positive = forward skips). That makes it
-/// a load-dependent flake, not a hard gate. The discontinuities are real, so it
-/// is a lead — but a clean RED needs a guaranteed-underrun trigger (large
-/// `DelayRule` that drains the buffer at a known point) rather than an
-/// ambient-load race. Unignore once the underrun is forced deterministically.
-/// Run with `--run-ignored`.
+/// Ignored as non-deterministic: idle runs pass, while load starves the worker
+/// under ~4x pacing (~40 jumps). Needs a deterministic `DelayRule` trigger
+/// before unignoring. Run with `--run-ignored`.
 #[kithara::test(tokio, multi_thread, timeout(Heavy))]
 #[ignore = "load-dependent flake, not yet deterministic — paced offline render starves decode under host load and trips the player underrun path; needs a forced-underrun trigger to become a reliable RED for the production forward-skip"]
 #[case::sustained_flac_symphonia(platform = not(android), Scenario::SustainedFlac, DecoderBackend::Symphonia, flac_source().await, 44_100)]

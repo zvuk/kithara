@@ -305,10 +305,10 @@ async fn playing_queue(
 
 /// The output ranges the feeder filled from rendered source.
 ///
-/// A read that outruns the producer is zero-filled rather than refused, and a
-/// zero-filled range carries no span: the transport advances over frames the
-/// renderer never produced. An onset search that crosses them measures how
-/// fast the host decoded, not how fast the engine answered the rate.
+/// A read that outruns the producer is zero-filled, not refused. Zero-fill
+/// carries no span, so transport advances over unproduced frames. An onset
+/// search that crosses them measures how fast the host decoded, not how fast
+/// the engine answered the rate.
 fn consumed_spans(events: &[ProbeEvent]) -> Vec<(u64, u64)> {
     events
         .iter()
@@ -463,9 +463,9 @@ async fn run_case(
     hang_tick!();
 }
 
-/// The gap arithmetic must name every frame no span covers and must invent
-/// none where consecutive spans meet, or the precondition it backs would
-/// either pass over zero-fill or reject a continuous capture.
+/// Gap arithmetic must name every uncovered frame and invent no gaps at
+/// touching spans. Otherwise its precondition passes zero-fill or rejects
+/// continuous capture.
 #[kithara::test]
 fn unrendered_frames_counts_exactly_the_output_no_span_covers() {
     assert_eq!(unrendered_frames(&[(0, 32), (32, 64)], 0, 64), 0);
@@ -478,14 +478,11 @@ fn unrendered_frames_counts_exactly_the_output_no_span_covers() {
 /// A live rate change becomes audible as soon as the PCM already rendered at the
 /// old rate has drained.
 ///
-/// The distance from the request to the apply is not a latency: the request runs
-/// on the queue's owner thread and the apply on the renderer's worker, two
-/// asynchronously sampled clocks. Neither is that backlog a constant - it is however far the
-/// renderer had run ahead of the sink when the revision landed, and a loaded
-/// machine lets it run further. So the run measures the backlog at the apply
-/// boundary and holds the engine only to what it owns once that backlog is
-/// spent: the parameter ramp, and the window the tone detector needs to call the
-/// new rate dominant.
+/// Request-to-apply distance is not a latency. Request runs on the owner
+/// thread, and apply runs on the renderer worker. The backlog is not
+/// constant either; it reflects how far ahead the renderer ran before the
+/// revision landed. The run measures backlog at apply time. It holds the
+/// engine only to the parameter ramp and tone-detector window after drain.
 #[kithara::test(tokio, multi_thread, serial, timeout(Heavy), hang_timeout_secs(5))]
 #[case::signalsmith_minimum(StretchKind::Signalsmith, response_backends(), MINIMUM)]
 #[case::signalsmith_product(StretchKind::Signalsmith, response_backends(), PRODUCT)]
@@ -688,9 +685,9 @@ async fn live_rate_change_reaches_presented_pcm_within_response_budget(
     run_strict_case(&temp_dir, backend, backends, case, response_source).await;
 }
 
-/// The fixture submits a rate step as an explicit output-frame ramp: no block moves the multiplier
-/// further than the ramp's worst-case step for that block, the renderer
-/// applies intermediate ratios, and the ramp settles at the target.
+/// The fixture submits a rate step as an explicit output-frame ramp. No
+/// block moves the multiplier past the ramp's worst-case step. The renderer
+/// applies intermediate ratios and settles at the target.
 #[kithara::test(tokio, multi_thread, serial, timeout(Heavy), hang_timeout_secs(5))]
 #[case::signalsmith_ramp(StretchKind::Signalsmith, response_backends(), RAMP)]
 async fn rate_multiplier_step_is_ramped_across_blocks(

@@ -32,8 +32,8 @@ mod consts {
     /// position state, not wall time, so the delayed segment fetch is
     /// awaited regardless of `delay_ms`.
     pub(super) const POST_SEEK_AUDIO_SECS: f64 = 2.0;
-    /// Target inside segment 2 (8–12 s); guarantees a cold fetch
-    /// because the warmup only covers segments 0–1.
+    /// Target inside segment 2 (8-12 s); guarantees a cold fetch
+    /// because the warmup only covers segments 0-1.
     pub(super) const SEEK_TARGET_SECS: f64 = 9.0;
     pub(super) const MIN_POSITION_ADVANCE_POST_SEEK_SECS: f64 = 1.0;
     pub(super) const GATED_VARIANT: usize = 0;

@@ -66,10 +66,8 @@ mod consts {
     pub(super) const SEEK_STOP_MARGIN: Duration = Duration::from_secs(5);
     pub(super) const SEEK_MIN_SECONDS: f64 = 6.0;
     pub(super) const SEEK_MAX_SECONDS: f64 = 160.0;
-    /// The ladder the seek stress runs over. One variant, because the config
-    /// below locks variant 0, and long enough to outlast `SEEK_MAX_SECONDS` -
-    /// every seek target has to be readable, so a shorter ladder would turn
-    /// the stress into a walk off the end.
+    /// Ladder for the seek stress run. Uses one variant locked to 0.
+    /// Length exceeds `SEEK_MAX_SECONDS` so every seek target stays readable.
     pub(super) const LADDER_SEGMENTS: usize = 28;
     pub(super) const LADDER_SEGMENT_SECS: f64 = 6.0;
     pub(super) const MIN_RATE_CHANGES: usize = 3_000;

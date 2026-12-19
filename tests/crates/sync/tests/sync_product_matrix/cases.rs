@@ -1,20 +1,19 @@
 use super::imports::*;
 
 pub(crate) const BLOCK_FRAMES: usize = 512;
-/// How many blocks a build renders before it checks that a transport was
-/// committed. Builds of one case are compared frame by frame, so the span has
-/// to be the same every time rather than however long one race took to
-/// resolve; it is wide enough that the commit lands inside it on a loaded
-/// machine, and a build that still has no transport by the end says so.
+/// How many blocks a build renders before checking for a committed
+/// transport. Frame-by-frame comparisons require a fixed span, not a
+/// race-dependent length. It covers slow-machine commits and flags missing
+/// transports by the end.
 pub(crate) const WARM_UP_BLOCKS: usize = 24;
 pub(crate) const CHANNELS: u16 = 2;
 pub(crate) const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// Minimum master tap capacity before reserving a complete take.
 pub(crate) const MASTER_TAP_SECONDS: usize = 2;
 pub(crate) const START_BPM: f64 = 120.0;
-/// The metronome over the scenario music: the duck takes a fifth of the mix
-/// under a click, so the beat the click sits on keeps its attack, and the
-/// click peaks at that fifth of the ceiling, the most the duck leaves room for.
+/// The metronome over scenario music. The duck takes a fifth of the mix
+/// under a click so the beat keeps its attack. The click peaks at that
+/// fifth, the most the duck allows.
 pub(crate) const METRONOME_DUCK: f32 = 0.2;
 /// A deadline of ~85 ms at 48 kHz: many times what one player's ring holds
 /// at the bounded render quantum.
@@ -336,10 +335,9 @@ pub(crate) const STAGED_CUE: SyncCase =
         .paused()
         .hold(120.0)
         .gridded();
-/// [`STAGED_CUE`] beside a second paused deck that keeps the session
-/// running: unloading the first deck then leaves the session's grid alone,
-/// where a session left with no started deck shuts down and withdraws the
-/// preparation itself, racing the executor's own cancellation.
+/// [`STAGED_CUE`] beside a paused second deck that keeps the session alive.
+/// Unloading deck one leaves the grid alone. A session without a started
+/// deck shuts down and withdraws preparation, racing executor cancellation.
 pub(crate) const STAGED_CUE_BESIDE_A_DECK: SyncCase = SyncCase::running(
     "staged-cue-beside-a-deck",
     2,

@@ -32,23 +32,12 @@ fn hls_look_ahead(bytes: u64) -> HlsConfigPatch {
     patch
 }
 
-/// Playback failing to resume once connectivity returns does not reproduce in
-/// the core: with connectivity restored the engine resumes on its own. This
-/// stays as the contract that keeps it that way, and as the alibi placing the
-/// reported bug above the Rust layer.
-/// Verified to have teeth — leaving the server offline pins playback at the
-/// starvation point instead of advancing.
+/// Core resumes playback on its own after connectivity returns. This test
+/// guards that contract; staying offline pins playback at starvation.
 ///
-/// The packaged `hls/` fixture is a 37-segment, 222 s variant whose slq
-/// segments are ~50 KiB. A track far longer than the look-ahead window is
-/// what makes the outage observable at all: with a short fixture the
-/// downloader finishes the whole variant over loopback before playback
-/// reaches its first second, and taking the network down afterwards is a
-/// no-op no product could react to.
-///
-/// The window is deliberately narrow: the outage only becomes observable once
-/// the cached bytes drain, and draining is paced by real playback. At 256 KiB
-/// the drain outlasted the wait on roughly one run in five.
+/// The `hls/` fixture has 37 segments (222 s, ~50 KiB each), exceeding
+/// look-ahead so outages happen mid-playback. The narrow window drains fast
+/// enough to avoid timeouts; 256 KiB outlasted waits in ~1 of 5 runs.
 const LOOK_AHEAD_BYTES: u64 = 64 * 1024;
 /// Wide enough that an outage catches several fetches mid-body, which is
 /// what a device does and what the narrow window above deliberately avoids.
@@ -82,15 +71,11 @@ async fn playback_resumes_after_network_returns(
     .await;
 }
 
-/// The same contract against the error class a device actually produces.
+/// Same contract using the error class a device produces in airplane mode.
 ///
-/// [`playback_resumes_after_network_returns`] takes the network down as a
-/// reachable server answering `503`. Airplane mode is not that: there is no
-/// server to answer, so every fetch dies in the transport and surfaces as
-/// `NetError::Network` / `Timeout` rather than an HTTP status. Both classes are
-/// transient — the segment is obtainable the moment the radio is back — so
-/// resumption must not depend on which one the outage produced. This test is
-/// that one with the class swapped and nothing else changed.
+/// [`playback_resumes_after_network_returns`] returns HTTP `503`. Airplane
+/// mode has no server, so fetches fail with `NetError::Network` or `Timeout`.
+/// Both errors are transient, so playback must resume either way.
 #[kithara::test(tokio, multi_thread, timeout(Heavy))]
 async fn playback_resumes_after_transport_failure(
     temp_dir: TestTempDir,
@@ -109,16 +94,12 @@ async fn playback_resumes_after_transport_failure(
     .await;
 }
 
-/// The same contract, with the segments arriving at the rate they are played
-/// and a look-ahead wide enough to keep several of them in flight.
+/// Same contract with paced segments and look-ahead for parallel fetches.
 ///
-/// [`playback_resumes_after_network_returns`] serves them from loopback into a
-/// 64 KiB window, so at most one fetch is open when the network goes: it fails,
-/// and the next attempt happens after connectivity is back. On a device the
-/// window is wider and the segments take real time to arrive, so an outage
-/// catches a handful of part-written bodies at once — the case that stranded
-/// the iOS lane, where every one of them was written off permanently and
-/// playback stopped at the first of the gaps they left.
+/// [`playback_resumes_after_network_returns`] uses loopback and 64 KiB, leaving
+/// one fetch in flight that retries after recovery. Wider device windows leave
+/// partial bodies open during outages, which permanently stranded playback on
+/// iOS.
 #[kithara::test(tokio, multi_thread, timeout(Heavy))]
 async fn playback_resumes_after_network_returns_with_paced_segments(
     temp_dir: TestTempDir,
@@ -137,15 +118,11 @@ async fn playback_resumes_after_network_returns_with_paced_segments(
     .await;
 }
 
-/// A seek issued while the network is down must not cost the track its
-/// recovery.
+/// A seek during an outage must not prevent track recovery.
 ///
-/// This is the move the report describes: the listener drags the playhead during
-/// an outage, playback stops at the new position, and connectivity coming back
-/// leaves it stopped — only a second seek or a track switch revives it. The seek
-/// lands past the buffered window, so the segments it needs are asked for while
-/// the network is down and every one of them fails. Resumption must not depend on
-/// whether a seek happened in between.
+/// Models dragging the playhead past the buffered window while offline. Every
+/// needed segment fails immediately. When connectivity returns, playback must
+/// resume without another seek or track switch.
 #[kithara::test(tokio, multi_thread, timeout(Heavy))]
 async fn playback_resumes_after_seek_during_outage(
     temp_dir: TestTempDir,
@@ -240,14 +217,11 @@ fn paced_master(server: &PrivateTestServer) -> (String, Vec<BehaviorHandle>) {
     (handle.child_url("master.m3u8").to_string(), gates)
 }
 
-/// Wait until playback has genuinely run dry, reported as the position it
-/// stopped at.
+/// Wait until playback stops advancing and return that position.
 ///
-/// `AudioEvent::UnderrunStarted` cannot serve as this precondition: a terminal
-/// read error short-circuits the underrun bookkeeping, so a track written off by
-/// the outage never publishes it — the defect under test would erase the very
-/// fact the test rests on. A position that stops advancing is observable either
-/// way.
+/// `AudioEvent::UnderrunStarted` cannot be used here. A terminal read error
+/// skips underrun bookkeeping, so a stranded track never emits it. A stalled
+/// position is observable either way.
 async fn wait_for_stalled_position(
     queue: &QueueControl<TestPools>,
     timeout: Duration,

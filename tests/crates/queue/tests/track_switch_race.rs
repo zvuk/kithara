@@ -250,10 +250,9 @@ mod consts {
     /// Number of repetitions inside the concurrent-completion stress case.
     /// Pre-`select_apply`-lock this barged in; kept high for catch rate.
     pub(super) const STRESS_ITERATIONS: u32 = 30;
-    /// `fast` fixture: 1 segment × 2 s = 2 s. Short enough that it plays to
-    /// its natural end inside the observation window, opening the
-    /// auto-advance gate so the test exercises the "after fast plays out"
-    /// branch.
+    /// `fast` fixture: 1 segment x 2 s = 2 s. It plays to its natural end in
+    /// the observation window, opening the auto-advance gate for the
+    /// "after fast plays out" branch.
     pub(super) const FAST_SEGMENT_COUNT: usize = 1;
     pub(super) const FAST_SEGMENT_DURATION_S: f64 = 2.0;
     /// `slow` fixture: several segments so it cannot finish during the
@@ -269,7 +268,7 @@ mod consts {
     /// arrival, status transition, current-id change). A real stall trips
     /// this rather than being masked.
     pub(super) const OBSERVE_DEADLINE: Duration = Duration::from_secs(10);
-    /// Hard cap on the post-`fast` current-track event watch — the window in
+    /// Hard cap on the post-`fast` current-track event watch - the window in
     /// which an unauthorised flip to `slow` would surface as
     /// `CurrentTrackChanged { id: Some(slow_id) }`. Exceeds
     /// `FAST_SEGMENT_DURATION_S` so `fast`'s natural end (and the auto-advance
@@ -279,11 +278,10 @@ mod consts {
     /// (`wait_for_init_requested`).
     pub(super) const STATUS_POLL: Duration = Duration::from_millis(5);
     /// Gap between `select(slow)` and `select(fast)` in the completion-race
-    /// test: long enough for slow's loader completion to fire around the
-    /// superseding select (the contended window), short relative to
-    /// `RACE_OBSERVE`. A deliberate race-widening pacing delay with no
-    /// state-wait equivalent — synchronising on a settled state would dissolve
-    /// the contended window (see the test's own note).
+    /// test. It lets slow's completion fire near the superseding select, yet
+    /// stays short relative to `RACE_OBSERVE`. A deliberate race-widening pacing
+    /// delay with no state-wait equivalent - synchronising on a settled state
+    /// would dissolve the contended window (see the test's own note).
     pub(super) const RACE_GAP: Duration = Duration::from_millis(50);
     /// Window after `fast` becomes current during which the completion-race
     /// test watches for a barge-in (slow stomping current fast). Ample for the
@@ -392,7 +390,7 @@ where
 /// Wait until `track_id` reaches a terminal loaded state, driven by
 /// [`QueueEvent::TrackStatusChanged`]. Subscribes first, then snapshots the
 /// current status (so an already-terminal track returns immediately), then
-/// blocks on the event stream — no polling.
+/// blocks on the event stream - no polling.
 async fn wait_for_loader_done(
     queue: &QueueControl<TestPools>,
     track_id: TrackId,
@@ -451,9 +449,8 @@ where
 }
 
 /// Poll the gate's in-process `requested()` counter until the withheld init
-/// GET has reached the server, under a hard deadline. This is the empirical
-/// proof that the loader is parked on the gate (not merely slow), and
-/// synchronizes on an observable rather than on wall-clock timing.
+/// GET reaches the server, under a hard deadline. This proves the loader is
+/// parked on the gate, not only slow, using an observable instead of timing.
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn wait_for_init_requested(gate: &InitGateHandle, deadline: Duration) -> Result<(), String> {
@@ -482,7 +479,7 @@ async fn wait_for_init_requested(gate: &InitGateHandle, deadline: Duration) -> R
 /// skips the cancelled slow, queue ends) is [`QueueEvent::QueueEnded`] or
 /// [`QueueEvent::CurrentTrackChanged`] with `id: None`; the forbidden event is
 /// `CurrentTrackChanged { id: Some(slow_id) }`. Bounded by
-/// `consts::POST_FAST_OBSERVE` as a hard cap — exhausting it without a
+/// `consts::POST_FAST_OBSERVE` as a hard cap - exhausting it without a
 /// barge-in is itself the absence-over-the-window success. Caller must have
 /// already confirmed `fast` is current, so the only future current-change is
 /// the end-of-`fast` auto-advance this races.
@@ -534,11 +531,10 @@ fn mk_cfg(
         .build()
 }
 
-/// Deterministic supersede-while-loading: gate `slow`'s init so it is provably
-/// `Loading`, `select(slow)` then `select(fast)` (now deterministically taking
-/// the supersede path → `slow` marked `Cancelled`), release `slow`'s init so
-/// its loader completes and skips on the cancelled status, then assert `slow`
-/// never becomes `current()` — including after `fast` plays out.
+/// Deterministic supersede while loading. Gate `slow`'s init so it stays
+/// `Loading`. Run `select(slow)` then `select(fast)` to mark `slow`
+/// `Cancelled`. Release `slow`'s init so completion skips on cancellation.
+/// Assert `slow` never becomes `current()`, even after `fast` plays out.
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all)]
 async fn supersede_while_loading_cancels_slow_track(
     #[future(awt)] race_tracks: (TestServerHelper, CreatedHls, CreatedHls),
@@ -568,7 +564,7 @@ async fn supersede_while_loading_cancels_slow_track(
         .await
         .expect("append slow track");
 
-    // fast is undelayed and ungated → it reaches a terminal loaded state.
+    // fast is undelayed and ungated -> it reaches a terminal loaded state.
     wait_for_loader_done(&queue, fast_id, consts::LOAD_DEADLINE)
         .await
         .unwrap_or_else(|e| panic!("fast load: {e}"));
@@ -588,12 +584,12 @@ async fn supersede_while_loading_cancels_slow_track(
         "init gate must hold slow in a loading state, got {slow_status:?}"
     );
 
-    // select(slow): slow is loading → stashed as the pending selection.
+    // select(slow): slow is loading -> stashed as the pending selection.
     queue
         .run(move |q| q.select(slow_id, Transition::None))
         .await
         .expect("select slow");
-    // select(fast): supersedes the pending slow selection → slow Cancelled.
+    // select(fast): supersedes the pending slow selection -> slow Cancelled.
     queue
         .run(move |q| q.select(fast_id, Transition::None))
         .await
@@ -622,7 +618,7 @@ async fn supersede_while_loading_cancels_slow_track(
 
     // Release the init so slow's loader completes. Its `spawn_apply_after_load`
     // completion must observe the Cancelled status and skip `replace_item`, so
-    // slow stays Cancelled (never Loaded → never plantable for handover).
+    // slow stays Cancelled (never Loaded -> never plantable for handover).
     slow_init.release();
     wait_for_loader_done(&queue, slow_id, consts::LOAD_DEADLINE)
         .await
@@ -652,8 +648,8 @@ async fn supersede_while_loading_cancels_slow_track(
         queue.current().map(|entry| entry.id),
     );
 
-    // Across the whole window — including after fast plays out and
-    // auto-advance runs — slow must never become current.
+    // Across the whole window - including after fast plays out and
+    // auto-advance runs - slow must never become current.
     assert_no_barge_in(&queue, slow_id)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
@@ -663,9 +659,8 @@ async fn supersede_while_loading_cancels_slow_track(
 }
 
 /// `play()` right after `select(target)` must keep that pending selection.
-/// Both loads are gated so the head track is still loading when `play()`
-/// runs; `play()` must not re-point the pending selection at the head and
-/// cancel the user's pick.
+/// Both loads are gated so the head is still loading when `play()` runs.
+/// `play()` must not re-point pending selection to head or cancel the pick.
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all)]
 async fn play_keeps_pending_select_of_loading_track(
     #[future(awt)] race_tracks: (TestServerHelper, CreatedHls, CreatedHls),
@@ -873,23 +868,17 @@ async fn completion_observer_keeps_current_changes_in_bus_order(
 }
 
 /// Concurrent completion-vs-select race (the `select_apply` regression gate).
-/// Both fixtures load near-simultaneously (construction is undelayed), so a
-/// short window after `select(slow)` lands `slow`'s loader completion right
-/// around `select(fast)`. The completion reads+consumes `pending_select` then
-/// runs `select_item`; the superseding `select(fast)` runs concurrently. The
-/// queue pauses at the end of an item, so a track can become `current` only
-/// via `select` or a loader completion — never via end-of-`fast`
-/// auto-advance — which isolates a genuine barge-in (slow stomping the
-/// already-current fast) from the legitimate next-in-queue auto-advance.
+/// Both fixtures load near-simultaneously, so `select(slow)` completes near
+/// `select(fast)`. Completion consumes `pending_select` and runs
+/// `select_item`, racing `select(fast)`. The queue pauses at item end, so
+/// tracks become `current` only through `select` or loader completion. This
+/// isolates barge-ins from auto-advance.
 ///
-/// A barge-in is `slow` becoming current *after* `fast` already became current.
-/// `slow` becoming current *before* `fast` is the legitimate superseded-then-
-/// switched ordering and is not a barge-in.
+/// A barge-in is `slow` becoming current *after* `fast` is current. The
+/// opposite order is a valid supersede and not a barge-in.
 ///
-/// Pre-`select_apply`-lock this barged in (~5/8 runs measured: slow's
-/// `select_item` landed after `select(fast)` committed fast, stomping it at
-/// ~tens of ms). With the lock the apply and the select are mutually
-/// exclusive, so it must not.
+/// Without `select_apply` locking, this barged in ~5/8 runs. With the lock,
+/// apply and select are mutually exclusive, so it must not.
 // The absence watch (slow must not stomp the already-current fast) follows
 // `CurrentTrackChanged` on the bus rather than polling a virtual clock, so each
 // step blocks on a real current-track change. `OBSERVE_DEADLINE` bounds fast's
@@ -897,7 +886,7 @@ async fn completion_observer_keeps_current_changes_in_bus_order(
 // barge-in watch after `fast` becomes current. The one remaining timer is
 // `RACE_GAP` between `select(slow)` and `select(fast)`: it is a deliberate race-WIDENING delay (it must land
 // `select(fast)` mid-flight, around slow's loader-completion `select_item`), not
-// a wait for a settled state — synchronising on slow reaching `Loaded` would
+// a wait for a settled state - synchronising on slow reaching `Loaded` would
 // order the completion before the select and dissolve the contended window this
 // gate exists to probe. It therefore has no state-wait equivalent and is left
 // as a timer on purpose.
@@ -941,7 +930,7 @@ async fn concurrent_completion_race_does_not_barge_in(
         drain_event_backlog(&mut rx);
 
         // select(slow), then a short delay so slow's loader completion fires
-        // around select(fast) — the contended window.
+        // around select(fast) - the contended window.
         queue
             .run(move |q| q.select(slow_id, Transition::None))
             .await

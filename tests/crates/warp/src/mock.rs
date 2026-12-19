@@ -97,11 +97,9 @@ impl Source for BurstSource {
     /// `LOAD_INTERVAL_BLOCKS`th read.
     ///
     /// The real region is what makes the burst a burst. This runs on the
-    /// decoder thread, which the quiescence engine counts as running, so a
-    /// virtual `Instant` would have the spin wait for a clock that cannot move
-    /// until the spin ends. Carving the region REAL keeps the deadline on the
-    /// host clock, so the contention the load player is here to create stays
-    /// contention under flash as well as off it.
+    /// decoder thread, counted as running by quiescence. A virtual `Instant`
+    /// would wait on a frozen clock. Keeping the region REAL uses the host
+    /// clock, preserving contention under flash and off it.
     #[kithara::flash(false)]
     #[hang_watchdog]
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> StreamResult<ReadOutcome> {
@@ -387,14 +385,11 @@ async fn render_paced(
 
 /// Render the source at the real device cadence and capture the result.
 ///
-/// The guard puts the pacing sleep on the same clock as the decode worker's
-/// park: the worker is a registered pacer, so a block period elapses only once
-/// it has produced. Without it the sleep is a real `tokio` timer — the test
-/// macro rewrites time calls in the test body, not in the helpers it calls —
-/// and the consumer would advance at host speed against a producer advancing at
-/// virtual speed, draining the ring into zeros and making every PCM oracle a
-/// property of the machine. The burst load stays REAL: `BurstSource` spins
-/// on the decoder thread, whose callstack never enters this guard.
+/// The guard puts the pacing sleep on the decode worker's clock. The worker
+/// is a registered pacer, so a block elapses only after output. Without it,
+/// sleep uses a real `tokio` timer because the macro only rewrites the test
+/// body. The consumer would outrun the virtual producer, draining into
+/// zeros. The burst load stays REAL because `BurstSource` spins off-guard.
 #[kithara::flash(true)]
 #[hang_watchdog]
 pub(super) async fn render_passthrough(

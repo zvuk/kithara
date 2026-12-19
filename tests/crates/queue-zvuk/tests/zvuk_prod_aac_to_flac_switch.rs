@@ -115,11 +115,9 @@ where
     }
 }
 
-/// Production RED repro for the Apple decoder recreate path:
-/// start on zvuk's low AAC HE-AAC v2 variant, play real AAC for a couple of
-/// seconds, then force a runtime switch to the FLAC lossless variant. Standalone
-/// FLAC from startup is known green; this test isolates the AAC decoder teardown
-/// plus FLAC decoder construction path.
+/// Production RED repro for Apple decoder recreate.
+/// Starts on HE-AAC v2, plays briefly, then switches to FLAC. Standalone FLAC
+/// passes, isolating AAC teardown and FLAC construction.
 #[kithara::test(tokio, timeout(Network))]
 #[case::symphonia(DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
