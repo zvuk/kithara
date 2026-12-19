@@ -29,12 +29,12 @@ default = ["all", "usdt"]
 # and enable only their helper closure below.
 all = [
     "audio",
-    "dep:kithara-encode",
-    "dep:kithara-record",
     "dep:kithara-app",
     "dep:kithara-app-library",
     "dep:kithara-devtools-trace-format",
     "dep:keyring-core",
+    "kithara/encode",
+    "kithara/record",
     "kithara/queue",
     "kithara/backend-cpal",
     "kithara-app/analysis-waveform",
@@ -58,9 +58,6 @@ bench-mimalloc-override = ["bench-mimalloc", "mimalloc/override"]
 audio = [
     "dep:axum",
     "dep:firewheel",
-    "dep:kithara-command",
-    "dep:kithara-dsp",
-    "dep:kithara-render",
     "dep:kithara-test-fixtures",
     "dep:kithara",
     "dep:reqwest",
@@ -75,11 +72,13 @@ audio = [
     "kithara/abr",
     "kithara/assets",
     "kithara/audio",
+    "kithara/command",
     "kithara/offline",
     "kithara/bufpool",
     "kithara/decode",
     "kithara/drm",
     "kithara/download",
+    "kithara/dsp",
     "kithara/events",
     "kithara/file",
     "kithara/hls",
@@ -87,6 +86,7 @@ audio = [
     "kithara/net",
     "kithara/platform",
     "kithara/play",
+    "kithara/render",
     "kithara/worker",
     "kithara/resample-rubato",
     "kithara/resampler",
@@ -108,15 +108,15 @@ cochlea = []
 # Browser targets deliberately name their closure instead of inheriting the
 # native default: native C++ decoder and stretch backends cannot compile there.
 wasm = [
-    "dep:kithara-command",
-    "dep:kithara-render",
     "dep:kithara-test-fixtures",
     "dep:kithara",
     "dep:reqwest",
     "kithara-test-utils/hang",
     "kithara-test-utils/mock",
     "kithara-test-utils/subscriber",
+    "kithara/command",
     "kithara/full",
+    "kithara/render",
     "kithara/worker",
     "kithara/download",
     "kithara/queue",
@@ -159,10 +159,7 @@ usdt = ["dep:kithara", "kithara/usdt"]
 
 # Cross-platform dependencies (used by both native and WASM tests)
 [dependencies]
-kithara-command = { workspace = true, optional = true }
 kithara-derive = { workspace = true, features = ["mirror"] }
-kithara-events = { workspace = true }
-kithara-render = { workspace = true, optional = true }
 kithara-test-utils = { workspace = true, features = ["test", "usdt"] }
 
 # Crypto (for HLS encryption tests)
@@ -248,9 +245,6 @@ kithara = { workspace = true, default-features = false, optional = true, feature
 # --- Native-only dependencies ---
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 kithara = { features = ["test"], workspace = true, default-features = false, optional = true }
-kithara-dsp = { workspace = true, optional = true }
-kithara-encode = { workspace = true, default-features = false, optional = true }
-kithara-record = { workspace = true, features = ["assets"], optional = true }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["encoded", "hls", "hls-inputs", "signal"], optional = true }
 
 async-trait = { workspace = true }
@@ -324,8 +318,6 @@ symphonia = { workspace = true }
 kithara-test-dylib = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-kithara-render = { workspace = true }
-
 criterion = { workspace = true }
 metabench = { workspace = true }
 

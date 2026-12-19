@@ -9,7 +9,7 @@ use kithara::{
     platform::time::Duration,
     queue::QueueControl,
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::offline::{
     OfflinePlayer, OfflinePlayerOptions, asset_source, host::FxSlot,
 };

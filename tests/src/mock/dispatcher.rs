@@ -11,8 +11,8 @@ use kithara::{
     play::{PlayWorker, TrackConfig},
     stream::{Stream, StreamType},
 };
-use kithara_command::{ChannelConfig, Inbox, Sender, channel};
-use kithara_render::{
+use kithara::command::{ChannelConfig, Inbox, Sender, channel};
+use kithara::render::{
     DecoderNode, DispatcherProtocol, LaneProtocol, LaneStart, LoadRefusal, Open, OpenResult,
     OpenedPcm,
 };

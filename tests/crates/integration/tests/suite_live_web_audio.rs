@@ -27,7 +27,7 @@ use kithara::{
     },
     queue::{Queue, QueueConfig, Transition},
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::{
     TestServerHelper,
     bufpool_ext::{TestPools, pools},

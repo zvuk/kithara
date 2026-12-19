@@ -20,8 +20,8 @@ use kithara::{
     queue::{Queue, QueueCommand, QueueControl, TrackSource, Transition},
     signal::{FrameCount, SegmentId, SessionFrame},
 };
-use kithara_command::{Outcome, Participant, PublicationGuard, Rejection, Seq, When};
-use kithara_render::{
+use kithara::command::{Outcome, Participant, PublicationGuard, Rejection, Seq, When};
+use kithara::render::{
     LaneFrame, LoadRefusal,
     bridge::{DeckEvent, DeckPart, DeckSnapshot, SlotSnapshot, SlotState},
     rt::DeckMixerConfig,
@@ -135,31 +135,31 @@ pub struct LinkCapture {
     pub consumed: Vec<(
         SessionFrame,
         TrackId,
-        kithara_render::bridge::Slot,
+        kithara::render::bridge::Slot,
         SlotSnapshot,
     )>,
     pub starts: Vec<(
         TrackId,
-        kithara_render::bridge::Slot,
+        kithara::render::bridge::Slot,
         SessionFrame,
-        kithara_render::bridge::Fade,
+        kithara::render::bridge::Fade,
     )>,
     pub fades: Vec<(
         TrackId,
-        kithara_render::bridge::Slot,
+        kithara::render::bridge::Slot,
         SessionFrame,
-        kithara_render::CrossfadeSettings,
-        kithara_render::bridge::FadeDir,
+        kithara::render::CrossfadeSettings,
+        kithara::render::bridge::FadeDir,
     )>,
     pub segments: Vec<(
         TrackId,
-        kithara_render::bridge::Slot,
+        kithara::render::bridge::Slot,
         SessionFrame,
         u64,
         u64,
     )>,
-    pub faded: Vec<(TrackId, kithara_render::bridge::Slot, SessionFrame)>,
-    pub ended: Vec<(TrackId, kithara_render::bridge::Slot, SessionFrame)>,
+    pub faded: Vec<(TrackId, kithara::render::bridge::Slot, SessionFrame)>,
+    pub ended: Vec<(TrackId, kithara::render::bridge::Slot, SessionFrame)>,
     pub faults: Vec<DeckEvent>,
 }
 
@@ -509,7 +509,7 @@ impl ObservedTrack {
 }
 
 fn held_vote_seq() -> Seq {
-    let (postbox, _mailbox) = kithara_command::mailbox::<(), ()>();
+    let (postbox, _mailbox) = kithara::command::mailbox::<(), ()>();
     postbox
         .post(())
         .expect("a held tempo vote still answers the linked owner")
@@ -776,7 +776,7 @@ impl Player for ObservedTrack {
         }
         if let TrackReceipt::Loaded(receipt) = &receipt
             && let Outcome::Applied {
-                data: kithara_render::Dispatched::Loaded(loaded),
+                data: kithara::render::Dispatched::Loaded(loaded),
                 ..
             } = receipt.outcome()
             && let Some(clock) = loaded.opened.pcm.next_chunk_info()
@@ -1081,7 +1081,7 @@ where
     ///
     /// The linked participant still plans and takes the vote. The lane never
     /// prepares it, so the publication stays
-    /// [`kithara_command::PublicationState::Preparing`] until the test releases
+    /// [`kithara::command::PublicationState::Preparing`] until the test releases
     /// or drops the vote.
     pub fn hold_tempo_vote(&self) {
         self.observation.lock().hold_tempo_vote = true;
@@ -1235,7 +1235,7 @@ fn record_consumed_slot(
     capture: &mut LinkCapture,
     now: SessionFrame,
     item: TrackId,
-    slot: kithara_render::bridge::Slot,
+    slot: kithara::render::bridge::Slot,
     snapshot: SlotSnapshot,
 ) {
     if let (Some(mark), Some(source)) = (snapshot.mark, snapshot.source) {
@@ -1260,10 +1260,10 @@ fn record_consumed_slot(
 }
 
 fn push_unique_slot<const N: usize>(
-    slots: &mut [kithara_render::bridge::Slot; N],
+    slots: &mut [kithara::render::bridge::Slot; N],
     len: &mut usize,
-    overflow: &mut Vec<kithara_render::bridge::Slot>,
-    slot: kithara_render::bridge::Slot,
+    overflow: &mut Vec<kithara::render::bridge::Slot>,
+    slot: kithara::render::bridge::Slot,
 ) {
     assert!(
         !slots[..*len].contains(&slot) && !overflow.contains(&slot),
@@ -1399,7 +1399,7 @@ where
     }
 
     fn publish_observation(&self, pass: DeckPass<'_>, publish_tracks: bool) {
-        let mut slots = [kithara_render::bridge::Slot::new(0); 8];
+        let mut slots = [kithara::render::bridge::Slot::new(0); 8];
         let mut slot_len = 0usize;
         let mut slot_overflow = Vec::new();
         let mut observation = self.observation.lock();
@@ -1484,7 +1484,7 @@ where
     fn accept_tempo(&mut self, trajectory: &TempoTrajectory) {
         let mut observation = self.observation.lock();
         if let Some((index, _)) = self.preparing.take().filter(|(_, decision)| {
-            decision.state() == kithara_command::PublicationState::Published
+            decision.state() == kithara::command::PublicationState::Published
         }) {
             observation.owner_inputs[index].trajectory = Some(trajectory.clone());
         } else {
@@ -1842,7 +1842,7 @@ mod tests {
 
     #[kithara::test]
     fn speed_trace_preserves_admitted_and_rejected_inputs() {
-        let (posts, _mailbox) = kithara_command::mailbox::<(), ()>();
+        let (posts, _mailbox) = kithara::command::mailbox::<(), ()>();
         let seq = posts.post(()).expect("real command identity").seq();
         let curve = kithara::sync::SpeedCurve::ApproachSteps(
             vec![(

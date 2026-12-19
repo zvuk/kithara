@@ -594,7 +594,7 @@ async fn committed_seek_position(
     track: TrackId,
     observation: &Arc<Mutex<LinkObservation>>,
 ) -> Duration {
-    let mut command: Option<(LinkReceiptOrigin, kithara_command::Seq)> = None;
+    let mut command: Option<(LinkReceiptOrigin, kithara::command::Seq)> = None;
     let mut receipt_applied = false;
     let mut lifecycle = None;
     let mut source_clock = None;

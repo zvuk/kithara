@@ -572,7 +572,7 @@ mod tests {
             cancel.cancel();
             let refusal = loading.await.err().expect("cancelled load must refuse");
             assert!(
-                matches!(&refusal, kithara_render::LoadRefusal::Cancelled),
+                matches!(&refusal, kithara::render::LoadRefusal::Cancelled),
                 "{refusal:?}"
             );
             gate.release();

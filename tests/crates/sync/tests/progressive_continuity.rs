@@ -9,7 +9,7 @@ use kithara::{
     sync::SpeedCurve,
     warp::{Beat, BeatGridQuery, MapPoint, MapPosition},
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::{
     cochlea::synchronization_failures,
     grid::Start,

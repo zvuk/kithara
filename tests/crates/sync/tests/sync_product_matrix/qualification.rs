@@ -11,7 +11,7 @@ use kithara::{
     queue::QueueControl,
     warp::Pitch,
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::{
     bufpool_ext::{TestPools, pools},
     cochlea::{
@@ -27,7 +27,7 @@ use kithara_integration_tests::{
     pcm_oracle::Audio,
     usdt_trace,
 };
-use kithara_render::bridge::DeckSnapshot;
+use kithara::render::bridge::DeckSnapshot;
 use kithara_test_fixtures::{assets::signal_mp3_sine880_30s, signal::goertzel_magnitude};
 use num_traits::ToPrimitive;
 

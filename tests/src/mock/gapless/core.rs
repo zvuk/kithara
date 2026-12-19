@@ -16,7 +16,7 @@ pub use kithara::{
     signal::{AudioChunk, AudioChunkInfo, AudioSpec},
     stream::AudioCodec,
 };
-use kithara_command::When;
+use kithara::command::When;
 pub use kithara_test_fixtures::{
     analysis_beat_fixtures::{fused_seam, fused_seam_stereo},
     signal::{deinterleave_left, goertzel_magnitude, max_silence_run},

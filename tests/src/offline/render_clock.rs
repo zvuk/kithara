@@ -14,7 +14,7 @@ use kithara::{
     },
     play::{DeckPass, Outbox, PlayError},
 };
-use kithara_command::Seq;
+use kithara::command::Seq;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RenderStamp {

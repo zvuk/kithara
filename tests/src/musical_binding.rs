@@ -9,7 +9,7 @@ use kithara::{
         BeatGridSnapshot, MapPoint, MapPosition,
     },
 };
-use kithara_render::bridge::{SlotMark, SlotSnapshot, SlotState};
+use kithara::render::bridge::{SlotMark, SlotSnapshot, SlotState};
 use num_traits::{AsPrimitive, ToPrimitive};
 
 /// Independent projection of one actual consumed source mark onto the published Host grid.

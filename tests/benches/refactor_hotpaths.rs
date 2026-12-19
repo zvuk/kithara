@@ -41,7 +41,7 @@ use kithara::{
     },
     stream::Stream,
 };
-use kithara_dsp::{deinterleave_channels_into_at, interleave_into};
+use kithara::dsp::{deinterleave_channels_into_at, interleave_into};
 use kithara_integration_tests::{
     auto,
     bufpool_ext::{TestPools, pools},

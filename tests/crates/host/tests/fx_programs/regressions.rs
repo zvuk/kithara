@@ -4,9 +4,9 @@ use kithara::{
     play::{DeckEqChange, HostedDeck, Outbox, PlayWorker, ResourcePrep, TrackReceipt},
     queue::{Queue, QueueConfig},
 };
-use kithara_command::Outcome;
+use kithara::command::Outcome;
 use kithara_integration_tests::{bufpool_ext::TestPools, memory_asset_store};
-use kithara_render::{
+use kithara::render::{
     bridge::{DeckPart, Returned},
     rt::DeckMixerConfig,
 };

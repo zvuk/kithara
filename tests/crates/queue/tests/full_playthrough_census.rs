@@ -24,7 +24,7 @@ use ::kithara::{
     stream::AudioCodec,
     warp::WarpConfig,
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::{
     Content, Delivery, FixtureBehavior, HlsFixtureBuilder, TestServerHelper,
     cochlea::CochleaReport,

@@ -12,7 +12,7 @@ use kithara::{
     queue::TrackSource,
     signal::SessionFrame,
 };
-use kithara_command::{Seq, When};
+use kithara::command::{Seq, When};
 use kithara_integration_tests::{
     grid::Start,
     hls_fixture::create_test_downloader,

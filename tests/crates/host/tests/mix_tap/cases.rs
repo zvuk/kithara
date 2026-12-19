@@ -7,7 +7,7 @@ use kithara::{
     play::{DeckFxChange, FxSlotAddress::Rack, FxSlotChange, PlayError, RouteKnob, SessionError},
     queue::TrackSource,
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::offline::{
     OfflinePlayer, OfflinePlayerOptions, asset_source, host::FxSlot,
 };

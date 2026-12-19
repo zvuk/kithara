@@ -12,7 +12,7 @@ use kithara::{
     signal::SessionFrame,
     warp::WarpConfig,
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::offline::{OfflinePlayer, OfflinePlayerOptions, asset_source};
 use kithara_test_fixtures::assets;
 
@@ -315,7 +315,7 @@ async fn filter_tail_and_programme_outlive_source_eof_and_close_while_owned() {
         snapshot
             .slots
             .iter()
-            .all(|slot| slot.state != kithara_render::bridge::SlotState::Playing)
+            .all(|slot| slot.state != kithara::render::bridge::SlotState::Playing)
     );
     assert_eq!(snapshot.filter.knob(), -0.8);
     assert!(snapshot.filter.program().is_some());

@@ -17,7 +17,7 @@ use kithara::{
     play::{DeckPass, Outbox, PlayError},
     signal::SessionFrame,
 };
-use kithara_command::{Seq, When};
+use kithara::command::{Seq, When};
 
 /// One exact tempo the owner admitted, with the seq the caller was given.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -27,7 +27,7 @@ use kithara::{
     queue::{Queue, QueueConfig, QueueControl, Transition},
     signal::AudioSpec,
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::{
     bufpool_ext::TestPools,
     offline::{
@@ -554,7 +554,7 @@ mod slot_params_and_production_rack {
         warp::WarpConfig,
     };
     use kithara_integration_tests::offline::{OfflineHostHarness, fx_slot_with_params};
-    use kithara_render::{
+    use kithara::render::{
         bridge::{DeckPart, Returned},
         rt::DeckMixerConfig,
     };

@@ -12,8 +12,8 @@ use kithara::{
     signal::SessionFrame,
     warp::{Beat, BeatGridQuery, BeatGridSnapshot, BeatOrdinal, MapPoint, MapPosition},
 };
-use kithara_command::When;
-use kithara_config::Configure;
+use kithara::command::When;
+use kithara::config::Configure;
 use kithara_integration_tests::{
     audio_artifact::{AudioArtifactTap, artifact_label},
     bufpool_ext::{TestPools, pools},

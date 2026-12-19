@@ -20,13 +20,13 @@ use kithara::{
     queue::{Queue, QueueCommand, QueueConfig, QueueControl, QueueSettings, Transition},
     signal::SessionFrame,
 };
-use kithara_command::{Outcome, When};
+use kithara::command::{Outcome, When};
 use kithara_integration_tests::{
     kithara, memory_asset_store,
     offline::{OfflineHostHarness, asset_source},
     waits::wait_for_loader_done,
 };
-use kithara_render::bridge::{DeckEvent, DeckPart, Fade};
+use kithara::render::bridge::{DeckEvent, DeckPart, Fade};
 use kithara_test_fixtures::assets;
 use kithara_test_utils::bufpool::{TestPools, pools};
 use num_traits::AsPrimitive;

@@ -17,7 +17,7 @@ use kithara::{
     signal::SegmentId,
     stream::AudioCodec,
 };
-use kithara_command::Seq;
+use kithara::command::Seq;
 use kithara_integration_tests::{
     HlsFixtureBuilder, SegmentGateHandle, TestServerHelper,
     bufpool_ext::TestPools,
@@ -25,7 +25,7 @@ use kithara_integration_tests::{
     test_defaults::packaged_content_frames,
     usdt_trace,
 };
-use kithara_render::bridge::{DeckEvent, DeckSnapshot, Slot, SlotSnapshot, SlotState};
+use kithara::render::bridge::{DeckEvent, DeckSnapshot, Slot, SlotSnapshot, SlotState};
 use kithara_test_fixtures::hls_fixtures::frame_samples;
 use kithara_test_utils::{cancel_token, wait_until};
 use num_traits::ToPrimitive;

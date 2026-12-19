@@ -24,7 +24,7 @@ use kithara::{
     signal::SessionFrame,
     sync::TempoTrajectory,
 };
-use kithara_command::{PublicationGuard, PublicationState, Rejection, When};
+use kithara::command::{PublicationGuard, PublicationState, Rejection, When};
 use kithara_integration_tests::offline::{
     OfflineHostHarness, PublicationLog, PublicationOwner,
     linked::{
@@ -32,7 +32,7 @@ use kithara_integration_tests::offline::{
         ObservedFactory,
     },
 };
-use kithara_render::bridge::{DeckSnapshot, SlotState};
+use kithara::render::bridge::{DeckSnapshot, SlotState};
 use kithara_test_fixtures::{asset::Asset, assets, signal::peak};
 use kithara_test_utils::{
     TestTempDir,
@@ -262,7 +262,7 @@ impl PublicationHarness {
         self.log.lock().clone()
     }
 
-    async fn admit_exact(&self, target: Tempo, at: u64) -> kithara_command::Seq {
+    async fn admit_exact(&self, target: Tempo, at: u64) -> kithara::command::Seq {
         let when = tempo_at(at);
         self.host
             .send(LinkedHostCommand::Host(HostCommand::Configure(

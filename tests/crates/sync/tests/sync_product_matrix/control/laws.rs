@@ -6,9 +6,9 @@ use kithara::{
     signal::{ExponentialApproach, SessionFrame},
     sync::SpeedCurve,
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::offline::linked::{LinkObservation, LinkReceiptOrigin, LinkSpeed};
-use kithara_render::bridge::SlotMark;
+use kithara::render::bridge::SlotMark;
 
 /// A captured speed law paired with its actual applied Host frame.
 pub(in super::super) struct AppliedCurve<'a> {

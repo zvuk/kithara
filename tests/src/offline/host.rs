@@ -25,8 +25,8 @@ use kithara::{
     signal::{AudioSpec, SessionFrame},
     warp::{BeatGrid, BeatGridSnapshot},
 };
-use kithara_command::{Refused, When};
-use kithara_render::{
+use kithara::command::{Refused, When};
+use kithara::render::{
     bridge::{DeckEvent, DeckSnapshot, RtMetricsSnapshot},
     rt::DeckMixerConfig,
 };

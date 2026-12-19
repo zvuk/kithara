@@ -4,7 +4,7 @@ use kithara::{
     platform::sync::{Arc, Mutex},
     queue::QueueControl,
 };
-use kithara_render::bridge::DeckSnapshot;
+use kithara::render::bridge::DeckSnapshot;
 
 use super::{super::host::HostState, facade::drain_events};
 use crate::{bufpool_ext::TestPools, event::TestEvent};

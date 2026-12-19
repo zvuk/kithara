@@ -13,7 +13,7 @@ use kithara_integration_tests::{
     offline::linked::LinkObservation,
     source_geometry::{Capture, Interval},
 };
-use kithara_render::bridge::SlotMark;
+use kithara::render::bridge::SlotMark;
 use kithara_test_fixtures::reference::AudioReference;
 use kithara_test_utils::bufpool::{pools, sample_buffer};
 use num_traits::ToPrimitive;

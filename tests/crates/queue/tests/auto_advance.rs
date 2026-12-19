@@ -11,7 +11,7 @@ use kithara::{
         RepeatMode, TrackStatus, Transition,
     },
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::{
     Content, Delivery, FixtureBehavior, TestServerHelper,
     event::TestEvent,

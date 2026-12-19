@@ -15,13 +15,13 @@ use kithara::{
     signal::{SessionFrame, TransportRevision},
     warp::{Pitch, StretchKind, WarpConfig},
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::{
     HlsFixtureBuilder, TestServerHelper, fixture_protocol::PackagedSignal,
     hls_fixture::create_test_downloader, memory_asset_store, offline::OfflineHostHarness,
     usdt_trace,
 };
-use kithara_render::bridge::SlotState;
+use kithara::render::bridge::SlotState;
 use kithara_test_fixtures::{SignalAsset, assets::by_name};
 use kithara_test_utils::{
     TestTempDir,

@@ -16,7 +16,7 @@ use kithara::{
         BeatGridSnapshot, MapPoint, MapPosition,
     },
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::{
     musical_binding::{
         GridProjection, consumed_media_seconds, declared_source_grid, phase_axes, project,
@@ -26,7 +26,7 @@ use kithara_integration_tests::{
         LinkReceiptOrigin, LinkSpeed, LinkSyncRequest,
     },
 };
-use kithara_render::{
+use kithara::render::{
     LaneFrame,
     bridge::{SlotMark, SlotSnapshot, SlotState},
 };
@@ -4567,7 +4567,7 @@ fn direct_grid_anchor_rejects_a_whole_bar_and_a_wrong_selected_cue() {
     assert_eq!(after.frame, SessionFrame::new(294_000));
 
     let item = kithara::events::TrackId::allocate();
-    let (posts, _mailbox) = kithara_command::mailbox::<(), ()>();
+    let (posts, _mailbox) = kithara::command::mailbox::<(), ()>();
     let seq = posts.post(()).expect("real command identity").seq();
     let wrong_seq = posts.post(()).expect("different command identity").seq();
     let track = kithara::link::LinkedSnapshot {
@@ -4689,7 +4689,7 @@ fn direct_grid_anchor_rejects_a_whole_bar_and_a_wrong_selected_cue() {
 fn confirmed_targets_and_consumed_laws_have_separate_clocks() {
     let item = kithara::events::TrackId::allocate();
     let rate = NonZeroU32::new(48_000).expect("sample rate");
-    let (posts, _mailbox) = kithara_command::mailbox::<(), ()>();
+    let (posts, _mailbox) = kithara::command::mailbox::<(), ()>();
     let cue_seq = posts.post(()).expect("cue identity").seq();
     let old_seq = posts.post(()).expect("old law identity").seq();
     let future_seq = posts.post(()).expect("future law identity").seq();
@@ -4796,7 +4796,7 @@ fn confirmed_targets_and_consumed_laws_have_separate_clocks() {
         LinkReceiptOrigin::Lane,
         kithara::play::Settled::Rejected {
             seq: future_seq,
-            reason: kithara_command::Rejection::Stale,
+            reason: kithara::command::Rejection::Stale,
         },
     ));
     assert!(check_config(&observation, 1.0).is_empty());

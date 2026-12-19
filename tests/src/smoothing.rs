@@ -8,7 +8,7 @@ use kithara::{
     play::{EqBandConfig, PlayWorker, PlayWorkerConfig, ResourceConfig, ResourcePrep, ResourceSrc},
     queue::{Queue, QueueConfig, TrackSource, Transition},
 };
-use kithara_dsp::param::{MIN_SETTLE_RATIO, SmoothingFilterCoeff};
+use kithara::dsp::param::{MIN_SETTLE_RATIO, SmoothingFilterCoeff};
 use kithara_test_fixtures::SignalAsset;
 
 use crate::{

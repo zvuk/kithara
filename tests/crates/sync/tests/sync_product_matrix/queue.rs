@@ -18,7 +18,7 @@ use kithara::{
     signal::{AudioChunkInfo, SegmentId, SourceSpan},
     warp::{Beat, BeatGrid, BeatGridQuery, BeatGridSnapshot, MapPoint, MapPosition, Pitch},
 };
-use kithara_command::{Rejection, Seq, When, mailbox};
+use kithara::command::{Rejection, Seq, When, mailbox};
 use kithara_integration_tests::{
     audio_artifact::{AudioArtifactTap, artifact_label},
     offline::{
@@ -29,7 +29,7 @@ use kithara_integration_tests::{
         },
     },
 };
-use kithara_render::bridge::{Fade, FadeDir, Slot, SlotSnapshot, SlotState};
+use kithara::render::bridge::{Fade, FadeDir, Slot, SlotSnapshot, SlotState};
 use kithara_test_fixtures::reference::{AudioReference, AudioReferenceHeader};
 use kithara_test_utils::tracing;
 
@@ -353,7 +353,7 @@ fn prepared_native_envelope_preserves_command_order_and_endpoints() {
             item,
             Slot::new(0),
             SessionFrame::new(0),
-            Fade::Crossfade(kithara_render::mock::envelope(settings)),
+            Fade::Crossfade(kithara::render::mock::envelope(settings)),
         )],
         fades: vec![
             (
@@ -3154,7 +3154,7 @@ fn assert_transport(
             assert_eq!(*settings, crossfade, "native outgoing envelope settings");
             assert_eq!(
                 capture.starts[index].3,
-                Fade::Crossfade(kithara_render::mock::envelope(*settings)),
+                Fade::Crossfade(kithara::render::mock::envelope(*settings)),
                 "incoming declared envelope"
             );
             let end = capture

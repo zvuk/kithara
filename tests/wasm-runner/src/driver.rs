@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use kithara_platform::time::{Duration, Instant, sleep, timeout};
+use kithara::platform::time::{Duration, Instant, sleep, timeout};
 use kithara_test_utils::free_loopback_port;
 use serde_json::{Map, Value, json};
 
@@ -329,7 +329,7 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use axum::{Router, routing::post};
-    use kithara_platform::{time::sleep, tokio::sync::mpsc::unbounded_channel};
+    use kithara::platform::{time::sleep, tokio::sync::mpsc::unbounded_channel};
     use kithara_test_utils::{TestHttpServer, kithara};
 
     use super::*;

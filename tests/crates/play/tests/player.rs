@@ -19,8 +19,8 @@ use kithara::{
     signal::AudioSpec,
     warp::WarpConfig,
 };
-use kithara_command::When;
-use kithara_config::Config;
+use kithara::command::When;
+use kithara::config::Config;
 use kithara_test_utils::bufpool::{TestPools, pools};
 
 fn prep() -> ResourcePrep<TestPools> {

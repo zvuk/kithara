@@ -19,7 +19,7 @@ use kithara::{
     signal::SessionFrame,
     warp::WarpConfig,
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::offline::{
     OfflinePlayer, OfflinePlayerOptions, asset_source, fx_slot, host::FxSlot,
 };

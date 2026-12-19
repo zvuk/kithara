@@ -29,12 +29,12 @@ kithara = { workspace = true, features = [
     "bufpool",
     "platform",
     "play",
+    "command",
+    "render",
 ] }
 kithara-app = { workspace = true, features = ["analysis-waveform", "beat-nn-small", "lib-only"] }
 kithara-app-library = { workspace = true }
-kithara-command = { workspace = true }
 kithara-integration-tests = { workspace = true, features = ["all", "link"] }
-kithara-render = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["signal"] }
 
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock", "http-server"] }

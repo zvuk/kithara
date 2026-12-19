@@ -4,7 +4,7 @@ use ::kithara::{
     play::{DeckMixSettingsChange, PlayError},
     queue::{OutputMeter, QueueControl, QueueError},
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::offline::{OfflinePlayer, offline_queue_fixture};
 use kithara_test_utils::kithara;
 

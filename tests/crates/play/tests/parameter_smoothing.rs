@@ -5,7 +5,7 @@ use kithara::{
     play::DeckMixSettingsChange,
     queue::QueueControl,
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::{
     kithara,
     smoothing::{

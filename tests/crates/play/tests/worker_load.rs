@@ -12,9 +12,9 @@ use kithara::{
     },
     warp::WarpConfig,
 };
-use kithara_command::{Batch, ChannelConfig, Outcome, Receipt, Rejection, Sender, When, channel};
+use kithara::command::{Batch, ChannelConfig, Outcome, Receipt, Rejection, Sender, When, channel};
 use kithara_integration_tests::usdt_trace::{self, Scope};
-use kithara_render::{Dispatched, DispatcherCommand, LaneStart, LoadRequest, ServiceClass};
+use kithara::render::{Dispatched, DispatcherCommand, LaneStart, LoadRequest, ServiceClass};
 use kithara_test_fixtures::fixtures::tone_mp3;
 use kithara_test_utils::{TestTempDir, temp_dir};
 
@@ -269,7 +269,7 @@ async fn a_nonzero_initial_media_load_reaches_its_raw_source_target_without_reop
         },
         signal::{AudioSpec, FrameCount, SessionFrame},
     };
-    use kithara_command::ScopedReceipt;
+    use kithara::command::ScopedReceipt;
     use kithara_test_fixtures::assets::rhythm_mp3_deck_b_120bpm_48k;
 
     fn with_load_pass<R>(
@@ -552,7 +552,7 @@ async fn a_nonzero_initial_hls_load_returns_while_its_segment_is_pending_and_adm
         platform::{flash::real_io, time, tokio::sync::oneshot},
         signal::{AudioSpec, ChannelLayout},
     };
-    use kithara_render::dispatch;
+    use kithara::render::dispatch;
 
     let _real_io = real_io();
     let rate = NonZeroU32::new(44_100).expect("source and host rate");
@@ -689,14 +689,14 @@ mod initial_hls {
         signal::{AudioSpec, SegmentId, SessionFrame},
         stream::AudioCodec,
     };
-    use kithara_command::Inbox;
+    use kithara::command::Inbox;
     use kithara_integration_tests::{
         CreatedHls, SegmentGateHandle, TestServerHelper,
         hls_fixture::{create_test_downloader, create_test_net},
         hls_server::packaged_ladder,
         test_defaults::packaged_content_frames,
     };
-    use kithara_render::{LaneProtocol, LaneTask, Open, OpenResult, bridge::Fade};
+    use kithara::render::{LaneProtocol, LaneTask, Open, OpenResult, bridge::Fade};
     use kithara_test_fixtures::{
         fmp4::GaplessEncoding,
         hls_fixtures::{frame_samples, load_variant},

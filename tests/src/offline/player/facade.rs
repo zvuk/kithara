@@ -21,8 +21,8 @@ use kithara::{
     queue::{Queue, QueueConfig, QueueControl, QueueError, QueueSettings, TrackSource, Transition},
     warp::WarpConfig,
 };
-use kithara_command::When;
-use kithara_render::bridge::{DeckEvent, DeckSnapshot, RtMetricsSnapshot};
+use kithara::command::When;
+use kithara::render::bridge::{DeckEvent, DeckSnapshot, RtMetricsSnapshot};
 
 use super::super::{
     LOCAL_LOAD_DEADLINE, OfflineHostHarness, append_source_loaded,

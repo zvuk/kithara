@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use kithara_platform::time::{Duration, Instant, sleep};
+use kithara::platform::time::{Duration, Instant, sleep};
 
 const DEFAULT_PORT: u16 = 3444;
 const DEFAULT_STARTUP_SECS: u64 = 30;

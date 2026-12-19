@@ -22,11 +22,8 @@ no-block = ["kithara/no-block", "kithara-integration-tests/no-block"]
 usdt = ["kithara/usdt", "kithara-integration-tests/usdt"]
 
 [dependencies]
-kithara = { workspace = true, features = ["test", "usdt", "backend-cpal", "download", "dsp", "mock", "offline", "queue", "resample-rubato", "signal", "stretch-signalsmith", "tokio-net", "tokio-rt-multi-thread"] }
-kithara-command = { workspace = true }
-kithara-config = { workspace = true }
+kithara = { workspace = true, features = ["test", "usdt", "backend-cpal", "download", "dsp", "mock", "offline", "queue", "resample-rubato", "signal", "stretch-signalsmith", "tokio-net", "tokio-rt-multi-thread", "command", "config", "render"] }
 kithara-integration-tests = { workspace = true, features = ["all"] }
-kithara-render = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["encoded", "rhythm", "signal", "wav"] }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock", "temp-dir"] }
 

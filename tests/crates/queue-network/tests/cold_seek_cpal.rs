@@ -14,7 +14,7 @@ use kithara::{
     },
     queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::{
     kithara, offline::QueueTicker, test_server::TestServerHelper, waits::wait_for_loaded_event,
 };

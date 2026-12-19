@@ -6,7 +6,7 @@ use kithara::{
     play::{CurveShape, DeckMixSettingsChange, DeckParameter, DeckProgram, ParameterKnot},
     signal::SessionFrame,
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::offline::OfflinePlayer;
 use num_traits::ToPrimitive;
 

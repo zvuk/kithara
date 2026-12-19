@@ -10,7 +10,7 @@ use kithara::{
     host::TransportEvent,
     play::PlayerEvent,
 };
-use kithara_events::{BusEvent, EventSet};
+use kithara::events::{BusEvent, EventSet};
 
 /// Domains inspected by shared integration-test waits and event predicates.
 #[derive(Clone, Debug, EventSet)]

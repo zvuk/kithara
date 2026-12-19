@@ -16,8 +16,8 @@ use kithara::{
     queue::{Queue, QueueConfig, QueueControl, QueueError, QueueSettings, TrackSource, Transition},
     signal::SessionFrame,
 };
-use kithara_command::When;
-use kithara_config::Configure;
+use kithara::command::When;
+use kithara::config::Configure;
 use kithara_integration_tests::{
     audio_artifact::{AudioArtifactTap, artifact_label},
     offline::{OfflineHostHarness, asset_source, fx_slot, host::FxSlot},

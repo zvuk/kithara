@@ -43,7 +43,7 @@ use kithara::{
     queue::TrackSource,
     signal::{AudioSpec, OutputContext, SegmentId, SessionEpoch, SessionFrame, TransportRevision},
 };
-use kithara_command::{
+use kithara::command::{
     Batch, ChannelConfig, LevelInbox, Port, ScopeId, ScopedConfig, ScopedInbox, ScopedSender,
     Sender, When, scoped_channel,
 };
@@ -52,7 +52,7 @@ use kithara_integration_tests::{
     bufpool_ext::{Pools, TestPools, pools},
     mock::PcmDeck,
 };
-use kithara_render::{
+use kithara::render::{
     CrossfadeCurve, CrossfadeSettings, LaneProtocol, LaneStart, LaneTask,
     bridge::{
         CrossfaderGain, CurveShape, DeckEnds, DeckEqChange, DeckMixSettingsChange, DeckParameter,
@@ -118,7 +118,7 @@ impl Lane {
     fn fade(self) -> Fade {
         match self {
             Self::Settled | Self::Gain | Self::Automation { .. } | Self::Eq { .. } => Fade::Declick,
-            Self::Crossfade => Fade::Crossfade(kithara_render::mock::envelope(
+            Self::Crossfade => Fade::Crossfade(kithara::render::mock::envelope(
                 CrossfadeSettings::new(
                     Seconds(consts::CROSSFADE_SECONDS),
                     CrossfadeCurve::EqualPower,
@@ -301,7 +301,7 @@ async fn processor(
         hang_reset!();
         let slot = Slot::new(u16::try_from(index).expect("bench slot"));
         commands.push(DeckPart::Attach {
-            item_id: kithara_events::TrackId::allocate(),
+            item_id: kithara::events::TrackId::allocate(),
             slot,
             pcm: Box::new(pcm.receiver),
             segment: SegmentId::FIRST,
@@ -661,7 +661,7 @@ fn observe_eq_baseline(
     expected: f32,
     out_l: &[f32],
     out_r: &[f32],
-    metrics: kithara_render::bridge::RtMetricsSnapshot,
+    metrics: kithara::render::bridge::RtMetricsSnapshot,
 ) {
     let Some(path) = std::env::var_os("KITHARA_BENCH_OBSERVATIONS") else {
         return;
@@ -923,7 +923,7 @@ struct NativePrepared {
     lane: Lane,
     tracks: usize,
     fading_before: bool,
-    before: kithara_render::bridge::RtMetricsSnapshot,
+    before: kithara::render::bridge::RtMetricsSnapshot,
 }
 
 fn native_case(index: usize) -> (Lane, usize, f32, u32) {

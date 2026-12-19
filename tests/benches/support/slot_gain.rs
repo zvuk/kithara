@@ -16,7 +16,7 @@ use kithara::{
     signal::{AudioSpec, SessionFrame},
     warp::WarpConfig,
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::{
     bufpool_ext::TestPools,
     offline::{OfflinePlayer, OfflinePlayerOptions, append_source_loaded},

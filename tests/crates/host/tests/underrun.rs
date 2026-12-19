@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use kithara::platform::tokio::sync::broadcast::{Receiver, error::TryRecvError};
 use kithara_integration_tests::offline::OfflinePlayer;
-use kithara_render::bridge::{DeckEvent, RtMetricsSnapshot};
+use kithara::render::bridge::{DeckEvent, RtMetricsSnapshot};
 
 pub(super) struct Underruns {
     receiver: Receiver<DeckEvent>,
@@ -86,7 +86,7 @@ fn validate(edges: &[DeckEvent], delta: u64, complete: bool) -> Result<(), &'sta
 #[kithara_test_utils::kithara::test]
 fn rejects_missing_duplicate_and_invalid_edges_and_metric_disagreement() {
     use kithara::{events::TrackId, signal::SessionFrame};
-    use kithara_render::bridge::Slot;
+    use kithara::render::bridge::Slot;
 
     let start = DeckEvent::UnderrunStarted {
         slot: Slot::new(0),

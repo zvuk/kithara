@@ -177,7 +177,7 @@ async fn same_item_catalogue_replacement_keeps_the_linked_pcm_phase(
             .await
             .into_iter()
             .find(|(track, slot)| {
-                track.track.item == item && slot.state == kithara_render::bridge::SlotState::Playing
+                track.track.item == item && slot.state == kithara::render::bridge::SlotState::Playing
             })
             .expect("sounding native track");
         assert!(matches!(

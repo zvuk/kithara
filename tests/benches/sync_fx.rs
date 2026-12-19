@@ -31,7 +31,7 @@ use kithara::{
     queue::{Queue, QueueConfig, TrackSource, TrackStatus},
     warp::{Pitch, WarpConfig},
 };
-use kithara_command::When;
+use kithara::command::When;
 use kithara_integration_tests::{
     bufpool_ext::pools,
     grid::{Start, analysed_grid},
@@ -41,7 +41,7 @@ use kithara_integration_tests::{
         linked::{LinkObservation, ObservedFactory},
     },
 };
-use kithara_render::bridge::DeckSnapshot;
+use kithara::render::bridge::DeckSnapshot;
 use kithara_test_fixtures::assets::{rhythm_wav_house_124_aligned, rhythm_wav_techno_132_aligned};
 
 const RATE: u32 = 48_000;

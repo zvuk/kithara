@@ -20,8 +20,8 @@ use kithara::{
     stream::{Stream, StreamType, WorkerWake},
     sync::SpeedCurve,
 };
-use kithara_command::{Batch, Outcome, Rejection, SendError, Sender, When};
-use kithara_render::{
+use kithara::command::{Batch, Outcome, Rejection, SendError, Sender, When};
+use kithara::render::{
     Dispatched, DispatcherCommand, LaneCommand, LaneProtocol, LaneStart, LoadRequest, PcmPacket,
     PcmReceiver, ServiceClass,
 };
@@ -264,7 +264,7 @@ where
         let speed = start.speed.clone();
         let (sender, inbox) = worker.lane_channel();
         let block_on_underrun = config.block_on_underrun();
-        let config = kithara_render::mock::with_blocking_reads(config);
+        let config = kithara::render::mock::with_blocking_reads(config);
         let seq = self
             .owner
             .lock()
@@ -412,7 +412,7 @@ impl<T, S> LaneAudio<T, S> {
             hang_tick!(format!("reading test lane segment {:?}", self.segment));
             let Some(packet) = self.pcm.pop() else {
                 if self.block_on_underrun && !self.pcm.is_closed() {
-                    kithara_render::mock::wait_for_packet(&self.pcm);
+                    kithara::render::mock::wait_for_packet(&self.pcm);
                     if self.pcm.peek().is_some() || self.pcm.is_closed() {
                         hang_reset!();
                     }

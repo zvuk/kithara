@@ -13,8 +13,8 @@ use kithara::{
     },
     warp::BeatGridSnapshot,
 };
-use kithara_encode::EncodeConfig;
-use kithara_record::{RecordingConfig, RecordingCore, RecordingSink, assets::AssetPartSink};
+use kithara::encode::EncodeConfig;
+use kithara::record::{RecordingConfig, RecordingCore, RecordingSink, assets::AssetPartSink};
 use serde::Serialize;
 use serde_json::Value;
 
