@@ -51,8 +51,8 @@ fn typed_reborrows_and_range_splits_neither_scan_nor_allocate() {
     let admitted = Interleaved::<i64, Counted>::try_from_raw(&raw, spec, FrameCount::new(4))
         .expect("first admission");
     assert_eq!(CHECKS.with(Cell::get), raw.len());
-    let mut planar = Planar::<i64, Counted>::new(&pools, spec, FrameCount::new(4))
-        .expect("planar capacity");
+    let mut planar =
+        Planar::<i64, Counted>::new(&pools, spec, FrameCount::new(4)).expect("planar capacity");
     planar
         .channel_mut(0)
         .expect("left")
@@ -86,7 +86,13 @@ fn typed_reborrows_and_range_splits_neither_scan_nor_allocate() {
             .fill(replacement);
         chunk.trim_start(FrameCount::new(1)).expect("active trim");
         assert_eq!(
-            chunk.view().expect("view").range(1..2).expect("range").samples()[0].get(),
+            chunk
+                .view()
+                .expect("view")
+                .range(1..2)
+                .expect("range")
+                .samples()[0]
+                .get(),
             3
         );
         let mut samples = chunk.samples_mut().expect("mutable borrow");

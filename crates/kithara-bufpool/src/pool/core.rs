@@ -185,6 +185,14 @@ where
         if element_bytes == 0 {
             return Ok(());
         }
+        let requested_bytes = Self::bytes_for_capacity(new_len)?;
+        if requested_bytes > self.budget.limit() {
+            return Err(PoolError::OverallBudgetExceeded {
+                additional_bytes: requested_bytes - old_bytes,
+                allocated_bytes: self.budget.current(),
+                max_bytes: self.budget.limit(),
+            });
+        }
         let available = self.budget.limit().saturating_sub(self.budget.current());
         let affordable_capacity = old_bytes.saturating_add(available) / element_bytes;
         let amortized_capacity = new_len.max(old_capacity.saturating_mul(2));

@@ -1,6 +1,8 @@
 use std::{fmt::Debug, mem::size_of, num::NonZeroU32};
 
-use kithara_bufpool::{HasPool, OverallBudget, PoolConfig, PoolRegion, PoolSlot, PooledVec, VecKey};
+use kithara_bufpool::{
+    HasPool, OverallBudget, PoolConfig, PoolRegion, PoolSlot, PooledVec, VecKey,
+};
 use kithara_platform::time::Duration;
 use kithara_sample::{
     Bounded, I24, RatioBound, RawLayoutRepr, Sample, SamplePolicy, SampleRepr, SampleSlice, U24,
@@ -135,7 +137,10 @@ where
     assert_eq!(planar.as_samples().len(), planar.stride().get() * 2);
     let ranged = planar.view().range(1..3).expect("planar range");
     assert_eq!(ranged.channel_samples(0).expect("left")[0].get(), values[2]);
-    assert_eq!(ranged.channel_samples(1).expect("right")[1].get(), values[5]);
+    assert_eq!(
+        ranged.channel_samples(1).expect("right")[1].get(),
+        values[5]
+    );
     planar
         .resize_frames(FrameCount::new(6))
         .expect("stride growth");
@@ -157,7 +162,10 @@ where
     planar
         .truncate_front(FrameCount::new(1))
         .expect("front range");
-    assert_eq!(planar.channel(0).expect("left").as_ptr(), ptr.wrapping_add(1));
+    assert_eq!(
+        planar.channel(0).expect("left").as_ptr(),
+        ptr.wrapping_add(1)
+    );
     planar
         .extend_frames(FrameCount::new(1))
         .expect("append silence");
@@ -165,7 +173,9 @@ where
     assert_eq!(planar.channel(1).expect("right")[5].get(), silence);
     let stride = planar.stride();
     planar.clear();
-    planar.extend_frames(FrameCount::new(6)).expect("reuse stride");
+    planar
+        .extend_frames(FrameCount::new(6))
+        .expect("reuse stride");
     assert_eq!(planar.stride(), stride);
     for channel in 0..2 {
         assert!(
@@ -176,7 +186,12 @@ where
                 .all(|sample| sample.get() == silence)
         );
     }
-    let before = (planar.spec(), planar.frames(), planar.stride(), pools.stats());
+    let before = (
+        planar.spec(),
+        planar.frames(),
+        planar.stride(),
+        pools.stats(),
+    );
     let data = raws(planar.as_samples());
     assert!(matches!(
         planar.resize_frames(FrameCount::new(BUDGET + 1)),
@@ -184,7 +199,12 @@ where
     ));
     assert_eq!(raws(planar.as_samples()), data);
     assert_eq!(
-        (planar.spec(), planar.frames(), planar.stride(), pools.stats()),
+        (
+            planar.spec(),
+            planar.frames(),
+            planar.stride(),
+            pools.stats()
+        ),
         before
     );
     let meta = chunk.meta();
@@ -208,7 +228,10 @@ where
     let mut mapped = Chunk::<T>::new(mapped_meta, pooled(&pools, values)).expect("mapped PCM");
     mapped.trim_start(FrameCount::new(1)).expect("first trim");
     mapped.trim_start(FrameCount::new(1)).expect("second trim");
-    assert_eq!(raws(&mapped.samples().expect("mapped samples")), &values[4..]);
+    assert_eq!(
+        raws(&mapped.samples().expect("mapped samples")),
+        &values[4..]
+    );
     assert_eq!(
         (mapped.meta().frame_offset, mapped.meta().lane_frame),
         (12, 101)
@@ -267,7 +290,14 @@ fn low_bits_survive_nonzero_offset_range_and_trim() {
     let codes = [a, b, a + 1, b + 1, a + 2, b + 2, a + 3, b + 3];
     let mut chunk = Chunk::<i64>::new(info(spec, 4, 7), pooled(&i_pools, &codes)).expect("i64");
     assert_eq!(
-        raws(&chunk.view().expect("view").range(1..3).expect("range").samples()),
+        raws(
+            &chunk
+                .view()
+                .expect("view")
+                .range(1..3)
+                .expect("range")
+                .samples()
+        ),
         &codes[2..6]
     );
     chunk.trim_start(FrameCount::new(1)).expect("trim");
@@ -299,7 +329,10 @@ fn low_bits_survive_nonzero_offset_range_and_trim() {
         .iter()
         .map(|sample| sample.get().to_bits())
         .collect();
-    assert_eq!(kept, floats[2..6].iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    assert_eq!(
+        kept,
+        floats[2..6].iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    );
     fchunk.trim_start(FrameCount::new(1)).expect("trim");
     let tail: Vec<_> = fchunk
         .samples()
@@ -307,7 +340,10 @@ fn low_bits_survive_nonzero_offset_range_and_trim() {
         .iter()
         .map(|sample| sample.get().to_bits())
         .collect();
-    assert_eq!(tail, floats[2..].iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    assert_eq!(
+        tail,
+        floats[2..].iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    );
 }
 
 #[kithara::test]
@@ -335,8 +371,14 @@ fn mapped_repeated_trim_advances_span_once() {
     assert_eq!(chunk.meta().frame_offset, 5);
     assert_eq!(chunk.meta().frames, 2);
     assert_eq!(chunk.meta().source_span, span.for_output_range(2..4));
-    assert_eq!(chunk.meta().timestamp, span.position_at(2).expect("trimmed"));
-    assert_eq!(chunk.meta().end_timestamp, span.position_at(4).expect("end"));
+    assert_eq!(
+        chunk.meta().timestamp,
+        span.position_at(2).expect("trimmed")
+    );
+    assert_eq!(
+        chunk.meta().end_timestamp,
+        span.position_at(4).expect("end")
+    );
 }
 
 #[kithara::test]
@@ -366,7 +408,13 @@ fn planar_reuse_exposes_silence_on_the_same_stride() {
         .resize_frames(FrameCount::new(stride.get() + 2))
         .expect("grow stride");
     assert!(planar.stride() >= FrameCount::new(stride.get() + 2));
-    assert!(planar.channel(0).expect("left").iter().all(|s| s.get() == 0));
+    assert!(
+        planar
+            .channel(0)
+            .expect("left")
+            .iter()
+            .all(|s| s.get() == 0)
+    );
 }
 
 #[kithara::test]
@@ -380,8 +428,14 @@ fn unsigned_u24_reuse_writes_equilibrium() {
     planar.extend_frames(FrameCount::new(2)).expect("reuse");
     assert_eq!(planar.stride(), stride);
     assert_eq!(silence_raw::<U24>(), 8_388_608);
-    assert_eq!(raws(planar.channel(0).expect("left")), [8_388_608, 8_388_608]);
-    assert_eq!(raws(planar.channel(1).expect("right")), [8_388_608, 8_388_608]);
+    assert_eq!(
+        raws(planar.channel(0).expect("left")),
+        [8_388_608, 8_388_608]
+    );
+    assert_eq!(
+        raws(planar.channel(1).expect("right")),
+        [8_388_608, 8_388_608]
+    );
     let charged_u8 = {
         let p = typed_pools::<u8, <u8 as SampleRepr>::DefaultPolicy, 8>(BUDGET);
         let _planar = Planar::<u8>::new(&p, spec, FrameCount::new(8)).expect("u8");
@@ -404,14 +458,22 @@ fn failed_growth_and_invalid_trim_leave_state_unchanged() {
     let mut planar = Planar::<i32>::new(&pools, spec, FrameCount::new(2)).expect("planar");
     write_planar(&mut planar, &[9, 8, 7, 6]);
     let before_samples = planar.as_samples().to_vec();
-    let before = (planar.frames(), planar.stride(), pools.stats().allocated_bytes);
+    let before = (
+        planar.frames(),
+        planar.stride(),
+        pools.stats().allocated_bytes,
+    );
     assert!(matches!(
         planar.resize_frames(FrameCount::new(4_096)),
         Err(SignalError::PoolCapacity { .. })
     ));
     assert_eq!(planar.as_samples(), before_samples.as_slice());
     assert_eq!(
-        (planar.frames(), planar.stride(), pools.stats().allocated_bytes),
+        (
+            planar.frames(),
+            planar.stride(),
+            pools.stats().allocated_bytes
+        ),
         before
     );
     let values = [1_i32, 2, 3, 4, 5, 6];
@@ -494,7 +556,8 @@ fn invalid_shape_meta_range_and_policy_are_rejected() {
     ));
     let bad_pools = typed_pools::<f32, Bounded<RatioBound<1, 0>>, 8>(BUDGET);
     assert!(
-        Planar::<f32, Bounded<RatioBound<1, 0>>>::new(&bad_pools, spec, FrameCount::new(1)).is_err()
+        Planar::<f32, Bounded<RatioBound<1, 0>>>::new(&bad_pools, spec, FrameCount::new(1))
+            .is_err()
     );
 }
 
@@ -526,4 +589,51 @@ fn disjoint_sample_mutation_keeps_validated_storage() {
         .expect("silence");
     assert_eq!(raws(planar.channel(0).expect("left")), [4, 4]);
     assert_eq!(raws(planar.channel(1).expect("right")), [0, 0]);
+}
+
+#[kithara::test]
+fn unmapped_chunks_require_the_exact_phase_aware_end_timestamp() {
+    let pools = typed_pools::<i16, <i16 as SampleRepr>::DefaultPolicy, 8>(BUDGET);
+    let values = [1_i16, 2, 3, 4];
+    let spec = stereo();
+    let mut invalid = info(spec, 2, 0);
+    invalid.end_timestamp = Duration::ZERO;
+    assert!(matches!(
+        Chunk::<i16>::new(invalid, pooled(&pools, &values)),
+        Err(SignalError::ChunkMetadata)
+    ));
+
+    for rate in [48_000, 44_100] {
+        let spec = AudioSpec::stereo(NonZeroU32::new(rate).expect("nonzero rate"));
+        let meta = info(spec, 2, 1);
+        assert_ne!(
+            meta.end_timestamp - meta.timestamp,
+            spec.duration_for(2).expect("two frames")
+        );
+        for end_timestamp in [
+            meta.end_timestamp - Duration::from_nanos(1),
+            meta.end_timestamp + Duration::from_nanos(1),
+        ] {
+            assert!(matches!(
+                Chunk::<i16>::new(
+                    AudioChunkInfo {
+                        end_timestamp,
+                        ..meta
+                    },
+                    pooled(&pools, &values)
+                ),
+                Err(SignalError::ChunkMetadata)
+            ));
+        }
+        let mut chunk = Chunk::<i16>::new(meta, pooled(&pools, &values)).expect("exact timeline");
+        chunk.trim_start(FrameCount::new(1)).expect("first trim");
+        assert_eq!(
+            chunk.meta().timestamp,
+            spec.duration_for(2).expect("next frame")
+        );
+        chunk.trim_start(FrameCount::new(1)).expect("last trim");
+        assert_eq!(chunk.meta().timestamp, meta.end_timestamp);
+        assert_eq!(chunk.meta().end_timestamp, meta.end_timestamp);
+        assert_eq!(chunk.frames(), FrameCount::new(0));
+    }
 }
