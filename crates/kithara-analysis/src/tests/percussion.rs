@@ -1,7 +1,7 @@
 //! Immutable synthetic contract fixtures for multi-voice percussion observation.
 //!
 //! Provenance:
-//! - Sample axes: `48_000 Hz` stereo (and `8_000 Hz` low-rate negative control),
+//! - Sample axes: `48_000 Hz` stereo (`22_050 Hz` / `96_000 Hz` rate checks, `8_000 Hz` negative control),
 //!   `Duration::ZERO` media origin, deterministic xorshift64 noise source.
 
 use std::{f64::consts::TAU, num::NonZeroU32};
@@ -22,11 +22,14 @@ use crate::{
 };
 
 const SR: u32 = 48_000;
-const LOW_SR: u32 = 8_000;
 const CH: usize = 2;
 const CHUNK_FRAMES: usize = 4_096;
-const PERIOD_NOMINAL: f64 = 0.5; // 120 BPM
-const HIT_TOL_FRAMES: u64 = 1_440; // 30 ms at 48 kHz
+const PERIOD_NOMINAL: f64 = 0.5;
+const HIT_TOL_FRAMES: u64 = 1_440;
+const ACCENT_SHAPE: (f64, f64, f64, f64) = (0.22, 180.0, 12.0, 165.0);
+const UNIT_LR: (f64, f64) = (1.0, 1.0);
+
+type VoiceFn = fn(&PercussionEvent) -> f32;
 
 struct EmptyDetector;
 
@@ -42,30 +45,38 @@ fn next_noise(state: &mut u64) -> f64 {
     x ^= x >> 7;
     x ^= x << 17;
     *state = x;
-    let frac = (x >> 11).to_f64().unwrap_or(0.0) / ((1_u64 << 53).to_f64().unwrap_or(1.0));
-    frac.mul_add(2.0, -1.0)
+    ((x >> 11).to_f64().unwrap_or(0.0) / ((1_u64 << 53).to_f64().unwrap_or(1.0))).mul_add(2.0, -1.0)
 }
 
-fn frame_at_sec(sec: f64) -> usize {
-    (sec * f64::from(SR)).round().to_usize().unwrap_or(0)
+fn frame_at(rate: u32, sec: f64) -> usize {
+    (sec * f64::from(rate)).round().to_usize().unwrap_or(0)
 }
 
-fn add_stereo(pcm: &mut [f32], start: usize, dur_sec: f64, mut f: impl FnMut(f64) -> f64) {
-    for i in 0..frame_at_sec(dur_sec) {
+fn u64_at(f: usize) -> u64 {
+    u64::try_from(f).expect("frame")
+}
+
+fn add_lr(
+    pcm: &mut [f32],
+    rate: u32,
+    start: usize,
+    dur: f64,
+    (gl, gr): (f64, f64),
+    mut f: impl FnMut(f64) -> f64,
+) {
+    for i in 0..frame_at(rate, dur) {
         let idx = (start + i) * CH;
         if idx + 1 >= pcm.len() {
             break;
         }
-        let s = f(i.to_f64().unwrap_or(0.0) / f64::from(SR))
-            .to_f32()
-            .unwrap_or(0.0);
-        pcm[idx] += s;
-        pcm[idx + 1] += s;
+        let s = f(i.to_f64().unwrap_or(0.0) / f64::from(rate));
+        pcm[idx] += (s * gl).to_f32().unwrap_or(0.0);
+        pcm[idx + 1] += (s * gr).to_f32().unwrap_or(0.0);
     }
 }
 
-fn add_kick(pcm: &mut [f32], start: usize, amp: f64) {
-    add_stereo(pcm, start, 0.14, |t| {
+fn add_kick(pcm: &mut [f32], rate: u32, start: usize, amp: f64, gain: (f64, f64)) {
+    add_lr(pcm, rate, start, 0.14, gain, |t| {
         let body = (TAU * 110.0_f64.mul_add((-t * 42.0).exp(), 52.0) * t).sin() * (-t * 22.0).exp();
         amp * (body + (TAU * 2_200.0 * t).sin() * (-t * 320.0).exp() * 0.45)
     });
@@ -73,7 +84,7 @@ fn add_kick(pcm: &mut [f32], start: usize, amp: f64) {
 
 fn add_snare(pcm: &mut [f32], start: usize, amp: f64, seed: &mut u64) {
     let mut hp = 0.0_f64;
-    add_stereo(pcm, start, 0.09, |t| {
+    add_lr(pcm, SR, start, 0.09, UNIT_LR, |t| {
         let w = next_noise(seed);
         let crisp = w - 0.55 * hp;
         hp = w;
@@ -83,7 +94,7 @@ fn add_snare(pcm: &mut [f32], start: usize, amp: f64, seed: &mut u64) {
 
 fn add_hat(pcm: &mut [f32], start: usize, amp: f64, seed: &mut u64) {
     let mut prev = 0.0_f64;
-    add_stereo(pcm, start, 0.035, |t| {
+    add_lr(pcm, SR, start, 0.035, UNIT_LR, |t| {
         let w = next_noise(seed);
         let hp = w - 0.92 * prev;
         prev = w;
@@ -91,8 +102,14 @@ fn add_hat(pcm: &mut [f32], start: usize, amp: f64, seed: &mut u64) {
     });
 }
 
-fn add_chord(pcm: &mut [f32], start: usize, dur: f64, atk: f64, dec: f64, f0: f64, amp: f64) {
-    add_stereo(pcm, start, dur, |t| {
+fn add_chord(
+    pcm: &mut [f32],
+    rate: u32,
+    start: usize,
+    (dur, atk, dec, f0): (f64, f64, f64, f64),
+    amp: f64,
+) {
+    add_lr(pcm, rate, start, dur, UNIT_LR, |t| {
         let env = (1.0 - (-t * atk).exp()) * (-t * dec).exp();
         let s = 0.4 * (TAU * f0 * t).sin()
             + 0.35 * (TAU * f0 * 2.0 * t).sin()
@@ -105,47 +122,41 @@ fn add_chord(pcm: &mut [f32], start: usize, dur: f64, atk: f64, dec: f64, f0: f6
 fn analyse_pcm(
     pcm: &[f32],
     rate: u32,
-    channels: usize,
+    ch: usize,
     demand: AnalysisDemand,
     chunks: &[(usize, usize)],
 ) -> TrackAnalysis {
-    let pools = pools();
-    let sample_rate = NonZeroU32::new(rate).expect("rate");
+    let (pools, sample_rate) = (pools(), NonZeroU32::new(rate).expect("rate"));
     let mut b = crate::AnalyzerBuilder::<RubatoBackend, _>::new(pools.clone())
         .with_beat_detector(Box::new(EmptyDetector), GridParams::default());
     let mut det = b.take_detector();
     let mut a = b
         .build(sample_rate, "perc".into(), 1, demand)
         .expect("build");
-    let layout = if channels == 1 {
+    let layout = if ch == 1 {
         ChannelLayout::MONO
     } else {
         ChannelLayout::STEREO
     };
-    let (mut extent, spec) = (
-        Extent::default(),
-        AudioSpec {
-            layout,
-            sample_rate,
-        },
-    );
+    let mut extent = Extent::default();
     for &(from, to) in chunks {
         let info = AudioChunkInfo {
-            spec,
+            spec: AudioSpec {
+                layout,
+                sample_rate,
+            },
             frames: u32::try_from(to - from).expect("u32"),
-            frame_offset: u64::try_from(from).expect("u64"),
+            frame_offset: u64_at(from),
             media_origin: Some(Duration::ZERO),
             visible_origin: Some(Duration::ZERO),
             ..Default::default()
         };
-        let chunk = AudioChunk::new(
-            info,
-            sample_buffer(&pools, &pcm[from * channels..to * channels]),
-        );
-        a.push(&chunk, &mut extent, det.as_mut()).expect("push");
+        let buf = sample_buffer(&pools, &pcm[from * ch..to * ch]);
+        a.push(&AudioChunk::new(info, buf), &mut extent, det.as_mut())
+            .expect("push");
     }
-    let total = u64::try_from(pcm.len() / channels).expect("u64");
-    a.snapshot(det.as_mut(), true, Some(total)).expect("snap")
+    a.snapshot(det.as_mut(), true, Some(u64_at(pcm.len() / ch)))
+        .expect("snap")
 }
 
 fn analyse_obs(
@@ -173,17 +184,18 @@ fn linear_obs(pcm: &[f32]) -> PercussionObservations {
 }
 
 fn beat_track(
-    dur_sec: f64,
-    start_sec: f64,
+    rate: u32,
+    dur: f64,
+    start: f64,
     beats: usize,
     mut place: impl FnMut(&mut [f32], usize, usize),
 ) -> (Vec<f32>, Vec<u64>) {
-    let mut pcm = vec![0.0_f32; frame_at_sec(dur_sec) * CH];
+    let mut pcm = vec![0.0_f32; frame_at(rate, dur) * CH];
     let hits = (0..beats)
         .map(|beat| {
-            let at = frame_at_sec(start_sec + beat.to_f64().unwrap_or(0.0) * PERIOD_NOMINAL);
+            let at = frame_at(rate, start + beat.to_f64().unwrap_or(0.0) * PERIOD_NOMINAL);
             place(&mut pcm, beat, at);
-            u64::try_from(at).expect("hit frame")
+            u64_at(at)
         })
         .collect();
     (pcm, hits)
@@ -192,128 +204,118 @@ fn beat_track(
 fn near_hit(
     events: &[PercussionEvent],
     target: u64,
+    tol: u64,
     voice: impl Fn(&PercussionEvent) -> f32,
 ) -> f32 {
     events
         .iter()
-        .filter(|e| e.frame().abs_diff(target) <= HIT_TOL_FRAMES)
+        .filter(|e| e.frame().abs_diff(target) <= tol)
         .map(voice)
         .fold(0.0_f32, f32::max)
 }
 
+fn check_hits(obs: &PercussionObservations, fs: &[u64], voice: VoiceFn, min: f32) -> bool {
+    fs.iter()
+        .all(|&f| near_hit(obs.events(), f, HIT_TOL_FRAMES, voice) > min)
+}
+
+fn kick_snare_track(start_sec: f64, beats: usize, mut seed: u64) -> Vec<f32> {
+    beat_track(SR, 6.0, start_sec, beats, |p, beat, at| {
+        add_kick(p, SR, at, 0.7, UNIT_LR);
+        if beat % 2 == 1 {
+            add_snare(p, at, 0.6, &mut seed);
+        }
+    })
+    .0
+}
+
 #[kithara::test(native)]
 fn kickless_backbeat_with_hats_and_sustained_vowels_isolates_snare() {
-    let mut seed = 0x1234_5678_9abc_def0_u64;
-    let (mut snares, mut decoys) = (Vec::new(), Vec::new());
-    let (pcm, _) = beat_track(9.0, 0.5, 16, |pcm, beat, at| {
+    let (mut seed, mut snares, mut decoys) = (0x1234_5678_9abc_def0_u64, Vec::new(), Vec::new());
+    let (pcm, _) = beat_track(SR, 9.0, 0.5, 16, |p, beat, at| {
         if beat % 4 == 1 || beat % 4 == 3 {
-            add_snare(pcm, at, 0.7, &mut seed);
-            snares.push(u64::try_from(at).expect("snare frame"));
+            add_snare(p, at, 0.7, &mut seed);
+            snares.push(u64_at(at));
         } else {
-            add_chord(pcm, at, 0.35, 60.0, 1.2, 220.0, 0.45);
-            decoys.push(u64::try_from(at).expect("vowel frame"));
+            add_chord(p, SR, at, (0.35, 60.0, 1.2, 220.0), 0.45);
+            decoys.push(u64_at(at));
         }
-        let hat_at = at + frame_at_sec(0.5 * PERIOD_NOMINAL);
-        add_hat(pcm, hat_at, 0.75, &mut seed);
-        decoys.push(u64::try_from(hat_at).expect("hat frame"));
+        let hat = at + frame_at(SR, 0.5 * PERIOD_NOMINAL);
+        add_hat(p, hat, 0.75, &mut seed);
+        decoys.push(u64_at(hat));
     });
     let obs = linear_obs(&pcm);
-    assert!(obs.is_available());
-    let peak = |fs: &[u64], init: f32, f: fn(f32, f32) -> f32| {
+    let peak = |fs: &[u64], init, f: fn(f32, f32) -> f32| {
         fs.iter()
-            .map(|&t| near_hit(obs.events(), t, PercussionEvent::snare))
+            .map(|&t| near_hit(obs.events(), t, HIT_TOL_FRAMES, PercussionEvent::snare))
             .fold(init, f)
     };
-    let (min_snare, max_decoy) = (
+    let (min_s, max_d) = (
         peak(&snares, f32::INFINITY, f32::min),
         peak(&decoys, 0.0, f32::max),
     );
     assert!(
-        min_snare > 0.05 && max_decoy < min_snare * 0.25,
-        "{max_decoy} vs {min_snare}"
+        obs.is_available() && min_s > 0.05 && max_d < min_s * 0.25,
+        "{max_d} vs {min_s}"
     );
 }
 
 #[kithara::test(native)]
 fn channel_layout_invariance_preserves_kick_snare_and_accent() {
     let mut seed = 0x55aa_1122_3344_5566_u64;
-    let (mut kicks, mut snares, mut accents) = (Vec::new(), Vec::new(), Vec::new());
-    let (stereo_src, _) = beat_track(9.0, 0.5, 16, |pcm, beat, at| {
-        let f = u64::try_from(at).expect("frame");
+    let (mut k, mut s, mut a) = (Vec::new(), Vec::new(), Vec::new());
+    let (src, _) = beat_track(SR, 9.0, 0.5, 16, |p, beat, at| {
         if beat % 4 == 0 {
-            add_chord(pcm, at, 0.22, 180.0, 12.0, 165.0, 0.8);
-            accents.push(f);
+            add_chord(p, SR, at, ACCENT_SHAPE, 0.8);
+            a.push(u64_at(at));
         } else if beat % 2 == 1 {
-            add_snare(pcm, at, 0.7, &mut seed);
-            snares.push(f);
+            add_snare(p, at, 0.7, &mut seed);
+            s.push(u64_at(at));
         } else {
-            add_kick(pcm, at, 0.75);
-            kicks.push(f);
+            add_kick(p, SR, at, 0.75, UNIT_LR);
+            k.push(u64_at(at));
         }
     });
-    let mono: Vec<f32> = stereo_src
-        .as_chunks::<CH>()
-        .0
-        .iter()
-        .map(|p| p[0])
-        .collect();
+    let mono: Vec<f32> = src.as_chunks::<CH>().0.iter().map(|p| p[0]).collect();
     let chunks = linear_chunks(mono.len(), CHUNK_FRAMES);
     let want = analyse_obs(&mono, SR, 1, &chunks);
-    assert!(want.is_available());
-    for (hits, voice, name) in [
-        (
-            &kicks,
-            PercussionEvent::kick as fn(&PercussionEvent) -> f32,
-            "kick",
-        ),
-        (&snares, PercussionEvent::snare, "snare"),
-        (&accents, PercussionEvent::accent, "accent"),
-    ] {
-        assert!(
-            hits.iter()
-                .all(|&f| near_hit(want.events(), f, voice) > 0.05),
-            "missing mono {name}"
-        );
-    }
-    for (label, gl, gr) in [
-        ("dup", 1.0_f32, 1.0_f32),
-        ("antiphase", 1.0, -1.0),
-        ("left", 1.0, 0.0),
-        ("right", 0.0, 1.0),
-    ] {
-        let stereo: Vec<f32> = mono.iter().flat_map(|&s| [s * gl, s * gr]).collect();
-        assert_eq!(analyse_obs(&stereo, SR, CH, &chunks), want, "{label}");
+    assert!(want.is_available() && check_hits(&want, &k, PercussionEvent::kick, 0.05));
+    assert!(
+        check_hits(&want, &s, PercussionEvent::snare, 0.05)
+            && check_hits(&want, &a, PercussionEvent::accent, 0.05)
+    );
+    for (gl, gr) in [(1.0_f32, 1.0), (1.0, -1.0), (1.0, 0.0), (0.0, 1.0)] {
+        let st: Vec<f32> = mono.iter().flat_map(|&v| [v * gl, v * gr]).collect();
+        assert_eq!(analyse_obs(&st, SR, CH, &chunks), want);
     }
 }
 
 #[kithara::test(native)]
 fn mixed_kick_and_snare_hit_preserves_both_voices_on_shared_axis() {
     let mut seed = 0xfeed_face_cafe_beef_u64;
-    let (pcm, hits) = beat_track(5.0, 0.5, 6, |pcm, _, at| {
-        add_kick(pcm, at, 0.7);
-        add_snare(pcm, at, 0.65, &mut seed);
+    let (pcm, hits) = beat_track(SR, 5.0, 0.5, 6, |p, _, a| {
+        add_kick(p, SR, a, 0.7, UNIT_LR);
+        add_snare(p, a, 0.65, &mut seed);
     });
     let obs = linear_obs(&pcm);
-    assert!(hits.iter().all(|&f| {
-        near_hit(obs.events(), f, PercussionEvent::kick) > 0.03
-            && near_hit(obs.events(), f, PercussionEvent::snare) > 0.03
-    }));
+    assert!(
+        check_hits(&obs, &hits, PercussionEvent::kick, 0.03)
+            && check_hits(&obs, &hits, PercussionEvent::snare, 0.03)
+    );
 }
 
 #[kithara::test(native)]
 fn low_rate_and_silent_sources_report_unavailable_or_empty_without_invention() {
-    let low_pcm = vec![0.0_f32; usize::try_from(LOW_SR).expect("sr") * 2 * CH];
-    let low_obs = analyse_obs(&low_pcm, LOW_SR, CH, &[(0, low_pcm.len() / CH)]);
+    let low_pcm = vec![0.0_f32; 8_000 * 2 * CH];
+    let low_obs = analyse_obs(&low_pcm, 8_000, CH, &[(0, low_pcm.len() / CH)]);
     assert!(!low_obs.is_available() && low_obs.is_empty());
-
-    let silent = vec![0.0_f32; frame_at_sec(26.0) * CH];
-    let obs = linear_obs(&silent);
+    let obs = linear_obs(&vec![0.0_f32; frame_at(SR, 26.0) * CH]);
     assert!(obs.is_available() && obs.is_empty());
 }
 
 #[kithara::test(native)]
 fn beat_only_demand_produces_percussion_without_energy_or_waveform() {
-    let (pcm, _) = beat_track(5.0, 0.5, 6, |pcm, _, at| add_kick(pcm, at, 0.7));
+    let (pcm, _) = beat_track(SR, 5.0, 0.5, 6, |p, _, a| add_kick(p, SR, a, 0.7, UNIT_LR));
     let doc = analyse_pcm(
         &pcm,
         SR,
@@ -321,22 +323,13 @@ fn beat_only_demand_produces_percussion_without_energy_or_waveform() {
         AnalysisDemand::BEAT,
         &linear_chunks(pcm.len() / CH, CHUNK_FRAMES),
     );
-    assert!(doc.waveform().is_none() && doc.energy().is_none());
     let obs = doc
         .beat()
         .and_then(BeatSnapshot::observations)
         .expect("obs");
-    assert!(obs.is_available() && !obs.is_empty());
-}
-
-fn kick_snare_track(start_sec: f64, beats: usize, mut seed: u64) -> Vec<f32> {
-    beat_track(6.0, start_sec, beats, |pcm, beat, at| {
-        add_kick(pcm, at, 0.7);
-        if beat % 2 == 1 {
-            add_snare(pcm, at, 0.6, &mut seed);
-        }
-    })
-    .0
+    assert!(
+        doc.waveform().is_none() && doc.energy().is_none() && obs.is_available() && !obs.is_empty()
+    );
 }
 
 #[kithara::test(native)]
@@ -345,48 +338,153 @@ fn chunk_size_and_arrival_order_preserve_bit_exact_percussion_observations() {
     let frames = pcm.len() / CH;
     let want = analyse_obs(&pcm, SR, CH, &[(0, frames)]);
     let small = linear_chunks(frames, 1_537);
-    let mut shuffled = small.clone();
+    let (mut shuffled, mut dup) = (small.clone(), small.clone());
     shuffled.reverse();
-    let mut duplicated = small.clone();
-    duplicated.extend(small.iter().take(6).copied());
+    dup.extend(small.iter().take(6).copied());
     assert!(!want.is_empty());
-    for (label, chunks) in [
-        ("small", &small),
-        ("shuffled", &shuffled),
-        ("duplicated", &duplicated),
-    ] {
-        assert_eq!(
-            analyse_obs(&pcm, SR, CH, chunks),
-            want,
-            "{label}: observations differ"
-        );
+    for c in [&small, &shuffled, &dup] {
+        assert_eq!(analyse_obs(&pcm, SR, CH, c), want);
     }
 }
 
 #[kithara::test(native)]
 fn long_right_run_before_short_left_run_matches_linear_delivery() {
     let pcm = kick_snare_track(0.25, 10, 0x9e37_79b9_7f4a_7c15_u64);
-    let (frames, split) = (pcm.len() / CH, frame_at_sec(0.75));
+    let (frames, split) = (pcm.len() / CH, frame_at(SR, 0.75));
     let want = analyse_obs(&pcm, SR, CH, &[(0, frames)]);
-    assert!(!want.is_empty());
-    assert_eq!(
-        analyse_obs(&pcm, SR, CH, &[(split, frames), (0, split)]),
-        want
-    );
+    assert!(!want.is_empty() && analyse_obs(&pcm, SR, CH, &[(split, frames), (0, split)]) == want);
 }
 
 #[kithara::test(native)]
 fn nonzero_start_long_run_flushes_left_edge_at_ending_snapshot() {
-    let edge_kick = frame_at_sec(0.85);
-    let (mut pcm, _) = beat_track(6.0, 1.5, 9, |pcm, _, at| add_kick(pcm, at, 0.7));
-    add_kick(&mut pcm, edge_kick, 0.8);
-    let obs = analyse_obs(&pcm, SR, CH, &[(frame_at_sec(0.75), pcm.len() / CH)]);
+    let edge = frame_at(SR, 0.85);
+    let (mut pcm, _) = beat_track(SR, 6.0, 1.5, 9, |p, _, a| add_kick(p, SR, a, 0.7, UNIT_LR));
+    add_kick(&mut pcm, SR, edge, 0.8, UNIT_LR);
+    let obs = analyse_obs(&pcm, SR, CH, &[(frame_at(SR, 0.75), pcm.len() / CH)]);
+    assert!(check_hits(
+        &obs,
+        &[u64_at(edge)],
+        PercussionEvent::kick,
+        0.05
+    ));
+}
+
+#[kithara::test(native)]
+fn gain_ordering_avoids_saturation_across_voices() {
+    let (mut seed, amps) = (0x2468_ace0_1357_9bdf_u64, [0.15_f64, 0.40, 0.80]);
+    let mut pcm = vec![0.0_f32; frame_at(SR, 10.0) * CH];
+    let hit = |i: usize| frame_at(SR, 0.5 + i.to_f64().unwrap_or(0.0));
+    let [mut k, mut s, mut a] = [[0_u64; 3]; 3];
+    for (i, &amp) in amps.iter().enumerate() {
+        let (fk, fs, fa) = (hit(i), hit(i + 3), hit(i + 6));
+        add_kick(&mut pcm, SR, fk, amp, UNIT_LR);
+        add_snare(&mut pcm, fs, amp, &mut seed);
+        add_chord(&mut pcm, SR, fa, ACCENT_SHAPE, amp);
+        (k[i], s[i], a[i]) = (u64_at(fk), u64_at(fs), u64_at(fa));
+    }
+    let obs = linear_obs(&pcm);
+    for (hits, voice) in [
+        (k, PercussionEvent::kick as VoiceFn),
+        (s, PercussionEvent::snare),
+        (a, PercussionEvent::accent),
+    ] {
+        let v = hits.map(|f| near_hit(obs.events(), f, HIT_TOL_FRAMES, voice));
+        assert!(
+            v[0] > 0.0
+                && v[0] < v[1]
+                && v[1] < v[2]
+                && v[2] < 3.5
+                && v[1] > v[0] * 1.4
+                && v[2] > v[1] * 1.3,
+            "{v:?}"
+        );
+    }
+}
+
+#[kithara::test(native)]
+fn equivalent_signals_match_across_supported_fft_lengths() {
+    let measure = |rate: u32| {
+        let (mut seed, ns) = (
+            0x1357_2468_aaaa_5555_u64,
+            (f64::from(rate) / f64::from(SR)).sqrt(),
+        );
+        let (mut k, mut s, mut a) = (Vec::new(), Vec::new(), Vec::new());
+        let (pcm, _) = beat_track(rate, 9.0, 0.5, 16, |p, beat, at| {
+            if beat % 4 == 0 {
+                add_chord(p, rate, at, ACCENT_SHAPE, 0.7);
+                a.push(u64_at(at));
+            } else if beat % 2 == 1 {
+                add_lr(p, rate, at, 0.09, UNIT_LR, |t| {
+                    0.6 * ((TAU * 220.0 * t).sin() * (-t * 45.0).exp() * 0.7
+                        + next_noise(&mut seed) * ns * (-t * 52.0).exp() * 0.8)
+                });
+                s.push(u64_at(at));
+            } else {
+                add_kick(p, rate, at, 0.7, UNIT_LR);
+                k.push(u64_at(at));
+            }
+        });
+        let obs = analyse_obs(&pcm, rate, CH, &linear_chunks(pcm.len() / CH, CHUNK_FRAMES));
+        let tol = u64_at(frame_at(rate, 0.03));
+        let avg = |fs: &[u64], v: VoiceFn| {
+            fs.iter()
+                .map(|&t| near_hit(obs.events(), t, tol, v))
+                .sum::<f32>()
+                / fs.len().to_f32().unwrap_or(1.0)
+        };
+        [
+            avg(&k, PercussionEvent::kick),
+            avg(&s, PercussionEvent::snare),
+            avg(&a, PercussionEvent::accent),
+        ]
+    };
+    let (r48, r96) = (measure(48_000), measure(96_000));
+    for (rate, r) in [(22_050, measure(22_050)), (96_000, r96)] {
+        for i in 0..3 {
+            let rel = (r[i] - r48[i]).abs() / r48[i];
+            assert!(
+                r48[i] > 0.05 && r[i] > 0.05 && r[i] < 3.5 && rel <= 0.25,
+                "{rate} v{i}: {r:?} vs {r48:?}"
+            );
+        }
+    }
     assert!(
-        near_hit(
-            obs.events(),
-            u64::try_from(edge_kick).expect("edge"),
-            PercussionEvent::kick
-        ) > 0.05,
-        "deferred left-edge kick inside nonzero-start run must be flushed at ending snapshot"
+        [0, 2]
+            .into_iter()
+            .all(|i| (r96[i] - r48[i]).abs() / r48[i] <= 0.10)
     );
+}
+
+#[kithara::test(native)]
+fn mixed_antiphase_kick_and_inphase_snare_survive_together() {
+    let (mut seed, mut snares) = (0xcafe_babe_0102_0304_u64, Vec::new());
+    let (pcm, kicks) = beat_track(SR, 9.0, 0.5, 16, |p, beat, at| {
+        add_kick(p, SR, at, 0.75, (1.0, -1.0));
+        if beat % 2 == 1 {
+            add_snare(p, at, 0.7, &mut seed);
+            snares.push(u64_at(at));
+        }
+    });
+    let obs = linear_obs(&pcm);
+    assert!(
+        check_hits(&obs, &kicks, PercussionEvent::kick, 0.05)
+            && check_hits(&obs, &snares, PercussionEvent::snare, 0.05)
+    );
+}
+
+#[kithara::test(native)]
+fn unrelated_opposite_channel_low_and_attack_do_not_invent_kick() {
+    let (mut pcm, _) = beat_track(SR, 9.0, 0.5, 16, |p, _, at| {
+        add_lr(p, SR, at, 0.14, (1.0, 0.0), |t| {
+            0.7 * ((TAU * 75.0 * t).sin() + 0.6 * (TAU * 180.0 * t).sin()) * (-t * 22.0).exp()
+        });
+        add_lr(p, SR, at, 0.05, (0.0, 1.0), |t| {
+            0.45 * (TAU * 2_200.0 * t).sin() * (-t * 320.0).exp()
+        });
+    });
+    add_lr(&mut pcm, SR, 0, 4.25, (0.0, 1.0), |t| {
+        0.5 * (t / 0.25).min(1.0) * ((4.25 - t) / 0.25).min(1.0) * (TAU * 90.0 * t).sin()
+    });
+    let obs = linear_obs(&pcm);
+    assert!(obs.is_available() && obs.events().iter().all(|e| e.kick() == 0.0));
 }

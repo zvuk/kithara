@@ -62,17 +62,12 @@ impl PercussionEvent {
 
     #[cfg(feature = "analysis-beat")]
     #[must_use]
-    pub(crate) const fn from_raw(
-        frame: u64,
-        kick_raw: u16,
-        snare_raw: u16,
-        accent_raw: u16,
-    ) -> Self {
+    pub(crate) const fn from_raw(frame: u64, k: u16, s: u16, a: u16) -> Self {
         Self {
             frame,
-            kick_raw,
-            snare_raw,
-            accent_raw,
+            kick_raw: k,
+            snare_raw: s,
+            accent_raw: a,
         }
     }
 

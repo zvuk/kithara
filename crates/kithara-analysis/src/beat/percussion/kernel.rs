@@ -14,7 +14,7 @@ use super::{
     super::detector::BeatPassError,
     run::{
         self, FrameFlux, Geometry, PercussionRun, RunWindow, band_rms, consts as rconsts,
-        reduce_amps, spectral_flatness_with_power,
+        reduce_amps, spectral_flatness,
     },
 };
 use crate::{
@@ -62,19 +62,22 @@ impl PercussionKernel {
         let fft_len =
             FftLen::new(geom.fft_len).map_err(|_| pass_err("unsupported percussion FFT length"))?;
         let fft = Fft::new(fft_len).map_err(|_| pass_err("failed to construct percussion FFT"))?;
-        let spectrum = fft.spectrum(pools)?;
-        let window = pools.get_with_len::<f32>(geom.fft_len)?;
+        let (spectrum, window) = (
+            fft.spectrum(pools)?,
+            pools.get_with_len::<f32>(geom.fft_len)?,
+        );
+        let active = ActiveKernel {
+            geom,
+            fft,
+            spectrum,
+            window,
+            channels: None,
+            prev_amps: Vec::new(),
+            curr_amps: Vec::new(),
+            runs: Vec::new(),
+        };
         Ok(Self {
-            active: Some(ActiveKernel {
-                geom,
-                fft,
-                spectrum,
-                window,
-                channels: None,
-                prev_amps: Vec::new(),
-                curr_amps: Vec::new(),
-                runs: Vec::new(),
-            }),
+            active: Some(active),
             observed_frames: 0,
         })
     }
@@ -109,19 +112,12 @@ impl PercussionKernel {
         resume: Option<PercussionResume>,
         taken: &RangeSet<u64>,
     ) -> Result<(), BlobError> {
+        self.observed_frames = taken.last().map_or(0, |r| r.end);
         let Some(active) = &mut self.active else {
-            if resume.is_some() {
-                return Err(BlobError::Corrupt);
-            }
-            self.observed_frames = taken.last().map_or(0, |r| r.end);
-            return Ok(());
+            return resume.is_none().then_some(()).ok_or(BlobError::Corrupt);
         };
         let Some(resume) = resume else {
-            if !taken.is_empty() {
-                return Err(BlobError::Corrupt);
-            }
-            self.observed_frames = 0;
-            return Ok(());
+            return taken.is_empty().then_some(()).ok_or(BlobError::Corrupt);
         };
         if resume.rate != active.geom.rate {
             return Err(BlobError::Corrupt);
@@ -134,7 +130,6 @@ impl PercussionKernel {
             active.resize_amps(ch.get());
         }
         active.channels = channels;
-        self.observed_frames = taken.last().map_or(0, |r| r.end);
         let fft_len = active.geom.fft_len;
         active.runs = resume
             .runs
@@ -156,11 +151,8 @@ impl PercussionKernel {
             }
         }
         raw.sort_by_key(PercussionEvent::frame);
-        PercussionObservations::new(
-            run::merge_refractory(raw, active.geom.refractory_frames),
-            self.observed_frames,
-            true,
-        )
+        let merged = run::merge_refractory(raw, active.geom.refractory_frames);
+        PercussionObservations::new(merged, self.observed_frames, true)
     }
 
     pub(crate) const fn unavailable() -> Self {
@@ -192,11 +184,8 @@ impl ActiveKernel {
         run.end += (pcm.len() / ch) as u64;
         append_head(run, pcm, ch, edge);
         run.tail_pcm = tail_slice(&buf, ch, edge);
-        let hop = self.geom.hop_u64();
-        let first = run
-            .window
-            .as_ref()
-            .map_or_else(|| bridge_start.div_ceil(hop), |w| w.last_idx + 1);
+        let hop = self.geom.hop;
+        let first = next_window_idx(run, bridge_start, hop);
         if let Some(last) = run
             .end
             .checked_sub(self.geom.fft_len_u64())
@@ -221,24 +210,23 @@ impl ActiveKernel {
             self.runs.insert(first, run);
             return;
         }
+        let off = |p: u64| usize::try_from(p.saturating_sub(at)).unwrap_or(0) * ch;
         let mut absorbed: Vec<PercussionRun> = self.runs.splice(first..last, []).collect();
         let mut merged = absorbed.remove(0);
         if at < merged.start {
-            let prefix = &pcm[..usize::try_from(merged.start - at).unwrap_or(0) * ch];
-            let left = self.open_run(prefix, at, merged.start, ch, edge);
+            let left = self.open_run(&pcm[..off(merged.start)], at, merged.start, ch, edge);
             merged = self.join_runs(left, merged, ch, edge);
         }
         for next in absorbed {
             if merged.end < next.start {
-                let s = usize::try_from(merged.end.saturating_sub(at)).unwrap_or(0) * ch;
-                let e = usize::try_from(next.start - at).unwrap_or(0) * ch;
-                self.extend_right(&mut merged, &pcm[s..e], ch, edge);
+                let slice = &pcm[off(merged.end)..off(next.start)];
+                self.extend_right(&mut merged, slice, ch, edge);
             }
             merged = self.join_runs(merged, next, ch, edge);
         }
         if merged.end < end {
-            let s = usize::try_from(merged.end.saturating_sub(at)).unwrap_or(0) * ch;
-            self.extend_right(&mut merged, &pcm[s..], ch, edge);
+            let slice = &pcm[off(merged.end)..];
+            self.extend_right(&mut merged, slice, ch, edge);
         }
         self.runs.insert(first, merged);
     }
@@ -262,35 +250,24 @@ impl ActiveKernel {
         };
         left.end = right.end;
 
-        let (hop, len) = (self.geom.hop_u64(), self.geom.fft_len_u64());
+        let (hop, len) = (self.geom.hop, self.geom.fft_len_u64());
         let mut prev_valid = self.seed_prev(&left);
-        let bridge_first = left
-            .window
-            .as_ref()
-            .map_or_else(|| bridge_start.div_ceil(hop), |w| w.last_idx + 1);
+        let bridge_first = next_window_idx(&left, bridge_start, hop);
         let limit = right.window.as_ref().map_or_else(
             || bridge_end.saturating_sub(len) / hop,
             |w| w.first_idx.saturating_sub(1),
         );
-        if let Some(hi) = bridge_end.checked_sub(len).map(|s| (s / hop).min(limit))
-            && bridge_first <= hi
+        if let Some(last) = bridge_end.checked_sub(len).map(|s| (s / hop).min(limit))
+            && bridge_first <= last
         {
-            prev_valid = self.run_windows(
-                &mut left,
-                PcmWindow(&bridge, bridge_start, ch, bridge_first..=hi),
-                prev_valid,
-            );
+            let win = PcmWindow(&bridge, bridge_start, ch, bridge_first..=last);
+            prev_valid = self.run_windows(&mut left, win, prev_valid);
         }
         if let Some(rw) = right.window.as_ref()
             && prev_valid
             && !right.left_flux.is_empty()
         {
-            right.left_flux[0] = reduce_amps(
-                &self.prev_amps,
-                &rw.first_amps,
-                ch,
-                right.left_flux[0][rconsts::FLATNESS_SLOT],
-            );
+            right.left_flux[0] = reduce_amps(&self.prev_amps, &rw.first_amps, ch);
         }
         let mut r_idx = right
             .window
@@ -321,7 +298,7 @@ impl ActiveKernel {
     }
 
     fn measure_window(&mut self, win: &[f32], ch: usize, prev_valid: bool) -> FrameFlux {
-        let (mut flat_num, mut flat_den) = (0.0_f64, 0.0_f64);
+        let inv_n = self.geom.inv_fft_len;
         for c in 0..ch {
             for (dst, frame) in self.window.iter_mut().zip(win.chunks_exact(ch)) {
                 *dst = frame[c];
@@ -329,41 +306,18 @@ impl ActiveKernel {
             if self.fft.forward(&self.window, &mut self.spectrum).is_err() {
                 continue;
             }
-            let (re, im, base) = (
-                self.spectrum.re(),
-                self.spectrum.im(),
-                c * consts::PERCUSSION_AMP_SLOTS,
-            );
-            for (b, range) in self.geom.bands.iter().enumerate() {
-                self.curr_amps[base + b] = range
-                    .map_or(0.0, |r| band_rms(re, im, r))
-                    .to_f32()
-                    .unwrap_or(0.0);
+            let (re, im) = (self.spectrum.re(), self.spectrum.im());
+            let base = c * consts::PERCUSSION_AMP_SLOTS;
+            for (i, &r) in self.geom.bands.iter().chain(&self.geom.harm).enumerate() {
+                let rms = r.map_or(0.0, |b| band_rms(re, im, b, inv_n));
+                self.curr_amps[base + i] = rms.to_f32().unwrap_or(0.0);
             }
-            for (h, range) in self.geom.harm.iter().enumerate() {
-                self.curr_amps[base + rconsts::BANDS + h] = range
-                    .map_or(0.0, |r| band_rms(re, im, r))
-                    .to_f32()
-                    .unwrap_or(0.0);
-            }
-            if let Some(r) = self.geom.bands[rconsts::BAND_ATTACK_MID] {
-                let (flat, power) = spectral_flatness_with_power(re, im, r);
-                flat_num += flat * power;
-                flat_den += power;
-            }
+            let flat = self.geom.bands[rconsts::BAND_ATTACK_MID]
+                .map_or(0.0, |r| spectral_flatness(re, im, r, inv_n));
+            self.curr_amps[base + rconsts::FLATNESS_AMP_SLOT] = flat.to_f32().unwrap_or(0.0);
         }
-        let flatness = if flat_den > rconsts::EPS {
-            (flat_num / flat_den).to_f32().unwrap_or(0.0)
-        } else {
-            0.0
-        };
         let prev = prev_valid.then_some(self.prev_amps.as_slice());
-        reduce_amps(
-            prev.unwrap_or(&self.curr_amps),
-            &self.curr_amps,
-            ch,
-            flatness,
-        )
+        reduce_amps(prev.unwrap_or(&self.curr_amps), &self.curr_amps, ch)
     }
 
     fn open_run(
@@ -375,13 +329,10 @@ impl ActiveKernel {
         edge: usize,
     ) -> PercussionRun {
         let mut run = PercussionRun::new(at, end, ch, edge, pcm);
-        let hop = self.geom.hop_u64();
+        let hop = self.geom.hop;
         if let Some(hi) = end.checked_sub(self.geom.fft_len_u64()).map(|s| s / hop) {
-            self.run_windows(
-                &mut run,
-                PcmWindow(pcm, at, ch, at.div_ceil(hop)..=hi),
-                false,
-            );
+            let win = PcmWindow(pcm, at, ch, at.div_ceil(hop)..=hi);
+            self.run_windows(&mut run, win, false);
         }
         run
     }
@@ -392,7 +343,7 @@ impl ActiveKernel {
         win: PcmWindow<'_>,
         mut prev_valid: bool,
     ) -> bool {
-        let (buf, base, ch, hop) = (win.0, win.1, win.2, self.geom.hop_u64());
+        let (buf, base, ch, hop) = (win.0, win.1, win.2, self.geom.hop);
         for idx in win.3 {
             let win_start = idx * hop;
             if win_start < base {
@@ -438,6 +389,12 @@ impl ActiveKernel {
             true
         })
     }
+}
+
+fn next_window_idx(run: &PercussionRun, bridge_start: u64, hop: u64) -> u64 {
+    run.window
+        .as_ref()
+        .map_or_else(|| bridge_start.div_ceil(hop), |w| w.last_idx + 1)
 }
 
 fn append_head(run: &mut PercussionRun, pcm: &[f32], ch: usize, edge: usize) {

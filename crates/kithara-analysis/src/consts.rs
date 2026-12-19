@@ -85,9 +85,9 @@ pub(crate) const BEAT_TAG_MASK: u16 = (1 << 1) | (1 << 7) | (1 << BEAT_EVIDENCE_
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 pub(crate) const PERCUSSION_MIN_SAMPLE_RATE: u32 = 16_000;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
-pub(crate) const PERCUSSION_AMP_SLOTS: usize = 13;
+pub(crate) const PERCUSSION_AMP_SLOTS: usize = 14;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
-pub(crate) const PERCUSSION_FLUX_SLOTS: usize = 12;
+pub(crate) const PERCUSSION_FLUX_SLOTS: usize = 7;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 pub(crate) const PERCUSSION_FLUX_HALO: usize = 24;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]

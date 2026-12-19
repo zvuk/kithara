@@ -230,27 +230,26 @@ fn archived_partial_resumes_without_decoding_completed_chunks(archive_tone: Vec<
 fn percussion_resume_matches_uninterrupted_at_48khz() {
     use num_traits::ToPrimitive;
     let c = 48_000_u64;
-    let (sr, cf, extent) = (
-        NonZeroU32::new(48_000).expect("rate"),
-        NonZeroU64::new(c).expect("chunk"),
-        4 * c,
-    );
+    let sr = NonZeroU32::new(48_000).expect("rate");
+    let cf = NonZeroU64::new(c).expect("chunk");
+    let extent = 4 * c;
     let mut pcm = vec![0.0_f32; usize::try_from(extent).expect("extent") * 2];
     for beat in 0..7_usize {
         for i in 0..4_800_usize {
-            let (idx, t) = (
-                (24_000 + beat * 24_000 + i) * 2,
-                i.to_f64().unwrap_or(0.0) / 48_000.0,
-            );
-            let s = (0.7 * (std::f64::consts::TAU * 75.0 * t).sin() * (-t * 25.0).exp()
-                + 0.35 * (std::f64::consts::TAU * 2_200.0 * t).sin() * (-t * 280.0).exp())
-            .to_f32()
-            .unwrap_or(0.0);
+            let idx = (24_000 + beat * 24_000 + i) * 2;
+            let t = i.to_f64().unwrap_or(0.0) / 48_000.0;
+            let body = 0.7 * (std::f64::consts::TAU * 75.0 * t).sin() * (-t * 25.0).exp();
+            let click = 0.35 * (std::f64::consts::TAU * 2_200.0 * t).sin() * (-t * 280.0).exp();
+            let s = (body + click).to_f32().unwrap_or(0.0);
             pcm[idx] += s;
             pcm[idx + 1] += s;
         }
     }
     let pools = pools();
+    let spec = AudioSpec {
+        layout: ChannelLayout::STEREO,
+        sample_rate: sr,
+    };
     let open = |file: Option<AnalysisFile>, offsets: &[u64]| {
         let mut b =
             AnalyzerBuilder::<kithara_resampler::rubato::RubatoBackend, _>::new(pools.clone())
@@ -264,26 +263,18 @@ fn percussion_resume_matches_uninterrupted_at_48khz() {
             },
             |f| b.restore(&f.into(), cf).expect("restore"),
         );
-        let spec = AudioSpec {
-            layout: ChannelLayout::STEREO,
-            sample_rate: sr,
-        };
         for &at in offsets {
-            let (from, len) = (
-                usize::try_from(at).expect("at") * 2,
-                usize::try_from(c).expect("len") * 2,
-            );
-            let ch = AudioChunk::new(
-                AudioChunkInfo {
-                    spec,
-                    frames: 48_000,
-                    frame_offset: at,
-                    media_origin: Some(Duration::ZERO),
-                    visible_origin: Some(Duration::ZERO),
-                    ..Default::default()
-                },
-                sample_buffer(&pools, &pcm[from..from + len]),
-            );
+            let from = usize::try_from(at).expect("at") * 2;
+            let len = usize::try_from(c).expect("len") * 2;
+            let info = AudioChunkInfo {
+                spec,
+                frames: 48_000,
+                frame_offset: at,
+                media_origin: Some(Duration::ZERO),
+                visible_origin: Some(Duration::ZERO),
+                ..Default::default()
+            };
+            let ch = AudioChunk::new(info, sample_buffer(&pools, &pcm[from..from + len]));
             pass.push(&ch, &mut Extent::default(), det.as_mut())
                 .expect("push");
         }
@@ -296,30 +287,25 @@ fn percussion_resume_matches_uninterrupted_at_48khz() {
     let fp = prog.analysis().fingerprint().clone();
     let fspec = AnalysisFileSpec::new(sr, extent, cf, fp.clone()).expect("spec");
     let file = AnalysisFile::parse(
-        &apply(&AnalysisFile::create(&fspec, &prog).expect("checkpoint")),
+        &apply(&AnalysisFile::create(&fspec, &prog).expect("ck")),
         &fp,
     )
     .expect("parse");
-    let (mut resumed, mut det) = open(Some(file), &[c, 3 * c]);
+    let (mut resumed, mut rdet) = open(Some(file), &[c, 3 * c]);
+    let (mut full, mut fdet) = open(None, &[0, c, 2 * c, 3 * c]);
     let got = resumed
-        .snapshot(det.as_mut(), true, Some(extent))
+        .snapshot(rdet.as_mut(), true, Some(extent))
         .expect("snap");
-    let (mut full, mut det) = open(None, &[0, c, 2 * c, 3 * c]);
     let want = full
-        .snapshot(det.as_mut(), true, Some(extent))
+        .snapshot(fdet.as_mut(), true, Some(extent))
         .expect("snap");
-    let obs = got
-        .beat()
-        .and_then(crate::BeatSnapshot::observations)
-        .expect("obs");
-    assert!(obs.is_available() && !obs.is_empty());
-    assert_eq!(
-        obs,
-        want.beat()
+    fn obs_of(t: &crate::TrackAnalysis) -> &crate::PercussionObservations {
+        t.beat()
             .and_then(crate::BeatSnapshot::observations)
             .expect("obs")
-    );
-    assert_eq!(got.grid(), want.grid());
+    }
+    let (obs, wobs) = (obs_of(&got), obs_of(&want));
+    assert!(obs.is_available() && !obs.is_empty() && obs == wobs && got.grid() == want.grid());
 }
 
 #[kithara::test(native)]
