@@ -19,128 +19,216 @@ use crate::types::{
 
 pub(crate) fn decode(data: &JsValue) -> Option<FfiPlayerEvent> {
     let kind = get_str(data, "kind")?;
-    Some(match kind.as_str() {
-        "TimeChanged" => FfiPlayerEvent::TimeChanged {
-            seconds: get_f64(data, "seconds")?,
-        },
-        "DurationChanged" => FfiPlayerEvent::DurationChanged {
-            seconds: get_f64(data, "seconds")?,
-        },
-        "BufferedDurationChanged" => FfiPlayerEvent::BufferedDurationChanged {
-            seconds: get_f64(data, "seconds")?,
-        },
-        "RateChanged" => FfiPlayerEvent::RateChanged {
-            rate: narrow_f32(get_f64(data, "rate")?),
-        },
-        "VolumeChanged" => FfiPlayerEvent::VolumeChanged {
-            volume: narrow_f32(get_f64(data, "volume")?),
-        },
-        "MuteChanged" => FfiPlayerEvent::MuteChanged {
-            muted: get_bool(data, "muted")?,
-        },
-        "CurrentItemChanged" => FfiPlayerEvent::CurrentItemChanged {
+    match kind.as_str() {
+        "TimeChanged" => time_changed(data),
+        "DurationChanged" => duration_changed(data),
+        "BufferedDurationChanged" => buffered_duration_changed(data),
+        "RateChanged" => rate_changed(data),
+        "VolumeChanged" => volume_changed(data),
+        "MuteChanged" => mute_changed(data),
+        "CurrentItemChanged" => Some(FfiPlayerEvent::CurrentItemChanged {
             item_id: get_opt_id(data, "item_id"),
-        },
-        "StatusChanged" => FfiPlayerEvent::StatusChanged {
-            status: decode_player_status(get_f64(data, "status")?),
-        },
-        "TimeControlStatusChanged" => FfiPlayerEvent::TimeControlStatusChanged {
-            status: decode_time_control(get_f64(data, "status")?),
-        },
-        "Error" => FfiPlayerEvent::Error {
+        }),
+        "StatusChanged" => status_changed(data),
+        "TimeControlStatusChanged" => time_control_status_changed(data),
+        "Error" => Some(FfiPlayerEvent::Error {
             error: get_str(data, "error").unwrap_or_default(),
-        },
-        "MasterVolumeChanged" => FfiPlayerEvent::MasterVolumeChanged {
-            volume: narrow_f32(get_f64(data, "volume")?),
-        },
-        "AudioRouteChanged" => FfiPlayerEvent::AudioRouteChanged {
+        }),
+        "MasterVolumeChanged" => master_volume_changed(data),
+        "AudioRouteChanged" => Some(FfiPlayerEvent::AudioRouteChanged {
             reason: decode_route_change_reason(get_str(data, "reason")),
-        },
-        "ItemDidPlayToEnd" => FfiPlayerEvent::ItemDidPlayToEnd,
-        "ItemDidFail" => FfiPlayerEvent::ItemDidFail {
-            item_id: get_opt_id(data, "item_id"),
-            failure: get_failure(data, FAILURE)?,
-        },
-        "TrackMetadataChanged" => FfiPlayerEvent::TrackMetadataChanged {
-            item_id: get_id_req(data, "item_id")?,
-        },
-        "TrackStatusChanged" => FfiPlayerEvent::TrackStatusChanged {
-            item_id: get_id_req(data, "item_id")?,
-            status: decode_track_status(data),
-        },
-        "QueueEnded" => FfiPlayerEvent::QueueEnded,
-        "TrackRemoved" => FfiPlayerEvent::TrackRemoved {
-            item_id: get_id_req(data, "item_id")?,
-        },
-        "RepeatModeChanged" => FfiPlayerEvent::RepeatModeChanged {
+        }),
+        "ItemDidPlayToEnd" => Some(FfiPlayerEvent::ItemDidPlayToEnd),
+        "ItemDidFail" => item_did_fail(data),
+        "TrackMetadataChanged" => track_metadata_changed(data),
+        "TrackStatusChanged" => track_status_changed(data),
+        "QueueEnded" => Some(FfiPlayerEvent::QueueEnded),
+        "TrackRemoved" => track_removed(data),
+        "RepeatModeChanged" => Some(FfiPlayerEvent::RepeatModeChanged {
             mode: decode_repeat_mode(get_str(data, "mode")),
-        },
-        "CurrentItemAdvanced" => FfiPlayerEvent::CurrentItemAdvanced {
+        }),
+        "CurrentItemAdvanced" => Some(FfiPlayerEvent::CurrentItemAdvanced {
             item_id: get_opt_id(data, "item_id"),
             reason: decode_advance_reason(get_str(data, "reason")),
-        },
-        "PlaybackOrderChanged" => FfiPlayerEvent::PlaybackOrderChanged {
+        }),
+        "PlaybackOrderChanged" => Some(FfiPlayerEvent::PlaybackOrderChanged {
             order: decode_playback_order(get_str(data, "order")),
-        },
-        "ActionAtItemEndChanged" => FfiPlayerEvent::ActionAtItemEndChanged {
+        }),
+        "ActionAtItemEndChanged" => Some(FfiPlayerEvent::ActionAtItemEndChanged {
             action: decode_action_at_item_end(get_str(data, "action")),
-        },
-        "TrackAdded" => FfiPlayerEvent::TrackAdded {
-            item_id: get_id_req(data, "item_id")?,
-            index: num_traits::cast(get_f64(data, "index")?).unwrap_or(0),
-        },
-        "TrackLoadFailed" => FfiPlayerEvent::TrackLoadFailed {
-            item_id: get_id_req(data, "item_id")?,
-            failure: get_failure(data, FAILURE)?,
-            auto_skipped: get_bool(data, "auto_skipped")?,
-        },
-        "NextTrackReady" => FfiPlayerEvent::NextTrackReady {
-            item_id: get_id_req(data, "item_id")?,
-            index: num_traits::cast(get_f64(data, "index")?).unwrap_or(0),
-        },
-        "EngineStarted" => FfiPlayerEvent::EngineStarted,
-        "EngineStopped" => FfiPlayerEvent::EngineStopped,
-        "CrossfadeStarted" => FfiPlayerEvent::CrossfadeStarted {
-            settings: decode_crossfade_settings(data)?,
-        },
-        "CrossfadeSettingsChanged" => FfiPlayerEvent::CrossfadeSettingsChanged {
-            settings: decode_crossfade_settings(data)?,
-        },
-        "CrossfadeCompleted" => FfiPlayerEvent::CrossfadeCompleted,
-        "CrossfadeCancelled" => FfiPlayerEvent::CrossfadeCancelled,
-        "SynchronizationChanged" => FfiPlayerEvent::SynchronizationChanged {
-            state: decode_sync_snapshot(data)?,
-        },
-        "SessionTempoChanged" => FfiPlayerEvent::SessionTempoChanged {
-            beats_per_minute: get_f64(data, "beats_per_minute")?,
-        },
-        "DjBpmDetected" => FfiPlayerEvent::DjBpmDetected {
-            slot: num_traits::cast(get_f64(data, "slot")?).unwrap_or(0),
-            bpm: get_f64(data, "bpm")?,
-            confidence: get_f64(data, "confidence").map(narrow_f32),
-            first_beat_offset_seconds: get_f64(data, "first_beat_offset_seconds")?,
-        },
-        "DjKeylockChanged" => FfiPlayerEvent::DjKeylockChanged {
-            on: get_bool(data, "on")?,
-        },
-        "DjStretchBackendChanged" => FfiPlayerEvent::DjStretchBackendChanged {
+        }),
+        "TrackAdded" => track_added(data),
+        "TrackLoadFailed" => track_load_failed(data),
+        "NextTrackReady" => next_track_ready(data),
+        "EngineStarted" => Some(FfiPlayerEvent::EngineStarted),
+        "EngineStopped" => Some(FfiPlayerEvent::EngineStopped),
+        "CrossfadeStarted" => crossfade_started(data),
+        "CrossfadeSettingsChanged" => crossfade_settings_changed(data),
+        "CrossfadeCompleted" => Some(FfiPlayerEvent::CrossfadeCompleted),
+        "CrossfadeCancelled" => Some(FfiPlayerEvent::CrossfadeCancelled),
+        "SynchronizationChanged" => synchronization_changed(data),
+        "SessionTempoChanged" => session_tempo_changed(data),
+        "DjBpmDetected" => dj_bpm_detected(data),
+        "DjKeylockChanged" => dj_keylock_changed(data),
+        "DjStretchBackendChanged" => Some(FfiPlayerEvent::DjStretchBackendChanged {
             kind: decode_stretch_backend_kind(get_str(data, "backend")),
-        },
-        "AssetCommitted" => FfiPlayerEvent::AssetCommitted {
+        }),
+        "AssetCommitted" => Some(FfiPlayerEvent::AssetCommitted {
             asset_root: get_str(data, "asset_root").unwrap_or_default(),
             rel_path: get_str(data, "rel_path").unwrap_or_default(),
             final_len: get_f64(data, "final_len").map(|value| num_traits::cast(value).unwrap_or(0)),
-        },
-        "AssetFailed" => FfiPlayerEvent::AssetFailed {
+        }),
+        "AssetFailed" => Some(FfiPlayerEvent::AssetFailed {
             asset_root: get_str(data, "asset_root").unwrap_or_default(),
             rel_path: get_str(data, "rel_path").unwrap_or_default(),
             reason: get_str(data, "reason").unwrap_or_default(),
-        },
-        "AssetEvicted" => FfiPlayerEvent::AssetEvicted {
+        }),
+        "AssetEvicted" => Some(FfiPlayerEvent::AssetEvicted {
             asset_root: get_str(data, "asset_root").unwrap_or_default(),
             reason: decode_evict_reason(get_str(data, "reason")),
-        },
-        _ => return None,
+        }),
+        _ => None,
+    }
+}
+
+fn time_changed(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::TimeChanged {
+        seconds: get_f64(data, "seconds")?,
+    })
+}
+
+fn duration_changed(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::DurationChanged {
+        seconds: get_f64(data, "seconds")?,
+    })
+}
+
+fn buffered_duration_changed(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::BufferedDurationChanged {
+        seconds: get_f64(data, "seconds")?,
+    })
+}
+
+fn rate_changed(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::RateChanged {
+        rate: narrow_f32(get_f64(data, "rate")?),
+    })
+}
+
+fn volume_changed(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::VolumeChanged {
+        volume: narrow_f32(get_f64(data, "volume")?),
+    })
+}
+
+fn mute_changed(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::MuteChanged {
+        muted: get_bool(data, "muted")?,
+    })
+}
+
+fn status_changed(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::StatusChanged {
+        status: decode_player_status(get_f64(data, "status")?),
+    })
+}
+
+fn time_control_status_changed(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::TimeControlStatusChanged {
+        status: decode_time_control(get_f64(data, "status")?),
+    })
+}
+
+fn master_volume_changed(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::MasterVolumeChanged {
+        volume: narrow_f32(get_f64(data, "volume")?),
+    })
+}
+
+fn item_did_fail(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::ItemDidFail {
+        item_id: get_opt_id(data, "item_id"),
+        failure: get_failure(data, FAILURE)?,
+    })
+}
+
+fn track_metadata_changed(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::TrackMetadataChanged {
+        item_id: get_id_req(data, "item_id")?,
+    })
+}
+
+fn track_status_changed(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::TrackStatusChanged {
+        item_id: get_id_req(data, "item_id")?,
+        status: decode_track_status(data),
+    })
+}
+
+fn track_removed(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::TrackRemoved {
+        item_id: get_id_req(data, "item_id")?,
+    })
+}
+
+fn track_added(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::TrackAdded {
+        item_id: get_id_req(data, "item_id")?,
+        index: num_traits::cast(get_f64(data, "index")?).unwrap_or(0),
+    })
+}
+
+fn track_load_failed(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::TrackLoadFailed {
+        item_id: get_id_req(data, "item_id")?,
+        failure: get_failure(data, FAILURE)?,
+        auto_skipped: get_bool(data, "auto_skipped")?,
+    })
+}
+
+fn next_track_ready(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::NextTrackReady {
+        item_id: get_id_req(data, "item_id")?,
+        index: num_traits::cast(get_f64(data, "index")?).unwrap_or(0),
+    })
+}
+
+fn crossfade_started(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::CrossfadeStarted {
+        settings: decode_crossfade_settings(data)?,
+    })
+}
+
+fn crossfade_settings_changed(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::CrossfadeSettingsChanged {
+        settings: decode_crossfade_settings(data)?,
+    })
+}
+
+fn synchronization_changed(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::SynchronizationChanged {
+        state: decode_sync_snapshot(data)?,
+    })
+}
+
+fn session_tempo_changed(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::SessionTempoChanged {
+        beats_per_minute: get_f64(data, "beats_per_minute")?,
+    })
+}
+
+fn dj_bpm_detected(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::DjBpmDetected {
+        slot: num_traits::cast(get_f64(data, "slot")?).unwrap_or(0),
+        bpm: get_f64(data, "bpm")?,
+        confidence: get_f64(data, "confidence").map(narrow_f32),
+        first_beat_offset_seconds: get_f64(data, "first_beat_offset_seconds")?,
+    })
+}
+
+fn dj_keylock_changed(data: &JsValue) -> Option<FfiPlayerEvent> {
+    Some(FfiPlayerEvent::DjKeylockChanged {
+        on: get_bool(data, "on")?,
     })
 }
 
