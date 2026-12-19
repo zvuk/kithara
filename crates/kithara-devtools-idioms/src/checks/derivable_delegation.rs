@@ -2141,6 +2141,8 @@ mod tests {
         let (fixed, outcome) = fix_source(source)?;
         assert_eq!(outcome.writes, 1);
         assert!(fixed.contains("to self.0 {"));
+        assert_eq!(fixed.matches("#[inline]").count(), 2);
+        assert!(!fixed.contains("#[inline(always)]"));
         assert_eq!(
             attribute_before(&fixed, "fn a(&self) -> u32;"),
             Some("#[inline]")
@@ -2158,24 +2160,6 @@ mod tests {
         let (fixed, outcome) = fix_source(source)?;
         assert_eq!(outcome.writes, 1);
         assert!(fixed.contains("to self.inner {"));
-        assert_eq!(
-            attribute_before(&fixed, "fn a(&self) -> u32;"),
-            Some("#[inline]")
-        );
-        assert_eq!(
-            attribute_before(&fixed, "fn b(&self) -> u32;"),
-            Some("#[inline]")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn inline_attribute_is_not_dropped_or_duplicated() -> Result<()> {
-        let source = "impl Wrapper {\n    #[inline]\n    fn a(&self) -> u32 { self.0.a() }\n    #[inline]\n    fn b(&self) -> u32 { self.0.b() }\n}\n";
-        let (fixed, outcome) = fix_source(source)?;
-        assert_eq!(outcome.writes, 1);
-        assert_eq!(fixed.matches("#[inline]").count(), 2);
-        assert!(!fixed.contains("#[inline(always)]"));
         assert_eq!(
             attribute_before(&fixed, "fn a(&self) -> u32;"),
             Some("#[inline]")

@@ -165,9 +165,6 @@ impl Check<crate::config::IdiomsConfig> for DerivableGetter {
                 &cfg.qualified_deref_remaps,
             );
             for finding in analysis.findings {
-                if !finding.lint {
-                    continue;
-                }
                 let detail = finding.skip.map_or_else(
                     || {
                         format!(
@@ -286,7 +283,6 @@ struct RawAccessor<'a> {
 struct Converted<'a> {
     plan: MethodPlan,
     raw: RawAccessor<'a>,
-    const_fn: bool,
 }
 
 struct Finding {
@@ -296,7 +292,6 @@ struct Finding {
     method: String,
     type_name: String,
     line: usize,
-    lint: bool,
 }
 
 struct Edit {
@@ -369,23 +364,11 @@ fn analyze(
                 let Some(detected) = detect(method) else {
                     continue;
                 };
-                if let Some(attr) = method
+                if method
                     .attrs
                     .iter()
-                    .find(|attr| !method_attr_is_reproducible(attr, detected.kind))
+                    .any(|attr| !method_attr_is_reproducible(attr, detected.kind))
                 {
-                    findings.push(Finding {
-                        kind: detected.kind,
-                        skip: Some(format!(
-                            "fieldwork cannot reproduce the `{}` method attribute",
-                            attr.path().to_token_stream()
-                        )),
-                        field: detected.field,
-                        method: method.sig.ident.to_string(),
-                        type_name: type_name.clone(),
-                        line: method.sig.fn_token.span.start().line,
-                        lint: false,
-                    });
                     continue;
                 }
                 let key = format!("{rel}::{mod_prefix}{type_name}::{}", method.sig.ident);
@@ -446,36 +429,6 @@ fn analyze(
     FileAnalysis { edits, findings }
 }
 
-fn const_getter_reason(
-    strukt: Option<&ItemStruct>,
-    accessor: &RawAccessor<'_>,
-    field_accessors: Option<usize>,
-) -> Option<&'static str> {
-    const ROUTE: &str = "const accessor requires delegate::delegate! field forwarding";
-    if accessor.kind != AccessorKind::Get {
-        return Some(ROUTE);
-    }
-    if field_accessors != Some(1) {
-        return Some("const getter shares the field with another accessor");
-    }
-    if accessor.body != BodyKind::Move {
-        return Some("const getter does not return the field by value");
-    }
-    let Some(strukt) = strukt else {
-        return Some(ROUTE);
-    };
-    let Some(field) = struct_field(strukt, &accessor.field) else {
-        return Some(ROUTE);
-    };
-    if !is_copy_type(&field.ty) {
-        return Some("const getter field type is not Copy");
-    }
-    if accessor.return_ty != Some(&field.ty) {
-        return Some("const getter return type differs from the field type");
-    }
-    None
-}
-
 fn complete_type<'a>(
     completion: &mut Completion<'_, '_>,
     strukt: Option<&'a ItemStruct>,
@@ -483,22 +436,29 @@ fn complete_type<'a>(
 ) {
     let mut claimed = BTreeSet::new();
     let mut converted = Vec::new();
-    let mut field_counts = BTreeMap::<String, usize>::new();
-    for accessor in &raw {
-        *field_counts.entry(accessor.field.clone()).or_default() += 1;
-    }
+    let option_set_some_fields: BTreeSet<String> = raw
+        .iter()
+        .filter(|accessor| {
+            accessor.kind == AccessorKind::With && accessor.body == BodyKind::OptionSetSome
+        })
+        .map(|accessor| accessor.field.clone())
+        .collect();
     for accessor in raw {
-        let const_gate = if accessor.method.sig.constness.is_some() {
-            const_getter_reason(
-                strukt,
-                &accessor,
-                field_counts.get(&accessor.field).copied(),
+        let (plan, skip) = if accessor.method.sig.constness.is_some() {
+            (
+                None,
+                Some("const accessor requires delegate::delegate! field forwarding".to_owned()),
             )
-        } else {
-            None
-        };
-        let (plan, skip) = if let Some(reason) = const_gate {
-            (None, Some(reason.to_owned()))
+        } else if accessor.kind == AccessorKind::Set
+            && option_set_some_fields.contains(&accessor.field)
+        {
+            (
+                None,
+                Some(
+                    "fieldwork `option_set_some` cannot share a field with a mutating setter"
+                        .to_owned(),
+                ),
+            )
         } else {
             match conversion_reason(completion, strukt, &accessor, &claimed) {
                 Ok(plan) => qualification_guard_reason(completion, strukt, &accessor, plan)
@@ -506,7 +466,6 @@ fn complete_type<'a>(
                 Err(reason) => (None, Some(reason.to_owned())),
             }
         };
-        let const_fn = accessor.method.sig.constness.is_some() && plan.is_some();
         completion.findings.push(Finding {
             skip,
             field: accessor.field.clone(),
@@ -514,14 +473,12 @@ fn complete_type<'a>(
             line: accessor.method.sig.fn_token.span.start().line,
             method: accessor.method.sig.ident.to_string(),
             type_name: accessor.type_name.clone(),
-            lint: true,
         });
         if let Some(plan) = plan {
             claimed.insert((accessor.field.clone(), accessor.kind));
             converted.push(Converted {
                 plan,
                 raw: accessor,
-                const_fn,
             });
         }
     }
@@ -1137,7 +1094,7 @@ fn add_struct_attributes(
 fn fieldwork_mode(strukt: &ItemStruct, converted: &[Converted<'_>]) -> FieldworkMode {
     if converted
         .iter()
-        .any(|conversion| conversion.raw.kind == AccessorKind::Set || conversion.const_fn)
+        .any(|conversion| conversion.raw.kind == AccessorKind::Set)
     {
         return FieldworkMode::OptIn;
     }
@@ -1408,9 +1365,6 @@ fn field_config(methods: &FieldMethods<'_>) -> String {
     }
     if methods.with.is_some_and(|with| with.plan.option_set_some) {
         parts.push("option_set_some".to_owned());
-    }
-    if methods.get.is_some_and(|get| get.const_fn) {
-        parts.push("const_fn".to_owned());
     }
     if let Some(visibility) = common_vis
         && visibility != "pub"
@@ -1777,38 +1731,11 @@ mod tests {
 
         assert_eq!(findings.len(), 2);
         assert!(outcome.changes.is_empty());
-        assert_eq!(
-            outcome.skipped,
-            [
-                "const getter shares the field with another accessor",
-                "const accessor requires delegate::delegate! field forwarding",
-            ]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn const_getter_alone_on_copy_field_converts() -> Result<()> {
-        let source = "struct S {\n    value: u8,\n}\nimpl S {\n    pub const fn value(&self) -> u8 { self.value }\n}\n";
-        let (fixed, outcome, findings) = fix(source)?;
-
-        assert!(outcome.skipped.is_empty());
-        assert_eq!(findings.len(), 1);
-        assert!(findings[0].skip.is_none());
-        assert!(fixed.contains("#[field(get, const_fn)]"), "{fixed}");
-        assert!(!fixed.contains("pub const fn value"), "{fixed}");
-        Ok(())
-    }
-
-    #[test]
-    fn const_getter_on_non_copy_field_is_skipped() -> Result<()> {
-        let source = "struct S {\n    name: String,\n}\nimpl S {\n    pub const fn name(&self) -> String { self.name }\n}\n";
-        let (_, outcome, _) = fix(source)?;
-
-        assert!(outcome.changes.is_empty());
-        assert_eq!(
-            outcome.skipped,
-            ["const getter does not return the field by value"]
+        assert!(
+            outcome
+                .skipped
+                .iter()
+                .all(|reason| reason.contains("delegate::delegate!"))
         );
         Ok(())
     }
@@ -1861,34 +1788,17 @@ mod tests {
     }
 
     #[test]
-    fn must_use_getter_reports_an_explicit_skip_reason() -> Result<()> {
-        let source = "struct S {\n    value: u8,\n}\nimpl S {\n    #[must_use]\n    pub fn value(&self) -> u8 { self.value }\n}\n";
-        let (fixed, outcome, findings) = fix(source)?;
+    fn setter_sharing_option_set_some_field_is_skipped() -> Result<()> {
+        let source = "struct S {\n    value: Option<u8>,\n}\nimpl S {\n    pub fn with_value(mut self, value: u8) -> Self { self.value = Some(value); self }\n    pub fn set_value(&mut self, value: Option<u8>) -> &mut Self { self.value = value; self }\n}\n";
+        let (fixed, outcome, _) = fix(source)?;
 
-        assert_eq!(fixed, source);
-        assert!(outcome.changes.is_empty());
-        assert_eq!(findings.len(), 1);
-        assert!(!findings[0].lint);
         assert_eq!(
             outcome.skipped,
-            ["fieldwork cannot reproduce the `must_use` method attribute"]
+            ["fieldwork `option_set_some` cannot share a field with a mutating setter"]
         );
-        Ok(())
-    }
-
-    #[test]
-    fn inline_getter_reports_an_explicit_skip_reason() -> Result<()> {
-        let source = "struct S {\n    value: u8,\n}\nimpl S {\n    #[inline]\n    pub fn value(&self) -> u8 { self.value }\n}\n";
-        let (fixed, outcome, findings) = fix(source)?;
-
-        assert_eq!(fixed, source);
-        assert!(outcome.changes.is_empty());
-        assert_eq!(findings.len(), 1);
-        assert!(!findings[0].lint);
-        assert_eq!(
-            outcome.skipped,
-            ["fieldwork cannot reproduce the `inline` method attribute"]
-        );
+        assert!(fixed.contains("option_set_some"), "{fixed}");
+        assert!(!fixed.contains("#[field(set"), "{fixed}");
+        assert!(fixed.contains("pub fn set_value"), "{fixed}");
         Ok(())
     }
 
