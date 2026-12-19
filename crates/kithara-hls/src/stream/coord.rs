@@ -657,11 +657,10 @@ pub(super) mod tests {
     async fn cancelled_source_wait_is_terminal(#[case] budget: Option<Duration>) {
         let (coord, _bus, _ctx, _abr_state) = switch_coord();
         coord.cancel.cancel();
-        let result = spawn_blocking_on(&Handle::current(), move || {
-            coord.wait_range(0..1, budget, None)
-        })
-        .await
-        .expect("cancelled source wait joins");
+        let runtime = Handle::try_current().expect("reader test runtime");
+        let result = spawn_blocking_on(&runtime, move || coord.wait_range(0..1, budget, None))
+            .await
+            .expect("cancelled source wait joins");
         assert!(
             matches!(result, Err(StreamError::Source(SourceError::Cancelled))),
             "source cancellation must stop the read, not request a retry: {result:?}"
@@ -674,7 +673,8 @@ pub(super) mod tests {
         let reader = ReaderControl::new(Some(coord.cancel.clone()));
         reader.cancel();
         let source_cancel = coord.cancel.clone();
-        let result = spawn_blocking_on(&Handle::current(), move || {
+        let runtime = Handle::try_current().expect("reader test runtime");
+        let result = spawn_blocking_on(&runtime, move || {
             coord.wait_range(0..1, None, Some(&reader))
         })
         .await
