@@ -245,11 +245,11 @@ fn attach_beat_evidence(
         let Some(grid) = sections.grid.as_ref() else {
             return Err(BlobError::Corrupt);
         };
-        if !evidence.extrapolated().is_empty() {
-            validate_extrapolated_edges(&grid.as_raw().beats, evidence.extrapolated())?;
-        }
+        let raw = grid.as_raw();
+        let (prefix, suffix) = validate_extrapolated_edges(&raw.beats, evidence.extrapolated())?;
         if let Some(witness) = evidence.period_witness() {
-            validate_period_witness_bpm(grid.as_raw().bpm, witness)?;
+            let measured = &raw.beats[prefix..raw.beats.len() - suffix];
+            validate_period_witness(raw.bpm, measured, observations.as_ref(), witness)?;
         }
         beat.set_evidence(Some(evidence));
     }
@@ -259,37 +259,63 @@ fn attach_beat_evidence(
     Ok(())
 }
 
-fn validate_period_witness_bpm(grid_bpm: f64, witness: &PeriodWitness) -> Result<(), BlobError> {
+fn validate_period_witness(
+    grid_bpm: f64,
+    measured: &[kithara_beat::GridBeat],
+    observations: Option<&PercussionObservations>,
+    witness: &PeriodWitness,
+) -> Result<(), BlobError> {
     const WITNESS_BPM_REL_TOLERANCE: f64 = 1e-6;
+    const MIN_MEASURED_BEATS: usize = 2;
     let witness_bpm = witness.bpm();
-    if !grid_bpm.is_finite()
-        || grid_bpm <= 0.0
-        || (witness_bpm - grid_bpm).abs() > grid_bpm * WITNESS_BPM_REL_TOLERANCE
-    {
-        return Err(BlobError::Corrupt);
-    }
-    Ok(())
+    let bpm_ok = grid_bpm.is_finite()
+        && grid_bpm > 0.0
+        && (witness_bpm - grid_bpm).abs() <= grid_bpm * WITNESS_BPM_REL_TOLERANCE;
+    let min_span = consts::PERIOD_WITNESS_WINDOWS * consts::PERIOD_WITNESS_MIN_WINDOW_BEATS;
+    let span_ok = measured.len() >= MIN_MEASURED_BEATS
+        && measured
+            .first()
+            .zip(measured.last())
+            .and_then(|(first, last)| last.ordinal.checked_sub(first.ordinal)?.checked_add(1))
+            .and_then(|span| usize::try_from(span).ok())
+            .is_some_and(|span| span >= min_span);
+    let min_events = consts::PERIOD_WITNESS_WINDOWS * consts::PERIOD_WITNESS_MIN_WINDOW_QUARTERS;
+    let obs_ok = observations.is_some_and(|obs| {
+        obs.is_available()
+            && obs
+                .events()
+                .iter()
+                .filter(|ev| {
+                    let [kick, snare, _] = ev.raw_voices();
+                    kick != 0 || snare != 0
+                })
+                .count()
+                >= min_events
+    });
+    (bpm_ok && span_ok && obs_ok)
+        .then_some(())
+        .ok_or(BlobError::Corrupt)
 }
 
 fn validate_extrapolated_edges(
     beats: &[kithara_beat::GridBeat],
     ranges: &[Range<i64>],
-) -> Result<(), BlobError> {
-    let valid = match ranges {
-        [only] => {
-            contiguous_prefix_len(beats, only).is_some()
-                || contiguous_suffix_len(beats, only).is_some()
-        }
-        [first, second] => matches!(
-            (
-                contiguous_prefix_len(beats, first),
-                contiguous_suffix_len(beats, second),
-            ),
-            (Some(prefix), Some(suffix)) if prefix + suffix < beats.len()
-        ),
-        _ => false,
-    };
-    valid.then_some(()).ok_or(BlobError::Corrupt)
+) -> Result<(usize, usize), BlobError> {
+    match ranges {
+        [] => Ok((0, 0)),
+        [only] => contiguous_prefix_len(beats, only)
+            .map(|prefix| (prefix, 0))
+            .or_else(|| contiguous_suffix_len(beats, only).map(|suffix| (0, suffix)))
+            .ok_or(BlobError::Corrupt),
+        [first, second] => match (
+            contiguous_prefix_len(beats, first),
+            contiguous_suffix_len(beats, second),
+        ) {
+            (Some(prefix), Some(suffix)) if prefix + suffix < beats.len() => Ok((prefix, suffix)),
+            _ => Err(BlobError::Corrupt),
+        },
+        _ => Err(BlobError::Corrupt),
+    }
 }
 
 fn contiguous_prefix_len(beats: &[kithara_beat::GridBeat], range: &Range<i64>) -> Option<usize> {
