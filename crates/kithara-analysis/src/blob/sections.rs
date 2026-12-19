@@ -367,7 +367,7 @@ fn decode_zigzag_i64(encoded: u64) -> i64 {
     i64::from_le_bytes(raw.to_le_bytes())
 }
 
-fn write_beat_evidence(
+pub(super) fn write_beat_evidence(
     evidence: Option<&BeatEvidence>,
     observations: Option<&PercussionObservations>,
     out: &mut Vec<u8>,
