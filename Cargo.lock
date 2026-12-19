@@ -5760,6 +5760,7 @@ dependencies = [
  "kithara-apple",
  "kithara-bufpool",
  "kithara-core-test-fixtures",
+ "kithara-sample",
  "kithara-signal",
  "kithara-test-fixtures",
  "kithara-test-utils",
@@ -6880,6 +6881,7 @@ dependencies = [
  "assert_no_alloc",
  "criterion",
  "kithara-test-utils",
+ "num-traits",
  "ordered-float 5.5.0",
  "thiserror 2.0.21",
 ]

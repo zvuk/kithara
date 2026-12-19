@@ -10,6 +10,7 @@ keywords = ["audio", "pcm", "sample", "dsp"]
 categories = ["multimedia::audio"]
 
 [dependencies]
+num-traits = { workspace = true }
 ordered-float = { workspace = true }
 thiserror = { workspace = true }
 

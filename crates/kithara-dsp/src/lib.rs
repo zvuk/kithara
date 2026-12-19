@@ -41,7 +41,7 @@ pub mod window;
 pub use backend::route::table::measured as routes;
 pub use backend::sanitize;
 pub use buffer::{append_interleaved, deinterleave_channels_into_at, interleave_into};
-pub use conversion::{f32_to_pcm16, pcm16le_to_f32};
+pub use conversion::{f32_to_pcm16, f32_to_pcm16_dithered, pcm16le_to_f32};
 pub use layout::{deinterleave_channel_major, deinterleave_variable, downmix};
 pub use vector::{
     add, affine, crossfade_linear, div, last_loud, mul_add, multiply_in_place,

@@ -81,6 +81,11 @@ impl<T: SampleRepr, P: SamplePolicy<T>> Sample<T, P> {
     }
 
     #[inline]
+    pub(crate) fn into_storage(self) -> T::Storage {
+        self.value
+    }
+
+    #[inline]
     pub(crate) const fn from_validated(value: T::Storage) -> Self {
         Self {
             value,
