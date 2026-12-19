@@ -275,3 +275,204 @@ async fn lane_retirement_survives_a_full_dispatcher(#[case] drive: RetirementDri
         track_entry(&track, &mut rig, Bound::AtOrAfter(frame(0))),
         Some(frame(0))
     );
+}
+
+#[kithara::test]
+#[case::before_tick(false)]
+#[case::after_tick(true)]
+fn lane_retirement_failed_open_cannot_latch_an_old_preparation_failure(
+    #[case] tick_before_refusal: bool,
+) {
+    let mut rig = rig();
+    let mut track = track(A);
+    let loading = load(&mut track, &mut rig, Position::ZERO);
+    let requested = command_at_zero(
+        &mut track,
+        &mut rig,
+        TrackCommand::Seek { to: Position::ZERO },
+    )
+    .expect("source request while opening");
+    rig.opens.drain();
+    let mut opening = rig.opens.next_due((), 1).expect("opening source");
+    assert_eq!(opening.seq(), loading);
+    let [DispatcherCommand::Load(request)] = opening.commands_mut().as_mut_slice() else {
+        panic!("one open request");
+    };
+    request.inbox.drain();
+    let due = request
+        .inbox
+        .next_due(
+            LaneFrame {
+                segment: SegmentId::FIRST,
+                frame: 0,
+            },
+            1,
+        )
+        .expect("source preparation");
+    assert_eq!(due.seq(), requested);
+    due.refuse(kithara_audio::TrackFailureKind::SourceCancelled);
+    opening.defer();
+    assert!(matches!(
+        in_pass(&mut rig, frame(0), |out| track.prepare_entry(frame(0), out)),
+        Err(PlayError::Lane(
+            kithara_audio::TrackFailureKind::SourceCancelled
+        ))
+    ));
+    assert_eq!(track.status(), TrackStatus::Loading);
+    if tick_before_refusal {
+        in_pass(&mut rig, frame(0), |out| track.tick(frame(0), out));
+        assert!(matches!(track.status(), TrackStatus::Failed { .. }));
+    }
+    rig.opens
+        .resume(loading, (), ())
+        .expect("matching deferred open")
+        .refuse(LoadRefusal::Cancelled);
+    let receipt = rig.dispatcher.receipts().next().expect("open refusal");
+    answer_source(&mut track, &mut rig, receipt);
+    assert_eq!(track.status(), TrackStatus::Idle);
+    in_pass(&mut rig, frame(0), |out| track.tick(frame(0), out));
+    assert_eq!(
+        track.status(),
+        TrackStatus::Idle,
+        "retired preparation cannot fail an idle source"
+    );
+}
+
+#[kithara::test]
+fn lane_retirement_late_receipts_do_not_reopen_or_reconfigure_the_scope() {
+    let mut rig = rig();
+    let mut track = track(A);
+    let loading = load(&mut track, &mut rig, Position::ZERO);
+    let requested = command_at_zero(
+        &mut track,
+        &mut rig,
+        TrackCommand::Configure(
+            TrackSettingsChange::Controls(WarpControlsChange::Pitch(Pitch::HELD)),
+            When::Next,
+        ),
+    )
+    .expect("pending configuration");
+    command_at_zero(&mut track, &mut rig, TrackCommand::Release);
+    let latency = track.snapshot().engine_latency;
+    rig.opens.drain();
+    let mut opening = rig.opens.next_due((), 1).expect("opening source");
+    assert_eq!(opening.seq(), loading);
+    let [DispatcherCommand::Load(request)] = opening.commands_mut().as_mut_slice() else {
+        panic!("one open request");
+    };
+    request.inbox.drain();
+    let due = request
+        .inbox
+        .next_due(
+            LaneFrame {
+                segment: SegmentId::FIRST,
+                frame: 0,
+            },
+            1,
+        )
+        .expect("pending old configuration");
+    assert_eq!(due.seq(), requested);
+    due.apply(kithara_render::LaneApplied {
+        source_basis: None,
+        engine_latency: FrameCount::new(123),
+        ready: Some(SegmentId::FIRST),
+    });
+    opening.defer();
+    in_pass(&mut rig, frame(0), |out| track.tick(frame(0), out));
+    assert_eq!(
+        track.snapshot().engine_latency,
+        latency,
+        "closed-scope receipts cannot change source facts"
+    );
+    assert!(!track.snapshot().pending_lane);
+    assert!(
+        command_at_zero(
+            &mut track,
+            &mut rig,
+            TrackCommand::Configure(
+                TrackSettingsChange::Controls(WarpControlsChange::Pitch(Pitch::default())),
+                When::Next,
+            )
+        )
+        .is_none()
+    );
+    assert!(!track.projected().controls().pitch().keylock());
+    rig.opens
+        .resume(loading, (), ())
+        .expect("retiring open")
+        .refuse(LoadRefusal::Cancelled);
+    let receipt = rig
+        .dispatcher
+        .receipts()
+        .next()
+        .expect("terminal open refusal");
+    answer_source(&mut track, &mut rig, receipt);
+    assert_eq!(track.status(), TrackStatus::Released);
+    assert!(!track.projected().controls().pitch().keylock());
+}
+
+#[kithara::test]
+fn cached_source_progress_does_not_need_a_render_turn() {
+    use kithara_render::{
+        PcmPacket,
+        mock::{PacketRing, chunk},
+    };
+    use kithara_signal::AudioSpec;
+
+    let mut rig = rig();
+    let mut track = Track::new(PlayerConfig {
+        item: TrackId::allocate(),
+        slot: None,
+        settings: TrackSettings::default(),
+    })
+    .expect("valid background track");
+    let seq = load(&mut track, &mut rig, Position::from_secs(10));
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("source rate"));
+    let mut packets = PacketRing::with_duration(spec, None, 1);
+    packets.push(PcmPacket::Chunk(chunk(
+        spec,
+        SegmentId::FIRST,
+        0,
+        0,
+        &[0.5; 8],
+    )));
+    let source = packets.playhead();
+    let opened = OpenedTrack {
+        src: Arc::from("paused"),
+        pcm: Box::new(packets.receiver.take().expect("PCM receiver")),
+        playhead: source.clone(),
+        metadata: Box::default(),
+        abr: None,
+    };
+    let receipt = rig
+        .open(Ok(kithara_render::mock::loaded(seq, opened)))
+        .expect("opened source");
+    answer_source(&mut track, &mut rig, receipt);
+    assert_eq!(track.status(), TrackStatus::Loaded);
+    assert!(!packets.playing());
+    assert_eq!(track.snapshot().cached, Duration::ZERO);
+    source.set_cached(CachedSpan::BytePrefix {
+        cached: 1,
+        total: 4,
+    });
+    assert_eq!(track.snapshot().cached, Duration::ZERO);
+    source.set_duration(Some(Duration::from_secs(187)));
+    assert_eq!(track.snapshot().cached, Duration::from_millis(46_750));
+    source.set_cached(CachedSpan::BytePrefix {
+        cached: 4,
+        total: 4,
+    });
+    assert_eq!(track.snapshot().cached, Duration::from_secs(187));
+    source.set_cached(CachedSpan::BytePrefix {
+        cached: 3,
+        total: 0,
+    });
+    assert_eq!(track.snapshot().cached, Duration::from_secs(187));
+    assert_eq!(track.snapshot().position, Position::from_secs(10));
+    assert!(!packets.playing());
+
+    command_at_zero(&mut track, &mut rig, TrackCommand::Release);
+    source.set_duration(Some(Duration::from_secs(999)));
+    assert_eq!(track.snapshot().cached, Duration::ZERO);
+    assert!(track.playhead.is_none());
+}
