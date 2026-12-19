@@ -6,7 +6,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version = "1.88"
-description = "Stress test scheduling, pressure telemetry, hang-dump correlation, and report rendering"
+description = "Stress scheduling, pressure telemetry, hang-dump correlation, and report rendering."
 
 [dependencies]
 kithara-devtools-context = { workspace = true }

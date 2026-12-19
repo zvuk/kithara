@@ -1,6 +1,6 @@
 ---
 name: pr
-description: Use when drafting pull request descriptions from branch commits and diffs via docs/workflows/pr-description.md.
+description: Use when drafting pull request descriptions from branch commits and diffs using docs/workflows/pr-description.md.
 metadata:
   author: kithara-team
   version: "1.0.0"
@@ -13,43 +13,53 @@ metadata:
 
 # PR Description
 
-Generate accurate, reviewer-oriented pull request descriptions strictly grounded in branch commits, diffs, and observed validation evidence.
+Write accurate PR descriptions grounded in branch commits, diffs, and observed
+validation output.
 
 ## Purpose
 
-Use this skill when the user asks to write or update a PR description, summarize a branch for code review, or populate `docs/workflows/pr-description.md`.
+Use this skill when the user asks to write or update a PR description,
+summarize a branch for review, or fill `docs/workflows/pr-description.md`.
 
-Do not use this skill to write commit messages (use `commit`) or to audit code hygiene (use `code-hygiene`).
+Do not use this skill to write commit messages (`commit`) or check code hygiene
+(`code-hygiene`).
 
 ## Prerequisites
 
-- Git checkout with an identifiable base ref (`main` or upstream tracking branch).
-- Canonical template available in `docs/workflows/pr-description.md` (single source of truth -- never invent a competing PR template).
+- Git checkout with a known base ref (`main` or upstream tracking branch).
+- Canonical template at `docs/workflows/pr-description.md`. Do not invent a
+  competing template.
 
 ## Instructions
 
-1. **Inspect branch history and diff against the merge base**:
+### 1. Inspect branch history and diff
 
-- Compare `HEAD` against its upstream branch or `main` merge base (`git log`, `git diff --stat`, and focused `git diff`) to see committed changes.
-- If the branch has no commits ahead of the base yet, inspect working-tree changes (`git status --short`, `git diff`, `git diff --cached`).
-- If commits exist alongside uncommitted edits, include uncommitted edits only if requested, and offer to commit them first before finalizing the PR description.
+1. Compare `HEAD` to the upstream branch or `main` merge base.
+1. Run `git log`, `git diff --stat`, and focused `git diff` commands.
+1. If there are no commits ahead of base, inspect `git status --short` and
+  working-tree diffs.
+1. If both commits and uncommitted edits exist, include uncommitted edits only
+  when asked. Offer `commit` first.
 
-1. **Follow `docs/workflows/pr-description.md` structure**:
+### 2. Follow `docs/workflows/pr-description.md`
 
-- Write in English matching the canonical headings (`## Summary`, `## Behavior / scope`, `## Validation`, `## Surface impact`, `## Risks / follow-ups`).
-- Write `## Summary` as concise reviewer-focused prose explaining motivation and impact rather than a mechanical bullet dump.
-- Cite only commands actually observed passing or explicitly note unexecuted checks under `not run:`.
-- Never leave impact fields implicit: state `none` when `Public API`, `Platform/runtime`, or `Perf-sensitive paths` are unchanged.
+1. Use the exact English headings: `## Summary`, `## Behavior / scope`,
+  `## Validation`, `## Surface impact`, and `## Risks / follow-ups`.
+1. Write `## Summary` as short reviewer-focused prose explaining why and impact.
+1. Cite only commands observed passing. List skipped checks under `not run:`.
+1. Write `none` explicitly when `Public API`, `Platform/runtime`, or
+  `Perf-sensitive paths` did not change.
 
 ### Formatting guidelines
 
-- Derive every claim exclusively from verified commits, diffs, and tool outputs.
-- Keep `## Behavior / scope` crisp (`- contract or behavior:` and `- affected area:`).
-- Do not fabricate test results, benchmarks, or follow-up tickets not present in repository evidence.
+- Ground every claim in checked commits, diffs, and tool outputs.
+- Keep `## Behavior / scope` crisp (`- contract or behavior:` and
+  `- affected area:`).
+- Do not invent test results, benchmarks, or tickets absent from repo evidence.
 
 ## Examples
 
-- **Should trigger -- committed feature branch**:
+- **Trigger - committed feature branch**:
   User: *"Draft a PR description for this branch against main."*
   Example output:
 
@@ -75,18 +85,23 @@ Align repository skills and thresholds with deterministic Tier 1 validation so s
 - Upstream OpenSpec vendor templates remain unmodified until regenerated.
 ```
 
-- **Should trigger -- uncommitted local prototype**:
-  User: *"Summarize my unstaged changes as PR notes."* -> inspects `git diff` + `git diff --cached`, drafts notes, offers `commit` first.
-- **Should NOT trigger -- creating commits**:
-  *"Commit these staged files"* -> handle via `commit`.
+- **Trigger - uncommitted local prototype**:
+  User: *"Summarize my unstaged changes as PR notes."* -> inspect `git diff` and
+  `git diff --cached`, draft notes, and offer `commit` first.
+- **Do NOT trigger - creating commits**:
+  *"Commit these staged files"* -> use `commit`.
 
 ## Limitations
 
-- Cannot verify remote CI check statuses unless fetched explicitly or observed in tool output.
-- Very large diffs should be inspected per subsystem rather than summarized blindly from `--stat` alone.
+- Cannot check remote CI statuses unless fetched or shown in tool output.
+- Inspect large diffs per subsystem instead of trusting `--stat` alone.
 
 ## Troubleshooting
 
-- **Detached HEAD or missing upstream tracking branch**: Fall back explicitly to `git merge-base HEAD main` (or `production/main`) and note the comparison base in the draft.
-- **Branch has zero commits ahead of base**: Do not report an empty PR; fall back to working-tree diff (`git diff`) and note that changes are uncommitted.
-- **Validation was partial or skipped**: Record exact subset commands under `## Validation` and list unverified suites under `not run:` rather than claiming full CI pass.
+- **Detached HEAD or missing upstream branch**: Use
+  `git merge-base HEAD main` (or `production/main`). Name that base in the draft.
+- **Zero commits ahead of base**: Use the working-tree `git diff`. State that
+  edits are uncommitted.
+- **Partial or skipped validation**: List exact commands run under
+  `## Validation` and skipped suites under `not run:`. Do not claim full CI
+  pass.

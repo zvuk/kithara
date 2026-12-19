@@ -6,7 +6,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Live HLS packaging: ADTS framing, segment rotation, and playlist window"
+description = "Live HLS packaging: ADTS framing, segment rotation, and playlist window."
 
 [package.metadata.cargo-machete]
 # `serde` is reached only through `#[derive(Patch)]`, whose expansion names

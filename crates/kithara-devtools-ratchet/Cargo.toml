@@ -6,7 +6,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version = "1.88"
-description = "AST scanning, exclusions, autofix rewriting, and baseline ratcheting for devtools"
+description = "AST scanning, exclusions, autofix rewriting, and baseline ratcheting for devtools."
 
 [package.metadata.cargo-machete]
 ignored = ["proc-macro2"]

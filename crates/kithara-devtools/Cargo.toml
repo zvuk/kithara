@@ -4,7 +4,7 @@ version = "0.0.1-alpha5"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
-description = "Reusable, config-driven xtask command core (lint, format, test, health and friends)"
+description = "Config-driven xtask command core for lint, format, test, and health."
 repository = "https://github.com/zvuk/kithara"
 
 [features]

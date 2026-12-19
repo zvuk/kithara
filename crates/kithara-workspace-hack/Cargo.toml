@@ -6,7 +6,7 @@
 name = "kithara-workspace-hack"
 version = "0.0.1-alpha5"
 edition = "2021"
-description = "workspace-hack package, managed by hakari"
+description = "Workspace-hack package managed by hakari."
 license = "MIT OR Apache-2.0"
 publish = false
 

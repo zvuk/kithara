@@ -6,7 +6,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version = "1.88"
-description = "Source formatting, comment hygiene, const locality, and documentation fitness checks"
+description = "Source formatting, comment hygiene, const locality, and documentation checks."
 
 [dependencies]
 kithara-devtools-context = { workspace = true }
