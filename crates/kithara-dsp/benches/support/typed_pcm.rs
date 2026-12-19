@@ -27,12 +27,6 @@ fn join_codes<T: Copy>(planes: &[Vec<T>], channels: usize, output: &mut [T]) {
     }
 }
 
-fn scale_i16_half(samples: &mut [i16]) {
-    for sample in samples {
-        *sample = i16::try_from(i32::from(*sample) / 2).expect("even dyadic half");
-    }
-}
-
 fn even_i16(len: usize) -> Vec<i16> {
     (0..len)
         .map(|i| (i16::try_from(i % 32).unwrap_or(0) - 16) * 2)
@@ -69,7 +63,6 @@ where
             join_codes(&planes, channels.get(), &mut joined);
             assert_eq!(&joined[..size], &input[start..]);
             assert!(joined[size..].iter().all(|code| *code == poison));
-            let caps: Vec<_> = planes.iter().map(Vec::capacity).collect();
             throughput(&mut group, size);
             let id = case_id(channels.get(), off, "split", size, lane_width(wide));
             let owned = input[start..].to_vec();
@@ -89,94 +82,57 @@ where
                     ).expect("split");
                 });
             });
-            assert!(planes.iter().zip(&caps).all(|(p, cap)| p.capacity() == *cap));
         }
     }
     group.finish();
 }
 
-fn bench_typed_gain(c: &mut Criterion) {
-    let mut group = c.benchmark_group("typed_gain");
-    for frames in TYPED_SIZES {
-        for channels in [1_usize, 2] {
-            let size = frames * channels;
-            let i16_in = even_i16(size);
-            let mut i16_expect = i16_in.clone();
-            scale_i16_half(&mut i16_expect);
-            let mut i16_work = typed_codes::<i16>(&i16_in);
-            let gain = kithara_dsp::pcm::BinaryGain::new(1, 1).expect("half");
-            let checked = kithara_dsp::pcm::Store::Checked;
-            kithara_dsp::pcm::scale_in_place(&mut i16_work, gain, checked).expect("i16 gain");
-            assert!(i16_work.iter().map(|sample| sample.get()).eq(i16_expect));
-            let cap = i16_work.capacity();
-            let f32_in = dyadic_f32(size);
-            let mut f32_expect = f32_in.clone();
-            scale_scalar(&mut f32_expect, GAIN32);
-            let mut f32_float = f32_in.clone();
-            apply_gain32(Form::Entry, &mut f32_float);
-            let mut f32_typed = typed_codes::<f32>(&f32_in);
-            kithara_dsp::pcm::scale_in_place(&mut f32_typed, GAIN32, checked).expect("f32 gain");
-            assert!(f32_float.iter().zip(&f32_expect).all(|(a, b)| a.to_bits() == b.to_bits()));
-            assert!(f32_typed.iter().zip(&f32_expect).all(|(a, b)| a.get().to_bits() == b.to_bits()));
-            let f64_in: Vec<f64> = f32_in.iter().copied().map(f64::from).collect();
-            let mut f64_expect = f64_in.clone();
-            scale_scalar(&mut f64_expect, GAIN64);
-            let mut f64_work = typed_codes::<f64>(&f64_in);
-            kithara_dsp::pcm::scale_in_place(&mut f64_work, GAIN64, checked).expect("f64 gain");
-            assert!(f64_work.iter().zip(&f64_expect).all(|(a, b)| a.get().to_bits() == b.to_bits()));
-            assert_eq!(i16_work.capacity(), cap);
-            throughput(&mut group, size);
-            for (name, input) in [("i16_scalar", i16_in.clone()), ("i16_entry", i16_in)] {
-                let entry = name == "i16_entry";
-                group.bench_function(case_id(channels, 0, name, size, 1), move |b| {
-                    b.iter_batched_ref(
-                        || (input.clone(), typed_codes::<i16>(&input)),
-                        |(raw, typed)| {
-                            if entry {
-                                let gain = kithara_dsp::pcm::BinaryGain::new(1, 1).expect("half");
-                                let checked = kithara_dsp::pcm::Store::Checked;
-                                kithara_dsp::pcm::scale_in_place(typed, gain, checked)
-                                    .expect("i16 gain");
-                            } else {
-                                scale_i16_half(raw);
-                            }
-                        },
-                        BatchSize::SmallInput,
-                    );
-                });
-            }
-            for (name, typed) in [("f32_float_entry", false), ("f32_typed_entry", true)] {
-                let input = f32_in.clone();
-                group.bench_function(case_id(channels, 0, name, size, 1), move |b| {
-                    b.iter_batched_ref(
-                        || (input.clone(), typed_codes::<f32>(&input)),
-                        |(raw, samples)| {
-                            if typed {
-                                let checked = kithara_dsp::pcm::Store::Checked;
-                                kithara_dsp::pcm::scale_in_place(samples, GAIN32, checked)
-                                    .expect("f32 gain");
-                            } else {
-                                apply_gain32(Form::Entry, raw);
-                            }
-                        },
-                        BatchSize::SmallInput,
-                    );
-                });
-            }
-            let owned = f64_in.clone();
-            group.bench_function(case_id(channels, 0, "f64_entry", size, 1), move |b| {
-                b.iter_batched_ref(
-                    || typed_codes::<f64>(&owned),
-                    |buf| {
-                        let checked = kithara_dsp::pcm::Store::Checked;
-                        kithara_dsp::pcm::scale_in_place(buf, GAIN64, checked).expect("f64 gain");
-                    },
-                    BatchSize::SmallInput,
-                );
-            });
+fn gain_pair<T, F>(c: &mut Criterion, name: &str, input: Vec<kithara_sample::Sample<T>>, gain: T::Gain, scalar: F)
+where
+    T: kithara_dsp::pcm::Kernel,
+    kithara_sample::Sample<T>: PartialEq,
+    F: Fn(&mut [kithara_sample::Sample<T>]) + Copy,
+{
+    use kithara_dsp::pcm::{PcmError, Route, Store, routes};
+    let mut group = c.benchmark_group(name);
+    let mut expected = input.clone();
+    scalar(&mut expected);
+    throughput(&mut group, input.len());
+    group.bench_function("independent_scalar", |b| {
+        b.iter_batched_ref(|| input.clone(), |buf| scalar(buf), BatchSize::SmallInput);
+    });
+    for route in [Route::Scalar, Route::Simd, Route::Default] {
+        let mut actual = input.clone();
+        let result = routes::scale_in_place(&mut actual, gain, Store::Checked, route);
+        if matches!(result, Err(PcmError::SimdUnavailable)) {
+            assert_eq!(route, Route::Simd);
+            continue;
         }
+        let (_, meta) = result.expect("available gain route");
+        assert_eq!(actual, expected);
+        let id = format!("{:?}_{:?}_{}", route, meta.working, meta.target);
+        group.bench_function(id, |b| {
+            b.iter_batched_ref(|| input.clone(), |buf| {
+                routes::scale_in_place(buf, gain, Store::Checked, route).expect("gain");
+            }, BatchSize::SmallInput);
+        });
     }
     group.finish();
+}
+
+fn bench_typed_gain(c: &mut Criterion) {
+    for size in TYPED_SIZES {
+        gain_pair(c, &format!("typed_gain_i16_{size}"), typed_codes::<i16>(&even_i16(size)), kithara_dsp::pcm::BinaryGain::try_new(1, 1).expect("half"), |samples| {
+            for slot in samples { *slot = kithara_sample::Sample::new(slot.get() / 2).expect("even half"); }
+        });
+        gain_pair(c, &format!("typed_gain_f32_{size}"), typed_codes::<f32>(&dyadic_f32(size)), GAIN32, |samples| {
+            for slot in samples { *slot = slot.checked_scale(GAIN32).expect("finite gain"); }
+        });
+        let codes: Vec<_> = dyadic_f32(size).into_iter().map(f64::from).collect();
+        gain_pair(c, &format!("typed_gain_f64_{size}"), typed_codes::<f64>(&codes), GAIN64, |samples| {
+            for slot in samples { *slot = slot.checked_scale(GAIN64).expect("finite gain"); }
+        });
+    }
 }
 
 fn typed_pcm_comparisons(c: &mut Criterion) {

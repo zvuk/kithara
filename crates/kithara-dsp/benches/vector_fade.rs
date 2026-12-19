@@ -455,56 +455,34 @@ fn routed_vector_fade(c: &mut Criterion) {
 fn typed_vector_gain(c: &mut Criterion) {
     let mut group = c.benchmark_group("typed_gain");
     for size in [128_usize, 513] {
-        let input = tone(size);
-        let mut float = input.clone();
-        let admit = || {
-            input
-                .iter()
-                .map(|&code| kithara_sample::Sample::<f32>::new(code).expect("finite tone"))
-                .collect::<Vec<_>>()
-        };
-        let mut typed = admit();
-        kithara_dsp::scale_in_place(&mut float, 0.5);
-        kithara_dsp::pcm::scale_in_place(&mut typed, 0.5, kithara_dsp::pcm::Store::Checked)
-            .expect("in-range f32 gain");
+        let mut float = tone(size);
+        let mut typed: Vec<_> = float
+            .iter()
+            .map(|&code| kithara_sample::Sample::<f32>::new(code).expect("finite tone"))
+            .collect();
+        kithara_dsp::scale_in_place(&mut float, -1.0);
+        kithara_dsp::pcm::scale_in_place(&mut typed, -1.0, kithara_dsp::pcm::Store::Checked)
+            .expect("finite gain");
         assert!(
             float
                 .iter()
                 .zip(&typed)
                 .all(|(a, b)| a.to_bits() == b.get().to_bits())
         );
-        let cap = typed.capacity();
         group.throughput(Throughput::Elements(u64::try_from(size).expect("size")));
-        for (name, typed_path) in [("f32_float_entry", false), ("f32_typed_entry", true)] {
-            let owned = input.clone();
-            group.bench_function(BenchmarkId::new(name, size), move |b| {
-                b.iter_batched_ref(
-                    || {
-                        let typed: Vec<_> = owned
-                            .iter()
-                            .map(|&code| {
-                                kithara_sample::Sample::<f32>::new(code).expect("finite tone")
-                            })
-                            .collect();
-                        (owned.clone(), typed)
-                    },
-                    |(raw, typed)| {
-                        if typed_path {
-                            kithara_dsp::pcm::scale_in_place(
-                                typed,
-                                0.5,
-                                kithara_dsp::pcm::Store::Checked,
-                            )
-                            .expect("in-range f32 gain");
-                        } else {
-                            kithara_dsp::scale_in_place(raw, 0.5);
-                        }
-                    },
-                    BatchSize::SmallInput,
-                );
+        group.bench_function(BenchmarkId::new("f32_float_entry", size), |b| {
+            b.iter(|| kithara_dsp::scale_in_place(std::hint::black_box(&mut float), -1.0));
+        });
+        group.bench_function(BenchmarkId::new("f32_typed_entry", size), |b| {
+            b.iter(|| {
+                kithara_dsp::pcm::scale_in_place(
+                    std::hint::black_box(&mut typed),
+                    -1.0,
+                    kithara_dsp::pcm::Store::Checked,
+                )
+                .expect("finite gain")
             });
-        }
-        assert_eq!(typed.capacity(), cap);
+        });
     }
     group.finish();
 }

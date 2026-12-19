@@ -1,12 +1,13 @@
-use std::num::NonZeroUsize;
+use std::{
+    num::{NonZeroU128, NonZeroUsize},
+    ops::Add,
+};
 
-use kithara_sample::{FloatSample, IntSample, Sample, SampleError, SamplePolicy, SampleRepr};
+use kithara_sample::{
+    FloatSample, IntSample, RoundNearest, Sample, SampleError, SamplePolicy, SampleRepr,
+};
 
 use super::gain::{BinaryGain, PcmError, Store};
-
-mod consts {
-    pub(crate) const ROUND_TWICE: u128 = 2;
-}
 
 pub(crate) fn policy<T: SampleRepr, P: SamplePolicy<T>>() -> Result<(), PcmError> {
     P::validate().map_err(PcmError::Policy)
@@ -50,26 +51,11 @@ pub(crate) fn prepare_int<T: IntSample>(
 }
 
 pub(crate) fn round_nearest(code: i128, divisor: i128) -> Result<i128, SampleError> {
-    if divisor <= 0 {
-        return Err(SampleError::ArithmeticOverflow);
-    }
-    let quotient = code
-        .checked_div(divisor)
+    let divisor = u128::try_from(divisor)
+        .ok()
+        .and_then(NonZeroU128::new)
         .ok_or(SampleError::ArithmeticOverflow)?;
-    let remainder = code
-        .checked_rem(divisor)
-        .ok_or(SampleError::ArithmeticOverflow)?;
-    let twice = remainder
-        .unsigned_abs()
-        .checked_mul(consts::ROUND_TWICE)
-        .ok_or(SampleError::ArithmeticOverflow)?;
-    if twice >= u128::try_from(divisor).map_err(|_| SampleError::ArithmeticOverflow)? {
-        quotient
-            .checked_add(code.signum())
-            .ok_or(SampleError::ArithmeticOverflow)
-    } else {
-        Ok(quotient)
-    }
+    Ok(RoundNearest::ratio(code, divisor))
 }
 
 pub(crate) fn round_shift(code: i128, bits: u32) -> Result<i128, SampleError> {
@@ -112,33 +98,6 @@ pub(crate) fn finish_int<T: IntSample, P: SamplePolicy<T>>(
     Sample::new(T::to_raw(storage))
 }
 
-pub(crate) fn int_downmix_sum<T: IntSample, P: SamplePolicy<T>>(
-    frame: &[Sample<T, P>],
-) -> Result<i128, SampleError> {
-    frame.iter().try_fold(0_i128, |sum, sample| {
-        sum.checked_add(centered::<T, P>(*sample)?)
-            .ok_or(SampleError::ArithmeticOverflow)
-    })
-}
-
-pub(crate) fn int_downmix_finish<T: IntSample, P: SamplePolicy<T>>(
-    sum: i128,
-    channels: usize,
-    store: Store,
-) -> Result<Sample<T, P>, SampleError> {
-    if channels == 1 {
-        finish_int::<T, P>(sum, store)
-    } else {
-        finish_int::<T, P>(
-            round_nearest(
-                sum,
-                i128::try_from(channels).map_err(|_| SampleError::ArithmeticOverflow)?,
-            )?,
-            store,
-        )
-    }
-}
-
 pub(crate) fn finish_float<T: FloatSample, P: SamplePolicy<T>>(
     raw: T,
     store: Store,
@@ -163,7 +122,9 @@ pub(crate) fn float_gain<T: FloatSample>(gain: T) -> Result<T, PcmError> {
         .map_err(|source| PcmError::Sample { index: 0, source })
 }
 
-pub(crate) fn float_channel_scale<T: FloatSample>(channels: usize) -> Result<T, PcmError> {
+pub(crate) fn float_channel_scale<T: FloatSample + num_traits::NumCast>(
+    channels: usize,
+) -> Result<T, PcmError> {
     if channels == 1 {
         return Ok(T::from_ratio(1, 1));
     }
@@ -171,19 +132,6 @@ pub(crate) fn float_channel_scale<T: FloatSample>(channels: usize) -> Result<T, 
     T::from_ratio(1, 1)
         .raw_div(denom)
         .map_err(|source| PcmError::Sample { index: 0, source })
-}
-
-pub(crate) fn float_downmix_finish<T: FloatSample, P: SamplePolicy<T>>(
-    sum: T,
-    scale: T,
-    channels: usize,
-    store: Store,
-) -> Result<Sample<T, P>, SampleError> {
-    if channels == 1 {
-        finish_float::<T, P>(sum, store)
-    } else {
-        finish_float::<T, P>(sum.mul_raw(scale), store)
-    }
 }
 
 fn map_in_place<T, P, F>(
@@ -295,7 +243,7 @@ pub(crate) fn float_scale_pass<T: FloatSample, P: SamplePolicy<T>>(
     })
 }
 
-pub(crate) fn float_add_pass<T: FloatSample, P: SamplePolicy<T>>(
+pub(crate) fn float_add_pass<T: FloatSample + Add<Output = T>, P: SamplePolicy<T>>(
     input: &[Sample<T, P>],
     acc: &mut [Sample<T, P>],
     store: Store,
@@ -336,9 +284,18 @@ pub(crate) fn int_downmix_pass<T: IntSample, P: SamplePolicy<T>>(
         .enumerate()
         .take(n)
     {
-        let sum = int_downmix_sum::<T, P>(frame).map_err(|e| at(index, e))?;
-        let next =
-            int_downmix_finish::<T, P>(sum, channels.get(), store).map_err(|e| at(index, e))?;
+        let next = frame
+            .iter()
+            .try_fold(0_i128, |sum, &sample| {
+                sum.checked_add(centered(sample)?)
+                    .ok_or(SampleError::ArithmeticOverflow)
+            })
+            .and_then(|sum| {
+                let divisor =
+                    i128::try_from(channels.get()).map_err(|_| SampleError::ArithmeticOverflow)?;
+                finish_int(round_nearest(sum, divisor)?, store)
+            })
+            .map_err(|e| at(index, e))?;
         if write {
             *slot = next;
         }
@@ -346,7 +303,10 @@ pub(crate) fn int_downmix_pass<T: IntSample, P: SamplePolicy<T>>(
     Ok(n)
 }
 
-pub(crate) fn float_downmix_pass<T: FloatSample, P: SamplePolicy<T>>(
+pub(crate) fn float_downmix_pass<
+    T: FloatSample + Add<Output = T> + num_traits::NumCast,
+    P: SamplePolicy<T>,
+>(
     input: &[Sample<T, P>],
     channels: NonZeroUsize,
     output: &mut [Sample<T, P>],
@@ -361,9 +321,9 @@ pub(crate) fn float_downmix_pass<T: FloatSample, P: SamplePolicy<T>>(
         .enumerate()
         .take(n)
     {
-        let sum = frame.iter().fold(T::from_ratio(0, 1), |s, v| s + v.get());
-        let next = float_downmix_finish::<T, P>(sum, scale, channels.get(), store)
-            .map_err(|e| at(index, e))?;
+        let first = frame.first().map_or(T::from_ratio(0, 1), |s| s.get());
+        let sum = frame.iter().skip(1).fold(first, |s, v| s + v.get());
+        let next = finish_float::<T, P>(sum.mul_raw(scale), store).map_err(|e| at(index, e))?;
         if write {
             *slot = next;
         }

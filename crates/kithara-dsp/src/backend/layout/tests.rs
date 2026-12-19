@@ -221,4 +221,3 @@ fn same_width_lane_pairs_match_independent_scalar_codes() {
             .unwrap_or(0)
     });
 }
-
