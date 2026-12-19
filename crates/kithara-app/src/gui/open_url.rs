@@ -184,7 +184,10 @@ mod tests {
 
     use super::*;
 
-    fn submit(state: &mut OpenUrlState, input: &str) -> Result<(String, &'static str), String> {
+    pub(super) fn submit(
+        state: &mut OpenUrlState,
+        input: &str,
+    ) -> Result<(String, &'static str), String> {
         state.set_input(input.to_owned());
         state.validate_submit()
     }
@@ -356,139 +359,138 @@ mod tests {
             Some("https://example.com/track.mp3")
         );
     }
+}
 
-    #[cfg(not(target_arch = "wasm32"))]
-    mod native {
-        use ::kithara::{
-            effects::GainDb,
-            play::{SourceFailure, SourceFailureKind, TrackSettings},
-            queue::{TrackEntry, TrackStatus},
-            warp::BeatGridId,
-        };
-        use kithara_test_utils::kithara;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod native_tests {
+    use ::kithara::{
+        effects::GainDb,
+        play::{SourceFailure, SourceFailureKind, TrackSettings},
+        queue::{TrackEntry, TrackStatus},
+        warp::BeatGridId,
+    };
+    use kithara_test_utils::kithara;
 
-        use super::*;
-        use crate::{
-            analysis::fixtures,
-            deck::{EqMode, TempoPercent},
-            engine::DeckSnapshot,
-            mix::MixStrip,
-            state::UiState,
-        };
+    use super::{OpenUrlState, tests::submit};
+    use crate::{
+        analysis::fixtures,
+        deck::{EqMode, TempoPercent},
+        engine::{DeckSnapshot, EngineSnapshot},
+        mix::MixStrip,
+        state::UiState,
+    };
 
-        fn snapshot_with(
-            url: &str,
-            status: TrackStatus,
-            mut tracks: Vec<TrackEntry>,
-        ) -> EngineSnapshot {
-            tracks[0].status = status;
-            tracks[0].url = Some(url.to_owned());
-            let mut ui = UiState::empty();
-            ui.tracks = tracks;
-            ui.current_track_index = Some(0);
-            let mut snapshot = EngineSnapshot::unpublished();
-            snapshot.decks.push(
-                DeckSnapshot::builder()
-                    .id(BeatGridId::allocate()
-                        .expect("a fixture deck id fits in the identity space"))
-                    .letter("a")
-                    .strip(MixStrip::new(0, 1))
-                    .eq_bands(vec![GainDb::default(); EqMode::default().bands().len()])
-                    .tempo(TempoPercent::DEFAULT)
-                    .synced(false)
-                    .settings(TrackSettings::default())
-                    .state(&ui)
-                    .build(),
-            );
-            snapshot
-        }
+    fn snapshot_with(
+        url: &str,
+        status: TrackStatus,
+        mut tracks: Vec<TrackEntry>,
+    ) -> EngineSnapshot {
+        tracks[0].status = status;
+        tracks[0].url = Some(url.to_owned());
+        let mut ui = UiState::empty();
+        ui.tracks = tracks;
+        ui.current_track_index = Some(0);
+        let mut snapshot = EngineSnapshot::unpublished();
+        snapshot.decks.push(
+            DeckSnapshot::builder()
+                .id(BeatGridId::allocate().expect("a fixture deck id fits in the identity space"))
+                .letter("a")
+                .strip(MixStrip::new(0, 1))
+                .eq_bands(vec![GainDb::default(); EqMode::default().bands().len()])
+                .tempo(TempoPercent::DEFAULT)
+                .synced(false)
+                .settings(TrackSettings::default())
+                .state(&ui)
+                .build(),
+        );
+        snapshot
+    }
 
-        async fn queued_tracks(url: &str) -> Vec<TrackEntry> {
-            let (host, queue) = fixtures::queue_off().await;
-            fixtures::track(&host, 1, url).await;
-            queue.tracks()
-        }
+    async fn queued_tracks(url: &str) -> Vec<TrackEntry> {
+        let (host, queue) = fixtures::queue_off().await;
+        fixtures::track(&host, 1, url).await;
+        queue.tracks()
+    }
 
-        #[kithara::test(native, tokio)]
-        async fn observe_snapshot_formats_a_failed_pending_load() {
-            let url = "https://example.com/track.mp3";
-            let snapshot = snapshot_with(
-                url,
-                TrackStatus::Failed(SourceFailure::new(
-                    SourceFailureKind::Unavailable,
-                    "missing",
-                )),
-                queued_tracks(url).await,
-            );
-            let mut state = OpenUrlState::default();
-            state.open_modal("a");
-            submit(&mut state, url).expect("valid URL is accepted");
+    #[kithara::test(native, tokio)]
+    async fn observe_snapshot_formats_a_failed_pending_load() {
+        let url = "https://example.com/track.mp3";
+        let snapshot = snapshot_with(
+            url,
+            TrackStatus::Failed(SourceFailure::new(
+                SourceFailureKind::Unavailable,
+                "missing",
+            )),
+            queued_tracks(url).await,
+        );
+        let mut state = OpenUrlState::default();
+        state.open_modal("a");
+        submit(&mut state, url).expect("valid URL is accepted");
 
-            assert_eq!(
-                state.observe_snapshot(&snapshot),
-                Some("Unavailable: missing".to_owned())
-            );
-            assert!(state.pending.is_none());
-        }
+        assert_eq!(
+            state.observe_snapshot(&snapshot),
+            Some("Unavailable: missing".to_owned())
+        );
+        assert!(state.pending.is_none());
+    }
 
-        #[kithara::test(native, tokio)]
-        async fn observe_snapshot_clears_a_loaded_or_consumed_pending_load() {
-            let url = "https://example.com/track.mp3";
-            for status in [TrackStatus::Loaded, TrackStatus::Consumed] {
-                let snapshot = snapshot_with(url, status, queued_tracks(url).await);
-                let mut state = OpenUrlState::default();
-                state.open_modal("a");
-                submit(&mut state, url).expect("valid URL is accepted");
-
-                assert_eq!(state.observe_snapshot(&snapshot), None);
-                assert!(state.pending.is_none());
-            }
-        }
-
-        #[kithara::test(native, tokio)]
-        async fn observe_snapshot_keeps_waiting_while_the_track_loads() {
-            let url = "https://example.com/track.mp3";
-            let snapshot = snapshot_with(url, TrackStatus::Loading, queued_tracks(url).await);
+    #[kithara::test(native, tokio)]
+    async fn observe_snapshot_clears_a_loaded_or_consumed_pending_load() {
+        let url = "https://example.com/track.mp3";
+        for status in [TrackStatus::Loaded, TrackStatus::Consumed] {
+            let snapshot = snapshot_with(url, status, queued_tracks(url).await);
             let mut state = OpenUrlState::default();
             state.open_modal("a");
             submit(&mut state, url).expect("valid URL is accepted");
 
             assert_eq!(state.observe_snapshot(&snapshot), None);
-            assert_eq!(
-                state.pending.as_ref().map(|pending| pending.url.as_str()),
-                Some(url)
-            );
-        }
-
-        #[kithara::test(native, tokio)]
-        async fn reloading_same_url_waits_for_new_seq_and_reports_failure() {
-            let url = "https://example.com/live.m3u8";
-            let tracks = queued_tracks(url).await;
-            let prior_id = tracks[0].id;
-            let mut state = OpenUrlState::default();
-            state.open_modal("a");
-            submit(&mut state, url).expect("valid URL is accepted");
-            state.arm_pending(5, Some(prior_id));
-
-            let mut stale = snapshot_with(url, TrackStatus::Loaded, tracks.clone());
-            stale.applied_seq = 4;
-            assert_eq!(state.observe_snapshot(&stale), None);
-            assert!(state.pending.is_some());
-
-            let mut failed = snapshot_with(
-                url,
-                TrackStatus::Failed(SourceFailure {
-                    kind: SourceFailureKind::TransientNetwork,
-                    detail: "connection reset".to_owned(),
-                }),
-                tracks,
-            );
-            failed.applied_seq = 5;
-            assert_eq!(
-                state.observe_snapshot(&failed),
-                Some("Network error: connection reset".to_owned())
-            );
             assert!(state.pending.is_none());
         }
+    }
+
+    #[kithara::test(native, tokio)]
+    async fn observe_snapshot_keeps_waiting_while_the_track_loads() {
+        let url = "https://example.com/track.mp3";
+        let snapshot = snapshot_with(url, TrackStatus::Loading, queued_tracks(url).await);
+        let mut state = OpenUrlState::default();
+        state.open_modal("a");
+        submit(&mut state, url).expect("valid URL is accepted");
+
+        assert_eq!(state.observe_snapshot(&snapshot), None);
+        assert_eq!(
+            state.pending.as_ref().map(|pending| pending.url.as_str()),
+            Some(url)
+        );
+    }
+
+    #[kithara::test(native, tokio)]
+    async fn reloading_same_url_waits_for_new_seq_and_reports_failure() {
+        let url = "https://example.com/live.m3u8";
+        let tracks = queued_tracks(url).await;
+        let prior_id = tracks[0].id;
+        let mut state = OpenUrlState::default();
+        state.open_modal("a");
+        submit(&mut state, url).expect("valid URL is accepted");
+        state.arm_pending(5, Some(prior_id));
+
+        let mut stale = snapshot_with(url, TrackStatus::Loaded, tracks.clone());
+        stale.applied_seq = 4;
+        assert_eq!(state.observe_snapshot(&stale), None);
+        assert!(state.pending.is_some());
+
+        let mut failed = snapshot_with(
+            url,
+            TrackStatus::Failed(SourceFailure {
+                kind: SourceFailureKind::TransientNetwork,
+                detail: "connection reset".to_owned(),
+            }),
+            tracks,
+        );
+        failed.applied_seq = 5;
+        assert_eq!(
+            state.observe_snapshot(&failed),
+            Some("Network error: connection reset".to_owned())
+        );
+        assert!(state.pending.is_none());
     }
 }
