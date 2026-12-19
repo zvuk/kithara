@@ -248,9 +248,27 @@ pub(super) fn validate_read_endpoint<'a>(
     Ok((category, id, with))
 }
 
+/// The refusal of a write declared on a control that makes no gesture: the
+/// census records a write only for a gesture, so nothing would ever deliver it.
+pub(super) fn gestureless_write(
+    binding: &BindingRef,
+    path: &str,
+    origin: &SourceUri,
+) -> UiDocError {
+    let id = binding_parts(binding).map_or_else(|| view_id(binding), |(_, id, _)| id.0.as_str());
+    UiDocError::BindingDirection {
+        origin: origin.clone(),
+        id: id.to_owned(),
+        path: path.to_owned(),
+        detail:
+            "control makes no gesture, so a write on it is never delivered; wrap it in a Pressable"
+                .to_owned(),
+    }
+}
+
 fn view_id(binding: &BindingRef) -> &str {
     match binding {
-        BindingRef::View { id, .. } => &id.0,
+        BindingRef::View { id, .. } | BindingRef::Page { id, .. } => &id.0,
         _ => "",
     }
 }
