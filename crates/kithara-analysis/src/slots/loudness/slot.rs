@@ -20,6 +20,31 @@ impl Slot {
         Self(enabled.then(|| LoudnessAnalyzer::new(rate, bounds)))
     }
 
+    pub(crate) fn with_local(mut self, rate: NonZeroU32, enabled: bool) -> Self {
+        if enabled {
+            let meter = self.0.get_or_insert_with(|| {
+                let mut meter = LoudnessAnalyzer::new(rate, false);
+                meter.summary = false;
+                meter
+            });
+            meter.local = Some(super::local::LocalStream::new(rate));
+        }
+        self
+    }
+
+    pub(crate) fn local_snapshot(
+        &mut self,
+        end: Option<u64>,
+    ) -> Result<Option<crate::LocalPeakRms>, BlobError> {
+        self.0
+            .as_mut()
+            .map_or(Ok(None), |meter| meter.local_snapshot(end))
+    }
+
+    pub(crate) fn set_origin(&mut self, origin: Option<kithara_platform::time::Duration>) -> bool {
+        self.0.as_mut().is_none_or(|meter| meter.set_origin(origin))
+    }
+
     pub(crate) fn accepts(&self, layout: ChannelLayout) -> bool {
         self.0.as_ref().is_none_or(|meter| meter.accepts(layout))
     }
@@ -59,7 +84,9 @@ impl Slot {
         super::super::restore(self.0.as_mut(), resume, |meter, resume| {
             resume.validate_snapshot(analysis)?;
             meter.restore(resume)?;
-            if meter.weighted_snapshot()?.as_ref() != analysis.weighted_loudness() {
+            if meter.local_snapshot(None)?.as_ref() != analysis.local_peak_rms()
+                || meter.weighted_snapshot()?.as_ref() != analysis.weighted_loudness()
+            {
                 return Err(BlobError::Corrupt);
             }
             Ok(())

@@ -28,18 +28,23 @@ pub(crate) struct LoudnessResume {
     pub(crate) measured: Vec<Range<u64>>,
     pub(crate) retained: Vec<RetainedBlock>,
     pub(crate) segments: Vec<SegmentSums>,
-    pub(crate) peak: f32,
+    pub(crate) peak: f64,
     pub(crate) continuous: Option<ContinuousResume>,
+    pub(crate) local: Option<LocalResume>,
 }
 
 impl LoudnessResume {
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, BlobError> {
         let sample_rate = NonZeroU32::new(reader.read_u32()?).ok_or(BlobError::Corrupt)?;
         let layout = read_layout(reader)?;
-        let peak = reader.read_f32()?;
+        let peak = reader.read_f64()?;
         let measured = read_measured(reader)?;
         let segments = read_segments(reader)?;
         let retained = read_retained(reader)?;
+        let local = reader
+            .read_bool()?
+            .then(|| LocalResume::decode(reader))
+            .transpose()?;
         let continuous = ContinuousResume::read(reader)?;
         let resume = Self {
             sample_rate,
@@ -49,6 +54,7 @@ impl LoudnessResume {
             segments,
             peak,
             continuous,
+            local,
         };
         resume.validate()?;
         Ok(resume)
@@ -98,10 +104,14 @@ impl LoudnessResume {
                         .any(|power| !power.is_finite() || **power < 0.0)
             })
             || self.continuous.as_ref().is_some_and(|state| {
-                state.cursor > 0 && self.layout.is_none() || !state.sane(self.layout)
+                state.cursor > 0 && self.layout.is_none()
+                    || !state.sane(self.layout, self.local.is_some())
             })
         {
             return Err(BlobError::Corrupt);
+        }
+        if let Some(local) = &self.local {
+            local.validate(self.sample_rate, self.layout)?;
         }
         Ok(())
     }
@@ -144,6 +154,27 @@ impl LoudnessResume {
         if stored != counted {
             return Err(BlobError::Corrupt);
         }
+        if let Some(local) = &self.local {
+            let origin = analysis
+                .media_origin()
+                .and_then(|origin| crate::artifact::local::media_frame(self.sample_rate, origin));
+            if local.origin != origin {
+                return Err(BlobError::Corrupt);
+            }
+            if local.next != coverage.frontier() || !coverage.covers(&(0..local.next)) {
+                return Err(BlobError::Corrupt);
+            }
+            let channels = self
+                .layout
+                .map_or(0, |layout| usize::from(layout.channels()));
+            if channels > 0 {
+                let history = u64::try_from(local.history.len() / channels)
+                    .map_err(|_| BlobError::TooLarge)?;
+                if !coverage.covers(&(local.next - history..local.next)) {
+                    return Err(BlobError::Corrupt);
+                }
+            }
+        }
         self.validate_continuous_prefix(analysis)
     }
 
@@ -181,7 +212,7 @@ pub(crate) struct ContinuousResume {
 }
 
 impl ContinuousResume {
-    fn sane(&self, layout: Option<ChannelLayout>) -> bool {
+    fn sane(&self, layout: Option<ChannelLayout>, shared_peak: bool) -> bool {
         let channels = layout.map_or(0, ChannelLayout::channels);
         let finite = |value: f64| value.is_finite() && value >= 0.0;
         (if self.cursor == 0 {
@@ -191,7 +222,11 @@ impl ContinuousResume {
         }) && self.delays.iter().flatten().all(|state| state.is_finite())
             && self.lead.iter().all(|sample| sample.is_finite())
             && self.lead.len()
-                == usize::try_from(self.cursor.min(15)).unwrap_or(0) * usize::from(channels)
+                == if shared_peak {
+                    0
+                } else {
+                    usize::try_from(self.cursor.min(63)).unwrap_or(0) * usize::from(channels)
+                }
             && self.bars.iter().all(|(_, sum)| finite(*sum))
             && self.samples.iter().all(|sample| finite(*sample))
             && self.windows.iter().all(|(_, power)| finite(*power))
@@ -332,6 +367,129 @@ fn read_segments(reader: &mut Reader<'_>) -> Result<Vec<SegmentSums>, BlobError>
     Ok(segments)
 }
 
+/// Bounded reconstruction history and unweighted block sums at a checkpoint.
+#[derive(Clone)]
+pub(crate) struct LocalResume {
+    pub(crate) origin: Option<u64>,
+    pub(crate) next: u64,
+    pub(crate) output: u64,
+    pub(crate) history: std::collections::VecDeque<f32>,
+    pub(crate) blocks: Vec<crate::LocalPeakRmsBlock>,
+    pub(crate) frames: u64,
+    pub(crate) peak: f64,
+    pub(crate) sum: f64,
+}
+
+impl LocalResume {
+    pub(crate) fn validate(
+        &self,
+        rate: NonZeroU32,
+        layout: Option<ChannelLayout>,
+    ) -> Result<(), BlobError> {
+        let channels = layout.map_or(0, |layout| usize::from(layout.channels()));
+        let origin = self.origin.unwrap_or(0);
+        let span = u64::from(rate.get()) * 2;
+        let lookahead =
+            u64::try_from(crate::artifact::local::LOOKAHEAD).map_err(|_| BlobError::TooLarge)?;
+        let taps = u64::try_from(crate::artifact::local::TAPS).map_err(|_| BlobError::TooLarge)?;
+        if (self.next > 0 && self.origin.is_none())
+            || self.next > 1 << 51
+            || self.output != self.next.saturating_sub(origin).saturating_sub(lookahead) * 4
+            || !self.output.is_multiple_of(4)
+            || self.frames != self.output % span
+            || u64::try_from(self.blocks.len()).map_err(|_| BlobError::TooLarge)?
+                != self.output / span
+            || self.blocks.iter().enumerate().any(|(index, block)| {
+                u64::try_from(index)
+                    .ok()
+                    .is_none_or(|index| block.range() != (index * span..(index + 1) * span))
+            })
+            || !self.peak.is_finite()
+            || self.peak < 0.0
+            || !self.sum.is_finite()
+            || self.sum < 0.0
+            || (self.frames == 0 && (self.peak != 0.0 || self.sum != 0.0))
+            || self.history.iter().any(|sample| !sample.is_finite())
+            || self.history.len()
+                != usize::try_from(self.next.saturating_sub(origin).min(taps))
+                    .map_err(|_| BlobError::TooLarge)?
+                    * channels
+            || (self.next > 0 && channels == 0)
+            || self
+                .blocks
+                .last()
+                .is_some_and(|block| block.range().end > self.output.saturating_sub(self.frames))
+        {
+            return Err(BlobError::Corrupt);
+        }
+        if let Some(layout) = layout {
+            if self.next >= origin {
+                crate::LocalPeakRms::new(rate, layout, origin, self.next, self.blocks.clone())?;
+            }
+        } else if !self.blocks.is_empty() {
+            return Err(BlobError::Corrupt);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "analysis-loudness")]
+    pub(crate) fn write(&self, writer: &mut Writer<'_>) {
+        writer.write_bool(self.origin.is_some());
+        if let Some(origin) = self.origin {
+            writer.write_u64(origin);
+        }
+        writer.write_u64(self.next);
+        writer.write_u64(self.output);
+        writer.write_len(self.history.len());
+        for sample in &self.history {
+            writer.write_f32(*sample);
+        }
+        writer.write_len(self.blocks.len());
+        for block in &self.blocks {
+            let range = block.range();
+            writer.write_u64(range.start);
+            writer.write_u64(range.end);
+            writer.write_f64(block.peak());
+            writer.write_f64(block.power());
+        }
+        writer.write_u64(self.frames);
+        writer.write_f64(self.peak);
+        writer.write_f64(self.sum);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, BlobError> {
+        let origin = reader.read_bool()?.then(|| reader.read_u64()).transpose()?;
+        let next = reader.read_u64()?;
+        let output = reader.read_u64()?;
+        let count = reader.read_count(4)?;
+        if count > 64 * usize::from(u16::MAX) {
+            return Err(BlobError::Corrupt);
+        }
+        let history = (0..count)
+            .map(|_| reader.read_f32())
+            .collect::<Result<_, _>>()?;
+        let count = reader.read_count(32)?;
+        let blocks = (0..count)
+            .map(|_| {
+                let start = reader.read_u64()?;
+                let end = reader.read_u64()?;
+                let peak = reader.read_f64()?;
+                crate::LocalPeakRmsBlock::new(start..end, peak, reader.read_f64()?)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            origin,
+            next,
+            output,
+            history,
+            blocks,
+            frames: reader.read_u64()?,
+            peak: reader.read_f64()?,
+            sum: reader.read_f64()?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
@@ -349,8 +507,8 @@ mod tests {
             delays: vec![[0.0; 4]],
             lead: Box::new([]),
         };
-        assert!(!state.sane(Some(ChannelLayout::MONO)));
+        assert!(!state.sane(Some(ChannelLayout::MONO), false));
         state.delays.clear();
-        assert!(state.sane(Some(ChannelLayout::MONO)));
+        assert!(state.sane(Some(ChannelLayout::MONO), false));
     }
 }

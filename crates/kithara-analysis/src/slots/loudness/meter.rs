@@ -8,14 +8,17 @@ use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_dsp::{
     deinterleave_channel_major,
     filter::{Biquad, Coefficients, FilterError},
-    interp::sinc_hann_weights,
-    scale_add, sum_squares,
+    sum_squares,
 };
 use kithara_signal::{ChannelLayout, FrameCoverage, Speakers};
 use num_traits::ToPrimitive;
 use rangemap::RangeSet;
 
-use super::weighted::{self, WeightedStream};
+use super::{
+    local::LocalStream,
+    oversample::{LOOKAHEAD, Oversampler, TAPS},
+    weighted::{self, WeightedStream},
+};
 use crate::{
     ActiveBounds, BlobError, LoudnessSummary, PassError, WeightedLoudness, WeightedPreparation,
     artifact::weighted::{segment_index, segment_range},
@@ -25,14 +28,10 @@ use crate::{
 };
 
 mod consts {
-    /// Hann-windowed sinc reconstruction radius in source samples.
-    pub(super) const RADIUS: usize = 8;
-    pub(super) const TAPS: usize = 2 * RADIUS;
-    pub(super) const HISTORY: usize = TAPS - 1;
-    pub(super) const PHASES: [f64; 3] = [0.25, 0.5, 0.75];
+    pub(super) const RADIUS: usize = super::LOOKAHEAD;
+    pub(super) const HISTORY: usize = super::TAPS - 1;
 }
-
-use consts::{HISTORY, PHASES, TAPS};
+use consts::HISTORY;
 
 /// BS.1770-4 gated loudness and 4x true peak over position-addressed PCM,
 /// measured per 100 ms source segment whatever order the source arrives in.
@@ -49,6 +48,8 @@ pub(crate) struct LoudnessAnalyzer {
     weighted: Option<WeightedStream>,
     /// Last true-peak taps, kept so a resumed ordered pass does not invent them.
     prepared_lead: Vec<f32>,
+    pub(super) local: Option<LocalStream>,
+    pub(super) summary: bool,
 }
 
 #[derive(Default)]
@@ -63,13 +64,11 @@ struct Run {
     next: u64,
 }
 
-/// Largest magnitude of the samples and of three windowed-sinc phases
-/// between them. Sinc weights are measured from the point between the
-/// window's middle samples, newest first; each phase's taps run oldest first.
+/// Peak of the shared four-phase reconstruction filter.
 #[derive(Clone)]
 struct TruePeak {
-    phases: [[f32; TAPS]; PHASES.len()],
-    peak: f32,
+    filter: Oversampler,
+    peak: f64,
 }
 
 /// Admission and measurement of source frames.
@@ -87,6 +86,8 @@ impl LoudnessAnalyzer {
             sample_rate: rate,
             weighted: None,
             prepared_lead: Vec::new(),
+            local: None,
+            summary: true,
         }
     }
 
@@ -96,10 +97,13 @@ impl LoudnessAnalyzer {
         self.weighted = Some(WeightedStream::prepare(self.sample_rate, preparation));
     }
 
-    /// Next source frame with valid continuous state, and only while that mode is selected.
+    /// Next raw source frame for an ordered K or local pass.
     #[must_use]
     pub(crate) fn ordered_next(&self) -> Option<u64> {
-        self.weighted.as_ref().map(WeightedStream::cursor)
+        self.weighted
+            .as_ref()
+            .map(WeightedStream::cursor)
+            .or_else(|| self.local.as_ref().map(LocalStream::cursor))
     }
 
     /// Un-gated powers for the ordered prefix, once its native layout is known.
@@ -228,8 +232,10 @@ impl LoudnessAnalyzer {
             .map_err(BlobError::from)?;
         self.read(pools, channels, from..span.end, &mut samples)?;
         let mut planes: Vec<&mut [f32]> = samples.chunks_exact_mut(frames).collect();
-        self.true_peak
-            .scan(pools, &planes, frame_index(span.start - from)?)?;
+        if self.local.is_none() {
+            self.true_peak
+                .scan(pools, &planes, frame_index(span.start - from)?, from == 0)?;
+        }
         self.accumulate(
             &planes,
             |_| 1.0,
@@ -313,6 +319,13 @@ impl LoudnessAnalyzer {
         let Some(layout) = self.layout else {
             return Ok(());
         };
+        if let Some(local) = &mut self.local {
+            let peak = local.push(pcm, at, layout, &self.true_peak.filter)?;
+            self.true_peak.peak = self.true_peak.peak.max(peak);
+        }
+        if !self.summary {
+            return Ok(());
+        }
         if self.weighted.is_some() {
             return self.push_prepared(pools, pcm, at);
         }
@@ -413,7 +426,9 @@ impl LoudnessAnalyzer {
         let pcm = pcm
             .get(frame_index(cursor - at)? * channels..frame_index(end - at)? * channels)
             .ok_or(BlobError::Corrupt)?;
-        self.scan_prepared_peak(pools, channels, pcm)?;
+        if self.local.is_none() {
+            self.scan_prepared_peak(pools, channels, pcm)?;
+        }
         let mut frame = cursor;
         for input in pcm.chunks_exact(channels) {
             self.observe_frame(layout, input, frame)?;
@@ -474,7 +489,7 @@ impl LoudnessAnalyzer {
         let stride = NonZeroUsize::new(total).ok_or(FilterError::Shape)?;
         deinterleave_channel_major(&interleaved, lanes, &mut planar, stride, 0..total);
         let planes: Vec<&mut [f32]> = planar.chunks_exact_mut(total).collect();
-        self.true_peak.scan(pools, &planes, lead_frames)?;
+        self.true_peak.scan(pools, &planes, lead_frames, false)?;
         let keep = HISTORY.min(self.prepared_lead.len() / channels + frames);
         let from = (total - keep) * channels;
         self.prepared_lead.clear();
@@ -610,6 +625,7 @@ impl LoudnessAnalyzer {
 
     pub(crate) fn restore(&mut self, resume: LoudnessResume) -> Result<(), BlobError> {
         if resume.sample_rate != self.sample_rate
+            || self.local.is_some() != resume.local.is_some()
             || self.weighted.is_some() != resume.continuous.is_some()
         {
             return Err(BlobError::Corrupt);
@@ -636,6 +652,9 @@ impl LoudnessAnalyzer {
                 )
             })
             .collect();
+        if let Some((local, state)) = self.local.as_mut().zip(resume.local) {
+            local.restore(state, resume.layout)?;
+        }
         self.layout = resume.layout;
         self.run = None;
         self.measured = resume.measured.into_iter().collect();
@@ -660,6 +679,10 @@ impl LoudnessAnalyzer {
     where
         S: HasPool<f32>,
     {
+        if !self.summary {
+            return Ok(None);
+        }
+        /// Gating blocks span four 100 ms segments.
         const MOMENTARY_SEGMENTS: usize = 4;
         const INTEGRATED_RELATIVE_LU: f64 = -10.0;
         const RANGE_RELATIVE_LU: f64 = -20.0;
@@ -688,17 +711,22 @@ impl LoudnessAnalyzer {
         let range = at(0.95).zip(at(0.10)).map(|(high, low)| high - low);
         LoudnessSummary::new(
             integrated.to_f32().ok_or(BlobError::Corrupt)?,
-            20.0 * self.final_peak(pools, finalized)?.log10(),
+            (20.0 * self.final_peak(pools, finalized)?.log10())
+                .to_f32()
+                .ok_or(BlobError::Corrupt)?,
             range,
         )
         .map(Some)
     }
 
     /// Flush only in-track fractional positions; checkpoint state stays unpadded.
-    fn final_peak<S>(&self, pools: &PoolRegion<S>, finalized: Option<u64>) -> Result<f32, BlobError>
+    fn final_peak<S>(&self, pools: &PoolRegion<S>, finalized: Option<u64>) -> Result<f64, BlobError>
     where
         S: HasPool<f32>,
     {
+        if self.local.is_some() {
+            return Ok(self.true_peak.peak);
+        }
         let Some(end) = finalized.filter(|end| *end > 0 && self.measured.covers(&(0..*end))) else {
             return Ok(self.true_peak.peak);
         };
@@ -722,7 +750,7 @@ impl LoudnessAnalyzer {
         deinterleave_channel_major(&interleaved, lanes, &mut planar, stride, 0..total);
         let planes: Vec<&mut [f32]> = planar.chunks_exact_mut(total).collect();
         let mut peak = self.true_peak.clone();
-        peak.scan(pools, &planes, total - keep.min(consts::RADIUS))?;
+        peak.scan(pools, &planes, total - keep.min(consts::RADIUS), false)?;
         Ok(peak.peak)
     }
 
@@ -731,7 +759,7 @@ impl LoudnessAnalyzer {
         let mut writer = Writer::new(&mut bytes);
         writer.write_u32(self.sample_rate.get());
         write_layout(&mut writer, self.layout);
-        writer.write_f32(self.true_peak.peak);
+        writer.write_f64(self.true_peak.peak);
         writer.write_len(self.measured.len());
         for run in self.measured.iter() {
             writer.write_u64(run.start);
@@ -749,6 +777,10 @@ impl LoudnessAnalyzer {
             writer.write_u64(*start);
             writer.write_samples(block);
         }
+        writer.write_bool(self.local.is_some());
+        if let Some(local) = &self.local {
+            local.capture().write(&mut writer);
+        }
         if let Some(stream) = &self.weighted {
             crate::blob::write_to(&stream.capture(&self.prepared_lead), &mut bytes);
         }
@@ -758,54 +790,78 @@ impl LoudnessAnalyzer {
 
 impl Default for TruePeak {
     fn default() -> Self {
-        let radius = consts::RADIUS.to_f64().unwrap_or_default();
-        let phases = PHASES.map(|fraction| {
-            let mut weights = [0.0; TAPS];
-            sinc_hann_weights(fraction - radius, 1.0, radius, &mut weights);
-            let gain: f64 = weights.iter().sum();
-            let mut taps = [0.0; TAPS];
-            for (tap, weight) in taps.iter_mut().zip(weights.iter().rev()) {
-                *tap = (weight / gain).to_f32().unwrap_or_default();
-            }
-            taps
-        });
-        Self { phases, peak: 0.0 }
+        Self {
+            filter: Oversampler::default(),
+            peak: 0.0,
+        }
     }
 }
 
 impl TruePeak {
     fn scan<S>(
         &mut self,
-        pools: &PoolRegion<S>,
+        _pools: &PoolRegion<S>,
         planes: &[&mut [f32]],
         measured: usize,
+        initial: bool,
     ) -> Result<(), BlobError>
     where
         S: HasPool<f32>,
     {
         let lead = measured.min(HISTORY);
-        let mut interpolated = pools.get::<f32>();
         for plane in planes {
             let real = plane.get(measured - lead..).ok_or(BlobError::Corrupt)?;
-            if real.len() >= TAPS {
-                for phase in &self.phases {
-                    interpolated.clear();
-                    interpolated.ensure_len(real.len() - HISTORY)?;
-                    for (offset, tap) in phase.iter().enumerate() {
-                        if let Some(window) = real.get(offset..) {
-                            scale_add(window, *tap, &mut interpolated);
-                        }
+            if let Some(native) = real.get(lead..) {
+                self.peak = native
+                    .iter()
+                    .fold(self.peak, |peak, sample| peak.max(f64::from(*sample).abs()));
+            }
+            if initial && measured <= HISTORY {
+                let head = super::oversample::CENTER.min(real.len().saturating_sub(LOOKAHEAD));
+                for native in 0..head {
+                    for phase in 1..4 {
+                        let value = self.filter.sample(phase, |index| {
+                            (native + index)
+                                .checked_sub(super::oversample::CENTER)
+                                .map_or(0.0, |source| f64::from(real[source]))
+                        });
+                        self.peak = self.peak.max(value.abs());
                     }
-                    self.peak = interpolated
-                        .iter()
-                        .fold(self.peak, |peak, x| peak.max(x.abs()));
                 }
             }
-            if let Some(samples) = real.get(lead..) {
-                self.peak = samples.iter().fold(self.peak, |peak, x| peak.max(x.abs()));
+            for window in real.windows(TAPS) {
+                for phase in 1..4 {
+                    let value = self.filter.sample(phase, |index| f64::from(window[index]));
+                    self.peak = self.peak.max(value.abs());
+                }
             }
         }
         Ok(())
+    }
+}
+
+impl LoudnessAnalyzer {
+    pub(super) fn set_origin(&mut self, origin: Option<kithara_platform::time::Duration>) -> bool {
+        let origin =
+            origin.and_then(|origin| crate::artifact::local::media_frame(self.sample_rate, origin));
+        self.local
+            .as_mut()
+            .is_none_or(|local| origin.is_some_and(|origin| local.set_origin(origin)))
+    }
+
+    pub(super) fn local_snapshot(
+        &mut self,
+        end: Option<u64>,
+    ) -> Result<Option<crate::LocalPeakRms>, BlobError> {
+        let Some((local, layout)) = self.local.as_ref().zip(self.layout) else {
+            return Ok(None);
+        };
+        if local.origin().is_none_or(|origin| local.cursor() < origin) {
+            return Ok(None);
+        }
+        let (series, peak) = local.snapshot(layout, end, &self.true_peak.filter)?;
+        self.true_peak.peak = self.true_peak.peak.max(peak);
+        Ok(Some(series))
     }
 }
 

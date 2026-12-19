@@ -168,7 +168,7 @@ fn loudness_reference_sine_matches_bs1770_in_any_chunk_order() {
     assert_near(loudness.true_peak_dbtp(), peak_dbfs, 0.1, "true peak");
     assert_eq!(
         sequential.fingerprint().loudness(),
-        Some("loudness:bs1770-4:tp4:v2")
+        Some("loudness:bs1770-4:tp4:v4")
     );
 
     let mut bytes = Vec::new();

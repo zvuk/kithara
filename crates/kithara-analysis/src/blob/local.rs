@@ -21,19 +21,28 @@ impl LocalPeakRms {
     /// Rejects invalid geometry, nonfinite samples and unsupported coverage.
     pub(crate) fn read_section(bytes: &[u8], rate: NonZeroU32) -> Result<Self, BlobError> {
         let mut reader = Reader::new(bytes);
+        if reader.read_str()? != crate::artifact::local::METHOD
+            || reader.read_str()? != crate::artifact::local::PROFILE
+        {
+            return Err(BlobError::Corrupt);
+        }
         let layout = read_layout(&mut reader)?.ok_or(BlobError::Corrupt)?;
         if layout.channels() == 0 {
             return Err(BlobError::Corrupt);
         }
+        let origin = reader.read_varint()?;
         let source_frames = reader.read_varint()?;
         let blocks = read_blocks(&mut reader)?;
         reader.finish()?;
-        Self::new(rate, layout, source_frames, blocks)
+        Self::new(rate, layout, origin, source_frames, blocks)
     }
 
     pub(crate) fn write_section(&self, out: &mut Vec<u8>) -> Result<(), BlobError> {
         let mut writer = Writer::new(out);
+        writer.write_str(self.method())?;
+        writer.write_str(self.profile())?;
         write_layout(&mut writer, Some(self.layout()));
+        writer.write_varint(self.mapping_offset());
         writer.write_varint(self.source_frames());
         writer.write_varint(u64::try_from(self.blocks().len()).map_err(|_| BlobError::TooLarge)?);
         for block in self.blocks() {
@@ -57,12 +66,21 @@ impl TrackAnalysis {
         let Some(series) = self.local_peak_rms() else {
             return Ok(());
         };
-        if series.source_sample_rate() != self.source_sample_rate()
+        let origin = self
+            .media_origin()
+            .map(|origin| crate::artifact::local::media_frame(self.source_sample_rate(), origin));
+        if origin.is_some_and(|origin| origin != Some(series.mapping_offset()))
+            || series.source_sample_rate() != self.source_sample_rate()
             || series.processed_sample_rate().get()
                 != self.source_sample_rate().get().saturating_mul(OVERSAMPLE)
             || self
                 .extent()
-                .is_some_and(|end| series.source_frames() != end)
+                .is_some_and(|end| series.source_frames() > end)
+            || series.blocks().iter().any(|block| {
+                let range = block.range();
+                range.end - range.start != u64::from(series.processed_sample_rate().get()) / 2
+                    && (!self.is_settled() || self.extent() != Some(series.source_frames()))
+            })
             || series.coverage().iter().any(|span| {
                 !self.coverage().covers(span) || self.extent().is_some_and(|end| span.end > end)
             })
@@ -118,6 +136,7 @@ mod tests {
         LocalPeakRms::new(
             hz(100),
             ChannelLayout::STEREO,
+            0,
             150,
             vec![
                 LocalPeakRmsBlock::new(0..200, 0.0, 0.0).expect("silence"),
@@ -166,7 +185,10 @@ mod tests {
             got_series.coverage(),
             want.local_peak_rms().unwrap().coverage()
         );
-        assert_eq!(got.local_peak_rms().unwrap().method(), "local-peak-rms");
+        assert_eq!(
+            got.local_peak_rms().unwrap().method(),
+            crate::artifact::local::TAG
+        );
     }
 
     #[kithara::test]
@@ -193,7 +215,12 @@ mod tests {
 
         let mut claimed = Vec::new();
         let mut writer = Writer::new(&mut claimed);
+        writer
+            .write_str(crate::artifact::local::METHOD)
+            .expect("method");
+        writer.write_str(PROFILE).expect("profile");
         write_layout(&mut writer, Some(ChannelLayout::MONO));
+        writer.write_varint(0);
         writer.write_varint(100);
         writer.write_varint(1_000_000);
         assert!(LocalPeakRms::read_section(&claimed, rate).is_err());
@@ -211,6 +238,7 @@ mod tests {
                 .source_sample_rate(rate)
                 .extent(extent)
                 .revision(1)
+                .settled(true)
                 .coverage(coverage)
                 .local_peak_rms(series.clone())
                 .build()
@@ -223,7 +251,7 @@ mod tests {
         );
         bytes.clear();
         assert!(
-            base(hz(100), 151, coverage.clone())
+            base(hz(100), 149, coverage.clone())
                 .write_to(&mut bytes)
                 .is_err()
         );
@@ -240,7 +268,12 @@ mod tests {
     fn section(blocks: &[(u64, u64, f64, f64)]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut writer = Writer::new(&mut out);
+        writer
+            .write_str(crate::artifact::local::METHOD)
+            .expect("method");
+        writer.write_str(PROFILE).expect("profile");
         write_layout(&mut writer, Some(ChannelLayout::MONO));
+        writer.write_varint(0);
         writer.write_varint(100);
         writer.write_varint(u64::try_from(blocks.len()).expect("len"));
         for (start, end, peak, power) in blocks {

@@ -689,6 +689,7 @@ fn local_peak_rms_archive_round_trips_and_rejects_tag_mismatch() {
     let series = LocalPeakRms::new(
         rate(48_000),
         ChannelLayout::STEREO,
+        0,
         EXTENT,
         vec![LocalPeakRmsBlock::new(0..96_000, 0.25, 0.01).expect("first half-second")],
     )

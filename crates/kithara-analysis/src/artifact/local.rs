@@ -1,20 +1,21 @@
 use std::{num::NonZeroU32, ops::Range};
 
-use kithara_signal::ChannelLayout;
+use kithara_platform::time::Duration;
+use kithara_signal::{AudioSpec, ChannelLayout};
 use rangemap::RangeSet;
 
 use crate::BlobError;
 
 /// Required oversampling factor of the canonical local peak/RMS profile.
 pub(crate) const OVERSAMPLE: u32 = 4;
-/// Native frames already compensated so processed frame 0 maps to source 0.
-pub(crate) const DELAY_FRAMES: u64 = 34;
-/// Processed-to-source mapping offset after delay compensation.
-pub(crate) const MAPPING_OFFSET: u64 = 0;
+pub(crate) const TAPS: usize = 64;
+pub(crate) const CENTER: usize = 31;
+pub(crate) const LOOKAHEAD: usize = TAPS - CENTER - 1;
+pub(crate) const TAG: &str = "local:unweighted:kaiser64:tp4:500ms:reflect:v1";
 /// Measurement method identity.
-pub(crate) const METHOD: &str = "local-peak-rms";
+pub(crate) const METHOD: &str = TAG;
 /// Canonical oversampling profile identity.
-pub(crate) const PROFILE: &str = "sinc-kaiser-66:cutoff0.97:beta9:tp4:v1";
+pub(crate) const PROFILE: &str = "sinc-kaiser-64:factor1:beta9:reflect:tp4:v1";
 /// Largest integer that `f64` still represents exactly.
 const MAX_EXACT: u64 = 1 << 53;
 /// Relative slack when a stored power sits a few ulps above `peak^2`.
@@ -98,6 +99,7 @@ pub struct LocalPeakRms {
     processed_rate: NonZeroU32,
     layout: ChannelLayout,
     source_frames: u64,
+    source_origin: u64,
     processed_frames: u64,
     coverage: RangeSet<u64>,
     blocks: Vec<LocalPeakRmsBlock>,
@@ -117,12 +119,17 @@ impl LocalPeakRms {
     pub fn new(
         source_rate: NonZeroU32,
         layout: ChannelLayout,
+        source_origin: u64,
         source_frames: u64,
         blocks: Vec<LocalPeakRmsBlock>,
     ) -> Result<Self, BlobError> {
         let channels = layout.channels();
         let processed_rate = processed_rate(source_rate)?;
-        let processed_frames = processed_frames(source_frames)?;
+        let processed_frames = processed_frames(
+            source_frames
+                .checked_sub(source_origin)
+                .ok_or(BlobError::Corrupt)?,
+        )?;
         if channels == 0 || source_frames > MAX_EXACT {
             return Err(BlobError::Corrupt);
         }
@@ -130,6 +137,7 @@ impl LocalPeakRms {
             processed_rate,
             processed_frames,
             source_frames,
+            source_origin,
             channels,
             &blocks,
         )?;
@@ -138,6 +146,7 @@ impl LocalPeakRms {
             processed_rate,
             layout,
             source_frames,
+            source_origin,
             processed_frames,
             coverage,
             blocks,
@@ -156,11 +165,13 @@ impl LocalPeakRms {
         &self.coverage
     }
 
-    /// Native delay already compensated so processed frame 0 maps to source 0.
+    /// Native start and end contexts that keep processed frame zero at source zero.
     #[must_use]
-    pub const fn delay_frames(&self) -> u64 {
-        let _ = self.source_frames;
-        DELAY_FRAMES
+    pub fn delay_frames(&self) -> (u64, u64) {
+        (
+            u64::try_from(CENTER).expect("fixed filter center"),
+            u64::try_from(LOOKAHEAD).expect("fixed filter lookahead"),
+        )
     }
 
     #[must_use]
@@ -168,31 +179,37 @@ impl LocalPeakRms {
         self.layout
     }
 
-    /// Processed-to-source mapping offset on the zero-aligned clock.
+    /// Raw source frame for processed frame zero.
     #[must_use]
     pub const fn mapping_offset(&self) -> u64 {
-        let _ = self.source_frames;
-        MAPPING_OFFSET
+        self.source_origin
     }
 
     /// Measurement method identity.
     #[must_use]
     pub const fn method(&self) -> &'static str {
-        let _ = self.source_frames;
         METHOD
     }
 
     /// Canonical oversampling profile identity.
     #[must_use]
     pub const fn profile(&self) -> &'static str {
-        let _ = self.source_frames;
         PROFILE
     }
 
-    /// Processed frame count of the four-times clock.
+    /// End of the processed clock. Coverage can exclude unmeasured frames.
     #[must_use]
     pub const fn processed_frames(&self) -> u64 {
         self.processed_frames
+    }
+
+    /// Number of processed frames in valid measured blocks.
+    #[must_use]
+    pub fn measured_frames(&self) -> u64 {
+        self.blocks
+            .iter()
+            .map(|block| block.processed.end - block.processed.start)
+            .sum()
     }
 
     /// Processed sample rate of the four-times clock.
@@ -201,13 +218,15 @@ impl LocalPeakRms {
         self.processed_rate
     }
 
-    /// Map a processed frame onto the zero-aligned source clock.
+    /// Raw native frame and quarter-frame phase for a processed frame.
     #[must_use]
-    pub fn source_frame(&self, processed: u64) -> Option<u64> {
-        (processed < self.processed_frames).then_some(processed / u64::from(OVERSAMPLE))
+    pub fn source_frame(&self, processed: u64) -> Option<(u64, u64)> {
+        let ratio = u64::from(OVERSAMPLE);
+        (processed < self.processed_frames)
+            .then_some((self.source_origin + processed / ratio, processed % ratio))
     }
 
-    /// Source frame count this series describes.
+    /// Raw source frontier admitted by this series.
     #[must_use]
     pub const fn source_frames(&self) -> u64 {
         self.source_frames
@@ -216,7 +235,7 @@ impl LocalPeakRms {
     /// Map processed bounds onto the zero-aligned source clock.
     #[must_use]
     pub fn source_range(&self, processed: Range<u64>) -> Option<Range<u64>> {
-        let mapped = source_span(processed);
+        let mapped = source_span(processed, self.source_origin);
         (mapped.start < mapped.end && mapped.end <= self.source_frames).then_some(mapped)
     }
 
@@ -225,6 +244,12 @@ impl LocalPeakRms {
     pub const fn source_sample_rate(&self) -> NonZeroU32 {
         self.source_rate
     }
+}
+
+pub(crate) fn media_frame(rate: NonZeroU32, time: Duration) -> Option<u64> {
+    let spec = AudioSpec::new(ChannelLayout::MONO, rate);
+    let frame = spec.frame_at(time).ok()?;
+    (time.abs_diff(spec.duration_for(frame).ok()?) <= Duration::from_nanos(1)).then_some(frame)
 }
 
 fn processed_rate(source_rate: NonZeroU32) -> Result<NonZeroU32, BlobError> {
@@ -246,6 +271,7 @@ fn validate_blocks(
     processed_rate: NonZeroU32,
     processed_frames: u64,
     source_frames: u64,
+    source_origin: u64,
     channels: u16,
     blocks: &[LocalPeakRmsBlock],
 ) -> Result<RangeSet<u64>, BlobError> {
@@ -276,7 +302,7 @@ fn validate_blocks(
         if range.end != expect_end {
             return Err(BlobError::Corrupt);
         }
-        let mapped = source_span(range);
+        let mapped = source_span(range, source_origin);
         if mapped.start >= mapped.end || mapped.end > source_frames {
             return Err(BlobError::Corrupt);
         }
@@ -286,21 +312,23 @@ fn validate_blocks(
     Ok(coverage)
 }
 
-fn source_span(processed: Range<u64>) -> Range<u64> {
-    (processed.start / u64::from(OVERSAMPLE))..processed.end.div_ceil(u64::from(OVERSAMPLE))
+fn source_span(processed: Range<u64>, origin: u64) -> Range<u64> {
+    (origin + processed.start / u64::from(OVERSAMPLE))
+        ..(origin + processed.end.div_ceil(u64::from(OVERSAMPLE)))
 }
 
 fn power_exceeds_peak(peak: f64, power: f64) -> bool {
     let limit = peak * peak;
-    let slack = (limit.abs() * POWER_SLACK).max(f64::EPSILON);
-    power > limit + slack
+    let slack = limit.abs() * POWER_SLACK;
+    (peak == 0.0 && power != 0.0) || power > limit + slack
 }
 
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;
 
-    use kithara_signal::ChannelLayout;
+    use kithara_platform::time::Duration;
+    use kithara_signal::{AudioSpec, ChannelLayout};
     use kithara_test_utils::kithara;
 
     use super::{LocalPeakRms, LocalPeakRmsBlock, PROFILE};
@@ -318,6 +346,7 @@ mod tests {
         let series = LocalPeakRms::new(
             hz(100),
             ChannelLayout::STEREO,
+            0,
             150,
             vec![block(0, 200, 0.0, 0.0), block(400, 600, 1.5, 1.0)],
         )
@@ -325,9 +354,10 @@ mod tests {
         assert_eq!(series.processed_sample_rate().get(), 400);
         assert_eq!(series.processed_frames(), 600);
         assert_eq!(series.profile(), PROFILE);
-        assert_eq!(series.delay_frames(), 34);
+        assert_eq!(series.delay_frames(), (31, 32));
         assert_eq!(series.mapping_offset(), 0);
-        assert_eq!(series.source_frame(8), Some(2));
+        assert_eq!(series.source_frame(8), Some((2, 0)));
+        assert_eq!(series.source_frame(11), Some((2, 3)));
         assert_eq!(series.blocks()[0].rms(), 0.0);
         assert_eq!(series.blocks()[0].peak_dbfs(), None);
         assert_eq!(series.blocks()[0].rms_dbfs(), None);
@@ -354,23 +384,27 @@ mod tests {
             LocalPeakRms::new(
                 rate,
                 layout,
+                0,
                 100,
                 vec![block(0, 200, 0.5, 0.1), block(100, 200, 0.5, 0.1)]
             )
             .is_err()
         );
-        assert!(LocalPeakRms::new(rate, layout, 100, vec![block(0, 100, 0.5, 0.1)]).is_err());
-        assert!(LocalPeakRms::new(rate, layout, 100, vec![block(50, 200, 0.5, 0.1)]).is_err());
+        assert!(LocalPeakRms::new(rate, layout, 0, 100, vec![block(0, 100, 0.5, 0.1)]).is_err());
+        assert!(LocalPeakRms::new(rate, layout, 0, 100, vec![block(50, 200, 0.5, 0.1)]).is_err());
         assert!(
             LocalPeakRms::new(
                 rate,
                 layout,
+                0,
                 100,
                 vec![block(0, 200, 0.5, 0.1), block(0, 200, 0.4, 0.1)]
             )
             .is_err()
         );
-        assert!(LocalPeakRms::new(rate, ChannelLayout::unspecified(0), 100, Vec::new()).is_err());
-        assert!(LocalPeakRms::new(rate, layout, (1 << 53) / 4 + 1, Vec::new()).is_err());
+        assert!(
+            LocalPeakRms::new(rate, ChannelLayout::unspecified(0), 0, 100, Vec::new()).is_err()
+        );
+        assert!(LocalPeakRms::new(rate, layout, 0, (1 << 53) / 4 + 1, Vec::new()).is_err());
     }
 }

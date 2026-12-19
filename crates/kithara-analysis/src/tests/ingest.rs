@@ -87,7 +87,7 @@ fn a_range_the_beat_pass_turned_down_is_told_apart_from_one_it_has(analysis_pcm:
 }
 
 #[cfg(feature = "analysis-loudness")]
-mod local_peak_rms {
+pub(crate) mod local_peak_rms {
     use std::{
         f64::consts::PI,
         num::{NonZeroU32, NonZeroU64},
@@ -103,17 +103,17 @@ mod local_peak_rms {
     };
     use num_traits::ToPrimitive;
 
+    use super::super::fixtures::FakeReader;
     use crate::{
         AnalysisDemand, AnalysisOutcome, AnalysisWorker, AnalysisWorkerConfig, AnalyzerBuilder,
-        LocalPeakRms, LocalPeakRmsBlock, TrackAnalysis,
+        LocalPeakRms, TrackAnalysis,
         analyzer::{Extent, Ingest, TrackAnalyzers},
     };
-    use super::super::fixtures::FakeReader;
 
-    const RATE: u32 = 44_100;
+    pub(crate) const RATE: u32 = 44_100;
     const PROCESSED: u32 = 176_400;
     const BLOCK: u64 = 88_200;
-    const CHANNELS: usize = 2;
+    pub(crate) const CHANNELS: usize = 2;
     const HZ: f64 = 50.0;
     const AMP: f32 = 1.5;
     const TOL_DB: f64 = 0.1;
@@ -128,7 +128,7 @@ mod local_peak_rms {
         u64::from(RATE) * seconds_num / seconds_den
     }
 
-    fn stereo_tone(frames: u64, amp: f32, invert_right: bool) -> Vec<f32> {
+    pub(crate) fn stereo_tone(frames: u64, amp: f32, invert_right: bool) -> Vec<f32> {
         let count = frames.to_usize().expect("frames");
         let mut pcm = Vec::with_capacity(count * CHANNELS);
         for frame in 0..count {
@@ -142,7 +142,7 @@ mod local_peak_rms {
         pcm
     }
 
-    fn chunk(pools: &Pools, samples: &[f32], at: u64) -> AudioChunk {
+    pub(crate) fn chunk(pools: &Pools, samples: &[f32], at: u64) -> AudioChunk {
         let frames = samples.len() / CHANNELS;
         AudioChunk::new(
             AudioChunkInfo {
@@ -161,7 +161,7 @@ mod local_peak_rms {
         AnalyzerBuilder::<RubatoBackend, _>::new(pools.clone()).with_local_peak_rms()
     }
 
-    fn open(pools: &Pools) -> Pass {
+    pub(crate) fn open(pools: &Pools) -> Pass {
         builder(pools)
             .build(
                 rate(),
@@ -196,7 +196,7 @@ mod local_peak_rms {
         finish(&mut pass, frames)
     }
 
-    fn series(analysis: &TrackAnalysis) -> &LocalPeakRms {
+    pub(crate) fn series(analysis: &TrackAnalysis) -> &LocalPeakRms {
         analysis.local_peak_rms().expect("local peak RMS")
     }
 
@@ -246,30 +246,7 @@ mod local_peak_rms {
         assert_eq!(series.source_frames(), frames);
         assert_eq!(series.processed_frames(), processed_frames(frames));
         let covered = series.coverage().frames();
-        assert!(
-            covered == frames || covered == processed_frames(frames),
-            "coverage frames {covered}"
-        );
-    }
-
-    fn assert_block_law(block: &LocalPeakRmsBlock, what: &str) {
-        assert!(block.range().start < block.range().end, "{what}");
-        assert!(block.peak().is_finite() && block.peak() >= 0.0, "{what}");
-        assert!(block.power().is_finite() && block.power() >= 0.0, "{what}");
-        assert!(
-            (block.rms() - block.power().sqrt()).abs() <= 1.0e-12,
-            "{what} rms"
-        );
-        match (block.peak() == 0.0, block.peak_dbfs()) {
-            (true, None) => {}
-            (false, Some(db)) => assert!((db - 20.0 * block.peak().log10()).abs() <= 1.0e-9),
-            _ => panic!("{what}: peak log availability"),
-        }
-        match (block.power() == 0.0, block.rms_dbfs()) {
-            (true, None) => {}
-            (false, Some(db)) => assert!((db - 10.0 * block.power().log10()).abs() <= 1.0e-9),
-            _ => panic!("{what}: rms log availability"),
-        }
+        assert_eq!(covered, frames, "coverage uses the source clock");
     }
 
     fn assert_series_blocks(series: &LocalPeakRms, pcm: &[f32]) {
@@ -281,7 +258,6 @@ mod local_peak_rms {
             let full = width == BLOCK;
             let tail = range.end == series.processed_frames() && width < BLOCK;
             assert!(full || tail, "block {index} bounds {range:?}");
-            assert_block_law(block, &format!("block {index}"));
             let source = range.start / 4..range.end / 4;
             let (peak, power) = source_stats(pcm, source);
             assert_db(block.peak(), peak, &format!("block {index} peak"));
@@ -292,13 +268,7 @@ mod local_peak_rms {
     }
 
     fn assert_same_blocks(actual: &LocalPeakRms, expected: &LocalPeakRms) {
-        assert_eq!(actual.blocks().len(), expected.blocks().len());
-        for (left, right) in actual.blocks().iter().zip(expected.blocks()) {
-            assert_eq!(left.range(), right.range());
-            assert_eq!(left.peak(), right.peak());
-            assert_eq!(left.power(), right.power());
-            assert_eq!(left.rms(), right.rms());
-        }
+        assert_eq!(actual.blocks(), expected.blocks());
     }
 
     fn overlaps(range: Range<u64>, other: Range<u64>) -> bool {
@@ -401,7 +371,6 @@ mod local_peak_rms {
     #[kithara::test]
     fn quiet_blocks_remain_in_the_published_series() {
         let half = source_frames(1, 2);
-        let frames = half * 2;
         let mut pcm = stereo_tone(half, 0.5, false);
         pcm.extend(stereo_tone(half, 0.001, false));
         let analysis = measure(&pcm);
@@ -435,27 +404,6 @@ mod local_peak_rms {
             }
             pcm[0] = 0.5;
         }
-    }
-
-    #[kithara::test]
-    fn duplicate_chunks_do_not_change_the_series() {
-        let frames = source_frames(5, 4);
-        let pcm = stereo_tone(frames, 0.4, false);
-        let once = measure(&pcm);
-        let pools = pools();
-        let mut pass = open(&pools);
-        let audio = chunk(&pools, &pcm, 0);
-        assert_eq!(
-            pass.push(&audio, &mut Extent::default(), None)
-                .expect("first"),
-            Ingest::Accepted
-        );
-        assert_eq!(
-            pass.push(&audio, &mut Extent::default(), None)
-                .expect("duplicate"),
-            Ingest::Covered
-        );
-        assert_same_blocks(series(&finish(&mut pass, frames)), series(&once));
     }
 
     #[kithara::test]
@@ -513,6 +461,27 @@ mod local_peak_rms {
     }
 
     #[kithara::test]
+    fn a_settled_source_hole_does_not_claim_the_full_processed_count() {
+        let prefix = source_frames(1, 2) + 100;
+        let total = source_frames(2, 1);
+        let pcm = stereo_tone(prefix, 0.5, false);
+        let pools = pools();
+        let mut pass = open(&pools);
+        push(&mut pass, &pools, &pcm, 0..prefix);
+        let analysis = finish(&mut pass, total);
+        assert!(!analysis.is_complete());
+        let measured = series(&analysis);
+        assert_eq!(measured.source_frames(), prefix);
+        assert_eq!(measured.processed_frames(), prefix * 4);
+        assert_eq!(measured.measured_frames(), BLOCK);
+        assert_eq!(measured.blocks().len(), 1);
+        let mut bytes = Vec::new();
+        analysis.write_to(&mut bytes).expect("incomplete document");
+        let restored = TrackAnalysis::try_from(bytes.as_slice()).expect("partial coverage");
+        assert_eq!(restored.local_peak_rms(), Some(measured));
+    }
+
+    #[kithara::test]
     fn checkpoint_restore_matches_an_uninterrupted_pass() {
         let frames = source_frames(5, 4);
         let pcm = stereo_tone(frames, 0.6, false);
@@ -535,7 +504,102 @@ mod local_peak_rms {
                 .expect("tagged checkpoint read");
         let mut resumed = built.restore(&progress, NonZeroU64::MIN).expect("restore");
         push(&mut resumed, &pools, &pcm, split..frames);
-        assert_same_blocks(series(&finish(&mut resumed, frames)), series(&uninterrupted));
+        assert_same_blocks(
+            series(&finish(&mut resumed, frames)),
+            series(&uninterrupted),
+        );
+    }
+
+    #[kithara::test]
+    fn one_resumed_pass_publishes_loudness_and_local_blocks() {
+        let frames = source_frames(5, 4);
+        let pcm = stereo_tone(frames, 0.6, false);
+        let pools = pools();
+        let built = builder(&pools).with_weighted_loudness(
+            crate::WeightedPreparation::new(1, std::iter::once(0..frames).collect()).expect("bar"),
+        );
+        let mut pass = built
+            .build(rate(), "shared-local".into(), 0, AnalysisDemand::ALL)
+            .expect("shared pass");
+        push(&mut pass, &pools, &pcm, 0..10_000);
+        let checkpoint = pass
+            .progress(None, false, NonZeroU64::MIN, Some(frames))
+            .expect("shared checkpoint");
+        let mut restored = built
+            .restore(&checkpoint, NonZeroU64::MIN)
+            .expect("shared state");
+        push(&mut restored, &pools, &pcm, 10_000..frames);
+        let analysis = finish(&mut restored, frames);
+        assert!(analysis.loudness().is_some());
+        assert!(analysis.weighted_loudness().is_some());
+        assert_same_blocks(series(&analysis), series(&measure(&pcm)));
+    }
+
+    #[kithara::test]
+    fn local_media_zero_skips_priming_and_survives_checkpoint_storage() {
+        let content = stereo_tone(source_frames(5, 4), 0.5, false);
+        let mut pcm = vec![2.0; 529 * CHANNELS];
+        pcm.extend_from_slice(&content);
+        let total = u64::try_from(pcm.len() / CHANNELS).expect("frames");
+        let pools = pools();
+        let built = builder(&pools);
+        let mut pass = open(&pools);
+        let origin = AudioSpec::new(ChannelLayout::STEREO, rate())
+            .duration_for(529)
+            .expect("media zero");
+        let mut first = chunk(&pools, &pcm[..10_000 * CHANNELS], 0);
+        let mut fractional = chunk(&pools, &pcm[..100], 0);
+        fractional.meta.media_origin = Some(Duration::from_nanos(10_000));
+        assert_eq!(
+            pass.push(&fractional, &mut Extent::default(), None)
+                .expect("fractional origin"),
+            Ingest::ForeignClock
+        );
+        first.meta.media_origin = Some(origin);
+        pass.push(&first, &mut Extent::default(), None)
+            .expect("primed input");
+        let checkpoint = pass
+            .progress(None, false, NonZeroU64::MIN, Some(total))
+            .expect("checkpoint");
+        let mut bytes = Vec::new();
+        checkpoint.write_to(&mut bytes).expect("checkpoint storage");
+        let checkpoint =
+            crate::AnalysisProgress::try_from((bytes.as_slice(), &built.fingerprint()))
+                .expect("checkpoint read");
+        let mut resumed = built
+            .restore(&checkpoint, NonZeroU64::MIN)
+            .expect("priming state");
+        let mut last = chunk(&pools, &pcm[10_000 * CHANNELS..], 10_000);
+        last.meta.media_origin = Some(origin);
+        resumed
+            .push(&last, &mut Extent::default(), None)
+            .expect("content");
+        let analysis = finish(&mut resumed, total);
+        let measured = series(&analysis);
+        assert_eq!(measured.mapping_offset(), 529);
+        assert_eq!(measured.source_frame(0), Some((529, 0)));
+        assert_same_blocks(measured, series(&measure(&content)));
+    }
+
+    #[kithara::test(tokio)]
+    async fn cancellation_of_a_local_pass_keeps_the_existing_terminal_contract() {
+        let pools = pools();
+        let worker =
+            AnalysisWorker::new(AnalysisWorkerConfig::for_builder(builder(&pools)).build());
+        let (_rx, _producer, pass) = worker
+            .open(
+                "cancel-local".into(),
+                rate(),
+                0,
+                AnalysisDemand::LOCAL_PEAK_RMS,
+            )
+            .expect("pass");
+        pass.cancel_token().cancel();
+        let completion = worker.start(pass, Box::new(FakeReader::empty()));
+        assert!(matches!(
+            completion.outcome().await,
+            AnalysisOutcome::Cancelled { last: None }
+        ));
     }
 
     #[kithara::test]

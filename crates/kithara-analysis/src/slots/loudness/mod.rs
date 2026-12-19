@@ -1,4 +1,6 @@
+mod local;
 mod meter;
+mod oversample;
 mod slot;
 mod weighted;
 

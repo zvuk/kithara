@@ -470,6 +470,7 @@ mod tests {
         let series = LocalPeakRms::new(
             std::num::NonZeroU32::new(100).expect("rate"),
             ChannelLayout::MONO,
+            0,
             50,
             vec![LocalPeakRmsBlock::new(0..200, 0.5, 0.1).expect("block")],
         )

@@ -320,6 +320,9 @@ where
         #[cfg(not(feature = "analysis-energy"))]
         let (energy, bounds) = (None, None);
         let finalized = extent.filter(|end| self.settled && self.coverage.covers(&(0..*end)));
+        let local_peak_rms = self
+            .loudness
+            .local_snapshot(extent.filter(|_| self.settled))?;
         let loudness = self.loudness.snapshot(&self.pools, finalized)?;
         let bounds = bounds.or(self.loudness.bounds()?);
         let state = self.beat_state();
@@ -346,6 +349,7 @@ where
             .maybe_energy(energy)
             .maybe_active_bounds(bounds)
             .maybe_weighted_loudness(self.loudness.weighted_snapshot()?)
+            .maybe_local_peak_rms(local_peak_rms)
             .maybe_loudness(loudness)
             .maybe_beat(beat)
             .build())
@@ -386,7 +390,11 @@ where
                 return false;
             }
         }
-        self.media_origin = self.media_origin.or(media_origin);
+        let media_origin = self.media_origin.or(media_origin);
+        if !self.loudness.set_origin(media_origin) {
+            return false;
+        }
+        self.media_origin = media_origin;
         self.visible_origin = visible_origin;
         true
     }

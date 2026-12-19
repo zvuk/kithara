@@ -17,6 +17,13 @@ impl Slot {
         Self(None)
     }
 
+    pub(crate) const fn set_origin(
+        &mut self,
+        _origin: Option<kithara_platform::time::Duration>,
+    ) -> bool {
+        true
+    }
+
     pub(crate) fn accepts(&self, _layout: ChannelLayout) -> bool {
         self.0.as_ref().is_none_or(|never| match *never {})
     }
@@ -73,6 +80,17 @@ impl Slot {
 
     pub(crate) fn with_weighted(self, _preparation: Option<crate::WeightedPreparation>) -> Self {
         self
+    }
+
+    pub(crate) const fn with_local(self, _rate: NonZeroU32, _enabled: bool) -> Self {
+        self
+    }
+
+    pub(crate) fn local_snapshot(
+        &mut self,
+        _end: Option<u64>,
+    ) -> Result<Option<crate::LocalPeakRms>, BlobError> {
+        Ok(None)
     }
 
     pub(crate) fn write_resume(&self) -> Option<Vec<u8>> {

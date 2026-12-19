@@ -818,7 +818,7 @@ mod tests {
     #[kithara::test]
     fn local_peak_rms_tag_round_trips_in_the_archive_header() {
         let fingerprint = AnalysisFingerprint::builder()
-            .local_peak_rms("sinc-kaiser-66:cutoff0.97:beta9:tp4:v1")
+            .local_peak_rms("sinc-kaiser-64:factor1:beta9:reflect:tp4:v1")
             .build();
         let header = Header {
             fingerprint: fingerprint.clone(),
@@ -838,7 +838,7 @@ mod tests {
         let decoded = Header::decode(&bytes).expect("decode");
         assert_eq!(
             decoded.fingerprint.local_peak_rms(),
-            Some("sinc-kaiser-66:cutoff0.97:beta9:tp4:v1")
+            Some("sinc-kaiser-64:factor1:beta9:reflect:tp4:v1")
         );
     }
 }
