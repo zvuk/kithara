@@ -804,13 +804,7 @@ impl ProductHarness {
                 capture: Some(LinkCapture::default()),
                 ..LinkObservation::default()
             }));
-            let queue = linked_queue(
-                case,
-                &worker,
-                &observation,
-                block_frames,
-                track,
-            );
+            let queue = linked_queue(case, &worker, &observation, block_frames, track);
             let deck = host
                 .insert_linked(queue, observation)
                 .await
@@ -1659,13 +1653,18 @@ impl ProductHarness {
                 snapshot.track.status,
                 OwnerTrackStatus::Playing { .. }
             ));
-            assert!(
-                matches!(
-                    snapshot.sync,
-                    kithara::link::SyncStatus::On | kithara::link::SyncStatus::Correcting { .. }
-                ),
-                "a playing synchronized track must expose its steady binding or finite correction"
-            );
+            if case.id == TUNNEL_STEADY_PROGRAM.id {
+                assert_eq!(snapshot.sync, kithara::link::SyncStatus::On);
+            } else {
+                assert!(
+                    matches!(
+                        snapshot.sync,
+                        kithara::link::SyncStatus::On
+                            | kithara::link::SyncStatus::Correcting { .. }
+                    ),
+                    "a playing synchronized track must expose its steady binding or finite correction"
+                );
+            }
             let evaluation_rate = deck
                 .observe(|observation| observation.consumed_rate)
                 .expect("real DeckPass grid evaluation axis");

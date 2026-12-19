@@ -45,7 +45,10 @@ fn a_player_publishes_no_geometry_before_it_loads_anything() {
             .expect("sync")
             .is_none()
     );
-    assert_eq!(rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)), None);
+    assert_eq!(
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
+        None
+    );
     assert_eq!(
         deck.snapshot().sync,
         SyncStatus::WaitingForGrid {
@@ -242,7 +245,10 @@ fn foreign_grid_answers_preserve_the_current_load() {
     assert!(control.commands().is_empty());
     assert_eq!(deck.snapshot().sync, before.sync);
     assert_eq!(deck.snapshot().as_ref().position, before.as_ref().position);
-    assert_eq!(rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(1)), out)), entry);
+    assert_eq!(
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(1)), out)),
+        entry
+    );
 }
 
 #[kithara::test]
@@ -251,7 +257,10 @@ fn a_reload_takes_the_item_grid_again() {
     let reload = load(&mut deck, &mut rig, 6_000);
     rig.apply(&mut deck, reload, 0);
     control.clear();
-    assert_eq!(rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)), None);
+    assert_eq!(
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
+        None
+    );
     answer(&mut deck, &mut rig, grid(30_000, 0, None, 480_000));
     assert_eq!(control.commands().len(), 2);
     assert_eq!(

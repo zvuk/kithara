@@ -233,7 +233,10 @@ fn sync_on_waits_for_track_geometry_then_inherits_the_host() {
         }
     );
     assert!(LinkedPlayer::synced(&deck));
-    assert_eq!(rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)), None);
+    assert_eq!(
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
+        None
+    );
     answer(&mut deck, &mut rig, grid(24_000, 0, None, 480_000));
     assert_eq!(
         control.commands()[0].1,
@@ -278,7 +281,10 @@ fn sync_on_over_a_stopped_track_before_the_first_beat_cues_that_beat(#[case] gri
         1
     );
     assert_eq!(deck.snapshot().sync, SyncStatus::On);
-    assert!(rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out).is_some()));
+    assert!(rig.run(|out| {
+        deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)
+            .is_some()
+    }));
 }
 
 #[kithara::test]
@@ -718,7 +724,10 @@ fn enabling_without_a_parent_withdraws_local_geometry() {
             required: position(0)
         }
     );
-    assert_eq!(rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)), None);
+    assert_eq!(
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
+        None
+    );
     assert!(control.commands().is_empty());
     answer(&mut deck, &mut rig, grid(24_000, 0, None, 480_000));
     let seq = control.commands()[0].0;
@@ -922,7 +931,10 @@ fn a_deck_without_a_grid_has_no_tempo() {
             .expect("wait"),
         None
     );
-    assert_eq!(rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)), None);
+    assert_eq!(
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
+        None
+    );
     assert_eq!(
         deck.snapshot().sync,
         SyncStatus::WaitingForGrid {

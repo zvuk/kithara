@@ -606,7 +606,8 @@ async fn native_synced(
         native_settle(&mut deck, &mut rig, segment, receipt);
     }
     assert_eq!(
-        native_marked(&mut rig, segment, |out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
+        native_marked(&mut rig, segment, |out| deck
+            .entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
         Some(SessionFrame::new(0))
     );
     (deck, rig, inbox, segment)
@@ -765,10 +766,8 @@ async fn a_seek_before_a_queued_start_keeps_the_latest_cue_without_another_play(
         );
         assert_eq!(deck.snapshot().as_ref().status, TrackStatus::Loaded);
     }
-    let entry = native_marked_at(&mut rig, mark, |out| {
-        deck.entry(Bound::AtOrAfter(now), out)
-    })
-    .expect("current cue entry");
+    let entry = native_marked_at(&mut rig, mark, |out| deck.entry(Bound::AtOrAfter(now), out))
+        .expect("current cue entry");
     assert!(entry > now);
     assert!(
         rig.block(entry - FrameCount::new(1), cue.as_secs_f64())
@@ -866,7 +865,8 @@ async fn paused_future_command(
     );
     assert!(deck.snapshot().as_ref().pending_lane);
     assert_eq!(
-        native_marked(&mut rig, segment, |out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
+        native_marked(&mut rig, segment, |out| deck
+            .entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
         Some(SessionFrame::new(0))
     );
     (deck, rig, inbox, segment)

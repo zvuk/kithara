@@ -140,14 +140,9 @@ impl<P: Track> Linked<P> {
         tracing::debug!(landing = ?at, ?start, ring_depth = ?snapshot.as_ref().ring_depth,
             engine_latency = ?snapshot.as_ref().engine_latency, declick = ?snapshot.as_ref().declick,
             "admitting a synchronized seek");
-        let sent = self.inner.apply(
-            TrackCommand::Align {
-                to,
-                speed,
-                at,
-            },
-            out,
-        )?;
+        let sent = self
+            .inner
+            .apply(TrackCommand::Align { to, speed, at }, out)?;
         if let Some(seq) = sent {
             let state = Some(CorrectionState::Pending(
                 RunningCorrection {
@@ -369,8 +364,8 @@ impl<P: Track> Linked<P> {
             return Ok(None);
         }
 
-        let frame = entry(host, source, required, Bound::AtOrAfter(bound))
-            .ok_or(PlayError::NotReady)?;
+        let frame =
+            entry(host, source, required, Bound::AtOrAfter(bound)).ok_or(PlayError::NotReady)?;
         if !self.prepare_entry(frame, out)? {
             self.waiting = Some(Waiting::Play { required, at });
             return Ok(None);

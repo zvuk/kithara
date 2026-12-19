@@ -317,11 +317,11 @@ impl<P: Track> Linked<P> {
         let Some(entry_frame) = entry(host, &source, required, Bound::AtOrAfter(at)) else {
             return;
         };
-        let sent =
-            self.curve(host, &source, required, entry_frame, None)
-                .and_then(|(curve, coverage)| {
-                    self.send_cue(required, curve, Some((entry_frame, coverage)), out)
-                });
+        let sent = self
+            .curve(host, &source, required, entry_frame, None)
+            .and_then(|(curve, coverage)| {
+                self.send_cue(required, curve, Some((entry_frame, coverage)), out)
+            });
         match sent {
             Ok(Some(_)) => {
                 self.withdraw_start(required);

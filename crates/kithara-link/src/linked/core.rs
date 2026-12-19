@@ -223,9 +223,10 @@ impl<P: Track> Linked<P> {
                 .is_none_or(|grid| !resolves(waiting, grid, required))
         {
             if let Waiting::Seek { .. } = waiting
-                && self.grid.as_ref().is_some_and(|grid| {
-                    is_final(grid) && !covers(grid.geometry(), required)
-                })
+                && self
+                    .grid
+                    .as_ref()
+                    .is_some_and(|grid| is_final(grid) && !covers(grid.geometry(), required))
             {
                 self.waiting = None;
                 if let Some(relocation) = &mut self.relocation {
@@ -639,6 +640,12 @@ impl<P: Track> LinkedPlayer for Linked<P> {
         if self.inner.snapshot().as_ref().item != answer.item {
             return;
         }
+        if let (Some(current), Ok(model)) = (&self.grid, &answer.model)
+            && current.as_raw().model_id == model.as_raw().model_id
+            && model.as_raw().revision < current.as_raw().revision
+        {
+            return;
+        }
         let validated = answer.model.and_then(|model| {
             let host = Self::plan(out).map_err(|error| GridRefusal {
                 reason: error.to_string(),
@@ -649,7 +656,14 @@ impl<P: Track> LinkedPlayer for Linked<P> {
             Ok(model)
         });
         match validated {
-            Ok(model) if self.grid.as_ref() == Some(&model) => {}
+            Ok(model)
+                if self.grid.as_ref().is_some_and(|current| {
+                    current.geometry() == model.geometry()
+                        && current.as_raw().state == model.as_raw().state
+                }) =>
+            {
+                self.grid = Some(model);
+            }
             Ok(model) => self.take_grid(model, out),
             Err(refusal) => {
                 warn!(item = ?answer.item, %refusal, "track grid unavailable");

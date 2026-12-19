@@ -572,13 +572,7 @@ async fn a_decorated_host_answers_registration_and_holds_both_deck_domains() {
     host.close().await;
 }
 
-fn linked_queue(
-    prep: ResourcePrep<TestPools>,
-) -> Queue<TestPools, LinkedFactory<PlayerFactory>> {
-    let factory = LinkedFactory::new(
-        LinkedConfig::builder()
-            .inner(PlayerFactory)
-            .build(),
-    );
+fn linked_queue(prep: ResourcePrep<TestPools>) -> Queue<TestPools, LinkedFactory<PlayerFactory>> {
+    let factory = LinkedFactory::new(LinkedConfig::builder().inner(PlayerFactory).build());
     Queue::new(QueueConfig::with_factory(factory).prep(prep).build())
 }

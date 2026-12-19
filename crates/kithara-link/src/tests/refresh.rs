@@ -18,6 +18,42 @@ use super::{
 };
 use crate::{LinkedPlayer, SyncStatus};
 
+#[kithara::test]
+fn grid_metadata_and_stale_revisions_keep_the_accepted_law() {
+    let (mut deck, control, mut rig, _) = sounding();
+    let mut raw = grid(24_000, 0, Some((4, 0)), 960_000).as_raw().clone();
+    raw.revision = 2;
+    answer(
+        &mut deck,
+        &mut rig,
+        kithara_beat::BeatGridModel::try_from(raw.clone()).expect("new metadata revision"),
+    );
+    control.clear();
+    for revision in [2, 3] {
+        raw.revision = revision;
+        answer(
+            &mut deck,
+            &mut rig,
+            kithara_beat::BeatGridModel::try_from(raw.clone()).expect("same geometry"),
+        );
+        assert!(
+            control.commands().is_empty(),
+            "metadata does not change the law"
+        );
+    }
+    raw.revision = 2;
+    for beat in &mut raw.beats {
+        beat.at *= 0.9;
+    }
+    answer(
+        &mut deck,
+        &mut rig,
+        kithara_beat::BeatGridModel::try_from(raw).expect("stale geometry"),
+    );
+    assert!(control.commands().is_empty());
+    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+}
+
 fn pending(beat_frames: u32, cue: u32, start: i64) -> (Deck, Control, Rig, Seq, Seq) {
     let (mut deck, control) = deck();
     let mut rig = Rig::new(30_000);

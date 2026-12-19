@@ -85,7 +85,7 @@ impl<P: Track> Linked<P> {
         self.inner.planned(at, host.sample_rate())
     }
 
-    pub(super) fn plan<'a>(out: &'a Outbox<'_>) -> Result<&'a TempoTrajectory, PlayError> {
+    pub(super) fn plan<'a>(out: &Outbox<'a>) -> Result<&'a TempoTrajectory, PlayError> {
         Ok(out.pass().ok_or(PlayError::Untimed)?.planned_tempo)
     }
 }

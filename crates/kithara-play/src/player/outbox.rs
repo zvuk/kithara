@@ -484,7 +484,7 @@ impl<'a> Outbox<'a> {
 
     /// The current iteration's observations, when a host owns this outbox.
     #[must_use]
-    pub fn pass(&self) -> Option<DeckPass<'_>> {
+    pub fn pass(&self) -> Option<DeckPass<'a>> {
         self.pass
     }
 

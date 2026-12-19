@@ -45,6 +45,14 @@ fn steady() -> BeatGridModel {
     BeatGridModel::try_from(raw).expect("steady grid")
 }
 
+fn varying() -> BeatGridModel {
+    let mut raw = steady().as_raw().clone();
+    for beat in raw.beats.iter_mut().filter(|beat| beat.ordinal % 2 == 1) {
+        beat.at += 0.001;
+    }
+    BeatGridModel::try_from(raw).expect("variable tempo grid")
+}
+
 /// A grid whose intervals are exactly equal, so they join into one law.
 fn exact() -> BeatGridModel {
     grid(BEAT, 0, Some((4, 0)), COVERED)
@@ -110,9 +118,9 @@ fn horizon_frames() -> i64 {
 }
 
 #[kithara::test]
-fn a_steady_deck_renews_its_plan_every_half_horizon() {
+fn a_variable_tempo_deck_renews_its_plan_every_half_horizon() {
     let seconds = 20;
-    let speeds = ride(steady(), seconds * 48_000, &(0..0));
+    let speeds = ride(varying(), seconds * 48_000, &(0..0));
     // A plan reaches the first beat at or past its horizon, so a renewal
     // falls due between a half horizon and a half horizon and a beat apart.
     let half = horizon_frames() / 2;
@@ -150,10 +158,10 @@ fn a_steady_deck_renews_its_plan_every_half_horizon() {
 #[kithara::test]
 fn a_renewal_refused_a_lane_is_sent_before_the_plan_ends() {
     let frames_ridden = 8 * 48_000;
-    let free = ride(steady(), frames_ridden, &(0..0));
+    let free = ride(varying(), frames_ridden, &(0..0));
     let due = frames(free.first().expect("a renewal falls due").0);
     let blocked = 0..due + 8 * PASS;
-    let delayed = ride(steady(), frames_ridden, &blocked);
+    let delayed = ride(varying(), frames_ridden, &blocked);
     let (at, _) = delayed.first().expect("the refused renewal is sent again");
     assert!(
         frames(*at) >= blocked.end,
@@ -168,9 +176,8 @@ fn a_renewal_refused_a_lane_is_sent_before_the_plan_ends() {
 
 #[kithara::test]
 fn a_plan_that_reaches_the_grid_end_is_never_renewed() {
-    let speeds = ride(exact(), 20 * 48_000, &(0..0));
-    assert!(
-        speeds.is_empty(),
-        "renewed a plan to the grid end: {speeds:?}"
-    );
+    for grid in [exact(), steady()] {
+        let speeds = ride(grid, 20 * 48_000, &(0..0));
+        assert!(speeds.is_empty(), "renewed a steady law: {speeds:?}");
+    }
 }

@@ -78,7 +78,10 @@ fn a_silent_curve_is_rebound_to_the_admitted_start(
             (replacement, Command::Seek(position(0))),
         ]
     );
-    assert_eq!(rig.run(|out| deck.entry(Bound::AtOrAfter(bound), out)), None);
+    assert_eq!(
+        rig.run(|out| deck.entry(Bound::AtOrAfter(bound), out)),
+        None
+    );
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
     assert_eq!(
         control.commands(),
@@ -791,7 +794,10 @@ fn host_seek_quantizes_between_beats_and_keeps_an_exact_beat() {
         );
         rig.apply(&mut deck, seq, 10_000);
         assert_eq!(deck.snapshot().as_ref().position, position(24_000));
-        assert!(rig.run(|out| deck.entry(Bound::AtOrAfter(rig.now), out).expect("entry")) >= SessionFrame::new(10_000));
+        assert!(
+            rig.run(|out| deck.entry(Bound::AtOrAfter(rig.now), out).expect("entry"))
+                >= SessionFrame::new(10_000)
+        );
     }
 }
 
@@ -844,7 +850,10 @@ fn a_track_without_geometry_waits_for_its_grid() {
         }
     );
     assert!(control.commands().is_empty());
-    assert_eq!(rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)), None);
+    assert_eq!(
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
+        None
+    );
 }
 
 #[kithara::test]

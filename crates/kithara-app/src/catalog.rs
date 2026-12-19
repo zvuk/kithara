@@ -528,12 +528,11 @@ mod tests {
                         .block_on_underrun(true)
                         .cancel(cancel.child())
                         .build();
-                    let queue_config =
-                        QueueConfig::with_factory(crate::pools::factory())
-                            .prep(prep)
-                            .store(config.store.clone())
-                            .cancel(cancel.child())
-                            .build();
+                    let queue_config = QueueConfig::with_factory(crate::pools::factory())
+                        .prep(prep)
+                        .store(config.store.clone())
+                        .cancel(cancel.child())
+                        .build();
                     let queue = host
                         .insert(crate::pools::AppQueue::new(queue_config))
                         .expect("queue mounts");

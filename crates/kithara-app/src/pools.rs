@@ -1,3 +1,5 @@
+#[cfg(feature = "gui")]
+use kithara::link::LinkedConfig;
 use kithara::{
     assets::AssetStore,
     bufpool::{OverallBudget, Pool, PoolConfig, PoolConfigPatch, PoolError, PoolRegion, PoolSlot},
@@ -6,8 +8,6 @@ use kithara::{
     play::{PlayError, PlayWorker, PlaybackResamplerBackend, PlayerFactory, ResourceConfig},
     queue::{Queue, QueueControl, TrackSource},
 };
-#[cfg(feature = "gui")]
-use kithara::link::LinkedConfig;
 use serde::Deserialize;
 
 mod consts {
