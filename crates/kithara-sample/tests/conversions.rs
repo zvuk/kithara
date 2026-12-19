@@ -183,13 +183,17 @@ fn oracle<S: Probe, D: Probe>(src: S::Raw, nearest: bool) -> Result<D::Raw, E> {
             let scale = 2.0_f64.powi(i32::from(D::BIT_DEPTH) - 1);
             let scaled = v * scale;
             let q = if nearest { scaled.round() } else { scaled.trunc() };
-            Code::I(rebias::<D>(sat(D::BIT_DEPTH, num_traits::cast(q.clamp(-scale, scale)).unwrap())))
+            Code::I(rebias::<D>(sat(
+                D::BIT_DEPTH,
+                num_traits::cast(q.clamp(-scale, scale)).unwrap(),
+            )))
         }
         (Code::I(raw), true, false) => {
             let c = centered::<S>(raw);
             let k = u32::from(S::BIT_DEPTH) - 1;
             if D::BIT_DEPTH == 32 {
-                Code::F(f64::from(f32::from_bits(u32::try_from(nearest_ieee(c, k, 23, 127, 31)).unwrap())))
+                let bits = u32::try_from(nearest_ieee(c, k, 23, 127, 31)).unwrap();
+                Code::F(f64::from(f32::from_bits(bits)))
             } else {
                 Code::F(f64::from_bits(nearest_ieee(c, k, 52, 1023, 63)))
             }
@@ -483,15 +487,22 @@ fn float_narrowing_ties_gradual_underflow_and_invalid_policy() {
         (f64::from(f32::from_bits(1)) * 1.5, f32::from_bits(2)),
         (-f64::from_bits(1), -0.0),
     ] {
-        let output: Sample<f32> = Sample::<f64>::new(input).unwrap().try_convert(RoundNearest).unwrap();
+        let output: Sample<f32> = Sample::<f64>::new(input)
+            .unwrap()
+            .try_convert(RoundNearest)
+            .unwrap();
         assert_eq!(output.get().to_bits(), expected.to_bits());
     }
     assert_eq!(
-        Sample::<i16>::new(0).unwrap().try_convert::<Sample<i32, Bounded<IntOffset<0>>>, _>(RoundNearest),
+        Sample::<i16>::new(0)
+            .unwrap()
+            .try_convert::<Sample<i32, Bounded<IntOffset<0>>>, _>(RoundNearest),
         Err(E::InvalidPolicy)
     );
     assert_eq!(
-        Sample::<f32>::new(0.0).unwrap().try_convert::<Sample<f64, Bounded<RatioBound<0>>>, _>(RoundNearest),
+        Sample::<f32>::new(0.0)
+            .unwrap()
+            .try_convert::<Sample<f64, Bounded<RatioBound<0>>>, _>(RoundNearest),
         Err(E::InvalidPolicy)
     );
 }
