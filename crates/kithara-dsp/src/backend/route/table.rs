@@ -73,6 +73,12 @@ macro_rules! vector_routes {
                 entry: crate::ratio_ramp;
                 targets: [Scalar, Simd, Simd];
             }
+            rate_ramp_positions(ramp: crate::interp::RateRamp, start: f64, end: f64, output: &mut [f32]) -> usize {
+                simd: crate::backend::curve::ramp::positions_kernel;
+                scalar: crate::backend::curve::ramp::positions_scalar;
+                entry: crate::interp::RateRamp::positions;
+                targets: [Simd, Simd, Simd];
+            }
             parameter_hold(positions: &mut [f64], endpoints: [f64; 2]) -> () {
                 simd: crate::backend::curve::parameter::hold_kernel;
                 scalar: crate::backend::curve::parameter::hold_scalar;

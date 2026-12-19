@@ -789,6 +789,7 @@ fn every_table_kernel_declares_valid_selected_route_and_entry() {
         delay_read_modulated,
         delay_diffuse,
         ratio_ramp,
+        rate_ramp_positions,
         parameter_hold,
         parameter_linear,
         parameter_cubic,

@@ -87,19 +87,18 @@ impl RateRamp {
             .max(self.after(frames.saturating_sub(1)).current())
     }
 
-    /// Writes `start + offset(k)` as `f32` into `output[k]` while it stays
-    /// below `end`; returns how many positions it wrote.
+    /// Writes the accepted prefix of `start + offset(k)` into `output`.
+    ///
+    /// Evaluates `start + offset(k)` in `f64`, checks `< end` then `f32`
+    /// conversion, stops at the first rejected frame, leaves every later
+    /// element of `output` untouched, and returns the exact written prefix
+    /// length.
     pub fn positions(self, start: f64, end: f64, output: &mut [f32]) -> usize {
-        for (frame, slot) in output.iter_mut().enumerate() {
-            let Some(position) = Some(start + self.offset(frame))
-                .filter(|position| *position < end)
-                .and_then(|position| position.to_f32())
-            else {
-                return frame;
-            };
-            *slot = position;
-        }
-        output.len()
+        crate::backend::rate_ramp_positions(self, start, end, output)
+    }
+
+    pub(crate) fn parts(self) -> (f64, f64, u32) {
+        (self.from, self.to, self.frames)
     }
 
     fn step(self) -> f64 {

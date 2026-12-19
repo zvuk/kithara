@@ -1,5 +1,5 @@
 use std::{
-    num::{NonZeroU64, NonZeroUsize},
+    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
     ops::Range,
 };
 
@@ -22,7 +22,7 @@ use crate::{
     curve::Progression,
     fade::FadeCurve,
     filter::{Coefficients, Hertz, Type},
-    interp::{InterpError, Interpolation},
+    interp::{InterpError, Interpolation, RateRamp},
 };
 
 const SIZES: [usize; 19] = [
@@ -1235,6 +1235,99 @@ fn assert_prefix(
 
 fn float(value: usize) -> f32 {
     value.to_f32().expect("test indices are finite")
+}
+
+type RatePositions = fn(RateRamp, f64, f64, &mut [f32]) -> usize;
+
+fn rate_ramp_positions() -> impl Iterator<Item = (&'static str, RatePositions)> {
+    let fallback: RatePositions = |ramp, start, end, output| dispatch!(Level::fallback(), simd => curve::ramp::positions_kernel(simd, ramp, start, end, output));
+    route::table::rate_ramp_positions::routes().chain([("fallback", fallback)])
+}
+
+fn pin_rate_ramp_route(
+    name: &str,
+    run: RatePositions,
+    ramp: RateRamp,
+    start: f64,
+    end: f64,
+    want: usize,
+    expected: &[f32],
+) {
+    let len = expected.len();
+    let mut actual = vec![UNWRITTEN; len.saturating_add(2)];
+    let got = run(
+        ramp,
+        start,
+        end,
+        actual.get_mut(..len).expect("prepared prefix"),
+    );
+    assert_eq!(got, want, "{name}: count len={len} start={start} end={end}");
+    assert_eq!(
+        bits(actual.get(..len).expect("prepared prefix")),
+        bits(expected),
+        "{name}: bits len={len} start={start} end={end}"
+    );
+    assert!(
+        actual
+            .iter()
+            .skip(got)
+            .all(|value| value.to_bits() == UNWRITTEN.to_bits()),
+        "{name}: suffix len={len}"
+    );
+}
+
+/// Same-host SIMD, scalar, and fallback forms keep the positions prefix contract.
+#[kithara::test]
+fn rate_ramp_positions_match_every_backend() {
+    const LENGTHS: [usize; 14] = [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 64, 129];
+    let rise = RateRamp::new(1.0, 1.5, NonZeroU32::MIN.saturating_add(23));
+    let fall = RateRamp::new(1.5, 1.0, NonZeroU32::MIN.saturating_add(6));
+    let ramps = [
+        RateRamp::hold(1.25),
+        RateRamp::hold(0.0),
+        RateRamp::hold(-0.5),
+        RateRamp::hold(f64::NAN),
+        RateRamp::hold(f64::INFINITY),
+        RateRamp::hold(f64::NEG_INFINITY),
+        rise,
+        fall,
+        RateRamp::new(f64::NAN, 1.0, NonZeroU32::MIN.saturating_add(2)),
+        RateRamp::new(1.0, 0.0, NonZeroU32::MIN),
+        rise.after(24),
+    ];
+    let bounds = [
+        (0.0, 8.0),
+        (0.0, 0.0),
+        (-0.0, 0.0),
+        (1.0e7, 1.0e7 + 32.0),
+        (1.0e300, f64::INFINITY),
+        (f64::from(f32::MAX) - 1.0, f64::INFINITY),
+    ];
+    let fallback: RatePositions = |ramp, start, end, output| dispatch!(Level::fallback(), simd => curve::ramp::positions_kernel(simd, ramp, start, end, output));
+    for ramp in ramps {
+        for len in LENGTHS {
+            for (start, end) in bounds {
+                let mut expected = vec![UNWRITTEN; len];
+                let want = fallback(ramp, start, end, &mut expected);
+                for (name, run) in rate_ramp_positions() {
+                    pin_rate_ramp_route(name, run, ramp, start, end, want, &expected);
+                }
+            }
+        }
+    }
+    for ramp in [RateRamp::hold(1.25), rise, fall, rise.after(24)] {
+        for len in [16_usize, 17, 32] {
+            for k in 0..16_usize {
+                let end = ramp.offset(k);
+                let mut expected = vec![UNWRITTEN; len];
+                let want = fallback(ramp, 0.0, end, &mut expected);
+                assert_eq!(want, k, "fallback first-failure lane {k} of {len}");
+                for (name, run) in rate_ramp_positions() {
+                    pin_rate_ramp_route(name, run, ramp, 0.0, end, want, &expected);
+                }
+            }
+        }
+    }
 }
 
 /// Integer ramps are exact at every level, from every special start.
