@@ -122,7 +122,8 @@ impl<B: PlaneStorage> PlanarStorage<B> {
     }
 
     /// Extend the logical frame count and return the appended range.
-    /// PCM gets physical silence. Raw numerical storage keeps initialized spare values.
+    /// Set new PCM samples to the equilibrium value.
+    /// Raw numerical storage keeps initialized spare values.
     ///
     /// # Errors
     ///

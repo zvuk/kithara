@@ -40,8 +40,14 @@ impl<T: SampleRepr, P: SamplePolicy<T>, const N: usize> Chunk<T, P, N> {
             });
         }
         if meta.timestamp > meta.end_timestamp
-            || meta.frame_offset.checked_add(u64::from(meta.frames)).is_none()
-            || meta.lane_frame.checked_add(u64::from(meta.frames)).is_none()
+            || meta
+                .frame_offset
+                .checked_add(u64::from(meta.frames))
+                .is_none()
+            || meta
+                .lane_frame
+                .checked_add(u64::from(meta.frames))
+                .is_none()
         {
             return Err(SignalError::ChunkMetadata);
         }
@@ -52,6 +58,12 @@ impl<T: SampleRepr, P: SamplePolicy<T>, const N: usize> Chunk<T, P, N> {
             {
                 return Err(SignalError::ChunkMetadata);
             }
+        } else if meta
+            .trimmed(meta.frames as usize, meta.frames as usize)
+            .map(|tail| tail.timestamp)
+            != Some(meta.end_timestamp)
+        {
+            return Err(SignalError::ChunkMetadata);
         }
         let active = 0..samples.len();
         Ok(Self {

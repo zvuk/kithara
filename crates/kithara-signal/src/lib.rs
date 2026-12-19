@@ -20,12 +20,12 @@ mod units;
 
 pub use approach::ExponentialApproach;
 pub use buffer::{
-    FrameSamples, Interleaved, InterleavedStorage, InterleavedView, Planar, PlanarBuffer, PlanarRef,
-    PlanarStorage, PlanarView, PlaneStorage,
+    FrameSamples, Interleaved, InterleavedStorage, InterleavedView, Planar, PlanarBuffer,
+    PlanarRef, PlanarStorage, PlanarView, PlaneStorage,
 };
 pub use chunk::{
-    AudioChunk, AudioChunkInfo, Chunk, SegmentId, SourceElapsed, SourceInverse, SourceSpan, SourceStep,
-    SourceSteps,
+    AudioChunk, AudioChunkInfo, Chunk, SegmentId, SourceElapsed, SourceInverse, SourceSpan,
+    SourceStep, SourceSteps,
 };
 pub use coverage::{FrameCoverage, FrameSpan};
 pub use error::SignalError;
