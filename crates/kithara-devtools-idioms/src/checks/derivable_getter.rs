@@ -165,6 +165,9 @@ impl Check<crate::config::IdiomsConfig> for DerivableGetter {
                 &cfg.qualified_deref_remaps,
             );
             for finding in analysis.findings {
+                if !finding.lint {
+                    continue;
+                }
                 let detail = finding.skip.map_or_else(
                     || {
                         format!(
@@ -233,6 +236,22 @@ fn method_attr_is_reproducible(attr: &Attribute, kind: AccessorKind) -> bool {
         && matches!(&attr.meta, syn::Meta::Path(_))
 }
 
+fn unreproducible_attr_reason(method: &ImplItemFn, kind: AccessorKind) -> Option<String> {
+    let attr = method
+        .attrs
+        .iter()
+        .find(|attr| !method_attr_is_reproducible(attr, kind))?;
+    let name = attr
+        .path()
+        .segments
+        .last()
+        .map(|segment| segment.ident.to_string())
+        .unwrap_or_else(|| attr.path().to_token_stream().to_string());
+    Some(format!(
+        "fieldwork cannot reproduce the `{name}` method attribute"
+    ))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum BodyKind {
     Borrow,
@@ -292,6 +311,7 @@ struct Finding {
     method: String,
     type_name: String,
     line: usize,
+    lint: bool,
 }
 
 struct Edit {
@@ -364,11 +384,16 @@ fn analyze(
                 let Some(detected) = detect(method) else {
                     continue;
                 };
-                if method
-                    .attrs
-                    .iter()
-                    .any(|attr| !method_attr_is_reproducible(attr, detected.kind))
-                {
+                if let Some(reason) = unreproducible_attr_reason(method, detected.kind) {
+                    findings.push(Finding {
+                        skip: Some(reason),
+                        field: detected.field,
+                        kind: detected.kind,
+                        line: method.sig.fn_token.span.start().line,
+                        method: method.sig.ident.to_string(),
+                        type_name: type_name.clone(),
+                        lint: false,
+                    });
                     continue;
                 }
                 let key = format!("{rel}::{mod_prefix}{type_name}::{}", method.sig.ident);
@@ -444,12 +469,7 @@ fn complete_type<'a>(
         .map(|accessor| accessor.field.clone())
         .collect();
     for accessor in raw {
-        let (plan, skip) = if accessor.method.sig.constness.is_some() {
-            (
-                None,
-                Some("const accessor requires delegate::delegate! field forwarding".to_owned()),
-            )
-        } else if accessor.kind == AccessorKind::Set
+        let (plan, skip) = if accessor.kind == AccessorKind::Set
             && option_set_some_fields.contains(&accessor.field)
         {
             (
@@ -461,8 +481,14 @@ fn complete_type<'a>(
             )
         } else {
             match conversion_reason(completion, strukt, &accessor, &claimed) {
-                Ok(plan) => qualification_guard_reason(completion, strukt, &accessor, plan)
-                    .map_or((Some(plan), None), |reason| (None, Some(reason))),
+                Ok(plan) => {
+                    if let Some(reason) = const_accessor_reason(strukt, &accessor) {
+                        (None, Some(reason.to_owned()))
+                    } else {
+                        qualification_guard_reason(completion, strukt, &accessor, plan)
+                            .map_or((Some(plan), None), |reason| (None, Some(reason)))
+                    }
+                }
                 Err(reason) => (None, Some(reason.to_owned())),
             }
         };
@@ -473,6 +499,7 @@ fn complete_type<'a>(
             line: accessor.method.sig.fn_token.span.start().line,
             method: accessor.method.sig.ident.to_string(),
             type_name: accessor.type_name.clone(),
+            lint: true,
         });
         if let Some(plan) = plan {
             claimed.insert((accessor.field.clone(), accessor.kind));
@@ -533,6 +560,38 @@ fn complete_type<'a>(
                 }
             }
         }
+    }
+}
+
+fn const_accessor_reason(
+    strukt: Option<&ItemStruct>,
+    accessor: &RawAccessor<'_>,
+) -> Option<&'static str> {
+    if accessor.method.sig.constness.is_none() {
+        return None;
+    }
+    if !matches!(accessor.kind, AccessorKind::Get | AccessorKind::GetMut) {
+        return Some("const accessor is outside this autofix");
+    }
+    let field = struct_field(strukt?, &accessor.field)?;
+    (!const_body_is_reproducible(accessor, &field.ty))
+        .then_some("fieldwork cannot reproduce a const accessor for this return type")
+}
+
+fn const_body_is_reproducible(accessor: &RawAccessor<'_>, field_ty: &Type) -> bool {
+    let Some(return_ty) = accessor.return_ty else {
+        return false;
+    };
+    match accessor.kind {
+        AccessorKind::Get => {
+            (accessor.body == BodyKind::Move && return_ty == field_ty)
+                || (accessor.body == BodyKind::Borrow
+                    && is_reference_to(return_ty, field_ty, false))
+        }
+        AccessorKind::GetMut => {
+            accessor.body == BodyKind::BorrowMut && is_reference_to(return_ty, field_ty, true)
+        }
+        AccessorKind::Set | AccessorKind::With => false,
     }
 }
 
@@ -1275,6 +1334,9 @@ fn method_override_config(
         Adjustment::DerefFalse => options.push("deref = false".to_owned()),
         Adjustment::SetChainFalse => options.push("chain = false".to_owned()),
     }
+    if conversion.raw.method.sig.constness.is_some() {
+        options.push("const_fn".to_owned());
+    }
     if options.is_empty() {
         return required.then(|| method.to_owned());
     }
@@ -1417,6 +1479,9 @@ fn method_config(
         Adjustment::DerefFalse if !common_deref => options.push("deref = false".to_owned()),
         Adjustment::SetChainFalse => options.push("chain = false".to_owned()),
         _ => {}
+    }
+    if conversion.raw.method.sig.constness.is_some() {
+        options.push("const_fn".to_owned());
     }
     if options.is_empty() {
         method.to_owned()
@@ -1705,7 +1770,9 @@ mod tests {
             &config.qualified_deref_remaps,
         )
         .findings
-        .len()
+        .iter()
+        .filter(|finding| finding.lint)
+        .count()
     }
 
     fn emitted_severity(severity: Severity) -> Severity {
@@ -1725,18 +1792,30 @@ mod tests {
     }
 
     #[test]
-    fn const_accessors_are_routed_to_delegate() -> Result<()> {
-        let source = "struct S { value: u8 } impl S { pub const fn value(&self) -> u8 { self.value } pub const fn with_value(mut self, value: u8) -> Self { self.value = value; self } }";
-        let (_, outcome, findings) = fix(source)?;
+    fn const_copy_getter_converts_and_const_owned_setter_is_skipped() -> Result<()> {
+        let source = "struct S {\n    value: u8,\n}\nimpl S {\n    pub const fn value(&self) -> u8 { self.value }\n    pub const fn with_value(mut self, value: u8) -> Self { self.value = value; self }\n}\n";
+        let (fixed, outcome, findings) = fix(source)?;
 
         assert_eq!(findings.len(), 2);
-        assert!(outcome.changes.is_empty());
-        assert!(
-            outcome
-                .skipped
-                .iter()
-                .all(|reason| reason.contains("delegate::delegate!"))
-        );
+        assert_eq!(outcome.changes, ["value"]);
+        assert_eq!(outcome.skipped, ["const accessor is outside this autofix"]);
+        assert!(fixed.contains("#[field(get(const_fn))]"), "{fixed}");
+        assert!(!fixed.contains("pub const fn value"), "{fixed}");
+        assert!(fixed.contains("pub const fn with_value"), "{fixed}");
+        Ok(())
+    }
+
+    #[test]
+    fn getter_and_mutating_setter_convert_together() -> Result<()> {
+        let source = "struct S {\n    foo: u32,\n}\nimpl S {\n    pub fn foo(&self) -> u32 { self.foo }\n    pub fn set_foo(&mut self, v: u32) -> &mut Self { self.foo = v; self }\n}\n";
+        let (fixed, outcome, findings) = fix(source)?;
+
+        assert!(outcome.skipped.is_empty(), "{:?}", outcome.skipped);
+        assert_eq!(findings.len(), 2);
+        assert!(fixed.contains("#[fieldwork(opt_in, get, set)]"), "{fixed}");
+        assert!(fixed.contains("#[field(get, set)]"), "{fixed}");
+        assert!(!fixed.contains("pub fn foo"), "{fixed}");
+        assert!(!fixed.contains("pub fn set_foo"), "{fixed}");
         Ok(())
     }
 
@@ -1925,18 +2004,58 @@ mod tests {
     }
 
     #[test]
-    fn const_getter_is_detected_and_routed_to_delegate() -> Result<()> {
+    fn const_copy_getter_converts_with_const_fn() -> Result<()> {
         let source = "struct Foo {\n    count: u64,\n}\nimpl Foo {\n    pub const fn count(&self) -> u64 { self.count }\n}\n";
 
         assert_eq!(count(source), 1);
         let (fixed, outcome, findings) = fix(source)?;
 
         assert_eq!(findings.len(), 1);
-        assert!(outcome.changes.is_empty());
-        assert_eq!(outcome.skipped.len(), 1);
-        assert!(outcome.skipped[0].contains("delegate::delegate!"));
-        assert_eq!(fixed, source);
+        assert_eq!(outcome.changes, ["count"]);
+        assert!(outcome.skipped.is_empty());
+        assert!(fixed.contains("#[field(get(const_fn))]"), "{fixed}");
+        assert!(!fixed.contains("pub const fn count"), "{fixed}");
         syn::parse_file(&fixed)?;
+        Ok(())
+    }
+
+    #[test]
+    fn const_borrow_getter_converts_when_return_matches_the_field() -> Result<()> {
+        let source = "struct Foo {\n    name: String,\n}\nimpl Foo {\n    pub const fn name(&self) -> &String { &self.name }\n}\n";
+        let (fixed, outcome, _) = fix(source)?;
+
+        assert_eq!(outcome.changes, ["name"]);
+        assert!(
+            fixed.contains("#[field(get(deref = false, const_fn))]"),
+            "{fixed}"
+        );
+        assert!(!fixed.contains("pub const fn name"), "{fixed}");
+        Ok(())
+    }
+
+    #[test]
+    fn const_deref_getter_is_skipped() -> Result<()> {
+        let source = "struct Foo {\n    name: String,\n}\nimpl Foo {\n    pub const fn name(&self) -> &str { &self.name }\n}\n";
+        let (fixed, outcome, findings) = fix(source)?;
+
+        assert_eq!(fixed, source);
+        assert_eq!(findings.len(), 1);
+        assert!(outcome.changes.is_empty());
+        assert_eq!(
+            outcome.skipped,
+            ["fieldwork cannot reproduce a const accessor for this return type"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn const_mutable_borrow_getter_converts_with_const_fn() -> Result<()> {
+        let source = "struct Foo {\n    count: u64,\n}\nimpl Foo {\n    pub const fn count_mut(&mut self) -> &mut u64 { &mut self.count }\n}\n";
+        let (fixed, outcome, _) = fix(source)?;
+
+        assert_eq!(outcome.changes, ["count_mut"]);
+        assert!(fixed.contains("const_fn"), "{fixed}");
+        assert!(!fixed.contains("pub const fn count_mut"), "{fixed}");
         Ok(())
     }
 
@@ -2255,13 +2374,33 @@ mod tests {
     }
 
     #[test]
-    fn must_use_getter_is_not_detected() -> Result<()> {
+    fn must_use_getter_reports_an_explicit_skip_reason() -> Result<()> {
         let source = "struct User {\n    name: String,\n}\nimpl User {\n    /// The name.\n    #[must_use]\n    pub fn name(&self) -> &str { &self.name }\n}\n";
         let (fixed, outcome, findings) = fix(source)?;
         assert_eq!(count(source), 0);
         assert_eq!(fixed, source);
         assert_eq!(outcome.writes, 0);
-        assert!(findings.is_empty());
+        assert_eq!(findings.len(), 1);
+        assert!(!findings[0].lint);
+        assert_eq!(
+            outcome.skipped,
+            ["fieldwork cannot reproduce the `must_use` method attribute"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn must_use_getter_does_not_block_a_plain_setter_on_the_same_field() -> Result<()> {
+        let source = "struct S {\n    foo: u32,\n}\nimpl S {\n    #[must_use]\n    pub fn foo(&self) -> u32 { self.foo }\n    pub fn set_foo(&mut self, v: u32) -> &mut Self { self.foo = v; self }\n}\n";
+        let (fixed, outcome, _) = fix(source)?;
+
+        assert_eq!(
+            outcome.skipped,
+            ["fieldwork cannot reproduce the `must_use` method attribute"]
+        );
+        assert!(fixed.contains("#[field(set)]"), "{fixed}");
+        assert!(fixed.contains("pub fn foo"), "{fixed}");
+        assert!(!fixed.contains("pub fn set_foo"), "{fixed}");
         Ok(())
     }
 
@@ -2272,7 +2411,11 @@ mod tests {
         assert_eq!(count(source), 0);
         assert_eq!(fixed, source);
         assert_eq!(outcome.writes, 0);
-        assert!(findings.is_empty());
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            outcome.skipped,
+            ["fieldwork cannot reproduce the `must_use` method attribute"]
+        );
         Ok(())
     }
 
@@ -2283,18 +2426,26 @@ mod tests {
         assert_eq!(count(source), 0);
         assert_eq!(fixed, source);
         assert_eq!(outcome.writes, 0);
-        assert!(findings.is_empty());
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            outcome.skipped,
+            ["fieldwork cannot reproduce the `doc` method attribute"]
+        );
         Ok(())
     }
 
     #[test]
-    fn inline_getter_is_not_detected() {
+    fn inline_getter_reports_an_explicit_skip_reason() {
         let source = "struct User { name: String }\nimpl User {\n    #[inline]\n    pub fn name(&self) -> &str { &self.name }\n}\n";
         let (fixed, outcome, findings) = fix(source).expect("fix");
         assert_eq!(count(source), 0);
         assert_eq!(fixed, source);
         assert_eq!(outcome.writes, 0);
-        assert!(findings.is_empty());
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            outcome.skipped,
+            ["fieldwork cannot reproduce the `inline` method attribute"]
+        );
     }
 
     #[test]

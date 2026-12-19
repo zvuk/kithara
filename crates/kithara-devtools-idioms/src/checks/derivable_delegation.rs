@@ -2301,6 +2301,7 @@ mod tests {
     #[test]
     fn existing_segment_absorbs_manual_forwarder_below_threshold() -> Result<()> {
         let source = "impl Wrapper {\n    delegate! { to self.inner { fn a(&self); } }\n    fn b(&self) { self.inner.b() }\n}\n";
+        assert_eq!(count(source), 1);
         let (fixed, outcome) = fix_source(source)?;
         assert_eq!(outcome.writes, 1);
         assert_eq!(fixed.matches("delegate::delegate!").count(), 1);
