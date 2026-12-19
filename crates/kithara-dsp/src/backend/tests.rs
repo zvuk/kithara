@@ -1240,7 +1240,7 @@ fn float(value: usize) -> f32 {
 type RatePositions = fn(RateRamp, f64, f64, &mut [f32]) -> usize;
 
 fn rate_ramp_positions() -> impl Iterator<Item = (&'static str, RatePositions)> {
-    let fallback: RatePositions = |ramp, start, end, output| dispatch!(Level::fallback(), simd => crate::backend::curve::ramp::positions_kernel(simd, ramp, start, end, output));
+    let fallback: RatePositions = |ramp, start, end, output| dispatch!(Level::fallback(), simd => curve::ramp::positions_kernel(simd, ramp, start, end, output));
     route::table::rate_ramp_positions::routes().chain([("fallback", fallback)])
 }
 
@@ -1303,7 +1303,7 @@ fn rate_ramp_positions_match_every_backend() {
         (1.0e300, f64::INFINITY),
         (f64::from(f32::MAX) - 1.0, f64::INFINITY),
     ];
-    let fallback: RatePositions = |ramp, start, end, output| dispatch!(Level::fallback(), simd => crate::backend::curve::ramp::positions_kernel(simd, ramp, start, end, output));
+    let fallback: RatePositions = |ramp, start, end, output| dispatch!(Level::fallback(), simd => curve::ramp::positions_kernel(simd, ramp, start, end, output));
     for ramp in ramps {
         for len in LENGTHS {
             for (start, end) in bounds {

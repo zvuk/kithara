@@ -75,12 +75,12 @@ struct RampVectors<S: Simd> {
 }
 
 impl<S: Simd> RampVectors<S> {
+    /// Evaluates `steps * from + step * steps * (steps - 1) * 0.5`, associated
+    /// like `RampScalars::offset` (a fused multiply-add would round differently).
     #[inline(always)]
     fn positions(&self, indices: S::u64s) -> S::f64s {
         let frames = S::f64s::float_from(indices);
         let steps = frames.min(self.limit);
-        // `steps*from + step*steps*(steps-1)*0.5`, associated like
-        // `RampScalars::offset`. A fused multiply-add would round differently.
         let ramp = steps
             .mul(self.from)
             .add(self.step.mul(steps).mul(steps.sub(self.one)).mul(self.half));
@@ -98,7 +98,7 @@ pub(in crate::backend) fn positions_kernel<S: Simd>(
     output: &mut [f32],
 ) -> usize {
     let scalars = RampScalars::new(ramp);
-    let vectors = RampVectors {
+    let vectors = RampVectors::<S> {
         from: S::f64s::splat(simd, scalars.from),
         to: S::f64s::splat(simd, scalars.to),
         step: S::f64s::splat(simd, scalars.step),
@@ -109,11 +109,11 @@ pub(in crate::backend) fn positions_kernel<S: Simd>(
     };
     let chunk_width = S::f32s::LEN;
     let half_width = S::f64s::LEN;
-    let mut low_indices = S::u64s::from_fn(simd, |lane| lane.as_());
+    let mut low_indices = S::u64s::from_fn(simd, AsPrimitive::as_);
     let mut high_indices = S::u64s::from_fn(simd, |lane| half_width.saturating_add(lane).as_());
     let stride = S::u64s::splat(simd, chunk_width.as_());
     let end_v = S::f64s::splat(simd, end);
-    let mut written = 0;
+    let mut written: usize = 0;
     let mut chunks = output.chunks_exact_mut(chunk_width);
     for chunk in &mut chunks {
         let low_pos = vectors.positions(low_indices);

@@ -26,6 +26,16 @@ pub struct RatioGlide {
     pub target_ratio: f64,
 }
 
+impl RatioGlide {
+    #[must_use]
+    pub const fn new(frames: NonZeroU32, target_ratio: f64) -> Self {
+        Self {
+            frames,
+            target_ratio,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Config, Deserialize)]
 #[config(default, builder(state_mod(vis = "pub")), fields(value))]
 #[serde(default, deny_unknown_fields)]

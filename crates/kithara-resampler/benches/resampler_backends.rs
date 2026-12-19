@@ -4,13 +4,16 @@ use criterion::{BenchmarkId, Criterion, Throughput, measurement::Measurement};
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolRegion, PoolSlot};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use kithara_resampler::apple::AppleAudioConverterBackend;
-#[cfg(feature = "resample-glide")]
-use kithara_resampler::glide::{GlideBackend, GlideResampler};
 #[cfg(feature = "resample-rubato")]
 use kithara_resampler::rubato::{RubatoAlgorithm, RubatoBackend, RubatoConfig};
+#[cfg(feature = "resample-glide")]
 use kithara_resampler::{
-    RatioGlide, Resampler, ResamplerBackend, ResamplerConfig, ResamplerControl, ResamplerMode,
-    ResamplerOptions, ResamplerSettings, create_resampler,
+    RatioGlide,
+    glide::{GlideBackend, GlideResampler},
+};
+use kithara_resampler::{
+    Resampler, ResamplerBackend, ResamplerConfig, ResamplerMode, ResamplerOptions,
+    ResamplerSettings, create_resampler,
 };
 use num_traits::cast::ToPrimitive;
 
@@ -55,6 +58,8 @@ fn resampler_glide_paths(c: &mut Criterion) {
     const CHANNELS: usize = 2;
     const EXACT_OUTPUT: usize = 819;
     const STEADY: &[(&str, f64)] = &[("up", 1.25), ("down", 0.8)];
+    const RAMP_BLOCKS: &[usize] = &[64, 128, 1_024];
+    const RAMPS: &[(&str, f64, f64)] = &[("up", 1.0, 1.5), ("down", 1.5, 0.8)];
 
     let mut group = c.benchmark_group("resampler_glide_paths");
     group.throughput(Throughput::Elements(BLOCK.to_u64().unwrap_or(u64::MAX)));
@@ -82,8 +87,6 @@ fn resampler_glide_paths(c: &mut Criterion) {
                 .unwrap_or_else(|err| panic!("exact span should render: {err}"));
         });
     });
-    const RAMP_BLOCKS: &[usize] = &[64, 128, 1_024];
-    const RAMPS: &[(&str, f64, f64)] = &[("up", 1.0, 1.5), ("down", 1.5, 0.8)];
     for &block in RAMP_BLOCKS {
         group.throughput(Throughput::Elements(block.to_u64().unwrap_or(u64::MAX)));
         let input = input_buffers(CHANNELS, block);
@@ -239,10 +242,10 @@ fn restart_glide_ramp(resampler: &mut GlideResampler, target_ratio: f64) {
     resampler
         .control_mut()
         .expect("glide control")
-        .glide_ratio(RatioGlide {
-            frames: NonZeroU32::new(64).expect("ramp frames"),
+        .glide_ratio(RatioGlide::new(
+            NonZeroU32::new(64).expect("ramp frames"),
             target_ratio,
-        })
+        ))
         .unwrap_or_else(|err| panic!("glide should be accepted: {err}"));
 }
 
