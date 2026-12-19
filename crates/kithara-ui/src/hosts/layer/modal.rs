@@ -1,4 +1,5 @@
 use crate::{
+    consts::MODAL_MARGIN,
     draw::{Pt, Rect, Rgba},
     hosts::solve::Size,
     render::Skin,
@@ -74,14 +75,13 @@ impl ModalChrome {
         }
     }
 
-    /// The largest content the window holds: the window less the frame and
-    /// the reach of the shadow on every side, so the whole shadow stays in it.
-    pub(crate) fn room(self, viewport: Size) -> Size {
-        let reach_x = self.blur + self.shadow_offset.x.abs() + self.border_width;
-        let reach_y = self.blur + self.shadow_offset.y.abs() + self.border_width;
+    /// The largest content the window holds: the window less the margin a
+    /// modal keeps from every edge. The shadow may reach past the window when
+    /// the modal stands at that size.
+    pub(crate) fn room(viewport: Size) -> Size {
         Size::new(
-            (viewport.width - reach_x * 2.0).max(0.0),
-            (viewport.height - reach_y * 2.0).max(0.0),
+            (viewport.width - MODAL_MARGIN * 2.0).max(0.0),
+            (viewport.height - MODAL_MARGIN * 2.0).max(0.0),
         )
     }
 
@@ -133,6 +133,18 @@ mod tests {
                 w: 102.0,
                 h: 62.0,
             }
+        );
+    }
+
+    #[kithara::test]
+    fn the_settings_size_stands_a_margin_from_every_window_edge() {
+        assert_eq!(
+            ModalChrome::room(Size::new(1000.0, 480.0)),
+            Size::new(1000.0 - 48.0, 480.0 - 48.0)
+        );
+        assert_eq!(
+            ModalChrome::room(Size::new(40.0, 30.0)),
+            Size::new(0.0, 0.0)
         );
     }
 }

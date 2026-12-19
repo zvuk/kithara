@@ -226,7 +226,7 @@ where
 
     fn layout(&mut self, renderer: &Renderer, bounds: Size) -> Node {
         let viewport = solve::Size::new(bounds.width, bounds.height);
-        let room = self.chrome.room(viewport);
+        let room = ModalChrome::room(viewport);
         let content = self.content.as_widget_mut().layout(
             self.tree,
             renderer,
@@ -261,6 +261,19 @@ where
                 .as_widget_mut()
                 .operate(self.tree, child, renderer, operation);
         });
+    }
+
+    fn overlay<'c>(
+        &'c mut self,
+        layout: Layout<'c>,
+        renderer: &Renderer,
+    ) -> Option<overlay::Element<'c, Message, Theme, Renderer>> {
+        let bounds = layout.bounds();
+        with_overlay_child!(layout, |child| => {
+            self.content
+                .as_widget_mut()
+                .overlay(self.tree, child, renderer, &bounds, Vector::ZERO)
+        })?
     }
 
     fn update(
@@ -301,5 +314,108 @@ where
         ) {
             shell.capture_event();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::{builtin, iced::testing::headless_renderer};
+
+    struct DummyOverlay;
+
+    impl overlay::Overlay<(), Theme, Renderer> for DummyOverlay {
+        fn draw(
+            &self,
+            _renderer: &mut Renderer,
+            _theme: &Theme,
+            _style: &renderer::Style,
+            _layout: Layout<'_>,
+            _cursor: Cursor,
+        ) {
+        }
+
+        fn layout(&mut self, _renderer: &Renderer, _bounds: Size) -> Node {
+            Node::new(Size::new(40.0, 20.0))
+        }
+    }
+
+    struct WithOverlay;
+
+    impl Widget<(), Theme, Renderer> for WithOverlay {
+        fn draw(
+            &self,
+            _tree: &Tree,
+            _renderer: &mut Renderer,
+            _theme: &Theme,
+            _style: &renderer::Style,
+            _layout: Layout<'_>,
+            _cursor: Cursor,
+            _viewport: &Rectangle,
+        ) {
+        }
+
+        fn layout(&mut self, _tree: &mut Tree, _renderer: &Renderer, _limits: &Limits) -> Node {
+            Node::new(Size::new(100.0, 80.0))
+        }
+
+        fn overlay<'b>(
+            &'b mut self,
+            _tree: &'b mut Tree,
+            _layout: Layout<'b>,
+            _renderer: &Renderer,
+            _viewport: &Rectangle,
+            _translation: Vector,
+        ) -> Option<overlay::Element<'b, (), Theme, Renderer>> {
+            Some(overlay::Element::new(Box::new(DummyOverlay)))
+        }
+
+        fn size(&self) -> Size<Length> {
+            Size::new(Length::Fixed(100.0), Length::Fixed(80.0))
+        }
+    }
+
+    #[kithara::test]
+    fn settings_size_modal_surface_forwards_child_overlays() {
+        let mut modal = Element::from(Modal::new(
+            Element::new(WithOverlay),
+            true,
+            (),
+            builtin::skin(),
+        ));
+        let mut tree = Tree::new(&modal);
+        let renderer = headless_renderer();
+        let root_node = Node::new(Size::ZERO);
+        let viewport = Rectangle::new(Point::ORIGIN, Size::new(600.0, 560.0));
+
+        let mut above = modal
+            .as_widget_mut()
+            .overlay(
+                &mut tree,
+                Layout::new(&root_node),
+                &renderer,
+                &viewport,
+                Vector::ZERO,
+            )
+            .expect("open modal produces Above overlay");
+        let above_node = above.as_overlay_mut().layout(&renderer, viewport.size());
+
+        let mut group = above
+            .as_overlay_mut()
+            .overlay(Layout::new(&above_node), &renderer)
+            .expect("Above produces Surface group");
+        let group_node = group.as_overlay_mut().layout(&renderer, viewport.size());
+
+        let mut forwarded = group
+            .as_overlay_mut()
+            .overlay(Layout::new(&group_node), &renderer)
+            .expect("Surface forwards child overlays such as tooltips");
+        let forwarded_node = forwarded
+            .as_overlay_mut()
+            .layout(&renderer, viewport.size());
+
+        assert_eq!(forwarded_node.children()[0].size(), Size::new(40.0, 20.0));
     }
 }

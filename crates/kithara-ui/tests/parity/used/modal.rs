@@ -169,16 +169,16 @@ mod oversize {
     use super::Rect;
 
     pub(super) const SURFACE: Rect = Rect {
-        x: 80.0,
-        y: 104.0,
-        w: 320.0,
-        h: 112.0,
+        x: 23.0,
+        y: 23.0,
+        w: 434.0,
+        h: 274.0,
     };
     pub(super) const CONTENT: Rect = Rect {
-        x: 81.0,
-        y: 105.0,
-        w: 318.0,
-        h: 110.0,
+        x: 24.0,
+        y: 24.0,
+        w: 432.0,
+        h: 272.0,
     };
 }
 
@@ -600,7 +600,7 @@ fn surface_quad(quads: &[(Rectangle, Quad, Background)], surface: Rect) -> (Rect
         .unwrap_or_else(|| panic!("no surface quad at {surface:?} in {quads:#?}"))
 }
 
-fn assert_immediate_draws(holds: Holds, surface: Rect) {
+fn assert_immediate_draws(holds: Holds, surface: Rect, shadow_fits_window: bool) {
     let quads = immediate_quads(holds, true);
     let window = Rect {
         x: 0.0,
@@ -622,15 +622,26 @@ fn assert_immediate_draws(holds: Holds, surface: Rect) {
     );
     assert_eq!(quad.shadow.offset, Vector::new(0.0, look::SHADOW_OFFSET_Y));
     assert_eq!(quad.shadow.blur_radius, look::SHADOW_BLUR);
-    let ink = shadow_ink(surface);
-    assert!(
-        covers(layer, ink),
-        "the shadow inks {ink:?}, outside the layer {layer:?} it was drawn in"
-    );
-    assert!(
-        covers(window, ink),
-        "the shadow inks {ink:?}, outside the window"
-    );
+    if shadow_fits_window {
+        let ink = shadow_ink(surface);
+        assert!(
+            covers(layer, ink),
+            "the shadow inks {ink:?}, outside the layer {layer:?} it was drawn in"
+        );
+        assert!(
+            covers(window, ink),
+            "the shadow inks {ink:?}, outside the window"
+        );
+    } else {
+        assert!(
+            covers(layer, surface),
+            "the surface {surface:?} stands outside the layer {layer:?}"
+        );
+        assert!(
+            covers(window, surface),
+            "the surface {surface:?} stands outside the window"
+        );
+    }
     for tick in ticks(surface) {
         assert!(
             filled(&quads, tick, role(ColorRole::Accent)),
@@ -693,7 +704,7 @@ fn assert_retained_draws(holds: Holds, content: Rect) {
 /// frame, the corner ticks and the shadow, at the same geometry on both hosts.
 #[kithara::test]
 fn a_shown_modal_draws_its_scrim_surface_ticks_and_shadow_on_the_immediate_host() {
-    assert_immediate_draws(Holds::SMALL, small::SURFACE);
+    assert_immediate_draws(Holds::SMALL, small::SURFACE, true);
 }
 
 #[kithara::test]
@@ -701,11 +712,11 @@ fn a_shown_modal_draws_its_scrim_surface_ticks_and_shadow_on_the_retained_host()
     assert_retained_draws(Holds::SMALL, small::CONTENT);
 }
 
-/// Content larger than the window shrinks to the window less the shadow's
-/// reach, so the surface stays centred and the shadow is drawn whole.
+/// Content larger than the window shrinks to the window less the modal's edge
+/// margin, staying centred inside the window on both hosts.
 #[kithara::test]
 fn oversize_content_shrinks_to_the_window_with_its_shadow_whole() {
-    assert_immediate_draws(Holds::OVERSIZE, oversize::SURFACE);
+    assert_immediate_draws(Holds::OVERSIZE, oversize::SURFACE, false);
     assert_retained_draws(Holds::OVERSIZE, oversize::CONTENT);
 }
 

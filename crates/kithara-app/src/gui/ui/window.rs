@@ -10,6 +10,13 @@ pub(in crate::gui) mod consts {
         width: 1280.0,
         height: 760.0,
     };
+
+    /// The least window the settings modal stands whole in: its own least
+    /// size plus the room a modal keeps from every edge of the window.
+    pub(in crate::gui) const SETTINGS_SIZE_MIN: Size = Size {
+        width: 360.0 + kithara::ui::MODAL_MARGIN * 2.0,
+        height: 320.0 + kithara::ui::MODAL_MARGIN * 2.0,
+    };
 }
 
 /// What the menu says about the window this app runs: the layout it draws and

@@ -194,6 +194,7 @@ pub enum ControlSpec {
     },
     NavItem {
         label: InternId,
+        hint: Option<InternId>,
         icon: IconName,
         style: Option<TextStyle>,
     },

@@ -779,6 +779,7 @@ impl<Action> MasonryNode<Action> {
             /// The stepping surface this flow carries over itself.
             pub(crate) fn set_detent(&mut self, detent: Detent);
             pub(crate) fn set_faces(&mut self, faces: Faces);
+            pub(crate) fn set_hint(&mut self, hint: String);
             /// Where this placement of a stage stands, and what carries it.
             pub(crate) fn set_spot(&mut self, spot: Spot);
         }

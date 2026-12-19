@@ -9,7 +9,7 @@
         close: View(id: "/settings", set: Off),
         content: Column(
             id: "surface",
-            size: (w: Fixed(880.0), h: Shrink),
+            size: (w: Fixed(880.0), h: Fixed(560.0)),
             gap: 0.0,
             children: [
                 Row(
@@ -51,48 +51,84 @@
                 ),
                 Row(
                     id: "body",
-                    size: (w: Fill, h: Fixed(340.0)),
+                    size: (w: Fill, h: Fill),
+                    measure: Width,
                     gap: 0.0,
                     children: [
-                        Column(
-                            id: "nav-panel",
-                            size: (w: Fixed(198.0), h: Fill),
-                            gap: 0.0,
-                            background: BgFooter,
-                            frame: (top: false, right: true, bottom: false, left: false),
-                            frame_color: Line,
-                            children: [
-                                Scroll(
-                                    id: "nav-scroll",
-                                    size: (w: Fill, h: Fixed(280.0)),
-                                    child: Column(
-                                        id: "nav-list",
-                                        size: (w: Fill, h: Shrink),
-                                        gap: 0.0,
-                                        pad_y: 8.0,
+                        Reveal(
+                            from: 640.0,
+                            child: Column(
+                                id: "nav-panel",
+                                size: (w: Fixed(198.0), h: Fill),
+                                gap: 0.0,
+                                background: BgFooter,
+                                frame: (top: false, right: true, bottom: false, left: false),
+                                frame_color: Line,
+                                children: [
+                                    Scroll(
+                                        id: "nav-scroll",
+                                        size: (w: Fill, h: Fill),
+                                        child: Column(
+                                            id: "nav-list",
+                                            size: (w: Fill, h: Shrink),
+                                            gap: 0.0,
+                                            pad_y: 8.0,
+                                            children: [
+                                                Slot(
+                                                    id: "nav",
+                                                    from: "sections",
+                                                    each: Include(source: "settings/nav-item.kmodule.ron"),
+                                                    size: (w: Fill, h: Shrink),
+                                                ),
+                                            ],
+                                        ),
+                                    ),
+                                    Row(
+                                        id: "version-cell",
+                                        size: (w: Fill, h: Fixed(34.0)),
+                                        gap: 6.0,
+                                        pad_x: 12.0,
+                                        frame: (top: true, right: false, bottom: false, left: false),
+                                        frame_color: LineInner,
                                         children: [
-                                            Slot(
-                                                id: "nav",
-                                                from: "sections",
-                                                each: Include(source: "settings/nav-item.kmodule.ron"),
-                                                size: (w: Fill, h: Shrink),
-                                            ),
+                                            Text(id: "version-label", style: Note, label: "@settings.version"),
+                                            Text(id: "version", style: Note, read: Model(id: "ui.app.version")),
                                         ],
                                     ),
-                                ),
-                                Row(
-                                    id: "version-cell",
-                                    size: (w: Fill, h: Fixed(34.0)),
-                                    gap: 6.0,
-                                    pad_x: 12.0,
-                                    frame: (top: true, right: false, bottom: false, left: false),
-                                    frame_color: LineInner,
-                                    children: [
-                                        Text(id: "version-label", style: Note, label: "@settings.version"),
-                                        Text(id: "version", style: Note, read: Model(id: "ui.app.version")),
-                                    ],
-                                ),
-                            ],
+                                ],
+                            ),
+                        ),
+                        Reveal(
+                            from: 0.0,
+                            until: Some(640.0),
+                            child: Column(
+                                id: "nav-icons",
+                                size: (w: Fixed(40.0), h: Fill),
+                                gap: 0.0,
+                                background: BgFooter,
+                                frame: (top: false, right: true, bottom: false, left: false),
+                                frame_color: Line,
+                                children: [
+                                    Scroll(
+                                        id: "nav-icons-scroll",
+                                        size: (w: Fill, h: Fill),
+                                        child: Column(
+                                            id: "nav-icons-list",
+                                            size: (w: Fill, h: Shrink),
+                                            gap: 0.0,
+                                            pad_y: 8.0,
+                                            children: [
+                                                Slot(
+                                                    id: "nav-icon",
+                                                    from: "sections",
+                                                    each: Include(source: "settings/nav-icon.kmodule.ron"),
+                                                    size: (w: Fill, h: Shrink),
+                                                ),
+                                            ],
+                                        ),
+                                    ),
+                                ],
+                            ),
                         ),
                         Column(
                             id: "detail-column",

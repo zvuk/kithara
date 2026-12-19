@@ -49,7 +49,7 @@ macro_rules! controls {
                     .icon(*icon)
                     .style(*style)
                     .build();
-            NavItem {} { label, icon, style } => painted
+            NavItem {} { label, hint: _hint, icon, style } => painted
                 $crate::mount::NavItem,
                 $crate::mount::press::nav_item::host::NavItem::builder()
                     .icon(*icon)

@@ -1,0 +1,16 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "settings-nav-icon",
+    chrome: Plain,
+    parameters: ["key", "title", "icon"],
+    root: NavItem(
+        id: "item",
+        label: "",
+        hint: Some("$title"),
+        icon: "$icon",
+        style: Cell,
+        read: Page(id: "/settings-section", name: "$key"),
+        write: Page(id: "/settings-section", name: "$key"),
+    ),
+)

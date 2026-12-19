@@ -63,6 +63,8 @@ pub(crate) struct Faces {
     pub(crate) lit: Face,
 }
 
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 pub(crate) struct Node {
     round: FrameCorners,
     layout: NodeLayout,
@@ -72,6 +74,10 @@ pub(crate) struct Node {
     detent: Option<Detent>,
     engine: Option<Rc<HostedEngine>>,
     frame: Option<(FrameSides, Rgba, f32)>,
+    #[field(get, vis = "pub(crate)")]
+    hint: Option<String>,
+    #[field(get(copy), vis = "pub(crate)")]
+    hovered: bool,
     limits: Option<Limits>,
     /// The face this flow shows while the flag it named reads true, beside the
     /// one it shows otherwise. A flow that named no flag has one face and keeps
@@ -105,6 +111,8 @@ impl Node {
             children,
             background,
             frame,
+            hint: None,
+            hovered: false,
             limits: None,
             primary: None,
             round: FrameCorners::EMPTY,
@@ -392,6 +400,10 @@ impl Node {
         self.lit = Some(faces);
     }
 
+    pub(crate) fn set_hint(&mut self, hint: String) {
+        self.hint = Some(hint);
+    }
+
     /// Shows the value an engine just published for this node's control, without
     /// waiting for the rebuild that follows the gesture.
     pub(crate) fn show_live(&mut self, value: &ReadValue<'_>) -> bool {
@@ -581,12 +593,13 @@ impl Widget for Node {
         self.layout.accepts_input() || self.engine.is_some() || self.declares_entry()
     }
 
-    /// A leaf whose picture answers the hand is asked for too, even when the
-    /// gesture over it belongs to the engine: the hover edge only reaches a
-    /// widget Masonry counts as taking the pointer.
+    /// A leaf whose picture or hover hint answers the hand is asked for too,
+    /// even when the gesture over it belongs to the engine: the hover edge
+    /// only reaches a widget Masonry counts as taking the pointer.
     fn accepts_pointer_interaction(&self) -> bool {
         self.primary.is_some()
             || self.detent.is_some()
+            || self.hint.is_some()
             || self.spot.as_ref().is_some_and(Spot::grips)
             || self.layout.accepts_input()
             || self.layout.reads_pointer()
@@ -605,8 +618,11 @@ impl Widget for Node {
         &mut self,
         _ctx: &mut AccessCtx<'_>,
         _props: &PropertiesRef<'_>,
-        _node: &mut AccessNode,
+        node: &mut AccessNode,
     ) {
+        if let Some(hint) = &self.hint {
+            node.set_tooltip(hint.as_str());
+        }
     }
 
     fn accessibility_role(&self) -> Role {
@@ -828,11 +844,12 @@ impl Widget for Node {
         {
             leaf.added(ctx);
         }
-        if let Update::HoveredChanged(hovered) = event
-            && let Some(leaf) = self.layout.leaf()
-            && leaf.hover(*hovered)
-        {
-            ctx.request_paint_only();
+        if let Update::HoveredChanged(hovered) = event {
+            self.hovered = *hovered;
+            let leaf_changed = self.layout.leaf().is_some_and(|leaf| leaf.hover(*hovered));
+            if leaf_changed || self.hint.is_some() {
+                ctx.request_paint_only();
+            }
         }
         if matches!(
             event,

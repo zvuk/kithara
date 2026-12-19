@@ -18,6 +18,7 @@ use kithara::{
 use super::{
     cache::{DeckLayout, ViewCache},
     package::Package,
+    window,
 };
 use crate::gui::{app::Kithara, message::Message, reads::ReadRoot};
 
@@ -101,9 +102,13 @@ impl AppUi {
     }
 
     pub(crate) fn window_min(&self) -> Size {
-        Size::new(
+        let laid = Size::new(
             self.single.min.w.min().max(self.dual.min.w.min()),
             self.single.min.h.min().max(self.dual.min.h.min()),
+        );
+        Size::new(
+            laid.width.max(window::consts::SETTINGS_SIZE_MIN.width),
+            laid.height.max(window::consts::SETTINGS_SIZE_MIN.height),
         )
     }
 }

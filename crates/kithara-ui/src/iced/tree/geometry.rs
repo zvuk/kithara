@@ -10,6 +10,7 @@ use super::{
     host::ModuleHost,
 };
 use crate::{
+    consts,
     engine::{Descriptor, Engine, PickerSnapshot, Presses, Target},
     expand::{ExpandedNode, header_path},
     hosts::{
@@ -41,6 +42,33 @@ impl<'a> Rendered<'a> {
 
     pub(super) const fn leading(element: Element<'a, Published>) -> Self {
         Self::new(element, Horizontal::Left)
+    }
+
+    pub(super) fn with_hint(self, hint: &'a str, skin: &Skin) -> Self {
+        let background = Color::from(skin.rgba(skin.pop.background));
+        let border = Color::from(skin.rgba(skin.pop.frame.border));
+        let text_color = Color::from(skin.rgba(skin.nav.text.color));
+        let radius = skin.pop.frame.radius;
+        let border_width = skin.pop.frame.border_width;
+        let label = container(
+            iced::widget::text(hint)
+                .size(skin.nav.text.size)
+                .color(text_color),
+        )
+        .padding(padding(consts::HINT_PAD_X, consts::HINT_PAD_Y))
+        .style(move |_| ContainerStyle {
+            background: Some(Background::Color(background)),
+            border: Border {
+                color: border,
+                width: border_width,
+                radius: radius.into(),
+            },
+            ..ContainerStyle::default()
+        });
+        let wrapped =
+            iced::widget::tooltip(self.element, label, iced::widget::tooltip::Position::Right)
+                .gap(consts::HINT_GAP);
+        Self::new(wrapped.into(), self.align)
     }
 }
 

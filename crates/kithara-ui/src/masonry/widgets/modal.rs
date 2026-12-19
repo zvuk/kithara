@@ -93,7 +93,7 @@ impl Widget for ModalLayer {
             ctx,
             &mut self.child,
             self.declared,
-            self.chrome.room(window),
+            ModalChrome::room(window),
         );
         let surface = self.chrome.surface(content, window);
         let at = self.chrome.content(surface);
