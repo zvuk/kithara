@@ -47,6 +47,9 @@ struct MatrixCli {
     /// Enable the lane's blocking checks, as in the native CI gates.
     #[arg(long)]
     no_block: bool,
+    /// Additional Cargo features recorded in the measured runner.
+    #[arg(long, value_delimiter = ',')]
+    features: Vec<String>,
     /// Identifier for this measurement run; default: run-<unix-secs>.
     #[arg(long)]
     run_id: Option<String>,
@@ -145,6 +148,7 @@ pub fn run(args: &PerfArgs, ctx: &Ctx) -> Result<()> {
                 suite_lane: cli.suite_lane.clone(),
                 profile: cli.profile.clone(),
                 no_block: cli.no_block,
+                features: cli.features.clone(),
                 run_id,
                 data_dir: cli.data_dir.clone(),
                 target_root: cli.target_root.clone(),

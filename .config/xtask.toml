@@ -5038,7 +5038,7 @@ steps = [
   { args = [
     "perf",
     "census",
-    "apple",
+    "wreq",
     "{root}/.ci-artifacts/flash-census",
     "apple",
   ], label = "Apple feature selection census", env = { CARGO_BUILD_JOBS = "2" } },

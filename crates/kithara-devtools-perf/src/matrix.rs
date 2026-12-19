@@ -31,6 +31,7 @@ pub(crate) struct MatrixParams {
     pub(crate) suite_lane: Option<String>,
     pub(crate) profile: Option<String>,
     pub(crate) no_block: bool,
+    pub(crate) features: Vec<String>,
     pub(crate) data_dir: PathBuf,
     pub(crate) target_root: PathBuf,
     pub(crate) run_id: String,
@@ -73,7 +74,7 @@ pub(crate) fn run(params: &MatrixParams, project: &ProjectConfig, root: &Path) -
     let config = read_bounded_utf8(&config_path, MAX_MANIFEST_BYTES as u64, "nextest config")?;
     let mut planned = Vec::new();
     for lane in lanes {
-        let runner = resolve(
+        let mut runner = resolve(
             &project.test,
             &LaneChoice {
                 backend: &lane.backend,
@@ -88,6 +89,9 @@ pub(crate) fn run(params: &MatrixParams, project: &ProjectConfig, root: &Path) -
                 },
             },
         )?;
+        runner.features.extend(params.features.iter().cloned());
+        runner.features.sort();
+        runner.features.dedup();
         let mut arguments = vec![
             "--profile".to_owned(),
             params
@@ -598,6 +602,7 @@ fn selected() {
             suite_lane: None,
             profile: None,
             no_block: false,
+            features: Vec::new(),
             data_dir: output.join("data"),
             target_root: output.join("targets"),
             run_id: run_id.to_owned(),
@@ -612,7 +617,6 @@ fn selected() {
         let (subject, mut project) = fixture();
         let output = tempfile::tempdir().expect("measurement output");
         let mut lane = project.test.lanes["workspace"].clone();
-        lane.default_features.push("selected-lane".to_owned());
         let TestRunner::Nextest(runner) = &mut lane.runner else {
             panic!("fixture uses nextest");
         };
@@ -623,12 +627,20 @@ fn selected() {
         request.suite_lane = Some("alternate".to_owned());
         request.profile = Some("default".to_owned());
         request.no_block = true;
+        request.features.push("selected-lane".to_owned());
 
         run(&request, &project, subject.path()).expect("execute alternate selection");
 
         let paths = RunPaths::new(&request.data_dir, &request.run_id);
         let (plan, runs) = evidence::read_matrix(&paths, &request.run_id).expect("bound evidence");
         assert_eq!(plan.lanes[0].runner.lane, "alternate");
+        assert!(
+            plan.lanes[0]
+                .runner
+                .features
+                .iter()
+                .any(|name| name == "selected-lane")
+        );
         assert_eq!(&plan.lanes[0].arguments[..2], ["--profile", "default"]);
         assert_eq!(runs[0].1.len(), 1);
         assert_eq!(runs[0].1[0].name, "selected");
@@ -946,6 +958,7 @@ mod tests {
             suite_lane: None,
             profile: None,
             no_block: false,
+            features: Vec::new(),
             data_dir: temp.path().to_owned(),
             target_root: temp.path().join("targets"),
             run_id: "zero".to_owned(),
