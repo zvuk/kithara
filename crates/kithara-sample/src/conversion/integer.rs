@@ -1,3 +1,5 @@
+use core::num::NonZeroU128;
+
 use num_traits::cast;
 
 use crate::{
@@ -8,6 +10,26 @@ use crate::{
 trait IntegerRounding {
     fn integer(code: i128, divisor: i128) -> i128;
     fn float(code: f64) -> f64;
+}
+
+impl RoundNearest {
+    /// Round a signed code ratio to the nearest integer, with ties away from zero.
+    /// Retain the full `i128` numerator until this final rounding step.
+    #[must_use]
+    #[inline]
+    pub fn ratio(code: i128, divisor: NonZeroU128) -> i128 {
+        let divisor = divisor.get();
+        let magnitude = code.unsigned_abs();
+        let quotient = magnitude / divisor;
+        let remainder = magnitude % divisor;
+        let rounded = quotient + u128::from(remainder >= divisor - remainder);
+        if rounded == 1_u128 << 127 {
+            // Only the negative endpoint can have this magnitude.
+            return i128::MIN;
+        }
+        let rounded = i128::try_from(rounded).expect("rounded magnitude is below 2^127");
+        if code < 0 { -rounded } else { rounded }
+    }
 }
 
 impl IntegerRounding for Truncate {
@@ -25,14 +47,9 @@ impl IntegerRounding for Truncate {
 impl IntegerRounding for RoundNearest {
     #[inline]
     fn integer(code: i128, divisor: i128) -> i128 {
-        let quotient = code / divisor;
-        let remainder = code % divisor;
-        quotient
-            + if remainder.abs() * 2 >= divisor {
-                code.signum()
-            } else {
-                0
-            }
+        let divisor = NonZeroU128::new(divisor.unsigned_abs())
+            .expect("conversion divisor is a positive power of two");
+        Self::ratio(code, divisor)
     }
 
     #[inline]
