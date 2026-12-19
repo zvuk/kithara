@@ -11,7 +11,10 @@ use crate::{
 const LENGTHS: [usize; 7] = [16, 48, 80, 240, 1024, 3072, 4096];
 const UNWRITTEN: f32 = -1.0;
 const TAPS: [usize; 5] = [1, 3, 7, 64, 257];
+/// Forward then inverse accumulates two transforms of rounding.
+const ROUND_TRIP_SNR_DB: f64 = 80.0;
 type Forward = fn(FftLen, &[f32]) -> Result<[Vec<f32>; 2], SpectrumError>;
+type Inverse = fn(FftLen, [&[f32]; 2]) -> Result<Vec<f32>, SpectrumError>;
 type Correlate = fn(&[f32], &[f32], &mut [f32]) -> usize;
 
 /// One backend's sliding dot product.
@@ -37,10 +40,19 @@ fn portable_forward(len: FftLen, signal: &[f32]) -> Result<[Vec<f32>; 2], Spectr
     Ok([re, im])
 }
 
+fn portable_inverse(len: FftLen, [re, im]: [&[f32]; 2]) -> Result<Vec<f32>, SpectrumError> {
+    let dft = Dft::try_from(len)?;
+    let mut work: Work = dft.work(&pools()).expect("the work fits the region");
+    let mut output = vec![UNWRITTEN; len.get()];
+    dft.inverse(&mut work, [re, im], &mut output)?;
+    Ok(output)
+}
+
 /// One backend's DFT and the window gain that undoes its scaling.
 struct Transform {
     name: &'static str,
     forward: Forward,
+    inverse: Inverse,
     scale: f32,
 }
 
@@ -48,6 +60,7 @@ fn transforms() -> Vec<Transform> {
     Vec::from([Transform {
         name: "portable",
         forward: portable_forward,
+        inverse: portable_inverse,
         scale: Dft::WINDOW_SCALE,
     }])
 }
@@ -72,9 +85,18 @@ mod apple {
         Ok([re, im])
     }
 
+    fn inverse(len: FftLen, [re, im]: [&[f32]; 2]) -> Result<Vec<f32>, SpectrumError> {
+        let dft = accelerate::Dft::try_from(len)?;
+        let mut work: accelerate::Work = dft.work(&pools()).expect("the work fits the region");
+        let mut output = vec![UNWRITTEN; len.get()];
+        dft.inverse(&mut work, [re, im], &mut output)?;
+        Ok(output)
+    }
+
     pub(super) fn transforms() -> Vec<Transform> {
         Vec::from([Transform {
             forward,
+            inverse,
             name: "accelerate",
             scale: accelerate::Dft::WINDOW_SCALE,
         }])
@@ -104,6 +126,83 @@ fn every_backend_dft_times_its_window_scale_tracks_a_direct_dft(
                 "{name} at {}: {snr} dB",
                 len.get()
             );
+        }
+    }
+}
+
+fn seeded_noise(len: usize) -> Vec<f32> {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    (0..len)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let bits = u16::try_from(state >> 48).unwrap_or(0);
+            let unit = f32::from(bits) / f32::from(u16::MAX);
+            2.0 * unit - 1.0
+        })
+        .collect()
+}
+
+fn recover(row: &Transform, len: FftLen, signal: &[f32]) -> Vec<f32> {
+    let [re, im] = (row.forward)(len, signal).expect("every FFT length builds");
+    let scaled = |plane: Vec<f32>| -> Vec<f32> {
+        plane.into_iter().map(|value| value * row.scale).collect()
+    };
+    (row.inverse)(len, [&scaled(re), &scaled(im)]).expect("the unscaled bins invert")
+}
+
+fn time_snr(got: &[f32], want: &[f32]) -> f64 {
+    let (signal, error) =
+        got.iter()
+            .zip(want)
+            .fold((0.0_f64, 0.0_f64), |(signal, error), (got, want)| {
+                let got = f64::from(*got);
+                let want = f64::from(*want);
+                let delta = got - want;
+                (want.mul_add(want, signal), delta.mul_add(delta, error))
+            });
+    10.0 * (signal / error).log10()
+}
+
+fn assert_round_trip(name: &str, case: &str, len: FftLen, signal: &[f32], recovered: &[f32]) {
+    assert_eq!(
+        recovered.len(),
+        signal.len(),
+        "{name} {case} at {}",
+        len.get()
+    );
+    let snr = time_snr(recovered, signal);
+    assert!(
+        snr >= ROUND_TRIP_SNR_DB,
+        "{name} {case} at {}: {snr} dB",
+        len.get()
+    );
+}
+
+#[kithara::test]
+#[case::portable(transforms)]
+#[case::accelerate(platform = apple, apple::transforms)]
+fn every_backend_inverse_recovers_the_unwindowed_frame(#[case] rows: fn() -> Vec<Transform>) {
+    let rows = rows();
+    for len in LENGTHS {
+        let fft_len = FftLen::new(len).expect("the test lengths are FFT lengths");
+        let dc = vec![0.75_f32; len];
+        let nyquist: Vec<f32> = (0..len)
+            .map(|n| if n.is_multiple_of(2) { 1.0 } else { -1.0 })
+            .collect();
+        let mix = oracle::mix(len);
+        let noise = seeded_noise(len);
+        for row in &rows {
+            for (case, signal) in [
+                ("dc", dc.as_slice()),
+                ("nyquist", nyquist.as_slice()),
+                ("mix", mix.as_slice()),
+                ("noise", noise.as_slice()),
+            ] {
+                let recovered = recover(row, fft_len, signal);
+                assert_round_trip(row.name, case, fft_len, signal, &recovered);
+            }
         }
     }
 }

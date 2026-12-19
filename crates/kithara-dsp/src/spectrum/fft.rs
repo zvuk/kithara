@@ -52,18 +52,47 @@ impl Fft {
     /// [`SpectrumError::Shape`] when `frame` is longer than the FFT or
     /// `spectrum` belongs to a transform of another length.
     pub fn forward(&self, frame: &[f32], spectrum: &mut Spectrum) -> Result<(), SpectrumError> {
+        self.forward_windowed(frame, spectrum, &self.window)
+    }
+
+    pub(crate) fn forward_windowed(
+        &self,
+        frame: &[f32],
+        spectrum: &mut Spectrum,
+        window: &[f32],
+    ) -> Result<(), SpectrumError> {
         let Spectrum { len, re, im, work } = spectrum;
-        if *len != self.len {
+        if *len != self.len || window.len() != self.len.get() {
             return Err(SpectrumError::Shape);
         }
         let (signal, padding) = work
             .input_mut()
             .split_at_mut_checked(frame.len())
             .ok_or(SpectrumError::Shape)?;
-        let _ = route!(table::multiply => (frame, &self.window, signal));
+        let _ = route!(table::multiply => (frame, window, signal));
         padding.fill(0.0);
         let (re, im): (&mut [f32], &mut [f32]) = (re, im);
         self.dft.forward(work, [re, im])
+    }
+
+    /// Writes the inverse of an unscaled real DFT into `output`.
+    ///
+    /// No window is applied. Imaginary DC and Nyquist values are ignored.
+    /// The spectrum planes stay unchanged; transform scratch is reused.
+    ///
+    /// # Errors
+    /// [`SpectrumError::Shape`] when `output` is not exactly one FFT frame
+    /// or `spectrum` belongs to another length.
+    pub fn inverse(
+        &self,
+        spectrum: &mut Spectrum,
+        output: &mut [f32],
+    ) -> Result<(), SpectrumError> {
+        let Spectrum { len, re, im, work } = spectrum;
+        if *len != self.len || output.len() != self.len.get() {
+            return Err(SpectrumError::Shape);
+        }
+        self.dft.inverse(work, [re, im], output)
     }
 
     #[must_use]
@@ -91,8 +120,8 @@ impl Fft {
 }
 
 impl Spectrum {
-    /// Imaginary parts of bins `0..=N/2`; bins `0` and `N/2` are exactly
-    /// zero.
+    /// Imaginary parts of bins `0..=N/2`. After `forward`, the DC and
+    /// Nyquist bins are zero.
     #[must_use]
     pub fn im(&self) -> &[f32] {
         &self.im
@@ -102,6 +131,16 @@ impl Spectrum {
     #[must_use]
     pub fn re(&self) -> &[f32] {
         &self.re
+    }
+
+    /// Mutable imaginary parts. The inverse ignores DC and Nyquist values.
+    pub fn im_mut(&mut self) -> &mut [f32] {
+        &mut self.im
+    }
+
+    /// Mutable real parts of bins `0..=N/2`.
+    pub fn re_mut(&mut self) -> &mut [f32] {
+        &mut self.re
     }
 }
 

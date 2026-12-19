@@ -5,7 +5,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 #[cfg(feature = "spectrum")]
-use kithara_dsp::spectrum::{Autocorrelation, Fft, FftLen, prediction_difference};
+use kithara_dsp::spectrum::{Autocorrelation, Fft, FftLen, ShortTime, prediction_difference};
 use kithara_dsp::{
     curve::CurveShape,
     fade::{self, FadeCurve},
@@ -331,11 +331,51 @@ fn spectrum_never_allocates_after_construction() {
         Fft::new(FftLen::new(FRAMES).expect("1024 is an FFT length")).expect("the FFT builds");
     let mut spectrum = fft.spectrum(&pools()).expect("the planes fit the region");
     let frame = vec![0.25_f32; FRAMES];
+    let mut restored = vec![0.0_f32; FRAMES];
     assert_no_alloc(|| {
         fft.forward(&frame, &mut spectrum).expect("the frame fits");
         fft.forward(&frame[..FRAMES / 2], &mut spectrum)
             .expect("a short frame fits");
+        fft.inverse(&mut spectrum, &mut restored)
+            .expect("the frame fits");
     });
+}
+
+#[cfg(feature = "spectrum")]
+#[kithara::test(native)]
+fn short_time_never_allocates_after_construction() {
+    let fft =
+        Fft::new(FftLen::new(FRAMES).expect("1024 is an FFT length")).expect("the FFT builds");
+    let mut kernel = ShortTime::new(fft, &pools()).expect("the kernel fits the region");
+    let input = vec![0.25_f32; FRAMES];
+    let mut output = vec![0.0_f32; FRAMES];
+    assert_no_alloc(|| {
+        kernel
+            .process(&input, &mut output, |_| {})
+            .expect("equal block lengths");
+        kernel
+            .process(
+                &input[..FRAMES / 2],
+                &mut output[..FRAMES / 2],
+                |spectrum| {
+                    for sample in spectrum.re_mut() {
+                        *sample *= 0.5;
+                    }
+                    for sample in spectrum.im_mut() {
+                        *sample *= 0.5;
+                    }
+                },
+            )
+            .expect("equal block lengths");
+        kernel
+            .process(&input[..1], &mut output[..1], |_| {})
+            .expect("equal block lengths");
+        kernel.reset();
+        kernel
+            .process(&input, &mut output, |_| {})
+            .expect("equal block lengths");
+    });
+    assert!(output.iter().all(|sample| sample.is_finite()));
 }
 
 #[cfg(feature = "spectrum")]

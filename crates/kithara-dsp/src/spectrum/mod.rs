@@ -8,6 +8,10 @@ mod fft;
 mod len;
 #[cfg(all(test, feature = "spectrum"))]
 pub(crate) mod oracle;
+#[cfg(feature = "spectrum")]
+mod short_time;
+#[cfg(all(test, feature = "spectrum"))]
+mod short_time_tests;
 #[cfg(all(test, feature = "spectrum"))]
 mod tests;
 
@@ -21,6 +25,8 @@ pub(crate) use fft::hann;
 #[cfg(feature = "spectrum")]
 pub use fft::{Fft, Spectrum};
 pub use len::FftLen;
+#[cfg(feature = "spectrum")]
+pub use short_time::ShortTime;
 
 #[cfg(all(test, feature = "spectrum"))]
 mod prediction_tests;
