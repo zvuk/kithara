@@ -576,7 +576,15 @@ mod tests {
         let reader = driver.committed.load();
         let old = Arc::downgrade(reader.as_ref().unwrap());
 
-        driver.write_at(0, b"next!", true).unwrap();
+        driver.write_at(1, b"ext", true).unwrap();
+        let mut bytes = [0; 5];
+        reader.as_ref().unwrap().read_into(0, &mut bytes).unwrap();
+        assert_eq!(&bytes, b"first", "held snapshot must stay immutable");
+        driver.read_at(0, &mut bytes, 5).unwrap();
+        assert_eq!(
+            &bytes, b"fextt",
+            "partial write must preserve untouched bytes"
+        );
         drop(reader);
         assert!(
             old.upgrade().is_some(),
@@ -584,6 +592,8 @@ mod tests {
         );
         driver.commit(Some(5)).unwrap();
         assert!(old.upgrade().is_none(), "next writer must close mapping");
+        assert_eq!(driver.read_committed(0, &mut bytes).unwrap(), Some(5));
+        assert_eq!(&bytes, b"fextt");
     }
 
     fn create_resource_growing_by(dir: &TempDir, initial: u64, factor: u64) -> MmapResource {

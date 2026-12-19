@@ -207,7 +207,12 @@ impl DriverIo for MmapDriver {
             if committed {
                 match (&*mmap_guard, self.config.mode) {
                     (MmapState::Committed(_), OpenMode::ReadWrite) => {
-                        let rw = MemoryMappedFile::open_rw(&self.config.path)?;
+                        // Preserve untouched bytes in a separate generation: readers may
+                        // still hold the immutable committed mapping of the original file.
+                        let temp = self.rewrite_temp_path();
+                        let _ = fs::remove_file(&temp);
+                        fs::copy(&self.config.path, &temp)?;
+                        let rw = MemoryMappedFile::open_rw(&temp)?;
                         displaced = self.committed.swap(None);
                         *mmap_guard = MmapState::Active(rw);
                     }
