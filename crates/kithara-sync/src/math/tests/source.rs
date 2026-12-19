@@ -484,7 +484,9 @@ fn a_renewal_from_the_planned_position_continues_the_unbounded_plan() {
 }
 
 fn interval_slope(grid: &SourceGrid, index: usize) -> f64 {
-    60.0 / grid.intervals[index].bpm(grid.rate).expect("interval tempo")
+    60.0 / grid.intervals[index]
+        .bpm(grid.rate)
+        .expect("interval tempo")
 }
 
 fn regular_grid(beats: i64, noise: impl Fn(i64, f64) -> f64) -> SourceGrid {
@@ -528,13 +530,12 @@ fn a_steady_regular_grid_keeps_one_constant_law() {
 
 #[kithara::test]
 fn f64_beat_noise_does_not_split_a_regular_grid_law() {
-    let source = regular_grid(17, |ordinal, at| {
-        if ordinal % 2 == 1 {
-            at.next_up()
-        } else {
-            at
-        }
-    });
+    let source = regular_grid(
+        17,
+        |ordinal, at| {
+            if ordinal % 2 == 1 { at.next_up() } else { at }
+        },
+    );
     assert_ne!(
         interval_slope(&source, 0).to_bits(),
         interval_slope(&source, 1).to_bits(),
@@ -546,13 +547,12 @@ fn f64_beat_noise_does_not_split_a_regular_grid_law() {
 
 #[kithara::test]
 fn analysis_rounding_does_not_split_a_regular_grid_law() {
-    let source = regular_grid(17, |ordinal, at| {
-        if ordinal % 2 == 1 {
-            at + 1e-7
-        } else {
-            at
-        }
-    });
+    let source = regular_grid(
+        17,
+        |ordinal, at| {
+            if ordinal % 2 == 1 { at + 1e-7 } else { at }
+        },
+    );
     assert_ne!(
         interval_slope(&source, 0).to_bits(),
         interval_slope(&source, 1).to_bits(),
