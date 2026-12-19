@@ -10,7 +10,19 @@ use super::{
 };
 use crate::{ci::config::CiPins, consts};
 
-/// Write the whole fleet as one Compose project, generated from the profile.
+/// Render the whole fleet as one Compose project, generated from the profile.
+///
+/// Pure validation and formatting: writes nothing, so callers can reject an
+/// invalid profile or an untrusted host seed before any file or registration
+/// changes.
+pub(super) fn render(host: &LinuxHost, pins: &CiPins) -> Result<String> {
+    let cores = std::thread::available_parallelism()
+        .context("reading this machine's core count")?
+        .get();
+    project(host, pins, cores)
+}
+
+/// Write a rendered Compose project to disk.
 ///
 /// systemd stays the supervisor. A runner takes one job and exits, and the
 /// registration it came up with is accepted once — so a Compose `restart:`
@@ -19,11 +31,7 @@ use crate::{ci::config::CiPins, consts};
 /// state, take it down, and grow it by editing the profile and generating
 /// again. Both this file and the units come from `linux-host.toml`, so there is
 /// still one description of the machine rather than two.
-pub(super) fn write(host: &LinuxHost, pins: &CiPins, out: &Path) -> Result<()> {
-    let cores = std::thread::available_parallelism()
-        .context("reading this machine's core count")?
-        .get();
-    let project = project(host, pins, cores)?;
+pub(super) fn write(host: &LinuxHost, project: &str, out: &Path) -> Result<()> {
     std::fs::write(out, project).with_context(|| format!("writing {}", out.display()))?;
     info!(
         path = %out.display(),
@@ -69,7 +77,7 @@ fn project(host: &LinuxHost, pins: &CiPins, cores: usize) -> Result<String> {
         .flat_map(|runner| {
             Container::mounts(host, runner)
                 .into_iter()
-                .map(|(name, _)| name)
+                .map(|mount| mount.source)
         })
         .filter(|name| Container::mount_type(name) == "volume")
         .collect();
@@ -116,8 +124,9 @@ fn project(host: &LinuxHost, pins: &CiPins, cores: usize) -> Result<String> {
             writeln!(yaml, "      - {entry}")?;
         }
         writeln!(yaml, "    volumes:")?;
-        for (volume, target) in &unit.mounts {
-            writeln!(yaml, "      - {volume}:{target}")?;
+        for mount in &unit.mounts {
+            let access = if mount.read_only { ":ro" } else { "" };
+            writeln!(yaml, "      - {}:{}{access}", mount.source, mount.target)?;
         }
         if !unit.devices.is_empty() {
             writeln!(yaml, "    devices:")?;
@@ -220,6 +229,39 @@ mod tests {
         assert!(
             yaml.contains("/var/lib/kithara-ci/target/kithara-ci-octocat:/cache/target"),
             "{yaml}"
+        );
+    }
+
+    /// A mount a job must not write is read-only in the project docker runs,
+    /// not only in the description the project was rendered from.
+    #[test]
+    fn a_project_mounts_seeded_action_archives_read_only() {
+        let host = host_fixture();
+        let yaml = project(&host, &fixture().pins, 32).expect("the project must render");
+
+        assert!(
+            yaml.contains(&format!(
+                "      - {}:{}:ro",
+                consts::ACTION_ARCHIVE_ROOT,
+                consts::ACTION_ARCHIVE_MOUNT
+            )),
+            "{yaml}"
+        );
+        assert!(
+            yaml.contains("/var/lib/kithara-ci/target/kithara-ci-octocat:/cache/target\n"),
+            "{yaml}"
+        );
+        assert_eq!(
+            yaml.matches(":ro\n").count(),
+            host.runners
+                .iter()
+                .filter(|runner| {
+                    Container::mounts(&host, runner)
+                        .iter()
+                        .any(|mount| mount.read_only)
+                })
+                .count(),
+            "only the seeded archives are read-only:\n{yaml}"
         );
     }
 

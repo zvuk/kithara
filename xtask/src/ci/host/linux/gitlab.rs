@@ -410,7 +410,7 @@ fn render_configuration(
                 "pull_policy":["never"],"allowed_pull_policies":["never"],
                 "devices":job.devices.iter().map(|path|path.to_string_lossy()).collect::<Vec<_>>(),
                 "group_add":job.groups.iter().map(u32::to_string).collect::<Vec<_>>(),
-                "volumes":job.mounts.iter().map(|(source,target)|format!("{source}:{target}:rw")).collect::<Vec<_>>(),
+                "volumes":job.mounts.iter().map(|mount|format!("{}:{}:{}",mount.source,mount.target,if mount.read_only{"ro"}else{"rw"})).collect::<Vec<_>>(),
                 "tmpfs":{temporary:options},
                 "ulimit":{"nice":format!("{limit}:{limit}",limit=Container::NICE_LIMIT)}
             }

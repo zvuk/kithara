@@ -59,6 +59,10 @@ pub(super) fn configure(host: &LinuxHost, runner: &LinuxRunner, env_file: &Path)
     let RunnerTarget::Github { repository } = &runner.target else {
         bail!("GitLab workers require native manager configuration");
     };
+    // Before this prunes a runner, mints a configuration or writes a secret: a
+    // unit starts a runner on every job, and a machine whose seeded archives a
+    // job could write must not start one at all.
+    super::archives::require_trusted_seed(host)?;
     let credential = host.credential(repository)?;
     let token = read_token(&credential.token_file)?;
     let client = client(&token)?;

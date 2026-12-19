@@ -494,6 +494,18 @@ pub(crate) const GRADLE_HOME_MOUNT: &str = "/home/runner/.gradle";
 pub(crate) const PREVIOUS_LANES: &str = "lanes";
 pub(crate) const PREVIOUS_LANES_MOUNT: &str = "/cache/lanes";
 
+/// Where a trusted operator seeds the action archives the official runner
+/// consumes, and where a Linux runner mounts them. The directory is not under
+/// the cache root and never is: a job must not be able to write the executable
+/// action content its own workflow runs.
+pub(crate) const ACTION_ARCHIVE_ROOT: &str = "/etc/kithara-ci/action-archives";
+pub(crate) const ACTION_ARCHIVE_MOUNT: &str = "/cache/action-archives";
+
+/// The official runner's own setting for where it looks up a resolved action's
+/// archive. It reads the variable before it prepares a job, so a container that
+/// is told this before its entrypoint starts already serves every seeded hit.
+pub(crate) const ACTION_ARCHIVE_ENV: &str = "ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE";
+
 /// The cache root `production/main`'s Linux workflows name, under its lanes
 /// directory.
 pub(crate) const PREVIOUS_CACHE_ROOT: &str = ".kithara-ci";

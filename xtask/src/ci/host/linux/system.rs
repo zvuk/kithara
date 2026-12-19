@@ -13,6 +13,9 @@ use crate::{
 /// packages that cannot live in an image.
 pub(super) fn bootstrap(process: &Process, host: &LinuxHost) -> Result<()> {
     require_linux()?;
+    // Before the first directory is created or handed over: a seed a job could
+    // write is refused rather than repaired.
+    super::archives::require_trusted_seed(host)?;
     require_devices(host)?;
     process.require_tools(&["docker"])?;
     prepare_bridge_filtering(process)?;
@@ -169,9 +172,14 @@ fn job_mounts(host: &LinuxHost, pins: &CiPins) -> Result<Vec<(String, String)>> 
     let mut mounts: Vec<(String, String)> = Vec::new();
     for runner in &host.runners {
         let image = super::container::image(runner, pins)?;
-        for (volume, _) in super::container::Container::mounts(host, runner) {
-            if !mounts.iter().any(|(named, _)| *named == volume) {
-                mounts.push((volume, image.clone()));
+        for mount in super::container::Container::mounts(host, runner) {
+            // Content an operator seeds is not a job's to own: bootstrap
+            // creates nothing there and hands nothing to the job user.
+            if mount.read_only {
+                continue;
+            }
+            if !mounts.iter().any(|(named, _)| *named == mount.source) {
+                mounts.push((mount.source, image.clone()));
             }
         }
     }
@@ -293,5 +301,26 @@ mod tests {
                 "{volume} goes through {image}, which no unit starts from: {started:?}"
             );
         }
+    }
+
+    /// The archives an operator seeds are not a job's to own: bootstrap must
+    /// neither create the directory nor hand it to the job user.
+    #[test]
+    fn bootstrap_hands_no_seeded_action_archives_to_the_job() {
+        let host = host_fixture();
+        let mounts = job_mounts(&host, &fixture().pins).expect("the pins carry tags");
+
+        assert!(
+            container::Container::mounts(&host, host.runner("kithara-ci-octocat").expect("runner"))
+                .iter()
+                .any(|mount| mount.source == consts::ACTION_ARCHIVE_ROOT),
+            "the runner mounts the archives"
+        );
+        assert!(
+            mounts
+                .iter()
+                .all(|(volume, _)| volume != consts::ACTION_ARCHIVE_ROOT),
+            "{mounts:?}"
+        );
     }
 }
