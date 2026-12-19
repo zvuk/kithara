@@ -23,7 +23,7 @@ struct MockSource {
     playhead: Arc<PlayheadState>,
     position: Arc<AtomicU64>,
     data: Vec<u8>,
-    /// Reported length (may differ from actual data size).
+    /// Reported length (can differ from actual data size).
     /// Simulates `expected_total_length` in HLS which is metadata-derived.
     reported_len: u64,
     reject_eof_wait: bool,
@@ -219,7 +219,7 @@ fn seek_to_exact_known_end_preserves_terminal_source_errors() {
 /// Symphonia sent huge positive `SeekFrom::Current(delta)` values because
 /// `byte_len()` returned `None`. With `seek_time_anchor`, symphonia never
 /// computes these deltas. With `probe_byte_len`, even the legacy path is
-/// safe. This test verifies defense-in-depth: `Stream::seek()` bounds-checks
+/// safe. This test checks defense-in-depth: `Stream::seek()` bounds-checks
 /// and returns Err for overflow deltas.
 #[kithara::test]
 #[case::epoch_10(595_033, 9_223_372_036_854_115_238i64)]

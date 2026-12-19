@@ -73,20 +73,20 @@ where
     A: Assets,
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Single canonical removal channel — see [`crate::backend::AssetDeleter`].
+    /// Single canonical removal channel - see [`crate::backend::AssetDeleter`].
     deleter: Arc<dyn AssetDeleter>,
     inner: Arc<A>,
     seen: Arc<DashSet<String>>,
     cancel: CancelToken,
     config: Arc<AssetStoreConfig<S>>,
     events: EvictionEvents,
-    /// Shared LRU index — same instance held by `DiskAssetDeleter` so
+    /// Shared LRU index - same instance held by`DiskAssetDeleter` so
     /// LRU bookkeeping and disk-side deletion stay in sync.
     lru: LruIndex,
     /// Durable offline pins. Excluded from streaming pressure and rechecked
     /// at deletion so a pin published after the candidate snapshot survives.
     offline: OfflinePinIndex,
-    /// Shared pins index — same instance used by `LeaseAssets` for
+    /// Shared pins index - same instance used by`LeaseAssets` for
     /// pin/unpin lifecycle and by `DiskAssetDeleter` for full-asset
     /// removal cleanup.
     pins: PinsIndex,
@@ -315,9 +315,8 @@ where
 
 /// Free helper: log the outcome of a deleter-driven eviction.
 ///
-/// Extracted so the calling site stays a one-liner — keeps
-/// `evict_one`'s body focused on the policy decision (pin check,
-/// dispatch) instead of branching on the result for tracing.
+/// Extracted so the call site stays one line. Keeps `evict_one` focused on
+/// policy (pin check, dispatch) instead of tracing branches.
 fn log_eviction_outcome(asset_root: &str, result: AssetsResult<()>) {
     match result {
         Ok(()) => tracing::debug!(%asset_root, "Asset deleted successfully"),

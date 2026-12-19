@@ -13,16 +13,15 @@ use crate::{
 
 pub(super) type EnforceCapacity = Arc<dyn Fn() + Send + Sync>;
 
-/// The "writer live" marker of one generation, held by its writer. Dropping
-/// it is the only change it ever carries: every [`WriterWatch`] of the
-/// generation then reads the writer as gone, and only then are the waiting
-/// readers woken.
+/// The "writer live" marker of one generation, held by its writer. Dropping it
+/// is the only change. Every [`WriterWatch`] then sees the writer as gone, and
+/// waiting readers wake.
 pub(super) struct WriterLive {
     _sender: watch::Sender<()>,
 }
 
-/// A view of one generation's [`WriterLive`]: the cache entry reads whether
-/// the writer is still live, and a reader that joined it waits for its end.
+/// View of one generation's [`WriterLive`]. The cache checks whether the
+/// writer is live, and joined readers wait until it ends.
 #[derive(Clone)]
 pub(super) struct WriterWatch(watch::Receiver<()>);
 
@@ -165,7 +164,7 @@ impl<R> CachedReader<R> {
 
     /// Wait until the writer this reader joined lets go of the resource,
     /// committed or not; a reader that joined no writer returns at once.
-    /// The writer is gone before this wakes, so an acquire after it gets the
+    /// The writer is gone before this wakes, so a later get returns the
     /// stored resource or a fresh writer, never the generation that ended.
     pub async fn writer_released(&self) {
         let mut watch = self.writer.0.clone();

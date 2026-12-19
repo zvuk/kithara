@@ -20,7 +20,7 @@ impl PinsIndex {
     /// Construct a disk-backed index rooted at `path`.
     ///
     /// An existing file is read and hydrated synchronously. Otherwise the
-    /// disk file is **not** materialised — it appears the first time
+    /// disk file is **not** materialised - it appears the first time
     /// [`PinsIndex::add`] or [`PinsIndex::remove`] flush a real change.
     #[must_use]
     pub fn with_persist_at(path: PathBuf, mut buffer: ByteBuffer) -> Self {
@@ -53,7 +53,7 @@ fn read_pins(file: &IndexFile, buf: &mut ByteBuffer) -> AssetsResult<DashMap<Str
     Ok(pinned)
 }
 
-/// Writes the roots held by at least one durable pin — the set that belongs on disk.
+/// Writes the roots held by at least one durable pin - the set that belongs on disk.
 fn write_pins(
     pins: &DashMap<String, PinCounts>,
     file: &IndexFile,

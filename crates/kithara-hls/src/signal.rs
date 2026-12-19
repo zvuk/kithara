@@ -19,7 +19,7 @@ use kithara_test_utils::kithara;
 pub(crate) type WorkerWakeCell = Arc<OnceLock<Arc<dyn WorkerWake>>>;
 
 /// Fire the worker wake if one is installed. Lock-free and wait-free; never
-/// reached from the RT produce core. Private to this module — the only callers
+/// reached from the RT produce core. Private to this module - the only callers
 /// are the [`SizeSignal`] fire methods.
 fn wake_worker(cell: &WorkerWakeCell) {
     if let Some(wake) = cell.get() {
@@ -41,13 +41,11 @@ pub(crate) struct SizeSignal {
 }
 
 impl SizeSignal {
-    /// Re-aim heartbeat for the off-RT blocking wait. The wait wakes immediately
-    /// on any readiness signal (the fact of a write/commit/fence/seek) —
-    /// event-driven. This interval bounds only the *quiet* case: if no signal
-    /// arrives within it, the peer may be mis-aimed after a seek (it fetched,
-    /// went idle, and the range the reader now wants is outside its prefetch
-    /// window). The next internal probe re-asserts the peer's aim while the
-    /// same parser operation remains parked until its range resolves.
+    /// Re-aim heartbeat for the off-RT blocking wait.
+    /// The wait wakes immediately on any readiness signal (write, commit, fence, or seek).
+    /// This interval bounds only the *quiet* case where no signal arrives.
+    /// The peer can be mis-aimed after a seek, so the next probe re-aims it.
+    /// The same parser operation stays parked until its range resolves.
     const READER_REAIM_INTERVAL: Duration = Duration::from_millis(25);
 
     /// Construct from a fresh readiness gate and an empty worker-wake cell. Built
@@ -86,29 +84,24 @@ impl SizeSignal {
         Arc::clone(&self.ready)
     }
 
-    /// Install the context-specific peer wakes (idempotent — only the first set
+    /// Install the context-specific peer wakes (idempotent - only the first set
     /// sticks). Called by `HlsPeer::activate`.
     pub(crate) fn set_peer_wake(&self, deferred: Arc<DeferredWake>, direct: Arc<dyn WorkerWake>) {
         let _ = self.peer_wake.set(deferred);
         let _ = self.peer_poll_wake.set(direct);
     }
 
-    /// Install the audio worker's data-arrival wake (idempotent — only the first
+    /// Install the audio worker's data-arrival wake (idempotent - only the first
     /// set sticks). Called by the coord once the worker exists; the fire methods
     /// read it lock-free thereafter.
     pub(crate) fn set_worker_wake(&self, wake: Arc<dyn WorkerWake>) {
         let _ = self.worker_wake.set(wake);
     }
 
-    /// Off-RT blocking wait: park on the readiness gate until the caller's probe
-    /// resolves (`Ready`/`Eof`/`Interrupted`) or returns a terminal error.
-    /// Event-driven — every transition that can flip the probe (segment
-    /// write/commit/fail, seek reset, cancel) `signal`s the gate. The
-    /// pre-probe [`current`](WaitGate::current) snapshot + park-only-
-    /// if-unchanged is a seqlock guard closing the lost-wakeup window even
-    /// though the probe predicate and the gate sit under different locks
-    /// (mirrors `kithara-storage` `wait_range_inner`). A genuine wedge (no
-    /// signal at all) trips the hang watchdog rather than parking forever.
+    /// Off-RT blocking wait: park on the readiness gate until the probe resolves or fails.
+    /// Every transition that can flip the probe signals the gate.
+    /// The pre-probe [`current`](WaitGate::current) snapshot closes lost wakeups across locks, mirroring `wait_range_inner`.
+    /// A genuine wedge with no signal trips the hang watchdog.
     #[kithara::hang_watchdog]
     pub(crate) fn wait_range_blocking(
         &self,

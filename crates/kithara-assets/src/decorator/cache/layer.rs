@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Opaque byte discriminator for cache entries. `Debug` is redacted: the
-/// bytes can be key material (e.g. AES `key||iv`).
+/// bytes can be key material (for example AES `key||iv`).
 #[derive(Clone, derive_more::Debug, Eq, PartialEq, Hash)]
 #[debug("CtxIdentity(<{} bytes>)", _0.len())]
 pub(crate) struct CtxIdentity(Box<[u8]>);
@@ -676,7 +676,7 @@ mod tests {
     }
 
     /// The identity bytes can be AES `key||iv`; `Debug` must never print them,
-    /// neither directly nor via `CacheKey`'s derived `Debug`.
+    /// neither directly nor through `CacheKey`'s derived `Debug`.
     #[kithara::test(native)]
     fn debug_redacts_identity_bytes() {
         let key = [0xab_u8; 16];
@@ -755,9 +755,9 @@ mod tests {
         CachedAssets::new(disk, capacity, None, false)
     }
 
-    /// A `CachePolicy` whose capacity and byte limit stay adjustable after
-    /// construction, so a test can arm byte enforcement after seeding committed
-    /// entries without trimming them during setup.
+    /// A `CachePolicy` with runtime-adjustable capacity and byte limits. Tests
+    /// can turn on byte limits after seeding committed entries without trimming
+    /// during setup.
     #[derive(Clone)]
     struct MockCachePolicy {
         capacity: Arc<Mutex<NonZeroUsize>>,
@@ -1032,7 +1032,7 @@ mod tests {
         assert_eq!(writer.reader().path(), joined.path());
     }
 
-    /// Counts disk opens and acquires so a test can see a cache hit skip the store.
+    /// Counts disk opens and gets so a test can see a cache hit skip the store.
     #[derive(Clone, Debug)]
     struct CountingDiskStore {
         inner: DiskAssetStore,
@@ -1119,7 +1119,7 @@ mod tests {
         assert_eq!(&buf, b"data");
     }
 
-    /// Acquires the key the moment it is woken and records what the store
+    /// Gets the key the moment it is woken and records what the store
     /// handed out then.
     struct AcquireOnWake {
         cached: CachedAssets<DiskAssetStore>,
@@ -1142,10 +1142,9 @@ mod tests {
         }
     }
 
-    /// A reader that joined a writer is woken only once that writer is gone:
-    /// an acquire made the moment it wakes gets the stored resource after a
-    /// commit and a fresh writer after a failure, never the generation that
-    /// ended.
+    /// A reader that joined a writer wakes only after the writer exits. A get
+    /// then sees the stored resource after commit, or a fresh writer after
+    /// failure. It never sees the ended generation.
     #[kithara::test(timeout(Long))]
     #[case::committed(true)]
     #[case::failed(false)]
@@ -1349,9 +1348,8 @@ mod tests {
     type ObservedInvalidation = (ResourceKey, Vec<ResourceKey>);
     type ObservedInvalidations = Arc<Mutex<Vec<ObservedInvalidation>>>;
 
-    /// A cache whose invalidation callback queries the owner reentrantly: for
-    /// every notified key it records the key together with the set of keys the
-    /// cache held at that moment. Locking the cache from the callback proves
+    /// Cache whose invalidation callback queries the owner reentrantly. For
+    /// each notified key, it records the key and held key set. Locking the cache from the callback proves
     /// the guard was dropped before completion ran; a held guard would
     /// deadlock and trip the test timeout.
     fn observing_cached<A>(

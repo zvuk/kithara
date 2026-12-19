@@ -27,18 +27,15 @@ use crate::{
 };
 
 /// Whether the slot is unobtainable, rather than whether this download failed.
-/// Reachability failures may answer later; exhausted stalled transfers must end blocking reads.
+/// Reachability failures can answer later; exhausted stalled transfers must end blocking reads.
 /// Cancellation belongs to an epoch rebuild, which owns re-dispatch instead of a terminal failure.
 fn is_terminal_fetch_error(e: &NetError) -> bool {
     !matches!(e, NetError::Cancelled) && !e.can_answer_later()
 }
 
-/// Phantom-typed handle to a segment / init slot. `S` is one of
-/// [`Downloading`], [`Loaded`], [`Missing`]; the per-phase fields live in
-/// `S::Data`. Transitions are consume-self methods on the phase-specific
-/// `impl` blocks below, so the compiler rejects a double settle or an
-/// [`apply_commit`](crate::variant::HlsVariant::apply_commit) on anything but a `Loaded`
-/// handle.
+/// Phantom-typed handle to a segment or init slot.
+/// `S` is [`Downloading`], [`Loaded`], or [`Missing`]; per-phase fields live in `S::Data`.
+/// Consume-self methods on phase-specific `impl` blocks prevent double settles or invalid [`apply_commit`](crate::variant::HlsVariant::apply_commit) calls.
 pub(crate) struct FetchClaim<P, S>
 where
     P: SegmentPhase<S>,
@@ -48,10 +45,8 @@ where
     _schema: PhantomData<fn() -> S>,
 }
 
-/// Backing payload of a [`FetchClaim<Downloading>`](FetchClaim). Shares the slot
-/// CAS cell so a terminal transition can flip it, holds the `Weak`
-/// back-reference for the post-commit size apply, and carries the `Drop`
-/// disarm flag.
+/// Backing payload of a [`FetchClaim<Downloading>`](FetchClaim).
+/// Shares the slot CAS cell, holds the `Weak` back-reference for size apply, and carries the `Drop` disarm flag.
 pub(crate) struct DownloadClaim<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -59,9 +54,8 @@ where
     slot: Arc<SegmentSlotState>,
     plan_revision: PlanRevision,
     planned: PlannedFetch,
-    /// Peer-wake handle for the `Drop` recovery: a claim dropped without a
-    /// settle must wake the peer to take the requeued work, and the claim
-    /// outlives every context that could lend it one.
+    /// Peer-wake handle for `Drop` recovery.
+    /// An unsettled dropped claim must wake the peer for requeued work after lenders are gone.
     signal: SizeSignal,
     variant: Weak<HlsVariant<S>>,
     settled: bool,
@@ -102,14 +96,10 @@ where
         }
     }
 
-    /// `Downloading -> Failed` terminal settle: the downloader exhausted
-    /// its retry budget (the net layer's resilient body already retried
-    /// the stall/transient errors), so the slot is parked permanently —
-    /// `try_claim` will not re-dispatch it and a waiting reader surfaces a
-    /// terminal error. The typed fetch `cause` rides the slot so that error
-    /// names the refusal — its HTTP status and `Retry-After` — where one
-    /// settled it. Unlike [`into_missing`](Self::into_missing) the slot does
-    /// NOT return to the dispatch pool.
+    /// `Downloading -> Failed` terminal settle after the downloader exhausted retries.
+    /// The slot parks permanently: `try_claim` skips it and waiting readers surface a terminal error.
+    /// The typed `cause` names the refusal (HTTP status and `Retry-After`) when present.
+    /// Unlike [`into_missing`](Self::into_missing), the slot does not return to the dispatch pool.
     pub(crate) fn into_failed(mut self, cause: Option<NetError>) -> FetchClaim<Failed, S> {
         self.data.slot.mark_failed(cause);
         self.data.settled = true;
@@ -119,11 +109,9 @@ where
         }
     }
 
-    /// `Downloading -> Loaded` with a post-commit size apply. `actual` is
-    /// the on-disk `final_len` (success / cache-hit / committed-by-race).
-    /// `apply_commit` shrinks the variant's layout to match *before*
-    /// `mark_loaded` flips the slot — a reader that observes `Loaded` then
-    /// reads the size must never see the stale estimate.
+    /// `Downloading -> Loaded` with a post-commit size apply.
+    /// `actual` is the on-disk `final_len` (success, cache hit, or race commit).
+    /// `apply_commit` shrinks the layout *before* `mark_loaded` flips the slot, hiding stale estimates.
     pub(crate) fn into_loaded(mut self, actual: u64) -> FetchClaim<Loaded, S> {
         let loaded = FetchClaim {
             data: LoadedProof {
@@ -139,7 +127,7 @@ where
         loaded
     }
 
-    /// `Downloading -> Loaded` without a size apply — the resource
+    /// `Downloading -> Loaded` without a size apply - the resource
     /// committed by a racing writer but reported no `final_len`, so the
     /// existing layout estimate stands.
     pub(crate) fn into_loaded_no_apply(mut self) -> FetchClaim<Loaded, S> {
@@ -214,25 +202,18 @@ where
     }
 }
 
-/// The `Drop` safety net lives on the concrete payload (not on the generic
-/// `FetchClaim<Downloading>`, which `Drop` cannot specialize): if a claim is
-/// dropped without a transition, the slot reverts to `Missing` so a leaked
-/// handle can never strand it in `Downloading`. The consume-self
-/// transitions set `settled` first, disarming this no-op.
+/// The `Drop` safety net lives on the concrete payload because `Drop` cannot specialize `FetchClaim<Downloading>`.
+/// Dropping an unsettled claim reverts the slot to `Missing`; transitions set `settled` first.
 ///
-/// Reverting the slot alone is not recovery: dispatch popped the plan entry
-/// when it sent this fetch, so a slot returned to `Missing` describes work
-/// nobody holds — the segment is never asked for again and the reader waits
-/// forever on the gap (the transient-failure settle documents the same
-/// contract). The work goes back on the plan and the peer is woken to take
-/// it.
+/// Reverting the slot alone loses the work because dispatch popped the plan entry.
+/// Without re-queueing, the reader waits forever on the gap.
+/// So the work returns to the plan and the peer wakes to take it.
 impl<S> Drop for DownloadClaim<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Logs at debug rather than warn: a cancelled or superseded fetch drops its claim on every
-    /// seek and variant switch, so this fires by the thousands in healthy stress runs, not just
-    /// incidents.
+    /// Logs at debug rather than warn.
+    /// Cancelled or superseded fetches drop claims on every seek and switch, firing thousands of times.
     fn drop(&mut self) {
         if self.settled {
             return;
@@ -253,9 +234,8 @@ impl<S> DownloadClaim<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Put the fetch back on the plan and wake the peer to take it: dispatch
-    /// popped the plan entry when it sent this fetch, so a `Missing` slot
-    /// alone describes work nobody holds.
+    /// Put the fetch back on the plan and wake the peer.
+    /// Dispatch popped the plan entry, so a `Missing` slot alone describes unowned work.
     fn return_to_plan(&self) -> bool {
         let requeued = self
             .variant
@@ -283,11 +263,9 @@ where
     }
 }
 
-/// One unit of pending fetch work for the variant. `Init` is the only
-/// non-segment entry — placed at the front of the queue by `rebuild` so
-/// the fMP4 init prefix is fetched before any media segment. The derived
-/// order (`Init` first, segments ascending) is the plan order the queue
-/// keeps.
+/// One unit of pending fetch work for the variant.
+/// `Init` is the only non-segment entry; `rebuild` places it first so init fetches precede media.
+/// The queue keeps plan order (`Init` first, segments ascending).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum PlannedFetch {
     Init,
@@ -307,12 +285,9 @@ where
     pub(crate) handle: FetchClaim<Downloading, S>,
     /// Clone-able streaming-write handle for the fetch body closure.
     pub(crate) raw: RawWriteHandle,
-    /// Unified reader-wake handle — [`SizeSignal::fire`]d on every terminal
-    /// settle (commit/fail/cancel) so an off-RT reader parked in
-    /// `wait_range(_, None)` re-probes the now-resolved range and the RT
-    /// decoder's audio worker re-ticks the instant a commit makes bytes
-    /// readable (the decrypt gate opens here for DRM segments), not on its
-    /// 10 ms poll.
+    /// Unified reader-wake handle, fired through [`SizeSignal::fire`] on every terminal settle.
+    /// Off-RT readers in `wait_range(_, None)` re-probe immediately.
+    /// The RT audio worker re-ticks right after commit instead of waiting for its 10 ms poll.
     pub(crate) signal: SizeSignal,
 }
 
@@ -329,14 +304,10 @@ impl<S> FetchSlot<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// On success, commits the resource. `bytes_written` is forwarded as
-    /// `final_len` — required by [`ProcessedResource::commit`] to trigger
-    /// the post-write decrypt pass on encrypted segments (passing `None`
-    /// silently skips decryption, leaving ciphertext on disk). After a
-    /// successful commit we read back the resource's `final_len` and
-    /// shrink the variant's layout to match: for DRM segments PKCS7
-    /// strips up to 16 bytes off the encrypted size, so HEAD-based
-    /// estimates are always upper bounds.
+    /// On success, commits the resource.
+    /// `bytes_written` feeds `final_len`, which [`ProcessedResource::commit`] needs to run post-write decryption (`None` skips it).
+    /// After commit, read back `final_len` and shrink the variant layout.
+    /// PKCS7 removes up to 16 bytes for DRM segments, so HEAD estimates are upper bounds.
     ///
     /// Consumes the slot (`OnCompleteFn` is `FnOnce`): the owned
     /// [`FetchClaim<Downloading>`](FetchClaim) handle is moved into exactly one
@@ -516,10 +487,8 @@ mod tests {
         }
     }
 
-    /// Whether a segment is obtainable later is the cause's own retryability,
-    /// not the shape the outage arrived in. A transport that died and a server
-    /// that said "not now" are both answerable once the network is back, so
-    /// both keep the slot; only an answer that cannot change parks it.
+    /// Retryability determines whether a segment is obtainable later, not the outage shape.
+    /// Dead transports and "not now" responses keep the slot; only permanent answers park it.
     #[kithara::test]
     #[case::transport_gone(NetError::Network("connection closed".to_string()), false)]
     // A body that stopped arriving ends here: the blocking read above this layer

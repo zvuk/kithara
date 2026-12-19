@@ -11,7 +11,7 @@ use super::seqlock::{AnchorEntry, AnchorSlot};
 /// RT reads never spin: an odd or changed version returns `None` until the existing re-poll.
 pub(in crate::variant) struct CasAnchorCell {
     slot: AnchorSlot,
-    /// Seqlock version: even = stable, odd = a writer owns the body. Acquired
+    /// Seqlock version: even = stable, odd = a writer owns the body. Got
     /// with a CAS so two concurrent writers cannot both hold it.
     version: AtomicU32,
 }
@@ -24,9 +24,8 @@ impl CasAnchorCell {
         }
     }
 
-    /// Bails early under a writer's demand gate instead of spinning, then validates a fenced,
-    /// version-sandwiched snapshot: an unchanged version and matching generation reject torn reads
-    /// or entries a concurrent `clear` retired.
+    /// Bails early under a writer's demand gate instead of spinning.
+    /// Checks a fenced, version-sandwiched snapshot; unchanged versions and generations reject torn or cleared entries.
     pub(in crate::variant) fn load(&self) -> Option<AnchorEntry> {
         let start = self.version.load(Ordering::Acquire);
         if start & 1 != 0 {
@@ -52,12 +51,12 @@ impl CasAnchorCell {
         })
     }
 
-    /// Multi-writer publish. Acquires the version with a CAS (even -> odd); a
+    /// Multi-writer publish. Gets the version with a CAS (even -> odd); a
     /// racing writer retries. `active` and the body are written under the lock,
     /// so two writers' publishes serialize and never lost-update each other.
     ///
-    /// Stores `active` as 0 before writing `segment`/`anchor`, hiding the entry from `load` until
-    /// the write completes, so a stale `take_if(old)` cannot observe a torn update.
+    /// Stores `active` as 0 before writing `segment` and `anchor`.
+    /// This hides the entry from `load` so stale `take_if(old)` cannot see a torn update.
     pub(in crate::variant) fn set(&self, segment: u32, anchor: u64) {
         let held = loop {
             let cur = self.version.load(Ordering::Acquire);

@@ -104,7 +104,7 @@ impl ContainerFormat {
 /// Media format information.
 ///
 /// This information can be derived from:
-/// - HLS playlist `CODECS` attribute (e.g., `mp4a.40.2`)
+/// - HLS playlist `CODECS` attribute (for example, `mp4a.40.2`)
 /// - File extension
 /// - HTTP Content-Type header
 /// - Container metadata
@@ -116,7 +116,7 @@ pub struct MediaInfo {
     pub channels: Option<u16>,
     /// Audio codec
     pub codec: Option<AudioCodec>,
-    /// Container format (fMP4, MPEG-TS, etc.)
+    /// Container format (for example fMP4 or MPEG-TS).
     pub container: Option<ContainerFormat>,
     /// Sample rate in Hz
     pub sample_rate: Option<u32>,
@@ -190,10 +190,9 @@ impl TryFrom<&[u8]> for MediaInfo {
 impl MediaInfo {
     /// Parse codec **and** container from an HTTP `Content-Type` value.
     ///
-    /// Distinct from [`AudioCodec::parse_mime`], which returns the codec
-    /// only. Standalone HTTP file sources can lose container information
-    /// if the caller drops it on the floor; downstream Apple/Android
-    /// dispatch needs both codec and container to pick a backend.
+    /// Distinct from [`AudioCodec::parse_mime`], which returns only the codec.
+    /// Standalone HTTP file sources can lose container metadata if dropped.
+    /// Downstream Apple and Android dispatch need both to pick a backend.
     #[must_use]
     pub fn parse_mime(mime: &str) -> Option<Self> {
         let mime = mime.to_lowercase();
@@ -215,9 +214,9 @@ impl MediaInfo {
 /// Whether a decoder path needs exact byte sizes before it can safely route
 /// reads and seeks through a segmented stream.
 ///
-/// AAC / FLAC in fMP4 is segment-aware: it reads by segment index and learns
-/// final byte lengths from body commits, so startup does not need network size
-/// probes. Unknown metadata and every file-like container stay conservative.
+/// AAC/FLAC in fMP4 is segment-aware and reads by segment index.
+/// Body commits give final lengths, avoiding startup size probes.
+/// Unknown metadata and every file-like container stay conservative.
 #[must_use]
 pub const fn needs_exact_byte_sizes(
     codec: Option<AudioCodec>,
@@ -245,7 +244,7 @@ impl From<AudioCodec> for MediaInfo {
 }
 
 /// The codec uniquely picks a container for standalone sources.
-/// Mp3→MpegAudio, Pcm→Wav, Flac→Flac, Vorbis/Opus→Ogg, Alac→Caf.
+/// Mp3->MpegAudio, Pcm->Wav, Flac->Flac, Vorbis/Opus->Ogg, Alac->Caf.
 /// AAC (ADTS vs Mp4) and Adpcm are ambiguous and fail.
 impl TryFrom<AudioCodec> for ContainerFormat {
     type Error = AmbiguousContainer;
@@ -359,15 +358,13 @@ impl AudioCodec {
 }
 
 /// Error returned by [`TryFrom<&[u8]> for AudioCodec`] when the magic
-/// prefix can't be classified.
+/// prefix cannot be classified.
 ///
-/// Used on cache hits — when the original HTTP `Content-Type` header is
-/// no longer available and the URL path carries no extension hint
-/// (`streamhq?id=N`) — to recover the codec from the bytes that were
-/// already persisted on disk.
+/// Used on cache hits when HTTP `Content-Type` and URL extensions are absent.
+/// Recovers the codec from bytes persisted on disk (for example `streamhq?id=N`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum CodecMagicError {
-    /// Buffer is shorter than 4 bytes — not enough to hold any of the
+    /// Buffer is shorter than 4 bytes - not enough to hold any of the
     /// known magic sequences.
     #[error("magic prefix needs at least 4 bytes, got {got}")]
     TooShort {
@@ -375,7 +372,7 @@ pub enum CodecMagicError {
         got: usize,
     },
     /// The first bytes did not match any codec we can identify by magic.
-    /// Callers should surface this as a probe failure rather than
+    /// Callers must surface this as a probe failure rather than
     /// guessing.
     #[error("magic prefix did not match any known codec")]
     Unknown,

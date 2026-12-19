@@ -70,11 +70,11 @@ where
 
 pub(super) struct VariantProfile {
     pub(super) bus: EventBus,
-    /// Cached audio codec — pulled from `playlist_state` at construction
+    /// Cached audio codec - pulled from`playlist_state` at construction
     /// time. The reader's hot path (`media_info`) reads this without
     /// taking the playlist's per-variant `RwLock`.
     pub(super) codec: Option<AudioCodec>,
-    /// Cached container format — see [`Self::codec`].
+    /// Cached container format - see [`Self::codec`].
     pub(super) container: Option<ContainerFormat>,
 }
 
@@ -83,7 +83,7 @@ pub(super) struct VariantFlow {
     /// Byte at which [`HlsVariant::dispatch`]'s last deferral expires: the
     /// cursor position that brings the front-of-queue segment inside the
     /// look-ahead window. `u64::MAX` means nothing is deferred. The reader
-    /// reaching it is what re-opens the decision — see
+    /// reaching it is what re-opens the decision - see
     /// [`HlsVariant::take_prefetch_resume`].
     pub(super) prefetch_resume_at: AtomicU64,
     pub(super) queue: PlanQueue,
@@ -97,32 +97,20 @@ pub(super) struct VariantSeek {
     /// ([`HlsVariant::exact_byte_metadata_phase`]). A single `AtomicU64` with a
     /// `u64::MAX` none sentinel.
     pub(super) exact_byte_seek: AtomicOptU64,
-    /// Lock-free, allocation-free seek-alias snapshot. The produce-core read
-    /// path ([`HlsVariant::seek_alias_at`], reached on every `find_at_offset`)
-    /// and the steady-read-path clear (`advance`) touch only atomics; the base
-    /// updates serialize through layout metadata publication; the exact anchor is published
-    /// off-RT under a generation tag. See `flow/seqlock.rs`.
+    /// Lock-free, allocation-free seek-alias snapshot.
+    /// [`HlsVariant::seek_alias_at`] and `advance` touch only atomics; layout publication serializes base updates.
+    /// Exact anchors publish off-RT under a generation tag. See `flow/seqlock.rs`.
     pub(super) alias: AtomicSeekAlias,
     pub(super) segment_aware_tail: AtomicU32,
-    /// Lock-free, allocation-free exact-seek demand, read on the produce-core
-    /// metadata-phase gate ([`HlsVariant::exact_seek_metadata_phase`]). Body is
-    /// MULTI-writer: the on-core seek path (`seek_time_anchor`) and profiled
-    /// reader preparation both SET it with no shared lock, so the cell
-    /// serializes writers with a CAS-acquired version and the RT reader bails
-    /// to not-ready (never spins) on a write-in-flight. Off-RT completers
-    /// CAS-consume the generation.
+    /// Lock-free, allocation-free exact-seek demand read by [`HlsVariant::exact_seek_metadata_phase`].
+    /// More than one writer (`seek_time_anchor` and profiled preparation) serializes through a CAS version.
+    /// RT readers bail to not-ready on in-flight writes; off-RT completers CAS-consume the generation.
     pub(super) exact_seek: CasAnchorCell,
-    /// `(segment_idx, size)` settles parked while a segment-aware seek
-    /// tail is active: a media settle landing behind the tail must not
-    /// re-key the byte space the post-seek reader lives in, so its size
-    /// store is deferred here until a space re-mint actually runs
-    /// ([`HlsVariant::reset_layout_to_full_range`] — its skip formula
-    /// treats a non-empty park as "not a no-op", so a parked size cannot
-    /// be stranded). Media-only by type: the init is never parked (its
-    /// reads gate on an exact size, so parking it starves init consumers).
-    /// Pushed and drained only inside the [`Layout`] write lock, so the
-    /// freeze decision and the drain serialize with every frame
-    /// publication.
+    /// `(segment_idx, size)` settles parked while a segment-aware seek tail is active.
+    /// Media settles behind the tail defer here so they do not re-key the reader's byte space.
+    /// [`HlsVariant::reset_layout_to_full_range`] treats a non-empty park as non-no-op and drains it.
+    /// Init is never parked because init reads gate on an exact size.
+    /// Both push and drain run inside the [`Layout`] write lock.
     pub(super) deferred_prefix: Mutex<Vec<(u32, u64)>>,
     pub(super) size_demand: Mutex<SizeDemandState>,
 }
@@ -131,21 +119,18 @@ pub(super) struct VariantResources<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Per-track asset store. The single source-of-truth clone: each vended
-    /// [`ResourceHandle`] gets a cheap clone of it, and the fetch path
-    /// acquires *writable* resources via the same clone in `PlanCtx::scope`.
-    /// Vends a narrow `ResourceHandle` per segment/init (`segment_handle` /
-    /// `init_handle`); the produce-core's disk read and acquire flow through
-    /// that handle, and it is the home for the `WS5d` held-resource lease.
+    /// Per-track asset store.
+    /// Each [`ResourceHandle`] clones this source of truth; fetches get writable resources through `PlanCtx::scope`.
+    /// `segment_handle` and `init_handle` vend handles carrying produce-core reads and the `WS5d` lease.
     pub(super) scope: kithara_assets::AssetScope<S>,
     held: HeldReaders<S>,
-    /// Store opens the read path performed.
+    /// Store opens the read path ran.
     #[cfg(test)]
     pub(super) opens: std::sync::atomic::AtomicUsize,
     /// Init slot: `Some(Segment::Init)` for a variant that advertises a
     /// separately fetched `#EXT-X-MAP` init, `None` otherwise. Its existence
     /// is keyed on the playlist `#EXT-X-MAP` URL, never on the known byte size
-    /// — see [`Self::build_init_entry`].
+    ///  - see [`Self::build_init_entry`].
     pub(super) init: Option<Segment>,
 }
 
@@ -194,7 +179,7 @@ where
     /// and return the slot to `Missing`, the same end state as an eviction.
     /// Leaving the voucher keeps the next wait `Ready`, and the reader spins
     /// on `Pending(Retry)`. An empty range never consulted the index. A live
-    /// download still owns its resource and may not be openable until commit.
+    /// download still owns its resource and cannot open until commit.
     pub(super) fn reconcile_unopenable(
         &self,
         seg: &Segment,
@@ -308,9 +293,8 @@ pub(crate) struct VariantParts {
     pub(crate) segments: Vec<Segment>,
 }
 
-/// In-memory init prefix size: 0 when the variant carries no separately
-/// fetched `#EXT-X-MAP` init (`None`), else the init `Segment`'s current
-/// (possibly post-commit shrunk) size atom.
+/// In-memory init prefix size.
+/// Zero without a separate `#EXT-X-MAP` init; otherwise the init `Segment`'s size atom.
 fn init_size_of(init: &Option<Segment>) -> u64 {
     init.as_ref().map_or(0, Segment::len)
 }
@@ -469,10 +453,9 @@ where
         }))
     }
 
-    /// Builds per-segment metadata. `#EXT-X-BYTERANGE` supplies an exact
-    /// media-segment length when present; all other playlists get a non-exact
-    /// routeable placeholder until body commit or lazy probe publishes the
-    /// final length.
+    /// Builds per-segment metadata.
+    /// `#EXT-X-BYTERANGE` gives an exact media-segment length.
+    /// Other playlists get a non-exact placeholder until commit or lazy probe publishes the length.
     fn build_segment_entries(
         playlist_state: &PlaylistState,
         decrypt_contexts: &[Option<DecryptContext>],

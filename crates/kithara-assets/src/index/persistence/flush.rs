@@ -20,19 +20,17 @@ use crate::error::AssetsResult;
 ///
 /// Implemented by the persisted index cells.
 /// The shared protocol consumes `dirty` before snapshotting. `flush()` must be
-/// idempotent - replaying after a successful flush should be a no-op or write
+/// idempotent - replaying after a successful flush must be a no-op or write
 /// the same bytes.
 pub(crate) trait Flushable: Send + Sync {
     /// Best-effort flush. Atomic at the directory-entry level (POSIX
-    /// rename), but does NOT `sync_data` — payload pages may still be
+    /// rename), but does NOT `sync_data` - payload pages can still be
     /// in the OS page cache when this returns. Used on the per-
     /// mutation hot path where throughput trumps strict durability.
     fn flush(&self) -> AssetsResult<()>;
 
-    /// Durable flush. Forces payload pages to physical disk BEFORE
-    /// the atomic rename, so any process that observes the canonical
-    /// path post-return either sees no file or sees the fully durable
-    /// committed bytes — survives power-loss.
+    /// Durable flush. Forces payload pages to disk before atomic rename.
+    /// Callers see either no file or fully durable bytes across power loss.
     ///
     /// Default forwards to [`Self::flush`]; disk-backed inners
     /// override to `sync_data` the new index file. Used only on the
@@ -68,7 +66,7 @@ impl Default for FlushPolicy {
         /// Default debounce window; coalesces bursts of writes into one
         /// flush without delaying isolated writes too long.
         const DEFAULT_DEBOUNCE_MS: u64 = 50;
-        /// Default ops cap before a forced flush — prevents unbounded
+        /// Default ops cap before a forced flush - prevents unbounded
         /// dirty growth when writes never debounce.
         const DEFAULT_FORCE_OPS: usize = 256;
         Self {
@@ -93,16 +91,15 @@ pub(super) struct HubState {
 }
 
 /// Wait primitive shared between `signal()`, the worker thread, and
-/// `flush_now()`. Held in its own `Arc` so the worker can park on it
-/// without keeping a strong `Arc<FlushHub>` alive — that is what lets
-/// the hub reach refcount zero and run its `Drop`.
+/// `flush_now()`. Held in its own `Arc` so the worker can park without keeping
+/// a strong `Arc<FlushHub>`. That lets the hub reach zero and run `Drop`.
 pub(super) struct HubWait {
     pub(super) cv: Condvar,
     pub(super) state: Mutex<HubState>,
 }
 
 /// Shared flush coordinator. Created once per process or per
-/// `AssetStore` builder; threaded into every index via `register`.
+/// `AssetStore` builder; threaded into every index through `register`.
 ///
 /// See module docs for the worker / sync-fallback semantics.
 pub struct FlushHub {
@@ -193,7 +190,7 @@ impl FlushHub {
     /// background flush. Bumps the operation counter so a sustained
     /// burst eventually bypasses the debounce. Availability changes and
     /// byte-only LRU updates debounce through the worker. Pin changes and
-    /// LRU recency/removal instead flush eagerly via [`flush_sync`] for
+    /// LRU recency/removal instead flush eagerly through [`flush_sync`] for
     /// crash safety.
     pub(crate) fn signal(self: &Arc<Self>) {
         {
@@ -1227,16 +1224,13 @@ mod tests {
     }
 
     /// The worker leaves its coalescing window either when the debounce
-    /// elapses or when the burst reaches `force_every_n_ops`. Sizing the
-    /// burst to the cap and putting the debounce beyond the test timeout
-    /// leaves the cap as the only exit, so every signal provably shares
-    /// one window.
+    /// elapses or when the burst reaches `force_every_n_ops`. Sizing the burst
+    /// to the cap with debounce past timeout makes the cap the only exit.
+    /// Every signal shares one window.
     ///
-    /// The clock has to be real. Under flash the parked worker is the
-    /// only quiescence participant, so the engine jumps the virtual clock
-    /// to the debounce deadline the moment the worker parks: the debounce
-    /// closes the window instead of the cap, and each signal buys its own
-    /// flush.
+    /// The clock must be real. Under flash, the parked worker is the sole
+    /// quiescence participant, so virtual clock jumps to debounce. That closes
+    /// the window early and gives each signal its own flush.
     #[kithara::test(flash(false), timeout(Long))]
     fn worker_coalesces_burst_into_single_flush() {
         const BURST: usize = 5;
@@ -1290,10 +1284,10 @@ mod tests {
 
     /// A burst that overshoots the cap still buys exactly one flush, and
     /// the debounce cannot be what released it: ten seconds outlive the
-    /// test. The surplus signals land in the window the cap already
-    /// closed or open a fresh one that the debounce holds shut, and
-    /// neither reaches the source twice. Real clock, for the reason
-    /// spelled out above `worker_coalesces_burst_into_single_flush`.
+    /// test. Surplus signals enter either the closed window or a new window
+    /// held shut by debounce. Neither reaches the source twice. Real clock,
+    /// for the reason spelled out above
+    /// `worker_coalesces_burst_into_single_flush`.
     #[kithara::test(flash(false), timeout(Long))]
     fn force_every_n_ops_bypasses_debounce() {
         let policy = FlushPolicy {

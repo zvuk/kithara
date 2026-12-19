@@ -15,14 +15,14 @@ use crate::{
 };
 
 /// Per-probe wait policy threaded into [`Stream::try_read_with`]. Internal
-/// plumbing, NOT a public knob — it selects the `Source::wait_range` timeout
+/// plumbing, NOT a public knob - it selects the`Source::wait_range` timeout
 /// from the caller's statically-known context.
 #[derive(Clone, Copy)]
 pub(super) enum WaitMode {
     /// RT / cooperative-yield probe (`probe_read`): bounded
     /// `Some(WAIT_RANGE_TIMEOUT)`, returns without blocking.
     Probe,
-    /// Off-RT consumer (`impl Read`): `None` — the source parks event-driven
+    /// Off-RT consumer (`impl Read`): `None` - the source parks event-driven
     /// until the range resolves (no wall-clock poll at this layer).
     Block,
 }
@@ -57,14 +57,14 @@ impl WaitMode {
 
 impl<T: StreamType> Stream<T> {
     /// Per-probe hint passed to [`Source::wait_range`] on the RT worker read
-    /// path (`probe_read` → [`WaitMode::Probe`]). Non-blocking-pull sources
+    /// path (`probe_read` -> [`WaitMode::Probe`]). Non-blocking-pull sources
     /// (HLS) ignore the value and answer with a single readiness probe; the
     /// backoff between probes lives in the audio scheduler's `Waiting` park
     /// (10ms). The off-RT [`Read`] path passes `None` ([`WaitMode::Block`])
     /// instead and parks event-driven until the range resolves.
     const WAIT_RANGE_TIMEOUT: Duration = Duration::from_millis(10);
 
-    /// Typed read — returns a [`StreamReadOutcome`] discriminating
+    /// Typed read - returns a [`StreamReadOutcome`] discriminating
     /// progress (`Bytes` with [`std::num::NonZeroUsize`]) from non-progress
     /// (`Pending` with a typed [`PendingReason`]) and natural EOF.
     /// `impl Read for Stream` wraps this outcome for `std::io::Read`
@@ -74,14 +74,14 @@ impl<T: StreamType> Stream<T> {
     ///
     /// Returns [`StreamReadError::Source`] only when the underlying source
     /// reports a genuine I/O failure. Backpressure and a
-    /// variant fence are non-errors — they surface as `Ok(Pending(..))`.
+    /// variant fence are non-errors - they surface as`Ok(Pending(..))`.
     pub fn try_read(&mut self, buf: &mut [u8]) -> Result<StreamReadOutcome, StreamReadError> {
         self.try_read_with(buf, WaitMode::Probe, None)
     }
 
     /// Requests the read window, bounded by the current segment when present.
-    /// The source owns readiness granularity and may return an available prefix.
-    /// If eviction races the read, re-acquire without parking.
+    /// The source owns readiness granularity and can return an available prefix.
+    /// If eviction races the read, get the window again without parking.
     #[kithara::hang_watchdog]
     pub(super) fn try_read_with(
         &mut self,
@@ -187,10 +187,9 @@ impl<T: StreamType> Stream<T> {
         }
     }
 
-    /// Consumer (off-core) peer wake: a not-ready probe wakes the peer
-    /// immediately — the consumer never runs on the RT produce core, so the
-    /// `notify_one` is allowed and the read is not stalled on the worker's next
-    /// pass. No-op for sources without a peer (file streams).
+    /// Off-core consumer peer wake: wakes the peer on a not-ready probe.
+    /// Consumers never run on the RT core, so `notify_one` avoids worker delay.
+    /// No-op for sources without a peer (file streams).
     fn notify_peer_wake(&self) {
         if let Some(wake) = self.source.peer_wake() {
             wake.notify_now();
@@ -233,7 +232,7 @@ impl<T: StreamType> Read for Stream<T> {
     /// Timeout and stall policy remain owned by the source.
     ///
     /// On an evicted `Retry` range, wakes the peer to trigger a re-fetch and re-loops, so the next
-    /// attempt parks in the event-driven `wait_range`. Each re-aim starts a fresh source wait, so
+    /// try parks in the event-driven `wait_range`. Each re-aim starts a fresh source wait, so
     /// only this loop can see that nothing arrives: returning is its only progress.
     /// Retired sessions return without waiting or peer wake: nobody owns that session's bytes,
     /// and only a rebuilt owner can arm the replacement peer.
@@ -286,12 +285,10 @@ impl<T: StreamType> Stream<T> {
 
 impl<T: StreamType> Stream<T> {
     /// Build a typed [`StreamPending`] payload for a
-    /// `Pending(NotReady|Retry)` surfaced through `impl Read`. Pulls
-    /// live source/timeline state at the moment of the wrap so the
-    /// resulting `io::Error` carries the real reason ("data not ready
-    /// (`wait_budget_exhausted`): pos=N len=M phase=…")
-    /// instead of a bare "data not ready". Decoders downcast on
-    /// `StreamPending` to recover the typed [`PendingReason`].
+    /// `Pending(NotReady|Retry)` surfaced through `impl Read`.
+    /// Pulls live source and timeline state so `io::Error` includes the real reason
+    /// (for example `wait_budget_exhausted`) with `pos`, `len`, and `phase`.
+    /// Decoders downcast on `StreamPending` to recover the typed [`PendingReason`].
     fn snapshot_pending(&self, reason: PendingReason, want: usize) -> StreamPending {
         let pos = self.source.position();
         let len = self.source.len();

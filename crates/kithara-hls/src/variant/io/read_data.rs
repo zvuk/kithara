@@ -130,10 +130,8 @@ where
         Ok(Self::wrap(written))
     }
 
-    /// Asked only for a segment a wait found no bytes for, so the probe names
-    /// the exact slot state behind a starved wait: a gap with `loaded=1` is a
-    /// state/storage split, one with all-zero flags is work that fell off the
-    /// plan.
+    /// Asked only when a wait finds no bytes, naming the slot state behind starvation.
+    /// A `loaded=1` gap signals a state/storage split; zero flags signal dropped plan work.
     #[kithara::probe(
         variant = self.variant as u64,
         seg = u64::from(seg_idx),

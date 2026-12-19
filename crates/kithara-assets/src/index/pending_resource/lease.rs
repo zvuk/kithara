@@ -147,7 +147,7 @@ where
             pub fn register_reader_waker(&self, waker: &Waker);
             /// Register a one-shot peer-poll wake capability.
             ///
-            /// Arm on every poll before the readiness or election check that may
+            /// Arm on every poll before the readiness or election check that can
             /// return `Pending`. Demand or writer handoff consumes the registration,
             /// so the next poll must rearm it.
             pub fn register_peer_waker(&self, waker: &Waker);

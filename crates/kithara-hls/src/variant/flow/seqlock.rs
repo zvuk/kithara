@@ -69,8 +69,8 @@ impl SeqVersion {
         self.version.fetch_add(1, Ordering::Release);
     }
 
-    /// Pins the relaxed body loads with an acquire fence before the version recheck, since `AArch64`
-    /// load-load reordering could otherwise accept a torn snapshot from a concurrent writer.
+    /// Pins relaxed body loads with an `Acquire` fence before the version recheck.
+    /// `AArch64` load-load reordering could otherwise accept a torn snapshot.
     fn read<T>(&self, f: impl Fn() -> T) -> T {
         loop {
             let start = self.version.load(Ordering::Acquire);
@@ -86,11 +86,9 @@ impl SeqVersion {
     }
 }
 
-/// A generation-tagged seqlock cell holding `{segment, anchor}` plus a
-/// present/absent generation. The body (`segment`/`anchor`) is written only by
-/// serialized layout metadata path; `active` is the present generation
-/// (0 = `None`), which off-RT consumers may CAS to 0. Reads are lock-free and
-/// allocation-free on both produce-core and off-RT threads.
+/// A generation-tagged seqlock cell holding `{segment, anchor}` plus a present/absent generation.
+/// Only the serialized layout path writes `segment`/`anchor`; off-RT consumers can CAS `active` to 0.
+/// Reads are lock-free and allocation-free on produce-core and off-RT threads.
 pub(in crate::variant) struct SeqAnchorCell {
     slot: AnchorSlot,
     seq: SeqVersion,
@@ -175,10 +173,9 @@ impl SeqAnchorCell {
     }
 }
 
-/// Lock-free, allocation-free seek-alias snapshot. Layout metadata publication
-/// serializes base writes to [`SeqAnchorCell`]; `exact_anchor` is
-/// resolved off-RT and tagged with the base generation it belongs to, so a
-/// stale resolver can never attach an exact anchor to a newer alias base.
+/// Lock-free, allocation-free seek-alias snapshot.
+/// Layout publication serializes base writes to [`SeqAnchorCell`].
+/// `exact_anchor` resolves off-RT with a base generation tag, preventing stale attachments.
 pub(in crate::variant) struct AtomicSeekAlias {
     /// Resolved exact anchor (`u64::MAX` = none).
     exact_anchor: AtomicU64,

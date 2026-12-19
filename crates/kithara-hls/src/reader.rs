@@ -62,7 +62,7 @@ where
     }
 }
 
-/// Decoder→HLS reader hook bridge: turns the decoder's per-chunk and
+/// Decoder->HLS reader hook bridge: turns the decoder's per-chunk and
 /// per-seek signals into [`HlsEvent`]s on the track's [`EventBus`].
 ///
 /// Mirrors `kithara-file`'s `FileReaderEventSink` but resolves the landed byte
@@ -73,11 +73,9 @@ where
 {
     bus: Arc<HlsEvents>,
     route: HlsReaderRoute<S>,
-    /// `(variant_index, segment_index)` of the last segment the
-    /// reader was observed in. A change between `on_chunk` calls
-    /// drives [`HlsEvent::SegmentReadStart`]; the same pair held
-    /// across a seek is intentionally treated as a no-op for the
-    /// boundary event (the seek itself was already announced).
+    /// `(variant_index, segment_index)` of the last segment the reader was observed in.
+    /// A change between `on_chunk` calls drives [`HlsEvent::SegmentReadStart`].
+    /// Holding the pair across a seek emits no boundary event because the seek was announced.
     last_segment: Option<(usize, usize)>,
     /// Last observed cursor, used as the origin of a landed reader seek.
     last_cursor: u64,
@@ -118,7 +116,7 @@ where
 
     /// Announce a [`HlsEvent::SegmentReadStart`] when the reader's
     /// `cursor` lands in a different `(variant, segment_index)` than
-    /// the previously observed one.
+    /// the before observed one.
     fn maybe_publish_segment_start(&mut self, cursor: u64) {
         let at_eof = self.route.map(
             |coord| coord.active().eof_at(cursor),

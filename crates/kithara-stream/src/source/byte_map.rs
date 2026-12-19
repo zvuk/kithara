@@ -8,12 +8,12 @@ use crate::{SegmentDescriptor, SourceSeekAnchor, StreamResult};
 /// file-mp4).
 ///
 /// Carries the segment metadata that segment-aware decoders need to
-/// route reads — `init_segment_range` (ftyp+moov / `EXT-X-MAP`),
+/// route reads -`init_segment_range` (ftyp+moov / `EXT-X-MAP`),
 /// `segment_at_time`, `segment_after_byte`, `segment_count`, and total
 /// `len`. Has no I/O surface: the byte cursor is the decoder's
-/// `Read + Seek` handle, queried independently. Sources that aren't
+/// `Read + Seek` handle, queried independently. Sources that are not
 /// segment-aware return `None` from [`crate::Source::byte_map`].
-/// Segment lookups may wait for publication; real-time callers use the `poll_` methods.
+/// Segment lookups can wait for publication; real-time callers use the `poll_` methods.
 pub trait ByteMap: Send + Sync + 'static {
     /// Resolve `position` to a source-specific seek anchor (segment
     /// boundary + byte offset). Non-segmented / non-anchoring layouts
@@ -25,16 +25,15 @@ pub trait ByteMap: Send + Sync + 'static {
         Ok(None)
     }
 
-    /// Init segment range (e.g. ftyp+moov from `EXT-X-MAP`) for the
+    /// Init segment range (for example ftyp+moov from `EXT-X-MAP`) for the
     /// current layout variant. Returns an **empty** range (`0..0`) when
     /// the layout has no init segment (raw TS/AAC/MPEG-ES) or when the
-    /// active variant has not yet announced one. Callers that require an
-    /// init must check `Range::is_empty()` — distinguishing "no init"
-    /// from "init at offset 0..0" is unsupported because every init we
-    /// emit is non-empty by construction.
+    /// active variant has not yet announced one.
+    /// Callers requiring an init must check `Range::is_empty()`.
+    /// Every emitted init is non-empty by construction.
     fn init_segment_range(&self) -> Range<u64>;
 
-    /// Whether the layout currently reports zero bytes. `len()` is `Option`
+    /// Whether the layout reports zero bytes now. `len()` is `Option`
     /// because some segmented sources do not know their total upfront, so
     /// emptiness defaults to "len is `None` or `Some(0)`".
     fn is_empty(&self) -> bool {
@@ -42,7 +41,7 @@ pub trait ByteMap: Send + Sync + 'static {
     }
 
     /// Total byte length across all segments. Used to compute total
-    /// duration when the source can't provide a direct value.
+    /// duration when the source cannot give a direct value.
     fn len(&self) -> Option<u64>;
 
     /// Nonblocking lookup: pending publication differs from a published absent mapping.
@@ -64,22 +63,18 @@ pub trait ByteMap: Send + Sync + 'static {
         None
     }
 
-    /// Descriptor for the segment at `segment_index` in the current
-    /// layout variant. Used by demuxers to re-resolve a cursor's
-    /// `byte_range` against the live layout — without this, a DRM
-    /// post-decrypt size shrink (PKCS7 padding stripped) between cursor
-    /// setup and the actual read leaves `state.range` pointing past
-    /// the segment's real end and `HlsSource::read_at` splices bytes
-    /// from the next segment onto the buffer's tail. Returns `None`
-    /// for non-segmented sources or for indices outside the current
-    /// layout's range.
+    /// Descriptor for `segment_index` in the current layout variant.
+    /// Demuxers use it to re-resolve `byte_range` against the live layout.
+    /// Without it, a DRM decrypt shrink leaves `state.range` past the segment end.
+    /// `HlsSource::read_at` would then splice bytes from the next segment.
+    /// Returns `None` for non-segmented sources or out-of-range indices.
     fn segment_at_index(&self, _segment_index: u32) -> Option<SegmentDescriptor> {
         None
     }
 
     /// Locate the segment whose `[decode_time, decode_time + duration)`
     /// covers `t`. Resolves against the source's *current layout
-    /// variant* — same variant `init_segment_range` describes.
+    /// variant* - same variant`init_segment_range` describes.
     fn segment_at_time(&self, t: Duration) -> Option<SegmentDescriptor>;
 
     /// Total number of segments in the current layout variant.

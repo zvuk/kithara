@@ -47,14 +47,12 @@ impl Default for StorageBackend {
     }
 }
 
-/// Wire shape a configuration document spells `backend` in: `{kind: memory}`
-/// or `{kind: disk, root: /tmp/kithara}`. `StorageBackend::Memory` is a unit
-/// variant, so a derived `#[serde(tag = "kind")]` on `StorageBackend` itself
-/// would check `deny_unknown_fields` against that variant's own (empty) field
-/// list and silently drop a stray `root` next to `kind: memory`. Spelling
-/// `Memory {}` on the real type would fix that but churns every call site
-/// that writes `StorageBackend::Memory`. This mirror type carries the
-/// `deny_unknown_fields` check instead, and `StorageBackend` stays untouched.
+/// Wire shape for `backend` in a config document: `{kind: memory}` or
+/// `{kind: disk, root: /tmp/kithara}`. A derived `#[serde(tag = "kind")]` on
+/// unit variant `StorageBackend::Memory` checks `deny_unknown_fields` against
+/// an empty list and drops a stray `root` beside `kind: memory`. Spelling
+/// `Memory {}` on the real type churns every call site. This mirror type
+/// carries `deny_unknown_fields` instead, and `StorageBackend` stays unchanged.
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum BackendDoc {
@@ -75,9 +73,9 @@ impl<'de> Deserialize<'de> for StorageBackend {
 }
 
 /// Everything an [`AssetStore`] opens with: the tunables a configuration
-/// document may name and the wiring a caller hands over.
+/// document can name and the wiring a caller hands over.
 ///
-/// [`AssetStoreConfigPatch`] is what a document may say about it.
+/// [`AssetStoreConfigPatch`] is what a document can say about it.
 #[derive(Config, Patch)]
 #[config(owner_access, builder(
     start_fn = for_pools,
@@ -123,13 +121,13 @@ where
     /// Bytes the eviction policy keeps before it drops the coldest asset.
     #[config(get(copy))]
     pub max_bytes: Option<u64>,
-    /// Bytes durable offline pins may reserve. Unset imposes no offline quota.
+    /// Bytes durable offline pins can reserve. Unset imposes no offline quota.
     /// These bytes are not counted against `max_bytes` or `max_assets`.
     #[config(get(copy))]
     pub offline_quota_bytes: Option<u64>,
-    /// Resources one in-memory asset holds. **Memory backend only** — the disk
-    /// backend never reads it, so naming it beside `backend: disk` (or beside
-    /// no backend at all, which resolves to disk) configures nothing.
+    /// Resources one in-memory asset holds. **Memory backend only**. The disk
+    /// backend never reads it, so setting it beside `backend: disk` or with no
+    /// backend (disk default) configures nothing.
     #[config(get(copy))]
     pub mem_resource_capacity: Option<usize>,
     /// Bytes read, transformed, and written per pass when a resource is
@@ -141,7 +139,7 @@ where
     #[config(patch(humantime), get(copy))]
     pub processing_gate_poll_interval: Option<Duration>,
     /// Bytes a fresh segment's temp file is reserved at. **Disk backend
-    /// only** — the memory backend has no temp file to reserve. Unset leaves
+    /// only** - the memory backend has no temp file to reserve. Unset leaves
     /// the disk backend's own default.
     #[config(get(copy))]
     pub segment_reservation: Option<u64>,
@@ -201,7 +199,7 @@ where
     /// Open a ready-to-use asset store.
     ///
     /// The pending-resource index, eviction router, and memory-cache invalidation hook are
-    /// consumer-driven siblings of `availability`, wired here without additional observer
+    /// consumer-driven siblings of `availability`, wired here without more observer
     /// threading. The pending-resource index and the lease layer both take the same aggregate:
     /// a writer that leaves retains its prefix in it.
     #[must_use]
@@ -756,10 +754,9 @@ mod tests {
     mod native {
         use super::*;
 
-        /// A failed fetch must not cost the resource its future. The network
-        /// going away for a moment is the ordinary case: the same segment is
-        /// asked for again once it is back, and that request has to open a fresh
-        /// download rather than trip over the wreckage of the last one.
+        /// A failed fetch must not cost the resource its future. Brief network
+        /// drops are normal. The next request for the same segment must open a
+        /// fresh download instead of hitting the last failure.
         #[kithara::test(timeout(Long))]
         fn reacquire_after_failure_opens_a_fresh_download() {
             let dir = tempdir().unwrap();
@@ -832,7 +829,7 @@ mod tests {
         }
 
         /// Pins the `local_queue_playlist_behavior_*` HLS+AES128 hang: a single-resource
-        /// disk deletion via `LeaseResource::drop` must invalidate `AvailabilityIndex`
+        /// disk deletion through `LeaseResource::drop` must invalidate `AvailabilityIndex`
         /// synchronously. Otherwise `contains_range` keeps claiming a committed range
         /// whose file is gone, and the HLS reader spins on `wait_range=Ready` / `read_at=Retry`
         /// until the hang detector fires.
@@ -860,7 +857,7 @@ mod tests {
                     panic!("committed resource must acquire as Ready");
                 };
                 let _writer2 = reader.reactivate().expect("BUG: reactivate committed");
-                // dropped without commit → LeaseWriter cleanup removes the file
+                // dropped without commit -> LeaseWriter cleanup removes the file
             }
 
             assert!(
@@ -921,11 +918,12 @@ mod tests {
             );
         }
 
-        /// Pins the second bypass behind the same HLS+AES128 hang: deleting a whole
-        /// `asset_root` directory (`delete_asset` and the two LRU-eviction paths) must
-        /// also clear the per-resource `AvailabilityIndex` entries. Otherwise stale
-        /// `contains_range`/`final_len` answers strand a deleted resource and the reader
-        /// spins on `wait_range=Ready` / `read_at=Retry` until the hang detector fires.
+        /// Pins the second bypass behind the same HLS+AES128 hang. Deleting a
+        /// whole `asset_root` (`delete_asset` and both LRU-eviction paths) must
+        /// also clear per-resource `AvailabilityIndex` entries. Otherwise stale
+        /// `contains_range`/`final_len` answers strand a deleted resource, and
+        /// the reader spins on `wait_range=Ready` / `read_at=Retry` until the
+        /// hang detector fires.
         #[kithara::test(timeout(Long))]
         fn red_test_delete_asset_strands_availability_index() {
             let dir = tempdir().unwrap();
@@ -1017,9 +1015,9 @@ mod tests {
             assert_eq!(settings.backend, Some(StorageBackend::Memory));
         }
 
-        /// Pins ruling 108: `StorageBackend::Memory` is a unit variant, so
-        /// `deny_unknown_fields` only bites if the mirror type actually spells it
-        /// `Memory {}` rather than deriving on `StorageBackend` directly.
+        /// Pins ruling 108: `StorageBackend::Memory` is a unit variant.
+        /// `deny_unknown_fields` works only when the mirror type spells it
+        /// `Memory {}` instead of deriving on `StorageBackend`.
         #[kithara::test(native)]
         fn a_memory_backend_with_a_stray_root_is_refused_and_names_it() {
             let error = serde_yaml_ng::from_str::<StorageBackend>("kind: memory\nroot: /tmp/x\n")
@@ -1041,9 +1039,9 @@ mod tests {
             );
         }
 
-        /// The plumbing end to end: a document's `cache_capacity` reaches the
-        /// builder through `maybe_cache_capacity` and the store enforces it, not
-        /// just the settings struct that reports it.
+        /// End-to-end plumbing: a document's `cache_capacity` reaches the
+        /// builder through `maybe_cache_capacity`. The store enforces that
+        /// capacity, not just the settings struct.
         #[kithara::test(timeout(Long))]
         fn a_store_built_from_the_documents_settings_enforces_the_capacity_it_named() {
             let settings: AssetStoreConfigPatch =

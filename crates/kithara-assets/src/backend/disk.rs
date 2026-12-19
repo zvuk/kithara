@@ -69,13 +69,10 @@ pub struct DiskAssetStore {
     offline: OfflinePinIndex,
     cancel: CancelToken,
     root_dir: PathBuf,
-    /// Bytes a fresh segment's temp file is sized to on open. A segment
-    /// arrives in many small chunks, and every time the writes outgrow the
-    /// mapping the driver re-maps the file — the single most expensive step of
-    /// a segment commit. One reservation that covers a typical segment removes
-    /// those re-maps; anything larger still grows, and the surplus is trimmed
-    /// back to `final_len` on commit, so this costs a sparse extent and
-    /// nothing else.
+    /// Bytes a fresh segment's temp file reserves on open. Small chunks
+    /// trigger costly re-maps whenever writes outgrow the mapping. Reserving
+    /// one typical segment avoids those re-maps. Larger segments still grow,
+    /// and commit trims excess back to `final_len`, costing only sparse extent.
     #[debug(skip)]
     policy: Arc<dyn DiskPolicy>,
     /// Declared last so release waiters wake after checkpointing and field teardown.
@@ -94,14 +91,12 @@ impl Drop for DiskAssetStore {
 /// Disk-backed [`AssetDeleter`].
 ///
 /// Owns clones of every shared in-memory + disk-backed index handle
-/// (`availability`, `pins`, `lru`) plus `root_dir`. `asset_root` is
-/// **not** stored on the deleter itself — every method takes it as a
-/// parameter so one deleter instance services own-asset teardown,
-/// resource-level removal, and foreign-asset LRU eviction (the
-/// call-site supplies the right name).
+/// (`availability`, `pins`, `lru`) plus `root_dir`. `asset_root` is **not**
+/// stored here. Every method takes it so one deleter handles teardown,
+/// removal, and foreign-asset LRU eviction.
 ///
 /// Contract: every method synchronises the FS-side change (or absence
-/// thereof) with **all** indexes that reflect on-disk state — see
+/// thereof) with **all** indexes that reflect on-disk state - see
 /// [`AssetDeleter`] for normative wording.
 #[derive(Debug)]
 pub(crate) struct DiskAssetDeleter {
@@ -192,7 +187,7 @@ impl AssetDeleter for DiskAssetDeleter {
 impl DiskAssetStore {
     /// Create a store rooted at `root_dir` with its own unshared
     /// [`AvailabilityIndex`]. Convenient for tests; production
-    /// construction (via `AssetStore::builder(pools).build()`) uses
+    /// construction (through `AssetStore::builder(pools).build()`) uses
     /// [`DiskAssetStore::with_availability_and_deleter`].
     pub fn new<P: Into<PathBuf>>(root_dir: P, cancel: CancelToken) -> Self {
         let root_dir = root_dir.into();
@@ -214,11 +209,9 @@ impl DiskAssetStore {
     }
 
     /// Persist the current [`AvailabilityIndex`] snapshot to
-    /// `_index/availability.bin`. Routes through the shared
-    /// [`crate::index::FlushHub`] when one is attached (drains every
-    /// dirty source - pins/lru/availability - with publication serialized
-    /// independently per source); falls back to the inline serialise+write
-    /// path otherwise.
+    /// `_index/availability.bin`. If a shared [`crate::index::FlushHub`] is
+    /// attached, it drains every dirty source (pins, lru, availability) with
+    /// independent serialization. Otherwise it writes inline.
     ///
     /// # Errors
     ///
@@ -247,11 +240,10 @@ impl DiskAssetStore {
         }
     }
 
-    /// Whether `key`'s bytes are known durable. The file existing is not
-    /// enough: it becomes visible at `rename`, while the barrier that puts
-    /// its blocks on the medium lands later, so an unconfirmed file may be
-    /// the right length over unwritten blocks. The availability manifest is
-    /// written only after that barrier, and is therefore the authority.
+    /// Whether `key`'s bytes are known durable. Existence alone is not enough
+    /// because `rename` makes the file visible before disk flush. An
+    /// unconfirmed file can show the right length over unwritten blocks. The
+    /// availability manifest is written after that barrier and is the authority.
     fn is_confirmed(&self, key: &ResourceKey, path: &Path) -> bool {
         self.availability.final_len(key).is_some_and(|len| {
             path.symlink_metadata()
@@ -266,13 +258,10 @@ impl DiskAssetStore {
         Ok(Some(BaseReader::open_read_only_file(path, &self.cancel)?))
     }
 
-    /// Open a fresh segment as an `AtomicChunked<MmapResource>`. The
-    /// inner mmap is bound to `<path>.tmp`; on `commit()` the tmp file is
-    /// renamed atomically to `path`, and the durability barrier is deferred
-    /// to the manifest flush rather than paid on the resource-write path. The
-    /// availability observer is attached to the inner mmap so
-    /// `record_write` / `record_commit` fire as bytes arrive — same
-    /// contract as the non-atomic path.
+    /// Open a fresh segment as an `AtomicChunked<MmapResource>`. The inner mmap
+    /// binds to `<path>.tmp`. On `commit()`, it renames to `path` and defers
+    /// durability flush to manifest flush. The availability observer stays on
+    /// the inner mmap so `record_write` / `record_commit` fire as bytes arrive.
     fn open_atomic_chunked_resource(
         &self,
         key: &ResourceKey,
@@ -404,8 +393,8 @@ impl Assets for DiskAssetStore {
     type Context = ();
     type ReadyRes = BaseReader;
 
-    /// Unconfirmed leftovers are indistinguishable from a torn write, so they are refetched rather
-    /// than trusted; the path is cleared first so the fresh acquisition can claim its temp file.
+    /// Unconfirmed leftovers look like torn writes, so they are refetched. The
+    /// path is cleared first so the fresh get can claim its temp file.
     fn acquire_resource_with_ctx(
         &self,
         key: &ResourceKey,
@@ -503,7 +492,7 @@ impl Assets for DiskAssetStore {
     }
 }
 
-/// Delete an asset directory by `asset_root` directly via filesystem.
+/// Delete an asset directory by `asset_root` directly through filesystem.
 pub(crate) fn delete_asset_dir(root_dir: &Path, asset_root: &str) -> io::Result<()> {
     let safe = sanitize_rel(asset_root)
         .map_err(|()| IoError::new(ErrorKind::InvalidInput, "invalid asset_root"))?;
@@ -601,10 +590,10 @@ mod tests {
         assert_eq!(&buf[..n], b"fake audio data");
     }
 
-    /// Bytes reach the disk before the barrier that makes them durable, so a
-    /// file on its own proves nothing: after a power cut it can carry the
-    /// right name and length over unwritten blocks. Only the availability
-    /// manifest, written after that barrier, says a resource is readable.
+    /// Bytes reach disk before the durability barrier, so a file alone proves
+    /// nothing. After power loss, it can hold unwritten blocks. Only the
+    /// availability manifest, written after that barrier, says a resource is
+    /// readable.
     #[kithara::test]
     fn an_unconfirmed_file_is_not_served_as_ready() {
         let dir = tempfile::tempdir().unwrap();
@@ -656,10 +645,9 @@ mod tests {
         store.checkpoint().unwrap();
     }
 
-    /// A media segment arrives in many small chunks. If the backing file
-    /// starts small and doubles, every crossing re-maps it — the dominant
-    /// Build a store whose fresh segments reserve `reservation` bytes,
-    /// bypassing the [`DiskAssetStore::new`] default.
+    /// A media segment arrives in many small chunks. If the backing file grows
+    /// by doubling, every crossing re-maps it. Build a store whose fresh
+    /// segments reserve `reservation` bytes, bypassing [`DiskAssetStore::new`].
     fn store_reserving(root: &Path, reservation: u64) -> DiskAssetStore {
         let root = root.to_path_buf();
         let availability = AvailabilityIndex::new();

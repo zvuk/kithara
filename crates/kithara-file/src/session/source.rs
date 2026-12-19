@@ -47,9 +47,8 @@ where
 
 /// Sync `Source` impl over a shared [`FileInner`].
 ///
-/// All async work - HTTP fetch, body streaming, finalization - is owned
-/// by the Downloader through [`FilePeer`](super::FilePeer); `FileSource`
-/// just exposes the cached bytes synchronously to the audio worker.
+/// The Downloader owns all async work (HTTP fetch, body streaming, finalization) through [`FilePeer`](super::FilePeer).
+/// `FileSource` exposes cached bytes synchronously to the audio worker.
 #[derive(Clone, kithara_config::ConfigOwner)]
 #[config_owner(FileConfig<S>, inner.config)]
 pub struct FileSource<S>
@@ -57,7 +56,7 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     /// Shared coordination - held next to `inner` so the hot read paths
-    /// don't have to dereference the inner Arc.
+    /// do not have to dereference the inner Arc.
     coord: Arc<FileCoord>,
     inner: Arc<FileInner<S>>,
     /// Peer registration handle returned by `Downloader::register`.
@@ -76,11 +75,9 @@ where
         StreamError::Source(FileSourceError::Storage(StorageError::Cancelled).into())
     }
 
-    /// The error a reader surfaces for the session's failure: the typed
-    /// network cause the fetch settle recorded on the shared resource —
-    /// recovered the same way by every reader — so a refused request
-    /// classifies at the loader instead of arriving as text, and `fallback`
-    /// otherwise.
+    /// The error a reader surfaces for the session's failure.
+    /// Every reader recovers the typed network cause recorded on the shared resource, or `fallback` otherwise.
+    /// So a refused request classifies at the loader instead of arriving as text.
     fn fetch_failure_error(&self, fallback: StreamSourceError) -> StreamSourceError {
         self.inner
             .resource_lease
@@ -209,10 +206,8 @@ where
     }
 }
 
-/// Phase snapshots live on the shared inner: it owns the terminal state and
-/// the cached-range view, and (per its own contract) is Mutex-free — so the
-/// narrow [`SourceProbe`] handle the forbid-blocking audio core polls without
-/// the stream's control-plane lock answers from here.
+/// Phase snapshots live on the Mutex-free shared inner, which owns terminal state and cached ranges.
+/// The narrow [`SourceProbe`] handle polls from the forbid-blocking audio core without the control-plane lock.
 impl<S> FileInner<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -278,9 +273,9 @@ where
     }
 }
 
-/// Narrow byte-space handle over the shared inner. Wraps the `Arc` because
-/// vending the byte map needs an owning handle to the inner's lazy segment
-/// index; every answer comes from the inner's Mutex-free state.
+/// Narrow byte-space handle over the shared inner.
+/// It wraps the `Arc` to hold the lazy segment index for byte-map vending.
+/// Every answer comes from Mutex-free state.
 struct FileProbe<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -289,7 +284,7 @@ where
 }
 
 /// Segment-map handle over the shared inner, vended once the lazy segment
-/// index exists — the one body behind `Source::byte_map` and
+/// index exists - the one body behind`Source::byte_map` and
 /// `SourceProbe::byte_map`.
 fn file_byte_map<S>(inner: &Arc<FileInner<S>>) -> Option<Arc<dyn ByteMap>>
 where

@@ -143,11 +143,10 @@ fn drop_first_leaves_second_alive() {
 }
 
 /// Test A from the shared-AssetStore plan: pins the shared-availability
-/// contract. One store, one `asset_root`, two handles acquired before any
-/// commit — write+commit through the first must surface as `Committed`
-/// status on the second and a populated `final_len` on the store.
-/// Regressing this would mean shared playback+waveform stops seeing the
-/// same data.
+/// contract. One store, one `asset_root`, and two handles opened before any
+/// commit. Write and commit through the first must surface `Committed` on the
+/// second and populate `final_len`. A regression would stop shared playback
+/// and waveform from seeing the same data.
 #[kithara::test(timeout(Long))]
 fn shared_inner_propagates_commit_and_final_len() {
     let store = AssetStore::builder(support::pools())
@@ -213,7 +212,7 @@ fn request_identity_debug_leaks_no_header_values() {
         ("X-Trace", b"public".as_slice()),
     ]);
 
-    // Debug prints only a stable hash — never header names or values.
+    // Debug prints only a stable hash - never header names or values.
     let dbg = format!("{:?}", id);
     assert!(
         !dbg.contains("supersecret"),

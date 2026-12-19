@@ -11,11 +11,9 @@ use crate::{
     segment::{SegmentSize, SegmentSlotState},
 };
 
-/// Decryption disposition for a segment / init resource. Replaces
-/// `decrypt_ctx: Option<DecryptContext>`, whose `.is_some()` /
-/// `.map_or_else` discrimination on the acquire path conflated "no key"
-/// with "cleartext". `Plain` is the explicit cleartext case; `Encrypted`
-/// carries the AES-128 [`DecryptContext`].
+/// Decryption disposition for a segment or init resource.
+/// Replaces `decrypt_ctx: Option<DecryptContext>`, whose `.is_some()` checks conflated "no key" with "cleartext".
+/// `Plain` means cleartext; `Encrypted` carries the AES-128 [`DecryptContext`].
 #[derive(Debug, Clone)]
 pub(crate) enum SegmentContent {
     Plain,
@@ -38,7 +36,7 @@ pub(crate) enum Segment {
 }
 
 impl Segment {
-    /// The media arm, or `None` for the init slot — the seam for the
+    /// The media arm, or `None` for the init slot - the seam for the
     /// media-only `decode_time` / `duration` accessors. `segments()` only ever
     /// holds `Media` arms, so callers iterating it always get `Some`.
     pub(crate) const fn as_media(&self) -> Option<&MediaSegment> {
@@ -56,7 +54,7 @@ impl Segment {
         self.resource(scope).contains(range)
     }
 
-    /// Decryption disposition — the acquire path branches on it.
+    /// Decryption disposition that the fetch path branches on.
     pub(crate) const fn content(&self) -> &SegmentContent {
         match self {
             Self::Init(s) => &s.content,
@@ -175,10 +173,10 @@ pub(crate) struct InitSegment {
     pub(crate) state: Arc<SegmentSlotState>,
     pub(crate) resource_id: ResourceKey,
     /// Decryption disposition for the init segment. HLS init segments
-    /// don't carry their own `#EXT-X-KEY`; an encrypted variant mirrors
-    /// the first media segment's key — the standard packaging convention.
+    /// do not carry their own `#EXT-X-KEY`; an encrypted variant mirrors
+    /// the first media segment's key - the standard packaging convention.
     pub(crate) content: SegmentContent,
-    /// Init size state — see [`MediaSegment::size`].
+    /// Init size state - see [`MediaSegment::size`].
     pub(crate) size: SegmentSize,
     pub(crate) url: Url,
 }

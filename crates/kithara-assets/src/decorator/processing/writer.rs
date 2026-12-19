@@ -136,7 +136,7 @@ where
     type Reader = ProcessedReader<W::Reader, S>;
 
     /// Interrupt this generation's readers without failing the underlying
-    /// resource, which a successor writer may resume with a fresh gate.
+    /// resource, which a successor writer can resume with a fresh gate.
     fn abandon(mut self) {
         self.inner.abandon();
         self.guard.fail();

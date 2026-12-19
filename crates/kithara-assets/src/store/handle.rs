@@ -29,7 +29,7 @@ use crate::{
 
 /// Forward a method call to the active store variant. Keeps the
 /// `#[cfg(not(target_arch = "wasm32"))]` gate on `Disk` in one place so
-/// the enum arms don't repeat it across a dozen trivial wrappers.
+/// the enum arms do not repeat it across a dozen trivial wrappers.
 macro_rules! delegate_to_store {
     ($self:expr, $method:ident $(, $arg:expr)*) => {
         match &$self.inner.backend {
@@ -84,7 +84,7 @@ impl<S> AssetStore<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Acquire a resource explicitly for mutation.
+    /// Open a resource explicitly for mutation.
     ///
     /// # Errors
     /// Returns `AssetsError` if the resource cannot be opened.
@@ -96,7 +96,7 @@ where
         delegate_to_store!(self, acquire_resource, key, identity)
     }
 
-    /// Acquire a resource with processing context for an explicit write path.
+    /// Open a resource with processing context for an explicit write path.
     ///
     /// # Errors
     /// Returns `AssetsError` if the resource cannot be opened.
@@ -113,7 +113,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error when the resource cannot be acquired or a retired
+    /// Returns an error when the resource cannot be opened or a retired
     /// session could not finish removing its backing resource.
     #[doc(hidden)]
     pub fn attach_pending_resource(
@@ -130,7 +130,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error when the resource cannot be acquired or a retired
+    /// Returns an error when the resource cannot be opened or a retired
     /// session could not finish removing its backing resource.
     #[doc(hidden)]
     pub fn attach_pending_resource_with_context(
@@ -245,11 +245,10 @@ where
         delegate_to_store!(self, open_resource, key, identity)
     }
 
-    /// Remove a single resource from the store. The concrete store
-    /// dispatches through the canonical asset deleter
-    /// channel, which atomically clears the matching
-    /// [`AvailabilityIndex`](crate::index) entry — so this method
-    /// must not invalidate the index again.
+    /// Remove a single resource from the store. The concrete store dispatches
+    /// through the canonical asset deleter channel. That channel atomically
+    /// clears the matching [`AvailabilityIndex`](crate::index) entry, so this
+    /// method must not invalidate the index again.
     ///
     /// # Errors
     /// Returns `AssetsError` if the backing resource cannot be removed.
@@ -308,7 +307,7 @@ where
     /// Serialize a closure per key across clones of this store. The closure
     /// must re-read state inside; separate stores are not coordinated. Waiting
     /// and running operations release the transaction when cancelled.
-    /// Transactions are not reentrant: an operation must not acquire the same
+    /// Transactions are not reentrant: an operation must not open the same
     /// key again through this store.
     pub async fn with_resource_transaction<T, F, Fut>(&self, key: &ResourceKey, operation: F) -> T
     where

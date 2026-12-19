@@ -2,9 +2,8 @@ use crate::{preroll::PrerollHint, source::PendingReason};
 
 /// Lightweight read-side signal fed into [`ReaderEventSink::on_chunk`].
 ///
-/// Mirrors the meaningful shape of `DecoderChunkOutcome` (in
-/// `kithara-decode`) without the PCM payload — the sink emits events
-/// based on byte-cursor and playhead state, not on the raw audio frames.
+/// Mirrors `DecoderChunkOutcome` (in `kithara-decode`) without the PCM payload.
+/// The sink uses byte-cursor and playhead state, not raw audio frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReaderChunkSignal {
@@ -12,7 +11,7 @@ pub enum ReaderChunkSignal {
     Chunk,
     /// Decoder is alive but produced nothing this call (typed reason).
     Pending(PendingReason),
-    /// Natural end of stream — no more chunks will arrive.
+    /// Natural end of stream - no more chunks will arrive.
     Eof,
 }
 
@@ -24,11 +23,9 @@ pub enum ReaderChunkSignal {
 #[non_exhaustive]
 pub enum ReaderSeekSignal {
     /// Decoder parked at the destination. `landed_byte` is the absolute
-    /// byte offset the decoder picked (granule-aligned), when the
-    /// backend exposes one. `preroll` hints at an earlier byte position
-    /// the source must keep available so the decoder can warm its MDCT
-    /// state before emitting the first user-visible chunk. HLS uses this
-    /// to delay segment eviction; random-access sources (file) ignore it.
+    /// byte offset the decoder picked (granule-aligned), when exposed.
+    /// `preroll` marks an earlier byte to keep available for MDCT warm-up.
+    /// HLS uses this to delay segment eviction; random-access sources (file) ignore it.
     Landed {
         landed_byte: Option<u64>,
         preroll: PrerollHint,
@@ -41,17 +38,15 @@ pub enum ReaderSeekSignal {
 /// Reader-side event sink invoked by the decoder layer right before it
 /// forwards the inner decoder's typed outcome to the caller.
 ///
-/// One call per `next_chunk` / `seek` — granularity is decoder
+/// One call per `next_chunk` / `seek` - granularity is decoder
 /// operations, not byte-level reads.
 pub trait ReaderEventSink: Send + Sync {
     /// Publish any events queued during `on_chunk` / `on_seek`.
     ///
-    /// `on_chunk` / `on_seek` run on the worker's forbid-blocking decode
-    /// core, where the underlying `broadcast::send` lock is forbidden;
-    /// sinks that publish to an event bus defer the send into a lock-free
-    /// ring and drain it here. The scheduler invokes this from its
-    /// unchecked shell, once per pass. Default no-op for sinks that hold
-    /// no deferred state.
+    /// `on_chunk` and `on_seek` run on the forbid-blocking decode core.
+    /// `broadcast::send` cannot lock there, so sinks queue events in a lock-free ring.
+    /// The scheduler drains them here once per pass from its unchecked shell.
+    /// Default no-op for sinks without deferred state.
     fn flush(&mut self) {}
 
     /// Called once per `next_chunk` after the inner decoder produced
@@ -65,7 +60,7 @@ pub trait ReaderEventSink: Send + Sync {
 
 /// Single-owner event-sink handle. `Source::take_reader_event_sink` builds
 /// a fresh instance and relinquishes it; the decoder layer becomes the sole
-/// owner and invokes `on_chunk` / `on_seek` directly via `&mut`. No lock
-/// on the produce-core — the former `Arc<Mutex<dyn _>>` existed only for
+/// owner and invokes `on_chunk` / `on_seek` directly through `&mut`. No lock
+/// on the produce-core - the former`Arc<Mutex<dyn _>>` existed only for
 /// `dyn` + `&mut` ergonomics, never for real sharing.
 pub type BoxedEventSink = Box<dyn ReaderEventSink>;

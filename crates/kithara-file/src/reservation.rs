@@ -56,9 +56,8 @@ impl<S: HasPool<u8> + Send + Sync + 'static> FileReservation<S> {
             .and_then(|(_, lease, _)| lease.context())
     }
 
-    /// Fails the reserved session the way its own first fetch fails: `reason`
-    /// and its typed cause reach every lease sharing the resource, and the
-    /// file bus carries the failure once.
+    /// Fails the reserved session like its first fetch fails. `reason` and its
+    /// typed cause reach every lease, and the bus emits once.
     pub fn fail(&self, reason: FileIoError) {
         let reserved = self.0.lock();
         let Some((_, _, Some(writer))) = &reserved.attachment else {
@@ -88,9 +87,8 @@ impl<S: HasPool<u8> + Send + Sync + 'static> FileReservation<S> {
     }
 }
 
-/// Dropping a reservation that still holds a writer fails the writer's epoch
-/// so HLS, detection failure and cancellation terminate any joined file
-/// readers instead of leaving them waiting for unproduced bytes.
+/// Dropping a reservation with a live writer fails its epoch. HLS, detection
+/// failure, and cancellation then stop joined readers instead of stalling.
 impl<S: HasPool<u8> + Send + Sync + 'static> Drop for ReservedFile<S> {
     fn drop(&mut self) {
         if let Some((_, _, Some(writer))) = &self.attachment

@@ -2,7 +2,7 @@ use kithara_assets::{ChunkSink, ProcessCtx, ResourceProcessor};
 use kithara_drm::{DecryptContext, aes128_cbc_process_chunk};
 use kithara_platform::sync::Arc;
 
-/// Wrap a [`DecryptContext`] as a per-acquire [`ProcessCtx`] trait object.
+/// Wrap a [`DecryptContext`] as a [`ProcessCtx`] trait object for each resource open.
 pub(crate) fn as_process_ctx(ctx: DecryptContext) -> ProcessCtx {
     Arc::new(DecryptProcessor::new(ctx))
 }

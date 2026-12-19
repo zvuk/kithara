@@ -26,7 +26,7 @@ pub trait VariantControl: Send + Sync + 'static {
     fn bind_active_reader(&self, reader: OpenedReader) -> OpenedReader;
 
     /// Ordered manifest facts for independent header discovery. `None` means
-    /// this source cannot provide complete candidate discovery.
+    /// this source cannot give complete candidate discovery.
     fn delay_candidates(&self) -> Option<Vec<crate::MediaInfo>> {
         None
     }
@@ -61,10 +61,9 @@ pub trait VariantControl: Send + Sync + 'static {
     /// Capture the exact target media facts needed to select a decoder and
     /// compute its reader profile before an incoming session is opened.
     ///
-    /// `landing` is the content time the caller will require the incoming
-    /// variant to cover — the decode frontier the splice is proved against, not
-    /// the audible position. `None` when the caller has no frontier to name, in
-    /// which case the source keeps its own seek-derived target.
+    /// `landing` is the content time the incoming variant must cover.
+    /// That is the decode frontier, not the audible position.
+    /// On `None`, the source keeps its own seek-derived target.
     ///
     /// # Errors
     ///
@@ -102,12 +101,10 @@ pub trait VariantControl: Send + Sync + 'static {
         transition: VariantTransition,
     ) -> StreamResult<VariantReaderTake>;
 
-    /// Whether the named pending transition is stalled on a source demand
-    /// that is actually being serviced — the incoming session's next byte
-    /// waits on a planned or in-flight fetch. Drives the audio worker's
-    /// hang classification: `true` parks the worker without ticking its
-    /// watchdog, `false` keeps a wedged transition visible to it. The
-    /// default is the strict answer.
+    /// Whether the pending transition waits on a serviced source demand.
+    /// `true` means the next incoming byte waits on a planned or active fetch.
+    /// Parks the worker without ticking its watchdog on `true`.
+    /// `false` (default) keeps a wedged transition visible to the watchdog.
     fn transition_demand_in_flight(&self, _transition: VariantTransition) -> bool {
         false
     }

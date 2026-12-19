@@ -8,7 +8,7 @@ pub struct Activity {
 }
 
 impl Activity {
-    /// Whether the owning chain is currently playing.
+    /// Whether the owning chain is playing now.
     #[must_use]
     pub fn is_playing(&self) -> bool {
         **self.snapshot.load()

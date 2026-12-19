@@ -34,11 +34,9 @@ pub struct KeyOptions {
 /// Method used for lazy exact-size probes when a file-like decoder path needs
 /// byte-accurate segment offsets and `#EXT-X-BYTERANGE` is absent.
 ///
-/// `Head` is the spec-correct default. Some WAFs (notably zvuk's stage
-/// `/drm/` path) drop `HEAD` bursts with a TCP close while still
-/// happily serving `GET`s, so callers can switch the probe to a
-/// single-byte ranged `GET` whose `Content-Range` header carries the
-/// resource total.
+/// `Head` is the spec-correct default.
+/// Some WAFs (such as zvuk's stage `/drm/` path) close `HEAD` bursts while serving `GET`s.
+/// Callers can switch to a single-byte ranged `GET` carrying the total in `Content-Range`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -88,14 +86,12 @@ where
     /// Base URL for resolving relative playlist/segment URLs.
     #[config(skip = "transferred to the playlist cache", patch(skip))]
     pub(crate) base_url: Option<Url>,
-    /// Event bus (optional - if not provided, one is created internally).
+    /// Event bus (optional - if not given, one is created internally).
     #[config(skip = "transferred to the stream event bus", builder(name = events), patch(skip))]
     pub(crate) bus: Option<EventBus>,
-    /// Cancellation token for graceful shutdown. The master `CancelToken` whose
-    /// shared atomic mirror reaches [`HlsCoord`](crate::stream::HlsCoord)'s
-    /// lock-free `is_cancelled()` read on the produce-core; the async-only
-    /// downloader / net / asset paths derive children from its inner
-    /// [`CancelToken`](kithara_platform::CancelToken).
+    /// Cancellation token for graceful shutdown.
+    /// Its shared atomic mirror feeds [`HlsCoord`](crate::stream::HlsCoord)'s lock-free `is_cancelled()` read on the produce core.
+    /// Async paths derive children from its inner [`CancelToken`](kithara_platform::CancelToken).
     #[config(skip = "composed into the HLS cancel scope", patch(skip))]
     pub(crate) cancel: Option<CancelToken>,
     /// Optional cache discriminator.
@@ -105,11 +101,11 @@ where
     #[config(skip = "transferred to the HLS stream", patch(skip))]
     #[debug(skip)]
     pub(crate) downloader: Downloader,
-    /// Additional HTTP headers to include in all requests.
+    /// Extra HTTP headers to include in all requests.
     #[config(skip = "transferred to network requests", patch(skip))]
     pub(crate) headers: Option<Headers>,
-    /// Max bytes the downloader may be ahead of the reader before it pauses.
-    /// `None` falls back to a ~2 `MiB` cap at the consumer site —
+    /// Max bytes the downloader can be ahead of the reader before it pauses.
+    /// `None` falls back to a ~2 `MiB` cap at the consumer site -
     /// production HLS streams need a downloader
     /// backpressure cap. Pass `Some(0)` to disable the cap explicitly.
     #[config(value)]
@@ -122,11 +118,9 @@ where
     /// exact prefix offsets.
     #[config(value, builder(default))]
     pub(crate) size_probe_method: SizeProbeMethod,
-    /// Acquire attempts a planned segment slot gets before the dispatch
-    /// settles it terminally. A requeue is re-dispatched on the peer's next
-    /// poll, so this counts dispatch rounds, not wall-clock time. A tmp held
-    /// by a live sibling writer is exempt — that holder always settles and
-    /// releases, so its retry resolves on its own.
+    /// Slot-get tries a planned segment gets before dispatch settles it terminally.
+    /// A requeue is re-dispatched on the next poll, so this counts dispatch rounds, not wall-clock time.
+    /// A tmp held by a live sibling writer is exempt because that holder always settles and releases.
     #[config(value, builder(default = crate::consts::DEFAULT_ACQUIRE_ATTEMPT_BUDGET))]
     pub(crate) acquire_attempt_budget: u8,
     /// Max segments to download per step. Three keep the fetcher busy across
@@ -152,7 +146,7 @@ where
     #[config(value, builder(default = crate::consts::DEFAULT_EPHEMERAL_CACHE_NON_MEDIA_RESERVE))]
     #[debug(skip)]
     pub(crate) ephemeral_cache_non_media_reserve: usize,
-    /// Capacity of the event bus channel (used when `bus` is not provided).
+    /// Capacity of the event bus channel (used when `bus` is not given).
     #[config(value, builder(default = kithara_events::DEFAULT_EVENT_BUS_CAPACITY))]
     pub(crate) event_channel_capacity: usize,
 }
@@ -202,11 +196,9 @@ mod document_tests {
         .build()
     }
 
-    /// A document that does not name this knob resolves through
-    /// `SizeProbeMethod::default()` — including a runtime overlay that blanks
-    /// the baked value with `~`, which types to `None` the same way an absent
-    /// key does. The default is part of that contract rather than an
-    /// implementation detail.
+    /// An absent knob resolves through `SizeProbeMethod::default()`.
+    /// A runtime overlay blanking the value with `~` yields `None`, matching an absent key.
+    /// The default is part of that contract rather than an implementation detail.
     #[kithara::test(tokio, native)]
     async fn a_silent_document_probes_with_head() {
         assert_eq!(config().size_probe_method, SizeProbeMethod::Head);

@@ -35,9 +35,8 @@ where
         self.seek.exact_seek.clear();
     }
 
-    /// Keeps the demand live until the reader moves, since a committed body may revise an
-    /// already-exact prefix size and every metadata poll must be able to refresh this projection
-    /// before the first byte is consumed.
+    /// Keeps the demand live until the reader moves.
+    /// A committed body can revise an exact prefix size, so polls must refresh before consumption.
     pub(in crate::variant) fn complete_exact_seek_if_ready(&self) {
         let Some(entry) = self.seek.exact_seek.load() else {
             return;
@@ -172,13 +171,10 @@ where
             .unwrap_or(false)
     }
 
-    /// Media-and-init completeness. [`Self::sizes_complete`] is a MEDIA-only
-    /// proxy (it ignores the `EXT-X-MAP` init); the exact-byte offset table
-    /// seeds from the init size, so a non-exact init shifts every segment
-    /// offset once it commits. Exact-byte seek short-circuits must fold the
-    /// init in or a seek before the init resolves can skip the
-    /// `SizeDemand::Init` request and land on stale bytes once the init
-    /// commit shifts offsets.
+    /// Media-and-init completeness.
+    /// [`Self::sizes_complete`] ignores the `EXT-X-MAP` init, whose size seeds the offset table.
+    /// Non-exact inits shift every segment offset after commit.
+    /// Seek short-circuits must fold in the init so they do not skip `SizeDemand::Init`.
     fn metadata_complete(&self) -> bool {
         self.sizes_complete() && self.exact_init_complete()
     }
@@ -299,9 +295,8 @@ where
         }
     }
 
-    /// Skips registering an exact-size demand when the container resolves ranges by segment index,
-    /// or every served size and the init are already exact, avoiding an unnecessary O(prefix)
-    /// re-scan.
+    /// Skips registering an exact-size demand when ranges resolve by segment index.
+    /// Also skips when served sizes and init are exact, avoiding an O(prefix) re-scan.
     pub(in crate::variant) fn set_exact_seek_demand_locked(&self, anchor: u64, segment: u32) {
         if !needs_exact_byte_sizes(self.profile.codec, self.profile.container)
             || self.metadata_complete()

@@ -16,16 +16,11 @@ use crate::{
 };
 
 bitflags! {
-    /// Lock-free slot flags packed into one `AtomicU8`. The cache state is
-    /// mutually exclusive — at most one of [`DOWNLOADING`](SlotFlags::DOWNLOADING),
-    /// [`LOADED`](SlotFlags::LOADED), [`FAILED`](SlotFlags::FAILED),
-    /// [`UNPUBLISHED`](SlotFlags::UNPUBLISHED) is set
-    /// (none = `Missing`) because every transition `store`s a single state
-    /// value. [`SLOW`](SlotFlags::SLOW) is an orthogonal flag OR-ed on top
-    /// while the in-flight fetch outlasts the downloader's `soft_timeout`, and
-    /// [`EVICTED`](SlotFlags::EVICTED) one OR-ed on top when the store drops
-    /// the resource before that fetch settles. A state `store` clears both for
-    /// free, so they are only ever observed alongside `DOWNLOADING`.
+    /// Lock-free slot flags packed into one `AtomicU8`.
+    /// At most one state flag ([`DOWNLOADING`](SlotFlags::DOWNLOADING), [`LOADED`](SlotFlags::LOADED), [`FAILED`](SlotFlags::FAILED), [`UNPUBLISHED`](SlotFlags::UNPUBLISHED)) is set.
+    /// Every transition stores a single value; none means `Missing`.
+    /// [`SLOW`](SlotFlags::SLOW) marks a fetch past `soft_timeout`, and [`EVICTED`](SlotFlags::EVICTED) marks dropped bytes before settle.
+    /// A state `store` clears both flags, so they appear only alongside `DOWNLOADING`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct SlotFlags: u8 {
         const DOWNLOADING = 1 << 0;
@@ -50,17 +45,13 @@ pub(crate) struct SegmentSlotState {
     /// same reason as `acquire_failures`: a bit packed in there would break
     /// the claim CAS.
     reader_demand: AtomicBool,
-    /// Consecutive dispatch-side acquire failures on this slot, kept beside
-    /// the flags rather than inside them: [`Self::try_claim`] CAS's the flag
-    /// byte against a bare zero, so a counter packed in there would make the
-    /// slot unclaimable for good. Survives the `Downloading -> Missing`
-    /// requeue — that is the whole point — and is cleared the moment an
-    /// acquire succeeds.
+    /// Consecutive dispatch-side get failures on this slot, stored beside the flags.
+    /// [`Self::try_claim`] CAS's the flag byte against zero, so a packed counter would block claims.
+    /// This count survives `Downloading -> Missing` requeues and clears when a get succeeds.
     acquire_failures: AtomicU8,
     flags: AtomicU8,
-    /// The typed fetch cause behind [`FAILED`](SlotFlags::FAILED), set once at
-    /// the terminal settle so a reader reports the refusal that ended the
-    /// slot instead of an untyped absence.
+    /// The typed fetch cause behind [`FAILED`](SlotFlags::FAILED), set once at terminal settle.
+    /// Readers report that refusal instead of an untyped absence.
     failure_cause: OnceLock<NetError>,
 }
 
@@ -83,7 +74,7 @@ impl SegmentSlotState {
             && advertised
     }
 
-    /// Forget the acquire failures: the resource opened, so whatever was in
+    /// Forget the get failures: the resource opened, so whatever was in
     /// the way is gone and the next obstruction starts its own budget.
     pub(crate) fn clear_acquire_failures(&self) {
         self.acquire_failures.store(0, Ordering::Release);
@@ -98,9 +89,8 @@ impl SegmentSlotState {
         self.is_downloading() && self.reader_demand.load(Ordering::Acquire)
     }
 
-    /// The store dropped this slot's bytes. A settled slot returns to `Missing`;
-    /// an in-flight one stays with its claim, marked so the claim's `Loaded`
-    /// settle cannot publish bytes the eviction already took.
+    /// The store dropped this slot's bytes. A settled slot returns to `Missing`.
+    /// An in-flight slot stays marked so its claim cannot publish evicted bytes.
     pub(crate) fn mark_evicted(&self) {
         let _ = self
             .flags
@@ -124,9 +114,8 @@ impl SegmentSlotState {
         self.settle(SlotFlags::FAILED);
     }
 
-    /// The typed fetch cause this slot settled terminally with, when it
-    /// failed on one: a refused request names its HTTP status, which the
-    /// reader propagates instead of an untyped absence.
+    /// The typed fetch cause this slot settled terminally with.
+    /// A refused request names its HTTP status, replacing an untyped absence.
     pub(crate) fn failure_cause(&self) -> Option<&NetError> {
         self.failure_cause.get()
     }
@@ -173,7 +162,7 @@ impl SegmentSlotState {
         })
     }
 
-    /// Record one dispatch-side acquire failure and return the running count.
+    /// Record one dispatch-side get failure and return the running count.
     /// Saturates, so a slot retried past the budget keeps reporting the
     /// budget rather than wrapping back under it.
     pub(crate) fn note_acquire_failure(&self) -> u8 {
@@ -252,13 +241,11 @@ mod sealed {
     pub(crate) trait Sealed {}
 }
 
-/// Compile-time download phase of a segment / init slot. The phantom
-/// parameter on [`FetchClaim`](crate::segment::FetchClaim) encodes which transitions are legal, so the
-/// invariants that `SegmentSlotState` used to check at runtime become
-/// type errors: only a `FetchClaim<Downloading>` can settle, and it settles
-/// by consuming itself into a `FetchClaim<Loaded>` or `FetchClaim<Missing>`.
+/// Compile-time download phase of a segment or init slot.
+/// The phantom parameter on [`FetchClaim`](crate::segment::FetchClaim) turns illegal state transitions into type errors.
+/// Only `FetchClaim<Downloading>` can settle, consuming itself into `FetchClaim<Loaded>` or `FetchClaim<Missing>`.
 ///
-/// Sealed — the phase set is closed to this module. Each phase carries its
+/// Sealed - the phase set is closed to this module. Each phase carries its
 /// own [`Data`](SegmentPhase::Data) payload; phases without state use `()`.
 pub(crate) trait SegmentPhase<S>: sealed::Sealed
 where
@@ -267,7 +254,7 @@ where
     type Data;
 }
 
-/// In-flight: claimed via a `Missing -> Downloading` CAS, fetch pending.
+/// In-flight: claimed through a `Missing -> Downloading` CAS, fetch pending.
 #[derive(kithara_derive::Phase)]
 #[phase(
     trait = SegmentPhase,
@@ -313,7 +300,7 @@ pub(crate) struct Unpublished;
 
 /// Terminal: the downloader exhausted its retry budget on this slot. Never
 /// re-dispatched (`try_claim` only CAS's from `Missing`) and surfaced to
-/// readers as a terminal error via [`SegmentSlotState::is_failed`].
+/// readers as a terminal error through [`SegmentSlotState::is_failed`].
 #[derive(kithara_derive::Phase)]
 #[phase(
     trait = SegmentPhase,

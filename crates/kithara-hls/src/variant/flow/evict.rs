@@ -8,7 +8,7 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Returns evicted `seg_idx` (`-1` for init), or `None` if `key` doesn't belong to this variant.
+    /// Returns evicted `seg_idx` (`-1` for init), or `None` if `key` does not belong to this variant.
     /// Cached bytes return to `Missing`, through the claim if a fetch is in flight; an
     /// unpublished slot keeps waiting for its playlist. Queue reseeding is the caller's job
     /// (see `HlsCoord::broadcast_eviction` for resident reader sessions; variants

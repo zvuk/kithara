@@ -16,9 +16,9 @@ use crate::index::WriteChange;
 ///
 /// The decrypt-readiness typestate lives one layer up (in `ProcessedWriter` /
 /// `ProcessedReader`). This newtype is the **storage** seam: it carries the
-/// write capability of a freshly-acquired (uncommitted) resource and consumes
+/// write capability of a newly created (uncommitted) resource and consumes
 /// itself on [`commit`](WriteSide::commit) into a [`BaseReader`]. It is not
-/// `Clone` — a single writer owns the write side.
+/// `Clone` - a single writer owns the write side.
 #[derive(Debug)]
 pub struct BaseWriter {
     inner: StorageResource,
@@ -38,7 +38,7 @@ pub struct BaseReader {
 }
 
 impl BaseWriter {
-    /// Wrap a freshly-acquired (uncommitted) storage resource.
+    /// Wrap a newly created (uncommitted) storage resource.
     pub(crate) const fn new(inner: StorageResource) -> Self {
         Self {
             inner,

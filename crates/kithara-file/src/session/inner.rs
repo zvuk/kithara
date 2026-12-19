@@ -107,7 +107,7 @@ where
     reader_waker: OnceLock<Waker>,
     /// Late-bound audio-worker wake. Remote file sources can underrun while
     /// HTTP bytes are still arriving, so each write wakes the worker that
-    /// previously parked on a non-blocking readiness probe.
+    /// before parked on a non-blocking readiness probe.
     worker_wake: OnceLock<Arc<dyn WorkerWake>>,
 }
 

@@ -32,9 +32,9 @@ fn write_commit<W: WriteSide>(acq: AcquisitionResult<W, W::Reader>, data: &[u8])
     drop(w.commit(Some(data.len() as u64)).expect("commit"));
 }
 
-/// Test-local AES-128-CBC processor mirroring the production HLS adapter:
-/// `identity` is `key||iv`; `begin()` mints a fresh `CbcSink` so CBC IV
-/// chaining restarts from the seed on each commit/reactivate.
+/// Test-local AES-128-CBC processor matching the production HLS adapter.
+/// `identity` is `key||iv`. `begin()` mints a fresh `CbcSink`, so CBC IV
+/// chaining restarts from the seed on each commit or reactivate.
 #[derive(Debug)]
 struct DecryptProcessor {
     identity: Box<[u8]>,

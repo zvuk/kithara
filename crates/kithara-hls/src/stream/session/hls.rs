@@ -147,13 +147,9 @@ where
     /// Fetches for an incoming session whose reader has not been handed to a
     /// decoder yet.
     ///
-    /// Capped at the construction window, because until the transfer the
-    /// session has no reader position to follow and would otherwise queue the
-    /// whole variant against the audible one. The cap ends at the transfer:
-    /// that window is sized to *build* a decoder, not to feed one, and a
-    /// priming decoder that must stage seconds of audio starves behind it —
-    /// its reads stop being served, the staged span stops growing, and the
-    /// outgoing frontier it is chasing walks away for good.
+    /// Capped at the construction window until transfer, because no reader position exists yet.
+    /// The cap ends at transfer; that window builds a decoder and cannot feed one.
+    /// Otherwise priming reads starve, staging stops, and the outgoing frontier moves away.
     pub(crate) fn dispatch_constructing(
         &self,
         ctx: &crate::variant::PlanCtx<S>,
@@ -199,14 +195,10 @@ where
 
     /// Fetches for the audible session while a variant transition is building.
     ///
-    /// Capped at the owed window, so the outgoing look-ahead cannot hold
-    /// downloader capacity the incoming construction is waiting on. Owed is
-    /// everything the splice still consumes: the reader's own segment and the
-    /// next, counting a cursor in the init prefix as segment 0; every segment
-    /// up to a latched cut that lies further ahead, plus one for the frame
-    /// that straddles it; and every segment of a range the reader is parked
-    /// on — the demuxer consumes past the projected cursor, and a window sized
-    /// to the projection alone leaves the queue head one past the cap forever.
+    /// Capped at the owed window so outgoing look-ahead cannot starve incoming construction.
+    /// Owed includes the reader's segment and the next (init prefix counts as segment 0).
+    /// It also includes segments up to a further latched cut, plus one straddling frame.
+    /// Parked read ranges are owed too, because the demuxer consumes past the projected cursor.
     /// Only bytes past all of that are dead to the splice.
     pub(crate) fn dispatch_owed(
         &self,
@@ -372,18 +364,16 @@ where
     }
 
     /// Demand-aware phase at the session's own read position. Names what the
-    /// session's next byte is waiting on — `WaitingDemand` means a planned or
+    /// session's next byte is waiting on -`WaitingDemand` means a planned or
     /// in-flight fetch is servicing it, `Waiting` means nothing is.
     pub(crate) fn wait_phase(&self) -> SourcePhase {
         let byte = self.projected_position().byte;
         self.variant.phase_at(byte..byte.saturating_add(1))
     }
 
-    /// Session-scoped wait: `Some(_)` is the
-    /// wake-free RT probe, `None` the off-RT construction wait that parks on the
-    /// readiness gate. The variant plans nothing by itself — the reader driver
-    /// wakes the peer for the range — so the blocking probe notifies the peer
-    /// before parking, the same consumer-wake shape `Stream::read` uses off-RT.
+    /// Session-scoped wait: `Some(_)` is the wake-free RT probe; `None` is the off-RT wait.
+    /// The variant plans nothing alone, so the blocking probe wakes the peer before parking.
+    /// This matches the consumer-wake shape `Stream::read` uses off-RT.
     pub(crate) fn wait_range(
         &self,
         range: Range<u64>,

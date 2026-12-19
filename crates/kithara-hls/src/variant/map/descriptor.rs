@@ -15,11 +15,8 @@ where
 {
     /// Segment that owns fetch demand for `byte_offset`.
     ///
-    /// `find_at_offset` is intentionally media-only: bytes inside an fMP4 init
-    /// prefix are not media bytes. The peer planner asks a different question:
-    /// if the reader is parked in the active init prefix, the first retained segment is the
-    /// fetch plan that must carry the init + first media bytes needed by a
-    /// decoder recreate.
+    /// `find_at_offset` is media-only; init prefix bytes are not media bytes.
+    /// If the reader parks in the init prefix, the first retained segment plans the init and first media bytes.
     pub(crate) fn demand_segment_at_offset(&self, byte_offset: u64) -> Option<u32> {
         if (self.init_descriptor_at(byte_offset).is_some()
             || (byte_offset == 0 && self.init_prefix_is_unsized()))

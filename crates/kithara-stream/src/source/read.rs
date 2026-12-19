@@ -3,12 +3,12 @@ use std::num::NonZeroUsize;
 /// Phase of a source's wait/read lifecycle.
 ///
 /// Each `Source` implementation returns the current phase from its
-/// `phase()` method — a point-in-time snapshot for external observers
+/// `phase()` method - a point-in-time snapshot for external observers
 /// (audio pipeline, tracing, UI).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum SourcePhase {
-    /// Cancelled — terminal, source will not produce more data.
+    /// Cancelled - terminal, source will not produce more data.
     Cancelled,
     /// End of stream reached.
     Eof,
@@ -23,7 +23,7 @@ pub enum SourcePhase {
     WaitingMetadata,
 }
 
-/// Reason a [`ReadOutcome::Pending`] was returned — i.e. why the source
+/// Reason a [`ReadOutcome::Pending`] was returned - that is why the source
 /// did not make progress this call. Each variant maps to a distinct
 /// caller action; there is no overlap and no string-matching required.
 #[derive(Debug, Clone, Copy, derive_more::Display, PartialEq, Eq)]
@@ -31,27 +31,26 @@ pub enum SourcePhase {
 #[derive(derive_more::Error)]
 #[error(ignore)]
 pub enum PendingReason {
-    /// Data is not yet available at the requested range. Transient —
-    /// caller may retry after backoff. The inner [`NotReadyCause`] tells
+    /// Data is not yet available at the requested range. Transient -
+    /// caller can retry after backoff. The inner [`NotReadyCause`] tells
     /// which point in the read pipeline failed to make progress (wait
     /// budget exhausted, wait interrupted, source-side pending).
     #[display("data not ready ({_0})")]
     NotReady(NotReadyCause),
     /// Source crossed a variant boundary at this offset. Caller must
     /// recreate the decoder before reads succeed. Zero bytes were
-    /// touched — the boundary surfaces BEFORE any data is read.
+    /// touched - the boundary surfaces BEFORE any data is read.
     #[display("variant change: decoder recreation required")]
     VariantChange,
-    /// The session this read went through was retired: ownership moved
-    /// to another session (a variant promotion committing, a prepared
-    /// transition being discarded) or the stream itself was torn down.
-    /// The bytes are not gone — this reader is. Caller must rebuild
+    /// The session for this read was retired or torn down.
+    /// Ownership moved (for example variant promotion or discarded transition).
+    /// The bytes are not gone - this reader is. Caller must rebuild
     /// against whichever session the stream now owns; a teardown then
     /// surfaces as a cancelled source, not as a decode failure.
     #[display("session retired, rebuild against the current owner")]
     SessionRetired,
     /// Resource was evicted between [`crate::Source::wait_range`] (metadata
-    /// ready) and [`crate::Source::read_at`] (actual I/O). Caller should
+    /// ready) and [`crate::Source::read_at`] (actual I/O). Caller must
     /// retry from `wait_range`, not from the same byte offset.
     #[display("resource evicted, retry wait_range")]
     Retry,
@@ -69,24 +68,24 @@ pub enum NotReadyCause {
     #[display("operation still in flight")]
     OperationPending,
     /// `wait_range` returned `WaitBudgetExceeded` for `MAX_WAIT_SPINS`
-    /// iterations — the source kept signalling "not yet" past the read
+    /// iterations - the source kept signalling "not yet" past the read
     /// budget. Typical when a fetch is slower than the read deadline.
     #[display("wait budget exhausted")]
     WaitBudgetExhausted,
     /// `wait_range` returned `Interrupted` without a terminal interruption, also
-    /// past the spin budget — the downloader woke us but range still
-    /// wasn't satisfied. Typical sign of a flapping ABR/eviction race.
+    /// past the spin budget - the downloader woke us but range still
+    /// was not satisfied. Typical sign of a flapping ABR/eviction race.
     #[display("wait interrupted, source wait")]
     WaitInterrupted,
     /// `wait_range` reported ready but `read_at` then returned `Pending`
-    /// with a non-`Retry` reason — surfaced verbatim from the source.
+    /// with a non-`Retry` reason - surfaced verbatim from the source.
     #[display("source returned pending after wait ready")]
     SourcePending,
 }
 
 /// Outcome of a [`crate::Source::read_at`] call.
 ///
-/// Each variant has distinct caller semantics — there is no
+/// Each variant has distinct caller semantics - there is no
 /// overload of a numeric zero. `Bytes` carries a typed
 /// [`NonZeroUsize`] so the type system guarantees forward progress;
 /// `Pending` carries an explicit [`PendingReason`]; `Eof` is terminal.
@@ -97,7 +96,7 @@ pub enum ReadOutcome {
     /// Source did not make progress this call. See [`PendingReason`]
     /// for the precise cause and required caller action.
     Pending(PendingReason),
-    /// Natural end of stream — no more bytes will ever come from this
+    /// Natural end of stream - no more bytes will ever come from this
     /// source at this offset.
     Eof,
 }

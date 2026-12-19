@@ -7,9 +7,9 @@ use crate::{Source, SourceError};
 /// Defines a stream type and how to create it.
 ///
 /// This trait is implemented by marker types (`Hls`, `File`) in their respective crates.
-/// The implementation provides the config type and source type.
+/// The implementation gives the config type and source type.
 ///
-/// On wasm32, `Send`/`Sync` bounds are relaxed via [`MaybeSend`]/[`MaybeSync`].
+/// On wasm32, `Send`/`Sync` bounds are relaxed through [`MaybeSend`]/[`MaybeSync`].
 pub trait StreamType: MaybeSend + 'static {
     /// Configuration for this stream type.
     type Config: MaybeSend;
@@ -25,7 +25,7 @@ pub trait StreamType: MaybeSend + 'static {
 
     /// Create the source from configuration.
     ///
-    /// May also start background tasks (downloader) internally.
+    /// Can also start background tasks (downloader) internally.
     fn create(config: Self::Config) -> impl Future<Output = Result<Self::Source, SourceError>>;
 
     /// Extract the event bus from config (if set).

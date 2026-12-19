@@ -50,17 +50,17 @@ pub struct SourceSeekAnchor {
 
 /// Sync random-access source.
 ///
-/// Provides sync interface for waiting and reading data at arbitrary offsets.
-/// Reader wraps this directly to provide `Read + Seek`.
+/// Gives sync interface for waiting and reading data at arbitrary offsets.
+/// Reader wraps this directly to give `Read + Seek`.
 ///
 /// Methods take `&mut self` to allow sources to maintain internal state
-/// (e.g., progress tracking, segment index updates).
+/// (for example, progress tracking, segment index updates).
 #[kithara::mock(api = SourceMock)]
 pub trait Source: Send + MaybeSync + 'static {
     /// Current ABR handle for runtime mode/bandwidth control.
     ///
-    /// Adaptive sources (HLS) return the peer's `AbrHandle` so callers —
-    /// queue, FFI, UI — can switch variant or cap bandwidth mid-playback.
+    /// Adaptive sources (HLS) return the peer's `AbrHandle` so callers -
+    /// queue, FFI, UI - can switch variant or cap bandwidth mid-playback.
     /// Non-adaptive sources (File) keep the default `None`.
     fn abr_handle(&self) -> Option<kithara_abr::AbrHandle> {
         None
@@ -74,10 +74,9 @@ pub trait Source: Send + MaybeSync + 'static {
 
     /// Optional shared segment-layout handle for segment-aware decoders.
     ///
-    /// Segment-aware decoders (fMP4 segment demuxer) call this once at
-    /// open to grab a lock-free, Arc-shareable view over the segment
-    /// table — independent of the byte cursor passed to the decoder
-    /// through `Read + Seek`. Default `None` for non-segmented sources.
+    /// Segment-aware decoders call this once at open for a lock-free segment view.
+    /// The view is `Arc`-shareable and independent of the `Read + Seek` byte cursor.
+    /// Default `None` for non-segmented sources.
     fn byte_map(&self) -> Option<Arc<dyn ByteMap>> {
         None
     }
@@ -87,8 +86,8 @@ pub trait Source: Send + MaybeSync + 'static {
         None
     }
 
-    /// Whether the source currently reports zero bytes. Default mirrors
-    /// `self.len()` returning `0` (or being unknown — both are treated as
+    /// Whether the source reports zero bytes now. Default mirrors
+    /// `self.len()` returning `0` (or being unknown - both are treated as
     /// "no readable bytes yet" for the conventional `len`/`is_empty` pair).
     fn is_empty(&self) -> bool {
         self.len().is_none_or(|n| n == 0)
@@ -96,7 +95,7 @@ pub trait Source: Send + MaybeSync + 'static {
 
     /// Total length if known.
     ///
-    /// Streaming sources may block briefly until the HTTP response headers
+    /// Streaming sources can block briefly until the HTTP response headers
     /// arrive (Content-Length discovery).
     fn len(&self) -> Option<u64>;
 
@@ -105,13 +104,12 @@ pub trait Source: Send + MaybeSync + 'static {
         None
     }
 
-    /// The reader→peer wake handle, if this source pushes a downloader peer.
+    /// The reader->peer wake handle, if this source pushes a downloader peer.
     ///
-    /// Segmented sources (HLS) return their [`DeferredWake`]; the driver
-    /// reading or seeking the stream arms it on the produce core (the audio
-    /// shell flushes it) or [`notify_now`](DeferredWake::notify_now)s it
-    /// off-core, per the driver's own statically-known context. Non-segmented
-    /// sources have no peer and return `None`.
+    /// Segmented sources (HLS) return their [`DeferredWake`].
+    /// The driver arms it on the produce core for the audio shell to flush.
+    /// Off-core, it calls [`notify_now`](DeferredWake::notify_now) directly.
+    /// Non-segmented sources have no peer and return `None`.
     fn peer_wake(&self) -> Option<Arc<DeferredWake>> {
         None
     }
@@ -140,7 +138,7 @@ pub trait Source: Send + MaybeSync + 'static {
     /// Narrow read-only handle to the playhead position and total duration.
     fn playhead_read(&self) -> Arc<dyn PlayheadRead>;
 
-    /// Narrow mutating handle to the playhead — for the decode/produce path.
+    /// Narrow mutating handle to the playhead - for the decode/produce path.
     fn playhead_write(&self) -> Arc<dyn PlayheadWrite>;
 
     /// Current byte position in the source's virtual byte space.
@@ -157,29 +155,25 @@ pub trait Source: Send + MaybeSync + 'static {
 
     /// Read data at offset into buffer.
     ///
-    /// Returns [`ReadOutcome::Bytes`] with a non-zero byte count on
-    /// progress, [`ReadOutcome::Pending`] with a typed
-    /// [`super::PendingReason`] when no progress is possible this call (seek
-    /// pending, variant fence, eviction), or [`ReadOutcome::Eof`] at
-    /// natural end-of-stream.
+    /// Returns [`ReadOutcome::Bytes`] with a non-zero byte count on progress.
+    /// Returns [`ReadOutcome::Pending`] with [`super::PendingReason`] when blocked.
+    /// Returns [`ReadOutcome::Eof`] at natural end-of-stream.
     ///
     /// # Errors
     ///
     /// Returns an error if the read fails or the source is in an invalid state.
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> StreamResult<ReadOutcome>;
 
-    /// Absolute set of the byte cursor — used by [`crate::Stream::seek`] and
-    /// post-seek landings. Sources implement this via the same atomic
+    /// Absolute set of the byte cursor - used by [`crate::Stream::seek`] and
+    /// post-seek landings. Sources implement this through the same atomic
     /// cursor that backs [`Self::position`] / [`Self::advance`].
     fn set_position(&self, pos: u64);
 
     /// Install the audio worker's data-arrival wake (the inverse of
     /// [`peer_wake`](Self::peer_wake)). Segmented sources (HLS) store it and
-    /// fire it from their off-RT write/commit sites so an underran worker
-    /// re-ticks the instant bytes land, instead of polling. Set once, after
-    /// the worker exists; the default is a no-op for sources whose data is
-    /// always resident (local files, mocks), where the worker never underruns
-    /// on a download.
+    /// fire it from their off-RT write/commit sites so an underrun worker
+    /// re-ticks when bytes land. Set once after worker creation.
+    /// Default no-op for always-resident sources (local files, mocks).
     fn set_worker_wake(&self, _wake: Arc<dyn WorkerWake>) {}
 
     /// Transfer the single publisher to the owning audio chain.
@@ -193,9 +187,8 @@ pub trait Source: Send + MaybeSync + 'static {
     /// composed decoder. Default `None` keeps mock and test sources
     /// without a sink.
     ///
-    /// Each call must return a **fresh** sink instance, because decoder
-    /// recreation (ABR / format change) rebuilds the decoder and the new
-    /// sink needs a clean state cursor.
+    /// Each call must return a **fresh** sink instance.
+    /// Decoder recreation (ABR or format change) needs a clean state cursor.
     fn take_reader_event_sink(&mut self) -> Option<crate::BoxedEventSink> {
         None
     }
@@ -207,7 +200,7 @@ pub trait Source: Send + MaybeSync + 'static {
     }
 
     /// Arm read demand for `range` and wait for readable input within it.
-    /// `Ready` may expose only a contiguous prefix; callers must accept short reads.
+    /// `Ready` can expose only a contiguous prefix; callers must accept short reads.
     /// `None` waits for readiness or source cancellation without a wall-clock budget.
     /// A supplied timeout permits an implementation-defined non-ready outcome and cooperative worker yield.
     ///

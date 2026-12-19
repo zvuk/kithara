@@ -6,9 +6,8 @@ use kithara_stream::{SourceError, SourcePhase, StreamError, needs_exact_byte_siz
 
 use crate::{error::HlsError, segment::PlannedFetch, variant::HlsVariant};
 
-/// The terminal error a failed slot hands its reader: the typed fetch cause —
-/// a refusal's HTTP status and `Retry-After` — where one settled, and the
-/// untyped absence where none did.
+/// The terminal error a failed slot hands its reader.
+/// Returns the typed fetch cause (HTTP status and `Retry-After`), or an untyped absence.
 fn terminal_error(cause: Option<NetError>) -> StreamError {
     StreamError::Source(cause.map_or_else(
         || SourceError::from(HlsError::SegmentUnavailable),
@@ -47,9 +46,8 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Reads the membership mirror rather than the queue lock, since this runs on the produce core
-    /// inside `phase_at`, where a blocking lock would spin into `sched_yield` under planner
-    /// contention in a real-time context.
+    /// Reads the membership mirror instead of the queue lock.
+    /// Runs inside `phase_at` on the produce core, where blocking locks spin into `sched_yield`.
     pub(in crate::variant) fn fetch_is_planned(&self, planned: PlannedFetch) -> bool {
         self.flow.queue.planned(planned)
     }
@@ -72,7 +70,7 @@ where
         }
     }
 
-    /// Seek-alias flag and whether an alias range may clamp to a known EOF total.
+    /// Seek-alias flag and whether an alias range can clamp to a known EOF total.
     fn published_alias_clamp(&self, range_start: u64) -> (bool, bool) {
         let uses_seek_alias = self.seek_alias_at(range_start).is_some();
         let clamp_alias_to_eof = uses_seek_alias
@@ -108,11 +106,9 @@ where
         })
     }
 
-    /// The terminal error covering `range`, once one settled: the typed fetch
-    /// cause a refused request left on its slot — so an HTTP 401/403
-    /// classifies at the loader instead of arriving as an untyped absence —
-    /// or the untyped absence where a live tail or an unpublished init
-    /// settled without one.
+    /// The terminal error covering `range`, once settled.
+    /// Uses the typed fetch cause so HTTP 401/403 classifies instead of looking absent.
+    /// Falls back to an untyped absence for live tails or unpublished inits.
     pub(in crate::variant) fn range_failure(&self, range: &Range<u64>) -> Option<StreamError> {
         self.layout
             .try_published(|| self.range_failure_published(range))
@@ -278,7 +274,7 @@ where
     }
 
     /// Wait phase of `range`; `on_demand` sees every planned or in-flight
-    /// fetch the range still needs bytes from. The query itself is pure —
+    /// fetch the range still needs bytes from. The query itself is pure -
     /// only the wait filing in `wait_range` passes a writing visitor.
     pub(in crate::variant) fn range_wait_phase_with(
         &self,

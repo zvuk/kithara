@@ -57,7 +57,7 @@ fn segment_path(root: &Path, scope: &TestAssetScope, key: &ResourceKey) -> std::
 /// Write a complete segment + flush every index file. Uses an
 /// explicit `checkpoint()` so the on-disk state matches what a clean
 /// shutdown would produce. The closure runs *after* checkpoint and
-/// before drop — the place to inject a "crash" by mangling files.
+/// before drop - the place to inject a "crash" by mangling files.
 fn seed_clean_state_then(dir: &Path, mangle: impl FnOnce(&Path, &TestAssetScope, &ResourceKey)) {
     let store = AssetStore::builder(support::pools())
         .backend(StorageBackend::Disk { root: (dir).into() })

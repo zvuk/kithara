@@ -85,9 +85,8 @@ impl<S: IndexState> IndexCell<S> {
     }
 }
 
-/// The flush itself never clears `dirty`: the shared flush protocol consumes it
-/// under the source's publication lock, before snapshotting, and preserves a
-/// change that lands during the write.
+/// The flush itself never clears `dirty`. The shared protocol consumes it
+/// under the publication lock before snapshotting, preserving concurrent writes.
 impl<S: IndexState> Flushable for IndexCell<S> {
     fn flush(&self) -> AssetsResult<()> {
         self.write(false)

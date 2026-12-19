@@ -54,7 +54,7 @@ impl LruIndex {
     }
 
     /// Compute eviction candidates in LRU order (oldest first) under
-    /// the given config. Pure in-memory read — never fails.
+    /// the given config. Pure in-memory read - never fails.
     pub(crate) fn eviction_candidates(
         &self,
         cfg: &EvictConfig,
@@ -111,15 +111,15 @@ impl LruIndex {
 
     /// Update the cached size of an existing entry without bumping the
     /// LRU clock. Use when the byte total changes but recency must not
-    /// (e.g. segment commits add bytes to an already-tracked asset).
+    /// (for example segment commits add bytes to an already-tracked asset).
     ///
-    /// Returns `true` if the entry existed and the byte total actually
+    /// Returns `true` if the entry existed and the byte total changed;
     /// changed; only that path marks the index dirty. If no entry exists or
     /// the value is identical, this is a pure read.
     ///
-    /// Every segment commit reports here from the fetch path, and a byte
-    /// total carries no crash-safety duty the way recency and pins do, so
-    /// the write is left to the flush hub's debounced pass.
+    /// Every segment commit reports here from the fetch path. Byte totals need
+    /// no crash-safety guarantee like recency or pins, so the flush hub handles
+    /// writes on its debounced pass.
     pub(crate) fn update_bytes(&self, asset_root: &str, bytes: u64) -> bool {
         let changed = {
             let mut st = self.inner.state.lock();
