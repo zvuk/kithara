@@ -143,7 +143,7 @@ impl Track for PlayerImpl {
             .at_offset(0, sample_rate, 0)
             .map_err(|error| PlayError::Internal(error.to_string()))?;
         Ok((
-            self.media_from_ratio(ratio)?,
+            self.media_from_ratio(ratio, sample_rate)?,
             trajectory
                 .rate_at_offset(0)
                 .map_err(|error| PlayError::Internal(error.to_string()))?,
@@ -483,17 +483,14 @@ impl PlayerImpl {
             .map_or(NonZeroU32::MIN, |source| source.spec.sample_rate)
     }
 
-    fn media_from_ratio(&self, ratio: (u128, NonZeroU128)) -> Result<Position, PlayError> {
-        let source = self.observed_source.ok_or(PlayError::Untimed)?;
+    fn media_from_ratio(
+        &self,
+        ratio: (u128, NonZeroU128),
+        sample_rate: NonZeroU32,
+    ) -> Result<Position, PlayError> {
         let origin = self.extent.media_origin.ok_or(PlayError::Untimed)?;
-        let span = SourceSpan::try_from((
-            ratio.0,
-            ratio.1.get(),
-            ratio.1,
-            source.spec.sample_rate,
-            1,
-        ))
-        .map_err(|()| PlayError::Untimed)?;
+        let span = SourceSpan::try_from((ratio.0, ratio.1.get(), ratio.1, sample_rate, 1))
+            .map_err(|()| PlayError::Untimed)?;
         let raw = span.position_at(0).ok_or(PlayError::Untimed)?;
         Ok(self.content_position_from(origin, raw))
     }

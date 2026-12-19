@@ -193,9 +193,15 @@ async fn a_segment_entry_keeps_its_native_curve_and_waits_for_native_readiness(
     );
     assert_eq!(track.prepared_speed(), applied.then_some(&curve));
     assert_eq!(track.segment.ready, applied);
-    assert_eq!(track_entry(&track, &mut rig, bound), applied.then_some(frame(128)));
+    assert_eq!(
+        track_entry(&track, &mut rig, bound),
+        applied.then_some(frame(128))
+    );
     track.status = TrackStatus::Loaded;
-    assert_eq!(track_entry(&track, &mut rig, bound), applied.then_some(frame(128)));
+    assert_eq!(
+        track_entry(&track, &mut rig, bound),
+        applied.then_some(frame(128))
+    );
     if !applied {
         for host_rate in [false, true] {
             for status in [

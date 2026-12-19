@@ -697,7 +697,10 @@ fn planned_media_position_integrates_the_raw_prefix_before_clamping(
     track.extent.media_origin = Some(Duration::from_millis(576));
     track.segment.speed = 2.0;
     arm_playing(&mut track, Position::ZERO);
-    retain_projection_source(&mut track, NonZeroU32::new(1_000).expect("millisecond clock"));
+    retain_projection_source(
+        &mut track,
+        NonZeroU32::new(1_000).expect("millisecond clock"),
+    );
     let (position, speed) = track
         .planned(
             frame(at),

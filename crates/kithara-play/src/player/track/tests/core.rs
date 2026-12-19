@@ -25,7 +25,7 @@ pub(super) use crate::{
 pub(super) const A: Slot = Slot::new(0);
 pub(super) const B: Slot = Slot::new(1);
 
-fn retain_projection_source(track: &mut Track, rate: NonZeroU32) {
+pub(super) fn retain_projection_source(track: &mut Track, rate: NonZeroU32) {
     let mark = track.mark.expect("observed fixture mark");
     let spec = AudioSpec::stereo(rate);
     let source = AudioChunkInfo {
@@ -332,7 +332,11 @@ pub(super) fn lane_applied(
     }
 }
 
-pub(super) fn track_entry(track: &Track, rig: &mut Rig, bound: crate::Bound) -> Option<SessionFrame> {
+pub(super) fn track_entry(
+    track: &Track,
+    rig: &mut Rig,
+    bound: crate::Bound,
+) -> Option<SessionFrame> {
     in_pass(rig, frame(0), |out| track.entry(bound, out))
 }
 

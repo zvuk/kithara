@@ -10,6 +10,12 @@ mod legacy_rate;
 mod lifecycle;
 mod media_time;
 mod program;
+#[cfg(any(
+    feature = "stretch-glide",
+    feature = "stretch-signalsmith",
+    feature = "stretch-bungee"
+))]
+mod program_keylock;
 mod publication;
 mod publication_retention;
 mod seating;

@@ -1,4 +1,4 @@
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 
 use kithara_platform::sync::Arc;
 use kithara_signal::ExponentialApproach;
@@ -76,13 +76,9 @@ pub(super) fn law_trajectory(
 
 /// Instantaneous speed of `curve` at `frame` after it starts from `origin`.
 pub(super) fn law_rate(curve: &SpeedCurve, origin: f64, frame: u64) -> Result<f64, PlayError> {
-    let mut trajectory = law_trajectory(curve, origin)?;
-    if frame > 0 {
-        trajectory
-            .advance_by(0, NonZeroU32::MIN, frame)
-            .map_err(warp_error)?;
-    }
-    trajectory.rate_at_offset(0).map_err(warp_error)
+    law_trajectory(curve, origin)?
+        .rate_at_offset(frame)
+        .map_err(warp_error)
 }
 
 /// Remaining accepted law after `elapsed` output frames of `curve`.
@@ -219,16 +215,18 @@ mod tests {
         Ok(numerator / denominator)
     }
 
-    fn law_area(
-        curve: &SpeedCurve,
-        origin: f64,
-        start: u64,
-        end: u64,
-    ) -> Result<f64, PlayError> {
-        let trajectory = law_trajectory(curve, origin)?;
-        let from = source_frames(trajectory.at_offset(0, RATE, start).map_err(|_| PlayError::Untimed)?)?;
-        let to = source_frames(trajectory.at_offset(0, RATE, end).map_err(|_| PlayError::Untimed)?)?;
-        Ok(to - from)
+    fn law_area(curve: &SpeedCurve, origin: f64, start: u64, end: u64) -> Result<f64, PlayError> {
+        let mut trajectory = law_trajectory(curve, origin).map_err(|_| PlayError::Untimed)?;
+        trajectory
+            .advance_by(0, RATE, start)
+            .map_err(|_| PlayError::Untimed)?;
+        trajectory.reset();
+        let count = end.checked_sub(start).ok_or(PlayError::Untimed)?;
+        source_frames(
+            trajectory
+                .at_offset(0, RATE, count)
+                .map_err(|_| PlayError::Untimed)?,
+        )
     }
 
     fn curve_end(
@@ -552,10 +550,7 @@ mod tests {
         assert_eq!(law_rate(&curve, 0.125, 64).expect("boundary speed"), 2.0);
         assert_eq!(law_rate(&curve, 0.125, 1_024).expect("tail speed"), 2.0);
         assert_eq!(law_area(&curve, 0.125, 0, 96).expect("whole area"), 128.0);
-        assert_eq!(
-            law_area(&curve, 0.125, 63, 65).expect("boundary area"),
-            3.0
-        );
+        assert_eq!(law_area(&curve, 0.125, 63, 65).expect("boundary area"), 3.0);
         assert_eq!(law_area(&curve, 0.125, 65, 97).expect("tail area"), 64.0);
         assert_eq!(
             curve_end(&curve, 0.125, 0, 128.0, Some(95)).expect("before EOF"),

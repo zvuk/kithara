@@ -1,5 +1,7 @@
 use std::num::{NonZeroU64, NonZeroUsize};
 
+use kithara_config::ConfigOwner;
+
 use super::*;
 use crate::Bound;
 
@@ -24,6 +26,28 @@ fn play_loaded(track: &mut Track, rig: &mut Rig) {
     .expect("native Start");
     let mut started = rig.block(frame(0), 0.0);
     settle(track, rig, &mut started);
+}
+
+#[kithara::test]
+#[case::upsample(44_100, 48_000)]
+#[case::downsample(48_000, 44_100)]
+fn planned_position_converts_source_and_output_frames(
+    #[case] source_rate: u32,
+    #[case] output_rate: u32,
+) {
+    let (mut track, _) = playing_prepared(Duration::from_secs(2));
+    retain_projection_source(
+        &mut track,
+        NonZeroU32::new(source_rate).expect("source rate"),
+    );
+    let (position, speed) = track
+        .planned(
+            frame(i64::from(output_rate)),
+            NonZeroU32::new(output_rate).expect("output rate"),
+        )
+        .expect("one output second");
+    assert_eq!(position, Duration::from_secs(3));
+    assert_eq!(speed, 1.0);
 }
 
 #[kithara::test]
@@ -64,8 +88,9 @@ fn a_seek_overtakes_stale_preparation_of_the_previous_segment() {
         .expect("stale preparation")
         .apply(lane_applied(None, Some(old)));
     assert!(
-        !in_pass(&mut rig, frame(0), |out| track.prepare_entry(frame(128), out))
-            .expect("old receipt intake")
+        !in_pass(&mut rig, frame(0), |out| track
+            .prepare_entry(frame(128), out))
+        .expect("old receipt intake")
     );
     assert!(!track.segment.ready);
     assert_eq!(track.segment.id, current);
@@ -81,8 +106,9 @@ fn a_seek_overtakes_stale_preparation_of_the_previous_segment() {
         .expect("current preparation")
         .apply(lane_applied(None, Some(current)));
     assert!(
-        in_pass(&mut rig, frame(0), |out| track.prepare_entry(frame(128), out))
-            .expect("current receipt intake")
+        in_pass(&mut rig, frame(0), |out| track
+            .prepare_entry(frame(128), out))
+        .expect("current receipt intake")
     );
     assert!(track.segment.ready);
     assert_eq!(track_entry(&track, &mut rig, bound), Some(frame(128)));
@@ -212,8 +238,7 @@ async fn a_paused_seek_keeps_the_transport_stopped() {
         TrackStatus::Paused { .. }
     ));
     let target = Duration::from_secs(4);
-    command_at_zero(&mut track, &mut rig, TrackCommand::Seek { to: target })
-        .expect("paused seek");
+    command_at_zero(&mut track, &mut rig, TrackCommand::Seek { to: target }).expect("paused seek");
     assert!(matches!(
         track.snapshot().status,
         TrackStatus::Paused { .. }
@@ -468,137 +493,3 @@ fn compaction_keeps_an_unfinished_ramp_beside_prepared_pcm() {
     ));
 }
 
-#[cfg(any(
-    feature = "stretch-glide",
-    feature = "stretch-signalsmith",
-    feature = "stretch-bungee"
-))]
-#[kithara::test]
-#[kithara::hang_watchdog]
-fn key_locked_tempo_change_keeps_source_pitch_on_the_real_renderer() {
-    const SAMPLE_RATE: u32 = 8_000;
-    const CAPTURE_FRAMES: usize = 2_000;
-    const WARMUP_FRAMES: usize = 4_096;
-    const TONE_FRAMES: usize = 65_536;
-
-    let (mut track, mut inbox) = playing_prepared(Duration::ZERO);
-    let mut rig = rig();
-    command_at_zero(
-        &mut track,
-        &mut rig,
-        TrackCommand::Configure(
-            TrackSettingsChange::Controls(kithara_warp::WarpControlsChange::Pitch(Pitch::HELD)),
-            When::Next,
-        ),
-    )
-    .expect("key lock");
-    apply_lane(&mut track, &mut inbox);
-    command_at_zero(
-        &mut track,
-        &mut rig,
-        TrackCommand::Configure(TrackSettingsChange::Speed(0.8), When::Next),
-    )
-    .expect("tempo change");
-    apply_lane(&mut track, &mut inbox);
-    assert!(track.settings.config().controls().pitch().keylock());
-    assert_eq!(track.projected().speed(), 0.8);
-
-    let rate = NonZeroU32::new(SAMPLE_RATE).expect("sample rate");
-    let spec = AudioSpec::stereo(rate);
-    let backend = *StretchKind::all()
-        .iter()
-        .find(|backend| {
-            backend
-                .capabilities()
-                .contains(kithara_warp::WarpCapabilities::KEYLOCK)
-        })
-        .expect("a key-lock backend is enabled");
-    let tone: Vec<f32> = (0..TONE_FRAMES)
-        .flat_map(|frame| {
-            let phase = frame.to_f32().expect("frame") * std::f32::consts::TAU * 440.0
-                / SAMPLE_RATE.to_f32().expect("rate");
-            let sample = phase.sin() * 0.5;
-            [sample, sample]
-        })
-        .collect();
-    let render = |speed: f32| {
-        let config = kithara_warp::WarpConfig::builder()
-            .backend(backend)
-            .speed(speed)
-            .controls(
-                kithara_warp::WarpControls::builder()
-                    .pitch(Pitch::HELD)
-                    .build(),
-            )
-            .render_quantum_frames(NonZeroUsize::new(128).expect("quantum"))
-            .build();
-        let pools = pools();
-        let mut renderer = kithara_warp::Warp::new((), &config).renderer(spec, pools.clone());
-        renderer.prepare_engine_latency(spec).expect("service");
-        let mut source = 0_u64;
-        let mut capture = Vec::new();
-        while capture.len() < WARMUP_FRAMES + CAPTURE_FRAMES {
-            hang_tick!();
-            renderer.prepare_engine_latency(spec).expect("service");
-            let remaining = TONE_FRAMES.saturating_sub(usize::try_from(source).expect("source"));
-            let frames = renderer
-                .prepare_source_window(
-                    AudioChunkInfo {
-                        spec,
-                        frame_offset: source,
-                        ..Default::default()
-                    },
-                    remaining,
-                    128,
-                )
-                .expect("source quantum")
-                .get();
-            let start = usize::try_from(source).expect("source frame") * 2;
-            assert!(start + frames * 2 <= tone.len());
-            let samples = &tone[start..start + frames * 2];
-            let output = renderer
-                .render_quantum(kithara_signal::AudioChunk::new(
-                    AudioChunkInfo {
-                        spec,
-                        frame_offset: source,
-                        frames: u32::try_from(frames).expect("frames"),
-                        ..Default::default()
-                    },
-                    kithara_test_utils::bufpool::sample_buffer(&pools, samples),
-                ))
-                .continue_value()
-                .expect("prepared shape")
-                .expect("continuous audio");
-            capture.extend(output.samples.as_chunks::<2>().0.iter().map(|pair| pair[0]));
-            source += u64::try_from(frames).expect("source frames");
-            hang_reset!();
-        }
-        (source, capture)
-    };
-    let (slow_source, slow) = render(track.projected().speed());
-    let (unity_source, unity) = render(1.0);
-    assert!(
-        slow_source < unity_source,
-        "key-locked tempo changes the source consumption"
-    );
-    for capture in [&slow, &unity] {
-        let capture = &capture[WARMUP_FRAMES..WARMUP_FRAMES + CAPTURE_FRAMES];
-        let mut sine = 0.0;
-        let mut cosine = 0.0;
-        let mut energy = 0.0;
-        for (frame, sample) in capture.iter().enumerate() {
-            let phase = frame.to_f64().expect("frame") * std::f64::consts::TAU * 440.0
-                / f64::from(SAMPLE_RATE);
-            sine += f64::from(*sample) * phase.sin();
-            cosine += f64::from(*sample) * phase.cos();
-            energy += f64::from(*sample).powi(2);
-        }
-        let count = capture.len().to_f64().expect("sample count");
-        let amplitude = 2.0 * sine.hypot(cosine) / count;
-        let residual = (1.0 - 2.0 * (sine * sine + cosine * cosine) / count / energy)
-            .max(0.0)
-            .sqrt();
-        assert!((0.47..=0.51).contains(&amplitude), "amplitude={amplitude}");
-        assert!(residual <= 0.01, "440 Hz residual={residual}");
-    }
-}
