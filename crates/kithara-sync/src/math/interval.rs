@@ -189,5 +189,38 @@ pub(super) fn prepare(
     }
     extend_intervals(&mut intervals, grid, scale, decoded_end, beat_frames, last)?;
     validate_intervals(&intervals, rate, decoded_end)?;
+    coalesce_lattice(&mut intervals, scale, beat_frames);
     Ok(intervals)
+}
+
+/// Collapse only geometry that follows the stated tempo to clock precision.
+/// Check every endpoint against one anchor so local rounding cannot accumulate.
+fn coalesce_lattice(intervals: &mut Vec<Interval>, scale: f64, beat_frames: f64) {
+    let (Some(first), Some(last)) = (intervals.first(), intervals.last()) else {
+        return;
+    };
+    let frame = *first.frames.start();
+    let beat = *first.beats.start();
+    let follows = |at: f64, ordinal: f64| {
+        let expected = beat_frames.mul_add(ordinal - beat, frame);
+        // Published media positions use nanoseconds. Include arithmetic error
+        // on the native frame axis, independent of the number of intervals.
+        let tolerance = scale * 1e-9 + 8.0 * f64::EPSILON * expected.abs().max(at.abs());
+        (at - expected).abs() <= tolerance
+    };
+    if intervals.windows(2).any(|pair| {
+        pair[0].frames.end() != pair[1].frames.start()
+            || pair[0].beats.end() != pair[1].beats.start()
+    }) || !intervals.iter().all(|interval| {
+        follows(*interval.frames.start(), *interval.beats.start())
+            && follows(*interval.frames.end(), *interval.beats.end())
+    }) {
+        return;
+    }
+    let merged = Interval {
+        frames: frame..=*last.frames.end(),
+        beats: beat..=*last.beats.end(),
+    };
+    intervals.clear();
+    intervals.push(merged);
 }

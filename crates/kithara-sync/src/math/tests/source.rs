@@ -460,3 +460,44 @@ fn a_renewal_from_the_planned_position_continues_the_unbounded_plan() {
         );
     }
 }
+
+#[kithara::test]
+fn steady_lattice_clock_rounding_has_one_source_interval() {
+    // Analytical source clock: 48 kHz, media origin zero, 256 beats.
+    // Only the published nanosecond rounding may depart from 127.14 BPM.
+    let period = 60.0 / 127.14;
+    let make = |changed: bool| {
+        let beats = (0..256_i32)
+            .map(|ordinal| {
+                let at = f64::from(ordinal) * period
+                    + if changed && ordinal > 128 {
+                        f64::from(ordinal - 128) * 0.001
+                    } else {
+                        0.0
+                    };
+                TrackBeat {
+                    at: (at * 1e9).round() / 1e9,
+                    ordinal: i64::from(ordinal),
+                }
+            })
+            .collect();
+        let grid =
+            TrackGrid::new(beats, Vec::new(), None, 127.14, None).expect("analytical source grid");
+        SourceGrid::new(&grid, NonZeroU32::new(RATE).expect("rate"), None, false)
+            .expect("source lattice")
+    };
+    let source = make(false);
+    assert_eq!(source.intervals.len(), 1);
+    let (slope, end) = source.interval_at(0.0).expect("one affine source law");
+    assert!(end.is_none());
+    assert!((slope - period).abs() < 1e-11);
+    for ordinal in 0..256_i32 {
+        let frame = source
+            .frame_at_beat(f64::from(ordinal))
+            .expect("supported beat");
+        assert!((frame / f64::from(RATE) - f64::from(ordinal) * period).abs() < 1e-9);
+    }
+    let changed = make(true);
+    assert!(changed.intervals.len() > 1, "real drift keeps its geometry");
+    assert!(changed.interval_at(0.0).expect("piecewise law").1.is_some());
+}
