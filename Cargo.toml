@@ -24,6 +24,7 @@ members = [
     "crates/kithara-devtools",
     "crates/kithara-devtools-arch",
     "crates/kithara-devtools-context",
+    "crates/kithara-devtools-lease",
     "crates/kithara-devtools-idioms",
     "crates/kithara-devtools-perf",
     "crates/kithara-devtools-quality",
@@ -357,6 +358,7 @@ kithara-derive = { path = "crates/kithara-derive", version = "0.0.1-alpha5", def
 kithara-devtools = { path = "crates/kithara-devtools", version = "0.0.1-alpha5" }
 kithara-devtools-arch = { path = "crates/kithara-devtools-arch", version = "0.0.1-alpha5" }
 kithara-devtools-context = { path = "crates/kithara-devtools-context", version = "0.0.1-alpha5" }
+kithara-devtools-lease = { path = "crates/kithara-devtools-lease", version = "0.0.1-alpha5" }
 kithara-devtools-idioms = { path = "crates/kithara-devtools-idioms", version = "0.0.1-alpha5" }
 kithara-devtools-perf = { path = "crates/kithara-devtools-perf", version = "0.0.1-alpha5" }
 kithara-devtools-quality = { path = "crates/kithara-devtools-quality", version = "0.0.1-alpha5" }

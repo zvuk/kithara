@@ -620,7 +620,7 @@ impl<'a> HostStorage<'a> {
         if !is_idle(path, deadline) {
             return Ok(());
         }
-        let Ok(Some(eviction)) = kithara_devtools::lease::evict(path) else {
+        let Ok(Some(eviction)) = xtask::lease::PROTOCOL.evict(path) else {
             info!(path = %path.display(), "keeping leased or unfenced CI tree");
             return Ok(());
         };
@@ -1617,7 +1617,7 @@ fn subtree_is_stale_and_unretained(root: &Path, age: Duration, check_root_mtime:
                 && dir == root
                 && path
                     .file_name()
-                    .is_some_and(|name| name == kithara_devtools::lease::FILE)
+                    .is_some_and(|name| name == xtask::lease::FILE)
             {
                 continue;
             }
@@ -2766,7 +2766,7 @@ mod tests {
             fs::create_dir_all(path).unwrap();
             fs::write(path.join("config.toml"), b"job config").unwrap();
         }
-        let _lease = kithara_devtools::lease::hold(&leased).unwrap();
+        let _lease = xtask::lease::PROTOCOL.hold(&leased).unwrap();
         for path in [&stale, &leased, &open, &retained] {
             age_tree(path, SystemTime::now() - 2 * HostStorage::DAY);
         }
@@ -3339,7 +3339,7 @@ mod tests {
                 fs::create_dir_all(build.join("debug")).unwrap();
                 fs::write(build.join("debug/artifact"), vec![0_u8; 8192]).unwrap();
             }
-            let _active = kithara_devtools::lease::hold(&active).unwrap();
+            let _active = xtask::lease::PROTOCOL.hold(&active).unwrap();
             build_cache::retain_ios_build(&retained).unwrap();
             let derived = build_cache::apple_derived_data_beside(&retained).unwrap();
             fs::create_dir_all(&derived).unwrap();

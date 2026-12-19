@@ -1,5 +1,4 @@
 #![cfg(feature = "commands")]
-
 //! Workspace topology contracts for the split devtools crate graph.
 
 use std::{
@@ -328,6 +327,7 @@ fn non_ast_devtools_crates_do_not_depend_on_syn_proc_macro2_or_quote() {
     let metadata = load_metadata();
     let forbidden = BTreeSet::from(["syn", "proc-macro2", "quote"]);
     let non_ast_crates = [
+        "kithara-devtools-lease",
         "kithara-devtools-context",
         "kithara-devtools-trace-format",
         "kithara-devtools-test",
@@ -345,6 +345,19 @@ fn non_ast_devtools_crates_do_not_depend_on_syn_proc_macro2_or_quote() {
         assert!(
             hits.is_empty(),
             "non-AST crate `{crate_name}` has non-proc-macro dependencies on {hits:?}"
+        );
+    }
+}
+
+#[test]
+fn lease_stays_below_workspace_context_and_runtime_dependencies() {
+    let metadata = load_metadata();
+    let dependencies = normal_transitive_deps("kithara-devtools-lease", &metadata, true);
+    for dependency in dependencies {
+        assert!(
+            !dependency.starts_with("kithara-")
+                && !["cargo_metadata", "toml", "reqwest", "tokio"].contains(&dependency.as_str()),
+            "lease has a heavy dependency: {dependency}"
         );
     }
 }

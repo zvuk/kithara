@@ -1,0 +1,21 @@
+[package]
+name = "kithara-devtools-lease"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.88"
+description = "File leases and heartbeat guards for build directories."
+
+[dependencies]
+fs4 = { workspace = true }
+same-file = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[lints]
+workspace = true

@@ -6,7 +6,7 @@ use std::{
     process::{Command, ExitStatus},
 };
 
-use super::{CompilerCache, cache, lease};
+use super::{CompilerCache, cache};
 
 /// Run one compilation phase, optionally holding its build target's lease.
 ///
@@ -55,7 +55,10 @@ where
         cache.apply(&mut command);
     }
     let result = match directory {
-        Some(directory) => lease::run(&directory, &mut command),
+        Some(directory) => {
+            let _lease = xtask::lease::PROTOCOL.hold(&directory)?;
+            command.status()
+        }
         None => command.status(),
     };
     if let Some(cache) = cache {

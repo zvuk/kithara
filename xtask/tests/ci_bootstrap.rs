@@ -160,7 +160,7 @@ fn cache_exec_refuses_a_full_volume_before_starting_the_compiler_cache() {
         stderr.contains(&format!("job needs {required}")),
         "{stderr}"
     );
-    assert!(kithara_devtools::lease::evict(&target).unwrap().is_some());
+    assert!(xtask::lease::PROTOCOL.evict(&target).unwrap().is_some());
 }
 
 #[test]
@@ -584,7 +584,8 @@ fn cache_exec_prepares_its_retained_ci_target_before_the_compiler_cache() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        kithara_devtools::lease::evict(target.path())
+        xtask::lease::PROTOCOL
+            .evict(target.path())
             .unwrap()
             .is_some(),
         "the failed phase must release its target"

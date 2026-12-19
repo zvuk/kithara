@@ -643,9 +643,12 @@ mod tests {
     use consts::{BATCH, INTERRUPTED, REMAINDER};
 
     mod consts {
-        pub(super) const BATCH: &str = include_str!("../../../tests/fixtures/libtest-batch.txt");
-        pub(super) const INTERRUPTED: &str =
-            include_str!("../../../tests/fixtures/libtest-interrupted.txt");
+        pub(super) const BATCH: &str = include_str!(
+            "../../../../crates/kithara-devtools-context/tests/fixtures/libtest-batch.txt"
+        );
+        pub(super) const INTERRUPTED: &str = include_str!(
+            "../../../../crates/kithara-devtools-context/tests/fixtures/libtest-interrupted.txt"
+        );
         pub(super) const REMAINDER: &str =
             include_str!("../../../tests/fixtures/libtest-remainder.txt");
     }

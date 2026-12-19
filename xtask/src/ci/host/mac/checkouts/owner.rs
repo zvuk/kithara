@@ -101,12 +101,14 @@ pub(in crate::ci) fn hold_for_job(config: &CiConfig, process: &Process) -> Resul
     if target.phase == Phase::Consume {
         require_producer_checkout(config.host.build_root(), &target)?;
     }
-    let lease = lease::hold(&target.pipeline_root).with_context(|| {
-        format!(
-            "leasing pipeline checkout {}",
-            target.pipeline_root.display()
-        )
-    })?;
+    let lease = xtask::lease::PROTOCOL
+        .hold(&target.pipeline_root)
+        .with_context(|| {
+            format!(
+                "leasing pipeline checkout {}",
+                target.pipeline_root.display()
+            )
+        })?;
     let after = canonical_under(config.host.build_root(), &target.pipeline_root)?;
     if before.is_some_and(|before| before != after) {
         bail!("pipeline checkout changed while its lease was taken");
@@ -290,7 +292,7 @@ fn consumer_finished(status: &str) -> bool {
 }
 
 fn fence_checkout(path: &Path, pipeline_id: u64) -> Result<lease::Eviction, Control> {
-    Ok(match lease::evict(path) {
+    Ok(match xtask::lease::PROTOCOL.evict(path) {
         Ok(Some(eviction)) => eviction,
         Ok(None) => {
             info!(

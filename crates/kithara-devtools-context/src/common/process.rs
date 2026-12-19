@@ -4,9 +4,8 @@ use std::{
     io,
     io::ErrorKind,
     path::Path,
-    process::{Command, ExitStatus, Stdio},
-    thread,
-    time::{Duration, Instant},
+    process::{Command, Stdio},
+    time::Duration,
 };
 
 use crate::consts;
@@ -20,12 +19,7 @@ pub enum ProcessError {
     Io(#[error(source)] io::Error),
 }
 
-#[derive(Debug)]
-pub struct ProcessOutcome {
-    pub duration: Duration,
-    pub status: ExitStatus,
-    pub timed_out: bool,
-}
+pub use crate::process::ProcessOutcome;
 
 pub struct ProcessRequest<'a> {
     pub cwd: &'a Path,
@@ -66,6 +60,7 @@ pub fn run_process_with_env(
         .stderr(Stdio::from(stderr));
     remove_secret_environment(&mut command);
     command.envs(environment.iter().copied());
+    crate::process::isolate(&mut command);
     let mut child = command.spawn().map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
             ProcessError::MissingExecutable(request.program.to_owned())
@@ -74,26 +69,8 @@ pub fn run_process_with_env(
         }
     })?;
 
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().map_err(ProcessError::Io)? {
-            return Ok(ProcessOutcome {
-                status,
-                duration: start.elapsed(),
-                timed_out: false,
-            });
-        }
-        if start.elapsed() >= request.timeout {
-            child.kill().map_err(ProcessError::Io)?;
-            let status = child.wait().map_err(ProcessError::Io)?;
-            return Ok(ProcessOutcome {
-                status,
-                duration: start.elapsed(),
-                timed_out: true,
-            });
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
+    crate::process::wait(&mut child, request.timeout)
+        .map_err(|error| ProcessError::Io(io::Error::other(error)))
 }
 
 fn remove_secret_environment(command: &mut Command) {
@@ -191,6 +168,31 @@ mod tests {
             "stdout leaked into stderr: {err}"
         );
         assert!(!outcome.timed_out);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_stops_descendants_before_they_write() {
+        let temp = tempdir().unwrap();
+        let marker = temp.path().join("survivor");
+        let args = owned_cmd_args(&[
+            "-c",
+            "(sleep 0.3; echo survived > \"$1\") & wait",
+            "sh",
+            marker.to_str().unwrap(),
+        ]);
+        let outcome = run_process(&ProcessRequest {
+            program: "sh",
+            args: &args,
+            cwd: temp.path(),
+            stdout_path: &temp.path().join("stdout"),
+            stderr_path: &temp.path().join("stderr"),
+            timeout: Duration::from_millis(50),
+        })
+        .unwrap();
+        assert!(outcome.timed_out);
+        thread::sleep(Duration::from_millis(500));
+        assert!(!marker.exists());
     }
 
     #[test]

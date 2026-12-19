@@ -65,11 +65,7 @@ impl FileLock {
         let mut file = &self.file;
         file.set_len(0)?;
         file.seek(SeekFrom::Start(0))?;
-        write!(
-            file,
-            "holder={holder}\nsince={}\n",
-            crate::common::timestamp::unix_now_secs()
-        )
+        write!(file, "holder={holder}\nsince={}\n", unix_now_secs())
     }
 
     /// Get shared lock and clear any stale dead-holder record.
@@ -223,10 +219,7 @@ fn holder_of(file: &File) -> String {
                         .to_owned()
                 },
                 |(holder, since)| {
-                    format!(
-                        "{holder} for {} s",
-                        crate::common::timestamp::unix_now_secs().saturating_sub(since)
-                    )
+                    format!("{holder} for {} s", unix_now_secs().saturating_sub(since))
                 },
             )
         },
@@ -238,6 +231,13 @@ fn read_record(mut file: &File) -> io::Result<String> {
     file.seek(SeekFrom::Start(0))?;
     file.read_to_string(&mut text)?;
     Ok(text)
+}
+
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 #[cfg(test)]

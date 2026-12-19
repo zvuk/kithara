@@ -516,8 +516,6 @@ pub(crate) const CARGO_TIMING_FILE: &str = "cargo-timing.html";
 pub(crate) const REBUILD_CHECK_ARGS: [&str; 4] =
     ["--no-run", "--cargo-verbose", "--color", "never"];
 
-pub(crate) const TRANSCRIPT_TAIL_LINES: usize = 40;
-
 pub(crate) const TARGET_DIR_ENV: &str = "CARGO_TARGET_DIR";
 
 pub(crate) const BUILD_REVISION_ENV: &str = "KITHARA_BUILD_REVISION";
@@ -560,9 +558,6 @@ pub(crate) const LEASE_DEPTH: usize = 1;
 
 #[cfg(test)]
 pub(crate) const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-
-#[cfg(test)]
-pub(crate) const FIXTURE_FAILURE_EXIT_CODE: i32 = 7;
 
 pub(crate) const CONNECTION_REFUSED_CODE: Option<&str> = if cfg!(target_os = "macos") {
     Some("(os error 61)")
@@ -731,9 +726,6 @@ pub(crate) const STYLE: &str = "
 ";
 
 pub(crate) const BUILD_OUTPUT_LIMIT: usize = 4096;
-
-#[cfg(unix)]
-pub(crate) const CHILD_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 #[cfg(unix)]
 pub(crate) const CHILD_TERMINATION_GRACE: Duration = Duration::from_secs(2);

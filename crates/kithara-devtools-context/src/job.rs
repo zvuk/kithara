@@ -1,10 +1,10 @@
 use std::{env, process};
 
 use anyhow::{Context, Result, bail, ensure};
-use reqwest::Url;
+use url::Url;
 
 /// The credential-free Git repository named by the current CI job.
-pub(crate) fn source_repository(var: &dyn Fn(&str) -> Option<String>) -> Result<Option<Url>> {
+pub fn source_repository(var: &dyn Fn(&str) -> Option<String>) -> Result<Option<Url>> {
     let value = if let Some(project) = var("CI_PROJECT_URL") {
         format!(
             "{}.git",
@@ -23,7 +23,7 @@ pub(crate) fn source_repository(var: &dyn Fn(&str) -> Option<String>) -> Result<
 }
 
 /// Git credentials stay in the transport environment, outside manifests and evidence.
-pub(crate) fn repository_url(value: &str) -> Result<Url> {
+pub fn repository_url(value: &str) -> Result<Url> {
     let url = Url::parse(value).context("invalid Git repository URL")?;
     ensure!(
         url.password().is_none()
@@ -36,20 +36,20 @@ pub(crate) fn repository_url(value: &str) -> Result<Url> {
 }
 
 /// Whether this process runs inside a GitLab CI job.
-pub(crate) fn is_gitlab() -> bool {
+pub fn is_gitlab() -> bool {
     gitlab_in(&|name| env::var(name).ok())
 }
 
-pub(crate) fn gitlab_in(var: &dyn Fn(&str) -> Option<String>) -> bool {
+pub fn gitlab_in(var: &dyn Fn(&str) -> Option<String>) -> bool {
     var("GITLAB_CI").is_some_and(|value| !value.is_empty())
 }
 
 /// Whether this process runs inside a GitHub Actions job.
-pub(crate) fn is_github() -> bool {
+pub fn is_github() -> bool {
     github_in(&|name| env::var(name).ok())
 }
 
-pub(crate) fn github_in(var: &dyn Fn(&str) -> Option<String>) -> bool {
+pub fn github_in(var: &dyn Fn(&str) -> Option<String>) -> bool {
     var("GITHUB_ACTIONS").is_some_and(|value| value == "true")
 }
 
@@ -59,7 +59,7 @@ pub(crate) fn github_in(var: &dyn Fn(&str) -> Option<String>) -> bool {
 /// A variable the CI job left unset is named in its place as
 /// `<NAME unset>`. The name only serves a waiter's log, and a job never
 /// fails for its diagnostics.
-pub(crate) fn lock_holder() -> String {
+pub fn lock_holder() -> String {
     holder_in(&|name| env::var(name).ok())
 }
 

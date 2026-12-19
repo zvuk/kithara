@@ -3,27 +3,27 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(super) enum Verdict {
+pub enum Verdict {
     Passed,
     Failed,
     Ignored,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-pub(super) struct Outcome {
-    pub(super) verdict: Verdict,
-    pub(super) output: String,
+pub struct Outcome {
+    pub verdict: Verdict,
+    pub output: String,
 }
 
 /// Verdicts a single device invocation reported, and how far it got.
 #[derive(Debug, Default, Deserialize, Serialize)]
-pub(super) struct Report {
-    pub(super) tests: BTreeMap<String, Outcome>,
-    pub(super) in_flight: Option<String>,
-    pub(super) finished: bool,
+pub struct Report {
+    pub tests: BTreeMap<String, Outcome>,
+    pub in_flight: Option<String>,
+    pub finished: bool,
 }
 
-pub(super) fn parse(output: &str) -> Report {
+pub fn parse(output: &str) -> Report {
     let mut report = Report::default();
     let mut section: Option<(String, String)> = None;
     let mut running: Option<String> = None;
@@ -111,15 +111,11 @@ mod tests {
     use super::*;
 
     mod consts {
-        pub(super) const BATCH: &str = include_str!("../../../tests/fixtures/libtest-batch.txt");
-        pub(super) const ANDROID: &str =
-            include_str!("../../../tests/fixtures/libtest-android-batch.txt");
-        pub(super) const INTERRUPTED: &str =
-            include_str!("../../../tests/fixtures/libtest-interrupted.txt");
-        pub(super) const SHOULD_PANIC: &str =
-            include_str!("../../../tests/fixtures/libtest-should-panic.txt");
-        pub(super) const NATIVE_NOISE: &str =
-            include_str!("../../../tests/fixtures/libtest-native-noise.txt");
+        pub const BATCH: &str = include_str!("../tests/fixtures/libtest-batch.txt");
+        pub const ANDROID: &str = include_str!("../tests/fixtures/libtest-android-batch.txt");
+        pub const INTERRUPTED: &str = include_str!("../tests/fixtures/libtest-interrupted.txt");
+        pub const SHOULD_PANIC: &str = include_str!("../tests/fixtures/libtest-should-panic.txt");
+        pub const NATIVE_NOISE: &str = include_str!("../tests/fixtures/libtest-native-noise.txt");
     }
 
     #[test]

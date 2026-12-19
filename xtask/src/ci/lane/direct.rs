@@ -239,7 +239,7 @@ fn publish_timings(build: &BuildDir, var: &dyn Fn(&str) -> Option<OsString>) {
 mod tests {
     use std::{env, ffi::OsStr, fs, path::Path};
 
-    use kithara_devtools::{common::project::TestCommandConfig, lease};
+    use kithara_devtools::common::project::TestCommandConfig;
 
     use super::*;
     #[cfg(unix)]
@@ -643,7 +643,7 @@ label = "run"
         let own = fs::read_link(&alias).unwrap();
         assert_eq!(own.parent(), Some(builds.path()));
         assert!(
-            own.join(lease::FILE).is_file(),
+            own.join(xtask::lease::FILE).is_file(),
             "the lane leased its own build"
         );
         assert_eq!(
@@ -1766,7 +1766,7 @@ cargo.packages = ["tools"]
         assert!(called.exists(), "the required suite must run");
         let own = fs::read_link(builds.path().join(consts::BUILD_ALIAS)).unwrap();
         assert!(
-            own.join(lease::FILE).is_file(),
+            own.join(xtask::lease::FILE).is_file(),
             "the required lane leased its own build"
         );
     }
@@ -2120,7 +2120,7 @@ cargo.packages = ["tools"]
         );
         let own = fs::read_link(builds.path().join(consts::BUILD_ALIAS)).unwrap();
         assert!(
-            own.join(lease::FILE).is_file(),
+            own.join(xtask::lease::FILE).is_file(),
             "the lane must still build in its own directory"
         );
     }

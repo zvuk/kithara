@@ -980,7 +980,7 @@ mod api {
         let root = tempfile::tempdir().unwrap();
         let checkout = suite(root.path(), "2379059", 11_509_416);
         let pipeline = checkout.parent().unwrap().parent().unwrap();
-        fs::write(pipeline.join(kithara_devtools::lease::HEARTBEAT), "recent").unwrap();
+        fs::write(pipeline.join(xtask::lease::HEARTBEAT), "recent").unwrap();
         let server = serve_at(standard, Some("Wed, 01 Jan 2020 00:30:00 GMT"));
         let token = token_file(root.path(), TOKEN);
         let config = configured(root.path(), &server.origin, &token, 60);
@@ -1526,14 +1526,15 @@ mod api {
         let root = tempfile::tempdir().expect("temp");
         suite(root.path(), "2379059", 11_509_416);
         let pipeline = root.path().join("workspaces/gitlab/group/project/2379059");
-        let lease = kithara_devtools::lease::hold(&pipeline).expect("lease");
+        let lease = xtask::lease::PROTOCOL.hold(&pipeline).expect("lease");
         let server = serve(standard);
         let token = token_file(root.path(), TOKEN);
         let config = configured(root.path(), &server.origin, &token, 60);
         prune(&config, &process(root.path()), false).expect("lease retains");
         assert!(pipeline.exists());
         assert!(
-            kithara_devtools::lease::evict(&pipeline)
+            xtask::lease::PROTOCOL
+                .evict(&pipeline)
                 .expect("evict")
                 .is_none()
         );
@@ -1605,16 +1606,18 @@ mod api {
             .expect("producer")
             .expect("lease");
         let pipeline = root.path().join("workspaces/gitlab/group/project/41");
-        assert!(pipeline.join(kithara_devtools::lease::FILE).is_file());
+        assert!(pipeline.join(xtask::lease::FILE).is_file());
         assert!(!pipeline.join("apple-ios-test/7").exists());
         assert!(
-            kithara_devtools::lease::evict(&pipeline)
+            xtask::lease::PROTOCOL
+                .evict(&pipeline)
                 .expect("evict")
                 .is_none()
         );
         drop(lease);
         assert!(
-            kithara_devtools::lease::evict(&pipeline)
+            xtask::lease::PROTOCOL
+                .evict(&pipeline)
                 .expect("evict")
                 .is_some()
         );
@@ -1646,7 +1649,8 @@ mod api {
             .expect("lease");
         let pipeline = root.path().join("workspaces/gitlab/group/project/41");
         assert!(
-            kithara_devtools::lease::evict(&pipeline)
+            xtask::lease::PROTOCOL
+                .evict(&pipeline)
                 .expect("evict")
                 .is_none()
         );

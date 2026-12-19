@@ -3,19 +3,14 @@ use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
-use super::process::Process;
+use crate::runner::Process;
 
 /// Turn the result bundle `xcodebuild` leaves behind into a `JUnit` report.
 ///
 /// Xcode writes no `JUnit` report of its own. Without this, the simulator lane
 /// carrying iOS regressions adds no tests to a merge request report. Reviewers
 /// would see a green job with no tests behind it.
-pub(crate) fn write_junit(
-    process: &Process,
-    program: &str,
-    bundle: &Path,
-    output: &Path,
-) -> Result<()> {
+pub fn write_junit(process: &Process, program: &str, bundle: &Path, output: &Path) -> Result<()> {
     let path = bundle.to_string_lossy().into_owned();
     let json = process.capture(
         program,
@@ -171,9 +166,7 @@ mod tests {
     use super::*;
 
     fn fixture() -> Value {
-        let path =
-            crate::testing::workspace::root().join("xtask/tests/fixtures/xcresult-tests.json");
-        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+        serde_json::from_str(include_str!("../../tests/fixtures/xcresult-tests.json")).unwrap()
     }
 
     #[test]

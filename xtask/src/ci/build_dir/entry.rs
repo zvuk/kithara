@@ -9,10 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use fs4::TryLockError;
-use kithara_devtools::{
-    lease::{self, Lease},
-    lock::FileLock,
-};
+use kithara_devtools::{lease::Lease, lock::FileLock};
 use tracing::{info, warn};
 
 use super::{
@@ -54,8 +51,9 @@ impl BuildDir {
         );
         validate(lane)?;
         let (path, slot) = take(slots, lane)?;
-        let lease =
-            lease::hold(&path).with_context(|| format!("leasing build {}", path.display()))?;
+        let lease = xtask::lease::PROTOCOL
+            .hold(&path)
+            .with_context(|| format!("leasing build {}", path.display()))?;
         let apple_derived_data_lease = hold_existing_apple_derived_data(&path)?;
         point(alias, &path)?;
         if let Err(error) = super::garbage::collect(&path, window) {
@@ -111,7 +109,8 @@ fn hold_existing_apple_derived_data(slot: &Path) -> Result<Option<Lease>> {
         return Ok(None);
     };
     match fs::symlink_metadata(&derived) {
-        Ok(metadata) if metadata.file_type().is_dir() => lease::hold(&derived)
+        Ok(metadata) if metadata.file_type().is_dir() => xtask::lease::PROTOCOL
+            .hold(&derived)
             .with_context(|| format!("leasing sibling DerivedData {}", derived.display()))
             .map(Some),
         Ok(_) => Ok(None),
@@ -220,7 +219,6 @@ mod tests {
         path::{Path, PathBuf},
     };
 
-    use kithara_devtools::lease;
     use tempfile::TempDir;
 
     use super::BuildDir;
@@ -252,7 +250,7 @@ mod tests {
 
         assert_eq!(build.path(), &root.path().join("lint-0"));
         assert_eq!(fs::read_link(alias(root.path())).unwrap(), *build.path());
-        assert!(build.path().join(lease::FILE).is_file());
+        assert!(build.path().join(xtask::lease::FILE).is_file());
     }
 
     #[test]
@@ -322,7 +320,12 @@ mod tests {
 
         let (build, _checkout) = enter(&alias(root.path()), "lint").unwrap();
 
-        assert!(lease::evict(build.path()).unwrap().is_none());
+        assert!(
+            xtask::lease::PROTOCOL
+                .evict(build.path())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -376,7 +379,7 @@ mod tests {
 
         let (build, _checkout) = enter(&alias(root.path()), "apple-ios").unwrap();
         assert_eq!(build.path(), &slot);
-        assert!(lease::evict(&derived).unwrap().is_none());
+        assert!(xtask::lease::PROTOCOL.evict(&derived).unwrap().is_none());
 
         build_cache::enforce_budget(&[root.path().to_path_buf()], 0).unwrap();
         assert!(derived.join("ModuleCache.noindex/cache.pcm").is_file());
@@ -401,7 +404,7 @@ mod tests {
         fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, &derived).unwrap();
         let (build, _checkout) = enter(&alias(root.path()), "lint").unwrap();
-        assert!(!outside.join(lease::FILE).exists());
+        assert!(!outside.join(xtask::lease::FILE).exists());
         drop(build);
     }
 }

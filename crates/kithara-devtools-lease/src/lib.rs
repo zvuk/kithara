@@ -12,18 +12,23 @@ use fs4::TryLockError;
 use same_file::Handle;
 use tracing::warn;
 
-use crate::{consts, lock::FileLock};
+pub mod consts;
+pub mod lock;
+
+use crate::lock::FileLock;
 
 /// Lease filename protecting a build directory during compilation and execution.
-pub const FILE: &str = ".kithara-job-lease";
+pub const FILE: &str = ".devtools-job-lease";
 
 /// Heartbeat file refreshed while a build lease is held.
-pub const HEARTBEAT: &str = ".kithara-job-heartbeat";
+pub const HEARTBEAT: &str = ".devtools-job-heartbeat";
 
 /// Shared lock claim on a build directory.
 #[derive(Debug)]
 pub struct Lease {
     directory: PathBuf,
+    file: String,
+    heartbeat_file: String,
     heartbeat: Option<Heartbeat>,
     lock: Option<FileLock>,
     probe: File,
@@ -45,21 +50,86 @@ struct Heartbeat {
 /// # Errors
 /// Returns I/O errors or wait timeout.
 pub fn hold(directory: &Path) -> io::Result<Lease> {
-    hold_within(directory, consts::LEASE_WAIT)
+    Protocol::default().hold(directory)
 }
 
-fn hold_within(directory: &Path, bound: Duration) -> io::Result<Lease> {
-    let deadline = Instant::now() + bound;
-    loop {
-        fs::create_dir_all(directory)?;
-        let path = path::absolute(directory)?.join(FILE);
-        if let Some(lease) = take(open(&path)?, &path, deadline)? {
-            return Ok(lease);
+/// Names the lease and heartbeat files for one protocol.
+#[derive(Clone, Copy, Debug)]
+pub struct Protocol<'a> {
+    prefix: &'a str,
+}
+
+impl Default for Protocol<'_> {
+    fn default() -> Self {
+        Self::new(".devtools-job")
+    }
+}
+
+impl<'a> Protocol<'a> {
+    /// Append `-lease` and `-heartbeat` to `prefix`.
+    pub const fn new(prefix: &'a str) -> Self {
+        Self { prefix }
+    }
+
+    /// Hold a shared lease until the guard drops.
+    ///
+    /// # Errors
+    /// Returns an error if the prefix, directory, or lock is invalid.
+    pub fn hold(self, directory: &Path) -> io::Result<Lease> {
+        self.hold_within(directory, consts::LEASE_WAIT)
+    }
+
+    /// Take an exclusive eviction lock if no holder is active.
+    ///
+    /// # Errors
+    /// Returns file or lock errors.
+    pub fn evict(self, directory: &Path) -> io::Result<Option<Eviction>> {
+        let file = self.filename("lease")?;
+        let path = directory.join(file);
+        fence(open(&path)?, &path)
+    }
+
+    fn filename(self, suffix: &str) -> io::Result<String> {
+        if self.prefix.is_empty() || self.prefix.contains(['/', '\\']) {
+            return Err(Error::new(ErrorKind::InvalidInput, "invalid lease prefix"));
+        }
+        Ok(format!("{}-{suffix}", self.prefix))
+    }
+
+    fn hold_within(self, directory: &Path, bound: Duration) -> io::Result<Lease> {
+        let deadline = Instant::now() + bound;
+        loop {
+            fs::create_dir_all(directory)?;
+            let path = path::absolute(directory)?.join(self.filename("lease")?);
+            if let Some(lease) =
+                take_named(open(&path)?, &path, deadline, self.filename("heartbeat")?)?
+            {
+                return Ok(lease);
+            }
         }
     }
 }
 
+#[cfg(test)]
+fn hold_within(directory: &Path, bound: Duration) -> io::Result<Lease> {
+    Protocol::default().hold_within(directory, bound)
+}
+
+/// Takes the shared lock on the open lease `file` at `path`.
+///
+/// A reclaim moves a directory away before releasing its lock. A waiter can
+/// get a lock on a file no longer at `path`. `None` tells the caller to reopen.
+#[cfg(test)]
 fn take(file: File, path: &Path, deadline: Instant) -> io::Result<Option<Lease>> {
+    take_named(file, path, deadline, HEARTBEAT.to_owned())
+}
+
+fn take_named(
+    file: File,
+    path: &Path,
+    deadline: Instant,
+    heartbeat_file: String,
+) -> io::Result<Option<Lease>> {
     let probe = file.try_clone()?;
     let subject = format!("the build directory lease {}", path.display());
     let lock = FileLock::shared_until(file, &subject, deadline)?;
@@ -72,7 +142,13 @@ fn take(file: File, path: &Path, deadline: Instant) -> io::Result<Option<Lease>>
         .ok_or_else(|| Error::other(format!("{} names no directory", path.display())))?
         .to_path_buf();
     Ok(Some(Lease {
-        heartbeat: Some(Heartbeat::start(directory.join(HEARTBEAT))?),
+        heartbeat: Some(Heartbeat::start(directory.join(&heartbeat_file))?),
+        file: path
+            .file_name()
+            .ok_or_else(|| Error::other("lease has no filename"))?
+            .to_string_lossy()
+            .into_owned(),
+        heartbeat_file,
         directory,
         lock: Some(lock),
         probe,
@@ -83,8 +159,7 @@ fn take(file: File, path: &Path, deadline: Instant) -> io::Result<Option<Lease>>
 /// # Errors
 /// Returns unexpected open or lock errors.
 pub fn evict(directory: &Path) -> io::Result<Option<Eviction>> {
-    let path = directory.join(FILE);
-    fence(open(&path)?, &path)
+    Protocol::default().evict(directory)
 }
 
 fn fence(file: File, path: &Path) -> io::Result<Option<Eviction>> {
@@ -145,13 +220,13 @@ impl Drop for Lease {
             let _ = beating.join();
         }
         drop(self.lock.take());
-        let lease = self.directory.join(FILE);
+        let lease = self.directory.join(&self.file);
         let fenced = self.probe.try_clone().and_then(|file| fence(file, &lease));
         if let Ok(Some(_last)) = fenced {
             if let Err(error) = self.probe.set_modified(SystemTime::now()) {
                 warn!(path = %lease.display(), %error, "lease completion not recorded");
             }
-            let _ = fs::remove_file(self.directory.join(HEARTBEAT));
+            let _ = fs::remove_file(self.directory.join(&self.heartbeat_file));
         }
     }
 }
@@ -165,7 +240,40 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{FILE, HEARTBEAT, evict, fence, hold, hold_within, open, take};
+    use super::{FILE, HEARTBEAT, Protocol, evict, fence, hold, hold_within, open, take};
+
+    #[test]
+    fn custom_protocol_holders_share_one_eviction_fence() {
+        let temp = TempDir::new().unwrap();
+        let protocol = Protocol::new(".build");
+        let first = protocol.hold(temp.path()).unwrap();
+        let second = protocol.hold(temp.path()).unwrap();
+        assert!(temp.path().join(".build-lease").is_file());
+        assert!(temp.path().join(".build-heartbeat").is_file());
+        assert!(!temp.path().join(FILE).exists());
+        assert!(protocol.evict(temp.path()).unwrap().is_none());
+        drop(first);
+        assert!(temp.path().join(".build-heartbeat").exists());
+        drop(second);
+        assert!(!temp.path().join(".build-heartbeat").exists());
+        assert!(protocol.evict(temp.path()).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_prefix_cannot_escape_the_directory() {
+        let temp = TempDir::new().unwrap();
+        for prefix in ["", "../outside", "nested/file", "nested\\file"] {
+            let protocol = Protocol::new(prefix);
+            assert_eq!(
+                protocol.hold(temp.path()).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert_eq!(
+                protocol.evict(temp.path()).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+    }
 
     #[test]
     fn a_lease_names_a_directory_that_did_not_exist_yet() {

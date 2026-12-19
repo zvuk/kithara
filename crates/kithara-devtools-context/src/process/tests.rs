@@ -19,8 +19,14 @@ use signal_hook::{
 
 #[cfg(target_os = "macos")]
 use super::macos;
-use super::*;
-use crate::{consts, testing::signals};
+use super::{consts, *};
+
+pub(super) fn signals() -> std::sync::MutexGuard<'static, ()> {
+    static SIGNALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SIGNALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 fn shell(script: &str) -> Child {
     spawn(

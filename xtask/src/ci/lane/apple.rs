@@ -1661,7 +1661,9 @@ deployment-target = "17.3"
 
     const SWIFT_PASS: &str =
         r#"{"testNodes":[{"nodeType":"Test Case","name":"swiftPass()","result":"Passed"}]}"#;
-    const SWIFT_FAIL: &str = include_str!("../../../tests/fixtures/xcresult-tests.json");
+    const SWIFT_FAIL: &str = include_str!(
+        "../../../../crates/kithara-devtools-context/tests/fixtures/xcresult-tests.json"
+    );
     const RUST_FAIL: &str = r#"
 <testsuites>
   <testsuite name="kithara-ffi" tests="1" failures="1">

@@ -135,8 +135,12 @@ impl Consumer {
 
     fn hold(&self) -> Result<[lease::Lease; 2]> {
         let held = [
-            lease::hold(&self.slot).context("lease consumer Cargo slot")?,
-            lease::hold(&self.derived).context("lease consumer DerivedData")?,
+            xtask::lease::PROTOCOL
+                .hold(&self.slot)
+                .context("lease consumer Cargo slot")?,
+            xtask::lease::PROTOCOL
+                .hold(&self.derived)
+                .context("lease consumer DerivedData")?,
         ];
         ensure!(
             self.slot.join("ios-measured/rust.tar.zst").is_file(),
@@ -507,8 +511,18 @@ mod tests {
         fs::write(&consumer.admitted, b"pid=lane\n").unwrap();
         wait_for(|| holder.0.try_wait().unwrap().is_some());
         assert!(holder.0.wait().unwrap().success());
-        assert!(lease::evict(&consumer.slot).unwrap().is_none());
-        assert!(lease::evict(&consumer.derived).unwrap().is_none());
+        assert!(
+            xtask::lease::PROTOCOL
+                .evict(&consumer.slot)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            xtask::lease::PROTOCOL
+                .evict(&consumer.derived)
+                .unwrap()
+                .is_none()
+        );
         drop((lane, slot));
         build_cache::reclaim_at_least(&roots, u64::MAX).unwrap();
         assert!(!consumer.slot.exists());
@@ -572,7 +586,7 @@ mod tests {
     fn a_published_handoff_resolves_after_peer_reclaim_in_the_queue_gap() {
         let root = tempfile::tempdir().unwrap();
         let consumer = fixture_consumer(root.path()).unwrap();
-        let producer = lease::hold(&consumer.slot).unwrap();
+        let producer = xtask::lease::PROTOCOL.hold(&consumer.slot).unwrap();
         build_cache::retain_ios_build(&consumer.slot).unwrap();
         drop(producer);
 
@@ -634,8 +648,8 @@ mod tests {
         let consumer = fixture_consumer(root.path()).unwrap();
         fs::remove_dir_all(&consumer.derived).unwrap();
         assert!(consumer.hold().is_err());
-        assert!(!consumer.slot.join(lease::HEARTBEAT).exists());
-        assert!(!consumer.derived.join(lease::HEARTBEAT).exists());
+        assert!(!consumer.slot.join(xtask::lease::HEARTBEAT).exists());
+        assert!(!consumer.derived.join(xtask::lease::HEARTBEAT).exists());
     }
 
     #[test]
@@ -653,8 +667,18 @@ mod tests {
         });
         let mut holder = start_holder(root.path(), &api).unwrap();
         answer.join().unwrap();
-        assert!(lease::evict(&consumer.slot).unwrap().is_none());
-        assert!(lease::evict(&consumer.derived).unwrap().is_none());
+        assert!(
+            xtask::lease::PROTOCOL
+                .evict(&consumer.slot)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            xtask::lease::PROTOCOL
+                .evict(&consumer.derived)
+                .unwrap()
+                .is_none()
+        );
         fs::create_dir_all(consumer.admitted.parent().unwrap()).unwrap();
         fs::write(&consumer.admitted, b"pid=lane\n").unwrap();
         wait_for(|| holder.0.try_wait().unwrap().is_some());
@@ -712,8 +736,8 @@ mod tests {
         .unwrap();
         wait_for(|| holder.0.try_wait().unwrap().is_some());
         for directory in [&consumer.slot, &consumer.derived] {
-            assert!(lease::evict(directory).unwrap().is_some());
-            assert!(!directory.join(lease::HEARTBEAT).exists());
+            assert!(xtask::lease::PROTOCOL.evict(directory).unwrap().is_some());
+            assert!(!directory.join(xtask::lease::HEARTBEAT).exists());
         }
     }
 
@@ -747,7 +771,12 @@ mod tests {
         command.args(["-c", "printf 1; exec sleep 30"]);
         let owner = protect(&config, &process, &mut command).unwrap().unwrap();
         let pid = owner.child.as_ref().unwrap().id();
-        assert!(lease::evict(&consumer.slot).unwrap().is_none());
+        assert!(
+            xtask::lease::PROTOCOL
+                .evict(&consumer.slot)
+                .unwrap()
+                .is_none()
+        );
         drop(owner);
         assert_eq!(
             nix::sys::wait::waitpid(
@@ -757,8 +786,8 @@ mod tests {
             Err(nix::errno::Errno::ECHILD)
         );
         for directory in [&consumer.slot, &consumer.derived] {
-            assert!(lease::evict(directory).unwrap().is_some());
-            assert!(!directory.join(lease::HEARTBEAT).exists());
+            assert!(xtask::lease::PROTOCOL.evict(directory).unwrap().is_some());
+            assert!(!directory.join(xtask::lease::HEARTBEAT).exists());
         }
     }
 }
