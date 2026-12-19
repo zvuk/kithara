@@ -40,18 +40,15 @@ pub fn setup_tracing_with_filter(directives: &str) {
     )));
 }
 
-/// A run-wide `RUST_LOG` and a test's own `tracing(...)` directives are
-/// both wanted: a lane widens the evidence for every test, and a test keeps the
-/// targets the lane never names. Choosing one source over the other dropped the
-/// other entirely, so a lane that set `RUST_LOG` to widen the evidence silenced
-/// the annotated tests it was widened for.
+/// A run-wide `RUST_LOG` and a test's `tracing(...)` directives both apply.
+/// Lanes widen evidence for every test, while tests keep their own targets.
+/// Choosing one source dropped the other and silenced annotated tests.
 ///
-/// A target named by both keeps the more verbose of the two levels, and appears
-/// once: neither source can silence the other, and the result never depends on
-/// how `EnvFilter` resolves a target repeated in one string.
+/// A target in both keeps the more verbose level and appears once. Neither
+/// source can silence the other, avoiding `EnvFilter` duplicate-target order.
 ///
 /// Only `level` and `target=level` are merged. Span and field syntax
-/// (`target[span{field}]=level`) is passed through untouched — this reads
+/// (`target[span{field}]=level`) is passed through untouched - this reads
 /// directives, it does not reimplement them.
 #[cfg(not(rtsan))]
 fn merged_directives(env: Option<&str>, directives: &str) -> String {

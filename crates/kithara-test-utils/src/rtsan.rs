@@ -36,20 +36,14 @@ fn resume_checks() {
 mod preinit {
     /// Brings the runtime up before any shared library's initializer runs.
     ///
-    /// On Linux the standalone runtime is a static archive whose libc interceptors
-    /// are live from the first instruction, while the real `malloc` behind them is
-    /// resolved on first use. The loader runs the initializers of the program's
-    /// shared libraries before the program's own, and glib's — reached through
-    /// ffmpeg, ALSA and D-Bus — allocates in its. That call landed in the
-    /// interceptor while the real allocator was still null and jumped to address
-    /// zero: every lane died in the loader on `SIGSEGV`, before `main`, before the
-    /// runtime could install its own signal handler, with an empty stderr and no
-    /// test named.
+    /// On Linux the standalone runtime uses static libc interceptors while real
+    /// `malloc` resolves on first use. Shared libraries like glib (from ffmpeg,
+    /// ALSA, D-Bus) run initializers first and allocate. That jumped through
+    /// null to `SIGSEGV` before `main`, leaving stderr empty.
     ///
-    /// `.preinit_array` is the one hook the loader runs ahead of every shared
-    /// library initializer, so it is the only point early enough to be safe. macOS
-    /// links the runtime as a dylib whose own initializer already covers this, and
-    /// has no equivalent section.
+    /// `.preinit_array` runs ahead of every shared library initializer, making
+    /// it the earliest safe hook. macOS links a dylib whose initializer handles
+    /// this.
     #[used]
     #[unsafe(link_section = ".preinit_array")]
     static RTSAN_PREINIT: extern "C" fn() = initialize_before_shared_libraries;
@@ -117,8 +111,8 @@ pub const fn permit() -> Permit {
 /// standalone backend, which has no compiler attribute to carry that mark.
 ///
 /// Emitted by `#[kithara::rtsan_forbid_blocking]` around the whole body. Under
-/// the instrumented backend the mark comes from the compiler instead and this
-/// guard is a zero-cost ZST, so the annotation expands to one shape for both.
+/// the instrumented backend, the compiler supplies the mark. This guard stays a
+/// ZST so the annotation expands to one shape.
 #[cfg(all(rtsan, rtsan_standalone))]
 #[must_use = "the scope only marks a realtime context while the guard is alive"]
 pub struct RealtimeScope(rtsan_standalone::ScopedSanitizeRealtime);
@@ -136,7 +130,7 @@ pub fn realtime_scope() -> RealtimeScope {
 #[must_use]
 pub struct RealtimeScope;
 
-/// No-op — see [`RealtimeScope`].
+/// No-op - see [`RealtimeScope`].
 #[cfg(not(all(rtsan, rtsan_standalone)))]
 #[inline(always)]
 pub const fn realtime_scope() -> RealtimeScope {

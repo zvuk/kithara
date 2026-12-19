@@ -1,5 +1,5 @@
-//! Each family gates itself at the head of its own file: a family that is off
-//! registers nothing, so the build script has nothing to materialize.
+//! Each family gates itself at the head of its own file.
+//! A disabled family registers nothing, so the build script materializes nothing.
 
 mod encoded;
 mod hls;

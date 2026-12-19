@@ -63,10 +63,9 @@ pub(in crate::defs) fn analysed(inputs: &[&[u8]]) -> Vec<u8> {
     analysis_file(artifact, frames, rate)
 }
 
-/// One analysis at a time: a session keeps the whole mono track and its
-/// detection buffers in the worker's shared pool region, and `build.rs`
-/// materialises analyses in parallel batches, so concurrent sessions exceeded
-/// the region budget and settled without a beat grid.
+/// One analysis at a time.
+/// A session keeps the whole mono track and detection buffers in the worker's shared pool.
+/// Parallel `build.rs` batches exceeded that region budget and settled without a beat grid.
 ///
 /// A track the pass hears no beat in carries no beat artifact.
 fn analyze(reader: PcmReader) -> (Option<BeatArtifact>, u64) {

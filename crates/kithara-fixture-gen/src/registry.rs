@@ -35,7 +35,7 @@ pub(crate) struct AssetDef {
 inventory::collect!(AssetDef);
 
 impl AssetDef {
-    /// Accessor name: `{func}_{case}`. Unique across the whole registry — every
+    /// Accessor name: `{func}_{case}`. Unique across the whole registry - every
     /// accessor lands in one flat module.
     pub(crate) fn accessor_name(&self) -> String {
         format!("{}_{}", self.func, self.case)

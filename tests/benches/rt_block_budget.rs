@@ -68,17 +68,17 @@ use kithara_test_utils::wait_until_blocking;
 
 mod consts {
     pub(super) const BLOCK_FRAMES: u32 = 128;
-    /// Longer than each warm-up and measured window, at most 22 000 blocks
-    /// of 128 frames at 48 kHz (about 58.7 s), so every measured block of
-    /// the crossfade lane mixes through the fade law.
+    /// Longer than each warm-up and measured window, up to 22 000 blocks of
+    /// 128 frames at 48 kHz (about 58.7 s). Every measured crossfade block
+    /// mixes through the fade law.
     pub(super) const CROSSFADE_SECONDS: f32 = 120.0;
     pub(super) const CROSSFADE_DEPTH: f32 = 0.7;
     pub(super) const CROSSFADE_POSITION: f32 = 0.3;
     /// The highest rate a Host accepts. Its master limiter reserves the
     /// lookahead line for this rate, so the bench limiter does as well.
     pub(super) const HOST_RATE_BOUND: u32 = 768_000;
-    /// Each lane and track count is measured at these lookaheads in turn: none,
-    /// which builds no delay line, and 5 ms, 240 frames at 48 kHz.
+    /// Measures each lane and track count at each lookahead in turn. Covers
+    /// none (no delay line) and 5 ms (240 frames at 48 kHz).
     pub(super) const LOOKAHEAD_MS: [f32; 2] = [0.0, 5.0];
     pub(super) const MEASURED_BLOCKS: usize = 20_000;
     pub(super) const SAMPLE_RATE: u32 = 48_000;
@@ -177,9 +177,9 @@ impl SessionInbox for BenchInbox {
     }
 }
 
-/// A session limiter as a Host runs one with no change scheduled: the controls
-/// in force from each block's first frame, and each report into the cell a read
-/// takes it from.
+/// A session limiter running as a Host does with no scheduled change.
+/// Controls apply from each block's first frame, and reports go to the
+/// readable cell.
 #[derive(Clone, Debug)]
 struct SteadyLimiter {
     ceiling: Ceiling,
@@ -652,10 +652,9 @@ fn prepare_eq_window(
     }
 }
 
-/// Appends what the public deck API reported for an EQ lane's settled window:
-/// the active gains of every band and the settled block the measured window
-/// starts from, with the counters that would invalidate its timing. Only a run
-/// that reads its baseline reads this; the lane itself never reads it back.
+/// Appends public deck API results for an EQ lane's settled window: active
+/// band gains, start block, and invalidating counters. Only baseline runs
+/// read this back; the lane never does.
 fn observe_eq_baseline(
     label: &str,
     gains_db: &[f32],

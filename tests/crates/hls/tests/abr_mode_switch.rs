@@ -183,20 +183,17 @@ fn parse_segment_url(url: &str) -> Option<(usize, usize)> {
 
 /// Collect download/reader segment events from a bus.
 ///
-/// Drains the bus PULL-side (synchronously, on inspection) rather than from a
-/// spawned task. A spawned observer would, under flash on a current-thread
-/// runtime, pin the virtual clock: a bus event wakes it mid `audio.read()`,
-/// but the blocking read holds the runtime's only thread, so the woken task
-/// can never be re-polled to quiescence — its `active_async` slot freezes the
-/// clock, the producer can never advance, and the read deadlocks. A pull drain
-/// holds no slot, so it cannot pin the clock; the broadcast ring buffers events
-/// between drains.
+/// Drains the bus PULL-side synchronously instead of spawning a task. A
+/// spawned observer under flash pins the virtual clock: a bus event wakes
+/// it mid `audio.read()` while the read holds the only thread. Its
+/// `active_async` slot freezes the clock and deadlocks. Pull drains hold no
+/// slot; the ring buffers events between drains.
 struct EventCollector {
     /// Receiver held for pull draining (see [`Self::drain`]).
     rx: Mutex<EventReceiver<TestEvent>>,
-    /// In-flight request→(variant, seg) map, carried across drains.
+    /// In-flight request->(variant, seg) map, carried across drains.
     request_map: Mutex<HashMap<RequestId, (usize, usize)>>,
-    /// Network fetches that completed (URL→variant/seg parsed at enqueue).
+    /// Network fetches that completed (URL->variant/seg parsed at enqueue).
     network_fetches: Mutex<HashSet<(usize, usize)>>,
     /// Reader-side reads (segment boundaries crossed in `read_at`).
     reader_segments: Mutex<Vec<(usize, usize)>>,
@@ -205,8 +202,8 @@ struct EventCollector {
     event_tail: Mutex<Vec<String>>,
     switch_count: AtomicUsize,
     /// Events the broadcast ring overwrote before a drain reached them. A
-    /// missing transition means one of two different bugs — never published,
-    /// or published and lost — and only this counter tells them apart.
+    /// missing transition means one of two different bugs - never published,
+    /// or published and lost - and only this counter tells them apart.
     dropped_events: AtomicUsize,
 }
 
@@ -250,11 +247,9 @@ impl EventCollector {
         self.drain_locked(self.rx.lock());
     }
 
-    /// `drain`'s loop body: the guard enters as a parameter and drops on
-    /// return, same hold window as before — keeps clippy's
-    /// `significant_drop_tightening` from mis-suggesting an early drop
-    /// inside the loop. Mirrors
-    /// `kithara::platform::flash::system::wake::wait_set`.
+    /// `drain`'s loop body; guard enters by parameter and drops on return.
+    /// This avoids clippy's `significant_drop_tightening` warning inside the
+    /// loop. Mirrors `kithara::platform::flash::system::wake::wait_set`.
     fn drain_locked(
         &self,
         mut rx: kithara::platform::sync::MutexGuard<'_, EventReceiver<TestEvent>>,
@@ -417,11 +412,9 @@ impl EventCollector {
         self.reader_segments.lock().clone()
     }
 
-    /// Synthesised view: for every (variant, seg) the reader saw, decide
-    /// whether its body came from the network (completed GET) or from
-    /// the cache (no Completed event for that pair). Returns one record
-    /// per `SegmentReadStart`, dedup'd by (variant, seg) — first sighting
-    /// wins.
+    /// Synthesised view mapping each `(variant, seg)` to network (completed
+    /// GET) or cache (no Completed event). Returns one record per
+    /// `SegmentReadStart`, deduped by first sighting.
     fn segments(&self) -> Vec<SegmentRecord> {
         self.drain();
         let net = self.network_fetches.lock().clone();
@@ -601,25 +594,18 @@ fn read_to_eof<S: StreamType>(audio: &mut LaneAudio<Stream<S>, TestPools>) -> u6
 
 /// Pump until the sample target is met *and* `settled` holds.
 ///
-/// A sample target alone does not bound a phase that is meant to observe a
-/// switch: a consumer reading a warm cache produces those samples in less
-/// wall-clock time than one fetch takes, so the whole budget can be spent on
-/// the outgoing variant and the phase ends before the switch it is watching
-/// for has issued a request. `settled` keeps the window open until the thing
-/// under observation has actually happened; the harness timeout, not the
-/// sample budget, is what fails a switch that never comes.
-/// Once the sample target is met the phase is only waiting for the switch, and
-/// from there it consumes at playback rate.
+/// A sample target alone cannot bound a phase observing a switch. On a
+/// warm cache, reads finish faster than one fetch, ending the phase before
+/// the switch issues a request. `settled` keeps the window open until the
+/// event happens; the harness timeout catches missing switches. Once the
+/// target is met, the phase waits at playback rate.
 ///
-/// The incoming variant is fetched over the network while the outgoing one is
-/// already cached, so an unpaced consumer decides the race before it starts.
-/// Measured on a failing run: within 1.5 s of wall clock the outgoing frontier
-/// had run 87 s of content ahead of the incoming's staged end, and the gap grew
-/// from there — the consumer was pulling about fifty times faster than
-/// playback. No link is fifty times faster than itself, so the assertion below
-/// was asking for something the transition cannot do at any landing. Pacing the
-/// wait gives the switch the same opportunity it has in production; the
-/// assertion itself is unchanged.
+/// The incoming variant fetches over the network while the outgoing one is
+/// cached, skewing unpaced races. In one failing run, the outgoing frontier
+/// ran 87 s ahead in 1.5 s of wall time, pulling about fifty times
+/// playback rate. No link is fifty times faster than itself, so the
+/// assertion demanded something impossible. Pacing matches production; the
+/// assertion stays unchanged.
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 fn read_phase_until<S: StreamType>(
@@ -835,9 +821,9 @@ async fn wait_v0_fully_cached(collector: &EventCollector, segment_count: usize) 
     .expect("v0 never fully prefetched");
 }
 
-/// Shared VOD gated-manual setup: opens a Manual(0) lane against the gated
-/// thirty-segment ladder and returns every owner the caller must keep alive
-/// (server, gate, worker, bus, collector, and the loaded lane).
+/// Shared VOD gated-manual setup opening a Manual(0) lane against the
+/// thirty-segment ladder. Returns all owners callers must keep alive
+/// (server, gate, worker, bus, collector, and loaded lane).
 async fn open_gated_manual(
     manual_thirty_gated: (CreatedHls, SegmentGateHandle),
     backend: DecoderBackend,
@@ -1078,9 +1064,9 @@ async fn wait_for_stalled_event(
 ///
 /// V0's segment 5 body is withheld, so the reader parks at its start. Once the
 /// downloader reports `LoadSlow`, the HLS peer marks V0 non-delivering and ABR
-/// must publish an `EscapeStalled` switch to V1. V0 is the only variant that
-/// fits the initial throughput estimate; V1 is the sole escape candidate once
-/// V0 is excluded, so no pre-stall down-switch can satisfy the test.
+/// must publish an `EscapeStalled` switch to V1. V0 fits the initial
+/// throughput estimate. Once V0 is excluded, V1 is the sole escape
+/// candidate, so no pre-stall down-switch satisfies the test.
 #[kithara::test(
     native,
     tokio,
@@ -1226,18 +1212,16 @@ async fn stalled_boundary_escape_rescues_reader_blocked_on_slow_variant(
 
 /// Multi-track shared ABR: quality persists across tracks, cache serves on replay.
 ///
-/// 1. Track 1, Auto(Some(0)) → plays V0 (1 Mbps); the default
-///    `initial_throughput_bps = Some(2 Mbps)` seed picks V0 as the
-///    highest variant fitting under `2 Mbps / 1.5 ≈ 1.33 Mbps`, so
-///    `decide` issues no boundary switch and V0 segments populate the
-///    cache.
-/// 2. Switch to Manual(1) — V1 (3 Mbps).
-/// 3. Track 2 with Manual(1) → downloads V1 segments.
-/// 4. Switch to Manual(0) for Track 1 replay → future segments switch to V0.
-/// 5. Replay Track 1 → V0 segments served from cache (cached=true).
+/// 1. Track 1, Auto(Some(0)) plays V0 (1 Mbps); default
+///    `initial_throughput_bps = Some(2 Mbps)` selects V0 under `1.33 Mbps`,
+///    caching V0 segments.
+/// 2. Switch to Manual(1) - V1 (3 Mbps).
+/// 3. Track 2 with Manual(1) -> downloads V1 segments.
+/// 4. Switch to Manual(0) for Track 1 replay -> future segments switch to V0.
+/// 5. Replay Track 1 -> V0 segments served from cache (cached=true).
 ///
-/// Variants are ordered `[V0=1 Mbps, V1=3 Mbps]` so the seed lands on V0
-/// — historically the test used `[3 Mbps, 1 Mbps]` and relied on the
+/// Variants are ordered `[V0=1 Mbps, V1=3 Mbps]` so the seed lands on V0.
+/// Historically the test used `[3 Mbps, 1 Mbps]` and relied on the
 /// pre-seed cold-start behaviour where `Auto(Some(0))` stayed on V0
 /// only because `decide` returned `NoEstimate` until samples arrived.
 #[kithara::test(
@@ -1533,13 +1517,12 @@ async fn abr_switch_must_not_redownload_covered_segments(
     }
 }
 
-/// Phase L1: same-codec runtime Manual switch via `AbrHandle::set_mode`.
+/// Phase L1: same-codec runtime Manual switch through `AbrHandle::set_mode`.
 ///
 /// Closes the gap between the isolated `AbrState::commit_pending`-path tests
-/// and the production GUI path. Confirms that a Manual switch initiated mid-
-/// playback (not via `with_initial_abr_mode`) lands at the next segment
-/// boundary, fires `VariantApplied`, and subsequent reader segments come
-/// from the chosen variant.
+/// and the production GUI path. Confirms a mid-playback Manual switch
+/// (not `with_initial_abr_mode`) lands at the next boundary, fires
+/// `VariantApplied`, and serves later segments from the chosen variant.
 #[kithara::test(
     native,
     tokio,
@@ -1691,10 +1674,10 @@ async fn runtime_manual_switch_via_handle_changes_playing_variant(
     );
 }
 
-/// Phase L2: cross-codec runtime Manual switch (AAC → FLAC) via
-/// `AbrHandle::set_mode`. This is the exact reproducer of the production
-/// bug where clicking Manual(3) (FLAC) in the GUI caused a 10s hang
-/// before Phase K's `decode_next_chunk` recovery + `apply_decision` split.
+/// Phase L2: cross-codec runtime Manual switch (AAC -> FLAC) through
+/// `AbrHandle::set_mode`. Reproduces the production bug where clicking
+/// Manual(3) (FLAC) caused a 10s hang before Phase K's `decode_next_chunk`
+/// recovery and `apply_decision` split.
 #[kithara::test(
     native,
     tokio,
@@ -1809,9 +1792,9 @@ async fn runtime_cross_codec_manual_switch_no_hang(#[future(awt)] retained_mixed
 /// files appear in the cache". app.log confirms `GUI: set_mode accepted` fires but no
 /// `commit_variant_switch` invocation follows.
 ///
-/// Root cause hypothesis: when all segments of the current variant are
-/// already cached (prefetch covered the full variant), `HlsPeer` parks
-/// itself in `Poll::Pending` waiting for `reader_advanced`. The reader
+/// Root cause hypothesis: if all segments of the current variant are
+/// cached (prefetch covered it), `HlsPeer` parks in `Poll::Pending` waiting
+/// for `reader_advanced`. The reader
 /// notifies that handle only on seek (`audio.rs:606`), not on
 /// `set_mode`. As a result `apply_boundary_crossing` never runs after a
 /// Manual click, `peek_pending_decision` is never observed, and the
@@ -1841,14 +1824,14 @@ async fn runtime_manual_switch_works_when_all_segments_cached(
     let bus = EventBus::new(8192);
     let collector = EventCollector::new(&bus);
 
-    // download_batch_size larger than total segments → peer fetches the
+    // download_batch_size larger than total segments -> peer fetches the
     // full variant 0 then parks itself idle.
     //
     // The variant is pinned rather than left to `auto(0)`: the subject here is
     // the Manual click, and under Auto the controller reaches its own
     // down-switch off the initial bandwidth estimate before the click lands.
     // The player is then already on variant 1 and a Manual(1) click is a
-    // correct no-op — the assertion below would be waiting for a switch the
+    // correct no-op - the assertion below would be waiting for a switch the
     // user never asked for.
     let hls_config = HlsConfig::for_url(url)
         .downloader(create_test_downloader())
@@ -1888,7 +1871,7 @@ async fn runtime_manual_switch_works_when_all_segments_cached(
         read_until_samples_blocking(audio, 8_192, "all-cached manual warmup").await;
     assert!(warmup_samples > 0, "warmup must produce some audio");
 
-    // The downloader must finish prefetching every v0 segment — the
+    // The downloader must finish prefetching every v0 segment - the
     // all-cached production state the bug reproduces against. Wait on the
     // real download state (one `RequestCompleted` per v0 segment) with a
     // virtual tick and a panicking watchdog; the prior trailing settle nap
@@ -1941,16 +1924,15 @@ async fn runtime_manual_switch_works_when_all_segments_cached(
     );
 }
 
-/// H1 regression (stress runs №6–№8): a Manual click accepted
-/// mid-playback dies silently when the outgoing variant drains to EOF
-/// before the incoming variant primes — the `AtEof` arm of
-/// `progress_variant_transition` aborts the pending transition and no
-/// tick source re-derives the intent.
+/// H1 regression (stress runs #6-#8): a Manual click dies silently if the
+/// outgoing variant hits EOF before incoming primes. `AtEof` in
+/// `progress_variant_transition` aborts the transition and nothing
+/// re-derives the intent.
 ///
 /// Deterministic shape: variant 1's init segment is withheld, so the
 /// incoming session cannot construct while the unpaced drain runs the
 /// fully-cached outgoing to its end. The gate is released only when the
-/// pipeline itself reports `DecoderEvent::TransitionHold` — the signal
+/// pipeline itself reports `DecoderEvent::TransitionHold` - the signal
 /// that the outgoing is parked for the pending switch. Today that event
 /// never fires: the drain reaches EOF, the intent is aborted, the release
 /// never happens, and the `VariantApplied` below never arrives.
@@ -2022,7 +2004,7 @@ async fn runtime_manual_switch_survives_outgoing_eof(#[future(awt)] manual_six: 
     // Release the incoming's init only on the pipeline's own hold signal:
     // with the outgoing parked for the transition, the release timing can
     // no longer race the drain. Without the hold the wait times out at
-    // quiescence and the gate stays closed — the deterministic red path.
+    // quiescence and the gate stays closed - the deterministic red path.
     let gate = init_gate.clone();
     drop(spawn(async move {
         let held = wait_for_event(
@@ -2077,13 +2059,13 @@ async fn runtime_manual_switch_survives_outgoing_eof(#[future(awt)] manual_six: 
 ///
 /// Sequence reproduced from the GUI smoke run:
 /// 1. Cold start V0, play a bit, switch up to V3.
-/// 2. Switch back to V0 — scheduler emits all remaining V0 segments, then
+/// 2. Switch back to V0 - scheduler emits all remaining V0 segments, then
 ///    parks idle (peer fully cached).
-/// 3. Seek somewhere (reader moves but no new fetches required — every
+/// 3. Seek somewhere (reader moves but no new fetches required - every
 ///    target segment is cached).
-/// 4. `handle.set_mode(Manual(1))` — `GUI: set_mode accepted` logs, but
+/// 4. `handle.set_mode(Manual(1))` - `GUI: set_mode accepted` logs, but
 ///    `commit_variant_switch` never fires. Every subsequent Manual click
-///    is silently dropped — player keeps playing V0.
+///    is silently dropped - player keeps playing V0.
 ///
 /// Existing `runtime_manual_switch_works_when_all_segments_cached` covers
 /// bulk-cache + Manual but NOT the seek-in-the-middle case. The seek
@@ -2174,7 +2156,7 @@ async fn runtime_manual_switch_works_after_cache_and_seek(#[future(awt)] manual_
          saw {v0_fetched}/{segment_count}"
     );
 
-    // Seek into a cached region — this is the production trigger. The
+    // Seek into a cached region - this is the production trigger. The
     // peer's `apply_seek_change` resets the queue cursor, leaves the
     // peer parked (every target seg is cached), and (the bug) wipes
     // whatever invariant lets `on_mode_changed → tick → peer.wake()`
@@ -2185,8 +2167,8 @@ async fn runtime_manual_switch_works_after_cache_and_seek(#[future(awt)] manual_
         .seek(Duration::from_secs_f64(seek_target_secs))
         .expect("seek must succeed");
 
-    // Wait on the real seek-applied signal — the reader byte cursor jump
-    // (`HlsEvent::ReaderSeek`) — instead of a wall nap that collapses under
+    // Wait on the real seek-applied signal - the reader byte cursor jump
+    // (`HlsEvent::ReaderSeek`) - instead of a wall nap that collapses under
     // flash and lets `set_mode` fire before the peer has processed the seek
     // epoch bump (defeating the parked-after-seek repro precondition).
     wait_for_event(
@@ -2245,27 +2227,15 @@ async fn runtime_manual_switch_works_after_cache_and_seek(#[future(awt)] manual_
 
 /// Phase P.0' regression: production bug from app.log (2026-05-15).
 ///
-/// User opens a track in Auto mode. A fast CDN delivers the first
-/// ~50 KB segment in a few milliseconds. `record_bandwidth` accepts
-/// the sample, estimator surfaces hundreds of Mbps, ABR `up_switch`
-/// candidate is the highest variant with headroom
-/// ≫ `up_hysteresis_ratio = 1.3`, and `commit_variant_switch` fires on
-/// the FIRST segment boundary — across codecs in real assets, the user
-/// observes "sound disappears, slider keeps moving, then crash".
+/// Fast CDN delivery makes `record_bandwidth` report hundreds of Mbps. ABR
+/// picks the highest variant (`up_hysteresis_ratio = 1.3`) and fires
+/// `commit_variant_switch` on segment 1. Across codecs, sound drops and the
+/// app crashes.
 ///
-/// Expected behaviour: ABR must wait for enough buffer before
-/// committing an up-switch. The first boundary crossing must not
-/// produce a `VariantApplied` event under default settings on a fast
-/// local server: `min_buffer_for_up_switch = 10s` keeps the up-switch
-/// candidate gated behind `AbrReason::BufferTooLowForUpSwitch` until
-/// the buffer fills. Tests that previously masked this with
-/// `abr_fast` fixtures stay green — this one specifically uses
-/// **default** `AbrSettings` to lock down production defaults.
-///
-/// Deterministic fixture: 3 same-codec AAC variants on `CreatedHls`,
-/// no delay rules → fastest possible fetch path. Without the buffer
-/// gate an aggressive up-switch would land at segment 1; with it the
-/// first boundary stays neutral.
+/// Default `AbrSettings` (`min_buffer_for_up_switch = 10s`) must gate
+/// up-switches behind `AbrReason::BufferTooLowForUpSwitch` so boundary 1
+/// emits no `VariantApplied`. Fixture: 3 same-codec AAC variants on
+/// `CreatedHls` with no delay rules.
 #[kithara::test(
     native,
     tokio,
@@ -2290,7 +2260,7 @@ async fn auto_does_not_up_switch_on_first_boundary_with_defaults(
     let bus = EventBus::new(8192);
     let collector = EventCollector::new(&bus);
 
-    // Crucially: NO `with_settings(abr_fast())` — production defaults.
+    // Crucially: NO `with_settings(abr_fast())` - production defaults.
     let hls_config = HlsConfig::for_url(url)
         .downloader(create_test_downloader())
         .store(
@@ -2356,26 +2326,19 @@ async fn auto_does_not_up_switch_on_first_boundary_with_defaults(
     );
 }
 
-/// Phase S regression: rapid cross-codec → same-codec switch race.
+/// Phase S regression: rapid cross-codec -> same-codec switch race.
 ///
-/// User scenario (app.log 2026-05-16): a cross-codec switch followed
-/// by a same-codec switch within the recreate window leaves
-/// `session.media_info` stale and `header_byte_range(v_new)`
-/// returning `Err(NotApplicable)` because of `byte_shift`, then EOF
-/// gets treated as terminal → auto-seek → hang.
+/// User scenario (app.log 2026-05-16): a cross-codec switch then same-codec
+/// switch in the recreate window leaves `session.media_info` stale.
+/// `header_byte_range(v_new)` returns `Err(NotApplicable)` for `byte_shift`,
+/// causing terminal EOF, auto-seek, and hang.
 ///
-/// **CURRENT STATE (work in progress)**: this test as written tends
-/// to consume the cross-codec pending decision via `request_target`
-/// overwrite (Manual(1) replaces Manual(3) in the pending slot
-/// before the boundary commit fires), so the actual race window is
-/// not reliably hit in the in-process server. It additionally
-/// surfaces a separate, pre-existing bug: a same-codec switch from
-/// AAC v=0 to AAC v=1 with `byte_shift` hits `unexpected EOF before
-/// segment buffer filled` — a layout mismatch unrelated to the
-/// cross-codec race. Marked `#[ignore]` until either the `byte_shift`
-/// boundary mismatch is addressed independently or the test is
-/// rewritten to deterministically force the rapid-recreate race
-/// (likely needs `DelayRule` on segment fetches).
+/// **CURRENT STATE (work in progress)**: `request_target` overwrites
+/// Manual(3) with Manual(1) before commit, so the race window rarely hits
+/// in-process. It also exposes another bug: AAC v=0 to v=1 with
+/// `byte_shift` hits `unexpected EOF before segment buffer filled`. Marked
+/// `#[ignore]` until the `byte_shift` mismatch is fixed or the test forces
+/// the race deterministically.
 #[kithara::test(
     native,
     tokio,
@@ -2449,7 +2412,7 @@ async fn rapid_cross_codec_then_same_codec_switch_no_false_eof(
     // hitting the race here.
     kithara::platform::time::sleep(Duration::from_millis(10)).await;
 
-    // Second switch: same-codec sibling of v=0 (AAC v=1) — byte continuity,
+    // Second switch: same-codec sibling of v=0 (AAC v=1) - byte continuity,
     // so it shrinks `served_until` on whatever variant is active and
     // activates v=1 with `served_from = switch_at`.
     handle
@@ -2457,7 +2420,7 @@ async fn rapid_cross_codec_then_same_codec_switch_no_false_eof(
         .expect("Manual(1) (AAC sibling) target valid");
 
     // Read for 15s. Without the fix, decoder hits false EOF inside this
-    // window → `EndOfStream` → kithara-queue may trigger an auto-seek →
+    // window ->`EndOfStream` -> kithara-queue may trigger an auto-seek ->
     // `HangDetector audio_worker_loop no progress for 10s` panic.
     let post_total = spawn_blocking(move || read_to_eof(&mut audio))
         .await
@@ -2477,7 +2440,7 @@ async fn rapid_cross_codec_then_same_codec_switch_no_false_eof(
     );
 
     // Crucially: read_to_eof must NOT return prematurely on a false
-    // EOF mid-window. 15s @ 44100 stereo → ≥ ~600 000 frames if
+    // EOF mid-window. 15s @ 44100 stereo -> >= ~600 000 frames if
     // playback continues; we accept any non-trivial post-switch
     // production as proof.
     assert!(
@@ -2492,25 +2455,17 @@ async fn rapid_cross_codec_then_same_codec_switch_no_false_eof(
     );
 }
 
-/// Production replay (app.log 2026-05-16 09:39–09:42): user plays
-/// FLAC near the end of the track, seeks backwards to ~25%, switches
-/// to a same-codec lower-bitrate AAC variant, then sees a premature
-/// `decoder_next_chunk_safe: Eof` and the playlist advances.
+/// Production replay (app.log 2026-05-16): FLAC near EOF, seek to ~25%,
+/// switch to lower-bitrate AAC, then premature `decoder_next_chunk_safe: Eof`.
 ///
-/// Reduced sequence captured here:
 /// 1. Auto(0) starts on the highest AAC variant.
-/// 2. Play near the end of the track using the `OfflinePlayer`
-///    (real-time rendering — matches CPAL cadence so the reader is
-///    not racing ahead in lock-step with the network).
-/// 3. Backwards seek to ~25 % of the track.
-/// 4. `Manual(low_variant)` — same-codec AAC downswitch (no fence
-///    bump, no decoder recreate).
-/// 5. Continue rendering — assert sustained samples; the bug surfaces
-///    as `EndOfStream` ~hundreds of KB into the new variant.
+/// 2. Play near track end with `OfflinePlayer` (real-time CPAL cadence).
+/// 3. Backwards seek to ~25% of the track.
+/// 4. `Manual(low_variant)` downswitches same-codec AAC without recreate.
+/// 5. Continue rendering and assert sustained samples past `EndOfStream`.
 ///
-/// Uses a packaged AAC fmp4 fixture with `DelayRule` on the high
-/// variant to imitate the real-world CDN latency that lets the reader
-/// land mid-segment when the user clicks lq.
+/// Uses packaged AAC fmp4 with `DelayRule` on the high variant so reads land
+/// mid-segment on lq clicks.
 #[kithara::test(
     native,
     tokio,
@@ -2578,7 +2533,7 @@ async fn play_seek_back_then_same_codec_downswitch_no_premature_eof(
     // deadlines. Slower scheduling may add `Pending` and delay the outer test
     // timeout, but it must not change which state transition wins.
 
-    // Phase 1 — play near end. Track ≈ 220 s; pump 180 s of decoded
+    // Phase 1 - play near end. Track ≈ 220 s; pump 180 s of decoded
     // audio so the seek-back step targets a position well before the
     // current playback head.
     let (mut audio, phase1) = spawn_blocking(move || {
@@ -2596,7 +2551,7 @@ async fn play_seek_back_then_same_codec_downswitch_no_premature_eof(
         collector.audio_trace()
     );
 
-    // Phase 2 — seek backwards to ~25 % of the track (~55 s).
+    // Phase 2 - seek backwards to ~25 % of the track (~55 s).
     audio
         .seek(Duration::from_secs(55))
         .expect("seek backwards must succeed");
@@ -2618,7 +2573,7 @@ async fn play_seek_back_then_same_codec_downswitch_no_premature_eof(
         collector.audio_trace()
     );
 
-    // Phase 3 — same-codec downswitch shq (v=2, 270 kbps) → slq
+    // Phase 3 - same-codec downswitch shq (v=2, 270 kbps) -> slq
     // (v=0, 66 kbps). Both are mp4a.40.2, no cross-codec fence, no
     // decoder recreate.
     let handle = audio
@@ -2628,14 +2583,14 @@ async fn play_seek_back_then_same_codec_downswitch_no_premature_eof(
         .set_mode(AbrMode::manual(0))
         .expect("Manual(0) (slq AAC) target valid");
 
-    // Phase 4 — pump sustained playback post-switch. Bug repro: decoder
+    // Phase 4 - pump sustained playback post-switch. Bug repro: decoder
     // emits a false `decoder_next_chunk_safe: Eof` ~hundreds of KB after the
     // switch and `handle_decode_eof` surfaces it as terminal EOS.
     //
     // Bound by a SAMPLE TARGET, not a wall clock: after a seek to 55 s the
     // track still has ~165 s ahead, so a real-time-only loop would (under
     // flash, where parked reads collapse real time) read the whole tail and
-    // hit a *legitimate* end-of-track EOF — indistinguishable from the bug.
+    // hit a *legitimate* end-of-track EOF - indistinguishable from the bug.
     // Capping at `phase4_target` (≈ 11 s of audio) keeps us far short of the
     // true tail: any `Eof` before the cap is the premature/false EOS the
     // contract guards against, and is still recorded in `saw_eof`.
@@ -2668,10 +2623,10 @@ async fn play_seek_back_then_same_codec_downswitch_no_premature_eof(
 
     // `audio_trace` says nothing about the transition: its filter admits four
     // audio events, none of which the variant-transition path publishes. The
-    // two that discriminate are the variant tags on segment reads — an entry
+    // two that discriminate are the variant tags on segment reads - an entry
     // for the target variant means the incoming session was created and read,
     // so the transition started and failed to commit, while only source-variant
-    // entries mean the incoming reader never opened — and the raw event tail,
+    // entries mean the incoming reader never opened - and the raw event tail,
     // which shows whether the intent reached the ABR state at all and whether a
     // decision was skipped while the seek held the lock.
     let reader_segments = collector.reader_segments();

@@ -31,16 +31,14 @@ fn fire(probe: &'static str, value: u64) {
     );
 }
 
-/// Warms up on `warm_probe` then fires `probe` from [`THREADS`] threads,
-/// returning the peak heap growth over the warm baseline and the growth left
-/// after the threads finish.
+/// Warms up on `warm_probe`, then fires `probe` from [`THREADS`] threads.
+/// Returns peak heap growth over the warm baseline and remaining growth after
+/// threads finish.
 ///
-/// `warm_probe` is `None` once the backend is already warm from an earlier
-/// call. It has to be: a warm-up fires real probes, and a scope standing at
-/// the time records them into the history of the probe it warms on, so
-/// warming again would grow that history before the baseline is taken and
-/// leave the measurement reading what was left to grow rather than what the
-/// history costs.
+/// `warm_probe` is `None` once the backend is already warm. Warm-up fires real
+/// probes, and an active scope would record them into its history. Warming
+/// again would inflate that history before baseline capture and skew the cost
+/// measurement.
 fn hammer(warm_probe: Option<&'static str>, probe: &'static str) -> (usize, usize) {
     /// Firings per thread before measuring: fills the flight recorder's rings and
     /// every per-thread tracing buffer, which are bounded but not preallocated.
@@ -77,9 +75,9 @@ fn hammer(warm_probe: Option<&'static str>, probe: &'static str) -> (usize, usiz
     (peak, left)
 }
 
-/// Loads the symbol cache std keeps for the rest of the process the first
-/// time a panic prints a backtrace, so the overflow panic below cannot read
-/// as heap a dropped scope left behind.
+/// Loads the process-wide symbol cache kept by `std` on the first panic
+/// backtrace. This stops the overflow panic below from looking like leaked heap
+/// after a scope drops.
 fn prime_panic_backtrace() {
     let primed = catch_unwind(|| panic!("priming the panic backtrace cache"));
     assert!(primed.is_err());

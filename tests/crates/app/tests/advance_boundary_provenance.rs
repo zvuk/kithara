@@ -1255,9 +1255,8 @@ async fn seek_near_end_then_eof_advance_emits_only_b_flac(
     harness.close().await;
 }
 
-/// AAC cannot preserve the 0.67 Hz sawtooth slope/phase provenance reliably;
-/// this case uses 440 Hz vs 880 Hz tone provenance to keep the same replay
-/// contract on the lossy codec.
+/// AAC cannot reliably preserve 0.67 Hz sawtooth slope or phase provenance.
+/// This case uses 440 Hz and 880 Hz tones to keep the same replay contract.
 #[kithara::test(native, tokio, timeout(Heavy), hang_timeout_secs(5))]
 async fn natural_eof_advance_emits_only_b_aac(
     #[future(awt)] aac_tracks: (TestServerHelper, [Url; 2]),
@@ -2820,7 +2819,7 @@ fn collect_runs<T: Copy + PartialEq>(classes: &[T]) -> Vec<(T, usize, usize)> {
 /// Merges same-tone runs across silence underrun gaps.
 ///
 /// Underrun gaps are unbounded under load, and silence carries no provenance,
-/// so it should never fragment a tone region or contribute to its length.
+/// so it must never fragment a tone region or contribute to its length.
 fn merge_tone_underrun_gaps(runs: &[ToneRun]) -> Vec<ToneRun> {
     let mut merged_runs = Vec::new();
     let mut idx = 0;

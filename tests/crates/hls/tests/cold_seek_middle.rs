@@ -36,7 +36,7 @@ const POST_SEEK_MIN_ADVANCE_S: f64 = 1.0;
 /// Outcome of [`wait_for_post_seek_progress`].
 enum PostSeekProgress {
     /// Playback resumed and advanced `>= POST_SEEK_MIN_ADVANCE_S` past the
-    /// position the seek actually landed at; carries the landing position
+    /// position the seek landed at; carries the landing position
     /// and the final observed position.
     Advanced { landed: f64, last: f64 },
     /// Budget expired; carries the last position seen (or `None`).
@@ -46,20 +46,16 @@ enum PostSeekProgress {
 /// Park on sink-truth `AudioEvent::PlaybackProgress` after a seek and confirm
 /// audible progress.
 ///
-/// The seek lands at a segment-aligned position that is typically *below* the
-/// requested `seek_target` (e.g. a seek to 13.5s lands at the 12s segment
-/// boundary), so we must NOT assert `pos > seek_target`. Instead we anchor on
-/// the position the seek actually landed at — the first progress sample that
-/// is clearly ahead of the pre-seek head (`pos_before`), proving the playhead
-/// jumped forward — then require playback to advance at least
-/// `POST_SEEK_MIN_ADVANCE_S` beyond that landing point, proving the decoder
-/// resumed and is producing real PCM.
+/// Seeks land at a segment boundary typically *below* `seek_target` (for
+/// example, 13.5s lands at 12s). Do not assert `pos > seek_target`. Anchor
+/// on the landing position, the first progress sample ahead of
+/// `pos_before`. Require advancing at least `POST_SEEK_MIN_ADVANCE_S` past
+/// it to prove PCM output resumed.
 ///
-/// Awaiting on the bus (`rx.recv().await`) is what drives the virtual clock
-/// under flash: time only advances once every flash task parks, and position
-/// only moves when the decode worker delivers frames and emits
-/// `PlaybackProgress`. A wall-clock `sleep`-poll would burn virtual time
-/// without ever interleaving the worker's progress.
+/// Awaiting `rx.recv().await` drives the virtual clock under flash. Time
+/// advances only when all flash tasks park, and progress moves when the
+/// decode worker emits `PlaybackProgress`. A wall-clock `sleep`-poll would
+/// burn virtual time without interleaving worker progress.
 async fn wait_for_post_seek_progress(
     rx: &mut EventReceiver<TestEvent>,
     queue: &QueueControl<TestPools>,
@@ -69,7 +65,7 @@ async fn wait_for_post_seek_progress(
     // The seek jumps forward by ~6s; require the landing to clear the
     // pre-seek head by a comfortable margin so leftover pre-seek progress
     // is never mistaken for the post-seek resume. The anchor is the FIRST
-    // progress sample at/above this floor — a stale pre-seek sample (still
+    // progress sample at/above this floor - a stale pre-seek sample (still
     // near `pos_before`) must not become the anchor, or the advance check
     // would pass on the seek jump alone instead of on real post-seek PCM.
     let landed_floor = pos_before + 2.0;
@@ -258,8 +254,8 @@ async fn run_seek_scenario(ladders: &[Ladder], select_index: usize, backend: Sto
         .expect("seek accepted by player");
 
     // Park on PlaybackProgress (drives the virtual clock) and accept progress
-    // relative to where the seek ACTUALLY landed — segment-aligned, typically
-    // a little below `seek_target` — rather than asserting a fixed
+    // relative to where the seek ACTUALLY landed - segment-aligned, typically
+    // a little below `seek_target` - rather than asserting a fixed
     // `pos > seek_target`. The post-seek decoder must resume and produce real
     // PCM for at least `POST_SEEK_MIN_ADVANCE_S` past the landing point.
     let progress =
@@ -308,11 +304,9 @@ async fn queue_seek_at_index(#[case] ladders: &[Ladder], #[case] index: usize) {
 }
 
 /// Two concurrent `Queue::append` calls for the exact same HLS URL
-/// must both succeed. A cold-cache race between the two in-flight
-/// downloads corrupts the playlist body — one loader starts writing
-/// segment bytes into the file the other is reading as the master
-/// playlist, producing `Playlist parsing error: expected #EXTM3U at
-/// the start of "\0\0..."`.
+/// must both succeed. A cold-cache race corrupts the playlist body when one
+/// loader writes segment bytes into the master playlist file
+/// (`Playlist parsing error: expected #EXTM3U at the start of "\0\0..."`).
 ///
 /// Fix is a proper downloader-level request coalescer (single-flight
 /// layer between `PeerHandle::execute` and the HTTP client).
@@ -421,23 +415,15 @@ async fn queue_seek_long_cold_cache_far_segment(
     queue.close().await;
 }
 
-/// Multi-variant ABR variant: 3 variants × 30 segments × 4s = 120s each,
-/// bandwidths spread wide (300k / 800k / 1.8M). The slow variant has a
-/// 250ms per-segment delay so the ABR controller is tempted to switch
-/// during warm-up playback. Then we seek far ahead (80s) into a cold
-/// portion of the stream.
+/// Multi-variant ABR: 3 variants × 30 segments × 4s (300k/800k/1.8M), 250ms
+/// delay on slow variant to prompt switches before seeking to 80s.
 ///
-/// Reproduces the live multi-variant production hang: `seek past EOF:
-/// new_pos≈2GB len≈27MB seek_from=Current(≈2GB)` → decoder recreate
-/// loop every ~17ms → seek watchdog panic after 5s.
+/// Reproduces `seek past EOF: new_pos≈2GB len≈27MB`, causing a ~17ms recreate
+/// loop and 5s watchdog panic.
 ///
-/// Hypothesis: symphonia's isomp4 moof table accumulates fragment
-/// offsets from multiple variants (each variant has its own
-/// `tfhd.base_data_offset` space). After an ABR switch + seek, the
-/// decoder's fragment table points at absolute offsets that exceed
-/// the physical stream length, so `source.seek(Current(delta))` lands
-/// past EOF forever. `align_decoder_with_seek_anchor` recreates the
-/// decoder but the anchor path then fails again on the same mismatch.
+/// Hypothesis: symphonia's isomp4 moof table accumulates offsets from more
+/// than one variant (`tfhd.base_data_offset`), sending `source.seek` past
+/// EOF on switch plus seek even after `align_decoder_with_seek_anchor`.
 #[kithara::test(
     tracing("kithara_queue=debug,kithara_hls=debug,kithara_stream=debug"),
     tokio,

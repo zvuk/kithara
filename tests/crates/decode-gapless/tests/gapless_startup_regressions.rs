@@ -30,15 +30,13 @@ const SEGMENTS_PER_VARIANT: usize = 6;
 
 /// Playback becomes audible while the tail of the playlist is still withheld.
 ///
-/// The tail is withheld with no release, so startup that depends on any tail
-/// segment never completes and the deadline names it. A timed delay would only
-/// have made such a startup slow, which a loaded machine cannot be told apart
-/// from a slow startup that did not depend on the tail.
+/// The tail is withheld with no release, so startup that depends on any
+/// tail segment never completes. A timed delay would only make it slow,
+/// indistinguishable from load.
 ///
-/// The deadline starts before the resource is opened, so the property holds
-/// wherever the startup wait sits: moving it back into construction hides it
-/// from a clock started at `play`, and the assertion then passes for a player
-/// that never began.
+/// The deadline starts before opening the resource, covering waits inside
+/// construction. Starting at `play` hides those waits and lets a stalled
+/// player pass.
 #[kithara::test(platform = [default, android], native, tokio, timeout(Long), hang_timeout_secs(1))]
 #[case(GaplessMode::MediaOnly)]
 #[case(GaplessMode::CodecPriming)]
@@ -121,9 +119,8 @@ async fn create_delayed_gapless_hls_resource(
 
 /// Head segments arrive late.
 ///
-/// Without the head delay the first segments land before the decoder ever
-/// parks, and the wait the test measures never happens: the assertion passes
-/// on a player that was never asked to wait. Each head segment carries its own
+/// Without the head delay, first segments land before the decoder parks,
+/// skipping the wait under test. Each head segment has its own
 /// `segment_eq` rule so the first-match-wins evaluation cannot depend on the
 /// order the rules were listed in.
 fn delay_rules() -> Vec<DelayRule> {

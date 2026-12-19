@@ -426,9 +426,8 @@ pub(in crate::defs) fn analysis_format() -> Vec<u8> {
     )
 }
 
-/// The format of an analysis the beat pass produced, followed by what the
-/// pass was built under: a new detector or grid keys every analysed fixture
-/// afresh instead of serving the grid an older pass stored.
+/// The format of a beat-pass analysis, followed by its build parameters.
+/// A new detector or grid keys every analysed fixture afresh instead of reusing older grids.
 pub(in crate::defs) fn analysed_format() -> Vec<u8> {
     let mut format = analysis_format();
     format.extend_from_slice(

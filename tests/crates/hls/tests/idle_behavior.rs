@@ -26,10 +26,9 @@ use kithara_integration_tests::{
 use kithara_test_utils::{TestTempDir, temp_dir};
 
 /// Install a panic hook that flips `flag` when a panic message contains
-/// `marker`. The hook fires on every thread, so we can detect the
-/// audio worker's scheduler thread panicking even when the test thread
-/// itself never sees the unwind. The previous hook stays chained so
-/// `cargo nextest` still surfaces the original stderr trace.
+/// `marker`. It runs on every thread to catch audio worker panics that the
+/// test thread misses. The previous hook stays chained so `cargo nextest`
+/// prints the original stderr trace.
 fn arm_panic_marker(marker: &'static str) -> Arc<AtomicBool> {
     let flag = Arc::new(AtomicBool::new(false));
     let flag_clone = Arc::clone(&flag);
@@ -44,20 +43,16 @@ fn arm_panic_marker(marker: &'static str) -> Arc<AtomicBool> {
     flag
 }
 
-/// Bug #1 reproducer: an `Audio<Stream<Hls>>` that nobody pulls from must
-/// not trip `HangWatchdogObserver`. Once `preload()` returns the PCM
-/// ring (capacity ~10 chunks) fills; with no consumer the next
-/// `DecoderNode::tick` returns `TickResult::Waiting` (outlet backpressured),
-/// the scheduler reports `PassOutcome::Waiting` every iteration, and
-/// `HangWatchdogObserver::on_event` ticks the watchdog on each report.
-/// At `KITHARA_HANG_TIMEOUT_SECS=2` the watchdog panics in the worker
-/// thread.
+/// Bug #1 reproducer: an idle `Audio<Stream<Hls>>` must not trip
+/// `HangWatchdogObserver`. After `preload()` returns, the PCM ring (~10
+/// chunks) fills. Without a consumer, `DecoderNode::tick` returns
+/// `TickResult::Waiting` and the scheduler reports `PassOutcome::Waiting`.
+/// `HangWatchdogObserver::on_event` ticks on each report and panics at
+/// `KITHARA_HANG_TIMEOUT_SECS=2`.
 ///
-/// A direct `audio.read()` against the pre-filled ring keeps returning
-/// frames even after the scheduler thread is dead — the symptom is
-/// invisible at the `Audio` surface — so we catch it via a global
-/// panic hook that flips a flag when the watchdog's panic message
-/// lands on any thread.
+/// A direct `audio.read()` still drains the pre-filled ring after the worker
+/// dies, hiding the panic from `Audio`. The global panic hook catches that
+/// panic on any thread.
 #[kithara::test(tokio, native, serial, timeout(Long), hang_timeout_secs(2))]
 async fn idle_does_not_panic_hang_detector(
     #[future(awt)] packaged_hls: CreatedHls,
@@ -93,12 +88,12 @@ async fn idle_does_not_panic_hang_detector(
 
     // Mirror the user-facing app: opening the audio handle implicitly
     // arms its scheduler slot via `preload()`. After that no consumer
-    // pulls — exactly the "idle player" state where the watchdog must
+    // pulls - exactly the "idle player" state where the watchdog must
     // not panic.
     let _ = audio.preload();
 
     // Absence-over-time assertion: the watchdog firing is not an event we
-    // can recv — it flips `watchdog_fired` via the global panic hook. So we
+    // can recv - it flips `watchdog_fired` via the global panic hook. So we
     // let a bounded window (6s = 3× the 2s budget) elapse with nothing to
     // resolve. The audio worker is itself a flash participant: idle, it
     // re-polls on its own virtual `thread_sleep` deadlines, emitting
@@ -118,10 +113,9 @@ async fn idle_does_not_panic_hang_detector(
     );
 }
 
-/// Count files under `root`, excluding the asset store's `_index/`
-/// bookkeeping dir (availability/lru/pins snapshots persisted by the
-/// flush hub) — those are not prefetched media and must not inflate the
-/// prefetch-cap assertion.
+/// Count files under `root`, excluding the asset store `_index/` directory.
+/// That directory holds availability, LRU, and pin snapshots from the flush
+/// hub, not prefetched media.
 fn count_files_recursive(root: &Path) -> usize {
     let mut count = 0;
     let Ok(entries) = fs::read_dir(root) else {
@@ -141,18 +135,14 @@ fn count_files_recursive(root: &Path) -> usize {
     count
 }
 
-/// Bug #2 reproducer: `HlsVariant::dispatch` used to drain the whole
-/// rebuilt queue (init + every segment) without gating on reader
-/// position, so an idle `Audio` handle would download an entire
-/// variant into the on-disk asset cache.
+/// Bug #2 reproducer: `HlsVariant::dispatch` used to drain the full rebuilt
+/// queue without checking reader position. An idle `Audio` handle then cached
+/// the entire variant on disk.
 ///
-/// Verifies the `HlsConfig::look_ahead_bytes` cap is honored: with an
-/// explicit small budget, idle prefetch must stop after roughly
-/// `look_ahead_bytes / segment_size` media segments. Manual mode pins
-/// variant 0 so the cache hit count reflects one variant's prefetch
-/// behavior, free of ABR-switch noise. The assertion's upper bound is
-/// generous — it catches the "no cap at all" regression rather than a
-/// tight tuning number.
+/// Checks that `HlsConfig::look_ahead_bytes` caps idle prefetch to roughly
+/// `look_ahead_bytes / segment_size` segments. Manual mode pins variant 0 to
+/// exclude ABR-switch noise. The generous upper bound catches missing caps,
+/// not tight tuning.
 #[kithara::test(tokio, native, serial, timeout(Long))]
 async fn idle_prefetch_is_capped(
     temp_dir: TestTempDir,
@@ -161,7 +151,7 @@ async fn idle_prefetch_is_capped(
     const LOOK_AHEAD_BYTES: u64 = 128 * 1024;
     let (_server, url) = capped_hls;
     // Shared bus so the downloader's per-fetch `DownloaderEvent`s reach a
-    // root subscriber here — the real signal that prefetch is or is not
+    // root subscriber here - the real signal that prefetch is or is not
     // still running.
     let bus = EventBus::new(8192);
     let mut rx = bus.subscribe::<TestEvent>();
@@ -195,17 +185,14 @@ async fn idle_prefetch_is_capped(
     .await
     .expect("audio creation");
 
-    /// Wait for prefetch quiescence on the real signal instead of a fixed
-    /// wall: each segment fetch emits `DownloaderEvent` (Enqueued/Started/
-    /// Completed). While the downloader is still working under the
-    /// `look_ahead` cap, events keep arriving and reset the window; once the
-    /// cap is hit and no reader advances the position, dispatch stops and no
-    /// further event arrives. A bounded settle window with no event means
-    /// quiescent. Under flash the window collapses to ~0 wall while the
-    /// virtual clock advances to the deadline whenever nothing is runnable.
+    /// Wait for prefetch quiescence using `DownloaderEvent` signals
+    /// (Enqueued, Started, Completed). Events reset the window while fetching
+    /// runs under the `look_ahead` cap. At the cap, dispatch stops and no more
+    /// events arrive. A quiet window means idle. Under flash, wall time is
+    /// near zero while the virtual clock jumps to the deadline.
     const SETTLE_WINDOW: Duration = Duration::from_secs(3);
-    // An event arrived inside the window — a downloader one means prefetch
-    // is still active, any other is ignored — or Lagged, which also means
+    // An event arrived inside the window - a downloader one means prefetch
+    // is still active, any other is ignored - or Lagged, which also means
     // "events are flowing": keep waiting. The bus closing or the settle
     // window elapsing with no event means prefetch has gone quiescent.
     while let Ok(Ok(_) | Err(RecvError::Lagged(_))) = time::timeout(SETTLE_WINDOW, rx.recv()).await
@@ -237,7 +224,7 @@ async fn capped_hls() -> (TestServerHelper, url::Url) {
     // A variant long enough that "stopped at the cap" and "drained the
     // whole thing" cannot be confused. One variant at the encoder's
     // default 128 kbit/s puts roughly 32 KiB in each 2 s segment, so the
-    // look-ahead below buys a handful of them out of SEGMENTS — the gap
+    // look-ahead below buys a handful of them out of SEGMENTS - the gap
     // is wide enough that the exact segment size does not matter.
     let created = server
         .create_hls(

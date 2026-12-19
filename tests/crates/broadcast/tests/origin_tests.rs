@@ -167,9 +167,9 @@ async fn stopping_leaves_a_fetchable_vod_tail(origin_tone: Vec<f32>) {
     );
 }
 
-/// A minute of virtual time costs nothing on a clock that advances, while a
-/// real one would spend it in full — so this reads the simulated clock only,
-/// and stays inside the tier's allowance on that clock.
+/// A minute of virtual time costs nothing on a simulated clock. A real
+/// clock spends it in full, so this test uses only the simulated clock
+/// within the tier allowance.
 #[kithara::test(tokio, timeout(Heavy), feature = "flash")]
 async fn a_live_origin_leaves_the_virtual_clock_free(origin_tone: Vec<f32>) {
     const A_MINUTE: Duration = Duration::from_secs(60);

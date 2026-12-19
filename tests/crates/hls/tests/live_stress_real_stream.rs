@@ -897,7 +897,7 @@ async fn live_stress_real_stream_seek_read_cache(
 /// Ephemeral playback with small LRU cache on a real HLS stream.
 ///
 /// Reads audio chunks to EOF. With a small cache, the downloader
-/// must handle eviction gracefully — no hot-spin, no infinite re-download,
+/// must handle eviction gracefully - no hot-spin, no infinite re-download,
 /// no hang detector panic.
 ///
 /// RED before steps 4-6: downloader hot-spins on empty Batch(vec![]) at
@@ -984,11 +984,11 @@ async fn live_ephemeral_small_cache_playback(
 /// Ephemeral playback with seeks on a real HLS stream.
 ///
 /// Reads chunks, then seeks to random positions several times.
-/// After each seek, reads a few chunks to verify playback resumes.
+/// After each seek, reads a few chunks to check playback resumes.
 /// With a small LRU cache, seeks force re-download of evicted segments.
 ///
 /// RED: seek invalidates the downloader position; with small cache the
-/// sought segment is often evicted → hang detector fires.
+/// sought segment is often evicted -> hang detector fires.
 #[kithara::test(
     tokio,
     native,

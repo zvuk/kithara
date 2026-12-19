@@ -60,8 +60,8 @@ async fn a_long_scenario_outlives_one_virtual_second_under_flash() {
     sleep(Duration::from_secs(3)).await;
 }
 
-/// The scenario deadline is the virtual clock's own: a `Long` scenario that
-/// runs past thirty virtual seconds is cut off at thirty, in no wall time.
+/// The scenario deadline uses the virtual clock. A `Long` scenario running
+/// past thirty virtual seconds stops at thirty in no wall time.
 #[kithara::test(native, tokio, timeout(Long), flash(true), feature = "flash")]
 #[serial_test::serial]
 #[should_panic(expected = "timed out after 30s")]
@@ -74,16 +74,16 @@ async fn real_sleep() {
     sleep(Duration::from_millis(40)).await;
 }
 
-/// The tier is read off the virtual clock, never armed on it: a scenario parked
-/// on a real timer spends wall time and is not moved to its deadline.
+/// The tier reads the virtual clock instead of arming it. A scenario parked
+/// on a real timer spends wall time without moving to its deadline.
 #[kithara::test(native, tokio, timeout(Quick))]
 #[serial_test::serial]
 async fn a_scenario_parked_in_real_time_is_not_moved_to_its_deadline() {
     real_sleep().await;
 }
 
-/// The tier buys no wall time under Flash: an async body that spins past a
-/// second is cut off at one second of wall time, not at the `Long` allowance.
+/// The tier buys no wall time under Flash. An async body spinning past one
+/// second stops at one wall second, ignoring `Long`.
 #[kithara::test(native, tokio, timeout(Long), flash(true), feature = "flash")]
 #[serial_test::serial]
 #[should_panic(expected = "timed out after 1s")]

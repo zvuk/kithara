@@ -7,7 +7,7 @@ use crate::kithara;
 /// Cross-platform temporary directory.
 ///
 /// On native: wraps `tempfile::TempDir` (real filesystem).
-/// On WASM: provides a dummy path — callers that need real FS should
+/// On WASM: gives a dummy path - callers that need real FS must
 /// use `AssetStore::builder(pools()).backend(StorageBackend::Memory)` instead.
 pub struct TestTempDir {
     #[cfg(not(target_arch = "wasm32"))]
@@ -49,8 +49,8 @@ impl TestTempDir {
 
     /// Write `bytes` into this directory under `name` and return the path.
     ///
-    /// Generated bodies live in the fixture store or inside the binary; a test
-    /// that opens a file by path needs them on a real filesystem first.
+    /// Generated bodies live in the fixture store or binary. A test opening a
+    /// file by path needs them on a real filesystem first.
     ///
     /// # Panics
     ///

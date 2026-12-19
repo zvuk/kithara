@@ -33,17 +33,17 @@ mod consts {
     /// carries this tail, so the evidence does not depend on guessing the right
     /// per-test tracing filter in advance.
     ///
-    /// Two lanes so volume cannot evict signal: `#[kithara::probe]` sites fire
-    /// on every call and would flush rare FSM-transition DEBUG lines out of a
-    /// shared ring within milliseconds.
+    /// Two lanes stop volume from evicting signal. `#[kithara::probe]` fires on
+    /// every call and would flush rare DEBUG lines from a shared ring within
+    /// milliseconds.
     pub(super) const MAX_EVENTS: usize = 256;
 
     pub(super) const MAX_EVENT_BYTES: usize = 512;
 
     /// Capacity of the stack capture buffer for string and `Debug` fields.
-    /// Four extra bytes beyond [`MAX_EVENT_BYTES`] guarantee that any char-boundary
-    /// truncation in the capture buffer still exceeds [`MAX_EVENT_BYTES`] when
-    /// formatted lazily, producing the exact same truncation point as eager formatting.
+    /// Four extra bytes past [`MAX_EVENT_BYTES`] keep char-boundary truncation
+    /// longer than [`MAX_EVENT_BYTES`] when formatted lazily. This matches
+    /// eager formatting's exact truncation point.
     pub(super) const MAX_CAPTURE_BYTES: usize = MAX_EVENT_BYTES + 4;
 
     /// How far back a repeat folds into an entry already in the ring.
@@ -70,7 +70,7 @@ mod consts {
     ///
     /// Every probe event carries a monotonic sequence, so comparing whole lines
     /// made each firing unique and the fold never collapsed the probe lane.
-    /// The counters are excluded from the fold key only — the retained entry
+    /// The counters are excluded from the fold key only - the retained entry
     /// keeps the first firing's counter values, and the fold count carries the tempo.
     pub(super) const FOLD_COUNTERS: &[&str] = &["seq", "thread_seq"];
 
@@ -546,12 +546,11 @@ const fn level_tag(level: Level) -> u8 {
     }
 }
 
-/// The rings outlive every `loom::model` execution and are read from the
-/// panic hook, so they stay on the real mutex rather than the platform one:
-/// a loom-modelled lock created inside one execution panics the moment
-/// anything touches it after that execution ends.
+/// The rings outlive every `loom::model` run and are read in the panic hook.
+/// They use the real mutex because a loom-modelled lock panics if touched
+/// after its run ends.
 ///
-/// Poisoning is ignored on purpose — a dump that drops the tail because some
+/// Poisoning is ignored on purpose - a dump that drops the tail because some
 /// other thread died mid-record loses exactly the evidence it was taken for.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)

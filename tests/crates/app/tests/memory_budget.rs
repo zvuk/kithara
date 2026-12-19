@@ -27,7 +27,7 @@ impl Budget {
     /// thread's stack is not heap, and the worker's buffers are the pool's.
     const WORKER_KIB: usize = 256;
     /// One HTTP client and the downloader in front of it. Measured at 15 `KiB`
-    /// — the TLS stack is built on first use, not here.
+    /// because the TLS stack is built on first use, not here.
     const DOWNLOADER_KIB: usize = 256;
     /// Everything above, standing at once. Measured at 707 `KiB`.
     const TOTAL_KIB: usize = 1_536;

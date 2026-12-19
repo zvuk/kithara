@@ -86,8 +86,7 @@ impl From<Fmp4Package> for Vec<u8> {
 ///
 /// # Errors
 ///
-/// Returns an error when the track carries no access units, is missing the
-/// audio metadata the boxes need, or uses a codec without an fMP4 descriptor.
+/// Returns an error when the track has no access units, lacks metadata, or has no fMP4 descriptor.
 pub fn mux_audio_track(
     track: &EncodedTrack,
     gapless_encoding: GaplessEncoding,
@@ -107,8 +106,8 @@ pub fn mux_audio_track(
 ///
 /// # Errors
 ///
-/// Returns an error when a boundary is outside the track or the boundaries are
-/// not strictly increasing, in addition to [`mux_audio_track`] errors.
+/// Returns an error when a boundary is outside the track or not strictly increasing.
+/// Also returns [`mux_audio_track`] errors.
 pub fn mux_audio_track_at(
     track: &EncodedTrack,
     gapless_encoding: GaplessEncoding,

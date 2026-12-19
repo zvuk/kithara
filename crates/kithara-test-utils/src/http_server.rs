@@ -13,8 +13,8 @@ use kithara_platform::{
 };
 use url::Url;
 
-/// A loopback port free at the time of the call, for a child process that
-/// binds its own listener and takes the port as an argument.
+/// A free loopback port for a child process that binds its own listener and
+/// takes the port as an argument.
 ///
 /// # Errors
 ///
@@ -46,7 +46,7 @@ impl TestHttpServer {
         &self.base_url
     }
 
-    /// Spawn `router` on the given address (e.g. `"127.0.0.1:3444"`).
+    /// Spawn `router` on the given address (for example `"127.0.0.1:3444"`).
     ///
     /// # Panics
     ///

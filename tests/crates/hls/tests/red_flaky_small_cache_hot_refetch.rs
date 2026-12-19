@@ -23,15 +23,13 @@ mod consts {
     pub(super) const READER_SLEEP_MS: u64 = 30;
     pub(super) const MIN_PROGRESS_CHUNKS: usize = 100;
     /// Paced-drain budget counted in chunks (~12 s at `READER_SLEEP_MS`
-    /// pacing) — a clock-agnostic stand-in for the old wall-clock playback
+    /// pacing) - a clock-agnostic stand-in for the old wall-clock playback
     /// budget. EOF is not reachable inside the budget and is not required;
     /// a hot-refetch livelock parks the reader forever and trips the test
     /// timeout instead.
     pub(super) const DRAIN_CHUNKS: usize = 400;
-    /// The ladder the drain runs over: two variants, since the reader opens
-    /// in `auto` mode and a single one leaves it nothing to weigh, and 60 s
-    /// of media so the drain budget above runs out before the track does.
-    /// Measured: the drain ends on its 400th chunk with EOF still ahead.
+    /// Ladder for the drain run: two variants give `auto` mode a switch choice.
+    /// Length is 60 s so the drain budget finishes before EOF (at chunk 400).
     pub(super) const VARIANTS: usize = 2;
     pub(super) const SEGMENTS: usize = 20;
     pub(super) const SEGMENT_SECS: f64 = 3.0;
@@ -62,7 +60,7 @@ async fn red_flaky_small_cache_hot_refetch_behind_reader(
         .build();
 
     // Offline pull: park on ring underrun instead of spinning on Pending,
-    // so the loops need no wall-clock deadlines — a hot-refetch livelock
+    // so the loops need no wall-clock deadlines - a hot-refetch livelock
     // becomes a permanent park caught by the hang watchdog / timeout.
     let config = (
         AudioConfig::<Hls<TestPools>>::for_stream(hls_config).build(),

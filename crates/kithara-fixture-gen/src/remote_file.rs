@@ -104,7 +104,7 @@ impl TransferObserver for FetchDiagnostics<'_> {
     }
 }
 
-/// Downloads one public file and verifies its size and SHA-256 digest.
+/// Downloads one public file and checks its size and SHA-256 digest.
 pub(crate) fn fetch_verified(
     url: &Url,
     sha256_hex: &str,

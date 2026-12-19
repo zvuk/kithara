@@ -418,13 +418,11 @@ fn native_source_window<F: FnMut()>(mut work: NativeWork<F>) -> NativeWork<F> {
     work
 }
 
-/// The one measured MP3 decode-to-EOF workload shared by the Criterion and
-/// Metabench registrations: pool-backed file setup and consumption to the
-/// source's real EOF both inside the measured window, with pending input
-/// forwarded to the producer through the integration read harness policy
-/// (`read_to_eof_into` yields on pending and carries the progress watchdog).
-/// Only real EOF completes the sample; stalled or failed input fails the
-/// workload. Fixture preparation stays with each registration.
+/// Shared MP3 decode-to-EOF workload for Criterion and Metabench. Pool-backed
+/// setup and reading to real EOF run inside the measured window.
+/// `read_to_eof_into` yields on pending with the progress watchdog. Only real
+/// EOF completes the sample; stalled or failed input fails. Fixture setup
+/// stays with each registration.
 fn decode_mp3_to_eof(runtime: &Runtime, file_path: &Path) {
     runtime.block_on(async {
         let pools = pools();

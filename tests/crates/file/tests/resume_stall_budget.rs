@@ -43,7 +43,7 @@ mod consts {
 
     /// Advertised full length; the stall leaves a large permanent gap.
     pub(super) const TOTAL: usize = 1_024_000;
-    /// Bytes the server actually delivers before going dark.
+    /// Bytes the server delivers before going dark.
     pub(super) const HEAD: usize = 64 * 1024;
     /// Short idle timeout so each dead fetch cycles quickly.
     pub(super) const INACTIVITY: Duration = Duration::from_millis(300);

@@ -14,7 +14,7 @@ use kithara_test_utils::{TestTempDir, temp_dir};
 
 /// CDN soft-error: server returns 200 OK with text/html body.
 /// The HLS engine must reject this before caching and return a
-/// content-type error — not a decoder parse failure.
+/// content-type error - not a decoder parse failure.
 #[kithara::test(tokio, timeout(Long))]
 async fn html_body_rejected_before_caching(temp_dir: TestTempDir) {
     let helper = TestServerHelper::new().await;

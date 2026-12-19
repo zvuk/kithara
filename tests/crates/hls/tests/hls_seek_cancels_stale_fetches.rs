@@ -80,13 +80,11 @@ async fn build_hls_with_delay(helper: &TestServerHelper) -> Url {
 #[derive(Debug, Default)]
 struct PostSeekObservation {
     /// First `ReaderSeek` event after `seek_at`. Confirms the decoder
-    /// actually called `Seek::seek` on the stream (not just that
-    /// `SeekControl::begin` ran).
+    /// called `Seek::seek` on the stream, not just `SeekControl::begin`.
     reader_seek: Option<TestEvent>,
-    /// First `SegmentReadStart` after `seek_at`. The discriminating
-    /// signal: a healthy seek path emits this with `segment_index ≈
-    /// target`; a broken one emits it with `segment_index ∈ [0..3]`
-    /// because the reader is still chewing through the prefix.
+    /// First `SegmentReadStart` after `seek_at`. A healthy seek emits this
+    /// with `segment_index` near `target`. A broken seek emits `[0..3]`
+    /// because the reader still scans the prefix.
     first_segment_read_start: Option<TestEvent>,
     /// `RequestId`s of `RequestEnqueued` after `seek_at` whose URL
     /// resolves to a prefix segment (`segment_index < target -
@@ -391,8 +389,8 @@ async fn observe_post_seek(
     let mut enqueue_url: HashMap<RequestId, String> = HashMap::new();
     let mut target_segment: Option<usize> = None;
 
-    // Collect until the two discriminating facts are observed — ReaderSeek and
-    // the first post-seek SegmentReadStart — then exit immediately, picking up
+    // Collect until the two discriminating facts are observed - ReaderSeek and
+    // the first post-seek SegmentReadStart - then exit immediately, picking up
     // the diagnostic-only RequestStarted on the way if it arrives first.
     //
     // The timeout bounds collection on the selected clock. Missing fields

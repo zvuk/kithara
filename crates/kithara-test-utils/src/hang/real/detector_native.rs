@@ -11,9 +11,9 @@ use crate::clock;
 mod consts {
     use kithara_platform::time::Duration;
 
-    /// Overshoot past `deadline` after a `remaining()`-bounded wait that
-    /// indicates the thread slept across a process pause rather than waking on
-    /// ordinary timer slack while the peer was deadlocked.
+    /// Overshoot past `deadline` after a `remaining()`-bounded wait. Indicates
+    /// the thread slept across a process pause, not timer slack during a peer
+    /// deadlock.
     pub(super) const PAUSE_OVERSHOOT_MIN: Duration = Duration::from_millis(50);
 
     /// Fraction of `timeout` used as the pause-overshoot threshold for short
@@ -27,22 +27,16 @@ mod consts {
 
 /// Watchdog that detects loops stuck without progress.
 ///
-/// Generic over the context payload `C`. Defaults to [`NoContext`] so the
-/// call-site `HangDetector::new("label", timeout)` stays source-compatible.
-/// On the deadline the stored context (if any) is reported via
-/// [`write_dump`](super::platform::write_dump) and the thread panics with a
-/// stacktrace-friendly message so a hung test fails loudly.
+/// Generic over context `C` (default [`NoContext`]) for source compatibility.
+/// At the deadline it calls [`write_dump`](super::platform::write_dump) with
+/// stored context and panics loudly.
 ///
-/// The panic and dump carry a [`diagnostic`](Self::diagnostic): the source
-/// location of the spinning `hang_tick!` (where it stalled), the location of
-/// the last `hang_reset!` (the last observed progress), and how many ticks
-/// spun since that progress. The `hang_tick!`/`hang_reset!` macros forward
-/// `file!()`/`line!()` through the `*_from` methods; direct method calls fall
-/// back to `#[track_caller]`. The bare "no progress" message alone only says
-/// *that* something hung — these locations say *where* and *since when*.
+/// The panic and dump include [`diagnostic`](Self::diagnostic): spinning
+/// `hang_tick!` location, last `hang_reset!` progress location, and spin count.
+/// Macros pass `file!()`/`line!()` to `*_from`; direct calls use `#[track_caller]`.
 ///
-/// Native uses a monotonic [`Instant`] and checks it on every [`tick`](Self::tick).
-/// (The wasm build has a separate detector with its own clock and reporting.)
+/// Native checks a monotonic [`Instant`] on every [`tick`](Self::tick).
+/// Wasm uses a separate detector with its own clock and reporting.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, with)]
 pub struct HangDetector<C: HangDump = NoContext> {
@@ -50,25 +44,21 @@ pub struct HangDetector<C: HangDump = NoContext> {
     timeout: Duration,
     ctx: Option<C>,
     /// Stamped lazily on the first observation (`tick`/`remaining`), NOT in
-    /// `new`, so the deadline and every later comparison read the SAME clock.
-    /// Under `flash` the constructor can run outside the watched fn's
-    /// flash scope (attribute-expansion order puts the `#[kithara::hang_watchdog]`
-    /// prelude before the `#[kithara::flash(true)]` scope entry), where
-    /// `Instant::now` is real while the body's reads are virtual; an eager
-    /// stamp mixes clocks and false-fires the moment virtual time outruns real.
+    /// `new`, so all comparisons read the SAME clock.
+    /// Under `flash`, `new` can run outside the flash scope, where
+    /// `Instant::now` is real while the body is virtual. An eager stamp mixes
+    /// clocks and false-fires when virtual time outruns real time.
     deadline: Option<Instant>,
-    /// Real-clock stamp taken with the deadline, on `WallInstant` — the one
-    /// clock the platform leaves unvirtualised. Under `flash` the deadline is
-    /// virtual, and the engine advances virtual time in one step whenever the
-    /// process goes quiescent: a budget can expire with no real time spent at
-    /// all. Only a second, unvirtualised reading separates that from a stall
-    /// that really lasted the budget.
+    /// Real-clock stamp taken with the deadline on unvirtualised `WallInstant`.
+    /// Under `flash`, virtual time jumps forward on quiescence, so a budget can
+    /// expire with no real time spent. Only this second reading separates that
+    /// from a stall lasting the real budget.
     started_real: Option<WallInstant>,
     #[field(with, option_set_some)]
     dump_dir: Option<PathBuf>,
-    /// Source location of the most recent reset — the last observed progress.
+    /// Source location of the most recent reset - the last observed progress.
     last_progress: Option<(&'static str, u32)>,
-    /// Source location of the most recent tick — where the loop stalled.
+    /// Source location of the most recent tick - where the loop stalled.
     last_tick: Option<(&'static str, u32)>,
     _marker: PhantomData<C>,
     fired: bool,
@@ -154,11 +144,9 @@ impl<C: HangDump> HangDetector<C> {
             })
     }
 
-    /// Liveness budget left before the deadline, on the current (real or
-    /// virtual) clock; zero once it has passed. An event-driven wait parks
-    /// bounded by this: woken early by its event on progress, or released at
-    /// the deadline so the following [`tick`](Self::tick) fires on a genuine
-    /// stall — no busy-poll, and no dependency on counting the producer.
+    /// Liveness budget left before the deadline on the active clock; zero once
+    /// passed. Event waits park bounded by this budget. Progress wakes them
+    /// early; expiry lets the next [`tick`](Self::tick) fire without busy-polling.
     #[must_use]
     pub fn remaining(&mut self) -> Duration {
         let remaining = self
@@ -188,11 +176,9 @@ impl<C: HangDump> HangDetector<C> {
     }
 
     /// `reset` that also refreshes the stored context, forwarded by
-    /// `hang_reset!($ctx)`. Records the app state observed at the last progress
-    /// point so a later stall dumps the freshest context even if the spinning
-    /// `hang_tick!` carried none. The context is produced by a closure that this
-    /// (real) detector invokes; the no-`hang` build's detector drops it
-    /// uncalled, so the collection is provably skipped in release.
+    /// `hang_reset!($ctx)`. Records app state at the last progress point for
+    /// later stalls. This real detector calls the closure; no-`hang` builds drop
+    /// it uncalled in release.
     #[track_caller]
     pub fn reset_with<F: FnOnce() -> C>(&mut self, ctx_fn: F) {
         self.ctx = Some(ctx_fn());

@@ -40,15 +40,13 @@ impl Drop for TimeoutOverride {
 /// Shortens (or lengthens) the watchdog budget every [`default_timeout`] call
 /// hands out while the returned guard lives.
 ///
-/// A test needing a watchdog to fire faster than the ambient budget takes this
-/// instead of writing `KITHARA_HANG_TIMEOUT_SECS`: mutating the process
-/// environment while any other thread reads it is undefined behaviour, and a
-/// mutex over the writers does not fix that — the readers are the other half of
-/// the race, and most of them (`std`, dependencies) cannot be made to take a
-/// lock. This override is one atomic, so it races with nothing.
+/// Tests needing a shorter watchdog use this instead of writing
+/// `KITHARA_HANG_TIMEOUT_SECS`. Mutating the environment races with concurrent
+/// readers (`std`, dependencies) and causes UB. A writer mutex cannot fix
+/// unlocked readers; this override is one race-free atomic.
 ///
-/// A zero `timeout` is ignored (the ambient budget stays), since a watchdog that
-/// has already expired the moment it is armed reports every wait as a hang.
+/// A zero `timeout` is ignored and leaves the ambient budget unchanged. An
+/// already-expired watchdog would report every wait as a hang.
 pub fn override_timeout(timeout: Duration) -> TimeoutOverride {
     let nanos = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);
     let previous = OVERRIDE_NANOS.swap(nanos, Ordering::AcqRel);
@@ -57,7 +55,7 @@ pub fn override_timeout(timeout: Duration) -> TimeoutOverride {
 
 /// Watchdog timeout: a test's [`override_timeout`] wins, else
 /// `KITHARA_HANG_TIMEOUT_SECS` (native), else a built-in budget. Precedence of
-/// optional configuration, not a recovery chain — each source is the deliberate
+/// optional configuration, not a recovery chain - each source is the deliberate
 /// answer for its scope (one test, one run, everything else).
 #[must_use]
 pub fn default_timeout() -> Duration {

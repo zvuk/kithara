@@ -20,9 +20,8 @@ const CHANNELS: u16 = 2;
 /// LAME tag layout convention (LAME tech FAQ):
 ///   1. The first MP3 frame after the ID3 header carries a Xing or Info
 ///      header (4-byte marker `Xing` or `Info`).
-///   2. Exactly 120 bytes after that marker is the start of the 36-byte
-///      LAME extension (encoder name "LAME"/"Lavc"/"Lavf" at offset 0,
-///      `enc_delay/enc_padding` 24-bit field at offset +21..+24).
+///   2. Exactly 120 bytes after that marker starts the 36-byte LAME
+///      extension (name at offset 0, `enc_delay/enc_padding` at +21..+24).
 ///
 /// A bare search for "LAME"/"Lavc"/"Lavf" inside the bitstream is wrong:
 /// those four-byte sequences appear in audio data by coincidence.
@@ -55,11 +54,9 @@ fn write_enc_delay(bytes: &mut [u8], lame_tag_off: usize, new_enc_delay: u32) {
     bytes[s + 2] = (val & 0xff) as u8;
 }
 
-/// Decode the given MP3 bytes via the chosen backend at the requested
-/// `gapless` setting and return the index of the first sample whose
-/// absolute value exceeds `threshold`. For a sawtooth signal that
-/// starts at amplitude ~1.0, this index is the count of leading
-/// silence samples the decoder emitted.
+/// Decode MP3 bytes through the chosen backend with `gapless` and return
+/// the first sample index above `threshold`. For a sawtooth starting at
+/// amplitude ~1.0, this index equals the leading silence sample count.
 async fn measure_leading_silence(
     mp3_bytes: Vec<u8>,
     backend: DecoderBackend,

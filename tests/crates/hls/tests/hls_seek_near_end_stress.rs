@@ -46,40 +46,32 @@ mod consts {
     /// Each individual seek must land or fail within this budget.
     /// A hang is anything > this (the user reports >10 s freezes).
     pub(super) const SEEK_BUDGET: Duration = Duration::from_secs(6);
-    /// Minimum post-seek position advance we require to declare a
-    /// landed seek as "playing again".
+    /// Minimum post-seek position advance that marks a seek as playing.
     ///
-    /// Decision log: the AAC decoder strips its algorithmic delay
-    /// (`outputDelay`, ~40 ms for AAC-LC @ 44.1 kHz) at the head of the
-    /// PCM stream — the visible track length is correspondingly
-    /// shorter than the container duration. The closest seek offset
-    /// in [`NEAR_END_OFFSETS_S`] is 0.5 s; with the strip eating
-    /// ~0.04 s of that residual budget, the largest reliable post-seek
-    /// advance for that offset is ~0.45 s. Using 0.4 leaves ~0.05 s of
-    /// margin so the iter does not spuriously hang at the EOF.
+    /// AAC strips algorithmic delay (`outputDelay`, ~40 ms at 44.1 kHz),
+    /// shortening visible length below container duration. The closest
+    /// offset in [`NEAR_END_OFFSETS_S`] is 0.5 s, leaving ~0.45 s after
+    /// the strip. Using 0.4 keeps ~0.05 s margin before EOF.
     pub(super) const MIN_POST_SEEK_ADVANCE_S: f64 = 0.4;
     /// Time given to the player to consume some PCM after the seek
     /// before we sample position.
     pub(super) const POST_SEEK_RENDER_WALL: Duration = Duration::from_millis(1_500);
-    /// Loader settle deadline. Measured settle is under 200 ms; the
-    /// margin is wide because a loaded runner parks on real sockets
-    /// while short timers keep the virtual clock moving. It stays under
-    /// [`ITER_DEADLINE`] so a stalled load reports itself instead
-    /// of being preempted by the backstop.
+    /// Loader settle deadline. Measured settle is under 200 ms.
+    /// The wide margin handles runners parked on real sockets while
+    /// short timers advance the virtual clock. It stays under
+    /// [`ITER_DEADLINE`] so stalled loads report themselves first.
     pub(super) const LOAD_DEADLINE: Duration = Duration::from_secs(8);
     /// Warmup settle deadline, on the same footing as
     /// [`LOAD_DEADLINE`]: measured warmup is under 350 ms.
     pub(super) const WARMUP_DEADLINE: Duration = Duration::from_secs(8);
     /// Pre-seek warmup. Mirrors "just opened, briefly listened, then
     /// dragged the playhead". Short enough that the player is still
-    /// inside segment 0 when seek fires — prod scenario from the user.
+    /// inside segment 0 when seek fires - prod scenario from the user.
     pub(super) const PRE_SEEK_PLAY_S: f64 = 0.5;
-    /// Backstop for the steps that own no budget of their own — queue
-    /// construction, append and select. Every other step is bounded by
-    /// the phase budgets above, all of which stay below this value so
-    /// they fire first and name themselves. The attempt reports the
-    /// phase it was in, because this deadline cannot know which wait it
-    /// interrupted.
+    /// Backstop for unbudgeted steps: queue setup, append, and select.
+    /// Other steps use phase budgets below this value so they fire first.
+    /// The run reports its active phase because this deadline cannot tell
+    /// which wait it interrupted.
     pub(super) const ITER_DEADLINE: Duration = Duration::from_secs(10);
 }
 
@@ -101,7 +93,7 @@ enum IterOutcome {
 }
 
 impl IterOutcome {
-    /// An attempt that failed with no seek target to report.
+    /// A try that failed with no seek target to report.
     const fn errored_without_target(iter: u32, error: String) -> Self {
         Self::Errored {
             iter,
@@ -111,10 +103,9 @@ impl IterOutcome {
     }
 }
 
-/// Every per-phase budget must be reachable. The iteration deadline backstops
-/// the steps that own no budget; a phase budget at or above it can never fire,
-/// so the phase would be reported by the backstop, which does not know which
-/// wait it interrupted.
+/// Every per-phase budget must be reachable below the iteration backstop.
+/// A budget at or above it never fires, so the backstop reports the failure
+/// without knowing which wait it interrupted.
 #[kithara::test]
 fn every_phase_budget_is_reachable_under_the_iteration_deadline() {
     for (name, budget) in [
@@ -131,8 +122,8 @@ fn every_phase_budget_is_reachable_under_the_iteration_deadline() {
     }
 }
 
-/// The step an attempt is executing, published so the iteration backstop can
-/// name the wait it interrupted instead of guessing one.
+/// Active step of a run, published so the iteration backstop can name the
+/// wait it interrupted instead of guessing.
 #[derive(Debug, Clone, Copy)]
 enum AttemptPhase {
     Setup,
@@ -172,11 +163,11 @@ async fn build_hls(helper: &TestServerHelper, include_sidx: bool) -> Url {
         .master_url()
 }
 
-/// Run one fresh-player attempt: spin up Queue + Player, append the HLS
-/// track, wait for loader, briefly play, seek to `target`, observe.
+/// Run one fresh player try: create Queue and Player, append the HLS track,
+/// wait for load, play briefly, seek to `target`, and observe.
 ///
-/// Returns `IterOutcome::Ok` if the seek landed within tolerance and
-/// playback advanced afterwards; otherwise `Hung` or `Errored`.
+/// Returns `IterOutcome::Ok` if the seek lands within tolerance and playback
+/// advances; otherwise returns `Hung` or `Errored`.
 async fn run_one_attempt(
     iter: u32,
     url: &Url,
@@ -286,8 +277,8 @@ async fn run_one_attempt(
         }
 
         // Seek-landed: wait on the sink-truth events the worker emits after
-        // applying the seek — `SeekComplete` (post-seek output committed) or a
-        // `PlaybackProgress` whose position is within tolerance of `target` —
+        // applying the seek - `SeekComplete` (post-seek output committed) or a
+        // `PlaybackProgress` whose position is within tolerance of `target` -
         // rather than polling the tick-cached position. A `Failed` transition is
         // the failure branch. The budget is a virtual hang ceiling under flash.
         match wait_for_seek_landed(&mut rx, &queue, track_id, target, consts::SEEK_BUDGET).await {
@@ -419,7 +410,7 @@ enum PostSeekAdvance {
 }
 
 /// Wait until playback advances at least `min_advance` seconds past
-/// `target`, observed via `PlaybackProgress`. Proves "playing again after
+/// `target`, observed through `PlaybackProgress`. Proves "playing again after
 /// seek" on real PCM-commit progress. `Failed` is surfaced; the budget caps
 /// the wait and the timeout carries the last observed position.
 async fn wait_for_post_seek_advance(

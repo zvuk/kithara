@@ -26,9 +26,9 @@ use tracing::info;
 use url::Url;
 
 /// Basic integration test for HLS playback functionality.
-/// This test verifies that:
+/// This test checks that:
 /// 1. HLS session can be opened
-/// 2. Audio source can be obtained
+/// 2. Audio source can be got
 /// 3. Rodio decoder can be created from the stream
 ///
 /// Note: This test uses a local test server.
@@ -84,7 +84,7 @@ async fn test_basic_hls_playback(
     //
     // A `Lagged(n)` is also proof of liveness: under flash the pipeline floods
     // the (capacity-32) bus with events before this first `recv` is polled, so
-    // the receiver legitimately laps. `n` events were produced — exactly the
+    // the receiver legitimately laps. `n` events were produced - exactly the
     // signal we wait on. Only a `Closed` channel (the bus dropped without ever
     // producing) is a real failure.
     match live_rx.recv().await {

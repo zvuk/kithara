@@ -21,12 +21,10 @@ impl PreKillGuard {
     }
 }
 
-/// Report a detected hang. wasm cannot panic (`panic = "immediate-abort"`
-/// turns it into a fatal `RuntimeError: unreachable` that kills the Worker),
-/// so the detector reports through [`kithara_platform::logging::log_error`], which
-/// writes to the browser `console` and is safe in every scope (including the
-/// audio worklet, where the global `tracing` subscriber's cross-instance
-/// vtable would trap).
+/// Report a detected hang. wasm cannot panic because `panic = "immediate-abort"`
+/// triggers fatal `RuntimeError: unreachable` and kills the Worker. Reports go
+/// through [`kithara_platform::logging::log_error`] to `console`, safe even in
+/// audio worklets where `tracing` traps.
 pub(crate) fn write_dump<C: HangDump>(label: &str, ctx: &C, _dir: Option<&Path>, diag: &str) {
     let flash = flash::hang_dump(label);
     let flash = if flash.trim().is_empty() {
@@ -40,7 +38,7 @@ pub(crate) fn write_dump<C: HangDump>(label: &str, ctx: &C, _dir: Option<&Path>,
     ));
 }
 
-/// Record attempt-correlated hang evidence for `#[kithara::test]` expansions.
+/// Record try-correlated hang evidence for `#[kithara::test]` expansions.
 #[doc(hidden)]
 pub fn record_test_hang(label: &str, diagnostic: &str) {
     write_dump(label, &NoContext, None, diagnostic);

@@ -70,7 +70,7 @@ pub fn sample_buffer(pools: &Pools, values: &[f32]) -> kithara_bufpool::SampleBu
     buffer
 }
 
-/// Acquire an empty byte buffer from the supplied facade.
+/// Get an empty byte buffer from the supplied facade.
 #[must_use]
 pub fn byte_buffer(pools: &Pools) -> kithara_bufpool::ByteBuffer {
     pools.get::<u8>()

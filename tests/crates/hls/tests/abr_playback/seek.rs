@@ -115,7 +115,7 @@ fn check_seek_sequence(
 /// Stream must continue producing chunks after seek sequence.
 ///
 /// Regression for app3.log: DRM track plays to 23.97s with seeks,
-/// then stops producing chunks → `recv_outcome_blocking` hang.
+/// then stops producing chunks ->`recv_outcome_blocking` hang.
 ///
 /// Parameterized: path × ABR mode to isolate DRM vs HLS vs no-ABR.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
@@ -190,7 +190,7 @@ pub(crate) async fn stream_continues_after_seek(
     .expect("read phase join");
 }
 
-/// Same test but without ABR (fixed variant 0) — baseline.
+/// Same test but without ABR (fixed variant 0) - baseline.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 pub(crate) async fn fixed_variant_on_production_ladder_plays_without_hang(
     temp_dir: TestTempDir,
@@ -260,9 +260,9 @@ pub(crate) async fn fixed_variant_on_production_ladder_plays_without_hang(
 
 /// Seek after decode-to-EOF in mmap (non-ephemeral) DRM mode must produce samples.
 ///
-/// Regression: after ABR switch + full decode to EOF, random seeks land on
-/// segments whose byte offsets are no longer visible in the `StreamIndex` layout,
-/// causing `read_at` to return Retry forever.
+/// Regression: after an ABR switch and full decode to EOF, random seeks hit
+/// segments missing from `StreamIndex`. `read_at` then returns Retry
+/// forever.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 pub(crate) async fn seek_after_eof_mmap_produces_samples(
     temp_dir: TestTempDir,
@@ -697,15 +697,13 @@ pub(crate) fn read_abr_chunk<T>(context: String, read: impl FnOnce() -> T) -> T 
     output
 }
 
-/// ABR is locked while a seek is pending, so the seek lands on the variant that
-/// played before it even after the estimate fell below that variant. The lock
-/// ends with the seek and a switch splices at the decode head, so the first
-/// tick after the landing may already move the rest of the landing segment.
+/// ABR stays locked during a pending seek, keeping the prior variant even
+/// if throughput drops. The lock ends with the seek. A switch splices at
+/// decode head, so the next tick can move the landing segment.
 ///
 /// The assertion is on the decision ABR makes, not on how many segment
-/// boundaries play before it takes effect. Segments requested while the lock
-/// was held still arrive, and how many of them there are depends on how long
-/// the seek stayed pending — not on ABR.
+/// boundaries play before it takes effect. Segments requested under the
+/// lock still arrive; their count depends on seek duration, not ABR.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(3))]
 pub(crate) async fn abr_frozen_during_seek_resumes_after(
     temp_dir: TestTempDir,

@@ -579,7 +579,7 @@ async fn flac_abr() -> (TestServerHelper, CreatedHls) {
 /// Scenario:
 /// 1. Two variants: V0 (ascending, high bandwidth, delayed) and V1 (descending, low bandwidth)
 /// 2. ABR starts on V0, switches to V1 when V0 segments become slow
-/// 3. Consume the completed join, then verify descending PCM
+/// 3. Consume the completed join, then check descending PCM
 /// 4. 200 random seeks with direction + integrity checks
 #[kithara::test(
     native,

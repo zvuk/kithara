@@ -175,7 +175,7 @@ fn flac_48k_format() -> Vec<u8> {
     consts::FLAC_48K_FORMAT.to_vec()
 }
 
-/// Lossless Zvuk catalogue tracks resolved on cache miss via `GraphQL`
+/// Lossless Zvuk catalogue tracks resolved on cache miss through `GraphQL`
 /// (`stream.flac` MP4-wrapped FLAC), unwrapped without re-encoding, and
 /// pinned by length and SHA-256 on both containers.
 #[kithara::asset(

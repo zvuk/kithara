@@ -9,18 +9,15 @@ use super::{
 
 /// Watchdog that detects loops stuck without progress (wasm build).
 ///
-/// Mirrors the native [`HangDetector`](super::HangDetector) API but cannot
-/// panic — on wasm a panic is a fatal `RuntimeError: unreachable` that kills
-/// the Worker — so on the deadline it only reports via
-/// [`write_dump`](super::platform::write_dump) (the browser console) and
-/// re-arms. The clock is [`coarse_now_ms`](kithara_platform::time::coarse_now_ms)
-/// (`Date.now()`), which is safe in every scope including the audio worklet,
-/// sampled sparsely (see [`Self::CLOCK_SAMPLE_TICKS`]) to keep the render thread free
-/// of per-tick JS-boundary crossings.
+/// Mirrors native [`HangDetector`](super::HangDetector) without panicking,
+/// because wasm panics trigger fatal `RuntimeError: unreachable`. At the
+/// deadline it logs to [`write_dump`](super::platform::write_dump) and re-arms.
+/// Uses [`coarse_now_ms`](kithara_platform::time::coarse_now_ms) (`Date.now()`),
+/// safe in audio worklets. Sampled sparsely ([`Self::CLOCK_SAMPLE_TICKS`]) to
+/// avoid per-tick JS crossings.
 ///
-/// Like native it carries a [`diagnostic`](Self::diagnostic) (stuck location,
-/// last-progress location, spin depth) in the report, so the console line says
-/// *where* the worklet stalled, not just that it did.
+/// Carries a [`diagnostic`](Self::diagnostic) (stuck location, last progress,
+/// spin depth) so console output shows where the worklet stalled.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, with)]
 pub struct HangDetector<C: HangDump = NoContext> {
@@ -29,9 +26,9 @@ pub struct HangDetector<C: HangDump = NoContext> {
     ctx: Option<C>,
     #[field(with, option_set_some)]
     dump_dir: Option<PathBuf>,
-    /// Source location of the most recent reset — the last observed progress.
+    /// Source location of the most recent reset - the last observed progress.
     last_progress: Option<(&'static str, u32)>,
-    /// Source location of the most recent tick — where the loop stalled.
+    /// Source location of the most recent tick - where the loop stalled.
     last_tick: Option<(&'static str, u32)>,
     /// Clock at the first sampled tick since construction or the last
     /// [`reset`](Self::reset). `None` until the first sample, so the common
@@ -47,14 +44,10 @@ pub struct HangDetector<C: HangDump = NoContext> {
 }
 
 impl<C: HangDump> HangDetector<C> {
-    /// Read the clock only once per this many `tick()` calls. On wasm every
-    /// clock read is a JS-boundary crossing — too costly to do per tick on the
-    /// audio render thread, where this detector runs (the `Audio::read` consume
-    /// path executes inside the `AudioWorkletGlobalScope`). A short-lived
-    /// detector that ticks fewer times than this — the common read path — never
-    /// reads the clock at all; only a loop that spins past the threshold samples
-    /// it, and a genuinely stuck spin racks up ticks fast enough to be caught
-    /// well within any second-scale timeout.
+    /// Read the clock once per this many `tick()` calls. On wasm, each clock
+    /// read crosses the JS boundary and is too costly per tick in
+    /// `AudioWorkletGlobalScope`. Short-lived detectors never read the clock.
+    /// Stuck loops pass the threshold quickly and are caught within timeouts.
     const CLOCK_SAMPLE_TICKS: u32 = 64;
 
     /// Milliseconds in a second.
@@ -108,12 +101,10 @@ impl<C: HangDump> HangDetector<C> {
     }
 
     /// Liveness budget left before the deadline on the coarse wasm clock; zero
-    /// once it has passed. Mirrors the native `remaining` so the `hang_park!`
-    /// event-driven wait parks bounded by it — woken early by its event on
-    /// progress, or released at the deadline so the next [`tick`](Self::tick)
-    /// reports a genuine stall. A park is not the per-tick hot path, so the
-    /// single clock read here is affordable; like [`tick`](Self::tick) the first
-    /// observation lazily anchors `started_ms` (one clock by construction).
+    /// once passed. Mirrors native `remaining` so `hang_park!` bounds waits.
+    /// Progress wakes waits early; expiry lets [`tick`](Self::tick) report a
+    /// stall. Parks are rare, so one clock read is cheap. First observation
+    /// lazily anchors `started_ms`.
     #[must_use]
     pub fn remaining(&mut self) -> Duration {
         let now = coarse_now_ms();
@@ -139,11 +130,9 @@ impl<C: HangDump> HangDetector<C> {
     }
 
     /// `reset` that also refreshes the stored context, forwarded by
-    /// `hang_reset!($ctx)`. Records the app state observed at the last progress
-    /// point so a later stall dumps the freshest context even if the spinning
-    /// `hang_tick!` carried none. The context is produced by a closure that this
-    /// (real) detector invokes; the no-`hang` build's detector drops it
-    /// uncalled, so the collection is provably skipped in release.
+    /// `hang_reset!($ctx)`. Records app state at the last progress point for
+    /// later stalls. This real detector calls the closure; no-`hang` builds drop
+    /// it uncalled in release.
     #[track_caller]
     pub fn reset_with<F: FnOnce() -> C>(&mut self, ctx_fn: F) {
         self.ctx = Some(ctx_fn());

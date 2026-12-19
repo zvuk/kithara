@@ -188,8 +188,8 @@ fn read_final_tail(
 /// 3. Compute total byte length from server config
 /// 4. Compute optimal random chunk size proportional to stream
 /// 5. Sample `seek_iterations` random seek positions in `(0, len - chunk_size)`
-/// 6. For each: seek → read → verify every byte matches the fixture data
-/// 7. Final: seek to `len - chunk_size`, read all → verify EOF
+/// 6. For each: seek -> read -> check every byte matches the fixture data
+/// 7. Final: seek to `len - chunk_size`, read all -> check EOF
 #[kithara::test(
     tokio,
     native,

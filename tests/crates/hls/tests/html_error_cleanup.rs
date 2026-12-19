@@ -53,9 +53,9 @@ enum HtmlScenario {
     PartialHtml,
 }
 
-/// Build the HLS master URL for `scenario` on the shared server and return the
-/// orphan-cache prefix to assert against (`None` → the whole cache must be
-/// empty; `Some(prefix)` → no cache file may start with `prefix`).
+/// Build the HLS master URL for `scenario` on the shared server and return
+/// the orphan-cache prefix to check. `None` requires an empty cache.
+/// `Some(prefix)` forbids cache files starting with `prefix`.
 fn build_scenario(
     helper: &TestServerHelper,
     scenario: HtmlScenario,
@@ -97,15 +97,13 @@ fn build_scenario(
     }
 }
 
-/// After `Stream::new` fails with `text/html` at some layer, no orphan
-/// pre-allocated cache file may remain for the failing URL. Current behaviour
-/// keys the mmap file by URL — confirmed by both cases:
+/// After `Stream::new` fails with `text/html`, no orphan cache file can remain
+/// for that URL. The mmap file is keyed by URL in both cases:
 ///
-/// * `AllHtml` — master playlist itself is HTML; the whole cache must be empty.
-/// * `PartialHtml` — master is valid, media playlist for variant 0 returns HTML;
-///   the master may remain cached (it succeeded) but no `v0*` orphan may exist
-///   (exercises the `acquire_resource` → `InvalidContent` path at
-///   `atomic_fetch.rs:67`).
+/// * `AllHtml` - the master playlist is HTML, so the cache must stay empty.
+/// * `PartialHtml` - the master succeeds and variant 0 returns HTML. The
+///   master can stay cached, but no `v0*` orphan can exist. This hits
+///   `acquire_resource` -> `InvalidContent` at `atomic_fetch.rs:67`.
 #[kithara::test(tokio, timeout(Long))]
 #[case::master_all_html(HtmlScenario::AllHtml, "HTML master playlist must fail Stream::new")]
 #[case::media_after_valid_master(
@@ -137,9 +135,9 @@ async fn html_playlist_failure_leaves_no_orphan_cache_files(
     let result = Stream::<Hls<TestPools>>::new(config).await;
     assert!(result.is_err(), "{fail_msg}");
 
-    // The failure-path cleanup (LeaseResource::Drop → remove_resource) runs
+    // The failure-path cleanup (LeaseResource::Drop -> remove_resource) runs
     // synchronously before `Stream::new` returns the Err asserted above, so the
-    // orphan is already gone — assert directly, no wait/poll (the Err IS the
+    // orphan is already gone - assert directly, no wait/poll (the Err IS the
     // cleanup-done signal).
     let leftover = collect_cache_files(temp_dir.path());
     let suspicious: Vec<std::path::PathBuf> = orphan_prefix.map_or_else(
@@ -164,10 +162,9 @@ async fn html_playlist_failure_leaves_no_orphan_cache_files(
     );
 }
 
-/// A dead HTML endpoint must not produce a retry storm on the shared
-/// Downloader. The current behaviour issues a single `Stream::new` attempt
-/// which fails immediately; if future code wires auto-retry into the
-/// transport, the hit count must still be bounded.
+/// A dead HTML endpoint must not cause a retry storm on the shared Downloader.
+/// Now a single `Stream::new` call fails at once. If future code adds
+/// auto-retry to transport, the hit count must stay bounded.
 #[kithara::test(tokio, timeout(Long))]
 async fn html_master_playlist_does_not_retry_storm(temp_dir: TestTempDir) {
     let helper = TestServerHelper::new().await;
@@ -195,7 +192,7 @@ async fn html_master_playlist_does_not_retry_storm(temp_dir: TestTempDir) {
     let _ = Stream::<Hls<TestPools>>::new(config).await;
 
     // Subscribe AFTER the initial (failed) attempt so `rx` only carries FUTURE
-    // requests — a retry storm. The `request_count` delta is the backstop in
+    // requests - a retry storm. The `request_count` delta is the backstop in
     // case a retry races the subscribe.
     let mut rx = bus.subscribe();
     let start_hits = master.request_count();

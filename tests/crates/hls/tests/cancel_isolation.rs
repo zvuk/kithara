@@ -31,14 +31,12 @@ mod consts {
 /// fetching the surrounding segments (0..2 and 4..5). Per the audit: the
 /// validator on `download_atomic_bytes` is only applied to playlists / DRM
 /// keys, not to media segments. Even if one segment writes html bytes into
-/// its `AssetResource`, sibling fetches in the same `HlsPeer::poll_next`
-/// batch share `peer_cancel + epoch_cancel` and neither token fires from
-/// `HlsPeer`'s `on_complete` failure paths.
+/// `AssetResource`, sibling fetches share `peer_cancel + epoch_cancel`.
+/// Neither token fires from `HlsPeer`'s `on_complete` failure paths.
 ///
-/// Failure mode the test would reveal: if a future change wires the
-/// segment writer / `on_complete` failure into `epoch_cancel.cancel()` or
-/// into a wider abort, sibling segments would never be requested. That
-/// would manifest as `segments[i].request_count() == 0` for some `i != 3`.
+/// Failure mode revealed: if `on_complete` failures trigger
+/// `epoch_cancel.cancel()` or a wider abort, siblings are never requested.
+/// That manifests as `segments[i].request_count() == 0` for some `i != 3`.
 #[kithara::test(tokio, timeout(Long))]
 async fn html_segment_does_not_cancel_sibling_fetches(temp_dir: TestTempDir) {
     let helper = TestServerHelper::new().await;

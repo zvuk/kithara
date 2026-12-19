@@ -55,15 +55,14 @@ async fn wait_for_frames<R: AudioRead>(audio: &mut R, budget: Duration) -> usize
 
 /// Write test WAV to a temp file and return config for it.
 ///
-/// The returned [`TestTempDir`] owns an isolated cache directory —
-/// callers keep it alive for the lifetime of the test so the shared
-/// app cache at `env::temp_dir()/kithara` stays untouched, and the
-/// directory is auto-deleted when the test returns.
+/// The returned [`TestTempDir`] owns an isolated cache directory. Keep it
+/// alive during the test so `env::temp_dir()/kithara` stays untouched. It
+/// deletes the directory on drop.
 ///
-/// Every reader in this file pulls off the real-time thread — from a
-/// blocking pool thread or from the test task itself, never from a render
-/// callback. Reads publish their events inline on that owning thread; deck
-/// callbacks consume only PCM packets and report through deck channels.
+/// Every reader pulls off the real-time thread: from a pool thread or the
+/// test task, never a render callback. Reads publish their events inline on
+/// that owning thread; deck callbacks consume only PCM packets and report
+/// through deck channels.
 fn test_wav_config(
     tmp: &NamedTempFile,
     worker: &PlayWorker<TestPools>,
@@ -99,10 +98,9 @@ async fn test_audio_new(#[case] wav_input: NamedTempFile) {
 
 /// The decoder topic opens with the initial `DecoderChanged`.
 ///
-/// The receiver takes that one topic on purpose. A multi-member set polls its
-/// members in declaration order, so a worker that already enqueued
-/// `AudioEvent::FormatDetected` on its first pass would preempt this event on
-/// a shared receiver no matter which was published first.
+/// The receiver takes that one topic on purpose. A multi-member set polls
+/// in declaration order. A queued `AudioEvent::FormatDetected` would
+/// preempt this event regardless of publish order.
 #[kithara::test(tokio, platform = all)]
 async fn test_audio_new_publishes_initial_decoder_changed(wav_1000: NamedTempFile) {
     let region = pools();
@@ -140,9 +138,9 @@ async fn test_audio_new_publishes_initial_decoder_changed(wav_1000: NamedTempFil
 
 /// A receiver over several topics reports no order between them.
 ///
-/// It polls its members in declaration order and yields the first that holds
-/// an event, so `TestEvent`'s `Audio` preempts a `Decoder` event published
-/// before it. Publication order survives only inside one topic.
+/// It polls members in declaration order and yields the first ready event.
+/// So `TestEvent`'s `Audio` preempts a `Decoder` event published before it.
+/// Publication order survives only inside one topic.
 #[kithara::test]
 fn a_shared_receiver_prefers_its_earlier_declared_topic() {
     let bus = EventBus::new(16);
@@ -412,7 +410,7 @@ async fn test_audio_preload_rearms_after_seek(wav_44100: NamedTempFile) {
 
 /// `preloaded` is a one-way latch: once set by `preload()`, it must
 /// survive seeks.  If seek resets it, the audio callback switches to
-/// blocking recv — parking the thread on every empty ringbuf poll.
+/// blocking recv - parking the thread on every empty ringbuf poll.
 #[kithara::test(tokio, platform = all)]
 async fn preloaded_survives_seek(wav_88200: NamedTempFile) {
     let region = pools();

@@ -49,10 +49,9 @@ async fn allow_block_bridge_passes() {
     sanctioned_bridge(&pair);
 }
 
-/// A message already in the queue is not a licence. `recv` is a blocking API
-/// at every call site, and which side wins the race with its producer changes
-/// between runs; a detector that reads only the park reports the same code in
-/// one run and stays silent in the next.
+/// A message already in the queue is not a licence. `recv` blocks at every
+/// call site, and race winners vary across runs. A detector checking only
+/// parks would miss it on lucky runs.
 #[kithara::test(flash(false))]
 #[should_panic(expected = "[no_block]")]
 async fn a_queued_message_does_not_hide_mpsc_recv() {

@@ -30,12 +30,11 @@ mod consts {
     pub(super) const MAX_FIELDS: usize = 5;
 }
 
-/// Firings of one probe a scope's history holds. Past it that probe stops
-/// entering the history and every reader of it fails, so a hot probe can
-/// neither swell the process nor hand a census a silently truncated history,
-/// while the other probes keep recording. The latest firing of each probe
-/// stays readable either way. The history is bounded by this cap times the
-/// probe call sites the process compiled.
+/// Firings of one probe a scope's history holds. Past this cap, that probe
+/// stops recording and readers fail, while other probes continue. This stops
+/// hot probes from growing memory or silently truncating history. The latest
+/// firing stays readable either way. Total history is bounded by this cap times
+/// compiled probe sites.
 pub const MAX_EVENTS: usize = 1 << 19;
 
 /// One recorded firing. Every string is `'static`, so recording a firing
@@ -72,9 +71,9 @@ impl ProbeEvent {
 
 struct State {
     recorded: Option<Arc<Notify>>,
-    /// [`Scope::wait_for`] calls parked on `recorded`. A firing signals only
-    /// while one waits: under the virtual clock every signal takes the
-    /// scheduler lock, and the hot probes fire once per scheduler pass.
+    /// [`Scope::wait_for`] calls parked on `recorded`. Firing signals only
+    /// while someone waits. Under the virtual clock, each signal takes the
+    /// scheduler lock, and hot probes fire every pass.
     waiting: usize,
     events: Vec<ProbeEvent>,
     /// Probe names seen by this process. Bounded by the probe call sites, and
@@ -180,9 +179,9 @@ pub struct Scope {
 
 /// Records every probe firing until the scope drops.
 ///
-/// The process keeps one recording, so a scope taken while this thread already
-/// holds one joins it rather than starting a second: the history survives until
-/// the outermost scope drops. Another thread waits for that drop.
+/// The process keeps one recording. A second scope on this thread joins it,
+/// keeping history until the outer scope drops. Other threads wait for that
+/// drop.
 ///
 /// A nested scope closes before the one it joined, which is what holding it in
 /// a local or a nested value gives. Outliving that one leaves it reading a
@@ -231,9 +230,9 @@ pub fn events() -> Vec<ProbeEvent> {
 
 /// The firings recorded so far, and whether any probe stopped entering them.
 ///
-/// The reader for evidence written from a destructor: [`events`] fails on an
-/// overflowed history, and a panic there aborts the process instead of
-/// reporting the assertion the test was already failing.
+/// The reader for evidence written from a destructor. [`events`] fails on
+/// overflowed history, and panicking in a destructor aborts the process and
+/// hides the test's assertion failure.
 #[must_use]
 pub fn recorded() -> (Vec<ProbeEvent>, bool) {
     let state = lock(&STATE);

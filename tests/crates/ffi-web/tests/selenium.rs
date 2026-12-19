@@ -54,15 +54,12 @@ mod consts {
     /// The `script.RealmType` a Web Worker's realm reports.
     pub(super) const DEDICATED_WORKER_REALM: &str = "dedicated-worker";
 
-    /// Installed before the page's own scripts run (via CDP
-    /// `Page.addScriptToEvaluateOnNewDocument` for Chrome, and again as a
-    /// same-origin script right after `goto()` for browsers without CDP
-    /// support). Captures `console.log/warn/error` plus uncaught errors and
-    /// unhandled promise rejections into `window.__consoleLogs`, so a
-    /// bootstrap failure that happens *before* the test can inject anything
-    /// (a failed dynamic `import()`, a rejected top-level `await`) still
-    /// shows up: without this a stuck "Initializing WASM..." status reports
-    /// only a bare timeout with no indication of what the browser saw.
+    /// Installed before page scripts run through CDP
+    /// `Page.addScriptToEvaluateOnNewDocument` on Chrome, or after `goto()`
+    /// otherwise. Captures `console.log/warn/error`, uncaught errors, and
+    /// unhandled rejections into `window.__consoleLogs`. Bootstrap failures
+    /// like failed `import()` or rejected top-level `await` remain visible
+    /// instead of showing a bare timeout.
     pub(super) const CONSOLE_CAPTURE_JS: &str = r#"
         if (!window.__consoleLogs) {
             window.__consoleLogs = [];
@@ -562,9 +559,8 @@ struct Snapshot {
     pos: Option<f64>,
     playing_rate: Option<f32>,
     /// Audio-thread process calls the session has served. The render callback
-    /// runs inside an `AudioWorkletProcessor` no page script can see, so two
-    /// snapshots that stand at the same count say the browser stopped calling
-    /// it — which reads exactly like a stalled decode from `pos` alone.
+    /// runs inside an invisible `AudioWorkletProcessor`. Two equal counts mean
+    /// the browser stopped calling it, resembling a stalled decode.
     rt_process_calls: Option<u64>,
     /// Underruns recorded over the same window: a callback that keeps running
     /// while this climbs is starving rather than stopped.
@@ -810,17 +806,14 @@ impl WasmPlayerSelenium {
 
     /// Count dedicated Web Workers, through `WebDriver` `BiDi`.
     ///
-    /// Returns `(worker_count, worker_origins)` — only dedicated workers, not
+    /// Returns `(worker_count, worker_origins)` - only dedicated workers, not
     /// service workers, shared workers or worklets. The equivalent Chrome
     /// `DevTools` call answers this browser only; every browser this lane can
     /// name speaks `BiDi`.
     ///
-    /// The realm type is selected here rather than by the `type` argument of
-    /// `script.getRealms`: Firefox implements only `"window"` there and
-    /// rejects every other value as an unsupported operation, so asking the
-    /// browser to filter answers nothing in one of the two browsers this lane
-    /// names. Every realm carries its own type, and reading it is the same
-    /// answer in both.
+    /// Realm type is filtered here instead of through `script.getRealms`'s
+    /// `type` argument. Firefox supports only `"window"` and rejects other
+    /// values. Reading each realm's type works in both browsers.
     async fn count_web_workers(&self) -> Result<(usize, Vec<String>), String> {
         let bidi = self
             .driver
@@ -920,10 +913,9 @@ impl WasmPlayerSelenium {
             .map_err(|err| format!("currentTimeMs conversion failed: {err}"))
     }
 
-    /// Install [`consts::CONSOLE_CAPTURE_JS`] via CDP
-    /// `Page.addScriptToEvaluateOnNewDocument` so it runs before any of the
-    /// page's own scripts, on every navigation in this session — including
-    /// the very first one. Chrome-only (CDP); Firefox relies solely on the
+    /// Install [`consts::CONSOLE_CAPTURE_JS`] through CDP
+    /// `Page.addScriptToEvaluateOnNewDocument` before page scripts run on each
+    /// navigation, including the first. Chrome-only (CDP); Firefox relies on
     /// post-`goto()` injection in [`Self::install_console_capture`].
     async fn install_boot_capture(&self) {
         if self.config.browser != BrowserKind::Chrome {
@@ -939,9 +931,8 @@ impl WasmPlayerSelenium {
     }
 
     /// Best-effort same-origin install, run right after `goto()`. Covers
-    /// browsers without CDP support (Firefox) and reinforces the CDP install
-    /// below; a no-op when the guard in [`consts::CONSOLE_CAPTURE_JS`] shows
-    /// it is already installed for this document.
+    /// non-CDP browsers (Firefox) and reinforces CDP install below. No-op when
+    /// [`consts::CONSOLE_CAPTURE_JS`] is already installed.
     async fn install_console_capture(&self) {
         let _ = self
             .driver
@@ -1170,12 +1161,12 @@ impl WasmPlayerSelenium {
         self.stop_and_replay_verify().await
     }
 
-    /// Run the worker count scenario: verify workers are created and cleaned up
+    /// Run the worker count scenario: check workers are created and cleaned up
     /// as expected during the player lifecycle.
     ///
     /// Uses a baseline approach: WASM infrastructure (`tokio_with_wasm`,
-    /// `wasm_safe_thread`) may create its own workers at page load. We measure
-    /// the baseline and check that exactly 2 *additional* workers appear after
+    /// `wasm_safe_thread`) can create its own workers at page load. We measure
+    /// the baseline and check that exactly 2 *other* workers appear after
     /// track load (engine command worker + shared audio worker).
     async fn run_worker_count_scenario(&self) -> Result<(), String> {
         self.open_player_page().await?;
@@ -1856,7 +1847,7 @@ async fn wait_test_server_port(receiver: Receiver<u16>, timeout: Duration) -> Re
 /// Create a [`WasmPlayerSelenium`] session with its owning harness.
 ///
 /// Returns both the harness (which keeps trunk/webdriver/test-server
-/// processes alive via [`ChildGuard`]) and the `WebDriver` session.
+/// processes alive through [`ChildGuard`]) and the `WebDriver` session.
 /// The caller must keep the harness alive for the session's lifetime
 /// and drop it **after** the session is closed.
 #[kithara::fixture]
@@ -1876,7 +1867,7 @@ async fn selenium_setup() -> (SeleniumHarness, WasmPlayerSelenium) {
 
 /// Run a selenium scenario with screenshot-on-failure and session cleanup.
 ///
-/// Takes ownership of the session to ensure `close()` is always called.
+/// Takes ownership of the session to make sure `close()` is always called.
 /// The harness is dropped after cleanup, stopping child processes.
 async fn selenium_teardown(session: WasmPlayerSelenium, name: &str, result: Result<(), String>) {
     if result.is_err() {
@@ -2011,7 +2002,7 @@ async fn selenium_hls_log_scenario(
     run_scenario(selenium_setup, Scenario::HlsLog).await;
 }
 
-/// Verify Web Worker count at each lifecycle stage:
+/// Check Web Worker count at each lifecycle stage:
 /// - After page load: 0 workers (engine starts lazily)
 /// - Steady state after track load: 2 workers (engine + shared audio)
 /// - Ephemeral `spawn_blocking` workers (probe/decoder) cleaned up

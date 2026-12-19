@@ -94,9 +94,9 @@ fn run_rapid_random_seeks(
 
 /// Stress test: 20 seconds of rapid seeking after ABR switch.
 ///
-/// Reproduces production bug: after ABR switch (V0 AAC → V3 FLAC),
-/// seek causes deadlock because `detect_format_change` picks wrong
-/// segment offset → decoder created at wrong position → "missing ftyp atom".
+/// Reproduces a production deadlock after switching V0 AAC to V3 FLAC.
+/// `detect_format_change` picked the wrong offset, creating the decoder at a
+/// bad position with "missing ftyp atom".
 #[kithara::test(
     tokio,
     native,

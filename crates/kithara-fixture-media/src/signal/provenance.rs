@@ -15,11 +15,9 @@ pub enum FrameClass {
 /// `window` = frames per window; `tol` = allowed deviation of the mean
 /// per-frame modular delta from +/-1.0 i16 units.
 ///
-/// A window's mean covers the step into its first frame as well as the steps
-/// between its own frames, so the windows together read every step the stream
-/// contains. Reading only the interior steps would drop one step per window --
-/// precisely the steps that land on a window boundary -- and a splice that
-/// landed there would be invisible to every caller.
+/// A window's mean covers the step into its first frame and internal steps.
+/// Together, the windows read every step in the stream.
+/// Interior-only steps drop boundary steps, hiding any splice that lands on one.
 #[must_use]
 pub fn classify_windows(left: &[f32], window: usize, tol: f32) -> Vec<FrameClass> {
     if window < 2 {

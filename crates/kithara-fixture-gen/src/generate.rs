@@ -25,8 +25,8 @@ mod consts {
     pub(super) const DISABLE_REMOTE_FIXTURES_ENV: &str = "KITHARA_DISABLE_REMOTE_FIXTURES";
     /// A wait on another build's fixture shorter than this is two builds
     /// starting together, not one waiting on the other. Cargo holds a build
-    /// script's output until it ends, so the warning a longer wait prints is
-    /// the one trace of it the job log gets.
+    /// script's output until it ends. So the warning from a longer wait is
+    /// the only trace the job log gets.
     pub(super) const WAIT_REPORTED: Duration = Duration::from_secs(1);
 }
 

@@ -295,11 +295,11 @@ async fn run_seek_pcm_window_check(mut audio: LaneAudio<Stream<Hls<TestPools>>, 
     );
 }
 
-/// Non-blocking read that yields to the event loop between attempts.
+/// Non-blocking read that yields to the event loop between tries.
 ///
 /// On wasm32 main thread, `Atomics.wait` is forbidden. The audio pipeline
-/// uses `preload()` mode where `read()` returns 0 when data isn't ready yet.
-/// We yield via `gloo_timers` to let async downloads and Web Workers proceed.
+/// uses `preload()` mode where `read()` returns 0 when data is not ready yet.
+/// We yield through `gloo_timers` to let async downloads and Web Workers proceed.
 async fn read_with_yield(
     audio: &mut LaneAudio<Stream<Hls<TestPools>>, TestPools>,
     buf: &mut [f32],
@@ -309,10 +309,9 @@ async fn read_with_yield(
 
 /// Pull the pipeline's first PCM, returning how many samples it produced.
 ///
-/// A read that stays pending for its whole budget is a pipeline still
-/// fetching, not a pipeline that has nothing to give: only the end of the
-/// stream ends the warmup early. Collapsing the two would judge a slow
-/// browser as a silent one.
+/// A read pending for its full budget is still fetching, not empty. Only
+/// stream end finishes warmup early. Merging both cases would judge a slow
+/// browser as silent.
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn warm_up(
     audio: &mut LaneAudio<Stream<Hls<TestPools>>, TestPools>,
@@ -388,9 +387,9 @@ async fn read_outcome_with_yield_limit(
 
 /// One macrotask turn, so fetch and worker messages make progress.
 ///
-/// A timer turn is clamped to at least 4 ms once timers nest, which Firefox
-/// applies to this loop; a message-port turn has no clamp, so the wait
-/// tracks the pipeline instead of the browser's timer policy.
+/// Nested timers clamp to at least 4 ms, which Firefox applies to this
+/// loop. A message-port turn has no clamp, tracking the pipeline instead of
+/// timer policy.
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn yield_macrotask() {
@@ -887,7 +886,7 @@ async fn stress_rapid_seeks_must_not_stall(#[future(awt)] stress_source: (TestSe
     );
 }
 
-/// Seek-to-zero after heavy pressure: ensures the beginning of the track
+/// Seek-to-zero after heavy pressure: makes sure the beginning of the track
 /// is still accessible after thousands of operations.
 ///
 /// Catches the bug where seeking back to position 0 produces no data
@@ -897,7 +896,7 @@ async fn stress_rapid_seeks_must_not_stall(#[future(awt)] stress_source: (TestSe
 /// - Warmup: read 20 chunks
 /// - Stress: 500 random seeks (prime the pipeline, exercise eviction)
 /// - Reset: seek to 0
-/// - Verify: read at least 50 chunks from the beginning, all valid
+/// - Check: read at least 50 chunks from the beginning, all valid
 /// - Position must be near 0 after seeking, then advance monotonically
 #[kithara::test(wasm, serial, timeout(Long), hang_timeout_secs(1))]
 #[kithara_test_utils::kithara::hang_watchdog]
@@ -1165,9 +1164,9 @@ async fn stress_seek_near_start_after_mid_playback_must_land_inside_first_segmen
     );
 }
 
-/// TestEvent-level regression guard for seek behavior in browser path:
-/// one seek command should produce one seek-complete, and playback progress
-/// after that seek should advance without extra backward resets.
+/// TestEvent-level regression guard for browser seeks. One seek command
+/// must emit one seek-complete, and progress after it must advance without
+/// extra backward resets.
 #[kithara::test(wasm, serial, timeout(Long), hang_timeout_secs(1))]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn stress_seek_events_single_reset_and_monotonic_progress(

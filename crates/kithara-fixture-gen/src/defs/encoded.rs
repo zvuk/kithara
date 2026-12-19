@@ -71,12 +71,10 @@ fn rhythm_mp3(
     .bytes
 }
 
-/// A saw whose STREAMINFO leaves the frame count at zero, which is what the
-/// encoder writes when it cannot seek back over its own header. A decoder that
-/// reads zero there cannot know the duration, so a demuxer has to prove it
-/// opens without scanning to EOF — the contract the streaming-FLAC regressions
-/// hold. `signal_flac` backfills that field; this body is the one that must
-/// not have it.
+/// A saw whose STREAMINFO leaves the frame count at zero, as written when seeking back fails.
+/// A decoder reading zero cannot know the duration.
+/// So a demuxer must prove it opens without scanning to EOF, matching streaming-FLAC regressions.
+/// `signal_flac` backfills that field; this body must not have it.
 ///
 /// Embedded because the browser suite reads it and wasm has no store.
 #[kithara::asset(ext = "flac", content_type = "audio/flac", embed)]

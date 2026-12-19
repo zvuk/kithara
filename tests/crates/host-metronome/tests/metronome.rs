@@ -44,9 +44,8 @@ mod consts {
     /// Peak of a beat click: five eighths of a downbeat.
     pub(super) const BEAT_PEAK: f32 = 0.6125;
     pub(super) const PEAK_TOLERANCE: f32 = 1e-6;
-    /// How far under its level a click's sampled peak may fall: the samples
-    /// nearest the crests of the tone around the envelope's peak miss the
-    /// crest by less than this at every rate from 44.1 kHz.
+    /// Maximum drop below level for a click's sampled peak. Samples near tone
+    /// crests miss the peak by less than this at 44.1 kHz and above.
     pub(super) const PEAK_SHORTFALL: f32 = 0.01;
     /// A click rises from silence: its beat frame carries the silent foot of
     /// the rise, so it first sounds one frame later.
@@ -62,14 +61,14 @@ mod consts {
     /// Frames the default duck takes to return the deck at [`SAMPLE_RATE`]:
     /// 80 ms.
     pub(super) const RELEASE_FRAMES: u64 = 3528;
-    /// How far the gain the duck leaves the deck may stray from its curve.
+    /// How far the ducked deck gain can stray from its curve.
     pub(super) const GAIN_TOLERANCE: f32 = 1e-6;
     /// Blocks rendered after a pause so the deck's fade-out has settled.
     pub(super) const SETTLE_BLOCKS: usize = 4;
     /// Blocks rendered with every deck paused: more than two beats at [`BPM`].
     pub(super) const PAUSED_BLOCKS: usize = 100;
-    /// Blocks rendered over a loud mix: the first block, one beat at [`BPM`]
-    /// and a click's whole duck, so the duck sounds wherever the beat falls.
+    /// Blocks rendered over a loud mix: first block, one beat at [`BPM`],
+    /// and a full click duck. Covers the duck wherever the beat lands.
     pub(super) const LOUD_BLOCKS: usize = 52;
     pub(super) const LOUD_CEILING: f32 = 0.25;
     /// Peak of a downbeat click as a share of [`LOUD_CEILING`].
@@ -77,10 +76,9 @@ mod consts {
     /// The shallowest duck that keeps [`LOUD_LEVEL`] under the ceiling: the
     /// ducked mix plus the click meets it exactly.
     pub(super) const LOUD_DUCK: f32 = 0.8;
-    /// The least share of [`LOUD_CEILING`] a steady mix at twice the ceiling
-    /// settles at. The limiter's inter-sample detector passes a constant with
-    /// a gain just over one, so it holds that mix 0.084 % under the ceiling;
-    /// bounded at twice that.
+    /// Least share of [`LOUD_CEILING`] for a steady mix at twice the ceiling.
+    /// The inter-sample detector passes a constant with gain just over one,
+    /// holding it 0.084% below ceiling. Bounded at twice that margin.
     pub(super) const LOUD_SETTLED: f32 = 0.9983;
     /// The Host tempo a ride starts from.
     pub(super) const RIDE_FROM_BPM: u32 = 120;
@@ -88,7 +86,7 @@ mod consts {
     pub(super) const RIDE_TO_BPM: u32 = 145;
     /// Beats a ride holds at each end: two bars.
     pub(super) const HOLD_BEATS: usize = 8;
-    /// Blocks a tempo change may take to reach the published grid.
+    /// Blocks a tempo change can take to reach the published grid.
     pub(super) const GRID_WAIT_BLOCKS: usize = 4;
     /// Blocks rendered after a ride's last beat so its click ends in the take.
     pub(super) const CLICK_TAIL_BLOCKS: usize = 2;
@@ -97,7 +95,7 @@ mod consts {
     pub(super) const HALF_LEVEL: f32 = 0.5;
     /// Over one: a level the Host refuses.
     pub(super) const OVER_LEVEL: f32 = 1.5;
-    /// Blocks the first click may take to sound once the tempo commits.
+    /// Blocks the first click can take to sound after tempo commit.
     pub(super) const FIRST_CLICK_BLOCKS: u64 = 4;
     /// A quarter of the attack: rendered in these steps, a level change
     /// lands before the first click peaks.
@@ -122,8 +120,8 @@ mod consts {
     /// Frames the Host smooths a tempo step over at [`SAMPLE_RATE`]: 5 ms,
     /// rounded up.
     pub(super) const TEMPO_SMOOTH_FRAMES: f64 = 221.0;
-    /// How far a click may fall from a beat spacing worked out in fractional
-    /// frames: the grid rounds every beat to a whole frame.
+    /// How far a click can fall from fractional beat spacing.
+    /// The grid rounds every beat to a whole frame.
     pub(super) const BEAT_ROUNDING_FRAMES: f64 = 1.0;
     /// Frames after Host beat 1 a timed change lands on: inside the block of
     /// that beat at [`BLOCK_FRAMES`], with the beat at 120 BPM.
@@ -146,9 +144,9 @@ pub(super) struct Click {
     pub(super) peak: f32,
 }
 
-/// Every click in `pcm`. A click opens on a sounding frame after silence and
-/// ends where two frames in a row are silent: its own waveform may cross
-/// zero on a single sample, silence lasts longer.
+/// Every click in `pcm`. A click starts on a sounding frame after silence and
+/// ends at two silent frames. Its waveform can cross zero on one sample, so
+/// silence lasts longer.
 pub(super) fn clicks(pcm: &[f32]) -> Vec<Click> {
     let channels = usize::from(consts::CHANNELS);
     let mut found: Vec<Click> = Vec::new();
@@ -292,9 +290,9 @@ async fn metronome_host(
     (host, tap)
 }
 
-/// An offline Host at [`consts::SAMPLE_RATE`] with no deck, counting the
-/// tempo a Host never given one counts, its metronome off, and an output tap
-/// holding `frames` frames from the first block.
+/// An offline Host at [`consts::SAMPLE_RATE`] with no deck and metronome off.
+/// Counts the default tempo and records `frames` frames from block zero on an
+/// output tap.
 async fn counting_host(frames: u64) -> (OfflineHostHarness<TestPools>, TapProbe) {
     let rate = NonZeroU32::new(consts::SAMPLE_RATE).expect("test sample rate");
     let config = HostConfig::offline(pools())
@@ -437,9 +435,8 @@ async fn a_click_a_route_restart_interrupts_ends_when_it_would_have_at_the_new_r
     );
 }
 
-/// Renders `host` up to `past` frames after Host beat 1, restarts the route at
-/// `rate`, and returns the clicks the output tap sounds in the blocks after
-/// the restart.
+/// Renders `host` to `past` frames after beat 1 and restarts at `rate`.
+/// Returns clicks from the output tap after the restart.
 async fn clicks_after_a_restart_near_beat_one(
     host: OfflineHostHarness<TestPools>,
     mut tap: TapProbe,
@@ -649,8 +646,8 @@ async fn the_metronome_clicks_on_host_beats_while_every_deck_is_paused() {
     );
 }
 
-/// A tempo ride rendered over a deck: both taps, the session frame they
-/// start on and every Host beat of the ride with whether it opens a bar.
+/// A tempo ride over a deck: both taps, their starting session frame, and each
+/// Host beat with its bar-start flag.
 struct Ride {
     output: Vec<f32>,
     master: Vec<f32>,
@@ -901,9 +898,9 @@ async fn the_duck_under_a_click_keeps_a_loud_mix_at_or_under_the_limiter_ceiling
     );
 }
 
-/// The output and master taps of a player at the default Host config whose
-/// deck plays the prepared source while the metronome clicks at [`consts::BPM`] for
-/// [`consts::PAUSED_BLOCKS`] blocks.
+/// Output and master taps for a default-config player.
+/// The deck plays the prepared source while the metronome clicks at
+/// [`consts::BPM`] for [`consts::PAUSED_BLOCKS`] blocks.
 async fn deck_under_clicks(source: Asset) -> (Vec<f32>, Vec<f32>) {
     // WHY: One block plays before the taps attach and one more keeps the
     // deck sounding past the last rendered frame.
@@ -1128,12 +1125,10 @@ fn beat_frames_at(bpm: f64) -> f64 {
     f64::from(consts::SAMPLE_RATE) * 60.0 / bpm
 }
 
-/// The take that closes the Host queue: a Host counting 120 BPM with its
-/// metronome off through the first bar, switched on, its level halved after
-/// the downbeat of the third bar, and its tempo moved to 128 BPM on a frame
-/// halfway between two beats. Every click rises from a beat of the grid the
-/// transport committed: the switch sounds from the next beat, the level from
-/// the next click, the tempo from the frame it was set for.
+/// Closing take for the Host queue. Runs at 120 BPM with metronome off for
+/// bar 1, then on. Halves level after bar 3 downbeat, then moves to 128 BPM
+/// halfway between beats. Each click follows the committed grid: switch on the
+/// next beat, level on the next click, tempo at its frame.
 #[kithara::test(tokio, timeout(Long))]
 async fn a_take_switches_the_metronome_on_halves_its_level_and_moves_the_tempo_on_a_frame() {
     let block = u64::from(consts::BLOCK_FRAMES);
@@ -1277,9 +1272,8 @@ async fn a_metronome_switched_on_at_a_frame_inside_a_block_stays_silent_before_i
     );
 }
 
-/// Two tempo changes due in the block of beat 1, after it, leave the click
-/// of that beat on the frame the tempo before them put it on; beats 2 and 3
-/// follow the second change.
+/// Two tempo changes due in beat 1's block after beat 1 keep beat 1 on its
+/// prior frame. Beats 2 and 3 follow the second change.
 #[kithara::test(tokio)]
 async fn two_tempo_changes_inside_one_block_keep_the_click_before_them_on_its_beat() {
     let block = u64::from(consts::BLOCK_FRAMES);

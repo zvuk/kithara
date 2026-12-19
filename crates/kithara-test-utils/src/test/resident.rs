@@ -10,9 +10,9 @@ use std::{
 /// Pages every executable mapping of the running test binary into memory,
 /// once per process, and returns when they are resident.
 ///
-/// A time budget measures the work of a test body. Loading the binary's code
-/// from disk belongs to starting the process, like its spawn; a cold page
-/// cache would otherwise charge it to whichever tests run first in the binary.
+/// A time budget measures the work of a test body. Loading code from disk
+/// belongs to process startup. A cold page cache would otherwise charge it to
+/// the first tests in the binary.
 ///
 /// # Panics
 /// Panics when the binary's mappings cannot be read or populated: the budget

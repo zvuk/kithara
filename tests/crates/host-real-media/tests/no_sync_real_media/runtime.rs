@@ -194,8 +194,8 @@ fn observe_event(
     }
 }
 
-/// Fold one audio event of deck `deck_index` — its seeks, underruns, failures,
-/// and the resampler it plays through — into its observation and `failures`.
+/// Fold one audio event of deck `deck_index` - its seeks, underruns, failures,
+/// and the resampler it plays through - into its observation and `failures`.
 fn observe_audio_event(
     deck_index: usize,
     deck: &mut Deck,

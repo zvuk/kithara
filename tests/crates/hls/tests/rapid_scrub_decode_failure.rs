@@ -34,9 +34,8 @@ const VARIANT_COUNT: usize = 4;
 const SEGMENT_COUNT_U32: u32 = 30;
 const SEGMENT_COUNT: usize = SEGMENT_COUNT_U32 as usize;
 const SEGMENT_DURATION_S: f64 = 4.0;
-/// Playback between sequential scrubs. Long enough that the audio
-/// worker actually exits the post-first-seek `WaitingForSource`
-/// state and renders real PCM.
+/// Playback between sequential scrubs. Long enough for the audio worker to
+/// leave `WaitingForSource` after the first seek and render PCM.
 const PLAY_BETWEEN_SCRUBS: Duration = Duration::from_secs(2);
 
 /// Total track duration derived from the fixture, used to compute
@@ -49,11 +48,11 @@ const SEEK_OBSERVE_BUDGET: Duration = Duration::from_secs(15);
 
 #[derive(Debug)]
 enum ScrubOutcome {
-    /// Position advanced past the seek target — root recovery worked.
+    /// Position advanced past the seek target - root recovery worked.
     Landed { reached: f64 },
-    /// Engine surfaced `ItemDidFail` for the scrubbed track — the bug.
+    /// Engine surfaced `ItemDidFail` for the scrubbed track - the bug.
     ItemDidFail { src: String },
-    /// Budget elapsed without either signal — still buffering /
+    /// Budget elapsed without either signal - still buffering /
     /// recovering. Not a regression but not landed either.
     BudgetElapsed { last_position: Option<f64> },
 }
@@ -105,13 +104,10 @@ async fn observe_scrub_outcome(
     }
 }
 
-/// Wait until the playback sink commits real PCM progress past
-/// `baseline_secs` — i.e. the audio worker has left the post-seek
-/// `WaitingForSource` state and is rendering again. This is the
-/// concrete state the old fixed inter-scrub sleep was approximating:
-/// "play between scrubs so recovery actually runs and real PCM is
-/// rendered". `budget` is a safety deadline that bounds a hang, not a
-/// pacing wait — the function returns the moment progress is observed.
+/// Wait until playback commits PCM past `baseline_secs`, confirming the worker
+/// left `WaitingForSource` and renders again. This replaces the old fixed
+/// sleep between scrubs so recovery runs and outputs real PCM. `budget` is a
+/// hang-safety deadline; the function returns once progress appears.
 #[kithara::flash(true)]
 async fn wait_for_playback_progress(
     rx: &mut EventReceiver<TestEvent>,
@@ -157,14 +153,10 @@ impl Harness {
         queue.close().await;
     }
 
-    /// Simulate a real slider drag: emit a burst of intermediate
-    /// seeks racing toward `final_target` over `drag_duration`. Each
-    /// intermediate seek lands in a cold range and starts a new
-    /// epoch before the previous one's `decoder.seek` could possibly
-    /// have completed — this is what causes the prod cascade where
-    /// a stale `decoder.seek` partially read an atom header, the
-    /// new epoch arrived mid-atom, and `next_chunk` then saw the
-    /// torn cursor as "isomp4: no atom pending read".
+    /// Simulate a slider drag by sending seeks toward `final_target` over
+    /// `drag_duration`. Each cold seek starts a new epoch before the prior
+    /// `decoder.seek` finishes. This reproduces the torn-cursor cascade that
+    /// reports "isomp4: no atom pending read" in `next_chunk`.
     #[kithara::flash(true)]
     async fn drag(&mut self, final_target: f64, drag_duration: Duration, steps: usize, tag: &str) {
         let start_pos = self.queue.position_seconds().unwrap_or(0.0);
@@ -182,7 +174,7 @@ impl Harness {
         }
     }
 
-    /// Issue a seek and observe outcome — returns the outcome so
+    /// Issue a seek and observe outcome - returns the outcome so
     /// each scenario can pattern-match its own acceptance criteria.
     async fn scrub(&mut self, target: f64, tag: &str) -> ScrubOutcome {
         self.queue
@@ -282,29 +274,15 @@ fn assert_not_failed(outcome: ScrubOutcome, target: f64, tag: &str) {
 
 /// Parametrised cold-range seek reproducer.
 ///
-/// Cases:
-/// - `single_mid` — single clean scrub to ~40 % of an unbuffered
-///   track (prod `50984034_1`: pos=79.9 s / dur=194 s).
-/// - `near_end` — single clean scrub to 95 % (bug #7; covers the
-///   `171515249_1` shape from app.log).
-/// - `fwd_then_back` — forward to 80 % then backward to 20 %
-///   (bug #6: the demuxer cursor must survive a cold forward seek
-///   without poisoning the subsequent backward seek).
-/// - `rapid_50_then_90` — two sequential forward scrubs into
-///   distinct cold regions, the original `app.log @ 09:43:50`
-///   shape.
-/// - `drag_mid` / `drag_end` — burst of 8 seeks over 400 ms
-///   ending at 40 % / 95 %. Mirrors a real slider drag where each
-///   intermediate seek starts a fresh epoch before the previous
-///   `decoder.seek` could finish; this is the cascade shape that
-///   crashed three prod tracks in `app.log @ 11:50` and is harder
-///   to dodge with a passive scheduler warm-up.
+/// - `single_mid` - clean scrub to ~40% (prod `50984034_1`).
+/// - `near_end` - clean scrub to 95% (bug #7, `171515249_1`).
+/// - `fwd_then_back` - 80% forward then 20% back (bug #6).
+/// - `rapid_50_then_90` - two cold forward scrubs (`app.log @ 09:43:50`).
+/// - `drag_mid` / `drag_end` - 8 seeks over 400 ms to 40% or 95%. Starts new
+///   epochs before `decoder.seek` ends.
 ///
-/// `second_ratio = None` skips the second seek; otherwise the
-/// harness waits between the two for the playback sink to commit
-/// real PCM progress past the first landing point — bounded by
-/// `PLAY_BETWEEN_SCRUBS` as a safety deadline — so any post-first-seek
-/// recovery actually runs. Each case asserts no
+/// `second_ratio = None` skips the second seek. Otherwise the harness waits
+/// for PCM progress, bounded by `PLAY_BETWEEN_SCRUBS`. Asserts no
 /// `PlayerEvent::ItemDidFail` after the final scrub.
 #[kithara::test(tokio, multi_thread, timeout(Heavy))]
 #[case::single_mid(0.40, None)]
@@ -340,7 +318,7 @@ async fn seek_into_cold_range_does_not_fail(
     }
 
     // Between scrubs, wait for the audio worker to actually render real
-    // PCM past where the first seek landed — not a fixed timer. This is
+    // PCM past where the first seek landed - not a fixed timer. This is
     // the state the second scrub needs: post-first-seek recovery has run
     // and playback is progressing again. `PLAY_BETWEEN_SCRUBS` is the
     // safety deadline bounding a stall, not a pacing wait.
@@ -358,13 +336,10 @@ async fn seek_into_cold_range_does_not_fail(
     assert_not_failed(second_outcome, second_target, "second");
 }
 
-/// Slider-drag reproducer. 8 intermediate seeks fired over 400 ms,
-/// each starting a new epoch before the previous `decoder.seek`
-/// could finish. The final seek's position lands in a cold range
-/// the scheduler has not reached, while the demuxer is still
-/// mid-atom from one of the racing earlier seeks — the exact
-/// torn-cursor shape three prod tracks crashed on in `app.log
-/// @ 11:50`.
+/// Slider-drag reproducer. Sends 8 seeks over 400 ms, each starting a new
+/// epoch before the prior `decoder.seek` ends. The final target lands in a
+/// cold range while the demuxer is still mid-atom. This matches the torn
+/// cursor crash from `app.log @ 11:50`.
 #[kithara::test(tokio, multi_thread, timeout(Heavy))]
 #[case::drag_mid(0.40)]
 #[case::drag_end(0.95)]
@@ -399,7 +374,7 @@ async fn seek_drag_into_cold_range_does_not_fail(
 #[kithara::fixture]
 async fn scrub_source() -> (TestServerHelper, String) {
     /// Per-segment delay applied to every fetch. Mirrors a realistic
-    /// CDN RTT — comfortably above the audio worker's 10 ms
+    /// CDN RTT - comfortably above the audio worker's 10 ms
     /// `WAIT_RANGE_TIMEOUT` so the scheduler cannot transparently
     /// satisfy a sudden seek.
     const CDN_DELAY_MS: u64 = 120;
@@ -409,7 +384,7 @@ async fn scrub_source() -> (TestServerHelper, String) {
     // slossless analogue), AES-128 CBC, ABR=Auto, per-segment
     // delay above the audio worker's wait budget. Slow variant 0
     // has higher delay so the ABR controller is tempted to
-    // upgrade — same as the prod trace where `commit_variant_switch
+    // upgrade - same as the prod trace where `commit_variant_switch
     // reason=UpSwitch from_variant=0 to_variant=3` fires
     // repeatedly mid-track.
     let builder = HlsFixtureBuilder::new()
@@ -419,7 +394,7 @@ async fn scrub_source() -> (TestServerHelper, String) {
             .variant_bandwidths(vec![300_000, 800_000, 1_800_000, 5_000_000])
             // Codec choice mirrors prod (`aac2` = HE-AAC v2 with
             // SBR + Parametric Stereo). The cascade does not
-            // reproduce on AAC-LC — Symphonia's fmp4 demuxer
+            // reproduce on AAC-LC - Symphonia's fmp4 demuxer
             // appears to handle plain mp4a fragments fine but
             // mis-handles the moof layout that the HE-AAC v2
             // fixtures (and prod zvuk DRM streams) generate, so

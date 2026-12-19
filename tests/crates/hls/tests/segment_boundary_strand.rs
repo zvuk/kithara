@@ -29,10 +29,9 @@ use tracing::info;
 
 const SAMPLE_RATE: u32 = 44_100;
 const CHANNELS: u16 = 2;
-/// Smaller segments than the 200 KB default so the boundary is reached
-/// quickly and a single saw period (`signal::SAW_PERIOD` frames) spans many
-/// segments — the saw never wraps within one decoded run, so a strand is
-/// unambiguous.
+/// Uses segments smaller than 200 KB to hit boundaries faster.
+/// One saw period (`signal::SAW_PERIOD` frames) spans many segments and never
+/// wraps inside a decoded run, keeping strands unambiguous.
 const SEGMENT_SIZE: usize = 32_768;
 const SEGMENT_COUNT: usize = 8;
 /// The boundary the reader crosses INTO. Body withheld until release.
@@ -113,7 +112,7 @@ async fn wav_hls_read_ahead_strand_at_not_ready_boundary_keeps_saw_continuous(
         )
         .pools(pools.clone())
         .cancel(cancel)
-        // Manual variant 0 — no ABR, no recreate; isolate the read-ahead strand.
+        // Manual variant 0 - no ABR, no recreate; isolate the read-ahead strand.
         .initial_abr_mode(AbrMode::manual(0))
         .build();
 
@@ -122,7 +121,7 @@ async fn wav_hls_read_ahead_strand_at_not_ready_boundary_keeps_saw_continuous(
         .expect("build Stream<Hls> over WAV fixture");
 
     // Seek to a position whose decoded packet straddles the
-    // (GATED_SEGMENT-1 → GATED_SEGMENT) boundary: land a little before the
+    // (GATED_SEGMENT-1 -> GATED_SEGMENT) boundary: land a little before the
     // boundary so the forward read-ahead crosses into the withheld segment.
     let boundary_frame = segment_first_frame(GATED_SEGMENT);
     let seek_frame = boundary_frame.saturating_sub(2_048);
@@ -136,12 +135,12 @@ async fn wav_hls_read_ahead_strand_at_not_ready_boundary_keeps_saw_continuous(
     );
 
     // The forward read-ahead crosses into the withheld segment, finds it not
-    // ready, and the blocking `Stream::read` parks — dispatching the segment's
+    // ready, and the blocking `Stream::read` parks - dispatching the segment's
     // GET, which lands on the gate. The parked GET (`requested() > 0`) is thus
     // the observable proof that the read is *currently blocked waiting for this
     // exact segment*; releasing then drives the wait-then-resume path. (The old
     // contract additionally waited for a decoder `Pending`, but the blocking
-    // read no longer surfaces one at a slow boundary — it waits — so that would
+    // read no longer surfaces one at a slow boundary - it waits - so that would
     // deadlock; see the module doc.)
     let release_gate = gate.clone();
     let releaser = tokio::task::spawn(async move {
@@ -224,7 +223,7 @@ async fn wav_hls_read_ahead_strand_at_not_ready_boundary_keeps_saw_continuous(
         pendings, "decode finished pulling across the boundary"
     );
     // Under the wait-then-resume contract the blocking read does NOT surface a
-    // Pending at a slow-but-arriving boundary — it waits — so `pendings` is
+    // Pending at a slow-but-arriving boundary - it waits - so `pendings` is
     // expected to be 0. The strand was a give-up artifact; its absence is the
     // fix. Continuity (below) is the load-bearing assertion.
     assert_eq!(

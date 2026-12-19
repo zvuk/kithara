@@ -95,11 +95,10 @@ fn audio_config(
         .build()
 }
 
-/// A terminal segment refusal settles on the bus as the typed network cause
-/// it arrived with, and the load the queue settles classifies from that same
-/// cause — the settlement's reason text never names either kind. Without the
-/// typed cause the failure degrades to `Other` at the bus and `Unavailable` at
-/// the load, losing the recovery story at both surfaces.
+/// A terminal segment refusal settles on the bus with its typed network cause.
+/// The queue classifies the load from that cause because reason text omits it.
+/// Without it, failures degrade to `Other` and `Unavailable`, losing recovery
+/// context at both surfaces.
 async fn assert_refused_segment_settles_typed(
     config: HlsFixtureBuilder,
     status: u16,

@@ -88,10 +88,9 @@ impl Drop for ThreadExclusion {
 
 /// Excludes this thread's allocations from [`Counting`](super::Counting) until dropped, restoring the previous state.
 ///
-/// Exclusion is recorded per allocation at allocation time: blocks allocated while
-/// excluded stay uncounted if reallocated or freed on a counted thread, and blocks
-/// allocated on a counted thread stay counted if reallocated or freed on an excluded
-/// thread.
+/// Exclusion is recorded per allocation at allocation time. Excluded blocks
+/// stay uncounted if reallocated or freed on a counted thread. Counted blocks
+/// stay counted if reallocated or freed on an excluded thread.
 #[doc(hidden)]
 pub fn exclude_current_thread() -> ThreadExclusion {
     let previous = THREAD_STATE

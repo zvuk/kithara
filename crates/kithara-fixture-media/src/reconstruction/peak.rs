@@ -4,10 +4,10 @@ use super::true_peak_kernel;
 use crate::consts::HALF_WIDTH;
 
 /// Reconstructs the continuous waveform by windowed-sinc interpolation and
-/// returns its largest magnitude: the true peak a limiter ceiling bounds,
-/// measured independently of the limiter's own detector.
-/// The trailing window is omitted because its decay to silence is a finite-buffer
-/// artifact, absent in the continuing stream. The real leading edge stays measured.
+/// returns its largest magnitude. That value is the true peak under a limiter
+/// ceiling, measured independently of its detector. The trailing window is
+/// omitted because its decay to silence is a finite-buffer artifact, absent in
+/// the continuing stream. The real leading edge stays measured.
 #[must_use]
 pub fn reconstructed_peak(samples: &[f32]) -> f32 {
     let tail = usize::from(HALF_WIDTH.unsigned_abs());
@@ -15,9 +15,8 @@ pub fn reconstructed_peak(samples: &[f32]) -> f32 {
 }
 
 /// The largest reconstructed magnitude over the interval after each sample of
-/// `range`, in order, each interpolated from its whole neighbourhood in
-/// `samples`: the true peak of every output frame, for a bound that moves
-/// from frame to frame.
+/// `range`, in order. Each value is interpolated from its whole neighbourhood
+/// in `samples`, giving the frame's true peak.
 pub fn reconstructed_peaks(samples: &[f32], range: Range<usize>) -> impl Iterator<Item = f32> {
     let (sinc, window) = true_peak_kernel();
     range.map(move |index| {

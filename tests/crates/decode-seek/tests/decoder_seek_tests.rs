@@ -77,9 +77,9 @@ async fn open_test_audio(
     )
 }
 
-/// Nonblocking re-poll loop: these tests are browser-portable (async body,
-/// shared current-thread runtime), so the consumer must never park the
-/// runtime thread — `block_on_underrun` is deliberately NOT used here.
+/// Nonblocking re-poll loop for browser-portable async tests on a
+/// current-thread runtime. Never park the runtime thread;
+/// `block_on_underrun` is not used here.
 /// A genuine stall is caught by the per-test timeout, not a hand-rolled
 /// deadline. `flash(true)` keeps the re-poll sleep on the virtual clock
 /// when called from a flash test.
@@ -313,7 +313,7 @@ async fn decoder_file_seek_backward(#[case] asset: SignalAsset) {
     next_chunk(&mut decoder, "after seek backward").await;
 }
 
-/// Decoder<Stream<File>> multiple seeks in sequence.
+/// Decoder<Stream<File>> more than one seek in sequence.
 #[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1))]
 // Keep the retained case IDs stable when removing duplicate backend rows.
 #[case::case_1(platform = all, SignalAsset::MP3_TRACK_SINE440_187S, DecoderBackend::default())]
@@ -676,10 +676,8 @@ async fn read_until_decoded(
 }
 
 /// A decoded chunk's `(source_revision, frame_offset)` names one PCM payload.
-/// Seeking back onto chunk starts already decoded either reproduces those
-/// chunks exactly under the same identity (native rate: the re-decode is
-/// sample-exact) or decodes them under a new revision (decoder-side
-/// resampling restarts its output clock on a fractional source phase).
+/// Seeking back onto cached starts reproduces them at native rate. With
+/// resampling, it starts a new revision on a fractional phase.
 #[kithara::test(tokio, native, timeout(Long), hang_timeout_secs(1))]
 #[case(SignalAsset::MP3_SAW_6S, DecoderBackend::Symphonia, None; cfg(all(not(wasm), not(android))))]
 #[case(

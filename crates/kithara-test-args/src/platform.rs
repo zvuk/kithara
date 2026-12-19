@@ -60,11 +60,11 @@ pub(crate) fn parse_feature(input: ParseStream<'_>) -> syn::Result<LitStr> {
 pub enum PlatformSelector {
     /// Use the shared default selection.
     Default,
-    /// Execute once on every target and join every platform's test selection.
+    /// Run once on every target and join every platform's test selection.
     All,
-    /// Execute on this platform and expose its runner prefix.
+    /// Run on this platform and expose its runner prefix.
     Only(TestPlatform),
-    /// Execute outside this platform.
+    /// Run outside this platform.
     Not(TestPlatform),
 }
 
@@ -193,8 +193,8 @@ fn validate_selectors(selectors: &[PlatformSelector], span: Span) -> syn::Result
 
 /// A target platform a test, or one of its cases, requires.
 ///
-/// The test attribute compiles a declared test only for its platform and
-/// prefixes its name, so a runner can select exactly the tests that need it.
+/// The test attribute compiles a test only for its platform and prefixes its
+/// name. A runner can then select exactly the tests it needs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TestPlatform {
     /// macOS and iOS: Apple frameworks, decoders and system services.

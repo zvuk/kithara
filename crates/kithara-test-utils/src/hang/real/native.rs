@@ -147,15 +147,14 @@ struct DumpEnvelope<'a> {
     flash: Option<String>,
     context: Value,
     /// Flight-recorder tails captured at dump time: the newest DEBUG events
-    /// and `#[kithara::probe]` firings. Every dump kind carries them — the
-    /// watchdog/timeout panics that follow a dump are suppressed as
-    /// duplicates, so this envelope is the only carrier of that context.
+    /// and `#[kithara::probe]` firings. Every dump kind carries them. Follow-up
+    /// timeout panics are suppressed as duplicates, so this envelope preserves
+    /// that context.
     flight_events: Vec<String>,
     flight_probes: Vec<String>,
     /// One line per live OS thread. The engine dump names the thread holding a
-    /// quiescence credit; this says whether that thread is spinning, parked, or
-    /// already gone — a leaked credit is indistinguishable from a live holder
-    /// without it.
+    /// quiescence credit. This shows if that thread is spinning, parked, or
+    /// gone, exposing leaked credits.
     threads: Vec<String>,
     /// Host steal, PSI, and cgroup v2 CPU/memory counters separating host-side
     /// freezes from code hangs (or an explicit unavailable record when absent).
@@ -279,7 +278,7 @@ fn prekill_elapsed(cancelled: &Receiver<()>, timeout: Duration) -> bool {
 }
 
 /// Stress-only guard that records evidence shortly before the outer runner
-/// terminates a test. It never aborts the process.
+/// stops a test. It never aborts the process.
 #[doc(hidden)]
 #[must_use]
 #[derive(Debug)]
@@ -433,7 +432,7 @@ pub(crate) fn write_dump<C: HangDump>(label: &str, ctx: &C, dir: Option<&Path>, 
     }
 }
 
-/// Record attempt-correlated hang evidence for `#[kithara::test]` expansions.
+/// Record try-correlated hang evidence for `#[kithara::test]` expansions.
 #[doc(hidden)]
 pub fn record_test_hang(label: &str, diagnostic: &str) {
     write_dump(label, &NoContext, None, diagnostic);

@@ -18,10 +18,9 @@ use tracing::info;
 
 /// Seek after ABR variant switch at EOF must not deadlock.
 ///
-/// Guards the switch-commit/seek race: `commit_variant_switch` must honor the
-/// pending seek target (`seek_obs`) so the new variant's rebuilt plan includes
-/// the segment the parked reader waits on (historically the midstream-switch
-/// drain discarded the new seek epoch's on-demand request).
+/// Guards the switch-commit/seek race. `commit_variant_switch` must honor
+/// `seek_obs` so the rebuilt plan includes the segment the reader waits on.
+/// Before the fix, midstream drains dropped the new seek epoch request.
 #[kithara::test(
     tokio,
     native,

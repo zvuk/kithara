@@ -26,9 +26,8 @@ use url::Url;
 mod consts {
     pub(super) const ITERATIONS: usize = 4;
     pub(super) const SEEK_TARGETS_SECS: &[f64] = &[30.0, 60.0, 10.0];
-    /// Encrypted ladder the cycle runs against: two variants so `auto` ABR
-    /// has somewhere to go, and long enough that every seek target above
-    /// lands inside the track.
+    /// Encrypted ladder for the cycle: two variants give `auto` ABR a target.
+    /// Length keeps every seek target inside the track.
     pub(super) const VARIANTS: usize = 2;
     pub(super) const SEGMENTS: usize = 12;
     pub(super) const SEGMENT_SECS: f64 = 6.0;

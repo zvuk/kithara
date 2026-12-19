@@ -28,7 +28,7 @@ use kithara_integration_tests::{
 use kithara_test_utils::{TestTempDir, temp_dir};
 
 /// A peer that behaves like `HlsPeer`: `poll_next` never returns
-/// `Ready(None)` — always `Pending`.
+/// `Ready(None)` - always `Pending`.
 struct ImmortalPeer {
     cancel: CancelToken,
     _polled: AtomicBool,
@@ -57,9 +57,8 @@ impl Peer for ImmortalPeer {
 
 /// Registry-level RED test.
 ///
-/// After dropping the `PeerHandle`, the registered `Arc<dyn Peer>`
-/// should eventually be released by the Downloader. If it isn't, the
-/// strong count never drops to 1.
+/// After dropping the `PeerHandle`, the Downloader must eventually release the
+/// registered `Arc<dyn Peer>`. Otherwise the strong count never drops to 1.
 #[kithara::test(native, tokio, timeout(Long), hang_timeout_secs(3))]
 async fn red_registry_never_unregisters_pending_peer() -> Result<(), Box<dyn StdError + Send + Sync>>
 {
@@ -105,8 +104,8 @@ async fn red_registry_never_unregisters_pending_peer() -> Result<(), Box<dyn Std
     Ok(())
 }
 
-/// HLS-side RED test — exercises the same defect through a real
-/// `Stream::<Hls<TestPools>>`. After the source is dropped, the `HlsPeer` should
+/// HLS-side RED test - exercises the same defect through a real
+/// `Stream::<Hls<TestPools>>`. After the source is dropped, the `HlsPeer` must
 /// be released. This test creates many streams against a single
 /// shared Downloader and asserts that the OS thread count does not
 /// grow proportionally.

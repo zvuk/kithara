@@ -380,7 +380,7 @@ async fn test_packaged_hls_aac_and_flac_roundtrip_decode_descending_saw(
 /// `DecoderBackend::{Apple,Android,Symphonia}` variants are cfg-gated in
 /// kithara-decode, so each backend's cases live behind a matching
 /// `cfg_attr` predicate. The fn argument type stays `DecoderBackend`
-/// (no string indirection) — only the cases whose backend variant is
+/// (no string indirection) - only the cases whose backend variant is
 /// compiled into this binary stay active.
 ///
 /// `tests/Cargo.toml` arranges the target.cfg dependency rows so that:

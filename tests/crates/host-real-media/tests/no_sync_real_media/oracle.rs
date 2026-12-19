@@ -59,9 +59,8 @@ pub(super) struct MatchedMixAudio {
     pub(super) report: Option<MatchedMixReport>,
 }
 
-/// `no_block`: Cochlea analysis of the whole capture is offline measurement,
-/// not a blocking wait; it is seconds of arithmetic per case and the test has
-/// nothing to overlap it with.
+/// `no_block`: Cochlea analysis is offline CPU work, not a blocking wait.
+/// Each case runs seconds of math with nothing to overlap.
 #[kithara::allow_block]
 pub(super) fn assess_audio(
     label: &str,
@@ -196,7 +195,7 @@ pub(super) fn assess_matched_mix(
         .sum::<f64>()
         .sqrt();
     let residual_ratio = residual_norm / reference_norm;
-    // Absolute EPSILON only: relative_floor 0 → max(EPSILON, max_diag * 0).
+    // Absolute EPSILON only: relative_floor 0 -> max(EPSILON, max_diag * 0).
     let deck_gain_estimates =
         estimate_deck_gains(candidate, &contributions, 0.0).unwrap_or_default();
     let candidate_rms = rms(candidate);
@@ -422,13 +421,11 @@ mod tests {
         watched_oracles(&capture).await;
     }
 
-    /// The budget is CPU the poll must not spend outside a sanctioned region,
-    /// and every call below is sanctioned. A wall budget had nothing left to
-    /// measure but the host: a 2.8ms deschedule failed the lane at 2%, and a
-    /// 58.7ms one failed it again against 42us of CPU. A Cochlea pass over this
-    /// capture is ~129ms of arithmetic, so dropping either `allow_block` still
-    /// overruns fivefold; that the budget bites at all is pinned by
-    /// `a_work_budget_flags_a_poll_that_spent_it` in the crate that owns it.
+    /// Budget is CPU time outside sanctioned regions; every call below is
+    /// sanctioned. Wall budgets measured only host jitter (2.8 ms and 58.7 ms
+    /// deschedules failed against 42 us CPU). Cochlea uses ~129 ms CPU, so
+    /// dropping either `allow_block` overruns fivefold. The owning crate pins
+    /// enforcement in `a_work_budget_flags_a_poll_that_spent_it`.
     #[kithara::no_block(cpu_budget_ms = 25)]
     async fn watched_oracles(capture: &[f32]) {
         let mut failures = Vec::new();
