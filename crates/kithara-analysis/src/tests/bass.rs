@@ -1,0 +1,544 @@
+//! Immutable analytical bass-support fixtures. Source axis is 100 Hz with
+//! 25-frame windows and dB limits `-72..0`. Caller occupancy cut is -36 `dBFS`.
+//! Low-band sample 255 is 0 `dBFS`; sample 0 is -72 `dBFS`. Token `bass-v1`,
+//! snapshot and grid revision 9, media origin 0 unless a case changes it.
+//! Bars are 4/4 at 120 BPM: media 0-2-4 s. Coverage is half-open source frames.
+
+use std::{
+    num::{NonZeroU16, NonZeroU32},
+    ops::Range,
+};
+
+use kithara_beat::{BeatGridModel, BeatGridState, GridBeat, RawBeatGrid};
+use kithara_platform::time::Duration;
+use kithara_signal::ChannelLayout;
+use kithara_sync::Meter;
+use kithara_test_utils::kithara;
+
+use crate::{
+    AnalysisFingerprint, EnergyMap, GRID_SCHEMA_VERSION, RangeSet, TrackAnalysis, WeightedLoudness,
+    WeightedPower,
+};
+
+const RATE: u32 = 100;
+const STEP: u32 = 25;
+const EXTENT: u64 = 500;
+const REVISION: u64 = 9;
+const THRESHOLD_DB: f32 = -36.0;
+const KICK: u8 = 255;
+const QUIET: u8 = 0;
+const LOUD: u8 = 255;
+
+fn rate() -> NonZeroU32 {
+    NonZeroU32::new(RATE).expect("fixture rate")
+}
+
+fn step() -> NonZeroU32 {
+    NonZeroU32::new(STEP).expect("fixture step")
+}
+
+fn coverage(spans: impl IntoIterator<Item = Range<u64>>) -> RangeSet<u64> {
+    spans.into_iter().collect()
+}
+
+fn full() -> RangeSet<u64> {
+    coverage(std::iter::once(0..EXTENT))
+}
+
+fn bin(broadband: u8, low: u8) -> [u8; EnergyMap::CHANNELS] {
+    [broadband, low, QUIET, QUIET, QUIET, 0]
+}
+
+fn map(lows: &[u8], coverage: RangeSet<u64>, layout: ChannelLayout) -> EnergyMap {
+    EnergyMap::new(
+        rate(),
+        Some(layout),
+        4,
+        step(),
+        -72.0..0.0,
+        lows.iter().map(|&low| bin(LOUD, low)).collect(),
+        coverage,
+    )
+    .expect("energy map")
+}
+
+fn sparse_lows() -> Vec<u8> {
+    let mut lows = vec![QUIET; 20];
+    lows[0] = KICK;
+    lows
+}
+
+fn sustained_lows() -> Vec<u8> {
+    vec![KICK; 20]
+}
+
+fn origin_lows() -> Vec<u8> {
+    let mut lows = vec![QUIET; 20];
+    lows[..4].fill(KICK);
+    lows[4] = KICK;
+    lows[12..].fill(KICK);
+    lows
+}
+
+fn grid(meter: Option<Meter>, revision: u64) -> BeatGridModel {
+    BeatGridModel::try_from(RawBeatGrid {
+        state: BeatGridState::Final,
+        duration: Some(4.0),
+        meter,
+        model_id: "bass-v1".into(),
+        beats: (0..=8_i32)
+            .map(|ordinal| GridBeat {
+                ordinal: i64::from(ordinal),
+                at: f64::from(ordinal) * 0.5,
+            })
+            .collect(),
+        bpm: 120.0,
+        schema_version: GRID_SCHEMA_VERSION,
+        revision,
+    })
+    .expect("grid")
+}
+
+fn four_four() -> Meter {
+    Meter {
+        beats_per_bar: NonZeroU16::new(4).expect("meter"),
+        origin_beat_ordinal: 0,
+    }
+}
+
+fn publication(
+    energy: EnergyMap,
+    grid: Option<BeatGridModel>,
+    origin: Option<Duration>,
+    coverage: RangeSet<u64>,
+    sample_rate: NonZeroU32,
+    revision: u64,
+    weighted: Option<WeightedLoudness>,
+) -> TrackAnalysis {
+    TrackAnalysis::builder()
+        .token("bass-v1".into())
+        .source_sample_rate(sample_rate)
+        .extent(EXTENT)
+        .revision(revision)
+        .settled(true)
+        .coverage(coverage)
+        .fingerprint(
+            AnalysisFingerprint::builder()
+                .energy("energy:bass-v1")
+                .build(),
+        )
+        .energy(energy)
+        .maybe_grid(grid)
+        .maybe_media_origin(origin)
+        .maybe_weighted_loudness(weighted)
+        .build()
+}
+
+fn weighted(power: f64, revision: u64, range: Range<u64>) -> WeightedLoudness {
+    WeightedLoudness::new(
+        rate(),
+        ChannelLayout::STEREO,
+        revision,
+        range.end,
+        vec![
+            WeightedPower::new(range, Some(power), ChannelLayout::STEREO.channels()).expect("bar"),
+        ],
+        Vec::new(),
+    )
+    .expect("weighted")
+}
+
+fn windows(map: &EnergyMap, range: Range<u64>) -> Vec<(Range<u64>, f32)> {
+    map.bass_windows(range).collect()
+}
+
+#[kithara::test]
+fn one_kick_occupancy_stays_low_while_the_bar_average_rises() {
+    let sparse = map(&sparse_lows(), full(), ChannelLayout::STEREO);
+    let sustained = map(&sustained_lows(), full(), ChannelLayout::STEREO);
+    let bar = 0..200;
+    let sparse_windows = windows(&sparse, bar.clone());
+    assert_eq!(sparse_windows.len(), 8);
+    assert_eq!(sparse_windows[0], (0..25, 0.0));
+    assert!(sparse_windows[1..].iter().all(|(_, db)| *db == -72.0));
+    assert_eq!(sparse.band_db(0, 1), Some(0.0));
+    assert_eq!(sparse.band_db(EnergyMap::LOW_BAND_CHANNEL, 1), Some(-72.0));
+    let sparse_occupancy = sparse
+        .bass_occupancy(bar.clone(), THRESHOLD_DB)
+        .expect("measured sparse bar");
+    let sustained_occupancy = sustained
+        .bass_occupancy(bar.clone(), THRESHOLD_DB)
+        .expect("measured sustained bar");
+    assert_eq!(sparse_occupancy, 0.125);
+    assert_eq!(sustained_occupancy, 1.0);
+    let mean = sparse.mean_db_in_range(0.0..2.0).expect("covered bar");
+    assert!(
+        mean[1] > THRESHOLD_DB,
+        "mean {mean:?} hides the silent windows"
+    );
+    assert!(windows(&sustained, bar).iter().all(|(_, db)| *db == 0.0));
+}
+
+#[kithara::test]
+fn query_bounds_and_coverage_gaps_keep_measured_windows() {
+    let mut hole = full();
+    hole.remove(25..50);
+    let sparse = map(&sparse_lows(), hole, ChannelLayout::STEREO);
+    assert!(windows(&sparse, 10..10).is_empty());
+    assert!(windows(&sparse, 40..10).is_empty());
+    assert!(windows(&sparse, 500..600).is_empty());
+    assert_eq!(sparse.bass_occupancy(500..600, THRESHOLD_DB), None);
+    assert_eq!(sparse.bass_occupancy(0..200, f32::NAN), None);
+    assert_eq!(windows(&sparse, 10..40), vec![(10..25, 0.0)]);
+    assert_eq!(windows(&sparse, 0..75), vec![(0..25, 0.0), (50..75, -72.0)]);
+    assert_eq!(sparse.bass_occupancy(0..75, THRESHOLD_DB), Some(0.5));
+    let partial = map(
+        &sparse_lows(),
+        coverage(std::iter::once(0..10)),
+        ChannelLayout::STEREO,
+    );
+    assert_eq!(windows(&partial, 0..25), vec![(0..10, 0.0)]);
+    assert_eq!(partial.bass_occupancy(0..25, THRESHOLD_DB), Some(1.0));
+}
+
+#[kithara::test]
+fn partial_bins_and_holes_use_covered_frame_weights() {
+    let energy = map(&sparse_lows(), full(), ChannelLayout::STEREO);
+    assert_eq!(
+        energy.bass_occupancy(0..60, THRESHOLD_DB),
+        Some(25.0 / 60.0)
+    );
+    assert_eq!(
+        energy.bass_occupancy(10..60, THRESHOLD_DB),
+        Some(15.0 / 50.0)
+    );
+    let fragmented = map(
+        &sparse_lows(),
+        coverage([0..10, 15..60]),
+        ChannelLayout::STEREO,
+    );
+    assert_eq!(
+        windows(&fragmented, 0..60),
+        vec![
+            (0..10, 0.0),
+            (15..25, 0.0),
+            (25..50, -72.0),
+            (50..60, -72.0),
+        ]
+    );
+    assert_eq!(
+        fragmented.bass_occupancy(0..60, THRESHOLD_DB),
+        Some(20.0 / 55.0)
+    );
+}
+
+#[kithara::test]
+fn skipped_bar_boundaries_do_not_invent_a_long_bar_or_duration_tail() {
+    let mut raw = grid(Some(four_four()), REVISION).as_raw().clone();
+    raw.beats.retain(|beat| beat.ordinal != 4);
+    let skipped = publication(
+        map(&sparse_lows(), full(), ChannelLayout::STEREO),
+        Some(BeatGridModel::try_from(raw.clone()).expect("skipped boundary")),
+        Some(Duration::ZERO),
+        full(),
+        rate(),
+        REVISION,
+        None,
+    );
+    assert_eq!(
+        skipped.bass_per_bar(THRESHOLD_DB),
+        Some((REVISION, Vec::new()))
+    );
+    raw.beats.truncate(1);
+    let single = publication(
+        map(&sparse_lows(), full(), ChannelLayout::STEREO),
+        Some(BeatGridModel::try_from(raw).expect("one boundary")),
+        Some(Duration::ZERO),
+        full(),
+        rate(),
+        REVISION,
+        None,
+    );
+    assert_eq!(
+        single.bass_per_bar(THRESHOLD_DB),
+        Some((REVISION, Vec::new()))
+    );
+}
+
+#[kithara::test]
+fn weighted_join_rejects_foreign_layout_and_grid_revision_and_retains_gaps() {
+    for (layout, grid_revision) in [
+        (ChannelLayout::MONO, REVISION),
+        (ChannelLayout::STEREO, REVISION + 1),
+    ] {
+        let analysis = publication(
+            map(&sustained_lows(), full(), layout),
+            Some(grid(Some(four_four()), grid_revision)),
+            Some(Duration::ZERO),
+            full(),
+            rate(),
+            REVISION,
+            Some(weighted(0.25, REVISION, 0..200)),
+        );
+        assert_eq!(analysis.bass_weighted(0..200, REVISION, THRESHOLD_DB), None);
+    }
+    let analysis = publication(
+        map(
+            &sustained_lows(),
+            coverage([0..25, 50..EXTENT]),
+            ChannelLayout::STEREO,
+        ),
+        Some(grid(Some(four_four()), REVISION)),
+        Some(Duration::ZERO),
+        full(),
+        rate(),
+        REVISION,
+        Some(weighted(0.25, REVISION, 0..200)),
+    );
+    let (occupancy, power) = analysis
+        .bass_weighted(0..200, REVISION, THRESHOLD_DB)
+        .expect("compatible source");
+    assert_eq!(occupancy, None);
+    assert_eq!(power.power(), Some(0.25));
+}
+
+#[kithara::test]
+fn unknown_meter_keeps_windows_and_publishes_no_bar_zero() {
+    let energy = map(&sparse_lows(), full(), ChannelLayout::STEREO);
+    let unknown = publication(
+        energy.clone(),
+        Some(grid(None, REVISION)),
+        Some(Duration::ZERO),
+        full(),
+        rate(),
+        REVISION,
+        None,
+    );
+    assert_eq!(unknown.bass_per_bar(THRESHOLD_DB), None);
+    assert_eq!(unknown.bass_occupancy(0..200, THRESHOLD_DB), Some(0.125));
+    assert_eq!(
+        unknown.bass_windows(0..25).collect::<Vec<_>>(),
+        vec![(0..25, 0.0)]
+    );
+    let confirmed = publication(
+        energy,
+        Some(grid(Some(four_four()), REVISION)),
+        Some(Duration::ZERO),
+        full(),
+        rate(),
+        REVISION,
+        None,
+    );
+    assert_eq!(
+        confirmed.bass_per_bar(THRESHOLD_DB),
+        Some((REVISION, vec![(0..200, Some(0.125)), (200..400, Some(0.0))]))
+    );
+}
+
+#[kithara::test]
+fn incomplete_bar_coverage_leaves_occupancy_unavailable() {
+    let mut energy_gap = full();
+    energy_gap.remove(25..50);
+    let gapped = publication(
+        map(&sparse_lows(), energy_gap, ChannelLayout::STEREO),
+        Some(grid(Some(four_four()), REVISION)),
+        Some(Duration::ZERO),
+        full(),
+        rate(),
+        REVISION,
+        None,
+    );
+    assert_eq!(
+        gapped.bass_per_bar(THRESHOLD_DB),
+        Some((REVISION, vec![(0..200, None), (200..400, Some(0.0))]))
+    );
+    assert_eq!(
+        gapped.bass_occupancy(0..200, THRESHOLD_DB),
+        Some(0.125 / 0.875)
+    );
+    let snapshot_gap = publication(
+        map(&sparse_lows(), full(), ChannelLayout::STEREO),
+        Some(grid(Some(four_four()), REVISION)),
+        Some(Duration::ZERO),
+        coverage([0..25, 50..EXTENT]),
+        rate(),
+        REVISION,
+        None,
+    );
+    assert_eq!(
+        snapshot_gap.bass_per_bar(THRESHOLD_DB),
+        Some((REVISION, vec![(0..200, None), (200..400, Some(0.0))]))
+    );
+}
+
+#[kithara::test]
+fn bars_follow_media_origin_and_the_confirmed_grid_revision() {
+    let energy = map(&origin_lows(), full(), ChannelLayout::STEREO);
+    let shifted = publication(
+        energy.clone(),
+        Some(grid(Some(four_four()), 11)),
+        Some(Duration::from_secs(1)),
+        full(),
+        rate(),
+        REVISION,
+        None,
+    );
+    assert_eq!(
+        shifted.bass_per_bar(THRESHOLD_DB),
+        Some((11, vec![(100..300, Some(0.125)), (300..500, Some(1.0))]))
+    );
+    assert_eq!(shifted.revision(), REVISION);
+    assert_eq!(shifted.bass_occupancy(100..300, THRESHOLD_DB), Some(0.125));
+    let missing_origin = publication(
+        energy.clone(),
+        Some(grid(Some(four_four()), REVISION)),
+        None,
+        full(),
+        rate(),
+        REVISION,
+        None,
+    );
+    assert_eq!(missing_origin.bass_per_bar(THRESHOLD_DB), None);
+    assert_eq!(
+        missing_origin.bass_occupancy(100..300, THRESHOLD_DB),
+        Some(0.125)
+    );
+    let missing_grid = publication(
+        energy,
+        None,
+        Some(Duration::ZERO),
+        full(),
+        rate(),
+        REVISION,
+        None,
+    );
+    assert_eq!(missing_grid.bass_per_bar(THRESHOLD_DB), None);
+}
+
+#[kithara::test]
+fn snapshot_coverage_and_rate_mismatch_gate_window_queries() {
+    let energy = map(&sparse_lows(), full(), ChannelLayout::STEREO);
+    let clipped = publication(
+        energy.clone(),
+        Some(grid(Some(four_four()), REVISION)),
+        Some(Duration::ZERO),
+        coverage(std::iter::once(0..100)),
+        rate(),
+        REVISION,
+        None,
+    );
+    assert_eq!(
+        clipped.bass_windows(0..200).collect::<Vec<_>>(),
+        vec![
+            (0..25, 0.0),
+            (25..50, -72.0),
+            (50..75, -72.0),
+            (75..100, -72.0)
+        ]
+    );
+    assert_eq!(clipped.bass_occupancy(0..200, THRESHOLD_DB), Some(0.25));
+    let mismatched = publication(
+        energy,
+        Some(grid(Some(four_four()), REVISION)),
+        Some(Duration::ZERO),
+        full(),
+        NonZeroU32::new(200).expect("other rate"),
+        REVISION,
+        None,
+    );
+    assert!(mismatched.bass_windows(0..200).next().is_none());
+    assert_eq!(mismatched.bass_occupancy(0..200, THRESHOLD_DB), None);
+    assert_eq!(mismatched.bass_per_bar(THRESHOLD_DB), None);
+}
+
+#[kithara::test]
+fn equal_channel_energy_keeps_the_same_bass_occupancy() {
+    let stereo = map(&sparse_lows(), full(), ChannelLayout::STEREO);
+    let mono = map(&sparse_lows(), full(), ChannelLayout::MONO);
+    assert_eq!(
+        stereo.bass_occupancy(0..200, THRESHOLD_DB),
+        mono.bass_occupancy(0..200, THRESHOLD_DB)
+    );
+    assert_eq!(windows(&stereo, 0..200), windows(&mono, 0..200));
+}
+
+#[kithara::test]
+fn bass_weighted_joins_compatible_native_k_without_inventing_it() {
+    let energy = map(&sustained_lows(), full(), ChannelLayout::STEREO);
+    let range = 0..200;
+    let loud = publication(
+        energy.clone(),
+        Some(grid(Some(four_four()), REVISION)),
+        Some(Duration::ZERO),
+        full(),
+        rate(),
+        REVISION,
+        Some(weighted(0.25, REVISION, range.clone())),
+    );
+    let quiet = publication(
+        energy.clone(),
+        Some(grid(Some(four_four()), REVISION)),
+        Some(Duration::ZERO),
+        full(),
+        rate(),
+        REVISION,
+        Some(weighted(0.01, REVISION, range.clone())),
+    );
+    let (loud_occupancy, loud_k) = loud
+        .bass_weighted(range.clone(), REVISION, THRESHOLD_DB)
+        .expect("compatible join");
+    let (quiet_occupancy, quiet_k) = quiet
+        .bass_weighted(range.clone(), REVISION, THRESHOLD_DB)
+        .expect("compatible join");
+    assert_eq!(loud_occupancy, Some(1.0));
+    assert_eq!(quiet_occupancy, Some(1.0));
+    assert_eq!(loud_k.power(), Some(0.25));
+    assert_eq!(quiet_k.power(), Some(0.01));
+    assert_ne!(loud_k.lufs(), quiet_k.lufs());
+    assert_eq!(loud.bass_weighted(0..100, REVISION, THRESHOLD_DB), None);
+    let stale = publication(
+        energy.clone(),
+        Some(grid(Some(four_four()), REVISION)),
+        Some(Duration::ZERO),
+        full(),
+        rate(),
+        REVISION,
+        Some(weighted(0.25, 8, range.clone())),
+    );
+    assert_eq!(
+        stale.bass_weighted(range.clone(), REVISION, THRESHOLD_DB),
+        None
+    );
+    let bass_only = publication(
+        energy,
+        Some(grid(Some(four_four()), REVISION)),
+        Some(Duration::ZERO),
+        full(),
+        rate(),
+        REVISION,
+        None,
+    );
+    assert_eq!(
+        bass_only.bass_occupancy(range.clone(), THRESHOLD_DB),
+        Some(1.0)
+    );
+    assert_eq!(bass_only.bass_weighted(range, REVISION, THRESHOLD_DB), None);
+}
+
+#[kithara::test]
+fn weighted_join_keeps_geometry_revision_across_later_publications() {
+    let analysis = publication(
+        map(&sustained_lows(), full(), ChannelLayout::STEREO),
+        Some(grid(Some(four_four()), REVISION)),
+        Some(Duration::ZERO),
+        full(),
+        rate(),
+        REVISION + 1,
+        Some(weighted(0.25, REVISION, 0..200)),
+    );
+    let (occupancy, power) = analysis
+        .bass_weighted(0..200, REVISION, THRESHOLD_DB)
+        .expect("same geometry in a later publication");
+    assert_eq!(occupancy, Some(1.0));
+    assert_eq!(power.power(), Some(0.25));
+}

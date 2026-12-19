@@ -1,3 +1,6 @@
+mod bass;
+#[cfg(all(feature = "analysis-energy", feature = "analysis-loudness"))]
+mod bass_signal;
 #[cfg(feature = "analysis-energy")]
 mod energy;
 pub(crate) mod fixtures;
