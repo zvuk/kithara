@@ -313,20 +313,14 @@ where
         self.downmix.truncate(written);
         let percussion = &mut self.percussion;
         match self.runs.push(pools, &self.downmix, at, opens, |piece| {
-            let rel_start = usize::try_from(piece.start.saturating_sub(at))
-                .ok()
-                .and_then(|s| s.checked_mul(ch))
-                .ok_or_else(|| BeatPassError::Resample {
-                    reason: "percussion slice offset overflow".into(),
-                })?;
-            let rel_end = usize::try_from(piece.end.saturating_sub(at))
-                .ok()
-                .and_then(|e| e.checked_mul(ch))
-                .ok_or_else(|| BeatPassError::Resample {
-                    reason: "percussion slice end overflow".into(),
-                })?;
-            let slice = pcm
-                .get(rel_start..rel_end)
+            let rel = |p: u64| {
+                usize::try_from(p.saturating_sub(at))
+                    .ok()
+                    .and_then(|n| n.checked_mul(ch))
+            };
+            let slice = rel(piece.start)
+                .zip(rel(piece.end))
+                .and_then(|(s, e)| pcm.get(s..e))
                 .ok_or_else(|| BeatPassError::Resample {
                     reason: "percussion slice out of bounds".into(),
                 })?;
@@ -1342,20 +1336,18 @@ mod tests {
     #[kithara::test]
     fn push_interleaved_preserves_ingest_failure_when_detect_runs() {
         let pools = pools();
-        let config = BeatAnalysisConfig::builder()
+        let resampler = BeatAnalysisConfig::builder()
             .resampler_backend(kithara_resampler::NoResamplerBackend)
             .target_rate(22_050)
             .build();
-        let mut analyzer = BeatAnalyzer::new(
-            BeatPassConfig::builder()
-                .source_rate(64)
-                .resampler(config)
-                .pools(pools.clone())
-                .build(),
-        );
+        let cfg = BeatPassConfig::builder()
+            .source_rate(64)
+            .resampler(resampler)
+            .pools(pools.clone())
+            .build();
+        let mut analyzer = BeatAnalyzer::new(cfg);
         let detector = detector(|_| empty_raw()).no_verify_in_drop();
-        let pcm = [0.0_f32; 16];
-        assert!(!analyzer.push_interleaved(&pools, &pcm, 2, 0, Opens::Run, &detector));
+        assert!(!analyzer.push_interleaved(&pools, &[0.0_f32; 16], 2, 0, Opens::Run, &detector));
         assert!(analyzer.failure().is_some());
     }
 }

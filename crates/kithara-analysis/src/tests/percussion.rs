@@ -1,7 +1,7 @@
 //! Immutable synthetic contract fixtures for multi-voice percussion observation.
 //!
 //! Provenance:
-//! - Sample axes: `48_000 Hz` stereo (`22_050 Hz` / `96_000 Hz` rate checks, `8_000 Hz` negative control),
+//! - Sample axes: `48_000 Hz` stereo (`22_050 Hz` / `96_000 Hz` / `192_000 Hz` rate checks, `8_000 Hz` negative control),
 //!   `Duration::ZERO` media origin, deterministic xorshift64 noise source.
 
 use std::{f64::consts::TAU, num::NonZeroU32};
@@ -438,8 +438,8 @@ fn equivalent_signals_match_across_supported_fft_lengths() {
             avg(&a, PercussionEvent::accent),
         ]
     };
-    let (r48, r96) = (measure(48_000), measure(96_000));
-    for (rate, r) in [(22_050, measure(22_050)), (96_000, r96)] {
+    let (r48, r96, r192) = (measure(48_000), measure(96_000), measure(192_000));
+    for (rate, r) in [(22_050, measure(22_050)), (96_000, r96), (192_000, r192)] {
         for i in 0..3 {
             let rel = (r[i] - r48[i]).abs() / r48[i];
             assert!(
@@ -448,11 +448,11 @@ fn equivalent_signals_match_across_supported_fft_lengths() {
             );
         }
     }
-    assert!(
+    assert!([r96, r192].into_iter().all(|r| {
         [0, 2]
             .into_iter()
-            .all(|i| (r96[i] - r48[i]).abs() / r48[i] <= 0.10)
-    );
+            .all(|i| (r[i] - r48[i]).abs() / r48[i] <= 0.10)
+    }));
 }
 
 #[kithara::test(native)]
@@ -487,4 +487,20 @@ fn unrelated_opposite_channel_low_and_attack_do_not_invent_kick() {
     });
     let obs = linear_obs(&pcm);
     assert!(obs.is_available() && obs.events().iter().all(|e| e.kick() == 0.0));
+}
+
+#[kithara::test(native)]
+fn unrelated_opposite_channel_tonal_and_noise_do_not_invent_snare() {
+    let mut seed = 0x1234_5678_9abc_def0_u64;
+    let (mut pcm, _) = beat_track(SR, 9.0, 0.5, 16, |p, _, at| {
+        add_lr(p, SR, at, 0.09, (1.0, 0.0), |t| {
+            0.7 * ((TAU * 220.0 * t).sin() * (-t * 45.0).exp() * 0.7
+                + (TAU * 2_200.0 * t).sin() * (-t * 52.0).exp() * 0.8)
+        });
+    });
+    add_lr(&mut pcm, SR, 0, 8.5, (0.0, 1.0), |t| {
+        0.04 * (t / 0.25).min(1.0) * ((8.5 - t) / 0.25).min(1.0) * next_noise(&mut seed)
+    });
+    let obs = linear_obs(&pcm);
+    assert!(obs.is_available() && obs.events().iter().all(|e| e.snare() == 0.0));
 }

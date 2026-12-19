@@ -226,6 +226,12 @@ fn archived_partial_resumes_without_decoding_completed_chunks(archive_tone: Vec<
     );
 }
 
+fn obs_of(t: &crate::TrackAnalysis) -> &crate::PercussionObservations {
+    t.beat()
+        .and_then(crate::BeatSnapshot::observations)
+        .expect("obs")
+}
+
 #[kithara::test(native)]
 fn percussion_resume_matches_uninterrupted_at_48khz() {
     use num_traits::ToPrimitive;
@@ -238,11 +244,11 @@ fn percussion_resume_matches_uninterrupted_at_48khz() {
         for i in 0..4_800_usize {
             let idx = (24_000 + beat * 24_000 + i) * 2;
             let t = i.to_f64().unwrap_or(0.0) / 48_000.0;
-            let body = 0.7 * (std::f64::consts::TAU * 75.0 * t).sin() * (-t * 25.0).exp();
-            let click = 0.35 * (std::f64::consts::TAU * 2_200.0 * t).sin() * (-t * 280.0).exp();
-            let s = (body + click).to_f32().unwrap_or(0.0);
-            pcm[idx] += s;
-            pcm[idx + 1] += s;
+            let s = (0.7 * (std::f64::consts::TAU * 75.0 * t).sin() * (-t * 25.0).exp()
+                + 0.35 * (std::f64::consts::TAU * 2_200.0 * t).sin() * (-t * 280.0).exp())
+            .to_f32()
+            .unwrap_or(0.0);
+            (pcm[idx], pcm[idx + 1]) = (pcm[idx] + s, pcm[idx + 1] + s);
         }
     }
     let pools = pools();
@@ -264,8 +270,10 @@ fn percussion_resume_matches_uninterrupted_at_48khz() {
             |f| b.restore(&f.into(), cf).expect("restore"),
         );
         for &at in offsets {
-            let from = usize::try_from(at).expect("at") * 2;
-            let len = usize::try_from(c).expect("len") * 2;
+            let (from, len) = (
+                usize::try_from(at).expect("at") * 2,
+                usize::try_from(c).expect("len") * 2,
+            );
             let info = AudioChunkInfo {
                 spec,
                 frames: 48_000,
@@ -286,11 +294,8 @@ fn percussion_resume_matches_uninterrupted_at_48khz() {
         .expect("progress");
     let fp = prog.analysis().fingerprint().clone();
     let fspec = AnalysisFileSpec::new(sr, extent, cf, fp.clone()).expect("spec");
-    let file = AnalysisFile::parse(
-        &apply(&AnalysisFile::create(&fspec, &prog).expect("ck")),
-        &fp,
-    )
-    .expect("parse");
+    let bytes = apply(&AnalysisFile::create(&fspec, &prog).expect("ck"));
+    let file = AnalysisFile::parse(&bytes, &fp).expect("parse");
     let (mut resumed, mut rdet) = open(Some(file), &[c, 3 * c]);
     let (mut full, mut fdet) = open(None, &[0, c, 2 * c, 3 * c]);
     let got = resumed
@@ -299,11 +304,6 @@ fn percussion_resume_matches_uninterrupted_at_48khz() {
     let want = full
         .snapshot(fdet.as_mut(), true, Some(extent))
         .expect("snap");
-    fn obs_of(t: &crate::TrackAnalysis) -> &crate::PercussionObservations {
-        t.beat()
-            .and_then(crate::BeatSnapshot::observations)
-            .expect("obs")
-    }
     let (obs, wobs) = (obs_of(&got), obs_of(&want));
     assert!(obs.is_available() && !obs.is_empty() && obs == wobs && got.grid() == want.grid());
 }
@@ -335,9 +335,6 @@ fn unsupported_rate_resume_preserves_observed_extent_across_earlier_gaps() {
         fold(&pools, &mut resumed, &mut det, at, &pcm);
     }
     let got = finish(&mut resumed, &mut det);
-    let obs = got
-        .beat()
-        .and_then(crate::BeatSnapshot::observations)
-        .expect("obs");
+    let obs = obs_of(&got);
     assert!(!obs.is_available() && obs.observed_frames() == extent);
 }

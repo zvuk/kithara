@@ -105,24 +105,19 @@ pub(crate) const PERCUSSION_FFT_HOP_DIVISOR: usize = 8;
 
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 pub(crate) const fn percussion_fft_len(rate: u32) -> Option<usize> {
-    const LOW_RATE_MAX: u32 = 26_000;
-    const MID_RATE_MAX: u32 = 52_000;
-    const HIGH_RATE_MAX: u32 = 104_000;
-    const FFT_LEN_1K: usize = 1_024;
-    const FFT_LEN_2K: usize = 2_048;
-    const FFT_LEN_4K: usize = 4_096;
-    const FFT_LEN_8K: usize = 8_192;
+    const TABLE: [(u32, usize); 3] = [(26_000, 1_024), (52_000, 2_048), (104_000, 4_096)];
+    const MAX_LEN: usize = 8_192;
     if rate < PERCUSSION_MIN_SAMPLE_RATE {
-        None
-    } else if rate <= LOW_RATE_MAX {
-        Some(FFT_LEN_1K)
-    } else if rate <= MID_RATE_MAX {
-        Some(FFT_LEN_2K)
-    } else if rate <= HIGH_RATE_MAX {
-        Some(FFT_LEN_4K)
-    } else {
-        Some(FFT_LEN_8K)
+        return None;
     }
+    let mut i = 0;
+    while i < TABLE.len() {
+        if rate <= TABLE[i].0 {
+            return Some(TABLE[i].1);
+        }
+        i += 1;
+    }
+    Some(MAX_LEN)
 }
 
 /// Minimum beats required per musical bar.

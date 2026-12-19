@@ -6,15 +6,15 @@ use num_traits::ToPrimitive;
 
 use crate::{
     PercussionEvent,
-    progress::{FrameFluxResume, PercussionRunResume, PercussionWindowResume},
+    progress::{PercussionRunResume, PercussionWindowResume},
 };
 
-pub(super) type FrameFlux = FrameFluxResume;
+pub(super) type ChannelFlux = [f32; crate::consts::PERCUSSION_FLUX_SLOTS];
 
 pub(super) mod consts {
     pub(in crate::beat::percussion) const BANDS: usize = 5;
     pub(super) const HARM_BANDS: usize = 8;
-    pub(super) const NUM_VOICES: usize = 3;
+    pub(super) const NUM_VOICES: usize = crate::PercussionEvent::VOICES;
     pub(in crate::beat::percussion) const FLATNESS_AMP_SLOT: usize = BANDS + HARM_BANDS;
     pub(super) const KICK_LOW_FLUX: usize = 0;
     pub(super) const KICK_BODY_FLUX: usize = 1;
@@ -25,7 +25,7 @@ pub(super) mod consts {
     pub(super) const ACCENT_RAW: usize = 6;
     pub(in crate::beat::percussion) const BAND_ATTACK_MID: usize = 3;
     pub(super) const PEAK_HALF_WIDTH: usize = 2;
-    pub(super) const KICK_MIN_ATT_TO_LOW_RATIO: f64 = 0.03;
+    pub(super) const KICK_MIN_ATT_TO_LOW_RATIO: f64 = 0.015;
     pub(in crate::beat::percussion) const EPS: f64 = 1e-12;
 }
 
@@ -131,11 +131,11 @@ pub(super) struct PercussionRun {
     pub(super) head_pcm: Vec<f32>,
     pub(super) tail_pcm: Vec<f32>,
     pub(super) window: Option<RunWindow>,
-    pub(super) left_flux: Vec<FrameFlux>,
+    pub(super) left_flux: Vec<ChannelFlux>,
     left_clamped_until: u64,
     pub(super) right_emitted_any: bool,
     pub(super) right_start_idx: u64,
-    pub(super) right_flux: VecDeque<FrameFlux>,
+    pub(super) right_flux: VecDeque<ChannelFlux>,
     pub(super) events: Vec<PercussionEvent>,
 }
 
@@ -143,57 +143,58 @@ impl PercussionRun {
     const FLUX_HALO: usize = crate::consts::PERCUSSION_FLUX_HALO;
     const MIN_FLUX_WIN: usize = crate::consts::PERCUSSION_MAX_FLUX_LEN;
 
-    fn drain_ready_right(&mut self, geom: Geometry) {
+    fn drain_ready_right(&mut self, ch: usize, geom: Geometry) {
         if self.start == 0 && self.right_start_idx == 0 {
             while self.left_clamped_until < Self::FLUX_HALO as u64 {
                 let offset = self.left_clamped_until.to_usize().unwrap_or(0);
-                if offset + Self::FLUX_HALO >= self.right_flux.len() {
+                let right_wins = self.right_flux.len() / ch;
+                if offset + Self::FLUX_HALO >= right_wins {
                     break;
                 }
-                let end = (offset + Self::FLUX_HALO + 1).min(self.right_flux.len());
+                let end = (offset + Self::FLUX_HALO + 1).min(right_wins);
                 let idx = self.left_clamped_until;
                 let s = self.right_flux.make_contiguous();
-                if let Some(ev) = detect_at_slice(s, (0, offset, end), idx, geom, idx == 0) {
+                if let Some(ev) = detect_at_slice(s, ch, (0, offset, end), idx, geom, idx == 0) {
                     push_event(&mut self.events, ev);
                 }
                 self.left_clamped_until = self.left_clamped_until.saturating_add(1);
             }
         }
-        while self.right_flux.len() >= Self::MIN_FLUX_WIN {
+        while self.right_flux.len() / ch >= Self::MIN_FLUX_WIN {
             let idx = self.right_start_idx + Self::FLUX_HALO as u64;
             let s = self.right_flux.make_contiguous();
             let span = (0, Self::FLUX_HALO, Self::MIN_FLUX_WIN);
-            if let Some(ev) = detect_at_slice(s, span, idx, geom, false) {
+            if let Some(ev) = detect_at_slice(s, ch, span, idx, geom, false) {
                 push_event(&mut self.events, ev);
             }
-            let _ = self.right_flux.pop_front();
+            let _ = self.right_flux.drain(..ch);
             self.right_start_idx = self.right_start_idx.saturating_add(1);
             self.right_emitted_any = true;
         }
     }
 
-    pub(super) fn flush_readonly(&self, geom: Geometry, out: &mut Vec<PercussionEvent>) {
+    pub(super) fn flush_readonly(&self, ch: usize, geom: Geometry, out: &mut Vec<PercussionEvent>) {
         let first_idx = self.window.as_ref().map_or(0, |w| w.first_idx);
         if self.start > 0 {
-            let cap = if self.right_emitted_any {
-                Self::FLUX_HALO + 1
+            let left_wins = self.left_flux.len() / ch;
+            let end = if self.right_emitted_any {
+                (Self::FLUX_HALO + 1).min(left_wins)
             } else {
-                self.left_flux.len()
+                left_wins
             };
-            let end = cap.min(self.left_flux.len());
-            flush_slice(&self.left_flux, first_idx, 1, end, geom, false, out);
+            flush_slice(&self.left_flux, ch, first_idx, (1, end), geom, false, out);
             if !self.right_emitted_any {
                 return;
             }
         }
-        let right: Vec<FrameFlux> = self.right_flux.iter().copied().collect();
+        let right: Vec<ChannelFlux> = self.right_flux.iter().copied().collect();
         let start = if self.start == 0 && self.right_start_idx == 0 {
             self.left_clamped_until.to_usize().unwrap_or(0)
         } else {
             Self::FLUX_HALO
         };
-        let (r_idx, len, skip0) = (self.right_start_idx, right.len(), self.start == 0);
-        flush_slice(&right, r_idx, start, len, geom, skip0, out);
+        let (r_idx, len, skip0) = (self.right_start_idx, right.len() / ch, self.start == 0);
+        flush_slice(&right, ch, r_idx, (start, len), geom, skip0, out);
     }
 
     pub(super) fn new(start: u64, end: u64, ch: usize, max_edge: usize, pcm: &[f32]) -> Self {
@@ -213,20 +214,20 @@ impl PercussionRun {
         }
     }
 
-    pub(super) fn push_flux(&mut self, idx: u64, flux: FrameFlux, geom: Geometry) {
+    pub(super) fn push_flux(&mut self, idx: u64, flux: &[ChannelFlux], ch: usize, geom: Geometry) {
         if self.start > 0 {
-            if self.left_flux.len() < Self::MIN_FLUX_WIN {
-                self.left_flux.push(flux);
+            if self.left_flux.len() / ch < Self::MIN_FLUX_WIN {
+                self.left_flux.extend_from_slice(flux);
             }
-            if self.left_flux.len() == 1 {
+            if self.left_flux.len() == ch {
                 return;
             }
         }
         if self.right_flux.is_empty() {
             self.right_start_idx = idx;
         }
-        self.right_flux.push_back(flux);
-        self.drain_ready_right(geom);
+        self.right_flux.extend(flux.iter().copied());
+        self.drain_ready_right(ch, geom);
     }
 
     pub(super) fn restore(r: PercussionRunResume, fft_len: usize) -> Self {
@@ -246,15 +247,15 @@ impl PercussionRun {
             head_pcm: r.head_pcm.into_vec(),
             tail_pcm: r.tail_pcm.into_vec(),
             window,
-            left_flux: r.left_flux,
+            left_flux: unflatten_flux(&r.left_flux),
             left_clamped_until: shape.left_clamped,
             right_emitted_any: shape.right_emitted,
             right_start_idx: shape.right_start,
-            right_flux: r.right_flux.into_iter().collect(),
+            right_flux: unflatten_flux(&r.right_flux).into(),
             events: r
                 .events
                 .into_iter()
-                .map(|(f, k, s, a)| PercussionEvent::from_raw(f, k, s, a))
+                .map(|(f, k, s, a)| PercussionEvent::from_raw(f, [k, s, a]))
                 .collect(),
         }
     }
@@ -269,33 +270,42 @@ impl PercussionRun {
                 first_amps: w.first_amps.clone(),
                 last_amps: w.last_amps.clone(),
             }),
-            left_flux: self.left_flux.clone(),
-            right_flux: self.right_flux.iter().copied().collect(),
+            left_flux: self.left_flux.iter().flatten().copied().collect(),
+            right_flux: self.right_flux.iter().flatten().copied().collect(),
             events: self
                 .events
                 .iter()
-                .map(|e| (e.frame(), e.kick_raw(), e.snare_raw(), e.accent_raw()))
+                .map(|e| {
+                    let [k, s, a] = e.raw_voices();
+                    (e.frame(), k, s, a)
+                })
                 .collect(),
         }
     }
 }
 
+fn unflatten_flux(flat: &[f32]) -> Vec<ChannelFlux> {
+    flat.as_chunks::<{ crate::consts::PERCUSSION_FLUX_SLOTS }>()
+        .0
+        .to_vec()
+}
+
 fn flush_slice(
-    frames: &[FrameFlux],
+    frames: &[ChannelFlux],
+    ch: usize,
     base_idx: u64,
-    start_center: usize,
-    end_center: usize,
+    (start_center, end_center): (usize, usize),
     geom: Geometry,
     skip_zero: bool,
     out: &mut Vec<PercussionEvent>,
 ) {
+    let wins = frames.len() / ch;
     for center in start_center..end_center {
         let lo = center.saturating_sub(crate::consts::PERCUSSION_FLUX_HALO);
-        let hi = (center + crate::consts::PERCUSSION_FLUX_HALO + 1).min(frames.len());
+        let hi = (center + crate::consts::PERCUSSION_FLUX_HALO + 1).min(wins);
         let idx = base_idx.saturating_add(center as u64);
-        if let Some(ev) =
-            detect_at_slice(frames, (lo, center, hi), idx, geom, skip_zero && idx == 0)
-        {
+        let span = (lo, center, hi);
+        if let Some(ev) = detect_at_slice(frames, ch, span, idx, geom, skip_zero && idx == 0) {
             push_event(out, ev);
         }
     }
@@ -315,48 +325,42 @@ fn kick_channel_ok(cur: &[f64; consts::BANDS], flux: &[f64; consts::BANDS]) -> b
         && att_flux >= consts::KICK_MIN_ATT_TO_LOW_RATIO * low_body_flux
 }
 
-pub(super) fn reduce_amps(prev: &[f32], curr: &[f32], ch: usize) -> FrameFlux {
+pub(super) fn reduce_amps(prev: &[f32], curr: &[f32], ch: usize, out: &mut [ChannelFlux]) {
     const BAND_LOW_MID: usize = 2;
     const BAND_HAT: usize = 4;
     const HOP_FLUX_GAIN: f64 = 4.0;
     const SNARE_MAX_HAT_RATIO: f64 = 1.6;
-    const SNARE_MIN_BODY_TO_ATT_RATIO: f64 = 0.10;
     const ACCENT_MAX_FLATNESS: f64 = 0.32;
 
-    let mut out = [0.0_f64; crate::consts::PERCUSSION_FLUX_SLOTS];
-    for c in 0..ch {
+    let f = |v: f64| v.to_f32().unwrap_or(0.0);
+    for (c, row) in out.iter_mut().enumerate().take(ch) {
         let base = c * crate::consts::PERCUSSION_AMP_SLOTS;
         let cur: [f64; consts::BANDS] = std::array::from_fn(|b| f64::from(curr[base + b]));
         let flux: [f64; consts::BANDS] =
             std::array::from_fn(|b| (cur[b] - f64::from(prev[base + b])).max(0.0) * HOP_FLUX_GAIN);
         let flat = f64::from(curr[base + consts::FLATNESS_AMP_SLOT]);
-        out[consts::KICK_LOW_FLUX] = out[consts::KICK_LOW_FLUX].max(flux[0]);
-        out[consts::KICK_BODY_FLUX] = out[consts::KICK_BODY_FLUX].max(flux[1]);
+        let mut ch_out = [0.0_f32; crate::consts::PERCUSSION_FLUX_SLOTS];
+        ch_out[consts::KICK_LOW_FLUX] = f(flux[0]);
+        ch_out[consts::KICK_BODY_FLUX] = f(flux[1]);
         if kick_channel_ok(&cur, &flux) {
-            out[consts::KICK_ATT_FLUX] =
-                out[consts::KICK_ATT_FLUX].max(flux[consts::BAND_ATTACK_MID]);
+            ch_out[consts::KICK_ATT_FLUX] = f(flux[consts::BAND_ATTACK_MID]);
         }
         let body_att = (cur[1] + cur[BAND_LOW_MID] + cur[consts::BAND_ATTACK_MID]).max(consts::EPS);
         if cur[BAND_HAT] <= SNARE_MAX_HAT_RATIO * body_att {
-            let s = ((flux[1] + flux[BAND_LOW_MID]) * flux[consts::BAND_ATTACK_MID]).sqrt();
-            out[consts::SNARE_FLUX] = out[consts::SNARE_FLUX].max(s);
-            if cur[1] + cur[BAND_LOW_MID]
-                >= SNARE_MIN_BODY_TO_ATT_RATIO * cur[consts::BAND_ATTACK_MID]
-            {
-                out[consts::SNARE_FLAT] = out[consts::SNARE_FLAT].max(flat);
-            }
+            ch_out[consts::SNARE_FLUX] =
+                f(((flux[1] + flux[BAND_LOW_MID]) * flux[consts::BAND_ATTACK_MID]).sqrt());
+            ch_out[consts::SNARE_FLAT] = f(flat);
         }
-        out[consts::MID_ATT_RMS] =
-            out[consts::MID_ATT_RMS].max(cur[BAND_LOW_MID] + cur[consts::BAND_ATTACK_MID]);
+        ch_out[consts::MID_ATT_RMS] = f(cur[BAND_LOW_MID] + cur[consts::BAND_ATTACK_MID]);
         if flat <= ACCENT_MAX_FLATNESS {
             let ch_harm = (0..consts::HARM_BANDS).fold(0.0_f64, |acc, h| {
                 let slot = base + consts::BANDS + h;
                 acc + (f64::from(curr[slot]) - f64::from(prev[slot])).max(0.0)
             }) * HOP_FLUX_GAIN;
-            out[consts::ACCENT_RAW] = out[consts::ACCENT_RAW].max(ch_harm);
+            ch_out[consts::ACCENT_RAW] = f(ch_harm);
         }
+        *row = ch_out;
     }
-    out.map(|v| v.to_f32().unwrap_or(0.0))
 }
 
 pub(super) fn band_rms(re: &[f32], im: &[f32], range: BinRange, inv_n: f64) -> f64 {
@@ -383,19 +387,24 @@ pub(super) fn spectral_flatness(re: &[f32], im: &[f32], range: BinRange, inv_n: 
     }
 }
 
-fn kick_score(frames: &[FrameFlux], lo: usize, center: usize, hi: usize) -> f64 {
+fn kick_score(
+    frames: &[ChannelFlux],
+    ch: usize,
+    c: usize,
+    (lo, center, hi): (usize, usize, usize),
+) -> f64 {
     const KICK_LOW_BACK: usize = 1;
     const KICK_LOW_AHEAD: usize = 2;
     const KICK_BODY_RADIUS: usize = 1;
 
-    let f_att = f64::from(frames[center][consts::KICK_ATT_FLUX]);
+    let f_att = f64::from(frames[center * ch + c][consts::KICK_ATT_FLUX]);
     if f_att <= 0.0 {
         return 0.0;
     }
     let slice_max = |a: usize, b: usize, slot: usize| {
-        frames[a..b]
-            .iter()
-            .fold(0.0_f64, |acc, x| acc.max(f64::from(x[slot])))
+        (a..b).fold(0.0_f64, |acc, q| {
+            acc.max(f64::from(frames[q * ch + c][slot]))
+        })
     };
     let f_low = slice_max(
         center.saturating_sub(KICK_LOW_BACK).max(lo),
@@ -413,21 +422,24 @@ fn kick_score(frames: &[FrameFlux], lo: usize, center: usize, hi: usize) -> f64 
     (f_low * f_body * f_att).cbrt()
 }
 
-fn snare_score(frames: &[FrameFlux], center: usize, hi: usize) -> f64 {
+fn snare_score(frames: &[ChannelFlux], ch: usize, c: usize, center: usize, hi: usize) -> f64 {
     const SNARE_TAIL_START: usize = 8;
     const SNARE_TAIL_END: usize = 16;
     const SNARE_MIN_FLATNESS: f64 = 0.18;
     const SNARE_FULL_FLATNESS: f64 = 0.35;
     const SNARE_DECAY_RATIO: f64 = 1.45;
+    const SNARE_FLAT_RMS_FRAC: f64 = 0.5;
 
-    let raw = f64::from(frames[center][consts::SNARE_FLUX]);
-    let peak_hi = (center + consts::PEAK_HALF_WIDTH + 1).min(hi);
+    let at = |q: usize, slot: usize| f64::from(frames[q * ch + c][slot]);
+    let raw = at(center, consts::SNARE_FLUX);
     if raw <= 0.0 {
         return 0.0;
     }
-    let flat = frames[center..peak_hi]
-        .iter()
-        .fold(0.0_f64, |acc, x| acc.max(f64::from(x[consts::SNARE_FLAT])));
+    let peak_hi = (center + consts::PEAK_HALF_WIDTH + 1).min(hi);
+    let peak_rms = (center..peak_hi).fold(0.0_f64, |acc, q| acc.max(at(q, consts::MID_ATT_RMS)));
+    let flat = (center..peak_hi)
+        .filter(|&q| at(q, consts::MID_ATT_RMS) >= SNARE_FLAT_RMS_FRAC * peak_rms)
+        .fold(0.0_f64, |acc, q| acc.max(at(q, consts::SNARE_FLAT)));
     if flat < SNARE_MIN_FLATNESS {
         return 0.0;
     }
@@ -436,14 +448,10 @@ fn snare_score(frames: &[FrameFlux], center: usize, hi: usize) -> f64 {
         (center + SNARE_TAIL_END).min(hi),
     );
     if tail_hi > tail_lo {
-        let tail_mean = frames[tail_lo..tail_hi]
-            .iter()
-            .map(|x| f64::from(x[consts::MID_ATT_RMS]))
+        let tail_mean = (tail_lo..tail_hi)
+            .map(|q| at(q, consts::MID_ATT_RMS))
             .sum::<f64>()
             / (tail_hi - tail_lo).to_f64().unwrap_or(1.0);
-        let peak_rms = frames[center..peak_hi]
-            .iter()
-            .fold(0.0_f64, |acc, x| acc.max(f64::from(x[consts::MID_ATT_RMS])));
         if peak_rms < SNARE_DECAY_RATIO * tail_mean {
             return 0.0;
         }
@@ -493,7 +501,8 @@ fn sub_hop_frame(values: &[f64], rel: usize, idx: u64, geom: Geometry) -> u64 {
 }
 
 fn detect_at_slice(
-    frames: &[FrameFlux],
+    frames: &[ChannelFlux],
+    ch: usize,
     (lo, center, hi): (usize, usize, usize),
     idx: u64,
     geom: Geometry,
@@ -510,9 +519,12 @@ fn detect_at_slice(
     let rel = center - lo;
     let mut scores = [[0.0_f64; crate::consts::PERCUSSION_MAX_FLUX_LEN]; consts::NUM_VOICES];
     for (i, p) in (lo..hi).enumerate() {
-        scores[0][i] = kick_score(frames, lo, p, hi);
-        scores[1][i] = snare_score(frames, p, hi);
-        scores[consts::NUM_VOICES - 1][i] = f64::from(frames[p][consts::ACCENT_RAW]);
+        for c in 0..ch {
+            scores[0][i] = scores[0][i].max(kick_score(frames, ch, c, (lo, p, hi)));
+            scores[1][i] = scores[1][i].max(snare_score(frames, ch, c, p, hi));
+            scores[consts::NUM_VOICES - 1][i] = scores[consts::NUM_VOICES - 1][i]
+                .max(f64::from(frames[p * ch + c][consts::ACCENT_RAW]));
+        }
     }
     let mut scratch = [0.0_f64; crate::consts::PERCUSSION_MAX_FLUX_LEN];
     let mut enc = [0_u16; consts::NUM_VOICES];
@@ -527,32 +539,24 @@ fn detect_at_slice(
             active.get_or_insert(slice);
         }
     }
-    let ev = event_from_voices(sub_hop_frame(active?, rel, idx, geom), enc);
+    let ev = PercussionEvent::from_raw(sub_hop_frame(active?, rel, idx, geom), enc);
     (!ev.is_empty()).then_some(ev)
 }
 
 fn merge_event(dst: &mut PercussionEvent, frame: u64, cur: [u16; consts::NUM_VOICES]) {
-    let old = event_voices(*dst);
-    *dst = event_from_voices(frame, std::array::from_fn(|v| old[v].max(cur[v])));
+    let old = dst.raw_voices();
+    *dst = PercussionEvent::from_raw(frame, std::array::from_fn(|v| old[v].max(cur[v])));
 }
 
 pub(super) fn push_event(events: &mut Vec<PercussionEvent>, ev: PercussionEvent) {
     if let Some(last) = events.last_mut()
         && last.frame() == ev.frame()
     {
-        return merge_event(last, ev.frame(), event_voices(ev));
+        return merge_event(last, ev.frame(), ev.raw_voices());
     }
     if events.len() < crate::consts::PERCUSSION_MAX_EVENTS {
         events.push(ev);
     }
-}
-
-fn event_voices(ev: PercussionEvent) -> [u16; consts::NUM_VOICES] {
-    [ev.kick_raw(), ev.snare_raw(), ev.accent_raw()]
-}
-
-const fn event_from_voices(frame: u64, [k, s, a]: [u16; consts::NUM_VOICES]) -> PercussionEvent {
-    PercussionEvent::from_raw(frame, k, s, a)
 }
 
 fn apply_voice_refractory(
@@ -562,21 +566,21 @@ fn apply_voice_refractory(
     frame: u64,
     min_sep: u64,
 ) {
-    let mut old = event_voices(*prev);
+    let mut old = prev.raw_voices();
     if prev.frame() == frame {
         old[v] = old[v].max(*cur);
         *cur = 0;
     } else if frame.saturating_sub(prev.frame()) < min_sep {
         *if *cur > old[v] { &mut old[v] } else { cur } = 0;
     }
-    *prev = event_from_voices(prev.frame(), old);
+    *prev = PercussionEvent::from_raw(prev.frame(), old);
 }
 
 pub(super) fn merge_refractory(raw: Vec<PercussionEvent>, min_sep: u64) -> Vec<PercussionEvent> {
     let mut out: Vec<PercussionEvent> = Vec::with_capacity(raw.len());
     let mut last_idx = [None::<usize>; consts::NUM_VOICES];
     for ev in raw {
-        let (frame, mut cur) = (ev.frame(), event_voices(ev));
+        let (frame, mut cur) = (ev.frame(), ev.raw_voices());
         for v in 0..consts::NUM_VOICES {
             if cur[v] > 0
                 && let Some(i) = last_idx[v]
@@ -592,7 +596,7 @@ pub(super) fn merge_refractory(raw: Vec<PercussionEvent>, min_sep: u64) -> Vec<P
         {
             merge_event(last, frame, cur);
         } else {
-            out.push(event_from_voices(frame, cur));
+            out.push(PercussionEvent::from_raw(frame, cur));
         }
         let idx = out.len() - 1;
         for (v, &amp) in cur.iter().enumerate() {
@@ -614,7 +618,7 @@ mod tests {
 
     #[kithara::test]
     fn refractory_merges_independently_per_voice_and_coincident_hits() {
-        let e = PercussionEvent::from_raw;
+        let e = |f, k, s, a| PercussionEvent::from_raw(f, [k, s, a]);
         assert_eq!(
             merge_refractory(vec![e(0, 100, 0, 0), e(10, 0, 80, 0), e(20, 200, 0, 0)], 35),
             vec![e(10, 0, 80, 0), e(20, 200, 0, 0)]

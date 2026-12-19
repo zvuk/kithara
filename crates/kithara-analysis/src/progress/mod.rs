@@ -12,6 +12,6 @@ pub use core::AnalysisProgress;
 pub(crate) use resume::{AnalysisResume, BeatResume, ResumeShape, ResumeState};
 #[cfg(feature = "analysis-beat")]
 pub(crate) use resume::{
-    BeatMarkResume, BeatRunResume, FrameFluxResume, PercussionResume, PercussionRunResume,
-    PercussionWindowResume, RawBeatsResume,
+    BeatMarkResume, BeatRunResume, PercussionResume, PercussionRunResume, PercussionWindowResume,
+    RawBeatsResume,
 };

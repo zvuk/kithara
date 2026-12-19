@@ -127,7 +127,6 @@ pub(crate) struct PercussionResume {
     pub(crate) runs: Vec<PercussionRunResume>,
 }
 
-pub(crate) type FrameFluxResume = [f32; consts::PERCUSSION_FLUX_SLOTS];
 type PercussionEventResume = (u64, u16, u16, u16);
 
 #[derive(Clone)]
@@ -151,8 +150,8 @@ pub(crate) struct PercussionRunResume {
     pub(crate) head_pcm: Box<[f32]>,
     pub(crate) tail_pcm: Box<[f32]>,
     pub(crate) window: Option<PercussionWindowResume>,
-    pub(crate) left_flux: Vec<FrameFluxResume>,
-    pub(crate) right_flux: Vec<FrameFluxResume>,
+    pub(crate) left_flux: Box<[f32]>,
+    pub(crate) right_flux: Box<[f32]>,
     pub(crate) events: Vec<PercussionEventResume>,
 }
 
@@ -342,6 +341,7 @@ fn run_matches_shape(
 ) -> bool {
     let s = run.shape(fft_len);
     let amp_len = ch * consts::PERCUSSION_AMP_SLOTS;
+    let flux_stride = ch * consts::PERCUSSION_FLUX_SLOTS;
     run.start == range.start
         && run.end == range.end
         && run.head_pcm.len() == s.head_frames * ch
@@ -351,8 +351,8 @@ fn run_matches_shape(
             .as_ref()
             .map(|w| (w.first_amps.len(), w.last_amps.len()))
             == s.window.map(|_| (amp_len, amp_len))
-        && run.left_flux.len() == s.left_flux_len
-        && run.right_flux.len() == s.right_flux_len
+        && run.left_flux.len() == s.left_flux_len * flux_stride
+        && run.right_flux.len() == s.right_flux_len * flux_stride
         && run
             .events
             .iter()
@@ -370,8 +370,8 @@ impl PercussionRunResume {
             writer.write_samples(&w.first_amps);
             writer.write_samples(&w.last_amps);
         }
-        write_flux_slice(writer, &self.left_flux);
-        write_flux_slice(writer, &self.right_flux);
+        writer.write_samples(&self.left_flux);
+        writer.write_samples(&self.right_flux);
         writer.write_len(self.events.len());
         for &(frame, k, s, a) in &self.events {
             writer.write_u64(frame);
@@ -403,8 +403,8 @@ impl PercussionRunResume {
             .window
             .map(|_| PercussionWindowResume::decode(reader, amp_len))
             .transpose()?;
-        let left_flux = read_exact_flux_slice(reader, shape.left_flux_len)?;
-        let right_flux = read_exact_flux_slice(reader, shape.right_flux_len)?;
+        let left_flux = read_flux(reader, ch, shape.left_flux_len)?;
+        let right_flux = read_flux(reader, ch, shape.right_flux_len)?;
         let events = read_resume_events(reader, shape.event_frames)?;
         Ok(Self {
             start,
@@ -476,15 +476,23 @@ fn expected_run_shape(start: u64, end: u64, fft_len: usize) -> PercussionRunShap
         shape.right_flux_len = usize::try_from(right_pushed).unwrap_or(0);
     }
     let event_indices = if start == 0 {
-        (win_count > halo + 1).then_some((1, last - halo))
+        (win_count > halo + 1).then(|| (1, last - halo))
     } else {
-        (right_pushed >= max_flux).then_some((first + 1 + halo, last - halo))
+        (right_pushed >= max_flux).then(|| (first + 1 + halo, last - halo))
     };
     shape.event_frames = event_indices.map(|(lo, hi)| {
         let (center, half) = ((fft_len as u64 - hop) / 2, hop / 2);
         (lo * hop + center - half)..=(hi * hop + center + half)
     });
     shape
+}
+
+fn read_flux(reader: &mut Reader<'_>, ch: usize, wins: usize) -> Result<Box<[f32]>, BlobError> {
+    let len = ch
+        .checked_mul(consts::PERCUSSION_FLUX_SLOTS)
+        .and_then(|s| s.checked_mul(wins))
+        .ok_or(BlobError::Corrupt)?;
+    read_exact_samples(reader, len, true)
 }
 
 fn read_exact_samples(
@@ -539,38 +547,6 @@ fn read_resume_events(
         events.push((frame, k, s, a));
     }
     Ok(events)
-}
-
-#[cfg(any(feature = "analysis-beat", test))]
-fn write_flux_slice(writer: &mut Writer<'_>, items: &[FrameFluxResume]) {
-    writer.write_len(items.len());
-    for item in items {
-        for &v in item {
-            writer.write_f32(v);
-        }
-    }
-}
-
-fn read_exact_flux_slice(
-    reader: &mut Reader<'_>,
-    exact_len: usize,
-) -> Result<Vec<FrameFluxResume>, BlobError> {
-    if reader.read_count(size_of::<FrameFluxResume>())? != exact_len {
-        return Err(BlobError::Corrupt);
-    }
-    (0..exact_len)
-        .map(|_| {
-            let mut row = [0.0_f32; consts::PERCUSSION_FLUX_SLOTS];
-            for slot in &mut row {
-                let v = reader.read_f32()?;
-                if !v.is_finite() || v < 0.0 {
-                    return Err(BlobError::Corrupt);
-                }
-                *slot = v;
-            }
-            Ok(row)
-        })
-        .collect()
 }
 
 impl BeatRunResume {
@@ -654,8 +630,8 @@ mod tests {
             head_pcm: Box::new([]),
             tail_pcm: Box::new([]),
             window: None,
-            left_flux: Vec::new(),
-            right_flux: Vec::new(),
+            left_flux: Box::new([]),
+            right_flux: Box::new([]),
             events: Vec::new(),
         }
     }
@@ -685,8 +661,9 @@ mod tests {
         let bad = |p: &PercussionResume, t: &RangeSet<u64>| {
             assert!(matches!(roundtrip(p, t), Err(BlobError::Corrupt)));
         };
-        let make = |s: u64, e: u64, left, right, events| {
+        let make = |s: u64, e: u64, left: usize, right: usize, events| {
             let edge = usize::try_from((e - s).min(2_047)).expect("edge") * 2;
+            let z = |n: usize| vec![0.0; n * 2 * consts::PERCUSSION_FLUX_SLOTS].into_boxed_slice();
             PercussionResume {
                 rate: 48_000,
                 channels: Some(2),
@@ -694,8 +671,8 @@ mod tests {
                     head_pcm: vec![0.0; if s == 0 { 0 } else { edge }].into_boxed_slice(),
                     tail_pcm: vec![0.0; edge].into_boxed_slice(),
                     window: (e >= s + 2_048).then(make_win),
-                    left_flux: vec![[0.0; consts::PERCUSSION_FLUX_SLOTS]; left],
-                    right_flux: vec![[0.0; consts::PERCUSSION_FLUX_SLOTS]; right],
+                    left_flux: z(left),
+                    right_flux: z(right),
                     events,
                     ..valid_run(s, e)
                 }],
@@ -725,8 +702,11 @@ mod tests {
                 p.runs[0].window.as_mut().expect("win").first_amps =
                     vec![0.0; consts::PERCUSSION_AMP_SLOTS].into_boxed_slice();
             },
-            |p| _ = p.runs[0].right_flux.pop(),
-            |p| p.runs[0].right_flux[0][2] = -0.1,
+            |p| {
+                p.runs[0].right_flux =
+                    p.runs[0].right_flux[..p.runs[0].right_flux.len() - 1].into();
+            },
+            |p| p.runs[0].right_flux[2] = -0.1,
         ] {
             let mut c = mk_w(1_024);
             m(&mut c);
@@ -745,6 +725,11 @@ mod tests {
         }
         for ev in [7_423, 8_193, 15_000] {
             bad(&mk_nz(ev), &nz_t);
+        }
+        for (s, e, l, r) in [(0, 2_048, 0, 1), (256, 2_304, 1, 0)] {
+            let t = taken(s..e);
+            ok(&make(s, e, l, r, vec![]), &t);
+            bad(&make(s, e, l, r, vec![(1_024, 1, 0, 0)]), &t);
         }
         let over_cap = consts::PERCUSSION_MAX_EVENTS + 1;
         let mut raw = Vec::new();

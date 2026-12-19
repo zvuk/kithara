@@ -19,12 +19,6 @@ impl PercussionEvent {
         Self::decode_f32(self.accent_raw)
     }
 
-    #[cfg(feature = "analysis-beat")]
-    #[must_use]
-    pub(crate) const fn accent_raw(&self) -> u16 {
-        self.accent_raw
-    }
-
     fn decode_f32(raw: u16) -> f32 {
         const DB_BASE: f64 = 10.0;
         if raw == 0 {
@@ -38,8 +32,30 @@ impl PercussionEvent {
             .unwrap_or(0.0)
     }
 
+    /// Source-frame position of the detected attack.
+    #[must_use]
+    pub const fn frame(&self) -> u64 {
+        self.frame
+    }
+
+    /// Linear kick impulse strength (`0.0` when absent).
+    #[must_use]
+    pub fn kick(&self) -> f32 {
+        Self::decode_f32(self.kick_raw)
+    }
+
+    /// Linear snare/clap impulse strength (`0.0` when absent).
+    #[must_use]
+    pub fn snare(&self) -> f32 {
+        Self::decode_f32(self.snare_raw)
+    }
+}
+
+#[cfg(feature = "analysis-beat")]
+impl PercussionEvent {
+    pub(crate) const VOICES: usize = 3;
+
     /// Encode a non-negative linear amplitude to a scale-preserving dB `u16` (`0` = absent).
-    #[cfg(feature = "analysis-beat")]
     #[must_use]
     pub(crate) fn encode_amp(amp: f64) -> u16 {
         if !amp.is_finite() || amp <= 0.0 {
@@ -54,51 +70,27 @@ impl PercussionEvent {
             .saturating_add(1)
     }
 
-    /// Source-frame position of the detected attack.
     #[must_use]
-    pub const fn frame(&self) -> u64 {
-        self.frame
-    }
-
-    #[cfg(feature = "analysis-beat")]
-    #[must_use]
-    pub(crate) const fn from_raw(frame: u64, k: u16, s: u16, a: u16) -> Self {
+    pub(crate) const fn from_raw(
+        frame: u64,
+        [kick_raw, snare_raw, accent_raw]: [u16; Self::VOICES],
+    ) -> Self {
         Self {
             frame,
-            kick_raw: k,
-            snare_raw: s,
-            accent_raw: a,
+            kick_raw,
+            snare_raw,
+            accent_raw,
         }
     }
 
-    #[cfg(feature = "analysis-beat")]
     #[must_use]
     pub(crate) const fn is_empty(&self) -> bool {
         self.kick_raw == 0 && self.snare_raw == 0 && self.accent_raw == 0
     }
 
-    /// Linear kick impulse strength (`0.0` when absent).
     #[must_use]
-    pub fn kick(&self) -> f32 {
-        Self::decode_f32(self.kick_raw)
-    }
-
-    #[cfg(feature = "analysis-beat")]
-    #[must_use]
-    pub(crate) const fn kick_raw(&self) -> u16 {
-        self.kick_raw
-    }
-
-    /// Linear snare/clap impulse strength (`0.0` when absent).
-    #[must_use]
-    pub fn snare(&self) -> f32 {
-        Self::decode_f32(self.snare_raw)
-    }
-
-    #[cfg(feature = "analysis-beat")]
-    #[must_use]
-    pub(crate) const fn snare_raw(&self) -> u16 {
-        self.snare_raw
+    pub(crate) const fn raw_voices(&self) -> [u16; Self::VOICES] {
+        [self.kick_raw, self.snare_raw, self.accent_raw]
     }
 }
 

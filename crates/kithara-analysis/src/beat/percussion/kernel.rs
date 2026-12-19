@@ -13,7 +13,7 @@ use rangemap::RangeSet;
 use super::{
     super::detector::BeatPassError,
     run::{
-        self, FrameFlux, Geometry, PercussionRun, RunWindow, band_rms, consts as rconsts,
+        self, ChannelFlux, Geometry, PercussionRun, RunWindow, band_rms, consts as rconsts,
         reduce_amps, spectral_flatness,
     },
 };
@@ -31,6 +31,7 @@ struct ActiveKernel {
     channels: Option<NonZeroUsize>,
     prev_amps: Vec<f32>,
     curr_amps: Vec<f32>,
+    curr_flux: Vec<ChannelFlux>,
     runs: Vec<PercussionRun>,
 }
 
@@ -74,6 +75,7 @@ impl PercussionKernel {
             channels: None,
             prev_amps: Vec::new(),
             curr_amps: Vec::new(),
+            curr_flux: Vec::new(),
             runs: Vec::new(),
         };
         Ok(Self {
@@ -143,11 +145,14 @@ impl PercussionKernel {
         let Some(active) = &self.active else {
             return PercussionObservations::unavailable(self.observed_frames);
         };
+        let Some(ch) = active.channels.map(NonZeroUsize::get) else {
+            return PercussionObservations::new(Vec::new(), self.observed_frames, true);
+        };
         let mut raw: Vec<PercussionEvent> = Vec::new();
         for run in &active.runs {
             raw.extend_from_slice(&run.events);
             if ending {
-                run.flush_readonly(active.geom, &mut raw);
+                run.flush_readonly(ch, active.geom, &mut raw);
             }
         }
         raw.sort_by_key(PercussionEvent::frame);
@@ -265,16 +270,21 @@ impl ActiveKernel {
         }
         if let Some(rw) = right.window.as_ref()
             && prev_valid
-            && !right.left_flux.is_empty()
+            && right.left_flux.len() >= ch
         {
-            right.left_flux[0] = reduce_amps(&self.prev_amps, &rw.first_amps, ch);
+            reduce_amps(
+                &self.prev_amps,
+                &rw.first_amps,
+                ch,
+                &mut right.left_flux[..ch],
+            );
         }
         let mut r_idx = right
             .window
             .as_ref()
             .map_or(right.right_start_idx, |w| w.first_idx);
-        for flux in right.left_flux {
-            left.push_flux(r_idx, flux, self.geom);
+        for flux in right.left_flux.chunks_exact(ch) {
+            left.push_flux(r_idx, flux, ch, self.geom);
             r_idx = r_idx.saturating_add(1);
         }
         if right.right_emitted_any {
@@ -297,7 +307,7 @@ impl ActiveKernel {
         left
     }
 
-    fn measure_window(&mut self, win: &[f32], ch: usize, prev_valid: bool) -> FrameFlux {
+    fn measure_window(&mut self, win: &[f32], ch: usize, prev_valid: bool) {
         let inv_n = self.geom.inv_fft_len;
         for c in 0..ch {
             for (dst, frame) in self.window.iter_mut().zip(win.chunks_exact(ch)) {
@@ -317,7 +327,12 @@ impl ActiveKernel {
             self.curr_amps[base + rconsts::FLATNESS_AMP_SLOT] = flat.to_f32().unwrap_or(0.0);
         }
         let prev = prev_valid.then_some(self.prev_amps.as_slice());
-        reduce_amps(prev.unwrap_or(&self.curr_amps), &self.curr_amps, ch)
+        reduce_amps(
+            prev.unwrap_or(&self.curr_amps),
+            &self.curr_amps,
+            ch,
+            &mut self.curr_flux,
+        );
     }
 
     fn open_run(
@@ -350,7 +365,7 @@ impl ActiveKernel {
                 continue;
             }
             let rel = usize::try_from(win_start - base).unwrap_or(0);
-            let flux = self.measure_window(
+            self.measure_window(
                 &buf[rel * ch..(rel + self.geom.fft_len) * ch],
                 ch,
                 prev_valid,
@@ -372,7 +387,7 @@ impl ActiveKernel {
                 }
             }
             prev_valid = true;
-            run.push_flux(idx, flux, self.geom);
+            run.push_flux(idx, &self.curr_flux, ch, self.geom);
         }
         prev_valid
     }
@@ -381,6 +396,8 @@ impl ActiveKernel {
         let len = ch * consts::PERCUSSION_AMP_SLOTS;
         self.prev_amps.resize(len, 0.0);
         self.curr_amps.resize(len, 0.0);
+        self.curr_flux
+            .resize(ch, [0.0; consts::PERCUSSION_FLUX_SLOTS]);
     }
 
     fn seed_prev(&mut self, run: &PercussionRun) -> bool {
