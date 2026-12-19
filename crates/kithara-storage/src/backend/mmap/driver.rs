@@ -464,6 +464,7 @@ mod tests {
             MmapDriver::open(MmapOptions::for_path(path.clone()).build()).unwrap();
         driver.write_at(0, b"payload", false).unwrap();
         driver.commit(Some(7)).unwrap();
+        driver.reactivate().unwrap();
         driver.config.path = dir.path().join("missing").join("empty.dat");
 
         assert!(driver.commit(Some(0)).is_err());
@@ -473,8 +474,6 @@ mod tests {
         let mut bytes = [0; 7];
         assert_eq!(driver.read_committed(0, &mut bytes).unwrap(), Some(7));
         assert_eq!(&bytes, b"payload");
-        driver.config.path = path.clone();
-        driver.reactivate().unwrap();
         driver.config.path = dir.path().join("blocked");
         fs::create_dir(&driver.config.path).unwrap();
         assert!(driver.commit(Some(0)).is_err());
