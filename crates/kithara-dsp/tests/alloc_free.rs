@@ -13,6 +13,7 @@ use kithara_dsp::{
         Biquad, Coefficients, Crossover, FilterError, Hertz, Response, StateVariableFilter, Type,
     },
     interp::{InterpError, Interpolation, interpolate, interpolate_frame, weighted_frames},
+    window,
 };
 use kithara_signal::{AudioSpec, ChannelLayout, FrameCount, InterleavedView, PlanarBuffer};
 use kithara_test_utils::{bufpool::pools, kithara};
@@ -590,4 +591,21 @@ fn pcm16_conversions_never_allocate() {
     });
     assert_eq!(&decoded[65..], &[7.0; 2]);
     assert_eq!(&encoded[65..], &[123; 2]);
+}
+
+#[kithara::test(native)]
+fn centred_window_operations_never_allocate() {
+    let input: Vec<f32> = (0..300_u16)
+        .map(|index| f32::from(index % 251) - 100.0)
+        .collect();
+    let mut sums = [7.0; 37];
+    let mut maxima = [7.0; 37];
+    assert_no_alloc(|| {
+        for half in [0, 8, 40] {
+            for first in [0, 1, 37, 290, 300, usize::MAX] {
+                window::centred_sums(&input, half, first, &mut sums);
+                window::centred_maxima(&input, half, first, &mut maxima);
+            }
+        }
+    });
 }

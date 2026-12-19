@@ -1,5 +1,5 @@
 use kithara_bufpool::{HasPool, PoolError, PoolRegion, SampleBuffer};
-use kithara_dsp::spectrum::Autocorrelation;
+use kithara_dsp::{spectrum::Autocorrelation, window::centred_sums};
 use num_traits::cast::ToPrimitive;
 
 use super::{buffer::collected, consts, tempo::Tempo};
@@ -64,19 +64,9 @@ where
     if values.is_empty() {
         return Ok(());
     }
-    let last = values.len() - 1;
     let count = (2 * half + 1).to_f32().unwrap_or(1.0);
-    let smoothed = collected(
-        pools,
-        values.len(),
-        (0..values.len()).map(|at| {
-            (at.saturating_sub(half)..=(at + half).min(last))
-                .map(|index| values[index])
-                .sum::<f32>()
-                + values[0] * half.saturating_sub(at).to_f32().unwrap_or(0.0)
-                + values[last] * (at + half).saturating_sub(last).to_f32().unwrap_or(0.0)
-        }),
-    )?;
+    let mut smoothed = pools.get_with_len::<f32>(values.len())?;
+    centred_sums(values, half, 0, &mut smoothed);
     for (value, mean) in values.iter_mut().zip(smoothed.iter()) {
         *value = (*value - mean / count).max(0.0);
     }
@@ -203,7 +193,7 @@ mod tests {
     use super::*;
     use crate::{
         dsp::{frames, novelty::Novelty},
-        test_pools::pools,
+        test_pools::{pools, pools_with_budget},
     };
 
     fn bpm(lag: f32) -> f32 {
@@ -384,5 +374,116 @@ mod tests {
                 .is_empty(),
             "audio shorter than a periodicity window yields nothing"
         );
+    }
+
+    /// The original construction: per centre, the in-range samples summed
+    /// left to right, then the replicated head and tail products.
+    fn smoothed_oracle(values: &[f32], half: usize) -> Vec<f32> {
+        let Some(last) = values.len().checked_sub(1) else {
+            return Vec::new();
+        };
+        (0..values.len())
+            .map(|at| {
+                (at.saturating_sub(half)..=(at + half).min(last))
+                    .map(|index| values[index])
+                    .sum::<f32>()
+                    + values[0] * half.saturating_sub(at).to_f32().unwrap_or(0.0)
+                    + values[last] * (at + half).saturating_sub(last).to_f32().unwrap_or(0.0)
+            })
+            .collect()
+    }
+
+    fn adaptive_threshold_oracle(values: &[f32], half: usize) -> Vec<f32> {
+        let count = (2 * half + 1).to_f32().unwrap_or(1.0);
+        values
+            .iter()
+            .zip(smoothed_oracle(values, half))
+            .map(|(value, sum)| (value - sum / count).max(0.0))
+            .collect()
+    }
+
+    fn bits(values: &[f32]) -> Vec<u32> {
+        values.iter().map(|value| value.to_bits()).collect()
+    }
+
+    fn period_inputs(len: usize) -> Vec<(&'static str, Vec<f32>)> {
+        let wobble = |index: usize| index.to_f32().unwrap_or(0.0) * 0.37;
+        vec![
+            ("silence", vec![0.0; len]),
+            (
+                "small",
+                (0..len).map(|i| 1e-30 + wobble(i) * 1e-31).collect(),
+            ),
+            (
+                "subnormal",
+                (0..len)
+                    .map(|i| f32::from_bits(1 + u32::try_from(i).unwrap_or(0)))
+                    .collect(),
+            ),
+            ("large", (0..len).map(|i| 1e30 + wobble(i) * 1e24).collect()),
+            (
+                "cancelling",
+                (0..len)
+                    .map(|i| match i % 4 {
+                        0 => 1e8,
+                        1 => 0.3 + wobble(i),
+                        2 => -1e8,
+                        _ => 0.7,
+                    })
+                    .collect(),
+            ),
+        ]
+    }
+
+    #[kithara::test(native)]
+    fn adaptive_threshold_sums_and_result_match_the_original_loop_bit_for_bit() {
+        let pools = pools();
+        for len in [0, 1, 2, 5, 17, 18, 200] {
+            for half in [0, 1, consts::PERIOD_SMOOTH_HALF, 300] {
+                for (name, input) in period_inputs(len) {
+                    let mut sums = vec![0.0; len];
+                    assert_eq!(centred_sums(&input, half, 0, &mut sums), len);
+                    assert_eq!(
+                        bits(&sums),
+                        bits(&smoothed_oracle(&input, half)),
+                        "{name} sums len {len} half {half}"
+                    );
+
+                    let mut got = input.clone();
+                    adaptive_threshold(&mut got, half, &pools)
+                        .expect("the scratch fits the region");
+                    assert_eq!(
+                        bits(&got),
+                        bits(&adaptive_threshold_oracle(&input, half)),
+                        "{name} result len {len} half {half}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[kithara::test(native)]
+    fn adaptive_threshold_of_silence_stays_silent() {
+        let mut values = vec![0.0; 64];
+        adaptive_threshold(&mut values, consts::PERIOD_SMOOTH_HALF, &pools())
+            .expect("the scratch fits the region");
+        assert!(values.iter().all(|value| value.to_bits() == 0));
+    }
+
+    #[kithara::test(native)]
+    fn adaptive_threshold_reports_a_refused_scratch_and_keeps_its_input() {
+        const LEN: usize = 64;
+        let bytes = size_of::<f32>().checked_mul(LEN).unwrap();
+        let input: Vec<f32> = (0..LEN).map(|i| i.to_f32().unwrap_or(0.0)).collect();
+        let mut values = input.clone();
+        assert!(matches!(
+            adaptive_threshold(
+                &mut values,
+                consts::PERIOD_SMOOTH_HALF,
+                &pools_with_budget(bytes.checked_sub(1).unwrap()),
+            ),
+            Err(PoolError::OverallBudgetExceeded { .. })
+        ));
+        assert_eq!(bits(&values), bits(&input));
     }
 }

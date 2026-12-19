@@ -15,9 +15,10 @@ use kithara_dsp::{
     filter::{Biquad, Coefficients, Hertz, Response, StateVariableFilter, SvfDesign, Type},
     interp::{Interpolation, interpolate, interpolate_frame, weighted_frames},
     routes::{
-        all_finite, biquad_cascade, cascade_process, correlate, crossfade_linear, div, fft_dft,
-        first_quiet, mul_add, multiply, multiply_squared_in_place, parameter_cubic, parameter_hold,
-        parameter_linear, ramp, sanitize, sum_squares, svf_gains, svf_process,
+        all_finite, biquad_cascade, cascade_process, centred_maxima, centred_sums, correlate,
+        crossfade_linear, div, fft_dft, first_quiet, mul_add, multiply, multiply_squared_in_place,
+        parameter_cubic, parameter_hold, parameter_linear, ramp, sanitize, sum_squares, svf_gains,
+        svf_process,
     },
     spectrum::{Autocorrelation, Fft, FftLen, prediction_difference},
 };
@@ -830,6 +831,40 @@ fn routed_mul_add(c: &mut Criterion) {
     group.finish();
 }
 
+fn routed_centred_windows(c: &mut Criterion) {
+    type Operation = fn(&[f32], usize, usize, &mut [f32]) -> usize;
+    let mut group = c.benchmark_group("centred_window");
+    for frames in [512, 4096] {
+        group.throughput(Throughput::Elements(
+            u64::try_from(frames).expect("frame count fits u64"),
+        ));
+        let input = tone(frames);
+        let mut output = vec![0.0_f32; frames];
+        let kernels: [(&str, Vec<(&str, Operation)>); 2] = [
+            ("sums", centred_sums::routes().collect()),
+            ("maxima", centred_maxima::routes().collect()),
+        ];
+        for (operation, routes) in kernels {
+            for (name, kernel) in routes {
+                group.bench_function(
+                    BenchmarkId::new("case", canonical_id(format!("{operation}_{name}_{frames}"))),
+                    |b| {
+                        b.iter(|| {
+                            kernel(
+                                std::hint::black_box(&input),
+                                std::hint::black_box(8),
+                                std::hint::black_box(0),
+                                std::hint::black_box(&mut output),
+                            )
+                        });
+                    },
+                );
+            }
+        }
+    }
+    group.finish();
+}
+
 fn downmix(c: &mut Criterion) {
     let mut group = c.benchmark_group("downmix");
     for frames in SIZES {
@@ -1430,6 +1465,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
     routed_ramp(c);
     routed_div(c);
     routed_mul_add(c);
+    routed_centred_windows(c);
     downmix(c);
     biquad(c);
     bench(c);

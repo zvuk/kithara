@@ -1,3 +1,4 @@
+use kithara_dsp::window::centred_maxima;
 use num_traits::cast::AsPrimitive;
 
 use crate::{
@@ -47,19 +48,28 @@ fn sigmoid(logit: f32) -> f32 {
     1.0 / (1.0 + (-logit).exp())
 }
 
+/// A candidate beats the threshold and no neighbour is greater. The maxima
+/// are never `NaN`, and `logit > threshold` already rejects a `NaN` logit,
+/// so `largest <= logit` is exactly `!(largest > logit)`.
 fn candidates<'a>(
     logits: &'a [f32],
     config: &'a BeatConfig,
 ) -> impl Iterator<Item = (usize, f32)> + 'a {
-    (0..logits.len()).filter_map(|index| {
-        let start = index.saturating_sub(config.peak_half_width);
-        let end = (index + config.peak_half_width + 1).min(logits.len());
-        (logits[index] > config.peak_threshold
-            && !logits[start..end]
-                .iter()
-                .any(|&value| value > logits[index]))
-        .then_some((index, logits[index]))
-    })
+    (0..logits.len())
+        .step_by(consts::MAXIMA_SCRATCH)
+        .flat_map(move |first| {
+            let mut maxima = [0.0_f32; consts::MAXIMA_SCRATCH];
+            let count = centred_maxima(logits, config.peak_half_width, first, &mut maxima);
+            maxima
+                .into_iter()
+                .take(count)
+                .zip(logits.iter().skip(first).copied())
+                .enumerate()
+                .filter_map(move |(offset, (largest, logit))| {
+                    (logit > config.peak_threshold && largest <= logit)
+                        .then_some((first + offset, logit))
+                })
+        })
 }
 
 fn visit_deduplicated_peaks(
@@ -395,5 +405,35 @@ mod tests {
     fn decode_mismatched_lengths() {
         let err = decode(&[1.0, 2.0], &[1.0], &BeatConfig::default());
         assert!(err.is_err());
+    }
+
+    #[kithara::test(native)]
+    fn a_plateau_across_the_scratch_chunk_boundary_dedups_to_its_centre() {
+        let mut logits = flat(600);
+        logits[255] = 2.0;
+        logits[256] = 2.0;
+
+        let peaks = find_peaks(&logits, &BeatConfig::default());
+
+        assert_eq!(
+            peaks.len(),
+            1,
+            "the plateau merges into one peak: {peaks:?}"
+        );
+        assert_eq!(at(&peaks), [255.5]);
+        assert_eq!(peaks[0].logit, 2.0);
+        assert_eq!(peaks[0].mark().confidence, sigmoid(2.0));
+    }
+
+    #[kithara::test(native)]
+    fn a_stronger_neighbour_in_the_next_scratch_chunk_suppresses_the_candidate() {
+        let mut logits = flat(600);
+        logits[255] = 2.0;
+        logits[256] = 3.0;
+
+        let peaks = find_peaks(&logits, &BeatConfig::default());
+
+        assert_eq!(at(&peaks), [256.0]);
+        assert_eq!(peaks[0].mark().confidence, sigmoid(3.0));
     }
 }
