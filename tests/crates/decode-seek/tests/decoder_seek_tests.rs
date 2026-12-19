@@ -266,7 +266,7 @@ async fn collect_linear_pcm(audio: &mut LaneAudio<Stream<File<TestPools>>, TestP
         match AudioRead::next_chunk(audio) {
             Ok(ChunkOutcome::Chunk(chunk)) => {
                 hang_reset!();
-                pcm.extend_from_slice(chunk.as_ref());
+                pcm.extend_from_slice(&chunk.samples);
             }
             Ok(ChunkOutcome::Eof { .. }) => return pcm,
             Ok(ChunkOutcome::Pending { .. }) => {
