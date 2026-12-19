@@ -653,6 +653,11 @@ mod tests {
         )
         .unwrap();
         let vars = environment.vars();
+        assert_eq!(
+            vars.get(OsStr::new("KITHARA_NIGHTLY_TOOLCHAIN"))
+                .map(OsString::as_os_str),
+            Some(OsStr::new(&config.pins.nightly_toolchain))
+        );
         let build = fs::read_link(&alias).unwrap();
 
         assert_eq!(

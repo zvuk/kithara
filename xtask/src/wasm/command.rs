@@ -1,4 +1,4 @@
-use std::{env, fs, path::Path, process::Command, sync::LazyLock};
+use std::{collections::BTreeMap, env, fs, path::Path, process::Command, sync::LazyLock};
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::MetadataCommand;
@@ -10,7 +10,7 @@ use kithara_devtools::{
 use regex::Regex;
 
 use super::browser;
-use crate::{config::KitharaExt, consts};
+use crate::{ci::process::Process, config::KitharaExt, consts};
 
 #[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
 pub(crate) enum WebPackage {
@@ -81,13 +81,17 @@ pub(crate) enum WasmCommand {
 
 pub(crate) fn run(cmd: WasmCommand, ctx: &Ctx) -> Result<()> {
     let tools = &ctx.config.tools;
+    let process = Process::new(&ctx.root, BTreeMap::new());
     match cmd {
-        WasmCommand::Test(args) => browser::run(&args, ctx),
-        WasmCommand::Build { profile, package } => run_build(profile, package, tools),
-        WasmCommand::SizeCheck { profile } => run_size_check(profile, tools, &ctx.root),
+        WasmCommand::Test(args) => browser::execute(&args, ctx, &process),
+        WasmCommand::Build { profile, package } => run_build(profile, package, tools, &process),
+        WasmCommand::SizeCheck { profile } => run_size_check(profile, tools, &ctx.root, &process),
         WasmCommand::Doc => {
             let ext = KitharaExt::from_ctx(ctx)?;
-            render_docs(&ctx.root.join(&ext.release.docs_channel("web")?.archive))
+            render_docs(
+                &ctx.root.join(&ext.release.docs_channel("web")?.archive),
+                &process,
+            )
         }
         WasmCommand::Postbuild {
             staging_dir,
@@ -99,28 +103,37 @@ pub(crate) fn run(cmd: WasmCommand, ctx: &Ctx) -> Result<()> {
 /// Which nightly builds the wasm bundle. The repository pins one, and CI
 /// installs that exact name — asking for a toolchain called `nightly` there
 /// fails, and `rustup` reports it the same way it reports its own absence.
-fn check_rust_target_nightly(target: &str) -> Result<bool> {
-    let output = Command::new("rustup")
-        .args(["target", "list", "--installed", "--toolchain"])
-        .arg(nightly_toolchain())
-        .output()
-        .context("rustup target list")?;
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .any(|l| l == target))
+fn check_rust_target_nightly(process: &Process, target: &str) -> Result<bool> {
+    let installed = process.capture(
+        "rustup",
+        &[
+            "target",
+            "list",
+            "--installed",
+            "--toolchain",
+            &nightly_toolchain(),
+        ],
+        "list installed Rust targets",
+    )?;
+    Ok(installed.lines().any(|line| line == target))
 }
 
-fn check_rust_component_nightly(component: &str) -> Result<()> {
+/// Cargo reports a missing `rust-src` only when a build reaches for it. A
+/// command that rebuilds `std` asks for the component first.
+pub(super) fn check_rust_component_nightly(process: &Process, component: &str) -> Result<()> {
     let toolchain = nightly_toolchain();
-    let output = Command::new("rustup")
-        .args(["component", "list", "--installed", "--toolchain"])
-        .arg(&toolchain)
-        .output()
-        .context("rustup component list")?;
-    let installed = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .any(|l| l.starts_with(component));
-    if !installed {
+    let installed = process.capture(
+        "rustup",
+        &[
+            "component",
+            "list",
+            "--installed",
+            "--toolchain",
+            &toolchain,
+        ],
+        "list installed Rust components",
+    )?;
+    if !installed.lines().any(|line| line.starts_with(component)) {
         bail!(
             "{component} not installed. Run: rustup component add {component} --toolchain {toolchain}"
         );
@@ -128,7 +141,12 @@ fn check_rust_component_nightly(component: &str) -> Result<()> {
     Ok(())
 }
 
-fn run_build(profile: crate::BuildProfile, package: WebPackage, tools: &ToolsConfig) -> Result<()> {
+fn run_build(
+    profile: crate::BuildProfile,
+    package: WebPackage,
+    tools: &ToolsConfig,
+    process: &Process,
+) -> Result<()> {
     let program = tools.program("trunk");
     check_tool(
         program,
@@ -139,15 +157,15 @@ fn run_build(profile: crate::BuildProfile, package: WebPackage, tools: &ToolsCon
     check_tool(
         "rustup",
         &["run", &toolchain, "rustc", "--version"],
-        "rustup toolchain install nightly",
+        &format!("rustup toolchain install {toolchain}"),
     )?;
-    if !check_rust_target_nightly("wasm32-unknown-unknown")? {
+    if !check_rust_target_nightly(process, "wasm32-unknown-unknown")? {
         bail!(
             "wasm32-unknown-unknown not installed. \
-             Run: rustup target add wasm32-unknown-unknown --toolchain nightly"
+             Run: rustup target add wasm32-unknown-unknown --toolchain {toolchain}"
         );
     }
-    check_rust_component_nightly("rust-src")?;
+    check_rust_component_nightly(process, "rust-src")?;
 
     let metadata = MetadataCommand::new().exec().context("cargo metadata")?;
     let root = metadata.workspace_root.as_std_path();
@@ -180,8 +198,8 @@ fn run_build(profile: crate::BuildProfile, package: WebPackage, tools: &ToolsCon
 /// Render the rustdoc of `kithara-ffi` as the browser build compiles it, and
 /// put it at `archive`. Cargo runs from the package, as Trunk runs it, so the
 /// package's own configuration rebuilds the standard library the same way.
-pub(crate) fn render_docs(archive: &Path) -> Result<()> {
-    check_rust_component_nightly("rust-src")?;
+fn render_docs(archive: &Path, process: &Process) -> Result<()> {
+    check_rust_component_nightly(process, "rust-src")?;
     let metadata = MetadataCommand::new().exec().context("cargo metadata")?;
     let package = metadata
         .workspace_root
@@ -251,14 +269,19 @@ struct SlimConfig {
 /// and the crate declares it for every other one. Trunk already carries the
 /// right selection in `index.html`, so the check builds what ships and weighs
 /// that.
-fn run_size_check(profile: crate::BuildProfile, tools: &ToolsConfig, root: &Path) -> Result<()> {
+fn run_size_check(
+    profile: crate::BuildProfile,
+    tools: &ToolsConfig,
+    root: &Path,
+    process: &Process,
+) -> Result<()> {
     let report = root.join("target/wasm-slim-result.json");
     if let Err(error) = fs::remove_file(&report)
         && error.kind() != std::io::ErrorKind::NotFound
     {
         return Err(error).with_context(|| format!("removing previous {}", report.display()));
     }
-    run_build(profile, WebPackage::KitharaFfi, tools)?;
+    run_build(profile, WebPackage::KitharaFfi, tools, process)?;
 
     let wasm_dir = root.join("crates/kithara-ffi");
     let config_path = wasm_dir.join(".wasm-slim.toml");
@@ -430,7 +453,8 @@ mod tests {
         }))
         .unwrap();
 
-        assert!(run_size_check(crate::BuildProfile::Release, &tools, root).is_err());
+        let process = Process::new(root, BTreeMap::new());
+        assert!(run_size_check(crate::BuildProfile::Release, &tools, root, &process).is_err());
         assert!(
             !report.exists(),
             "failed build retained an earlier size verdict"
