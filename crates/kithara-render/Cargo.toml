@@ -80,6 +80,7 @@ kithara-worker = { workspace = true, features = ["mock"] }
 unimock = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+assert_no_alloc = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["signal"] }
 serde_yaml_ng = { workspace = true }
 

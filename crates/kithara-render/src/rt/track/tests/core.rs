@@ -36,18 +36,18 @@ fn an_adopted_segment_never_uses_a_held_obsolete_packet(#[case] check_mark: bool
     let mut ring = PacketRing::new(spec, Duration::from_secs(1), 2);
     let mut receiver = ring.receiver.take().expect("receiver");
     receiver
-        .recycle(PcmPacket::Chunk(Box::new(chunk(spec, old, 0, 0, &[1.0]))))
+        .recycle(PcmPacket::Chunk(chunk(spec, old, 0, 0, &[1.0])))
         .expect("first reverse entry");
-    ring.push(PcmPacket::Chunk(Box::new(chunk(
+    ring.push(PcmPacket::Chunk(chunk(
         spec, old, 10, 10, &[1.0; 8],
-    ))));
-    ring.push(PcmPacket::Chunk(Box::new(chunk(
+    )));
+    ring.push(PcmPacket::Chunk(chunk(
         spec,
         intermediate,
         18,
         18,
         &[1.0; 8],
-    ))));
+    )));
     let mut resource = PlayerResource::new(Box::new(receiver));
     resource.select_segment(intermediate);
     let mut budget = 1;
@@ -66,17 +66,17 @@ fn an_adopted_segment_never_uses_a_held_obsolete_packet(#[case] check_mark: bool
         [1.0],
         "the intermediate packet is held before the next Adopt"
     );
-    ring.push(PcmPacket::Chunk(Box::new(chunk(
+    ring.push(PcmPacket::Chunk(chunk(
         spec, current, 100, 1000, &[2.0; 8],
-    ))));
-    ring.push(PcmPacket::Chunk(Box::new(chunk(
+    )));
+    ring.push(PcmPacket::Chunk(chunk(
         spec, current, 108, 1008, &[2.0; 8],
-    ))));
+    )));
     assert!(
         resource
             .receiver
             .as_mut()
-            .recycle(PcmPacket::Chunk(Box::new(chunk(spec, old, 0, 0, &[1.0]))))
+            .recycle(PcmPacket::Chunk(chunk(spec, old, 0, 0, &[1.0])))
             .is_err(),
         "the reverse ring is full"
     );
@@ -244,8 +244,8 @@ fn producer_ahead_geometry_does_not_replace_a_historical_buffered_mark(
     let mut next = chunk(spec, SegmentId::FIRST, 4, new_origin + 504, &[0.75; 8]);
     next.meta.visible_origin = Some(Duration::from_millis(new_origin));
     next.meta.source_revision = 8;
-    ring.push(PcmPacket::Chunk(Box::new(old)));
-    ring.push(PcmPacket::Chunk(Box::new(next)));
+    ring.push(PcmPacket::Chunk(old));
+    ring.push(PcmPacket::Chunk(next));
     let mut resource = PlayerResource::new(Box::new(ring.receiver.take().expect("receiver")));
     let mut budget = 8;
     resource.refresh_mark(&mut budget);

@@ -531,21 +531,21 @@ fn adopt_never_mixes_a_blocked_older_packet_or_publishes_its_mark(#[case] check_
     let mut receiver = packets.receiver.take().expect("receiver");
     for _ in 0..2 {
         receiver
-            .recycle(PcmPacket::Chunk(Box::new(chunk(
+            .recycle(PcmPacket::Chunk(chunk(
                 spec, old, 0, 0, &[1.0; 2],
-            ))))
+            )))
             .expect("fill reverse ring");
     }
     assert!(
         receiver
-            .recycle(PcmPacket::Chunk(Box::new(chunk(
+            .recycle(PcmPacket::Chunk(chunk(
                 spec, old, 0, 0, &[1.0; 2]
-            ))))
+            )))
             .is_err()
     );
-    packets.push(PcmPacket::Chunk(Box::new(chunk(
+    packets.push(PcmPacket::Chunk(chunk(
         spec, old, 0, 0, &[1.0; 32],
-    ))));
+    )));
     let resource = Box::new(receiver);
     let instant = Fade::Crossfade(crate::mock::envelope(
         CrossfadeSettings::new(Seconds(0.0), CrossfadeCurve::Linear, 1.0, 0.5)
@@ -569,12 +569,12 @@ fn adopt_never_mixes_a_blocked_older_packet_or_publishes_its_mark(#[case] check_
     );
     assert_eq!(render_frames(&mut mixer, 0, 1), [1.0]);
     drop(receipts(&mut ends));
-    packets.push(PcmPacket::Chunk(Box::new(chunk(
+    packets.push(PcmPacket::Chunk(chunk(
         spec, current, 100, 1000, &[2.0; 16],
-    ))));
-    packets.push(PcmPacket::Chunk(Box::new(chunk(
+    )));
+    packets.push(PcmPacket::Chunk(chunk(
         spec, current, 108, 1008, &[2.0; 16],
-    ))));
+    )));
     let adopt = send(
         &mut ends,
         at(1),

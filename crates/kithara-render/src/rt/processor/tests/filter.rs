@@ -88,7 +88,7 @@ fn source_format_changes_preserve_pcm_metadata_and_the_deck_filter_rate(
         packet.meta.segment_index = Some(9);
         packet.meta.variant_index = Some(3);
         metadata.push(packet.meta);
-        ring.push(PcmPacket::Chunk(Box::new(packet)));
+        ring.push(PcmPacket::Chunk(packet));
     }
     let resource = Box::new(ring.receiver.take().expect("receiver"));
     let attached = send(

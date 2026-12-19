@@ -299,13 +299,13 @@ mod tests {
 
         let spec = AudioSpec::stereo(context.sample_rate());
         let mut ring = PacketRing::new(spec, Duration::from_secs(1), 1);
-        ring.push(PcmPacket::Chunk(Box::new(chunk(
+        ring.push(PcmPacket::Chunk(chunk(
             spec,
             SegmentId::FIRST,
             8_000,
             8_000,
             &[0.5; 2],
-        ))));
+        )));
         let mut resource = PlayerResource::new(Box::new(ring.receiver.take().expect("receiver")));
         resource.refresh_mark(&mut 1);
         let frontier = resource

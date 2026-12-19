@@ -65,7 +65,7 @@ pub(super) fn capture(
             let PcmPacket::Chunk(chunk) = packet else {
                 panic!("source remains healthy");
             };
-            output.push(*chunk);
+            output.push(chunk);
         }
         if node.source.cursor().frame >= through {
             return output;
@@ -439,7 +439,7 @@ async fn a_full_lane_keeps_a_due_proposal_until_it_renders(#[case] publish: bool
         let PcmPacket::Chunk(chunk) = packet else {
             panic!("source remains healthy");
         };
-        peer_output.push(*chunk);
+        peer_output.push(chunk);
     }
     let _ = peer.poll_commands(&mut Context::from_waker(Waker::noop()));
     peer.recycle();
@@ -451,7 +451,7 @@ async fn a_full_lane_keeps_a_due_proposal_until_it_renders(#[case] publish: bool
         let PcmPacket::Chunk(chunk) = packet else {
             panic!("source remains healthy");
         };
-        output.push(*chunk);
+        output.push(chunk);
     }
     let _ = node.poll_commands(&mut Context::from_waker(Waker::noop()));
     node.recycle();
@@ -479,7 +479,7 @@ async fn a_full_lane_keeps_a_due_proposal_until_it_renders(#[case] publish: bool
         let PcmPacket::Chunk(chunk) = packet else {
             panic!("source remains healthy");
         };
-        output.push(*chunk);
+        output.push(chunk);
     }
     let _ = node.poll_commands(&mut Context::from_waker(Waker::noop()));
     node.recycle();

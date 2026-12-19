@@ -76,13 +76,13 @@ fn samples(input: &'static [u8], frames: usize) -> Vec<f32> {
 fn load(control: &mut ClickControl, input: &'static [u8]) -> Slot {
     let slot = Slot::new(u16::try_from(control.packets.len()).expect("fixture slot"));
     let mut packets = PacketRing::new(spec(), Duration::from_secs(60), 4);
-    packets.push(PcmPacket::Chunk(Box::new(chunk(
+    packets.push(PcmPacket::Chunk(chunk(
         spec(),
         SegmentId::FIRST,
         0,
         0,
         &samples(input, 160_000),
-    ))));
+    )));
     let pcm = Box::new(packets.receiver.take().expect("receiver"));
     control.packets.push(packets);
     push(
@@ -760,13 +760,13 @@ fn seeking_a_fading_track_does_not_snap_the_mix(constant_half: &'static [u8]) {
     let (mut processor, mut control, fading, item_id) = fading_in(constant_half);
 
     let segment = SegmentId::FIRST.next();
-    control.packets[usize::from(item_id.get())].push(PcmPacket::Chunk(Box::new(chunk(
+    control.packets[usize::from(item_id.get())].push(PcmPacket::Chunk(chunk(
         spec(),
         segment,
         0,
         5 * u64::from(SAMPLE_RATE),
         &samples(constant_half, 4096),
-    ))));
+    )));
     push(
         &mut control,
         DeckPart::Adopt {

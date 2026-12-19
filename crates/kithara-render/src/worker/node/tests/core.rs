@@ -584,7 +584,7 @@ async fn source_end_commits_only_after_final_port_admission() {
     let commits = Arc::clone(&source.commits);
     let (mut node, mut receiver, _lane) = prepared_node(source, 1, 1).await;
     node.pending = Some(PendingPacket {
-        packet: PcmPacket::Chunk(Box::new(empty_chunk(&pools()))),
+        packet: PcmPacket::Chunk(empty_chunk(&pools())),
         source_end: None,
     });
     assert_eq!(node.tick(), TickResult::Progress);

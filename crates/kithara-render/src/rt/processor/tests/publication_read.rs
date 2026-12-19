@@ -36,7 +36,7 @@ fn push(
     let lane = u64::try_from(index * PACKET).expect("fixture lane frame");
     let chunk = chunk(spec, segment, lane, lane, &samples);
     let pointer = u64::try_from(chunk.samples.as_ptr().addr()).expect("sample address fits probe");
-    ring.push(PcmPacket::Chunk(Box::new(chunk)));
+    ring.push(PcmPacket::Chunk(chunk));
     pointer
 }
 

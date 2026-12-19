@@ -579,16 +579,16 @@ fn a_deferred_adopt_restarts_an_ended_slot_after_repeated_eof_observation() {
     let old = SegmentId::FIRST;
     let current = old.next();
     let mut packets = PacketRing::new(spec, Duration::from_secs(1), 4);
-    packets.push(PcmPacket::Chunk(Box::new(chunk(
+    packets.push(PcmPacket::Chunk(chunk(
         spec,
         old,
         0,
         0,
         &[LEVEL; 8],
-    ))));
+    )));
     let mut end = chunk(spec, old, 4, 4, &[]);
     end.meta.end_of_track = true;
-    packets.push(PcmPacket::Chunk(Box::new(end)));
+    packets.push(PcmPacket::Chunk(end));
     let resource = Box::new(packets.receiver.take().expect("receiver"));
     let attached = send_on(
         &mut ends,
@@ -631,13 +631,13 @@ fn a_deferred_adopt_restarts_an_ended_slot_after_repeated_eof_observation() {
     assert!(receipts(&mut ends).is_empty());
     assert!(ends.events.drain().next().is_none());
 
-    packets.push(PcmPacket::Chunk(Box::new(chunk(
+    packets.push(PcmPacket::Chunk(chunk(
         spec,
         current,
         100,
         1_000,
         &[0.25; 16],
-    ))));
+    )));
     let adopt = send_on(
         &mut ends,
         When::Deferred,
@@ -1011,10 +1011,10 @@ async fn waiting_for_seek_pcm_does_not_open_an_underrun() {
     const SOUGHT_FRAMES: usize = BLOCK / 2;
     let mut fixture = PcmFixture::new(8, false).await;
     fixture
-        .push(PcmPacket::Chunk(Box::new(fixture_chunk(
+        .push(PcmPacket::Chunk(fixture_chunk(
             SegmentId::FIRST,
             &[LEVEL; 2 * BLOCK],
-        ))))
+        )))
         .expect("old segment PCM with a declick tail");
     let item = kithara_events::TrackId::allocate();
     let (mut mixer, mut ends) = mixer();
@@ -1055,10 +1055,10 @@ async fn waiting_for_seek_pcm_does_not_open_an_underrun() {
     assert_eq!(ends.deck.snapshot.read().metrics.underruns(), 0);
 
     fixture
-        .push(PcmPacket::Chunk(Box::new(fixture_chunk(
+        .push(PcmPacket::Chunk(fixture_chunk(
             segment,
             &[LEVEL; SOUGHT_FRAMES],
-        ))))
+        )))
         .expect("first PCM of the sought segment");
     let sought = render(&mut mixer, 2 * BLOCK);
     assert!(sought.iter().any(|sample| *sample > 0.01));
@@ -1097,7 +1097,7 @@ async fn a_transport_reset_finishes_the_active_underrun_once(#[case] reset: Deck
     let mut prepared = fixture_chunk(SegmentId::FIRST, &[0.25; BLOCK]);
     prepared.meta.media_origin = Some(Duration::ZERO);
     fixture
-        .push(PcmPacket::Chunk(Box::new(prepared)))
+        .push(PcmPacket::Chunk(prepared))
         .expect("prepared PCM");
     let resource = Box::new(fixture.receiver.take().expect("receiver"));
     let item = kithara_events::TrackId::allocate();
@@ -1202,7 +1202,7 @@ fn a_parked_cut_requests_pcm_through_a_tempo_ramp(#[case] private: bool, #[case]
         let mut chunk = chunk(spec, segment, lane, 0, &samples);
         chunk.meta.media_origin = Some(Duration::ZERO);
         chunk.meta.source_span = Some(map);
-        PcmPacket::Chunk(Box::new(chunk))
+        PcmPacket::Chunk(chunk)
     };
     let wake = kithara_worker::Wake::default();
     let mut incoming = PacketRing::with_wake(spec, duration, 3, 3, offline, wake.clone());
@@ -1371,7 +1371,7 @@ fn a_source_continuation_catches_up_to_the_executed_pcm_cut(
             source.sample_rate,
             frames,
         );
-        PcmPacket::Chunk(Box::new(packet))
+        PcmPacket::Chunk(packet)
     };
     let owed = matches!(
         expected,

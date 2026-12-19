@@ -43,7 +43,7 @@ async fn scratch_holds_200ms_of_frames(#[case] sample_rate: u32, #[case] expecte
         sample_buffer(&pools(), &samples),
     );
     fixture
-        .push(PcmPacket::Chunk(Box::new(packet)))
+        .push(PcmPacket::Chunk(packet))
         .expect("200 ms packet fits the ring");
     let receiver = fixture.receiver.take().expect("packet receiver");
     let mut resource = PlayerResource::new(Box::new(receiver));
@@ -79,7 +79,7 @@ async fn epoch_validator_keeps_matching_chunks() {
     let segment = SegmentId::FIRST.next();
     resource.select_segment(segment);
     fixture
-        .push(PcmPacket::Chunk(Box::new(chunk(segment, &[1.0, 2.0, 3.0]))))
+        .push(PcmPacket::Chunk(chunk(segment, &[1.0, 2.0, 3.0])))
         .expect("matching packet");
     let mut left = [0.0; 3];
     let mut right = [0.0; 3];
@@ -98,13 +98,13 @@ async fn epoch_validator_rejects_stale_chunks_after_seek() {
     let old = SegmentId::FIRST;
     let current = old.next();
     fixture
-        .push(PcmPacket::Chunk(Box::new(chunk(old, &[3.0]))))
+        .push(PcmPacket::Chunk(chunk(old, &[3.0])))
         .expect("stale packet");
     fixture
-        .push(PcmPacket::Chunk(Box::new(chunk(old, &[1.0]))))
+        .push(PcmPacket::Chunk(chunk(old, &[1.0])))
         .expect("first packet");
     fixture
-        .push(PcmPacket::Chunk(Box::new(chunk(current, &[2.0]))))
+        .push(PcmPacket::Chunk(chunk(current, &[2.0])))
         .expect("current packet");
     resource.select_segment(current);
     let mut left = [-1.0; 1];
@@ -122,6 +122,40 @@ async fn epoch_validator_rejects_stale_chunks_after_seek() {
         "the spent packet goes back within the read that used it"
     );
     assert!(fixture.returned().is_none());
+}
+
+#[kithara::test(native, tokio)]
+async fn current_program_pcm_keeps_identities_after_stale_segment_drain() {
+    let mut fixture = PcmFixture::new(4, false).await;
+    let receiver = fixture.receiver.take().expect("packet receiver");
+    let mut resource = PlayerResource::new(Box::new(receiver));
+    let old = SegmentId::FIRST;
+    let current = old.next();
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("rate"));
+    let mapping = std::num::NonZeroU64::new(11);
+    let mut stale = chunk(spec, old, 0, 0, &[0.1, 0.1]);
+    stale.meta.source_revision = 3;
+    stale.meta.render_revision = 1;
+    stale.meta.mapping_revision = mapping;
+    let mut live = chunk(spec, current, 0, 8, &[0.7, 0.7]);
+    live.meta.source_revision = 4;
+    live.meta.render_revision = 9;
+    live.meta.mapping_revision = mapping;
+    fixture
+        .push(PcmPacket::Chunk(stale))
+        .expect("stale packet");
+    fixture.push(PcmPacket::Chunk(live)).expect("current packet");
+    resource.select_segment(current);
+    let mut left = [-1.0; 1];
+    let mut right = [-1.0; 1];
+    let mut budget = 4;
+    resource.read(None, &mut [&mut left, &mut right], 0..1, &mut budget);
+    assert_eq!(left, [0.7]);
+    let info = resource.source_info().expect("current program metadata");
+    assert_eq!(info.segment, current);
+    assert_eq!(info.source_revision, 4);
+    assert_eq!(info.render_revision, 9);
+    assert_eq!(info.mapping_revision, mapping);
 }
 
 #[cfg(feature = "usdt")]
@@ -228,7 +262,7 @@ fn fractional_packet(spec: AudioSpec, lane_frame: u64, samples: &[f32]) -> PcmPa
         .with_render_revision(7)
         .with_mapping_revision(std::num::NonZeroU64::new(11)),
     );
-    PcmPacket::Chunk(Box::new(chunk))
+    PcmPacket::Chunk(chunk)
 }
 
 #[cfg(feature = "usdt")]
