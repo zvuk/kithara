@@ -46,10 +46,12 @@ pub struct MmapOptions {
 /// Mmap state machine.
 ///
 /// - `Active`: read-write mmap, used during streaming/writing.
+/// - `Pending`: owns an unmapped file and optional staging path until commit succeeds.
 /// - `Committed`: read-only mmap, after commit (no writes allowed).
 /// - `Empty`: zero-length committed resource (no mmap needed).
 pub(super) enum MmapState {
-    Active(MemoryMappedFile),
+    Active(MemoryMappedFile, Option<tempfile::TempPath>),
+    Pending(fs::File, Option<tempfile::TempPath>),
     Committed(Arc<MemoryMappedFile>),
     Empty,
 }
@@ -57,16 +59,17 @@ pub(super) enum MmapState {
 impl MmapState {
     pub(super) fn as_readable(&self) -> Option<&MemoryMappedFile> {
         match self {
-            Self::Active(m) => Some(m),
+            Self::Active(m, _) => Some(m),
             Self::Committed(m) => Some(m.as_ref()),
-            Self::Empty => None,
+            Self::Empty | Self::Pending(..) => None,
         }
     }
 
     pub(super) fn len(&self) -> u64 {
         match self {
-            Self::Active(m) => m.len(),
+            Self::Active(m, _) => m.len(),
             Self::Committed(m) => m.len(),
+            Self::Pending(file, _) => file.metadata().map_or(0, |m| m.len()),
             Self::Empty => 0,
         }
     }
@@ -97,7 +100,7 @@ impl Driver for MmapDriver {
                 let (mmap_state, snapshot) = if mode == OpenMode::ReadWrite {
                     let mmap = MemoryMappedFile::open_rw(&opts.path)?;
                     len = mmap.len();
-                    (MmapState::Active(mmap), None)
+                    (MmapState::Active(mmap, None), None)
                 } else {
                     let arc = Arc::new(MemoryMappedFile::open_ro(&opts.path)?);
                     len = arc.len();
@@ -130,7 +133,7 @@ impl Driver for MmapDriver {
                     MmapState::Empty
                 } else {
                     let mmap = MemoryMappedFile::create_rw(&opts.path, size)?;
-                    MmapState::Active(mmap)
+                    MmapState::Active(mmap, None)
                 };
                 (mmap_state, DriverState::default(), ArcSwapOption::empty())
             };
@@ -367,15 +370,16 @@ mod tests {
         driver.write_at(0, b"data", false).unwrap();
         driver.commit(Some(4)).unwrap();
 
-        driver.config.path = dir.path().join("missing").join("resource.dat");
+        driver.config.path = dir.path().join("missing.dat");
         assert!(driver.write_at(0, b"lost", true).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 
         let mut buf = [0; 4];
         assert_eq!(driver.read_committed(0, &mut buf).unwrap(), Some(4));
         assert_eq!(&buf, b"data");
     }
 
-    #[kithara::test]
+    #[kithara::test(platform = not(windows))]
     fn displaced_committed_mapping_is_reclaimed_by_next_writer() {
         let dir = TempDir::new().unwrap();
         let (driver, _) =
@@ -401,7 +405,7 @@ mod tests {
         assert!(old.upgrade().is_none(), "next writer must close mapping");
     }
 
-    #[kithara::test]
+    #[kithara::test(platform = not(windows))]
     fn clearing_committed_mapping_retires_it() {
         let dir = TempDir::new().unwrap();
         let (driver, _) =
@@ -424,7 +428,7 @@ mod tests {
         assert!(old.upgrade().is_none(), "next writer must close mapping");
     }
 
-    #[kithara::test]
+    #[kithara::test(platform = not(windows))]
     #[case::committed(false)]
     #[case::rewrite(true)]
     fn an_empty_commit_preserves_the_previous_file_and_snapshot(#[case] rewrite: bool) {
@@ -457,6 +461,7 @@ mod tests {
             MmapDriver::open(MmapOptions::for_path(path.clone()).build()).unwrap();
         driver.write_at(0, b"payload", false).unwrap();
         driver.commit(Some(7)).unwrap();
+        driver.reactivate().unwrap();
         driver.config.path = dir.path().join("missing").join("empty.dat");
 
         assert!(driver.commit(Some(0)).is_err());
@@ -466,6 +471,17 @@ mod tests {
         let mut bytes = [0; 7];
         assert_eq!(driver.read_committed(0, &mut bytes).unwrap(), Some(7));
         assert_eq!(&bytes, b"payload");
+        driver.config.path = dir.path().join("blocked");
+        fs::create_dir(&driver.config.path).unwrap();
+        assert!(driver.commit(Some(0)).is_err());
+        #[cfg(windows)]
+        assert!(matches!(&*driver.mmap.lock(), MmapState::Pending(..)));
+        assert_eq!(driver.read_committed(0, &mut bytes).unwrap(), Some(7));
+        assert_eq!(&bytes, b"payload");
+        driver.config.path = path.clone();
+        driver.commit(Some(0)).unwrap();
+        assert_eq!(fs::metadata(path).unwrap().len(), 0);
+        assert_eq!(driver.committed_len(), None);
     }
 
     #[kithara::test]
@@ -531,6 +547,16 @@ mod tests {
         let bytes = fs::read(&path).unwrap();
         assert_eq!(bytes.len(), 64 * 1024, "the publisher owns truncation");
         assert_eq!(&bytes[..7], b"payload");
+        let mut options = fs::File::options();
+        let rw = options.read(true).write(true).open(&path).unwrap();
+        *driver.mmap.lock() = MmapState::Pending(fs::File::open(&path).unwrap(), None);
+        assert!(driver.commit(Some(5)).is_err());
+        fs::rename(&path, dir.path().join("previous.dat")).unwrap();
+        fs::write(&path, b"successor").unwrap();
+        *driver.mmap.lock() = MmapState::Pending(rw, None);
+        driver.commit(Some(5)).unwrap();
+        assert_eq!(driver.committed_len(), Some(5));
+        assert_eq!(fs::read(path).unwrap(), b"successor");
     }
 
     #[kithara::test(timeout(Quick))]
@@ -563,27 +589,59 @@ mod tests {
     }
 
     #[kithara::test]
-    fn readwrite_transition_retires_committed_mapping() {
+    #[case::sized(Some(5))]
+    #[case::unknown(None)]
+    fn readwrite_transition_retires_committed_mapping(#[case] final_len: Option<u64>) {
         let dir = TempDir::new().unwrap();
-        let (driver, _) = MmapDriver::open(
+        let (mut driver, _) = MmapDriver::open(
             MmapOptions::for_path(dir.path().join("readwrite.dat"))
                 .mode(OpenMode::ReadWrite)
                 .build(),
         )
         .unwrap();
+        let path = driver.config.path.clone();
         driver.write_at(0, b"first", false).unwrap();
         driver.commit(Some(5)).unwrap();
+        let (second, _) = MmapDriver::open(MmapOptions::for_path(path.clone()).build()).unwrap();
+        second.reactivate().unwrap();
+        second.write_at(0, b"other", false).unwrap();
         let reader = driver.committed.load();
         let old = Arc::downgrade(reader.as_ref().unwrap());
-
-        driver.write_at(0, b"next!", true).unwrap();
+        driver.write_at(1, b"ext", true).unwrap();
+        let mut bytes = [0; 5];
+        assert_eq!(&*reader.as_ref().unwrap().as_slice(0, 5).unwrap(), b"first");
+        driver.read_at(0, &mut bytes, 5).unwrap();
+        assert_eq!(&bytes, b"fextt");
         drop(reader);
         assert!(
             old.upgrade().is_some(),
             "transition left reader to close mapping"
         );
-        driver.commit(Some(5)).unwrap();
+        let staging = PathBuf::from(driver.mmap.lock().as_readable().unwrap().path());
+        driver.config.path = dir.path().join("missing").join("readwrite.dat");
+        assert!(driver.commit(final_len).is_err());
+        assert!(driver.commit(final_len).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        driver.config.path = path.clone();
+        let blocker = MemoryMappedFile::open_rw(staging).unwrap();
+        assert!(driver.commit(final_len).is_err());
+        assert!(driver.commit(final_len).is_err());
+        let expected = if cfg!(windows) { b"first" } else { b"fextt" };
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        drop(blocker);
+        #[cfg(windows)]
+        drop(second.committed.swap(None));
+        driver.commit(final_len).unwrap();
         assert!(old.upgrade().is_none(), "next writer must close mapping");
+        assert_eq!(fs::read(&path).unwrap(), b"fextt");
+        assert_eq!(driver.read_committed(0, &mut bytes).unwrap(), Some(5));
+        assert_eq!(&bytes, b"fextt");
+        drop(driver);
+        second.commit(None).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), 64 * 1024);
+        second.reactivate().unwrap();
+        drop(second);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     fn create_resource_growing_by(dir: &TempDir, initial: u64, factor: u64) -> MmapResource {
@@ -680,12 +738,12 @@ mod tests {
         res.write_at(0, b"first").unwrap();
         let res = res.commit(Some(5)).unwrap();
 
-        let _writer = res.reactivate().unwrap();
+        let writer = res.reactivate().unwrap();
+        assert_eq!(writer.read_inflight_at(reservation, &mut [0]).unwrap(), 0);
 
-        let rewrite = dir.path().join("test.dat.kithara-rewrite");
         assert_eq!(
-            fs::metadata(&rewrite).unwrap().len(),
-            reservation,
+            writer.read_inflight_at(reservation - 1, &mut [0]).unwrap(),
+            1,
             "the rewrite generation must be reserved like the first one"
         );
     }

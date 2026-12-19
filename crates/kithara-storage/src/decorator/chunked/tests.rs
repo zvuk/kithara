@@ -23,8 +23,8 @@ use tempfile::TempDir;
 
 use super::core::{AtomicChunked, OpenIntent, make_tmp_path};
 use crate::{
-    AvailabilityObserver, MmapDriver, MmapOptions, OpenMode, Resource, ResourceRead,
-    ResourceStatus, StorageError, StorageResult,
+    AvailabilityObserver, MmapDriver, MmapOptions, OpenMode, Resource, ResourceStatus,
+    StorageError, StorageResult,
 };
 
 mod consts {
@@ -200,23 +200,19 @@ fn open_reclaims_a_stale_tmp_no_live_writer_holds() {
 
 /// Reclaiming a stale tmp starts from an empty file. `create_new` used to
 /// give that for free; the lock-based claim has to do it itself. The bytes are
-/// read through a mapping because the claim's lock refuses plain reads through
-/// any other handle on Windows.
+/// read through the writer's existing mapping because the claim's lock refuses
+/// plain reads through any other handle on Windows.
 #[kithara::test(timeout(Long))]
 fn a_reclaimed_tmp_carries_no_byte_of_its_dead_owner() {
     let dir = TempDir::new().unwrap();
     let stale_tmp = make_tmp_path(&dir.path().join("tail.bin")).unwrap();
     fs::write(&stale_tmp, consts::DEAD_OWNERS_BYTES).unwrap();
 
-    let (_res, _canonical, tmp) = open_chunked(&dir, "tail.bin");
+    let (res, _canonical, _tmp) = open_chunked(&dir, "tail.bin");
 
-    let reader = Resource::<_, MmapDriver>::open(
-        CancelToken::never(),
-        MmapOptions::for_path(tmp).mode(OpenMode::ReadOnly).build(),
-    )
-    .unwrap();
     let mut bytes = vec![0xff; consts::DEAD_OWNERS_BYTES.len()];
-    let read = reader.read_at(0, &mut bytes).unwrap();
+    let read = res.read_inflight_at(0, &mut bytes).unwrap();
+    assert_eq!(read, bytes.len());
     assert!(
         bytes[..read].iter().all(|byte| *byte == 0),
         "reclaimed tmp still carries the dead owner's bytes: {:?}",
