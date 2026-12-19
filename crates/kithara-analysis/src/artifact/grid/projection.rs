@@ -236,20 +236,25 @@ fn bars(
     } else {
         None
     };
-
-    let Some(first) = placement
-        .measured
-        .iter()
-        .find(|(_, beat)| beat.ordinal.rem_euclid(bar) == phase)
-    else {
-        return (None, None);
+    let origin_beat_ordinal = match central_anchor {
+        Some(anchor) => anchor,
+        None => {
+            let Some(first) = placement
+                .measured
+                .iter()
+                .find(|(_, beat)| beat.ordinal.rem_euclid(bar) == phase)
+            else {
+                return (None, None);
+            };
+            first.1.ordinal
+        }
     };
     let meter = bar
         .to_u16()
         .and_then(NonZeroU16::new)
         .map(|beats_per_bar| Meter {
             beats_per_bar,
-            origin_beat_ordinal: first.1.ordinal,
+            origin_beat_ordinal,
         });
     (meter, central_anchor)
 }

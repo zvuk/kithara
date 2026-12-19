@@ -558,14 +558,13 @@ fn a_bar_line_on_the_wrong_beat_is_outvoted() {
             .as_raw()
             .meter
             .map(|meter| (meter.beats_per_bar.get(), meter.origin_beat_ordinal)),
-        Some((4, 0))
+        Some((4, 4))
     );
 }
 
-/// A bar the detector skipped is still a bar: the phase the others agree
-/// on states it on the agreed meter.
+/// A missing bar start prevents confirmation without four consecutive supported bars.
 #[kithara::test(native)]
-fn a_bar_the_detector_skipped_is_stated_on_the_agreed_phase() {
+fn a_skipped_bar_start_leaves_the_phase_unconfirmed() {
     let beats: Vec<u64> = (0..17).map(|beat| beat * consts::PERIOD_48).collect();
     let model = grid(&analysis(
         consts::RATE_48,
@@ -575,7 +574,9 @@ fn a_bar_the_detector_skipped_is_stated_on_the_agreed_phase() {
         BeatState::Final,
     ));
 
-    assert_eq!(downbeat_ordinals(&model), [0, 4, 8, 12, 16]);
+    assert!(downbeat_ordinals(&model).is_empty());
+    assert_eq!(model.as_raw().meter, None);
+    assert_eq!(model.as_raw().beats.len(), 17);
 }
 
 /// Bar lines split evenly between two phases prove neither.
@@ -796,7 +797,7 @@ fn extrapolated_markers_in_artifact_do_not_influence_fit_or_meter() {
 
     assert_eq!(ordinals(&model), (0..32).collect::<Vec<_>>());
     assert!((model.as_raw().bpm - consts::BPM).abs() < 0.01);
-    assert_eq!(meter_pair(&model), Some((4, 0)));
+    assert_eq!(meter_pair(&model), Some((4, 8)));
 }
 
 #[kithara::test(native)]
@@ -957,7 +958,7 @@ fn central_four_bar_anchor_prefers_clean_central_bars_over_shifted_intro() {
     let downbeats = [1, 5, 24, 28, 32, 36, 40].map(|b| b * consts::PERIOD_48);
     assert_eq!(
         meter_pair(&grid48(&steady_frames(0..64), &downbeats, None)),
-        Some((4, 0))
+        Some((4, 24))
     );
 }
 
@@ -1216,14 +1217,16 @@ fn central_four_bar_anchor_rejects_contradictory_half_vote_window() {
     };
 
     assert_eq!(check(&beats, &[0, 4, 8, 9, 11, 14], 16), None);
-    assert_eq!(check(&beats, &[0, 4, 8], 16), Some((4, 0)));
+    assert_eq!(check(&beats, &[0, 4, 8], 16), None);
+    assert_eq!(check(&beats, &[0, 4, 8, 12], 16), Some((4, 0)));
 
     let split: Vec<u64> = steady_frames(0..16)
         .into_iter()
         .chain(steady_frames(20..28))
         .collect();
     assert_eq!(check(&split, &[0, 4, 8, 9, 11, 14, 20, 24], 28), None);
-    assert_eq!(check(&split, &[0, 4, 8, 20, 24], 28), Some((4, 0)));
+    assert_eq!(check(&split, &[0, 4, 8, 20, 24], 28), None);
+    assert_eq!(check(&split, &[0, 4, 8, 12, 20, 24], 28), Some((4, 0)));
 }
 
 #[kithara::test(native)]
@@ -1236,7 +1239,7 @@ fn midtrack_breakdown_phase_flip_does_not_override_global_majority_meter() {
         .collect();
     assert_eq!(
         meter_pair(&grid48(&steady_frames(0..128), &dbs, None)),
-        Some((4, 0))
+        Some((4, 32))
     );
 }
 

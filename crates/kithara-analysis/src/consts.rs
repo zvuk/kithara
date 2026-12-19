@@ -186,7 +186,7 @@ pub(crate) const FOUR_BEAT_BAR: usize = 4;
 /// Minimum 16-beat measured window length used by central bar anchor selection.
 pub(crate) const CENTRAL_WINDOW_BEATS: usize = 16;
 /// Minimum agreeing bar starts required inside the central window.
-pub(crate) const MIN_BARS_IN_CENTRAL_WINDOW: usize = 3;
+pub(crate) const MIN_BARS_IN_CENTRAL_WINDOW: usize = 4;
 
 #[cfg(test)]
 pub(crate) const BPM: f64 = 120.0;

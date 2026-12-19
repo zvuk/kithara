@@ -1,6 +1,7 @@
 mod bass;
 #[cfg(all(feature = "analysis-energy", feature = "analysis-loudness"))]
 mod bass_signal;
+mod central_bar_anchor;
 #[cfg(feature = "analysis-energy")]
 mod energy;
 pub(crate) mod fixtures;
