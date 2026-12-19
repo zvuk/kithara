@@ -1023,9 +1023,10 @@ mod tests {
         let paths: Vec<&str> = descriptors
             .iter()
             .map(|descriptor| match descriptor {
-                Descriptor::Scroll { path, .. } => path.as_str(),
+                Descriptor::Scroll { path, .. } | Descriptor::ColumnDivider { path, .. } => {
+                    path.as_str()
+                }
                 Descriptor::Item { target, .. } => target.as_str(),
-                Descriptor::ColumnDivider { path, .. } => path.as_str(),
                 _ => panic!("unexpected table descriptor"),
             })
             .collect();
@@ -1106,7 +1107,7 @@ mod tests {
                 .handle(
                     Input::Pointer(mouse_input(PointerPhase::Down, Some(anchor_point))),
                     &targets,
-                    kithara_platform::time::Instant::now(),
+                    Instant::now(),
                 )
                 .is_some()
         );
@@ -1233,7 +1234,7 @@ mod tests {
                 .handle(
                     Input::Wheel(Scroll::Lines { x: -1.0, y: 0.0 }),
                     &[wheel_target],
-                    kithara_platform::time::Instant::now(),
+                    Instant::now(),
                 )
                 .is_some()
         );

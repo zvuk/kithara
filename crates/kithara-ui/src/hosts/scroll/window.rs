@@ -59,7 +59,6 @@ impl Window {
             held: self.grab.is_some(),
             over,
             since_scroll: self.moved.map(|moved| now.saturating_duration_since(moved)),
-            ..ThumbUse::default()
         };
         if usage.animating() {
             usage
@@ -97,6 +96,7 @@ impl Window {
     }
 
     /// Whether the thumb is held by the pointer.
+    #[cfg(any(feature = "masonry", test))]
     pub(crate) const fn held(&self) -> bool {
         self.grab.is_some()
     }

@@ -257,12 +257,13 @@ impl ScrollComponent {
         }
     }
 
-    pub(super) fn offset(&self) -> f32 {
-        self.state.offset
-    }
-
-    pub(super) fn thumb_use(&self, over: bool, now: Instant) -> ThumbUse {
-        self.state.thumb_use(over, now)
+    delegate::delegate! {
+        to self.state {
+            #[field]
+            pub(super) fn offset(&self) -> f32;
+            #[cfg(feature = "masonry")]
+            pub(super) fn thumb_use(&self, over: bool, now: Instant) -> ThumbUse;
+        }
     }
 
     pub(super) fn reconcile(mut self, next: Self) -> Self {
@@ -322,8 +323,7 @@ impl Component for ScrollComponent {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
+    use kithara_platform::time::Duration;
     use kithara_test_utils::kithara;
 
     use super::*;

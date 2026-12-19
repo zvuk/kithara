@@ -26,9 +26,11 @@ pub(crate) struct ProjectedLeaf<P> {
 
 pub(crate) trait Projected {
     fn draw_list(&self, text: &mut TextContext, bounds: Rect) -> DrawList;
+
     /// Whether the list's thumb is held or still inside its linger and fade,
     /// which keeps the leaf asking for frames.
     fn animating(&self) -> bool;
+
     fn refresh(&self, ctx: Ctx<'_, '_>) -> bool;
 }
 
@@ -74,8 +76,13 @@ where
 }
 
 impl Projected for TablePlan<MasonryHostedState> {
-    fn animating(&self) -> bool {
-        self.drawn().is_some_and(|drawn| drawn.thumb.animating())
+    delegate::delegate! {
+        to self {
+            #[expr($.is_some_and(|drawn| drawn.thumb.animating()))]
+            #[call(drawn)]
+            fn animating(&self) -> bool;
+            fn refresh(&self, ctx: Ctx<'_, '_>) -> bool;
+        }
     }
 
     fn draw_list(&self, text: &mut TextContext, bounds: Rect) -> DrawList {
@@ -84,15 +91,16 @@ impl Projected for TablePlan<MasonryHostedState> {
         };
         TableFace::commands(&self.picture(), text, bounds, &drawn)
     }
-
-    fn refresh(&self, ctx: Ctx<'_, '_>) -> bool {
-        self.refresh(ctx)
-    }
 }
 
 impl Projected for TreePlan<MasonryHostedState> {
-    fn animating(&self) -> bool {
-        self.drawn().is_some_and(|drawn| drawn.thumb.animating())
+    delegate::delegate! {
+        to self {
+            #[expr($.is_some_and(|drawn| drawn.thumb.animating()))]
+            #[call(drawn)]
+            fn animating(&self) -> bool;
+            fn refresh(&self, ctx: Ctx<'_, '_>) -> bool;
+        }
     }
 
     fn draw_list(&self, text: &mut TextContext, bounds: Rect) -> DrawList {
@@ -100,10 +108,6 @@ impl Projected for TreePlan<MasonryHostedState> {
             return DrawList::default();
         };
         TreeFace::commands(&self.picture(), text, bounds, &drawn)
-    }
-
-    fn refresh(&self, ctx: Ctx<'_, '_>) -> bool {
-        self.refresh(ctx)
     }
 }
 

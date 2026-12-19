@@ -5,8 +5,9 @@ use super::super::{
     model::{Descriptor, Emission, Kind, Target},
     router::Router,
 };
+#[cfg(feature = "masonry")]
+use crate::atoms::scroll_thumb::ThumbUse;
 use crate::{
-    atoms::scroll_thumb::ThumbUse,
     draw::Rect,
     interact::{CursorShape, Input, InputMethodRequest},
 };
@@ -99,6 +100,7 @@ impl Engine {
             .and_then(RetainedComponent::scroll_offset)
     }
 
+    #[cfg(feature = "masonry")]
     pub(crate) fn scroll_thumb(&self, path: &str, over: bool, now: Instant) -> Option<ThumbUse> {
         self.components
             .iter()

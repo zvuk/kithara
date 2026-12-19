@@ -20,10 +20,13 @@ use super::{
     widget::*,
 };
 use crate::{
-    atoms::table::{
-        ColumnLayout, TableRowData,
-        face::{Drawn, TableFace},
-        table_body, table_dividers, table_row_rect,
+    atoms::{
+        scroll_thumb::ThumbUse,
+        table::{
+            ColumnLayout, TableRowData,
+            face::{Drawn, TableFace},
+            table_body, table_dividers, table_row_rect,
+        },
     },
     builtin,
     draw::{DrawCmd, DrawList, Geom, Rect, Rgba},
@@ -165,7 +168,7 @@ fn still(paint: &TablePaint) -> Drawn {
         hovered: None,
         pressed: None,
         vertical: 0.0,
-        thumb: Default::default(),
+        thumb: ThumbUse::default(),
     }
 }
 
@@ -356,7 +359,7 @@ fn body_rows_are_scoped_under_a_vertical_clip() {
             hovered: None,
             pressed: None,
             vertical: 13.0,
-            thumb: Default::default(),
+            thumb: ThumbUse::default(),
         },
     );
     let Some(DrawCmd::Clip { region, list }) = list.commands().first() else {
@@ -387,7 +390,7 @@ fn outer_horizontal_clip_exists_only_while_columns_overflow() {
                 hovered: None,
                 pressed: None,
                 vertical: 0.0,
-                thumb: Default::default(),
+                thumb: ThumbUse::default(),
             },
         );
         assert_eq!(
@@ -706,7 +709,7 @@ fn the_body_below_the_last_row_takes_the_idle_row_fill() {
             hovered: None,
             pressed: None,
             vertical: 0.0,
-            thumb: Default::default(),
+            thumb: ThumbUse::default(),
         },
     );
     let body = table_body(bounds, paint.face.metrics());

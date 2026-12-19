@@ -842,7 +842,7 @@ mod tests {
             ..ThumbUse::default()
         };
         let recent = ThumbUse {
-            since_scroll: Some(std::time::Duration::from_millis(100)),
+            since_scroll: Some(kithara_platform::time::Duration::from_millis(100)),
             ..ThumbUse::default()
         };
 
@@ -887,7 +887,7 @@ mod tests {
         }
     }
 
-    fn fills(list: &crate::draw::DrawList) -> Vec<Rect> {
+    fn fills(list: &DrawList) -> Vec<Rect> {
         list.commands()
             .iter()
             .flat_map(|command| match command {
@@ -939,7 +939,7 @@ mod tests {
                 hovered: None,
                 pressed: None,
                 vertical: 0.0,
-                thumb: Default::default(),
+                thumb: ThumbUse::default(),
             },
         )
     }
