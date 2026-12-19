@@ -1,6 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
-
+#![cfg_attr(all(rtsan, not(rtsan_standalone)), feature(sanitize))]
 mod allowed_render;
 
 use std::num::NonZeroU32;

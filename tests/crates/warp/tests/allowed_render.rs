@@ -4,7 +4,7 @@
 //! The `render_context` binary supplies the allocation-checking allocator.
 //! CI also needs this scoped route; `offline_harness` excludes this binary.
 //! ```text
-//! just test _rtsan "-p kithara-warp-tests --test render_context" "" \
+//! just test _rtsan "-p kithara-warp-tests --test render_context" "stretch-signalsmith" \
 //!   admitted_render_reset_and_drain_use_prepared_memory
 //! ```
 
@@ -47,11 +47,7 @@ fn admitted_render_reset_and_drain_use_prepared_memory(#[case] backend: StretchK
     let spec = AudioSpec::stereo(rate());
     for speed in [0.05, 0.8, 1.0, 1.25, 4.0] {
         for held in [false, true] {
-            let pitch = if held {
-                Pitch::HELD
-            } else {
-                Pitch::default()
-            };
+            let pitch = if held { Pitch::HELD } else { Pitch::default() };
             let config = WarpConfig::builder()
                 .backend(backend)
                 .speed(speed)
@@ -89,8 +85,8 @@ fn admitted_render_reset_and_drain_use_prepared_memory(#[case] backend: StretchK
                     .expect("zero drain")
                     .is_none()
             );
-            let tail = assert_no_alloc(|| drain_prepared(&mut renderer, 7))
-                .expect("prepared drain");
+            let tail =
+                assert_no_alloc(|| drain_prepared(&mut renderer, 7)).expect("prepared drain");
             if let Some(output) = tail {
                 assert!(output.frames() > 0 && output.frames() <= 7);
                 drop(output);

@@ -24,10 +24,9 @@ fn frame_f64(frame: usize) -> f64 {
 }
 
 fn tone(frame: u64) -> f32 {
-    let phase = frame.to_f64().expect("fixture source frame fits f64")
-        * TONE_HZ
-        * std::f64::consts::TAU
-        / f64::from(spec().sample_rate.get());
+    let phase =
+        frame.to_f64().expect("fixture source frame fits f64") * TONE_HZ * std::f64::consts::TAU
+            / f64::from(spec().sample_rate.get());
     (0.25 * phase.sin()).to_f32().expect("bounded tone")
 }
 
@@ -73,9 +72,7 @@ fn pitch_cents(mono: &[f32], expected_hz: f64) -> f64 {
         .windows(2)
         .enumerate()
         .filter(|(_, pair)| pair[0] <= 0.0 && pair[1] > 0.0)
-        .map(|(frame, pair)| {
-            frame_f64(frame) - f64::from(pair[0]) / f64::from(pair[1] - pair[0])
-        })
+        .map(|(frame, pair)| frame_f64(frame) - f64::from(pair[0]) / f64::from(pair[1] - pair[0]))
         .collect();
     assert!(crossings.len() >= 9, "tonal window needs eight periods");
     let first = crossings.first().expect("first crossing");
@@ -107,7 +104,14 @@ fn capture(
         let output = mapped_signal(fx, &mut source, budget, signal);
         assert!(output.frames() > 0 && output.frames() <= budget);
         assert_span(&output, mono.len(), speed);
-        mono.extend(output.samples.as_chunks::<2>().0.iter().map(|frame| frame[0]));
+        mono.extend(
+            output
+                .samples
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|frame| frame[0]),
+        );
         quantum += 1;
         hang_reset!();
     }
@@ -165,14 +169,18 @@ fn admitted_rates_keep_pitch_and_exact_source_spans(#[case] backend: StretchKind
             } else {
                 1.0
             };
-            let held = keylock && backend.capabilities().contains(BackendCapabilities::KEYLOCK);
+            let held = keylock
+                && backend
+                    .capabilities()
+                    .contains(BackendCapabilities::KEYLOCK);
             let second = usize::try_from(spec().sample_rate.get()).expect("sample rate");
             let start = latency + second;
             let mono = capture(&mut fx, speed, start + second, tone);
             let cents = pitch_cents(&mono[start..], TONE_HZ * if held { 1.0 } else { speed });
             assert!(
                 cents.abs() <= PITCH_CENTS,
-                "{backend:?}, requested={requested}, keylock={keylock}, latency={latency}: {cents} cents");
+                "{backend:?}, requested={requested}, keylock={keylock}, latency={latency}: {cents} cents"
+            );
         }
     }
 }
@@ -183,11 +191,9 @@ fn five_cent_oracle_rejects_a_six_cent_error_and_an_octave() {
     let shifted = |cents: f64| -> Vec<f32> {
         (0..frames)
             .map(|frame| {
-                let phase = frame_f64(frame)
-                    * TONE_HZ
-                    * (cents / 1200.0).exp2()
-                    * std::f64::consts::TAU
-                    / f64::from(spec().sample_rate.get());
+                let phase =
+                    frame_f64(frame) * TONE_HZ * (cents / 1200.0).exp2() * std::f64::consts::TAU
+                        / f64::from(spec().sample_rate.get());
                 (0.25 * phase.sin()).to_f32().expect("bounded tone")
             })
             .collect()
@@ -238,15 +244,15 @@ fn admitted_extrema_keep_transients_on_the_source_clock(#[case] backend: Stretch
                 .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
                 .expect("output attack");
             assert!(amplitude.abs() > 0.001, "{backend:?}: attack must survive");
-            let held = keylock && backend.capabilities().contains(BackendCapabilities::KEYLOCK);
-            let tolerance = if held {
-                0.015 * frame_f64(second)
-            } else {
-                1.0
-            };
+            let held = keylock
+                && backend
+                    .capabilities()
+                    .contains(BackendCapabilities::KEYLOCK);
+            let tolerance = if held { 0.015 * frame_f64(second) } else { 1.0 };
             assert!(
                 (frame_f64(peak) - expected).abs() <= tolerance,
-                "{backend:?}, speed={requested}, keylock={keylock}, latency={latency}: attack {peak} vs {expected}");
+                "{backend:?}, speed={requested}, keylock={keylock}, latency={latency}: attack {peak} vs {expected}"
+            );
         }
     }
 }

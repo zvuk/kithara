@@ -31,8 +31,12 @@ struct Take {
 }
 
 fn field(event: &ProbeEvent, name: &str) -> usize {
-    usize::try_from(event.field(name).unwrap_or_else(|| panic!("missing {name}")))
-        .expect("fixture coordinate fits usize")
+    usize::try_from(
+        event
+            .field(name)
+            .unwrap_or_else(|| panic!("missing {name}")),
+    )
+    .expect("fixture coordinate fits usize")
 }
 
 #[kithara::flash(true)]
@@ -44,12 +48,27 @@ async fn capture(temp: &TestTempDir, backend: StretchKind, warped: bool) -> Take
     let mut pcm = Vec::with_capacity(BLOCKS * BLOCK * CHANNELS);
     let period = Duration::from_secs_f64(512.0 / 48_000.0);
     let mut warmed = None;
+    let mut playback_start = None;
     for block in 0..BLOCKS {
         hang_tick!();
+        if playback_start.is_none()
+            && queue.playback_view().playing
+            && queue.current().is_some_and(|current| {
+                harness.deck_snapshot().slots.iter().any(|slot| {
+                    slot.mark.is_some()
+                        && slot
+                            .binding
+                            .is_some_and(|binding| binding.item() == current.id)
+                })
+            })
+        {
+            playback_start = Some(block);
+        }
         if warped
+            && let Some(start) = playback_start
             && let Some((_, speed)) = [(0, 0.8), (160, 1.0), (440, 1.25)]
                 .iter()
-                .find(|(at, _)| *at == block)
+                .find(|(at, _)| *at == block - start)
         {
             let speed = *speed;
             harness
@@ -69,6 +88,10 @@ async fn capture(temp: &TestTempDir, backend: StretchKind, warped: bool) -> Take
         time::sleep(period.saturating_sub(started.elapsed())).await;
         hang_reset!();
     }
+    assert!(
+        playback_start.expect("playback started with a source mark") + 440 < BLOCKS,
+        "capture includes both warped edges"
+    );
     assert_eq!(
         harness.metrics().underruns(),
         warmed.expect("warmup completed")
