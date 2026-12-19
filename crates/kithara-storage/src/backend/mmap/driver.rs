@@ -379,8 +379,7 @@ mod tests {
         assert_eq!(&buf, b"data");
     }
 
-    #[cfg(unix)]
-    #[kithara::test]
+    #[kithara::test(platform = not(windows))]
     fn displaced_committed_mapping_is_reclaimed_by_next_writer() {
         let dir = TempDir::new().unwrap();
         let (driver, _) =
@@ -406,8 +405,7 @@ mod tests {
         assert!(old.upgrade().is_none(), "next writer must close mapping");
     }
 
-    #[cfg(unix)]
-    #[kithara::test]
+    #[kithara::test(platform = not(windows))]
     fn clearing_committed_mapping_retires_it() {
         let dir = TempDir::new().unwrap();
         let (driver, _) =
@@ -430,8 +428,7 @@ mod tests {
         assert!(old.upgrade().is_none(), "next writer must close mapping");
     }
 
-    #[cfg(unix)]
-    #[kithara::test]
+    #[kithara::test(platform = not(windows))]
     #[case::committed(false)]
     #[case::rewrite(true)]
     fn an_empty_commit_preserves_the_previous_file_and_snapshot(#[case] rewrite: bool) {
