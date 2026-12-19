@@ -2,8 +2,8 @@ use core::mem::{align_of, size_of};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use kithara_sample::{
-    Bounded, Finite, FullScale, I24, IntOffset, RatioBound, Sample, SampleError, SamplePolicy,
-    SampleRepr, SampleSlice, SampleSliceMut, SliceError, U24,
+    Bounded, Finite, FullScale, I24, IntOffset, RatioBound, RawLayoutRepr, Sample, SampleError,
+    SamplePolicy, SampleRepr, SampleSlice, SampleSliceMut, SliceError, U24,
 };
 use kithara_test_utils::kithara;
 
@@ -26,6 +26,40 @@ fn layout_invariants_across_1_2_4_8_byte_elements() {
     macro_rules! chk { ($($t:ty => $n:expr),+) => { $(assert_layout::<$t>($n);)+ }; }
     chk!(i8 => 1, u8 => 1, i16 => 2, u16 => 2, f32 => 4, i32 => 4);
     chk!(u32 => 4, I24 => 4, U24 => 4, f64 => 8, i64 => 8, u64 => 8);
+}
+
+fn prepared_copy<T: RawLayoutRepr>()
+where
+    T::Raw: PartialEq,
+{
+    let silence = Sample::<T>::silence().expect("valid default policy");
+    let source = [silence; 17];
+    let mut target = [silence; 17];
+    let target_ptr = target.as_ptr().cast::<u8>();
+    assert_no_alloc(|| {
+        let src = Sl::<T>::try_from_samples(&source).expect("valid samples");
+        let mut dst = SlM::<T>::try_from_samples_mut(&mut target).expect("valid samples");
+        dst.copy_from(src).expect("equal lengths");
+        dst.fill_silence().expect("valid equilibrium");
+        assert_eq!(dst.as_raw(), src.as_raw());
+        assert_eq!(dst.as_raw().as_ptr().cast::<u8>(), target_ptr);
+    });
+}
+
+#[kithara::test(native)]
+fn prepared_copy_and_silence_allocate_nothing_for_all_builtin_widths() {
+    prepared_copy::<i8>();
+    prepared_copy::<u8>();
+    prepared_copy::<i16>();
+    prepared_copy::<u16>();
+    prepared_copy::<f32>();
+    prepared_copy::<i32>();
+    prepared_copy::<u32>();
+    prepared_copy::<I24>();
+    prepared_copy::<U24>();
+    prepared_copy::<f64>();
+    prepared_copy::<i64>();
+    prepared_copy::<u64>();
 }
 
 fn inv<T>(index: usize, source: E) -> Result<T, SE> {

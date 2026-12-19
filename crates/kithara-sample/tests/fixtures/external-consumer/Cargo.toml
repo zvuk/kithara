@@ -1,0 +1,9 @@
+[package]
+name = "sample-external-consumer"
+edition = "2024"
+publish = false
+
+[dependencies]
+kithara-sample = { path = "../../.." }
+
+[workspace]
