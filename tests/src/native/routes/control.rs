@@ -211,9 +211,8 @@ async fn create_behavior(
 /// Fail every data route while the global network switch is offline, in the
 /// shape the active [`NetworkMode`] asks for.
 ///
-/// `/control/*` remains reachable so callers can restore the network,
-/// `/health` remains available for process-level liveness checks, and
-/// `/store/*` is the fixture origin itself, not a simulated network path.
+/// `/control/*` stays reachable to restore the network. `/health` checks
+/// liveness. `/store/*` is the fixture origin, not a simulated network path.
 pub(crate) async fn network_guard(
     State(state): State<Arc<TestServerState>>,
     request: Request,
@@ -246,17 +245,13 @@ pub(crate) fn offline_response(state: &TestServerState) -> Option<Response> {
 /// Announce a body and then fail it, so the client reports a transport failure
 /// rather than an HTTP status.
 ///
-/// The body stream yields an error before its first byte, which aborts the
-/// message mid-flight and closes the connection short of the advertised
-/// `Content-Length` — what a client sees when the radio goes away under an
-/// established connection. Ending the stream quietly instead would leave the
-/// message merely unfinished: a reader with an inactivity budget eventually
-/// gives up, but one that just drains the body (the playlist path) waits
-/// forever, so the outage would read as a hang rather than a failure.
+/// The body stream errors before byte one, aborting mid-flight short of
+/// `Content-Length`, like a lost radio link. Ending quietly leaves the
+/// message unfinished. Drainers (playlists) would wait forever instead of
+/// failing.
 ///
-/// The content type stays absent: `text/html` is separately rejected as a
-/// captive-portal page (`reject_html_response`), which would substitute a fatal
-/// error class for the transport one being modelled.
+/// Content type stays absent. `text/html` fails as a captive-portal page
+/// (`reject_html_response`), hiding the transport error class.
 fn severed_response() -> Response {
     Response::builder()
         .status(StatusCode::OK)

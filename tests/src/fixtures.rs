@@ -47,7 +47,7 @@ pub async fn mixed_encrypted() -> (TestServerHelper, Url) {
 }
 
 /// Exact native rejection expected for fixtures outside Android's composition.
-/// ALAC is optional: a device providing its `MediaCodec` must decode it instead.
+/// ALAC is optional: a device giving its `MediaCodec` must decode it instead.
 pub fn android_fixture_rejection(asset: SignalAsset) -> Option<(&'static str, bool)> {
     if !cfg!(target_os = "android") {
         return None;

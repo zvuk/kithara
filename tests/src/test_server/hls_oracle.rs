@@ -1,6 +1,5 @@
-//! Byte oracle for an HLS fixture whose media bytes the test chose: the
-//! test pattern, shared custom bytes or per-variant custom bytes, each after
-//! the variant's optional init bytes.
+//! Byte oracle for an HLS fixture with test-chosen media bytes: pattern,
+//! shared custom bytes, or per-variant bytes after optional init bytes.
 
 use std::iter;
 

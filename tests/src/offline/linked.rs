@@ -256,9 +256,8 @@ impl ObservedFactory {
 pub struct ObservedTrack {
     inner: PlayerImpl,
     observation: Arc<Mutex<LinkObservation>>,
-    /// The owner inputs recorded when this track last ticked: the linked
-    /// owner ticks its track first in its own pass, so a timed speed change
-    /// sent before any further input renews the owner's plan.
+    /// Owner inputs recorded at the last tick. The linked owner ticks first,
+    /// so a timed speed change before new input renews the plan.
     ticked: Option<usize>,
     receipts: VecDeque<Settled<LaneFrame>>,
 }

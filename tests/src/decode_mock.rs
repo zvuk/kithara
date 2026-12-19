@@ -66,8 +66,8 @@ pub struct ScriptedOptions {
     /// `DecoderTrackInfo` exposed by [`Decoder::track_info`]. Use a
     /// non-default value when the test cares about gapless metadata.
     pub track_info: DecoderTrackInfo,
-    /// When `true`, `unimock` verifies in `Drop` that every expected
-    /// call happened. Set `false` for data-plane tests that don't
+    /// When `true`, `unimock` checks in `Drop` that every expected
+    /// call happened. Set `false` for data-plane tests that do not
     /// exercise every mocked method.
     pub verify_in_drop: bool,
 }

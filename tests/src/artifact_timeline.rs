@@ -279,8 +279,8 @@ impl ArtifactTimeline {
 
     /// Place the silenced suffix of every starved render on its track's lane.
     ///
-    /// Each span starts where real PCM stopped and ends where the block did: the
-    /// drawn interval is the silence an oracle later reads as a missing event.
+    /// Each span runs from where real PCM stopped to block end. That drawn
+    /// interval is the silence an oracle reads as a missing event.
     pub fn record_underruns(&mut self, ledger: &UnderrunLedger) {
         for event in &ledger.events {
             let silence = event.silence();

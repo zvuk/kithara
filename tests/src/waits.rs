@@ -42,12 +42,11 @@ where
 /// Wait until `queue.position_seconds()` reports at least `min_secs`, then
 /// return the observed position (seconds).
 ///
-/// Use this when only a `&Queue` is in hand. When an [`EventReceiver<TestEvent>`] is
-/// available, prefer [`wait_for_position_event`]: it reads sink-truth from
-/// `AudioEvent::PlaybackProgress`, which (unlike the tick-cached
-/// `position_seconds()`) does not go stale once an event-driven wait collapses
-/// real time under flash. The returned position is the tick-cached value at
-/// predicate-pass and is only meant for coarse "advanced past X" comparisons.
+/// Use this when only `&Queue` is in hand. Prefer [`wait_for_position_event`]
+/// with [`EventReceiver<TestEvent>`]. It reads `AudioEvent::PlaybackProgress`
+/// sink truth, avoiding stale values after flash collapses time. The returned
+/// position is the tick-cached value at predicate-pass and is only meant for
+/// coarse "advanced past X" comparisons.
 pub async fn wait_for_position_at_least<S>(
     queue: &QueueControl<S>,
     min_secs: f64,
@@ -74,9 +73,8 @@ where
 /// advances and position grows.
 ///
 /// Returns the sink-truth position (seconds) observed at the moment the bound is
-/// met. The bus event is the primary sink-truth signal; `position_seconds()` is
-/// re-checked on the same virtual poll cadence so a dropped / delayed broadcast
-/// receiver cannot turn already-reached playback state into a timeout.
+/// met. The bus event is the primary signal. `position_seconds()` is
+/// re-checked each virtual poll so dropped broadcasts do not time out.
 pub async fn wait_for_position_event<S>(
     rx: &mut EventReceiver<TestEvent>,
     queue: &QueueControl<S>,
@@ -150,15 +148,10 @@ where
 /// `PlaybackProgress` or `SeekComplete` lands within `tolerance` of `target`,
 /// returning that position.
 ///
-/// Only an event resolves it. `Queue::seek` writes its target into the queue's
-/// position cache optimistically, before the render thread drains the command,
-/// so consulting that cache after a seek answers with the position that was
-/// *asked for* — instantly, having consumed nothing. A caller that then treats
-/// the next event as its post-seek anchor gets the block that was already in
-/// flight, carrying the pre-seek playhead. That is not a delayed receiver
-/// hiding an already-near position; it is the cache being unable to say
-/// whether the seek has landed, so there is nothing here for a cache read to
-/// fall back to.
+/// Only an event resolves it. `Queue::seek` updates the cache before the
+/// render thread drains the command. Reading it right after seek returns the
+/// target, having consumed nothing. The next event then holds the pre-seek
+/// block. The cache cannot tell if the seek landed, so no fallback exists.
 pub async fn wait_for_position_near_event<S>(
     rx: &mut EventReceiver<TestEvent>,
     queue: &QueueControl<S>,
@@ -364,14 +357,13 @@ where
     ))
 }
 
-/// Wait until the named-thread counter goes quiescent — i.e.
+/// Wait until the named-thread counter goes quiescent - that is
 /// `active_named_thread_count()` holds steady across [`QUIESCE_TICKS`]
-/// consecutive polls — then return the settled value.
+/// consecutive polls - then return the settled value.
 ///
-/// This waits on the real teardown state (the same counter every leak assertion
-/// reads): the count is decremented when each spawned thread's closure RETURNS
-/// after shutdown/cancel, which is observable on the wall clock. A leak
-/// keeps the count high — it still stabilizes high, so the assertion still
+/// Waits on the real teardown counter read by leak assertions. It decrements
+/// when spawned closures return after cancel, observable on the wall clock. A leak
+/// keeps the count high - it still stabilizes high, so the assertion still
 /// catches the growth. The watchdog PANICS on genuine non-quiescence rather than
 /// returning a mid-teardown reading that an assertion could pass against.
 #[kithara::flash(io)]
@@ -409,7 +401,7 @@ pub async fn wait_thread_count_quiesced(deadline: Duration) -> usize {
 /// return.
 ///
 /// State-driven: the success gate is the produced position, not elapsed time.
-/// `min_wall_ms` only sizes a non-progress watchdog that PANICS — it is never an
+/// `min_wall_ms` only sizes a non-progress watchdog that PANICS - it is never an
 /// early-return path that lets a later assert pass on timeout. Callers pass
 /// `until_position = pre_pos + target_advance` for warmup and
 /// `until_position = seek_target + min_advance` for post-seek to discriminate a

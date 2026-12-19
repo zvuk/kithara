@@ -77,9 +77,8 @@ pub fn abr_binary_ladder(init: bool, v2_segment0_delay: Duration) -> HlsFixtureB
 /// over 37 × 6 s.
 ///
 /// Both halves are load-bearing and neither is optional for the tests that
-/// take this ladder. The FLAC variant is the far side of the codec boundary
-/// an ABR move has to cross; the length is what lets a test seek deep into
-/// the track. [`packaged_ladder`] stays the cheaper choice for anything
+/// take this ladder. FLAC marks the codec boundary for ABR moves. Length
+/// lets tests seek deep into the track. [`packaged_ladder`] stays the cheaper choice for anything
 /// that needs neither.
 #[must_use]
 pub fn mixed_codec_ladder() -> HlsFixtureBuilder {
@@ -103,9 +102,8 @@ pub fn mixed_codec_ladder_encrypted() -> HlsFixtureBuilder {
 /// Serves [`mixed_codec_ladder`], plain or encrypted, and hands back its
 /// master URL.
 ///
-/// The two trees this ladder replaces differed only by encryption, so the
-/// suites that read both of them take the axis as a flag rather than as two
-/// separate setup paths.
+/// The two replaced trees differed only by encryption. Suites that read both
+/// pass that axis as a flag instead of duplicating setup paths.
 pub async fn mixed_codec_ladder_url(server: &TestServerHelper, encrypted: bool) -> Url {
     let ladder = if encrypted {
         mixed_codec_ladder_encrypted()
@@ -161,18 +159,17 @@ mod tests {
     use super::packaged_ladder;
     use crate::{TestServerHelper, kithara};
 
-    /// The withhold gate parks a segment GET at the server until the test
-    /// releases it, and the in-process `requested()` counter lets the test
-    /// observe that the GET actually arrived. Polling that counter under a
-    /// hard timeout is synchronization on an observable — a real stall fails
-    /// the budget rather than being masked.
+    /// The withhold gate parks a segment GET until the test releases it. The
+    /// in-process `requested()` counter lets the test observe arrival. Polling
+    /// that counter under a hard timeout is synchronization on an observable -
+    /// a real stall fails the budget rather than being masked.
     //
     // This drives raw `reqwest` through the platform spawn chokepoint against
     // the shared test server (a real-time island, no flash ambient). The in-flight
     // request and its response live on the REAL clock, invisible to the flash
     // engine (no downloader `real_io` bracket wraps them). Hold a `RealIoScope`
-    // across every wait on that real transit — the gated GET reaching the server
-    // and the released GET completing — so the virtual clock is PACED to real
+    // across every wait on that real transit - the gated GET reaching the server
+    // and the released GET completing - so the virtual clock is PACED to real
     // time while held: each `time::timeout` budget then fires only after the
     // equivalent REAL time, never spuriously ahead of bytes still on the wire.
     // The budget is preserved as a real stall oracle (a genuinely stuck request
@@ -220,10 +217,10 @@ mod tests {
         assert_eq!(gate.requested(), 1, "exactly one GET parked on the gate");
     }
 
-    /// The size/HEAD gate makes HEAD report `Content-Length: 0` while
-    /// withheld (and counts the HEAD), then the true size after
-    /// `release_head()` — without ever parking the HEAD (which would block
-    /// stream construction). The body GET stays unblocked throughout.
+    /// The size/HEAD gate reports `Content-Length: 0` while withheld and
+    /// counts the HEAD. After `release_head()`, it reports the true size. It
+    /// never parks HEAD, which would block stream construction. The body GET
+    /// stays unblocked throughout.
     //
     // Same raw-reqwest-over-real-socket shape as above: hold a `RealIoScope`
     // across every real HEAD/GET so the virtual clock is paced to real time and

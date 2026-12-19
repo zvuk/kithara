@@ -58,9 +58,8 @@ fn decode_samples(pcm: &[u8]) -> Result<Vec<f32>> {
         .collect())
 }
 
-/// The FFmpeg-free decoding the oracle runs on each target: a device target
-/// posts the media to the native test server, a desktop one decodes it locally
-/// and serves that decoder to the device lane.
+/// FFmpeg-free decoding per target. Devices post media to the native test
+/// server. Desktop decodes locally and serves that decoder to devices.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod platform {
     use anyhow::{Context, Result, ensure};

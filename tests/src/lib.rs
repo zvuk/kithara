@@ -123,15 +123,13 @@ pub mod token_store;
 #[cfg(all(feature = "all", not(target_arch = "wasm32")))]
 pub mod underrun_ledger;
 /// The probe recorder the native suites read. `kithara-test-utils` compiles
-/// the USDT module only off wasm, so the re-export follows it there rather
-/// than breaking every wasm test binary on an import that cannot resolve.
+/// USDT only off wasm. Re-exporting it here avoids unresolved imports in
+/// wasm test binaries.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod usdt_trace;
-/// Scenario machinery for the user-simulation suites: the action vocabulary,
-/// the scripted scenarios built from it, and the harness that applies them to a
-/// `Queue`. It lives here rather than beside one suite because two suites drive
-/// it — the fixture-backed one and the production one — and each uses a
-/// different part.
+/// Scenario machinery for user-simulation suites: actions, scenarios, and
+/// the `Queue` harness. Two suites drive different parts of it (fixture and
+/// production), so it lives here instead of beside one suite.
 #[cfg(all(feature = "all", not(target_arch = "wasm32")))]
 pub mod user_sim;
 #[cfg(any(feature = "all", feature = "wasm"))]

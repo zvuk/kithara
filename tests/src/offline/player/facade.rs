@@ -263,7 +263,7 @@ where
         (started, output)
     }
 
-    /// Render until selection is committed by the queue, not merely prepared by its loader.
+    /// Render until selection is committed by the queue, not only prepared by its loader.
     #[kithara_test_utils::kithara::flash(io)]
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
     pub async fn render_until_current(

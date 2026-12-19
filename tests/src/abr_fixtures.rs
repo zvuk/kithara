@@ -5,9 +5,8 @@ use kithara::{
 };
 
 /// Auto ABR mode seeded with initial variant `idx`. Test-only shorthand for
-/// `AbrMode::Auto(Some(VariantIndex::new(idx)))`; production code only ever
-/// seeds `Auto(None)`, so this helper lives in the test-support crate rather
-/// than on `AbrMode` (keeps the production surface free of test-only API).
+/// `AbrMode::Auto(Some(VariantIndex::new(idx)))`. Production only seeds
+/// `Auto(None)`. This helper lives in test-support to keep `AbrMode` clean.
 #[must_use]
 pub const fn auto(idx: usize) -> AbrMode {
     AbrMode::Auto(Some(VariantIndex::new(idx)))
@@ -44,7 +43,7 @@ pub fn abr_fast() -> AbrSettings {
     settings(Duration::from_secs(1), 2.0, 0.9)
 }
 
-/// Default initial ABR mode for test fixtures — Auto starting at variant 0.
+/// Default initial ABR mode for test fixtures - Auto starting at variant 0.
 #[must_use]
 #[kithara::fixture]
 pub const fn abr_initial_mode() -> AbrMode {

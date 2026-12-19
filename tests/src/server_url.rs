@@ -2,7 +2,7 @@ use url::Url;
 
 /// Join a relative test path onto a server base URL without dropping base path segments.
 ///
-/// Unified test servers may expose a base URL with path segments already present.
+/// Unified test servers can expose a base URL with path segments already present.
 /// `Url::join("/path")` would discard those existing segments, so test fixtures
 /// normalize rooted paths before joining.
 #[must_use]

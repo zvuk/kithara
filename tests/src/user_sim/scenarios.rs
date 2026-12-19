@@ -3,12 +3,9 @@ use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use crate::user_sim::actions::Action;
 
-/// The "scripted" scenario from the Player Robustness plan
-/// ("Understanding Lock" / "Mandatory scripted scenario"):
-/// seek 90 % → play 1-5 s → seek 10 % → play 1-5 s → seek 50 % → read
-/// to the end. Bugs #5 and #6 are expected to surface on the first two
-/// jumps; the third is the "near-end" stress that lights up Bug #7
-/// once the SeekRatio(0.5) → end transition has to walk the tail.
+/// The "scripted" scenario from Player Robustness ("Understanding Lock"):
+/// seek 90%, play 1-5 s, seek 10%, play 1-5 s, seek 50%, read to end.
+/// Bugs #5 and #6 hit the first two jumps. The third stresses Bug #7's tail.
 pub fn scripted_forward_back_end() -> Vec<Action> {
     const SCRIPTED_FORWARD_BACK_END: &[Action] = &[
         Action::SeekRatio(0.9),
@@ -22,13 +19,13 @@ pub fn scripted_forward_back_end() -> Vec<Action> {
     // The exact sequence from the Player Robustness plan. Bug #5/#6
     // surface as: `SeekRatio(0.9)` lands close to EOF and false-EOF
     // auto-advances; `SeekRatio(0.1)` backward seek silently hangs.
-    // Do NOT clamp these — that would defeat the test.
+    // Do NOT clamp these - that would defeat the test.
     SCRIPTED_FORWARD_BACK_END.to_vec()
 }
 
-/// Targeted repro for Bug #5 — forward seek into the unbuffered tail
+/// Targeted repro for Bug #5 - forward seek into the unbuffered tail
 /// triggers a false EOF and auto-advances. Short warm-up so the
-/// loader hasn't pre-fetched the destination range yet.
+/// loader has not pre-fetched the destination range yet.
 pub fn seek_forward_unbuffered_repro() -> Vec<Action> {
     const SEEK_FORWARD_UNBUFFERED: &[Action] = &[
         Action::RenderFor(Duration::from_millis(500)),
@@ -39,9 +36,9 @@ pub fn seek_forward_unbuffered_repro() -> Vec<Action> {
     SEEK_FORWARD_UNBUFFERED.to_vec()
 }
 
-/// Targeted repro for Bug #6 — backward seek causes silent hang. The
+/// Targeted repro for Bug #6 - backward seek causes silent hang. The
 /// scenario warms up, jumps forward, plays again, then jumps back
-/// to a region that *should* already be buffered. Hang shows as
+/// to a region that must already be buffered. Hang shows as
 /// `position stuck` in `RenderFor`.
 pub fn seek_backward_repro() -> Vec<Action> {
     const SEEK_BACKWARD: &[Action] = &[
@@ -55,7 +52,7 @@ pub fn seek_backward_repro() -> Vec<Action> {
     SEEK_BACKWARD.to_vec()
 }
 
-/// Targeted repro for Bug #7 — seek to 95-99 % crashes the decode /
+/// Targeted repro for Bug #7 - seek to 95-99 % crashes the decode /
 /// audio thread. Single `SeekNearEnd` after a brief warm-up so the
 /// pipeline is mid-decode when the jump hits the tail.
 pub fn seek_near_end_repro() -> Vec<Action> {
@@ -68,9 +65,8 @@ pub fn seek_near_end_repro() -> Vec<Action> {
     SEEK_NEAR_END.to_vec()
 }
 
-/// Repro for "seek backward after long playback" — what the user
-/// reproduces manually with a prod DRM track: play for a long
-/// stretch, then drag the playhead back. Symptom: position stuck
+/// Repro for "seek backward after long playback" on a prod DRM track:
+/// play long, then drag back. Symptom: position stuck or false-EOF.
 /// or false-EOF auto-advance. Steps the pipeline first into the
 /// near-end window so any residual state from the natural-EOF
 /// approach is exercised, then forces a deep backward jump.
@@ -126,7 +122,7 @@ pub fn long_play_then_seek_forward() -> Vec<Action> {
     LONG_PLAY_THEN_SEEK_FORWARD.to_vec()
 }
 
-/// Switch from track 0 (e.g. DRM) → track 1 (e.g. plain MP3), seek
+/// Switch from track 0 (for example DRM) -> track 1 (for example plain MP3), seek
 /// inside the new track. Pins the cleanup of the previous track's
 /// DRM key state and re-init of the audio pipeline.
 pub fn switch_track_then_seek() -> Vec<Action> {
@@ -141,8 +137,8 @@ pub fn switch_track_then_seek() -> Vec<Action> {
     SWITCH_TRACK_THEN_SEEK.to_vec()
 }
 
-/// Bounce between tracks repeatedly with seeks in between — covers
-/// the worst-case combinator: every (DRM ↔ plain) combination of
+/// Bounce between tracks repeatedly with seeks in between - covers
+/// the worst-case combinator: every (DRM <-> plain) combination of
 /// transitions, decoder recreates, `AssetStore` key state carryover.
 pub fn bounce_between_tracks_with_seeks() -> Vec<Action> {
     const BOUNCE_BETWEEN_TRACKS_WITH_SEEKS: &[Action] = &[
@@ -166,7 +162,7 @@ pub fn bounce_between_tracks_with_seeks() -> Vec<Action> {
 
 /// Long play on track 0, switch to track 1, seek immediately. Pins
 /// the "carryover of post-EOF state when the new track is a
-/// different content type" path the user might be tripping.
+/// different content type" path the user can be tripping.
 pub fn long_play_then_switch_then_seek() -> Vec<Action> {
     const LONG_PLAY_THEN_SWITCH_THEN_SEEK: &[Action] = &[
         Action::RenderFor(Duration::from_secs(15)),
@@ -181,7 +177,7 @@ pub fn long_play_then_switch_then_seek() -> Vec<Action> {
 /// Auto-ABR up-switch repro: long warm-up so the bandwidth probe
 /// decides to `UpSwitch`, then a sequence of seeks across the track.
 /// User reports that **every** seek after Auto's up-switch returns
-/// `SeekOutOfRange` or false-EOF — Manual ABR (no switch) plays + seeks
+/// `SeekOutOfRange` or false-EOF - Manual ABR (no switch) plays + seeks
 /// fine. So the post-switch decoder is desynced from the new variant's
 /// init segment. This scenario stresses that exact path on prod DRM.
 pub fn auto_abr_upswitch_then_seek_burst() -> Vec<Action> {
@@ -200,7 +196,7 @@ pub fn auto_abr_upswitch_then_seek_burst() -> Vec<Action> {
     AUTO_ABR_UPSWITCH_THEN_SEEK_BURST.to_vec()
 }
 
-/// Aggressive seek storm — many seeks rapidly. Mimics a user
+/// Aggressive seek storm - many seeks rapidly. Mimics a user
 /// dragging the slider; the loader has to cancel + restart fetches
 /// many times in quick succession.
 pub fn seek_storm() -> Vec<Action> {
@@ -240,7 +236,7 @@ pub fn random_seed(seed: u64, len: usize) -> Vec<Action> {
         match pick {
             // Full 0.05..0.90 SeekRatio range. We want the trajectory
             // to land in the same positions a user manually drags the
-            // playhead through — including after long playback, where
+            // playhead through - including after long playback, where
             // bug #6 (backward seek silent hang) reproduces.
             0..=3 => {
                 let ratio: f64 = rng.random_range(0.05..0.90);

@@ -1,6 +1,5 @@
-//! Owner of a Host for the offline harness: a dedicated thread natively, the
-//! calling thread on wasm, where the caller is already the worker the Host
-//! belongs to.
+//! Host owner for the offline harness. Runs on a dedicated thread natively,
+//! or on the calling worker thread on wasm.
 
 #[cfg(target_arch = "wasm32")]
 pub(super) use inline::InlineOwner as HostOwner;

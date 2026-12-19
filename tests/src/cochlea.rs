@@ -246,9 +246,8 @@ pub fn marked_synchronization_failures(
 /// Extract deterministic fixture beat and downbeat markers with the calibrated
 /// score-marker detector used by the synchronization oracle.
 ///
-/// A first cluster within one cluster window of the buffer start, with no silent
-/// analysis window before it, is the body of an event that began before the
-/// capture and carries no position; it is dropped rather than read as a beat.
+/// A first cluster near buffer start with no prior silent window began
+/// before capture. It has no position and is dropped, not read as a beat.
 #[must_use]
 pub fn marked_rhythm_markers(
     samples: &[f32],
@@ -260,8 +259,8 @@ pub fn marked_rhythm_markers(
 
 /// Every exact fixture beat marker in `track` that starts off its nearest Host beat.
 ///
-/// `host_beats` are frames of the authoritative Host grid inside the same capture,
-/// so a deck that keeps its phase with other decks but trails the Host still fails.
+/// `host_beats` are authoritative Host grid frames in this capture. A deck
+/// in sync with peers but trailing the Host still fails.
 #[must_use]
 pub fn host_beat_alignment_failures(
     label: &str,
@@ -634,8 +633,8 @@ fn localized_grid(grid: &[f64], envelope: &[f64], sample_rate: u32) -> Vec<usize
 
 /// Whether any analysis window before `frame` sits at or below Cochlea's silence floor.
 ///
-/// A window, not a sample: decoded media crosses exact zero on ordinary waveform
-/// crossings, so a single zero frame says nothing about whether a gap preceded an onset.
+/// A window, not a sample. Decoded media crosses zero on normal waveforms.
+/// One zero frame does not prove a gap preceded an onset.
 fn lead_in_has_silence(samples: &[f32], channels: usize, sample_rate: u32, frame: usize) -> bool {
     let Ok(channel_count) = u16::try_from(channels) else {
         return false;
@@ -663,10 +662,9 @@ struct RhythmCluster {
 
 /// Cluster loud frames and locate each marker at its maximum amplitude.
 ///
-/// The leading cluster is dropped when no silent window precedes it: within one
-/// cluster window of the start an onset and the body of an event that began
-/// before the capture look the same, and reading such a fragment as a beat moves
-/// one deck's phase by its length while a quieter deck keeps its real beat.
+/// Drops the leading cluster if no silent window precedes it. Near capture
+/// start, an onset resembles an event body from before capture. Reading it
+/// as a beat shifts one deck's phase while quieter decks keep real beats.
 fn rhythm_markers(samples: &[f32], channels: usize, sample_rate: u32) -> (Vec<usize>, Vec<usize>) {
     const DOWNBEAT_MARKER_RATIO: f32 = 0.9;
     const MARKER_CLUSTER_MS: usize = 100;
