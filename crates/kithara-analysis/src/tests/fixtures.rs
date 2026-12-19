@@ -56,11 +56,10 @@ impl BeatDetector for OneBeatPerWindow {
 ///
 /// The analysis node clones its detector into a rayon task and nothing joins
 /// that pool, so the last reference dies on whichever thread finishes last.
-/// A unimock original verifies in drop and belongs to the thread that built
-/// it: reached from a pool thread it panics instead of verifying, which is how
-/// run 33752112563 lost
-/// `a_scheduled_route_and_a_linear_one_produce_the_same_artifacts`. What the
-/// clause would have verified, each of these tests asserts for itself.
+/// A unimock original checks on drop and belongs to its builder thread.
+/// Dropping it on a pool thread panics, as run 33752112563 saw on
+/// `a_scheduled_route_and_a_linear_one_produce_the_same_artifacts`. Each test
+/// checks the clause itself.
 #[cfg(feature = "analysis-beat")]
 pub(super) fn shareable(mock: Unimock) -> Unimock {
     mock.no_verify_in_drop()

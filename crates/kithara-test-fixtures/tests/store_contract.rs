@@ -115,9 +115,9 @@ fn the_namespace_uses_the_explicit_cache_revision() {
     assert_eq!(fingerprint, store::CACHE_VERSION.trim());
 }
 
-/// Cargo treats an absent `rerun-if-changed` path as always changed, so one
-/// such declaration reruns the build script, and rebuilds every crate that
-/// depends on the fixtures, on each build.
+/// Cargo treats an absent `rerun-if-changed` path as always changed. One such
+/// entry reruns the build script and rebuilds every dependent crate on each
+/// build.
 #[kithara::test(native)]
 fn every_path_the_build_watches_exists() {
     let output = Path::new(env!("OUT_DIR"))

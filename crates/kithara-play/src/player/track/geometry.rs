@@ -185,8 +185,8 @@ impl RestatedLaw {
     }
 
     /// Replaces the law from `offset` on with `curve`, entered `elapsed` frames
-    /// after its own start from the speed `origin`: a later command supersedes
-    /// every accumulated step at or after its own boundary.
+    /// after its start from speed `origin`. Later commands supersede every
+    /// accumulated step at or after their boundary.
     pub(super) fn restate(
         &mut self,
         curve: &SpeedCurve,

@@ -22,11 +22,11 @@ use crate::{
 
 /// Phantom-typestate storage resource. The phase `S` selects the stored payload
 /// and the available methods:
-/// - [`Resource<Active, D>`] (alias [`ResourceWriter`]) — `write_at`,
+/// - [`Resource<Active, D>`] (alias [`ResourceWriter`]) -`write_at`,
 ///   `write_all`, `fail`, `reader`, and consume-self `commit`.
-/// - [`Resource<Committed, D>`] — `final_len`, `reader`, consume-self
+/// - [`Resource<Committed, D>`] -`final_len`, `reader`, consume-self
 ///   `reactivate`.
-/// - [`Resource<Reader, D>`] (alias [`ResourceReader`]) — cloneable read-only.
+/// - [`Resource<Reader, D>`] (alias [`ResourceReader`]) - cloneable read-only.
 ///
 /// Read API for all three phases lives on the sealed [`ResourceRead`] trait.
 pub struct Resource<S: ResourcePhase, D: DriverIo> {
@@ -84,7 +84,7 @@ impl<D: DriverIo> Resource<Active, D> {
         })
     }
 
-    /// Mint a cloneable read-only view over the in-flight resource (readers may
+    /// Mint a cloneable read-only view over the in-flight resource (readers can
     /// observe the committed prefix while the writer keeps appending).
     #[must_use]
     pub fn reader(&self) -> Resource<Reader, D> {
@@ -226,11 +226,9 @@ pub trait ResourceRead: sealed::Sealed + MaybeSend + MaybeSync {
     /// Returns error if the resource is cancelled, failed, or the read fails.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> StorageResult<usize>;
 
-    /// Read the **active working storage**, bypassing the lock-free committed
-    /// snapshot. A re-download keeps the prior generation's snapshot published
-    /// for concurrent [`read_at`](Self::read_at) callers; the producer's own
-    /// in-flight read-back (e.g. decrypt on commit) reads here to observe the
-    /// freshly-written generation rather than the stale snapshot.
+    /// Read the **active working storage**, bypassing the lock-free committed snapshot.
+    /// Concurrent [`read_at`](Self::read_at) callers still see the prior snapshot.
+    /// Producer read-back (for example decrypt on commit) reads fresh bytes here.
     ///
     /// # Errors
     /// Returns error if the resource is cancelled, failed, or the read fails.

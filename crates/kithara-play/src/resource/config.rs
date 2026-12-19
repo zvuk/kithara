@@ -61,10 +61,9 @@ where
     /// [`FileConfig`]: kithara_file::FileConfig
     #[config(skip = "applied to the file stream", builder(default))]
     pub(crate) file: FileConfigPatch,
-    /// What a configuration document says about the [`HlsConfig`] this
-    /// resource builds, carried as a patch because that configuration cannot
-    /// exist before the track's URL and store do. A document's live spelling
-    /// is its own top-level `hls:` section.
+    /// Configuration document patch for the [`HlsConfig`] this resource builds.
+    /// It stays a patch until the track's URL and store exist.
+    /// A document's live spelling is its own top-level `hls:` section.
     ///
     /// [`HlsConfig`]: kithara_hls::HlsConfig
     #[config(skip = "applied to the HLS stream", builder(default))]
@@ -89,7 +88,7 @@ where
     pub(crate) bus: Option<EventBus>,
     /// Per-track parent cancel. The atomic flag reaches the HLS coord's
     /// lock-free `is_cancelled()` read; downloader / file / decode paths derive
-    /// children via [`CancelToken::child`]. `None` lets each subsystem own a
+    /// children through [`CancelToken::child`]. `None` lets each subsystem own a
     /// standalone scope (see [`CancelScope::new`](kithara_platform::CancelScope)).
     #[config(skip = "composed into the resource cancel scope")]
     pub(crate) cancel: Option<CancelToken>,
@@ -99,7 +98,7 @@ where
     /// Required for URL sources; the file or HLS owner refuses one without it.
     #[config(skip = "transferred to the selected stream")]
     pub(crate) downloader: Option<Downloader>,
-    /// Additional HTTP headers to include in all network requests.
+    /// More HTTP headers to include in all network requests.
     #[config(skip = "transferred to network requests")]
     pub(crate) headers: Option<Headers>,
     /// Optional format hint (file extension like "mp3", "wav"). Per-call input
@@ -414,9 +413,9 @@ mod tests {
         );
     }
 
-    /// The defaults a resource opened without a document carries: its own
-    /// runtime-owned audio capabilities, and three empty patches that leave
-    /// each built configuration on its crate's own defaults.
+    /// Defaults for a resource opened without a document.
+    /// It carries runtime-owned audio capabilities and three empty patches
+    /// that keep each crate's own defaults.
     #[kithara::test]
     fn defaults_match_the_documented_values() {
         let config = test_config("https://example.com/song.mp3").expect("valid config");

@@ -14,7 +14,7 @@ use kithara::{
 };
 
 mod consts {
-    /// Most memory one cover decode may allocate.
+    /// Most memory one cover decode can allocate.
     pub(super) const DECODE_ALLOC_LIMIT: u64 = 32 * 1024 * 1024;
     /// Longest side a decoded cover keeps; a larger cover is thumbnailed.
     pub(super) const COVER_SIDE: u32 = 300;

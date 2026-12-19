@@ -111,7 +111,7 @@ where
     /// Admit downloads against the process-wide store and downloader.
     ///
     /// `cancel` is the parent of every download. `pin` spawns work on the
-    /// runtime that is current when it is called — the runtime installed on
+    /// runtime that is current when it is called - the runtime installed on
     /// `downloader`.
     #[must_use]
     pub fn new(
@@ -139,8 +139,8 @@ where
     /// The insert finishes before this returns, so the next command on the
     /// calling thread observes the pin. The download itself runs in the
     /// background. `pin` is synchronous because admission does not wait on the
-    /// network; awaiting it would let another task unpin the key before the
-    /// row existed and then lose that unpin to a late insert.
+    /// network. Awaiting it would let another task unpin the key before
+    /// insertion and lose that unpin to a late insert.
     ///
     /// # Errors
     ///

@@ -2,9 +2,9 @@ use kithara_beat::BeatDetectError;
 use kithara_bufpool::PoolError;
 use thiserror::Error;
 
-/// Why the beat pass could not turn audio into marks: either the detector
-/// refused the window, or the pass could not bring the audio to the rate the
-/// detector reads. The detector contract itself belongs to `kithara-beat`.
+/// Why the beat pass could not turn audio into marks. Either the detector
+/// refused the window, or resampling failed. The detector contract belongs to
+/// `kithara-beat`.
 #[derive(Debug, Error)]
 pub(crate) enum BeatPassError {
     #[error(transparent)]

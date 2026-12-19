@@ -18,9 +18,9 @@ use crate::{
     PlayError, ResourceLoad, SessionEvent,
 };
 
-/// One loaded track or a deck built of them: it changes its own state on the
-/// owner's thread and reaches the executors only through the [`Outbox`] it is
-/// lent.
+/// One loaded track or a deck built of them. It changes its own state on
+/// the owner's thread and reaches executors only through its lent
+/// [`Outbox`].
 pub trait Player {
     /// What the player is told to do.
     type Command;
@@ -57,8 +57,8 @@ pub trait Player {
 /// The queues a player sends to: the mixer of its deck and the dispatcher that
 /// opens sources. The owner lends it for one pass.
 ///
-/// Inside [`Outbox::together`] every deck part goes into one batch, so the
-/// halves of a transition two players send apply on one frame or not at all.
+/// Inside [`Outbox::together`], every deck part goes into one batch. The
+/// halves of a transition two players send apply on one frame or never.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get, with)]
 pub struct Outbox<'a> {
@@ -162,9 +162,9 @@ impl<'a> Outbox<'a> {
     /// Sends channel programs as one atomic batch on the observed mixer axis.
     /// # Errors
     /// Refuses unavailable parameters or output axes, late starts and full delivery.
-    /// An FX parameter the deck's fixed effects do not declare is refused with
-    /// [`crate::DeckRefusal::ParameterUnavailable`]; an EQ band of a layout the
-    /// deck has not published yet is [`PlayError::NotReady`].
+    /// An FX parameter absent from the deck's fixed effects returns
+    /// [`crate::DeckRefusal::ParameterUnavailable`]. An EQ band of an
+    /// unpublished layout returns [`PlayError::NotReady`].
     pub fn deck_programs(
         &mut self,
         programs: Vec<crate::DeckProgram>,
@@ -307,9 +307,9 @@ impl<'a> Outbox<'a> {
         Ok(())
     }
 
-    /// Sends `parts` to the deck to apply at `at`, each slot they name on the
-    /// basis of the last batch sent for it; inside [`Outbox::together`] they
-    /// join its batch and no number comes back.
+    /// Sends `parts` to the deck to apply at `at`, each named slot based on its
+    /// last sent batch. Inside [`Outbox::together`], they join its batch and no
+    /// number comes back.
     ///
     /// # Errors
     ///
@@ -688,9 +688,9 @@ impl SeekBatch {
     }
 }
 
-/// What comes back to a player: a receipt of its deck's mixer, shared by every
-/// player whose slot the batch names; a receipt of the dispatcher; or an event
-/// of its slot. Its own lane's receipts it reads itself.
+/// What comes back to a player: a shared mixer receipt, a dispatcher
+/// receipt, or an event of its slot. It reads its own lane's receipts
+/// itself.
 pub enum TrackReceipt<'r> {
     Deck {
         seq: Seq,

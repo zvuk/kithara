@@ -25,8 +25,8 @@ impl fmt::Display for MissingEnv {
 /// Replace every `$VAR` and `${VAR}` reference in `value`, which sits at
 /// `path` in the document, with what `lookup` resolves, walking the whole tree.
 ///
-/// An empty value counts as unresolved: a blank key reaches the key server as a
-/// rejected request, which is harder to read than a refusal to start.
+/// Empty values count as unresolved. A blank key fails as a rejected key-server
+/// request, which is harder to read than a startup refusal.
 ///
 /// # Errors
 /// Returns every name that resolved to nothing, with the position it sits at.
@@ -76,9 +76,9 @@ fn walk(
     }
 }
 
-/// `None` when the string holds no reference, or when one of its references is
-/// unresolved -- the unresolved names land in `missing` and the original text
-/// stays in place for the error path to report against.
+/// `None` if the string has no reference or any reference is unresolved.
+/// Unresolved names go into `missing`, and the original text stays for error
+/// reporting.
 fn render(
     text: &str,
     path: &str,

@@ -295,7 +295,7 @@ where
         self.taken.iter().any(|region| region.start >= range.end)
     }
 
-    /// The charge follows what the run still holds, so the hold budget bounds the bytes as well as
+    /// The charge follows what the run still holds, so the hold budget bounds the bytes and
     /// the frames.
     pub(super) fn release(&mut self, opens_at: impl Fn(usize) -> usize) {
         let ratio = self.ratio;
@@ -414,8 +414,8 @@ where
         Ok(())
     }
 
-    /// A run read to its end holds only its resampler, which the blob does not carry; the tail
-    /// still inside a live resampler reads back as silence.
+    /// A run read to its end holds only its resampler. The blob omits it, so
+    /// the tail inside a live resampler reads back as silence.
     pub(super) fn write_resume(&self, writer: &mut Writer<'_>) {
         let live = || self.runs.iter().filter(|run| run.start < run.end);
         writer.write_len(live().count());

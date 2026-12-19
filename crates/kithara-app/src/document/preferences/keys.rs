@@ -46,7 +46,7 @@ pub(crate) struct Key {
     pub(crate) key: &'static str,
     pub(crate) class: ApplyClass,
     pub(crate) shape: Shape,
-    /// The key owner's default, verified against the owner.
+    /// The key owner's default, checked against the owner.
     pub(crate) default: Leaf,
 }
 

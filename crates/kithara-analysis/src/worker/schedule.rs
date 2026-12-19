@@ -80,7 +80,7 @@ impl Schedule {
             .or_else(|| self.gap_target(coverage, extent, Some(window)))
     }
 
-    /// Continuous filters may advance only from their established source prefix.
+    /// Continuous filters can advance only from their established source prefix.
     pub(crate) fn ordered(&self, next: u64, extent: Option<u64>) -> Option<u64> {
         (next < extent? && !self.barren.contains(&next)).then_some(next)
     }

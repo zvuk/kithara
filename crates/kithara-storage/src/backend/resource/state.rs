@@ -27,30 +27,24 @@ pub(super) struct CommonState {
 /// Shared inner storage.
 pub(super) struct Inner<D: DriverIo> {
     pub(super) available: ArcSwap<RangeSet<u64>>,
-    /// Lock-free lifecycle flag: `true` while the resource is committed, `false`
-    /// once `reactivate` reopens it for a re-download. Distinct from the driver's
-    /// committed snapshot, which stays published across a reactivate so reads
-    /// keep serving consistent (immutable) bytes; this flag tracks the *lifecycle*
-    /// so `len()` reports `None` for an active (being-rewritten) resource without
-    /// taking the state mutex.
+    /// Lock-free lifecycle flag: `true` while committed, `false` after `reactivate`.
+    /// Unlike the snapshot (kept published for reads across reactivate), this tracks
+    /// lifecycle so `len()` returns `None` during rewrites without locking.
     pub(super) committed: AtomicBool,
     /// Cleared by [`ResourceCore::abandon_inner`]: release the writer without
-    /// the anti-hang failure stamp, for a caller that owns the refill. Lives on
-    /// the shared inner rather than the write guard because every layer above
-    /// (`AtomicChunked`, `StorageResource`) holds this resource behind an `Arc`
-    /// and can only reach it through `&self`.
+    /// the anti-hang failure stamp, for a caller that owns the refill.
+    /// Lives on the shared inner because upper layers hold an `Arc` and use `&self`.
     pub(super) stamp_on_drop: AtomicBool,
     pub(super) cancel: CancelToken,
     /// Guarded readiness state plus its condvar, unified in the shared
-    /// [`CondvarGate`] — the gold-standard single-lock event-driven wait the
+    /// [`CondvarGate`] - the gold-standard single-lock event-driven wait the
     /// project's other readiness gates are modelled on. `lock()` guards
     /// [`CommonState`]; `wait()`/`notify_all()` coordinate `wait_range_inner`.
     pub(super) gate: CondvarGate<CommonState>,
     pub(super) driver: D,
     /// Snapshots displaced from `available`, held until quiesced.
-    /// Only writers lock it, and only after releasing `gate`: the produce
-    /// core takes `gate` on the slow path of an active resource and must
-    /// never wait on these frees.
+    /// Only writers lock it, and only after releasing `gate`.
+    /// The produce core takes `gate` on slow paths and must never wait on frees.
     pub(super) retired: Mutex<Retired<RangeSet<u64>>>,
     pub(super) observer: Option<Arc<dyn AvailabilityObserver>>,
 }
@@ -105,7 +99,7 @@ impl<D: DriverIo + Debug> Debug for ResourceCore<D> {
 impl<D: Driver> ResourceCore<D> {
     /// Open a resource from driver options with no availability observer.
     ///
-    /// `D` is resolved at the call site by the type of `opts` (e.g.
+    /// `D` is resolved at the call site by the type of `opts` (for example
     /// `Resource::open(token, MmapOptions { .. })` resolves to
     /// `Resource<MmapDriver>::open`). The crate-private `Driver` trait
     /// drives the binding without exposing its `Options` associated type
@@ -113,7 +107,7 @@ impl<D: Driver> ResourceCore<D> {
     ///
     /// # Errors
     ///
-    /// Returns error if `D::open(opts)` fails (e.g. file I/O failure).
+    /// Returns error if `D::open(opts)` fails (for example file I/O failure).
     pub(crate) fn open(cancel: CancelToken, opts: D::Options) -> StorageResult<Self> {
         Self::open_with_observer(cancel, opts, None)
     }

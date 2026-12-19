@@ -1,6 +1,5 @@
-//! The reader outruns the detector: it reads until the beat pass holds all it
-//! may, and the detector reads what is held only once the reader has nothing
-//! left to do.
+//! The reader outruns the detector. It reads until the beat pass holds all it
+//! can. The detector reads held audio only when the reader stops.
 
 use std::num::{NonZeroU32, NonZeroUsize};
 

@@ -2,8 +2,8 @@
 /// it at.
 ///
 /// The name travels instead of the accessor because this type compiles for
-/// wasm, where the store is a host filesystem the browser cannot reach and only
-/// the URL is usable. The census tests below hold the two sides together.
+/// wasm. On wasm, only the URL is usable because the browser cannot reach the
+/// host filesystem. The census tests below keep both sides in sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignalAsset {
     ext: &'static str,

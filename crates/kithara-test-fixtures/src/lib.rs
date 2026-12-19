@@ -36,9 +36,8 @@ pub use fixtures::{
 };
 #[cfg(all(feature = "hls-inputs", not(target_arch = "wasm32")))]
 pub use kithara_fixture_media::variant_input;
-/// The gapless request shape and the signals are shared with wasm; the
-/// native-only fMP4 muxer is gated inside the module with the encoder types it
-/// consumes.
+/// The gapless request shape and signals are shared with wasm. The
+/// native-only fMP4 muxer is gated inside the module with its encoder types.
 pub use kithara_fixture_media::{fmp4, signal};
 pub use mp3::{Mp3Shape, headerless_bitrate_change, without_xing_frame};
 pub use signal_asset::SignalAsset;

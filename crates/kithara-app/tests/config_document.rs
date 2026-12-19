@@ -8,9 +8,9 @@ use kithara_config::Config as _;
 use tempfile::TempDir;
 
 /// Every test here overlays the DRM section with a provider whose cipher key
-/// is an inline literal. The shipped providers reference `$KITHARA_...` names
-/// that only a build holding credentials resolves, and a test that passes or
-/// fails on what the machine happens to export is not a test. The shipped
+/// is an inline literal. Shipped providers reference `$KITHARA_...` names that
+/// only credentialed builds resolve. Tests must not depend on what the host
+/// exports. The shipped
 /// providers' own validity and salt shapes are pinned in `document::policy`,
 /// which reads the baked document without expanding it.
 const NEUTRAL_DRM: &str = concat!(

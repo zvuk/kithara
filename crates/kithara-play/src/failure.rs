@@ -35,7 +35,7 @@ pub enum SourceFailureKind {
     /// No route to the source exists: no transport, or an unreachable host,
     /// network, or address.
     Offline,
-    /// A fault a later request may survive: a timeout, 408, a 5xx status, or
+    /// A fault a later request can survive: a timeout, 408, a 5xx status, or
     /// a dropped connection.
     TransientNetwork,
     /// The requested byte range cannot be served: 416, or a seek past the
@@ -62,11 +62,10 @@ pub struct SourceFailure {
 }
 
 /// How strongly a link's classification counts when a chain holds several.
-/// A smaller rank wins; the first link wins a tie. A cancellation anywhere in
-/// the chain outranks every other cause, a DRM refusal outranks any other
-/// typed cause (an HTTP status, a transport, playlist, decoder, or storage
-/// error), and an `io::ErrorKind`, which only narrows a failure its own type
-/// does not name, ranks last.
+/// A smaller rank wins; the first link wins a tie. Cancellation anywhere in
+/// the chain outranks every other cause. A DRM refusal outranks other typed
+/// causes (HTTP status, transport, playlist, decoder, or storage error).
+/// `io::ErrorKind` ranks last and only narrows unnamed failures.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Priority {
     Cancelled,
@@ -77,8 +76,8 @@ enum Priority {
 
 impl SourceFailure {
     /// The failure `error`'s chain describes. A failure already classified in
-    /// the chain is returned as it is; otherwise the kind comes from the typed
-    /// causes in the chain and `detail` from the error's own message. Nothing
+    /// the chain returns as is. Otherwise the kind comes from typed causes and
+    /// `detail` from the error's message. Nothing
     /// here reads formatted text, so a 404 whose body says "401 unauthorized"
     /// stays [`SourceFailureKind::Unavailable`]. The caller passes the error
     /// that carries the failure itself, not a `#[error(transparent)]` wrapper
@@ -103,9 +102,9 @@ impl SourceFailure {
 
 impl SourceFailureKind {
     /// The kind `error`'s chain describes. The chain is walked once, stepping
-    /// into `io::Error` payloads, and the strongest typed cause wins: a
-    /// cancellation, then a DRM refusal, then any other typed cause, then an
-    /// `io::ErrorKind`. Nothing here reads formatted text, so a 404 whose body
+    /// into `io::Error` payloads. The strongest typed cause wins: cancellation,
+    /// DRM refusal, other typed cause, then `io::ErrorKind`. Nothing here
+    /// reads formatted text, so a 404 whose body
     /// says "401 unauthorized" stays [`Self::Unavailable`].
     #[must_use]
     pub fn classify(error: &(dyn StdError + 'static)) -> Self {
@@ -149,10 +148,10 @@ fn chain<'e>(
     successors(Some(error), |link| next_link(*link)).take(consts::SOURCE_FAILURE_CHAIN_DEPTH)
 }
 
-/// The next link of a chain. An `io::Error` payload and a `#[error(transparent)]`
-/// wrapper such as [`LoadRefusal::Open`] report their inner error's own source
-/// in place of the inner error, so a plain `source()` walk steps straight over
-/// the typed cause; both are entered here explicitly.
+/// The next link of a chain. An `io::Error` payload and a
+/// `#[error(transparent)]` wrapper such as [`LoadRefusal::Open`] report
+/// their inner error's source instead of the inner error. A plain
+/// `source()` walk skips the typed cause, so both are entered explicitly.
 fn next_link<'e>(link: &'e (dyn StdError + 'static)) -> Option<&'e (dyn StdError + 'static)> {
     if let Some(payload) = link.downcast_ref::<IoError>().and_then(IoError::get_ref) {
         return Some(payload);
@@ -537,9 +536,9 @@ mod tests {
         );
     }
 
-    /// `io::Error`, a transparent `LoadRefusal::Open`, and a `SourceError::Other`
-    /// report their payload's own source in place of the payload, so a plain
-    /// chain walk never sees the typed cause wrapped in one.
+    /// `io::Error`, a transparent `LoadRefusal::Open`, and
+    /// `SourceError::Other` report their payload's source instead of the
+    /// payload. A plain chain walk never sees the wrapped typed cause.
     #[kithara::test]
     fn wrappers_that_hide_their_payload_are_entered() {
         let open = |source| LoadRefusal::Open(DecodeError::Io { source });
@@ -709,8 +708,8 @@ mod tests {
     }
 
     /// A refused HLS segment classifies from the typed network cause its
-    /// settlement keeps, under the same rules as any refused fetch; without a
-    /// cause it stays unclassified.
+    /// settlement keeps, matching any refused fetch. Without a cause, it stays
+    /// unclassified.
     #[kithara::test]
     fn an_hls_fetch_failure_classifies_from_its_typed_cause() {
         for (cause, expected) in [

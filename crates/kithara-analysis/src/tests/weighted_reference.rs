@@ -173,7 +173,7 @@ const AT_70_SPANS: &[Span] = &[Span::new(
 /// Offline `scipy` 1.18.1 (`lfilter`, 4x `resample_poly`) / `numpy` 2.5.5 reference.
 /// Source-zero state; PCM is `f32(sin(2*pi*hz*n/rate)*peak)` per original channel.
 /// `DeMan` shelf: 1681.974450955533 Hz, Q=0.7071752369554196,
-/// gain=3.999843853973347 dB, Vb exponent=0.4996667741545416.
+/// gain=3.999843853973347 dB, Vb exponent=0.4996667741545416;
 /// RLB: 38.13547087602444 Hz, Q=0.5003270373238773, numerator `[1,-2,1]`.
 /// Power is `sum(y_c^2)/(frames*C)`; S3 is `-0.691+10*log10(C*power)`.
 /// Windows end at ties-even `k*rate/10`, `k=30..floor(10*N/rate)`, and span `3*rate`.

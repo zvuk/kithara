@@ -10,7 +10,7 @@ pub(crate) enum ArtifactId {
     Analysed(AnalysisToken, u64),
 }
 
-/// A publication's word on its track's grid: one may still come, here it is,
+/// A publication's word on its track's grid: one can still come, here it is,
 /// or none will.
 pub(crate) enum GridState<'a> {
     Pending,

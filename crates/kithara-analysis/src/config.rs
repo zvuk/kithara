@@ -22,7 +22,7 @@ mod consts {
 /// Beat-analysis tunables used by [`crate::AnalyzerBuilder`], beside the
 /// resampler backend the caller hands over.
 ///
-/// [`BeatAnalysisConfigPatch`] is what a configuration document may say about
+/// [`BeatAnalysisConfigPatch`] is what a configuration document can say about
 /// it, and [`BeatAnalysisConfigPatchError`] what the merge refuses with. The
 /// refusal is declared here rather than read off the fields, so the merge
 /// keeps one signature whichever detector the build selects.
@@ -57,10 +57,9 @@ pub struct BeatAnalysisConfig<B> {
     #[cfg(feature = "beat-nn")]
     #[config(nested, builder(default), patch(nested), get(ref))]
     pub beat: BeatConfig,
-    /// The tempo the signal detector searches. A document patches it key by
-    /// key under `tempo:`, and [`Tempo`] judges the merged policy as a whole
-    /// before it is committed, so a band the comb never scores is refused by
-    /// name instead of searched.
+    /// The tempo the signal detector searches. A document patches it under
+    /// `tempo:`. [`Tempo`] checks the merged policy before commit, so an
+    /// unscored band is refused by name.
     #[cfg(feature = "beat-dsp")]
     #[config(builder(default), patch(nested, fallible))]
     tempo: Tempo,

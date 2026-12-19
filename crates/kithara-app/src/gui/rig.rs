@@ -39,9 +39,9 @@ use crate::{
 
 /// The clock a device plays the rig's output on.
 ///
-/// A block is due once the audio before it has played, counted from the
-/// first block the device renders, and a late block renders at once: the
-/// schedule of `OffThread::spawn_paced`, keyed by frames.
+/// A block is due once prior audio plays, counted from the first rendered
+/// block. Late blocks render at once, matching `OffThread::spawn_paced` keyed
+/// by frames.
 #[derive(Default)]
 pub(crate) struct Device {
     origin: Option<(Instant, u64)>,
@@ -79,9 +79,9 @@ impl Rig {
     /// snapshot publishes, a deck reports what it opened.
     pub(crate) const DEADLINE: Duration = Duration::from_secs(2);
 
-    /// Frames one callback of the rig's device renders. The offline host
-    /// takes each callback as a single quantum, so a callback costs one turn
-    /// of the session task rather than one per default host block.
+    /// Frames one callback of the rig's device renders. The offline host treats
+    /// each callback as one quantum, costing one session-task turn instead of
+    /// one per host block.
     pub(crate) const DEVICE_BLOCK_FRAMES: NonZeroU32 =
         NonZeroU32::new(1_024).expect("nonzero block");
 
@@ -321,15 +321,13 @@ impl Rig {
         Self::playback_rig(analysis, QueueConfigPatch::default())
     }
 
-    /// Budget for a wait that only ends once `audio` has played: a track
-    /// reaching its own end, an entry quantized to the host's bar, a
-    /// crossfade running out.
+    /// Wait budget that ends only after `audio` plays. Covers track ends,
+    /// bar-quantized entries, and crossfades.
     ///
-    /// Playing that audio IS the wait, so it is not slack inside
-    /// [`DEADLINE`](Self::DEADLINE) — a span as long as that constant leaves
-    /// the engine no time at all to answer, and the assert fires on a
-    /// deadline no run could have met. The audio carries the budget and
-    /// `DEADLINE` is what remains for the answer.
+    /// Playing that audio is the wait, not slack inside
+    /// [`DEADLINE`](Self::DEADLINE). Using `DEADLINE` alone leaves the engine
+    /// no reply time and triggers false timeouts. The audio carries the budget
+    /// and `DEADLINE` covers the answer.
     pub(crate) const fn playout(audio: Duration) -> Duration {
         audio.saturating_add(Self::DEADLINE)
     }
@@ -388,7 +386,7 @@ impl Rig {
 
     /// Drive `step` until `done`, giving up after `within`.
     ///
-    /// The wall-clock budget bounds fixture I/O as well as engine work. A
+    /// The wall-clock budget bounds fixture I/O and engine work. A
     /// playing deck's position or an applied command resets its idle budget.
     #[test_attrs::hang_watchdog(timeout = Duration::from_secs(2))]
     pub(crate) fn until(

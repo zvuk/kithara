@@ -21,10 +21,9 @@ use crate::{
     resource::{PlaybackResamplerBackend, ResourceConfig, ResourceSrc},
 };
 
-/// Largest document any artifact may arrive as. An analysis document or a
-/// cover is a summary of a track, not a second copy of it: anything past this
-/// is a wrong URL, not a big artifact, and it is refused as soon as its
-/// declared length or its received bytes pass the cap.
+/// Largest document any artifact can arrive as. An analysis document or
+/// cover summarizes a track instead of copying it. Anything past this is a
+/// wrong URL, refused once declared or received bytes pass the cap.
 pub const MAX_ARTIFACT_BYTES: usize = 8 * 1024 * 1024;
 
 /// Why an artifact document never reached the track it was read for.
@@ -62,8 +61,8 @@ pub enum ArtifactLoadError {
     Scheme { kind: &'static str, scheme: String },
 }
 
-/// The I/O a track lends its artifact documents: its shared downloader, its
-/// asset store, the headers its audio is read with, and its own cancel token.
+/// The I/O a track lends its artifact documents. Holds its shared
+/// downloader, asset store, audio headers, and cancel token.
 ///
 /// Built from a [`ResourceConfig`], so a document rides the same transport and
 /// lands in the same store scope as the audio it belongs to.
@@ -84,9 +83,8 @@ where
     }
 
     /// Headers a track artifact sends to `url`. The audio source's credentials
-    /// are the audio host's: an artifact served from anywhere else is fetched
-    /// plain, so configuring an artifact URL can never leak a token to a third
-    /// host.
+    /// belong to the audio host. Artifacts from other hosts fetch plain, so no
+    /// token can leak to a third host.
     pub(super) fn headers_for(&self, url: &Url) -> Option<Headers> {
         let ResourceSrc::Url(audio) = self.config.source() else {
             return None;
@@ -129,7 +127,7 @@ where
     /// read downloads it. A missing one is downloaded with exactly the request's
     /// headers and stored only once it reads and `cancel` has not fired. A read
     /// that finds it already downloading waits, without a thread, until that
-    /// download lets go, then acquires again. A path is read from its file.
+    /// download lets go, then tries again. A path is read from its file.
     ///
     /// # Errors
     /// Returns why the document could not be read, stored, or parsed.

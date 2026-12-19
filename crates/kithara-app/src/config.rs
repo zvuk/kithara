@@ -101,7 +101,7 @@ pub struct AppConfig {
     #[config(skip = "owned by the app playback worker", patch(skip))]
     pub worker: AppWorker,
     /// Optional base runtime shared by playback, analysis, and app-owned
-    /// background dispatchers. Production supplies one; focused consumers may
+    /// background dispatchers. Production supplies one; focused consumers can
     /// let each domain worker own its standalone base.
     #[config(skip = "transferred to app domain workers", patch(skip))]
     pub base_worker: Option<Worker>,
@@ -142,8 +142,8 @@ pub struct AppConfig {
     pub file: FileConfigPatch,
     /// UI-level knobs threaded into every compiled document, including the
     /// draw-pool limits [`UiConfig::draw_buffers`] is built from. A document
-    /// reaches these through `ui` and `draw_pool` — the same as
-    /// [`AppConfig::audio`] is reached through `audio` — not through
+    /// reaches these through `ui` and `draw_pool` - the same as
+    /// [`AppConfig::audio`] is reached through `audio` - not through
     /// [`AppConfigPatch`].
     #[cfg(feature = "gui")]
     #[config(builder(default), patch(skip))]
@@ -158,10 +158,9 @@ pub struct AppConfig {
         patch(skip)
     )]
     pub tracks: Vec<String>,
-    /// Complete live-broadcast construction config for this app session. The
-    /// document's `broadcast:` section is applied to it in `main`, where the
-    /// worker and pools it is built from exist; nothing here carries a second
-    /// spelling of those knobs.
+    /// Complete live-broadcast construction config for this app session. `main`
+    /// applies the document's `broadcast:` section where worker and pools
+    /// exist. No second spelling lives here.
     #[config(skip = "transferred to the broadcast owner", patch(skip))]
     pub broadcast: Option<AppBroadcastConfig>,
     /// Native peak columns folded into each waveform bucket.
@@ -178,23 +177,21 @@ pub struct AppConfig {
     /// Band count of the EQ layout every deck's player graph is built with.
     #[config(builder(default = 3))]
     pub eq_bands: usize,
-    /// Output rate this application asks its audio session for. `None` leaves
-    /// the Host settings' own default standing: the Host owns the product default
-    /// and refuses a player whose rate disagrees, so this names an override
-    /// and every deck's player still reads the rate back off the Host.
+    /// Output rate this application asks its audio session for. `None` keeps
+    /// the Host default. The Host owns the default and rejects mismatched
+    /// players. This field names an override, and each deck reads the rate back
+    /// from the Host.
     pub sample_rate: Option<NonZeroU32>,
     /// Native output callback size the audio session is asked for. `None`
     /// leaves the backend's own block size in place.
     pub output_block_frames: Option<NonZeroU32>,
     /// Where this application reads its UI package from. What is found there
     /// is laid over the documents this build carries, so the interface can be
-    /// changed without a rebuild. A path that does not exist means no package
-    /// was laid out and the build's own documents draw; `None` means this
-    /// configuration names no package at all.
+    /// changed without a rebuild. A missing path means no package exists, so
+    /// built-in documents draw. `None` names no package at all.
     ///
-    /// Three sources name it, most specific first: `--ui-package` on the
-    /// command line, then the document's `app.ui_package`, then the package a
-    /// release lays out beside the executable.
+    /// Three sources name it, in priority order: `--ui-package`, then
+    /// `app.ui_package`, then the package beside the release executable.
     pub ui_package: Option<PathBuf>,
     /// What the document's `queue:` section says about every deck's queue,
     /// carried as a patch for the same reason [`AppConfig::player`] is.
@@ -205,10 +202,9 @@ pub struct AppConfig {
     /// counting allocator, so this is read only under `debug_assertions`.
     #[config(builder(default = crate::memory::DEFAULT_LIMIT_BYTES))]
     pub memory_limit_bytes: usize,
-    /// What the document's `dispatcher:` section says about the background
-    /// dispatchers the app builds, carried as a patch for the same reason
-    /// [`AppConfig::player`] is: each construction site keeps its own thread
-    /// name and lays this over the rest.
+    /// Document `dispatcher:` settings for app background dispatchers. Kept as
+    /// a patch, like [`AppConfig::player`], so each site keeps its own thread
+    /// name.
     #[config(builder(default), patch(skip))]
     pub dispatcher: DispatcherConfigPatch,
 }

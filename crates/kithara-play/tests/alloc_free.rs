@@ -1,5 +1,5 @@
-//! A deck renders on the audio thread, which must never allocate: each block measured here
-//! renders inside `assert_no_alloc`, so an allocation on the render path aborts the test.
+//! A deck renders on the audio thread, which must never allocate.
+//! Each measured block renders inside `assert_no_alloc`, so an allocation aborts the test.
 #![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
 

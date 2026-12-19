@@ -45,7 +45,7 @@ mod lock {
 }
 
 /// Build the temp-file companion path for atomic chunked commits:
-/// `segments/0001.bin` → `segments/0001.bin.tmp`. Sibling in the
+/// `segments/0001.bin` ->`segments/0001.bin.tmp`. Sibling in the
 /// same directory so `rename` is atomic on the same filesystem.
 pub(super) fn make_tmp_path(canonical: &Path) -> Option<PathBuf> {
     let parent = canonical.parent()?;
@@ -56,7 +56,7 @@ pub(super) fn make_tmp_path(canonical: &Path) -> Option<PathBuf> {
 /// One writer's hold on `<canonical>.tmp` for the lifetime of its claim.
 ///
 /// The claim is the *lock*, not the file. `file` holds an exclusive advisory
-/// lock (`flock(LOCK_EX)`), which the OS releases when the handle closes —
+/// lock (`flock(LOCK_EX)`), which the OS releases when the handle closes -
 /// including when the owning process dies. That is what separates a live
 /// sibling writer from an orphan a `kill -9` left behind; the file's mere
 /// existence cannot.
@@ -93,7 +93,7 @@ pub enum Barrier {
     /// `sync_data` before the rename. The canonical path can then only ever
     /// appear fully durable, at the cost of one medium-speed wait per commit.
     Inline,
-    /// No barrier here — the owner forces these files down itself and only
+    /// No barrier here - the owner forces these files down itself and only
     /// then records them as usable. Until it does, the file on disk proves
     /// nothing, so the owner must not treat its mere existence as readiness.
     Deferred,
@@ -103,14 +103,14 @@ pub enum Barrier {
 /// lifecycle calls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenIntent {
-    /// Initial open at the temp path: caller should produce a
-    /// writable resource. The caller's `MmapOptions` should set
+    /// Initial open at the temp path: caller must produce a
+    /// writable resource. The caller's `MmapOptions` must set
     /// `mode = OpenMode::ReadWrite`.
     Fresh,
-    /// Reopen at the canonical path post-rename: caller should
+    /// Reopen at the canonical path post-rename: caller must
     /// produce a read-only / already-committed resource so the
     /// resource's `status()` reports `Committed`. The caller's
-    /// `MmapOptions` should set `mode = OpenMode::ReadOnly`.
+    /// `MmapOptions` must set `mode = OpenMode::ReadOnly`.
     Reopen,
 }
 
@@ -123,11 +123,10 @@ type FactoryFn<D> =
 /// Decorator for crash-safe chunked writes over a single-owner
 /// [`ResourceWriter`].
 ///
-/// During the write phase the inner resource is mmapped at
-/// `<canonical>.tmp`. On `commit()` the temp file is atomically renamed to
-/// `canonical` and the inner is reopened there, so an external observer of
-/// the canonical path either sees no file or sees the whole thing. Whether
-/// those bytes are also *durable* by then is [`Barrier`]'s business.
+/// During writes, the inner resource is mmapped at `<canonical>.tmp`.
+/// On `commit()`, it renames to `canonical` and reopens there.
+/// Observers see either no file or the complete file.
+/// [`Barrier`] owns whether those bytes are durable by then.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get, deref = false)]
 pub struct AtomicChunked<D: DriverIo> {
@@ -147,10 +146,9 @@ pub struct AtomicChunked<D: DriverIo> {
         doc = "Path the resource will land at on a successful commit."
     ))]
     canonical_path: PathBuf,
-    /// Held shared by every read that mints a view and uses it, and exclusively
-    /// by `commit` from releasing the inner's mapping until the reopened inner
-    /// is in place — so no read lands on a released inner. Blocking waits stay
-    /// outside it: the commit they wait for needs it exclusively.
+    /// Shared by reads that mint and use a view.
+    /// Exclusive to `commit` across unmap and reopen so reads stay safe.
+    /// Blocking waits stay outside it: the commit they wait for needs it exclusively.
     handover: RwLock<()>,
 }
 
@@ -172,16 +170,15 @@ impl<D: DriverIo> AtomicChunked<D> {
     /// Release the writer without failing the resource, keeping the temp file.
     ///
     /// The caller owns the refill, so the partial bytes belong to the successor
-    /// now — removing them, as [`fail`](Self::fail) does, would delete work in
+    /// now - removing them, as [`fail`](Self::fail) does, would delete work in
     /// flight.
     pub fn abandon(&self) {
         self.inner.load().abandon();
     }
 
-    /// Commit the accumulated chunks: schedule mapped writeback and sync when
-    /// configured (`Barrier::Inline`), atomically rename the temp file onto the
-    /// canonical path, and reopen the inner there. Rewrites in place; the writer
-    /// commits without being consumed.
+    /// Commit accumulated chunks, syncing when `Barrier::Inline` is configured.
+    /// Atomically renames the temp file onto `canonical` and reopens the inner.
+    /// Rewrites in place; the writer commits without being consumed.
     ///
     /// # Errors
     /// Propagates the inner commit error and any filesystem error. Releasing the
@@ -285,7 +282,7 @@ impl<D: DriverIo> AtomicChunked<D> {
         Self::open_with_barrier(canonical_path, factory, Barrier::Inline)
     }
 
-    /// Like [`Self::open`], but the caller owns the durability barrier — see
+    /// Like [`Self::open`], but the caller owns the durability barrier - see
     /// [`Barrier::Deferred`] for what it takes on by doing so.
     ///
     /// # Errors
@@ -460,11 +457,9 @@ impl<D: DriverIo> AtomicChunked<D> {
 }
 
 impl<D: DriverIo> Drop for AtomicChunked<D> {
-    /// Clean up the orphaned temp file when a writer is dropped
-    /// without a successful commit. A `kill -9` skips `Drop` entirely; the
-    /// OS then releases the claim's lock instead, and the next
-    /// `AtomicChunked::open` over the same canonical path reclaims the
-    /// stale temp.
+    /// Clean up the orphaned temp file when a writer drops uncommitted.
+    /// A `kill -9` skips `Drop`, and the OS releases the claim lock.
+    /// The next `AtomicChunked::open` on that path reclaims the stale temp.
     fn drop(&mut self) {
         let claim = self.claim.lock().take();
         if let Some(claim) = claim {

@@ -139,9 +139,8 @@ pub(crate) mod tests {
             .build()
     }
 
-    /// The value itself is pinned in `kithara-bufpool`, which owns `PoolConfig`
-    /// and can read its fields; what this pins is the routing -- that a named
-    /// pool's settings reach that pool and no other.
+    /// `kithara-bufpool` owns `PoolConfig` and pins the value itself. This test
+    /// checks routing: a named pool's settings reach only that pool.
     #[kithara::test(native)]
     fn a_pools_document_reaches_the_pool_it_names_and_no_other() {
         let section: PoolsSection = serde_yaml_ng::from_str("bytes:\n  max_buffers: 64\n")

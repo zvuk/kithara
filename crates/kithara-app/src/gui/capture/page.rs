@@ -1,5 +1,5 @@
-//! What a studio page is called, where it is photographed, and what it records
-//! about the draw pools it was drawn through and the layout it stands in.
+//! Names each studio page, its capture path, and what it records about draw
+//! pools and layout.
 use std::fmt::{self, Display};
 
 use kithara::ui::{capture::Geometry, draw::PoolStats, render::LayoutGeometry};
@@ -56,10 +56,9 @@ impl Display for Page {
     }
 }
 
-/// What every page of a set records about the layout it stands in: the viewport
-/// it was laid out for and the split and module rectangles the retained host
-/// placed, one line each, written beside the set so the layouts two hosts were
-/// photographed at can be compared against each other.
+/// Records each page's layout: viewport and retained-host split and module
+/// rectangles, one per line. Written beside the set so layouts from two hosts
+/// can be compared.
 pub(super) fn mapped(map: &mut String, page: impl Display, geometry: &LayoutGeometry) {
     let viewport = geometry.viewport;
     map.push_str(&format!(

@@ -16,10 +16,10 @@ pub trait DeckControl {
     fn control(&self) -> Self::Control;
 }
 
-/// A deck as the engine owner holds it: the owner builds the deck's mixer from
-/// [`HostedDeck::mixer_config`] and the session FX rack, lends the deck an [`Outbox`] over that mixer
-/// and the dispatcher for each pass, and hands it every receipt and event of
-/// its slots.
+/// A deck as the engine owner holds it. The owner builds the deck's mixer
+/// from [`HostedDeck::mixer_config`] and the session FX rack. Each pass
+/// lends an [`Outbox`] over mixer and dispatcher, delivering every receipt
+/// and event of its slots.
 pub trait HostedDeck<S>: Send + 'static {
     /// Receives the complete Host trajectory after its publication decision.
     fn accept_tempo(&mut self, _trajectory: &TempoTrajectory) {}

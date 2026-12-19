@@ -3,10 +3,9 @@ use bitflags::bitflags;
 bitflags! {
     /// Which artifacts one pass is opened to produce.
     ///
-    /// A caller that already holds a prepared artifact asks for the rest; the
-    /// analyzers a configuration enables never change, only what a single pass
-    /// is opened for. A pass reports the fingerprint of what it actually
-    /// produced, so a narrowed result is never mistaken for a full one.
+    /// A caller holding a prepared artifact asks for the rest. Enabled
+    /// analyzers never change, only what this pass produces. The pass reports
+    /// the fingerprint of what it produced, so a narrowed result never looks full.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub struct AnalysisDemand: u8 {
         /// A beat artifact is asked for.

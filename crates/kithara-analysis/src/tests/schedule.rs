@@ -282,22 +282,15 @@ fn scheduled(window_seconds: u32) -> AnalyzerBuilder<NoResamplerBackend, TestPoo
     )
 }
 
-/// How much of the analyser's own clock a drive lets a refusing node spend
-/// before it has taken any work at all.
+/// Analyser virtual-time budget before a refusing node fails without taking work.
 ///
-/// The turns this loop hands back are what the node's progress is made of:
-/// each one parks the drive, and parking is what lets the flash engine
-/// advance its clock to the analyser's next deadline. So the budget is
-/// virtual time the analyser gets to consume, not wall time the test waits -
-/// a turn count cannot stand in for it. Measured: a pass that finishes needs
-/// one such turn on a host that runs the analyser eagerly and upwards of four
-/// thousand on one that does not, while the time it asks for stays the same.
+/// Each returned turn parks the drive so flash advances to the next deadline.
+/// The budget measures virtual time, not turns or wall time. One finishing pass
+/// took 1 turn eagerly and over 4000 lazily, for the same virtual time.
 ///
-/// It bounds a stall, not a pass, so every turn that takes work restarts it.
-/// Spending it over a whole pass fails one that is still moving: a stress
-/// round on this branch gave up after 12573 refused turns in one attempt and
-/// after 1955 in another, each inside about a third of a second of real time -
-/// a spread only a pass that kept going can produce.
+/// It bounds a stall, so any turn taking work restarts it. A whole-pass budget
+/// fails moving passes. A stress run refused 12573 turns once and 1955 again,
+/// each in ~0.3 s.
 const ANALYSER_BUDGET: Duration = Duration::from_secs(2);
 
 /// Why a drive stopped, so a pass that does not end says which bound it hit.
@@ -343,8 +336,8 @@ where
     /// Ticks the node until the pass ends, the tick budget runs out, or the
     /// node refuses work for a whole [`ANALYSER_BUDGET`] without taking any.
     ///
-    /// The count a refusal carries is how many turns in a row it bought with
-    /// that budget, which is what says whether the node was starved or wedged.
+    /// The refusal count gives consecutive turns bought with that budget. It
+    /// tells whether the node was starved or wedged.
     async fn drive(&mut self, ticks: usize) -> Drive {
         let mut deadline = Instant::now() + ANALYSER_BUDGET;
         let mut remaining = ticks;

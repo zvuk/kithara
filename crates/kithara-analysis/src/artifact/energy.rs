@@ -31,9 +31,9 @@ impl EnergyMap {
     /// `layout` is the pass's source layout, unknown until a range was admitted.
     ///
     /// # Errors
-    /// Returns corruption for invalid geometry or coverage, measured ranges without a
-    /// natively measured layout, a band count other than four or five, unmeasured
-    /// slots holding values, or an oversized value array.
+    /// Returns corruption for invalid geometry or coverage, or measured ranges
+    /// without a measured layout. Also fails for band counts outside four or
+    /// five, values in unmeasured slots, or oversized arrays.
     pub fn new(
         rate: NonZeroU32,
         layout: Option<ChannelLayout>,

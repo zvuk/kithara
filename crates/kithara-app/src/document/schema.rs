@@ -25,9 +25,8 @@ use crate::{config::AppConfigPatch, pools::PoolsSection};
 /// Everything one configuration document can say. Sections default to empty, so
 /// a document names only what it changes.
 ///
-/// Deserialize-only on purpose: by the time a document is typed its references
-/// are resolved, so this tree holds cipher keys and header secrets in the clear.
-/// Rendering the configuration is [`Config::dump`]'s job, and it prints the
+/// Deserialize-only on purpose: typed documents already resolved references, so
+/// this tree holds clear keys and secrets. [`Config::dump`] prints the
 /// pre-expansion source instead.
 ///
 /// [`Config::dump`]: crate::document::Config::dump
@@ -67,10 +66,9 @@ pub(crate) struct Document {
     pub(crate) sources: BTreeMap<String, Value>,
     /// The toolkit's own tunables -- arena bytes and node limits, read by
     /// both hosts, plus `screen_cache`, which only the retained host reads
-    /// (see `UiConfig::screen_cache` in `kithara-ui`). `draw_buffers` is not
-    /// among them: it carries `UiConfig`'s own `#[patch(skip)]` because it is
-    /// a *built* value, and `draw_pool` above is the document's way of naming
-    /// what it is built from -- see `Config::ui`.
+    /// (see `UiConfig::screen_cache` in `kithara-ui`). `draw_buffers` is
+    /// excluded: it carries `UiConfig`'s `#[patch(skip)]` because it is a
+    /// *built* value. `draw_pool` above names its inputs; see `Config::ui`.
     #[cfg(feature = "gui")]
     pub(crate) ui: UiConfigPatch,
     pub(crate) worker: WorkerConfigPatch,

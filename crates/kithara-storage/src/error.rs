@@ -11,7 +11,7 @@ pub type StorageResult<T> = Result<T, StorageError>;
 ///
 /// Notes:
 /// - We intentionally keep this error type fairly small at this stage.
-/// - Higher-level crates may wrap this error to add domain context (resource key, URL, etc.).
+/// - Higher-level crates can wrap this error to add domain context (for example resource key or URL).
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("io error: {0}")]
@@ -28,21 +28,19 @@ pub enum StorageError {
     Failed(String),
 
     /// The atomic-chunked temp path is already claimed by another writer
-    /// (different `AssetStore` instance, possibly cross-process). The
-    /// caller should either wait for the holder to release (commit or
-    /// drop) and retry, or fall through to a read-only / passthrough
-    /// view of the canonical path once committed.
+    /// (different `AssetStore` instance, possibly cross-process).
+    /// The caller must wait for commit or drop and retry, or open read-only once committed.
     ///
     /// Reported by [`crate::AtomicChunked::open`] when the sibling temp
-    /// file already exists on disk. Filesystem-level signal — no
+    /// file already exists on disk. Filesystem-level signal - no
     /// in-process registry involved.
     #[error("atomic-chunked tmp claimed by another writer: {0}")]
     TmpClaimed(std::path::PathBuf),
 
     /// A read targeted a resource whose processing pipeline has not yet
-    /// committed (e.g. AES-128 segment reactivated for re-fetch). The
+    /// committed (for example AES-128 segment reactivated for re-fetch). The
     /// underlying bytes either still hold ciphertext or are stale; the
-    /// caller should treat this as transient and retry once the writer
+    /// caller must treat this as transient and retry once the writer
     /// completes its commit.
     #[error("processed resource is not readable before commit")]
     NotReadable,

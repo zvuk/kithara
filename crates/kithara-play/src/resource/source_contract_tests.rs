@@ -855,9 +855,8 @@ async fn initial_file_obeys_watermark_and_replays_the_unread_chunk_tail() {
     assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
 
-/// A queue prefetch resolves an HTTP candidate before it claims anything: an
-/// HLS delivery stays out of the file store, and playback still reads the
-/// delivery as HLS.
+/// A queue prefetch resolves an HTTP candidate before it claims storage.
+/// An HLS delivery stays out of the file store and still plays as HLS.
 #[kithara::test(native, tokio)]
 async fn a_prefetch_leaves_an_hls_delivery_to_its_own_path() {
     let (server, requests) = playlist_server("application/vnd.apple.mpegurl", false, false).await;
@@ -989,10 +988,10 @@ async fn attach_playback_after_prefetch(
         .expect("playback attaches to the prefetched session")
 }
 
-/// A prefetch keeps the session it resolved and hands it to playback. The
-/// successor reads the writer's verdict instead of sending its own probe and
-/// resumes at the retained prefix, whether it arrives as a follower or as the
-/// session's next writer, and through a redirect that moves the entry URL.
+/// A prefetch keeps the session it resolved and hands it to playback.
+/// The successor reads the writer's verdict instead of sending a new probe.
+/// It resumes at the retained prefix as a follower or next writer,
+/// even after a redirect moves the entry URL.
 #[kithara::test(native, tokio)]
 #[case::direct(false, PlaybackArrival::BehindTheWriter)]
 #[case::direct_after_leave(false, PlaybackArrival::AfterTheWriterLeft)]

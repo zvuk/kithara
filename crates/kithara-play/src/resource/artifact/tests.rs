@@ -643,7 +643,7 @@ async fn a_missing_document_is_downloaded_once_and_outlives_a_restart(temp_dir: 
 }
 
 /// Two reads of one request at once make one download, and both decode. The
-/// second read acquires on its first poll, while the first read's download
+/// second read enters on its first poll, while the first read's download
 /// still holds the writer, so it joins that download.
 #[kithara::test(native, tokio)]
 async fn concurrent_reads_of_one_request_share_one_download(temp_dir: TestTempDir) {
@@ -669,7 +669,7 @@ async fn concurrent_reads_of_one_request_share_one_download(temp_dir: TestTempDi
 }
 
 /// A read that joined another read's download, which is then cancelled,
-/// acquires again, downloads itself and decodes.
+/// tries again, downloads itself and decodes.
 #[kithara::test(native, tokio)]
 async fn a_read_joining_a_cancelled_download_acquires_again(temp_dir: TestTempDir) {
     let served = Served::holding_first(document()).await;

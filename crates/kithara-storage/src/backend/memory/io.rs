@@ -10,9 +10,9 @@ use crate::{
 };
 
 impl DriverIo for MemDriver {
-    /// Publishes the snapshot and frees the working buffer atomically under the state lock, so a
-    /// concurrent `read_at` never observes a freed buffer as if it held data. A zero-length commit
-    /// publishes no snapshot, matching the mmap `Empty` contract.
+    /// Publishes the snapshot and frees the working buffer under the state lock.
+    /// Concurrent `read_at` calls never observe a freed buffer.
+    /// A zero-length commit publishes no snapshot, matching the mmap `Empty` contract.
     fn commit(&self, final_len: Option<u64>) -> StorageResult<()> {
         let mut state = self.state.lock();
         let end = final_len.unwrap_or(state.len).min(state.len);
@@ -54,9 +54,8 @@ impl DriverIo for MemDriver {
         None
     }
 
-    /// Repopulates the working buffer from the committed snapshot so a re-download can rewrite
-    /// incrementally on top of the prior generation, while the snapshot stays published for
-    /// lock-free reads until the next `commit` swaps it.
+    /// Repopulates the working buffer from the committed snapshot for incremental re-download.
+    /// The snapshot stays published for lock-free reads until `commit` swaps it.
     fn reactivate(&self) -> StorageResult<()> {
         if let Some(snapshot) = self.committed.load_full() {
             let mut state = self.state.lock();
@@ -76,9 +75,9 @@ impl DriverIo for MemDriver {
         Ok(())
     }
 
-    /// Reads the working buffer first while a generation is in flight, since the writer's own
-    /// read-back must observe the current bytes, not the stale published snapshot; once `commit`
-    /// frees the buffer, the snapshot becomes authoritative.
+    /// Reads the working buffer first during an active write generation.
+    /// This lets writer read-back see fresh bytes instead of the stale snapshot.
+    /// Once `commit` frees the buffer, the snapshot becomes authoritative.
     fn read_at(&self, offset: u64, buf: &mut [u8], _effective_len: u64) -> StorageResult<usize> {
         let state = self.state.lock();
 
@@ -238,9 +237,8 @@ mod tests {
 
     /// Regression: `commit` frees the working buffer, so a slow-path `read_at`
     /// racing the commit/reactivate transition must never index a freed buffer.
-    /// The publish/free is atomic under the state lock and `read_at` re-checks
-    /// `committed` under the same lock; if that ordering regresses this panics
-    /// (index out of range) on a reader thread.
+    /// Publish/free runs under the state lock, where `read_at` re-checks `committed`.
+    /// Regressing that order panics with index-out-of-range on a reader thread.
     #[kithara::test(timeout(Long))]
     fn concurrent_commit_reactivate_and_reads_never_panic() {
         let pools = pools();
@@ -368,7 +366,7 @@ mod tests {
     #[kithara::test]
     fn zero_length_committed_publishes_no_snapshot() {
         let pools = pools();
-        // Empty initial data: committed but length 0 → no snapshot (matches mmap `Empty`).
+        // Empty initial data: committed but length 0 -> no snapshot (matches mmap `Empty`).
         let (driver, _state) = MemDriver::open(
             MemOptions::builder()
                 .buffer(byte_buffer(&pools))

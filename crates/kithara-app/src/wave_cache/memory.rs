@@ -132,9 +132,8 @@ impl TrackAnalysisCache {
         progress
     }
 
-    /// An analysis with no meaningful slots would otherwise be served as emptiness forever on later
-    /// hits, so it is skipped rather than memoized in either tier. A key tag is a meaningful slot:
-    /// it settles the key whether or not the pass heard one.
+    /// Empty analyses are skipped, not cached, or later hits would return empty
+    /// forever. A key tag counts as meaningful, even when no key was heard.
     pub(crate) fn put(&mut self, target: AnalysisTarget, progress: AnalysisProgress) {
         let analysis = progress.analysis();
         if analysis.waveform().is_none()

@@ -9,12 +9,11 @@ pub const DEFAULT_LIMIT_BYTES: usize = 4 << 30;
 
 /// Everything [`Ceiling`] keeps between allocations.
 ///
-/// One value rather than three loose statics: they are read and written
-/// together on every allocation, and a reader that finds them apart has to
-/// work out for itself that they belong to the same ceiling.
+/// One value instead of three loose statics. They are read and written on
+/// every allocation. Separating them hides that they share one ceiling.
 struct Counters {
-    /// Set by the allocation that crossed the ceiling, so the reporting path —
-    /// which allocates while it formats — does not re-enter itself.
+    /// Set by the allocation that crossed the ceiling, so the reporting path -
+    /// which allocates while it formats - does not re-enter itself.
     tripped: AtomicBool,
     /// Ceiling in bytes; `0` lets the process allocate without a bound.
     limit: AtomicUsize,
@@ -35,9 +34,9 @@ pub fn set_limit(bytes: usize) {
 
 /// Report the crossing and end the process.
 ///
-/// Written with `eprintln!` rather than `tracing`: the subscriber points at
-/// `KITHARA_LOG_FILE`, and a process that is about to abort has to leave its
-/// stack in the terminal that ran it.
+/// Uses `eprintln!`, not `tracing`. The subscriber writes to
+/// `KITHARA_LOG_FILE`, and an aborting process must print its stack to the
+/// terminal.
 fn report_and_abort(live: usize, limit: usize, requested: usize) -> ! {
     let backtrace = Backtrace::force_capture();
     eprintln!(

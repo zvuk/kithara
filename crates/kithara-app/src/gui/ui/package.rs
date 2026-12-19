@@ -19,7 +19,7 @@ include!(concat!(env!("OUT_DIR"), "/ui_documents.rs"));
 
 /// What this application asks a package for, one role per deck arrangement.
 ///
-/// The package decides which file stands behind each, so a package may rename
+/// The package decides which file stands behind each, so a package can rename
 /// its screens without this having to know.
 fn role(layout: DeckLayout) -> ScreenRole {
     ScreenRole(
@@ -34,8 +34,8 @@ fn role(layout: DeckLayout) -> ScreenRole {
 /// One loaded UI package: the documents it is read through, the screens it
 /// answered for, and the skin and catalog it dresses them in.
 ///
-/// Everything a host needs to draw this application comes from here, so the
-/// window and the pages it shows are never read through two different packages.
+/// Everything a host needs to draw this app comes from here. The window and
+/// its pages cannot read from two different packages.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct Package {
@@ -176,9 +176,8 @@ mod platform {
 
 /// The screen this application asks a package for, one per deck arrangement.
 ///
-/// Both are resolved once, when the package is read, so a host that has to
-/// name the document it draws can hand back a name the package already
-/// answered for.
+/// Both resolve once when the package loads. Hosts naming the drawn document
+/// can return a name the package already resolved.
 struct Screens {
     dual: String,
     single: String,
@@ -251,13 +250,12 @@ mod tests {
         ///
         /// The application's own documents are read over the toolkit's, so one
         /// standing at a path the toolkit also ships replaces it. The menu and
-        /// window row replace the toolkit's commands `ui.window.focus`,
-        /// `ui.window.open`, `ui.window.close`, `ui.window.cycle_display`,
-        /// `ui.window.hidden`, `ui.window.can_open`, `ui.settings.open` and
-        /// `ui.modules.title`, which this application answers on nowhere, so
-        /// drawing it here would be refused. The module cell adds the app's
-        /// shown, off and no-room status. The layout row, toggle row and hint
-        /// row are taken from the toolkit rather than copied.
+        /// window row replace `ui.window.focus`, `ui.window.open`,
+        /// `ui.window.close`, `ui.window.cycle_display`, `ui.window.hidden`,
+        /// `ui.window.can_open`, `ui.settings.open`, and `ui.modules.title`.
+        /// Those commands have no handler here and would fail. The module cell
+        /// adds the app's shown, off and no-room status. The layout row, toggle
+        /// row and hint row are taken from the toolkit rather than copied.
         pub(super) const REPLACED: [&str; 3] = [
             "modules/app-menu.kmodule.ron",
             "modules/app-menu/module-cell.kmodule.ron",
@@ -265,9 +263,8 @@ mod tests {
         ];
     }
 
-    /// A document copied into this application under a name the toolkit
-    /// already ships takes that name over without saying so, and then drifts
-    /// where nobody is looking. Only the documents listed above may.
+    /// Copying a document under a toolkit name silently overrides it and can
+    /// drift unnoticed. Only the documents listed above can do so.
     #[kithara::test]
     fn this_build_replaces_only_the_toolkit_documents_it_means_to() {
         let toolkit = builtin::resolver();

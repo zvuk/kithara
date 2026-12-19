@@ -121,11 +121,10 @@ impl Config {
         asset_layouts(&self.document.assets, &self.document.drm)
     }
 
-    /// Knobs the document sets on the asset store. A document that names no
-    /// backend resolves to [`StorageBackend::default`] — a stable root under
-    /// the system temp directory — and deliberately not to
-    /// `AssetStore::open`'s own fallback, which is a fresh unique directory
-    /// per launch and would move the on-disk cache every run.
+    /// Knobs the document sets on the asset store. If no backend is named, it
+    /// uses [`StorageBackend::default`], a stable root in system temp. It skips
+    /// `AssetStore::open`'s fallback because a fresh directory per launch would
+    /// move the disk cache.
     #[must_use]
     pub fn assets_store(&self) -> AssetStoreConfigPatch {
         let mut store = self.document.assets_store.clone();
@@ -138,9 +137,9 @@ impl Config {
     /// through is the caller's, never a document key.
     ///
     /// # Errors
-    /// Returns the [`BeatAnalysisConfigPatchError`] the merged policy was
-    /// refused with, naming the section that carried the refused value, rather
-    /// than searching a tempo band the detector never scores.
+    /// Returns the [`BeatAnalysisConfigPatchError`] for the refused policy,
+    /// naming the offending section. Refuses unscored tempo bands instead of
+    /// searching them.
     pub fn beat(
         &self,
     ) -> Result<BeatAnalysisConfig<PlaybackResamplerBackend>, BeatAnalysisConfigPatchError> {
@@ -171,11 +170,9 @@ impl Config {
         self.document.dispatcher.clone()
     }
 
-    /// Knobs the document sets on the shared downloader, the ABR controller
-    /// it owns among them: `abr_settings` is a nested patch, so
-    /// `downloader.abr_settings` is the document's only spelling for
-    /// `kithara-abr`'s configuration. Applied at the construction site in
-    /// `main`, where the HTTP client the downloader is built around exists.
+    /// Settings for the shared downloader and its ABR controller.
+    /// `downloader.abr_settings` is the only spelling for `kithara-abr`.
+    /// Applied in `main`, where the downloader's HTTP client exists.
     #[must_use]
     pub fn downloader(&self) -> DownloaderConfigPatch {
         self.document.downloader.clone()
@@ -275,7 +272,7 @@ impl Config {
     ///
     /// # Errors
     /// Returns [`PoolError`] when the document's draw-pool limits fail the generated
-    /// schema, without aborting on document-provided values.
+    /// schema, without aborting on document-given values.
     #[cfg(feature = "gui")]
     pub fn ui(&self) -> Result<UiConfig, PoolError> {
         let mut draw_pool = DrawPoolLimits::default();
@@ -301,11 +298,9 @@ impl Config {
     delegate::delegate! {
         to self.document.audio {
             /// Knobs the document sets on every track's audio pipeline. `audio:`,
-            /// `hls:`, and `file:` are the document's only spelling for the three
-            /// configurations a track is opened with -- `resource.audio`,
-            /// `resource.hls`, and `resource.file` are refused -- and each rides to
-            /// its construction site as a patch, because none of those configurations
-            /// exists until a track does.
+            /// `hls:`, and `file:` are the only spellings for track configs.
+            /// `resource.audio`, `resource.hls`, and `resource.file` fail. Each
+            /// rides to its site as a patch until a track exists.
             #[must_use]
             #[field(pipeline)]
             #[expr($.clone())]
@@ -510,9 +505,8 @@ mod tests {
     /// `network` moved `compression` to `net`: the overlay's value must reach
     /// the options the application builds, not the crate's own
     /// `NetOptions::compression` default (`Compression::all()`). `ZSTD` alone
-    /// is a value that default cannot produce, so a regression that silently
-    /// falls back to the crate default is caught rather than matched by
-    /// coincidence.
+    /// cannot come from that default. A regression that falls back to default
+    /// fails here instead of matching by chance.
     #[kithara::test(native)]
     fn the_net_section_compression_reaches_the_options_the_app_builds() {
         let dir = tempdir();
@@ -536,10 +530,9 @@ mod tests {
 
     /// The worker's two keys survive the load pipeline and stay distinct:
     /// `max_compute_tasks` and `pool` reach the application in one patch.
-    /// `WorkerConfig`'s own fields are `pub(crate)`, so the application can
-    /// only see what the accessor hands it — that the patch then writes the
-    /// ceiling and converts the pool is pinned inside `kithara-worker` by
-    /// `a_patch_writes_only_the_field_it_names` and
+    /// `WorkerConfig`'s fields are `pub(crate)`, so the app sees only the
+    /// accessor output. `kithara-worker` checks patch writes and pool
+    /// conversion in `a_patch_writes_only_the_field_it_names` and
     /// `a_pool_section_carries_the_documents_thread_count_and_name`.
     #[kithara::test(native)]
     fn the_worker_keys_survive_the_load_pipeline() {
@@ -587,10 +580,9 @@ mod tests {
 
     /// The downloader's own keys and the ABR controller nested under them both
     /// survive the load pipeline. `DownloaderConfig`'s fields are `pub(crate)`,
-    /// so the application only sees what the accessor hands it — that the patch
-    /// then writes through, nested settings included, is pinned inside
-    /// `kithara-stream` by `a_patch_writes_only_the_concurrency_it_names` and
-    /// `a_nested_abr_patch_reaches_the_downloader`.
+    /// so the app sees only the accessor output. `kithara-stream` checks writes
+    /// and nested settings in `a_patch_writes_only_the_concurrency_it_names`
+    /// and `a_nested_abr_patch_reaches_the_downloader`.
     #[kithara::test(native)]
     fn the_downloader_section_carries_its_nested_abr_settings() {
         let dir = tempdir();
@@ -708,9 +700,8 @@ mod tests {
         );
     }
 
-    /// A tempo band the periodicity comb never scores stops the launch under
-    /// the key that carried it rather than being clamped into something the
-    /// detector can search.
+    /// A tempo band the periodicity comb never scores stops launch under its
+    /// own key. It is not clamped into a searchable band.
     #[cfg(feature = "beat-dsp")]
     #[kithara::test(native)]
     fn a_beat_section_the_detector_refuses_names_the_key_that_carried_it() {
@@ -802,14 +793,11 @@ mod tests {
         assert_eq!(config.assets_store().backend, Some(StorageBackend::Memory));
     }
 
-    /// The Host owns the output rate -- it refuses a player whose rate
-    /// disagrees, and `Deck::build` reads every player's rate back off the
-    /// Host's settings -- so `PlayerConfig::sample_rate` carries
-    /// `#[patch(skip)]` and the document names the rate once. It names it
-    /// under `app`, not `host`: `HostConfig` is a session-mode enum with no
-    /// patch of its own, so `main` reads the key off the built `AppConfig` and
-    /// hands it to the Host builder. Seeded off the Host's own default (44100)
-    /// so the assertion cannot pass on a key that never arrived.
+    /// The Host owns output rate, and `Deck::build` reads it back from Host
+    /// settings. So `PlayerConfig::sample_rate` uses `#[patch(skip)]`, and the
+    /// document names it once under `app`. `HostConfig` is an enum with no
+    /// patch, so `main` forwards the key from `AppConfig`. Seeded off 44100 so
+    /// a missing key cannot pass.
     #[kithara::test(native)]
     fn a_document_names_the_output_rate_on_the_app_section() {
         let dir = tempdir();
@@ -925,12 +913,10 @@ mod tests {
         shutdown.cancel();
     }
 
-    /// The proof the section is gone rather than merely unread: `network` no
-    /// longer exists on `Document` at all (`size_probe_method` moved to `hls`,
-    /// `compression` moved to `net` earlier), so naming `network` at the top
-    /// level is refused by `deny_unknown_fields` through the whole
-    /// merge-expand-type pipeline instead of silently parsing and being
-    /// ignored.
+    /// Proves the section is gone, not only unread: `network` no longer exists
+    /// on `Document` (`size_probe_method` moved to `hls`, `compression` to
+    /// `net`). Naming `network` at top level fails `deny_unknown_fields` instead
+    /// of being ignored.
     #[kithara::test(native)]
     fn a_network_section_is_rejected() {
         let dir = tempdir();

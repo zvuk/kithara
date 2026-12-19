@@ -57,9 +57,8 @@ impl MixStrip {
         edge + db / f64::from(GAIN_DB) * (0.5 - Self::DETENT)
     }
 
-    /// The gain a knob at `knob` asks for, in decibels. The knob's deadzone
-    /// around its middle asks for 0 dB, and both ends of the deadzone meet the
-    /// rest of the travel at 0 dB, so a drag through it never jumps.
+    /// The gain a knob at `knob` asks for, in decibels. Its center deadzone
+    /// outputs 0 dB. Both deadzone ends meet travel at 0 dB, avoiding jumps.
     #[must_use]
     pub fn gain_at_knob(knob: f64) -> f32 {
         let knob = knob.clamp(0.0, 1.0);

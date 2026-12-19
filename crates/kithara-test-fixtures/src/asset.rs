@@ -133,10 +133,9 @@ impl Asset {
     ///
     /// # Errors
     ///
-    /// Returns [`AssetError::Unavailable`] for an optional asset that was not
-    /// hydrated, [`AssetError::Read`] when a store entry is unreadable or the
-    /// HTTP origin cannot supply it, or [`AssetError::Store`] when the runtime
-    /// store override is invalid.
+    /// Returns [`AssetError::Unavailable`] if an optional asset was not
+    /// hydrated. Returns [`AssetError::Read`] for an unreadable store entry or
+    /// HTTP origin failure, and [`AssetError::Store`] for an invalid override.
     pub fn try_bytes(&self) -> Result<&'static [u8], AssetError> {
         self.ensure_available()?;
         match self.source {

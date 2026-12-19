@@ -16,7 +16,7 @@ use crate::{consts, find_net_cause, peer::FetchPeer};
 /// Source of an audio resource: either a URL or a local file path.
 #[derive(Clone, Debug, derive_more::Display, derive_more::From, PartialEq, Eq)]
 pub enum ResourceSrc {
-    /// Remote resource accessed via URL (HTTP/HTTPS, or other schemes).
+    /// Remote resource accessed through URL (HTTP/HTTPS, or other schemes).
     #[display("{_0}")]
     Url(Url),
     /// Local file accessed directly from disk.
@@ -64,7 +64,7 @@ pub(crate) fn parse_src<S: AsRef<str>>(input: S) -> Result<ResourceSrc, DecodeEr
 /// Detected source type from input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceType {
-    /// Remote progressive file (MP3, AAC, FLAC, WAV, etc.)
+    /// Remote progressive file (for example MP3, AAC, FLAC, or WAV).
     RemoteFile(Url),
     /// Local file on disk.
     LocalFile(PathBuf),
@@ -83,7 +83,7 @@ impl SourceType {
     ///
     /// # Errors
     ///
-    /// Returns `DecodeError` if detection fails (currently never — kept for
+    /// Returns `DecodeError` if detection fails (now never - kept for
     /// API symmetry with future format probes).
     pub fn detect(src: &ResourceSrc) -> Result<Self, DecodeError> {
         match src {
@@ -232,9 +232,9 @@ enum Classification {
     Error(FileIoError),
 }
 
-/// The feed a session publishes its classification on. The token is shared
-/// only with the resolver that created the session, so a successor can tell
-/// a verdict left for it from a session it has to classify itself.
+/// The feed a session publishes its classification on.
+/// Only the resolver that created the session shares the token.
+/// A successor can then tell a saved verdict from an unclassified session.
 struct ClassificationFeed {
     resolver: Arc<()>,
     receiver: watch::Receiver<Option<Classification>>,
@@ -478,10 +478,10 @@ fn file_io_error(error: &DecodeError) -> FileIoError {
     )
 }
 
-/// Ends a probe that failed before it could classify the source. The reserved
-/// file session takes the failure the way its own first fetch would have, so
-/// every lease sharing the resource and the file bus carry the typed cause,
-/// and a follower learns that the probe failed.
+/// Ends a probe that failed before it could classify the source.
+/// The reserved file session records the failure as its first fetch would.
+/// Every lease on the resource and the file bus carry the typed cause.
+/// Followers then learn that the probe failed.
 fn fail_probe<S>(
     reservation: Option<&kithara_file::FileReservation<S>>,
     classification_tx: &watch::Sender<Option<Classification>>,
@@ -544,8 +544,8 @@ mod tests {
         assert_eq!(playlist_start(bytes).starts_with(b"#EXTM3U"), expected);
     }
 
-    /// A drive letter parses as a URL scheme, so a Windows path read as a URL
-    /// first became a host-less remote source that no layout can key.
+    /// A drive letter parses as a URL scheme.
+    /// Reading a Windows path as a URL first made an unkeyable remote source.
     #[kithara::test]
     #[cfg(windows)]
     fn a_drive_letter_path_is_a_local_file() {

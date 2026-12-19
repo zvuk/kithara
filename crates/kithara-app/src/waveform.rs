@@ -37,10 +37,9 @@ fn with_waveform(builder: AppAnalyzerBuilder, _fold: NonZeroU32) -> AppAnalyzerB
     builder
 }
 
-/// App-side handle over the shared [`AnalysisWorker`]: opens the resource
-/// off the player runtime, hands the opened reader to the worker thread,
-/// and keeps at most one run in flight. Dropping it cancels the run and
-/// stops the worker.
+/// App-side handle over the shared [`AnalysisWorker`]. Opens the resource off
+/// the player runtime, passes the reader to the worker, and keeps one run.
+/// Dropping it cancels the run and stops the worker.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub struct TrackAnalysisRunner {
@@ -96,7 +95,7 @@ impl TrackAnalysisRunner {
     /// with no value published on failure or cancellation.
     /// `deliver` receives the producer synchronously before the reader opens;
     /// attaching it to playback belongs to the caller. `demand` selects the missing
-    /// artifacts, and the result fingerprints what this pass actually produced.
+    /// artifacts, and the result fingerprints what this pass produced.
     ///
     /// # Errors
     /// Returns an error if playback ingress does not fit the pool budget.

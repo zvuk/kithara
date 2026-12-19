@@ -80,8 +80,8 @@ fn fade_out(track: &mut Track, rig: &mut Rig, at: SessionFrame) -> Option<Seq> {
     .expect("fade admission")
 }
 
-/// A fade-out takes back a Play that has not started, waiting for its track
-/// (`waits`) or scheduled after the fade, and fades a Play it follows. The
+/// A fade-out takes back a Play that has not started (waiting in `waits` or
+/// scheduled after the fade). It fades a Play it follows. The
 /// rows give the Play's frame, the fade's, and whether the Start applies.
 #[kithara::test(tokio)]
 #[case::while_its_play_waits_for_the_track(true, When::Next, 0, None)]
@@ -135,8 +135,8 @@ async fn a_fade_out_takes_back_a_play_it_precedes_and_fades_one_it_follows(
     assert_eq!(track.snapshot().status, status);
 }
 
-/// A pause's declick reports its fade on the event ring, apart from the deck
-/// receipts, so the report can arrive after a resume's Start has settled. It
+/// A pause's declick reports its fade on the event ring apart from deck
+/// receipts, so it can arrive after resume's Start settles. It
 /// describes the playback the pause ended, never the one that followed it.
 #[kithara::test]
 async fn a_pause_fade_reported_after_the_resume_keeps_the_track_playing() {

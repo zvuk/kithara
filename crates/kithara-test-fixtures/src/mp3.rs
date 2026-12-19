@@ -4,10 +4,9 @@ use crate::consts;
 
 /// How an MP3 fixture records its own playback length.
 ///
-/// A Xing/Info frame is optional in MPEG audio, and plenty of real content ships
-/// without one — a plain CBR encode leaves its byte length as the only record of
-/// duration. The audiobooks behind LABA-417 are shaped that way, so decode and
-/// seek contracts are exercised over both shapes.
+/// A Xing/Info frame is optional in MPEG audio, and real content often omits
+/// it. A plain CBR encode records duration only in its byte length. The
+/// audiobooks behind LABA-417 match this shape, so contracts test both shapes.
 ///
 /// Serialized as the fixture server's wire shape, so an out-of-process client
 /// (the iOS traps) asks for the same two shapes by the same two names.
@@ -89,9 +88,9 @@ fn carries_xing_tag(data: &[u8], tag_offset: usize) -> bool {
 ///
 /// # Panics
 ///
-/// Both assertions guard the fixture itself, so either failing means the input
-/// is not the MPEG-1 Layer III body this is for: it must open with a parseable
-/// frame carrying a Xing/Info tag, and dropping that frame must leave none.
+/// Both assertions guard the fixture itself. Either failure means the input is
+/// not MPEG-1 Layer III: it must start with a parseable Xing/Info frame, and
+/// dropping that frame must leave none.
 #[must_use]
 pub fn without_xing_frame(data: &[u8]) -> Vec<u8> {
     let start = audio_start(data);
@@ -111,10 +110,10 @@ pub fn without_xing_frame(data: &[u8]) -> Vec<u8> {
     stripped
 }
 
-/// The first `head_frames` audio frames of `head` followed by every audio frame
-/// of `tail`, both without their Xing/Info frame: a headerless stream whose
-/// bitrate changes where the two meet, the way a VBR encode reads once its tag
-/// is gone. The tail opens a fresh bit reservoir, so the joined stream decodes.
+/// First `head_frames` audio frames of `head`, then all audio frames of `tail`,
+/// both without Xing/Info frames. This headerless stream changes bitrate at the
+/// join like a tagless VBR encode. The tail opens a fresh bit reservoir so it
+/// decodes cleanly.
 ///
 /// # Panics
 ///
