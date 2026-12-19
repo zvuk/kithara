@@ -139,12 +139,12 @@ fn run_build(profile: crate::BuildProfile, package: WebPackage, tools: &ToolsCon
     check_tool(
         "rustup",
         &["run", &toolchain, "rustc", "--version"],
-        "rustup toolchain install nightly",
+        &format!("rustup toolchain install {toolchain}"),
     )?;
     if !check_rust_target_nightly("wasm32-unknown-unknown")? {
         bail!(
             "wasm32-unknown-unknown not installed. \
-             Run: rustup target add wasm32-unknown-unknown --toolchain nightly"
+             Run: rustup target add wasm32-unknown-unknown --toolchain {toolchain}"
         );
     }
     check_rust_component_nightly("rust-src")?;
@@ -180,7 +180,7 @@ fn run_build(profile: crate::BuildProfile, package: WebPackage, tools: &ToolsCon
 /// Render the rustdoc of `kithara-ffi` as the browser build compiles it, and
 /// put it at `archive`. Cargo runs from the package, as Trunk runs it, so the
 /// package's own configuration rebuilds the standard library the same way.
-pub(crate) fn render_docs(archive: &Path) -> Result<()> {
+fn render_docs(archive: &Path) -> Result<()> {
     check_rust_component_nightly("rust-src")?;
     let metadata = MetadataCommand::new().exec().context("cargo metadata")?;
     let package = metadata
