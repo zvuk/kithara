@@ -14,3 +14,17 @@ pub fn pcm16le_to_f32(bytes: &[u8], output: &mut [f32]) -> usize {
 pub fn f32_to_pcm16(input: &[f32], output: &mut [i16]) -> usize {
     route!(table::f32_to_pcm16 => (input, output))
 }
+
+/// Apply caller-owned TPDF only to the common written prefix.
+/// Each written sample consumes two draws. The output suffix and unused state stay unchanged.
+/// This entry allocates no memory and keeps interleaved sample order across calls.
+pub fn f32_to_pcm16_dithered(
+    input: &[f32],
+    output: &mut [i16],
+    state: &mut kithara_sample::TpdfDither,
+) -> usize {
+    for (slot, &sample) in output.iter_mut().zip(input) {
+        *slot = state.quantize(sample);
+    }
+    input.len().min(output.len())
+}
