@@ -145,44 +145,43 @@ assert_eq!(&bytes[..], b"pcm");
 ```
 
 `kithara-bufpool` re-exports the derive beside `PoolSlot`. The expansion names
-the pool owner the way the declaring crate reaches it: through the facade's
-`kithara::bufpool` module when the crate depends on `kithara`, and through
-`kithara_bufpool` when it depends on the pool crate directly. A manifest that
-names both owners is refused, because the facade's `bufpool` module is
-optional and such a crate cannot say which owner it means. A repeated key,
-including one reached through two type aliases, fails to compile.
+the pool owner as the declaring crate reaches it: `kithara::bufpool` through
+`kithara`, or `kithara_bufpool` directly. A manifest that names both owners is
+refused, because the facade's `bufpool` module is optional and such a crate
+cannot say which owner it means. A repeated key, including one reached through
+two type aliases, fails to compile.
 
 ## Key Types
 
 Derive macros:
 
-- `#[derive(BuiltDefault)]` — implements `Default` through an existing builder
-- `#[derive(Control)]` — implements the document-owned UI size contract
-- `#[derive(ControlPainter)]` — forwards structural draw arguments
-- `#[derive(EnumStr)]` — implements a closed enum string vocabulary
-- `#[derive(Mirror)]` — converts between structurally matching product models
-- `#[derive(Patch)]` — generates `<Struct>Patch` and `<Struct>::apply`
-- `#[derive(Phase)]` — implements a closed typestate phase trait
-- `#[derive(Pool)]` — generates a buffer-pool schema builder and `HasPool<K>` dispatch
-- `#[derive(Ranged)]` — generates bounded scalar construction and deserialization
-- `#[derive(SkinWalk)]` — traverses skin frame and text-role fields
-- `#[derive(Variants)]` — exposes unit enum variants in declaration order
-- `#[derive(Event)]` — registers a concrete event type
-- `#[derive(EventSet)]` — generates a consumer adapter over event channels
+- `#[derive(BuiltDefault)]` - implements `Default` through an existing builder
+- `#[derive(Control)]` - implements the document-owned UI size contract
+- `#[derive(ControlPainter)]` - forwards structural draw arguments
+- `#[derive(EnumStr)]` - implements a closed enum string vocabulary
+- `#[derive(Mirror)]` - converts between structurally matching product models
+- `#[derive(Patch)]` - generates `<Struct>Patch` and `<Struct>::apply`
+- `#[derive(Phase)]` - implements a closed typestate phase trait
+- `#[derive(Pool)]` - generates a buffer-pool schema builder and `HasPool<K>` dispatch
+- `#[derive(Ranged)]` - generates bounded scalar construction and deserialization
+- `#[derive(SkinWalk)]` - traverses skin frame and text-role fields
+- `#[derive(Variants)]` - exposes unit enum variants in declaration order
+- `#[derive(Event)]` - registers a concrete event type
+- `#[derive(EventSet)]` - generates a consumer adapter over event channels
 
 Field attributes:
 
-- `#[patch(skip)]` — the field is not a document key. Naming it is refused by
+- `#[patch(skip)]` - the field is not a document key. Naming it is refused by
   name rather than dropped silently.
-- `#[patch(nested)]` — the field's own type has a patch; the document names it
+- `#[patch(nested)]` - the field's own type has a patch; the document names it
   under a key of the same name and the merge recurses.
-- `#[patch(attribute(...))]` — one attribute added to the generated patch field
+- `#[patch(attribute(...))]` - one attribute added to the generated patch field
   alone, for example `serde(with = "kithara_config::duration::option")` on a `Duration`.
 
 ## Integration
 
-Used by every crate that owns a configuration a document may reach, and by
-`kithara-app`, which deserializes the generated patches out of `app.yaml` and
-applies them onto the configurations it built.
+Used by crates that own configurations reached by documents. `kithara-app`
+deserializes the generated patches from `app.yaml` and applies them to the
+configurations it built.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-derive) for the contract the generated code keeps.

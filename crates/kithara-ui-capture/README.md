@@ -15,10 +15,9 @@
 # kithara-ui-capture
 
 Photographs sets of UI pages into PNG files and compares two sets pixel by
-pixel. A host implements `Stage` — open a page, advance its clock, rasterise it
-— and the crate owns everything else: the walk over a film of pages, the file
-names and recorded geometry of a set, cutting one control out of a photograph,
-and the comparison of two sets against a per-page budget. It knows no toolkit.
+pixel. A host implements `Stage` to open a page, advance its clock, and
+rasterise it. The crate owns the film walk, file names, recorded geometry,
+control cutouts, and budgeted comparisons. It knows no toolkit.
 
 ## Usage
 
@@ -72,8 +71,8 @@ let _ = std::fs::remove_dir_all(&dir);
 
 ## Integration
 
-`kithara-ui` depends on this crate under its `capture` feature and adds the
-stages that rasterise its two hosts offscreen; the gallery example and the UI
-parity tests drive both through it.
+`kithara-ui` depends on this crate under its `capture` feature and adds
+offscreen stages for both hosts. The gallery example and UI parity tests drive
+both through it.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-ui-capture) for detailed contracts, invariants, and internals.

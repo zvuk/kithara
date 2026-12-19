@@ -15,9 +15,8 @@
 # kithara-bufpool
 
 Typed sharded buffers behind one cloneable region facade. A composition root
-derives a closed schema, configures every pool explicitly, and shares one hard
-byte budget across built-in byte/sample buffers and registered vector or string
-keys.
+derives a closed schema and configures every pool explicitly. It shares one hard
+byte budget across byte, sample, vector, and string keys.
 
 ## Usage
 
@@ -98,15 +97,13 @@ fn main() -> Result<(), PoolError> {
 
 ## Features
 
-- `perf` — enables `hotpath` instrumentation on pool hot paths.
+- `perf` - enables `hotpath` instrumentation on pool hot paths.
 
 ## Integration
 
-The app and FFI composition roots own concrete schemas. A crate deriving
-`Pool` names the pool owner the way it already reaches it: through the facade's
-`kithara::bufpool` module when it depends on `kithara`, and through
-`kithara_bufpool` when it depends on the pool crate directly. A manifest that
-names both owners is refused, because the facade's `bufpool` module is
+The app and FFI composition roots own concrete schemas. A crate deriving `Pool`
+names its pool owner as it depends on it: `kithara::bufpool` through `kithara`,
+or `kithara_bufpool` directly. A manifest that names both owners is refused, because the facade's `bufpool` module is
 optional and such a crate cannot say which owner it means. Lower layers are
 generic over only the `HasPool<u8>` and `HasPool<f32>` capabilities they use.
 Acquisition and return stay lock-free; every capacity increase is checked

@@ -29,15 +29,16 @@ Resolves configured lane flags and prints nextest execution summaries or the uni
 
 Nextest lanes default to `flash` when their resolved Flash toggle is enabled and
 to `fast` otherwise. The lane records this default as `NEXTEST_PROFILE`, replacing
-an inherited profile; a configured lane environment may supply its own value.
+an inherited profile; a configured lane environment can supply its own value.
 An explicit `--profile` takes precedence, including the stress runner's `stress`.
+
 Process deadlines and scheduling overrides live in
-[nextest.toml](../../.config/nextest.toml). They include process startup and teardown
+[nextest.toml](../../.config/nextest.toml). They include startup and teardown
 and do not change macro body deadlines. The profile follows the lane toggle,
-including tests that opt out of Flash inside that lane.
-Flash defaults to one second; the Sync queue PCM captures explicitly retain their
-30-second process deadline. Nextest inherits default overrides before applying
-profile-level defaults, so deadline exceptions must be explicit in `flash`.
+including tests that opt out of Flash inside that lane. Flash defaults to one
+second; Sync queue PCM captures keep their 30-second deadline. Nextest inherits
+default overrides before applying profile defaults, so deadline exceptions must
+be explicit in `flash`.
 
 ## Key Types
 

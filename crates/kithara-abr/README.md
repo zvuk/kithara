@@ -51,7 +51,7 @@ fn main() {
 }
 ```
 
-`AbrController::new` returns `Arc<Self>`. The controller is registered with multiple peers via `register(peer)`; dropping the returned `AbrHandle` unregisters the peer automatically.
+`AbrController::new` returns `Arc<Self>`. Register more than one peer with `register(peer)`. Dropping the returned `AbrHandle` unregisters the peer automatically.
 
 Decisions run on the downloader's loop as peers make progress; the controller
 spawns no task of its own.
@@ -74,11 +74,11 @@ spawns no task of its own.
 
 <tr><td><code>AbrMode</code></td><td>enum</td><td><code>Auto(Option&lt;variant_index&gt;)</code> or <code>Manual(variant_index)</code></td></tr>
 
-<tr><td><code>VariantInfo</code></td><td>struct</td><td>Variant descriptor — <code>bandwidth_bps</code>, codec, container, name, …</td></tr>
+<tr><td><code>VariantInfo</code></td><td>struct</td><td>Variant descriptor - <code>bandwidth_bps</code>, codec, container, name, ...</td></tr>
 
-<tr><td><code>AbrDecision</code></td><td>enum</td><td>Decision result — stay on the current variant or switch to a target variant with a reason</td></tr>
+<tr><td><code>AbrDecision</code></td><td>enum</td><td>Decision result - stay on the current variant or switch to a target variant with a reason</td></tr>
 
-<tr><td><code>AbrReason</code></td><td>enum</td><td>Why the decision fired (UpSwitch, DownSwitch, MinInterval, NoEstimate, ManualOverride, …)</td></tr>
+<tr><td><code>AbrReason</code></td><td>enum</td><td>Why the decision fired (UpSwitch, DownSwitch, MinInterval, NoEstimate, ManualOverride, ...)</td></tr>
 
 <tr><td><code>BandwidthSource</code></td><td>enum</td><td>Whether a sample came from a primary fetch or an on-demand range</td></tr>
 
@@ -92,6 +92,6 @@ spawns no task of its own.
 
 ## Integration
 
-Used by `kithara-hls` for variant selection. Fully independent of HLS specifics — can be used with any adaptive streaming protocol.
+Used by `kithara-hls` for variant selection. Fully independent of HLS specifics - it works with any adaptive streaming protocol.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-abr) for detailed contracts, invariants, and internals.

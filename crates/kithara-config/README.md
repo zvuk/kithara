@@ -14,10 +14,9 @@
 
 # kithara-config
 
-Derives for configuration types. A subsystem keeps the configuration that
-governs it and reads its settings from there; `#[derive(Config)]` generates the
-builder, getters, snapshot, validation, and live changes from one
-`#[config(...)]` attribute, so none of that is written by hand.
+Derives for configuration types. A subsystem keeps its configuration and reads
+settings from it. `#[derive(Config)]` generates the builder, getters, snapshot,
+validation, and live changes from one `#[config(...)]` attribute.
 
 ## Usage
 
@@ -43,7 +42,7 @@ assert_eq!(settings.values().retries, 3);
 
 ### `#[config(...)]` options
 
-On the type, `fields(...)` sets defaults that each field may override; a
+On the type, `fields(...)` sets defaults that each field can override; a
 field's explicit group replaces the inherited one. Conflicting options are
 errors.
 
@@ -66,16 +65,16 @@ errors.
 
 ## Key Types
 
-- `Config` — the retained configuration; `values()` returns an owned
+- `Config` - the retained configuration; `values()` returns an owned
   snapshot (`<Name>Values`).
-- `ConfigOwner` — `config()` on the type that owns a configuration; derive it
+- `ConfigOwner` - `config()` on the type that owns a configuration; derive it
   with `#[config_owner(field)]`, `#[config_owner(Type, field.path)]`, or
   `#[config_owner(delegate(field))]`.
-- `CheckedConfig` — `validated()` runs field checks in declaration order;
+- `CheckedConfig` - `validated()` runs field checks in declaration order;
   document merges pass the same checks.
-- `LiveConfig` — a `live` field becomes a variant of `<Name>Change`; `check`
+- `LiveConfig` - a `live` field becomes a variant of `<Name>Change`; `check`
   validates one change, `apply_change` applies it without allocating.
-- `Configure` — implemented by an owner: `configure(change, at)` schedules a
+- `Configure` - implemented by an owner: `configure(change, at)` schedules a
   change, `settings()` returns the configuration as last applied. The derive
   adds `<Name>Control` (getters and `set_<field>`) and `<Name>Exec`.
 

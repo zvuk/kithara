@@ -31,4 +31,4 @@ Prints structural twin clusters and parallel fallback-chain candidates ranked by
 
 - `SimilarityArgs`: CLI arguments controlling scan profile and report outputs.
 - `Profile`: Analysis strictness level (`Audit`, `Advisory`, `Strict`).
-- `run`: Executes similarity checks against a workspace `Ctx`.
+- `run`: Runs similarity checks against a workspace `Ctx`.

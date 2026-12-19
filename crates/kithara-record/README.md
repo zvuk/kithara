@@ -20,7 +20,7 @@ sessions.
 `RecordingCore` converts interleaved `f32` PCM into one independently playable
 configured part. `RecordingSink` is the transactional byte boundary: write at an
 offset, commit the final length, or abort. The optional `assets` feature
-provides `AssetPartSink` for transactional recording into `AssetStore`.
+gives `AssetPartSink` for transactional recording into `AssetStore`.
 
 ## Usage
 

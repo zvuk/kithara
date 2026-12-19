@@ -59,18 +59,18 @@ the first `L` output frames are silent pre-roll.
 
 ## Key Types
 
-- `Host` — the session; `insert`, `remove`, settings, subscriptions.
-- `HostConfig` — realtime (device) or, with the `offline` feature, offline
+- `Host` - the session; `insert`, `remove`, settings, subscriptions.
+- `HostConfig` - realtime (device) or, with the `offline` feature, offline
   session: block size, deck limits, limiter, starting settings.
-- `HostOwned` — control handle of an inserted deck.
-- `HostSettings` — sample rate, session tempo, metronome, and ducking; they
+- `HostOwned` - control handle of an inserted deck.
+- `HostSettings` - sample rate, session tempo, metronome, and ducking; they
   change while the session runs.
 
 ## Features
 
-- `offline` — render a fixed range of frames without an audio device
+- `offline` - render a fixed range of frames without an audio device
   (`kithara_output::OfflineRenderer`).
-- `backend-cpal` — native device output through CPAL. Null realtime and offline
+- `backend-cpal` - native device output through CPAL. Null realtime and offline
   output do not require it; native Device output reports an error without it.
 
 ## Integration

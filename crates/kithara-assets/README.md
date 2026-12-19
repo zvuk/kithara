@@ -14,7 +14,7 @@
 
 # kithara-assets
 
-Assets store (disk or in-memory) with lease/pin semantics and LRU eviction. An *asset* is a logical source containing one or more semantic *resources*. An `AssetLayout` maps those values to `<asset_root>/<resource_path>`; callers cannot inject a preformed relative cache path. One cheap, `Arc`-backed `AssetStore<S>` handle can be cloned into every file, HLS, playback, and analysis consumer while retaining one backend, layout registry, index set, eviction policy, and application-owned `PoolRegion<S>`.
+Assets store (disk or in-memory) with lease/pin semantics and LRU eviction. An *asset* is a logical source containing one or more semantic *resources*. An `AssetLayout` maps those values to `<asset_root>/<resource_path>`; callers cannot inject a preformed relative cache path. Clone the cheap `Arc`-backed `AssetStore<S>` handle into every file, HLS, playback, and analysis consumer. All clones share one backend, layout registry, index set, eviction policy, and `PoolRegion<S>`.
 
 ## Usage
 
@@ -61,24 +61,24 @@ assert!(matches!(resource, AcquisitionResult::Pending(_)));
 
 - `AssetStore<S>` - the unified shared handle over `Disk` or `Memory` storage.
 - `AssetStore::builder(pools)` - requires the application-owned `PoolRegion<S>` and configures the store and its immutable layout registry.
-- `AssetLayout` / `AssetLayoutRegistry` — own cache-root and resource-path policy, with optional overrides selected by protocol marker type.
-- `AssetSource` / `AssetResource` — semantic input to the selected layout.
-- `AssetScope` / `ResourceKey` — validated output used by cache operations.
+- `AssetLayout` / `AssetLayoutRegistry` - own cache-root and resource-path policy, with optional overrides selected by protocol marker type.
+- `AssetSource` / `AssetResource` - semantic input to the selected layout.
+- `AssetScope` / `ResourceKey` - validated output used by cache operations.
 - `AssetStore::attach_pending_resource(&key, read_pos, look_ahead)` - joins or creates the canonical pending-resource acquisition used by protocol crates.
-- `ResourceAcquisition` — the Pending/Ready `AcquisitionResult<AssetWriter, AssetReader>` surfaced by the facade.
+- `ResourceAcquisition` - the Pending/Ready `AcquisitionResult<AssetWriter, AssetReader>` surfaced by the facade.
 
 ### Public contract
 
-The public storage contract is `AssetStore<S>` plus the source/resource/layout/key types used to mint validated keys. Decorator and backend implementation types are not configuration alternatives. Define the closed pool schema at the application boundary, build its `PoolRegion<S>` once, construct the store with `AssetStore::builder(pools)`, and pass cheap clones of the store and region to consumers that share the same hard budget.
+The public storage contract is `AssetStore<S>` plus the source/resource/layout/key types used to mint validated keys. Decorator and backend implementation types are not configuration alternatives. Define the closed pool schema at the application boundary, build its `PoolRegion<S>` once, and construct `AssetStore::builder(pools)`. Pass cheap clones of the store and region to consumers that share the hard budget.
 
 ## Features
 
-- `client-reqwest` / `client-wreq` and `tls-rustls` / `tls-native` — forward network backend selection to storage/test-utils dependencies.
-- `usdt` — USDT probes for tracing.
-- `mock` — enables generated mocks for tests.
+- `client-reqwest` / `client-wreq` and `tls-rustls` / `tls-native` - forward network backend selection to storage/test-utils dependencies.
+- `usdt` - USDT probes for tracing.
+- `mock` - enables generated mocks for tests.
 
 ## Integration
 
-Sits between `kithara-storage` (low-level I/O) and protocol crates (`kithara-file`, `kithara-hls`). Provides a unified `AssetStore<S>` type (`Disk`/`Mem`) that internally composes decorators: `LeaseAssets<CachedAssets<ProcessingAssets<EvictAssets<...>>>>`.
+Sits between `kithara-storage` (low-level I/O) and protocol crates (`kithara-file`, `kithara-hls`). Gives a unified `AssetStore<S>` type (`Disk`/`Mem`) that internally composes decorators: `LeaseAssets<CachedAssets<ProcessingAssets<EvictAssets<...>>>>`.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-assets) for detailed contracts, invariants, and internals.

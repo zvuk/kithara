@@ -69,25 +69,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Key Types
 
-- `Audio<S>` — open decoded source; the owning lane reads frames, seeks, and
+- `Audio<S>` - open decoded source; the owning lane reads frames, seeks, and
   sets its host sample rate.
-- `AudioConfig<T>` — `bon` builder for stream config, decode backend,
+- `AudioConfig<T>` - `bon` builder for stream config, decode backend,
   decoder-owned resampling, gapless mode, source readiness, and events.
-- `AudioSource` — worker-independent per-track decoded-audio source contract.
-- `Activity` / `ActivityWriter` (from `kithara-stream`) — read-only loader
+- `AudioSource` - worker-independent per-track decoded-audio source contract.
+- `Activity` / `ActivityWriter` (from `kithara-stream`) - read-only loader
   snapshot and its move-only publisher, transferred once to the owning lane
   through `Audio::take_activity_writer`.
-- `ResamplerQuality` / `ResamplerOptions` — sample-rate-conversion config
+- `ResamplerQuality` / `ResamplerOptions` - sample-rate-conversion config
   threaded into the decoder-owned resampler plan.
 
 ## Features
 
 - `symphonia` (default), `apple`, `apple-fused-src`, `android`, `webcodecs`,
-  `fdk-aac` — decoders, forwarded to `kithara-decode`.
-- `resample-rubato` (default), `resample-glide` — sample-rate converters.
+  `fdk-aac` - decoders, forwarded to `kithara-decode`.
+- `resample-rubato` (default), `resample-glide` - sample-rate converters.
 - `client-reqwest` (default), `client-wreq`, `tls-rustls` (default),
-  `tls-native` — HTTP and TLS, forwarded to network crates.
-- `mock`, `usdt` — test mocks and USDT probes.
+  `tls-native` - HTTP and TLS, forwarded to network crates.
+- `mock`, `usdt` - test mocks and USDT probes.
 
 ## Integration
 

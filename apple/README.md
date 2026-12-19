@@ -8,26 +8,25 @@
 
 # Kithara for Apple
 
-Swift package for iOS and macOS: an AVPlayer-style API over the Kithara audio
-engine with queue playback, volume and mute, seek, and adaptive bitrate. The
-Rust core is exposed through UniFFI and ships as a pre-built XCFramework.
+Swift package for iOS and macOS with an AVPlayer-style API: queue playback,
+volume, mute, seek, and adaptive bitrate. UniFFI exposes the Rust core as an
+XCFramework.
 
 ## Installation
 
-The package manifest is the repository root `Package.swift`, not this
-directory; it declares the minimum platforms and three products: `Kithara` (the
-Swift API), `KitharaFFI` (generated UniFFI bindings, not for direct use), and
-`KitharaRx` (an optional RxSwift bridge over the Combine publishers). They sit
-on the `KitharaFFIInternal` binary target, the XCFramework holding the Rust
-core. Depend on `https://github.com/zvuk/kithara` at a tag from the
-[Releases page](https://github.com/zvuk/kithara/releases), or add the unpacked
-`Kithara.xcframework.zip` from the release assets to the app target by hand.
+The root `Package.swift` is the manifest, not this directory. It defines minimum
+platforms and three products: `Kithara` (Swift API), `KitharaFFI` (internal
+UniFFI bindings), and `KitharaRx` (optional RxSwift bridge over Combine). They
+use `KitharaFFIInternal`, the Rust XCFramework binary target. Depend on
+`https://github.com/zvuk/kithara` at a
+[release tag](https://github.com/zvuk/kithara/releases), or add unpacked
+`Kithara.xcframework.zip` to the app target.
 
-**Binary selection trap.** `KITHARA_LOCAL_DEV` only *overrides* the choice;
-with it unset the manifest uses a local `apple/KitharaFFIInternal.xcframework`
-whenever that path exists, and the pinned release download otherwise. A stale
-locally built framework therefore silently wins over the tagged binary — set
-the variable to `0` to force the release download, or delete the local one.
+**Binary selection trap.** `KITHARA_LOCAL_DEV` only *overrides* selection. When
+unset, `Package.swift` uses local `apple/KitharaFFIInternal.xcframework` if
+present, else the pinned release download. A stale local framework wins silently
+over the tagged binary. Set `KITHARA_LOCAL_DEV` to `0` or delete the local
+framework to use the release.
 
 ## Build
 
@@ -42,23 +41,19 @@ just platform apple integration-regressions [name]
 just platform apple doc                            # DocC for Kithara and KitharaRx
 ```
 
-The XCFramework lands at `apple/KitharaFFIInternal.xcframework`. Release
-carries `macos-arm64_x86_64`, `ios-arm64`, and the fat
-`ios-arm64_x86_64-simulator`; **debug carries only `ios-arm64-simulator`**, so a
-generic simulator destination asks for architectures the debug framework never
-claimed and the link fails with a missing-symbol error for x86_64. Pin
-`ARCHS=arm64` against a debug build.
+Output lands at `apple/KitharaFFIInternal.xcframework`. Release includes
+`macos-arm64_x86_64`, `ios-arm64`, and `ios-arm64_x86_64-simulator`. **Debug
+includes only `ios-arm64-simulator`**, so a generic simulator destination fails
+to link x86_64 symbols. Pin `ARCHS=arm64` for debug builds.
 
 Traps:
 
-- `test` and `integration-regressions` need `KITHARA_TEST_SERVER_URL` pointing
-  at a running hermetic test server, and resolve an iOS simulator themselves;
-  KITHARA_IOS_DESTINATION overrides that choice with an xcodebuild destination.
-- Explicit modules build the SDK's own PCMs into a shared module cache, and on
-  a cold cache Xcode fails that step for the demo scheme with a redefinition of
-  module `SwiftShims`. A warm cache hides it, so it reads as intermittent; the
-  recipe disables explicit modules. Tool versions are pinned in
-  `.config/ci-pins.toml`.
+- `test` and `integration-regressions` need `KITHARA_TEST_SERVER_URL` set to a
+  running hermetic test server. They pick a simulator unless
+  KITHARA_IOS_DESTINATION overrides it.
+- Explicit modules cache SDK PCMs in a shared folder. On a cold cache, Xcode
+  fails the demo scheme with a `SwiftShims` redefinition. The recipe disables
+  explicit modules. Tool versions are pinned in `.config/ci-pins.toml`.
 
 ## Usage
 
@@ -86,9 +81,9 @@ final class MySeekCallback: SeekCallback, @unchecked Sendable {
 
 ### Network and DRM (HLS-AES)
 
-Pass key rules, the auth token, and the crossfade window in `Config` so the
-player starts in that state; `setupHlsAes`, `setupNetwork`, and
-`crossfadeDuration` change them at run time.
+Pass key rules, auth token, and crossfade window in `Config` for initial state.
+Use `setupHlsAes`, `setupNetwork`, and `crossfadeDuration` to update them at
+run time.
 
 ```swift
 final class SaltedCipher: KeyProcessor, @unchecked Sendable {
@@ -113,11 +108,10 @@ let player = KitharaPlayer(
 player.updatePeakBitrate(wifi: 2_000_000, cellular: 500_000)
 ```
 
-Before inserting an authenticated item, use `await player.load(item)` to
-populate `item.durationSec` with the player's network and key configuration.
-`await item.load()` uses only the item's own configuration when it is detached.
-For HLS, metadata loading reads playlists without fetching keys or segments;
-playback readiness is reported separately through item status events.
+Before inserting an authenticated item, run `await player.load(item)` to fill
+`item.durationSec` with the player config. When detached, `await item.load()`
+uses only the item config. For HLS, load reads playlists without keys or
+segments. Item status events report readiness.
 
 ### Events
 
@@ -151,21 +145,19 @@ let store = AssetStore(root: appSupportDirectory.path, layouts: layouts)
 let player = KitharaPlayer(config: .init(store: store))
 ```
 
-Default player configurations use the process-wide `AssetStore.shared`.
-An explicit store with its own root retains separate storage ownership.
+Default configs share `AssetStore.shared`. An explicit store owns a separate
+root.
 
-Ownership: `AssetStore` owns the outer cache directory and an immutable
-snapshot of its layouts, so later registrations reach only later stores and one
-store serves any number of players; the Rust registry takes a registration
-immediately. An empty registry uses Kithara's defaults. `MyFileAssetLayout` and
-`MyHlsAssetLayout` implement `AssetLayout`; their `root(source:)` and
-`path(resource:)` callbacks are retained by Rust, choose paths below the outer
-directory, and are rejected on invalid output rather than rewritten or
-defaulted — the protocol documentation owns the portable component rules.
+Ownership: `AssetStore` owns the outer cache directory and a frozen layout
+snapshot. Later registrations affect only later stores, and one store serves
+many players. An empty registry uses defaults.
 
-When remote URLs carry content identity in query parameters, register the
-built-in domain-aware layout — through the same ordinary registration used for
-application layouts — for each applicable protocol:
+`MyFileAssetLayout` and `MyHlsAssetLayout` implement `AssetLayout`. Rust keeps
+their `root(source:)` and `path(resource:)` callbacks and rejects invalid paths
+instead of rewriting them. The protocol docs own portable path rules.
+
+For content identity in query parameters, register the built-in layout for
+each protocol:
 
 ```swift
 let queryIdentity = AssetLayouts.queryIdentity(rules: [
@@ -179,19 +171,17 @@ layouts.register(queryIdentity, for: .file)
 layouts.register(queryIdentity, for: .hls)
 ```
 
-Rules are evaluated in order; domains are exact hosts, `*.domain` for
-subdomains, or `*`. Only the listed parameters affect the cache root, so signed
-URL parameters such as expiry timestamps are ignored, and the raw query is
-never stored in a cache path.
+Rules match in order. Domains are exact hosts, `*.domain`, or `*`. Only listed
+parameters change the cache root, so expiry parameters are ignored. The raw
+query is not stored in cache paths.
 
 ## Demo and Playground
 
-[`Examples/KitharaDemo`](Examples/KitharaDemo) plays any URL (MP3, AAC, FLAC,
-HLS) with transport, seek, volume, and rate; launch it with
-`just platform apple demo`. The
-[playground](Examples/KitharaDemo/KitharaPlayground.playground) exercises the
-core API without the app — build a debug XCFramework, then run
-`KITHARA_LOCAL_DEV=1 open Package.swift` from the repository root.
+[`Examples/KitharaDemo`](Examples/KitharaDemo) plays MP3, AAC, FLAC, and HLS
+URLs. Launch it with `just platform apple demo`. The
+[playground](Examples/KitharaDemo/KitharaPlayground.playground) tests the core
+API without the app. Build a debug XCFramework, then run
+`KITHARA_LOCAL_DEV=1 open Package.swift` from the repo root.
 
 ## License
 

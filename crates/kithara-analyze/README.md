@@ -52,21 +52,20 @@ error. `--format binary` requires `--out`: a binary record has no line
 delimiter.
 
 Without `--out`, stdout contains one JSON line per record and diagnostics go to
-stderr. `--out DIR` writes each record to a same-directory temporary file,
-flushes it, and publishes the completed file as `<id>.json` (or `<id>.analysis`
-in the binary format) without replacing an
-occupied destination. A conflict preserves the occupied destination and exits 1.
-On Unix paths that cannot use no-replace rename, publication uses a hard link
-followed by temporary-name cleanup; cleanup failure or interruption can leave an
-additional temporary hard link to the same completed file. Analysis records contain `id`,
-`src`, `status`,
-`tool_version`, artifact `fingerprint` tags, the `source` frame axis, `coverage`,
-`missing`, `beat`, `grid`, `grid_unavailable`, `key` and `waveform`. Markers use
-source frames; the grid uses media seconds. Waveform records include the bucket
-span in source frames and four companded band heights per side: low, low_mid,
-high_mid and high. Each bucket is `[left, right]`, each side an array of four
-heights in band order; at 48 kHz the default column spans 64 frames. Absent
-artifacts are null.
+stderr. `--out DIR` writes to a same-directory temporary file and flushes it.
+It publishes the file as `<id>.json` (or `<id>.analysis` for binary) without
+replacing an occupied path. Conflicts keep the existing file and exit 1. On Unix
+without no-replace rename, publication uses a hard link and removes the
+temporary name. Cleanup errors can leave an extra temporary hard link to the
+completed file.
+
+Analysis records contain `id`, `src`, `status`, `tool_version`, artifact
+`fingerprint` tags, `source`, `coverage`, `missing`, `beat`, `grid`,
+`grid_unavailable`, `key`, and `waveform`. Markers use source frames; the grid
+uses media seconds. Waveform records include the bucket span and four companded
+band heights per side: low, low_mid, high_mid, and high. Each bucket is
+`[left, right]` with four heights in band order; at 48 kHz a column spans 64
+frames. Absent artifacts are null.
 
 Failed records carry `id`, `src`, `status: "failed"` and `error`. Cancelled
 records carry `id`, `src` and `status: "cancelled"`.

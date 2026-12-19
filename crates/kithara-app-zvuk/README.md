@@ -12,7 +12,7 @@
 
 # kithara-app-zvuk
 
-Workspace crate (`publish = false`) providing the Zvuk library source and page.
+Workspace crate (`publish = false`) giving the Zvuk library source and page.
 Supports search, liked tracks, playlists, HLS/progressive stream resolution, and like/unlike
 requests on native and WASM targets.
 
@@ -64,16 +64,16 @@ sources:
 
 ### Account
 
-The account connects through Zvuk's device sign-in: Connect requests a code,
-opens its confirmation page in the system browser and polls, at most every two
-seconds, until the code is confirmed, expires or is cancelled. The access token lives
-under the key `zvuk` of the app's secret store: the `secrets` section of the
-configuration overlay, or with `keystore` the operating system's store under the
-service `kithara`. A stored token starts the account signed in; a build without
-`keystore` also takes one written by hand as `secrets: { zvuk: <token> }`.
-Disconnect asks Zvuk to revoke the session and removes the stored token whatever
-Zvuk answers; a code confirmed while the store refuses the write is revoked
-again.
+The account connects through Zvuk's device sign-in. Connect requests a code,
+opens the confirmation page in the browser, and polls every two seconds until
+confirmed, expired, or cancelled.
+
+The access token lives under key `zvuk` in the `secrets` overlay section. With
+`keystore`, it lives in the operating system store under service `kithara`. A
+stored token starts the account signed in. Without `keystore`, a build also
+accepts `secrets: { zvuk: <token> }`. Disconnect asks Zvuk to revoke the session
+and always removes the stored token. If the store refuses a confirmed code, the
+account revokes it again.
 
 The account task is the single writer of the token. Catalogue requests and the
 `zvuk.com` key grant read it per request; without a token the catalogue sends
@@ -91,9 +91,9 @@ cursor and appends each stable result identity at most once. Artist and album
 rows open their track lists through their stable identities, and Back restores
 the retained search without another request.
 
-Track metadata appears before stream resolution. Pending, unavailable or failed
-stream rows stay visible but carry no drag data; changing the query, scope,
-entity, account or shutting down cancels the obsolete request and enrichment.
+Track metadata appears before stream resolution. Pending, unavailable, or failed
+stream rows stay visible without drag data. Changing query, scope, entity, or
+account, or shutting down, cancels obsolete requests and enrichment.
 
 See [library sources](https://github.com/zvuk/kithara/wiki/kithara-app#library-sources)
 for the source contract.

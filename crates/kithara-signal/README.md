@@ -14,12 +14,12 @@
 
 # kithara-signal
 
-Value types for decoded audio, shared by decoders, playback, and analysis:
-format (`AudioSpec`, `ChannelLayout`), chunks and their timeline, frame and sample units,
-sample/time conversion, frame-range coverage, and the session output axis.
-`SourceSpan` keeps the exact source-to-output mapping through nested slices.
-No I/O, no threads, no DSP dependency or backend features. Layout conversion
-operations over these types are provided by `kithara-dsp`.
+Value types for decoded audio, shared by decoders, playback, and analysis.
+Covers format (`AudioSpec`, `ChannelLayout`), chunks and timelines, frame and
+sample units, sample/time conversion, frame-range coverage, and the session
+output axis. `SourceSpan` keeps the exact source-to-output mapping through
+nested slices. No I/O, no threads, no DSP dependency, and no backend features.
+`kithara-dsp` gives layout conversion operations over these types.
 
 ## Usage
 

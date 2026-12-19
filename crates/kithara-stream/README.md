@@ -119,10 +119,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Key Types
 
-- `Source` — sync random-access surface for decoders (`wait_range`, `read_at`, `position`, `len`, `media_info`, `byte_map`, `variant_control`, `abr_handle`).
-- `Stream<T>` — `Read + Seek` wrapper around any `T: StreamType`.
-- `StreamType` — marker for protocol types (`File`, `Hls`) with associated `Config` and `Events`.
-- `AudioCodec` / `ContainerFormat` / `MediaInfo` — canonical media vocabulary, single source of truth.
+- `Source` - sync random-access surface for decoders (`wait_range`, `read_at`, `position`, `len`, `media_info`, `byte_map`, `variant_control`, `abr_handle`).
+- `Stream<T>` - `Read + Seek` wrapper around any `T: StreamType`.
+- `StreamType` - marker for protocol types (`File`, `Hls`) with associated `Config` and `Events`.
+- `AudioCodec` / `ContainerFormat` / `MediaInfo` - canonical media vocabulary, single source of truth.
 
 ## Integration
 

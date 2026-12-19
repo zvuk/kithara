@@ -34,63 +34,51 @@ Prints per-check lint findings against baselines, nextest pass/fail summaries, o
 
 ### Configuration
 
-For a selected workspace in another directory, load its manifest with
-`Ctx::load_from_manifest(&manifest_path)` and pass that context to `run`.
-The lint, manifest, Clippy, test and health commands use its Cargo membership,
-configuration and child working directory. They do not change the process cwd.
-Root packages, custom member directories and dependency aliases retain their
-Cargo identity; explicit lint paths keep their requested scope and exclusions.
-`[workspace-scan].default_roots` can select a project's existing default Rust
-source domain; an empty list follows Cargo targets and their declared modules.
-Explicit scopes override those defaults. Configured dependency-direction checks
-resolve the full graph through the selected context; ordinary contexts can load
-empty workspaces. Prepare dependencies before an offline graph check.
+Load another workspace manifest with `Ctx::load_from_manifest(&manifest_path)`
+and pass that context to `run`. Lint, manifest, Clippy, test, and health
+commands keep the process cwd unchanged and use that Cargo membership. Root
+packages, custom member directories, and aliases keep their Cargo identity.
+Explicit lint paths keep their scope and exclusions.
 
-Generic checks are enabled independently of Kithara ownership. Arc/Tokio,
-cancellation, smoothing, Firewheel and Kithara-specific derive checks require
-explicit subjects or enable/owner settings in the existing arch/idioms config.
-Kithara's own configuration selects that policy; a consumer does not inherit
-it from the dependency's checkout. README checks resolve declared or inherited
-package metadata only for selected files, using each package's declared README
-path. Unit tests use local policy fixtures; workspace tests own Kithara's actual
-configuration and source contracts.
+`[workspace-scan].default_roots` selects default Rust roots; an empty list
+follows Cargo targets and modules. Explicit scopes override defaults. Dependency
+checks resolve the full graph through the selected context; prepare dependencies
+before offline runs.
 
-Clippy uses the configured Cargo tool role. Its optional
-`[clippy].macos_features` defaults to an empty list; Kithara explicitly selects
-its Apple product feature in its own config. Test lanes and health stages
-continue to use the selected project's existing command/tool configuration.
-Prepare dependency and executable inputs before an offline run; a prepared
-locked consumer needs no adjacent Kithara checkout.
+Generic checks run without Kithara ownership. Arc/Tokio, cancellation,
+smoothing, Firewheel, and Kithara derive checks need explicit config settings.
+Consumers do not inherit Kithara policy from this checkout. README checks use
+declared metadata only for selected files.
 
-Everything project-specific comes from `.config/xtask.toml`, parsed once into
-the context. The file is optional: a project with none gets documented code
-defaults. A project puts its own sections under `[ext.*]`, which the core passes
-through untouched, and registers only its own heavyweight commands as deep
-stages. External programs are addressed by role under `[tools.<role>]`, so a
-project that installs them elsewhere sets a path instead of patching the core.
-Quality Lab intentionally keeps a separate, **required**
-`.config/quality-lab.toml` so heavyweight analyzers never reach the fast lint
-path. The ownership rules, the schema's strictness, and what each section is
-allowed to declare are in [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-devtools).
+Clippy uses the configured Cargo tool role. `[clippy].macos_features` defaults
+to empty; Kithara selects its Apple feature in config. Locked offline consumers
+need no adjacent Kithara checkout once inputs are prepared.
+
+Project settings come from optional `.config/xtask.toml`, parsed once into the
+context. Projects put custom sections under `[ext.*]` and register deep stages.
+External tools use `[tools.<role>]` paths. Quality Lab keeps a separate required
+`.config/quality-lab.toml` so heavyweight analyzers stay out of fast lint. See
+[crate contracts](https://github.com/zvuk/kithara/wiki/kithara-devtools) for
+schema ownership rules.
 
 ### Workspace plugins
 
 `run_with_plugins(&command, &ctx, &registry)` accepts explicit project policy.
 `PluginRegistry::add_check(namespace, check)` registers a
-`kithara_devtools_ratchet::Check`; `run` supplies an empty registry. Plugins
-join the selected namespace's check filter, strict thresholds, baselines,
-autofix dispatch and verdict cache. Plugin schemas validate before checks run.
-A plugin with settings implements `validate_config` using `Thresholds::parse`
-and a `#[serde(default, deny_unknown_fields)]` schema. The default schema accepts
-no fields. IDs are unique within each namespace.
+`kithara_devtools_ratchet::Check`; `run` uses an empty registry. Plugins join
+filters, strict thresholds, baselines, autofix dispatch, and verdict caching.
+Schemas validate before checks run, with unique IDs per namespace.
 
-`set_platform_targets` installs a `PlatformTargetResolver` for the caller's
-test-attribute and Apple cfg syntax. Platform-specific selection without a
-resolver returns a configuration error. Ordinary test commands need none.
-Kithara registers its resolver in `xtask`; its syntax discovery lives with
-`kithara-test-args` behind the `discovery` feature. Disabling `lint` excludes
-`kithara-devtools-arch`. Disabling all default features excludes the command
-facade and its parsing dependencies, including `syn`.
+A plugin with settings implements `validate_config` using `Thresholds::parse`
+and `#[serde(default, deny_unknown_fields)]`. The default schema accepts no
+fields.
+
+`set_platform_targets` installs a `PlatformTargetResolver` for test attributes
+and Apple cfg syntax. Platform selection without a resolver fails; ordinary test
+commands need none. Kithara registers its resolver in `xtask` using
+`kithara-test-args` with `discovery`. Disabling `lint` excludes
+`kithara-devtools-arch`; disabling defaults excludes the command facade and
+`syn`.
 
 ### Test selection
 
@@ -100,66 +88,51 @@ draft filter. An explicit `--narrow` still requires a nextest runner.
 
 ### AST configuration
 
-AST rule definitions belong to the caller's ordinary `sgconfig.yml` and its
-native `ruleDirs` / `utilDirs`. This crate supplies execution and diagnostic
-handling; it contains no embedded rule collection. Kithara keeps every maintained
-rule source in root `.config/ast-grep`.
+AST rules live in the caller's `sgconfig.yml` (`ruleDirs` and `utilDirs`). This
+crate runs checks with no embedded rules; Kithara stores rules in
+`.config/ast-grep`.
 
-The default source scope follows Cargo targets and their modules; a standalone
-`Ctx::new` scans its root without Cargo metadata. Explicit paths override that
-scope. `[ast-grep].default_roots` owns the caller's AST domain independently of
-Rust-only scan roots. `[lint_exclude]` owns test/tooling exclusions, while
-`scan_all_rules` and rule-local `metadata.scan_all: true` select the union of
-unfiltered rules. `scan_all_rules` resolves identities and report categories from the same native
-configuration. Unknown or duplicate identities fail explicitly. Strict mode
-promotes warning diagnostics; execution errors and existing fix safeguards stay
-in force.
+Default scope follows Cargo targets and modules; `Ctx::new` scans its root
+without Cargo metadata. Explicit paths override defaults.
+`[ast-grep].default_roots` owns the AST domain, and `[lint_exclude]` owns
+exclusions.
 
-An external consumer prepares any selected canonical rule exports explicitly
-and supplies its own ordinary scan configuration. Generated exports retain the
-source revision and content provenance; they are build artifacts, not another
-maintained rule library. Exchange results with the exact source revision,
-selected IDs, executable pin and consumer scope.
+`scan_all_rules` and `metadata.scan_all: true` select the union of unfiltered
+rules from native config. Unknown or duplicate IDs fail explicitly. Strict mode
+promotes warnings while keeping errors and fix safeguards. External consumers
+prepare canonical rule exports with provenance and pass exact revisions and
+pins.
 
 ## Key Types
 
-`CoreCommand` groups the shared commands into a few families:
+`CoreCommand` groups shared commands into four families:
 
-- **Hygiene** — formatting, typo and ast-grep wrappers, Cargo manifest checks,
-  per-package orphan detection, and the ratcheted `arch` / `style` / `idioms`
-  lint namespaces. *(feature `lint`)*
-- **Analysis** — recursive Rust type-shape and behavior similarity, parallel
-  execution chains behind a fork, workspace health, public-surface comparison, feature-powerset checking, and the
-  deterministic quality assessment plus the opt-in Quality Lab for heavyweight
-  external analyzers.
-- **Execution** — workspace tests, the test-suite performance pipeline and its
-  baseline comparison, and repeated-test evidence runs with independent
-  verification of the downloaded artifact.
-- **Reporting** — LOD-controlled Mermaid architecture views built from source,
-  runtime, and semantic evidence *(feature `viz`)*, and consolidation of one CI
-  run's archived quality artifacts into a single markdown report.
+- **Hygiene** - formatting, typo, ast-grep, and manifest checks, orphan
+  detection, and `arch`, `style`, and `idioms` lint namespaces. *(feature
+  `lint`)*
+- **Analysis** - Rust type and behavior similarity, parallel chains, workspace
+  health, public-surface diffs, feature-powerset checks, and quality reports.
+  Also runs opt-in Quality Lab analyzers.
+- **Execution** - workspace tests, performance pipelines, baseline comparison,
+  and repeated-test runs with artifact checks.
+- **Reporting** - LOD-controlled Mermaid architecture views *(feature `viz`)*.
+  Also consolidates CI quality artifacts into one Markdown report.
 
-Command names, flags, and output contracts are owned by the root `justfile`,
-`.config/just/`, and
-[`../../docs/guides/tooling.md`](../../docs/guides/tooling.md), not by this
-crate's docs; `just tooling xtask --help` lists the current surface.
+Command names, flags, and output contracts live in `justfile`, `.config/just/`,
+and [`../../docs/guides/tooling.md`](../../docs/guides/tooling.md). Run
+`just tooling xtask --help` to list the surface.
 
 ## Features
 
-- `commands` (default through `lint` and `viz`) - the shared command facade,
-  context, plugin registry and command-family re-exports. These APIs use derive-based parsing dependencies.
-- `lint` (default) — the syn-based `arch` / `style` / `idioms` lint family.
+- `commands` (default through `lint` and `viz`) - command facade, context, plugin
+  registry, and re-exports. Uses derive-based parsing dependencies.
+- `lint` (default) - syn-based `arch`, `style`, and `idioms` lint family.
 - `viz` (default) - architecture visualization.
 
-Architecture runtime scenarios use `kithara-devtools-trace-format` for versioned records and
-JSONL writing. Importing, correlation, source matching, and graph rendering remain
-in devtools.
+Architecture runtime scenarios use `kithara-devtools-trace-format` for records
+and JSONL writing. Importing, correlation, matching, and rendering stay in
+devtools.
 
-`lint` and `viz` imply `commands`. Default builds retain the complete command
-surface. `--no-default-features --features commands` selects the shared commands
-without the lint or visualization families.
-
-With all features disabled, this facade exports no command APIs and its dependency
-tree contains neither `kithara-devtools-arch` nor `syn`. Consumers selecting the
-reduced command surface must enable `commands` explicitly; the shared context and
-CLI derives require syntax-parser dependencies even for non-analysis commands.
+`lint` and `viz` imply `commands`. `--no-default-features --features commands`
+excludes lint and visualization. With all features off, this facade exports no
+command APIs and drops `kithara-devtools-arch` and `syn`.

@@ -1,10 +1,9 @@
 # kithara-dsp-tests
 
-Integration tests for `kithara-dsp` kernels against the scalar helpers other
-crates own: a kernel that promises to match `kithara-signal` is checked against
-it here, where `kithara-dsp` cannot use it as an oracle. Kernel-to-oracle
-parity inside the crate stays in `kithara-dsp`'s own tests. The `dsp` lane runs
-both.
+Integration tests check `kithara-dsp` kernels against scalar helpers owned by
+other crates. Kernels matching `kithara-signal` are tested here because
+`kithara-dsp` cannot import it. Kernel-to-oracle parity inside the crate stays
+in `kithara-dsp` tests. The `dsp` lane runs both.
 
 ## Usage
 

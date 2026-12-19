@@ -37,20 +37,19 @@ for an individual replacement. Rebuilds reuse existing entries;
 `kithara-fixture-gen` describes how one build rebuilds a selection instead.
 
 An asset stored in a format another crate owns names a sample of that format
-with `#[kithara::asset(format = sample_fn)]`. The sample's digest joins the
-case id, so an edit to the format re-addresses every such case and the next
-build produces it again: no format version bump and no `cache-version` change.
-Every `.analysis` asset is keyed this way by `analysis_format`, one analysis
-file written with the current `kithara-analysis`.
+with `#[kithara::asset(format = sample_fn)]`. The sample's digest joins the case id, so a format edit re-addresses each case
+and rebuilds it next time. No format version bump or `cache-version` change is
+needed. Every `.analysis` asset is keyed this way by `analysis_format`, one
+analysis file written with the current `kithara-analysis`.
 
-With the `rhythm` family on, every whole audio track (`content_type = "audio/*"`) carries a build-time analysis beside it, `analysis_{accessor}`: the
-production beat pass over the decoded track. Its key also carries the beat
-pass's cache tag (`analysed_format`), so a new detector or grid re-analyses
-every track instead of serving an older grid. Audio bytes that are no whole
-track — a segment, an init header, data malformed on purpose — are declared
-`fragment` and carry none; a track assembled from fragments declares its
-analysis itself. Generated rhythm tracks keep their generator-truth analyses as
-well, so a test can run on either grid and measure how far the analyser drifts.
+With the `rhythm` family on, each whole audio track (`content_type = "audio/*"`)
+gets a build-time `analysis_{accessor}` from the production beat pass. Its key
+carries the cache tag (`analysed_format`), so a new detector or grid re-analyses
+each track. Partial audio bytes - segments, init headers, or malformed data -
+are declared `fragment` and carry no analysis. A track assembled from fragments
+declares its own analysis. Generated rhythm tracks also keep their
+generator-truth analyses, so a test can run on either grid and measure analyser
+drift.
 
 Set `KITHARA_FIXTURE_CACHE` to an absolute persistent directory before building.
 There is no temporary-directory default. For all local worktrees, configure it
@@ -75,8 +74,8 @@ When `KITHARA_FIXTURE_ORIGIN` is also set to `http://127.0.0.1:<port>`, that
 HTTP origin is the record source and `KITHARA_FIXTURE_CACHE` is only the local
 replica. The store selects the source once from this configuration; it does
 not try disk and then the network. ART points the origin at the host fixture
-server through `adb reverse` and keeps the replica in the session directory so
-a later process can reuse a fetch. Host and wasm lanes leave the origin unset.
+server through `adb reverse`. It keeps the replica in the session directory so
+later processes can reuse fetches. Host and wasm lanes leave the origin unset.
 
 To run a binary on another machine or device without an origin, stage the
 version directory under the configured runtime root. Assets marked `embed`
@@ -114,34 +113,34 @@ fn prepared_mp3_opens_in_the_decoder(tone_mp3: &'static [u8]) {
 
 Fixture providers read already-built assets. Signal generation, including tiny
 PCM inputs, belongs in `kithara-fixture-gen` and runs through the build script. Async providers
-may own local servers and return them with the prepared input; test parameters
+can own local servers and return them with the prepared input; test parameters
 use `#[future(awt)]` to receive those resources after preparation.
 
 ## Key Types
 
-- `store::STORE_ENV` — `KITHARA_FIXTURE_CACHE`, the required store root. CI
+- `store::STORE_ENV` - `KITHARA_FIXTURE_CACHE`, the required store root. CI
   points it at a persisted directory so a fresh job starts warm.
-- `store::ORIGIN_ENV` — `KITHARA_FIXTURE_ORIGIN`, optional `http://127.0.0.1`
+- `store::ORIGIN_ENV` - `KITHARA_FIXTURE_ORIGIN`, optional `http://127.0.0.1`
   source. When set, records come from this URL and land in `STORE_ENV`.
-- `store::file` — local path of one store-relative record, fetched when an
+- `store::file` - local path of one store-relative record, fetched when an
   origin is configured.
-- `signal::Wave` — the waveform vocabulary.
-- `signal::Pcm` — interleaved 16-bit PCM in memory.
-- `signal::wav` / `signal::header` — the RIFF writer.
-- `seeds::SEEDS` / `seeds::directory` — immutable encoded-media fuzz seeds with provenance, SHA-256, and decoder admission truth.
+- `signal::Wave` - the waveform vocabulary.
+- `signal::Pcm` - interleaved 16-bit PCM in memory.
+- `signal::wav` / `signal::header` - the RIFF writer.
+- `seeds::SEEDS` / `seeds::directory` - immutable encoded-media fuzz seeds with provenance, SHA-256, and decoder admission truth.
 
 ### Layout
 
-- `kithara-fixture-gen` — the asset definitions and the generator: resolves
+- `kithara-fixture-gen` - the asset definitions and the generator: resolves
   every declared case against the store, produces what is missing, and writes
   the accessor module. A build dependency only, never part of the library.
-- `kithara-fixture-media` — waveforms, PCM buffers, the RIFF writer, the fMP4
-  mux and the store, shared by the generator and the library and re-exported
-  here as `signal`, `fmp4` and `store`.
-- `seeds/encoded-media/` — committed valid, truncated, and mutated seeds for
+- `kithara-fixture-media` - waveforms, PCM buffers, RIFF writer, fMP4 mux, and
+  store. Shared by the generator and library, and re-exported here as `signal`,
+  `fmp4`, and `store`.
+- `seeds/encoded-media/` - committed valid, truncated, and mutated seeds for
   WAV, ADTS, MP3, FLAC, and MP4.
 - `build/main.rs` - prepares portable inputs and calls the native generator when `native-fixtures` is on.
-- `src/store/` — the optional HTTP origin that ART uses as the one record
+- `src/store/` - the optional HTTP origin that ART uses as the one record
   source, over the shared store.
 
 An asset declared `#[kithara::asset(..., embed)]` is baked into wasm binaries

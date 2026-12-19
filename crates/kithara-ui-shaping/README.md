@@ -15,16 +15,15 @@
 # kithara-ui-shaping
 
 Turns a string and a text style into positioned glyphs. The crate owns the
-embedded font catalog (Inter, Space Grotesk, JetBrains Mono and Lucide), the
-choice of face for a family and weight, the fallback faces for scripts the
-display family does not carry, and whether the machine's own fonts may answer.
-It knows no toolkit: a backend paints the `GlyphRun` it returns.
+embedded font catalog (Inter, Space Grotesk, JetBrains Mono, and Lucide). It
+picks faces by family and weight, selects script fallbacks, and controls
+whether system fonts can answer. It knows no toolkit: a backend paints the
+`GlyphRun` it returns.
 
 `TextResources::with_fonts` registers skin-owned font bytes for selected style
-families. Each context created from those resources measures and shapes with
-the same private family aliases; the resulting glyph segments retain the exact
-font bytes for the backend. Resources with no declared fonts keep the embedded
-catalog unchanged.
+families. Each context measures and shapes with those private family aliases.
+Resulting glyph segments keep the exact font bytes for the backend. Resources
+with no declared fonts keep the embedded catalog unchanged.
 
 ## Usage
 
@@ -67,7 +66,7 @@ their own `Arc<[u8]>` font data in the same map.
 
 <tr><td><code>FontId</code></td><td>One embedded face, its bytes, and the face that answers a family at a weight</td></tr>
 
-<tr><td><code>FontPolicy</code> / <code>TextResources</code></td><td>Which collections may answer, and the registered faces and outlines a backend paints from</td></tr>
+<tr><td><code>FontPolicy</code> / <code>TextResources</code></td><td>Which collections can answer, and the registered faces and outlines a backend paints from</td></tr>
 
 <tr><td><code>TextContext</code></td><td>Shapes and measures text, editable lines with their caret offsets, and Lucide icons</td></tr>
 

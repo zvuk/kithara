@@ -18,7 +18,7 @@ HTTP client with retry, timeout, and streaming. Wraps the selected backend (`req
 
 ## Usage
 
-Performing HTTP requests requires a reachable server, so this snippet is marked
+Running HTTP requests requires a reachable server, so this snippet is marked
 `no_run`:
 
 ```rust,no_run
@@ -66,19 +66,19 @@ The inactivity timeout bounds response headers and each body-chunk wait separate
 
 <tr><td><code>RetryPolicy</code></td><td>Retry configuration: base delay, max delay, max retries</td></tr>
 
-<tr><td><code>NetError</code></td><td>Error variants: <code>Status</code>, <code>Timeout</code>, <code>Network</code>, <code>Decode</code>, <code>RetryExhausted</code>, <code>Cancelled</code>, <code>InvalidContentType</code>. Retry decisioning via <code>retryability() -&gt; Retryability</code> (typed, no substring matching)</td></tr>
+<tr><td><code>NetError</code></td><td>Error variants: <code>Status</code>, <code>Timeout</code>, <code>Network</code>, <code>Decode</code>, <code>RetryExhausted</code>, <code>Cancelled</code>, <code>InvalidContentType</code>. Retry decisioning through <code>retryability() -&gt; Retryability</code> (typed, no substring matching)</td></tr>
 
 </table>
 
 ## Features
 
-- `client-reqwest` (default) — portable reqwest backend, required on wasm32.
-- `client-wreq` — native wreq backend with BoringSSL and browser fingerprint emulation; shadows reqwest when both are enabled.
-- `client-apple` — macOS/iOS `NSURLSession` backend; shadows the reqwest/wreq seam on Apple platforms when enabled.
-- `tls-rustls` (default) / `tls-native` — TLS selection for the reqwest path only.
-- `mock` — `NetMock`, a deterministic client for tests that must not reach the network (native only).
-- `usdt` — USDT probes for tracing.
-- `perf` — enables `hotpath` instrumentation.
+- `client-reqwest` (default) - portable reqwest backend, required on wasm32.
+- `client-wreq` - native wreq backend with BoringSSL and browser fingerprint emulation; shadows reqwest when both are enabled.
+- `client-apple` - macOS/iOS `NSURLSession` backend; shadows the reqwest/wreq seam on Apple platforms when enabled.
+- `tls-rustls` (default) / `tls-native` - TLS selection for the reqwest path only.
+- `mock` - `NetMock`, a deterministic client for tests that must not reach the network (native only).
+- `usdt` - USDT probes for tracing.
+- `perf` - enables `hotpath` instrumentation.
 
 ## Integration
 

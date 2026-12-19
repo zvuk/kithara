@@ -14,14 +14,13 @@
 
 # kithara-ui-input
 
-Pointer, wheel, keyboard and input-method events in one toolkit-neutral shape,
-and the recognizers that turn them into the gestures kithara-ui controls answer:
-a click, a double click, a scalar drag with its wheel step, an item drag, a
-carried placement, an edge span, a stepper. A recognizer is handed an event and
-the box its control was laid out into, and answers with an `Outcome`: the value
-it produced, whether the event goes on to the next control, and whether the
-pointer now belongs to it. The `iced` and `masonry` features decode each
-toolkit's events into that shape.
+Toolkit-neutral pointer, wheel, keyboard, and input-method events with gesture
+recognizers for kithara-ui controls. Supported gestures include click, double
+click, scalar drag with wheel step, item drag, carried placement, edge span, and
+stepper. Each recognizer takes an event and its control layout box and returns
+an `Outcome`. The `Outcome` reports the produced value, event propagation, and
+pointer capture. The `iced` and `masonry` features decode each toolkit's events
+into this shape.
 
 ## Usage
 
@@ -54,8 +53,8 @@ assert_eq!(click::on_input(press, &Hit::new(at, area)).value(), Some(()));
 ## Integration
 
 `kithara-ui` re-exports this crate as `kithara_ui::interact` under its `render`
-feature and turns on `iced` and `masonry` with its own features of the same
-name; each host decodes its toolkit's events here and routes the neutral input
-to the control under the pointer.
+feature. Its `iced` and `masonry` features enable the matching features here.
+Each host decodes toolkit events and routes the neutral input to the control
+under the pointer.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-ui-input) for detailed contracts, invariants, and internals.

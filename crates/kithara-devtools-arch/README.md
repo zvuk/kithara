@@ -66,5 +66,5 @@ compile-time paths excluded from runtime linting.
 ## Key Types
 
 - `ArchArgs`: CLI flags for `lint arch`.
-- `run`: Executes configured architectural checks against a workspace `Ctx`.
+- `run`: Runs configured architectural checks against a workspace `Ctx`.
 - `redundant_accessor_keys`: Computes redundant public-field accessor keys used across lint checks.
