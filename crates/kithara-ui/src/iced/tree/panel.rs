@@ -18,9 +18,8 @@ use crate::{
 
 /// The context strip, with the menu its scope face opens.
 ///
-/// The strip is one painted control on both hosts; only the menu is raised by
-/// the toolkit, and it hangs off the face the painter reports rather than off
-/// the strip.
+/// Both hosts share one painted strip control. Only the menu uses the toolkit,
+/// anchored to the face reported by the painter.
 pub(super) fn context_bar<'a>(
     cx: &Cx<'a, '_, '_>,
     scope: (&[InternId], Option<&Binding>),

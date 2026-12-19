@@ -15,8 +15,8 @@ mod consts {
     pub(super) const SEPARATOR: &str = "\u{203a}";
 }
 
-/// The strip under the tree: what is in view, and — when the document offers
-/// more than one — which scope it is in view of.
+/// The strip under the tree: what is in view, and - when the document offers
+/// more than one - which scope it is in view of.
 #[derive(Clone, PartialEq, kithara_derive::ControlPainter)]
 #[control_painter(
     data = Viewed,
@@ -83,9 +83,8 @@ impl Context {
     /// Where in the strip the scope's face sits, when the document declared a
     /// scope at all.
     ///
-    /// The menu a host opens hangs off this box, not off the strip, so the
-    /// placement is answered here rather than measured a second time by
-    /// whoever raises the menu.
+    /// The host menu anchors to this box, not the strip. Placement is answered
+    /// here so callers do not measure it again.
     pub(crate) fn face(&self, text: &mut TextContext, data: &Viewed) -> Option<Rect> {
         let scope = data.scope.as_ref()?;
         Some(self.face_of(text, scope.items.iter().map(String::as_str)))
@@ -175,7 +174,7 @@ impl Context {
         );
     }
 
-    /// The same box where the strip actually landed.
+    /// The same box where the strip landed.
     pub(crate) const fn placed(face: Rect, bounds: Rect) -> Rect {
         Rect {
             x: bounds.x + face.x,
@@ -255,9 +254,8 @@ mod tests {
             .collect()
     }
 
-    /// Without a scope the strip is an icon and a path. The picked scope, the
-    /// chevron between them, and the room they take belong to a document that
-    /// declared more than one scope, so none of them may appear here.
+    /// Without a scope the strip is an icon and a path. Picked scope, chevron,
+    /// and their space belong to multi-scope documents and cannot appear here.
     #[kithara::test]
     fn a_strip_without_a_scope_shows_only_the_path() {
         let words = words(&drawn(None));
@@ -271,7 +269,7 @@ mod tests {
         );
     }
 
-    /// With one, the picked word comes first, then the chevron, then the path —
+    /// With one, the picked word comes first, then the chevron, then the path -
     /// each clear of the last.
     #[kithara::test]
     fn a_scope_reads_left_to_right_into_the_path() {
@@ -290,8 +288,8 @@ mod tests {
         assert!(words.windows(2).all(|pair| pair[0].1 < pair[1].1));
     }
 
-    /// The hairline is the last thing drawn and sits under the content, not
-    /// across it: the strip has to end where the panel below it starts.
+    /// The hairline draws last and sits below the content, not across it. The
+    /// strip ends where the panel below begins.
     #[kithara::test]
     fn the_hairline_closes_the_strip_along_its_bottom_edge() {
         let commands = drawn(None);

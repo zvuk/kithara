@@ -18,9 +18,8 @@ pub(crate) fn footer_role(skin: &Skin) -> TextRoleSkin {
 
 /// A chip or a title in a module header: a filled box around a shaped label.
 ///
-/// Every number the skin settles is resolved when the label is built, so the
-/// two hosts draw the same box from the same figures instead of each reading
-/// the skin its own way.
+/// Every skin value resolves when the label is built. Both hosts draw the same
+/// box from those numbers without re-reading the skin differently.
 #[derive(Clone, PartialEq)]
 pub(crate) struct ChromeLabel {
     frame: FrameSkin,

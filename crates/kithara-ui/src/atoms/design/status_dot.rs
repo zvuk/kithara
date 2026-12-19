@@ -27,8 +27,8 @@ pub(crate) struct StatusDotData {
 }
 
 impl StatusDot {
-    /// How wide this dot needs to be to show what it draws: the dot itself, and
-    /// the gap and the shaped word when it captions one.
+    /// Width needed to draw this dot: the dot itself, plus gap and word when
+    /// captioned.
     ///
     /// A document that asks for `Shrink` is asking exactly this. Without it the
     /// dot has no width of its own to give, and a host that believes the answer
@@ -160,10 +160,9 @@ mod tests {
 
     /// A dot the document asks to shrink has to answer with the width it draws.
     ///
-    /// Both hosts resolve `Shrink` against what the painter measures, and the
-    /// measurement is what reaches them — not the helper beside it. A dot that
-    /// answered nothing was laid out to nothing on the immediate host, and the
-    /// bar drew an empty cell where the retained host drew `REC`.
+    /// Both hosts resolve `Shrink` against the painter's measurement, not the
+    /// helper beside it. Returning nothing collapsed it on the immediate host,
+    /// leaving an empty cell instead of `REC`.
     #[kithara::test]
     fn a_captioned_dot_measures_its_own_word() {
         let skin = builtin::skin();

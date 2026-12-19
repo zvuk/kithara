@@ -171,8 +171,7 @@ mod tests {
     }
 
     /// A summary shrinks to its own width, so it has to name one. A painter
-    /// that measures nothing on the axis it shrinks along is laid out into a
-    /// box of no width, and the control is gone from the page.
+    /// that reports zero on its shrink axis disappears into a zero-width box.
     #[kithara::test]
     fn a_summary_measures_a_width_of_its_own() {
         let width = measured("Midnight Circuit");
@@ -190,8 +189,8 @@ mod tests {
         assert!(measured("Midnight Circuit Extended Mix") > measured("Ok"));
     }
 
-    /// And the row asks the painter, not the atom: a width the atom knows and
-    /// the painter does not report is a width the layout never sees.
+    /// The row asks the painter, not the atom. Layout never sees a width that
+    /// only the atom knows.
     #[kithara::test]
     fn a_summary_measures_through_its_painter() {
         let skin = builtin::skin();
@@ -206,8 +205,8 @@ mod tests {
         );
     }
 
-    /// Height stays the row's to give: a headline fills the panel it stands
-    /// in, and a painter with no opinion on an axis reports zero there.
+    /// Height belongs to the row: a headline fills its panel. A painter with no
+    /// opinion on an axis reports zero there.
     #[kithara::test]
     fn a_summary_leaves_its_height_to_the_row() {
         let skin = builtin::skin();

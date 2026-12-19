@@ -15,11 +15,9 @@ pub(crate) fn step(metrics: WaveSkin) -> f32 {
 
 /// How many columns fit across the box, counted from its whole-pixel width.
 ///
-/// The count decides which buckets each column summarises, so a hair of layout
-/// must not change it: two hosts that lay the same box out as 264.4 and 264.6
-/// rasterise the same 264 pixels, but a `floor` taken before that rounding
-/// gives them column counts one apart — and every column after the first then
-/// summarises a different slice of the track.
+/// The count picks which buckets each column summarizes, so tiny layout shifts
+/// must not change it. For 264.4 and 264.6 px boxes, early `floor` shifts every
+/// column slice by one.
 pub(crate) fn columns(bounds: Rect, metrics: WaveSkin) -> usize {
     let content_width = (bounds.w.round() - metrics.content_inset * 2.0).max(0.0);
     ((content_width + metrics.bar_gap) / step(metrics))
@@ -106,9 +104,9 @@ pub(crate) enum CoverageSpan {
 /// Partition the lane into what the analysis covered and what it did not.
 ///
 /// `to_x` maps a track fraction to a canvas pixel, so each caller keeps its own
-/// window mapping. `unready` is in ascending track order. Every unready stretch
-/// rounds outward, so a pixel column that is part covered reads unready: the
-/// picture may understate what is known by under a pixel, never overstate it.
+/// window mapping. `unready` is in ascending track order. Unready stretches
+/// round outward so partially covered columns read unready. This can understate
+/// known pixels slightly, never overstate them.
 pub(crate) fn coverage_spans<'a, F>(
     unready: &'a [[f32; 2]],
     to_x: F,
@@ -254,8 +252,8 @@ fn draw_unready(
     }
 }
 
-/// Stub columns standing in for the bars a region has no data for, on the same
-/// grid the real columns sit on so the two read as one lane.
+/// Stub columns for bars with no region data. They align on the real column
+/// grid so both read as one lane.
 fn stub_positions(span: [f32; 2], pitch: f32) -> impl Iterator<Item = f32> {
     let mut x = if pitch > 0.0 {
         (span[0] / pitch).ceil() * pitch
@@ -316,9 +314,9 @@ mod tests {
             .collect()
     }
 
-    /// The count picks which slice of the track each column summarises, so two
-    /// hosts laying the same box out a hair apart must still draw the same
-    /// waveform rather than two resamplings of it.
+    /// The count picks which track slice each column summarizes. Two hosts with
+    /// tiny layout differences must draw the same waveform, not resampled
+    /// versions.
     #[kithara::test]
     fn a_sub_pixel_wider_box_holds_the_same_columns() {
         let metrics = builtin::skin().wave;
@@ -335,8 +333,8 @@ mod tests {
         assert_eq!(narrow, columns(box_of(264.0), metrics));
     }
 
-    /// The level is a measurement, not a grid: quantising it would round the
-    /// quiet part of a track to the same height as the loud part beside it.
+    /// The level is a measurement, not a grid. Quantising it would collapse
+    /// quiet parts to the same height as nearby loud parts.
     #[kithara::test]
     fn the_height_is_left_off_the_grid() {
         let rects = column_rects();

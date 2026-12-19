@@ -13,9 +13,9 @@ use crate::draw::{Image, ImageId};
 /// [`CustomWidget::external_image`]; each frame that samples it lists it once in
 /// [`Frame::external_images`]. Before rendering that scene the host binds
 /// [`Self::image_data`] on the renderer's device and keeps the texture alive while a
-/// submitted scene uses it. Vello aborts on a listed token nothing binds, so a host
-/// whose producer is not ready binds an `Rgba8Unorm` placeholder of the declared
-/// extent, as the window and capture hosts do. A new extent needs a new declaration.
+/// submitted scene uses it. Vello aborts on unbound tokens. Hosts without a
+/// ready producer bind an `Rgba8Unorm` placeholder of the declared extent. A
+/// new extent needs a new declaration.
 ///
 /// [`CustomWidget::external_image`]: crate::render::custom::CustomWidget::external_image
 /// [`Frame::external_images`]: crate::app::Frame::external_images
@@ -64,10 +64,9 @@ impl ExternalImageDeclaration {
 /// Cleared textures the window and capture hosts bind for device pictures.
 ///
 /// Neither host has a producer to ask for a picture's texture, and Vello
-/// aborts on a declared token nothing binds. Each picture a frame declares is
-/// bound to a cleared texture of its extent instead, so it draws nothing, as
-/// these hosts drew a device picture before a widget could declare one. A
-/// token the frame no longer declares is released.
+/// aborts on a declared token nothing binds. Each declared picture binds a
+/// cleared texture of its extent and draws nothing. Tokens that the frame no
+/// longer declares are released.
 #[derive(Default)]
 pub(crate) struct Placeholders {
     bound: Vec<ExternalImageDeclaration>,

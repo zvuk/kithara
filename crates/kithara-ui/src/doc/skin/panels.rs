@@ -73,7 +73,7 @@ pub struct WaveSkin {
     pub transient_rise: f32,
 }
 
-/// What a skin may restate of [`WaveSkin`].
+/// What a skin can restate of [`WaveSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -185,7 +185,7 @@ pub struct DeckSkin {
     pub time_padding_y: f32,
 }
 
-/// What a skin may restate of [`DeckSkin`].
+/// What a skin can restate of [`DeckSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -271,7 +271,7 @@ pub struct GlobalBarSkin {
     pub settings_padding: f32,
 }
 
-/// What a skin may restate of [`GlobalBarSkin`].
+/// What a skin can restate of [`GlobalBarSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -357,7 +357,7 @@ pub struct MeterSkin {
     pub size: SizeSpec,
 }
 
-/// What a skin may restate of [`MeterSkin`].
+/// What a skin can restate of [`MeterSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -387,7 +387,7 @@ pub struct DividerSkin {
     pub width: f32,
 }
 
-/// What a skin may restate of [`DividerSkin`].
+/// What a skin can restate of [`DividerSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -417,7 +417,7 @@ pub struct DragSkin {
     pub width: f32,
 }
 
-/// What a skin may restate of [`DragSkin`].
+/// What a skin can restate of [`DragSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -454,7 +454,7 @@ pub struct PopSkin {
     pub cap_height: f32,
 }
 
-/// What a skin may restate of [`PopSkin`].
+/// What a skin can restate of [`PopSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -490,7 +490,7 @@ pub struct ModalSkin {
     pub scrim_alpha: f32,
 }
 
-/// What a skin may restate of [`ModalSkin`].
+/// What a skin can restate of [`ModalSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -529,7 +529,7 @@ pub struct TelemetrySkin {
     pub scalar_precision: usize,
 }
 
-/// What a skin may restate of [`TelemetrySkin`].
+/// What a skin can restate of [`TelemetrySkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -629,7 +629,7 @@ pub struct TreeSkin {
     pub search_padding_x: f32,
 }
 
-/// What a skin may restate of [`TreeSkin`].
+/// What a skin can restate of [`TreeSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -819,7 +819,7 @@ pub struct TableSkin {
     pub scrollbar_width: f32,
 }
 
-/// What a skin may restate of [`TableSkin`].
+/// What a skin can restate of [`TableSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -925,7 +925,7 @@ pub struct LayoutPreviewSkin {
     pub module_inset: f32,
 }
 
-/// What a skin may restate of [`LayoutPreviewSkin`].
+/// What a skin can restate of [`LayoutPreviewSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]

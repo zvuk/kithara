@@ -32,10 +32,9 @@ impl<'a> Popover<'a> {
 
     /// What [`Self::is_open`] was read from.
     ///
-    /// A host that rebuilds its tree every frame is handed the answer above and
-    /// needs no more. One that mounts a tree and keeps it has to read the flag
-    /// again when the document is shown again, because the surface opening is
-    /// not a value inside the content — it is the content being there at all.
+    /// Rebuilding hosts need only the answer above. Retained hosts re-read
+    /// this flag on refresh because opening controls surface presence, not
+    /// an internal content value.
     #[must_use]
     pub const fn flag(&self) -> &'a Binding {
         self.flag

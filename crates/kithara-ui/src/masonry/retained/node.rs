@@ -458,9 +458,8 @@ impl Node {
     }
 }
 
-/// What the render root reads off a node after paint to declare to the host:
-/// the target its shader renders into, the frame its Vis pass draws and the
-/// device pictures it sampled.
+/// What the render root reads from a node after paint to declare to
+/// the host. Includes its shader target, Vis frame, and device pictures.
 impl Node {
     /// The device pictures this node's last paint drew, each once.
     pub(crate) fn external_images(&self) -> &[ExternalImageDeclaration] {
@@ -506,9 +505,9 @@ impl Node {
 
 /// What the mount sets on a node, and what a refresh sets on it afterwards.
 ///
-/// These are the node's own state rather than anything it computes, and the
-/// only callers are the tree builder and the render root; keeping them apart
-/// from the widget's behaviour is what says so.
+/// These setters hold the node's own state, not computed values. Only
+/// the tree builder and render root call them. Keeping them separate
+/// from widget behaviour marks that boundary.
 impl Node {
     /// Repaints the node for state only the application can see, and keeps
     /// framing its leaf while the leaf asks for frames.
@@ -525,9 +524,8 @@ impl Node {
         }
     }
 
-    /// Whether this node is something the host has to declare: a leaf that
-    /// draws through a pass of its own rather than into the scene, or a custom
-    /// widget whose pictures may live on the device.
+    /// Whether the host must declare this node. True for a leaf with its
+    /// own draw pass, or a custom widget whose pictures can live on device.
     pub(crate) const fn is_native(&self) -> bool {
         matches!(
             &self.layout,
@@ -593,9 +591,9 @@ impl Widget for Node {
         self.layout.accepts_input() || self.engine.is_some() || self.declares_entry()
     }
 
-    /// A leaf whose picture or hover hint answers the hand is asked for too,
-    /// even when the gesture over it belongs to the engine: the hover edge
-    /// only reaches a widget Masonry counts as taking the pointer.
+    /// A leaf with a picture or hover hint opts in even when the engine
+    /// owns its gesture. Hover edges only reach widgets that Masonry marks
+    /// as taking the pointer.
     fn accepts_pointer_interaction(&self) -> bool {
         self.primary.is_some()
             || self.detent.is_some()
@@ -810,11 +808,9 @@ impl Widget for Node {
         }
     }
 
-    /// What this node draws over its children rather than under them: a
-    /// window's indicator belongs above the rows it scrolls, and a frame
-    /// belongs on the edge of the box whatever fills it. Masonry appends this
-    /// scene after the children and outside the clip, which is exactly where a
-    /// mark on the node's own edge has to land.
+    /// Draws overlays above children: a scroll indicator sits above rows,
+    /// and a frame sits on the box edge. Masonry appends this scene after
+    /// children and outside the clip, right on the node's edge.
     fn post_paint(
         &mut self,
         ctx: &mut PaintCtx<'_>,
@@ -1046,8 +1042,8 @@ mod tests {
         );
     }
 
-    /// A node the skin gives a radius but the layout puts nowhere near a window
-    /// corner is framed with the same four sides as any other box.
+    /// A rounded node away from any window corner uses the same four-sided
+    /// frame as any other box.
     #[kithara::test]
     fn a_radius_alone_does_not_round_a_node_away_from_the_window_corner() {
         let mut node = framed();

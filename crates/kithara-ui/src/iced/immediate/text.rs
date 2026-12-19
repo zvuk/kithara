@@ -78,17 +78,14 @@ struct Painted<'skin> {
     padding_x: f32,
 }
 
-/// Everything a paragraph's picture is a function of: the words, the role they
-/// are shaped through, the padding that insets them, the colour the skin gave
-/// that role, and the box they were given.
+/// All inputs that define a paragraph's picture: text, shaping role, padding,
+/// role colour, and layout box.
 ///
-/// The colour rather than the skin it came out of, because a paragraph reads
-/// exactly one value from the skin and keying on the whole of it would compare
-/// a page's worth of resolved style to answer one question.
+/// Stores only the colour, not the whole skin. Paragraphs read one skin value,
+/// so keying on the whole skin wastes comparisons.
 ///
-/// The words are a type parameter so that the probe a frame asks with borrows
-/// them and only a miss copies them: a paragraph whose words did not move must
-/// not copy them to find out that they did not.
+/// Text is a type parameter so probes borrow it and only misses copy it.
+/// Unchanged paragraphs never copy text to check equality.
 #[derive(PartialEq)]
 struct TextKey<Content> {
     content: Content,
@@ -162,9 +159,8 @@ impl Painted<'_> {
 
 impl IcedWidget<Published, Theme, Renderer> for Painted<'_> {
     /// Words are drawn as outlines through the canvas, so tessellating them is
-    /// the most expensive thing on a page of prose. The list a paragraph draws
-    /// is kept and the geometry behind it reused, exactly as a painted control
-    /// does: a page whose words did not change pays for them once.
+    /// the most expensive thing on a page of prose. Like painted controls,
+    /// paragraphs cache their draw list and reuse geometry.
     fn draw(
         &self,
         tree: &Tree,

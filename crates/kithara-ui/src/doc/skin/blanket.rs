@@ -10,12 +10,11 @@ use super::{
 };
 use crate::{layout::FrameSides, size::SizeSpec};
 
-/// Hands every frame a value holds to a visitor, however deeply the frames sit.
+/// Hands every frame a value holds to a visitor, but deeply the frames sit.
 ///
-/// A skin declares a frame per control, which is what lets one control differ
-/// from the next. Restating all of them to move one number is not what a skin
-/// author means by "round the corners", so a patch may name the change once and
-/// have it reach every frame through this.
+/// A skin declares a frame per control so controls can differ. Rather than
+/// restating every frame to change one number, a patch can name the change once
+/// and apply it to every frame here.
 pub(crate) trait Frames {
     fn each_frame(&mut self, visit: &mut dyn FnMut(&mut FrameSkin));
 }

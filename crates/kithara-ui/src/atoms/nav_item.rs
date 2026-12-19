@@ -19,9 +19,8 @@ pub(crate) struct NavItem {
     role: TextRoleSkin,
 }
 
-/// How the item looks in one of its two states. Both are resolved from the skin
-/// when the item is built, so the page it points at becoming the current one is
-/// a paint-time choice rather than a reason to rebuild the control.
+/// How the item looks in one of its two states. Both resolve from the skin at
+/// build time, so changing the active page repaints without rebuilding.
 #[derive(Clone, PartialEq)]
 struct Face {
     background: Rgba,

@@ -48,9 +48,8 @@ use crate::{
 
 /// One neutral painter drawn straight into an iced canvas.
 ///
-/// Both hosts replay the same [`DrawList`], so there is one adapter rather than
-/// one per control: what a control looks like is settled in its painter, and
-/// neither host gets an opinion about it.
+/// Both hosts replay the same [`DrawList`], so one adapter serves all controls.
+/// Each painter defines appearance, so hosts do not override it.
 pub(crate) struct Paint<'skin, Painter>
 where
     Painter: PainterLength,
@@ -62,8 +61,8 @@ where
     transform: Transform,
 }
 
-/// What the pointer made of a control this frame: one state for the whole of
-/// it, or one per cell for a control drawn in cells.
+/// Pointer state for a control this frame. Stores one state for the whole
+/// control, or one state per cell for cell-based controls.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Visual {
     Indexed(IndexedVisual),
@@ -175,8 +174,8 @@ where
     /// geometry behind it was dropped. Nothing at all before the first
     /// [`Self::mark`].
     ///
-    /// `region` carves the part of the box the picture may put ink in, which is
-    /// the box itself unless something moved the drawing out of it.
+    /// `region` clips where the picture can draw. It matches the box unless a
+    /// pose moved the drawing outside.
     pub(crate) fn replay(
         &self,
         renderer: &mut Renderer,
@@ -405,13 +404,11 @@ where
         self
     }
 
-    /// Where this control may put ink, in the coordinates its box was handed.
+    /// Where this control can draw, in the coordinates of its box.
     ///
-    /// A painter draws inside its box, so a control no object moved is clipped
-    /// to that box exactly as it always was. A control an object moved, turned
-    /// or scaled is clipped to the box the pose carried that rectangle to,
-    /// which is what the retained host already lets it do: cropping it here
-    /// would drop a travelling control from one host and keep it in the other.
+    /// Unmoved controls clip to their box. Controls moved, turned, or scaled by
+    /// an object clip to the transformed box. This matches the retained host so
+    /// moving controls stay visible on both hosts.
     fn region(&self, size: IcedSize, list: &DrawList) -> Rectangle {
         let box_local = Rect {
             h: size.height,
@@ -450,9 +447,9 @@ where
     }
 }
 
-/// What the pointer alone says about the picture, for a painter mounted without
-/// a gesture: a control the engine drives still lights up under the hand, it
-/// just does not answer the click itself.
+/// Pointer state for a painter mounted without a gesture. Engine-driven
+/// controls still respond visually under the pointer, without handling clicks
+/// directly.
 fn hovered(reads_pointer: bool, bounds: Rectangle, cursor: Cursor) -> VisualState {
     if reads_pointer && iced_interact::hit(bounds, cursor).over() {
         VisualState::Hovered
@@ -562,7 +559,7 @@ enum Recognize<Data> {
 }
 
 /// A mounted scalar drag: the recognizer, and the description it was built from
-/// — which is what says how the published value is rounded.
+///  - which is what says how the published value is rounded.
 struct Dragging {
     spec: Drag,
     recognizer: Scalar,
@@ -1098,9 +1095,8 @@ mod tests {
         }
     }
 
-    /// The switch is the first control both hosts reach through the same
-    /// generic adapter, so this is also the check that the adapter itself does
-    /// not add or drop anything on the way.
+    /// The switch is the first control using the shared generic adapter on both
+    /// hosts. This checks that the adapter adds and drops nothing.
     #[kithara::test]
     fn iced_and_masonry_record_the_same_switch() {
         let skin = builtin::skin();
@@ -1214,9 +1210,8 @@ mod tests {
         }
     }
 
-    /// Both kinds of icon, on both hosts. The authored one is here because it
-    /// used to leave the draw list for an iced widget, which left the retained
-    /// host with nothing to paint at all.
+    /// Both kinds of icon, on both hosts. Authored icons once bypassed the draw
+    /// list for an iced widget, leaving retained hosts blank.
     #[kithara::test]
     fn iced_and_masonry_record_the_same_nav_item() {
         let skin = builtin::skin();
@@ -1319,9 +1314,8 @@ mod tests {
         }
     }
 
-    /// Both states, and both kinds of art. The authored one is here for the
-    /// same reason it is on the rail item: it used to leave the draw list for
-    /// an iced widget, which left the retained host with nothing to paint.
+    /// Both states, and both kinds of art. Authored art once bypassed the draw
+    /// list for an iced widget, leaving retained hosts blank.
     #[kithara::test]
     fn iced_and_masonry_record_the_same_glyph() {
         let skin = builtin::skin();
@@ -1341,9 +1335,8 @@ mod tests {
         }
     }
 
-    /// Both looks, and the captioned one as well: the caption is what moves the
-    /// rail sideways, so a host that drew one and not the other would put the
-    /// travel somewhere else.
+    /// Covers both looks, including the captioned one. The caption shifts the
+    /// rail sideways, so missing either one offsets pointer travel.
     #[kithara::test]
     fn iced_and_masonry_record_the_same_fader() {
         let skin = builtin::skin();
@@ -1396,9 +1389,8 @@ mod tests {
         }
     }
 
-    /// With and without its caption: the caption is what moves the dial up
-    /// inside the box, so a host that drew one and not the other would put the
-    /// knob somewhere else.
+    /// Covers with and without a caption. The caption shifts the dial up inside
+    /// the box, so missing either one offsets the knob.
     #[kithara::test]
     fn iced_and_masonry_record_the_same_knob() {
         let skin = builtin::skin();
@@ -1690,9 +1682,8 @@ mod indexed {
     }
 
     /// The one-pixel seam the chips are painted apart used to be listed here.
-    /// It is not padding: on a two-chip selector it is the exact middle of the
-    /// control, which is where a hand aims and where the crate's own
-    /// `Scenario::press` presses. This test named that a contract; it was the
+    /// It is not padding. On a two-chip selector, it is the exact centre where
+    /// users and `Scenario::press` click. This test named that a contract; it was the
     /// defect, written down.
     #[kithara::test]
     fn preset_padding_and_the_outside_are_not_interactive() {
@@ -1768,9 +1759,8 @@ mod indexed {
         }
     }
 
-    /// The seam is a target. Which of the two chips a boundary belongs to is a
-    /// convention the atom pins; what matters here is that the middle of the
-    /// control offers a pointer at all.
+    /// The seam is a target. The atom defines which chip owns the boundary.
+    /// Here, the middle of the control must accept the pointer.
     #[kithara::test]
     fn the_seam_between_two_preset_chips_is_a_target() {
         let skin = skin();
@@ -1914,9 +1904,9 @@ mod pressed {
         );
     }
 
-    /// Only a painter that says it reads the pointer gets one. The button is
-    /// the only control that does today, so it is where the tracking is pinned;
-    /// letting go of it must repaint even though it publishes nothing.
+    /// Only a painter that says it reads the pointer gets one. Buttons are the
+    /// only example today. Releasing a button must repaint despite publishing
+    /// nothing.
     #[kithara::test]
     fn releasing_a_pressed_button_repaints_without_publishing() {
         let skin = builtin::skin();
@@ -2013,9 +2003,8 @@ mod dragged {
         pub(super) const RANGE: f32 = 100.0;
     }
 
-    /// One pin for every `Grip::Drag` control rather than one per control: the
-    /// track a control names is what its travel is measured against, and the
-    /// press that arms a relative drag publishes nothing on its own.
+    /// Pins every `Grip::Drag` control together. Each named track sets the
+    /// travel bounds, and arming a relative drag publishes nothing alone.
     #[kithara::test]
     fn a_relative_drag_publishes_the_value_it_walked_to() {
         let skin = builtin::skin();
@@ -2082,8 +2071,7 @@ mod dragged {
     }
 
     /// A fader's pointer works the rail, not the whole box. The caption sits
-    /// beside the rail and is not part of the travel, so a gesture measured
-    /// against the control would put the zero of the value under the caption.
+    /// outside travel, so measuring the whole box shifts zero under it.
     #[kithara::test]
     fn a_fader_press_seeks_to_the_fraction_of_the_rail_it_landed_on() {
         let step = builtin::skin().fader.step;
@@ -2159,9 +2147,9 @@ mod dragged {
     /// The other half of the vocabulary: an absolute track seeks, so the press
     /// goes straight to the fraction of the rail it landed on.
     ///
-    /// The drag comes from the control rather than being written out here, so
-    /// this is also the pin that a crossfader still declares one — the retained
-    /// host leaves it to the engine plan, and would not notice if it stopped.
+    /// Reads the drag from the control directly. This pins that crossfaders
+    /// still declare one, because retained hosts delegate drags to the engine
+    /// plan.
     #[kithara::test]
     fn an_absolute_drag_seeks_to_the_fraction_the_press_landed_on() {
         let skin = builtin::skin();
@@ -2275,10 +2263,8 @@ mod lengths {
         );
     }
 
-    /// A button the skin names neither a width nor a share for takes the box
-    /// the row hands it - which is the box its document declared. Measuring its
-    /// own word instead paints it narrower than that box on the one host that
-    /// lets a control ask for a width of its own.
+    /// A button without a skin width or share uses the box handed by its row.
+    /// Measuring its own text would paint it too narrow.
     #[kithara::test]
     fn a_default_button_fills_the_box_it_is_given() {
         assert_eq!(
@@ -2353,9 +2339,8 @@ mod lengths {
             );
         }
 
-        /// A dimension the document states answers over the box the control
-        /// asked for, and one that only bounds it keeps that box on the axes
-        /// the skin sized.
+        /// A document-stated dimension overrides the control's requested box. A
+        /// bound keeps the requested box on skin-sized axes.
         #[kithara::test]
         fn an_override_answers_over_the_control_owners_box() {
             let skin = builtin::skin();
@@ -2382,8 +2367,8 @@ mod lengths {
         }
     }
 
-    /// Answering the length is not enough: it has to reach the mounted canvas,
-    /// or the row divides evenly and the share is lost on the way.
+    /// Returning the length is not enough. It must reach the mounted canvas, or
+    /// the row divides evenly and drops the share.
     #[kithara::test]
     fn a_painted_canvas_is_sized_from_its_painter() {
         let skin = builtin::skin();
@@ -2398,8 +2383,8 @@ mod lengths {
         );
     }
 
-    /// And the same for the canvas that also answers a press: it is a second
-    /// call site, so it is a second way to lose the share.
+    /// Applies equally to canvases that handle presses. That is a second call
+    /// site where the share could be lost.
     #[kithara::test]
     fn a_gesturing_canvas_is_sized_from_its_painter() {
         let skin = builtin::skin();
@@ -2457,9 +2442,9 @@ mod cached {
         )
     }
 
-    /// The host rebuilds the whole element tree every frame, so without a key
-    /// every control on the page is drawn from again for every frame of every
-    /// other one. A control nothing touched must cost nothing at all.
+    /// The host rebuilds the element tree every frame. Without a key, every
+    /// control redraws whenever any control updates. Untouched controls must
+    /// cost nothing.
     #[kithara::test]
     fn an_unchanged_control_is_not_drawn_again() {
         let skin = builtin::skin();
@@ -2502,9 +2487,8 @@ mod cached {
         assert_eq!(frame(&state, Meter::new(skin), 0.5, wider), Marked::Changed);
     }
 
-    /// The canvas state belongs to a place in the tree, not to a control, so a
-    /// document that puts a different control there must get a different
-    /// picture. Keying on what a painter *reads* would miss this: a switch and
+    /// Canvas state belongs to a tree slot, not a control. Putting another
+    /// control in that slot must produce a different picture. Keying on what a painter *reads* would miss this: a switch and
     /// a checkbox are one painter type and read the same `false`. The painter
     /// itself is part of the key for exactly this reason.
     #[kithara::test]

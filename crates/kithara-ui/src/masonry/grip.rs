@@ -12,9 +12,8 @@ impl Span {
 
     /// The interval that results from moving one of its ends.
     ///
-    /// The other end is left exactly where it was, and the two are not ordered:
-    /// snapping and the minimum gap between them belong to the host, and a
-    /// control that closed the gap itself would fight the answer coming back.
+    /// Leaves the other end unchanged and unordered. Snapping and minimum gaps
+    /// belong to the host; clamping here would fight incoming values.
     pub(crate) const fn moved(self, edge: Edge, value: f32) -> ScalarRange {
         match edge {
             Edge::Min => ScalarRange {

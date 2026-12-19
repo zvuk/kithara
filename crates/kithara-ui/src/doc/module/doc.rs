@@ -78,8 +78,8 @@ fn check_kind(kind: DocKind, origin: &SourceUri) -> Result<(), UiDocError> {
     })
 }
 
-/// The module takes rows dropped on it: a row carried out of a table and let
-/// go over the module writes `write` with the row's drag data.
+/// Accepts rows dropped on this module. Dropping a table row here writes its
+/// drag data to `write`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]

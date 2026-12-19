@@ -7,8 +7,8 @@ use crate::{
 /// A box with `radius` taken off the corners `corners` names and the rest left
 /// square.
 ///
-/// The window has no outline of its own: what stands at its corner is a module,
-/// and this is the shape that module fills to give the window one.
+/// The window has no outline of its own. Corner modules fill this shape to draw
+/// one.
 pub(crate) fn corner_path(bounds: Rect, radius: f32, corners: FrameCorners) -> Path {
     Path::new(FillRule::NonZero, corner_verbs(bounds, radius, corners))
 }
@@ -16,11 +16,9 @@ pub(crate) fn corner_path(bounds: Rect, radius: f32, corners: FrameCorners) -> P
 /// Fills the frame of a rounded box as a ring: the box's outline with the
 /// outline of what it encloses cut out of it.
 ///
-/// The frame is filled rather than stroked because that is what a square frame
-/// already is - a band inside the box it frames - and a rounded corner must not
-/// change where the band lies. A side the layout leaves out is trimmed by the
-/// clip, which is exact: a side is only ever left out where the module meets
-/// another one, and a corner there is square.
+/// Fills instead of stroking to match square inner frames. Rounded corners must
+/// not shift the band. Clipping trims omitted sides cleanly because adjacent
+/// modules meet at square corners.
 pub(crate) fn corner_frame(
     list: &mut DrawListBuilder,
     bounds: Rect,

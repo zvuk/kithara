@@ -14,9 +14,8 @@ use crate::{
 
 /// The ui contract this build offers a package.
 ///
-/// It counts the vocabulary a package is written against - the roles asked
-/// for, the endpoints answered, the extension kinds drawable - and not the
-/// shape of any one document, which each document states for itself.
+/// Counts the vocabulary a package uses: requested roles, answered endpoints,
+/// and drawable extension kinds. Each document defines its own shape.
 pub const UI_CONTRACT: u32 = 1;
 
 /// What a package says about itself before any of its documents are read.

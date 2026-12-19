@@ -34,9 +34,8 @@ use crate::{
 
 /// How one built-in control becomes an element of the immediate-mode tree.
 ///
-/// Every control answers for itself, so the host walks the document and hands
-/// each one the same surroundings instead of keeping a table of what each
-/// control is made of.
+/// Every control builds itself. The host walks the document and passes each
+/// control the same context instead of keeping a central table.
 pub(crate) trait ViewControl {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a>;
 }
@@ -111,9 +110,8 @@ impl ViewControl for Crossfader<'_> {
     }
 }
 
-/// The wave draws the same on both hosts; only the immediate host recognises
-/// the loop and zoom gestures itself, and only where the document left it the
-/// pointer. Reconciling that with the retained host's plan is the gesture
+/// The wave draws identically on both hosts. Only the immediate host handles
+/// loop and zoom gestures when the document allows pointer input. Reconciling that with the retained host's plan is the gesture
 /// census, not this.
 impl ViewControl for Wave<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {

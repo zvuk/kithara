@@ -31,16 +31,14 @@ pub(crate) type DataRefresh<Data> = Box<dyn Fn(&mut Data, Ctx<'_, '_>) -> bool>;
 /// The half of a drawn control only a host that keeps its widgets needs.
 ///
 /// An immediate host asks the document again every frame and never holds a
-/// leaf across two. A retained one mounts the leaf once, so a control whose
-/// picture follows more than its own endpoint says here how that leaf steps
-/// itself afterwards, given the endpoint its reading came from.
+/// leaf across two. Retained hosts mount leaves once. Controls with extra
+/// state define here how to refresh from their source endpoint.
 pub(crate) trait Refresh: Draws {
     /// How a leaf that is mounted once steps itself afterwards, given the
     /// endpoint its reading came from.
     ///
-    /// The name is passed rather than kept on the reading because only a
-    /// retained host has anything to do with it: an immediate one asks the
-    /// document again every frame and never holds a leaf across two.
+    /// Passed separately instead of stored on the reading because only retained
+    /// hosts need it. Immediate hosts re-read the document every frame.
     fn refresh(
         &self,
         read: Reading<'_>,
@@ -122,9 +120,8 @@ mod lottie {
     };
 
     impl Refresh for Lottie<'_> {
-        /// A retained host mounts a leaf once and then only hears about it
-        /// again if something says the leaf changed, so the artwork is stepped
-        /// by asking its endpoint afresh rather than by the mount that built it.
+        /// Retained hosts mount a leaf once and refresh only on change. Artwork
+        /// advances by re-reading its endpoint rather than remounting.
         fn refresh(
             &self,
             read: Reading<'_>,
@@ -166,9 +163,8 @@ mod sprite {
     };
 
     impl Refresh for Sprite {
-        /// A retained host mounts a leaf once and then only hears about it
-        /// again if something says the leaf changed, so the sheet is stepped by
-        /// asking its endpoint afresh rather than by the mount that built it.
+        /// Retained hosts mount a leaf once and refresh only on change. Sheets
+        /// advance by re-reading their endpoint rather than remounting.
         fn refresh(
             &self,
             read: Reading<'_>,

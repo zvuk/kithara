@@ -10,9 +10,8 @@ use crate::{
 
 /// Which artwork stands at which of its own frames.
 ///
-/// The artwork travels with the frame rather than with the painter, because
-/// which artwork a control shows is resolved from the document and a name the
-/// toolkit does not ship resolves to nothing at all.
+/// The artwork travels with the frame, not the painter. Documents select the
+/// artwork, and unknown names resolve to nothing.
 #[derive(Clone, Default)]
 pub(crate) struct Standing {
     pub(crate) artwork: Option<Arc<Artwork>>,
@@ -35,11 +34,8 @@ impl PartialEq for Standing {
 
 /// Draws one frame of an artwork, fitted to its box without stretching it.
 ///
-/// The frame arrives already chosen: which one to show is a reading, and this
-/// only puts it on the screen. The artwork keeps the proportions it was
-/// authored in and sits in the middle of what it was given, because a drawing
-/// fitted to a box of another shape would otherwise be squashed differently by
-/// every layout that holds it.
+/// The frame arrives already chosen; this only draws it. The artwork keeps its
+/// authored proportions and centers in the box so layouts do not squash it.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Lottie;
 
@@ -66,8 +62,8 @@ impl ControlPainter for Lottie {
     }
 }
 
-/// Puts the artwork's own box in the middle of the given one at the largest
-/// scale that fits, as one transform the neutral list resolves into the points.
+/// Centers the artwork box inside the given box at the largest fitting scale.
+/// Returns one transform for the neutral list to apply to points.
 fn fitted((natural_w, natural_h): (f64, f64), bounds: Rect) -> Transform {
     let (natural_w, natural_h): (f32, f32) = (natural_w.as_(), natural_h.as_());
     if natural_w <= 0.0 || natural_h <= 0.0 || bounds.w <= 0.0 || bounds.h <= 0.0 {

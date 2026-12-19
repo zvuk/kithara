@@ -47,10 +47,9 @@ pub struct WaveformView<'a> {
     pub r#loop: Option<[f32; 2]>,
     /// What the model calls this run of buckets.
     ///
-    /// A different value means a different run. A viewer that keeps a copy —
-    /// which every retained host does — takes that on trust instead of
-    /// comparing a megabyte of buckets against its copy on every frame, so
-    /// whoever writes the buckets must move this when it writes them.
+    /// A different value marks a new run. Retained viewers trust it instead
+    /// of diffing a megabyte of buckets per frame. Writers must bump this
+    /// on every change.
     pub revision: u64,
 }
 
@@ -84,10 +83,9 @@ pub struct TreeRow<'a> {
     pub icon: IconName,
     pub count: Option<u32>,
     pub expanded: Option<bool>,
-    /// Whether the row has a page of its own. A row with children and no page
-    /// opens and closes on a press anywhere on it; one with a page is selected
-    /// from its label and opened from its chevron. A row without children
-    /// selects either way.
+    /// Whether the row has its own page. Parent rows without a page
+    /// toggle on any press. Those with a page select on the label and
+    /// toggle on the chevron. Leaf rows always select.
     pub page: bool,
     pub muted: bool,
     pub selected: bool,

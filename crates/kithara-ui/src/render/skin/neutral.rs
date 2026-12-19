@@ -86,9 +86,9 @@ pub struct CrossfaderLabels {
     pub center: String,
 }
 
-/// Both the resolved skin a renderer reads and the resolve step that fills it
-/// in: one arm per section, expanded from the document's own section list, so
-/// a new section reaches the renderers by being declared once.
+/// Defines both the resolved skin and its resolution step. One arm per
+/// document section lets new sections reach renderers from one
+/// declaration.
 macro_rules! define_skin {
     ($($field:ident: $section:ident => $patch:ident,)*) => {
         /// Resolved skin consumed by renderers.
@@ -103,19 +103,16 @@ macro_rules! define_skin {
             $(pub $field: $section,)*
             #[cfg(any(test, feature = "iced", feature = "masonry"))]
             pub(crate) wave_tones: WaveTones,
-            /// What this skin dresses each extension in, resolved. An
-            /// extension reads its own kind out of it and decides what to do
-            /// with what it finds, which is all a skin can say about content
-            /// the toolkit does not draw.
+            /// Resolved styling values for each extension kind. Each
+            /// extension reads its kind and decides how to draw with it.
             custom: Arc<CustomSkins>,
             /// The pictures this skin carries, cut into frames while it
             /// resolved. A document names a picture; the skin is what answers
             /// the name, so switching skins switches the drawings.
             pictures: Arc<Pictures>,
             pub(crate) text_resources: Arc<TextResources>,
-            /// The document this skin was resolved from, which is what a
-            /// host compiles its pages against: what a page measures comes
-            /// from the skin's own numbers, not only what it is painted with.
+            /// The document this skin resolved from. Hosts compile pages
+            /// against it because skin values drive both sizing and paint.
             #[field(get)]
             document: Arc<SkinDoc>,
             /// The skin each named control instance wears instead of this one,
@@ -231,10 +228,9 @@ impl Skin {
 
     /// What this skin dresses one extension kind in.
     ///
-    /// A kind this skin never names is dressed in nothing rather than refused:
-    /// an extension is registered by the application, and a skin is written
-    /// without knowing which build will wear it. What an extension draws when
-    /// it is dressed in nothing is its own business.
+    /// Unnamed kinds get empty styling instead of failing. Apps register
+    /// extensions independently of skins. Each extension chooses what to
+    /// draw when unstyled.
     #[must_use]
     pub fn custom(&self, kind: &str) -> &CustomSkin {
         self.custom.kind(kind).unwrap_or(&EMPTY_DRESS)

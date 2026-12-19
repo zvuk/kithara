@@ -87,11 +87,10 @@ impl Preset {
     /// The chip a point selects: the selector split into equal cells, not the
     /// painted chips walked.
     ///
-    /// The gap the chips are painted with is a seam, not a target. Walking the
-    /// painted rects left it owned by nobody, and on a two-chip selector it
-    /// lands exactly on the middle - the point a hand aims at, and the point
-    /// `center(rect)` presses. Every other indexed control already resolves its
-    /// cell this way, through the same `Rect` method.
+    /// The gap between chips is a seam, not a target. Walking painted rects
+    /// left the middle pixel unowned on two chips, breaking `center(rect)`
+    /// hits. Every other indexed control resolves cells with this `Rect`
+    /// method.
     pub(crate) fn hit_index(&self, data: &PresetData, bounds: Rect, point: Pt) -> Option<usize> {
         self.selector(bounds)
             .uniform_horizontal_index(point, data.items.len())
@@ -403,11 +402,9 @@ mod tests {
         assert_eq!(text[1].2, skin.palette.text_dim);
     }
 
-    /// The point a hand aims at, and the point the crate's own `Scenario::press`
-    /// presses. With two chips the painted gap is one pixel wide and sits on the
-    /// middle, so a hit test that walked the painted rects answered nothing
-    /// here - the control was dead at the only coordinate every generic driver
-    /// uses.
+    /// The point a hand aims at and `Scenario::press` hits. On two chips the
+    /// 1 px painted gap sits at center. Walking painted rects missed that
+    /// point and left generic drivers unable to press it.
     #[kithara::test]
     fn the_middle_of_the_control_is_not_dead() {
         let painter = Preset::new(builtin::skin());

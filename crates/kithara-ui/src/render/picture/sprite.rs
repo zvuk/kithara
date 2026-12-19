@@ -30,10 +30,9 @@ pub enum SheetError {
 
 /// A grid of pictures cut out of one image, in reading order.
 ///
-/// The cutting happens once, when the sheet is read: a frame is its own picture
-/// with its own identity, so a rasteriser uploads each one once and a drawing
-/// asks for it by index rather than carrying a source rectangle the seam would
-/// then have to describe to two toolkits that spell it differently.
+/// Sheets cut once on load, giving each frame its own identity. The
+/// rasteriser uploads each frame once and draws by index. That avoids
+/// passing source rectangles across two different toolkits.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Sheet {
     frames: Vec<Image>,
@@ -43,8 +42,8 @@ impl Sheet {
     /// Reads a PNG and cuts it into `columns` by `rows` frames of equal size.
     ///
     /// # Errors
-    /// Returns why the sheet could not be cut: unreadable, a colour type with
-    /// no straight RGBA reading, or a grid that does not divide the image.
+    /// Returns why cutting failed: unreadable PNG, non-RGBA colour type,
+    /// or a grid that does not divide the image.
     pub fn cut(name: &str, png: &[u8], columns: u32, rows: u32) -> Result<Self, SheetError> {
         let (info, pixels) = read(name, png)?;
         if columns == 0 || rows == 0 || info.width % columns != 0 || info.height % rows != 0 {

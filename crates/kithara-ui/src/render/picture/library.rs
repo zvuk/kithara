@@ -8,9 +8,9 @@ use crate::{error::UiDocError, lottie::Artwork, skin::PictureDoc, source::Source
 /// Every picture one skin carries, cut into frames and kept by the name a
 /// document asks for it by.
 ///
-/// Cutting happens once, while the skin resolves, because a frame is its own
-/// picture with its own identity: a rasteriser uploads each one once and every
-/// later frame of the animation is a lookup.
+/// Sheets cut once during skin resolution. Each frame gets its own
+/// picture identity, so the rasteriser uploads once and animates by
+/// lookup.
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct Pictures {
@@ -50,9 +50,8 @@ impl Pictures {
 
     /// Reads every picture the skin names and cuts it on the grid it declares.
     ///
-    /// A picture the skin names and the resolver cannot answer is an error
-    /// rather than an empty slot: the skin declared it, so a build without it
-    /// is a broken skin, not a skin with one drawing fewer.
+    /// Missing pictures fail with an error instead of leaving empty slots.
+    /// A skin that lacks a declared picture is broken.
     ///
     /// # Errors
     /// Returns [`UiDocError`] when a picture is missing, escapes the root, or

@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// One built-in control mounted as a Masonry leaf: a painter, the data it
-/// draws, and the gesture it may answer.
+/// draws, and the gesture it can answer.
 pub(crate) struct Painted<Painter>
 where
     Painter: Retained,
@@ -97,10 +97,10 @@ impl Dragged {
     }
 }
 
-/// An interval drag in flight. Kept for the same reason a scalar drag is: the
-/// press picks a handle by measuring against the interval the recognizer was
-/// built with, so a new interval re-makes it while the gesture's own state
-/// survives the hand's answer arriving back from the application.
+/// An interval drag in flight, kept like a scalar drag. The press
+/// picks a handle against the recognizer's interval. New intervals
+/// rebuild the recognizer while gesture state survives application
+/// updates.
 struct Spanned {
     spec: Span,
     recognizer: SpanRecognizer,
@@ -303,8 +303,8 @@ where
         self.repaint
     }
 
-    /// Applies the interaction's own value immediately so the control draws what it just authored;
-    /// the host's snapped and gapped answer for the same change only lands a frame later.
+    /// Applies the interaction's value immediately so the control draws
+    /// its own edit. The host's snapped answer arrives one frame later.
     fn input(&mut self, input: Input<'_>, hit: &Hit) -> Outcome<HostAction> {
         let indexed =
             self.interaction
@@ -610,11 +610,9 @@ mod indexed {
         }
     }
 
-    /// The one-pixel seam the chips are painted apart used to be listed here.
-    /// It is not padding: on a two-chip selector it is the exact middle of the
-    /// control, which is where a hand aims and where the crate's own
-    /// `Scenario::press` presses. This test named that a contract; it was the
-    /// defect, written down.
+    /// The one-pixel seam between chips used to be listed here. On a
+    /// two-chip selector it sits at the exact center, where users and
+    /// `Scenario::press` click. That old contract recorded a defect.
     #[kithara::test]
     fn retained_preset_padding_and_the_outside_are_not_interactive() {
         let skin = skin();
@@ -662,9 +660,9 @@ mod indexed {
         }
     }
 
-    /// The seam is a target on this host too. Which of the two chips a boundary
-    /// belongs to is a convention the atom pins; what matters here is that the
-    /// middle of the control offers a pointer at all.
+    /// The seam is a target on this host too. The atom pins which chip
+    /// owns the boundary. This test checks that the center takes pointer
+    /// input.
     #[kithara::test]
     fn the_retained_seam_between_two_preset_chips_is_a_target() {
         let skin = skin();

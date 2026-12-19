@@ -8,10 +8,8 @@ use crate::{
 
 /// Draws one frame of a sheet, fitted to its box without stretching it.
 ///
-/// The frame arrives already chosen: which one to show is a reading, and this
-/// only puts it on the screen. The picture keeps its proportions and sits in
-/// the middle of what it was given, because a sheet drawn to a box of another
-/// shape would otherwise be squashed differently by every layout that holds it.
+/// The frame arrives already chosen; this only draws it. The picture keeps its
+/// proportions and centers in the box so different layouts do not squash it.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Sprite;
 

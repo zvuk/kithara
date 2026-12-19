@@ -44,10 +44,9 @@ use crate::{
 
 /// How one built-in control becomes a leaf of the retained tree.
 ///
-/// The default is an empty box of the right size: this host paints a control
-/// only once its painter is neutral, and until then the control still holds its
-/// place. Which controls are still waiting is the census in `tests`, not a
-/// silent arm in a match.
+/// Defaults to an empty box of the right size. This host paints a
+/// control only once its painter is neutral, keeping its space until
+/// then. The census in `tests` tracks waiting controls.
 pub(crate) trait NodeControl {
     fn leaf<A>(&self, _host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
     where
@@ -56,9 +55,9 @@ pub(crate) trait NodeControl {
         MasonryNode::empty(cx.declared)
     }
 
-    /// Anything the host must still attach once the leaf exists: a window layer
-    /// for the controls that move the window, a settings action for the one
-    /// that opens it.
+    /// Extra attachments after leaf creation. Examples include a window
+    /// layer for move controls and a settings action for the settings
+    /// button.
     fn wire<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>, output: &mut MasonryNode<A>)
     where
         A: std::fmt::Debug + Send + 'static,
@@ -205,10 +204,9 @@ impl NodeControl for Text<'_> {
 /// the other host has always drawn for it.
 /// A bounded window over a subtree taller than itself.
 ///
-/// The window itself is the neutral one both hosts keep; what lives here is
-/// only how this toolkit measures, places and clips the child under it, plus
-/// the indicator style resolved once from the skin so the widget can draw the
-/// bar without holding one.
+/// Both hosts share the neutral window type. This struct handles how
+/// Masonry measures, places, and clips its child. It also caches the
+/// skin's indicator style for drawing the bar.
 pub(crate) struct Viewport {
     bar: Bar,
     view: Rc<RefCell<Window>>,
@@ -412,9 +410,9 @@ fn stage(
     size
 }
 
-/// Lays out the one branch the room reaches and stashes every other: a branch
-/// the room does not reach takes neither a box nor a hand, even where it holds
-/// a control with the same path as one the standing branch holds.
+/// Lays out the branch that fits and stashes all others. Stashed
+/// branches take no box and no input, even when sharing paths with the
+/// active branch.
 fn measured(
     plan: &Measured,
     ctx: &mut LayoutCtx<'_>,
@@ -480,10 +478,9 @@ pub(crate) const fn alignment(value: TextAlign) -> Alignment {
 
 /// Who answers the pointer over this control.
 ///
-/// The document says whether the leaf may own it at all; this host narrows that
-/// to the controls it actually paints. One it still mounts as an empty box is
-/// driven by the engine plan, and a leaf gesture beside that plan would be two
-/// recognizers on one pointer.
+/// The document says whether a leaf can own input. This host narrows
+/// that to painted controls. Empty-box controls stay on the engine plan
+/// to avoid two recognizers on one pointer.
 pub(crate) fn pointer_owner(owner: InputOwner, spec: &ControlSpec) -> InputOwner {
     if owner == InputOwner::Leaf && leaf_paints(spec) {
         InputOwner::Leaf

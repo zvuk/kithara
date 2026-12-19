@@ -39,7 +39,7 @@ pub enum LayoutNode {
         size: Option<SizeSpec>,
         children: Vec<SplitChild>,
     },
-    /// Marks its node as a block the host may hide. While `hidden` reads true
+    /// Marks its node as a block the host can hide. While `hidden` reads true
     /// the node is not laid out.
     Optional {
         id: NodeId,
@@ -71,12 +71,12 @@ pub enum LayoutNode {
     },
     /// Shows the one page its state stands at, and compiles no other.
     ///
-    /// The body alone: what turns the state is an ordinary control writing a
-    /// [`crate::doc::module::BindingRef::Page`], so a document keeps every say
-    /// over the chrome that offers the pages.
+    /// Body only. Controls switch state with
+    /// [`crate::doc::module::BindingRef::Page`], letting documents control the
+    /// page chrome.
     ///
-    /// A page is a layout of its own, so a page that is one module and a page
-    /// that is a split of nine each say so where they stand.
+    /// Each page is its own layout, whether a single module or a multi-way
+    /// split.
     Tabs {
         state: StateId,
         /// The page a screen that has turned nothing stands at.
@@ -113,10 +113,8 @@ impl Default for FrameSides {
 
 /// Which of a box's four corners are the window's own.
 ///
-/// The window has no frame of its own to round: what stands at its corner is
-/// whichever module the layout puts there, so the shape of the window is the
-/// shape of those boxes. A compiled layout hands each module the corners it
-/// inherits from the root, and the skin's frame radius does the rest.
+/// The window has no frame to round; corner modules define its shape. Compiled
+/// layouts pass root corners to each module for the skin's frame radius.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct FrameCorners {

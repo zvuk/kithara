@@ -10,13 +10,11 @@ use crate::{
     render::{ControlAction, Published, Snap},
 };
 
-/// One placement of a stage: where in the scene its child stands, and — where
-/// the document gave the placement somewhere to write — the grip that carries
-/// it.
+/// One placement of a stage: where its child stands in the scene.
+/// Includes the carry grip when the document supplies a write target.
 ///
-/// The point moves the box the child is laid out in rather than offsetting
-/// what it draws, so the region that answers the pointer travels with the
-/// picture.
+/// The point moves the child's layout box, not just its drawing. So the
+/// hit-test region travels with the picture.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct Spot {
@@ -25,8 +23,8 @@ pub(crate) struct Spot {
     at: Pt,
 }
 
-/// What carries a placement: the gesture both hosts share, the path the point
-/// is published on, and the magnet that takes the point before it is.
+/// Carries a placement with the shared gesture and publish path. Also
+/// holds the magnet that adjusts the point before publishing.
 pub(crate) struct Grip {
     carry: Carry,
     snap: Option<Snap>,
@@ -56,9 +54,8 @@ impl Spot {
 
     /// Offers one input to the grip, answering whether the grip took it.
     ///
-    /// The hit is the node's own box, so the corner the gesture answers with
-    /// is how far the placement has moved from where it stands; the point
-    /// published is that far along in the scene.
+    /// Hits use the node's own box, so the gesture corner reports movement
+    /// relative to it. The published point adds that offset in scene space.
     pub(crate) fn carry(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>, hit: &Hit) -> bool {
         let at = self.at;
         let Some(grip) = &mut self.grip else {
@@ -95,7 +92,7 @@ impl Spot {
             .map_or(CursorShape::None, |grip| grip.carry.cursor())
     }
 
-    /// Whether a pointer over this placement may carry it.
+    /// Whether a pointer over this placement can carry it.
     pub(crate) const fn grips(&self) -> bool {
         self.grip.is_some()
     }

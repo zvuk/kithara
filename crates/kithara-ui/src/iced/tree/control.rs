@@ -131,7 +131,7 @@ impl HostedControl {
         HostedControlPlan::resolved(path, spec, value, read, scope, cx).map(Self::mounted)
     }
 
-    /// Narrows a control's rectangle to the part a pointer actually drives. A
+    /// Narrows a control's rectangle to the part a pointer drives. A
     /// fader is one canvas holding a caption and a rail; only the rail answers.
     fn input_bounds(&self, bounds: Rect) -> Rect {
         match &self.plan {

@@ -9,8 +9,8 @@ use crate::{
 mod consts {
     /// The wordmark at the head of the global bar, one letter at a time.
     ///
-    /// The letters are spaced by hand rather than shaped as a word: the gap
-    /// between them is what makes it a wordmark instead of a caption.
+    /// The letters are spaced by hand, not shaped as a word. Their gaps make it
+    /// a wordmark instead of a caption.
     pub(super) const LETTERS: [&str; 7] = ["K", "I", "T", "H", "A", "R", "A"];
 }
 

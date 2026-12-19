@@ -31,12 +31,11 @@ pub(crate) struct Flex {
     measure: Option<MeasureAxis>,
     padding: Padding,
     children: Vec<ChildLayout>,
-    /// Which child each item the solver asks about actually is, refilled
+    /// Which child each item the solver asks about is, refilled
     /// beside `stands`.
     slots: Vec<usize>,
-    /// Which children the room reached, refilled at every layout. A retained
-    /// flow is laid out again for every frame that resizes it, so this is
-    /// storage the widget keeps rather than a list it builds each time.
+    /// Which children fit in the room, refilled every layout. Reusing this
+    /// widget storage avoids allocating a new list on each resize.
     stands: Vec<bool>,
     spacing: f32,
 }
@@ -44,10 +43,8 @@ pub(crate) struct Flex {
 #[derive(Clone)]
 pub(crate) struct ChildLayout {
     band: Band,
-    /// Whether the document hides this child, when the child is a block at
-    /// all. A block stands here beside the band because both answer the same
-    /// question - whether this child is in the picture - and neither of them
-    /// rebuilds the flow to answer it.
+    /// Whether the document hides this block child. Blocks share this flag with
+    /// bands because both toggle visibility without rebuilding the flow.
     block: Option<Rc<BlockState>>,
     /// Whether the child stands above the flow, taking no slot in it.
     floats: bool,
@@ -286,19 +283,15 @@ struct MasonryMeasure<'a, 'ctx> {
     ctx: &'a mut LayoutCtx<'ctx>,
     layouts: &'a [ChildLayout],
     children: &'a mut [WidgetPod<Node>],
-    /// Which child each item the solver asks about actually is: the solver sees
+    /// Which child each item the solver asks about is: the solver sees
     /// only the cells that stand.
     slots: &'a [usize],
     /// Where measuring left each cell: the limits it was last laid out under
     /// and the size it answered there.
     ///
-    /// Measuring a cell lays out everything inside it, and so does placing it,
-    /// so a cell placed at a size it was not measured at is walked twice - and
-    /// a cell inside that cell is walked twice for each of those, which is how
-    /// a page seven boxes deep comes to lay itself out seventy-five times over.
-    /// A cell the solver hands exactly the size it answered with is already
-    /// standing right, and asking Masonry for that same box again is answered
-    /// from its own layout cache rather than by walking the cell again.
+    /// Measuring and placing both lay out a cell's subtree. Placing at a new
+    /// size walks the subtree twice, multiplying exponentially with depth. If
+    /// the solver reuses the measured size, Masonry serves it from cache.
     stood: Vec<Option<(Limits, Size)>>,
 }
 

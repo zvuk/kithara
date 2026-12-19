@@ -7,9 +7,8 @@ use crate::{
 
 /// One icon on its own, centred in the box it was given.
 ///
-/// Unlike the icon inside a button or a rail item, this one is the whole
-/// control: nothing sits beside it, so it has the middle of the box rather than
-/// a left edge to start from.
+/// Unlike a button or rail icon, this icon is the whole control. Nothing sits
+/// beside it, so it centers in the box instead of starting on the left.
 #[derive(Clone, PartialEq, kithara_derive::ControlPainter)]
 #[control_painter(
     data = GlyphData,

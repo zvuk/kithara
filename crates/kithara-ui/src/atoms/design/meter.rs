@@ -73,8 +73,8 @@ mod tests {
         draw::{DrawCmd, Geom},
     };
 
-    /// The bar is a straight proportion of the track, and the track is what is
-    /// left inside the frame — so a full meter stops at the hairline, not on it.
+    /// The bar scales straight across the track inside the frame. A full meter
+    /// stops at the hairline, not on it.
     #[kithara::test]
     fn the_bar_is_the_fraction_of_the_track_inside_the_frame() {
         let skin = builtin::skin();

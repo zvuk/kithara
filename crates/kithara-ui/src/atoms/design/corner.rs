@@ -188,9 +188,8 @@ mod tests {
         );
     }
 
-    /// A radius wider than the box it rounds is held to half of the box's
-    /// shorter side, so the outline stays inside the box rather than crossing
-    /// itself.
+    /// A radius wider than the box clamps to half the shorter side. This keeps
+    /// the outline inside the box without crossing itself.
     #[kithara::test]
     fn a_radius_wider_than_the_box_is_held_to_half_of_its_shorter_side() {
         let verbs = corner_verbs(consts::BOX, 400.0, FrameCorners::ALL);

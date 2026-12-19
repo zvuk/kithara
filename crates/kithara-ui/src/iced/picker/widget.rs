@@ -82,9 +82,8 @@ impl PickerWidget<'_> {
     /// One input through the leaf's own engine, which is what opens the menu
     /// and moves the highlight before the menu exists to answer for itself.
     ///
-    /// The leaf answers for the face it was given and for the open state it
-    /// holds now, so it sets the targets itself and leaves the rest of the
-    /// update to the state.
+    /// The leaf owns its face and open state. It sets those targets directly
+    /// and delegates the rest to state.
     fn open(
         &self,
         tree: &mut Tree,
@@ -302,9 +301,8 @@ impl PickerState {
     /// engine, refresh the cached snapshot and publish what the engine
     /// emitted.
     ///
-    /// The caller owns the targets, so the leaf answers for its own face and
-    /// the menu for its open anchor; both leave the dispatch, the refresh and
-    /// the emission here. The returned flag says whether the cached snapshot
+    /// The caller owns targets: the leaf handles its face, and the menu handles
+    /// its open anchor. Both delegate dispatch, refresh, and emission here. The returned flag says whether the cached snapshot
     /// changed, which is what the caller redraws for.
     pub(super) fn update(
         &mut self,
@@ -376,9 +374,8 @@ mod tests {
         })
     }
 
-    /// The face the strip reports is where the picker listens, and the menu it
-    /// opens is driven by the leaf's own engine — a press opens it, an arrow
-    /// moves the highlight, and Enter picks. None of that reaches the strip's
+    /// The picker listens on the strip's reported face. Its local engine drives
+    /// the menu: press opens, arrows move highlight, and Enter selects. None of that reaches the strip's
     /// painter, which only draws the face where this says it is.
     #[kithara::test(timeout(Long))]
     fn a_leaf_picker_opens_navigates_and_selects_over_the_face_it_was_given() {
@@ -492,9 +489,8 @@ mod tests {
         );
     }
 
-    /// The one local update the leaf and its menu share: it dispatches the
-    /// input to the local engine, refreshes the cached snapshot from it and
-    /// publishes what the engine emitted. The flag it returns is what says
+    /// Shared local update for the leaf and menu. Dispatches input to the local
+    /// engine, refreshes the cached snapshot, and publishes emitted events. The flag it returns is what says
     /// the cached snapshot changed.
     #[kithara::test]
     fn the_local_update_dispatches_refreshes_and_publishes_in_one_step() {
@@ -584,9 +580,8 @@ mod tests {
         );
     }
 
-    /// The engine-owned picker runs the same local update, but it has no
-    /// local engine to answer with, so the update leaves the cached snapshot
-    /// and the document alone.
+    /// The engine-owned picker calls the same local update without a local
+    /// engine. The cached snapshot and document stay unchanged.
     #[kithara::test]
     fn the_local_update_is_inert_for_an_engine_owned_picker() {
         let mut state = PickerState::new("library/context", 2, Some(0), InputOwner::Engine);

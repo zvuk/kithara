@@ -3,12 +3,11 @@ use crate::{
     render::Skin,
 };
 
-/// The collapse chevron at the right end of a module header, together with the
-/// line that cuts its cell off from the rest of the header.
+/// The collapse chevron at the right end of a module header, with the divider
+/// line separating its cell.
 ///
-/// The cell is measured from the right edge of whatever box this is given, so
-/// a host that hands it the whole header and a host that hands it just the
-/// cell draw the same mark in the same place.
+/// The cell is measured from the right edge of its box. Hosts passing either
+/// the whole header or just the cell draw the same mark.
 #[derive(Clone, PartialEq, kithara_derive::ControlPainter)]
 #[control_painter(
     data = bool,

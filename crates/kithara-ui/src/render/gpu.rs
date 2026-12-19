@@ -1,7 +1,7 @@
-/// Bytes the process's graphics device currently holds, when the platform can
-/// say.
+/// Bytes the process's graphics device holds now, when the platform can
+/// report it.
 ///
-/// `None` means this build has no device to ask — a non-Apple target today,
+/// `None` means this build has no device to ask - a non-Apple target today,
 /// or a machine that offers no Metal device at all.
 #[must_use]
 pub fn allocated_bytes() -> Option<u64> {

@@ -10,9 +10,8 @@ use crate::{
 
 /// One value an extension reads from the skin, resolved.
 ///
-/// A colour written as digits and a colour written as a palette role are the
-/// same thing here: which of the two the skin wrote is settled while it
-/// resolves, so an extension asking for a colour is never asked to resolve one.
+/// Literal and palette-role colours share one representation here. Skin
+/// resolution picks the final colour, so extensions never resolve roles.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Setting {
     Color(Rgba),
@@ -21,10 +20,9 @@ enum Setting {
 
 /// What one extension kind is dressed in.
 ///
-/// An extension is content the toolkit does not own, so the skin cannot say
-/// how it is drawn. It says what it is drawn with, name by name, and the
-/// extension decides what to do with what it finds — including what to draw
-/// when the skin dresses it in nothing.
+/// Extensions own their drawing, so the skin supplies named values, not
+/// layout. Each extension decides how to use those values, including
+/// defaults when empty.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct CustomSkin {

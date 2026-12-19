@@ -109,8 +109,8 @@ where
     }
 }
 
-/// Holds the surface one overlay level above the floating layers of the page,
-/// so it draws over them and takes input before them whatever their order.
+/// Places the surface one overlay level above floating page layers. It draws
+/// above them and receives input first regardless of order.
 struct Above<'a, 'b, Message>(Surface<'a, 'b, Message>);
 
 impl<Message> overlay::Overlay<Message, Theme, Renderer> for Above<'_, '_, Message>

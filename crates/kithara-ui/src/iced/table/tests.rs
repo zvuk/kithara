@@ -190,10 +190,9 @@ fn an_unchanged_table_builds_no_marks_again() {
 }
 
 /// The host builds a fresh program every frame, so the key the second frame
-/// offers is a different `Rc` carrying an equal face. A cache that compared
-/// the pointer would miss on every frame of a table nothing touched, and the
-/// test above cannot say so: it hands the second frame the very program the
-/// first one keyed on.
+/// offers is a different `Rc` carrying an equal face. Comparing pointers would
+/// miss every frame on an unchanged table. The test above cannot catch this
+/// because it reuses the same program instance.
 #[kithara::test]
 fn a_table_rebuilt_from_scratch_still_holds_its_key() {
     let state = TableState::default();
@@ -253,9 +252,8 @@ fn a_scrolled_table_draws_again() {
     );
 }
 
-/// The rows and the scroll offsets are the loud part of the key, and a key
-/// that only carried those would hold across a change of theme and freeze
-/// the table on the old skin.
+/// Rows and scroll offsets are the main key fields. Carrying only those would
+/// miss theme changes and freeze the table on the old skin.
 #[kithara::test]
 fn a_reskinned_table_draws_again() {
     let paint = paint();

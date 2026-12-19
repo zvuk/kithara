@@ -116,7 +116,7 @@ pub struct LayoutSkin {
     pub grid_pad: f32,
 }
 
-/// What a skin may restate of [`LayoutSkin`].
+/// What a skin can restate of [`LayoutSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -147,7 +147,7 @@ pub struct ScrollSkin {
     pub width: f32,
 }
 
-/// What a skin may restate of [`ScrollSkin`].
+/// What a skin can restate of [`ScrollSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -204,7 +204,7 @@ pub struct ChromeSkin {
     pub inner_line_width: f32,
 }
 
-/// What a skin may restate of [`ChromeSkin`].
+/// What a skin can restate of [`ChromeSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -296,7 +296,7 @@ pub struct WindowSkin {
     pub titlebar_padding_x: f32,
 }
 
-/// What a skin may restate of [`WindowSkin`].
+/// What a skin can restate of [`WindowSkin`].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]

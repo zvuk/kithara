@@ -60,9 +60,8 @@ impl Drawn {
 impl WaveformData {
     /// Whether the copy already held is the frame just read.
     ///
-    /// A track's buckets run to six figures, and a deck asks this on every
-    /// frame of every deck it shows, so the buckets are judged by the name
-    /// their owner gave them rather than compared. The marks are a handful
+    /// Tracks hold hundreds of thousands of buckets, checked every frame per
+    /// deck. Buckets compare by owner name instead of contents. The marks are a handful
     /// of floats from a different producer, and are still read as they are.
     pub(crate) fn matches(&self, view: WaveformView<'_>) -> bool {
         self.revision == view.revision
@@ -154,9 +153,8 @@ mod tests {
         assert!(!held.matches(view(&[bucket(0.9)], 7, &[0.25, 0.5])));
     }
 
-    /// Coverage arriving under an unmoved name must still reach the retained
-    /// host: a growing analysis would otherwise keep the picture it was first
-    /// drawn with, and nothing else reports the staleness.
+    /// Coverage arriving under an unchanged name must still update the retained
+    /// host. Otherwise, growing analysis keeps stale art silently.
     #[kithara::test]
     fn coverage_that_grows_is_a_waveform_the_copy_does_not_match() {
         let held = WaveformData::from(WaveformView {

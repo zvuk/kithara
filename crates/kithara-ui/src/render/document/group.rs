@@ -127,10 +127,9 @@ impl Group<'_> {
 
 /// The other face of a group, and the flag that decides which one stands.
 ///
-/// The flag travels rather than its reading, because the two kinds of host read
-/// it at different moments: one resolves it afresh on every frame it draws, the
-/// other in place, into a tree it keeps across frames. A host handed only the
-/// reading freezes the face the document was mounted at.
+/// Carries the flag, not its reading, because hosts read at different
+/// times. Rebuilding hosts read every frame; retained hosts update in
+/// place. Passing only a reading freezes the mount face.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct Lit<'a> {

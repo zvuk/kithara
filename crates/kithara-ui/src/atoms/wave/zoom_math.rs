@@ -15,10 +15,9 @@ pub(super) struct FoldedBar {
     pub(super) peak: WaveBucket,
 }
 
-/// Bars tile the track from its origin, so a bar's content never depends on
-/// the playhead; the window only selects which bars are visible and where
-/// they land on screen. This is what makes playback scroll instead of
-/// resampling: bar heights stay constant while their pixel positions glide.
+/// Bars tile the track from its origin, independent of the playhead. Windows
+/// only choose visible bars and screen positions. Playback scrolls bar
+/// positions smoothly instead of resampling heights.
 #[derive(Clone, Copy)]
 pub(crate) struct BarGrid {
     pub(crate) norm_width: f32,
@@ -29,11 +28,9 @@ pub(crate) struct BarGrid {
 /// The grid of bars covering `window` across a box `width` pixels wide, one bar
 /// to every `step` pixels.
 ///
-/// The pitch comes from the skin rather than from dividing the box by a column
-/// count. A count that does not divide the box evenly leaves each bar a
-/// fraction of a pixel further along than the last, and once that fraction adds
-/// up to one the gap after a bar doubles — a black stripe repeating across the
-/// waveform at a regular interval.
+/// Pitch comes from the skin, not dividing the box by column count. Uneven
+/// division adds fractional drift per bar. Accumulated drift doubles a gap and
+/// creates repeating dark stripes.
 pub(crate) fn bar_grid(
     width: f32,
     step: f32,
@@ -97,10 +94,9 @@ pub(super) fn lookback_buckets(lookback_ms: f32) -> usize {
 }
 
 /// Folds one bar to its peak and to its steady level. Per band and side, the
-/// steady level is the lowest height over the bar's buckets and the lookback
-/// before them. In a bar wider than the lookback, a band that holds one height
-/// throughout has held it for longer than the lookback, so its steady level is
-/// that height and not whatever came before it.
+/// steady level is the lowest height over the bar's buckets and lookback.
+/// In bars wider than the lookback, a constant band uses that height instead of
+/// earlier values.
 pub(super) fn fold_bucket_range(
     buckets: &[WaveBucket],
     range: Range<usize>,

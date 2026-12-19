@@ -7,8 +7,8 @@ use crate::{
 /// One icon at one size: a lucide glyph shaped as text, or an authored outline
 /// filled as a path.
 ///
-/// Every control that shows an icon draws it the same way and differs only in
-/// where it puts it, so the placement is the caller's and the drawing is here.
+/// Every icon control draws icons the same way, differing only in position.
+/// Callers own placement; this module owns drawing.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Marked {
     mark: Mark,
@@ -20,7 +20,7 @@ impl Marked {
         Self { mark, size }
     }
 
-    /// Draws it in the middle of the box, across as well as down.
+    /// Draws it in the middle of the box, across and down.
     pub(crate) fn centred(
         &self,
         list: &mut DrawListBuilder,

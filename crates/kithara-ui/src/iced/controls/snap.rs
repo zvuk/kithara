@@ -21,9 +21,8 @@ mod tests {
 
     use super::*;
 
-    /// The four boxes the stress page's wave row is split into: 1050 points
-    /// over four columns and three gaps, so two of the four start on a half
-    /// pixel. This is the case the two hosts drew differently.
+    /// The stress page splits a 1050-point wave row into four columns and three
+    /// gaps. Two boxes start on half pixels, exposing host differences.
     fn wave_row() -> Vec<Rectangle> {
         [0.0_f32, 1.0, 2.0, 3.0]
             .into_iter()
@@ -59,8 +58,8 @@ mod tests {
         }
     }
 
-    /// The defect this exists for: rounding the width reads 263 for every box
-    /// in the row, while the row really covers 263, 262, 263, 262 pixels.
+    /// Rounding each width yields 263 for every box. The row spans 263, 262,
+    /// 263, and 262 pixels.
     #[kithara::test]
     fn a_half_pixel_origin_costs_the_box_a_pixel() {
         let widths: Vec<f32> = wave_row()

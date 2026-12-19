@@ -7,9 +7,8 @@ use crate::{error::UiDocError, ids::SourceUri};
 
 /// One value a skin writes for an extension it dresses.
 ///
-/// The toolkit does not know what an extension draws, so it does not know what
-/// any of these mean; it knows what kind of thing each is, which is enough to
-/// resolve it once and hand it over typed.
+/// The toolkit does not know what an extension draws or what these values mean.
+/// It knows each value's kind, so it resolves each once and passes it typed.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[non_exhaustive]
 pub enum SettingDoc {
@@ -33,11 +32,10 @@ pub struct KindDoc {
 
 /// What a skin says about the extensions a document places, by kind.
 ///
-/// An extension is content the toolkit does not own, so the skin cannot carry
-/// a section for it the way it carries one for a fader. It carries a table
-/// instead, and the extension reads its own name out of it: base settings for
-/// every widget in the palette and the sections, and whatever this one is
-/// dressed in here.
+/// An extension is external content, so skins cannot declare a dedicated
+/// section like a fader has. Skins carry a table instead that the extension
+/// reads by name. Base settings apply to every widget; extension overrides live
+/// here.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[non_exhaustive]
 #[serde(transparent)]
@@ -56,9 +54,9 @@ pub struct CustomPatch {
 impl CustomDoc {
     /// Takes every setting the patch restates, keeping the rest.
     ///
-    /// Two levels deep rather than one: a skin restating one colour of one
-    /// extension keeps the rest of that extension's dressing, on the same
-    /// terms a restated palette role keeps the other roles.
+    /// Merges two levels deep. Restating one colour of one extension keeps that
+    /// extension's other settings, as restating one palette role keeps the
+    /// other roles.
     pub(crate) fn patch(&mut self, patch: CustomPatch) {
         for (kind, restated) in patch.kinds {
             self.kinds

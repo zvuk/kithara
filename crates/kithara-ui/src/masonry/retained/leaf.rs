@@ -362,9 +362,8 @@ impl Leaf {
         shader.declaration()
     }
 
-    /// The size this text takes in the room the last layout gave it, so that
-    /// words which wrap to another line ask for a layout even where their one
-    /// line is no wider than before.
+    /// The size this text takes in the room from the last layout. Words
+    /// that wrap ask for a layout even when one line is no wider.
     pub(crate) fn text_size(&mut self) -> Option<Size> {
         let &mut Self::Text { room, .. } = self else {
             return None;
@@ -524,12 +523,11 @@ where
     /// What this leaf draws and routes over the box its anchor published, or
     /// nothing at all while the anchor has no box.
     ///
-    /// A window layer is a root of its own, so Masonry's stashing never reaches
-    /// it and the anchor's box is the only word it gets on whether the branch
-    /// it belongs to is on screen. A branch that was never laid out, or that
-    /// was stashed after it was, leaves an empty box behind, and a program
-    /// handed one would draw its row against the window origin instead of
-    /// standing aside with the branch it came from.
+    /// A window layer is its own root, so Masonry never stashes it. The
+    /// anchor box is the only signal of whether its branch is on screen.
+    /// A branch that is stashed or never laid out leaves an empty box.
+    /// Passing one to a program draws at the window origin instead of
+    /// hiding.
     fn layer(&self, paint: bool) -> HostLayer<WindowCommand> {
         let bounds = draw_rect(self.geometry.get());
         if bounds.w <= 0.0 || bounds.h <= 0.0 {
@@ -657,11 +655,10 @@ mod tests {
         assert_eq!(text_x(TextAlign::End, bounds, 8.0, 2.0), 21.0);
     }
 
-    /// The retained host has to be able to give a control the width it measures
-    /// for itself. Only a tab needs it today — every other mounted control is
-    /// declared `Fixed`, `Fill` or a share, and an intrinsic is consulted only
-    /// under `Shrink` — so a leaf that answered zero would look right until the
-    /// first tab reached this host.
+    /// The retained host must give a control the width it measures for
+    /// itself. Only a tab needs this today because other controls use
+    /// `Fixed`, `Fill`, or a share. An intrinsic runs only under `Shrink`,
+    /// so returning zero would look right until the first tab mounted.
     #[kithara::test]
     fn a_mounted_tab_measures_its_own_word() {
         let skin = builtin::skin();

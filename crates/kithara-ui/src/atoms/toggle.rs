@@ -5,8 +5,8 @@ use crate::{
     skin::{FaceSkin, FrameSkin},
 };
 
-/// A switch with two states and nothing else: the toggle and the checkbox are
-/// the same picture, one of them with a thumb sliding across it.
+/// A two-state switch. Toggles and checkboxes share this drawing; toggles add a
+/// sliding thumb.
 #[derive(Clone, PartialEq, kithara_derive::ControlPainter)]
 #[control_painter(
     data = bool,
@@ -118,7 +118,7 @@ mod tests {
     }
 
     /// The thumb travels to the far end when the switch is on, and the body
-    /// only exists there — an idle toggle is an outline.
+    /// only exists there - an idle toggle is an outline.
     #[kithara::test]
     fn a_toggle_lights_its_body_and_slides_its_thumb_across() {
         let skin = builtin::skin();
@@ -179,9 +179,9 @@ mod tests {
         ));
     }
 
-    /// A checkbox is the same switch without the thumb. The thumb is the one
-    /// part that does not span the box, so a checkbox must draw nothing that
-    /// sits inside its own frame — whichever way it is set.
+    /// A checkbox is the same switch without the thumb. Only the thumb sits
+    /// inside the frame, so a checkbox draws nothing inside regardless of
+    /// state.
     #[kithara::test]
     fn a_checkbox_is_the_same_switch_without_a_thumb() {
         let skin = builtin::skin();

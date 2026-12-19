@@ -417,9 +417,8 @@ impl<Message> canvas::Program<Message> for FrameChrome {
 }
 
 impl FrameChrome {
-    /// A frame whose window corners are rounded: the band is the box's own
-    /// outline with what it encloses cut out of it, trimmed to the sides the
-    /// layout draws.
+    /// A frame with rounded window corners. Cuts the inner outline from the
+    /// box's outer outline and trims to the sides drawn by layout.
     fn rounded(&self, frame: &mut Frame, bounds: Rectangle) {
         let box_ = Rect {
             h: bounds.height,
