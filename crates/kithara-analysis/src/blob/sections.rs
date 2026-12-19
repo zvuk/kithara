@@ -293,13 +293,16 @@ impl TrackAnalysis {
         let rate = f64::from(spec.sample_rate.get());
         let raw = grid.as_raw();
         validate_period_witness_bpm(raw.bpm, witness)?;
+        validate_source_tempo_envelope(beat.artifact().bpm(), witness)?;
         let (prefix, suffix) = validate_extrapolated_edges(&raw.beats, evidence.extrapolated())?;
         let measured = &raw.beats[prefix..raw.beats.len() - suffix];
+        let nominal_period = measured_period(measured)?;
+        validate_period_witness_bpm(consts::SECONDS_PER_MINUTE / nominal_period, witness)?;
         let valid = verify_period_witness(
             &PeriodWitnessInput {
                 observations,
                 stretch_beats: BeatSpan::Archived(measured),
-                nominal_period: witness.period_seconds(),
+                nominal_period,
                 origin,
                 rate,
                 coverage: self.coverage(),
@@ -310,6 +313,37 @@ impl TrackAnalysis {
         );
         valid.then_some(()).ok_or(BlobError::Corrupt)
     }
+}
+
+fn measured_period(measured: &[kithara_beat::GridBeat]) -> Result<f64, BlobError> {
+    let (Some(first), Some(last)) = (measured.first(), measured.last()) else {
+        return Err(BlobError::Corrupt);
+    };
+    let span = last
+        .ordinal
+        .checked_sub(first.ordinal)
+        .filter(|&span| span > 0)
+        .ok_or(BlobError::Corrupt)?;
+    let span_f = num_traits::ToPrimitive::to_f64(&span).ok_or(BlobError::Corrupt)?;
+    let period = (last.at - first.at) / span_f;
+    (period.is_finite() && period > 0.0)
+        .then_some(period)
+        .ok_or(BlobError::Corrupt)
+}
+
+fn validate_source_tempo_envelope(
+    artifact_bpm: f64,
+    witness: &PeriodWitness,
+) -> Result<(), BlobError> {
+    const SOURCE_PERIOD_TOLERANCE_RATIO: f64 = 0.06;
+    if !artifact_bpm.is_finite() || artifact_bpm <= 0.0 {
+        return Err(BlobError::Corrupt);
+    }
+    let source_period = consts::SECONDS_PER_MINUTE / artifact_bpm;
+    let rel = (witness.period_seconds() - source_period).abs() / source_period;
+    (rel <= SOURCE_PERIOD_TOLERANCE_RATIO)
+        .then_some(())
+        .ok_or(BlobError::Corrupt)
 }
 
 fn validate_period_witness_bpm(grid_bpm: f64, witness: &PeriodWitness) -> Result<(), BlobError> {

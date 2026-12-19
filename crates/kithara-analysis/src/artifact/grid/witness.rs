@@ -237,12 +237,16 @@ fn collect_windows(
     let win_beats =
         (span_beats / consts::PERIOD_WITNESS_WINDOWS).min(consts::PERIOD_WITNESS_MAX_WINDOW_BEATS);
     let win_i64 = i64::try_from(win_beats).ok()?;
-    let mid_start = first_ord + i64::try_from((span_beats - win_beats) / 2).ok()?;
-    let full = collect_window(ctx, first_ord, last_ord + 1)?;
+    let end_ord = last_ord.checked_add(1)?;
+    let mid_start = first_ord.checked_add(i64::try_from((span_beats - win_beats) / 2).ok()?)?;
+    let first_end = first_ord.checked_add(win_i64)?;
+    let mid_end = mid_start.checked_add(win_i64)?;
+    let tail_start = end_ord.checked_sub(win_i64)?;
+    let full = collect_window(ctx, first_ord, end_ord)?;
     let windows = [
-        collect_window(ctx, first_ord, first_ord + win_i64)?,
-        collect_window(ctx, mid_start, mid_start + win_i64)?,
-        collect_window(ctx, last_ord + 1 - win_i64, last_ord + 1)?,
+        collect_window(ctx, first_ord, first_end)?,
+        collect_window(ctx, mid_start, mid_end)?,
+        collect_window(ctx, tail_start, end_ord)?,
     ];
     let min_quarters = (win_beats / consts::PERIOD_WITNESS_MIN_QUARTER_DIVISOR)
         .max(consts::PERIOD_WITNESS_MIN_WINDOW_QUARTERS);
@@ -277,13 +281,13 @@ pub(crate) fn verify_period_witness(ctx: &PeriodWitnessInput<'_>, witness: &Peri
     let Some((_, full, windows)) = prepared_windows(ctx) else {
         return false;
     };
-    evaluate_harmonic(
-        &full,
-        &windows,
-        witness.period_seconds(),
-        witness.harmonic(),
-    )
-    .is_some()
+    let p = witness.period_seconds();
+    let p_lo = ctx.nominal_period * (1.0 - consts::PERIOD_WITNESS_SEARCH_RATIO);
+    let p_hi = ctx.nominal_period * (1.0 + consts::PERIOD_WITNESS_SEARCH_RATIO);
+    if !(p_lo..=p_hi).contains(&p) {
+        return false;
+    }
+    evaluate_harmonic(&full, &windows, p, witness.harmonic()).is_some()
 }
 
 pub(crate) fn confirm_period(ctx: &PeriodWitnessInput<'_>) -> Option<PeriodWitness> {

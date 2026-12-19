@@ -987,7 +987,7 @@ mod tests {
 
     #[kithara::test]
     fn evidence_tlv_round_trips_observations_without_grid_and_validates_witness() {
-        use crate::{PercussionEvent, PercussionObservations, PeriodWitness};
+        use crate::{BeatGridModel, PercussionEvent, PercussionObservations, PeriodWitness};
         let (v2, f_ext, f_obs, f_wit) = (
             consts::BEAT_EVIDENCE_VERSION_V2,
             consts::BEAT_EVIDENCE_FLAG_EXTRAPOLATED,
@@ -1129,7 +1129,7 @@ mod tests {
             Some(&confirmed_witness)
         );
         assert_eq!(
-            crate::BeatGridModel::try_from(&decoded).expect("reproject"),
+            BeatGridModel::try_from(&decoded).expect("reproject"),
             *decoded.grid().expect("grid")
         );
 
@@ -1154,7 +1154,7 @@ mod tests {
             Some(&confirmed_witness)
         );
         assert_eq!(
-            crate::BeatGridModel::try_from(&rev_doc).expect("reproject reversed"),
+            BeatGridModel::try_from(&rev_doc).expect("reproject reversed"),
             *rev_doc.grid().expect("grid")
         );
 
@@ -1273,6 +1273,89 @@ mod tests {
                 &encode_witness_tlv(confirmed_ranges, Some(confirmed_obs), Some(&bad_witness)),
             );
         }
+
+        let encode_grid_tlv = |grid: &BeatGridModel| {
+            let mut out = vec![0_u8];
+            serde_json::to_writer(&mut out, grid).expect("serialize grid");
+            out
+        };
+        let replace_grid_and_evidence = |grid_bytes: &[u8], ev_bytes: &[u8]| {
+            rebuild_tlvs(
+                &confirmed_body[..conf_header_len],
+                conf_tlvs.iter().map(|(id, tag, data)| {
+                    let bytes = match *id {
+                        1 => grid_bytes,
+                        9 => ev_bytes,
+                        _ => data.as_slice(),
+                    };
+                    (*id, tag.as_str(), bytes)
+                }),
+            )
+        };
+        let exact_120_obs = PercussionObservations::new(
+            (16..80)
+                .map(|i| PercussionEvent::from_raw(i * consts::PERIOD_44_1, [32_000, 0, 0]))
+                .collect(),
+            confirmed_obs.observed_frames(),
+            true,
+        );
+        let mut half_raw = confirmed.grid().expect("grid").as_raw().clone();
+        half_raw.bpm = 60.0;
+        let half_grid = BeatGridModel::try_from(half_raw).expect("valid half bpm grid");
+        let half_witness = PeriodWitness::try_new(1.0, 0.95, 0.002, 2).expect("valid half witness");
+        let half_body = replace_grid_and_evidence(
+            &encode_grid_tlv(&half_grid),
+            &encode_witness_tlv(confirmed_ranges, Some(&exact_120_obs), Some(&half_witness)),
+        );
+        assert!(matches!(
+            decode(&wrap_kad(&half_body)),
+            Err(BlobError::Corrupt)
+        ));
+
+        let mut double_raw = confirmed.grid().expect("grid").as_raw().clone();
+        double_raw.bpm = 240.0;
+        double_raw.meter = None;
+        double_raw.beats = (0_i64..64)
+            .map(|i| kithara_beat::GridBeat {
+                ordinal: i,
+                at: num_traits::ToPrimitive::to_f64(&i)
+                    .expect("ord")
+                    .mul_add(0.25, 8.0),
+            })
+            .collect();
+        let double_grid = BeatGridModel::try_from(double_raw).expect("valid double bpm grid");
+        let double_witness =
+            PeriodWitness::try_new(0.25, 0.95, 0.002, 1).expect("valid double witness");
+        let double_body = replace_grid_and_evidence(
+            &encode_grid_tlv(&double_grid),
+            &encode_witness_tlv(&[], Some(&exact_120_obs), Some(&double_witness)),
+        );
+        assert!(matches!(
+            decode(&wrap_kad(&double_body)),
+            Err(BlobError::Corrupt)
+        ));
+
+        let mut max_raw = confirmed.grid().expect("grid").as_raw().clone();
+        max_raw.meter = None;
+        max_raw.beats = max_raw
+            .beats
+            .into_iter()
+            .filter(|b| (0..64).contains(&b.ordinal))
+            .enumerate()
+            .map(|(idx, mut beat)| {
+                beat.ordinal = (i64::MAX - 63) + i64::try_from(idx).expect("idx");
+                beat
+            })
+            .collect();
+        let max_grid = BeatGridModel::try_from(max_raw).expect("valid max-ordinal grid");
+        let max_body = replace_grid_and_evidence(
+            &encode_grid_tlv(&max_grid),
+            &encode_witness_tlv(&[], Some(confirmed_obs), Some(&confirmed_witness)),
+        );
+        assert!(matches!(
+            decode(&wrap_kad(&max_body)),
+            Err(BlobError::Corrupt)
+        ));
     }
 
     #[kithara::test]
