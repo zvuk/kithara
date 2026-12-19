@@ -40,6 +40,9 @@ Each run retains inventories, JUnit, clock receipts, source and host metadata,
 and sampler output. The reports describe measurements; they do not declare
 global performance acceptance or reconcile historical identities.
 
+Every selected inventory identity must retain a valid clock receipt in each
+repeat. Tests without clock instrumentation cannot pass this census gate.
+
 Select the underlying allocator explicitly when collecting a candidate report:
 
 ```sh

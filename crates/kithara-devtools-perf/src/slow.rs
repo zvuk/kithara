@@ -60,31 +60,17 @@ fn clock_receipt(case: &CaseTiming) -> Option<ClockReceipt<'_>> {
         .then_some(receipt)
 }
 
-/// Require observed clock identities in every repeat and a clock receipt per run.
+/// Require clocks for every JUnit identity matched to the planned inventory.
 fn validate_clock_receipts(runs: &[LaneCases]) -> Result<()> {
-    let instrumented: BTreeSet<_> = runs
-        .iter()
-        .flat_map(|(_, cases)| cases)
-        .filter(|case| {
-            case.output
-                .lines()
-                .any(|line| line.starts_with("KITHARA_TEST_CLOCK"))
-        })
-        .map(|case| (&case.suite, &case.name))
-        .collect();
     for (lane, cases) in runs {
-        let mut measured = false;
         for case in cases {
-            let receipt = clock_receipt(case);
-            measured |= receipt.is_some();
             ensure!(
-                !instrumented.contains(&(&case.suite, &case.name)) || receipt.is_some(),
+                clock_receipt(case).is_some(),
                 "missing or invalid clock receipt for {} {} in {lane}",
                 case.suite,
                 case.name
             );
         }
-        ensure!(measured, "no valid clock receipts for lane {lane}");
     }
     Ok(())
 }
@@ -365,22 +351,22 @@ mod tests {
     }
 
     #[test]
-    fn clock_validation_keeps_uninstrumented_cases() {
+    fn clock_validation_rejects_complete_receipt_loss_for_one_identity() {
         let mut measured = case("suite", "measured", 0.1);
         measured.output =
             r#"KITHARA_TEST_CLOCK {"test":"suite::measured","mode":"real","elapsed_ns":1}"#
                 .to_owned();
-        let runs = vec![
-            (
-                "lane".to_owned(),
-                vec![measured.clone(), case("suite", "plain", 0.1)],
-            ),
-            (
-                "lane".to_owned(),
-                vec![measured, case("suite", "plain", 0.1)],
-            ),
-        ];
-        validate_clock_receipts(&runs).expect("plain tests need no synthetic receipt");
+        let runs: Vec<_> = (0..3)
+            .map(|_| {
+                (
+                    "lane".to_owned(),
+                    vec![measured.clone(), case("suite", "missing", 0.1)],
+                )
+            })
+            .collect();
+        let error = validate_clock_receipts(&runs)
+            .expect_err("each inventory identity requires receipts in all three repeats");
+        assert!(error.to_string().contains("suite missing"), "{error:#}");
     }
 
     #[test]
