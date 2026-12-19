@@ -1,24 +1,23 @@
 # Agent Rule Placement
 
-Keep mandatory context small. When a review finding repeats, put the rule at the
-lowest layer that prevents the mistake, state when it applies and why, and prefer
-mechanical enforcement over prose instructions whenever checks can catch it.
+Keep mandatory context small.
+If a review finding repeats, put the rule at the lowest layer that stops the
+mistake.
+State when the rule applies and why.
+Prefer mechanical checks over prose when checks can catch it.
 
-- `AGENTS.md`: repo-wide blockers that should stop a design before code.
-- `docs/workflows/rust-ai.md`: coordination for parallel splits, multi-agent
-  work, and handoffs.
-- `docs/guides/*`: expanded red flags, examples, review guidance, and policy
-  details loaded only when relevant.
-- Owning crate wiki page: architecture, cross-file contracts, and decision
-  rationale. README links to it; task status belongs in issues and the Project.
-- Scoped `AGENTS.md`: only necessary crate-specific prohibitions that must be
-  known before reading code and are not enforced by checks or covered by root
-  rules. Do not create a mandatory rule file per crate.
-- `ast-grep` / `xtask`: stable mechanical shapes caught as the last line of
-  defense.
-- Tool hooks or command guards: repeatable tool misuse, wrong test command,
-  unsafe generated-output edit, or deterministic command mistakes.
+| Location | Put here |
+| --- | --- |
+| `AGENTS.md` | Repo-wide blockers that must stop a design before code. |
+| `docs/workflows/rust-ai.md` | Coordination for parallel splits, multi-agent work, and handoffs. |
+| `docs/guides/*` | Expanded red flags, examples, review guidance, and policy details loaded only when needed. |
+| Owning crate wiki page | Architecture, cross-file contracts, and decision rationale. `README.md` links to it; issues and the Project track task status. |
+| Scoped `AGENTS.md` | Necessary crate-specific prohibitions that agents must know before reading code, when checks do not enforce them and root rules do not cover them. Do not create a mandatory rule file per crate. |
+| `ast-grep` / `xtask` | Stable mechanical shapes caught as the last line of defense. |
+| Tool hooks or command guards | Repeatable tool misuse, wrong test command, unsafe generated-output edit, or deterministic command mistakes. |
 
-Do not promote a rule upward just because it is true. Promote it only when
-agents must see it earlier to avoid wasting review or validation time, and retire
-prose rules once automated checks or model capabilities make them redundant.
+Do not promote a rule upward only because it is true.
+Promote it only when agents must see it earlier to save review or validation
+time.
+Retire prose rules when automated checks or model capabilities make them
+redundant.

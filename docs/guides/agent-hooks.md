@@ -1,13 +1,13 @@
 # Agent Hooks
 
-Use this guide only when touching tool adapters, hook behavior, or command
-routing. Hooks are workflow guards, not code-style policy. Architecture and
-Rust shape are still enforced by the repository lint recipes.
+Use this guide when you edit tool adapters, hook behavior, or command routing.
+Hooks guard workflows; they do not set code style.
+Repository lint recipes enforce architecture and Rust shape.
 
 ## Execution Route
 
-Claude and Codex pass their hook JSON unchanged on stdin to one repo-owned
-entry point:
+Claude and Codex send hook JSON unchanged on stdin to one repository entry
+point:
 
 ```text
 tool adapter -> just _agent-hook
@@ -15,17 +15,20 @@ tool adapter -> just _agent-hook
              -> cached xtask
 ```
 
-The adapters only verify that `just` is available. They do not find the
-repository root, inspect agent-specific project-directory variables, invoke
-Cargo, or select a hook subcommand. Just's parent-directory lookup selects the
-nearest repository `justfile`, and the payload identifies the event and tool.
+Adapters only check that `just` is available.
+They do not find the repository root, read agent-specific project-directory
+variables, run Cargo, or select a hook subcommand.
+Parent-directory lookup in `just` selects the nearest repository `justfile`.
+The payload names the event and tool.
 
-`_agent-hook` uses the generic cached xtask transport in `optional` mode. A
-missing or unusable transport prints a warning and skips the guard. Once the
-Rust hook starts, a policy denial, malformed payload, invalid configuration, or
-formatter failure is propagated to the calling agent instead of failing open.
+`_agent-hook` runs the generic cached xtask transport in `optional` mode.
+If the transport is absent or unusable, it prints a warning and skips the guard.
+After the Rust hook starts, it propagates policy denials, malformed payloads,
+invalid config, and formatter failures to the calling agent.
+It does not fail open.
 
-There is no hook install command. Prime or refresh the shared xtask cache with:
+No hook install command exists.
+Prime or refresh the shared xtask cache with:
 
 ```sh
 just tooling xtask --help
@@ -33,14 +36,16 @@ just tooling refresh
 ```
 
 The first command bootstraps only when the cache is absent and refreshes only
-when it is stale. The second forces a refresh.
+when it is stale.
+The second command forces a refresh.
 
 ## Payload Routing
 
-`_agent-hook` has no `pre-bash` or `post-edit` CLI discriminator. It parses
-`hook_event_name`, `tool_name`, and `tool_input` from stdin, maps them to typed
-event and tool kinds, and selects a configured handler. Handler routes and the
-destructive-Git override variable live in `.config/xtask.toml`:
+`_agent-hook` has no `pre-bash` or `post-edit` CLI discriminator.
+It parses `hook_event_name`, `tool_name`, and `tool_input` from stdin.
+It maps them to typed event and tool kinds, then selects a configured handler.
+Handler routes and the destructive-Git override variable live in
+`.config/xtask.toml`:
 
 ```toml
 [ext.agent_hook]
@@ -57,45 +62,46 @@ tool_kind = "file-edit"
 handler = "format-edited-paths"
 ```
 
-Adapter matchers decide which tool events reach the hook. Claude sends
-`PreToolUse` for `Bash` and `PostToolUse` for `Write|Edit|MultiEdit`; Codex sends
-`PreToolUse` for `Bash` and `PostToolUse` for `apply_patch`. Adding another
-supported event or tool requires a typed payload mapping and a route, not a new
-launcher argument.
+Adapter matchers choose which tool events reach the hook.
+Claude sends `PreToolUse` for `Bash` and `PostToolUse` for
+`Write|Edit|MultiEdit`.
+Codex sends `PreToolUse` for `Bash` and `PostToolUse` for `apply_patch`.
+To support another event or tool, add a typed payload mapping and a route.
+Do not add a new launcher argument.
 
 ## Command Guard
 
-The `command-guard` handler denies common expensive or destructive command
-mistakes:
+`command-guard` denies common expensive or destructive command mistakes:
 
-- broad raw test acceptance, such as unfiltered workspace `cargo test` or
-  `cargo nextest run`; use `just test`;
-- direct formatter gates that bypass the repository harness; use `just fmt` or
-  `just fmt check`;
-- an outer timeout around the full test harness;
-- destructive Git commands such as `git reset --hard`, `git clean`, or
+- Broad raw test acceptance, such as unfiltered workspace `cargo test` or
+  `cargo nextest run`. Use `just test`.
+- Direct formatter gates that bypass the repository harness. Use `just fmt` or
+  `just fmt check`.
+- An outer timeout around the full test harness.
+- Destructive Git commands, such as `git reset --hard`, `git clean`, or
   `git checkout -- ...`.
 
-The destructive-Git override variable is configured in `.config/xtask.toml`
-and still requires explicit user approval. Scoped Cargo probes remain allowed.
+`.config/xtask.toml` configures the destructive-Git override variable.
+Using that override still requires explicit user approval.
+Scoped Cargo probes stay allowed.
 
 ## Edited-Path Formatting
 
-The `format-edited-paths` handler formats only paths reported by the hook:
+`format-edited-paths` formats only the paths reported by the hook:
 
-- `.rs` uses nightly `rustfmt` with child-module traversal disabled;
-- non-Cargo `.toml` uses Taplo;
-- `.json` and `.jsonc` use `tidy-json`.
+- `.rs`: nightly `rustfmt` with child-module traversal disabled.
+- Non-Cargo `.toml`: Taplo.
+- `.json` and `.jsonc`: `tidy-json`.
 
-`Cargo.toml` is deliberately skipped because its canonical dependency-order
-rewrite is workspace-wide. Run `just fmt cargo` explicitly. Unknown file types
-are ignored. Formatter commands and path containment are owned by
-`kithara-devtools`; the hook does not duplicate formatter flags or scan the
-workspace.
+The handler skips `Cargo.toml` because its dependency-order rewrite is
+workspace-wide. Run `just fmt cargo` explicitly.
+The handler ignores unknown file types.
+`kithara-devtools` owns formatter commands and path containment.
+The hook does not duplicate formatter flags or scan the workspace.
 
 ## Shared xtask Cache
 
-Agent hooks use the same self-cache as every Just recipe that invokes xtask.
+Agent hooks share the self-cache used by every `just` recipe that runs xtask.
 The generic recipe graph is:
 
 ```text
@@ -105,35 +111,42 @@ just tooling xtask <args> -> _xtask-ready -> current: cached run
                             _xtask-cached strict <args>
 ```
 
-The ignored `xtask/.xtask-cache` locator contains one absolute path to an
-immutable generation below the concrete worktree Git directory. A warm command
-reads that locator and starts the binary directly; it does not start Cargo or
-Git. Cargo is used only for a cold bootstrap or stale refresh, in the build
-directory `_xtask-bootstrap` names through `CARGO_TARGET_DIR`.
+The ignored `xtask/.xtask-cache` locator holds one absolute path to an
+immutable generation under the concrete worktree Git directory.
+A warm command reads that locator and starts the binary directly.
+It does not start Cargo or Git.
+Cargo runs only for a cold bootstrap or stale refresh, in the build directory
+named by `_xtask-bootstrap` through `CARGO_TARGET_DIR`.
 
-The Just recipes only resolve the locator, ensure a current generation, and
-execute it. Rust owns freshness, single-flight locking, publication, leases,
-and bounded generation cleanup. Cache policy is typed under `[ext.xtask.cache]` in
-`.config/xtask.toml`; it controls declared extra inputs, retained generations,
-and the cleanup grace period. Hook route changes are runtime policy and do not
-by themselves make the binary stale.
+The `just` recipes only resolve the locator, make sure a current generation
+exists, and run it.
+Rust owns freshness, single-flight locking, publication, leases, and bounded
+generation cleanup.
+`[ext.xtask.cache]` in `.config/xtask.toml` holds typed cache policy: extra
+inputs, retained generations, and cleanup grace period.
+Hook route changes are runtime policy and do not make the binary stale by
+themselves.
 
-Hooks never refresh and never wait for the refresh lock. They run the active
-last-good generation while a normal xtask invocation refreshes in parallel.
-Publication replaces the locator only after the new immutable generation is
-complete, so a failed build leaves the active generation untouched. The
-builder only returns a Cargo artifact; it cannot publish. Its supervisor
-terminates and reaps the Cargo process group if the refresh parent exits. The
-publisher compares source identities from before and after the build and
-refuses activation if an input changed in between.
+Hooks never refresh and never wait for the refresh lock.
+They run the active last-good generation while a normal xtask command refreshes
+in parallel.
+Publication replaces the locator only after the new immutable generation
+completes, so a failed build leaves the active generation intact.
 
-The former `xtask/.agent-hook-cache` locator stays ignored for a smooth
-checkout transition, but the new transport never reads it. Its
-`<git-dir>/kithara-agent-hook` generations are legacy artifacts and can be
-removed after older agent processes have exited.
+The builder only returns a Cargo artifact; it cannot publish.
+If the refresh parent exits, the supervisor stops and reaps the Cargo process
+group.
+The publisher compares source identities from before and after the build.
+If an input changed during the build, the publisher refuses activation.
+
+The legacy `xtask/.agent-hook-cache` locator stays ignored for checkout
+transitions, but the new transport never reads it.
+Its `<git-dir>/kithara-agent-hook` generations are legacy artifacts.
+You can remove them after old agent processes exit.
 
 ## Tool Adapter Rule
 
-Tool-specific JSON files contain only event matchers and the small command that
-delegates to `_agent-hook`. Keep policy, cache ownership, root discovery, and
-formatter behavior out of adapters.
+Tool-specific JSON files hold only event matchers and the small command that
+calls `_agent-hook`.
+Keep policy, cache ownership, root discovery, and formatter behavior out of
+adapters.
