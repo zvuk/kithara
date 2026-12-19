@@ -31,11 +31,10 @@ const SAMPLE_RATE: u32 = 44_100;
 const CHANNELS: u16 = 2;
 const BLOCK_FRAMES: usize = 512;
 
-/// One block at a device's cadence: the queue ticks as the app update loop
-/// would, the Host renders the block, and the test clock waits out the rest of
-/// the block's period. A device pulls no faster than it plays, so the worker
-/// decodes at that cadence and a silent block is the pipeline's, not the
-/// machine's.
+/// One block at device cadence. The queue ticks like the app update loop,
+/// the Host renders the block, and the clock waits the remaining period.
+/// A device pulls no faster than it plays, so the worker decodes at that
+/// cadence and a silent block is the pipeline's, not the machine's.
 async fn play_block(queue: &QueueControl<TestPools>, harness: &OfflinePlayer) -> Vec<f32> {
     let period = Duration::from_secs_f64(
         BLOCK_FRAMES.to_f64().expect("block frame count fits f64") / f64::from(SAMPLE_RATE),
@@ -89,11 +88,10 @@ async fn wait_for_eof_advance(
 }
 
 /// Drive the queue until it reports `id` as its current item. Selecting a
-/// consumed track spawns a fresh load and applies the stashed select only once
-/// that load lands, so a fixed budget of renders started at `select` measures
-/// the loader's latency instead of the switch. The statement travels from the
-/// player through `tick`, so the wait has to render; subscribe before the
-/// select, because the event is edge-triggered and never repeats.
+/// consumed track reloads it and applies the stashed select after load.
+/// A fixed render budget from `select` measures loader latency instead.
+/// The update travels through `tick`, so the wait must render. Subscribe
+/// before select because the event is edge-triggered and never repeats.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn wait_for_current_track(
     queue: &QueueControl<TestPools>,
@@ -287,16 +285,14 @@ async fn reselect_finished_track_restarts_when_next_track_never_loads() {
     harness.close().await;
 }
 
-/// Switching back to a consumed track must switch the audio, not merely the
-/// selection bookkeeping. The judging window opens on the queue's own
-/// statement that the switch reached the player, so what it measures is the
-/// audio that follows it and not the reload it waited on.
+/// Switching back to a consumed track must switch audio, not only selection
+/// bookkeeping. The judging window opens when the queue confirms the switch
+/// reached the player. It measures post-switch audio, not the reload wait.
 ///
-/// Every verdict here is a track's level. The blocks play at a device's
-/// cadence, and the offline host waits for producer PCM before rendering, the
-/// same switch an offline app host sets. A packet that is merely late is
-/// waited out; a block that is still silent was delivered that way, and each
-/// judged window has to play without an underrun.
+/// Every verdict is a track's level. Blocks play at device cadence, and the
+/// offline host waits for producer PCM before rendering. A late packet is
+/// waited out. A still-silent block failed delivery, and every judged
+/// window must play without an underrun.
 #[kithara::test(tokio, platform = all, timeout(Long))]
 #[case::selected(InitialStart::Select)]
 #[case::play_button(InitialStart::Play)]
@@ -443,21 +439,15 @@ async fn reselect_playing_track_cancels_pending_switch() {
     harness.close().await;
 }
 
-/// Repeat-one advances onto the very item that just ended, so the advance
-/// runs while the render thread still reports the session as playing: it
-/// clears that flag only at the top of the block after it queued the end.
-/// The restart must not depend on the flag, and a prefetch reload is not a
-/// substitute — it re-loads the resource without stashing a select, so
-/// nothing would sound again.
+/// Repeat-one advances onto the ended item while the render thread still
+/// reports playing. That flag clears at the top of the next block. The
+/// restart must not depend on it. A prefetch reload does not stash a
+/// select, so it cannot substitute.
 ///
-/// The second pass waits for the queue's own statement that it answered the
-/// end, not for a reload. Which of the three statuses the advance lands on
-/// is a race the product does not control, and each reaches the restart by
-/// its own route: in place, through a re-select of the reloaded entry, or
-/// through a select the load applies. Only the advance is common to all
-/// three, so waiting on a reload would assert whichever route won. Each pass
-/// plays at a device's cadence, so it is a span of audio the restart has to
-/// fill, not a race between the renders and the loader.
+/// Pass two waits for the queue's advance, not a reload. Three status
+/// outcomes race: in place, re-select after reload, or load-applied select.
+/// Waiting on reload would assert whichever route won. Each pass plays at
+/// device cadence to test filled audio, not loader speed.
 #[kithara::test(tokio, tracing("kithara_queue=debug,kithara_play=debug"), platform = all, timeout(Long))]
 async fn repeat_one_restarts_the_track_its_own_eof_ended() {
     const PASS_BLOCKS: usize = 64;

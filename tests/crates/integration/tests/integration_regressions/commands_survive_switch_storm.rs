@@ -95,7 +95,7 @@ async fn commands_still_work_after_a_switch_storm(tone_mp3: &'static [u8], temp_
                     content_type: Some("audio/mpeg"),
                 },
                 // Throttled so the storm lands while transfers are still in
-                // flight — that is the state the report describes.
+                // flight - that is the state the report describes.
                 delivery: Delivery::Throttle {
                     chunk: 4 * 1024,
                     delay_ms: 20,

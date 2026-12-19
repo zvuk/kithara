@@ -106,20 +106,16 @@ pub(super) fn test_slot(
     kithara_integration_tests::offline::fx_slot_with_params(params, effect)
 }
 
-/// A deck of two FX units playing a constant `INPUT`, called back `callback`
-/// frames at a time, built with the halving effect in each unit, both
-/// closed. Opts into offline blocking, so its zero-underrun
-/// assertions are offline references; the deck-program callback returning
-/// under a withheld segment with zero PCM wait is proven in `nonblocking`.
+/// Two-FX deck playing constant `INPUT` in `callback`-frame blocks with
+/// closed halving units. Uses offline blocking as a reference.
+/// `nonblocking` proves callbacks return without waiting on withheld segments.
 pub(super) async fn prepared(callback: usize) -> OfflinePlayer {
     prepared_with(callback, halving, RouteKnob::DEFAULT).await
 }
 
-/// The same deck built with `effect` in each of two units, routed to `route`.
-/// The effect leaves the constant as it is until a program moves it. Opts into
-/// offline blocking, so its zero-underrun assertions are offline references;
-/// the false-mode proof that a program callback returns while its segment gate
-/// is closed lives in `nonblocking`.
+/// The same deck with `effect` in both units routed to `route`.
+/// Output stays constant until a program moves it. Uses offline blocking as a
+/// reference; `nonblocking` proves false-mode return under a closed gate.
 pub(super) async fn prepared_with(
     callback: usize,
     effect: fn() -> Box<dyn DeckEffect>,

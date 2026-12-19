@@ -172,9 +172,8 @@ async fn a_bass_swap_moves_each_deck_low_band_on_its_own_program() {
     );
 }
 
-/// The master output of a bass swap on two decks, the first deck's low band
-/// cut from 0 dB to its minimum and the second's restored the other way over
-/// the same frames. Only the decks `playing` names sound and take their program.
+/// Master output of a two-deck bass swap: deck 1 cuts low band from 0 dB to
+/// minimum while deck 2 restores it. Only decks in `playing` sound.
 async fn bass_swap(decks: &[Asset], playing: &[bool]) -> Vec<f32> {
     let harness = MixHarness::new(decks.len()).await;
     let sources: Vec<_> = decks
@@ -860,9 +859,8 @@ async fn ducking_set_for_a_frame_inside_a_block_leaves_the_frames_before_it_alon
     );
 }
 
-/// Ducking lowers the whole session output to its share, `Soft` 16 dB and
-/// `Hard` 28 dB down, under the Host metronome, and `Off` restores the
-/// undocked level on a playing session.
+/// Ducking cuts session output under the metronome (`Soft` 16 dB, `Hard` 28 dB).
+/// `Off` restores full level during playback.
 #[kithara::test(native, tokio, timeout(Heavy), platform = all)]
 async fn ducking_lowers_and_restores_the_session_output(sine_440_long: Vec<f32>) {
     let segment_samples = TAKE_BLOCKS * BLOCK_FRAMES * CHANNELS;

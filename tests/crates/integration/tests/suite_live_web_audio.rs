@@ -63,7 +63,7 @@ const TAP_CAPACITY: usize = 8 * 44_100 * CHANNELS;
 const PUMP_INTERVAL: Duration = Duration::from_millis(16);
 /// The cadence the product Worker ticks its queue at.
 const WORKER_TICK: Duration = Duration::from_millis(100);
-/// How long the tap may take to carry its second of audio.
+/// How long the tap can take to carry its second of audio.
 const AUDIO_BUDGET_MS: f64 = 15_000.0;
 const AUDIBLE_THRESHOLD: f32 = 0.01;
 const TONE_HZ: f64 = 440.0;
@@ -638,9 +638,9 @@ pub fn kithara_worklet_diagnostic_probe() {
 
 const PANIC_PROBE_PAYLOAD: &str = "the render scope reports a panic";
 
-/// Panics in the render scope. `init_diagnostics` fills the process-wide hook
-/// slot from the main thread, so this pins that a panic in another instance of
-/// the module reports through it, in the console of its own realm.
+/// Panics in the render scope. `init_diagnostics` sets the global hook from
+/// the main thread. This pins that panics in another module instance report
+/// through that hook in their own realm console.
 #[wasm_bindgen]
 pub fn kithara_worklet_panic_probe() {
     panic!("{PANIC_PROBE_PAYLOAD}");

@@ -65,11 +65,8 @@ pub(super) fn longest_silent_run(samples: &[f32]) -> usize {
     longest
 }
 
-/// Every ordered pair of the fixture's variants. A switch is characterised by
-/// what changes across it — bitrate only, codec only, or both at once — so
-/// covering a subset leaves the sharpest combinations (the two-step
-/// `aac-low` <-> `flac`, which changes codec *and* jumps two quality steps)
-/// untested.
+/// Every ordered pair of fixture variants. Switches vary by bitrate, codec, or
+/// both. Covering every pair tests sharp jumps like `aac-low` <-> `flac`.
 pub(super) const TRANSITIONS: [Transition; 6] = [
     Transition::new("aac-low-to-aac-high", AAC_LOW, AAC_HIGH),
     Transition::new("aac-high-to-aac-low", AAC_HIGH, AAC_LOW),
@@ -117,11 +114,9 @@ impl Consumer {
     }
 }
 
-/// Playback clock of one consumer: when its next block is due. A block taken
-/// on time is due one period after the previous one however long rendering it
-/// took; a block taken late is due one period after it was taken, because a
-/// device callback that missed its deadline is not followed by a burst of
-/// callbacks making up for it.
+/// Playback clock tracking when the next block is due.
+/// On-time blocks schedule one period after the prior deadline. Late blocks
+/// schedule one period after capture, without bursting to catch up.
 #[derive(Debug, Default)]
 pub(super) struct Pacer {
     due: Option<Instant>,
@@ -256,9 +251,8 @@ pub(super) fn source_frame(position: f64, label: &str) -> i64 {
     i64::try_from(frame).expect("validated source frame fits signed frame coordinates")
 }
 
-/// Source frame every render captures at: the first whole render block at or
-/// after [`REQUEST_AT_SECS`], so the capture sits on the block grid the warm-up
-/// loop advances by.
+/// Source frame where every render captures: the first full render block at or
+/// after [`REQUEST_AT_SECS`], aligned with the warmup block grid.
 fn capture_frame_target() -> i64 {
     let request = REQUEST_AT_SECS * f64::from(SAMPLE_RATE);
     let blocks = (request / BLOCK_FRAMES.to_f64().expect("render block fits f64")).ceil();
@@ -438,7 +432,7 @@ async fn prepare_player(
     // Render to a capture point fixed in *frames*, not to whichever frame the
     // warm-up happens to stop on. A cold start can hand back a short block, and
     // then the capture drifts off the block grid by however much the pipeline
-    // owed — which turns "every render captures the same source frame" from a
+    // owed - which turns "every render captures the same source frame" from a
     // property of the fixture into a property of the host's load. Every render
     // now asks for exactly the frames still missing, so it lands on
     // `capture_frame` whatever the pipeline did on the way there.
@@ -499,27 +493,16 @@ async fn prepare_player(
     }
 }
 
-/// Consume one block and wait until the audio it ends on is due on the
-/// modelled playback clock, as a device callback would: a slow render eats
-/// into the block's period instead of stretching the playback.
+/// Consume one block and wait until its end is due on the playback clock.
+/// Slow renders consume their period instead of stretching playback.
 ///
-/// The guard is what puts that advance on the same clock as everything else
-/// this test observes. Fixture delays already burn virtual time
-/// (`TestServerState::delay_response`), and the decode worker is a registered pacer, so the
-/// clock only moves once the worker has parked. Without the guard this `sleep`
-/// is a real `tokio` timer — the test macro rewrites time calls in the test
-/// body, not in the helpers it calls — and the consumer then advances at host
-/// speed against a producer advancing at virtual speed, and a loaded host can
-/// drain the ring faster than the producer refills it, so the length of any
-/// silence becomes a property of the machine rather than of the pipeline under
-/// test.
+/// The guard aligns `sleep` with `TestServerState::delay_response` and the
+/// registered decode worker. Without it, `tokio` sleeps in real time because
+/// the test macro rewrites only the test body. That causes host-load starvation.
 ///
-/// A flashless build has no guard at all: the consumer and every producer run
-/// on real time behind the lane ring the product ships, and a host that
-/// deschedules them for longer than that lead starves whichever deck renders
-/// next, switched or not. A continuity oracle
-/// over such a capture therefore judges only the frames a variant transition
-/// owns, which the product's own decoder events and deck snapshots bound.
+/// Flashless builds have no guard and run on real time behind the lane ring.
+/// Their continuity oracle judges only transition frames bounded by events and
+/// snapshots.
 #[kithara::flash(true)]
 pub(super) async fn render_paced(
     player: &OfflinePlayer,

@@ -4,7 +4,7 @@ use super::*;
 
 /// One crossfade of each kind on a shared worker leaves no silence gap.
 ///
-/// MP3→HLS, HLS→MP3 and MP3→MP3 each get their own render window: the mix
+/// MP3->HLS, HLS->MP3 and MP3->MP3 each get their own render window: the mix
 /// must keep carrying audio across a transition that swaps the source under it.
 /// Repeating one kind until a rare gap surfaces belongs to
 /// `crossfade_hls_to_mp3_repeats`, not here.
@@ -106,7 +106,7 @@ async fn stress_offline_crossfade_no_gaps(
 }
 
 /// MP3 through `ResourceConfig` (same path as kithara-app) must probe, decode,
-/// and report correct duration — with and without extension/hint.
+/// and report correct duration - with and without extension/hint.
 #[kithara::test(tokio, timeout(Long), hang_timeout_secs(5))]
 #[case::with_extension_symphonia(platform = not(android), mp3_extension().await, DecoderBackend::Symphonia)]
 #[case::with_extension_apple(platform = apple, mp3_extension().await, DecoderBackend::Apple)]
@@ -195,7 +195,7 @@ async fn resource_mp3_no_hint_decodes_with_duration(
 }
 
 /// Local fixture (the generated ~187s MPEG clip, packaged AAC HLS ~64s) through
-/// `ResourceConfig` — same code path as kithara-app. Mirrors
+/// `ResourceConfig` - same code path as kithara-app. Mirrors
 /// `live_remote_resource_decodes_with_duration` (now in
 /// `live_remote_network.rs`) but against `TestServerHelper`, so it stays in the
 /// regular suite: no VPN, no internet.

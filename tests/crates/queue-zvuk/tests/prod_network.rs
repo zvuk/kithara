@@ -26,17 +26,17 @@ use kithara_integration_tests::{
 };
 use kithara_test_utils::TestTempDir;
 
-/// Production zvuk DRM track URL — same one `zvuk_prod_drm_e2e.rs`
+/// Production zvuk DRM track URL - same one `zvuk_prod_drm_e2e.rs`
 /// runs end-to-end. HE-AAC v2 fragments behind AES-128 + per-segment
 /// X-Encrypted-Key signing; pinned because this is what the user
 /// catches the seek bugs on manually.
 const PROD_DRM_TRACK: &str = "https://cdn-hls-slicer.zvuk.com/drm/track/180082552_1/master.m3u8";
-/// Second prod DRM track — exercises the same provider but a
+/// Second prod DRM track - exercises the same provider but a
 /// different track id, in case the bug is content-specific. URL
 /// shape sourced from `app.yaml` playlist.
 const PROD_DRM_TRACK_ALT: &str = "https://cdn-hls-slicer.zvuk.com/drm/track/5807750_3/master.m3u8";
 
-/// Build a prod-DRM track via the same `kithara-app` source resolver
+/// Build a prod-DRM track through the same `kithara-app` source resolver
 /// the binary uses. The `zvuk-prod` keyserver provider signs key requests
 /// and the Zvuk source grants them its account token.
 fn prod_drm_spec(url: &str, ctx: &ProdCtx) -> TrackSource<AppPools> {
@@ -127,10 +127,9 @@ async fn run_prod_drm_scenario(url: &str, actions: Vec<Action>) {
         .await
         .expect("append production DRM track");
 
-    /// Use the same harness assertions but skip the per-track-cache
-    /// bootstrap by driving the queue directly here — production
-    /// tracks are auth-gated so we need the `kithara-app` source
-    /// resolver, not `ResourceConfig::for_src`.
+    /// Reuses harness checks but drives the queue directly, skipping cache
+    /// bootstrap. Auth-gated prod tracks need the `kithara-app` resolver, not
+    /// `ResourceConfig::for_src`.
     use kithara_integration_tests::user_sim::harness::{
         wait_for_loaded, wait_for_position_at_least,
     };
@@ -145,7 +144,7 @@ async fn run_prod_drm_scenario(url: &str, actions: Vec<Action>) {
         .await
         .unwrap_or_else(|e| panic!("prod DRM play fail: {e}"));
 
-    // Apply actions directly via the queue — bypass SimHarness because
+    // Apply actions directly via the queue - bypass SimHarness because
     // it's wired around the offline-fixture builder. The assertions
     // mirror the ones in `harness.rs` but live inline here.
     for action in actions {
@@ -219,14 +218,10 @@ async fn apply_action_to_queue(queue: &OfflineQueue<AppPools>, action: &Action) 
     }
 }
 
-/// PROD DRM user scenarios on real HE-AAC v2 fragments behind the
-/// keyserver-signed flow: the scripted `forward → backward → middle` dance,
-/// a backward seek after long play (on two tracks, so the bug surfaces
-/// independently of one byte layout), the near-end seek of Bug #7, a forward
-/// seek into the unbuffered tail (Bug #5), a seek storm that makes the loader
-/// cancel and restart fetches, and a backward seek after natural EOF (the
-/// silent-hang variant of Bug #6). Each seek must land without a hang, a
-/// false EOF or a spurious auto-advance.
+/// PROD DRM seek tests on HE-AAC v2 fragments behind keyserver signing.
+/// Covers `forward -> backward -> middle`, backward seeks after long play,
+/// near-end seeks (Bug #7), cold-tail seeks (Bug #5), seek storms, and seeks
+/// after EOF (Bug #6). Every seek must avoid hangs, false EOF, or auto-advance.
 #[kithara::test(tokio, multi_thread, timeout(Network))]
 #[case::scripted(PROD_DRM_TRACK, scenarios::scripted_forward_back_end())]
 #[case::seek_after_long_play(PROD_DRM_TRACK, scenarios::seek_backward_after_long_play_repro())]
@@ -256,11 +251,9 @@ async fn user_sim_prod_drm_random(#[case] seed: u64, #[case] len: usize) {
     run_prod_drm_scenario(PROD_DRM_TRACK, scenarios::random_seed(seed, len)).await;
 }
 
-/// PROD DRM Auto-ABR up-switch + seek burst, the user's manual repro: the
-/// bug only happens with Auto ABR. Plays 15 s so the throughput estimator
-/// commits an `UpSwitch`, then bursts 4 seeks across the track; each
-/// post-switch seek must neither reach a false EOF nor hang. The second
-/// track pins that the bug is not content-specific.
+/// PROD DRM Auto-ABR up-switch and seek burst repro.
+/// Plays 15 s to trigger `UpSwitch`, then bursts 4 seeks. Each seek must
+/// avoid false EOF or hang across two tracks.
 #[kithara::test(tokio, multi_thread, timeout(Network))]
 #[case::main(PROD_DRM_TRACK)]
 #[case::alt(PROD_DRM_TRACK_ALT)]
@@ -268,10 +261,8 @@ async fn user_sim_prod_drm_auto_abr_upswitch_then_seek_burst(#[case] url: &str) 
     run_prod_drm_scenario(url, scenarios::auto_abr_upswitch_then_seek_burst()).await;
 }
 
-/// PROD DRM race repro: seek immediately after `Loaded`, before the demuxer
-/// produces samples, as a user who clicks a track and drags the slider before
-/// audio starts. Every `seek anchor path: SeekOutOfRange` in `app.log` has
-/// `epoch=1` (fresh track, first seek), so the race fires on the first seek.
+/// PROD DRM race repro: seek right after `Loaded`, before samples decode.
+/// Every `SeekOutOfRange` in `app.log` has `epoch=1`, so this hits seek one.
 #[kithara::test(tokio, multi_thread, timeout(Network))]
 #[case::high(0.95)]
 #[case::mid(0.50)]
@@ -280,18 +271,11 @@ async fn user_sim_prod_drm_seek_immediately_after_loaded(#[case] ratio: f64) {
     run_prod_drm_scenario_no_warmup(PROD_DRM_TRACK, ratio).await;
 }
 
-/// PROD DRM — the bare contract test the user actually performs in
-/// the GUI: track in queue, select it, IMMEDIATELY scrub the slider
-/// while the engine is still ramping up. No duration wait, no
-/// `wait_for_position_at_least`, no per-seek-landed wait. The track
-/// must NOT auto-advance. Doesn't matter which underlying bug fires
-/// (`SeekOutOfRange` + decoder corruption, recreate loop, `byte_shift`
-/// mismatch, EOF conflation with decode error, etc.) — the contract
-/// is "scrubbing a queued track stays on that track".
+/// PROD DRM GUI contract: select a track and scrub right after `Loaded`.
+/// No duration wait or per-seek wait runs. The track must not auto-advance
+/// regardless of root cause (`SeekOutOfRange`, recreate loop, or `byte_shift`).
 ///
-/// `wait_for_loaded` mirrors the GUI's "loading…" placeholder before
-/// the track resource is constructed; in `app` the slider is dead
-/// until that point. After `Loaded` we scrub with no further warmup.
+/// `wait_for_loaded` matches the GUI loading state before scrubbing unlocks.
 // flash(false): prod-CDN e2e; raw tokio::spawn ticker + wall-clock scrub/settle windows.
 #[kithara::test(tokio, multi_thread, timeout(Network))]
 async fn user_sim_prod_drm_rapid_scrub_no_warmup_no_advance() {
@@ -351,11 +335,9 @@ async fn user_sim_prod_drm_rapid_scrub_no_warmup_no_advance() {
     queue.close().await;
 }
 
-/// Like `run_prod_drm_scenario` but seeks AS SOON AS the queue reports
-/// `Loaded` — no `wait_for_position_at_least` before the seek. This is
-/// what catches the race: Queue knows duration from playlist but the
-/// decoder hasn't parsed the init segment's mvhd yet, so seek targets
-/// past the demuxer-known timestamp fail `OutOfRange`.
+/// Like `run_prod_drm_scenario`, seeking right after `Loaded` without waiting
+/// for playback. Catches the race where Queue has playlist duration before
+/// the decoder parses `mvhd`, failing targets as `OutOfRange`.
 async fn run_prod_drm_scenario_no_warmup(url: &str, ratio: f64) {
     let prod = build_prod_ctx();
     let queue = prod_queue(&prod, Some(RENDER_PACE)).await;
@@ -378,7 +360,7 @@ async fn run_prod_drm_scenario_no_warmup(url: &str, ratio: f64) {
         .await
         .expect("select prod DRM");
 
-    // Wait until duration is *known* (post-mvhd) — that's the contract
+    // Wait until duration is *known* (post-mvhd) - that's the contract
     // moment after which a user-issued seek can reasonably target a
     // ratio of the track. Before mvhd parsing `duration_seconds()`
     // returns `None`, which is the deliberate "unknown" signal. Without
@@ -437,26 +419,15 @@ async fn run_prod_drm_scenario_no_warmup(url: &str, ratio: f64) {
     queue.close().await;
 }
 
-/// Live prod-DRM tracks, all on `cdn-hls-slicer.zvuk.com` behind the same
-/// `zvuk-prod` provider. Every one carries a HE-AAC v2 rendition beside two
-/// AAC-LC ones, and eight of the ten add a FLAC fMP4 rendition (all but
-/// `79829257_2` and `34487517_1`), so the multi-track scenario mixes codecs
-/// the way the user's GUI playlist does.
+/// Live prod-DRM tracks on `cdn-hls-slicer.zvuk.com` (`zvuk-prod`).
+/// All carry HE-AAC v2 and two AAC-LC variants; eight add FLAC fMP4 (all but
+/// `79829257_2` and `34487517_1`).
 ///
-/// The first four come from the `crates/kithara-app/app.yaml` playlist; its
-/// other three (`173388194_1`, `50984034_1`, `171515249_1`) answer 502 and are
-/// left out, because a test that cannot reach its media reports the catalogue
-/// rather than the player. The rest are live tracks added to carry more of the
-/// catalogue than that playlist alone can.
+/// First four come from `app.yaml` (`173388194_1`, `50984034_1`, `171515249_1`
+/// return 502). Tracks must exceed 100 s for 90% seeks plus 10 s windows;
+/// `160830411_2` (85.88 s) is excluded.
 ///
-/// A track here has to run past 100 s: the near-end scenario seeks to 90 % and
-/// then measures a full 10 s window of audio after it. Durations, summed from
-/// `#EXTINF` on 2026-08-21: 169.10, 222.41, 480.16, 142.22, 211.33, 199.14,
-/// 180.05, 386.20, 437.41, 276.59 s. `160830411_2` is the one live candidate
-/// left out — at 85.88 s a 90 % seek leaves 8.59 s, less than the window.
-///
-/// A track id resolves through exactly one variant suffix, and which one it is
-/// varies per track; the other suffixes answer 502.
+/// Each id resolves on exactly one suffix; others return 502.
 const PROD_DRM_PLAYLIST: &[&str] = &[
     "https://cdn-hls-slicer.zvuk.com/drm/track/180082552_1/master.m3u8",
     "https://cdn-hls-slicer.zvuk.com/drm/track/5807750_3/master.m3u8",
@@ -474,32 +445,20 @@ const PROD_DRM_PLAYLIST: &[&str] = &[
 /// render loop and [`assert_audio_live`] so both agree on what "the
 /// engine is producing audio" means.
 const SILENCE_FLOOR: f32 = 1.0e-4;
-/// How long the engine may make no observable progress — no audio, or
-/// no handover — before the scenario calls it the stall it hunts. Named
-/// after the `audio_worker_loop no progress for 10s` window in
-/// `app.log`, and wide enough for the live CDN to answer a media
-/// playlist read, a per-segment key signing and a segment fetch.
+/// Stall timeout before failing on no audio or handover progress.
+/// Matches `audio_worker_loop no progress for 10s` and covers live CDN
+/// playlist, key-signing, and segment latency.
 const ENGINE_PROGRESS_BUDGET: Duration = Duration::from_secs(10);
 /// Pause between render blocks while the engine has nothing to hand
 /// back, so the loop paces against the network instead of spinning.
 const RENDER_POLL: Duration = Duration::from_millis(20);
 
-/// Drive the offline session forward until it has captured
-/// `target_frames` frames of actual audio, ticking the queue between
-/// blocks so async lifecycle (load dispatch, ABR commits, EOF
-/// detection) advances. Returns the interleaved PCM
-/// (`stereo × target_frames` samples).
+/// Render until `target_frames` of audio arrive, ticking the queue between
+/// blocks. Returns interleaved PCM (`stereo x target_frames`).
 ///
-/// The offline renderer has no wall clock: `OfflineBackend::render`
-/// always hands back a full buffer, zero-filled while the PCM ring is
-/// dry, so an unpaced loop captures "10 s of audio" in milliseconds.
-/// Against a live CDN that measures the round trip rather than the
-/// audio worker — `Queue::seek` returns its outcome optimistically and
-/// the RT thread drops what the feeder buffered, so a near-end seek is
-/// always followed by a refill an unpaced loop would read as silence.
-/// Silent blocks therefore pace the loop instead of counting toward the
-/// window, and only silence lasting [`ENGINE_PROGRESS_BUDGET`] is the
-/// stall this scenario hunts.
+/// `OfflineBackend::render` has no wall clock and zero-fills dry rings.
+/// Unpaced loops measure CDN latency instead of audio after `Queue::seek`.
+/// Silent blocks pace the loop until [`ENGINE_PROGRESS_BUDGET`] expires.
 async fn render_audio_frames(
     queue: &OfflineQueue<AppPools>,
     target_frames: usize,
@@ -559,12 +518,9 @@ async fn wait_for_handover(
     }
 }
 
-/// Treat a stereo-interleaved PCM buffer as "live audio" if its RMS
-/// exceeds a small threshold AND a sizeable fraction of samples are
-/// non-trivial. [`render_audio_frames`] already refuses to count a
-/// fully silent block, so this is the level check on top: a window
-/// stitched from blocks that each carry one click and nothing else
-/// does NOT pass.
+/// Accepts interleaved stereo PCM as live when RMS and non-trivial sample
+/// share exceed thresholds. [`render_audio_frames`] rejects empty blocks; this
+/// level check also rejects sparse-click blocks.
 fn assert_audio_live(samples: &[f32], label: &str) {
     assert!(
         !samples.is_empty(),
@@ -580,7 +536,7 @@ fn assert_audio_live(samples: &[f32], label: &str) {
         }
     }
     // Cap at u32::MAX so `f64::from(...)` is lossless. A 10 s buffer
-    // at 44.1 kHz × stereo is ~882 k samples — far below u32::MAX.
+    // at 44.1 kHz × stereo is ~882 k samples - far below u32::MAX.
     let total_samples = u32::try_from(samples.len()).unwrap_or(u32::MAX);
     let total = f64::from(total_samples);
     let rms = (sum_sq / total).sqrt();
@@ -594,35 +550,22 @@ fn assert_audio_live(samples: &[f32], label: &str) {
     );
 }
 
-/// PROD plain HLS playlist sourced from `app.yaml`. Same provider
-/// model as the DRM ladder (multi-variant ABR ladder, fMP4 init +
-/// segments, no AES-128 keyserver). Used to isolate the DRM-specific
-/// surface of the variant-switch recreate hang: if the hang fires
-/// here too, the bug lives in `HlsVariant`/recreate, not the PKCS7
-/// padding seam.
-/// Body of both `user_sim_prod_*_multi_track_select_seek_end_hang`
-/// tests. PCM-driven scenario: the test thread renders the audio graph
-/// itself, so nothing advances unless the engine produces. For every
-/// track we:
-///   1. select,
-///   2. capture 10 s of audio and assert it's *live* (non-trivial RMS),
-///   3. seek near-end,
-///   4. capture another 10 s and assert it's still live.
+/// Plain HLS playlist from `app.yaml` (fMP4 ABR, no AES-128 keyserver).
+/// Isolates `HlsVariant` recreate hangs from DRM PKCS7 seams.
 ///
-/// A stalled audio worker — whether it tripped the `HangDetector`
-/// (which `panic!`s and aborts the process) or just stopped producing
-/// PCM (PCM ring drains to silence) — fails inside
-/// [`render_audio_frames`], which gives the engine
-/// [`ENGINE_PROGRESS_BUDGET`] to hand back a block carrying content. A
-/// position-progress heuristic is not enough: the cached
-/// `position_seconds()` can advance even when the actual audio is
-/// silence (the timeline commits the seek-landed position before any
-/// chunk is decoded). Reading PCM is the ground truth.
+/// Body of `user_sim_prod_*_multi_track_select_seek_end_hang`. For each track:
+/// 1. Select.
+/// 2. Capture 10 s of live audio.
+/// 3. Seek near-end and capture 10 s more.
+///
+/// Worker stalls (`HangDetector` panic or dry PCM) fail in
+/// [`render_audio_frames`] within [`ENGINE_PROGRESS_BUDGET`].
+/// Cached `position_seconds()` can advance during silence, so PCM is truth.
 #[kithara_test_utils::kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn run_multi_track_select_seek_end_hang(urls: &[&str], label: &str) {
-    /// How far the published position may sit from a target the seek landed
-    /// on; a seek judged past the end leaves the pre-seek position instead.
+    /// Allowed gap between published position and landed seek target.
+    /// Seeks judged past EOF keep the pre-seek position instead.
     const LANDING_SLACK_S: f64 = 1.0;
 
     let prod = build_prod_ctx();

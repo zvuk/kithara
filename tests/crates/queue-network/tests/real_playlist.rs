@@ -88,8 +88,8 @@ fn assert_monotonic_nondecreasing(samples: &[f64], url: &str) {
     }
 }
 
-/// For each catalogue or prepared URL: load → play → seek ×3
-/// random → position consistency. Isolates track-specific regressions
+/// For each catalogue or prepared URL: load -> play -> seek ×3
+/// random -> position consistency. Isolates track-specific regressions
 /// (DRM 403, MP3 seek-near-end hang, position drift).
 /// Live DRM uses production keyserver credentials; plain HLS uses a prepared
 /// decrypted snapshot whose cold preparation needs those credentials.
@@ -328,12 +328,9 @@ where
     res.ok().flatten()
 }
 
-/// Drive the catalogue test playlist (MP3, plain HLS, DRM and tones) end-
-/// to-end: play first, pause/resume, seek, manual crossfade, auto-
-/// advance through the rest, `QueueEnded` on the last. Per-track
-/// failures are collected and reported in a structured final panic
-/// so DRM regressions surface as a list instead of killing the whole
-/// test at the first bad entry.
+/// Drive the catalogue playlist (MP3, HLS, DRM, tones) end-to-end: play,
+/// pause/resume, seek, manual crossfade, auto-advance, and `QueueEnded`.
+/// Collects per-track errors into one panic so every DRM failure shows up.
 // flash(false): real-CDN e2e; sleeps are wall-clock pause/gain windows racing real sockets.
 #[kithara::test(
     tokio,
@@ -584,11 +581,11 @@ async fn queue_playlist_behavior(#[case] backend: DecoderBackend) {
 }
 
 /// REGRESSION (RED): cold-start latency across every DRM track captured
-/// from the on-device session. Mirrors a user tapping through tracks —
+/// from the on-device session. Mirrors a user tapping through tracks -
 /// each URL is a distinct asset (fresh cache-miss), so every start pays
 /// master + variant playlists + DRM keys + first segment. Measures
-/// append→first-audio per track and asserts it stays under the
-/// acceptable-wait ceiling (1s on a normal connection). Currently RED:
+/// append->first-audio per track and asserts it stays under the
+/// acceptable-wait ceiling (1s on a normal connection). Now RED:
 /// on-device startup is ~4.5s, dominated by serialized variant-playlist
 /// fetches.
 // flash(false): real zvuk prod CDN/keyserver e2e; wall-clock latency IS the assertion.
@@ -734,10 +731,9 @@ struct Seam {
     reason: Option<AdvanceReason>,
 }
 
-/// Follow `outgoing` until the queue leaves it, and report where its
-/// clock stood at that moment. The seam is taken at the earliest signal
-/// the queue gives - the crossfade starting, or the advance itself -
-/// because that is when a listener first hears the outgoing track go.
+/// Follow `outgoing` until the queue leaves it and return its clock.
+/// Takes the earliest exit signal (crossfade start or advance), when listeners
+/// first hear the track leave.
 async fn seam_out_of(
     queue: &QueueControl<AppPools>,
     rx: &mut EventReceiver<TestEvent>,
@@ -776,17 +772,11 @@ async fn seam_out_of(
     panic!("queue never left the outgoing track; its clock stood at {left_at:.2}s");
 }
 
-/// The seam the reported premature switch was seen on: an HLS stream
-/// handing over to a whole MPEG body over HTTP. Nothing else crosses it -
-/// every other case in this file loads one real source as a queue of one,
-/// and the offline census alternates HLS with FLAC.
+/// Seam of the premature switch: HLS handing over to HTTP MPEG.
+/// Other tests here run a single source or alternate HLS with FLAC.
 ///
-/// The measurement is where the outgoing track's clock stood when the
-/// queue left it. A handover belongs inside the crossfade the queue
-/// announced, so that reading must be within one crossfade of the
-/// track's own length. A switch a listener hears as a fade in the middle
-/// of a track lands far short of it, and the failure names the second it
-/// happened on.
+/// Reads the outgoing clock at handover. It must sit within one crossfade of
+/// track length; early mid-track fades fail and name the second.
 // flash(false): HTTP playback; the outgoing track is played through in wall clock.
 #[kithara::test(tokio, flash(false), timeout(Network))]
 #[case::symphonia(DecoderBackend::Symphonia)]
@@ -799,11 +789,9 @@ async fn hls_hands_over_to_mpeg_at_its_own_end(#[case] backend: DecoderBackend) 
     /// Covers the 50 ms sampling grid and the per-segment gapless trim
     /// that shortens decoded audio below the `#EXTINF` sum.
     const SEAM_SLACK_SECS: f64 = 2.0;
-    /// The stream's own media playlist: ten segments of six seconds. The
-    /// seam reading is meaningless against a length the queue got wrong, so
-    /// the length is a separate assertion - `PlayheadState::set_duration` is
-    /// an unconditional store, and a decoder that speaks for one segment
-    /// rather than the whole stream would lower it here.
+    /// Media playlist with ten 6 s segments.
+    /// Checks duration separately because `PlayheadState::set_duration` is
+    /// unconditional and a single-segment report would lower the length.
     const HLS_LENGTH_SECS: f64 = 60.0;
     const LENGTH_SLACK_SECS: f64 = 1.0;
 

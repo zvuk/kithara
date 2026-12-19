@@ -31,11 +31,9 @@ fn hls_look_ahead(bytes: u64) -> HlsConfigPatch {
     patch
 }
 
-/// Bounded look-ahead: kept narrow because a wide window makes the scenario
-/// depend on how much happened to be cached. At the encoder's default
-/// 128 kbit/s a segment above runs roughly 48 KiB, so this window holds
-/// about one of them — the ratio the captured tree gave, where a 64 KiB
-/// window sat against ~50 KiB segments.
+/// Narrow look-ahead keeps the scenario independent of extra caching.
+/// At 128 kbit/s each segment is ~48 KiB, so this holds about one segment
+/// (matching the captured 64 KiB window over ~50 KiB segments).
 const LOOK_AHEAD_BYTES: u64 = 64 * 1024;
 
 struct NetworkRestore<'a>(&'a PrivateTestServer);
@@ -237,10 +235,8 @@ async fn transient_failure_does_not_kill_the_track(
 async fn transient_sources(
     tone_mp3: &'static [u8],
 ) -> (PrivateTestServer, Url, Url, SegmentGateHandle) {
-    /// The ladder the blip lands on. One variant, since playback pins variant 0
-    /// below, and 72 s of it: the downloader must still need further segments
-    /// when the network drops, or the track is already fully cached and no fetch
-    /// can fail.
+    /// Ladder for the blip: one variant (playback pins 0) of 72 s.
+    /// Length keeps fetches pending when the drop happens instead of fully cached.
     const VARIANT_SEGMENTS: usize = 24;
     const SEGMENT_SECS: f64 = 3.0;
 

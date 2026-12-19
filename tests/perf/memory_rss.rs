@@ -29,19 +29,15 @@ mod consts {
     pub(super) const MB: usize = 1024 * 1024;
     pub(super) const BUDGET_RUNS: usize = 3;
     pub(super) const READ_FRAMES: usize = 4096;
-    /// Upper bound on one drain. Nothing paces the reader, so a healthy drain
-    /// ends far below this; it is here so a stalled stream fails the test
-    /// instead of hanging it.
+    /// Upper bound on one drain. Nothing paces the reader, so healthy drains
+    /// end fast. This fails stalled streams instead of hanging.
     pub(super) const DRAIN_LIMIT: Duration = Duration::from_secs(20);
     /// Share of a drain that counts as warmup. Measured 2026-08-31: RSS climbs
-    /// from 43.7 MB to 47.0 MB and then stays flat, so a quarter of the drain
-    /// clears the ramp as long as the ladder below is long enough.
+    /// from 43.7 MB to 47.0 MB and flattens. A quarter clears that ramp.
     pub(super) const WARMUP_SHARE: usize = 4;
     /// Reads it took RSS to reach its plateau, measured 2026-08-31: 257, or
-    /// about 12 s of audio. The ramp is a fixed startup cost - pools, decoder,
-    /// first prefetch - and does not grow with the stream, so the warmup share
-    /// has to clear it or warmup gets read off the ramp and every drain looks
-    /// like a leak.
+    /// about 12 s of audio. Startup cost (pools, decoder, prefetch) is fixed.
+    /// Warmup must clear it, or every drain looks like a leak.
     pub(super) const SETTLE_READS: usize = 257;
     pub(super) const RSS_BUDGET_MB: usize = 30;
     pub(super) const LEAK_TOLERANCE_MB: usize = 5;
@@ -99,9 +95,8 @@ struct Drain {
 impl Drain {
     /// RSS samples of a drain that reached the end of the stream.
     ///
-    /// Panics on any other ending. A drain that stops early still produces
-    /// numbers, and those numbers agree with any budget, so scoring one would
-    /// leave the assertions below unable to fail.
+    /// Panics on any other ending. An early stop still produces numbers that
+    /// pass every budget, leaving the assertions below unable to fail.
     fn complete_samples(&self) -> &[usize] {
         match &self.end {
             DrainEnd::Eof => {}
@@ -134,10 +129,9 @@ impl Drain {
 
 /// Serves the build-cached production ladder and hands back its master URL.
 ///
-/// The shape is the production one - three AAC-LC variants under a FLAC one -
-/// so `auto` is offered the same codec boundary to cross that it is offered in
-/// production, and a codec switch reallocates decoder state. Only the length is
-/// ours.
+/// Matches production: three AAC-LC variants under one FLAC variant.
+/// `auto` crosses the same codec boundary, reallocating decoder state.
+/// Only the length is ours.
 fn ladder_url(server: &TestServerHelper) -> Url {
     server.asset("hls-rss/master.m3u8")
 }
@@ -257,7 +251,7 @@ async fn test_hls_playback_rss_within_budget(
     );
 }
 
-/// RSS should stabilize after warmup — no sustained growth.
+/// RSS must stabilize after warmup - no sustained growth.
 #[kithara::test(native, tokio, serial, timeout(Long), hang_timeout_secs(5))]
 async fn test_hls_playback_no_rss_leak(
     temp_dir: TestTempDir,

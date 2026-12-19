@@ -52,9 +52,9 @@ const SEGMENTS: usize = 3;
 const SEGMENT_SECS: f64 = 2.0;
 /// Length every fixture is built to, and the census's ruler.
 ///
-/// Measuring a track against the duration the queue reports for it would let
-/// the two agree while both are wrong: the reported duration is what arms the
-/// crossfade, so a short report cuts the track *and* shortens the expectation.
+/// Measuring against the duration the queue reports lets both agree while
+/// wrong. The reported duration arms the crossfade, so a short report cuts
+/// the track *and* shortens the expectation.
 /// The built length is the one number the playthrough cannot move.
 const NOMINAL_TRACK_SECS: f64 = 6.0;
 const CROSSFADE_SECS: f32 = 1.0;
@@ -73,7 +73,7 @@ const CENSUS_LEVEL: f32 = 0.5;
 /// read it. The fixture's ramp crosses zero under it for a few hundred
 /// microseconds, which is two orders below a render block.
 const SILENCE_THRESHOLD: f32 = 1.0e-3;
-/// How far the take's peak may sit from the level one track plays at. A fade
+/// How far the take's peak can sit from the level one track plays at. A fade
 /// law that attenuates keeps the sum under a single track's own peak; one that
 /// does not doubles it, which is 6 dB away.
 const PEAK_BAND_DB: f64 = 0.5;
@@ -87,17 +87,16 @@ enum Origin {
     LocalFlac,
     /// The same whole FLAC body served over HTTP as one response.
     ///
-    /// HLS resolves a manifest and asks for one segment at a time; a local
-    /// file is opened by path and is there in full. Neither is the reader a
-    /// playlist meets when it leaves a segmented stream for a file on a
-    /// server, which asks for one body and reads it as it arrives.
+    /// HLS resolves a manifest and asks for one segment at a time. A local
+    /// file is opened by path in full. Neither matches leaving a segmented
+    /// stream for a server file that streams as one body.
     RemoteFlac,
     /// The same ramp as a whole MPEG body served over HTTP.
     ///
-    /// MPEG reconciles its length with its audio least of all: the figure
-    /// comes from a frame count in a header, and encoder delay and padding
-    /// sit either side of it. That is the seam a playlist crosses when it
-    /// leaves a segmented stream for a file on a music server.
+    /// MPEG reconciles length with audio least of all. The figure comes from a
+    /// header frame count, with encoder delay and padding on each side. That is
+    /// the seam a playlist crosses when it leaves a segmented stream for a file
+    /// on a music server.
     RemoteMp3,
     RemoteSignal(SignalAsset),
 }
@@ -116,12 +115,11 @@ const NETWORK_QUEUE: [Origin; 3] = [Origin::Hls, Origin::RemoteFlac, Origin::Hls
 const MPEG_QUEUE: [Origin; 3] = [Origin::Hls, Origin::RemoteMp3, Origin::Hls];
 
 impl Origin {
-    /// Frames of audio this origin's fixture actually carries.
+    /// Frames of audio this origin's fixture carries.
     ///
-    /// The stored file is written frame-exact. HLS packages the same ramp into
-    /// segments of whole encoder frames, so it carries a little more than the
-    /// nominal segment length asks for; the census has to measure against what
-    /// was packaged rather than what was requested.
+    /// The stored file is frame-exact. HLS packages the ramp into whole encoder
+    /// frames, so it carries more than the nominal segment length. The census
+    /// measures against what was packaged, not what was requested.
     fn built_frames(self) -> i64 {
         match self {
             Self::LocalFlac | Self::RemoteFlac | Self::RemoteMp3 => {
@@ -199,12 +197,10 @@ fn mp3_asset(pattern: PcmPattern) -> Asset {
     }
 }
 
-/// The source one track is read from. HLS packages the ramp into segments the
-/// server hands out one request at a time; the local leg names a file the
-/// reader can open whole; the remote leg serves that same file as one
-/// range-capable body, which is what a file server gives a seeking reader, and
-/// names it `.flac` because a bare body carries no other format hint. The
-/// census does not distinguish them afterwards.
+/// The source one track is read from. HLS serves the ramp one segment
+/// request at a time. The local leg opens one whole file. The remote leg
+/// serves that file as a range-capable `.flac` body, because bare bodies
+/// lack a format hint. The census ignores this afterwards.
 async fn track_src(
     origin: Origin,
     server: Option<&TestServerHelper>,
@@ -448,12 +444,11 @@ async fn build_queue(
     })
 }
 
-/// Hand the runtime back between blocks so the decode worker runs between
-/// them; without the yield the worker never refills the ring and the queue
-/// starves mid-track. On the virtual clock the pause is one block long, which
-/// keeps time in step with the audio rendered. A real clock needs no pause:
-/// `block_on_underrun` already holds each render until its audio is decoded,
-/// and a sleep there only adds the timer's granularity to every block.
+/// Yield between blocks so the decode worker runs. Without the yield, the
+/// worker starves mid-track. On the virtual clock, the pause lasts one
+/// block to keep time with rendered audio. A real clock needs no pause.
+/// `block_on_underrun` already holds each render until decoded audio is
+/// ready, so sleeping only adds timer granularity.
 async fn pace_block() {
     if cfg!(feature = "flash") {
         let frames = u32::try_from(BLOCK_FRAMES).expect("render block size fits u32");
@@ -557,8 +552,8 @@ async fn play_to_the_end(census: &Census) -> (Vec<f32>, QueueLog) {
     (rendered, log)
 }
 
-/// One firing of the render probe: which track was asked for which block, and
-/// how much of that track had been served when it was asked.
+/// One firing of the render probe. Records which track was asked for each
+/// block and how much of it had been served.
 #[derive(Clone, Copy, Debug)]
 struct Firing {
     track: u64,
@@ -586,7 +581,7 @@ fn firings(records: &[ProbeEvent]) -> Vec<Firing> {
     firings
 }
 
-/// The session-axis span over which one track actually produced audio.
+/// The session-axis span over which one track produced audio.
 #[derive(Clone, Copy, Debug)]
 struct Active {
     first: i64,
@@ -594,8 +589,8 @@ struct Active {
     served: u64,
 }
 
-/// A track is active across a block when its media clock advanced over it, so
-/// a block it was asked for but answered with EOF never enters the window.
+/// A track is active across a block when its media clock advances.
+/// A block answered with EOF never enters the window.
 fn active_windows(firings: &[Firing]) -> BTreeMap<u64, Active> {
     let mut windows: BTreeMap<u64, Active> = BTreeMap::new();
     for pair in firings.windows(2) {
@@ -721,9 +716,9 @@ fn left_channel(rendered: &[f32]) -> Vec<f32> {
 /// mixed span produces.
 ///
 /// The classifier reads a ramp's slope in the units the fixture was written
-/// in, where one frame is one unit. The session plays at `CENSUS_LEVEL`, so the
-/// take is undone by it first; classifying the attenuated ramp would leave
-/// every window sitting on the tolerance's edge.
+/// in, where one frame is one unit. The session plays at `CENSUS_LEVEL`, so
+/// undo it first. Classifying the attenuated ramp leaves every window on
+/// the tolerance edge.
 fn class_runs(rendered: &[f32]) -> Vec<(FrameClass, usize)> {
     let ramp: Vec<f32> = left_channel(rendered)
         .iter()
@@ -973,11 +968,10 @@ async fn census_provenance(
     Some(Take { rendered, ordered })
 }
 
-/// The oracles that read the rendered audio rather than the probe: each
-/// track's own ramp in queue order, no silence longer than the handover's
-/// quantisation, and a seam that fades rather than sums. A lossy container
-/// carries none of these, so a census over one runs the provenance half
-/// alone.
+/// Oracles that read rendered audio instead of the probe. They check each
+/// track's ramp order, handover silence length, and a fading seam. A lossy
+/// container carries none of these, so a census over one runs the provenance
+/// half alone.
 ///
 /// `no_block`: frame classification over the whole take and an analysis of
 /// its opening second, after the last await and over captured samples only.
@@ -1092,13 +1086,12 @@ async fn run_census(prepared: PreparedTracks, seam: Seam, temp_dir: &TestTempDir
     census_acoustics(&take);
 }
 
-/// Every track of a queue plays to its last frame across each seam. Gapless:
-/// no output frame may be claimed by two tracks at once, so a premature switch
-/// shows up as an overlap the configuration never asked for. Crossfade: the
-/// overlap must be exactly the configured one, at the boundary and nowhere
-/// else. The queues cover segmented streams, whole local files, whole bodies
-/// on a server, and neighbours that never share a reader; only the transport
-/// differs, so every assertion applies unchanged.
+/// Every track of a queue plays to its last frame across each seam.
+/// Gapless: no output frame can belong to two tracks at once. A premature
+/// switch shows up as an unrequested overlap. Crossfade: the overlap must
+/// match the configured one at the boundary and nowhere else. Queues cover
+/// segmented streams, local files, remote bodies, and distinct readers.
+/// Only the transport differs, so every assertion applies unchanged.
 #[kithara::test( native, tokio, timeout(Heavy), hang_timeout_secs(20), platform = all)]
 #[case::gapless_hls(HLS_QUEUE, Seam::Gapless)]
 #[case::crossfaded_hls(HLS_QUEUE, Seam::Crossfade)]
@@ -1116,11 +1109,10 @@ async fn a_queue_plays_every_track_end_to_end(
     run_census(prepare_tracks(origins).await, seam, &temp_dir).await;
 }
 
-/// The reported premature switch was seen where an HLS stream hands over to a
-/// whole MPEG body on a server. Only the provenance half runs: a lossy
-/// container carries neither a readable ramp direction nor a peak the fade
-/// oracle can read, so each track must serve the length it was built to, and
-/// the seam must overlap by exactly what the queue announced.
+/// The reported premature switch occurred where an HLS stream hands over to
+/// a remote MPEG body. Only the provenance half runs. A lossy container
+/// lacks a readable ramp or fade peak. Each track must serve its built
+/// length, and the seam must overlap by what the queue announced.
 #[kithara::test( native, tokio, timeout(Heavy), hang_timeout_secs(20), platform = all, flash(false), ignore(flash, "real-clock CPU work; runs in real-clock lane"))]
 #[case::gapless(MPEG_QUEUE, Seam::Gapless)]
 #[case::crossfaded(MPEG_QUEUE, Seam::Crossfade)]

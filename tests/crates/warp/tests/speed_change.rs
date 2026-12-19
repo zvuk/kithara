@@ -1,6 +1,5 @@
-//! A deck that changes speed mid-play, key-locked or varispeed: every source
-//! beat sounds once at the new step, the ring the device reads never runs dry
-//! and the source opens once.
+//! A deck that changes speed mid-play, key-locked or varispeed. Every beat
+//! sounds once at the new step. The ring stays fed, and source opens once.
 
 use std::num::NonZeroU32;
 
@@ -36,7 +35,7 @@ const START_SPEED: f32 = 1.0;
 /// leaves unity, the second changes a speed already off it.
 const CHANGES: [(usize, f32); 2] = [(188, 1.07), (469, 0.94)];
 const BEATS_PER_BAR: usize = 4;
-/// Output frames a change may take to reach the device: the ring the worker
+/// Output frames a change can take to reach the device: the ring the worker
 /// renders ahead plus one block.
 const CHANGE_REACH_FRAMES: usize = 48_000;
 
@@ -276,7 +275,7 @@ fn step(speed: f32) -> f64 {
     BEAT_FRAMES / f64::from(speed)
 }
 
-/// The speed in force at output `frame`, unless a change may still be on its
+/// The speed in force at output `frame`, unless a change can still be on its
 /// way to the device there.
 fn settled_speed(frame: usize) -> Option<f32> {
     let mut speed = START_SPEED;
@@ -291,9 +290,8 @@ fn settled_speed(frame: usize) -> Option<f32> {
     Some(speed)
 }
 
-/// Every way the onsets break the beat: an interval between two settled
-/// onsets off the step of their speed, an interval across a change outside
-/// the steps it joins, and a downbeat off the bar.
+/// Ways onsets break the beat: settled intervals off their speed's step,
+/// cross-change intervals outside the joined steps, or downbeats off bar.
 fn beat_failures(onsets: &[Onset]) -> Vec<String> {
     /// Slack on an onset interval: the engine places a smeared attack within a
     /// few milliseconds.

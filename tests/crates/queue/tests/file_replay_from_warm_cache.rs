@@ -145,27 +145,19 @@ async fn play_one_session(url: &Url, cache_path: &Path, min_play_secs: f64, labe
     session.close().await;
 }
 
-/// Drives the player through the production restart sequence: download
-/// the track once into a cache dir, drop the player, then build a fresh
-/// player against the **same** cache dir and try to play the track
-/// again. Mirrors the prod scenario `cargo run -p kithara-app → quit →
-/// cargo run -p kithara-app` with persistent cache.
+/// Drives the restart flow: download once into a cache dir, drop the player,
+/// build a fresh player on that cache, and replay. Mirrors
+/// `cargo run -p kithara-app -> quit -> cargo run -p kithara-app`.
 ///
-/// `mp3_with_extension` (URL `track.mp3`) is the **control** — replay
-/// works today because the URL path carries `.mp3` and downstream code
-/// can fall back to an extension-based mime hint. Keep it green so the
-/// fix for the no-extension case doesn't regress this happy path.
+/// `mp3_with_extension` (`track.mp3`) is the control. The URL carries `.mp3`,
+/// so downstream code can fall back to an extension mime hint.
 ///
-/// `mp3_no_extension` (URL `streamhq?name=track.mp3`) is the **failing
-/// case** — production track URLs on `cdn-edge.zvq.me/track/streamhq?id=*`
-/// have no extension in the path, so the second session has nothing to
-/// derive the codec from once the HTTP `Content-Type` header is gone.
-/// Currently red: `TrackStatus::Failed("Probe failed: could not detect
-/// codec")`.
+/// `mp3_no_extension` (`streamhq?name=track.mp3`) is the failing case. URLs
+/// on `cdn-edge.zvq.me/track/streamhq?id=*` omit an extension, so session two
+/// loses the codec hint without `Content-Type`. Now red:
+/// `TrackStatus::Failed("Probe failed: could not detect codec")`.
 ///
-/// `hls` exercises the HLS branch in the same restart shape so we catch
-/// any regression in `track_replay_after_switch.rs`-adjacent code paths
-/// when the cold-replay fix lands.
+/// `hls` tests the HLS branch to catch regressions near cold-replay fixes.
 #[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all)]
 #[case::mp3_with_extension(mp3_with_extension().await)]
 #[case::mp3_no_extension(mp3_no_extension().await)]

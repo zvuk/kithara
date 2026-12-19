@@ -437,9 +437,8 @@ fn sounds(take: &[f32]) -> bool {
 /// Frames the effect decks are called back in.
 const EFFECT_CALLBACK_FRAMES: u32 = 64;
 
-/// Frames to render after a route change before reading the signal it targets:
-/// the product's 5 ms route transition at the host's current rate, rounded up,
-/// plus a callback of margin, in whole callbacks.
+/// Frames to render after a route change before reading its target signal.
+/// Equals the 5 ms route transition rounded up, plus one callback margin.
 async fn route_transition_frames(harness: &OfflinePlayer) -> usize {
     let callback = usize::try_from(EFFECT_CALLBACK_FRAMES).expect("a callback fits usize");
     let rate = harness.host().spec().await.sample_rate.get();
@@ -575,10 +574,9 @@ async fn deck_fx_reverb_open_change_and_close_during_playback() {
     close_and_assert_dry(harness).await;
 }
 
-/// Opens the chorus the deck was built with, moves rate and depth to both
-/// extremes, switches host sample rate to 48 kHz and closes it while
-/// the deck plays. Under the realtime sanitizer the callback must neither
-/// allocate, free, nor block.
+/// Opens the chorus, sweeps rate and depth to both extremes, switches rate to
+/// 48 kHz, and closes it during playback. Under RTSan, callbacks must not
+/// allocate, free, or block.
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_chorus_open_change_retune_and_close_during_playback() {
     use std::num::{NonZeroU32, NonZeroUsize};
@@ -685,10 +683,9 @@ async fn deck_fx_chorus_open_change_retune_and_close_during_playback() {
     harness.close().await;
 }
 
-/// Opens the phaser the rack prepared, sweeps depth and feedback to both
-/// extremes, switches host sample rate to 48 kHz and closes it while the deck
-/// plays. Under the realtime sanitizer the callback must neither allocate,
-/// free, nor block.
+/// Opens the phaser, sweeps depth and feedback to both extremes, switches rate
+/// to 48 kHz, and closes it during playback. Under RTSan, callbacks must not
+/// allocate, free, or block.
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_phaser_open_sweep_retune_and_close_during_playback() {
     use std::num::{NonZeroU32, NonZeroUsize};

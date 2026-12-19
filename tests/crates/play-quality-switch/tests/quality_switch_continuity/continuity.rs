@@ -122,27 +122,14 @@ fn channel_metric(samples: &[f32], channel: usize) -> ChannelMetric {
     }
 }
 
-/// How far the switched render sits above the closest legitimate rendering of
-/// the same source frames, per frame.
+/// Distance from switched output to the closest valid control, per frame.
 ///
-/// A switch spends the window's first blocks on the source variant and the
-/// rest on the destination one, so one control is the right baseline for one
-/// part of it and the wrong one for the other. Measured against the source
-/// control alone, every artefact belonging to the destination codec reads as
-/// something the switch added: `aac-high-to-aac-low` failed on the residual
-/// its destination carries at frame 41404, which the `aac-low` control carries
-/// in the same place without any switch happening.
+/// Switches start on the source variant and end on the destination. Comparing
+/// only against source flags destination artefacts (frame 41404 in `aac-low`).
+/// Splicing controls at the switch adds a fake cut that hides real jumps.
 ///
-/// Splicing the two controls at the applied frame would fix the baseline and
-/// break the measurement: the splice is a cut between two independently
-/// decoded streams, so the baseline gains a discontinuity of its own exactly
-/// where the switch is, and a baseline that jumps there subtracts away the
-/// jump the test exists to catch.
-///
-/// So the switched render is asked to resemble *one of* the legitimate
-/// renderings at each frame, whichever is closer. A clean switch tracks the
-/// source, then the destination. A click resembles neither, and the minimum
-/// stays large.
+/// Instead, each frame compares to the closer control rendering. Clean switches
+/// track source then destination; clicks match neither and stay large.
 fn time_aligned_excess_metric(
     switched: &[f32],
     controls: &[&[f32]],
@@ -257,10 +244,9 @@ fn primary_continuity_report(switched: &[f32], controls: &[&[f32]]) -> Continuit
     ContinuityReport { channels, failures }
 }
 
-/// The metric plus the onset times behind its count. A bare count says a switch
-/// grew an onset but not where, and "where" is the whole diagnosis: at the
-/// splice it is the join, spread through the tail it is the destination decoder
-/// started mid-stream.
+/// Metric plus onset times behind its count.
+/// Location diagnoses the cause: splice onsets come from the join, while tail
+/// onsets come from starting the destination decoder mid-stream.
 fn measure_cochlea(samples: &[f32]) -> (CochleaMetric, Vec<f64>) {
     let audio = ProbeAudio {
         samples: samples.to_vec(),
@@ -404,12 +390,9 @@ enum Coding {
     Lossy,
 }
 
-/// The no-switch control is a valid baseline for the switch it is compared to.
-///
-/// The phase-residual purity check applies to the lossless variant only, and
-/// there without slack. On a lossy variant it does not measure the player: the
-/// residual it reads is the codec's, and reading it against the codec's own
-/// noise floor ranks the variants backwards. Measured on this fixture:
+/// Checks that the no-switch control is a valid baseline.
+/// Phase-residual purity applies only to lossless because lossy residuals
+/// reflect the codec noise floor:
 ///
 /// | control | peak residual | background | peak/background |
 /// |---|---|---|---|
@@ -417,18 +400,8 @@ enum Coding {
 /// | aac-high | 0.0060838 | 0.0038675 | 1.573 |
 /// | aac-low | 0.0038214 | 0.0001460 | 26.2 |
 ///
-/// `aac-high` carries the largest absolute residual of the three and passed,
-/// because the limit scales with its own noise; `aac-low` carries a smaller one
-/// and failed, because its floor is low and its artefact is isolated. An oracle
-/// that passes the noisier signal and fails the quieter one is not reading the
-/// property it names — and `flac`, the same player and the same capture frame,
-/// is clean to within 0.6% of its own floor, which is what says the player adds
-/// nothing. What a lossy control still must not do is step: a click is the
-/// player's to cause, and that check stays.
-///
-/// The test's own question is unaffected. It asks whether a switch adds a
-/// discontinuity *over* the no-switch control, and
-/// [`time_aligned_excess_metric`] subtracts the codec by construction.
+/// Lossy controls still fail on clicks. Switch tests remain unaffected because
+/// [`time_aligned_excess_metric`] subtracts the codec control.
 fn assert_clean_control(control: &[f32], label: &str, coding: Coding) -> (CochleaMetric, Vec<f64>) {
     let (cochlea, onsets_ms) = measure_cochlea(control);
     assert_eq!(
@@ -459,8 +432,8 @@ fn assert_clean_control(control: &[f32], label: &str, coding: Coding) -> (Cochle
             ));
         }
         // No slack: a lossless control reproduces its source, so its peak sits
-        // on its own floor (1.006x measured) and the slack term — 13x that
-        // floor — would be the whole limit, admitting any click it exists to
+        // on its own floor (1.006x measured) and the slack term - 13x that
+        // floor - would be the whole limit, admitting any click it exists to
         // catch.
         if coding == Coding::Lossless {
             let residual_limit = metric.background_residual * ORACLE_RATIO;
@@ -515,7 +488,7 @@ fn quality_switch_oracle_rejects_an_injected_single_sample_click(
     );
 }
 
-/// A clean codec handoff may legitimately follow either rendering at each frame.
+/// A clean codec handoff can follow either rendering at each frame.
 #[kithara::test]
 fn the_two_baseline_oracle_accepts_a_clean_join(
     quality_control_a: Vec<f32>,

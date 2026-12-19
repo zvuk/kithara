@@ -28,7 +28,7 @@ mod consts {
     pub(super) const SEGMENT_COUNT: usize = 4;
 }
 
-/// Create an HLS server; `abr_variants == 1` → single variant, otherwise ABR.
+/// Create an HLS server; `abr_variants == 1` -> single variant, otherwise ABR.
 async fn create_hls_server(wav_data: Arc<Vec<u8>>, abr_variants: usize) -> CreatedHls {
     let ladder = HlsFixtureBuilder::new()
         .variant_count(abr_variants)

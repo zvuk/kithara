@@ -20,31 +20,24 @@ use kithara_integration_tests::{
 use kithara_test_fixtures::fixtures::tone_mp3;
 use kithara_test_utils::{TestTempDir, temp_dir};
 
-/// `PlaybackView::buffered` is the surface a progress bar reads: once the whole
-/// body is cached it must say so, not report only what the decoder has produced
-/// so far. The cached span is owned by the asset store and published by the
-/// queue's playback view, unioned with the decoded frontier so the window can
-/// never fall behind the playhead.
+/// `PlaybackView::buffered` drives progress bars and must show the full body
+/// once cached. The asset store owns cached bytes; the playback view unions
+/// them with the decoded frontier.
 ///
-/// The whole body must have landed before the bar is judged. Wide enough to
-/// hold the 3 MB fixture, so the transfer is never capped mid-way.
+/// The buffer must fit the whole 3 MB fixture without capping mid-way.
 const LOOK_AHEAD_BYTES: u64 = 8 * 1024 * 1024;
-/// The buffered window only exists once a slot is playing, so the track has to
-/// be started. Duration must be the settled value before it can be compared
-/// against: an early estimate leaves `buffered ~= duration`, which clears the
-/// threshold on its own and is what made this trap flip to green under load.
+/// The buffered window exists only while a slot plays, so start the track.
+/// Wait for settled duration first. An early estimate makes `buffered ~=
+/// duration`, passing falsely under load.
 const MIN_SETTLED_DURATION_SECS: f64 = 100.0;
 const MIN_BUFFERED_FRACTION_PERCENT: u64 = 80;
 
-/// The MP3 duration starts as an estimate and settles once enough of the body
-/// is parsed. Comparing against the estimate is meaningless.
+/// MP3 duration starts as an estimate and settles after parsing enough bytes.
+/// Comparing against the estimate is meaningless.
 ///
-/// `playing` gates the read as well: the buffered window is published by the
-/// render pass off the leading track, so a view sampled between `play()` and
-/// the first render carries a window no track has written yet. Duration settles
-/// earlier than that — from the demuxer, before the first block — so waiting on
-/// duration alone can hand back a live duration next to an unwritten window.
-/// The gate is independent of what the trap asserts.
+/// `playing` also gates reads because the render pass writes the window.
+/// Duration settles earlier from the demuxer, before block one, so waiting on
+/// duration alone can expose an unwritten window.
 async fn wait_for_playing_settled_duration(
     queue: &QueueControl<TestPools>,
     deadline: Duration,
@@ -112,7 +105,7 @@ async fn progressive_download_fills_the_buffer_bar(tone_mp3: &'static [u8], temp
     let mut ticker = QueueTicker::spawn(queue.control(), Duration::from_millis(20));
     let mut rx = queue.subscribe();
     // Separate subscriber: the warm-up below drains `rx`, and the body can
-    // finish transferring before the pause — the completion must not be eaten
+    // finish transferring before the pause - the completion must not be eaten
     // by the wait that precedes it.
     let mut transfer_rx = queue.subscribe();
     let id = queue

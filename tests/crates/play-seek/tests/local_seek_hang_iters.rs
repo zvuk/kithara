@@ -38,10 +38,9 @@ mod consts {
 
     pub(super) const SAMPLE_RATE: u32 = shared::SAMPLE_RATE;
     pub(super) const BLOCK_FRAMES: usize = 512;
-    /// Produced-audio horizon for the event-driven warmup: the warmup
-    /// drives the render pull until `PlaybackProgress` advances past this
-    /// position, proving the decode worker primed the pipeline before the
-    /// first measurement window (synthetic fixture has no cold-CDN latency).
+    /// Produced-audio horizon for event-driven warmup.
+    /// Drives render pulls until `PlaybackProgress` passes this point, proving
+    /// the decode worker primed before window one.
     pub(super) const WARMUP_SECS: f64 = 0.5;
     /// Measurement window: long enough that a real hang manifests as
     /// >=20% silent blocks but short enough to keep the test fast.
@@ -49,33 +48,20 @@ mod consts {
     pub(super) const MAX_SILENCE_FRACTION: f32 = 0.20;
     pub(super) const MIN_WINDOW_RMS: f32 = 0.03;
     pub(super) const ITERATIONS: usize = 3;
-    /// Variants × segments × duration → fixture is 64 s long. Seek +30 s
-    /// from a position around 2 s leaves >>1 segment of fresh fetch
-    /// after the seek, exercising the same recreate path catalogue playback
-    /// did.
+    /// Variants x segments x duration = 64 s fixture.
+    /// Seeking +30 s from ~2 s forces >1 segment of cold fetch, exercising the
+    /// same recreate path as catalogue playback.
     pub(super) const SEGMENTS_PER_VARIANT: usize = 16;
     pub(super) const SEGMENT_DURATION_SECS: f64 = 4.0;
 }
 
-/// Render `blocks` measured blocks, parking on the virtual clock between
-/// pulls so each block reflects audio the decode worker actually produced.
+/// Render `blocks` blocks, parking on virtual time so each holds decoded PCM.
 ///
-/// `OfflinePlayer::render` is a real-time pull: an underrun zero-fills the
-/// output rather than blocking, exactly as a hardware callback would. On the
-/// real clock the worker stays ahead because the render loop paces against
-/// wall-clock (`thread::sleep` per block); under flash that pacing collapses,
-/// so a tight render loop drains the producer ring faster than the worker can
-/// refill it and the window captures underrun silence that never happens on a
-/// device. This helper restores the contract by gating each measured block on
-/// real produced audio: it pulls a block, and if the ring underran (the block
-/// is silent) it parks the body on the virtual clock via `time::sleep().await`
-/// — letting the engine advance virtual time and the worker deliver — then
-/// re-pulls the same block slot. The window therefore advances only on frames
-/// the worker has produced, mirroring the real-clock behaviour where the ring
-/// is kept full. A genuine producer stall (recreate-loop after seek) never
-/// fills the ring, so the per-block `deadline` assert fires precisely at the
-/// stall. The window's silence-fraction / RMS contract is measured by the
-/// caller, unchanged.
+/// `OfflinePlayer::render` zero-fills underruns without blocking. Under flash,
+/// `thread::sleep` pacing collapses, so tight loops drain the ring faster than
+/// workers refill it. On silent reads, this parks on `time::sleep().await` and
+/// retries the slot. Genuine stalls hit `deadline`. Silence and RMS checks stay
+/// unchanged.
 async fn render_and_collect(
     player: &mut OfflinePlayer,
     events: &mut EventReceiver<TestEvent>,
@@ -132,22 +118,13 @@ fn drain_events(events: &mut EventReceiver<TestEvent>) {
     while let Ok(_) | Err(TryRecvError::Lagged(_)) = events.try_recv() {}
 }
 
-/// Drive the offline render pull until the decode worker has actually
-/// delivered real PCM, signalled by `PlaybackProgress` events whose
-/// position advances past `min_position_secs`.
+/// Drive offline renders until `PlaybackProgress` passes `min_position_secs`.
 ///
-/// `OfflinePlayer::render` is a synchronous pull: when the worker's ring
-/// is still empty it returns silence rather than blocking. Under flash the
-/// real-time `thread::sleep` pacing collapses, so a fixed-length warmup can
-/// finish before the worker primes the pipeline and the first measurement
-/// window then captures all silence. This helper instead awaits the real
-/// produced-audio signal: `Audio::read` emits `PlaybackProgress` from the
-/// render pull when it returns non-zero frames, so observing the position
-/// advance proves audio is flowing. The interleaved `time::sleep().await`
-/// rides the virtual clock (poll cadence only), parking the body so the
-/// engine can advance virtual time and the worker can deliver; the outer
-/// `deadline` only bounds a genuine stall (the test-level `timeout` is the
-/// real backstop).
+/// `OfflinePlayer::render` returns silence when the ring is empty. Under flash,
+/// fixed warmups can finish too early because `thread::sleep` collapses.
+/// `Audio::read` emits `PlaybackProgress` on non-zero output, proving audio
+/// flows. `time::sleep().await` yields to virtual time; `deadline` bounds true
+/// stalls.
 async fn render_until_audio(
     player: &mut OfflinePlayer,
     events: &mut EventReceiver<TestEvent>,
@@ -157,7 +134,7 @@ async fn render_until_audio(
 ) {
     let block_frames: f64 = consts::BLOCK_FRAMES.as_();
     let block_budget = Duration::from_secs_f64(block_frames / f64::from(consts::SAMPLE_RATE));
-    // ms threshold computed via `Duration` so no float→int cast is needed.
+    // ms threshold computed via `Duration` so no float->int cast is needed.
     let min_position_ms = Duration::from_secs_f64(min_position_secs).as_millis();
 
     loop {
@@ -266,7 +243,7 @@ async fn local_seek_middle_hang_iters(
 
         // TestEvent-driven warmup: drive the render pull until the worker has
         // actually produced PCM (position advances past the warmup horizon),
-        // instead of burning a fixed number of blocks that — under flash —
+        // instead of burning a fixed number of blocks that - under flash -
         // can finish before the worker primes the pipeline. Parks the body on
         // the virtual clock so the engine advances and the worker delivers.
         let warmup_deadline = Instant::now() + Duration::from_secs(30);
@@ -321,7 +298,7 @@ async fn local_seek_middle_hang_iters(
         // the worker has refetched + decoded the new region. Awaiting that real
         // state (rather than rendering blindly into a not-yet-primed pipeline)
         // is what makes the after-seek window reflect actual post-seek audio
-        // under flash. The contract — silence fraction + RMS over the window —
+        // under flash. The contract - silence fraction + RMS over the window -
         // is measured unchanged below.
         // Threshold a hair below the target so a segment-boundary-aligned
         // commit landing exactly at the seek point still registers (the seek

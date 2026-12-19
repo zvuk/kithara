@@ -8,14 +8,12 @@ use kithara::{
 use kithara_app::{pools::AppPools, sources::build_source};
 use kithara_integration_tests::{event::TestEvent, kithara, offline::LazyAppQueueFixture};
 
-/// Real-network DRM trace harness. Loads a single zvq.me DRM master
-/// playlist and dumps every HLS / stream / net tracing event, so the
-/// failing step is visible in nextest output (`kithara_hls=trace`,
+/// Real-network DRM trace harness. Loads one zvq.me master playlist and dumps
+/// HLS, stream, and net tracing events for nextest (`kithara_hls=trace`,
 /// `kithara_stream=trace`, `kithara_net=debug`, `kithara_app=debug`).
 ///
-/// Lives in `suite_network` — it talks to a real VPN-gated host and is
-/// pointless without `KITHARA_DRM_KEY` + `KITHARA_DRM_AUTH_TOKEN`
-/// baked at build time (`option_env!`).
+/// Lives in `suite_network`. Needs VPN plus `KITHARA_DRM_KEY` and
+/// `KITHARA_DRM_AUTH_TOKEN` at build time (`option_env!`).
 #[kithara::test(
     tracing(
         "kithara_app=debug,kithara_hls=trace,kithara_stream=debug,kithara_net=debug,kithara_queue=debug,kithara_drm=trace"

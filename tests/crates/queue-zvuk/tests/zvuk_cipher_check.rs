@@ -14,14 +14,14 @@ const STAGE_PLAINTEXT: [u8; 16] = [
 /// Pins the staging cipher contract: `UniqueBinaryCipher::new("BinaryCipherKey" +
 /// "aaaaaaaaaaaaaaaa").decrypt(captured_encrypted) == captured_plaintext`.
 ///
-/// This is a deterministic offline check — no network, no env vars. It guards
+/// This is a deterministic offline check - no network, no env vars. It guards
 /// the cipher implementation in `kithara-drm`; a regression there is a silent
-/// DRM corruption that segment-decode tests can't catch without a live
+/// DRM corruption that segment-decode tests cannot catch without a live
 /// keyserver.
 #[kithara::test]
 fn stage_unique_cipher_matches_captured_keyserver_response() {
     /// Captured fixture: the same key the staging server returns with
-    /// `X-Encrypted-Key: aaaaaaaaaaaaaaaa` — encrypted with the cipher
+    /// `X-Encrypted-Key: aaaaaaaaaaaaaaaa` - encrypted with the cipher
     /// keyed on `"BinaryCipherKey" + "aaaaaaaaaaaaaaaa"`.
     const STAGE_ENCRYPTED_WITH_AAAA_SEED: [u8; 16] = [
         0xfc, 0x37, 0xb6, 0x64, 0x03, 0x6d, 0x11, 0x1c, 0x4f, 0xcc, 0x0a, 0x19, 0x94, 0x98, 0x0f,

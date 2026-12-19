@@ -23,17 +23,13 @@ use crate::bufpool_ext::pools;
 /// `play()` issued before the current track's load has landed must still
 /// start that track once the load completes.
 ///
-/// The ordering is structural, not timed: `append` only *spawns* the
-/// loader task, and this test runs on a current-thread runtime, so the
-/// loader provably has not executed a single step when `play()` is called
-/// on the next line — there is no `.await` in between for it to run on.
+/// The ordering is structural, not timed. `append` only spawns the loader
+/// task on a current-thread runtime. With no `.await` before `play()`, the
+/// loader has not run a single step.
 ///
-/// Before the fix `play()` found an empty item slot, planted nothing in
-/// the processor, and dropped the intent: when the load landed there was
-/// no record that anybody had asked to play, so the track sat loaded and
-/// silent forever. The first player in a process only escaped this because
-/// the very first `start_stream` blocks `play()` long enough for the load
-/// to win the race.
+/// Before the fix, `play()` saw an empty slot and dropped the intent.
+/// When the load landed, the track sat loaded and silent forever. The first
+/// player only escaped because the first `start_stream` blocked `play()`.
 #[kithara::test(tokio, timeout(Heavy), platform = all)]
 async fn play_issued_before_the_load_lands_still_starts_the_track(
     #[future(awt)] served_mp3: (TestServerHelper, Url),

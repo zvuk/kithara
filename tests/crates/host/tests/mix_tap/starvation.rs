@@ -34,9 +34,8 @@ use crate::underrun::Underruns;
 
 const CALLBACK_FRAMES: usize = 64;
 
-/// One deck program a false-mode starvation window issues while its segment
-/// gate is still closed: the program to admit, the parameter it addresses,
-/// and the value its last knot holds.
+/// Deck program issued during a false-mode starvation window while its segment
+/// gate stays closed: program to admit, target parameter, and final knot value.
 pub(crate) struct ProgramPlan {
     pub(crate) program: DeckProgram,
     pub(crate) parameter: DeckParameter,
@@ -68,11 +67,9 @@ async fn empty_callback(harness: &OfflinePlayer) {
     );
 }
 
-/// Observe an active program's published endpoint and owner while the segment
-/// gate is still closed, returning the program owner and authority to re-check
-/// unchanged through recovery. The authority is only set when a manual command
-/// interrupts a program, so a pure program on an untouched field reports it as
-/// `None`; the tuple is asserted unchanged, not `Some`.
+/// Observe an active program endpoint and owner under a closed segment gate.
+/// Returns owner and authority to check unchanged after recovery. Authority is
+/// `None` unless manual commands interrupt a program.
 fn assert_active(
     harness: &OfflinePlayer,
     parameter: DeckParameter,
@@ -98,10 +95,9 @@ fn assert_active(
     (field.program(), field.authority())
 }
 
-/// Drive the three withheld-segment starvation windows on `harness`, one per
-/// `(segment index, gate)` in `withheld`, issuing a deck program on a window
-/// when `on_window` returns one for it, then verify recovery, pause/play and
-/// seek on the same item before closing the player.
+/// Drive the three withheld-segment windows in `withheld` on `harness`.
+/// Issues any program returned by `on_window`. Then checks recovery,
+/// pause/play, and seek before closing the player.
 pub(crate) async fn run_withheld_windows<F>(
     harness: OfflinePlayer,
     config: ResourceConfig<TestPools>,
@@ -227,9 +223,8 @@ fn ready_frames(slot: &SlotSnapshot, boundary: Option<usize>) -> (usize, bool) {
     (ready, through)
 }
 
-/// The next render that cannot outrun the producer: the decoded PCM ahead of
-/// the item in whole callbacks, or one callback while the item is unbound or
-/// once the admitted PCM runs through the withheld `boundary`.
+/// Next render size that stays behind the producer: ready PCM in whole
+/// callbacks, or one callback when unbound or past withheld `boundary`.
 async fn next_render(harness: &OfflinePlayer, item: TrackId, withheld: Option<usize>) -> usize {
     let mut next = CALLBACK_FRAMES;
     wait_until(
@@ -274,9 +269,8 @@ async fn next_render(harness: &OfflinePlayer, item: TrackId, withheld: Option<us
     next
 }
 
-/// Render until the deck reports window `expected`'s underrun, never past the
-/// rendered PCM before the withheld input, so unpaced rendering cannot
-/// starve on producer lag.
+/// Render until window `expected` reports an underrun. Stops before withheld
+/// input so unpaced renders cannot starve on producer lag.
 async fn exhaust_ready_pcm(harness: &OfflinePlayer, item: TrackId, segment: usize, expected: u64) {
     for _ in 0..1024 * 512 / CALLBACK_FRAMES {
         let frames = next_render(harness, item, Some(segment)).await;
@@ -408,9 +402,8 @@ fn require_starvation_boundary(
     Ok(())
 }
 
-/// Exhaust ready PCM on one withheld segment, issuing the window's program when
-/// `on_window` returns one, and assert the empty callback returns with the gate
-/// still closed and a complete zero-wait trace.
+/// Exhaust ready PCM on one withheld segment and issue any window program.
+/// Checks that the empty callback returns under a closed gate with zero wait.
 async fn starve_window<F>(
     harness: &OfflinePlayer,
     item: TrackId,
@@ -501,9 +494,8 @@ async fn starve_window<F>(
     assert_eq!(slot.state, SlotState::Playing);
 }
 
-/// Release the segment gate and assert recovery: audible output resumes, the
-/// same item is still current, exactly one underrun happened, and any program
-/// endpoint and owner survived.
+/// Release the segment gate and check recovery: audio resumes, the item stays
+/// active, one underrun occurred, and program endpoint and owner survived.
 async fn recover_window(
     harness: &OfflinePlayer,
     item: TrackId,
@@ -549,7 +541,7 @@ async fn recover_window(
     }
 }
 
-/// Verify pause/play and seek keep the same item bound and audible, and that no
+/// Check pause/play and seek keep the same item bound and audible, and that no
 /// decode error, event overflow, or eviction tainted the run.
 async fn verify_transport(
     harness: &OfflinePlayer,

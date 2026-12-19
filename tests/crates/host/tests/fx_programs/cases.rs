@@ -34,9 +34,8 @@ async fn a_route_program_on_a_missing_unit_refuses_its_whole_batch() {
     harness.close().await;
 }
 
-/// What unit 0 sounds under programs moving its linear parameter from 1 to
-/// 0.5 and its logarithmic one from 1 to 2 over the same frames, called back
-/// `callback` frames at a time. The product stays under the session limiter.
+/// Unit 0 output under programs moving linear gain 1 to 0.5 and log 1 to 2.
+/// Called back `callback` frames at a time. Output stays under the limiter.
 async fn parameter_take(callback: usize) -> Vec<f32> {
     let harness = prepared_with(callback, tone, RouteKnob::MAX).await;
     let start = harness.host().position();

@@ -34,7 +34,7 @@ use crate::bufpool_ext::TestPools;
 
 const SAMPLE_RATE: u32 = 44_100;
 const BLOCK_FRAMES: usize = 512;
-/// ≈ 0.74 s of rendered audio — far short of the 30 s track.
+/// ≈ 0.74 s of rendered audio - far short of the 30 s track.
 const WARMUP_BLOCKS: usize = 64;
 const EOF_BLOCK_BUDGET: usize = 128;
 

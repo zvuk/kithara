@@ -268,12 +268,9 @@ fn target_rebuild_fixture(delay_ms: u64) -> HlsFixtureBuilder {
     }])
 }
 
-/// Every segment of the target variant is slow, so the switch cannot be served
-/// from anything the source variant already pulled: the transition has to plan,
-/// fetch and prime the incoming variant over a link that never gets faster.
-/// This is the shape a real switch has — the target is cold — whereas a rule
-/// pinned to one segment index only bites when the switch happens to land on
-/// exactly that segment.
+/// Every target segment is slow, so cached source data cannot serve the switch.
+/// The transition must plan, fetch, and prime on a slow link. This matches
+/// real cold switches better than delaying one fixed segment index.
 fn cold_target_fixture(target: usize) -> HlsFixtureBuilder {
     fixture().delay_rules(vec![DelayRule {
         segment_eq: None,
@@ -649,12 +646,9 @@ async fn capture_paced_switch(mut prepared: PreparedPlayer, transition: Transiti
     result
 }
 
-/// The capture frames a variant transition owns, read from the product's own
-/// events: it opens on the block after which the decoder parked its playing
-/// generation for the transition (or, when it never had to park, swapped the
-/// decoder), and closes on the first block whose deck already played PCM of
-/// the target variant. Silence outside it starved a decoder no transition was
-/// holding, which a paced capture cannot tell from the host not scheduling it.
+/// Capture frames owned by a variant transition, derived from product events.
+/// Opens after the decoder parks or swaps for transition. Closes on the first
+/// block playing target-variant PCM. Outside silence reflects host scheduling.
 fn transition_window(
     blocks: &[CaptureBlock],
     hold_start: Option<usize>,
@@ -867,9 +861,9 @@ async fn cold_target_variant_switch_keeps_playback_uninterrupted(
     );
 }
 
-/// A deck renders full lane packets whatever the AAC decoder's chunking: FDK
-/// splits each AAC frame into 363 and 661 frames, and a packet still carries
-/// the render quantum, and the lead never passes the ring the product ships.
+/// Decks render full lane packets regardless of AAC chunking.
+/// FDK splits AAC frames into 363 and 661 frames, yet packets stay quantum-sized.
+/// Lead never exceeds the shipped ring.
 #[kithara::test(
     tokio,
     multi_thread,
@@ -971,8 +965,8 @@ async fn aac_source() -> (TestServerHelper, CreatedHls) {
     (server, created)
 }
 
-/// The switched capture may not be quieter than the concurrent control over
-/// `window`, the capture frames the transition owns.
+/// Switched capture must not be quieter than the concurrent control over
+/// `window`, the frames owned by the transition.
 fn cold_switch_failures(
     transition: Transition,
     window: Range<usize>,

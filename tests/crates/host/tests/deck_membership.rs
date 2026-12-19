@@ -273,8 +273,8 @@ async fn a_deck_and_the_output_chain_restart_with_exactly_the_session_reserve() 
     host.close().await;
 }
 
-/// The Host starts a deck as it takes it and stops it as it hands it back, so
-/// the deck's output runs for its whole membership with nothing played.
+/// The Host starts a deck on add and stops it on removal.
+/// Deck output runs during membership even when nothing plays.
 #[kithara::test(tokio)]
 async fn a_deck_runs_from_its_insert_to_its_remove() {
     let region = pools();
@@ -441,8 +441,8 @@ async fn probed_host(
     (host, deck)
 }
 
-/// The Host's session thread holds its decks: it runs a deck's commands as it
-/// takes the deck and ticks the deck once ahead of each block it renders.
+/// The session thread owns its decks. It runs deck commands on attach and
+/// ticks each deck once before every rendered block.
 #[kithara::test(tokio)]
 async fn the_session_thread_drains_and_ticks_the_decks_it_holds() {
     const BLOCKS: usize = 3;

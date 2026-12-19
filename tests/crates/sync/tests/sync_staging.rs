@@ -39,23 +39,19 @@ const RECEIPT_TIMEOUT: Duration = Duration::from_secs(30);
 const LISTEN_FRAMES: usize = 48_000 * 6;
 /// How far into the deck's own timeline a measured window opens.
 ///
-/// A harness leaves its deck wherever its build happened to land, and that
-/// landing is not fixed: the transport warm-up renders until the renderer
-/// publishes a revision, which off the virtual clock costs one render more on
-/// a loaded host. Two harnesses compared sample by sample then open one block
-/// apart, and a whole window of the same audio read one block late is every
-/// sample differing at a matching level. Both sides render up to this lead
-/// instead, so a window opens at a point of the deck's timeline rather than at
-/// whatever its build cost. The lead only has to clear what a build leaves
-/// behind, which is a handful of blocks.
+/// A harness leaves its deck where its build lands, which is not fixed.
+/// Warm-up renders until revision publish, costing extra renders on loaded
+/// hosts. Comparing two harnesses sample by sample then opens one block
+/// apart, shifting every sample at matching level. Both sides render to
+/// this lead so windows open on the same deck timeline. The lead only has
+/// to clear what a build leaves behind, which is a handful of blocks.
 const WINDOW_LEAD_FRAMES: u64 = (BLOCK_FRAMES * 16) as u64;
-/// How many blocks a wait for that lead may render before it reports that the
+/// How many blocks a wait for that lead can render before it reports that the
 /// deck never reached it.
 ///
-/// Rendering is what moves the deck, so rendered blocks are what bound the
-/// wait. A clock cannot: under flash `Instant::now()` reads the virtual clock,
-/// and the engine fast-forwards it to the next pending deadline whenever every
-/// task is parked, so a deadline there measures the jump rather than the deck.
+/// Rendering moves the deck, so rendered blocks bound the wait. A clock
+/// cannot. Under flash, `Instant::now()` reads the virtual clock and skips
+/// ahead when tasks park, measuring the jump instead of the deck.
 /// A deck that advances reaches the lead in the blocks the lead is made of;
 /// this clears that many times over.
 const WINDOW_BLOCK_BUDGET: usize = 1024;
@@ -159,8 +155,8 @@ async fn render_until(
     }
 }
 
-/// The source second Prepare maps deck 0's cue to: the next downbeat of a
-/// metered grid, the next beat of an unmetered one, which has no downbeats.
+/// The source second Prepare maps deck 0's cue to. It uses the next
+/// downbeat on a metered grid, or the next beat on an unmetered grid.
 fn prepared_mark(harness: &ProductHarness, cue: Start) -> f64 {
     let grid = harness.provider_grid(0);
     let seconds = harness.start_seconds(0, cue);
@@ -769,16 +765,13 @@ async fn the_sounding_lane_plays_on_while_its_staged_lane_is_superseded(
 
 /// Where the sounding deck stood when a measured window opened or closed.
 ///
-/// Two harnesses compared sample by sample have to open their window at the
-/// same point in the deck's own timeline. A divergence that starts at frame 0
-/// while both levels agree reads as that timeline being shifted, and nothing
-/// in the PCM says which side moved - the deck's own position does.
+/// Two harnesses compared sample by sample must open on the same timeline
+/// point. Divergence from frame 0 at matching levels means a shifted
+/// timeline. PCM cannot show which side moved; deck position does.
 ///
-/// Read at both ends, it also separates the two ways a divergence that starts
-/// mid-window can happen. The same count of frames went into each render, so
-/// two decks that close on different positions were running their own
-/// timelines at different speeds, and two that close together were handed
-/// different audio to play on one.
+/// Read at both ends, it separates mid-window divergence causes. Equal
+/// frames went in, so different close positions mean different speeds.
+/// Matching close positions mean different audio on the same timeline.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Window {
     /// The deck's own position, in frames of the session it renders into.
@@ -814,21 +807,16 @@ impl fmt::Display for Window {
     }
 }
 
-/// Renders the measured window a block at a time, recording where the deck
-/// stood after each, and stops on the first block whose reading parts from a
-/// reference trace.
+/// Renders the measured window one block at a time and records deck
+/// position. Stops on the first block that diverges from a reference trace.
 ///
-/// A playing deck advances by the frames rendered into it, and the control's
-/// close measures exactly that: it ends on its opening plus the whole window.
-/// Its own trace therefore says the same thing block by block, which is what
-/// makes it worth comparing against - a measurement, not a tolerance someone
-/// picked.
+/// A playing deck advances by rendered frames, ending at open plus window.
+/// Its trace says the same block by block, giving an exact measurement
+/// instead of an arbitrary tolerance.
 ///
-/// Stopping on the block that parts, rather than at the close, is the point of
-/// keeping the trace at all. Only a failing attempt writes a dump, and the
-/// flight ring inside one holds a fraction of a second of probes; a loss first
-/// named six seconds after it happened has already fallen out of the ring that
-/// would have shown it happen.
+/// Stopping at divergence is the reason to keep the trace. Only a failing
+/// try writes a dump. The flight ring holds a fraction of a second, so
+/// reporting six seconds later loses the probes that showed the failure.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
 async fn render_window(
     harness: &mut ProductHarness,
@@ -870,13 +858,11 @@ async fn render_window(
 /// Renders whole blocks until the deck has reached [`WINDOW_LEAD_FRAMES`], and
 /// reports where the window opens.
 ///
-/// Both sides of a comparison call this, and they open on the same frame only
-/// while both step the same grid: a render advances a deck by one block, so a
-/// side its build left further back catches up to the same first position past
-/// the lead. A side that is off that grid instead stops at the first of its own
-/// steps past the lead, which is a different frame, and the caller's assertion
-/// on the two openings is what reports it. Measured: a deck 359 frames off the
-/// block grid opened on 8551 against the other's 8192.
+/// Both sides call this and open on the same frame if both share a grid.
+/// Each render advances one block, so a lagging side catches up past lead.
+/// An off-grid side stops at its own next step, landing on another frame.
+/// The caller's opening assertion reports that mismatch. Measured: a deck
+/// 359 frames off the block grid opened on 8551 against the other's 8192.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
 async fn open_window(harness: &mut ProductHarness, case: SyncCase) -> Window {
     let mut previous = Window::read(harness, case).frames;
@@ -906,24 +892,17 @@ async fn open_window(harness: &mut ProductHarness, case: SyncCase) -> Window {
 }
 
 /// What separates two renders of the same lane, beyond where it starts.
+/// Rounding offsets and different signals both show up as diverging
+/// positions. Buffers do not survive stress reports; only count and max gap
+/// remain.
 ///
-/// One sample off by a rounding step and a different signal from the first
-/// frame both report as a diverging position, and the buffers do not survive
-/// into a stress report: only the count and the widest gap tell them apart.
+/// Side levels help once every sample differs. Matching levels mean the
+/// same audio at a shifted position. Differing levels mean different audio.
 ///
-/// Each side's level comes too, because once every sample differs the count
-/// has nothing left to say. Two levels that agree while no sample does put
-/// the same audio at a different place in its own timeline; two that disagree
-/// put different audio there.
-///
-/// Levels alone still cannot name which: a render turned up and a render with
-/// a second lane summed into it both read as louder. The best-fit gain and
-/// what it leaves behind separate them. A residual near zero says the
-/// candidate IS the control at another gain, and the accusation is the
-/// mixer's; a residual near the control's own level says the candidate
-/// carries audio the control never had, and the accusation is that a staged
-/// lane reached the output. These land on opposite halves of the product, so
-/// the report must not have to guess between them.
+/// Levels alone cannot tell gain changes from summed lanes. Best-fit gain
+/// and residual separate them. Near-zero residual points to the mixer.
+/// Residual near control level points to an extra staged lane reaching
+/// output. The report must not guess between these halves.
 fn divergence(candidate: &[f32], control: &[f32]) -> Option<String> {
     let mut first = None;
     let mut differing = 0usize;
@@ -951,10 +930,10 @@ fn divergence(candidate: &[f32], control: &[f32]) -> Option<String> {
 /// The gain that best explains `candidate` as `control`, and the level of what
 /// that gain cannot explain.
 ///
-/// The gain is the least-squares fit, and the residual is the level of
-/// `candidate - gain * control` measured against the control's own level, so
-/// it reads as a fraction rather than an absolute the reader has to scale by
-/// hand. A silent control leaves nothing to fit against and reports no gain.
+/// The gain is the least-squares fit. The residual is the level of
+/// `candidate - gain * control` relative to the control's own level. It
+/// reads as a fraction instead of an absolute value. A silent control
+/// leaves nothing to fit against and reports no gain.
 fn fit(candidate: &[f32], control: &[f32]) -> (f32, f32) {
     let mut energy = 0.0f64;
     let mut cross = 0.0f64;

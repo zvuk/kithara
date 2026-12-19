@@ -2120,7 +2120,7 @@ fn check_limiter_headroom(expected: &[f32], sample_rate: u32) -> Result<(), Stri
 
 fn check_mix_separation(pcm: &[f32], stems: &[&[f32]]) -> Result<(), String> {
     const GAIN_TOL: f64 = 1e-3;
-    // Relative floor 1e-9 → max(EPSILON, max_diag * 1e-9), matching the prior local solver.
+    // Relative floor 1e-9 -> max(EPSILON, max_diag * 1e-9), matching the prior local solver.
     let gains = estimate_deck_gains(pcm, stems, 1e-9)
         .ok_or_else(|| "physical mix stems are not linearly separable by signal".to_owned())?;
     for (deck, gain) in gains.iter().enumerate() {
@@ -2340,7 +2340,7 @@ impl PhysicalReference {
 }
 
 /// Whether rotating the reference by one interleaved frame leaves it
-/// unchanged — the shift the rotation negative has to reject. Requires
+/// unchanged - the shift the rotation negative has to reject. Requires
 /// at least three interleaved frames.
 fn frame_rotation_is_inaudible(expected: &[f32]) -> bool {
     let channels = usize::from(CHANNELS);

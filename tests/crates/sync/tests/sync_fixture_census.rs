@@ -51,7 +51,7 @@ async fn provider_sources() -> Census {
 
 /// Whether the build itself reported one of this provider's fixtures as absent.
 ///
-/// A provider may only fail to produce sources for this reason. Every other
+/// A provider can only fail to produce sources for this reason. Every other
 /// blockage is a defect the census has to report.
 fn build_reported_absent(provider: &Provider) -> bool {
     let Provider::Library(names) = provider else {

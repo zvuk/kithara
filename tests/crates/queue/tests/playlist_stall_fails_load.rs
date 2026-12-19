@@ -65,10 +65,9 @@ async fn wait_for_failed(
     ))
 }
 
-/// A master-playlist GET whose body stalls after the first bytes (headers
-/// sent, connection open, no further data — the throttling-CDN shape) must
-/// fail the track load with a typed error within the net budget
-/// (`inactivity_timeout` × retries), never park it in `Loading` forever.
+/// A master-playlist GET whose body stalls after headers must fail with a
+/// typed error inside the net budget (`inactivity_timeout` x retries).
+/// It must never park in `Loading` forever.
 /// Pins the production hang where `Resource::new` blocked indefinitely on
 /// an unbounded playlist body read.
 #[kithara::test(tokio, timeout(Heavy), platform = all)]

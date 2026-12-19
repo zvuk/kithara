@@ -321,7 +321,7 @@ async fn local_track_plays_end_to_end(
     // Offline-realtime gain window. Seek to a deterministic early position
     // first: the random seek loop above can leave the head close to EOF
     // (`target` reaches `0.95 * duration`), and after natural EOF the
-    // offline player correctly STOPS emitting `PlaybackProgress` — position
+    // offline player correctly STOPS emitting `PlaybackProgress` - position
     // can no longer advance, so a window started there would read ~0 gain
     // through no fault of the render cadence. Anchoring at 25% of duration
     // guarantees a full 2s of remaining audio for every fixture.
@@ -468,27 +468,18 @@ fn playlist_snapshot(queue: &QueueControl<TestPools>, ids: &[TrackId]) -> String
     )
 }
 
-/// Mirror of `real_playlist::queue_playlist_behavior` against local fixtures.
+/// Mirror of `real_playlist::queue_playlist_behavior` on local fixtures.
+/// Runs a five-track playlist (mp3, hls aac, hls aes, hls aac, mp3) through
+/// pause/resume, seek, manual crossfade, auto-advance, and `QueueEnded`.
+/// Failures are collected into one structured panic.
 ///
-/// Five-track playlist (mp3 → hls aac → hls aes → hls aac → mp3) drives
-/// the production pipeline through pause/resume, seek, manual crossfade,
-/// auto-advance and `QueueEnded`. Per-track failures are collected so DRM
-/// or loader regressions surface as a structured panic instead of the
-/// first bad entry killing the whole test.
-///
-/// All waits are event-driven so the test is flash-correct: the wait
-/// helpers `.await` sink-truth bus events (`TrackStatusChanged`,
-/// `PlaybackProgress`, `SeekComplete`, `CurrentTrackChanged`,
-/// `QueueEnded`), which park on the virtual clock AND resolve on real
-/// state — a REAL-clock poll loop in a helper (the macro rewrites only
-/// the test body) would never park the quiescence engine, so the engine
-/// could not advance and playback would never progress. Load-bearing
-/// positions are read from the events themselves, not the tick-cached
-/// `Queue::position_seconds()`, which is refreshed by the REAL-clock
-/// background tick loop and goes stale once an event-driven wait
-/// collapses real time. `wait_for_loader_done` accepts `Loaded |
-/// Consumed` (the loader flips straight to `Consumed` when a
-/// `pending_select` was queued for the same track).
+/// Waits are event-driven for flash correctness. Wait helpers `.await` bus
+/// events (`TrackStatusChanged`, `PlaybackProgress`, `SeekComplete`,
+/// `CurrentTrackChanged`, `QueueEnded`). Those park on the virtual clock
+/// and resolve on real state. A real-clock poll helper would never park
+/// the quiescence engine. Read positions from events, not tick-cached
+/// `Queue::position_seconds()`. `wait_for_loader_done` accepts `Loaded |
+/// Consumed` for tracks with a queued `pending_select`.
 #[kithara::test(
     tokio,
     multi_thread,

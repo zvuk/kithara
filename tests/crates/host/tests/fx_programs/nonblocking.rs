@@ -42,9 +42,9 @@ fn window_program(
 /// A factory producing the effect a false-mode deck is built with in FX unit 0.
 type EffectFactory = fn() -> Box<dyn DeckEffect>;
 
-/// Build a false-mode starvation deck with `unit` in FX unit 0 open at its
-/// route when present, and run the three withheld-segment windows, issuing a program on
-/// whichever window `on_window` returns one for.
+/// Build a false-mode starvation deck with optional open `unit` in FX unit 0.
+/// Runs three withheld-segment windows with any program returned by
+/// `on_window`.
 async fn false_mode(
     cancel_token: CancelToken,
     unit: Option<(EffectFactory, RouteKnob)>,

@@ -32,15 +32,12 @@ mod consts {
     pub(super) const CHANNELS: u16 = shared::CHANNELS;
     pub(super) const BLOCK_FRAMES: usize = 512;
     pub(super) const PLAY_WINDOW_SECS: f64 = 3.0;
-    /// Render warmup burned before the first measurement window so
-    /// decoder startup silence (the few hundred ms between `load_and_fadein`
-    /// and the first produced PCM chunk under HLS segment fetch latency)
-    /// doesn't get miscounted as a hang.
+    /// Render warmup burned before the first measurement window.
+    /// Prevents startup silence between `load_and_fadein` and first PCM from
+    /// counting as a hang.
     pub(super) const WARMUP_SECS: f64 = 2.0;
-    /// Fraction of a window allowed to be silent. A real "playing" window
-    /// keeps this well below 20%; a phantom-playback hang (decoder emits
-    /// chunks full of zeros, or occasional clicks between long silent runs)
-    /// pushes it above.
+    /// Allowed silent fraction of a window. Playing stays well below 20%.
+    /// Phantom-playback hangs (zeros or sparse clicks) exceed it.
     pub(super) const MAX_SILENCE_FRACTION: f32 = 0.20;
     /// Per-window RMS floor. Real music against a full window sits at
     /// ~0.1-0.3; isolated clicks between long silences produce <0.02.
@@ -114,7 +111,7 @@ fn resource_config(
 
 /// Minimal IEEE-float 32-bit stereo WAV writer (RIFF/WAVE, fmt code 3).
 ///
-/// `interleaved` is L,R,L,R,... — same layout
+/// `interleaved` is L,R,L,R,... - same layout
 /// `OfflinePlayer::render` returns.
 fn write_wav_f32(path: &Path, interleaved: &[f32], sample_rate: u32, channels: u16) {
     let byte_rate = sample_rate
