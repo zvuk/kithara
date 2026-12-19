@@ -3,6 +3,8 @@ use std::num::NonZeroU32;
 
 use kithara::{
     assets::{AssetStore, StorageBackend},
+    command::When,
+    config::Configure,
     host::{
         HostConfig, HostOwned, HostSettings, HostSettingsChange, HostSettingsControl,
         MetronomeConfigControl, Tap,
@@ -16,8 +18,6 @@ use kithara::{
     queue::{Queue, QueueConfig, QueueControl, QueueError, QueueSettings, TrackSource, Transition},
     signal::SessionFrame,
 };
-use kithara::command::When;
-use kithara::config::Configure;
 use kithara_integration_tests::{
     audio_artifact::{AudioArtifactTap, artifact_label},
     offline::{OfflineHostHarness, asset_source, fx_slot, host::FxSlot},

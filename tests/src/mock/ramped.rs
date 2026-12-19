@@ -4,6 +4,7 @@ use std::{
 };
 
 use kithara::{
+    command::{Seq, When},
     events::TrackId,
     platform::{
         sync::{Arc, Mutex},
@@ -14,11 +15,10 @@ use kithara::{
         SeekBatch, Settled, Track, TrackCommand, TrackFactory, TrackReceipt, TrackSettings,
         TrackSettingsChange, TrackSnapshot,
     },
+    render::bridge::DeckPart,
     signal::SessionFrame,
     sync::SpeedCurve,
 };
-use kithara::command::{Seq, When};
-use kithara::render::bridge::DeckPart;
 
 pub struct RampedFactory(pub NonZeroU64);
 

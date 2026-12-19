@@ -2,6 +2,7 @@
 
 use kithara::{
     self,
+    command::When,
     download::Downloader,
     events::{EventReceiver, TrackId, TryRecvError},
     platform::{sync::Arc, time::Duration},
@@ -11,7 +12,6 @@ use kithara::{
         RepeatMode, TrackStatus, Transition,
     },
 };
-use kithara::command::When;
 use kithara_integration_tests::{
     Content, Delivery, FixtureBehavior, TestServerHelper,
     event::TestEvent,

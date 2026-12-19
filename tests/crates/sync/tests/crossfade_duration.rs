@@ -6,6 +6,7 @@ use std::{
 };
 
 use kithara::{
+    command::{Outcome, When},
     dsp::param::{DEFAULT_SETTLE_RATIO, SmootherConfig},
     host::{HostCommand, HostConfig, HostOwned, HostSettings, HostSettingsChange},
     platform::{
@@ -18,15 +19,14 @@ use kithara::{
         PlayError, PlayWorker, PlayWorkerConfig, ResourcePrep, TrackReceipt,
     },
     queue::{Queue, QueueCommand, QueueConfig, QueueControl, QueueSettings, Transition},
+    render::bridge::{DeckEvent, DeckPart, Fade},
     signal::SessionFrame,
 };
-use kithara::command::{Outcome, When};
 use kithara_integration_tests::{
     kithara, memory_asset_store,
     offline::{OfflineHostHarness, asset_source},
     waits::wait_for_loader_done,
 };
-use kithara::render::bridge::{DeckEvent, DeckPart, Fade};
 use kithara_test_fixtures::assets;
 use kithara_test_utils::bufpool::{TestPools, pools};
 use num_traits::AsPrimitive;

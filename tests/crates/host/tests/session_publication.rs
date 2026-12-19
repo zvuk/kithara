@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 use kithara::{
     assets::{AssetStore, StorageBackend},
     beat::{BeatGridModel, BeatGridState, GridBeat, RawBeatGrid, SCHEMA_VERSION},
+    command::{PublicationGuard, PublicationState, Rejection, When},
     host::{
         HostCommand, HostConfig, HostSettings, HostSettingsChange, HostSettingsControl, HostSettled,
     },
@@ -21,10 +22,10 @@ use kithara::{
         ResourcePrep, ResourceSrc, Tempo, TrackStatus as PlayStatus,
     },
     queue::{Queue, QueueCommand, QueueConfig, QueueSettings, TrackId, TrackSource, TrackStatus},
+    render::bridge::{DeckSnapshot, SlotState},
     signal::SessionFrame,
     sync::TempoTrajectory,
 };
-use kithara::command::{PublicationGuard, PublicationState, Rejection, When};
 use kithara_integration_tests::offline::{
     OfflineHostHarness, PublicationLog, PublicationOwner,
     linked::{
@@ -32,7 +33,6 @@ use kithara_integration_tests::offline::{
         ObservedFactory,
     },
 };
-use kithara::render::bridge::{DeckSnapshot, SlotState};
 use kithara_test_fixtures::{asset::Asset, assets, signal::peak};
 use kithara_test_utils::{
     TestTempDir,

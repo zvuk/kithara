@@ -1,6 +1,7 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara::{
+    command::When,
     dsp::param::DEFAULT_SMOOTH_SECONDS,
     effects::{
         delay::{DelayTime, Feedback, FeedbackDelayConfig, FeedbackHighPass},
@@ -9,7 +10,6 @@ use kithara::{
     platform::time::Duration,
     queue::QueueControl,
 };
-use kithara::command::When;
 use kithara_integration_tests::offline::{
     OfflinePlayer, OfflinePlayerOptions, asset_source, host::FxSlot,
 };

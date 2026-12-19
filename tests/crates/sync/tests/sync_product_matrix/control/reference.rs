@@ -4,6 +4,7 @@ use kithara::{
     download::Downloader,
     effects::LimiterConfig,
     play::{DeckMixSettings, Position, Settled, TrackSettingsChange},
+    render::bridge::DeckSnapshot,
     signal::{AudioChunk, AudioChunkInfo, ChannelLayout, SourceInverse, SourceSpan},
 };
 use kithara_integration_tests::{
@@ -13,7 +14,6 @@ use kithara_integration_tests::{
     },
     pcm_oracle::Audio,
 };
-use kithara::render::bridge::DeckSnapshot;
 use kithara_test_utils::{
     bufpool::{Pools, pools_with_budget, sample_buffer},
     tracing,

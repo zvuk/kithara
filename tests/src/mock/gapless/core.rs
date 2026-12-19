@@ -3,6 +3,7 @@
 pub use std::num::{NonZeroU32, NonZeroUsize};
 
 use ::kithara::play::DeckMixSettingsChange;
+use kithara::command::When;
 pub use kithara::{
     audio::{
         AudioControl, AudioRead, AudioReadError, AudioSession, ChunkOutcome, ReadOutcome,
@@ -16,7 +17,6 @@ pub use kithara::{
     signal::{AudioChunk, AudioChunkInfo, AudioSpec},
     stream::AudioCodec,
 };
-use kithara::command::When;
 pub use kithara_test_fixtures::{
     analysis_beat_fixtures::{fused_seam, fused_seam_stereo},
     signal::{deinterleave_left, goertzel_magnitude, max_silence_run},

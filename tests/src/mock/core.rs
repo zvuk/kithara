@@ -12,18 +12,18 @@ use kithara::{
         FailureSource, PendingReason, ReadOutcome, ResamplerBackend, SeekOutcome, TrackFailureKind,
     },
     bufpool::HasPool,
+    command::{Batch, Outcome, Rejection, SendError, Sender, When},
     decode::{DecodeError, TrackMetadata},
     events::{EventBus, EventReceiver, EventSet},
     platform::time::Duration,
     play::{LoadRefusal, PlayWorker, TrackConfig},
+    render::{
+        Dispatched, DispatcherCommand, LaneCommand, LaneProtocol, LaneStart, LoadRequest,
+        PcmPacket, PcmReceiver, ServiceClass,
+    },
     signal::{AudioChunk, AudioSpec, SegmentId},
     stream::{Stream, StreamType, WorkerWake},
     sync::SpeedCurve,
-};
-use kithara::command::{Batch, Outcome, Rejection, SendError, Sender, When};
-use kithara::render::{
-    Dispatched, DispatcherCommand, LaneCommand, LaneProtocol, LaneStart, LoadRequest, PcmPacket,
-    PcmReceiver, ServiceClass,
 };
 
 use super::dispatcher::{LaneLoader, LaneOpen, ReleaseLane};

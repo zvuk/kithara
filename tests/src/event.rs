@@ -5,12 +5,12 @@ use kithara::{
     assets::AssetEvent,
     audio::{AudioEvent, DecoderEvent},
     download::DownloaderEvent,
+    events::{BusEvent, EventSet},
     file::FileEvent,
     hls::HlsEvent,
     host::TransportEvent,
     play::PlayerEvent,
 };
-use kithara::events::{BusEvent, EventSet};
 
 /// Domains inspected by shared integration-test waits and event predicates.
 #[derive(Clone, Debug, EventSet)]

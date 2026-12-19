@@ -2,6 +2,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara::{
     assets::AssetStore,
+    command::When,
     effects::filter::{FilterEffect, FilterKnob, FilterSettings},
     host::Tap,
     play::{
@@ -12,7 +13,6 @@ use kithara::{
     signal::SessionFrame,
     warp::WarpConfig,
 };
-use kithara::command::When;
 use kithara_integration_tests::offline::{OfflinePlayer, OfflinePlayerOptions, asset_source};
 use kithara_test_fixtures::assets;
 

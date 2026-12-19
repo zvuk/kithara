@@ -1,14 +1,14 @@
 use std::num::NonZeroU32;
 
 use kithara::{
+    command::When,
     events::TrackId,
     play::{Settled, TrackStatus},
+    render::bridge::SlotMark,
     signal::{ExponentialApproach, SessionFrame},
     sync::SpeedCurve,
 };
-use kithara::command::When;
 use kithara_integration_tests::offline::linked::{LinkObservation, LinkReceiptOrigin, LinkSpeed};
-use kithara::render::bridge::SlotMark;
 
 /// A captured speed law paired with its actual applied Host frame.
 pub(in super::super) struct AppliedCurve<'a> {

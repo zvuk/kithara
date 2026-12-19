@@ -2,6 +2,7 @@ use std::{num::NonZeroU32, ops::Deref};
 
 use kithara::{
     bufpool::{HasPool, PoolRegion},
+    command::{Refused, When},
     host::{
         DeckControl, Host, HostConfig, HostCore, HostOwned, HostOwner as Owner,
         HostSettingsControl, Tap,
@@ -22,13 +23,12 @@ use kithara::{
         PlayWorker, TrackReceipt,
     },
     queue::Queue,
+    render::{
+        bridge::{DeckEvent, DeckSnapshot, RtMetricsSnapshot},
+        rt::DeckMixerConfig,
+    },
     signal::{AudioSpec, SessionFrame},
     warp::{BeatGrid, BeatGridSnapshot},
-};
-use kithara::command::{Refused, When};
-use kithara::render::{
-    bridge::{DeckEvent, DeckSnapshot, RtMetricsSnapshot},
-    rt::DeckMixerConfig,
 };
 use ringbuf::{
     HeapCons, HeapRb,

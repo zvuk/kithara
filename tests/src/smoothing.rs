@@ -2,13 +2,13 @@ use std::num::NonZeroU32;
 
 use kithara::{
     assets::AssetStore,
+    dsp::param::{MIN_SETTLE_RATIO, SmoothingFilterCoeff},
     effects::{GainDb, eq::FilterKind},
     host::{HostConfig, HostSettings},
     platform::time::{self, Duration},
     play::{EqBandConfig, PlayWorker, PlayWorkerConfig, ResourceConfig, ResourcePrep, ResourceSrc},
     queue::{Queue, QueueConfig, TrackSource, Transition},
 };
-use kithara::dsp::param::{MIN_SETTLE_RATIO, SmoothingFilterCoeff};
 use kithara_test_fixtures::SignalAsset;
 
 use crate::{

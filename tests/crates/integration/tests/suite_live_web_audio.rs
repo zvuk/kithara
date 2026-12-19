@@ -9,6 +9,7 @@ use std::num::NonZeroU32;
 
 use kithara::{
     assets::{AssetStore, StorageBackend},
+    command::When,
     host::{CrossfaderBus, Host, HostConfig, HostOwned, HostSettings, Tap, crossfader_gain, wasm},
     output::OutputGroup,
     platform::{
@@ -27,7 +28,6 @@ use kithara::{
     },
     queue::{Queue, QueueConfig, Transition},
 };
-use kithara::command::When;
 use kithara_integration_tests::{
     TestServerHelper,
     bufpool_ext::{TestPools, pools},

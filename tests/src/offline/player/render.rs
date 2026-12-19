@@ -3,8 +3,8 @@ use kithara::{
     host::HostCore,
     platform::sync::{Arc, Mutex},
     queue::QueueControl,
+    render::bridge::DeckSnapshot,
 };
-use kithara::render::bridge::DeckSnapshot;
 
 use super::{super::host::HostState, facade::drain_events};
 use crate::{bufpool_ext::TestPools, event::TestEvent};

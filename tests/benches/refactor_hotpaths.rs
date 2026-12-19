@@ -20,6 +20,7 @@ use kithara::{
     assets::{AssetStore, StorageBackend},
     audio::{AudioConfig, AudioRead, mock::TestPcmReader},
     download::{Downloader, DownloaderConfig},
+    dsp::{deinterleave_channels_into_at, interleave_into},
     file::{File, FileConfig},
     hls::{Hls, HlsConfig},
     host::{HostConfig, HostSettings},
@@ -41,7 +42,6 @@ use kithara::{
     },
     stream::Stream,
 };
-use kithara::dsp::{deinterleave_channels_into_at, interleave_into};
 use kithara_integration_tests::{
     auto,
     bufpool_ext::{TestPools, pools},

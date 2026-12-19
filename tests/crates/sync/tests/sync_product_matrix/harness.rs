@@ -4,18 +4,18 @@ use kithara::{
     audio::{
         AudioDecoderConfig, DecoderBackend as EventDecoderBackend, DecoderChangeCause, DecoderEvent,
     },
+    command::{Seq, When},
     decode::DecoderBackend,
     events::TrackId,
     play::{DeckMixSettingsChange, Settled, TrackSettings, TrackSnapshot},
+    render::bridge::{Slot, SlotSnapshot},
     signal::SegmentId,
     warp::{BeatGrid, WarpConfig},
 };
-use kithara::command::{Seq, When};
 use kithara_integration_tests::offline::{
     host::FxSlot,
     linked::{LinkCapture, LinkReceiptOrigin, LinkSpeed},
 };
-use kithara::render::bridge::{Slot, SlotSnapshot};
 use num_traits::ToPrimitive;
 
 use super::{cases::*, imports::*, providers::*};
@@ -2851,9 +2851,8 @@ struct ReadyDeck<'a> {
 mod observation_evidence {
     use std::{collections::HashMap, fmt};
 
-    use kithara::signal::SegmentId;
+    use kithara::{render::bridge::SlotSnapshot, signal::SegmentId};
     use kithara_integration_tests::offline::linked::{LinkObservation, LinkedQueueHandle};
-    use kithara::render::bridge::SlotSnapshot;
     use kithara_test_utils::bufpool::TestPools;
     use serde::{Serialize, Serializer};
 

@@ -1,6 +1,7 @@
 use kithara::{
     abr::AbrMode,
     assets::AssetStore,
+    command::Seq,
     download::{Downloader, DownloaderConfig},
     events::TrackId,
     net::NetOptions,
@@ -14,10 +15,10 @@ use kithara::{
     },
     play::{DeckParameter, DeckProgram, ResourceConfig, ResourceSrc},
     queue::QueueControl,
+    render::bridge::{DeckEvent, DeckSnapshot, Slot, SlotSnapshot, SlotState},
     signal::SegmentId,
     stream::AudioCodec,
 };
-use kithara::command::Seq;
 use kithara_integration_tests::{
     HlsFixtureBuilder, SegmentGateHandle, TestServerHelper,
     bufpool_ext::TestPools,
@@ -25,7 +26,6 @@ use kithara_integration_tests::{
     test_defaults::packaged_content_frames,
     usdt_trace,
 };
-use kithara::render::bridge::{DeckEvent, DeckSnapshot, Slot, SlotSnapshot, SlotState};
 use kithara_test_fixtures::hls_fixtures::frame_samples;
 use kithara_test_utils::{cancel_token, wait_until};
 use num_traits::ToPrimitive;

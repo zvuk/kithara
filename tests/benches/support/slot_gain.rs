@@ -7,6 +7,7 @@ use criterion::{BatchSize, BenchmarkId, Criterion};
 use kithara::{
     assets::AssetStore,
     audio::mock::TestPcmReader,
+    command::When,
     events::TrackId,
     play::{
         CrossfadeLength::Seconds, CrossfadeSettings, CurveShape, DeckMixSettingsChange,
@@ -16,7 +17,6 @@ use kithara::{
     signal::{AudioSpec, SessionFrame},
     warp::WarpConfig,
 };
-use kithara::command::When;
 use kithara_integration_tests::{
     bufpool_ext::TestPools,
     offline::{OfflinePlayer, OfflinePlayerOptions, append_source_loaded},

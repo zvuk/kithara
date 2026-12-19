@@ -1,15 +1,15 @@
 use kithara::{
+    command::Outcome,
     host::DeckControl,
     platform::tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
     play::{DeckEqChange, HostedDeck, Outbox, PlayWorker, ResourcePrep, TrackReceipt},
     queue::{Queue, QueueConfig},
+    render::{
+        bridge::{DeckPart, Returned},
+        rt::DeckMixerConfig,
+    },
 };
-use kithara::command::Outcome;
 use kithara_integration_tests::{bufpool_ext::TestPools, memory_asset_store};
-use kithara::render::{
-    bridge::{DeckPart, Returned},
-    rt::DeckMixerConfig,
-};
 
 use super::{fixture::*, *};
 

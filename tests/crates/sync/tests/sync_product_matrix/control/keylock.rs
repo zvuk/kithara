@@ -5,6 +5,7 @@ use std::{
 
 use kithara::{
     events::TrackId,
+    render::bridge::SlotMark,
     signal::{AudioChunk, AudioChunkInfo, SourceSpan},
     sync::SpeedCurve,
     warp::{Warp, WarpCapabilities, WarpConfig, WarpRenderError},
@@ -13,7 +14,6 @@ use kithara_integration_tests::{
     offline::linked::LinkObservation,
     source_geometry::{Capture, Interval},
 };
-use kithara::render::bridge::SlotMark;
 use kithara_test_fixtures::reference::AudioReference;
 use kithara_test_utils::bufpool::{pools, sample_buffer};
 use num_traits::ToPrimitive;

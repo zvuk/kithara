@@ -3,13 +3,13 @@ use std::num::{NonZeroU16, NonZeroU32};
 use kithara::{
     beat::BeatGridModel,
     platform::time::Duration,
+    render::bridge::{SlotMark, SlotSnapshot, SlotState},
     signal::{SessionFrame, SourceSpan},
     warp::{
         AssetAxis, AssetExtent, AssetFrame, Beat, BeatGridId, BeatGridQuery, BeatGridRevision,
         BeatGridSnapshot, MapPoint, MapPosition,
     },
 };
-use kithara::render::bridge::{SlotMark, SlotSnapshot, SlotState};
 use num_traits::{AsPrimitive, ToPrimitive};
 
 /// Independent projection of one actual consumed source mark onto the published Host grid.

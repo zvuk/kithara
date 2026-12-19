@@ -5,7 +5,12 @@ use std::{
 
 use kithara::{
     beat::BeatGridModel,
+    command::When,
     platform::time::Duration,
+    render::{
+        LaneFrame,
+        bridge::{SlotMark, SlotSnapshot, SlotState},
+    },
     signal::{
         AudioChunkInfo, AudioSpec, ExponentialApproach, SegmentId, SessionEpoch, SessionFrame,
         SourceSpan,
@@ -16,7 +21,6 @@ use kithara::{
         BeatGridSnapshot, MapPoint, MapPosition,
     },
 };
-use kithara::command::When;
 use kithara_integration_tests::{
     musical_binding::{
         GridProjection, consumed_media_seconds, declared_source_grid, phase_axes, project,
@@ -25,10 +29,6 @@ use kithara_integration_tests::{
         LinkCue, LinkObservation, LinkOwnerInput, LinkOwnerInputKind, LinkPlacement,
         LinkReceiptOrigin, LinkSpeed, LinkSyncRequest,
     },
-};
-use kithara::render::{
-    LaneFrame,
-    bridge::{SlotMark, SlotSnapshot, SlotState},
 };
 use num_traits::ToPrimitive;
 

@@ -5,13 +5,13 @@ use kithara::{
     assets::{AssetStore, StorageBackend},
     platform::{time::SystemTime, tokio::join},
     queue::ItemEvent,
+    render::bridge::DeckSnapshot,
 };
 use kithara_integration_tests::{
     CreatedHls, TestServerHelper,
     audio_artifact::{AudioArtifactSet, audio_artifact_path},
     fixture_protocol::{DelayRule, GaplessEncoding, PackagedSignal},
 };
-use kithara::render::bridge::DeckSnapshot;
 
 use super::*;
 use crate::bufpool_ext::pools;

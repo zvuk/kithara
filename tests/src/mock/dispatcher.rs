@@ -3,18 +3,18 @@ use std::fmt;
 use kithara::{
     audio::{Audio, AudioConfig, ResamplerBackend},
     bufpool::HasPool,
+    command::{ChannelConfig, Inbox, Sender, channel},
     events::EventBus,
     platform::{
         sync::{Arc, Mutex},
         time::Duration,
     },
     play::{PlayWorker, TrackConfig},
+    render::{
+        DecoderNode, DispatcherProtocol, LaneProtocol, LaneStart, LoadRefusal, Open, OpenResult,
+        OpenedPcm,
+    },
     stream::{Stream, StreamType},
-};
-use kithara::command::{ChannelConfig, Inbox, Sender, channel};
-use kithara::render::{
-    DecoderNode, DispatcherProtocol, LaneProtocol, LaneStart, LoadRefusal, Open, OpenResult,
-    OpenedPcm,
 };
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -10,6 +10,7 @@ use std::{
 };
 
 use kithara::{
+    command::When,
     effects::{
         DeckEffect, FxParamChange, FxParamDescriptor, Switch,
         glue_compressor::GlueCompressorConfig, saturator::SaturatorConfig, sub_mono::SubMonoConfig,
@@ -27,7 +28,6 @@ use kithara::{
     queue::{Queue, QueueConfig, QueueControl, Transition},
     signal::AudioSpec,
 };
-use kithara::command::When;
 use kithara_integration_tests::{
     bufpool_ext::TestPools,
     offline::{
@@ -550,14 +550,14 @@ mod slot_params_and_production_rack {
             CurveShape, DeckParameter, DeckPass, DeckProgram, FxSlotAddress::Rack, FxSlotRefusal,
             FxTarget, HostedDeck, Outbox, ParameterKnot, TrackReceipt,
         },
+        render::{
+            bridge::{DeckPart, Returned},
+            rt::DeckMixerConfig,
+        },
         signal::SessionFrame,
         warp::WarpConfig,
     };
     use kithara_integration_tests::offline::{OfflineHostHarness, fx_slot_with_params};
-    use kithara::render::{
-        bridge::{DeckPart, Returned},
-        rt::DeckMixerConfig,
-    };
     use kithara_test_utils::bufpool::pools_with_budget;
     use num_traits::ToPrimitive as _;
 

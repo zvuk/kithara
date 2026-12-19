@@ -3,6 +3,7 @@ use std::num::NonZeroU32;
 #[cfg(not(target_arch = "wasm32"))]
 use kithara::platform::time::ThreadTime;
 use kithara::{
+    command::Seq,
     host::{
         DeckControl, DeckId, HostOwner, HostRegistration, HostSettingsChange, HostSettingsExec,
         HostSettled, PassClock,
@@ -14,7 +15,6 @@ use kithara::{
     },
     play::{DeckPass, Outbox, PlayError},
 };
-use kithara::command::Seq;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RenderStamp {

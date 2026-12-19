@@ -1,11 +1,11 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use kithara::{
+    command::When,
     dsp::param::{DEFAULT_SETTLE_RATIO, DEFAULT_SMOOTH_SECONDS},
     play::DeckMixSettingsChange,
     queue::QueueControl,
 };
-use kithara::command::When;
 use kithara_integration_tests::{
     kithara,
     smoothing::{

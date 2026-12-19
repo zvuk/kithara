@@ -2,6 +2,8 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara::{
     assets::AssetStore,
+    command::When,
+    config::Config,
     decode::GaplessMode,
     effects::eq::generate_log_spaced_bands,
     events::{Envelope, TrackId},
@@ -19,8 +21,6 @@ use kithara::{
     signal::AudioSpec,
     warp::WarpConfig,
 };
-use kithara::command::When;
-use kithara::config::Config;
 use kithara_test_utils::bufpool::{TestPools, pools};
 
 fn prep() -> ResourcePrep<TestPools> {

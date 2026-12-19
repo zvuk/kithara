@@ -7,6 +7,7 @@ use std::{
 };
 
 use kithara::{
+    command::{Rejection, Seq, When, mailbox},
     events::TrackId,
     link::LinkedSnapshot,
     platform::{sync::mpsc::RecvTimeoutError, time::WallInstant},
@@ -15,10 +16,10 @@ use kithara::{
         DeckMixerConfig, Position, TrackSettings, TrackSnapshot, WarpControls,
     },
     queue::{QueueSettings, Transition},
+    render::bridge::{Fade, FadeDir, Slot, SlotSnapshot, SlotState},
     signal::{AudioChunkInfo, SegmentId, SourceSpan},
     warp::{Beat, BeatGrid, BeatGridQuery, BeatGridSnapshot, MapPoint, MapPosition, Pitch},
 };
-use kithara::command::{Rejection, Seq, When, mailbox};
 use kithara_integration_tests::{
     audio_artifact::{AudioArtifactTap, artifact_label},
     offline::{
@@ -29,7 +30,6 @@ use kithara_integration_tests::{
         },
     },
 };
-use kithara::render::bridge::{Fade, FadeDir, Slot, SlotSnapshot, SlotState};
 use kithara_test_fixtures::reference::{AudioReference, AudioReferenceHeader};
 use kithara_test_utils::tracing;
 

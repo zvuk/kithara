@@ -6,6 +6,7 @@ use std::{
 };
 
 use kithara::{
+    command::{PublicationGuard, PublicationState, Refused, Rejection, Ticket, When},
     dsp::param::SmootherConfig,
     effects::reverb::{Decay, ReverbConfig},
     events::TrackId,
@@ -18,9 +19,9 @@ use kithara::{
         WarpControls,
     },
     queue::{QueueCommand, QueueSettings, Transition},
+    render::bridge::DeckEvent,
     warp::{MapPosition, Pitch, WarpConfig, WarpControlsChange},
 };
-use kithara::command::{PublicationGuard, PublicationState, Refused, Rejection, Ticket, When};
 use kithara_integration_tests::{
     offline::{
         AdmittedTempo, PublicationLog, PublicationOwner, asset_source,
@@ -29,7 +30,6 @@ use kithara_integration_tests::{
     },
     waits::wait_for_loader_done,
 };
-use kithara::render::bridge::DeckEvent;
 use kithara_test_fixtures::assets;
 use kithara_test_utils::TestTempDir;
 use num_traits::ToPrimitive;

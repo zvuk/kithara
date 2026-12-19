@@ -13,6 +13,7 @@ use kithara::{
     },
     play::PlayerEvent,
     queue::{QueueControl, Transition},
+    render::bridge::SlotState,
     signal::AudioChunk,
 };
 use kithara_app::pools::AppPools;
@@ -23,7 +24,6 @@ use kithara_integration_tests::{
     usdt_trace::scope,
     waits::wait_for_loader_done_event,
 };
-use kithara::render::bridge::SlotState;
 use kithara_test_utils::wait_until;
 
 /// `cdn-hls-slicer.zvuk.com` -> `zvuk-prod` provider in baked `app.yaml`.
