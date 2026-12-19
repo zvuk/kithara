@@ -17,7 +17,7 @@ use crate::{ResamplerBuildError, ResamplerError, ResamplerMode, ResamplerSetting
 pub(in crate::glide) struct RenderRequest<'a, I, O> {
     pub(in crate::glide) input: &'a [I],
     pub(in crate::glide) output: &'a mut [O],
-    /// Peak rate of the block when the anti-alias filter runs.
+    /// Cutoff bound selected by the ratio command.
     pub(in crate::glide) filter_ratio: Option<f64>,
     pub(in crate::glide) produced: usize,
     pub(in crate::glide) consumed: usize,
@@ -30,8 +30,9 @@ mod consts {
     pub(super) const POSITIONS_OP: &str = "glide positions";
 }
 
-/// Each channel window is `[history | input | tail]`.
-/// `history` holds the last consumed frame; `tail` repeats the last input `after + 1` times.
+/// Each scratch window is `[history | input | tail]`.
+/// The separate history buffer commits only after every channel succeeds.
+/// `tail` repeats the last input `after + 1` times.
 /// This lets an exact span read its final positions inside the window.
 /// The persistent filter advances only over consumed frames.
 /// A lookahead copy filters the rest, keeping output chunk-independent.
@@ -40,8 +41,11 @@ pub(in crate::glide) struct GlideEngine<T: GlideSample = f32> {
     windows: SmallVec<[T::Buffer; 8]>,
     positions: Box<[T::Position]>,
     levels: T::Buffer,
+    history: T::Buffer,
     filter: T::Filter,
     lookahead: T::Filter,
+    candidate: T::Filter,
+    output: Box<[Box<[T]>]>,
     tuned: Option<f64>,
     seeded: bool,
     interpolation: Interpolation,
@@ -75,6 +79,7 @@ impl<T: GlideSample> GlideEngine<T> {
         positions.resize(max_output_frames, T::Position::default());
         let positions = positions.into_boxed_slice();
         let levels = T::buffer(pools, channels.get())?;
+        let history = T::buffer(pools, channels.get())?;
         let mut windows = SmallVec::new();
         for _ in 0..channels.get() {
             let window_len = max_input_frames
@@ -82,10 +87,15 @@ impl<T: GlideSample> GlideEngine<T> {
                 .saturating_add(usize::from(interpolation.padding().1));
             windows.push(T::buffer(pools, window_len)?);
         }
+        let silence = T::silence()?;
         Ok(Self {
+            output: (0..channels.get())
+                .map(|_| vec![silence; max_output_frames].into_boxed_slice())
+                .collect(),
             windows,
             positions,
             levels,
+            history,
             interpolation,
             max_input_frames,
             max_output_frames,
@@ -96,6 +106,12 @@ impl<T: GlideSample> GlideEngine<T> {
                 })?,
             )?,
             lookahead: T::Filter::new(
+                channels,
+                NonZeroUsize::new(max_input_frames).ok_or(ResamplerBuildError::InvalidOptions {
+                    detail: "empty Glide window",
+                })?,
+            )?,
+            candidate: T::Filter::new(
                 channels,
                 NonZeroUsize::new(max_input_frames).ok_or(ResamplerBuildError::InvalidOptions {
                     detail: "empty Glide window",
@@ -116,12 +132,24 @@ impl<T: GlideSample> GlideEngine<T> {
         ratio: f64,
         consumed: usize,
         end: usize,
-    ) -> Result<(), ResamplerError> {
-        self.tune(ratio)?;
+    ) -> Result<f64, ResamplerError> {
+        let cutoff = low_pass_cutoff(self.sample_rate, ratio);
+        let low_pass = low_pass_design(self.sample_rate, cutoff)
+            .map_err(|_| filter_error(FilterError::Parameters))?;
+        self.candidate.copy_state(&self.filter)?;
+        self.candidate.retune(low_pass)?;
+        self.lookahead.retune(low_pass)?;
+        if self.tuned.is_none() {
+            for (level, window) in self.levels.iter_mut().zip(&self.windows) {
+                *level = window[0];
+            }
+            self.candidate.settle(&self.levels)?;
+        }
         let split = consumed.saturating_add(1);
-        self.filter.process(&mut self.windows[..], 1..split)?;
-        self.lookahead.copy_state(&self.filter)?;
-        self.lookahead.process(&mut self.windows[..], split..end)
+        self.candidate.process(&mut self.windows[..], 1..split)?;
+        self.lookahead.copy_state(&self.candidate)?;
+        self.lookahead.process(&mut self.windows[..], split..end)?;
+        Ok(cutoff)
     }
 
     /// Keeps the history in step with an unfiltered passthrough block; the
@@ -132,11 +160,13 @@ impl<T: GlideSample> GlideEngine<T> {
         produced: usize,
     ) -> Result<(), ResamplerError> {
         if let Some(last) = produced.checked_sub(1) {
-            for (window, input) in self.windows.iter_mut().zip(input) {
-                window[0] = input[last].read()?;
+            for (level, input) in self.levels.iter_mut().zip(input) {
+                *level = input[last].read()?;
             }
+            self.history.copy_from_slice(&self.levels);
         }
         self.tuned = None;
+        self.seeded = true;
         Ok(())
     }
 
@@ -176,17 +206,25 @@ impl<T: GlideSample> GlideEngine<T> {
             });
         }
         let end = frames.saturating_add(1);
-        for (window, source) in self.windows.iter_mut().zip(input) {
+        for ((window, source), &history) in
+            self.windows.iter_mut().zip(input).zip(self.history.iter())
+        {
+            window[0] = history;
+            if !self.seeded {
+                if let Some(&first) = source.first() {
+                    window[0] = first.read()?;
+                }
+            }
             for (slot, &sample) in window[1..end].iter_mut().zip(source.deref()) {
                 *slot = sample.read()?;
             }
         }
-        match filter_ratio {
-            Some(ratio) => self.filter_window(ratio, consumed, end)?,
-            None => self.tuned = None,
-        }
+        let tuned = match filter_ratio {
+            Some(ratio) => Some(self.filter_window(ratio, consumed, end)?),
+            None => None,
+        };
         let tail = end.saturating_add(usize::from(self.interpolation.padding().1));
-        for (window, target) in self.windows.iter_mut().zip(output.iter_mut()) {
+        for (window, target) in self.windows.iter_mut().zip(self.output.iter_mut()) {
             let last = window[frames];
             window[end..=tail].fill(last);
             T::render(
@@ -195,55 +233,29 @@ impl<T: GlideSample> GlideEngine<T> {
                 &self.positions[..produced],
                 &mut target.deref_mut()[..produced],
             )?;
-            if consumed > 0 {
-                window[0] = window[consumed];
-            }
         }
+        // Commit only after every channel and arithmetic operation succeeds.
+        for (((window, target), rendered), history) in self
+            .windows
+            .iter()
+            .zip(output.iter_mut())
+            .zip(&self.output)
+            .zip(self.history.iter_mut())
+        {
+            target[..produced].copy_from_slice(&rendered[..produced]);
+            *history = window[consumed];
+        }
+        if tuned.is_some() {
+            std::mem::swap(&mut self.filter, &mut self.candidate);
+        }
+        self.tuned = tuned;
+        self.seeded = true;
         Ok(())
     }
 
     pub(in crate::glide) const fn reset(&mut self) {
         self.seeded = false;
         self.tuned = None;
-    }
-
-    /// Starts the history at the first input frame of a fresh stream.
-    pub(in crate::glide) fn seed<I: Deref<Target = [T]>>(
-        &mut self,
-        input: &[I],
-    ) -> Result<(), ResamplerError> {
-        if self.seeded {
-            return Ok(());
-        }
-        for (window, input) in self.windows.iter_mut().zip(input) {
-            if let Some(&first) = input.first() {
-                window[0] = first.read()?;
-            }
-        }
-        self.seeded = true;
-        Ok(())
-    }
-
-    /// Retunes both filters when the cutoff moves; entering filtering
-    /// settles the persistent filter on the history frame.
-    fn tune(&mut self, ratio: f64) -> Result<(), ResamplerError> {
-        let cutoff = low_pass_cutoff(self.sample_rate, ratio);
-        if self.tuned == Some(cutoff) {
-            return Ok(());
-        }
-        let low_pass = low_pass_design(self.sample_rate, cutoff)
-            .map_err(|_| filter_error(FilterError::Parameters))?;
-        self.filter.retune(low_pass)?;
-        self.lookahead.retune(low_pass)?;
-        if self.tuned.is_none() {
-            let channels = self.windows.len();
-            for (level, window) in self.levels.iter_mut().zip(&self.windows) {
-                *level = window[0];
-            }
-            self.filter.settle(&self.levels[..channels])?;
-        }
-        self.tuned = Some(cutoff);
-        Ok(())
     }
 }
 

@@ -5,10 +5,9 @@ use std::{
 
 use kithara_bufpool::{HasPool, PoolKey, PoolRegion, PooledVec, SampleBuffer, VecKey};
 use kithara_dsp::{
-    filter::{Biquad, Coefficients, TypedFilter},
+    filter::{Biquad, Coefficients, StatefulSample, TypedFilter},
     interp::{Interpolation, RateRamp, interpolate, interpolate_working},
     pcm::Store,
-    stateful::StatefulSample,
 };
 use kithara_sample::{Sample, SamplePolicy};
 use num_traits::ToPrimitive;
@@ -111,6 +110,7 @@ pub trait GlideSample: Copy + Send + Sync + 'static {
         pools: &PoolRegion<S>,
         frames: usize,
     ) -> Result<Self::Buffer, ResamplerBuildError>;
+    fn silence() -> Result<Self, ResamplerBuildError>;
     fn read(self) -> Result<Self::Working, ResamplerError>;
     fn render(
         method: Interpolation,
@@ -144,6 +144,9 @@ impl GlideSample for f32 {
         buffer.shrink_to_fit();
         buffer.fill(0.0);
         Ok(buffer)
+    }
+    fn silence() -> Result<Self, ResamplerBuildError> {
+        Ok(0.0)
     }
     fn read(self) -> Result<f32, ResamplerError> {
         Ok(self)
@@ -197,6 +200,9 @@ where
         buffer.ensure_len(frames).map_err(build_error)?;
         buffer.fill(T::ZERO);
         Ok(buffer)
+    }
+    fn silence() -> Result<Self, ResamplerBuildError> {
+        Sample::silence().map_err(build_error)
     }
     fn read(self) -> Result<T::History, ResamplerError> {
         T::input(self).map_err(process_error)

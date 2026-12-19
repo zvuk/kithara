@@ -21,6 +21,8 @@ pub struct GlideResampler<T: GlideSample = f32> {
     config: GlideConfig,
     engine: GlideEngine<T>,
     ramp: RateRamp,
+    // Retain the command's peak ratio until the next ratio command.
+    filter_ratio: f64,
     channels: NonZeroUsize,
     mode: ResamplerMode,
     options: ResamplerOptions,
@@ -47,6 +49,7 @@ impl<T: GlideSample> GlideResampler<T> {
             config,
             engine,
             ramp,
+            filter_ratio: ramp.current().max(ramp.target()),
             input_frames,
             channels: settings.channels,
             mode: settings.mode,
@@ -107,7 +110,6 @@ impl<T: GlideSample> GlideResampler<T> {
                 detail: "exact Glide span ratio is not representable",
             })?;
         validate_runtime_ratio(self.options, ratio)?;
-        self.engine.seed(input)?;
         let positions = self.engine.positions_mut(output_frames)?;
         let end = input_frames.saturating_add(2).to_f64().unwrap_or(0.0);
         if T::positions(RateRamp::hold(ratio), 1.0, end, positions) < output_frames {
@@ -124,6 +126,7 @@ impl<T: GlideSample> GlideResampler<T> {
             consumed: input_frames,
         })?;
         self.ramp = RateRamp::hold(ratio);
+        self.filter_ratio = ratio;
         self.cursor = 0.0;
         Ok(())
     }
@@ -160,12 +163,15 @@ impl<T: GlideSample> GlideResampler<T> {
             } else {
                 input_frames.saturating_sub(1)
             });
+        if produced == 0 && consumed == 0 {
+            return Ok((0, 0));
+        }
         self.engine.render(RenderRequest {
             input,
             output,
             produced,
             consumed,
-            filter_ratio: self.config.anti_alias.then(|| ramp.peak(produced)),
+            filter_ratio: self.config.anti_alias.then_some(self.filter_ratio),
         })?;
         self.cursor = cursor - consumed.to_f64().unwrap_or(0.0);
         self.ramp = ramp.after(produced);
@@ -193,11 +199,10 @@ impl<T: GlideSample> GlideResampler<T> {
                 detail: "Glide source exceeds prepared frame limit",
             });
         }
-        self.engine.seed(input)?;
         let (consumed, produced) = if self.can_passthrough() {
             let frames = input_frames.min(output_capacity);
-            self.render_passthrough(input, output, frames);
             self.engine.pass(input, frames)?;
+            self.render_passthrough(input, output, frames);
             (frames, frames)
         } else {
             self.render_interpolated(input, output, input_frames, output_capacity, final_input)?
@@ -278,6 +283,7 @@ impl<T: GlideSample> Resampler<T> for GlideResampler<T> {
             } => RateRamp::new(ratio, glide.target_ratio, glide.frames),
             _ => RateRamp::hold(ratio),
         };
+        self.filter_ratio = self.ramp.current().max(self.ramp.target());
         self.engine.reset();
         self.cursor = 0.0;
         self.finished = false;
@@ -288,12 +294,14 @@ impl<T: GlideSample> ResamplerControl<T> for GlideResampler<T> {
     fn glide_ratio(&mut self, glide: RatioGlide) -> Result<(), ResamplerError> {
         validate_runtime_ratio(self.options, glide.target_ratio)?;
         self.ramp = RateRamp::new(self.ramp.current(), glide.target_ratio, glide.frames);
+        self.filter_ratio = self.ramp.current().max(self.ramp.target());
         Ok(())
     }
 
     fn set_ratio(&mut self, ratio: f64) -> Result<(), ResamplerError> {
         validate_runtime_ratio(self.options, ratio)?;
         self.ramp = RateRamp::hold(ratio);
+        self.filter_ratio = ratio;
         Ok(())
     }
 }

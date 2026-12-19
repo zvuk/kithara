@@ -222,6 +222,7 @@ macro_rules! float {
                     values
                         .iter()
                         .zip(gains)
+                        .filter(|(_, gain)| **gain != 0.0)
                         .fold(base, |sum, (x, g)| sum + (x - base) * g),
                 )
             }

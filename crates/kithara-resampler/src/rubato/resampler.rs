@@ -152,11 +152,16 @@ impl<T: RubatoSample> Resampler<T> for RubatoResampler<T> {
         }
         let channels = self.channels.get();
         let input: smallvec::SmallVec<[&[T]; 8]> = std::iter::repeat_n(&[][..], channels).collect();
-        let process = self
-            .inner
-            .process_into_buffer(&input, output, true)
-            .map_err(process_error)?;
-        let produced = process.second().min(remaining);
+        // FFT can collect several input quanta before it emits a block.
+        let produced = loop {
+            let process = self
+                .inner
+                .process_into_buffer(&input, output, true)
+                .map_err(process_error)?;
+            if process.second() > 0 {
+                break process.second().min(remaining);
+            }
+        };
         self.tail = Some(remaining - produced);
         self.total_out = self.total_out.saturating_add(produced);
         Ok(produced)

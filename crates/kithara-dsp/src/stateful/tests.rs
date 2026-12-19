@@ -504,3 +504,15 @@ fn delay_preparation_rejects_allocation_layout_overflow() {
         ));
     }
 }
+
+#[kithara::test]
+fn stateful_quadratic_ignores_zero_weight_extreme_tap() {
+    let taps = [f64::MAX, f64::MAX, f64::MAX, -f64::MAX];
+    let value = crate::interp::interpolate_working::<f64>(
+        crate::interp::Interpolation::Quadratic,
+        taps,
+        0.5,
+    )
+    .expect("finite quadratic with an unused opposite extreme");
+    assert_eq!(value, f64::MAX);
+}
