@@ -1,8 +1,8 @@
 //! Independent D1/D2 conversion contracts for default `From` and explicit quantization.
 #![forbid(unsafe_code)]
 use kithara_sample::{
-    Bounded, ConvertFrom, FullScale, I24, IntOffset, RatioBound, RoundNearest, Sample, SampleDomain,
-    SampleError, SamplePolicy, SampleRepr, Truncate, U24,
+    Bounded, ConvertFrom, FullScale, I24, IntOffset, RatioBound, RoundNearest, Sample,
+    SampleDomain, SampleError, SamplePolicy, SampleRepr, Truncate, U24,
 };
 use kithara_test_utils::kithara;
 
@@ -182,7 +182,11 @@ fn oracle<S: Probe, D: Probe>(src: S::Raw, nearest: bool) -> Result<D::Raw, E> {
         (Code::F(v), false, true) => {
             let scale = 2.0_f64.powi(i32::from(D::BIT_DEPTH) - 1);
             let scaled = v * scale;
-            let q = if nearest { scaled.round() } else { scaled.trunc() };
+            let q = if nearest {
+                scaled.round()
+            } else {
+                scaled.trunc()
+            };
             Code::I(rebias::<D>(sat(
                 D::BIT_DEPTH,
                 num_traits::cast(q.clamp(-scale, scale)).unwrap(),
@@ -223,8 +227,14 @@ fn check_trunc<Src: Probe, Dst: Probe>(raw: Src::Raw)
 where
     Sample<Dst>: ConvertFrom<Sample<Src>, Truncate>,
 {
-    let got: Sample<Dst> = Sample::<Src>::new(raw).unwrap().try_convert(Truncate).unwrap();
-    assert!(Dst::bits_eq(got.get(), oracle::<Src, Dst>(raw, false).unwrap()));
+    let got: Sample<Dst> = Sample::<Src>::new(raw)
+        .unwrap()
+        .try_convert(Truncate)
+        .unwrap();
+    assert!(Dst::bits_eq(
+        got.get(),
+        oracle::<Src, Dst>(raw, false).unwrap()
+    ));
 }
 macro_rules! dsts {
     ($src:ty, $raw:expr) => {
@@ -349,29 +359,57 @@ fn twelve_by_twelve_default_policy_matrix() {
 fn exhaustive_eight_and_sixteen_bit_codes() {
     for code in i8::MIN..=i8::MAX {
         let src = S::<i8>::new(code).unwrap();
-        assert_eq!(S::<u8>::from(src).get(), u8::from_ne_bytes(code.to_ne_bytes()) ^ 0x80);
+        assert_eq!(
+            S::<u8>::from(src).get(),
+            u8::from_ne_bytes(code.to_ne_bytes()) ^ 0x80
+        );
         assert_eq!(S::<i8>::from(S::<u8>::from(src)).get(), code);
-        assert_eq!(S::<f32>::from(src).get().to_bits(), (f32::from(code) / 128.0).to_bits());
+        assert_eq!(
+            S::<f32>::from(src).get().to_bits(),
+            (f32::from(code) / 128.0).to_bits()
+        );
         assert_eq!(S::<i16>::from(src).get(), i16::from(code) << 8);
     }
     for code in 0_u8..=255 {
         let src = S::<u8>::new(code).unwrap();
-        assert_eq!(S::<i8>::from(src).get(), i8::from_ne_bytes((code ^ 0x80).to_ne_bytes()));
+        assert_eq!(
+            S::<i8>::from(src).get(),
+            i8::from_ne_bytes((code ^ 0x80).to_ne_bytes())
+        );
         assert_eq!(S::<u16>::from(src).get(), u16::from(code) << 8);
         let c = i16::from(code) - 128;
-        assert_eq!(S::<f32>::from(src).get().to_bits(), (f32::from(c) / 128.0).to_bits());
+        assert_eq!(
+            S::<f32>::from(src).get().to_bits(),
+            (f32::from(c) / 128.0).to_bits()
+        );
     }
     for code in i16::MIN..=i16::MAX {
         let src = S::<i16>::new(code).unwrap();
-        assert_eq!(S::<f32>::from(src).get().to_bits(), (f32::from(code) / 32768.0).to_bits());
-        assert_eq!(S::<u16>::from(src).get(), u16::from_ne_bytes(code.to_ne_bytes()) ^ 0x8000);
+        assert_eq!(
+            S::<f32>::from(src).get().to_bits(),
+            (f32::from(code) / 32768.0).to_bits()
+        );
+        assert_eq!(
+            S::<u16>::from(src).get(),
+            u16::from_ne_bytes(code.to_ne_bytes()) ^ 0x8000
+        );
         let n: S<i8> = src.try_convert(RoundNearest).unwrap();
         let t: S<i8> = src.try_convert(Truncate).unwrap();
         let q = i32::from(code) / 256;
         let r = i32::from(code) % 256;
-        let near = q + if r.abs() * 2 >= 256 { i32::from(code).signum() } else { 0 };
-        assert_eq!(i16::from(n.get()), i16::try_from(near.clamp(-128, 127)).unwrap());
-        assert_eq!(i16::from(t.get()), i16::try_from(q.clamp(-128, 127)).unwrap());
+        let near = q + if r.abs() * 2 >= 256 {
+            i32::from(code).signum()
+        } else {
+            0
+        };
+        assert_eq!(
+            i16::from(n.get()),
+            i16::try_from(near.clamp(-128, 127)).unwrap()
+        );
+        assert_eq!(
+            i16::from(t.get()),
+            i16::try_from(q.clamp(-128, 127)).unwrap()
+        );
     }
     for code in 0_u16..=u16::MAX {
         let src = S::<u16>::new(code).unwrap();
@@ -388,7 +426,10 @@ fn exhaustive_eight_and_sixteen_bit_codes() {
 fn pcm24_extremes_midpoint_neighbors_and_wire_sign_extension() {
     for raw in [I24::MIN, -1, 0, 1, I24::MAX] {
         let s = S::<I24>::new(raw).unwrap();
-        assert_eq!(S::<U24>::from(s).get(), u32::try_from(i64::from(raw) + (1 << 23)).unwrap());
+        assert_eq!(
+            S::<U24>::from(s).get(),
+            u32::try_from(i64::from(raw) + (1 << 23)).unwrap()
+        );
         assert_eq!(S::<I24>::from(S::<U24>::from(s)).get(), raw);
         assert_eq!(S::<i32>::from(s).get(), raw << 8);
         assert_eq!(
@@ -400,7 +441,10 @@ fn pcm24_extremes_midpoint_neighbors_and_wire_sign_extension() {
     assert_eq!(S::<i32>::from(S::<I24>::new(-1).unwrap()).get(), -256);
     for raw in [U24::MIN, (1 << 23) - 1, 1 << 23, (1 << 23) + 1, U24::MAX] {
         let s = S::<U24>::new(raw).unwrap();
-        assert_eq!(S::<I24>::from(s).get(), i32::try_from(raw).unwrap() - (1 << 23));
+        assert_eq!(
+            S::<I24>::from(s).get(),
+            i32::try_from(raw).unwrap() - (1 << 23)
+        );
         let c = i32::try_from(raw).unwrap() - (1 << 23);
         assert_eq!(
             S::<f32>::from(s).get().to_bits(),
@@ -413,52 +457,105 @@ fn pcm24_extremes_midpoint_neighbors_and_wire_sign_extension() {
 fn wide_integer_counterexamples_and_equilibrium() {
     let m1: S<i16> = S::<i32>::new(-1).unwrap().try_convert(Truncate).unwrap();
     assert_eq!(m1.get(), 0);
-    let p: S<i16> = S::<i32>::new(32768).unwrap().try_convert(RoundNearest).unwrap();
-    let n: S<i16> = S::<i32>::new(-32768).unwrap().try_convert(RoundNearest).unwrap();
+    let p: S<i16> = S::<i32>::new(32768)
+        .unwrap()
+        .try_convert(RoundNearest)
+        .unwrap();
+    let n: S<i16> = S::<i32>::new(-32768)
+        .unwrap()
+        .try_convert(RoundNearest)
+        .unwrap();
     assert_eq!((p.get(), n.get()), (1, -1));
     let wide = (1_i64 << 62) + (1 << 31) - 1;
-    let r: S<i32> = S::<i64>::new(wide).unwrap().try_convert(RoundNearest).unwrap();
+    let r: S<i32> = S::<i64>::new(wide)
+        .unwrap()
+        .try_convert(RoundNearest)
+        .unwrap();
     assert_eq!(r.get(), 1 << 30);
     let fsrc = (1_i64 << 62) + (1 << 38) + 1;
-    let f: S<f32> = S::<i64>::new(fsrc).unwrap().try_convert(RoundNearest).unwrap();
+    let f: S<f32> = S::<i64>::new(fsrc)
+        .unwrap()
+        .try_convert(RoundNearest)
+        .unwrap();
     assert_eq!(f.get().to_bits(), 0.5_f32.next_up().to_bits());
     assert_eq!(S::<u16>::from(S::<u8>::new(0).unwrap()).get(), 0);
     assert_eq!(S::<u16>::from(S::<u8>::new(128).unwrap()).get(), 32768);
-    assert_eq!(S::<f32>::from(S::<u8>::new(128).unwrap()).get().to_bits(), 0);
+    assert_eq!(
+        S::<f32>::from(S::<u8>::new(128).unwrap()).get().to_bits(),
+        0
+    );
 }
 
 #[kithara::test(native)]
 fn float_quantization_ties_and_rails() {
     let half = 0.5 / 32768.0;
-    let rp: S<i16> = S::<f32>::new(half).unwrap().try_convert(RoundNearest).unwrap();
-    let rn: S<i16> = S::<f32>::new(-half).unwrap().try_convert(RoundNearest).unwrap();
+    let rp: S<i16> = S::<f32>::new(half)
+        .unwrap()
+        .try_convert(RoundNearest)
+        .unwrap();
+    let rn: S<i16> = S::<f32>::new(-half)
+        .unwrap()
+        .try_convert(RoundNearest)
+        .unwrap();
     let tp: S<i16> = S::<f32>::new(half).unwrap().try_convert(Truncate).unwrap();
     let tn: S<i16> = S::<f32>::new(-half).unwrap().try_convert(Truncate).unwrap();
     assert_eq!((rp.get(), rn.get(), tp.get(), tn.get()), (1, -1, 0, 0));
-    let z: S<i16> = S::<f32>::new(0.0).unwrap().try_convert(RoundNearest).unwrap();
+    let z: S<i16> = S::<f32>::new(0.0)
+        .unwrap()
+        .try_convert(RoundNearest)
+        .unwrap();
     assert_eq!(z.get(), 0);
-    let hi: S<i16> = S::<f32>::new(1.0).unwrap().try_convert(RoundNearest).unwrap();
-    let lo: S<i16> = S::<f32>::new(-1.0).unwrap().try_convert(RoundNearest).unwrap();
+    let hi: S<i16> = S::<f32>::new(1.0)
+        .unwrap()
+        .try_convert(RoundNearest)
+        .unwrap();
+    let lo: S<i16> = S::<f32>::new(-1.0)
+        .unwrap()
+        .try_convert(RoundNearest)
+        .unwrap();
     let ov: S<i16> = S::<f64>::new(2.0).unwrap().try_convert(Truncate).unwrap();
-    assert_eq!((hi.get(), lo.get(), ov.get()), (i16::MAX, i16::MIN, i16::MAX));
+    assert_eq!(
+        (hi.get(), lo.get(), ov.get()),
+        (i16::MAX, i16::MIN, i16::MAX)
+    );
 }
 
 #[kithara::test(native)]
 fn float_widening_narrowing_headroom_and_zero() {
-    assert_eq!(S::<f64>::from(S::<f32>::new(-0.0).unwrap()).get().to_bits(), (-0.0_f64).to_bits());
-    let back: S<f32> = S::<f64>::new(-0.0).unwrap().try_convert(RoundNearest).unwrap();
+    assert_eq!(
+        S::<f64>::from(S::<f32>::new(-0.0).unwrap()).get().to_bits(),
+        (-0.0_f64).to_bits()
+    );
+    let back: S<f32> = S::<f64>::new(-0.0)
+        .unwrap()
+        .try_convert(RoundNearest)
+        .unwrap();
     assert_eq!(back.get().to_bits(), (-0.0_f32).to_bits());
     let sub = S::<f32>::new(f32::from_bits(1)).unwrap();
-    assert_eq!(S::<f64>::from(sub).get().to_bits(), f64::from(f32::from_bits(1)).to_bits());
-    let tiny: S<f32> = S::<f64>::new(f64::from_bits(1)).unwrap().try_convert(RoundNearest).unwrap();
+    assert_eq!(
+        S::<f64>::from(sub).get().to_bits(),
+        f64::from(f32::from_bits(1)).to_bits()
+    );
+    let tiny: S<f32> = S::<f64>::new(f64::from_bits(1))
+        .unwrap()
+        .try_convert(RoundNearest)
+        .unwrap();
     assert_eq!(tiny.get().to_bits(), 0);
     assert_eq!(S::<f64>::from(S::<f32>::new(1.5).unwrap()).get(), 1.5);
-    let head: S<f32> = S::<f64>::new(1.5).unwrap().try_convert(RoundNearest).unwrap();
+    let head: S<f32> = S::<f64>::new(1.5)
+        .unwrap()
+        .try_convert(RoundNearest)
+        .unwrap();
     assert_eq!(head.get(), 1.5);
     let over = S::<f64>::new(f64::from(f32::MAX) * 2.0).unwrap();
-    assert_eq!(over.try_convert::<S<f32>, _>(RoundNearest), Err(E::OutOfRange));
     assert_eq!(
-        S::<f64>::new(f64::MAX).unwrap().try_convert::<S<f32>, _>(RoundNearest),
+        over.try_convert::<S<f32>, _>(RoundNearest),
+        Err(E::OutOfRange)
+    );
+    assert_eq!(
+        S::<f64>::new(f64::MAX)
+            .unwrap()
+            .try_convert::<S<f32>, _>(RoundNearest),
         Err(E::OutOfRange)
     );
 }
@@ -466,14 +563,21 @@ fn float_widening_narrowing_headroom_and_zero() {
 #[kithara::test(native)]
 fn strict_destination_policy_rejects_without_clipping() {
     assert_eq!(
-        S::<i16>::new(1000).unwrap().try_convert::<S<i16, TightI>, _>(RoundNearest),
+        S::<i16>::new(1000)
+            .unwrap()
+            .try_convert::<S<i16, TightI>, _>(RoundNearest),
         Err(E::OutOfRange)
     );
     let wide8 = S::<i8>::new(127).unwrap();
     assert_eq!(S::<i16>::from(wide8).get(), 32512);
-    assert_eq!(wide8.try_convert::<S<i16, TightI>, _>(RoundNearest), Err(E::OutOfRange));
     assert_eq!(
-        S::<f32>::new(1.5).unwrap().try_convert::<S<f32, Unit>, _>(RoundNearest),
+        wide8.try_convert::<S<i16, TightI>, _>(RoundNearest),
+        Err(E::OutOfRange)
+    );
+    assert_eq!(
+        S::<f32>::new(1.5)
+            .unwrap()
+            .try_convert::<S<f32, Unit>, _>(RoundNearest),
         Err(E::OutOfRange)
     );
 }
@@ -482,7 +586,10 @@ fn strict_destination_policy_rejects_without_clipping() {
 fn float_narrowing_ties_gradual_underflow_and_invalid_policy() {
     for (input, expected) in [
         (1.0 + 2.0_f64.powi(-24), 1.0_f32),
-        (1.0 + 3.0 * 2.0_f64.powi(-24), f32::from_bits(1.0_f32.to_bits() + 2)),
+        (
+            1.0 + 3.0 * 2.0_f64.powi(-24),
+            f32::from_bits(1.0_f32.to_bits() + 2),
+        ),
         (f64::from(f32::from_bits(1)) * 0.5, 0.0),
         (f64::from(f32::from_bits(1)) * 1.5, f32::from_bits(2)),
         (-f64::from_bits(1), -0.0),
