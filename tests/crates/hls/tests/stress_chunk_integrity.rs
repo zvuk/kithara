@@ -197,7 +197,10 @@ async fn audio_server(
     hang_timeout_secs(1),
     tracing(
         "hls_heavy::stress_chunk_integrity=info,kithara_audio=debug,kithara_decode=debug,kithara_hls=debug,kithara_stream=debug"
-    )
+    ),
+    // Disk writes and PCM checks do not advance with virtual time.
+    flash(false),
+    ignore(flash, "real-clock disk and CPU work; runs in real-clock lane")
 )]
 #[case::mmap(false)]
 #[case::ephemeral(true)]
