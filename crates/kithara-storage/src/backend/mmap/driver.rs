@@ -379,7 +379,7 @@ mod tests {
         assert_eq!(&buf, b"data");
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     #[kithara::test]
     fn displaced_committed_mapping_is_reclaimed_by_next_writer() {
         let dir = TempDir::new().unwrap();
@@ -406,7 +406,7 @@ mod tests {
         assert!(old.upgrade().is_none(), "next writer must close mapping");
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     #[kithara::test]
     fn clearing_committed_mapping_retires_it() {
         let dir = TempDir::new().unwrap();
@@ -430,7 +430,7 @@ mod tests {
         assert!(old.upgrade().is_none(), "next writer must close mapping");
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     #[kithara::test]
     #[case::committed(false)]
     #[case::rewrite(true)]
@@ -473,6 +473,10 @@ mod tests {
         let mut bytes = [0; 7];
         assert_eq!(driver.read_committed(0, &mut bytes).unwrap(), Some(7));
         assert_eq!(&bytes, b"payload");
+        driver.config.path = path.clone();
+        driver.commit(Some(0)).unwrap();
+        assert_eq!(fs::metadata(path).unwrap().len(), 0);
+        assert_eq!(driver.committed_len(), None);
     }
 
     #[kithara::test]
@@ -538,6 +542,16 @@ mod tests {
         let bytes = fs::read(&path).unwrap();
         assert_eq!(bytes.len(), 64 * 1024, "the publisher owns truncation");
         assert_eq!(&bytes[..7], b"payload");
+        let mut options = fs::File::options();
+        let rw = options.read(true).write(true).open(&path).unwrap();
+        *driver.mmap.lock() = MmapState::Pending(fs::File::open(&path).unwrap(), None);
+        assert!(driver.commit(Some(5)).is_err());
+        fs::rename(&path, dir.path().join("previous.dat")).unwrap();
+        fs::write(&path, b"successor").unwrap();
+        *driver.mmap.lock() = MmapState::Pending(rw, None);
+        driver.commit(Some(5)).unwrap();
+        assert_eq!(driver.committed_len(), Some(5));
+        assert_eq!(fs::read(path).unwrap(), b"successor");
     }
 
     #[kithara::test(timeout(Quick))]
@@ -617,6 +631,10 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"fextt");
         assert_eq!(driver.read_committed(0, &mut bytes).unwrap(), Some(5));
         assert_eq!(&bytes, b"fextt");
+        drop(driver);
+        second.commit(None).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), 64 * 1024);
+        second.reactivate().unwrap();
         drop(second);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
