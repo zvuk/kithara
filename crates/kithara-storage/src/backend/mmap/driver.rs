@@ -554,6 +554,37 @@ mod tests {
         assert!(old.upgrade().is_none(), "next writer must close mapping");
     }
 
+    #[kithara::test]
+    #[case::sized(Some(6), b"second")]
+    #[case::truncated(Some(4), b"seco")]
+    #[case::unbounded(None, b"second")]
+    fn a_rewrite_commit_replaces_the_file(#[case] final_len: Option<u64>, #[case] expected: &[u8]) {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("rewrite.dat");
+        let (driver, _) =
+            MmapDriver::open(MmapOptions::for_path(path.clone()).initial_len(64).build()).unwrap();
+        driver.write_at(0, b"first", false).unwrap();
+        driver.commit(Some(5)).unwrap();
+
+        driver.reactivate().unwrap();
+        driver.write_at(0, b"second", false).unwrap();
+        driver.commit(final_len).unwrap();
+
+        let mut bytes = [0; 6];
+        let expected_len = expected.len();
+        assert_eq!(
+            driver
+                .read_committed(0, &mut bytes[..expected_len])
+                .unwrap(),
+            Some(expected_len)
+        );
+        assert_eq!(&bytes[..expected_len], expected);
+        assert_eq!(&fs::read(&path).unwrap()[..expected_len], expected);
+        assert_eq!(fs::metadata(&path).unwrap().len(), final_len.unwrap_or(64));
+        assert!(!dir.path().join("rewrite.dat.kithara-rewrite").exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
     #[kithara::test(platform = not(windows))]
     fn clearing_committed_mapping_retires_it() {
         let dir = TempDir::new().unwrap();
