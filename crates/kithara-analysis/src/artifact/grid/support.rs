@@ -4,6 +4,11 @@ use kithara_beat::GridBeat;
 use kithara_signal::{AudioSpec, ChannelLayout, FrameCoverage};
 use num_traits::ToPrimitive;
 
+pub use super::support_lattice::GridSupportClass;
+use super::support_lattice::{
+    STEADY_WINDOW_DRIFT_SECONDS, classify, collect_window_drifts, continues_measured_run,
+    lattice_residual_seconds, median, selected_period_seconds, selected_phase_seconds,
+};
 use crate::{AnalysisFingerprint, AnalysisToken, TrackAnalysis, consts};
 
 /// Measurements derived from one immutable publication, never an admission policy.
@@ -44,6 +49,31 @@ pub struct GridSupport<'analysis> {
     drift_window_beats: usize,
     #[field(get, copy)]
     observed_beats: usize,
+    /// Period of the published lattice, taken from the existing fit.
+    #[field(get, copy)]
+    period_seconds: Option<f64>,
+    /// Media time of lattice ordinal `0` on the published fit.
+    #[field(get, copy)]
+    phase_seconds: Option<f64>,
+    /// Largest absolute measured marker displacement from the selected lattice.
+    #[field(get, copy)]
+    max_residual_seconds: Option<f64>,
+    /// Root-mean-square measured marker displacement from the selected lattice.
+    #[field(get, copy)]
+    rms_residual_seconds: Option<f64>,
+    /// Half-open hull of measured inliers that support the selected lattice.
+    supported_bounds: Option<Range<u64>>,
+    /// Median measured disagreement of `32`-beat windows with the selected period.
+    /// Each window drift is `16` beats times the absolute median-interval error.
+    /// Snapped geometry does not replace this measured value.
+    #[field(get, copy)]
+    median_window_drift_seconds: Option<f64>,
+    /// Median measured drift gate used for [`classification`](Self::classification).
+    #[field(get, copy)]
+    steady_drift_tolerance_seconds: f64,
+    /// Steady, non-steady, or insufficient class of the selected lattice.
+    #[field(get, copy)]
+    classification: GridSupportClass,
 }
 
 impl TrackAnalysis {
@@ -66,6 +96,14 @@ impl TrackAnalysis {
             drift_step_beats: consts::DRIFT_STEP_BEATS,
             drift_window_beats: consts::DRIFT_WINDOW_BEATS,
             observed_beats: 0,
+            period_seconds: None,
+            phase_seconds: None,
+            max_residual_seconds: None,
+            rms_residual_seconds: None,
+            supported_bounds: None,
+            median_window_drift_seconds: None,
+            steady_drift_tolerance_seconds: STEADY_WINDOW_DRIFT_SECONDS,
+            classification: GridSupportClass::Insufficient,
         };
         let Some(snapshot) = self.beat() else {
             return support;
@@ -79,9 +117,18 @@ impl TrackAnalysis {
             .grid()
             .is_some_and(|grid| !grid.as_raw().beats.is_empty())
             && origin.is_some();
+        support.period_seconds = self
+            .grid()
+            .and_then(|grid| selected_period_seconds(grid.as_raw().bpm));
+        let rate = f64::from(sample_rate.get());
         let tolerance_nanos = seconds_to_nanos(support.inlier_tolerance_seconds)
             .and_then(|nanos| u128::try_from(nanos).ok());
         let mut run: Vec<(u64, GridBeat)> = Vec::new();
+        let mut measured_run: Vec<f64> = Vec::new();
+        let mut last_measured_frame: Option<u64> = None;
+        let mut window_drifts = Vec::new();
+        let mut measured_observations: Vec<(f64, Option<i64>)> = Vec::new();
+        let mut first_inlier: Option<GridBeat> = None;
         for (&frame, confidence) in snapshot
             .artifact()
             .beats()
@@ -93,6 +140,14 @@ impl TrackAnalysis {
             };
             if confidence.is_none() || !measured(self, &(frame..end)) {
                 finish_run(&mut support, &mut run);
+                finish_measured_run(
+                    &mut measured_run,
+                    &mut window_drifts,
+                    support.drift_window_beats,
+                    support.drift_step_beats,
+                    support.period_seconds,
+                );
+                last_measured_frame = None;
                 continue;
             }
             support.observed_beats += 1;
@@ -106,6 +161,36 @@ impl TrackAnalysis {
                 }
                 bounds @ None => *bounds = Some(frame..end),
             }
+            let observed_at = origin
+                .and_then(|origin| frame.checked_sub(origin))
+                .and_then(|offset| offset.to_f64())
+                .map(|offset| offset / rate);
+            if let Some(observed_at) = observed_at {
+                let broken = last_measured_frame.is_some_and(|previous| {
+                    previous >= frame
+                        || !measured(self, &(previous..end))
+                        || measured_run.last().is_some_and(|previous_at| {
+                            !continues_measured_run(
+                                *previous_at,
+                                observed_at,
+                                support.period_seconds,
+                            )
+                        })
+                });
+                if broken {
+                    finish_measured_run(
+                        &mut measured_run,
+                        &mut window_drifts,
+                        support.drift_window_beats,
+                        support.drift_step_beats,
+                        support.period_seconds,
+                    );
+                }
+                measured_run.push(observed_at);
+                last_measured_frame = Some(frame);
+                let nearest_ordinal = nearest(self, observed_at).map(|beat| beat.ordinal);
+                measured_observations.push((observed_at, nearest_ordinal));
+            }
             let placed = origin
                 .and_then(|origin| frame.checked_sub(origin))
                 .zip(tolerance_nanos)
@@ -116,15 +201,56 @@ impl TrackAnalysis {
                 finish_run(&mut support, &mut run);
                 continue;
             };
+            first_inlier.get_or_insert(beat);
+            match &mut support.supported_bounds {
+                Some(bounds) => {
+                    bounds.start = bounds.start.min(frame);
+                    bounds.end = bounds.end.max(end);
+                }
+                bounds @ None => *bounds = Some(frame..end),
+            }
             support.observe(self, &mut run, frame, beat);
         }
         finish_run(&mut support, &mut run);
+        finish_measured_run(
+            &mut measured_run,
+            &mut window_drifts,
+            support.drift_window_beats,
+            support.drift_step_beats,
+            support.period_seconds,
+        );
         support.coherence = support.inlier_beats.and_then(|inliers| {
             if support.observed_beats == 0 {
                 return None;
             }
             Some(inliers.to_f64()? / support.observed_beats.to_f64()?)
         });
+        support.phase_seconds = first_inlier
+            .zip(support.period_seconds)
+            .and_then(|(beat, period)| selected_phase_seconds(beat, period));
+        if let (Some(period), Some(phase)) = (support.period_seconds, support.phase_seconds) {
+            let mut max_residual: Option<f64> = None;
+            let mut sum_sq = 0.0;
+            let mut count = 0.0;
+            for (observed_at, ordinal) in measured_observations {
+                let Some(ordinal) = ordinal else {
+                    continue;
+                };
+                let Some(residual) = lattice_residual_seconds(observed_at, ordinal, phase, period)
+                else {
+                    continue;
+                };
+                max_residual =
+                    Some(max_residual.map_or(residual, |previous| previous.max(residual)));
+                sum_sq += residual * residual;
+                count += 1.0;
+            }
+            support.max_residual_seconds = max_residual;
+            support.rms_residual_seconds = (count > 0.0).then_some((sum_sq / count).sqrt());
+        }
+        support.median_window_drift_seconds = median(&mut window_drifts);
+        support.classification =
+            classify(support.period_seconds, support.median_window_drift_seconds);
         support
     }
 }
@@ -235,5 +361,16 @@ fn finish_run(support: &mut GridSupport<'_>, run: &mut Vec<(u64, GridBeat)>) {
             );
         }
     }
+    run.clear();
+}
+
+fn finish_measured_run(
+    run: &mut Vec<f64>,
+    window_drifts: &mut Vec<f64>,
+    window_beats: usize,
+    step_beats: usize,
+    period_seconds: Option<f64>,
+) {
+    collect_window_drifts(run, window_beats, step_beats, period_seconds, window_drifts);
     run.clear();
 }
