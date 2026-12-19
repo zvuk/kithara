@@ -740,7 +740,13 @@ async fn stale_rebuild_completion_retires_decoder_shell_side() {
 async fn rebuild_factory_panic_fails_track_without_hang(route_pcm: RoutePcm) {
     let RebuildFixture { mut source, .. } = test_source(1).await;
     source.factory = DecoderFactory::new(
-        |_reader, _info, _rate| panic!("decoder construction blew up"),
+        |_reader, _info, _rate| {
+            // This injected panic is caught by the factory, not a hang failure.
+            kithara_test_utils::hang::suppress_soft_fail_panic_dumps(&[
+                "decoder construction blew up",
+            ]);
+            panic!("decoder construction blew up");
+        },
         None,
     );
     let wake = PreparationWake::install(&mut source);
@@ -777,6 +783,9 @@ async fn rebuild_factory_panic_fails_track_without_hang(route_pcm: RoutePcm) {
         fixture.source.factory = DecoderFactory::new(
             move |_, _, _| {
                 if panics {
+                    kithara_test_utils::hang::suppress_soft_fail_panic_dumps(&[
+                        "incoming factory failure witness",
+                    ]);
                     panic!("incoming factory failure witness");
                 }
                 Err(DecodeError::InvalidData {

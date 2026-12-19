@@ -626,6 +626,14 @@ fn mpa_packets_preserve_bytes_timestamps_and_interrupted_reads(mpeg_four: &'stat
         panic!("MPEG audio codec parameters");
     };
     fault_control.block_after(consts::MPEG_FRAME_LEN + 128);
+    let blocked_frame = lock(&fault_control.state)
+        .interrupt_at
+        .expect("withheld input boundary")
+        / consts::MPEG_FRAME_LEN;
+    assert!(
+        blocked_frame < 4,
+        "the fixture withholds a packet before EOF"
+    );
     let mut packets = super::packets::Packets::new(
         Box::new(reader),
         super::packets::PacketLayout {
@@ -638,11 +646,18 @@ fn mpa_packets_preserve_bytes_timestamps_and_interrupted_reads(mpeg_four: &'stat
     )
     .expect("MPEG packets");
     let mut interrupted = false;
-    for _ in 0..4 {
+    for index in 0..4 {
         let expected = next_packet(&mut control);
         let actual = loop {
             hang_tick!();
-            match packets.read(crate::PrepareWait::Poll) {
+            // The input reason can arrive before earlier packet replies. Drain
+            // that complete prefix before checking the withheld packet's polls.
+            let wait = if index < blocked_frame {
+                crate::PrepareWait::Wait
+            } else {
+                crate::PrepareWait::Poll
+            };
+            match packets.read(wait) {
                 Ok(Some(packet)) => break packet,
                 Ok(None) => panic!("synthetic MPEG stream ended early"),
                 Err(SymphoniaError::IoError(error)) => {
