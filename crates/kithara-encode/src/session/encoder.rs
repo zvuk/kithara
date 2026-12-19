@@ -28,21 +28,6 @@ impl CodecTiming {
     pub fn audible_frame_to_decoded(&self, input_frame: u64) -> Option<u64> {
         input_frame.checked_add(u64::from(self.encoder_delay_frames))
     }
-
-    /// Map a decoded frame back onto the audible timeline.
-    #[must_use]
-    pub fn decoded_frame_to_audible(&self, decoded_frame: u64) -> u64 {
-        decoded_frame.saturating_sub(u64::from(self.encoder_delay_frames))
-    }
-
-    /// Audible frames remaining after delay and trailing padding are removed.
-    #[must_use]
-    pub fn total_audible_frames(&self) -> u64 {
-        self.encoded_frames.saturating_sub(
-            u64::from(self.encoder_delay_frames)
-                .saturating_add(u64::from(self.trailing_padding_frames)),
-        )
-    }
 }
 
 /// Final access units and codec timing produced when an encoder session finishes.
@@ -61,11 +46,42 @@ pub struct EncoderSession {
     inner: EncoderInner,
 }
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
+type Mp3Encoder = crate::ffmpeg::mp3::FfmpegMp3Encoder;
+
+#[cfg(not(all(not(target_arch = "wasm32"), feature = "ffmpeg")))]
+#[derive(Debug)]
+enum Mp3Encoder {}
+
+#[cfg(not(all(not(target_arch = "wasm32"), feature = "ffmpeg")))]
+impl Mp3Encoder {
+    fn new(_sample_rate: u32, _channels: u16, _bit_rate: u64) -> EncodeResult<Self> {
+        Err(EncodeError::UnsupportedCodec(
+            kithara_stream::AudioCodec::Mp3,
+        ))
+    }
+
+    fn push(&mut self, _samples: &[f32]) -> EncodeResult<Vec<EncodedAccessUnit>> {
+        match *self {}
+    }
+
+    fn finish(self) -> EncodeResult<(Vec<EncodedAccessUnit>, CodecTiming)> {
+        match self {}
+    }
+
+    fn pending_pcm_frames(&self) -> usize {
+        match *self {}
+    }
+
+    fn timing_snapshot(&self) -> CodecTiming {
+        match *self {}
+    }
+}
+
 #[derive(Debug)]
 enum EncoderInner {
     Pcm(PcmEncoder),
-    #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
-    Mp3(crate::ffmpeg::mp3::FfmpegMp3Encoder),
+    Mp3(Mp3Encoder),
 }
 
 #[derive(derive_more::Debug)]
@@ -82,7 +98,7 @@ struct PcmEncoder {
 impl EncoderSession {
     /// Open the encoder selected by `config`.
     ///
-    /// Portable sessions provide PCM float32. Native FFmpeg builds also provide
+    /// Portable sessions provide PCM float32. Native `FFmpeg` builds also provide
     /// continuous MP3.
     ///
     /// # Errors
@@ -94,25 +110,13 @@ impl EncoderSession {
             SessionProfile::PcmWav => Ok(Self {
                 inner: EncoderInner::Pcm(PcmEncoder::new(config)?),
             }),
-            SessionProfile::Mp3 { bit_rate } => {
-                #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
-                {
-                    Ok(Self {
-                        inner: EncoderInner::Mp3(crate::ffmpeg::mp3::FfmpegMp3Encoder::new(
-                            config.sample_rate,
-                            config.channels,
-                            bit_rate,
-                        )?),
-                    })
-                }
-                #[cfg(not(all(not(target_arch = "wasm32"), feature = "ffmpeg")))]
-                {
-                    let _ = bit_rate;
-                    Err(EncodeError::UnsupportedCodec(
-                        kithara_stream::AudioCodec::Mp3,
-                    ))
-                }
-            }
+            SessionProfile::Mp3 { bit_rate } => Ok(Self {
+                inner: EncoderInner::Mp3(Mp3Encoder::new(
+                    config.sample_rate,
+                    config.channels,
+                    bit_rate,
+                )?),
+            }),
         }
     }
 
@@ -124,7 +128,6 @@ impl EncoderSession {
     pub fn push(&mut self, samples: &[f32]) -> EncodeResult<Vec<EncodedAccessUnit>> {
         match &mut self.inner {
             EncoderInner::Pcm(pcm) => pcm.push(samples),
-            #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
             EncoderInner::Mp3(mp3) => mp3.push(samples),
         }
     }
@@ -148,7 +151,6 @@ impl EncoderSession {
     pub fn finish_with_timing(self) -> EncodeResult<EncoderFinish> {
         match self.inner {
             EncoderInner::Pcm(pcm) => pcm.finish_with_timing(),
-            #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
             EncoderInner::Mp3(mp3) => {
                 let (units, timing) = mp3.finish()?;
                 Ok(EncoderFinish { units, timing })
@@ -161,8 +163,7 @@ impl EncoderSession {
     pub fn input_frames(&self) -> u64 {
         match &self.inner {
             EncoderInner::Pcm(pcm) => pcm.input_frames,
-            #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
-            EncoderInner::Mp3(mp3) => mp3.input_frames,
+            EncoderInner::Mp3(mp3) => mp3.timing_snapshot().input_frames,
         }
     }
 
@@ -171,8 +172,7 @@ impl EncoderSession {
     pub fn encoder_delay_frames(&self) -> u32 {
         match &self.inner {
             EncoderInner::Pcm(_) => 0,
-            #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
-            EncoderInner::Mp3(mp3) => mp3.encoder_delay_frames,
+            EncoderInner::Mp3(mp3) => mp3.timing_snapshot().encoder_delay_frames,
         }
     }
 
@@ -181,8 +181,7 @@ impl EncoderSession {
     pub fn bit_rate(&self) -> Option<u64> {
         match &self.inner {
             EncoderInner::Pcm(_) => None,
-            #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
-            EncoderInner::Mp3(mp3) => Some(mp3.bit_rate),
+            EncoderInner::Mp3(mp3) => mp3.timing_snapshot().bit_rate,
         }
     }
 
@@ -191,18 +190,7 @@ impl EncoderSession {
     pub fn pending_pcm_frames(&self) -> usize {
         match &self.inner {
             EncoderInner::Pcm(pcm) => pcm.pending_samples.len() / usize::from(pcm.config.channels),
-            #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
             EncoderInner::Mp3(mp3) => mp3.pending_pcm_frames(),
-        }
-    }
-
-    /// Maximum PCM frames this encoder may hold before emitting a packet.
-    #[must_use]
-    pub fn max_pending_pcm_frames(&self) -> usize {
-        match &self.inner {
-            EncoderInner::Pcm(pcm) => pcm.config.packet_frames,
-            #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
-            EncoderInner::Mp3(mp3) => mp3.frame_size,
         }
     }
 }

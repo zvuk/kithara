@@ -18,8 +18,6 @@ use super::{
 };
 use crate::{EncodeError, EncodeResult, EncodedAccessUnit, session::CodecTiming};
 
-const INPUT_FORMAT: Sample = Sample::F32(SampleType::Packed);
-
 /// Persistent bounded continuous MP3 encoder backed by `FFmpeg` `libmp3lame`.
 pub(crate) struct FfmpegMp3Encoder {
     encoder: AudioEncoder,
@@ -52,6 +50,8 @@ impl fmt::Debug for FfmpegMp3Encoder {
 }
 
 impl FfmpegMp3Encoder {
+    const INPUT_FORMAT: Sample = Sample::F32(SampleType::Packed);
+
     pub(crate) fn new(sample_rate: u32, channels: u16, bit_rate: u64) -> EncodeResult<Self> {
         let rate = i32::try_from(sample_rate)
             .ok()
@@ -104,7 +104,7 @@ impl FfmpegMp3Encoder {
                 "FFmpeg MP3 reports a negative initial padding {initial_padding}"
             ))
         })?;
-        let filter = build_direct_filter(&encoder, sample_rate, channels, INPUT_FORMAT)?;
+        let filter = build_direct_filter(&encoder, sample_rate, channels, Self::INPUT_FORMAT)?;
 
         Ok(Self {
             encoder,
@@ -123,6 +123,16 @@ impl FfmpegMp3Encoder {
             emitted_mpeg_frames: 0,
             frames_sent_to_encoder: 0,
         })
+    }
+
+    pub(crate) fn timing_snapshot(&self) -> CodecTiming {
+        CodecTiming {
+            input_frames: self.input_frames,
+            encoded_frames: 0,
+            encoder_delay_frames: self.encoder_delay_frames,
+            trailing_padding_frames: 0,
+            bit_rate: Some(self.bit_rate),
+        }
     }
 
     pub(crate) fn pending_pcm_frames(&self) -> usize {
@@ -163,7 +173,7 @@ impl FfmpegMp3Encoder {
                 })?;
 
             let mut frame = AudioFrame::new(
-                INPUT_FORMAT,
+                Self::INPUT_FORMAT,
                 frames,
                 ChannelLayout::default(i32::from(self.channels)),
             );

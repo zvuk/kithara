@@ -1,27 +1,27 @@
 //! Contract tests for continuous MP3 encoding (`encode-long-mp3-stream`).
 //!
 //! Fixture provenance: PCM is synthesized in these tests. There is no catalogue
-//! or generated host-store fixture. Signals are 44_100 Hz stereo `f32`. The
-//! bounded-duration cases use a 440 Hz tone at 320_000 bps. The impulse case
-//! places amplitude 0.9 on both channels at input frame 22_050 and silence
-//! elsewhere. Sidecar cases reuse the same 320_000 bps encode of a 2-second
+//! or generated host-store fixture. Signals are 44100 Hz stereo `f32`. The
+//! bounded-duration cases use a 440 Hz tone at 320000 bps. The impulse case
+//! places amplitude 0.9 on both channels at input frame 22050 and silence
+//! elsewhere. Sidecar cases reuse the same 320000 bps encode of a 2-second
 //! tone and project three `MixTrackEntry` values, including ASCII title and
 //! artist strings that contain quotes, backslashes, and ampersands.
 //!
-//! Axes: source duration (2 s = 88_200 frames, 10 s = 441_000 frames), push
-//! partition (uniform 1_024-frame chunks versus ragged 13 / 257 / 1_152 /
-//! 3_000 / 777 frames), sidecar format (`Cue` and `JsonChapters`), and
+//! Axes: source duration (2 s = 88200 frames, 10 s = 441000 frames), push
+//! partition (uniform 1024-frame chunks versus ragged 13 / 257 / 1152 /
+//! 3000 / 777 frames), sidecar format (`Cue` and `JsonChapters`), and
 //! portable profile/parameter rejection on every target including wasm32.
-//! Native encode and independent decode run only with FFmpeg on non-wasm
+//! Native encode and independent decode run only with `FFmpeg` on non-wasm
 //! targets.
 //!
 //! Coverage: incremental MPEG packets during `push`, pending PCM bounded by
-//! 1_152 frames after every push, u64 input-frame accounting, Info/`Lavc`
+//! 1152 frames after every push, u64 input-frame accounting, Info/`Lavc`
 //! header, 4-hour frame-count admission, impulse delay/padding, deterministic
 //! cue and JSON chapter projection, and rejection of invalid MP3 profiles,
 //! sidecar files, sample rates, and track frames.
 //!
-//! Numerical thresholds: pending PCM <= 1_152 frames, output bytes within
+//! Numerical thresholds: pending PCM <= 1152 frames, output bytes within
 //! +/-15% of the 320 kbps envelope, decoded audible length within 1 frame of
 //! the input, impulse peak within 1 output frame, and sidecar `coded_frame`
 //! equal to `session_frame + encoder_delay_frames`.
@@ -137,7 +137,7 @@ fn sidecar_validation_rejects_unsorted_or_out_of_range_tracks() {
 mod mp3_native {
     use std::io::Cursor;
 
-    use kithara_decode::{DecoderChunkOutcome, DecoderConfig, DecoderFactory};
+    use kithara_decode::{DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory};
     use kithara_encode::{
         CodecTiming, ContainerSession, ContainerWrite, EncodeConfig, EncoderSession,
         MixSidecarSpec, MixTrackEntry, SidecarFormat, project_mix_sidecar,
@@ -194,8 +194,8 @@ mod mp3_native {
         let channels = usize::from(CHANNELS);
         let mut samples = Vec::with_capacity(frames.saturating_mul(channels));
         for frame in 0..frames {
-            let frame = u32::try_from(frame).expect("test frame fits u32");
-            let phase = core::f32::consts::TAU * 440.0 * (frame as f32) / 44_100.0;
+            let frame_in_sec = u16::try_from(frame % 44_100).expect("mod 44100 fits u16");
+            let phase = core::f32::consts::TAU * 440.0 * f32::from(frame_in_sec) / 44_100.0;
             let sample = 0.25 * phase.sin();
             samples.push(sample);
             samples.push(sample);
@@ -216,7 +216,6 @@ mod mp3_native {
         let channels = usize::from(CHANNELS);
         let mut encoder = EncoderSession::new(&config).expect("native MP3 encoder");
         let mut container = ContainerSession::new(&config).expect("MPEG audio container");
-        assert_eq!(encoder.max_pending_pcm_frames(), MPEG_FRAME);
 
         let mut output = Vec::new();
         let mut writes_during_push = 0_usize;
@@ -234,10 +233,9 @@ mod mp3_native {
                 ));
             }
             assert!(
-                encoder.pending_pcm_frames() <= encoder.max_pending_pcm_frames(),
-                "pending PCM {} exceeded {}",
+                encoder.pending_pcm_frames() <= MPEG_FRAME,
+                "pending PCM {} exceeded {MPEG_FRAME}",
                 encoder.pending_pcm_frames(),
-                encoder.max_pending_pcm_frames()
             );
             frame = frame.saturating_add(take);
             pattern_index = pattern_index.saturating_add(1);
@@ -268,41 +266,49 @@ mod mp3_native {
                 .build(),
             DecoderConfig::<kithara_resampler::NoResamplerBackend, TestPools>::builder()
                 .pools(pools())
+                .backend(DecoderBackend::Symphonia)
                 .gapless(false)
                 .build(),
         )
         .expect("create the MPEG MP3 decoder");
 
         let mut left = Vec::new();
-        let mut gapless = decoder.gapless_profile(None).gapless();
+        let mut gapless = decoder.gapless_profile(Some(AudioCodec::Mp3)).gapless();
         while let DecoderChunkOutcome::Chunk(chunk) = decoder.next_chunk().expect("decode chunk") {
             if gapless.is_none() {
-                gapless = decoder.gapless_profile(None).gapless();
+                gapless = decoder.gapless_profile(Some(AudioCodec::Mp3)).gapless();
             }
             let channels = usize::from(chunk.spec().channels());
             left.extend(chunk.samples.iter().step_by(channels).copied());
         }
         if gapless.is_none() {
-            gapless = decoder.gapless_profile(None).gapless();
+            gapless = decoder.gapless_profile(Some(AudioCodec::Mp3)).gapless();
         }
 
         let decoded_frames = left.len();
-        let (start, end) = match gapless {
-            Some(info) => {
-                let start = usize::try_from(info.leading_frames).expect("leading frames fit usize");
-                let trailing =
-                    usize::try_from(info.trailing_frames).expect("trailing frames fit usize");
-                (start, decoded_frames.saturating_sub(trailing))
-            }
-            None => {
+        let (start, end) = gapless.map_or_else(
+            || {
                 let start =
                     usize::try_from(timing.encoder_delay_frames).expect("encoder delay fits usize");
                 let trailing = usize::try_from(timing.trailing_padding_frames)
                     .expect("trailing padding fits usize");
                 (start, decoded_frames.saturating_sub(trailing))
-            }
-        };
+            },
+            |info| {
+                let start = usize::try_from(info.leading_frames).expect("leading frames fit usize");
+                let trailing =
+                    usize::try_from(info.trailing_frames).expect("trailing frames fit usize");
+                (start, decoded_frames.saturating_sub(trailing))
+            },
+        );
         left[start.min(decoded_frames)..end.min(decoded_frames)].to_vec()
+    }
+
+    fn total_audible_frames(timing: CodecTiming) -> u64 {
+        timing.encoded_frames.saturating_sub(
+            u64::from(timing.encoder_delay_frames)
+                .saturating_add(u64::from(timing.trailing_padding_frames)),
+        )
     }
 
     fn peak_index(samples: &[f32]) -> usize {
@@ -354,7 +360,7 @@ mod mp3_native {
             );
             assert_eq!(encoded.timing.input_frames, total_frames);
             assert_eq!(encoded.timing.bit_rate, Some(BIT_RATE));
-            assert_eq!(encoded.timing.total_audible_frames(), total_frames);
+            assert_eq!(total_audible_frames(encoded.timing), total_frames);
             assert_mpeg_header(&encoded.bytes);
             assert_size_envelope(encoded.bytes.len(), total_frames);
         }
@@ -371,12 +377,12 @@ mod mp3_native {
         assert_eq!(one_sec.timing.input_frames, 44_100);
         assert_eq!(one_sec.timing.encoder_delay_frames, 1_105);
         assert_eq!(one_sec.timing.trailing_padding_frames, 875);
-        assert_eq!(one_sec.timing.total_audible_frames(), 44_100);
+        assert_eq!(total_audible_frames(one_sec.timing), 44_100);
 
         for encoded in [&uniform, &ragged] {
             assert!(encoded.timing.encoder_delay_frames > 0);
             assert!(encoded.timing.trailing_padding_frames > 0);
-            assert_eq!(encoded.timing.total_audible_frames(), total_frames);
+            assert_eq!(total_audible_frames(encoded.timing), total_frames);
 
             let decoded = decode_left_channel(encoded.bytes.clone(), encoded.timing);
             let decoded_frames = u64::try_from(decoded.len()).expect("decoded frames fit u64");

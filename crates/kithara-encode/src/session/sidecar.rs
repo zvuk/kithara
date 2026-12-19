@@ -46,17 +46,13 @@ pub struct MixSidecarSpec {
 
 /// Project `spec` into a cue sheet or a JSON chapter list.
 ///
-/// Cue `INDEX` times and JSON `start_ms` values use the audible
-/// `session_frame`. `coded_frame` is [`CodecTiming::audible_frame_to_decoded`].
-/// JSON keys stay in a fixed order and optional mix strings are omitted when
-/// absent. Chapter `title` and `artist` are JSON `null` when absent.
+/// Cue `INDEX` times and JSON `start_ms` values use audible `session_frame`,
+/// while `coded_frame` uses [`CodecTiming::audible_frame_to_decoded`].
 ///
 /// # Errors
-///
-/// Returns [`EncodeError::InvalidInput`] when `sample_rate` is zero,
-/// `audio_file` is empty, track start frames move backwards, a start frame
-/// passes `timing.input_frames` (when that count is non-zero), or a coded
-/// frame or CD index cannot be represented.
+/// Returns [`EncodeError::InvalidInput`] for a zero `sample_rate`, empty
+/// `audio_file`, out-of-order or out-of-bounds track frames, or unrepresentable
+/// coded frames / CD indices.
 pub fn project_mix_sidecar(
     spec: &MixSidecarSpec,
     sample_rate: u32,
@@ -340,11 +336,11 @@ fn push_quoted(out: &mut String, value: &str) {
 }
 
 fn push_control_escape(out: &mut String, control: char) {
+    const HEX: [u8; 16] = *b"0123456789ABCDEF";
     let Some(byte) = u8::try_from(u32::from(control)).ok() else {
         out.push(control);
         return;
     };
-    const HEX: [u8; 16] = *b"0123456789ABCDEF";
     out.push_str("\\u00");
     out.push(char::from(HEX[usize::from(byte >> 4)]));
     out.push(char::from(HEX[usize::from(byte & 0x0f)]));

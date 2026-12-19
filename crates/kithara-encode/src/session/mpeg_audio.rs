@@ -3,18 +3,7 @@
 use kithara_stream::ContainerFormat;
 
 use super::{CodecTiming, ContainerFinish, ContainerWrite};
-use crate::{EncodeError, EncodeResult, EncodedAccessUnit};
-
-const MPEG_HEADER_LEN: usize = 4;
-const XING_PREFIX_LEN: usize = 16;
-const XING_FRAMES_ONLY_LEN: usize = 12;
-const LAME_EXT_LEN: usize = 36;
-const XING_FLAG_FRAMES: u32 = 0x0000_0001;
-const XING_FLAG_BYTES: u32 = 0x0000_0002;
-const MPEG1_LAYER3_KBPS: [u32; 15] = [
-    0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
-];
-const MPEG2_LAYER3_KBPS: [u32; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+use crate::{EncodeError, EncodeResult, EncodedAccessUnit, consts};
 
 /// MPEG version parameters needed to size the reserved Info header frame.
 struct MpegLayout {
@@ -211,7 +200,7 @@ impl MpegAudioContainer {
 
     fn info_frame(&self, timing: CodecTiming, total_bytes: u64) -> EncodeResult<Vec<u8>> {
         let mut frame = vec![0_u8; self.info_frame_len];
-        let pos = MPEG_HEADER_LEN + self.side_info_len;
+        let pos = consts::MPEG_HEADER_LEN + self.side_info_len;
         let xing_len = self.write_xing(&mut frame, pos, total_bytes)?;
         write_lame(&mut frame, pos + xing_len, timing, Self::LAME_DECODER_DELAY)?;
         Ok(frame)
@@ -220,9 +209,9 @@ impl MpegAudioContainer {
     fn write_xing(&self, frame: &mut [u8], pos: usize, total_bytes: u64) -> EncodeResult<usize> {
         let total_bytes_u32 = u32::try_from(total_bytes).ok();
         let xing_len = if total_bytes_u32.is_some() {
-            XING_PREFIX_LEN
+            consts::XING_PREFIX_LEN
         } else {
-            XING_FRAMES_ONLY_LEN
+            consts::XING_FRAMES_ONLY_LEN
         };
         let end = pos
             .checked_add(xing_len)
@@ -233,11 +222,11 @@ impl MpegAudioContainer {
             ));
         }
         let flags = if total_bytes_u32.is_some() {
-            XING_FLAG_FRAMES | XING_FLAG_BYTES
+            consts::XING_FLAG_FRAMES | consts::XING_FLAG_BYTES
         } else {
-            XING_FLAG_FRAMES
+            consts::XING_FLAG_FRAMES
         };
-        frame[..MPEG_HEADER_LEN].copy_from_slice(&self.header_word.to_be_bytes());
+        frame[..consts::MPEG_HEADER_LEN].copy_from_slice(&self.header_word.to_be_bytes());
         frame[pos..pos + 4].copy_from_slice(b"Info");
         frame[pos + 4..pos + 8].copy_from_slice(&flags.to_be_bytes());
         frame[pos + 8..pos + 12].copy_from_slice(&self.mpeg_frames.to_be_bytes());
@@ -250,22 +239,22 @@ impl MpegAudioContainer {
 
 fn mpeg_layout(sample_rate: u32) -> EncodeResult<MpegLayout> {
     let mpeg1 = |sample_rate_index| MpegLayout {
-        bitrates_kbps: &MPEG1_LAYER3_KBPS,
+        sample_rate_index,
+        bitrates_kbps: &consts::MPEG1_LAYER3_KBPS,
         samples_per_frame: 1_152,
         min_header_kbps: 128,
-        sample_rate_index,
         slot_factor: 144,
         version_bits: 0b11,
         side_info_len_mono: 17,
         side_info_len_stereo: 32,
     };
     let mpeg2 = |version_bits, sample_rate_index| MpegLayout {
-        bitrates_kbps: &MPEG2_LAYER3_KBPS,
+        sample_rate_index,
+        version_bits,
+        bitrates_kbps: &consts::MPEG2_LAYER3_KBPS,
         samples_per_frame: 576,
         min_header_kbps: 64,
-        sample_rate_index,
         slot_factor: 72,
-        version_bits,
         side_info_len_mono: 9,
         side_info_len_stereo: 17,
     };
@@ -328,10 +317,10 @@ fn mpeg_info_frame_len(
 }
 
 fn xing_tag_len(side_info_len: usize) -> Option<usize> {
-    MPEG_HEADER_LEN
+    consts::MPEG_HEADER_LEN
         .checked_add(side_info_len)
-        .and_then(|pos| pos.checked_add(XING_PREFIX_LEN))
-        .and_then(|lame| lame.checked_add(LAME_EXT_LEN))
+        .and_then(|pos| pos.checked_add(consts::XING_PREFIX_LEN))
+        .and_then(|lame| lame.checked_add(consts::LAME_EXT_LEN))
 }
 
 fn mpeg_header_word(
@@ -351,7 +340,7 @@ fn mpeg_header_word(
 }
 
 fn is_mpeg_sync(bytes: &[u8]) -> bool {
-    bytes.len() >= MPEG_HEADER_LEN && bytes[0] == 0xff && (bytes[1] & 0xe0) == 0xe0
+    bytes.len() >= consts::MPEG_HEADER_LEN && bytes[0] == 0xff && (bytes[1] & 0xe0) == 0xe0
 }
 
 fn write_lame(
@@ -361,7 +350,7 @@ fn write_lame(
     decoder_delay: u32,
 ) -> EncodeResult<()> {
     let end = lame
-        .checked_add(LAME_EXT_LEN)
+        .checked_add(consts::LAME_EXT_LEN)
         .ok_or_else(|| EncodeError::InvalidInput("MPEG LAME tag offset overflow".to_owned()))?;
     if end > frame.len() {
         return Err(EncodeError::InvalidInput(
@@ -421,11 +410,14 @@ mod tests {
         };
         let done = container.finish(timing).expect("finish >4 GiB mpeg");
         let frame = &done.writes[0].bytes;
-        let pos = MPEG_HEADER_LEN + 32;
+        let pos = consts::MPEG_HEADER_LEN + 32;
         assert_eq!(&frame[pos..pos + 4], b"Info");
-        assert_eq!(frame[pos + 4..pos + 8], XING_FLAG_FRAMES.to_be_bytes());
+        assert_eq!(
+            frame[pos + 4..pos + 8],
+            consts::XING_FLAG_FRAMES.to_be_bytes()
+        );
         assert_eq!(frame[pos + 8..pos + 12], 40_u32.to_be_bytes());
-        let lame = pos + XING_FRAMES_ONLY_LEN;
+        let lame = pos + consts::XING_FRAMES_ONLY_LEN;
         assert_eq!(&frame[lame..lame + 9], b"Lavc     ");
         let trim = u32::from_be_bytes([0, frame[lame + 21], frame[lame + 22], frame[lame + 23]]);
         assert_eq!(trim >> 12, 1_105 - 529);

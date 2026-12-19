@@ -6,6 +6,56 @@ use kithara_output::{RenderSink, RenderSinkError};
 
 use crate::{RecordingConfig, RecordingError, RecordingResult, RecordingSink};
 
+/// Transactional writer for a projected mix sidecar (CUE or JSON chapters).
+///
+/// Dropping an uncommitted writer automatically aborts its underlying sink.
+pub struct MixSidecarWriter<W: RecordingSink> {
+    spec: MixSidecarSpec,
+    sink: Option<W>,
+}
+
+impl<W: RecordingSink> MixSidecarWriter<W> {
+    /// Pair a sidecar specification with a transactional destination sink.
+    #[must_use]
+    pub fn new(spec: MixSidecarSpec, sink: W) -> Self {
+        Self {
+            spec,
+            sink: Some(sink),
+        }
+    }
+
+    /// Project the sidecar from `timing` and atomically publish it.
+    ///
+    /// # Errors
+    /// Returns a sidecar projection, sink write, or commit failure. The
+    /// underlying sink is aborted on any error.
+    pub fn commit(
+        mut self,
+        sample_rate: u32,
+        timing: CodecTiming,
+    ) -> RecordingResult<W::Output, W::Error> {
+        let text = project_mix_sidecar(&self.spec, sample_rate, timing)?;
+        let bytes = text.as_bytes();
+        let final_len =
+            u64::try_from(bytes.len()).map_err(|_| RecordingError::FrameCountOverflow)?;
+        let Some(sink) = self.sink.as_mut() else {
+            return Err(RecordingError::Inactive);
+        };
+        sink.write_at(0, bytes).map_err(RecordingError::Sink)?;
+        let output = sink.commit(final_len).map_err(RecordingError::Sink)?;
+        self.sink.take();
+        Ok(output)
+    }
+}
+
+impl<W: RecordingSink> Drop for MixSidecarWriter<W> {
+    fn drop(&mut self) {
+        if let Some(mut sink) = self.sink.take() {
+            sink.abort();
+        }
+    }
+}
+
 /// Shared encode, container, and transaction core for one recording part.
 pub struct RecordingCore<S: RecordingSink> {
     container: Option<ContainerSession>,
@@ -14,7 +64,6 @@ pub struct RecordingCore<S: RecordingSink> {
     sink: Option<S>,
     frames: u64,
     channels: usize,
-    sample_rate: u32,
 }
 
 impl<S: RecordingSink> RecordingCore<S> {
@@ -55,7 +104,6 @@ impl<S: RecordingSink> RecordingCore<S> {
             container: Some(container),
             encoder: Some(encoder),
             frames: 0,
-            sample_rate: config.encode().sample_rate,
             sink: Some(sink),
         })
     }
@@ -76,10 +124,16 @@ impl<S: RecordingSink> RecordingCore<S> {
     /// Returns a terminal frame-count, encode, sink, or commit failure. No
     /// partial part is published.
     pub fn finish(self) -> RecordingResult<S::Output, S::Error> {
-        self.finish_inner().map(|(output, _)| output)
+        self.finish_with_timing().map(|(output, _)| output)
     }
 
-    fn finish_inner(mut self) -> RecordingResult<(S::Output, CodecTiming), S::Error> {
+    /// Flush and publish the part, returning the encoder timing used to finish
+    /// it.
+    ///
+    /// # Errors
+    /// Returns a terminal frame-count, encode, sink, or commit failure. No
+    /// partial part is published.
+    pub fn finish_with_timing(mut self) -> RecordingResult<(S::Output, CodecTiming), S::Error> {
         if let Some(expected) = self.expected_frames
             && expected != self.frames
         {
@@ -111,64 +165,6 @@ impl<S: RecordingSink> RecordingCore<S> {
         };
         self.sink.take();
         Ok((output, finished_encoder.timing))
-    }
-
-    /// Flush and publish the part, then write the projected mix sidecar.
-    ///
-    /// # Errors
-    /// Returns a terminal frame-count, encode, sidecar, sink, or commit
-    /// failure. The sidecar transaction is aborted on any error.
-    pub fn finish_with_sidecar<W>(
-        self,
-        spec: &MixSidecarSpec,
-        mut sidecar_sink: W,
-    ) -> RecordingResult<(S::Output, W::Output), S::Error>
-    where
-        W: RecordingSink<Error = S::Error>,
-    {
-        let sample_rate = self.sample_rate;
-        match self.finish_inner() {
-            Err(error) => {
-                sidecar_sink.abort();
-                Err(error)
-            }
-            Ok((audio_output, timing)) => {
-                let text = match project_mix_sidecar(spec, sample_rate, timing) {
-                    Ok(text) => text,
-                    Err(error) => {
-                        sidecar_sink.abort();
-                        return Err(error.into());
-                    }
-                };
-                let bytes = text.as_bytes();
-                if let Err(error) = sidecar_sink.write_at(0, bytes) {
-                    sidecar_sink.abort();
-                    return Err(RecordingError::Sink(error));
-                }
-                let final_len = u64::try_from(bytes.len()).map_err(|_| {
-                    sidecar_sink.abort();
-                    RecordingError::FrameCountOverflow
-                })?;
-                let sidecar_output = match sidecar_sink.commit(final_len) {
-                    Ok(out) => out,
-                    Err(error) => {
-                        sidecar_sink.abort();
-                        return Err(RecordingError::Sink(error));
-                    }
-                };
-                Ok((audio_output, sidecar_output))
-            }
-        }
-    }
-
-    /// Flush and publish the part, returning the encoder timing used to finish
-    /// it.
-    ///
-    /// # Errors
-    /// Returns a terminal frame-count, encode, sink, or commit failure. No
-    /// partial part is published.
-    pub fn finish_with_timing(self) -> RecordingResult<(S::Output, CodecTiming), S::Error> {
-        self.finish_inner()
     }
 
     /// Encode and write complete interleaved PCM frames.

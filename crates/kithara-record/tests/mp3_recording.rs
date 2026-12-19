@@ -5,7 +5,7 @@
 //! Fixture provenance: PCM is generated in this file as deterministic stereo
 //! samples from frame index. No host fixture store is used.
 //!
-//! Axes: MPEG Layer III at 44_100 Hz, 2 channels, and 320_000 bps; ragged PCM
+//! Axes: MPEG Layer III at 44100 Hz, 2 channels, and 320000 bps; ragged PCM
 //! chunking; `SidecarFormat::Cue` versus `SidecarFormat::JsonChapters`;
 //! clean finish, finalization failure, and drop before finish.
 //!
@@ -14,9 +14,9 @@
 //! frame-count mismatch, header-rewrite sink failure, commit sink failure,
 //! and abort of an unfinished transaction.
 //!
-//! Numerical thresholds: 88_200 input frames (2 seconds at 44_100 Hz), a
-//! reserved Info header of 1_044 bytes so incremental writes start at offset
-//! 1_044, and a two-track mix sidecar.
+//! Numerical thresholds: 88200 input frames (2 seconds at 44100 Hz), a
+//! reserved Info header of 1044 bytes so incremental writes start at offset
+//! 1044, and a two-track mix sidecar.
 
 use std::{
     io,
@@ -27,7 +27,9 @@ use std::{
 };
 
 use kithara_encode::{EncodeConfig, MixSidecarSpec, MixTrackEntry, SidecarFormat};
-use kithara_record::{RecordingConfig, RecordingCore, RecordingError, RecordingSink};
+use kithara_record::{
+    MixSidecarWriter, RecordingConfig, RecordingCore, RecordingError, RecordingSink,
+};
 use kithara_stream::{AudioCodec, ContainerFormat};
 use kithara_test_utils::kithara;
 
@@ -193,8 +195,10 @@ fn recording_config() -> RecordingConfig {
 fn stereo_pcm(frames: usize) -> Vec<f32> {
     let mut samples = Vec::with_capacity(frames * usize::from(CHANNELS));
     for frame in 0..frames {
-        let left = ((frame % 97) as f32 / 97.0) * 0.5 - 0.25;
-        let right = ((frame % 53) as f32 / 53.0) * 0.4 - 0.2;
+        let left =
+            (f32::from(u8::try_from(frame % 97).expect("mod 97 fits u8")) / 97.0) * 0.5 - 0.25;
+        let right =
+            (f32::from(u8::try_from(frame % 53).expect("mod 53 fits u8")) / 53.0) * 0.4 - 0.2;
         samples.push(left);
         samples.push(right);
     }
@@ -264,7 +268,7 @@ fn assert_incremental_mp3_writes(writes: &[(u64, usize)]) {
 }
 
 fn assert_mp3_info_header(bytes: &[u8]) {
-    assert!(bytes.len() > INFO_HEADER_BYTES as usize);
+    assert!(u64::try_from(bytes.len()).expect("len fits u64") > INFO_HEADER_BYTES);
     assert_eq!(bytes[0], 0xff, "MPEG sync byte");
     assert_eq!(bytes[1] & 0xe0, 0xe0, "MPEG sync mask");
     assert!(
@@ -300,10 +304,13 @@ fn recording_core_streams_mp3_incrementally_and_commits_sidecar_after_audio() {
     assert!(!audio_watch.committed());
     assert!(!sidecar_watch.committed());
 
-    let spec = two_track_spec(SidecarFormat::Cue);
-    let (audio, sidecar) = recording
-        .finish_with_sidecar(&spec, sidecar_sink)
-        .expect("finish MP3 recording with cue sidecar");
+    let sidecar_writer = MixSidecarWriter::new(two_track_spec(SidecarFormat::Cue), sidecar_sink);
+    let (audio, timing) = recording
+        .finish_with_timing()
+        .expect("finish MP3 recording");
+    let sidecar = sidecar_writer
+        .commit(SAMPLE_RATE, timing)
+        .expect("commit cue sidecar");
 
     assert!(audio_watch.committed());
     assert!(!audio_watch.aborted());
@@ -332,10 +339,14 @@ fn recording_core_emits_json_chapter_sidecar_on_clean_finish() {
     let mut recording = open_core(audio_sink, Some(INPUT_FRAMES as u64));
     push_ragged(&mut recording, &stereo_pcm(INPUT_FRAMES));
 
-    let spec = two_track_spec(SidecarFormat::JsonChapters);
-    let (_audio, sidecar) = recording
-        .finish_with_sidecar(&spec, sidecar_sink)
-        .expect("finish MP3 recording with JSON sidecar");
+    let sidecar_writer =
+        MixSidecarWriter::new(two_track_spec(SidecarFormat::JsonChapters), sidecar_sink);
+    let (_audio, timing) = recording
+        .finish_with_timing()
+        .expect("finish MP3 recording");
+    let sidecar = sidecar_writer
+        .commit(SAMPLE_RATE, timing)
+        .expect("commit JSON sidecar");
 
     assert!(audio_watch.committed());
     assert!(sidecar_watch.committed());
@@ -370,8 +381,11 @@ fn finalization_failure_leaves_audio_and_sidecar_uncommitted() {
         let mut recording = open_core(audio_sink, expected_frames);
         push_ragged(&mut recording, &samples);
         assert_incremental_mp3_writes(&audio_watch.writes());
+        let sidecar_writer =
+            MixSidecarWriter::new(two_track_spec(SidecarFormat::Cue), sidecar_sink);
         let error = recording
-            .finish_with_sidecar(&two_track_spec(SidecarFormat::Cue), sidecar_sink)
+            .finish_with_timing()
+            .and_then(|(_, timing)| sidecar_writer.commit(SAMPLE_RATE, timing))
             .expect_err("finalization failure must abort both sinks");
         if is_mismatch {
             assert!(matches!(error, RecordingError::FrameCountMismatch { .. }));

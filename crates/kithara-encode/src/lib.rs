@@ -1,6 +1,7 @@
 #[cfg(all(not(target_arch = "wasm32"), feature = "monkeys-audio"))]
 mod ape;
 mod config;
+mod consts;
 mod error;
 mod factory;
 #[cfg(not(target_arch = "wasm32"))]
