@@ -4839,8 +4839,7 @@ pub(super) fn projecting_track() -> (Track, NonZeroU32) {
     (track, rate)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[kithara::test]
+#[kithara::test(cfg(not(target_arch = "wasm32")))]
 #[case::snapshot(0)]
 #[case::position(1)]
 #[case::end(2)]

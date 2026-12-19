@@ -1336,8 +1336,7 @@ mod tests {
             );
         }
 
-        #[cfg(feature = "opus")]
-        #[kithara::test]
+        #[kithara::test(cfg(feature = "opus"))]
         fn opus_pre_skip_stays_outside_the_codec_on_the_declared_raw_clock() {
             assert_pcm_geometry(
                 signal_profile_opus_libopus_48000_2ch().bytes(),

@@ -333,8 +333,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "symphonia")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "symphonia"))]
     #[case::native_original(0, false, true, Duration::ZERO, false, 32_000)]
     #[case::native_retained(1, false, true, Duration::ZERO, false, 32_000)]
     #[case::software_original(0, true, true, Duration::ZERO, false, 32_000)]
@@ -512,8 +511,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(apple_backend, feature = "symphonia"))]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(any(apple_backend, feature = "symphonia")))]
     fn he_aac_v2_profile_failure_restores_the_contract_origin() {
         let bytes = include_bytes!("../../tests/decode/fixtures/android-layout-2.aac").to_vec();
         let control = kithara_stream::ReaderControl::new(None);

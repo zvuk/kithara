@@ -253,8 +253,7 @@ mod tests {
         assert_eq!(profile.input(), ReaderInput::Incremental);
     }
 
-    #[cfg(feature = "resample-rubato")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "resample-rubato"))]
     fn decoder_resampler_config_keeps_typed_backend() {
         let target_sample_rate = std::num::NonZeroU32::new(48_000).expect("test rate");
         let config: DecoderResamplerConfig<RubatoBackend> = DecoderResamplerConfig::builder()

@@ -375,7 +375,6 @@ async fn phase_continuity_file_local_socket_free(
     local_run_case(asset, backend).await;
 }
 
-#[cfg(feature = "apple-fused-src")]
 #[kithara::test(
     platform = apple,
     tokio,
@@ -384,7 +383,7 @@ async fn phase_continuity_file_local_socket_free(
     timeout(Long),
     hang_timeout_secs(1),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug")
-)]
+, cfg(feature = "apple-fused-src"))]
 async fn phase_continuity_file_apple_fused_src_44k_to_host_48k(
     local_m4a: (SignalAsset, TestTempDir, PathBuf),
 ) {

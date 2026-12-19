@@ -179,8 +179,7 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(windows))]
     fn an_audio_feed_thread_joins_the_mmcss_audio_task() {
         let (answer, ()) = on_fresh_thread(ThreadClass::AudioFeed, || ());
 

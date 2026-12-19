@@ -178,8 +178,7 @@ mod tests {
         assert_query_identity_separates_tracks(&document, "cdn.example.test");
     }
 
-    #[kithara::test(native)]
-    #[cfg(feature = "zvuk")]
+    #[kithara::test(native, cfg(feature = "zvuk"))]
     fn baked_zvuk_document_query_identity_separates_tracks_without_splitting_renewed_urls() {
         let document: Document =
             serde_yaml_ng::from_str(BAKED_DOCUMENT).expect("the baked document parses");

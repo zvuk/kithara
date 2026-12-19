@@ -211,8 +211,7 @@ mod tests {
     use super::{PostError, Refused, mailbox};
     use crate::wakes::waker;
 
-    #[cfg(target_arch = "wasm32")]
-    #[kithara::test(wasm)]
+    #[kithara::test(wasm, cfg(target_arch = "wasm32"))]
     async fn async_tickets_preserve_pending_deadlines_and_owner_outcomes() {
         use std::{pin::pin, task::Poll};
 

@@ -202,8 +202,7 @@ mod tests {
 
     use super::*;
 
-    #[cfg(feature = "iced")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "iced"))]
     fn composite_wgsl_exposes_fullscreen_sample_entry_points() {
         assert!(COMPOSITE_WGSL.contains("fn vs_main"));
         assert!(COMPOSITE_WGSL.contains("fn fs_main"));

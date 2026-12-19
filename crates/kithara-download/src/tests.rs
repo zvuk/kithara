@@ -1625,12 +1625,12 @@ async fn probe_less_commands_saturate_max_concurrent() {
 ///
 /// A regression that reverts to a per-Downloader client multiplies the opened
 /// connection count by `WAVES`, immediately tripping the assertion.
-#[cfg(not(target_os = "android"))]
 #[kithara::test(
     tokio,
     timeout(Heavy),
     flash(false),
-    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+    ignore(flash, "real-clock CPU work; runs in real-clock lane"),
+    cfg(not(target_os = "android"))
 )]
 async fn shared_client_keepalive_bounds_connection_count() {
     const PARALLEL_DLS: usize = 8;

@@ -300,8 +300,7 @@ mod speed_curve_evidence {
 #[cfg(not(target_os = "android"))]
 use speed_curve_evidence::{curve_evidence, curve_evidence_key};
 
-#[cfg(not(target_os = "android"))]
-#[kithara::test]
+#[kithara::test(cfg(not(target_os = "android")))]
 fn curve_evidence_references_preserve_every_exact_definition() {
     use std::{collections::HashMap, num::NonZeroU64};
 

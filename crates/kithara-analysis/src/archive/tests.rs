@@ -187,8 +187,7 @@ fn create_bytes(analysis: TrackAnalysis) -> Vec<u8> {
     bytes
 }
 
-#[cfg(all(feature = "beat-nn", feature = "analysis-waveform"))]
-#[kithara::test(native)]
+#[kithara::test(native, cfg(all(feature = "beat-nn", feature = "analysis-waveform")))]
 fn effective_application_fingerprint_fits_the_compact_header() {
     let fingerprint =
         AnalyzerBuilder::<RubatoBackend, _>::new(kithara_test_utils::bufpool::pools())
@@ -635,8 +634,7 @@ fn parser_rejects_index_coverage_disagreement() {
     ));
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 fn a_stored_waveform_is_served_only_for_its_requested_factor() {
     let fingerprint = |fold| {
         AnalyzerBuilder::<NoResamplerBackend, _>::new(kithara_test_utils::bufpool::pools())

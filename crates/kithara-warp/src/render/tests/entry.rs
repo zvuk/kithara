@@ -97,8 +97,7 @@ fn source_span(renderer: &WarpRenderer, start: u64, frames: usize) -> AudioChunk
     input
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide")))]
 #[case::signalsmith_keylocked(consts::SR, StretchKind::Signalsmith, true; cfg(feature = "stretch-signalsmith"))]
 #[case::signalsmith_keylocked_host_rate_differs(48_000, StretchKind::Signalsmith, true; cfg(feature = "stretch-signalsmith"))]
 #[case::signalsmith_varispeed(consts::SR, StretchKind::Signalsmith, false; cfg(feature = "stretch-signalsmith"))]
@@ -160,8 +159,7 @@ fn an_entered_plan_presents_its_activation_source_after_exact_history(
     assert!(output.frames() > 0);
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide")))]
 #[case::signalsmith(StretchKind::Signalsmith, true; cfg(feature = "stretch-signalsmith"))]
 #[case::glide(StretchKind::Glide, false; cfg(feature = "stretch-glide"))]
 fn an_entered_plan_refuses_a_landing_after_its_activation_source(

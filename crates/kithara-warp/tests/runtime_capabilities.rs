@@ -30,8 +30,7 @@ impl<S: kithara_bufpool::HasPool<f32>> TerminalDrain for kithara_warp::WarpRende
     }
 }
 
-#[cfg(feature = "stretch-identity")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "stretch-identity"))]
 fn identity_preserves_pcm_and_unity_accounting_despite_live_controls() {
     let bits = [
         0x0000_0000,
@@ -132,8 +131,7 @@ fn identity_preserves_pcm_and_unity_accounting_despite_live_controls() {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[kithara::test]
+#[kithara::test(cfg(not(target_arch = "wasm32")))]
 fn warp_unity_preserves_original_samples(warp_sine: Vec<f32>) {
     let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("fixture sample rate"));
     let pools = pools();

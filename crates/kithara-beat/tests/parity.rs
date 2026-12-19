@@ -70,8 +70,7 @@ fn beat_pcm() -> Vec<f32> {
     load_pcm_fixture("beat_test_mono_22050.f32le")
 }
 
-#[cfg(feature = "cuda")]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), cfg(feature = "cuda"))]
 #[case::standard(BeatConfig::builder().backend(BeatBackend::Cuda { device_id: 0 }).build())]
 #[case::explicit(BeatConfig::builder()
     .backend(BeatBackend::Cuda { device_id: 0 })
@@ -153,8 +152,7 @@ fn cuda_matches_cpu_and_python_small_model(beat_pcm: Vec<f32>, #[case] config: B
     );
 }
 
-#[cfg(feature = "cuda")]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), cfg(feature = "cuda"))]
 #[ignore = "requires native GPU ONNX Runtime and NVIDIA CUDA/cuDNN"]
 fn cuda_detectors_reuse_the_runtime_after_sessions_drop(beat_pcm: Vec<f32>) {
     let config = BeatConfig::builder()
@@ -204,8 +202,7 @@ fn cuda_detectors_reuse_the_runtime_after_sessions_drop(beat_pcm: Vec<f32>) {
     }
 }
 
-#[cfg(feature = "cuda")]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), cfg(feature = "cuda"))]
 #[ignore = "requires native GPU ONNX Runtime"]
 fn an_invalid_cuda_device_never_selects_cpu_inference() {
     let config = BeatConfig::builder()
@@ -236,8 +233,7 @@ fn ort_library_path() -> PathBuf {
     path_from_env("ORT_DYLIB_PATH").expect("explicit native GPU ONNX Runtime library path")
 }
 
-#[cfg(feature = "cuda")]
-#[kithara::test(native)]
+#[kithara::test(native, cfg(feature = "cuda"))]
 fn an_invalid_cuda_library_returns_the_configured_path() {
     let directory = temp_dir();
     let library_path = directory.path().join("missing-onnxruntime");
@@ -255,8 +251,7 @@ fn an_invalid_cuda_library_returns_the_configured_path() {
     }
 }
 
-#[cfg(feature = "cuda")]
-#[kithara::test(native)]
+#[kithara::test(native, cfg(feature = "cuda"))]
 fn a_cuda_backend_requires_a_caller_environment() {
     let result = BeatThis::builder()
         .mel_model(MEL_MODEL_BYTES)

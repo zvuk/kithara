@@ -390,8 +390,7 @@ mod tests {
         AudioEvent, AudioSource, DecoderEvent, ResamplerKind, RubatoBackend, mock::produced_audio,
     };
 
-    #[cfg(feature = "symphonia")]
-    #[kithara::test(native, tokio, timeout(Long))]
+    #[kithara::test(native, tokio, timeout(Long), cfg(feature = "symphonia"))]
     async fn initial_decoder_preserves_a_resident_wavs_pcm() {
         use std::io::Cursor;
 

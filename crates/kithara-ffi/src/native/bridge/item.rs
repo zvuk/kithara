@@ -361,12 +361,15 @@ mod tests {
         );
     }
 
-    #[cfg(all(
-        not(target_arch = "wasm32"),
-        not(target_os = "ios"),
-        not(target_os = "android")
-    ))]
-    #[kithara::test(tokio, timeout(Long))]
+    #[kithara::test(
+        tokio,
+        timeout(Long),
+        cfg(all(
+            not(target_arch = "wasm32"),
+            not(target_os = "ios"),
+            not(target_os = "android")
+        ))
+    )]
     #[case::auth_expired(401, None, FfiSourceFailureKind::AuthExpired)]
     #[case::rate_limited(
         429,
@@ -749,8 +752,7 @@ mod tests {
         ));
     }
 
-    #[cfg(target_pointer_width = "64")]
-    #[kithara::test]
+    #[kithara::test(cfg(target_pointer_width = "64"))]
     fn overflowing_variant_indices_are_filtered_or_skipped() {
         let overflow = usize::try_from(u64::from(u32::MAX) + 1)
             .expect("64-bit hosts can represent indices above u32::MAX");

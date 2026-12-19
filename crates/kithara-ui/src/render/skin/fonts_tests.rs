@@ -85,8 +85,7 @@ fn declared_fonts_fail_on_missing_or_invalid_bytes() {
     ));
 }
 
-#[cfg(feature = "vello")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "vello"))]
 fn the_painted_glyphs_keep_the_same_font_and_positions_the_skin_measured() {
     use crate::{
         backends::VelloBackend,

@@ -422,8 +422,7 @@ mod tests {
         assert_sample_bits(&render_seek_pcm(start), &original);
     }
 
-    #[cfg(feature = "encoded")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "encoded"))]
     fn prepared_opus_packet_preserves_the_original_pcm_and_encoder_bytes() {
         let input: Vec<f32> = (0_u16..960)
             .flat_map(|frame| {
@@ -444,8 +443,7 @@ mod tests {
         assert_eq!(decoder_opus_packet(&[&prepared]), &encoded[..len]);
     }
 
-    #[cfg(feature = "encoded")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "encoded"))]
     fn opus_packet_keys_its_build_encoder_profile_and_prepared_pcm() {
         let definition = inventory::iter::<crate::registry::AssetDef>
             .into_iter()

@@ -156,20 +156,18 @@ pub(super) async fn render_effect_window(harness: &OfflinePlayer, frames: usize)
     output
 }
 
-#[cfg(not(rtsan))]
-#[kithara::test(tokio, platform = all)]
+#[kithara::test(tokio, platform = all, cfg(not(rtsan)))]
 async fn deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
     deck_eq_format_change(true).await;
 }
 
-#[cfg(not(rtsan))]
 #[kithara::test(
     tokio,
     tracing(
         "kithara_render_probe=trace,kithara_decode_probe=trace,kithara_audio_probe=trace,kithara_worker_probe=trace,kithara_test::host_rate_telemetry=info,host_rate_feed_intervals=info,warp_target_cost=debug"
     ),
     platform = all,
-)]
+cfg(not(rtsan)))]
 async fn nonblocking_deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
     #[cfg(not(any(feature = "flash", feature = "no-block")))]
     let sampling = kithara::platform::tokio::task::spawn(trace_native_feeds());
@@ -181,8 +179,7 @@ async fn nonblocking_deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate
     }
 }
 
-#[cfg(rtsan)]
-#[kithara::test(tokio, platform = all)]
+#[kithara::test(tokio, platform = all, cfg(rtsan))]
 async fn nonblocking_deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
     deck_eq_format_change(false).await;
 }
@@ -262,11 +259,13 @@ fn native_thread_cpu_ns(tid: &str) -> Option<u128> {
         .checked_add(u128::try_from(time.tv_nsec()).ok()?)
 }
 
-#[cfg(all(
-    target_os = "linux",
-    not(any(feature = "flash", feature = "no-block", rtsan))
-))]
-#[kithara::test(native)]
+#[kithara::test(
+    native,
+    cfg(all(
+        target_os = "linux",
+        not(any(feature = "flash", feature = "no-block", rtsan))
+    ))
+)]
 fn native_cpu_clock_observes_the_selected_worker() {
     use std::{fs, hint::black_box, sync::mpsc};
 

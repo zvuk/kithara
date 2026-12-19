@@ -153,8 +153,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "beat-cuda")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "beat-cuda"))]
     fn the_cuda_environment_is_a_construction_resource() {
         let config = BeatAnalysisConfig::<RubatoBackend>::default();
         assert!(config.cuda_environment().is_none());
@@ -165,8 +164,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "beat-cuda")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "beat-cuda"))]
     #[ignore = "requires native GPU ONNX Runtime"]
     fn the_cuda_environment_does_not_change_analysis_identity() {
         let config = BeatAnalysisConfig::<RubatoBackend>::default();
@@ -187,8 +185,7 @@ mod tests {
         assert_ne!(configured.cache_tag(), identity);
     }
 
-    #[cfg(all(feature = "beat-dsp", not(feature = "beat-nn")))]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(all(feature = "beat-dsp", not(feature = "beat-nn"))))]
     fn the_cache_tag_carries_the_tempo_the_detector_searches() {
         let tag = |tempo| {
             BeatAnalysisConfig::builder()
@@ -230,8 +227,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "beat-nn")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "beat-nn"))]
     fn the_cache_tag_carries_what_decides_the_grid() {
         let tag = BeatAnalysisConfig::<RubatoBackend>::default()
             .cache_tag()
@@ -244,8 +240,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "beat-nn")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "beat-nn"))]
     fn a_moved_picking_policy_changes_the_cache_tag() {
         let tag = |beat: BeatConfig| {
             BeatAnalysisConfig::builder()
@@ -319,8 +314,7 @@ mod document_tests {
         );
     }
 
-    #[cfg(feature = "beat-nn")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "beat-nn"))]
     fn a_nested_beat_patch_reaches_the_inner_field() {
         let patch: BeatAnalysisConfigPatch =
             serde_yaml_ng::from_str("beat:\n  peak_half_width: 5\n").expect("the document types");
@@ -357,8 +351,7 @@ mod document_tests {
         assert!(format!("{error}").contains("resampler_backend"), "{error}");
     }
 
-    #[cfg(feature = "beat-dsp")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "beat-dsp"))]
     fn a_nested_tempo_patch_reaches_the_searched_band() {
         let patch: BeatAnalysisConfigPatch =
             serde_yaml_ng::from_str("tempo:\n  prior: 100.0\n").expect("the document types");
@@ -376,8 +369,7 @@ mod document_tests {
         );
     }
 
-    #[cfg(feature = "beat-dsp")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "beat-dsp"))]
     fn a_tempo_the_comb_never_scores_is_refused_under_its_own_key() {
         let patch: BeatAnalysisConfigPatch =
             serde_yaml_ng::from_str("tempo:\n  low: 30.0\n").expect("the document types");
@@ -400,8 +392,7 @@ mod document_tests {
         );
     }
 
-    #[cfg(feature = "beat-dsp")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "beat-dsp"))]
     fn a_refused_tempo_leaves_every_other_key_of_the_document_uncommitted() {
         let patch: BeatAnalysisConfigPatch =
             serde_yaml_ng::from_str("target_rate: 48000\ntempo:\n  low: 30.0\n")

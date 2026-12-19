@@ -45,6 +45,8 @@ pub struct TestArgs {
     platform: Vec<PlatformEntry>,
     /// Cargo feature required for every case emitted by this function.
     feature: Option<syn::LitStr>,
+    /// Compile every emitted test only where this predicate holds.
+    cfg: Option<TokenStream>,
     /// Ignore every emitted test where this `cfg` predicate holds.
     ignore: Option<(TokenStream, syn::LitStr)>,
 }
@@ -117,6 +119,17 @@ impl TestArgs {
                 syn::parenthesized!(content in input);
                 let value: syn::LitStr = content.parse()?;
                 self.set_tracing_filter(Some(value.value()));
+            }
+            "cfg" => {
+                let content;
+                syn::parenthesized!(content in input);
+                let condition = crate::platform::cfg_predicate(&content.parse()?)?;
+                if !content.is_empty() {
+                    return Err(content.error("unexpected tokens after `cfg` predicate"));
+                }
+                if self.cfg.replace(condition).is_some() {
+                    return Err(Error::new(ident.span(), "cfg is repeated"));
+                }
             }
             "ignore" => {
                 let content;

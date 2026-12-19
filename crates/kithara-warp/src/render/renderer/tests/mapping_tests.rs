@@ -164,12 +164,11 @@ fn a_renderer_without_an_entered_plan_names_no_entry_source() {
     }
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn a_short_decoder_suffix_requests_the_next_mapped_source_frame() {
     let (mut renderer, meta) = renderer();
     renderer
@@ -199,12 +198,11 @@ fn a_short_decoder_suffix_requests_the_next_mapped_source_frame() {
     );
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 #[kithara::hang_watchdog]
 fn terminal_projection_recomputes_both_endpoints_and_keeps_the_selected_rate() {
     hang_tick!();
@@ -248,12 +246,11 @@ fn terminal_projection_recomputes_both_endpoints_and_keeps_the_selected_rate() {
     );
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 #[case::single(false)]
 #[case::finite_segments(true)]
 fn an_approach_preserves_one_analytic_basis_between_quanta(#[case] composite: bool) {
@@ -296,8 +293,7 @@ fn an_approach_preserves_one_analytic_basis_between_quanta(#[case] composite: bo
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[kithara::test]
+#[kithara::test(cfg(not(target_arch = "wasm32")))]
 fn varispeed_pcm_matches_scalar_geometry_across_spans() {
     let (mut renderer, mut meta) = renderer();
     meta.spec = AudioSpec::stereo(NonZeroU32::new(8_000).expect("fixture sample rate"));

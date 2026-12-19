@@ -625,7 +625,6 @@ pub(crate) async fn zvuk_176114086_sources() -> PreparedSources {
     prepared_sources(Provider::Library(ZVUK_176114086)).await
 }
 
-#[cfg(not(target_os = "android"))]
 #[kithara::test(
     native,
     tokio,
@@ -634,7 +633,8 @@ pub(crate) async fn zvuk_176114086_sources() -> PreparedSources {
     timeout(Heavy),
     tracing("info"),
     flash(false),
-    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+    ignore(flash, "real-clock CPU work; runs in real-clock lane"),
+    cfg(not(target_os = "android"))
 )]
 #[case::paused_sync_then_play(PAUSED_SYNC)]
 #[case::play_sync_seek(PLAY_SYNC_SEEK)]

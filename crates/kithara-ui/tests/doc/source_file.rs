@@ -74,8 +74,7 @@ fn a_name_that_spells_its_way_out_is_refused() {
 
 /// A name can stay inside the root and still be led out of it. The root is
 /// real, so the file it opens has to be real under the same prefix.
-#[cfg(unix)]
-#[kithara::test]
+#[kithara::test(cfg(unix))]
 fn a_symlink_leading_out_of_the_root_is_refused() {
     let (root, resolver) = rooted();
     let outside = TempDir::new().unwrap();

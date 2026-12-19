@@ -589,8 +589,7 @@ async fn a_scheduled_pass_seeks_before_it_decodes_anything(analysis_pcm: &'stati
     );
 }
 
-#[cfg(feature = "analysis-loudness")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-loudness"))]
 async fn weighted_preparation_starts_at_zero_and_refuses_a_producer_island(
     analysis_pcm: &'static [f32],
 ) {
@@ -624,8 +623,7 @@ async fn weighted_preparation_starts_at_zero_and_refuses_a_producer_island(
     }
 }
 
-#[cfg(feature = "analysis-loudness")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-loudness"))]
 async fn ordered_runs_cross_coarse_seek_preroll(analysis_pcm: &'static [f32]) {
     let frames = consts::SCHEDULE_EXTENT;
     let second = u64::from(spec().sample_rate.get());
@@ -1029,8 +1027,7 @@ async fn a_pass_its_reader_cut_short_is_not_settled(analysis_pcm: &'static [f32]
     );
 }
 
-#[cfg(feature = "analysis-loudness")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-loudness"))]
 async fn interrupted_weighted_preparation_keeps_unfinished_bars_unavailable(
     analysis_pcm: &'static [f32],
 ) {
@@ -1233,8 +1230,7 @@ mod artifacts {
             .with_beat_detector(beat_detector(), GridParams::default())
     }
 
-    #[cfg(feature = "analysis-loudness")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "analysis-loudness"))]
     async fn weighted_pass_revisits_the_producer_beat_prefix(analysis_pcm: &'static [f32]) {
         let frames = consts::SCHEDULE_EXTENT;
         let mut reference = None;

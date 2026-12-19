@@ -439,8 +439,7 @@ impl AudioNodeProcessor for PanickingProcessor {
     }
 }
 
-#[cfg(feature = "no-block")]
-#[kithara::test(tokio, flash(false))]
+#[kithara::test(tokio, flash(false), cfg(feature = "no-block"))]
 #[should_panic(expected = "[no_block]")]
 async fn session_command_bridge_does_not_suppress_runtime_blocking() {
     let _mode = force_panic_mode();

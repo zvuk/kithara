@@ -262,8 +262,7 @@ const FIXTURE: DrawFixture = {
     }
 };
 
-#[cfg(feature = "render")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "render"))]
 fn replaying_a_knob_list_encodes_one_path_per_geometry_command() {
     const BOUNDS: Rect = Rect {
         h: 39.0,

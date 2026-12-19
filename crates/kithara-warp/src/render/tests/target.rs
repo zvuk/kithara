@@ -7,12 +7,11 @@ use kithara_test_utils::kithara;
 use super::{WarpConfig, spec};
 use crate::{Pitch, WarpControls, test_pools::pools_with_budget as test_pools};
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 #[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
@@ -69,12 +68,11 @@ fn target_rebuild_reuses_one_target_pool_budget(#[case] backend: StretchKind) {
     }
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 #[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]

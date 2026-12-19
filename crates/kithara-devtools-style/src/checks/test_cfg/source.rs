@@ -1,0 +1,196 @@
+use std::ops::Range;
+
+use kithara_test_args::TestArgs;
+use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+use quote::quote;
+use syn::Meta;
+
+pub(super) struct Finding {
+    pub(super) line: usize,
+    gates: Vec<Group>,
+    harness: Option<Group>,
+}
+
+/// Tokens retain macro templates and skip strings and comments.
+pub(super) fn inspect(source: &str) -> Vec<Finding> {
+    let Ok(tokens) = source.parse() else {
+        return Vec::new();
+    };
+    let mut findings = Vec::new();
+    inspect_tokens(tokens, &mut findings);
+    findings
+}
+
+fn inspect_tokens(tokens: TokenStream, findings: &mut Vec<Finding>) {
+    let tokens: Vec<_> = tokens.into_iter().collect();
+    let mut index = 0;
+    while index < tokens.len() {
+        let mut attributes = Vec::new();
+        while let (Some(TokenTree::Punct(hash)), Some(TokenTree::Group(group))) =
+            (tokens.get(index), tokens.get(index + 1))
+        {
+            if hash.as_char() != '#' || group.delimiter() != Delimiter::Bracket {
+                break;
+            }
+            attributes.push(group.clone());
+            index += 2;
+        }
+        if !attributes.is_empty() {
+            inspect_attributes(&attributes, findings);
+        }
+        if let Some(TokenTree::Group(group)) = tokens.get(index) {
+            inspect_tokens(group.stream(), findings);
+        }
+        index += 1;
+    }
+}
+
+fn inspect_attributes(attributes: &[Group], findings: &mut Vec<Finding>) {
+    let mut gates = Vec::new();
+    let mut harness = None;
+    let mut case = false;
+    let mut asset = false;
+    for group in attributes {
+        let Ok(meta) = syn::parse2::<Meta>(group.stream()) else {
+            continue;
+        };
+        let names: Vec<_> = meta
+            .path()
+            .segments
+            .iter()
+            .map(|s| s.ident.to_string())
+            .collect();
+        if names == ["cfg"] && expressible_gate(&meta) {
+            gates.push(group.clone());
+        } else if names == ["kithara", "test"] {
+            harness = Some(group.clone());
+        } else if names == ["kithara", "asset"] {
+            asset = true;
+        } else if names.first().is_some_and(|name| name == "case") {
+            case = true;
+        }
+    }
+    if !gates.is_empty() && (harness.is_some() || (case && !asset)) {
+        findings.push(Finding {
+            line: gates[0].span().start().line,
+            gates,
+            harness,
+        });
+    }
+}
+
+/// The parser owns predicate syntax and aliases. Only move a predicate when
+/// that parser preserves its meaning. Raw flags with alias names stay raw.
+fn expressible_gate(meta: &Meta) -> bool {
+    let Meta::List(list) = meta else {
+        return false;
+    };
+    let predicate = &list.tokens;
+    let Ok(args) = syn::parse2::<TestArgs>(quote!(cfg(#predicate))) else {
+        return false;
+    };
+    args.cfg()
+        .is_some_and(|expanded| normalized(predicate.clone()) == normalized(expanded.clone()))
+}
+
+/// Ignore optional trailing commas when comparing predicate token trees.
+fn normalized(tokens: TokenStream) -> String {
+    let mut tokens: Vec<_> = tokens.into_iter().collect();
+    if matches!(tokens.last(), Some(TokenTree::Punct(comma)) if comma.as_char() == ',') {
+        tokens.pop();
+    }
+    tokens
+        .into_iter()
+        .map(|token| match token {
+            TokenTree::Group(group) => {
+                format!("{:?}({})", group.delimiter(), normalized(group.stream()))
+            }
+            token => token.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn arguments(attribute: &Group) -> Option<Group> {
+    attribute
+        .stream()
+        .into_iter()
+        .find_map(|token| match token {
+            TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis => Some(group),
+            _ => None,
+        })
+}
+
+fn inner(source: &str, group: &Group) -> String {
+    source[group.span_open().byte_range().end..group.span_close().byte_range().start].to_owned()
+}
+
+fn append(source: &str, group: &Group, option: &str) -> (Range<usize>, String) {
+    let end = group.span_close().byte_range().start;
+    let prefix = inner(source, group);
+    let separator = if prefix.trim().is_empty() || prefix.trim_end().ends_with(',') {
+        ""
+    } else {
+        ", "
+    };
+    (end..end, format!("{separator}{option}"))
+}
+
+fn edits(source: &str, finding: &Finding) -> Vec<(Range<usize>, String)> {
+    // A gate on a parameterized function applies to every case. Never move it
+    // to the next case alone. Standalone case templates need an explicit edit.
+    let Some(harness) = &finding.harness else {
+        return Vec::new();
+    };
+    let predicates: Vec<_> = finding
+        .gates
+        .iter()
+        .filter_map(arguments)
+        .map(|g| inner(source, &g))
+        .collect();
+    let predicate = if predicates.len() == 1 {
+        predicates[0].clone()
+    } else {
+        format!("all({})", predicates.join(", "))
+    };
+    let mut edits = Vec::new();
+    if let Some(args) = arguments(harness) {
+        let tokens: Vec<_> = args.stream().into_iter().collect();
+        let existing = tokens.windows(2).find_map(|pair| match pair {
+            [TokenTree::Ident(name), TokenTree::Group(group)] if name == "cfg" => Some(group),
+            _ => None,
+        });
+        if let Some(existing) = existing {
+            let range =
+                existing.span_open().byte_range().end..existing.span_close().byte_range().start;
+            edits.push((
+                range,
+                format!("all({}, {predicate})", inner(source, existing)),
+            ));
+        } else {
+            edits.push(append(source, &args, &format!("cfg({predicate})")));
+        }
+    } else {
+        let end = harness.span_close().byte_range().start;
+        edits.push((end..end, format!("(cfg({predicate}))")));
+    }
+    for gate in &finding.gates {
+        let range = gate.span().byte_range();
+        let hash = source[..range.start].rfind('#').unwrap_or(range.start);
+        let end = source[range.end..]
+            .find(|c: char| !c.is_whitespace())
+            .map_or(range.end, |n| range.end + n);
+        edits.push((hash..end, String::new()));
+    }
+    edits
+}
+
+pub(super) fn rewrite(source: &str, findings: &[Finding]) -> String {
+    let mut edits: Vec<_> = findings.iter().flat_map(|f| edits(source, f)).collect();
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut output = source.to_owned();
+    for (range, replacement) in edits {
+        output.replace_range(range, &replacement);
+    }
+    output
+}

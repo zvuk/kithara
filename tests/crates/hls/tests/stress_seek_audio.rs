@@ -528,7 +528,8 @@ fn resume_after_eof(audio: &mut HlsAudio, buf: &mut [f32], total_secs: f64) {
     serial,
     timeout(Long),
     flash(false),
-    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+    ignore(flash, "real-clock CPU work; runs in real-clock lane"),
+    cfg(not(target_arch = "wasm32"))
 )]
 #[case::wav_apple_ephemeral(platform = apple, true,
         DecoderBackend::Apple,
@@ -537,7 +538,6 @@ fn resume_after_eof(audio: &mut HlsAudio, buf: &mut [f32], total_secs: f64) {
         Some(110),
         wav_hundred().await
     )]
-#[cfg(not(target_arch = "wasm32"))]
 #[case::wav_symphonia_ephemeral(platform = not(android), true,
     DecoderBackend::Symphonia,
     SeekAudioFixture::WavFileLike,
