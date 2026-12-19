@@ -912,7 +912,9 @@ mod slot_params_and_production_rack {
             reg.stats().allocated_bytes
         };
         let (fx_192k, fx_768k) = (5 * rack_bytes(r192), 5 * rack_bytes(r768));
-        assert!(fx_192k < fx_768k && fx_192k <= 12 * 1024 * 1024 && fx_768k <= 44 * 1024 * 1024);
+        // Five stereo spectral histories add about `59 MiB` at `192 kHz` and
+        // `235 MiB` at `768 kHz`. The exact reservation still governs admission.
+        assert!(fx_192k < fx_768k && fx_192k <= 80 * 1024 * 1024 && fx_768k <= 300 * 1024 * 1024);
         let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
         let prep = ResourcePrep::builder().worker(worker).build();
         let q = || Queue::new(QueueConfig::builder().prep(prep.clone()).build());

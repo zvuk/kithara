@@ -1328,21 +1328,29 @@ async fn deck_fx_spectral_delay_follows_audio_time() {
 
     const CHANGE_AT: usize = LEAD + 1000 + 37;
     const FFT_FRAMES: usize = 2048;
+    const INITIAL_SECONDS: f64 = 0.025;
+    const CHANGED_SECONDS: f64 = 0.05;
 
     let asset = assets::sine_wav_a440_2s;
-    let rack = || -> Vec<FxSlot> { vec![Arc::new(SpectralDelayConfig::default())] };
+    let config = || {
+        SpectralDelayConfig::builder()
+            .longest(Longest::checked(INITIAL_SECONDS).expect("short fixture delay"))
+            .build()
+            .expect("fixture delay fits history")
+    };
+    let rack = || -> Vec<FxSlot> { vec![Arc::new(config())] };
     let make_delay = || {
         SpectralDelay::new(
             NonZeroU32::new(SAMPLE_RATE).expect("fixture rate"),
             NonZeroU32::new(96_000).expect("max rate"),
-            SpectralDelayConfig::default(),
+            config(),
             &pools(),
         )
         .expect("prepared spectral delay fits test pools")
     };
     let make_changes = || {
         vec![
-            FxSlotChange::new(Rack(0), 0, f64::from(Longest::MAX)),
+            FxSlotChange::new(Rack(0), 0, CHANGED_SECONDS),
             FxSlotChange::new(Rack(0), 1, f64::from(f32::from(Tilt::MAX))),
             FxSlotChange::new(Rack(0), 2, f64::from(f32::from(Feedback::MAX))),
         ]
@@ -1391,7 +1399,7 @@ async fn deck_fx_spectral_delay_follows_audio_time() {
     let _ = wet(&mut reference, &vec![0.0; transition() * CHANNELS]);
     let mut expected_wet = wet(&mut reference, &dry[..CHANGE_AT * CHANNELS]);
     for change in [
-        (0, f64::from(Longest::MAX)),
+        (0, CHANGED_SECONDS),
         (1, f64::from(f32::from(Tilt::MAX))),
         (2, f64::from(f32::from(Feedback::MAX))),
     ] {

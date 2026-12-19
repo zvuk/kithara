@@ -561,7 +561,10 @@ fn reset_clears_history_and_shape_errors_leave_the_wet_planes() {
         (3, 0.0),
         (LONGEST_INDEX, f64::from(Longest::MAX).next_up()),
         (TILT_INDEX, f64::NAN),
-        (FEEDBACK_INDEX, f64::from(f32::from(Feedback::MAX)).next_up()),
+        (
+            FEEDBACK_INDEX,
+            f64::from(f32::from(Feedback::MAX)).next_up(),
+        ),
     ] {
         assert!(matches!(
             delay.set(param(index, value)),
