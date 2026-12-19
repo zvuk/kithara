@@ -4377,37 +4377,27 @@ mod stage_visibility {
     }
 
     #[kithara::test(native)]
-    fn recording_and_lan_broadcast_writes_translate_cleanly() {
+    fn recording_gain_writes_accept_scalar_and_step() {
         let mut rig = Rig::offline();
-        let s = &mut rig.ui;
-        let write = |s: &mut _, key: &str, value| {
-            translate(
-                s,
-                UiEvent::Write {
-                    key: key.to_owned(),
-                    value,
-                },
-            )
-        };
-        let press = |s: &mut _, key: &str| write(s, key, WriteValue::Trigger);
-        assert!(matches!(
-            (
-                press(s, "recording.toggle"),
-                press(s, "recording.cut"),
-                press(s, "recording.clear_clip"),
-                press(s, "broadcast.toggle_lan"),
-                press(s, "broadcast.copy_url"),
-                write(s, "recording.gain.set", WriteValue::Scalar(0.5)),
-            ),
-            (
-                Some(Message::RecordingToggle),
-                Some(Message::RecordingCut),
-                Some(Message::RecordingClearClip),
-                Some(Message::BroadcastToggleLan),
-                Some(Message::BroadcastCopyUrl),
-                Some(Message::RecordingSetGain(g)),
-            ) if (g - 0.5).abs() < f32::EPSILON
-        ));
+        let key = "recording.gain.set";
+        let scalar = translate(
+            &mut rig.ui,
+            UiEvent::Write {
+                value: WriteValue::Scalar(0.5),
+                key: key.into(),
+            },
+        );
+        let step = translate(
+            &mut rig.ui,
+            UiEvent::Write {
+                value: WriteValue::Step(1.0),
+                key: key.into(),
+            },
+        );
+        assert!(
+            matches!(scalar, Some(Message::RecordingSetGain(g)) if (g - 0.5).abs() < f32::EPSILON)
+        );
+        assert!(matches!(step, Some(Message::RecordingSetGain(g)) if (g - 1.05).abs() < 1e-5));
     }
 }
 

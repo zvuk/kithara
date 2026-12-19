@@ -44,7 +44,7 @@ fn write(state: &mut Kithara, key: &str, value: WriteValue) -> Option<Message> {
         }
         "ui" => ui_write(&mut state.ui.cache, id, scope, &value),
         "broadcast" => broadcast_write(id, &value),
-        "recording" => recording_write(id, &value),
+        "recording" => recording_write(state, id, &value),
         "clock" => clock_write(id, &value),
         "audio" => audio_write(&state.snapshot, id, &value),
         "library" => {
@@ -358,13 +358,17 @@ fn broadcast_write(id: &str, value: &WriteValue) -> Option<Message> {
     }
 }
 
-fn recording_write(id: &str, value: &WriteValue) -> Option<Message> {
+fn recording_write(state: &Kithara, id: &str, value: &WriteValue) -> Option<Message> {
     match (id, value) {
         ("recording.toggle", WriteValue::Trigger) => Some(Message::RecordingToggle),
         ("recording.cut", WriteValue::Trigger) => Some(Message::RecordingCut),
         ("recording.clear_clip", WriteValue::Trigger) => Some(Message::RecordingClearClip),
         ("recording.gain.set", WriteValue::Scalar(gain)) if gain.is_finite() => {
             Some(Message::RecordingSetGain(gain.as_()))
+        }
+        ("recording.gain.set", WriteValue::Step(steps)) if steps.is_finite() => {
+            let next = (state.snapshot.recording.pre_gain + *steps * 0.05).clamp(0.0, 4.0);
+            Some(Message::RecordingSetGain(next))
         }
         _ => None,
     }
