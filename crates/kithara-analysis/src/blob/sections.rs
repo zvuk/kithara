@@ -1,13 +1,14 @@
 use std::{num::NonZeroU32, ops::Range};
 
 use kithara_key::{KeyEstimate, Mode, MusicalKey, PitchClass};
+use kithara_signal::{AudioSpec, ChannelLayout};
 
 use super::track::{read_ranges, write_ranges};
 use crate::{
     ActiveBounds, AnalysisFingerprint, BeatArtifact, BeatGridModel, BeatSnapshot, BeatState,
     EnergyMap, LoudnessSummary, PercussionEvent, PercussionObservations, PeriodWitness,
     TrackAnalysis, Waveform, WeightedLoudness,
-    artifact::BeatEvidence,
+    artifact::{BeatEvidence, BeatSpan, PeriodWitnessInput, verify_period_witness},
     blob::{BlobError, Reader, Writer},
     consts,
 };
@@ -133,8 +134,7 @@ impl Sections {
     }
 
     pub(super) fn write(out: &mut Vec<u8>, analysis: &TrackAnalysis) -> Result<(), BlobError> {
-        analysis.validate_metrics()?;
-        analysis.validate_weighted()?;
+        analysis.validate_archive()?;
         let tags = analysis.fingerprint();
         write_tagged(out, 1, tags.beat(), analysis.grid(), |grid, out| {
             let mut writer = Writer::new(out);
@@ -246,10 +246,15 @@ fn attach_beat_evidence(
             return Err(BlobError::Corrupt);
         };
         let raw = grid.as_raw();
-        let (prefix, suffix) = validate_extrapolated_edges(&raw.beats, evidence.extrapolated())?;
+        let _ = validate_extrapolated_edges(&raw.beats, evidence.extrapolated())?;
         if let Some(witness) = evidence.period_witness() {
-            let measured = &raw.beats[prefix..raw.beats.len() - suffix];
-            validate_period_witness(raw.bpm, measured, observations.as_ref(), witness)?;
+            validate_period_witness_bpm(raw.bpm, witness)?;
+            if !observations
+                .as_ref()
+                .is_some_and(PercussionObservations::is_available)
+            {
+                return Err(BlobError::Corrupt);
+            }
         }
         beat.set_evidence(Some(evidence));
     }
@@ -259,42 +264,61 @@ fn attach_beat_evidence(
     Ok(())
 }
 
-fn validate_period_witness(
-    grid_bpm: f64,
-    measured: &[kithara_beat::GridBeat],
-    observations: Option<&PercussionObservations>,
-    witness: &PeriodWitness,
-) -> Result<(), BlobError> {
+impl TrackAnalysis {
+    pub(super) fn validate_archive(&self) -> Result<(), BlobError> {
+        self.validate_metrics()?;
+        self.validate_weighted()?;
+        self.validate_period_witness()
+    }
+
+    fn validate_period_witness(&self) -> Result<(), BlobError> {
+        let Some(beat) = self.beat() else {
+            return Ok(());
+        };
+        let Some(evidence) = beat.evidence() else {
+            return Ok(());
+        };
+        let Some(witness) = evidence.period_witness() else {
+            return Ok(());
+        };
+        let (Some(observations), Some(grid), Some(media_origin)) =
+            (beat.observations(), self.grid(), self.media_origin())
+        else {
+            return Err(BlobError::Corrupt);
+        };
+        let spec = AudioSpec::new(ChannelLayout::unspecified(1), self.source_sample_rate());
+        let origin = spec
+            .frame_at(media_origin)
+            .map_err(|_| BlobError::Corrupt)?;
+        let rate = f64::from(spec.sample_rate.get());
+        let raw = grid.as_raw();
+        validate_period_witness_bpm(raw.bpm, witness)?;
+        let (prefix, suffix) = validate_extrapolated_edges(&raw.beats, evidence.extrapolated())?;
+        let measured = &raw.beats[prefix..raw.beats.len() - suffix];
+        let valid = verify_period_witness(
+            &PeriodWitnessInput {
+                observations,
+                stretch_beats: BeatSpan::Archived(measured),
+                nominal_period: witness.period_seconds(),
+                origin,
+                rate,
+                coverage: self.coverage(),
+                unanalysed: beat.unanalysed(),
+                regions: beat.artifact().regions(),
+            },
+            witness,
+        );
+        valid.then_some(()).ok_or(BlobError::Corrupt)
+    }
+}
+
+fn validate_period_witness_bpm(grid_bpm: f64, witness: &PeriodWitness) -> Result<(), BlobError> {
     const WITNESS_BPM_REL_TOLERANCE: f64 = 1e-6;
-    const MIN_MEASURED_BEATS: usize = 2;
     let witness_bpm = witness.bpm();
     let bpm_ok = grid_bpm.is_finite()
         && grid_bpm > 0.0
         && (witness_bpm - grid_bpm).abs() <= grid_bpm * WITNESS_BPM_REL_TOLERANCE;
-    let min_span = consts::PERIOD_WITNESS_WINDOWS * consts::PERIOD_WITNESS_MIN_WINDOW_BEATS;
-    let span_ok = measured.len() >= MIN_MEASURED_BEATS
-        && measured
-            .first()
-            .zip(measured.last())
-            .and_then(|(first, last)| last.ordinal.checked_sub(first.ordinal)?.checked_add(1))
-            .and_then(|span| usize::try_from(span).ok())
-            .is_some_and(|span| span >= min_span);
-    let min_events = consts::PERIOD_WITNESS_WINDOWS * consts::PERIOD_WITNESS_MIN_WINDOW_QUARTERS;
-    let obs_ok = observations.is_some_and(|obs| {
-        obs.is_available()
-            && obs
-                .events()
-                .iter()
-                .filter(|ev| {
-                    let [kick, snare, _] = ev.raw_voices();
-                    kick != 0 || snare != 0
-                })
-                .count()
-                >= min_events
-    });
-    (bpm_ok && span_ok && obs_ok)
-        .then_some(())
-        .ok_or(BlobError::Corrupt)
+    bpm_ok.then_some(()).ok_or(BlobError::Corrupt)
 }
 
 fn validate_extrapolated_edges(

@@ -80,9 +80,132 @@ impl PeriodWitness {
     }
 }
 
+type PlacedBeat = (u64, GridBeat);
+
+#[derive(Clone, Copy)]
+pub(crate) enum BeatSpan<'a> {
+    Placed(&'a [(u64, GridBeat)]),
+    Retimed {
+        slice: &'a [(u64, GridBeat)],
+        pin_ord: i64,
+        pin_at: f64,
+        period: f64,
+    },
+    Archived(&'a [GridBeat]),
+}
+
+impl BeatSpan<'_> {
+    const fn len(&self) -> usize {
+        match *self {
+            Self::Placed(slice) | Self::Retimed { slice, .. } => slice.len(),
+            Self::Archived(beats) => beats.len(),
+        }
+    }
+
+    fn map_placed(
+        (frame, beat): PlacedBeat,
+        retime: Option<(i64, f64, f64)>,
+        origin: u64,
+        rate: f64,
+    ) -> Option<PlacedBeat> {
+        match retime {
+            None => Some((frame, beat)),
+            Some((pin_ord, pin_at, period)) => {
+                let beat = retime_beat(beat, pin_ord, pin_at, period)?;
+                Some((grid_frame(beat, origin, rate)?, beat))
+            }
+        }
+    }
+
+    fn endpoints(self, origin: u64, rate: f64) -> Option<(PlacedBeat, PlacedBeat)> {
+        match self {
+            Self::Placed(slice) => Some((*slice.first()?, *slice.last()?)),
+            Self::Retimed {
+                slice,
+                pin_ord,
+                pin_at,
+                period,
+            } => {
+                let params = Some((pin_ord, pin_at, period));
+                let first = Self::map_placed(*slice.first()?, params, origin, rate)?;
+                let last = Self::map_placed(*slice.last()?, params, origin, rate)?;
+                Some((first, last))
+            }
+            Self::Archived(beats) => {
+                let first = *beats.first()?;
+                let last = *beats.last()?;
+                Some((
+                    (grid_frame(first, origin, rate)?, first),
+                    (grid_frame(last, origin, rate)?, last),
+                ))
+            }
+        }
+    }
+
+    fn first_at_or_after(self, lo_ord: i64, origin: u64, rate: f64) -> Option<PlacedBeat> {
+        match self {
+            Self::Placed(slice) => slice.iter().copied().find(|(_, b)| b.ordinal >= lo_ord),
+            Self::Retimed {
+                slice,
+                pin_ord,
+                pin_at,
+                period,
+            } => {
+                let entry = slice.iter().copied().find(|(_, b)| b.ordinal >= lo_ord)?;
+                Self::map_placed(entry, Some((pin_ord, pin_at, period)), origin, rate)
+            }
+            Self::Archived(beats) => {
+                let beat = beats.iter().copied().find(|b| b.ordinal >= lo_ord)?;
+                Some((grid_frame(beat, origin, rate)?, beat))
+            }
+        }
+    }
+
+    fn last_before(self, hi_ord: i64, origin: u64, rate: f64) -> Option<PlacedBeat> {
+        match self {
+            Self::Placed(slice) => slice
+                .iter()
+                .copied()
+                .rev()
+                .find(|(_, b)| b.ordinal < hi_ord),
+            Self::Retimed {
+                slice,
+                pin_ord,
+                pin_at,
+                period,
+            } => {
+                let entry = slice
+                    .iter()
+                    .copied()
+                    .rev()
+                    .find(|(_, b)| b.ordinal < hi_ord)?;
+                Self::map_placed(entry, Some((pin_ord, pin_at, period)), origin, rate)
+            }
+            Self::Archived(beats) => {
+                let beat = beats.iter().copied().rev().find(|b| b.ordinal < hi_ord)?;
+                Some((grid_frame(beat, origin, rate)?, beat))
+            }
+        }
+    }
+}
+
+fn retime_beat(beat: GridBeat, pin_ord: i64, pin_at: f64, period: f64) -> Option<GridBeat> {
+    let delta = beat.ordinal.checked_sub(pin_ord)?.to_f64()?;
+    let mut out = beat;
+    out.at = super::fit::TempoLine::round_nanos(pin_at + delta * period);
+    Some(out)
+}
+
+fn grid_frame(beat: GridBeat, origin: u64, rate: f64) -> Option<u64> {
+    if !beat.at.is_finite() || beat.at < 0.0 {
+        return None;
+    }
+    origin.checked_add((beat.at * rate).round().to_u64()?)
+}
+
 pub(crate) struct PeriodWitnessInput<'a> {
     pub(crate) observations: &'a PercussionObservations,
-    pub(crate) stretch_beats: &'a [(u64, GridBeat)],
+    pub(crate) stretch_beats: BeatSpan<'a>,
     pub(crate) nominal_period: f64,
     pub(crate) origin: u64,
     pub(crate) rate: f64,
@@ -106,7 +229,6 @@ fn input_ready(ctx: &PeriodWitnessInput<'_>) -> bool {
 
 fn collect_windows(
     ctx: &PeriodWitnessInput<'_>,
-    slice: &[(u64, GridBeat)],
     (first_ord, last_ord, span_beats): (i64, i64, usize),
 ) -> Option<(
     WitnessWindow,
@@ -116,11 +238,11 @@ fn collect_windows(
         (span_beats / consts::PERIOD_WITNESS_WINDOWS).min(consts::PERIOD_WITNESS_MAX_WINDOW_BEATS);
     let win_i64 = i64::try_from(win_beats).ok()?;
     let mid_start = first_ord + i64::try_from((span_beats - win_beats) / 2).ok()?;
-    let full = collect_window(ctx, slice, first_ord, last_ord + 1)?;
+    let full = collect_window(ctx, first_ord, last_ord + 1)?;
     let windows = [
-        collect_window(ctx, slice, first_ord, first_ord + win_i64)?,
-        collect_window(ctx, slice, mid_start, mid_start + win_i64)?,
-        collect_window(ctx, slice, last_ord + 1 - win_i64, last_ord + 1)?,
+        collect_window(ctx, first_ord, first_ord + win_i64)?,
+        collect_window(ctx, mid_start, mid_start + win_i64)?,
+        collect_window(ctx, last_ord + 1 - win_i64, last_ord + 1)?,
     ];
     let min_quarters = (win_beats / consts::PERIOD_WITNESS_MIN_QUARTER_DIVISOR)
         .max(consts::PERIOD_WITNESS_MIN_WINDOW_QUARTERS);
@@ -130,18 +252,42 @@ fn collect_windows(
     Some((full, windows))
 }
 
-pub(crate) fn confirm_period(ctx: &PeriodWitnessInput<'_>) -> Option<PeriodWitness> {
+fn prepared_windows(
+    ctx: &PeriodWitnessInput<'_>,
+) -> Option<(
+    usize,
+    WitnessWindow,
+    [WitnessWindow; consts::PERIOD_WITNESS_WINDOWS],
+)> {
     if !input_ready(ctx) {
         return None;
     }
-    let slice = stretch_clean(ctx)?;
-    let (first_ord, last_ord) = (slice.first()?.1.ordinal, slice.last()?.1.ordinal);
+    let (first, last) = stretch_endpoints(ctx)?;
+    let (first_ord, last_ord) = (first.1.ordinal, last.1.ordinal);
     let span_beats = usize::try_from(last_ord.checked_sub(first_ord)?.checked_add(1)?).ok()?;
     let min_span = consts::PERIOD_WITNESS_WINDOWS * consts::PERIOD_WITNESS_MIN_WINDOW_BEATS;
     if span_beats < min_span {
         return None;
     }
-    let (full, windows) = collect_windows(ctx, slice, (first_ord, last_ord, span_beats))?;
+    let (full, windows) = collect_windows(ctx, (first_ord, last_ord, span_beats))?;
+    Some((span_beats, full, windows))
+}
+
+pub(crate) fn verify_period_witness(ctx: &PeriodWitnessInput<'_>, witness: &PeriodWitness) -> bool {
+    let Some((_, full, windows)) = prepared_windows(ctx) else {
+        return false;
+    };
+    evaluate_harmonic(
+        &full,
+        &windows,
+        witness.period_seconds(),
+        witness.harmonic(),
+    )
+    .is_some()
+}
+
+pub(crate) fn confirm_period(ctx: &PeriodWitnessInput<'_>) -> Option<PeriodWitness> {
+    let (span_beats, full, windows) = prepared_windows(ctx)?;
     let bounds = (
         ctx.nominal_period * (1.0 - consts::PERIOD_WITNESS_SEARCH_RATIO),
         ctx.nominal_period * (1.0 + consts::PERIOD_WITNESS_SEARCH_RATIO),
@@ -250,10 +396,10 @@ fn span_clean(ctx: &PeriodWitnessInput<'_>, span: &Range<u64>) -> bool {
     ctx.boundaries.clean(ctx.coverage, span)
 }
 
-fn stretch_clean<'a>(ctx: &PeriodWitnessInput<'a>) -> Option<&'a [(u64, GridBeat)]> {
-    let (first, last) = (ctx.stretch_beats.first()?, ctx.stretch_beats.last()?);
+fn stretch_endpoints(ctx: &PeriodWitnessInput<'_>) -> Option<(PlacedBeat, PlacedBeat)> {
+    let (first, last) = ctx.stretch_beats.endpoints(ctx.origin, ctx.rate)?;
     let end = last.0.checked_add(1)?;
-    (first.0 < last.0 && span_clean(ctx, &(first.0..end))).then_some(ctx.stretch_beats)
+    (first.0 < last.0 && span_clean(ctx, &(first.0..end))).then_some((first, last))
 }
 
 fn event_edge_clean(ctx: &PeriodWitnessInput<'_>, frame: u64, first: u64, last: u64) -> bool {
@@ -270,18 +416,17 @@ fn event_edge_clean(ctx: &PeriodWitnessInput<'_>, frame: u64, first: u64, last: 
     }
 }
 
-fn collect_window(
-    ctx: &PeriodWitnessInput<'_>,
-    slice: &[(u64, GridBeat)],
-    lo_ord: i64,
-    hi_ord: i64,
-) -> Option<WitnessWindow> {
+fn collect_window(ctx: &PeriodWitnessInput<'_>, lo_ord: i64, hi_ord: i64) -> Option<WitnessWindow> {
     const HALF: f64 = 0.5;
     const P75_NUM: usize = 3;
     const P75_DEN: usize = 4;
 
-    let first = slice.iter().find(|(_, b)| b.ordinal >= lo_ord)?;
-    let last = slice.iter().rev().find(|(_, b)| b.ordinal < hi_ord)?;
+    let first = ctx
+        .stretch_beats
+        .first_at_or_after(lo_ord, ctx.origin, ctx.rate)?;
+    let last = ctx
+        .stretch_beats
+        .last_before(hi_ord, ctx.origin, ctx.rate)?;
     if last.1.ordinal < first.1.ordinal {
         return None;
     }

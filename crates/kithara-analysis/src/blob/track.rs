@@ -76,8 +76,7 @@ impl TryFrom<&[u8]> for TrackAnalysis {
             .maybe_weighted_loudness(sections.weighted)
             .maybe_active_bounds(sections.bounds)
             .build_snapshot();
-        analysis.validate_metrics()?;
-        analysis.validate_weighted()?;
+        analysis.validate_archive()?;
         Ok(analysis)
     }
 }
@@ -1159,13 +1158,16 @@ mod tests {
             *rev_doc.grid().expect("grid")
         );
 
-        let confirmed_without_9 = rebuild_tlvs(
-            &confirmed_body[..conf_header_len],
-            conf_tlvs
-                .iter()
-                .filter(|(id, _, _)| *id != 9)
-                .map(|(id, tag, data)| (*id, tag.as_str(), data.as_slice())),
-        );
+        let strip_tlv_9 = |body: &[u8]| {
+            let (header_len, tlvs) = split_kad_tlvs(body);
+            rebuild_tlvs(
+                &body[..header_len],
+                tlvs.iter()
+                    .filter(|(id, _, _)| *id != 9)
+                    .map(|(id, tag, data)| (*id, tag.as_str(), data.as_slice())),
+            )
+        };
+        let confirmed_without_9 = strip_tlv_9(&confirmed_body);
         let kicks = |n: u64| {
             PercussionObservations::new(
                 (1..=n)
@@ -1186,6 +1188,25 @@ mod tests {
         let obs_empty = PercussionObservations::new(Vec::new(), 4_000, true);
         let kicks_11 = kicks(11);
         let kicks_16 = kicks(16);
+        let central_only_obs = PercussionObservations::new(
+            confirmed_obs.events()[24..40].to_vec(),
+            confirmed_obs.observed_frames(),
+            true,
+        );
+        let rate_f = f64::from(rate().get());
+        let conflicting_obs = PercussionObservations::new(
+            (0_u32..64)
+                .map(|i| {
+                    let jitter = if i % 2 == 0 { 0.11 } else { -0.11 };
+                    let t = f64::from(i).mul_add(0.4995, 8.0) + jitter;
+                    let frame =
+                        num_traits::ToPrimitive::to_u64(&(t * rate_f).round()).expect("frame");
+                    PercussionEvent::from_raw(frame, [32_000, 0, 0])
+                })
+                .collect(),
+            confirmed_obs.observed_frames(),
+            true,
+        );
         let witness_120 = PeriodWitness::try_new(0.5, 0.95, 0.002, 1).expect("valid 120 witness");
 
         for bad_obs in [
@@ -1196,6 +1217,15 @@ mod tests {
             Some(&accents_12),
         ] {
             let payload = encode_witness_tlv(&[], bad_obs, Some(&confirmed_witness));
+            assert_corrupt_with_tlv(&confirmed_without_9, 9, consts::BEAT_TAG, &payload);
+        }
+        for unsupported_obs in [
+            Some(&kicks_16),
+            Some(&central_only_obs),
+            Some(&conflicting_obs),
+        ] {
+            let payload =
+                encode_witness_tlv(confirmed_ranges, unsupported_obs, Some(&confirmed_witness));
             assert_corrupt_with_tlv(&confirmed_without_9, 9, consts::BEAT_TAG, &payload);
         }
         assert_corrupt_with_tlv(
@@ -1212,26 +1242,23 @@ mod tests {
         );
         let ext_doc = extrapolated_beat_doc();
         let ext_ranges = evidence_ranges(&ext_doc).expect("ext ranges");
-        let ext_body = kad_body(&ext_doc);
-        let (ext_header_len, ext_tlvs) = split_kad_tlvs(&ext_body);
-        let ext_without_9 = rebuild_tlvs(
-            &ext_body[..ext_header_len],
-            ext_tlvs
-                .iter()
-                .filter(|(id, _, _)| *id != 9)
-                .map(|(id, tag, data)| (*id, tag.as_str(), data.as_slice())),
-        );
+        let ext_without_9 = strip_tlv_9(&kad_body(&ext_doc));
         assert_corrupt_with_tlv(
             &ext_without_9,
             9,
             consts::BEAT_TAG,
             &encode_witness_tlv(ext_ranges, Some(&kicks_16), Some(&witness_120)),
         );
-        let mut bad_h = encode_witness_tlv(&[], Some(&kicks_16), Some(&confirmed_witness));
+        let mut bad_h = encode_witness_tlv(
+            confirmed_ranges,
+            Some(confirmed_obs),
+            Some(&confirmed_witness),
+        );
         *bad_h.last_mut().expect("harmonic byte") = 5;
         assert_corrupt_with_tlv(&confirmed_without_9, 9, consts::BEAT_TAG, &bad_h);
+        let obs_only_without_9 = strip_tlv_9(&kad_body(&doc));
         assert_corrupt_with_tlv(
-            &kad_body(&doc),
+            &obs_only_without_9,
             9,
             consts::BEAT_TAG,
             &encode_witness_tlv(&[], Some(&kicks_16), Some(&witness_120)),
@@ -1243,7 +1270,7 @@ mod tests {
                 &confirmed_without_9,
                 9,
                 consts::BEAT_TAG,
-                &encode_witness_tlv(&[], Some(&kicks_16), Some(&bad_witness)),
+                &encode_witness_tlv(confirmed_ranges, Some(confirmed_obs), Some(&bad_witness)),
             );
         }
     }
