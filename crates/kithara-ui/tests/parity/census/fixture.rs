@@ -274,8 +274,8 @@ impl Fixture {
     }
 }
 
-/// An application standing in for the one a census row has none of: it reads
-/// the census values and keeps what the document published to it.
+/// Stand-in application for a census row with none. It reads census values
+/// and records what the document published.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct Census<'a> {

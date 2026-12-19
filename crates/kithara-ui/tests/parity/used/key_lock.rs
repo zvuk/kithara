@@ -105,9 +105,9 @@ fn immediate(module: &str, at: Pt) -> Vec<UiEvent> {
     host.app().published.clone()
 }
 
-/// Two quick presses on the chip toggle the lock twice and reset the transpose
-/// once, after the second press, in an ordinary module and in one whose input
-/// the engine owns, as the shipped deck does.
+/// Two quick chip presses toggle the lock twice and reset transpose once after
+/// the second press. Checked in an ordinary module and an engine-owned deck
+/// module.
 #[kithara::test(timeout(Long))]
 #[case::ordinary("keys")]
 #[case::engine_owned("app-deck")]

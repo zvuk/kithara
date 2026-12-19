@@ -371,10 +371,9 @@ impl App for InteractionBoard {
 /// A document holding one control, so a gesture aimed at the middle of the
 /// window lands on it whatever the control turns out to be.
 ///
-/// The module is named `gallery-knobs` because that name is on the list of
-/// modules whose contents an engine drives from above. A module off that list
-/// gives its controls their own input, which is the easier half of the
-/// contract; the harder half is the one the real documents use.
+/// Uses `gallery-knobs`, a module whose contents an engine drives from
+/// above. Other modules give controls direct input. This tests the
+/// engine path real documents use.
 fn one_control(control: &str) -> MemResolver {
     let mut resolver = MemResolver::default();
     resolver.insert(
@@ -467,7 +466,7 @@ fn interaction_board() -> MemResolver {
 }
 
 /// What one drag produced: the value the application read after each step, and
-/// what the control actually drew at that moment.
+/// what the control drew at that moment.
 struct Dragged {
     drawn: Vec<u64>,
     seen: Vec<f64>,
@@ -792,12 +791,9 @@ fn a_mounted_ui_takes_its_page_colour_from_the_skin_document() {
     assert_eq!(ui.background(), BLUE_PAGE);
 }
 
-/// `Config::settings` is what makes a passed [`UiConfig`] actually
-/// compile the document, closing the gap that left the retained host reading
-/// only [`UiConfig::default`] no matter what a configuration document said.
-/// An arena too small for the fixture's document to fit in is the cheapest
-/// way to prove it is the *passed* value that compiled it, not the generous
-/// default: the default arena never fails on this fixture.
+/// `Config::settings` compiles documents using the passed [`UiConfig`],
+/// not [`UiConfig::default`]. An undersized arena proves the passed
+/// config ran, because the default arena always fits this fixture.
 #[kithara::test]
 fn a_passed_configuration_reaches_the_compiled_document() {
     let endpoints = swap_endpoints();
@@ -825,16 +821,12 @@ fn a_passed_configuration_reaches_the_compiled_document() {
     );
 }
 
-/// The invariant [`Config::settings`] documents: `custom_kinds` on a passed
-/// [`UiConfig`] must lose to [`Config::kinds`], never win, because
-/// registering an extension kind is code's business and not a configuration
-/// document's. The fixture document names `ghost-kind`; `settings` claims
-/// that kind is known while `kinds` registers nothing at all. If `Ui::new`
-/// validated against the passed value instead, the document would compile --
-/// see `mount::Custom::leaf` in `render::masonry_widgets::mount`, which mounts
-/// an empty box and only logs when a kind is not actually registered, rather
-/// than refusing anything. Asserting the document is refused, and refused
-/// for the fixture's own kind name, is what tells the two sources apart.
+/// `custom_kinds` in `Config::settings` must lose to [`Config::kinds`].
+/// Registering kinds is code-owned, not document config. Here `settings`
+/// lists `ghost-kind` while `kinds` is empty. Validating `settings`
+/// would let `Ui::new` compile and mount an empty box with only a log
+/// (`mount::Custom::leaf`). Checking rejection of `ghost-kind` proves
+/// `kinds` wins.
 #[kithara::test]
 fn a_passed_configurations_custom_kinds_field_is_ignored() {
     struct Ghost;
@@ -937,8 +929,8 @@ fn a_running_ui_follows_its_application_to_another_skin() {
     assert_eq!(scenario.background(), BLUE_PAGE);
 }
 
-/// And the document is compiled again for it: a skin settles the room every
-/// control needs, so a tree built against the old one is the wrong shape.
+/// The document recompiles for a new skin. Skins control widget
+/// sizing, so trees from the old skin have the wrong shape.
 #[kithara::test]
 fn turning_to_another_skin_compiles_the_document_again() {
     let endpoints = swap_endpoints();
@@ -968,8 +960,8 @@ fn turning_to_another_skin_compiles_the_document_again() {
     );
 }
 
-/// The dresser turned by something outside its document — a setting, a timer,
-/// a message from the network — which reaches it on its next tick.
+/// The dresser turned by something outside its document - a setting, a timer,
+/// a message from the network - which reaches it on its next tick.
 struct Redressed<'a>(Dresser<'a>);
 
 impl App for Redressed<'_> {
@@ -991,7 +983,7 @@ impl App for Redressed<'_> {
 }
 
 /// Nothing on the page asked for the other skin, and the host follows it all
-/// the same — once, not again on every frame after.
+/// the same - once, not again on every frame after.
 #[kithara::test]
 fn a_skin_turned_outside_the_document_compiles_it_again_once() {
     let endpoints = swap_endpoints();
@@ -1030,9 +1022,8 @@ fn a_skin_turned_outside_the_document_compiles_it_again_once() {
     );
 }
 
-/// A hand on a control publishes an action for every step it moves. Compiling
-/// the page again for each of them costs more than drawing it — and the page
-/// cannot have changed, because the application is still showing the same one.
+/// Dragging a control publishes an action on every step. Recompiling
+/// the unchanged page per step costs more than drawing it.
 #[kithara::test]
 fn moving_a_control_does_not_compile_the_document_again() {
     let endpoints = dial_endpoints(ValueKind::Scalar);
@@ -1173,8 +1164,8 @@ const BLUE_PAGE: Rgba = Rgba {
     r: 18.0 / 255.0,
 };
 
-/// A skin of its own, told apart from the fixture one by the page colour it
-/// names and by the identity a host follows it on.
+/// A distinct skin, separated from the fixture by its page colour and
+/// identity.
 fn page_skin(id: &str, bg: &str) -> Skin {
     let mut doc = builtin::skin_doc().clone();
     doc.id = DocId(id.to_owned());
@@ -1223,7 +1214,7 @@ fn press(at: Pt, phase: PointerPhase) -> Input<'static> {
 ///
 /// The retained host answers the question once, when the pointer moves, and
 /// leaves the answer queued. A runner that never collects it shows one cursor
-/// for the life of the window however carefully the tree resolves the shape.
+/// for the life of the window but carefully the tree resolves the shape.
 #[kithara::test]
 fn a_hover_hands_the_runner_the_cursor_under_the_pointer() {
     let endpoints = dial_endpoints(ValueKind::Scalar);
@@ -1243,9 +1234,8 @@ fn a_hover_hands_the_runner_the_cursor_under_the_pointer() {
     );
 }
 
-/// An application whose one menu opens and closes on activation, the way the
-/// burger of the shipped app bar does, and which remembers whether a press ever
-/// reached the control the menu keeps inside itself.
+/// An app whose menu toggles on activation, like the app bar burger.
+/// Tracks whether presses reach the control inside the menu.
 #[derive(Default)]
 struct Menu {
     group: bool,
@@ -1378,9 +1368,8 @@ fn menu_bar(instance: &str, band: &str) -> String {
     )
 }
 
-/// A document that hangs the one menu on `bars` anchors and shows whichever bar
-/// the room reaches, the way the shipped app bar carries a wide strip and a
-/// narrow one and stands the other aside.
+/// Hangs one menu on `bars` anchors and shows whichever bar fits.
+/// Mirrors the wide and narrow app bar strips.
 ///
 /// Every bar reads the one flag, so a press on the standing burger opens them
 /// all as far as the document is concerned.
@@ -1415,8 +1404,8 @@ fn banded_bars(bars: &[String]) -> MemResolver {
     resolver
 }
 
-/// Mounts a banded document in a window short enough that only the narrow bar
-/// stands, presses the burger that is in the picture, and hands the result over.
+/// Mounts a banded document sized for only the narrow bar. Presses
+/// the visible burger and passes the UI to `check`.
 fn with_bars(bars: &[String], check: impl FnOnce(Ui<'_, Menu>)) {
     let endpoints = menu_endpoints();
     let resolver = banded_bars(bars);
@@ -1627,9 +1616,8 @@ fn a_shut_menu_takes_no_press_over_the_room_its_surface_filled() {
 
 /// A press on a control an open menu holds reaches the application.
 ///
-/// The shut-menu test beside this one says a surface that is gone takes no
-/// press; on its own that passes just as well when the surface takes no press
-/// while it stands, which is a menu whose items cannot be picked at all.
+/// The shut-menu test checks that hidden surfaces ignore presses.
+/// Alone, it would pass for broken open menus too.
 #[kithara::test]
 fn a_press_inside_an_open_menu_reaches_the_application() {
     with_document(MENU, |mut ui| {
@@ -1654,11 +1642,10 @@ fn a_press_inside_an_open_menu_reaches_the_application() {
     });
 }
 
-/// Mounts the grouped menu in a window with room for the whole surface and
-/// opens it, so the check starts from a menu a person is looking at.
+/// Mounts and opens the grouped menu in a window large enough for it.
 fn with_grouped_menu(check: impl FnOnce(Ui<'_, Menu>)) {
-    /// The burger the shipped app bar carries: a menu whose surface is a column of
-    /// rows, one of them a group heading that opens the block under it.
+    /// Mirrors the app bar burger menu. A column of rows where one group
+    /// heading opens a nested block.
     const GROUPED_MENU: &str = r#"Popover(id: "menu", open: Model(id: "fixture.menu"), align: Start,
     anchor: Pressable(id: "burger", press: Command(id: "fixture.toggle"),
         child: Spacer(id: "anchor", size: Some((w: Fixed(40.0), h: Fixed(20.0))))),
@@ -1725,9 +1712,8 @@ fn tail_top(ui: &Ui<'_, Menu>) -> f32 {
 /// The block a group heading opens joins the picture the menu already stands
 /// in.
 ///
-/// The press reaching the application is one half; the surface the host mounted
-/// while the block was hidden taking the block in is the other, and a menu that
-/// never grows is a menu whose groups do not open.
+/// Reaching the app is half the contract. The mounted surface must
+/// also grow to show the unhidden block.
 #[kithara::test]
 fn opening_a_group_puts_its_block_in_the_open_menu() {
     with_grouped_menu(|mut ui| {
@@ -1772,10 +1758,9 @@ impl App for Bare {
 /// The strip of track information a hero wave draws across its top steps aside
 /// for the hand.
 ///
-/// The strip covers the very start of the wave, which is where a person reaches
-/// to set a cue; the painter takes the pointer resting on the control as the
-/// word to leave the wave uncovered, and a host that never tells it about the
-/// hand leaves the strip standing over what the hand came for.
+/// The strip covers the start of the wave where users set cues.
+/// Hovering hides it so the wave stays uncovered. Hosts that skip hover
+/// events leave the strip blocking the cue.
 #[kithara::test]
 fn a_hand_over_the_hero_wave_takes_its_information_strip_out_of_the_picture() {
     /// A deck's hero wave, which carries the strip of track information across its
@@ -1886,8 +1871,8 @@ fn a_wheel_over_a_writing_row_steps_the_value_it_names() {
 /// holds on one line.
 const PARAGRAPH: &str = "a paragraph longer than the narrow column it stands in";
 
-/// A paragraph that wraps takes the height of every line it wraps to, and
-/// what follows it stands below its last line rather than over it.
+/// A wrapped paragraph takes the height of all its lines. Following
+/// nodes sit below its last line.
 #[kithara::test]
 fn a_wrapping_paragraph_takes_the_height_of_its_lines() {
     let endpoints = menu_endpoints();
@@ -1950,8 +1935,8 @@ impl App for Reworded {
     fn update(&mut self, _event: UiEvent) {}
 }
 
-/// Words read live that set to a line exactly as wide as the last, but wrap
-/// to more lines in the column, push what follows down once they are shown.
+/// Live text with the same unwrapped width can wrap to more lines.
+/// Showing it must push following nodes down.
 #[kithara::test]
 fn a_reworded_paragraph_that_wraps_to_more_lines_moves_what_follows() {
     const FEWER: &str = "AAA AA AAA AA";
@@ -2143,8 +2128,8 @@ fn carrying_pictures() -> [u32; 3] {
     drawn
 }
 
-/// Presents and completes one frame, so what is read after it is about the one
-/// thing the test does next, and answers what that frame drew.
+/// Presents and finishes one frame, returning what it drew. Later
+/// reads reflect only the next test action.
 fn settle_frame(ui: &mut Ui<'_, Carry>) -> u64 {
     ui.frame(Duration::from_millis(16));
     let drawn = geometry(
@@ -2372,10 +2357,9 @@ fn a_press_on_a_control_reaches_the_application_and_redraws_the_new_document() {
     let _scene = scenario.scene();
 }
 
-/// The pools belong to the host, not to the document standing in it. A host
-/// that turns to another document draws it out of the buffers the last one
-/// gave back; a family per compiled document would hand every new document an
-/// empty one.
+/// Draw pools belong to the host, not the document. New documents
+/// reuse buffers returned by the previous one. Per-document pools would
+/// start empty every swap.
 #[kithara::test]
 fn a_host_that_swaps_documents_draws_the_new_one_from_the_filled_pools() {
     let endpoints = swap_endpoints();
@@ -2437,9 +2421,8 @@ const DRAGGED: [Draggable; 5] = [
     },
 ];
 
-/// A control is dragged, not pressed. The value has to follow the pointer for
-/// the whole gesture, which it can only do if the state the gesture lives in
-/// survives the application acting on each step of it.
+/// Dragging must track the pointer for the full gesture. Gesture state
+/// must survive application updates at each step.
 #[kithara::test]
 fn dragging_a_control_moves_it_for_the_whole_gesture() {
     for control in &DRAGGED {
@@ -2491,9 +2474,8 @@ fn dragging_a_knob_by_path_publishes_a_run_of_rising_values() {
     );
 }
 
-/// A hand moving a control has to see it move. The application only reaches the
-/// widget tree once the gesture ends, so a control that draws nothing but what
-/// the application last said stays frozen under the pointer.
+/// Controls must visually follow drags. App updates reach the tree
+/// only after release, so drawing only app state freezes the control.
 #[kithara::test]
 fn a_dragged_control_redraws_on_every_step_not_only_on_release() {
     for control in &DRAGGED {
@@ -2507,8 +2489,8 @@ fn a_dragged_control_redraws_on_every_step_not_only_on_release() {
     }
 }
 
-/// Two controls bound to one endpoint show one value, so dragging either must
-/// move both, on the step it moves — not once the hand lets go.
+/// Controls bound to one endpoint share one value. Dragging either
+/// must move both during the drag, not only on release.
 #[kithara::test]
 fn controls_sharing_an_endpoint_move_together_during_the_gesture() {
     let endpoints = dial_endpoints(ValueKind::Scalar);
@@ -2608,8 +2590,8 @@ fn a_double_click_resets_the_knob_it_lands_on() {
     );
 }
 
-/// Isolates the question the failing test above cannot answer on its own: does
-/// the press reach the leaf at all, or is it the app layer that loses it?
+/// Isolates where the failing test above loses input: leaf delivery
+/// or the app layer.
 #[kithara::test]
 fn the_masonry_root_under_the_app_layer_publishes_the_same_press() {
     use kithara_platform::sync::Arc;
@@ -2714,8 +2696,8 @@ fn each_frame_advances_the_host_clock_by_one() {
     assert_eq!(ui.clock().frame, 2);
 }
 
-/// Elapsed time is the sum of the steps it was driven with, so a caller that
-/// hands the same steps twice gets the same reading twice.
+/// Elapsed time equals the sum of driven steps. Identical steps
+/// always produce identical readings.
 #[kithara::test]
 fn the_host_clock_accumulates_the_steps_it_was_driven_with() {
     let (registry, resolver) = tree_fixture();
@@ -2796,10 +2778,9 @@ impl App for Pages {
 /// A window holding more page rows than it can show at once, each row a module
 /// of its own.
 ///
-/// The module is named `gallery-nav` because that name is on the list of
-/// modules whose contents an engine drives from above, and each row is an
-/// `Include` so that the rows the engine drives stand in nodes of their own -
-/// which is what a window moves when it scrolls.
+/// Uses `gallery-nav`, an engine-driven module. Each row is an
+/// `Include`, giving it a dedicated node that the window moves when
+/// scrolling.
 fn page_list(rows: usize) -> MemResolver {
     let mut resolver = MemResolver::default();
     resolver.insert(
@@ -2833,8 +2814,8 @@ fn page_list(rows: usize) -> MemResolver {
     resolver
 }
 
-/// A row a window had to scroll to show answers the press it is standing
-/// under, not the press aimed at where it used to stand.
+/// A scrolled row responds at its new position, not where it sat
+/// before scrolling.
 #[kithara::test]
 fn a_row_a_window_scrolled_into_view_answers_its_own_press() {
     let rows = 20;
@@ -2968,9 +2949,8 @@ fn a_frame_that_moved_nothing_asks_for_no_frame_after_it() {
     assert!(!ui.complete_frame());
 }
 
-/// An application whose page list turns to another page, the way a gallery or
-/// a player does: every page is its own layout, and the list that turns to it
-/// stands in all of them.
+/// An app whose page list switches between standalone page layouts.
+/// Every page includes the same navigation list.
 #[derive(Default)]
 struct Pager {
     second: bool,
@@ -3010,8 +2990,8 @@ impl App for Pager {
     }
 }
 
-/// Two pages, each holding the same list of rows: turning from one to the
-/// other is a document swap, which is how a page list reaches another page.
+/// Two pages sharing the same row list. Switching between them swaps
+/// the document.
 fn paged_list(rows: usize) -> MemResolver {
     let mut resolver = page_list(rows);
     for page in ["first", "second"] {
@@ -3029,9 +3009,9 @@ fn paged_list(rows: usize) -> MemResolver {
 /// A list scrolled down to reach a row stays where it was scrolled to once
 /// that row turns the window to another page.
 ///
-/// Where a window is scrolled to is the host's, not the document's: a page
-/// swap builds another tree, and a list that starts over at the top throws the
-/// hand back to the first row every time it picks one of the last.
+/// Scroll position belongs to the host, not the document. Page swaps
+/// build a new tree. Resetting to top jumps back from the last row to
+/// the first.
 #[kithara::test]
 fn a_list_scrolled_to_a_row_stays_there_when_the_row_turns_the_page() {
     let rows = 20;
@@ -3088,9 +3068,8 @@ fn view_menu(control: &str) -> (NoEndpoints, MemResolver) {
     (NoEndpoints, one_control(control))
 }
 
-/// A popover is the standard piece of screen furniture that cost an application
-/// three endpoints to own: a flag to read and two commands to turn it. The
-/// document names the flag itself, and nothing of the application is involved.
+/// App-owned popovers needed three endpoints: one flag and two toggle
+/// commands. Here the document owns the flag with no app code.
 #[kithara::test]
 fn a_menu_opens_on_state_no_endpoint_declares() {
     let (endpoints, resolver) = view_menu(VIEW_MENU);
@@ -3161,9 +3140,8 @@ fn a_view_press_hands_the_application_nothing() {
     assert_eq!(&scenario.published()[mark..], []);
 }
 
-/// A state written under one name and read under another leaves the one meant
-/// unwritten and the one typed unread, which is a misspelling rather than a
-/// screen. Nothing reads it, so nothing would show the mistake at runtime.
+/// Writing one state name and reading another indicates a typo.
+/// Nothing reads the misspelled state, so runtime checks would miss it.
 #[kithara::test]
 fn a_state_written_and_never_read_is_refused() {
     let (endpoints, resolver) = view_menu(
@@ -3218,9 +3196,8 @@ fn a_press_away_shuts_a_menu_that_keeps_its_own_state() {
     );
 }
 
-/// A layout whose body is a `Tabs`: the nav that turns it and the pages it
-/// turns between are separate documents, and the state they share is the
-/// screen's rather than either instance's.
+/// A layout with a `Tabs` body. Navigation and pages live in
+/// separate documents sharing screen-scoped state.
 fn tabbed() -> MemResolver {
     let mut resolver = MemResolver::default();
     resolver.insert(
@@ -3264,8 +3241,8 @@ fn tabbed() -> MemResolver {
     resolver
 }
 
-/// Counts what a host asks for, so a test can tell a page compiled from a page
-/// shown again out of the screens the host kept.
+/// Counts host compile requests so tests distinguish fresh compiles
+/// from cached screens.
 struct Counting<'a> {
     inner: &'a MemResolver,
     loads: Cell<usize>,
@@ -3311,9 +3288,8 @@ fn tabbed_scenario<'a>(resolver: &'a Counting<'a>) -> Scenario<'a, Bare> {
     )
 }
 
-/// Turning a tab costs a document one node and no application code at all: the
-/// press names the page, the `Tabs` shows it, and nothing is asked of the
-/// application in between.
+/// Tab switching needs one node and zero app code. The press names a
+/// page and `Tabs` shows it directly.
 #[kithara::test]
 fn a_press_turns_the_page_a_tabs_shows() {
     let mem = tabbed();
@@ -3345,9 +3321,8 @@ fn a_press_turns_the_page_a_tabs_shows() {
     );
 }
 
-/// The pages a `Tabs` does not stand at are documents this screen never reads:
-/// only the one standing is compiled, and turning back to a page already
-/// visited compiles nothing at all.
+/// Inactive `Tabs` pages are never read. Only the active page
+/// compiles. Returning to a visited page skips compilation.
 #[kithara::test]
 fn only_the_standing_page_is_compiled() {
     let mem = tabbed();
@@ -3403,9 +3378,8 @@ impl App for Worn<'_> {
     fn update(&mut self, _event: UiEvent) {}
 }
 
-/// A text the skin names by its path wears the role the override restates,
-/// as every other control the skin names does; a text it does not name wears
-/// the skin itself.
+/// Text targeted by skin path uses the overridden role like any other
+/// control. Unnamed text uses the base skin.
 #[kithara::test]
 fn a_text_the_skin_names_wears_what_the_override_restates() {
     let origin = SourceUri("fixture:text-override".to_owned());

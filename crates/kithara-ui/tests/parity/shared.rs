@@ -40,8 +40,8 @@ impl EndpointRegistry for Endpoints {
     }
 }
 
-/// How the rect corpus compares the two hosts: one lays out in whole pixels and
-/// the other in fractions of one, so both edges are snapped before they meet.
+/// How the rect corpus compares hosts. One uses whole pixels and the other
+/// fractional pixels, so edges snap before comparison.
 pub(crate) fn snapped(rect: Rect) -> [f32; 4] {
     let x = rect.x.round();
     let y = rect.y.round();

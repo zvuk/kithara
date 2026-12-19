@@ -12,8 +12,8 @@ use crate::{
     },
 };
 
-/// A thumb held by the pointer: where the pointer pressed along the axis, the
-/// offset then, and how many pixels of offset one pixel of travel is worth.
+/// A thumb held by the pointer. Records the press position on the axis, the
+/// offset then, and offset pixels per pixel of travel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Grab {
     offset: f32,
@@ -81,9 +81,8 @@ impl ScrollState {
         self.grab.is_some()
     }
 
-    /// What this list's use says about its thumb at `now`; the elapsed time
-    /// since the last offset change is dropped once the thumb has faded, so an
-    /// idle list reads the same on every frame.
+    /// What this list's use says about its thumb at `now`. Elapsed time since
+    /// the last offset change drops after fade, so idle lists read the same.
     pub(crate) fn thumb_use(&self, over: bool, now: Instant) -> ThumbUse {
         let usage = ThumbUse {
             held: self.grab.is_some(),

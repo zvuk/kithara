@@ -5,10 +5,9 @@ bitflags::bitflags! {
     /// What a control promises to answer, which the drivers below push at
     /// it on both hosts.
     ///
-    /// A drag and a bare press are separate promises. A fader jumps to where
-    /// it is pressed and a knob does not: pressing a knob only grips it,
-    /// which neither publishes nor draws anything, so the knob promises the
-    /// drag the grip starts and not the press.
+    /// A drag and a bare press are separate promises. A fader jumps on press,
+    /// while pressing a knob only grips it without publishing or drawing. So a
+    /// knob promises the drag, not the press.
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     pub(crate) struct Gestures: u8 {
         const DOUBLE_CLICK = 1 << 0;
@@ -218,23 +217,14 @@ pub(crate) const ROWS: &[Row] = &[
 
 /// The single promise one driven sequence measures.
 ///
-/// A drag and a press are separate promises: measuring them together lets
-/// one cover for the other. Each is driven on its own host by the event that
-/// carries it.
+/// Drags and presses are separate promises, each driven by its own event.
+/// `ItemDrag` spends the first move fixing an anchor, so a drag needs two
+/// moves to cross thresholds.
 ///
-/// A drag takes two moves, not one: `ItemDrag` spends the first fixing the
-/// point the travel is measured from, so a single move is below every
-/// threshold by construction and would measure the sequence, not the host.
-///
-/// A double click is answered only by what its second press publishes
-/// that a lone press does not: a control that takes every press takes both
-/// halves of a double click, and that is not answering one. A keyboard
-/// promise is driven after a press that gives the control focus, and is
-/// kept by any key taken or anything published.
-///
-/// A gesture may reach nothing but what the control shows - a table
-/// scrolled publishes nothing - so what a host shows it took counts beside
-/// what the document published.
+/// A double click counts only when its second press publishes something a
+/// lone press does not. Keyboard promises run after focus and pass on any
+/// key taken or published event. Gestures can only change visible state (like
+/// scrolling), so host-taken input counts beside published events.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Named {
     Press,
@@ -264,8 +254,8 @@ impl Named {
     }
 }
 
-/// The keys a keyboard promise is driven with: a step through what the
-/// control holds, the key that commits it, and a character typed into it.
+/// Keys driving a keyboard promise: step through held items, commit key, and
+/// a typed character.
 pub(crate) const KEYS: [(Stroke, Code); 3] = [
     (
         Stroke::Named(Key::ArrowDown, IcedKey::ArrowDown),

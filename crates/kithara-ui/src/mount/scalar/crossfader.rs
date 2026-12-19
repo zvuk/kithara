@@ -48,9 +48,8 @@ pub(crate) mod host {
     impl Draws for Crossfader<'_> {
         type Painter = Face;
 
-        /// A crossfader is the fraction it sits at, so one whose endpoint has
-        /// not reported a fraction draws nothing rather than a rail centred on
-        /// a guess.
+        /// A crossfader requires its fraction. If its endpoint has not
+        /// reported one, it draws nothing instead of guessing center.
         fn data(&self, read: Reading<'_>) -> Option<Drawn> {
             let Some(ReadValue::Scalar(value)) = read.value else {
                 return None;

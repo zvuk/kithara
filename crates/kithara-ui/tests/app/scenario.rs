@@ -8,9 +8,8 @@ use kithara_ui::{
 };
 use masonry::vello::Scene;
 
-/// Wraps an application, recording every event the document published to
-/// it, so a test asserts on the consequence of a gesture instead of
-/// re-deriving it from the application's own bookkeeping.
+/// Wraps an application and records every published document event.
+/// Tests assert directly on gesture outcomes.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(get)]
 struct Recording<A> {

@@ -200,7 +200,7 @@ fn one(children: &str, reads: &Points, path: &str) -> Mounted {
     mounted.swap_remove(found)
 }
 
-/// Where a placement's magnet may pull to, and how near the drag has to come.
+/// Where a placement's magnet can pull to, and how near the drag has to come.
 fn pull(placement: Mounted) -> Option<(Vec<Pt>, f32)> {
     placement.snap.map(|snap| (snap.to, snap.within))
 }
@@ -268,7 +268,7 @@ fn a_placement_stands_at_the_point_its_endpoint_answers() {
     );
 }
 
-/// A placement with somewhere to write is one the pointer may carry.
+/// A placement with somewhere to write is one the pointer can carry.
 #[kithara::test]
 fn a_placement_with_somewhere_to_write_is_carried() {
     assert!(one(SCENE, &UNANSWERED, "page/carry").carried);
@@ -295,9 +295,8 @@ fn a_magnet_reaches_the_host_as_the_points_it_names() {
     );
 }
 
-/// A target that moves takes its magnet with it: the snap is worked out from
-/// where the named placement stands this frame, not where the document wrote
-/// it.
+/// A moving target carries its magnet. The snap uses where the named placement
+/// stands this frame, not where the document wrote it.
 #[kithara::test]
 fn a_magnet_follows_the_target_it_names() {
     const MOVING_TARGET: &str = r#"

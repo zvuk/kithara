@@ -148,9 +148,9 @@ fn frame_color(root: &str) -> ColorRole {
 /// The frame side a group has to carry for its colour to mean anything.
 const FRAMED: &str = "frame: (top: false, right: true, bottom: false, left: false)";
 
-/// `Accent` rather than a line role: the skin's own divider is `LineInner`
-/// (`kithara-dark.kskin.ron`), so a test naming a line role passes against a
-/// facade that ignores the document entirely and pins nothing.
+/// Uses `Accent`, not a line role. The skin divider is `LineInner` in
+/// `kithara-dark.kskin.ron`, so a line role passes even if the facade ignores
+/// the document.
 #[kithara::test]
 fn a_column_frame_takes_the_colour_it_names() {
     let colour = frame_color(&format!(
@@ -161,8 +161,8 @@ fn a_column_frame_takes_the_colour_it_names() {
     assert_eq!(colour, ColorRole::Accent);
 }
 
-/// The sibling that already did, kept beside it so the two shapes are read
-/// together rather than one being fixed to the other's shape by accident.
+/// The sibling that already did. Kept beside it so both shapes are read
+/// together without accidental coupling.
 #[kithara::test]
 fn a_row_frame_takes_the_colour_it_names() {
     let colour = frame_color(&format!(

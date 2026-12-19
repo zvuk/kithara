@@ -15,9 +15,8 @@ use crate::{
 
 /// A wgpu device with no surface, plus the Vello renderer that targets it.
 ///
-/// This is what photographs the retained host: it draws the same scene a
-/// window would and reads the pixels back, so a headless machine can compare
-/// the two hosts page by page.
+/// Photographs the retained host headlessly. Draws the window's scene and reads
+/// pixels back so headless runs compare both hosts page by page.
 pub struct Offscreen {
     device: Device,
     placeholders: Placeholders,

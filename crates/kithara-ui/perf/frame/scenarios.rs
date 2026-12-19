@@ -1,5 +1,5 @@
-/// What every host and case of this harness share: the fixture layout, the box
-/// each control is mounted alone in, and the table of controls it measures.
+/// Shared harness definitions: fixture layout, the single-control box, and the
+/// table of measured controls.
 pub(crate) mod consts {
     use crate::{Interaction, Scenario};
 

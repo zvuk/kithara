@@ -6,12 +6,10 @@ use crate::{
 /// What the pointer is doing to a control right now, for the painters that draw
 /// differently under it.
 ///
-/// One tracker for both hosts: what a hover or a press looks like is settled in
-/// the painter, so when the pointer counts as resting on or pushing a control
-/// has to be settled in one place too. The two fields are written through
-/// separate doors because the hosts learn about them differently — a retained
-/// host is told about crossing out of band, an immediate one reads it off the
-/// same input stream as the press.
+/// One tracker serves both hosts so hover and press rules live in one place.
+/// The two fields update separately because hosts differ: retained hosts get
+/// crossing out of band, while immediate hosts read it from the press input
+/// stream.
 #[derive(Default, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct Press {

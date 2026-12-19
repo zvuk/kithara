@@ -24,9 +24,8 @@ pub(crate) mod host {
     impl Draws for Chip {
         type Painter = Face;
 
-        /// A chip carries a word the document wrote, so it shows it whether or
-        /// not an endpoint has said which way it is set — unlike a switch,
-        /// which is nothing but its state.
+        /// A chip displays its document label even before an endpoint sets
+        /// its state. Unlike a switch, it is not only its state.
         fn data(&self, read: Reading<'_>) -> Option<Labelled> {
             Some(Labelled {
                 active: matches!(read.value, Some(ReadValue::Bool(true))),

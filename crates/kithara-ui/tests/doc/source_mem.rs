@@ -41,8 +41,8 @@ fn bytes_resolve_against_the_base_dir_like_text_does() {
     assert_eq!(loaded.uri.0, "skins/sprites/spinner.png");
 }
 
-/// The two doors hold two sets: a name answered as text is not answered as
-/// bytes, so a picture cannot be read as a document or the other way round.
+/// The two doors hold disjoint sets. A name answered as text is not answered
+/// as bytes, so pictures and documents stay separate.
 #[kithara::test]
 fn a_text_source_is_not_answered_as_bytes() {
     let mut resolver = MemResolver::default();

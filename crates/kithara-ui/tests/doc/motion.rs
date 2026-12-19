@@ -37,7 +37,7 @@ fn a_motion_that_runs_once_arrives_at_its_duration() {
     assert_eq!(linear(Repeat::Once).phase_at(4.0), 1.0);
 }
 
-/// Not merely clamped for a moment: a clock that runs on for hours leaves
+/// Not only clamped for a moment: a clock that runs on for hours leaves
 /// the object exactly where the document said it would end.
 #[kithara::test]
 fn a_motion_that_ran_once_stays_where_it_arrived() {
@@ -54,8 +54,8 @@ fn a_looping_motion_is_halfway_again_in_its_second_pass() {
     assert_eq!(linear(Repeat::Loop).phase_at(6.0), 0.5);
 }
 
-/// The way back is what separates this from a loop: one pass in, a loop is
-/// at the near pose and this is at the far one, walking home.
+/// The return leg separates this from a loop. After one pass, a loop is at the
+/// near pose while this stands at the far pose.
 #[kithara::test]
 fn a_ping_pong_motion_turns_round_at_the_far_pose() {
     assert_eq!(linear(Repeat::PingPong).phase_at(4.0), 1.0);
@@ -71,8 +71,8 @@ fn a_ping_pong_motion_is_home_after_two_passes() {
     assert_eq!(linear(Repeat::PingPong).phase_at(8.0), 0.0);
 }
 
-/// A clock that has not started yet, or one an application resets past its
-/// own origin, leaves the object at the pose the document wrote down.
+/// An unstarted clock, or one reset past its origin, leaves the object at the
+/// authored pose.
 #[kithara::test]
 fn a_clock_before_the_start_holds_the_near_pose() {
     assert_eq!(linear(Repeat::Loop).phase_at(-3.0), 0.0);
@@ -83,9 +83,8 @@ fn a_motion_with_no_length_is_already_over() {
     assert_eq!(motion(0.0, Repeat::Once, Easing::Linear).phase_at(0.0), 1.0);
 }
 
-/// The declared cost of a repeating motion, stated as a measurement: there
-/// is no hour so late that it stands still, which is what a host paying for
-/// its frames is paying for.
+/// Measures the declared cost of a repeating motion. No clock time makes it
+/// stand still, so the host keeps paying for frames.
 #[kithara::test]
 fn a_looping_motion_is_still_moving_a_thousand_passes_later() {
     let motion = linear(Repeat::Loop);
@@ -175,8 +174,8 @@ fn a_scale_of_one_is_the_unscaled_default() {
     assert_eq!(Pose::default().scale, (1.0, 1.0));
 }
 
-/// The anchor is the point that stays put, so a turn about it leaves it
-/// exactly where it was rather than swinging it about the box corner.
+/// The anchor stays put. A turn around it leaves the anchor in place instead
+/// of swinging it about the box corner.
 #[kithara::test]
 fn a_turn_leaves_the_anchor_where_it_was() {
     let turned = pose("(anchor: (20.0, 10.0), rotation: 90.0)");

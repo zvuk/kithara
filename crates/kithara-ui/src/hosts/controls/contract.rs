@@ -12,8 +12,8 @@ use crate::{
 pub(crate) trait Draws {
     type Painter: ControlPainter;
 
-    /// What it draws this frame, or nothing at all when its endpoint has not
-    /// said yet - an unbound switch is an empty box, not an idle switch.
+    /// What it draws this frame, or nothing when its endpoint has no value. An
+    /// unbound switch is an empty box, not an idle switch.
     fn data(&self, read: Reading<'_>) -> Option<<Self::Painter as ControlPainter>::Data>;
 
     /// What the pointer means to it where the document says the leaf owns input.
@@ -31,13 +31,11 @@ pub(crate) trait Draws {
 
 /// What a control is handed when it decides what to draw.
 ///
-/// Values are reached through [`Ctx`] and nowhere else, so a control cannot be
-/// written that quietly misses what the host answers for itself — the frame's
-/// own clock among it.
+/// Values come only through [`Ctx`]. This stops a control from missing
+/// host-supplied values such as the frame clock.
 ///
-/// The skin is here as well as on [`Draws::painter`] because what a control
-/// draws can come from the skin rather than only how it is drawn: a picture is
-/// named by the document and carried by the skin.
+/// The skin is here and on [`Draws::painter`] because it can supply drawn
+/// content, not only styling. Documents name pictures; skins carry them.
 #[derive(Clone, Copy)]
 pub(crate) struct Reading<'a> {
     pub(crate) skin: &'a Skin,

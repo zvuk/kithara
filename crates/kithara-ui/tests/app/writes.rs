@@ -1,5 +1,5 @@
-//! A gesture on a compiled document reaches the host as the write the document
-//! declares for it: the scoped endpoint key and a value typed by the endpoint.
+//! Gestures on a compiled document emit the declared write to the
+//! host: a scoped endpoint key and a typed value.
 
 use kithara_test_utils::kithara;
 use kithara_ui::{

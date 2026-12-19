@@ -1,9 +1,9 @@
 /// One frame of a picture the skin carries, played by whatever answers its
 /// endpoint.
 ///
-/// The endpoint hands over seconds, so a document that binds it to the host's
-/// own clock gets an animation without the application owning a timer; one that
-/// binds it to something else scrubs the sheet by hand from the same field.
+/// The endpoint supplies seconds. Binding it to the host clock animates
+/// without an app timer. Binding it elsewhere scrubs the sheet from the
+/// same field.
 #[derive(kithara_derive::Control)]
 #[control(size = skin.vis.size)]
 pub(crate) struct Sprite;

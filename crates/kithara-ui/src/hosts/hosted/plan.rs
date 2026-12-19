@@ -132,11 +132,9 @@ pub(crate) enum HostedControlPlan<S: HostedState> {
 /// The stretch of a track a hero wave is showing, which is what a hand on it is
 /// measured against.
 ///
-/// It moves with the playhead and with the zoom, so it is not a property of the
-/// document: it is what the deck reads right now. A host that rebuilds its tree
-/// every frame gets a new one for free; one that keeps a tree re-reads this in
-/// place, or every gesture is measured against the window that happened to be
-/// on screen when the deck was mounted.
+/// It moves with the playhead and zoom, so it is live deck state rather than
+/// document state. Rebuilding hosts get a fresh value each frame. Retained
+/// hosts re-read this in place so gestures match the visible window.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct HeroWindow {
     scale: Zoom,
@@ -262,7 +260,7 @@ pub(crate) fn append_table_frame_targets<'a>(
     }
 }
 
-/// A window scale a host may keep: finite and strictly positive.
+/// A window scale a host can keep: finite and strictly positive.
 #[cfg(feature = "iced")]
 pub(crate) fn finite_scale(scale: f32) -> Option<f32> {
     (scale.is_finite() && scale > 0.0).then_some(scale)

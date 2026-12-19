@@ -730,9 +730,8 @@ fn expanded_node_count(node: &ExpandedNode) -> usize {
 
 /// Whether a cell of a measured flow stood in the room it was laid out in.
 ///
-/// `render/tree/flex.rs` leaves `layout::Node::default()` in the place of a
-/// cell the room never reached, so a cell with neither size nor children is
-/// one that did not stand.
+/// `render/tree/flex.rs` leaves `layout::Node::default()` for unreached cells.
+/// A cell with no size and no children did not stand.
 fn stood(layout: Layout<'_>) -> bool {
     let bounds = layout.bounds();
     bounds.width > 0.0 || bounds.height > 0.0 || layout.children().next().is_some()
@@ -959,10 +958,9 @@ fn split_weights_reach_layout_as_f32() {
     );
 }
 
-/// The preview draws the rectangles a source host placed: the production
-/// collector reads the placements the retained host answered for the split and
-/// module nodes it mounted, and the preview boundary projects those from the
-/// source viewport into its own canvas.
+/// The preview draws rectangles placed by a source host. The production
+/// collector reads retained placements for split and module nodes, and the
+/// preview projects them into its canvas.
 #[cfg(feature = "masonry")]
 mod placements {
     use kithara_test_utils::kithara;
@@ -1035,10 +1033,9 @@ mod placements {
         .unwrap_or_else(|error| panic!("the source document must mount: {error}"))
     }
 
-    /// A weighted split whose minimum moves the boundary off its weight share:
-    /// the cell's own minimum size overrides the raw weight share the preview
-    /// used to draw, and the preview must follow the boundary the source host
-    /// placed.
+    /// A weighted split whose minimum shifts the boundary off its weight share.
+    /// The cell minimum overrides the raw weight share, and the preview must
+    /// match the source host boundary.
     #[kithara::test]
     fn the_preview_projects_the_solved_split_boundary() {
         let mut resolver = MemResolver::default();
@@ -1144,9 +1141,9 @@ mod placements {
         );
     }
 
-    /// Each source viewport selects its own adaptive branch, and the preview of
-    /// that viewport holds the rectangles that selection placed - the branch the
-    /// other viewport stands is stashed and absent from its geometry.
+    /// Each source viewport selects its own adaptive branch. The preview holds
+    /// that branch's rectangles, while the other viewport's branch stays stashed
+    /// and absent from geometry.
     #[kithara::test]
     fn each_preview_holds_the_branch_its_source_viewport_selected() {
         let mut resolver = MemResolver::default();
@@ -1321,8 +1318,8 @@ fn a_padded_measuring_row_reads_its_bands_against_the_declared_box() {
 /// holds on one line.
 const PARAGRAPH: &str = "a paragraph longer than the narrow column it stands in";
 
-/// A paragraph that wraps takes the height of every line it wraps to, and
-/// what follows it stands below its last line rather than over it. The
+/// A wrapped paragraph takes the height of all its lines. Following items sit
+/// below its last line, not over it. The
 /// retained host is held to the same in the application suite.
 #[kithara::test]
 fn a_wrapping_paragraph_takes_the_height_of_its_lines() {
@@ -1417,8 +1414,8 @@ fn committed_layout_fixture_corpus_needs_no_fallback_face() {
 
 /// Every box of exactly this size in the laid-out tree.
 ///
-/// A placement is not addressable in a layout the way a widget is, so a test
-/// gives the picture one box of a size nothing else has and finds it by that.
+/// Placements are not addressable like widgets. Tests give the picture one
+/// uniquely sized box and find it by size.
 fn boxes_of(layout: Layout<'_>, size: Size) -> Vec<Rectangle> {
     let bounds = layout.bounds();
     let mut found = if bounds.width == size.width && bounds.height == size.height {
@@ -1434,8 +1431,8 @@ fn boxes_of(layout: Layout<'_>, size: Size) -> Vec<Rectangle> {
 
 /// Where the one box of that size stands.
 ///
-/// A sized cell reaches iced as a container around the widget it sizes, so one
-/// box of the picture is several nodes of the layout, all in the same place.
+/// A sized cell wraps its widget in an iced container. One picture box becomes
+/// several layout nodes at the same position.
 fn stands_at(layout: Layout<'_>, size: Size, role: &str) -> (f32, f32) {
     let mut found = boxes_of(layout, size)
         .into_iter()
@@ -1508,11 +1505,9 @@ fn scene_placement(reads: &FixtureReads) -> (f32, f32) {
     (sprite.0 - stage.0, sprite.1 - stage.1)
 }
 
-/// A placement moves the box its child is laid out in, so the immediate host
-/// puts the child where the document says rather than drawing it there and
-/// leaving the box that answers the pointer behind. The point is the
-/// application's: the same compiled document lays the child out where the
-/// endpoint now answers.
+/// A placement moves its child's layout box, so the immediate host keeps draw
+/// and hit-test aligned. The application owns the point; the document lays the
+/// child where the endpoint answers.
 #[kithara::test]
 #[case::the_document_wrote(FixtureReads::default(), (40.0, 24.0))]
 #[case::its_endpoint_answers(

@@ -21,8 +21,8 @@ fn dark_skin() -> String {
         .text
 }
 
-/// Every section and every field a skin document declares is required, and an
-/// unknown one is refused, so a document that parses at all is a complete one.
+/// Every declared skin section and field is required, and unknown ones fail.
+/// A parsed document is complete.
 /// A role added to the palette with no value in the asset fails here rather
 /// than reaching a renderer.
 #[kithara::test]
@@ -33,9 +33,8 @@ fn builtin_skin_parses_every_required_section() {
 }
 
 /// Every skin the crate ships is loaded through whatever base chain it
-/// declares and resolved. A patch naming a field its base does not have, or a
-/// colour that does not parse, fails here rather than at the first frame worn
-/// in it.
+/// declares and resolved. A patch with an unknown base field or unparseable
+/// colour fails here, not on the first frame.
 #[kithara::test]
 fn every_shipped_skin_resolves_under_its_own_name() {
     let names: Vec<&str> = builtin::skins().iter().map(Skin::id).collect();
@@ -63,7 +62,7 @@ fn a_skin_written_over_the_dark_one_keeps_its_measurements() {
     assert_eq!(light.chrome.header_height, dark.chrome.header_height);
 }
 
-/// A skin carries measurements as well as colour, and a patch may restate one
+/// A skin carries measurements and colour, and a patch can restate one
 /// field of a section without restating the section.
 #[kithara::test]
 fn a_skin_may_restate_one_measurement_of_a_section() {
@@ -83,15 +82,15 @@ fn soft() -> &'static Skin {
         .unwrap_or_else(|| panic!("the crate must ship the soft skin"))
 }
 
-/// A blanket reaches a frame the skin never names, which is the whole reason
-/// to write one: rounding the design must not mean restating every control.
+/// A blanket reaches frames the skin never names. Rounding the design must not
+/// force restating every control.
 #[kithara::test]
 fn a_frame_blanket_reaches_a_frame_the_skin_never_names() {
     assert_eq!(soft().table.badge_frame.radius, 12.0);
 }
 
-/// A frame nested inside another value is reached on the same terms, so a
-/// blanket cannot leave a hole where a section holds its own structure.
+/// A blanket reaches nested frames on the same terms. It cannot leave a hole
+/// where a section holds its own structure.
 #[kithara::test]
 fn a_frame_blanket_reaches_a_frame_nested_in_another_value() {
     assert_eq!(soft().wave.overlay.art_frame.radius, 12.0);
@@ -111,8 +110,8 @@ fn a_role_blanket_reaches_a_role_a_section_holds() {
     assert_eq!(soft().window.titlebar_text.font, FontFamily::Sans);
 }
 
-/// A blanket states one part of a role and leaves the rest of it where the
-/// base put it, so naming a face does not silently reset every size.
+/// A blanket states part of a role and keeps the rest from base. Naming a face
+/// does not silently reset sizes.
 #[kithara::test]
 fn a_role_blanket_leaves_the_rest_of_the_role_alone() {
     let [dark, ..] = builtin::skins() else {
@@ -125,9 +124,8 @@ fn a_role_blanket_leaves_the_rest_of_the_role_alone() {
     );
 }
 
-/// A role the skin states keeps what it states, on the same terms as a stated
-/// frame: the blanket is the ground the document is written on, not its last
-/// word.
+/// A role stated by the skin keeps its values, like a stated frame. The
+/// blanket is the base ground, not the last word.
 #[kithara::test]
 fn a_stated_role_wins_over_the_blanket_around_it() {
     assert_eq!(soft().text.section.font, FontFamily::Display);

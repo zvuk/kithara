@@ -96,13 +96,13 @@ pub(crate) struct Expander<'m, 'v> {
     pub(super) budget: &'m mut Budget,
     pub(super) visitor: &'m mut ControlVisitor<'v>,
     text: &'m TextDoc,
-    /// The surface whose content is being expanded.
+    /// The surface whose content expands.
     surface: Option<Surface>,
     max_depth: usize,
 }
 
-/// A surface whose content is being expanded: a popover with what opens and
-/// what shuts it, or a modal.
+/// A surface whose content expands: a popover with its open and close controls,
+/// or a modal.
 enum Surface {
     Popover(BindingRef, PopoverDismiss),
     Modal,
@@ -644,9 +644,9 @@ fn expand_object(
     })
 }
 
-/// A placement keeps its point, its endpoints and its magnet through
-/// expansion: where it stands is answered per frame, and which placements take
-/// it is answered by the stage that holds them all.
+/// A placement keeps its point, endpoints, and magnet through expansion.
+/// Position resolves per frame, and the owning stage resolves which placements
+/// accept it.
 fn expand_placed(
     context: &Context<'_>,
     node: &ControlNode,

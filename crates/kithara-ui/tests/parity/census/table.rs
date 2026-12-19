@@ -13,9 +13,9 @@ pub(crate) enum Paints {
     Yes,
     /// A native pass draws this control after the Vello scene.
     Native,
-    /// There is no picture to draw. A window-drag region is a place the hand
-    /// grabs the window by, and the immediate host draws nothing for it either,
-    /// so an empty scene here is the control working rather than a gap. That
+    /// There is no picture to draw. A window-drag region lets the hand grab
+    /// the window, and the immediate host draws nothing too. An empty scene is
+    /// expected here. That
     /// claim is checked on both hosts rather than taken on trust, by
     /// `the_retained_window_drag_region_carries_the_drag_and_draws_nothing` in
     /// `render::masonry` and `a_drag_surface_carries_the_window_and_draws_nothing`
@@ -250,9 +250,8 @@ pub(crate) const CONTROL_CENSUS: &[(&str, Paints, &str)] = &[
     ),
 ];
 
-/// The kind the census document names, registered below so the `Custom` row
-/// draws the extension it stands for rather than the empty box a host falls to
-/// when the registry it was handed does not hold the name.
+/// The kind named in the census document. It is registered below so the
+/// `Custom` row draws its extension instead of the fallback empty box.
 pub(crate) const CENSUS_KIND: &str = "census-extension";
 
 /// A registered extension that paints, so the `Custom` row answers for the

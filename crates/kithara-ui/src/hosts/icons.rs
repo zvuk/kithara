@@ -9,8 +9,8 @@ pub(crate) enum IconSource {
     Svg(&'static Art),
 }
 
-/// One icon's authored art, read into an outline the first time it is asked
-/// for and kept, because a control asks for it once a frame.
+/// One icon's authored art, parsed into an outline on first request and cached
+/// because controls ask once per frame.
 pub(crate) struct Art {
     pub(crate) document: &'static str,
     outline: OnceLock<Option<Outline>>,
@@ -208,9 +208,8 @@ mod tests {
         }
     }
 
-    /// Every icon drawn from an authored SVG, taken from the one list of icon
-    /// names rather than written out again here: a mark added to `source` and
-    /// forgotten here would otherwise go unchecked.
+    /// Every icon drawn from an authored SVG, taken from the single icon name
+    /// list. A mark added to `source` and missed here would go unchecked.
     fn authored() -> Vec<IconName> {
         IconName::ALL
             .iter()
@@ -229,9 +228,9 @@ mod tests {
         }
     }
 
-    /// Every authored icon reads as an outline, so none has to reach a toolkit
-    /// to be seen. One of them fills with the even-odd rule and would be a solid
-    /// blob without it, which is why the rule is asserted rather than assumed.
+    /// Every authored icon reads as an outline without needing a toolkit. One
+    /// icon uses the even-odd rule to avoid drawing a solid blob, so this
+    /// asserts that rule.
     ///
     /// `Art` answers a document it cannot read with a log line and nothing
     /// drawn, so an icon that stops parsing is blank rather than loud. This is

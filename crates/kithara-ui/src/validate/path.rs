@@ -49,9 +49,9 @@ pub(super) fn check_id(id: &str, origin: &SourceUri) -> Result<(), UiDocError> {
     )
 }
 
-/// A state name reads like a path: a bare name belongs to the module instance
-/// that wrote it, and one led by `/` is the screen's own. That mark is scope
-/// rather than name, so what has to read as a name is what stands under it.
+/// State names work like paths. Bare names belong to the module
+/// instance; leading `/` selects screen scope. Validation checks the
+/// name after the scope prefix.
 pub(super) fn check_state_id(id: &str, origin: &SourceUri) -> Result<(), UiDocError> {
     let name = id.strip_prefix('/').unwrap_or(id);
     refuse(

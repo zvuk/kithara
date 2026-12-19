@@ -24,11 +24,9 @@ struct Grab {
 
 /// A bounded window over content taller than itself.
 ///
-/// The offset is the host's, not the document's: the document declares the
-/// window, and how far the content may travel is only known once the child has
-/// been laid out. Both hosts keep one of these, so a wheel means the same
-/// distance on either and the indicator they draw comes out of the same three
-/// numbers.
+/// The host owns the offset, not the document. The document declares the
+/// window, and layout determines how far content can travel. Both hosts keep one
+/// instance so wheel distance and scrollbar drawing match.
 #[derive(Default)]
 pub(crate) struct Window {
     accum: f32,
@@ -51,9 +49,8 @@ impl Window {
         }
     }
 
-    /// What the window's use says about its thumb: whether the pointer is over
-    /// it and how long ago the content last moved, dropped once it has faded
-    /// so an idle window reads the same on every frame.
+    /// Thumb use state: whether the pointer hovers over it and time since the
+    /// last scroll. Time drops after fade so idle windows read identically.
     pub(crate) fn thumb_use(&self, over: bool, now: Instant) -> ThumbUse {
         let usage = ThumbUse {
             held: self.grab.is_some(),
@@ -73,10 +70,8 @@ impl Window {
     /// Draws the thumb over the window's own right edge, only while the window
     /// is in use.
     ///
-    /// A window with nothing hidden below it draws nothing: an indicator that
-    /// fills its own track says the same as no indicator at all, and saying it
-    /// on every page that merely declares a viewport would put a bar beside
-    /// content that never moves.
+    /// A window with nothing hidden below draws nothing. A full-height thumb
+    /// shows no travel and would add a bar beside static content.
     pub(crate) fn indicate(
         &self,
         bounds: Rect,
@@ -177,11 +172,10 @@ impl Window {
         if travel > 0.0 { travel } else { 0.0 }
     }
 
-    /// Moves the window, answering whether it actually moved.
+    /// Moves the window and reports whether it moved.
     ///
-    /// A wheel at either end of the travel is not consumed, so it continues to
-    /// whatever encloses this viewport instead of being swallowed by a window
-    /// that has nowhere left to go.
+    /// Wheel events at travel limits are not consumed. They pass to the
+    /// enclosing viewport instead of stopping at a window that cannot scroll.
     pub(crate) fn wheel(&mut self, input: Input<'_>) -> bool {
         let Input::Wheel(scroll) = input else {
             return false;
@@ -287,9 +281,8 @@ mod tests {
         assert!(view.wheel(lines(1.0)));
     }
 
-    /// A window that grew past the end of its travel takes the content back
-    /// down with it, instead of holding an offset that would leave the last
-    /// row above the bottom edge.
+    /// A window that grows past its travel end pulls content back down. This
+    /// avoids an offset that leaves the last row above the bottom edge.
     #[kithara::test]
     fn a_window_that_grew_pulls_the_content_back_to_the_end_of_the_travel() {
         let mut view = viewport(300.0, 100.0);
@@ -339,8 +332,8 @@ mod tests {
         assert_eq!(thumb.y, track().y);
     }
 
-    /// At the end of the travel the thumb is at the end of its own, so the
-    /// bar reads as finished rather than as nearly finished.
+    /// At the end of travel, the thumb reaches its track end. The bar reads as
+    /// finished rather than nearly finished.
     #[kithara::test]
     fn the_thumb_ends_with_the_travel() {
         let mut view = viewport(300.0, 100.0);
@@ -357,9 +350,8 @@ mod tests {
         assert_eq!(thumb.y + thumb.h, track.y + track.h);
     }
 
-    /// The thumb hangs inside the window it belongs to, the way a frame side
-    /// does: a bar centred on the right edge would put half of itself outside
-    /// the window, on whatever is drawn beside it.
+    /// The thumb sits inside its window like a frame side. A bar centred on the
+    /// right edge would spill half its width onto neighbouring content.
     #[kithara::test]
     fn the_thumb_hangs_inside_the_window() {
         let drawn = drawn(&viewport(300.0, 100.0));

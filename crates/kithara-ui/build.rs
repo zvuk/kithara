@@ -1,9 +1,9 @@
 //! Embed the shipped asset folder, so the library that answers for a document
 //! and the folder that holds it cannot drift apart.
 //!
-//! A hand-written table went stale the moment a document was added without an
-//! entry: every consumer then patched the gap with a copy of its own. The
-//! folder is the one place a document is written, so the table is read from it.
+//! A hand-written table went stale whenever a document was added without an
+//! entry. Consumers then patched the gap with copies. The folder is the single
+//! source of documents, so the table is read from it.
 //!
 //! Only what a document names is embedded here. Fonts, icons, lottie artwork
 //! and shaders are named by code rather than by a document, and each has its

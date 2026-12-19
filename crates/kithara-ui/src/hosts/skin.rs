@@ -10,8 +10,8 @@ use crate::{
 
 /// The one rule that picks between a node's own colour and its active one.
 ///
-/// A node is active or it is not, and the active role only wins while it is;
-/// a node naming no active role keeps the base one it declared.
+/// The active role wins only while the node is active. A node with no active
+/// role keeps its declared base role.
 pub(crate) fn active_tone(
     base: Option<ColorRole>,
     active: Option<ColorRole>,
@@ -38,9 +38,8 @@ impl Skin {
     /// The typography one document text style names, with the tone already
     /// selected.
     ///
-    /// Both hosts ask the skin rather than keeping a table each: a style the
-    /// two answered differently would paint the same document in two
-    /// typefaces, which is the one thing the shared base exists to prevent.
+    /// Both hosts query the skin instead of keeping separate tables. Differing
+    /// tables would paint one document in two typefaces.
     /// There is no wildcard arm, so a new style does not build until it is
     /// given a skin entry.
     pub(crate) fn text_role(
@@ -67,9 +66,8 @@ impl Skin {
 impl TextRoleSkin {
     /// The words this role sets, in its case.
     ///
-    /// Every host asks here rather than deciding for itself, because the case a
-    /// run is set in changes how wide it is, and two hosts that answered
-    /// separately would lay the same document out differently.
+    /// Every host asks here because letter case changes run width. Hosts that
+    /// answered separately would lay out the same document differently.
     pub(crate) fn cased(self, content: &str) -> Cow<'_, str> {
         match self.case {
             TextCase::Upper => Cow::Owned(content.to_uppercase()),
@@ -87,9 +85,8 @@ impl TextRoleSkin {
         }
     }
 
-    /// The line this role sets in `max_width`. A layout box is whole pixels, so
-    /// a line less than a pixel wider than its box was snapped down from its
-    /// natural size and stays whole.
+    /// The line this role sets in `max_width`. Layout boxes use whole pixels,
+    /// so a line under one pixel wider snaps down and stays single-line.
     pub(crate) fn fit<'a>(
         self,
         text: &mut TextContext,
@@ -106,10 +103,9 @@ impl TextRoleSkin {
         }
     }
 
-    /// The size this role sets `content` at in a box `room` wide, padding
-    /// aside: its one line where that fits, and where it does not, the whole
-    /// room and the height of the lines it wraps to. A role that elides keeps
-    /// its one line, and is cut to the box where it paints.
+    /// Size of `content` inside a box `room` wide, excluding padding. Returns
+    /// one line when it fits, or wrapped height using `room`. Eliding roles
+    /// keep one line and clip during paint.
     ///
     /// Both hosts measure here, so a paragraph takes the same box on either,
     /// and [`Self::fit`] never sets more lines than this counted.

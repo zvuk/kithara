@@ -39,19 +39,16 @@ pub struct CompiledUi {
     /// Somewhere in this document an object is placed by an endpoint, so
     /// re-reading the endpoints can move something a host already mounted.
     pub driven: bool,
-    /// This document draws a different picture at a later moment with nothing
-    /// else changing: an object is placed by an endpoint, or a binding reads the
-    /// host's own clock.
+    /// This document changes over time with no other input. An object is posed
+    /// by an endpoint, or a binding reads the host clock.
     ///
-    /// A host that stops drawing such a document animates it only while some
-    /// unrelated event keeps waking it — a mouse crossing the window, and
-    /// nothing once the mouse stops.
+    /// A host that stops redrawing animates this only on unrelated wakes, such
+    /// as mouse movement, and freezes once input stops.
     pub animates: bool,
     /// Where each press of this screen writes the screen's own state.
     ///
-    /// The host answers these itself: a document that turns its own state says
-    /// so here, and the application is neither asked nor required to have
-    /// declared anything for it.
+    /// The host handles these itself. Documents turning their own state list it
+    /// here, and applications need not declare anything for it.
     views: ViewWrites,
     arena: StrArena,
     includes: Vec<IncludedModule>,
@@ -124,10 +121,8 @@ struct IncludedModule {
 
 /// Where one node sits under the document root.
 ///
-/// A walk carries its position by borrowing the parent it came from rather
-/// than owning a path of its own: the address is read at the few leaves that
-/// ask whether they host an engine, and nothing about it outlives the mount
-/// that built it.
+/// Walks borrow their parent instead of owning a path. Only leaves checking for
+/// an engine read this address, and nothing outlives the mount.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Address<'a> {
     Root,
@@ -208,8 +203,7 @@ pub enum CompiledNode {
     },
 }
 
-/// One cell of a split: the node, the share of the room it takes among the
-/// cells standing beside it, and the band of room it stands in.
+/// One split cell: its node, its share of space among siblings, and its band.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct SplitCell {
@@ -309,12 +303,10 @@ pub fn compile(
 
 /// Hands every module the window corners it stands at.
 ///
-/// The root of a layout is the window, so it owns all four; a split keeps the
-/// pair across its axis whole for every cell and gives the pair along it to the
-/// cells at its two ends. A branch that fills its parent's box - an optional
-/// block, an adaptive step - inherits what its parent was given. The corners a
-/// module ends up with are the ones its own frame radius may round, which is
-/// what makes the window round rather than the boxes inside it.
+/// The layout root is the window and owns all four corners. Splits keep
+/// cross-axis corners for every cell and give along-axis corners to end cells.
+/// Full-box branches inherit their parent's corners. Module frame radii round
+/// only these corners, rounding the window instead of inner boxes.
 ///
 /// The end of a split is where the document puts it. A cell the host hides at
 /// runtime does not move the corner to its neighbour.
@@ -338,8 +330,8 @@ fn round_corners(node: &mut CompiledNode, corners: FrameCorners) {
     }
 }
 
-/// The corners one cell of a split inherits: the whole pair across the axis,
-/// and the pair along it only at the end the cell stands at.
+/// Corners inherited by one split cell: both cross-axis corners, plus
+/// along-axis corners only at matching ends.
 const fn cell_corners(
     axis: Axis,
     corners: FrameCorners,
@@ -385,9 +377,9 @@ struct Compiler<'a> {
 }
 
 impl Compiler<'_> {
-    /// Names each state at the scope where it is declared: at the top of the document when no
-    /// module instance contains it, or scoped to the screen when the layout owns every instance.
-    /// Only the page the screen currently stands at is compiled.
+    /// Names each state at its declaration scope: document root if no module
+    /// owns it, or screen scope if the layout owns all instances.
+    /// Only the active screen page is compiled.
     fn build(
         &mut self,
         node: &LayoutNode,

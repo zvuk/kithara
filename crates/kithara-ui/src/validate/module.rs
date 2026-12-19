@@ -85,8 +85,8 @@ pub(super) fn record_block(
 
 /// A stage and what stands in it.
 ///
-/// A placement is named, checked against the scene its magnet may name, and
-/// walked; anything else in a stage is walked where the document put it.
+/// Names and walks each placement, checking it against its magnet's
+/// scene. Other stage children are walked where declared.
 fn walk_stage(
     id: &NodeId,
     children: &[ControlNode],
@@ -340,10 +340,9 @@ fn walk_slot(
 
 /// One pose, one thing driving it.
 ///
-/// A motion is not an alternative to a phase, it is a way of computing one, so
-/// an object carrying both would leave two answers for a single scalar with no
-/// honest rule for choosing between them. Refusing here is what keeps the
-/// render pass from having to invent one.
+/// A motion computes a phase rather than replacing it. Setting both
+/// yields two values for one scalar with no clear winner. Rejecting
+/// here keeps rendering deterministic.
 pub(super) fn one_driver(
     phase: bool,
     motion: bool,
@@ -361,12 +360,10 @@ pub(super) fn one_driver(
 
 /// What a pose can reach.
 ///
-/// A move applies to any subtree, because every box in it shifts by the same
-/// vector. A turn or a scale does not: each box would turn about its own
-/// corner, and a group would come apart, so a turning object has to hold
-/// something laid out as one box. And nothing at all reaches a control that
-/// paints a native pass or hands back a list it already finished — the box
-/// would move and the picture would stay.
+/// Translation applies to any subtree because every box shifts equally.
+/// Rotation and scale require one box, or group children would turn
+/// separately. Controls with native passes or finished lists reject all
+/// poses because their picture would not move.
 pub(super) fn single_box(
     transform: &Pose,
     to: Option<&Pose>,

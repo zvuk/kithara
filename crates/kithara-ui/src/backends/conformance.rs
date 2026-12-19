@@ -149,8 +149,8 @@ mod iced_parity {
         };
     }
 
-    /// A control that fills its own box and then draws inside a clip — the order
-    /// every real control uses, and the one a backend has to keep.
+    /// A control that fills its box and then draws inside a clip. Every real
+    /// control uses this order, so backends must preserve it.
     fn clipped() -> DrawList {
         let mut list = DrawListBuilder::default();
         list.fill_rect(consts::REGION, consts::UNDER);
@@ -183,7 +183,7 @@ mod iced_parity {
     }
 
     /// A square with a square hole, both wound the same way. Only the even-odd rule
-    /// makes the middle a hole; under the default it is simply more ink. An
+    /// makes the middle a hole; under the default it is more ink. An
     /// authored icon is exactly this shape, which is why the rule travels with the
     /// outline rather than being assumed by a backend.
     fn ring() -> DrawList {
@@ -233,9 +233,9 @@ mod iced_parity {
 
     /// A plain rectangle and, over it, one filled with a ramp out from its centre.
     ///
-    /// The plain one is what makes a refusal legible: a backend that merely skipped
-    /// the command it could not draw would still paint it, while one that refuses
-    /// the list whole paints neither.
+    /// The plain rectangle makes refusal visible. A backend that only skips
+    /// unsupported commands still paints it, while rejecting the list paints
+    /// neither.
     fn radial() -> DrawList {
         let mut list = DrawListBuilder::default();
         list.fill_rect(consts::REGION, consts::UNDER);
@@ -281,13 +281,13 @@ mod iced_parity {
         list.finish()
     }
 
-    /// Ink past the line's last point — where only a round cap reaches.
+    /// Ink past the line's last point - where only a round cap reaches.
     fn marks_past_its_end(rgba: &[u8]) -> bool {
         let reach = consts::NIB / 3.0;
         sample(rgba, consts::RULE.1.x + reach, consts::RULE.1.y) > 128
     }
 
-    /// Ink out at the box's outer corner — where only a mitred join reaches.
+    /// Ink out at the box's outer corner - where only a mitred join reaches.
     fn marks_past_its_corner(rgba: &[u8]) -> bool {
         let reach = consts::NIB / 3.0;
         sample(rgba, consts::CORNER.x - reach, consts::CORNER.y - reach) > 128
@@ -318,9 +318,9 @@ mod iced_parity {
             .unwrap_or_default()
     }
 
-    /// The pixel a fixture coordinate lands in. Every coordinate the module samples
-    /// is built from the constants above, so one that will not convert means the
-    /// fixture is wrong rather than the sample being off the surface.
+    /// The pixel a fixture coordinate lands in. All sampled coordinates derive
+    /// from constants above. A failed conversion means the fixture is wrong,
+    /// not off-surface.
     fn pixel_index(coordinate: f32) -> usize {
         cast(coordinate)
             .unwrap_or_else(|| panic!("the fixture must sample the surface, not at {coordinate}"))
@@ -333,9 +333,9 @@ mod iced_parity {
             && sample(rgba, consts::HOLE.x + consts::HOLE.w / 2.0, middle) < 128
     }
 
-    /// Whether the clip's contents won the centre pixel. The rectangle under it is
-    /// red and the clipped one is white, so a high green channel means the clipped
-    /// rectangle is on top — which is the order the list asked for.
+    /// Whether the clip's contents won the centre pixel. The base rectangle is
+    /// red and the clipped one white. High green confirms the clipped rectangle
+    /// is on top in list order.
     fn clip_is_on_top(rgba: &[u8]) -> bool {
         sample(
             rgba,
@@ -395,7 +395,7 @@ mod iced_parity {
         );
     }
 
-    /// iced has no radial gradient, so the honest answer is nothing — including the
+    /// iced has no radial gradient, so the honest answer is nothing - including the
     /// plain rectangle underneath, which it could have drawn perfectly well. Half a
     /// picture is a picture the list never described.
     #[kithara::test(timeout(Long))]
@@ -407,9 +407,8 @@ mod iced_parity {
     }
 
     /// A pen that cuts flush and bevels stops at its geometry; one that rounds its
-    /// ends and mitres its corners reaches past it. The cap and the join are asked
-    /// about separately, so a backend that honours one and drops the other is
-    /// caught by the half it dropped.
+    /// ends and mitres its corners reaches past it. Cap and join are tested
+    /// separately to catch backends that honor one and drop the other.
     #[kithara::test(timeout(Long))]
     fn vello_shapes_a_stroke_the_way_the_pen_asked() {
         let flush = through_vello(&shaped(flush()));
