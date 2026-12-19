@@ -215,9 +215,9 @@ impl Drop for Registry {
 /// Classify a completed [`Registry::tick`] as one of the [`FetchProgress`]
 /// variants. `inflight_enter` is the snapshot taken at the start of the
 /// tick; `inflight_exit` is the value after processing. An exit below
-/// enter means at least one fetch completed while this tick was running
-///  - which counts as forward motion regardless of whether any new cmds
-/// were drained or batches dispatched.
+/// enter means at least one fetch completed while this tick was running.
+/// That completion counts as forward motion regardless of whether any new
+/// cmds were drained or batches dispatched.
 ///
 /// Pure function of its inputs so the invariant can be exhaustively
 /// tested without constructing a live Downloader.

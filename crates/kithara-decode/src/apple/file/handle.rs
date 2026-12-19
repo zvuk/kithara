@@ -258,8 +258,8 @@ impl AppleAudioFile {
 
     /// Probe the source length through a seek-to-end. Success leaves the cursor at
     /// absolute 0. A failed end or zero seek restores the entry cursor.
-    /// `None` means the source reports no length (`ErrorKind::Unsupported`
-    ///  - for example a chunked stream with no`Content-Length`, or a streamed source
+    /// `None` means the source reports no length (`ErrorKind::Unsupported`, for
+    /// example a chunked stream with no `Content-Length`, or a streamed source
     /// not yet committed). A streamed source reports its TRUE total here (never
     /// a partial in-flight prefix) - see [`Self::open_sized_streaming`].
     fn probe_end(mut source: BoxedSource) -> DecodeResult<(BoxedSource, Option<u64>)> {
