@@ -492,4 +492,3 @@ fn compaction_keeps_an_unfinished_ramp_beside_prepared_pcm() {
         SpeedCurve::Ramp { to, frames } if to == 2.0 && frames.get() == 30
     ));
 }
-
