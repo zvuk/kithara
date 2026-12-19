@@ -6864,7 +6864,7 @@ dependencies = [
  "assert_no_alloc",
  "criterion",
  "kithara-test-utils",
- "ordered-float 5.5.0",
+ "ordered-float 5.5.1",
  "thiserror 2.0.21",
 ]
 

@@ -239,7 +239,7 @@ impl MmapDriver {
         File::create(&empty)?;
         #[cfg(windows)]
         self.prepare(mmap, Some(0))?;
-        fs::rename(&empty, &self.config.path)?;
+        self.replace_file(|| fs::rename(&empty, &self.config.path).map_err(Into::into))?;
         let displaced = self.committed.swap(None);
         *mmap = MmapState::Empty;
         if let Some(temp) = rewrite_temp {
@@ -253,13 +253,41 @@ impl MmapDriver {
             unreachable!("commit unmapped the driver")
         };
         let file = file.try_clone()?;
-        if let Some(Err(error)) = temp.take().map(|p| p.persist(&self.config.path)) {
-            *temp = Some(error.path);
-            return Err(error.error.into());
+        if let Some(path) = temp.take() {
+            self.replace_file(|| {
+                path.persist(&self.config.path).map_err(|error| {
+                    *temp = Some(error.path);
+                    error.error.into()
+                })
+            })?;
         }
         let arc = MemoryMappedFile::from_file(file, ReadOnly, &self.config.path).map(Arc::new)?;
         *state = MmapState::Committed(Arc::clone(&arc));
         Ok(self.committed.swap(Some(arc)))
+    }
+
+    fn replace_file(&self, replace: impl FnOnce() -> StorageResult<()>) -> StorageResult<()> {
+        #[cfg(windows)]
+        let previous = if let Some(old) = self.committed.load_full() {
+            let mut copy = tempfile::tempfile()?;
+            std::io::copy(&mut old.reader(), &mut copy)?;
+            let copy =
+                MemoryMappedFile::from_file(copy, ReadOnly, &self.config.path).map(Arc::new)?;
+            drop(old);
+            if let Some(old) = self.committed.swap(None) {
+                self.retired.lock().retire(old);
+            }
+            Some(copy)
+        } else {
+            None
+        };
+        self.retired.lock().collect();
+        let result = replace();
+        #[cfg(windows)]
+        if result.is_err() {
+            self.committed.store(previous);
+        }
+        result
     }
 
     fn prepare(&self, state: &mut MmapState, len: Option<u64>) -> StorageResult<()> {
@@ -269,12 +297,6 @@ impl MmapDriver {
             MmapState::Empty if len == Some(0) => MmapState::Empty,
             _ => MmapState::Pending(File::open(&self.config.path)?, None),
         };
-        #[cfg(windows)]
-        if let Some(old) = self.committed.swap(None) {
-            self.retired.lock().retire(old);
-        }
-        #[cfg(windows)]
-        self.retired.lock().collect();
         Ok(())
     }
 
