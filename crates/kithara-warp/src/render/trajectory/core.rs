@@ -360,8 +360,8 @@ impl Trajectory {
 
     /// Projects the executable speed at an output offset from the current law.
     ///
-    /// Approach keeps its owned f64 rate. Other laws keep the rational speed
-    /// of the running curve. The query does not round through f32.
+    /// `Approach` keeps its owned `f64` rate. Other laws keep the rational speed
+    /// of the running curve. The query does not round through `f32`.
     ///
     /// # Errors
     /// Returns an error if the offset or speed is unrepresentable.
