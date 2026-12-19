@@ -383,7 +383,7 @@ where
             percussion,
         } = resume;
         self.runs.restore(pools, runs, taken)?;
-        self.percussion.restore(percussion)?;
+        self.percussion.restore(percussion, self.runs.taken())?;
         self.origin = origin;
         self.windows = windows
             .into_iter()
@@ -1337,5 +1337,25 @@ mod tests {
             took,
             "audio that completes a window must be taken, or the detector never frees room"
         );
+    }
+
+    #[kithara::test]
+    fn push_interleaved_preserves_ingest_failure_when_detect_runs() {
+        let pools = pools();
+        let config = BeatAnalysisConfig::builder()
+            .resampler_backend(kithara_resampler::NoResamplerBackend)
+            .target_rate(22_050)
+            .build();
+        let mut analyzer = BeatAnalyzer::new(
+            BeatPassConfig::builder()
+                .source_rate(64)
+                .resampler(config)
+                .pools(pools.clone())
+                .build(),
+        );
+        let detector = detector(|_| empty_raw()).no_verify_in_drop();
+        let pcm = [0.0_f32; 16];
+        assert!(!analyzer.push_interleaved(&pools, &pcm, 2, 0, Opens::Run, &detector));
+        assert!(analyzer.failure().is_some());
     }
 }

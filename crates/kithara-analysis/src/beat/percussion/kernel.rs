@@ -8,17 +8,17 @@ use std::{num::NonZeroUsize, ops::RangeInclusive};
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 use kithara_dsp::spectrum::{Fft, FftLen, Spectrum};
 use num_traits::ToPrimitive;
+use rangemap::RangeSet;
 
 use super::{
     super::detector::BeatPassError,
     run::{
-        self, FrameFlux, Geometry, PercussionRun, band_rms, consts as rconsts, reduce_amps,
-        spectral_flatness,
+        self, FrameFlux, Geometry, PercussionRun, RunWindow, band_rms, consts as rconsts,
+        reduce_amps, spectral_flatness_with_power,
     },
 };
 use crate::{
-    BlobError, PercussionEvent, PercussionObservations, consts,
-    progress::{PercussionResume, PercussionWindowResume},
+    BlobError, PercussionEvent, PercussionObservations, consts, progress::PercussionResume,
 };
 
 struct PcmWindow<'a>(&'a [f32], u64, usize, RangeInclusive<u64>);
@@ -98,20 +98,31 @@ impl PercussionKernel {
         };
         if active.channels.is_none() {
             active.channels = Some(channels);
-            active
-                .prev_amps
-                .resize(ch * consts::PERCUSSION_AMP_SLOTS, 0.0);
-            active
-                .curr_amps
-                .resize(ch * consts::PERCUSSION_AMP_SLOTS, 0.0);
+            active.resize_amps(ch);
         }
         active.ingest(pcm, ch, at, end);
         Ok(())
     }
 
-    pub(crate) fn restore(&mut self, resume: Option<PercussionResume>) -> Result<(), BlobError> {
-        let Some(resume) = resume else { return Ok(()) };
-        let active = self.active.as_mut().ok_or(BlobError::Corrupt)?;
+    pub(crate) fn restore(
+        &mut self,
+        resume: Option<PercussionResume>,
+        taken: &RangeSet<u64>,
+    ) -> Result<(), BlobError> {
+        let Some(active) = &mut self.active else {
+            if resume.is_some() {
+                return Err(BlobError::Corrupt);
+            }
+            self.observed_frames = taken.last().map_or(0, |r| r.end);
+            return Ok(());
+        };
+        let Some(resume) = resume else {
+            if !taken.is_empty() {
+                return Err(BlobError::Corrupt);
+            }
+            self.observed_frames = 0;
+            return Ok(());
+        };
         if resume.rate != active.geom.rate {
             return Err(BlobError::Corrupt);
         }
@@ -120,16 +131,16 @@ impl PercussionKernel {
             .map(|c| NonZeroUsize::new(usize::from(c)).ok_or(BlobError::Corrupt))
             .transpose()?;
         if let Some(ch) = channels {
-            active
-                .prev_amps
-                .resize(ch.get() * consts::PERCUSSION_AMP_SLOTS, 0.0);
-            active
-                .curr_amps
-                .resize(ch.get() * consts::PERCUSSION_AMP_SLOTS, 0.0);
+            active.resize_amps(ch.get());
         }
         active.channels = channels;
-        self.observed_frames = resume.observed_frames;
-        active.runs = resume.runs.into_iter().map(PercussionRun::from).collect();
+        self.observed_frames = taken.last().map_or(0, |r| r.end);
+        let fft_len = active.geom.fft_len;
+        active.runs = resume
+            .runs
+            .into_iter()
+            .map(|r| PercussionRun::restore(r, fft_len))
+            .collect();
         Ok(())
     }
 
@@ -164,7 +175,6 @@ impl PercussionKernel {
         Some(PercussionResume {
             rate: active.geom.rate,
             channels: active.channels.map(|c| u16::try_from(c.get()).unwrap_or(0)),
-            observed_frames: self.observed_frames,
             runs: active
                 .runs
                 .iter()
@@ -180,12 +190,8 @@ impl ActiveKernel {
         let mut buf = std::mem::take(&mut run.tail_pcm);
         buf.extend_from_slice(pcm);
         run.end += (pcm.len() / ch) as u64;
-        if run.start > 0 {
-            let need = edge.saturating_sub(run.head_pcm.len() / ch);
-            run.head_pcm
-                .extend_from_slice(&pcm[..(pcm.len() / ch).min(need) * ch]);
-        }
-        run.tail_pcm = buf[buf.len() - (buf.len() / ch).min(edge) * ch..].to_vec();
+        append_head(run, pcm, ch, edge);
+        run.tail_pcm = tail_slice(&buf, ch, edge);
         let hop = self.geom.hop_u64();
         let first = run
             .window
@@ -248,15 +254,11 @@ impl ActiveKernel {
         let mut bridge = std::mem::take(&mut left.tail_pcm);
         bridge.extend_from_slice(&right.head_pcm);
         let bridge_end = right.start + (right.head_pcm.len() / ch) as u64;
-        if left.start > 0 {
-            let need = edge.saturating_sub(left.head_pcm.len() / ch);
-            left.head_pcm
-                .extend_from_slice(&right.head_pcm[..(right.head_pcm.len() / ch).min(need) * ch]);
-        }
+        append_head(&mut left, &right.head_pcm, ch, edge);
         left.tail_pcm = if right.tail_pcm.len() / ch >= edge {
             right.tail_pcm
         } else {
-            bridge[bridge.len() - (bridge.len() / ch).min(edge) * ch..].to_vec()
+            tail_slice(&bridge, ch, edge)
         };
         left.end = right.end;
 
@@ -299,8 +301,9 @@ impl ActiveKernel {
             r_idx = r_idx.saturating_add(1);
         }
         if right.right_emitted_any {
-            left.events.extend(right.events);
-            left.events.truncate(consts::PERCUSSION_MAX_EVENTS);
+            for ev in right.events {
+                run::push_event(&mut left.events, ev);
+            }
             left.right_start_idx = right.right_start_idx;
             left.right_flux = right.right_flux;
             left.right_emitted_any = true;
@@ -318,7 +321,7 @@ impl ActiveKernel {
     }
 
     fn measure_window(&mut self, win: &[f32], ch: usize, prev_valid: bool) -> FrameFlux {
-        let mut flat_sum = 0.0_f64;
+        let (mut flat_num, mut flat_den) = (0.0_f64, 0.0_f64);
         for c in 0..ch {
             for (dst, frame) in self.window.iter_mut().zip(win.chunks_exact(ch)) {
                 *dst = frame[c];
@@ -343,12 +346,17 @@ impl ActiveKernel {
                     .to_f32()
                     .unwrap_or(0.0);
             }
-            flat_sum += self.geom.bands[rconsts::BAND_ATTACK_MID]
-                .map_or(0.0, |r| spectral_flatness(re, im, r));
+            if let Some(r) = self.geom.bands[rconsts::BAND_ATTACK_MID] {
+                let (flat, power) = spectral_flatness_with_power(re, im, r);
+                flat_num += flat * power;
+                flat_den += power;
+            }
         }
-        let flatness = (flat_sum / ch.to_f64().unwrap_or(1.0))
-            .to_f32()
-            .unwrap_or(0.0);
+        let flatness = if flat_den > rconsts::EPS {
+            (flat_num / flat_den).to_f32().unwrap_or(0.0)
+        } else {
+            0.0
+        };
         let prev = prev_valid.then_some(self.prev_amps.as_slice());
         reduce_amps(
             prev.unwrap_or(&self.curr_amps),
@@ -400,11 +408,11 @@ impl ActiveKernel {
             match &mut run.window {
                 Some(w) if prev_valid => {
                     w.last_idx = idx;
-                    w.last_amps = self.curr_amps.clone().into_boxed_slice();
+                    w.last_amps.copy_from_slice(&self.curr_amps);
                 }
                 _ => {
                     let amps: Box<[f32]> = self.curr_amps.clone().into_boxed_slice();
-                    run.window = Some(PercussionWindowResume {
+                    run.window = Some(RunWindow {
                         first_idx: idx,
                         last_idx: idx,
                         first_amps: amps.clone(),
@@ -418,12 +426,30 @@ impl ActiveKernel {
         prev_valid
     }
 
+    fn resize_amps(&mut self, ch: usize) {
+        let len = ch * consts::PERCUSSION_AMP_SLOTS;
+        self.prev_amps.resize(len, 0.0);
+        self.curr_amps.resize(len, 0.0);
+    }
+
     fn seed_prev(&mut self, run: &PercussionRun) -> bool {
         run.window.as_ref().is_some_and(|w| {
             self.prev_amps.copy_from_slice(&w.last_amps);
             true
         })
     }
+}
+
+fn append_head(run: &mut PercussionRun, pcm: &[f32], ch: usize, edge: usize) {
+    if run.start > 0 {
+        let need = edge.saturating_sub(run.head_pcm.len() / ch);
+        run.head_pcm
+            .extend_from_slice(&pcm[..(pcm.len() / ch).min(need) * ch]);
+    }
+}
+
+fn tail_slice(pcm: &[f32], ch: usize, edge: usize) -> Vec<f32> {
+    pcm[pcm.len() - (pcm.len() / ch).min(edge) * ch..].to_vec()
 }
 
 fn pass_err(reason: &'static str) -> BeatPassError {

@@ -290,13 +290,16 @@ fn percussion_resume_matches_uninterrupted_at_48khz() {
         (pass, det)
     };
     let (mut partial, mut det) = open(None, &[0, 2 * c]);
-    let progress = partial
+    let prog = partial
         .progress(det.as_mut(), false, cf, Some(extent))
         .expect("progress");
-    let fp = progress.analysis().fingerprint().clone();
+    let fp = prog.analysis().fingerprint().clone();
     let fspec = AnalysisFileSpec::new(sr, extent, cf, fp.clone()).expect("spec");
-    let bytes = apply(&AnalysisFile::create(&fspec, &progress).expect("checkpoint"));
-    let file = AnalysisFile::parse(&bytes, &fp).expect("parse");
+    let file = AnalysisFile::parse(
+        &apply(&AnalysisFile::create(&fspec, &prog).expect("checkpoint")),
+        &fp,
+    )
+    .expect("parse");
     let (mut resumed, mut det) = open(Some(file), &[c, 3 * c]);
     let got = resumed
         .snapshot(det.as_mut(), true, Some(extent))
@@ -317,4 +320,38 @@ fn percussion_resume_matches_uninterrupted_at_48khz() {
             .expect("obs")
     );
     assert_eq!(got.grid(), want.grid());
+}
+
+#[kithara::test(native)]
+fn unsupported_rate_resume_preserves_observed_extent_across_earlier_gaps() {
+    let (pools, c, extent) = (
+        pools(),
+        consts::RESUME_TESTS_CHUNK_FRAMES,
+        consts::RESUME_TESTS_EXTENT,
+    );
+    let pcm = vec![0.0_f32; usize::try_from(extent).expect("extent") * 2];
+    let (builder, mut det) = configured(pools.clone());
+    let mut partial = builder
+        .build(rate(), "unsupported-ext".into(), 0, AnalysisDemand::ALL)
+        .expect("build");
+    for at in [0, 3 * c] {
+        fold(&pools, &mut partial, &mut det, at, &pcm);
+    }
+    let prog = partial
+        .progress(Some(&mut det), false, chunk_frames(), Some(extent))
+        .expect("progress");
+    let file = AnalysisFile::parse(&persist(&prog), prog.analysis().fingerprint()).expect("parse");
+    let (builder, mut det) = configured(pools.clone());
+    let mut resumed = builder
+        .restore(&file.into(), chunk_frames())
+        .expect("restore");
+    for at in [c, 2 * c] {
+        fold(&pools, &mut resumed, &mut det, at, &pcm);
+    }
+    let got = finish(&mut resumed, &mut det);
+    let obs = got
+        .beat()
+        .and_then(crate::BeatSnapshot::observations)
+        .expect("obs");
+    assert!(!obs.is_available() && obs.observed_frames() == extent);
 }

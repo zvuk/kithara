@@ -16,28 +16,29 @@ impl PercussionEvent {
     /// Linear bar-level harmonic/energy accent strength (`0.0` when absent).
     #[must_use]
     pub fn accent(&self) -> f32 {
-        Self::decode_amp(self.accent_raw).to_f32().unwrap_or(0.0)
+        Self::decode_f32(self.accent_raw)
     }
 
+    #[cfg(feature = "analysis-beat")]
     #[must_use]
     pub(crate) const fn accent_raw(&self) -> u16 {
         self.accent_raw
     }
 
-    /// Decode a raw amplitude back to linear scale (`0` -> `0.0`).
-    #[must_use]
-    pub(crate) fn decode_amp(raw: u16) -> f64 {
+    fn decode_f32(raw: u16) -> f32 {
         const DB_BASE: f64 = 10.0;
         if raw == 0 {
             return 0.0;
         }
         let norm = f64::from(raw.saturating_sub(1)) / consts::PERCUSSION_RAW_MAX;
         let db = norm.mul_add(consts::PERCUSSION_DB_SPAN, consts::PERCUSSION_MIN_DB);
-        DB_BASE.powf(db / consts::DB_AMPLITUDE_DIVISOR)
+        DB_BASE
+            .powf(db / consts::DB_AMPLITUDE_DIVISOR)
+            .to_f32()
+            .unwrap_or(0.0)
     }
 
-    /// Encode a non-negative linear amplitude to a scale-preserving dB `u16`.
-    /// `0` denotes absence; `1..=u16::MAX` maps `[-96 dB ..= +12 dB]`.
+    /// Encode a non-negative linear amplitude to a scale-preserving dB `u16` (`0` = absent).
     #[cfg(feature = "analysis-beat")]
     #[must_use]
     pub(crate) fn encode_amp(amp: f64) -> u16 {
@@ -46,11 +47,11 @@ impl PercussionEvent {
         }
         let db = consts::DB_AMPLITUDE_DIVISOR * amp.log10();
         let norm = ((db - consts::PERCUSSION_MIN_DB) / consts::PERCUSSION_DB_SPAN).clamp(0.0, 1.0);
-        let scaled = (norm * consts::PERCUSSION_RAW_MAX)
+        (norm * consts::PERCUSSION_RAW_MAX)
             .round()
             .to_u16()
-            .unwrap_or(0);
-        scaled.saturating_add(1)
+            .unwrap_or(0)
+            .saturating_add(1)
     }
 
     /// Source-frame position of the detected attack.
@@ -59,6 +60,7 @@ impl PercussionEvent {
         self.frame
     }
 
+    #[cfg(feature = "analysis-beat")]
     #[must_use]
     pub(crate) const fn from_raw(
         frame: u64,
@@ -83,9 +85,10 @@ impl PercussionEvent {
     /// Linear kick impulse strength (`0.0` when absent).
     #[must_use]
     pub fn kick(&self) -> f32 {
-        Self::decode_amp(self.kick_raw).to_f32().unwrap_or(0.0)
+        Self::decode_f32(self.kick_raw)
     }
 
+    #[cfg(feature = "analysis-beat")]
     #[must_use]
     pub(crate) const fn kick_raw(&self) -> u16 {
         self.kick_raw
@@ -94,9 +97,10 @@ impl PercussionEvent {
     /// Linear snare/clap impulse strength (`0.0` when absent).
     #[must_use]
     pub fn snare(&self) -> f32 {
-        Self::decode_amp(self.snare_raw).to_f32().unwrap_or(0.0)
+        Self::decode_f32(self.snare_raw)
     }
 
+    #[cfg(feature = "analysis-beat")]
     #[must_use]
     pub(crate) const fn snare_raw(&self) -> u16 {
         self.snare_raw
@@ -130,6 +134,7 @@ impl PercussionObservations {
         self.events.is_empty()
     }
 
+    #[cfg(feature = "analysis-beat")]
     #[must_use]
     pub(crate) fn new(events: Vec<PercussionEvent>, observed_frames: u64, available: bool) -> Self {
         Self {

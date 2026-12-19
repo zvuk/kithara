@@ -12,8 +12,8 @@ pub enum BeatState {
     Final,
 }
 
-/// Immutable derived projection provenance stored alongside a [`BeatSnapshot`].
-#[derive(Clone, Debug, Default, PartialEq, fieldwork::Fieldwork)]
+/// Immutable projection provenance stored alongside a [`BeatSnapshot`].
+#[derive(Clone, Debug, Default, Eq, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in)]
 pub(crate) struct BeatEvidence {
     #[field(get, deref = "[Range<i64>]", vis = "pub(crate)")]
@@ -88,6 +88,7 @@ impl BeatSnapshot {
         self.evidence = evidence;
     }
 
+    #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
     pub(crate) fn set_observations(&mut self, observations: Option<PercussionObservations>) {
         self.observations = observations;
     }

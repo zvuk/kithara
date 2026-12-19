@@ -79,20 +79,9 @@ pub(crate) const EXTRAPOLATION_MAX_EDGE_DRIFT_BEATS: i64 = 4;
 
 /// Section TLV identifier for serialized beat extrapolation evidence.
 pub(crate) const BEAT_EVIDENCE_TLV: u8 = 9;
-/// Version byte for TLV 0x09 v2 payload carrying optional section flags.
-pub(crate) const BEAT_EVIDENCE_VERSION_V2: u8 = 0xe2;
-pub(crate) const BEAT_EVIDENCE_FLAG_EXTRAPOLATED: u8 = 1 << 0;
-pub(crate) const BEAT_EVIDENCE_FLAG_OBSERVATIONS: u8 = 1 << 1;
-pub(crate) const BEAT_EVIDENCE_ALLOWED_FLAGS: u8 =
-    BEAT_EVIDENCE_FLAG_EXTRAPOLATED | BEAT_EVIDENCE_FLAG_OBSERVATIONS;
+/// Bitmask of beat-related TLV sections sharing the beat fingerprint tag.
 pub(crate) const BEAT_TAG_MASK: u16 = (1 << 1) | (1 << 7) | (1 << BEAT_EVIDENCE_TLV);
 
-/// Voice bitmask bits for serialized percussion events.
-pub(crate) const PERCUSSION_VOICE_KICK: u8 = 1 << 0;
-pub(crate) const PERCUSSION_VOICE_SNARE: u8 = 1 << 1;
-pub(crate) const PERCUSSION_VOICE_ACCENT: u8 = 1 << 2;
-pub(crate) const PERCUSSION_VOICE_MASK: u8 =
-    PERCUSSION_VOICE_KICK | PERCUSSION_VOICE_SNARE | PERCUSSION_VOICE_ACCENT;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 pub(crate) const PERCUSSION_MIN_SAMPLE_RATE: u32 = 16_000;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
@@ -103,12 +92,16 @@ pub(crate) const PERCUSSION_FLUX_SLOTS: usize = 12;
 pub(crate) const PERCUSSION_FLUX_HALO: usize = 24;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 pub(crate) const PERCUSSION_MAX_FLUX_LEN: usize = 2 * PERCUSSION_FLUX_HALO + 1;
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 pub(crate) const PERCUSSION_MAX_EVENTS: usize = 65_536;
 /// Amplitude dB quantization mapping (`1..=u16::MAX` across `[-96 dB ..= +12 dB]`).
 pub(crate) const PERCUSSION_MIN_DB: f64 = -96.0;
 pub(crate) const PERCUSSION_DB_SPAN: f64 = 108.0;
 pub(crate) const PERCUSSION_RAW_MAX: f64 = 65_534.0;
 pub(crate) const DB_AMPLITUDE_DIVISOR: f64 = 20.0;
+
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
+pub(crate) const PERCUSSION_FFT_HOP_DIVISOR: usize = 8;
 
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 pub(crate) const fn percussion_fft_len(rate: u32) -> Option<usize> {

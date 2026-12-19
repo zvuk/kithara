@@ -704,8 +704,6 @@ mod tests {
     fn encode_evidence(ranges: &[Range<i64>]) -> Vec<u8> {
         let mut payload = Vec::new();
         let mut w = Writer::new(&mut payload);
-        w.write_u8(consts::BEAT_EVIDENCE_VERSION_V2);
-        w.write_u8(consts::BEAT_EVIDENCE_FLAG_EXTRAPOLATED);
         w.write_varint(u64::try_from(ranges.len()).unwrap());
         for range in ranges {
             let raw = u64::from_le_bytes(range.start.to_le_bytes());
@@ -865,16 +863,13 @@ mod tests {
         let base_body = kad_body(&analysis(Some(steady_grid()), None, 0));
         assert_corrupt_with_tlv(&base_body, 9, "other-beat-tag", &valid_payload);
 
-        // Malformed payloads: legacy unversioned, zero/reserved flags, len=0, unsorted/overlapping, trailing byte.
+        // Malformed payloads: len=0, unsorted/overlapping ranges, trailing byte.
         for bad_payload in [
-            vec![1, 0, 2],
-            vec![consts::BEAT_EVIDENCE_VERSION_V2, 0],
-            vec![consts::BEAT_EVIDENCE_VERSION_V2, 0x80],
-            vec![consts::BEAT_EVIDENCE_VERSION_V2, 1, 1, 0, 0],
-            vec![consts::BEAT_EVIDENCE_VERSION_V2, 1, 2, 0, 4, 4, 2],
-            vec![consts::BEAT_EVIDENCE_VERSION_V2, 1, 2, 0, 4, 8, 2],
-            vec![consts::BEAT_EVIDENCE_VERSION_V2, 1, 1, 0, 2, 0x99],
-            vec![consts::BEAT_EVIDENCE_VERSION_V2, 1, 1, 7, u8::MAX],
+            vec![1, 0, 0],       // len == 0
+            vec![2, 0, 4, 4, 2], // [0..4) and [2..4) overlapping
+            vec![2, 0, 4, 8, 2], // [0..4) and [4..6) adjacent
+            vec![1, 0, 2, 0x99], // trailing byte
+            vec![1, 7, u8::MAX], // truncated varint
         ] {
             assert_corrupt_with_tlv(&base_body, 9, consts::BEAT_TAG, &bad_payload);
         }
@@ -920,62 +915,6 @@ mod tests {
             decode(&wrap_kad(&gridless)),
             Err(BlobError::Corrupt)
         ));
-    }
-
-    #[kithara::test]
-    fn evidence_tlv_round_trips_observations_without_grid_and_rejects_malformed() {
-        use crate::{PercussionEvent, PercussionObservations};
-        let obs = PercussionObservations::new(
-            vec![
-                PercussionEvent::from_raw(100, 1000, 0, 500),
-                PercussionEvent::from_raw(200, 0, 2000, 0),
-            ],
-            4_000,
-            true,
-        );
-        let mut snap = BeatSnapshot::new(
-            BeatArtifact::new(0.0, Vec::new(), Vec::new()),
-            BeatState::Final,
-            Vec::new(),
-        );
-        snap.set_observations(Some(obs.clone()));
-        let doc = TrackAnalysis::builder()
-            .token("obs-only".into())
-            .revision(1)
-            .source_sample_rate(rate())
-            .fingerprint(
-                AnalysisFingerprint::builder()
-                    .beat(consts::BEAT_TAG)
-                    .build(),
-            )
-            .beat(snap)
-            .build();
-        assert!(doc.grid().is_none());
-        let decoded = decode(&encode(&doc)).expect("observation-only doc decodes");
-        assert!(decoded.grid().is_none());
-        assert_eq!(
-            decoded.beat().and_then(BeatSnapshot::observations),
-            Some(&obs)
-        );
-
-        let base = kad_body(&analysis(
-            Some(steady_grid()),
-            None,
-            8 * consts::PERIOD_44_1,
-        ));
-        let (v2, f_obs) = (
-            consts::BEAT_EVIDENCE_VERSION_V2,
-            consts::BEAT_EVIDENCE_FLAG_OBSERVATIONS,
-        );
-        for bad in [
-            [v2, 1 << 2].as_slice(),
-            &[v2, f_obs, 1, 10, 1, 5, 0],
-            &[v2, f_obs, 1, 10, 1, 5, 1, 0, 0],
-            &[v2, f_obs, 0, 10, 1, 5, 1, 1, 0],
-            &[v2, f_obs, 1, 10, 2, 5, 1, 1, 0, 0, 1, 1, 0],
-        ] {
-            assert_corrupt_with_tlv(&base, 9, consts::BEAT_TAG, bad);
-        }
     }
 
     #[kithara::test]
