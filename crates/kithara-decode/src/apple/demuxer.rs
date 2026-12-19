@@ -155,9 +155,37 @@ impl AppleAudioFileDemuxer {
             .map_err(DecodeError::backend)?;
         let pcm_data_bytes = pcm_data_bytes?;
         let file = Self::open_file(source, origin, hint, codec, open_mode, pools)?;
-        let mut asbd = file.data_format;
+        let asbd = file.data_format;
         Self::validate_codec(codec, asbd.format_id)?;
         let total_packets = Self::packet_count(&file, pcm_data_bytes)?;
+        let resolved = Self::resolve_asbd(&file, codec, asbd, total_packets)?;
+
+        let (cbr_batch_packets, buf_cap) =
+            Self::read_buffer_geometry(&file, &resolved.asbd, resolved.flac_info)?;
+
+        Ok(Self {
+            metadata,
+            file,
+            track_info: resolved.track_info,
+            total_packets,
+            frames_per_packet: resolved.frames_per_packet,
+            cbr_batch_packets,
+            read_buf: pools.get_with_len::<u8>(buf_cap)?,
+            last_read_len: 0,
+            prepared: None,
+            last_packet_desc_blob: [0u8; size_of::<AudioStreamPacketDescription>()],
+            next_packet: 0,
+            byte_len: None,
+            byte_map: None,
+        })
+    }
+
+    fn resolve_asbd(
+        file: &AppleAudioFile,
+        codec: AudioCodec,
+        mut asbd: AudioStreamBasicDescription,
+        total_packets: Option<u64>,
+    ) -> DecodeResult<ResolvedAsbd> {
         let extra_data = match codec {
             AudioCodec::Pcm => pod_to_vec(&asbd),
             _ => file.magic_cookie().unwrap_or_default(),
@@ -219,32 +247,19 @@ impl AppleAudioFileDemuxer {
                 .or(flac_duration)
         };
 
-        let track_info = TrackInfo {
-            codec,
-            extra_data,
-            channels,
-            sample_rate,
-            packet_tick: Duration::ZERO,
-            duration: duration.map(crate::DecoderDuration::RawLength),
-            gapless: None,
-        };
-
-        let (cbr_batch_packets, buf_cap) = Self::read_buffer_geometry(&file, &asbd, flac_info)?;
-
-        Ok(Self {
-            metadata,
-            file,
-            track_info,
-            total_packets,
+        Ok(ResolvedAsbd {
+            track_info: TrackInfo {
+                codec,
+                extra_data,
+                channels,
+                sample_rate,
+                packet_tick: Duration::ZERO,
+                duration: duration.map(crate::DecoderDuration::RawLength),
+                gapless: None,
+            },
+            asbd,
+            flac_info,
             frames_per_packet,
-            cbr_batch_packets,
-            read_buf: pools.get_with_len::<u8>(buf_cap)?,
-            last_read_len: 0,
-            prepared: None,
-            last_packet_desc_blob: [0u8; size_of::<AudioStreamPacketDescription>()],
-            next_packet: 0,
-            byte_len: None,
-            byte_map: None,
         })
     }
 
@@ -530,6 +545,13 @@ struct PacketChunk {
     frames: u64,
     packets: u64,
     has_desc: bool,
+}
+
+struct ResolvedAsbd {
+    track_info: TrackInfo,
+    asbd: AudioStreamBasicDescription,
+    flac_info: Option<StreamInfo>,
+    frames_per_packet: u32,
 }
 
 impl AppleAudioFileDemuxer {
