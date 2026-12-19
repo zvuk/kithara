@@ -11,7 +11,7 @@ description = "File leases and heartbeat guards for build directories."
 [dependencies]
 fs4 = { workspace = true }
 same-file = { workspace = true }
-tracing = { workspace = true }
+tracing-minimal = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

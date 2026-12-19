@@ -3,14 +3,15 @@ use std::{
     io,
     io::{Error, ErrorKind},
     path::{self, Path, PathBuf},
-    sync::mpsc::{self, RecvTimeoutError, Sender},
+    process::{Child, Command, ExitStatus},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender},
     thread::{Builder, JoinHandle},
     time::{Duration, Instant, SystemTime},
 };
 
 use fs4::TryLockError;
 use same_file::Handle;
-use tracing::warn;
+use tracing_minimal::warn;
 
 pub mod consts;
 pub mod lock;
@@ -42,6 +43,7 @@ pub struct Eviction {
 
 #[derive(Debug)]
 struct Heartbeat {
+    failures: Receiver<Error>,
     stop: Sender<()>,
     beating: JoinHandle<()>,
 }
@@ -77,6 +79,16 @@ impl<'a> Protocol<'a> {
     /// Returns an error if the prefix, directory, or lock is invalid.
     pub fn hold(self, directory: &Path) -> io::Result<Lease> {
         self.hold_within(directory, consts::LEASE_WAIT)
+    }
+
+    /// Run a command while its directory lease remains healthy.
+    ///
+    /// # Errors
+    /// Returns lease, launch, wait, or heartbeat errors after stopping the child.
+    pub fn run(self, directory: &Path, command: &mut Command) -> io::Result<ExitStatus> {
+        let lease = self.hold(directory)?;
+        let mut child = command.spawn()?;
+        lease.wait(&mut child)
     }
 
     /// Take an exclusive eviction lock if no holder is active.
@@ -194,18 +206,64 @@ impl Heartbeat {
     fn start(path: PathBuf) -> io::Result<Self> {
         beat(&path)?;
         let (stop, stopped) = mpsc::channel::<()>();
+        let (failed, failures) = mpsc::sync_channel(1);
         let beating = Builder::new()
             .name("lease-heartbeat".to_owned())
             .spawn(move || {
                 while let Err(RecvTimeoutError::Timeout) =
                     stopped.recv_timeout(consts::LEASE_HEARTBEAT)
                 {
-                    if let Err(error) = beat(&path) {
-                        warn!("lease heartbeat {} not refreshed: {error}", path.display());
-                    }
+                    Self::refresh(&path, &failed);
                 }
             })?;
-        Ok(Self { stop, beating })
+        Ok(Self {
+            failures,
+            stop,
+            beating,
+        })
+    }
+
+    fn refresh(path: &Path, failed: &SyncSender<Error>) {
+        if let Err(error) = beat(path) {
+            warn!("lease heartbeat {} not refreshed: {error}", path.display());
+            let _ = failed.try_send(error);
+        }
+    }
+
+    fn check(&self) -> io::Result<()> {
+        match self.failures.try_recv() {
+            Ok(error) => Err(error),
+            Err(mpsc::TryRecvError::Empty) => Ok(()),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(Error::other("lease heartbeat worker stopped"))
+            }
+        }
+    }
+}
+
+impl Lease {
+    fn wait(&self, child: &mut Child) -> io::Result<ExitStatus> {
+        loop {
+            let state = self
+                .heartbeat
+                .as_ref()
+                .ok_or_else(|| Error::other("lease heartbeat is absent"))
+                .and_then(Heartbeat::check)
+                .and_then(|()| child.try_wait());
+            match state {
+                Ok(Some(status)) => return Ok(status),
+                Ok(None) => std::thread::sleep(consts::CHILD_POLL),
+                Err(error) => {
+                    return match (child.kill(), child.wait()) {
+                        (Ok(()), Ok(_)) => Err(error),
+                        (stopped, reaped) => Err(Error::new(
+                            error.kind(),
+                            format!("{error}; stop child: {stopped:?}; reap child: {reaped:?}"),
+                        )),
+                    };
+                }
+            }
+        }
     }
 }
 
@@ -215,7 +273,7 @@ fn beat(path: &Path) -> io::Result<()> {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        if let Some(Heartbeat { stop, beating }) = self.heartbeat.take() {
+        if let Some(Heartbeat { stop, beating, .. }) = self.heartbeat.take() {
             drop(stop);
             let _ = beating.join();
         }
@@ -241,6 +299,50 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{FILE, HEARTBEAT, Protocol, evict, fence, hold, hold_within, open, take};
+
+    #[test]
+    fn a_heartbeat_failure_stops_and_reaps_the_child() {
+        use std::{
+            io::BufRead as _,
+            process::{Command, Stdio},
+            sync::mpsc,
+        };
+
+        let temp = TempDir::new().unwrap();
+        let mut lease = hold(temp.path()).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::lease_child", "--ignored", "--nocapture"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = io::BufReader::new(child.stdout.take().unwrap());
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line.unwrap().contains("lease child ready"))
+        );
+        let path = temp.path().join(HEARTBEAT);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let (failed, failures) = mpsc::sync_channel(1);
+        lease.heartbeat.as_mut().unwrap().failures = failures;
+        super::Heartbeat::refresh(&path, &failed);
+
+        assert!(lease.wait(&mut child).is_err());
+        assert!(!child.try_wait().unwrap().unwrap().success());
+        assert!(evict(temp.path()).unwrap().is_none());
+        drop(lease);
+        assert!(evict(temp.path()).unwrap().is_some());
+    }
+
+    #[test]
+    #[ignore = "subprocess entrypoint"]
+    fn lease_child() {
+        use std::io::Write as _;
+        println!("lease child ready");
+        io::stdout().flush().unwrap();
+        thread::sleep(Duration::from_secs(30));
+    }
 
     #[test]
     fn custom_protocol_holders_share_one_eviction_fence() {

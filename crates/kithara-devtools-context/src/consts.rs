@@ -1,3 +1,4 @@
+#[cfg(test)]
 use std::time::Duration;
 
 pub const BASELINE_SCHEMA_VERSION: u32 = 1;

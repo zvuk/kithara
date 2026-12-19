@@ -651,6 +651,7 @@ tower-http = { version = "0.7", features = ["cors", "fs", "set-header"] }
 tower-layer = "0.3.3"
 tower-service = "0.3.3"
 tracing = "0.1.45"
+tracing-minimal = { package = "tracing", version = "0.1.45", default-features = false, features = ["std"] }
 tracing-android = "0.2.0"
 tracing-log = "0.2"
 tracing-oslog = "0.3.0"

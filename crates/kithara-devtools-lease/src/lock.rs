@@ -6,7 +6,7 @@ use std::{
 };
 
 use fs4::{FileExt, TryLockError};
-use tracing::{info, warn};
+use tracing_minimal::{info, warn};
 
 use crate::consts;
 
@@ -289,7 +289,7 @@ mod tests {
     struct Sink(Arc<(Mutex<Vec<u8>>, Condvar)>);
 
     impl Sink {
-        fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync + 'static {
+        fn subscriber(&self) -> impl tracing_minimal::Subscriber + Send + Sync + 'static {
             tracing_subscriber::fmt()
                 .with_ansi(false)
                 .without_time()
@@ -347,7 +347,7 @@ mod tests {
     ) -> thread::JoinHandle<io::Result<()>> {
         let sink = sink.clone();
         thread::spawn(move || {
-            tracing::subscriber::with_default(sink.subscriber(), || {
+            tracing_minimal::subscriber::with_default(sink.subscriber(), || {
                 FileLock::exclusive(
                     file,
                     &Wait {
@@ -377,7 +377,7 @@ mod tests {
         let directory = TempDir::new().expect("temporary directory");
         let sink = Sink::default();
 
-        let held = tracing::subscriber::with_default(sink.subscriber(), || {
+        let held = tracing_minimal::subscriber::with_default(sink.subscriber(), || {
             FileLock::exclusive(
                 open(&directory),
                 &Wait {

@@ -55,10 +55,7 @@ where
         cache.apply(&mut command);
     }
     let result = match directory {
-        Some(directory) => {
-            let _lease = xtask::lease::PROTOCOL.hold(&directory)?;
-            command.status()
-        }
+        Some(directory) => crate::lease::PROTOCOL.run(&directory, &mut command),
         None => command.status(),
     };
     if let Some(cache) = cache {
