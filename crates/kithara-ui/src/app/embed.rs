@@ -25,6 +25,7 @@ use super::{
 use crate::{
     backends::VelloBackend,
     compile::{CompiledUi, compile},
+    consts,
     draw::{DrawListBuilder, PoolStats, Pt, Rect, Rgba, Transform, replay},
     error::UiDocError,
     ids::SourceUri,
@@ -420,7 +421,10 @@ where
     pub fn rect_of(&self, path: &str) -> Option<Rect> {
         let id = self.visible_widget_id(path)?;
         let widget = self.root.root().get_widget(id)?;
-        let bounds = widget.ctx().bounding_rect();
+        let bounds = widget
+            .ctx()
+            .window_transform()
+            .transform_rect_bbox(widget.ctx().size().to_rect());
         let corner = Rect {
             x: bounds.x0.as_(),
             y: bounds.y0.as_(),
@@ -759,19 +763,17 @@ where
         .map_err(|error| RunError::Host(error.to_string()))
 }
 
-const HINT_GAP: f32 = 6.0;
-const HINT_PAD_X: f32 = 8.0;
-const HINT_PAD_Y: f32 = 4.0;
-
 fn hint_pill(skin: &Skin, label: &str, anchor: Rect, viewport: Rect) -> Rect {
     let mut text = TextContext::from(skin.text_resources.as_ref());
     let cased = skin.nav.text.cased(label);
     let run = text.shape(&cased, skin.nav.text, None);
-    let w = (run.width() + HINT_PAD_X * 2.0).ceil();
-    let h = (run.height() + HINT_PAD_Y * 2.0).ceil();
+    let w = (run.width() + consts::HINT_PAD_X * 2.0).ceil();
+    let h = (run.height() + consts::HINT_PAD_Y * 2.0).ceil();
     let max_x = (viewport.w - w).max(0.0);
     let max_y = (viewport.h - h).max(0.0);
-    let x = (anchor.x + anchor.w + HINT_GAP).clamp(0.0, max_x).round();
+    let x = (anchor.x + anchor.w + consts::HINT_GAP)
+        .clamp(0.0, max_x)
+        .round();
     let y = (anchor.y + (anchor.h - h) / 2.0).clamp(0.0, max_y).round();
     Rect { x, y, w, h }
 }
@@ -800,7 +802,7 @@ fn paint_hint(scene: &mut Scene, skin: &Skin, label: &str, pill: Rect) {
         &run,
         &cased,
         Transform::translate(Pt {
-            x: pill.x + HINT_PAD_X,
+            x: pill.x + consts::HINT_PAD_X,
             y: pill.y + (pill.h - run.height()) / 2.0,
         }),
         skin.rgba(skin.nav.text.color),

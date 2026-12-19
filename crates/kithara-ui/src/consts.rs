@@ -11,3 +11,10 @@ pub(crate) const SCROLL_THUMB_FADE: Duration = Duration::from_millis(150);
 /// stands in. A window narrower than a modal's least size plus this margin
 /// on both sides cannot hold it whole.
 pub const MODAL_MARGIN: f32 = 24.0;
+
+#[cfg(any(feature = "iced", feature = "masonry"))]
+pub(crate) const HINT_GAP: f32 = 6.0;
+#[cfg(any(feature = "iced", feature = "masonry"))]
+pub(crate) const HINT_PAD_X: f32 = 8.0;
+#[cfg(any(feature = "iced", feature = "masonry"))]
+pub(crate) const HINT_PAD_Y: f32 = 4.0;

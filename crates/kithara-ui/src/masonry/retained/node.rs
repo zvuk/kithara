@@ -593,12 +593,13 @@ impl Widget for Node {
         self.layout.accepts_input() || self.engine.is_some() || self.declares_entry()
     }
 
-    /// A leaf whose picture answers the hand is asked for too, even when the
-    /// gesture over it belongs to the engine: the hover edge only reaches a
-    /// widget Masonry counts as taking the pointer.
+    /// A leaf whose picture or hover hint answers the hand is asked for too,
+    /// even when the gesture over it belongs to the engine: the hover edge
+    /// only reaches a widget Masonry counts as taking the pointer.
     fn accepts_pointer_interaction(&self) -> bool {
         self.primary.is_some()
             || self.detent.is_some()
+            || self.hint.is_some()
             || self.spot.as_ref().is_some_and(Spot::grips)
             || self.layout.accepts_input()
             || self.layout.reads_pointer()

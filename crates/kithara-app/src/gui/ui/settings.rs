@@ -557,6 +557,7 @@ fn settings_size_fills_880_by_560_centred_in_a_large_window() {
         let nav = laid(ui, "bar/settings/nav/alpha/item").expect("the full nav list stands");
         assert_eq!(nav.w, 198.0);
         assert!(laid(ui, "bar/settings/nav-icon/alpha/item").is_none());
+        press(ui, "bar/settings/nav/alpha/item");
         assert_fixed_heights(ui, "bar", modal, nav);
     });
 }
@@ -578,6 +579,7 @@ fn settings_size_fits_short_window_with_margin_and_keeps_fixed_heights() {
         );
         let nav = laid(ui, "micro-bar/settings/nav/alpha/item").expect("the full nav list stands");
         assert_eq!(nav.w, 198.0);
+        press(ui, "micro-bar/settings/nav/alpha/item");
         assert_fixed_heights(ui, "micro-bar", modal, nav);
     });
 }
@@ -635,6 +637,7 @@ fn settings_size_shows_icon_rail_under_640_and_resizes_in_one_frame() {
         );
         hover(ui, Pt { x: 2.0, y: 2.0 });
         assert!(ui.hovered_hint().is_none(), "leaving icon clears hint");
+        press(ui, "bar/settings/nav-icon/alpha/item");
         assert_fixed_heights(ui, "bar", narrow, icon);
 
         press(ui, "bar/settings/nav-icon/beta/item");
@@ -669,6 +672,7 @@ fn settings_size_fits_micro_minimum_with_done_visible() {
                 .as_deref(),
             Some("ALPHA")
         );
+        press(ui, "micro-bar/settings/nav-icon/alpha/item");
         assert_fixed_heights(ui, "micro-bar", modal, icon);
 
         press(ui, "micro-bar/settings/done-label");

@@ -10,6 +10,7 @@ use super::{
     host::ModuleHost,
 };
 use crate::{
+    consts,
     engine::{Descriptor, Engine, PickerSnapshot, Presses, Target},
     expand::{ExpandedNode, header_path},
     hosts::{
@@ -54,7 +55,7 @@ impl<'a> Rendered<'a> {
                 .size(skin.nav.text.size)
                 .color(text_color),
         )
-        .padding(padding(8.0, 4.0))
+        .padding(padding(consts::HINT_PAD_X, consts::HINT_PAD_Y))
         .style(move |_| ContainerStyle {
             background: Some(Background::Color(background)),
             border: Border {
@@ -66,7 +67,7 @@ impl<'a> Rendered<'a> {
         });
         let wrapped =
             iced::widget::tooltip(self.element, label, iced::widget::tooltip::Position::Right)
-                .gap(6.0);
+                .gap(consts::HINT_GAP);
         Self::new(wrapped.into(), self.align)
     }
 }
