@@ -411,6 +411,8 @@ impl Channel {
 }
 
 /// Each plane has the same prepared hop count and bin count as the depth table.
+/// At zero depth, `output = input + feedback * output` sums coincident repeats.
+/// Feedback below unity bounds the sum without recursion.
 fn delay_plane(
     spectrum: &mut [f32],
     history: &mut [f32],
@@ -425,8 +427,6 @@ fn delay_plane(
         let delay = depth
             .to_usize()
             .expect("prepared depth is a whole hop count");
-        // At zero depth, output = input + feedback * output. Feedback below
-        // unity bounds this coincident sum without a recursive computation.
         let output = if delay == 0 {
             *sample * direct_gain
         } else {
