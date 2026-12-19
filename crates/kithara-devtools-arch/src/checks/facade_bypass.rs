@@ -1,0 +1,329 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context as _, Result};
+use kithara_devtools_context::common::scope::package_for_path;
+use kithara_devtools_ratchet::{
+    ScanPolicy,
+    violation::Violation,
+    walker::{relative_to, walk_rs_files},
+};
+use syn::{
+    File, Item, ItemExternCrate, ItemMod, ItemUse, Path as SynPath, UseTree, Visibility,
+    spanned::Spanned,
+    visit::{self, Visit},
+};
+
+use super::{Check, Context};
+
+pub(crate) mod consts {
+    pub(crate) const ID: &str = "facade_bypass";
+
+    pub(super) const FACADE_SRC: &str = "crates/kithara/src";
+    pub(super) const TESTS_DIR: &str = "tests";
+
+    pub(super) const EXPLANATION: &str = "\
+Summary: integration tests import a `kithara_*` crate that `kithara` already \
+re-exports.
+
+Why: one public path keeps tests on the facade. A direct crate import bypasses \
+`kithara` and drifts when the facade later owns that surface.
+
+Fix: import the facade module named in the diagnostic, for example \
+`kithara::render` instead of `kithara_render`.";
+}
+
+pub(crate) struct FacadeBypass;
+
+impl Check<crate::config::ArchConfig> for FacadeBypass {
+    fn id(&self) -> &'static str {
+        consts::ID
+    }
+
+    fn policy(&self) -> ScanPolicy {
+        ScanPolicy::Unfiltered
+    }
+
+    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
+        let _ = &ctx.config.thresholds.facade_bypass;
+        let exports = load_facade_exports(ctx.workspace_root)?;
+        if exports.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let tests_root = ctx.workspace_root.join(consts::TESTS_DIR);
+        let mut violations = Vec::new();
+        for path in walk_rs_files(&tests_root)? {
+            if skip_source(&path) {
+                continue;
+            }
+            let rel = relative_to(ctx.workspace_root, &path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !ctx.scope.key_in_scope(&rel) {
+                continue;
+            }
+            if package_for_path(ctx.metadata, &path)
+                .is_some_and(|package| is_infra_crate(package.name.as_str()))
+            {
+                continue;
+            }
+            let file = ctx
+                .scan
+                .parse_file(&path)
+                .with_context(|| format!("parse {rel}"))?;
+            for hit in bypass_hits(&file, &exports) {
+                violations.push(
+                    Violation::deny(
+                        consts::ID,
+                        format!("{rel}:{}:{}", hit.line, hit.crate_ident),
+                        format!(
+                            "integration test imports `{}` directly; use `{}`",
+                            hit.crate_ident, hit.facade_path
+                        ),
+                    )
+                    .with_explanation(consts::EXPLANATION.into()),
+                );
+            }
+        }
+        violations.sort_by(|left, right| left.key.cmp(&right.key));
+        Ok(violations)
+    }
+}
+
+struct BypassHit {
+    line: usize,
+    crate_ident: String,
+    facade_path: String,
+}
+
+fn is_infra_crate(name: &str) -> bool {
+    name.starts_with("kithara-test-") || name.starts_with("kithara-fixture-")
+}
+
+fn skip_source(path: &Path) -> bool {
+    path.components()
+        .any(|component| component.as_os_str() == "target")
+}
+
+fn is_kithara_crate(ident: &str) -> bool {
+    ident.starts_with("kithara_")
+}
+
+fn is_public(vis: &Visibility) -> bool {
+    matches!(vis, Visibility::Public(_))
+}
+
+fn load_facade_exports(workspace_root: &Path) -> Result<BTreeMap<String, String>> {
+    let src = workspace_root.join(consts::FACADE_SRC);
+    let lib = src.join("lib.rs");
+    if !lib.is_file() {
+        anyhow::bail!("facade source missing: {}", lib.display());
+    }
+    let mut exports = BTreeMap::new();
+    collect_module_exports(&src, &lib, "", &mut exports)?;
+    Ok(exports)
+}
+
+fn collect_module_exports(
+    src_dir: &Path,
+    file_path: &Path,
+    parent: &str,
+    exports: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let source = fs::read_to_string(file_path)
+        .with_context(|| format!("read facade source {}", file_path.display()))?;
+    let file = syn::parse_file(&source)
+        .with_context(|| format!("parse facade source {}", file_path.display()))?;
+    if !parent.is_empty() {
+        record_globs(&file.items, parent, exports);
+    }
+    collect_items(&file.items, src_dir, file_path, parent, exports)
+}
+
+fn collect_items(
+    items: &[Item],
+    src_dir: &Path,
+    file_path: &Path,
+    parent: &str,
+    exports: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    for item in items {
+        let Item::Mod(module) = item else {
+            continue;
+        };
+        if !is_public(&module.vis) {
+            continue;
+        }
+        let name = module.ident.to_string();
+        let facade_mod = join_mod(parent, &name);
+        if let Some((_, nested)) = &module.content {
+            record_globs(nested, &facade_mod, exports);
+            collect_items(nested, src_dir, file_path, &facade_mod, exports)?;
+            continue;
+        }
+        if let Some(child) = module_file(src_dir, file_path, module) {
+            let child_dir = child.parent().unwrap_or(src_dir);
+            collect_module_exports(child_dir, &child, &facade_mod, exports)?;
+        }
+    }
+    Ok(())
+}
+
+fn join_mod(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{parent}::{name}")
+    }
+}
+
+fn module_file(src_dir: &Path, file_path: &Path, module: &ItemMod) -> Option<PathBuf> {
+    let name = module.ident.to_string();
+    let base = if file_path.file_name().and_then(|file| file.to_str()) == Some("lib.rs")
+        || file_path.file_name().and_then(|file| file.to_str()) == Some("mod.rs")
+    {
+        file_path.parent().unwrap_or(src_dir).to_path_buf()
+    } else {
+        file_path.with_extension("")
+    };
+    let sibling = base.join(format!("{name}.rs"));
+    if sibling.is_file() {
+        return Some(sibling);
+    }
+    let nested = base.join(&name).join("mod.rs");
+    nested.is_file().then_some(nested)
+}
+
+fn record_globs(items: &[Item], facade_mod: &str, exports: &mut BTreeMap<String, String>) {
+    for item in items {
+        let Item::Use(item_use) = item else {
+            continue;
+        };
+        if !is_public(&item_use.vis) {
+            continue;
+        }
+        for crate_ident in glob_crates(&item_use.tree) {
+            record_export(exports, crate_ident, facade_mod);
+        }
+    }
+}
+
+fn glob_crates(tree: &UseTree) -> Vec<String> {
+    match tree {
+        UseTree::Path(path) if is_kithara_crate(&path.ident.to_string()) => {
+            matches!(path.tree.as_ref(), UseTree::Glob(_))
+                .then(|| path.ident.to_string())
+                .into_iter()
+                .collect()
+        }
+        UseTree::Group(group) => group.items.iter().flat_map(glob_crates).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn record_export(exports: &mut BTreeMap<String, String>, crate_ident: String, facade_mod: &str) {
+    match exports.get(&crate_ident) {
+        Some(existing) if module_owns_crate(existing, &crate_ident) => {}
+        _ if module_owns_crate(facade_mod, &crate_ident) || !exports.contains_key(&crate_ident) => {
+            exports.insert(crate_ident, facade_mod.to_owned());
+        }
+        _ => {}
+    }
+}
+
+fn module_owns_crate(facade_mod: &str, crate_ident: &str) -> bool {
+    facade_mod.rsplit("::").next() == crate_ident.strip_prefix("kithara_")
+}
+
+fn bypass_hits(file: &File, exports: &BTreeMap<String, String>) -> Vec<BypassHit> {
+    let mut visitor = BypassVisitor {
+        exports,
+        hits: Vec::new(),
+        seen: BTreeSet::new(),
+    };
+    visitor.visit_file(file);
+    visitor.hits
+}
+
+struct BypassVisitor<'a> {
+    exports: &'a BTreeMap<String, String>,
+    hits: Vec<BypassHit>,
+    seen: BTreeSet<(usize, String)>,
+}
+
+impl BypassVisitor<'_> {
+    fn flag(&mut self, line: usize, crate_ident: String) {
+        let Some(module) = self.exports.get(&crate_ident) else {
+            return;
+        };
+        if !self.seen.insert((line, crate_ident.clone())) {
+            return;
+        }
+        self.hits.push(BypassHit {
+            line,
+            facade_path: format!("kithara::{module}"),
+            crate_ident,
+        });
+    }
+
+    fn scan_use(&mut self, tree: &UseTree, prefix_len: usize) {
+        match tree {
+            UseTree::Path(path) => {
+                let ident = path.ident.to_string();
+                if prefix_len == 0 && is_kithara_crate(&ident) {
+                    self.flag(path.ident.span().start().line, ident);
+                } else {
+                    self.scan_use(&path.tree, prefix_len + 1);
+                }
+            }
+            UseTree::Name(name) => {
+                let ident = name.ident.to_string();
+                if prefix_len == 0 && is_kithara_crate(&ident) {
+                    self.flag(name.ident.span().start().line, ident);
+                }
+            }
+            UseTree::Rename(rename) => {
+                let ident = rename.ident.to_string();
+                if prefix_len == 0 && is_kithara_crate(&ident) {
+                    self.flag(rename.ident.span().start().line, ident);
+                }
+            }
+            UseTree::Glob(_) => {}
+            UseTree::Group(group) => {
+                for item in &group.items {
+                    self.scan_use(item, prefix_len);
+                }
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for BypassVisitor<'_> {
+    fn visit_item_use(&mut self, item: &'ast ItemUse) {
+        self.scan_use(&item.tree, 0);
+    }
+
+    fn visit_item_extern_crate(&mut self, item: &'ast ItemExternCrate) {
+        let ident = item.ident.to_string();
+        if is_kithara_crate(&ident) {
+            self.flag(item.ident.span().start().line, ident);
+        }
+    }
+
+    fn visit_path(&mut self, path: &'ast SynPath) {
+        if let Some(first) = path.segments.first() {
+            let ident = first.ident.to_string();
+            if is_kithara_crate(&ident) {
+                self.flag(first.ident.span().start().line, ident);
+            }
+        }
+        visit::visit_path(self, path);
+    }
+}
+
+#[cfg(test)]
+mod tests;

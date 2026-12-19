@@ -86,6 +86,8 @@ pub(crate) struct ThresholdsConfig {
     #[serde(default)]
     pub(crate) dsp_kernel_routes: DspKernelRoutesThreshold,
     #[serde(default)]
+    pub(crate) facade_bypass: FacadeBypassThreshold,
+    #[serde(default)]
     pub(crate) facade_pool_owner: FacadePoolOwnerThreshold,
     #[serde(default)]
     pub(crate) field_always_constant: FieldCallSitesThreshold,
@@ -625,6 +627,10 @@ pub(crate) struct FirewheelDspFacadeThreshold {
     #[serde(default)]
     pub(crate) modules: Vec<String>,
 }
+
+#[derive(Debug, Default, Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct FacadeBypassThreshold {}
 
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
