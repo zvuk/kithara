@@ -18,18 +18,20 @@ pub struct Bake {
 
 /// Bake `app` for `target_arch`.
 ///
-/// A `wasm32` build lays `web` on top and resolves nothing, because a browser
-/// bundle must not carry a secret; every other target embeds `app` verbatim and
-/// resolves its references from `env`.
+/// A `wasm32` build ignores `overlays`, layers `web`, and resolves no secrets.
+/// Other targets embed `app` verbatim when `overlays` is empty; otherwise each
+/// overlay is merged in order via `crate::merge`, re-serialised to YAML, and
+/// its `$KITHARA_...` references are resolved from `env`.
 ///
 /// # Errors
 ///
-/// Returns the parse error of either document, or of re-serialising the
-/// merged one.
+/// Returns any YAML parse error from `app`, `web` (on `wasm32`), or an overlay,
+/// or a YAML serialisation error when re-emitting the merged document.
 pub fn bake(
     target_arch: &str,
     app: &str,
     web: &str,
+    overlays: &[&str],
     env: &HashMap<String, String>,
 ) -> Result<Bake, serde_yaml_ng::Error> {
     let mut document: Value = serde_yaml_ng::from_str(app)?;
@@ -37,8 +39,13 @@ pub fn bake(
     let text = if is_web {
         merge(&mut document, serde_yaml_ng::from_str(web)?);
         serde_yaml_ng::to_string(&document)?
-    } else {
+    } else if overlays.is_empty() {
         app.to_owned()
+    } else {
+        for overlay in overlays {
+            merge(&mut document, serde_yaml_ng::from_str(overlay)?);
+        }
+        serde_yaml_ng::to_string(&document)?
     };
     let mut refs = Vec::new();
     collect_refs(&document, "", &mut refs);
@@ -111,6 +118,12 @@ mod tests {
         pub(super) const APP: &str = "drm:\n  providers:\n    - key: $KITHARA_KEY\n      url: https://${KITHARA_HOST}/keys\n  unused: $KITHARA_EMPTY\n";
         pub(super) const WEB: &str = "drm:\n  providers: []\n  unused: null\n";
         pub(super) const KEY: &str = "kithara-bake-sentinel";
+        pub(super) const TOKEN: &str = "overlay-token";
+        pub(super) const PLAYER: &str = "player:\n  volume: 5\ndrm:\n  providers:\n    - key: $KITHARA_KEY\n  unused: $KITHARA_EMPTY\n";
+        pub(super) const PLAIN_UNUSED: &str =
+            "drm:\n  unused: plain\nfeatures:\n  endpoint: $KITHARA_FEATURE\n";
+        pub(super) const FEATURE_TOKEN: &str = "features:\n  endpoint: https://${KITHARA_HOST}/v1\n  token: $KITHARA_TOKEN\nplayer:\n  muted: false\n";
+        pub(super) const SECRET_FEATURE: &str = "secrets:\n  token: $KITHARA_SECRET\n  value: overlay-secret\ndrm:\n  providers:\n    - key: leaked\n  feature: on\n";
     }
 
     fn env() -> HashMap<String, String> {
@@ -123,7 +136,8 @@ mod tests {
 
     #[kithara::test(native)]
     fn a_wasm32_bake_lays_the_overlay_and_resolves_nothing() {
-        let baked = bake("wasm32", consts::APP, consts::WEB, &env()).expect("both documents parse");
+        let baked =
+            bake("wasm32", consts::APP, consts::WEB, &[], &env()).expect("both documents parse");
 
         let document: Value = serde_yaml_ng::from_str(&baked.document).expect("the bake parses");
         assert_eq!(document["drm"]["providers"], Value::Sequence(Vec::new()));
@@ -135,7 +149,7 @@ mod tests {
     #[kithara::test(native)]
     fn a_native_bake_embeds_the_document_verbatim_and_resolves_what_is_set() {
         let baked =
-            bake("aarch64", consts::APP, consts::WEB, &env()).expect("both documents parse");
+            bake("aarch64", consts::APP, consts::WEB, &[], &env()).expect("both documents parse");
 
         assert_eq!(baked.document, consts::APP);
         assert_eq!(
@@ -153,5 +167,77 @@ mod tests {
                 ("KITHARA_KEY".to_owned(), consts::KEY.to_owned()),
             ]
         );
+    }
+
+    #[kithara::test(native)]
+    fn a_native_bake_layers_overlays_and_resolves_their_references() {
+        let mut environment = env();
+        environment.insert("KITHARA_TOKEN".to_owned(), consts::TOKEN.to_owned());
+        environment.insert("KITHARA_FEATURE".to_owned(), "replaced".to_owned());
+
+        let baked = bake(
+            "aarch64",
+            consts::PLAYER,
+            consts::WEB,
+            &[consts::PLAIN_UNUSED, consts::FEATURE_TOKEN],
+            &environment,
+        )
+        .expect("documents parse");
+
+        let document: Value = serde_yaml_ng::from_str(&baked.document).expect("the bake parses");
+        assert_eq!(document["player"]["volume"], Value::from(5));
+        assert_eq!(document["player"]["muted"], Value::from(false));
+        assert_eq!(
+            document["drm"]["providers"][0]["key"],
+            Value::from("$KITHARA_KEY")
+        );
+        assert_eq!(document["drm"]["unused"], Value::from("plain"));
+        assert_eq!(
+            document["features"]["endpoint"],
+            Value::from("https://${KITHARA_HOST}/v1")
+        );
+        assert_eq!(document["features"]["token"], Value::from("$KITHARA_TOKEN"));
+        assert_eq!(
+            baked.refs,
+            [
+                ("drm.providers[0].key".to_owned(), "KITHARA_KEY".to_owned()),
+                ("features.endpoint".to_owned(), "KITHARA_HOST".to_owned()),
+                ("features.token".to_owned(), "KITHARA_TOKEN".to_owned()),
+            ]
+        );
+        assert_eq!(
+            baked.resolved,
+            [
+                ("KITHARA_HOST".to_owned(), "keys.example".to_owned()),
+                ("KITHARA_KEY".to_owned(), consts::KEY.to_owned()),
+                ("KITHARA_TOKEN".to_owned(), consts::TOKEN.to_owned()),
+            ]
+        );
+    }
+
+    #[kithara::test(native)]
+    fn a_wasm32_bake_ignores_feature_overlays_and_resolves_nothing() {
+        let mut environment = env();
+        environment.insert("KITHARA_SECRET".to_owned(), "should-stay-out".to_owned());
+
+        let baked = bake(
+            "wasm32",
+            consts::APP,
+            consts::WEB,
+            &[consts::SECRET_FEATURE],
+            &environment,
+        )
+        .expect("both documents parse");
+
+        let document: Value = serde_yaml_ng::from_str(&baked.document).expect("the bake parses");
+        assert_eq!(document["drm"]["providers"], Value::Sequence(Vec::new()));
+        assert_eq!(document["drm"]["unused"], Value::Null);
+        assert!(document.get("secrets").is_none());
+        assert!(document["drm"].get("feature").is_none());
+        assert!(baked.refs.is_empty());
+        assert!(baked.resolved.is_empty());
+        assert!(!baked.document.contains("KITHARA"));
+        assert!(!baked.document.contains("overlay-secret"));
+        assert!(!baked.document.contains("leaked"));
     }
 }

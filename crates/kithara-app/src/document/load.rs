@@ -365,7 +365,6 @@ mod tests {
     };
     use kithara_app_library::{AccessToken, KeyAccess, Registration, SourcePage};
     use kithara_config::Config as _;
-    use serde_yaml_ng::Value;
     use tempfile::TempDir;
     use url::Url;
 
@@ -407,7 +406,18 @@ mod tests {
             Some(SizeProbeMethod::RangeGet),
             "the shipped document selects range_get"
         );
+        assert_eq!(
+            config.net().is_insecure,
+            Some(false),
+            "the shipped document enforces TLS verification by default"
+        );
+        #[cfg(feature = "zvuk")]
         assert!(!config.tracks().is_empty());
+        #[cfg(not(feature = "zvuk"))]
+        {
+            assert!(config.tracks().is_empty());
+            assert!(config.disabled_providers().is_empty());
+        }
 
         let crossfade = config
             .queue()
@@ -443,21 +453,16 @@ mod tests {
     }
 
     #[kithara::test(native)]
-    fn the_browser_overlay_leaves_no_provider_and_four_streams() {
+    fn the_browser_overlay_leaves_no_provider_and_empty_playlist() {
         let overlay = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/app.web.yaml"));
 
         let config = Config::load_with(Some(&overlay), None, &|_| None)
             .expect("the browser document resolves no reference");
-        let source: Value =
-            serde_yaml_ng::from_str(&fs::read_to_string(&overlay).expect("read browser document"))
-                .expect("parse browser document as untyped YAML");
-        let expected_tracks: Vec<String> =
-            serde_yaml_ng::from_value(source["playlist"]["tracks"].clone())
-                .expect("browser document declares track URLs");
 
         assert!(config.document.drm.providers.is_empty());
-        assert_eq!(expected_tracks.len(), 4);
-        assert_eq!(config.tracks(), expected_tracks.as_slice());
+        assert!(config.disabled_providers().is_empty());
+        assert!(config.tracks().is_empty());
+        assert_eq!(config.net().is_insecure, Some(false));
         let store = config.assets_store();
         assert_eq!(store.backend, Some(StorageBackend::Memory));
         assert_eq!(store.cache_capacity.map(NonZeroUsize::get), Some(128));
@@ -490,8 +495,14 @@ mod tests {
         let config = Config::load_with(Some(&path), None, &env).expect("the overlay loads");
 
         assert_eq!(config.hls().size_probe_method, Some(SizeProbeMethod::Head));
+        #[cfg(feature = "zvuk")]
         assert!(
             !config.tracks().is_empty(),
+            "a section the overlay never names keeps its baked value"
+        );
+        #[cfg(not(feature = "zvuk"))]
+        assert!(
+            config.tracks().is_empty(),
             "a section the overlay never names keeps its baked value"
         );
     }
@@ -948,8 +959,14 @@ mod tests {
             config.hls().size_probe_method,
             Some(SizeProbeMethod::RangeGet)
         );
+        #[cfg(feature = "zvuk")]
         assert!(
             !config.tracks().is_empty(),
+            "a file with nothing in it overrides nothing"
+        );
+        #[cfg(not(feature = "zvuk"))]
+        assert!(
+            config.tracks().is_empty(),
             "a file with nothing in it overrides nothing"
         );
     }
@@ -961,7 +978,10 @@ mod tests {
 
         let config = Config::load_with(Some(&path), None, &env).expect("an empty overlay loads");
 
+        #[cfg(feature = "zvuk")]
         assert!(!config.tracks().is_empty());
+        #[cfg(not(feature = "zvuk"))]
+        assert!(config.tracks().is_empty());
     }
 
     #[kithara::test(native)]
@@ -1027,15 +1047,20 @@ mod tests {
             config.document.drm.providers.is_empty(),
             "no provider runs without its credentials"
         );
-        let report: Vec<String> = config
-            .disabled_providers()
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert_eq!(report.len(), 2, "{report:?}");
-        assert!(report[0].contains("zvuk-prod"), "{report:?}");
-        assert!(report[0].contains("KITHARA_DRM_PROD_KEY"), "{report:?}");
-        assert!(report[1].contains("zvuk-stage"), "{report:?}");
+        #[cfg(feature = "zvuk")]
+        {
+            let report: Vec<String> = config
+                .disabled_providers()
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            assert_eq!(report.len(), 2, "{report:?}");
+            assert!(report[0].contains("zvuk-prod"), "{report:?}");
+            assert!(report[0].contains("KITHARA_DRM_PROD_KEY"), "{report:?}");
+            assert!(report[1].contains("zvuk-stage"), "{report:?}");
+        }
+        #[cfg(not(feature = "zvuk"))]
+        assert!(config.disabled_providers().is_empty());
     }
 
     #[kithara::test(native)]
@@ -1122,7 +1147,18 @@ mod tests {
 
     #[kithara::test(native)]
     fn the_dump_carries_references_not_secrets() {
-        let config = Config::load_with(None, None, &env).expect("the baked document stands alone");
+        let dir = tempdir();
+        let path = write(
+            &dir,
+            "drm-reference",
+            concat!(
+                "drm:\n  providers:\n",
+                "    - name: probe\n      domains: [probe.test]\n",
+                "      cipher_key: $KITHARA_DRM_PROD_KEY\n",
+            ),
+        );
+        let config =
+            Config::load_with(Some(&path), None, &env).expect("the reference overlay loads");
 
         let dump = config.dump();
 
@@ -1152,11 +1188,53 @@ mod tests {
 
     #[kithara::test(native)]
     fn a_debug_render_carries_references_not_secrets() {
-        let config = Config::load_with(None, None, &env).expect("the baked document stands alone");
+        let dir = tempdir();
+        let path = write(
+            &dir,
+            "drm-reference",
+            concat!(
+                "drm:\n  providers:\n",
+                "    - name: probe\n      domains: [probe.test]\n",
+                "      cipher_key: $KITHARA_DRM_PROD_KEY\n",
+            ),
+        );
+        let config =
+            Config::load_with(Some(&path), None, &env).expect("the reference overlay loads");
 
         let rendered = format!("{config:?}");
 
         assert!(rendered.contains("$KITHARA_DRM_PROD_KEY"), "{rendered}");
         assert!(!rendered.contains("test-value"), "{rendered}");
+    }
+
+    #[kithara::test(native)]
+    fn public_profiles_enforce_tls_and_exclude_proprietary_defaults() {
+        let app = include_str!("../../app.yaml");
+        let web = include_str!("../../app.web.yaml");
+        for (name, text) in [("app.yaml", app), ("app.web.yaml", web)] {
+            for marker in ["silvercomet.top", "zvq.me", "zvuk.com", "$KITHARA_"] {
+                assert!(!text.contains(marker), "{name} must not contain {marker}");
+            }
+        }
+
+        let document: super::Document =
+            serde_yaml_ng::from_str(app).expect("app.yaml matches the schema");
+        assert_eq!(document.net.is_insecure, Some(false));
+        assert!(document.playlist.tracks.is_empty());
+        assert!(document.drm.providers.is_empty());
+        assert!(document.sources.is_empty());
+        assert!(document.assets.cache_identity.is_empty());
+    }
+
+    #[cfg(not(feature = "zvuk"))]
+    #[kithara::test(native)]
+    fn public_config_load_has_tls_empty_tracks_and_zero_disabled_providers() {
+        let config = Config::load_with(None, None, &|_| None)
+            .expect("the public document loads without credentials");
+
+        assert_eq!(config.net().is_insecure, Some(false));
+        assert!(config.tracks().is_empty());
+        assert!(config.disabled_providers().is_empty());
+        assert!(!config.dump().contains("$KITHARA_"));
     }
 }

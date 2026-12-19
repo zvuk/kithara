@@ -193,10 +193,9 @@ mod tests {
     use url::Url;
 
     use super::{PolicyError, drm_policy};
-    use crate::{
-        baked::BAKED_DOCUMENT,
-        document::schema::{Document, Drm},
-    };
+    #[cfg(feature = "zvuk")]
+    use crate::baked::BAKED_DOCUMENT;
+    use crate::document::schema::{Document, Drm};
 
     mod consts {
         pub(super) const PROVIDER: &str = concat!(
@@ -411,6 +410,7 @@ mod tests {
         assert!(matches!(error, PolicyError::OddHexSeed { length: 7, .. }));
     }
 
+    #[cfg(feature = "zvuk")]
     fn shipped_salt(key_url: &str) -> String {
         let document: Document =
             serde_yaml_ng::from_str(BAKED_DOCUMENT).expect("the baked document parses");
@@ -424,6 +424,7 @@ mod tests {
 
     /// `app.yaml` warns that the prod WAF validates alphabet and length and
     /// answers 418 on deviation. Nothing else pins the shipped shape.
+    #[cfg(feature = "zvuk")]
     #[kithara::test(native)]
     fn the_shipped_prod_provider_salts_with_eight_lowercase_hex_characters() {
         let salt = shipped_salt("https://cdn-hls-slicer.zvuk.com/drm/track/0/key.bin");
@@ -438,6 +439,7 @@ mod tests {
 
     /// The 8-char hex prod format on stage silently corrupts decrypt output, so
     /// the stage shape is pinned separately from prod's.
+    #[cfg(feature = "zvuk")]
     #[kithara::test(native)]
     fn the_shipped_stage_provider_salts_with_sixteen_alphanumeric_characters() {
         let salt = shipped_salt("https://ecs-stage-slicer-01.zvq.me/drm/track/0/key.bin");
@@ -446,6 +448,7 @@ mod tests {
         assert!(salt.chars().all(|c| c.is_ascii_alphanumeric()), "{salt}");
     }
 
+    #[cfg(feature = "zvuk")]
     #[kithara::test(native)]
     fn every_shipped_provider_domain_reaches_its_rule() {
         let document: Document =
@@ -470,5 +473,13 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[kithara::test(native)]
+    fn public_app_yaml_declares_no_drm_providers() {
+        let document: Document = serde_yaml_ng::from_str(include_str!("../../app.yaml"))
+            .expect("the public document parses");
+
+        assert!(document.drm.providers.is_empty());
     }
 }

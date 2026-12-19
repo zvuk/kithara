@@ -37,14 +37,20 @@ fn the_shipped_document_configures_the_application() {
     let config =
         Config::load(Some(&path), None).expect("the baked document, overlaid with a neutral DRM");
 
+    #[cfg(feature = "zvuk")]
     assert!(
         !config.tracks().is_empty(),
         "the shipped playlist reaches the application"
     );
+    #[cfg(not(feature = "zvuk"))]
+    assert!(
+        config.tracks().is_empty(),
+        "the public document ships an empty playlist"
+    );
     assert_eq!(
         config.net().is_insecure,
-        Some(true),
-        "the shipped document accepts test-server certificates"
+        Some(false),
+        "the shipped document verifies TLS certificates by default"
     );
     config
         .drm_policy(&[])
@@ -64,7 +70,7 @@ fn a_file_changes_the_playlist_without_touching_the_rest() {
     assert_eq!(config.tracks(), ["https://example.test/one.mp3"]);
     assert_eq!(
         config.net().is_insecure,
-        Some(true),
+        Some(false),
         "a field the overlay never names keeps its baked value"
     );
 }
@@ -189,4 +195,127 @@ fn explicit_preferences_path_loads_above_the_overlay() {
 
     assert_eq!(config.app().eq_bands, Some(4));
     assert_eq!(config.preferences_path(), Some(preferences.as_path()));
+}
+
+#[kithara::test(tokio, native, timeout(Quick))]
+async fn explicit_overlay_and_cli_flag_can_enable_insecure_tls() {
+    let dir = tempdir();
+    let path = write(&dir, "net:\n  is_insecure: true\n");
+    let overlay = Config::load(Some(&path), None).expect("the overlay loads");
+    assert_eq!(
+        overlay.net().is_insecure,
+        Some(true),
+        "an overlay can enable insecure TLS"
+    );
+
+    let dir = tempdir();
+    let path = write(&dir, NEUTRAL_DRM);
+    let config = Config::load(Some(&path), None).expect("the baked document loads");
+    assert_eq!(
+        config.net().is_insecure,
+        Some(false),
+        "the shipped document verifies TLS certificates by default"
+    );
+    let cancel = kithara_test_utils::cancel_token();
+    let pools = pools::build(&config.pools()).expect("document pools");
+    let _net = AppConfig::client(&config, &pools, &cancel, true);
+    cancel.cancel();
+}
+
+#[cfg(not(feature = "zvuk"))]
+mod public_cold_start {
+    use std::fs;
+
+    use async_trait::async_trait;
+    use axum::http::{Request, Response};
+    use bytes::Bytes;
+    use keyring_core::mock::Store;
+    use kithara::{
+        net::{HttpBody, HttpClient, HttpTransport, NetError, NetOptions},
+        platform::{
+            sync::{Arc, Mutex},
+            tokio::{runtime::Handle, task},
+        },
+    };
+    use kithara_app::{config::AppConfig, document::Config, plugins, pools};
+    use kithara_app_library::{Environment, Secrets};
+
+    use super::tempdir;
+
+    #[derive(Clone, Default)]
+    struct RecordingTransport {
+        requests: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl HttpTransport for RecordingTransport {
+        async fn open(&self, request: Request<Bytes>) -> Result<Response<HttpBody>, NetError> {
+            let uri = request.uri().to_string();
+            self.requests.lock().push(uri.clone());
+            Err(NetError::Network(format!(
+                "unexpected outbound request during offline startup: {uri}"
+            )))
+        }
+    }
+
+    #[kithara::test(tokio, native, timeout(Quick))]
+    async fn public_offline_cold_start_completes_without_network_requests() {
+        let dir = tempdir();
+        let empty_prefs = dir.path().join("preferences.yaml");
+        fs::write(&empty_prefs, "{}\n").expect("write empty preferences");
+
+        let config = Config::load_at(None, None, &empty_prefs)
+            .expect("the real public app.yaml profile loads without an overlay");
+
+        assert_eq!(config.net().is_insecure, Some(false));
+        assert!(config.tracks().is_empty());
+        assert!(config.disabled_providers().is_empty());
+        assert!(config.sources().is_empty());
+
+        let dump = config.dump();
+        for marker in ["silvercomet.top", "zvq.me", "zvuk.com", "$KITHARA_"] {
+            assert!(
+                !dump.contains(marker),
+                "public config dump must not contain {marker}"
+            );
+        }
+
+        let cancel = kithara_test_utils::cancel_token();
+        let document_pools = pools::build(&config.pools()).expect("document pools");
+        let transport = RecordingTransport::default();
+        let requests = transport.requests.clone();
+        let net = HttpClient::new_with_transport(NetOptions::default(), transport, cancel.child());
+        let environment =
+            Environment::new(Handle::current(), net.clone(), Secrets::new(Store::new()));
+        let registered =
+            plugins::mount(&config, &environment, &cancel).expect("public plugins mount");
+        assert!(
+            registered.is_empty(),
+            "public build mounts no proprietary library sources"
+        );
+        let grants = plugins::grants(&registered);
+        assert!(grants.is_empty());
+
+        let app = AppConfig::assemble()
+            .document(&config)
+            .pools(document_pools)
+            .net(net)
+            .grants(&grants)
+            .shutdown(cancel.clone())
+            .runtime(Handle::current())
+            .call()
+            .expect("assemble the public profile");
+        assert!(
+            app.tracks.is_empty(),
+            "the public profile assembles with no initial tracks"
+        );
+
+        task::yield_now().await;
+        let observed = requests.lock().clone();
+        assert!(
+            observed.is_empty(),
+            "cold startup must issue zero outbound network requests, got: {observed:?}",
+        );
+        cancel.cancel();
+    }
 }

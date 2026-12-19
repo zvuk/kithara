@@ -18,7 +18,7 @@ load = ["kithara-integration-tests/load"]
 no-block = ["kithara/no-block", "kithara-integration-tests/no-block"]
 usdt = ["kithara/usdt", "kithara-integration-tests/usdt"]
 network = ["kithara-app/zvuk", "dep:kithara-app-zvuk", "kithara/ui"]
-network-manual = []
+network-manual = ["kithara-app/zvuk"]
 
 [dependencies]
 kithara = { workspace = true, features = ["usdt", "backend-cpal", "download", "mock", "offline", "queue", "resample-rubato", "signal", "stretch-signalsmith", "tokio-net", "tokio-rt-multi-thread"] }

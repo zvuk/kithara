@@ -1,0 +1,74 @@
+# Optional internal Zvuk overlay, layered at build time when the `zvuk` Cargo
+# feature is enabled on non-wasm32 targets.
+
+# Remote media identity used by the shared AssetStore. Rules are ordered and
+# use exact hosts, `*.domain` subdomains, or `*`. Only listed query parameters
+# affect cache identity; signed URL parameters and expiry timestamps remain
+# transport details.
+assets:
+  cache_identity:
+    - domains: [cdn-edge.zvq.me]
+      query_parameters: [id]
+
+playlist:
+  tracks:
+    - https://stream.silvercomet.top/track.mp3
+    - https://stream.silvercomet.top/hls/master.m3u8
+    - https://stream.silvercomet.top/drm/master.m3u8
+    - https://stream.silvercomet.top/tones/master.m3u8
+    - https://cdn-edge.zvq.me/track/streamhq?id=27390231
+    - https://cdn-edge.zvq.me/track/streamhq?id=151585912
+    - https://cdn-edge.zvq.me/track/streamhq?id=125475417
+    - https://cdn-edge.zvq.me/track/streamhq?id=138535169
+    - https://cdn-edge.zvq.me/track/streamhq?id=130432502
+    - https://cdn-edge.zvq.me/track/streamhq?id=132017169
+    - https://cdn-hls-slicer.zvuk.com/drm/track/180082552_1/master.m3u8
+    - https://cdn-hls-slicer.zvuk.com/drm/track/5807750_3/master.m3u8
+    - https://cdn-hls-slicer.zvuk.com/drm/track/79829257_2/master.m3u8
+    - https://cdn-hls-slicer.zvuk.com/drm/track/59232754_2/master.m3u8
+
+# DRM key-server providers. The play-level domain policy treats a bare host as
+# an exact match and `*.host` as a subdomain wildcard. List both forms when the
+# key URL lives on a bare host but media is served from subdomains (e.g.
+# `zvuk.com/keyserver/...` plus `cdn-hls-slicer.zvuk.com/...`).
+#
+# Each provider declares one `cipher_key`, whose value may be a
+# `$KITHARA_...` env reference or an inline non-secret literal.
+# Everything else goes through `headers`. Values starting with `$`
+# are env references (obfuscated like `cipher_key`); literal values
+# pass through unchanged. `X-Encrypted-Key` is reserved (generated
+# per request from the cipher_key), and so is a header a library source
+# grants on key requests to a provider's domain.
+drm:
+  providers:
+    - name: zvuk-prod
+      domains: [zvuk.com, "*.zvuk.com"]
+      cipher_key: $KITHARA_DRM_PROD_KEY
+      # iOS `HLSAes128Service.AES128ResourceLoader` ships
+      # `randomString(of: 8)`: 8-char lowercase hex. The zvuk.com WAF
+      # validates alphabet + length; deviation triggers HTTP 418.
+      seed:
+        length: 8
+        alphabet: hex
+      headers:
+        User-Agent: &zvuk_user_agent OpenPlay - com.zvooq.openplay/4.30.0 (iPhone; iOS 17.5; Scale/3.00)
+        X-SP-ZV: $KITHARA_DRM_PROD_SP_ZV_TOKEN
+    - name: zvuk-stage
+      domains: [zvq.me, "*.zvq.me"]
+      cipher_key: $KITHARA_DRM_STAGE_KEY
+      # zvq.me staging keyserver is captured against a 16-char
+      # alphanumeric salt (legacy zvqengine format, `aaaaaaaaaaaaaaaa`
+      # in `tests/crates/queue/tests/zvuk_cipher_check.rs`). Using the
+      # 8-char hex prod format here silently corrupts decrypt output.
+      seed:
+        length: 16
+        alphabet: alphanumeric
+      headers:
+        User-Agent: OpenPlay - com.zvooq.openplay/4.30.0 (iPhone; iOS 17.5; Scale/3.00)
+        X-Auth-Token: $KITHARA_DRM_STAGE_AUTH_TOKEN
+
+# Library sources by id; each source owns the schema of its entry.
+sources:
+  zvuk:
+    # The catalogue identifies itself like the iOS client.
+    user_agent: *zvuk_user_agent

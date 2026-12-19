@@ -19,11 +19,26 @@ mod tests {
     }
 
     #[kithara::test(native)]
+    #[cfg(not(feature = "zvuk"))]
     fn the_document_text_survives_the_build_verbatim() {
         assert_eq!(
             super::BAKED_DOCUMENT,
             include_str!("../app.yaml"),
             "the embedded document must be the file byte-for-byte, not a rendering of it"
         );
+    }
+
+    #[kithara::test(native)]
+    #[cfg(feature = "zvuk")]
+    fn the_zvuk_build_layers_the_zvuk_overlay_over_the_base_document() {
+        let baked = kithara_app_document::bake(
+            std::env::consts::ARCH,
+            include_str!("../app.yaml"),
+            include_str!("../app.web.yaml"),
+            &[include_str!("../app.zvuk.yaml")],
+            &std::collections::HashMap::new(),
+        )
+        .expect("bake the configuration document");
+        assert_eq!(super::BAKED_DOCUMENT, baked.document);
     }
 }

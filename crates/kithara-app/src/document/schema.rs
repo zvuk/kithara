@@ -205,18 +205,36 @@ mod tests {
         let document: Document =
             serde_yaml_ng::from_str(BAKED_DOCUMENT).expect("the baked document matches the schema");
 
-        assert!(
-            !document.playlist.tracks.is_empty(),
-            "the baked document ships a playlist"
-        );
-        assert!(
-            !document.drm.providers.is_empty(),
-            "the baked document ships DRM providers"
-        );
-        assert!(
-            !document.assets.cache_identity.is_empty(),
-            "the baked document ships cache-identity rules"
-        );
+        #[cfg(feature = "zvuk")]
+        {
+            assert!(
+                !document.playlist.tracks.is_empty(),
+                "the baked document ships a playlist"
+            );
+            assert!(
+                !document.drm.providers.is_empty(),
+                "the baked document ships DRM providers"
+            );
+            assert!(
+                !document.assets.cache_identity.is_empty(),
+                "the baked document ships cache-identity rules"
+            );
+        }
+        #[cfg(not(feature = "zvuk"))]
+        {
+            assert!(
+                document.playlist.tracks.is_empty(),
+                "the public baked document ships an empty playlist"
+            );
+            assert!(
+                document.drm.providers.is_empty(),
+                "the public baked document ships no DRM providers"
+            );
+            assert!(
+                document.assets.cache_identity.is_empty(),
+                "the public baked document ships no proprietary cache-identity rules"
+            );
+        }
     }
 
     #[kithara::test(native)]
