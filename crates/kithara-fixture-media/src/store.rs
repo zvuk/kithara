@@ -219,40 +219,9 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<StoreFile>) -> i
         if kind.is_dir() {
             collect_files(root, &path, files)?;
         } else if kind.is_file() {
-            let name = entry.file_name();
-            let name = name.to_str().ok_or_else(|| {
-                Error::new(ErrorKind::InvalidData, "fixture filename is not UTF-8")
-            })?;
-            if name.ends_with(".lock") || name.contains(".tmp.") {
-                continue;
+            if let Some(file) = collect_file(root, &entry)? {
+                files.push(file);
             }
-            let relative = path.strip_prefix(root).map_err(Error::other)?;
-            if !relative
-                .components()
-                .all(|part| matches!(part, Component::Normal(_)))
-            {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    "fixture path escapes its store",
-                ));
-            }
-            let mut input = File::open(&path)?;
-            let mut digest = Sha256::new();
-            let mut bytes = 0_u64;
-            let mut buffer = [0_u8; 64 * 1024];
-            loop {
-                let count = input.read(&mut buffer)?;
-                if count == 0 {
-                    break;
-                }
-                digest.update(&buffer[..count]);
-                bytes += count as u64;
-            }
-            files.push(StoreFile {
-                bytes,
-                path: relative.to_path_buf(),
-                sha256: hex::encode(digest.finalize()),
-            });
         } else {
             return Err(Error::new(
                 ErrorKind::InvalidData,
@@ -264,6 +233,44 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<StoreFile>) -> i
         }
     }
     Ok(())
+}
+
+fn collect_file(root: &Path, entry: &fs::DirEntry) -> io::Result<Option<StoreFile>> {
+    let path = entry.path();
+    let name = entry.file_name();
+    let name = name
+        .to_str()
+        .ok_or_else(|| Error::new(ErrorKind::InvalidData, "fixture filename is not UTF-8"))?;
+    if name.ends_with(".lock") || name.contains(".tmp.") {
+        return Ok(None);
+    }
+    let relative = path.strip_prefix(root).map_err(Error::other)?;
+    if !relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "fixture path escapes its store",
+        ));
+    }
+    let mut input = File::open(&path)?;
+    let mut digest = Sha256::new();
+    let mut bytes = 0_u64;
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+        bytes += count as u64;
+    }
+    Ok(Some(StoreFile {
+        bytes,
+        path: relative.to_path_buf(),
+        sha256: hex::encode(digest.finalize()),
+    }))
 }
 
 #[must_use]
