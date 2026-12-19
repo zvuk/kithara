@@ -2431,7 +2431,7 @@ async fn exact_byte_seek_to_segment_start_during_layout_publication_probes_nothi
     let phase_during_publication = variant.exact_byte_metadata_phase();
 
     resume.wait();
-    assert!(publisher.join().expect("size publisher"));
+    publisher.join().expect("size publisher");
 
     assert_eq!(phase_during_publication, Some(SourcePhase::WaitingDemand));
     assert_eq!(variant.exact_byte_metadata_phase(), None);
@@ -2475,7 +2475,7 @@ async fn exact_byte_seek_mid_segment_during_layout_publication_probes_only_targe
     variant.register_session_seek(150, true);
 
     resume.wait();
-    assert!(publisher.join().expect("size publisher"));
+    publisher.join().expect("size publisher");
 
     let session = active_session(&variant, &ctx, 150);
     let probed: Vec<Url> = session
@@ -2569,7 +2569,7 @@ fn publish_exact_size_while_paused(
     demand: SizeDemand,
     stored: Arc<Barrier>,
     resume: Arc<Barrier>,
-) -> thread::JoinHandle<bool> {
+) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         variant.layout.apply_commit(|| {
             let planned = match demand {
@@ -2581,7 +2581,16 @@ fn publish_exact_size_while_paused(
             resume.wait();
             variant.init_route_size()
         });
-        true
+        let size = variant.layout.try_published(|_| match demand {
+            SizeDemand::Init => variant
+                .init()
+                .map(|segment| (segment.size().is_exact(), segment.size().get())),
+            SizeDemand::Segment(index) => variant
+                .segments()
+                .segment(index as usize)
+                .map(|segment| (segment.size().is_exact(), segment.size().get())),
+        });
+        assert_eq!(size, Some((true, 100)));
     })
 }
 
@@ -2619,11 +2628,15 @@ async fn exact_seek_completion_invalidates_a_stale_session_read_snapshot() {
 
 #[kithara::test(tokio)]
 async fn exact_seek_metadata_gate_publishes_the_resolved_alias_before_opening() {
-    let (v, session, _stale_anchor) = exact_seek_session();
+    let (v, session, stale_anchor) = exact_seek_session();
 
     v.apply_resolved_size(SizeDemand::Segment(0), 100);
     v.apply_resolved_size(SizeDemand::Segment(1), 100);
-    assert!(v.apply_resolved_size(SizeDemand::Segment(2), 100));
+    v.layout.apply_commit(|| {
+        v.apply_loaded_size(PlannedFetch::Segment(2), 100);
+        v.init_route_size()
+    });
+    assert_eq!(session.position(), stale_anchor);
     assert_eq!(v.exact_seek_metadata_phase(), None);
     assert_eq!(session.position(), 200);
 }
@@ -2731,7 +2744,7 @@ async fn exact_seek_gate_stays_closed_until_exact_layout_is_published() {
     let position_during_publication = session.position();
 
     resume.wait();
-    assert!(publisher.join().expect("size publisher"));
+    publisher.join().expect("size publisher");
 
     assert_eq!(phase_during_publication, Some(SourcePhase::WaitingDemand));
     assert_eq!(position_during_publication, stale_anchor);
@@ -2761,7 +2774,7 @@ async fn exact_byte_gate_stays_closed_until_exact_layout_is_published() {
     let phase_during_publication = v.exact_byte_metadata_phase();
 
     resume.wait();
-    assert!(publisher.join().expect("size publisher"));
+    publisher.join().expect("size publisher");
 
     assert_eq!(phase_during_publication, Some(SourcePhase::WaitingDemand));
     assert_eq!(v.exact_byte_metadata_phase(), None);
@@ -2798,7 +2811,7 @@ async fn exact_init_gate_stays_closed_until_layout_is_published() {
     let phase_during_publication = v.exact_byte_metadata_phase();
 
     resume.wait();
-    assert!(publisher.join().expect("init size publisher"));
+    publisher.join().expect("init size publisher");
 
     assert_eq!(phase_during_publication, Some(SourcePhase::WaitingDemand));
     assert_eq!(v.exact_byte_metadata_phase(), None);
@@ -3420,8 +3433,8 @@ enum OwedCap {
     Segments(usize),
 }
 
-/// Look-ahead caps are optional, but the owed window is a debt.
-/// During a transition, outgoing fetches must cover up to the latch for the splice to land.
+/// Outgoing fetches must cover the transition boundary and the next segment.
+/// Look-ahead caps do not limit these required fetches.
 #[kithara::test(tokio)]
 async fn dispatch_owed_reaches_the_transition_latch() {
     for cap in [OwedCap::None, OwedCap::Segments(2), OwedCap::Bytes(150)] {
@@ -3604,8 +3617,8 @@ async fn a_session_seek_clears_the_parked_read_debt() {
     );
 }
 
-/// Retiring look-ahead burns tokens past the owed window and its successor.
-/// The owed segment stays live and keeps `RequestPriority::High`.
+/// Cancel look-ahead fetches beyond the required segment and its successor.
+/// Keep the required segment active with `RequestPriority::High`.
 #[kithara::test(tokio)]
 async fn retire_lookahead_burns_fetches_beyond_the_owed_window() {
     let ctx = test_ctx(8);
