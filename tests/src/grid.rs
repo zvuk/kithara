@@ -42,8 +42,8 @@ pub fn analysed_grid(track: &str) -> BeatGridModel {
 /// second.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Start {
-    /// Beat `beat` of bar `bar`, bars counted from the grid's first downbeat:
-    /// beat 0 is the bar's downbeat, a later one enters on a weak beat.
+    /// Beat `beat` of bar `bar`, counted from the first downbeat. Beat 0 is
+    /// the downbeat; later beats enter on weak beats.
     Bar { bar: usize, beat: i64 },
     /// Analysed beat `ordinal`, for a grid that states no bars.
     Beat(i64),
@@ -123,10 +123,9 @@ pub enum BeatGridError {
     Segment(#[from] SegmentError),
 }
 
-/// One observed segment per beat interval of `artifact` on `axis`. The meter
-/// comes from the downbeats that sit on beats: the most frequent beat count
-/// between neighbours is the bar length, the most frequent ordinal residue the
-/// bar phase, so an irregular intro bar or a stray downbeat does not set it.
+/// One observed segment per beat interval of `artifact` on `axis`. Meter
+/// comes from downbeats on beats. Most common neighbour gap sets bar length,
+/// and most common residue sets bar phase. Stray downbeats do not set it.
 pub fn segment_set(artifact: &BeatArtifact, axis: AssetAxis) -> Result<SegmentSet, BeatGridError> {
     if artifact.beats().len() < 2 {
         return Err(BeatGridError::TooFewBeats);

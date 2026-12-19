@@ -74,7 +74,7 @@ pub enum DataMode {
     TestPattern,
     /// Saw-tooth WAV audio data.
     SawWav { sample_rate: u32, channels: u16 },
-    /// Per-variant PCM data (no WAV header — init segment provides it).
+    /// Per-variant PCM data (no WAV header - init segment gives it).
     PerVariantPcm {
         sample_rate: u32,
         channels: u16,
@@ -97,9 +97,9 @@ pub enum DataMode {
 /// PCM saw-tooth pattern for a variant.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
 pub enum PcmPattern {
-    /// Ascending saw-tooth: frame 0 → -32768, frame 65535 → 32767.
+    /// Ascending saw-tooth: frame 0 -> -32768, frame 65535 -> 32767.
     Ascending,
-    /// Descending saw-tooth: frame 0 → 32767, frame 65535 → -32768.
+    /// Descending saw-tooth: frame 0 -> 32767, frame 65535 -> -32768.
     Descending,
     /// Ascending saw-tooth with the half-period phase offset.
     ShiftedAscending,
@@ -155,9 +155,8 @@ pub enum PackagedSignal {
 
 /// Per-variant override for packaged audio fixtures.
 ///
-/// `codec = Some(_)` swaps the encoder for THIS variant only — used by
-/// ABR fixtures that mirror production master playlists carrying mixed
-/// codecs (e.g. AAC LQ/MQ/HQ + FLAC lossless). Unset fields fall back
+/// `codec = Some(_)` swaps the encoder for this variant only. ABR fixtures
+/// use it for mixed-codec playlists (for example AAC LQ/MQ/HQ + FLAC). Unset fields fall back
 /// to the spec-level [`PackagedAudioRequest`] defaults.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct PackagedAudioVariantOverride {
@@ -296,9 +295,8 @@ pub enum HlsRouteKind {
 /// Declarative HTTP error rule for [`crate::HlsFixtureBuilder`].
 ///
 /// Matches the request route kind plus optional variant/segment filters and
-/// makes the server respond with the configured status. Used to exercise
-/// fail-fast paths (e.g. 403 on the key endpoint) that production code must
-/// surface as an error rather than swallow into a hang.
+/// makes the server respond with the configured status. Exercises fail-fast
+/// paths (for example 403 on key requests) that must report errors.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct HttpErrorRule {
     pub kind: HlsRouteKind,
@@ -309,7 +307,7 @@ pub struct HttpErrorRule {
     /// Match only this variant index. `None` = any variant.
     /// Ignored for [`HlsRouteKind::Master`] and [`HlsRouteKind::Key`].
     pub variant: Option<usize>,
-    /// HTTP status code to return (e.g. 403, 503).
+    /// HTTP status code to return (for example 403, 503).
     pub status: u16,
 }
 

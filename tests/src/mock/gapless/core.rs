@@ -235,10 +235,8 @@ pub fn left_frames_from_chunks(chunks: impl IntoIterator<Item = AudioChunk>) -> 
         .collect()
 }
 
-/// Starts the first of one or two items on the deck and arms the second as
-/// its gapless successor, as the queue does ahead of the first item's end.
-/// Returns the identity the player will report back for each item, in the
-/// order they were given.
+/// Starts item one on the deck and arms item two as its gapless successor.
+/// Returns the player identity for each item, in input order.
 pub async fn load_tagged_queue<const N: usize>(
     harness: &OfflinePlayer,
     items: [impl Into<TrackSource<TestPools>>; N],
@@ -583,9 +581,8 @@ pub fn frames_for_test_duration(duration: Duration) -> usize {
 }
 
 /// Index just past the last sample whose absolute amplitude is at or above
-/// `threshold`. Used to anchor "rendered length" on the actual audible PCM
-/// region rather than on the `ItemDidPlayToEnd` event observation frame —
-/// the latter trails the audio thread by ~100 ms in the offline harness.
+/// `threshold`. Anchors rendered length on audible PCM instead of
+/// `ItemDidPlayToEnd`, which trails the audio thread by ~100 ms offline.
 pub fn audio_end_frame(samples: &[f32], threshold: f32) -> usize {
     samples
         .iter()

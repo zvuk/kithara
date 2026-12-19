@@ -127,7 +127,7 @@ impl HlsFixtureBuilder {
 
     /// Set the `CODECS` attribute for all Legacy variant streams. Used
     /// by fixtures that ship synthetic payloads under generic URIs
-    /// (e.g. raw PCM under `.m4s`) to signal the real container to
+    /// (for example raw PCM under `.m4s`) to signal the real container to
     /// the HLS parser.
     #[must_use]
     pub fn codecs(mut self, codecs: String) -> Self {
@@ -208,7 +208,7 @@ impl HlsFixtureBuilder {
     }
 
     /// Toggle the optional `sidx` index in the init segment of packaged
-    /// fMP4 fixtures. Default is `false` — bit-stable with existing
+    /// fMP4 fixtures. Default is `false` - bit-stable with existing
     /// fixtures. Set to `true` to mirror real-world packagers (DASH,
     /// HLS-fMP4 from CDNs) where `sidx` lets the demuxer resolve
     /// `seek_track_by_time` in O(1).
@@ -288,7 +288,7 @@ impl HlsFixtureBuilder {
 
     /// Override the encoder for a specific variant on top of the
     /// spec-level codec. Used to mirror production master playlists
-    /// carrying mixed codecs across variants (e.g. AAC LQ/MQ/HQ + FLAC
+    /// carrying mixed codecs across variants (for example AAC LQ/MQ/HQ + FLAC
     /// lossless on `assets/hls/master.m3u8`).
     ///
     /// Must be called AFTER one of the `packaged_audio_*` builders so

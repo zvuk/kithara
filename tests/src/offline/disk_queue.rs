@@ -49,9 +49,8 @@ pub enum RenderPacing {
     Unpaced,
 }
 
-/// Product queue on an offline Host over a disk asset store, with the
-/// downloader its tracks load through and a ticker standing in for the app
-/// update loop.
+/// Product queue on an offline Host over a disk asset store. Holds its
+/// loader downloader and a ticker acting as the app update loop.
 #[non_exhaustive]
 pub struct DiskQueue {
     pub queue: OfflineQueue<TestPools>,

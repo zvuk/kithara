@@ -39,9 +39,8 @@ pub enum Delivery {
     EarlyClose {
         after_bytes: usize,
     },
-    /// Send `200 OK` headers (with the full `Content-Length`) and the first
-    /// `after_bytes` of the body, then never deliver the rest — the
-    /// throttling-CDN shape where the connection stays open but goes silent.
+    /// Send `200 OK` headers with full `Content-Length` and the first
+    /// `after_bytes`. Then stall forever, matching a silent throttling CDN.
     StallAfter {
         after_bytes: usize,
     },
@@ -57,22 +56,19 @@ pub enum Delivery {
 
 /// How every data route answers while the server-wide outage switch is thrown.
 ///
-/// The modes differ in the *error class* the client observes, and that class —
-/// not the outage itself — is what a recovery contract turns on: a reachable
-/// server answering `503` says "not now", while a dead transport says nothing
-/// at all. A fixture that can only produce the former cannot exercise the
-/// latter.
+/// Modes differ in client *error class*, which drives recovery contracts.
+/// `503` says "not now", while a dead transport says nothing. A fixture that
+/// can only produce the former cannot exercise the latter.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NetworkMode {
     Online,
     /// A reachable server refusing to serve: every data route answers `503`.
     Unavailable,
-    /// An unreachable network, the shape a device sees in airplane mode: the
-    /// response body ends before its declared length, so the client observes a
-    /// transport failure instead of an HTTP status. The listener stays bound
-    /// because this middleware runs after `accept`; the error class on the
-    /// client is what is being modelled, not the kernel-level refusal.
+    /// Unreachable network, like airplane mode. The body ends short of its
+    /// declared length, so clients see a transport error instead of HTTP.
+    /// The listener stays bound because middleware runs after `accept`. This
+    /// models the client error class, not kernel refusal.
     TransportFailure,
 }
 
@@ -152,23 +148,15 @@ impl Gate {
 }
 
 /// A test-controlled withhold gate for one `(hls token, variant, segment)`.
+/// Two independent seams:
+/// - **Body** (`released`): parks segment GET until released. `requested`
+///   proves the GET reached the server. Models missing segment bytes.
+/// - **Size/HEAD** (`head_withheld`): returns `Content-Length: 0` so
+///   `loading::size_estimation` sees zero. Models seeking before size is
+///   known without blocking `PlayWorker::load` HEAD calls. `head_requested`
+///   tracks HEAD arrival.
 ///
-/// Two independently-controllable seams:
-/// - **Body** (`released`): while unreleased, the segment's GET response parks
-///   on `released`; the `requested` counter lets a test observe that the gated
-///   GET actually reached the server before it releases. Models "this segment's
-///   bytes have not arrived yet".
-/// - **Size/HEAD** (`head_withheld`): while set, the segment's HEAD (size)
-///   response reports `Content-Length: 0`, so the up-front
-///   `loading::size_estimation` pass learns a zero size for it. Models "seek
-///   BEFORE this segment's size is known" — the genuinely-immediate-seek
-///   condition that the body-only gate cannot model (the body gate would block
-///   stream construction, since size estimation HEADs every segment
-///   synchronously at `PlayWorker::load`). The `head_requested` counter lets a test
-///   observe the HEAD arrival.
-///
-/// Lives in `TestServerState` (mutable, per-token) — never in the immutable
-/// Arc-cached `GeneratedHls`.
+/// Lives in mutable `TestServerState`, not immutable `GeneratedHls`.
 #[derive(derive_more::Deref)]
 pub(crate) struct SegmentGate {
     #[deref]
@@ -186,7 +174,7 @@ impl SegmentGate {
         }
     }
 
-    /// Whether the HEAD (size) response is currently being withheld
+    /// Whether the HEAD (size) response is now withheld
     /// (reports `Content-Length: 0`). Observed in-process by the route.
     pub(crate) fn head_is_withheld(&self) -> bool {
         self.head_withheld.load(Ordering::Relaxed)
@@ -222,26 +210,16 @@ fn size_probe_key(hls_token: &str, variant: usize, segment: usize) -> String {
     format!("{hls_token}|v{variant}|s{segment}|probe")
 }
 
-/// A test-controlled withhold gate for one `(hls token, variant)` init
-/// (`EXT-X-MAP`) segment.
+/// Withhold gate for one `(hls token, variant)` init (`EXT-X-MAP`) segment.
+/// Loaders wait on `Resource::new` until `PlayWorker::load` reads the init
+/// header. Withholding the init GET parks that read and keeps the track in
+/// `Loading`. Unlike media-segment delays, this gates construction without
+/// wall-clock timing. The read is budget-bounded, so tests drive supersede
+/// while held.
 ///
-/// A track's loader does not resolve `TrackStatus::Loaded` until `Resource::new`
-/// completes, and `Resource::new` builds the initial decoder through the off-RT
-/// **blocking** preparation read (`PlayWorker::load`), whose first read of the
-/// container header touches the init body. So while this gate withholds the
-/// init GET body, that blocking read parks and the owning track stays in
-/// `Loading` until the test releases the gate — a release-driven lever for
-/// "this track is still constructing" scenarios that does not depend on
-/// wall-clock segment delays (which only gate media-segment bodies fetched at
-/// playback, not at construction). The blocking construction read is itself
-/// budget-bounded, so the test drives its supersede/select while the gate is
-/// held (microseconds against that budget) rather than relying on the gate
-/// holding indefinitely.
-///
-/// One seam only: the init body GET parks on `released` until [`Self::release`].
-/// The `requested` counter lets a test observe the gated init GET reached the
-/// server. Lives in `TestServerState` (mutable, per-token) — never in the
-/// immutable Arc-cached `GeneratedHls`.
+/// One seam: init GET parks on `released` until [`Self::release`].
+/// `requested` tracks GET arrival. Lives in mutable `TestServerState`, not
+/// immutable `GeneratedHls`.
 pub(crate) type InitGate = Gate;
 
 fn init_gate_key(hls_token: &str, variant: usize) -> String {
@@ -285,16 +263,14 @@ pub(crate) struct TestServerState {
     media_playlist_gates: GateMap<Gate>,
     /// Per-`(hls token, variant, segment)` count of size-probe requests the
     /// server has served: every `HEAD` and every single-byte ranged
-    /// `GET` (`Range: bytes=0-0`). Unlike the withhold gates this counter is
-    /// always live (no pre-registration), so a test can observe the up-front
-    /// size-estimation pass that probes every segment of every variant at
-    /// `PlayWorker::load` versus the lazy per-segment resolve that probes only
-    /// the active prefix.
+    /// `GET` (`Range: bytes=0-0`). Always live with no pre-registration. Tests
+    /// compare up-front probing of every variant at `PlayWorker::load` with
+    /// lazy active-prefix probing.
     size_probes: RwLock<HashMap<String, AtomicU64>>,
     /// Server-wide reachability switch. Anything other than
     /// [`NetworkMode::Online`] models a total network outage rather than one
     /// failed URL. Because it covers the whole server, only a server private to
-    /// one test may be taken offline — see `PrivateTestServer`.
+    /// one test can be taken offline - see `PrivateTestServer`.
     network_mode: RwLock<NetworkMode>,
 }
 
@@ -400,7 +376,7 @@ impl TestServerState {
     }
 
     /// Record one size-probe (`HEAD` or single-byte ranged `GET`) served for
-    /// `(hls token, variant, segment)`. Always live — no gate registration.
+    /// `(hls token, variant, segment)`. Always live - no gate registration.
     pub(crate) fn mark_size_probe(&self, hls_token: &str, variant: usize, segment: usize) {
         let key = size_probe_key(hls_token, variant, segment);
         {

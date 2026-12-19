@@ -121,7 +121,7 @@ pub struct HlsSpec {
     pub variant_count: usize,
     /// Optional `CODECS` attribute to attach to every Legacy
     /// `EXT-X-STREAM-INF`. Tests serving synthetic payloads under
-    /// non-matching URI extensions (e.g. raw PCM under `.m4s`) use
+    /// non-matching URI extensions (for example raw PCM under `.m4s`) use
     /// this to signal the actual container to the HLS parser.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codecs: Option<String>,

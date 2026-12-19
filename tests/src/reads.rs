@@ -8,9 +8,8 @@ use kithara_test_utils::kithara as watchdog;
 /// small enough to exercise the pipeline in short bursts.
 const READ_BUF_SAMPLES: usize = 4096;
 
-/// The reads whose shape the target decides: the blocking-pool pump exists only
-/// where a blocking pool does, and the concurrency check answers a wasm-only
-/// starvation guard that native targets do not need.
+/// Reads whose shape depends on the target. The blocking-pool pump exists
+/// only with a blocking pool. The concurrency check guards wasm starvation.
 #[cfg(not(target_arch = "wasm32"))]
 mod platform {
     use kithara::{audio::AudioRead, platform::tokio::task::spawn_blocking};
@@ -103,21 +102,19 @@ pub use platform::read_for_concurrency_check;
 /// Read `audio` to natural EOF, asserting every sample is finite; returns total
 /// samples read.
 ///
-/// `ReadOutcome::Pending` means no PCM is ready yet. The pump answers it with
-/// [`thread::yield_now`], which hands a flash participant's credit to the
-/// quiescence engine so the virtual clock can reach the producer's timers; a
-/// bare `continue` keeps that credit and freezes the clock the producer waits
-/// on. The pump terminates on the real `ReadOutcome::Eof` rather than guessing
-/// EOF from elapsed time; a watchdog catches a wedged pipeline.
+/// `ReadOutcome::Pending` means no PCM is ready yet. The pump calls
+/// [`thread::yield_now`] so flash advances the virtual clock for producer
+/// timers. A bare `continue` keeps credit and freezes that clock. The pump
+/// stops on `ReadOutcome::Eof` rather than guessing from time. A watchdog
+/// catches a wedged pipeline.
 pub fn read_to_eof<R: AudioRead + ?Sized>(audio: &mut R) -> u64 {
     let mut buf = vec![0.0f32; READ_BUF_SAMPLES];
     read_samples::<R, true>(audio, &mut buf, None)
 }
 
 /// Read `audio` to natural EOF into the caller's buffer; returns total samples
-/// read. Same pending, watchdog and EOF policy as [`read_to_eof`], minus the
-/// per-sample observations: benchmark workloads measure this loop and keep
-/// their own read buffer and observed boundary.
+/// read. Uses [`read_to_eof`]'s pending, watchdog, and EOF policy without
+/// per-sample checks. Benchmarks measure this loop with their own buffer.
 pub fn read_to_eof_into<R: AudioRead + ?Sized>(audio: &mut R, buf: &mut [f32]) -> u64 {
     read_samples::<R, false>(audio, buf, None)
 }
@@ -174,7 +171,7 @@ pub struct ReadLimit {
 }
 
 impl ReadLimit {
-    /// Default wasm concurrency-check limits — conservative enough to survive
+    /// Default wasm concurrency-check limits - conservative enough to survive
     /// cooperative scheduler starvation in the browser runner.
     #[must_use]
     pub const fn wasm_default() -> Self {
@@ -330,11 +327,9 @@ mod tests {
         panic!("panic payload is a string");
     }
 
-    /// Captures the retired bounded spin failure: the benchmark loop counted
-    /// every read attempt against a 16_384-read budget and failed with
-    /// "decode exceeded its bounded read budget" whenever the producer held
-    /// reads pending that long, even though input arrived. The policy yields
-    /// to the producer instead.
+    /// Captures the retired bounded spin failure. The old benchmark counted
+    /// each read try against 16_384 reads and failed while input still
+    /// arrived. The policy yields to the producer instead.
     #[kithara::test]
     fn held_pending_producer_outlives_the_finite_spin_budget() {
         const SCRIPTED: usize = 8;
@@ -378,10 +373,9 @@ mod tests {
     /// A producer that never leaves pending fails inside the watchdog budget
     /// and does not report a successful sample total.
     ///
-    /// Real-clock scope: under `flash` the watchdog deadline is virtual and a
-    /// producer that registers no timers freezes the virtual clock, so the
-    /// deadline this contract measures could never pass. The stall bound is the
-    /// watchdog's real-time budget.
+    /// Real-clock scope: under `flash`, the watchdog deadline is virtual.
+    /// A producer with no timers freezes that clock, so this deadline could
+    /// never fire. The stall bound is the watchdog's real-time budget.
     #[kithara::test(flash(false))]
     fn permanently_stalled_producer_fails_within_the_watchdog_bound() {
         // `usize::MAX` pending holds cannot run out before the shortened

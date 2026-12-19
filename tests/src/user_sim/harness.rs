@@ -45,17 +45,15 @@ use crate::{
 /// Tolerance window around the seek target. The reader snaps to
 /// keyframe / segment boundaries, so an exact match is not realistic.
 pub const SEEK_TARGET_TOLERANCE_S: f64 = 1.5;
-/// If a track auto-advances within this window of `duration`, treat
-/// the transition as a legitimate natural EOF — not the false-EOF
-/// auto-advance the harness is trying to catch. Larger than seek
-/// tolerance so the post-seek decode can chew through any residual
-/// audio before EOF without the harness misclassifying it as a bug.
+/// If a track auto-advances within this window of `duration`, treat it as
+/// natural EOF, not a false-EOF bug. Larger than seek tolerance so decode
+/// can finish residual audio before EOF.
 pub const NATURAL_EOF_WINDOW_S: f64 = 3.0;
 /// Product render blocks one harness turn takes before it re-reads the
 /// playhead and ticks the queue, the way an app update loop would. At
 /// 512-frame blocks and 44.1 kHz one turn carries ~0.186 s of audio.
 const RENDER_BATCH_BLOCKS: u64 = 16;
-/// Render turns one action may spend waiting for the state it asked for — a
+/// Render turns one action can spend waiting for the state it asked for - a
 /// seek landing, a track handover, the entry warmup, a quality switch. The
 /// 8 s wall budget this replaces bought exactly 800 paced 512-frame blocks,
 /// which is the 9.29 s of audio 50 turns render.
@@ -66,14 +64,13 @@ const ACTION_TURNS: u32 = 50;
 const STAGNATION_TURNS: u32 = 16;
 
 /// `SimHarness` is the integration-test entry point for the user
-/// simulation scenarios. It owns a `Queue + Player + Downloader` triple
-/// plus a tokio tick task; callers drive it with `Action`s and the
-/// harness asserts the per-action invariants from the plan.
+/// simulation scenarios. It owns a `Queue + Player + Downloader` triple and
+/// a tokio tick task. Callers pass `Action`s to assert plan invariants.
 pub struct SimHarness {
     queue: QueueControl<TestPools>,
     rig: DiskQueue,
     track_ids: Vec<TrackId>,
-    /// Captured codec of the currently-playing variant. Updated by
+    /// Captured codec of the playing variant. Updated by
     /// `enter_track` and on each successful quality switch; the
     /// `SetQuality` action compares the codec before and after the
     /// switch to catch cross-codec recreate regressions.
@@ -283,9 +280,8 @@ impl SimCapture {
 
 /// Single owned URL+backend descriptor used to populate the queue.
 ///
-/// `abr_mode` defaults to `Auto(None)` — matching the prod
-/// `kithara-app` config — but tests parametrise over `Manual(idx)` as
-/// well so the ABR-on and ABR-off code paths both get exercised.
+/// `abr_mode` defaults to `Auto(None)`, matching prod `kithara-app`. Tests
+/// also parametrise `Manual(idx)` to exercise ABR-on and ABR-off paths.
 #[derive(Clone, Debug)]
 pub struct TrackSpec {
     pub url: Url,
@@ -316,8 +312,8 @@ impl TrackSpec {
 
 impl SimHarness {
     /// Build a fresh `Queue + Player` against `cache_path` and append
-    /// every track in `specs`. Does **not** call `select` — that's left
-    /// to the scenario via `enter_track`.
+    /// every track in `specs`. Does **not** call `select` - that is left
+    /// to the scenario through `enter_track`.
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
     pub async fn new(cache_path: &Path, specs: &[TrackSpec]) -> Self {
         let rig = DiskQueue::builder(cache_path)
@@ -408,7 +404,7 @@ impl SimHarness {
     /// Apply one user-simulation action and assert the four invariants
     /// from the plan. Panics on hang, on out-of-tolerance seek landing,
     /// on spurious auto-advance, and on quality-switch cross-codec
-    /// recreate — that's what gives the bug repros their teeth.
+    /// recreate - that is what gives the bug repros their teeth.
     pub async fn apply(&mut self, action: Action) {
         let label = action.label();
         self.mark_capture(&format!("{label} started"));
@@ -427,18 +423,13 @@ impl SimHarness {
     }
 
     /// True when the current track has reached natural EOF and the
-    /// player has stopped — there is no more audio to advance through.
+    /// player has stopped - there is no more audio to advance through.
     ///
-    /// After natural EOF the player emits no further `PlaybackProgress`
-    /// (position cannot advance — correct behaviour, not a bug), so any
-    /// action that would otherwise wait for "position advanced" must
-    /// treat this state as terminal-but-fine rather than a hang. The two
-    /// signals together rule out a mid-track false positive: position
-    /// within `NATURAL_EOF_WINDOW_S` of `duration` AND the engine no
-    /// longer playing (the EOF path stops the slot once the last frame
-    /// is served). A track that is genuinely playable near the tail
-    /// still reports `is_playing() == true`, so the must-advance path
-    /// stays in force for it.
+    /// After natural EOF, no further `PlaybackProgress` arrives. Waiters for
+    /// position progress must treat this as terminal, not a hang. Both checks
+    /// avoid false positives: position within `NATURAL_EOF_WINDOW_S` of
+    /// `duration`, and engine stopped. A playable tail still reports
+    /// `is_playing() == true`, so the advance rule stays active.
     fn at_natural_eof(&self) -> bool {
         let duration = self.duration();
         duration > 0.0 && (duration - self.position()) <= NATURAL_EOF_WINDOW_S && !self.is_playing()
@@ -508,19 +499,16 @@ impl SimHarness {
     /// Advance the playhead by rendering through the product offline renderer
     /// instead of waiting out `at_least` of paced playback.
     ///
-    /// The session blocks its reads on a producer-ring underrun, so a render
-    /// turn advances the playhead by exactly what it renders and the action
-    /// costs what the decode costs — the same under the virtual and the real
-    /// clock. A decode that stops is then a render that parks, which
-    /// `recv_outcome_blocking`'s own hang watchdog owns; what is left here is
-    /// the wall-clock oracles on the work axis: a playhead that stops
-    /// advancing across [`STAGNATION_TURNS`] turns, a playhead that ends short
-    /// of the request, and a track that flips before its end.
+    /// Sessions block on ring underruns, so each turn advances by rendered
+    /// frames. Costs match decode work on virtual and real clocks. A stopped
+    /// decode parks inside `recv_outcome_blocking`'s watchdog. This keeps
+    /// work-axis checks: stalling across [`STAGNATION_TURNS`], ending short,
+    /// or flipping early.
     #[kithara::flash(io)]
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
     async fn do_render_for(&mut self, at_least: Duration) {
-        /// How much audio past the request a `RenderFor` may render before it stops
-        /// waiting for the playhead: a live engine reaches the target well inside it.
+        /// Audio past the request a `RenderFor` can render before stopping.
+        /// A live engine reaches the target well inside this bound.
         const RENDER_OVERRUN: u64 = 2;
 
         let target = at_least.as_secs_f64();
@@ -661,7 +649,7 @@ impl SimHarness {
         //
         // `last_old_pos` is the highest position observed while still on the
         // pre-seek track. On a flip this is the seek's landing point on the
-        // *old* track — for a legitimate near-end EOF that is ≈ `duration`, so
+        // *old* track - for a legitimate near-end EOF that is ≈`duration`, so
         // the carve-out below classifies it correctly instead of mis-reading
         // the new track's reset-to-0 position.
         let mut last_old_pos = pre_pos;
@@ -676,7 +664,7 @@ impl SimHarness {
                 // handed to the SPURIOUS AUTO-ADVANCE logic below. But when the
                 // queue had already ended before this seek (`pre_track == None`,
                 // last track played to natural EOF), the seek is a
-                // Superpowered-style revive: the cursor flips None→the revived
+                // Superpowered-style revive: the cursor flips None->the revived
                 // track by design. Keep waiting for the seek target instead, so
                 // the revive is validated by actually reaching it.
                 if pre_track.is_some() && harness.current_track_id() != pre_track {
@@ -698,21 +686,21 @@ impl SimHarness {
 
         // Only a flip OFF a live pre-seek track can be a spurious auto-advance
         // (Bug #5). A revive from an already-ended queue (`pre_track == None`,
-        // last track at natural EOF) legitimately flips None→the revived track
+        // last track at natural EOF) legitimately flips None->the revived track
         // and is validated by the settle above reaching the seek target, so it
         // is not treated as an auto-advance.
         if pre_track.is_some() && self.current_track_id() != pre_track {
             // Two cases:
             //   (a) `near_end == true` and the seek landed inside the
-            //       NATURAL_EOF_WINDOW — legitimate natural EOF after a
+            // NATURAL_EOF_WINDOW - legitimate natural EOF after a
             //       deliberately-tail-targeted seek. NOT a bug, return.
-            //   (b) anything else — false-EOF auto-advance (Bug #5).
+            // (b) anything else - false-EOF auto-advance (Bug #5).
             //
             // The legitimacy carve-out is only for `SeekNearEnd`; a
             // regular `SeekRatio` should never legitimately land close
             // enough to natural EOF to auto-advance, because seek
             // tolerance is well below NATURAL_EOF_WINDOW. Folding both
-            // into the same branch was a mistake — it masked the bug.
+            // into the same branch was a mistake - it masked the bug.
             if near_end && (duration - landed).abs() <= NATURAL_EOF_WINDOW_S {
                 return;
             }
@@ -734,7 +722,7 @@ impl SimHarness {
         wait_for_loaded(&self.queue, id, Duration::from_secs(20))
             .await
             .unwrap_or_else(|e| panic!("[SelectAt({bounded})] load: {e}"));
-        // Drive turns until the player actually becomes this track — the
+        // Drive turns until the player actually becomes this track - the
         // engine handover happens after `Loaded` and reaches the queue cursor
         // on a later tick. Without this step `do_render_for` captures
         // `pre_pos` from the *previous* track, racing the handover. A handover
@@ -745,7 +733,7 @@ impl SimHarness {
                 harness.current_track_id() == Some(id)
             })
             .await;
-        // Refresh codec snapshot — picking a different track legitimately
+        // Refresh codec snapshot - picking a different track legitimately
         // changes the codec, so this is a reset, not an assertion.
         self.last_known_codec = self.current_codec();
     }
@@ -770,7 +758,7 @@ impl SimHarness {
         // playhead.
         let mut rx = self.queue.subscribe();
         if let Err(e) = handle.set_mode(AbrMode::manual(bounded)) {
-            // Out-of-bounds is acceptable — fixtures with fewer
+            // Out-of-bounds is acceptable - fixtures with fewer
             // variants reject the request; this is expected user
             // input on a track that doesn't expose that quality.
             tracing::debug!(?e, idx = bounded, "set_mode out of range (expected)");
@@ -880,9 +868,8 @@ impl SimHarness {
         self.last_known_codec = self.current_codec();
     }
 
-    /// Start playback of the queue track at `idx`: select it, wait for
-    /// Loaded, play for `warmup` so the audio worker is past initial
-    /// pre-roll, then snapshot the codec so `SetQuality` has a baseline.
+    /// Start track `idx`: select it, wait for Loaded, and play `warmup` past
+    /// pre-roll. Then snapshot the codec as a `SetQuality` baseline.
     pub async fn enter_track(&mut self, idx: usize, warmup: Duration) {
         self.mark_capture(&format!(
             "enter_track({idx}) before select; warmup={warmup:?}"
@@ -926,10 +913,9 @@ impl SimHarness {
         &self.queue
     }
 
-    /// One turn of the app update loop: render a batch through the product
-    /// offline renderer, then tick the queue so the playhead it publishes
-    /// reflects what the sink consumed. Returns the frames the renderer
-    /// advanced by — the queue's cached position only moves inside `tick`.
+    /// One app update turn: render a batch offline, then tick the queue to
+    /// publish sink progress. Returns frames rendered; cached position moves
+    /// only inside `tick`.
     #[kithara::flash(io)]
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
     async fn render_step(&mut self) -> u64 {
@@ -1039,10 +1025,9 @@ impl SimHarness {
 
 /// Drain `recv()` once, mapping the broadcast lag/closed errors to a
 /// flow-control signal. `Ok(Some(ev))` retains the delivered envelope,
-/// `Ok(None)` is a recoverable lag (caller should keep waiting), and
-/// `Err` is a closed bus (terminal). `recv()` itself parks on the
-/// virtual clock — awaiting it is what lets the engine advance time
-/// (run the tick driver + decode worker) until real state changes.
+/// `Ok(None)` is a recoverable lag (caller must keep waiting), and
+/// `Err` is a closed bus (terminal). `recv()` parks on the virtual clock.
+/// Awaiting it advances time until real state changes.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn recv_event(
     rx: &mut EventReceiver<TestEvent>,
@@ -1074,12 +1059,10 @@ fn progress_secs(ev: &TestEvent) -> Option<f64> {
 /// position satisfies `done`, OR `deadline` (a virtual deadline under
 /// flash) elapses. Returns the satisfying position on success.
 ///
-/// Driving the wait off `PlaybackProgress` (production-truth sink
-/// commits) instead of a `sleep`-cadence poll of `position_seconds()`
-/// is what makes the harness flash-correct: `recv()` parks on the
-/// virtual clock, so the engine is free to advance time, run the tick
-/// driver, and let the decode worker produce the next block — exactly
-/// the events the wait then resolves on.
+/// Waiting on `PlaybackProgress` commits instead of polling
+/// `position_seconds()` keeps the harness flash-correct. `recv()` parks on
+/// the virtual clock so the engine advances, ticks, and decodes the next
+/// block.
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn await_progress<S>(
@@ -1092,7 +1075,7 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
     // The current cached position may already satisfy the predicate
-    // (the tick driver updated it before we subscribed) — check before
+    // (the tick driver updated it before we subscribed) - check before
     // blocking so a no-op wait returns immediately.
     if let Some(p) = queue.position_seconds()
         && done(p)
@@ -1137,14 +1120,14 @@ pub async fn wait_for_loaded<S>(
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    /// Longest a loading track may go without progress before the watchdog fires.
+    /// Longest a loading track can go without progress before the watchdog fires.
     const LOAD_IDLE_BUDGET: Duration = Duration::from_secs(1);
 
     wait_for_loaded_within_idle(queue, id, deadline, LOAD_IDLE_BUDGET).await
 }
 
 /// [`wait_for_loaded`] with an explicit idle budget: the longest the awaited
-/// track may go without a status change or source-loading progress.
+/// track can go without a status change or source-loading progress.
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = idle, ctx = String)]
 pub async fn wait_for_loaded_within_idle<S>(

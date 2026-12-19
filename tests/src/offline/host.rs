@@ -97,9 +97,8 @@ where
     }
 }
 
-/// Cadence a device-free harness renders itself at when the test is not
-/// pulling the playhead — the audio-device tick an offline session has no
-/// device to receive.
+/// Render cadence when the test does not pull the playhead. Acts as the
+/// audio-device tick missing from an offline session.
 pub const RENDER_PACE: Duration = Duration::from_millis(10);
 
 /// Audio-device cadence for the block geometry carried by `config`.
@@ -375,10 +374,8 @@ where
     }
 
     /// Like [`Self::new`], plus one render block per `interval` of the clock,
-    /// however long a render or a call takes. This is the audio-device tick
-    /// an offline session has no device to receive: it lets a test wait on
-    /// playback state the way an app does, instead of pulling every block
-    /// itself.
+    /// but long a render or a call takes. Supplies the missing device tick so
+    /// tests can wait on playback state like an app.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn paced(config: HostConfig<S>, interval: Duration) -> Result<Self, PlayError> {
         Self::open(config, Some(interval)).await
@@ -1006,10 +1003,9 @@ impl TapProbe {
 /// to sample the latest committed position alongside the cursor: an observer
 /// can be descheduled between receiving an event and reading the cursor.
 ///
-/// The two numbers are kept by different owners — the cursor by the offline
-/// renderer, the position by the player — so their agreement is a property of
-/// playback rather than a restatement of the render cadence, and it holds at
-/// whatever cadence the harness renders at.
+/// Different owners keep the two numbers: the offline renderer keeps the
+/// cursor, and the player keeps position. Their agreement reflects playback,
+/// not render cadence, at any cadence.
 ///
 /// # Panics
 ///

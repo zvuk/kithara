@@ -1,20 +1,18 @@
 use kithara::platform::time::Duration;
 
-/// One step in a user-simulation scenario. Each variant maps to a
-/// single observable mutation through the public `Queue` API; the
-/// harness applies the action and then asserts the invariants from
-/// the player robustness plan ("Understanding Lock"):
-///   (1) no panic + no hang in budget;
-///   (2) position after seek really advanced;
-///   (3) no spurious auto-advance — track only flips on real EOF;
-///   (4) codec preserved across quality switches.
+/// One step in a user-simulation scenario. Each variant maps to one
+/// observable `Queue` mutation. The harness applies it and checks invariants
+/// from the robustness plan ("Understanding Lock"):
+/// - no panic or hang in budget;
+/// - seek position advanced;
+/// - track flips only on real EOF;
+/// - codec preserved across quality switches.
 ///
-/// Values are kept ratio-based (0..1) instead of absolute seconds so a
-/// single Action sequence is reusable across short HLS fixtures, longer
-/// MP3 assets, and prod tracks of unknown length.
+/// Ratios (0..1) replace absolute seconds. One sequence works across short
+/// HLS fixtures, longer MP3 assets, and prod tracks of unknown length.
 #[derive(Clone, Debug)]
 pub enum Action {
-    /// Seek to `ratio * duration`. `ratio` in `0.0..0.95` —
+    /// Seek to `ratio * duration`. `ratio` in `0.0..0.95` -
     /// stays clear of the near-end window covered by `SeekNearEnd`.
     SeekRatio(f64),
     /// Seek into the last 5 % of the track (`0.95..0.99`).
@@ -32,7 +30,7 @@ pub enum Action {
     Resume,
     /// Advance the playhead by `at_least` of audio, rendering it rather than
     /// waiting out the same wall-clock duration. Asserts the reported position
-    /// really advances — Bug #6 (silent hang after backward-seek) lives here.
+    /// really advances - Bug #6 (silent hang after backward-seek) lives here.
     RenderFor(Duration),
 }
 

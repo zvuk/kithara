@@ -180,7 +180,7 @@ async fn serve_media_segment(
                         // Size/HEAD withhold gate: report Content-Length: 0 so the
                         // up-front size-estimation pass learns a zero size for this
                         // segment (models "seek before its size is known"). HEAD is
-                        // counted but never parked — parking it would block stream
+                        // counted but never parked - parking it would block stream
                         // construction, since estimation HEADs every segment
                         // synchronously at creation.
                         let head_withheld = state

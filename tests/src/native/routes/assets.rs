@@ -113,9 +113,8 @@ fn hosted_playlist(bytes: Vec<u8>, prefix: &str) -> Vec<u8> {
         .into_bytes()
 }
 
-/// Mirror the production `cdn-edge.zvq.me/track/streamhq?id=*` URL shape:
-/// the path carries no file extension, so the only way a client can guess
-/// the codec is via the `Content-Type` header on the response. Used by
+/// Mirror the production `cdn-edge.zvq.me/track/streamhq?id=*` URL shape.
+/// The path has no extension, so clients detect codec from `Content-Type`. Used by
 /// `file_replay_from_warm_cache_mp3_no_extension` to pin that cold-cache
 /// reload preserves the mime hint.
 ///

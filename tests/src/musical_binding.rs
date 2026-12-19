@@ -95,7 +95,7 @@ pub fn declared_source_grid(
     .map_err(|error| error.to_string())
 }
 
-/// Project an actually consumed native slot onto independently supplied source and Host grids.
+/// Project a consumed native slot onto independently supplied source and Host grids.
 pub fn project(
     model: &BeatGridModel,
     source_rate: NonZeroU32,

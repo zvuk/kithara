@@ -27,10 +27,9 @@ use kithara_test_utils::TestTempDir;
 
 use super::{OfflineQueue, QueueTicker, RENDER_PACE};
 
-/// The DRM policy the binary builds: the plugins `document` configures
-/// register over `client` with the Zvuk account token from
-/// `KITHARA_DRM_PROD_AUTH_TOKEN`, when set, in their secret store, and the key
-/// access they grant reaches the key requests.
+/// DRM policy built by the binary. Plugins from `document` register on
+/// `client` with `KITHARA_DRM_PROD_AUTH_TOKEN`, if set. Their granted key
+/// access reaches key requests.
 #[must_use]
 pub fn app_drm(document: &Config, client: &HttpClient, shutdown: &CancelToken) -> AppDrm {
     let secrets = Secrets::new(Store::new());

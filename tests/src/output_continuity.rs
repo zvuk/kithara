@@ -14,20 +14,17 @@ use crate::{event::TestEvent, offline::OfflinePlayer};
 pub const CONTINUITY_BLOCK_FRAMES: usize = 512;
 pub const CONTINUITY_SAMPLE_RATE: u32 = 44_100;
 const ACTIVE_SAMPLE_THRESHOLD: f32 = 0.001;
-/// Blocks a caller may render while waiting for first audible output. At
+/// Blocks a caller can render while waiting for first audible output. At
 /// [`CONTINUITY_BLOCK_FRAMES`] and [`CONTINUITY_SAMPLE_RATE`] this is ~5 s of
 /// output: past any decoder warm-up, and inside every caller's test budget.
 const AUDIBLE_WARMUP_BLOCKS: u32 = 430;
 
 /// One offline render window, judged by what the mix carried.
 ///
-/// `max_render` is wall time and belongs to the log, never to an assertion. The
-/// render's own work is a few microseconds of thread CPU; the rest of the call
-/// is the round-trip to the host's owner thread, so a budget on it reads how
-/// promptly the machine schedules two threads, not how much the graph costs.
-/// What the render must not do — wait on a source with nothing ready instead of
-/// underrunning it — is pinned on the audio thread, where such a wait is a hang
-/// rather than a slow block.
+/// `max_render` is wall time and belongs to the log, never to an assertion.
+/// The render work takes microseconds of CPU; the rest is owner-thread
+/// round-trip. Timing it measures scheduling, not graph cost.
+/// Non-blocking waits on empty sources are tested on the audio thread.
 #[derive(Debug, Clone)]
 pub struct OutputGapStats {
     pub label: String,
@@ -107,10 +104,9 @@ impl PlaybackProgressProbe {
 /// Render until the mix carries its first audible block.
 ///
 /// A fixed warm-up window is a start-up budget in disguise. The render loop
-/// drives the virtual clock while a segment fetch runs on the real one, so a
-/// window counted in blocks can elapse before the first segment has landed;
-/// the measurement window that follows then opens on zero-fill and the silence
-/// oracle reports a dropout that never happened. Waiting for audible output
+/// uses the virtual clock while fetches use the real clock. A block-count
+/// window can finish before segment one arrives. That opens the next window
+/// on zero-fill, causing a fake dropout. Waiting for audible output
 /// leaves that oracle measuring steady state alone, while a stream that stays
 /// silent still fails, now naming the budget it exhausted.
 ///

@@ -49,7 +49,7 @@ impl QueueTicker {
     }
 
     /// Spawns the ticker; the thread enters the caller's runtime like the
-    /// product app thread, so a tick may spawn loads.
+    /// product app thread, so a tick can spawn loads.
     pub fn spawn<S>(queue: QueueControl<S>, interval: Duration) -> Self
     where
         S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,

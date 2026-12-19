@@ -13,19 +13,14 @@ impl ContinuityMetric {
     pub const MIN_CONTROL_WINDOWS: usize = 2;
 }
 
-/// How much audio a wait for an item's end may render before it reports that
+/// How much audio a wait for an item's end can render before it reports that
 /// the item never ended.
 ///
-/// Rendering is what moves that wait forward, so rendered audio is what bounds
-/// it. A clock cannot: `Instant::now()` under flash reads the virtual clock,
-/// which the engine fast-forwards to the next pending deadline whenever every
-/// task is parked, and a handover between two items is exactly such a moment.
-/// A stress attempt that ran for 659 ms of real time panicked on a deadline of
-/// 15 virtual seconds with the dump recording that clock at 86416 s, while the
-/// item it waited for had already started and only needed more blocks. The
-/// longest material any caller here renders is a few seconds, so this bounds a
-/// player that stopped advancing without bounding one that is merely waiting
-/// to be scheduled.
+/// Rendering moves that wait, so audio bounds it. A clock cannot: under
+/// flash, `Instant::now()` skips ahead whenever tasks park, like at
+/// handovers. A 659 ms stress try panicked on a 15 s virtual deadline at
+/// 86416 s, while the item needed more blocks. Material here is a few
+/// seconds long, so this catches stalls without failing queued items.
 pub const ITEM_END_BUDGET_FRAMES: usize = 64 * GAPLESS_SAMPLE_RATE as usize;
 pub const SILENCE_THRESHOLD: f32 = 1.0e-3;
 pub const FUSED_FIXTURE_SOURCE_RATE: u32 = 44_100;
@@ -33,10 +28,9 @@ pub const FUSED_FIXTURE_DEVICE_RATE: u32 = 48_000;
 pub const FUSED_FIXTURE_SOURCE_FRAMES: u64 = 44_100;
 pub const FUSED_FIXTURE_IDEAL_DEVICE_FRAMES: usize = 48_000;
 pub const FUSED_FIXTURE_MASTER_LEVEL: f32 = 0.32;
-/// Phase-locked tone: period = 100 frames at 48 kHz, integer divisor of the
-/// sample rate, integer divisor of the AAC frame size (1024 / 100 ≠ int but
-/// the wave is still perfectly periodic over any block large enough — only
-/// the segment-boundary alignment matters here).
+/// Phase-locked tone: 100-frame period at 48 kHz, dividing the sample rate.
+/// `1024 / 100 != int`, yet the wave stays periodic over large blocks.
+/// Only segment-boundary alignment matters here.
 pub const SINE_HZ: f64 = 480.0;
 
 #[cfg(all(

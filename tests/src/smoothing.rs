@@ -74,11 +74,11 @@ pub fn max_sample_jump(pcm: &[f32], channels: usize) -> f32 {
         .fold(0.0_f32, f32::max)
 }
 
-/// The largest single sample a smoothed move of `amplitude_delta` may step by.
+/// The largest single sample a smoothed move of `amplitude_delta` can step by.
 ///
-/// The smoothing filter is exponential, not linear: `smooth_seconds` is the
-/// time it takes to come within `settle_ratio` of the target, so its first —
-/// and steepest — step is the filter's own coefficient times the move.
+/// The filter is exponential, not linear. `smooth_seconds` is the time to
+/// reach `settle_ratio` of the target. Its steepest step is the filter
+/// coefficient times the move.
 pub fn ramp_bound(
     amplitude_delta: f32,
     smooth_seconds: f32,
@@ -95,10 +95,8 @@ pub fn peak(pcm: &[f32]) -> f32 {
 
 /// A playing sine deck, settled and confirmed audible.
 ///
-/// Audibility is confirmed by waiting for an audible block rather than by
-/// reading the settle window's last one: an offline render the decoder could
-/// not fill is zero-filled, and one such block at the end of that window reads
-/// exactly like a deck that never started.
+/// Waits for an audible block instead of checking the last settle block.
+/// Unfilled offline renders are zero-filled and look like an unstarted deck.
 pub async fn sine_queue(case: SmoothingCase) -> (OfflineQueue<TestPools>, u64) {
     let pools = pools();
     let sample_rate = NonZeroU32::new(consts::SAMPLE_RATE).expect("sample rate is non-zero");
@@ -154,12 +152,10 @@ pub async fn sine_queue(case: SmoothingCase) -> (OfflineQueue<TestPools>, u64) {
 
 /// Render `blocks` of decoded output, one block of deck time per turn.
 ///
-/// The sleep is the deck's clock rather than a tolerance: under the simulated
-/// clock it is the only thing that advances time here, so a loop without it
-/// renders every block before the deck has started and hands every oracle
-/// silence. The fixture parks its reads on an underrun, so a block this
-/// returns carries frames the decoder produced and a jump across a window
-/// boundary can only have come from DSP.
+/// The sleep is the deck's clock, not a tolerance. On the simulated clock,
+/// only sleeping advances time; skipping it renders silence. Fixtures park
+/// on underrun, so returned frames come from the decoder. Any jump across a
+/// window boundary came from DSP.
 pub async fn observe(harness: &OfflineQueue<TestPools>, blocks: usize) -> Vec<f32> {
     let block_budget =
         Duration::from_secs_f64(consts::BLOCK_FRAMES as f64 / f64::from(consts::SAMPLE_RATE));
@@ -175,10 +171,9 @@ pub async fn observe(harness: &OfflineQueue<TestPools>, blocks: usize) -> Vec<f3
     pcm
 }
 
-/// Render at the block's pace until a rendered block satisfies `arrived`, or
-/// `SETTLE_BLOCKS` have passed: the control path has latency, and the step is
-/// measured on the window that contains it. Returns the window and whether the
-/// change arrived inside it.
+/// Render at block pace until `arrived` matches or `SETTLE_BLOCKS` elapse.
+/// Control latency puts the step in the matching window. Returns the window
+/// and whether the change arrived inside it.
 pub async fn observe_until(
     harness: &OfflineQueue<TestPools>,
     arrived: impl Fn(&[f32]) -> bool,

@@ -131,7 +131,7 @@ pub fn create_test_downloader() -> Downloader {
     })
 }
 
-/// Create a private test [`PeerHandle`] via `Downloader::register`.
+/// Create a private test [`PeerHandle`] through `Downloader::register`.
 fn create_test_peer_handle() -> PeerHandle {
     struct TestPeer {
         cancel: CancelToken,

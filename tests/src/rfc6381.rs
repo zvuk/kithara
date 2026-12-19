@@ -8,7 +8,7 @@ use kithara::stream::{AudioCodec, ContainerFormat, MediaInfo};
 /// attribute of incoming playlists (see `kithara-hls` parsing). It never
 /// emits codec strings, so the generation side lives in the test harness that
 /// muxes fMP4 fixtures and builds synthetic HLS manifests. `MediaInfo` is owned
-/// by `kithara-stream`, so the method is exposed via an extension trait.
+/// by `kithara-stream`, so the method is exposed through an extension trait.
 pub(crate) trait Rfc6381Ext {
     /// Returns a codec string such as `mp4a.40.2` when the codec/container
     /// pair is known.

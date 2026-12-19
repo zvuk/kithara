@@ -53,10 +53,9 @@ pub const fn frames_in_segments(segments: usize, segment_size: usize, channels: 
 /// Frames of PCM a packaged HLS variant carries.
 ///
 /// A segment holds whole encoder frames, so the packager rounds the requested
-/// segment length up to the next one. A fixture therefore carries more audio
-/// than `segments * segment_duration` names, and a test that asks whether a
-/// track played to its end has to expect the rounded figure. `None` on
-/// overflow.
+/// segment length up to the next one. A fixture carries more audio than
+/// `segments * segment_duration`. Tests checking track end must expect the
+/// rounded figure. `None` on overflow.
 #[must_use]
 pub fn packaged_content_frames(
     requested_segment_frames: usize,
@@ -78,13 +77,13 @@ impl Default for SawWav {
 
 /// Cross-module scalar constants.
 ///
-/// Items here were previously duplicated inline (`const SAMPLE_RATE`,
-/// `SEGMENT_SIZE`, `EXPECTED_DURATION_SECS`, …) across `kithara_audio`,
+/// Items here were before duplicated inline (`const SAMPLE_RATE`,
+/// `SEGMENT_SIZE`, `EXPECTED_DURATION_SECS`, ...) across `kithara_audio`,
 /// `kithara_play`, `kithara_file`, and `kithara_hls` tests. Centralising
 /// them keeps numeric drift impossible and makes it obvious which values
-/// are shared vs. test-local.
+/// are shared compared to test-local.
 ///
-/// New entries should be added only when the same value recurs in ≥2
+/// New entries must be added only when the same value recurs in >=2
 /// modules. Genuinely local values stay in their own file.
 pub mod consts {
     use super::{AudioSpec, Duration, NonZeroU32, SawWav};

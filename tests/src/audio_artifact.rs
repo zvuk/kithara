@@ -363,9 +363,8 @@ impl AudioArtifactTap {
 
     /// Per-track ledger of every starved render this capture observed.
     ///
-    /// Each entry carries the output interval the feeder silenced and the source
-    /// frontier it stopped at, so a starved capture is read at its own frames
-    /// instead of through a bare counter.
+    /// Each entry stores the silenced output interval and the stopped source
+    /// frontier. Starved captures are read by frames, not a bare counter.
     #[must_use]
     pub fn underrun_ledger(&self) -> UnderrunLedger {
         UnderrunLedger::from_probes(&usdt_trace::events())

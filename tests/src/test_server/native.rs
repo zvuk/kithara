@@ -87,7 +87,7 @@ impl TestServerHelper {
         )
     }
 
-    /// Serve fixture media and additional application routes on the modeled transport.
+    /// Serve fixture media and more application routes on the modeled transport.
     #[must_use]
     pub fn modeled_transport(&self, routes: Router) -> impl HttpTransport + use<> {
         super::modeled::Transport::new(
@@ -108,16 +108,13 @@ impl TestServerHelper {
         }
     }
 
-    /// Register a withhold gate for the init (`EXT-X-MAP`) segment of one
-    /// variant of the fixture behind `hls_token`, returning a handle that
-    /// releases it and reports how many init GETs it has parked. The matching
-    /// init GET response is withheld until [`InitGateHandle::release`].
+    /// Register a withhold gate for one variant's init (`EXT-X-MAP`) segment
+    /// behind `hls_token`. Returns a handle to release it and count parked
+    /// GETs. Responses wait until [`InitGateHandle::release`].
     ///
-    /// The off-RT blocking preparation read (`PlayWorker::load`, inside
-    /// `Resource::new`) reads the init body, so a held init gate parks that read
-    /// and keeps the owning track's loader in `TrackStatus::Loading` — a
-    /// release-driven lever (no timers, no wall-clock segment delays) for "this
-    /// track is still constructing" scenarios.
+    /// `PlayWorker::load` inside `Resource::new` reads the init body. Holding
+    /// this gate keeps the track in `TrackStatus::Loading` without timers or
+    /// segment delays.
     #[must_use]
     pub fn register_init_gate(&self, hls_token: &str, variant: usize) -> InitGateHandle {
         let gate = self.state.register_init_gate(hls_token, variant);
@@ -136,11 +133,9 @@ impl TestServerHelper {
         }
     }
 
-    /// Register a withhold gate for one media segment of the fixture behind
-    /// `hls_token`, returning a handle that releases it and reports how many
-    /// segment GETs it has parked. The matching GET response is withheld until
-    /// [`SegmentGateHandle::release`] — a deterministic, release-driven seam
-    /// (no timers) for "this segment has not arrived yet" scenarios.
+    /// Register a withhold gate for one media segment behind `hls_token`.
+    /// Returns a handle to release it and count parked GETs. Responses wait
+    /// until [`SegmentGateHandle::release`], with no timers.
     #[must_use]
     pub fn register_segment_gate(
         &self,
@@ -201,10 +196,10 @@ impl TestServerHelper {
         self.state.size_probe_count(hls_token, variant, segment)
     }
 
-    /// Build a URL for one generated body exposed via a path with no file
-    /// extension — `/streamhq?name=...`. Mirrors the production
+    /// Build a URL for one generated body exposed through a path with no file
+    /// extension - `/streamhq?name=...`. Mirrors the production
     /// `cdn-edge.zvq.me/track/streamhq?id=*` shape so tests can pin that
-    /// the decoder doesn't rely on extension-based mime sniffing.
+    /// the decoder does not rely on extension-based mime sniffing.
     #[must_use]
     pub fn streamhq(&self, asset: SignalAsset) -> Url {
         self.url(&format!("/streamhq?name={}.{}", asset.name(), asset.ext()))
@@ -235,14 +230,12 @@ impl TestServerHelper {
 
 /// A test server private to one test: its own port, its own [`TestServerState`].
 ///
-/// Reachability is server-wide — the guard in front of every data route reads
-/// one flag — so a test that takes the network down must not share a server with
-/// anything else. On the process-global server ([`TestServerHelper::new`]) that
-/// outage answers every parallel sibling's request with `503`, and the siblings
-/// fail on preconditions that have nothing to do with what they assert.
+/// Reachability is server-wide under one flag. A test simulating outages
+/// must not share a server. Taking [`TestServerHelper::new`] offline returns
+/// `503` to parallel siblings, breaking unrelated preconditions.
 ///
-/// Owning the switch here rather than on [`TestServerHelper`] is what keeps that
-/// from coming back: the shared helper has no way to take a server offline.
+/// Owning the switch here keeps [`TestServerHelper`] safe: it cannot go
+/// offline.
 ///
 /// Dropping this shuts its server down.
 pub struct PrivateTestServer {
@@ -353,8 +346,8 @@ pub struct BehaviorHandle {
 }
 
 impl BehaviorHandle {
-    /// URL on the same fixture with an arbitrary trailing path (e.g. to give the
-    /// decoder a file-extension hint via the last path segment).
+    /// URL on the same fixture with an arbitrary trailing path (for example to give the
+    /// decoder a file-extension hint through the last path segment).
     #[must_use]
     pub fn child_url(&self, rest: &str) -> Url {
         self.base_url
@@ -402,7 +395,7 @@ impl BehaviorHandle {
         to self.state
             .behavior_body_gate(&self.token)
             .expect("the behavior uses gated delivery") {
-            /// Number of response bodies currently withheld after their prefixes.
+            /// Number of response bodies now withheld after their prefixes.
             #[must_use]
             #[call(pending)]
             pub fn body_pending(&self) -> usize;
@@ -425,10 +418,9 @@ async fn health() -> &'static str {
     "ok"
 }
 
-/// First stdout line of the standalone server, followed by the base URL it
-/// bound. The harness that spawns the process reads the address from here, so
-/// the wording is a contract with `xtask`: `TEST_SERVER_PORT=0` asks the OS for
-/// a port, and this line is the only place the answer is published.
+/// First stdout line of the standalone server, followed by its bound URL.
+/// The spawning harness parses it, making the wording an `xtask` contract.
+/// With `TEST_SERVER_PORT=0`, this is the only place the port is printed.
 const STARTUP_RECORD: &str = "test server listening on";
 
 /// Start the server as a standalone process (used by the `test_server` binary).

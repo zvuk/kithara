@@ -8,7 +8,7 @@ use kithara::{
 use super::OfflinePlayer;
 use crate::{bufpool_ext::TestPools, event::TestEvent, waits::wait_for_loader_done_event};
 
-/// How long a local fixture track may take to load through the queue loader.
+/// How long a local fixture track can take to load through the queue loader.
 pub const LOCAL_LOAD_DEADLINE: Duration = Duration::from_secs(20);
 
 /// Native-only fixture helpers: the queue source naming a fixture track on
