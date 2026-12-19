@@ -22,10 +22,9 @@ impl Check<crate::config::ArchConfig> for FnCyclomatic {
         consts::ID
     }
 
-    /// One violation per point of complexity above the limit, all under the
-    /// function's key. The ratchet counts violations per key, so a function
-    /// that is new above the limit fails as new and one that grows fails as a
-    /// regression, while one that shrinks shows up as an improvement.
+    /// One violation per complexity point over the limit under the function
+    /// key. The ratchet counts per key, so new overages fail, growth
+    /// regresses, and shrinkage improves.
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let limit = ctx.config.thresholds.fn_cyclomatic.deny;
         super::runner::run_parsed_files(ctx, |_path, rel, file, violations| {

@@ -35,9 +35,8 @@ type SymbolKey = (String, String);
 pub(crate) struct ThinWrapperEconomy;
 
 impl Check<crate::config::IdiomsConfig> for ThinWrapperEconomy {
-    /// A wrapper's economy counts its calls and its namesakes across its
-    /// crate, so the verdict about the file declaring it depends on the
-    /// crate's other files.
+    /// A wrapper's economy counts calls and namesakes across its crate.
+    /// So the declaring file's verdict depends on other files in the crate.
     fn caches_by_file(&self) -> bool {
         false
     }

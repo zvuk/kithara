@@ -75,11 +75,9 @@ struct CrateScan {
     structs: BTreeMap<String, (String, usize)>,
 }
 
-/// Aggregate a type's substantial-method count across every file of its owning
-/// crate, so a god type whose `impl` blocks are spread over sibling files is
-/// counted once by its true behaviour surface — and moving methods between
-/// files cannot lower the count. Scoped per crate (`crates/<name>`), never
-/// workspace-wide, so two same-named types in different crates stay separate.
+/// Sum a type's substantial methods across every file of its owning crate.
+/// Moving `impl` blocks between sibling files cannot lower the count.
+/// Scoped per crate (`crates/<name>`) so same-named types stay separate.
 ///
 /// The metric is substantial methods only. Field count is reported for context
 /// but is owned by `pub_struct_open_fields`; thin forwarders/accessors are
@@ -165,8 +163,8 @@ fn collect(
     }
 }
 
-/// A method body is "thin" — a forwarder or accessor, not concentrated
-/// behaviour — when it has at most three statements and no top-level control
+/// A method body is "thin" - a forwarder or accessor, not concentrated
+/// behaviour - when it has at most three statements and no top-level control
 /// flow. Such methods (`fn x(&self) -> u32 { self.x.load(..) }`,
 /// `fn pause(&self) { self.send(..) }`) are idiomatic facade plumbing and do
 /// not count toward the god-struct total.

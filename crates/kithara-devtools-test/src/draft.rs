@@ -45,14 +45,14 @@ impl DraftScope {
     }
 
     /// Whether a lane that builds `cargo` holds any of the scope. A block
-    /// filterset may select tests of any package, so a lane always holds it.
+    /// filterset can select tests of any package, so a lane always holds it.
     pub(crate) fn holds(&self, cargo: &TestCargoOptions) -> bool {
         self.package_selection(cargo)
             .is_none_or(|packages| !packages.is_empty())
     }
 
     /// An exact package filter can rule out the lane without a test inventory.
-    /// An arbitrary block filter may still select cases in that package.
+    /// An arbitrary block filter can still select cases in that package.
     pub(super) fn holds_narrow(&self, narrow: Option<&str>) -> bool {
         self.filter.is_some() || self.includes_package(narrow)
     }

@@ -50,9 +50,8 @@ const ENGINE_DOMAINS: &[&str] = &[
 ];
 
 /// The frozen Cargo query for a lane's selected package and feature graph.
-/// Parsed output never inherits forced colour: a runner that sets
-/// `CARGO_TERM_COLOR=always` wraps the duplicate marker in escapes, and the
-/// marker then reads as a feature name.
+/// Parsed output never inherits forced color. `CARGO_TERM_COLOR=always` wraps
+/// the duplicate marker in escapes, which then reads as a feature name.
 fn tree_command(lane: &ResolvedLane) -> Command {
     let cargo = std::env::var_os("CARGO").expect("the test runner names the cargo it uses");
     let mut command = Command::new(cargo);
@@ -130,10 +129,10 @@ fn targets_within(own: &TestCargoOptions, theirs: &TestCargoOptions) -> bool {
             && own.tests.iter().all(|test| theirs.tests.contains(test)))
 }
 
-/// Whether `stressed` runs every test `lane` runs, features aside: both under
-/// nextest at the campaign's thread count, the same Cargo profile, at least
-/// the same environment, and a selection and filter no narrower. Core's
-/// deterministic PCM input generators are support, not an engine contract.
+/// Whether `stressed` runs every test `lane` runs, ignoring features. Both
+/// must share nextest, thread count, Cargo profile, environment, and a
+/// selection and filter no narrower. Core's deterministic PCM input
+/// generators are support, not an engine contract.
 fn runs_within(
     name: &str,
     lane: &TestLaneConfig,
@@ -389,9 +388,9 @@ fn every_engine_domain_is_stressed_or_covered_with_its_features() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A tier that answers for every lane repeats each lane the project does not
-/// exempt, either itself or through a lane that runs all of its tests with at
-/// least its features.
+/// A tier that covers every lane repeats each non-exempt lane. It runs the
+/// lane itself or uses another lane with all its tests and at least its
+/// features.
 #[test]
 fn a_tier_covering_every_lane_repeats_each_unexempt_lane_or_a_lane_covering_it() {
     let project = ProjectConfig::load(&root()).expect("load repository config");

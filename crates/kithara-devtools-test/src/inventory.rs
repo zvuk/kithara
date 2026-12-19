@@ -267,9 +267,9 @@ struct InventoryMatch {
     status: String,
 }
 
-/// A target nextest did not list is inventoried with a skip status and none of its cases, whether
-/// the project's `default-filter` excluded it or the lane's own filter never reached its binary;
-/// the suite is dropped whole rather than filtered case by case.
+/// A target nextest did not list is inventoried with a skip status and no
+/// cases. This holds whether `default-filter` or the lane filter excluded it;
+/// the suite is dropped whole, not case by case.
 ///
 /// # Errors
 ///

@@ -68,11 +68,9 @@ impl Stage {
         self
     }
 
-    /// The crates whose findings this stage is allowed to fail on, for a tool
-    /// that reports findings without failing. Such a tool exits 0 whether or
-    /// not it found anything, so a green exit alone would report every run as
-    /// a clean verdict — and it reports on every crate the build compiled,
-    /// dependencies included, which nobody here can fix.
+    /// Crates whose findings can fail this stage for non-failing reporters.
+    /// Those tools exit 0 whether they found bugs or not, so exit status alone
+    /// cannot decide. They also report compiled dependencies we cannot fix.
     fn own_crates(mut self, crates: &[String]) -> Self {
         self.own_crates = Some(crates.to_vec());
         self
@@ -86,18 +84,16 @@ impl Stage {
         self
     }
 
-    /// Directories the tool should walk, for tools that take no exclude flag.
+    /// Directories the tool must walk, for tools that take no exclude flag.
     fn paths(mut self, paths: &[String]) -> Self {
         self.args.extend(paths.iter().cloned());
         self
     }
 
-    /// A stage whose tool is not provisioned by this repository's own CI
-    /// tooling (see `.config/ci-pins.toml` and `xtask/src/ci/image.rs`).
-    /// `ENV_SKIP_MARKERS` exists for transient, environment-level noise on
-    /// tools the fleet does provision; a stage marked strict never gets that
-    /// pass, because a missing tool here is missing coverage the fleet
-    /// never signed up to give, not a fluke worth hiding behind SKIP.
+    /// A stage whose tool CI tooling does not provision (see
+    /// `.config/ci-pins.toml` and `xtask/src/ci/image.rs`). `ENV_SKIP_MARKERS`
+    /// covers transient noise on provisioned tools. Strict stages never skip
+    /// on markers, because a missing tool means missing coverage.
     const fn strict(mut self) -> Self {
         self.strict = true;
         self
@@ -179,9 +175,8 @@ fn includes_semver(pipeline_kind: Option<&str>) -> bool {
 }
 
 /// Which nightly built the deadlock driver. The image installs one and names it
-/// here, the same way it names the nightly and the minimum supported toolchain;
-/// outside the image the driver is whatever `just tooling install` built, and
-/// that recipe reads the same variable.
+/// here, like the nightly and MSRV toolchains. Outside the image,
+/// `just tooling install` builds the driver from this same variable.
 fn lockbud_toolchain() -> String {
     std::env::var("KITHARA_LOCKBUD_TOOLCHAIN").unwrap_or_else(|_| "nightly".to_owned())
 }
@@ -481,10 +476,9 @@ fn write_report(
     Ok(())
 }
 
-/// Turn a non-zero exit into a status, given what (if anything) the log
-/// matched as an environment-level marker. A strict stage never reads a
-/// marker as SKIP: its tool has no pin, so a marker there means the tool is
-/// genuinely absent, not flaking.
+/// Turn a non-zero exit into a status from any matched environment marker.
+/// Strict stages never treat a marker as SKIP. Their tool has no pin, so a
+/// marker means the tool is absent, not flaking.
 fn classify_failure(marker: Option<&'static str>, stage: &Stage, exit: i32) -> (Status, String) {
     match marker {
         Some(m) if stage.strict => (
@@ -499,13 +493,10 @@ fn classify_failure(marker: Option<&'static str>, stage: &Stage, exit: i32) -> (
 
 /// The finding a stage exited zero with, in a crate this repository owns.
 ///
-/// lockbud reports on every crate the build compiled, so its log carries
-/// dependencies too — `tokio` and `tokio_util` between them account for most
-/// of what it prints, and its own `-l` / `-b` crate filters do not restrict
-/// that (measured: identical output with and without either flag). Judging the
-/// whole log would fail this stage on code nobody here can change, so the
-/// verdict reads the per-crate summaries the tool already prints and counts
-/// only workspace members.
+/// lockbud reports on every compiled crate, including dependencies such as
+/// `tokio` and `tokio_util`. Its `-l` and `-b` filters do not restrict that
+/// output. Judging the whole log would fail on code we cannot change. So the
+/// verdict counts only per-crate summaries for workspace members.
 fn reported_finding(stage: &Stage, path: &Path) -> Option<String> {
     let own = stage.own_crates.as_ref()?;
     let content = fs::read_to_string(path).ok()?;
@@ -976,9 +967,8 @@ mod tests {
         );
     }
 
-    /// A lane checks out its own commit and nothing else, so the remote ref
-    /// semver compares against exists only once a stage before it fetched
-    /// that ref.
+    /// A lane checks out only its own commit. The remote ref that semver
+    /// compares against exists only after an earlier stage fetches it.
     #[test]
     fn the_semver_baseline_is_fetched_before_semver_compares_against_it() {
         let stages = build_stages_with(&Resolved {

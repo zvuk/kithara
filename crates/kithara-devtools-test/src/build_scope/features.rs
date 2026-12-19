@@ -292,9 +292,9 @@ fn split_feature_list(value: &str) -> impl Iterator<Item = String> + '_ {
         .map(str::to_owned)
 }
 
-/// Project lane features from the original package set onto the narrowed
-/// package set so Cargo receives only valid features while preserving feature
-/// forwarding from dropped facade/umbrella packages.
+/// Project lane features from the original package set onto the narrowed set.
+/// Cargo gets only valid features while keeping feature forwarding from dropped
+/// facade/umbrella packages.
 pub(super) fn project_features(
     metadata: &Metadata,
     orig_packages: &[&Package],

@@ -181,7 +181,7 @@ impl Default for MultiConstructorThreshold {
 pub(crate) struct FieldPassthroughThreshold {
     #[serde(default)]
     pub(crate) exempt_files: Vec<String>,
-    /// Types a field may be wrapped in without the wrapper counting as a level
+    /// Types a field can be wrapped in without the wrapper counting as a level
     /// of its own.
     #[serde(default = "default_transparent_wrappers")]
     pub(crate) transparent_wrappers: Vec<String>,
@@ -265,7 +265,7 @@ pub(crate) struct RedundantReexportThreshold {
     /// Sub-checks to run: `explicit_duplicate` (R1) and `associated_type_leak` (R2).
     #[serde(default = "default_redundant_reexport_detect")]
     pub(crate) detect: Vec<String>,
-    /// Type names to exempt (canonical without crate prefix, e.g. `FileConfig`).
+    /// Type names to exempt (canonical without crate prefix, for example `FileConfig`).
     #[serde(default)]
     pub(crate) exempt: Vec<String>,
 }
@@ -376,7 +376,7 @@ impl Default for WarnThreshold {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct GodModuleThreshold {
-    /// Per-crate override map: crate-name → custom warn threshold. Lets
+    /// Per-crate override map: crate-name -> custom warn threshold. Lets
     /// app/test/macro crates relax the default without baselining each file.
     #[serde(default)]
     pub(crate) overrides: BTreeMap<String, usize>,
@@ -397,20 +397,17 @@ impl Default for GodModuleThreshold {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct GodStructThreshold {
-    /// Trait names whose impl methods are standard conformance (idiomatic
-    /// plumbing), not accreted responsibility — `Drop`, `Default`, `From`,
-    /// arithmetic, ordering, IO adapters, ... Matched on the trait's last
-    /// path segment. Methods from these impls do not count toward the total;
-    /// domain-trait methods still do.
+    /// Trait names for standard conformance plumbing (`Drop`, `Default`,
+    /// `From`, arithmetic, ordering, IO adapters, and similar). Matched on the
+    /// trait's last path segment. Methods from these impls do not count toward
+    /// the total; domain-trait methods still do.
     #[serde(default = "default_std_traits")]
     pub(crate) std_traits: Vec<String>,
     /// Substantial methods per type, aggregated across every `impl` block of
-    /// the owning crate. "Substantial" excludes thin forwarders/accessors
-    /// (short, branch-free bodies — idiomatic facade plumbing), `#[cfg(test)]`
-    /// items, and methods that only satisfy a standard-library / language
-    /// trait contract (see `std_traits`). Field count is reported for context
-    /// but is owned by `pub_struct_open_fields`, not summed in here — so this
-    /// check measures behaviour concentration, not state size or API breadth.
+    /// the owning crate. Excludes thin forwarders and accessors,
+    /// `#[cfg(test)]` items, and `std_traits` methods. Field count is context
+    /// only and is owned by `pub_struct_open_fields`. This check measures
+    /// behavior concentration, not state size or API breadth.
     pub(crate) warn: usize,
 }
 
@@ -506,7 +503,7 @@ impl Default for GodTraitThreshold {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct FnArgCountThreshold {
     /// Functions with this many arguments (excluding `self`) trigger a warn.
-    /// Tighter than clippy's `too_many_arguments` default (7) — used as a
+    /// Tighter than clippy's `too_many_arguments` default (7) - used as a
     /// map of the codebase, not an enforced gate.
     pub(crate) warn: usize,
 }
@@ -520,7 +517,7 @@ impl Default for FnArgCountThreshold {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct FnCyclomaticThreshold {
-    /// Cyclomatic complexity a function may reach; each point above it is one
+    /// Cyclomatic complexity a function can reach; each point above it is one
     /// ratchet unit for that function.
     pub(crate) deny: usize,
 }
@@ -534,7 +531,7 @@ impl Default for FnCyclomaticThreshold {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ModuleFanOutThreshold {
-    /// Per-crate override map: crate-name → custom warn threshold.
+    /// Per-crate override map: crate-name -> custom warn threshold.
     #[serde(default)]
     pub(crate) overrides: BTreeMap<String, usize>,
     /// Default warn threshold = number of distinct intra-crate sibling
@@ -557,7 +554,7 @@ impl Default for ModuleFanOutThreshold {
 pub(crate) struct NoLibStaticsThreshold {
     /// Crate names exempt from the rule. App / FFI / wasm / xtask / test
     /// support crates legitimately own singletons; lib crates do not.
-    /// Project-specific — supplied via config.
+    /// Project-specific - supplied through config.
     #[serde(default)]
     pub(crate) exempt_crates: Vec<String>,
 }
@@ -600,9 +597,9 @@ pub(crate) struct PlatformLayerHygieneThreshold {
     /// for.
     #[serde(default)]
     pub(crate) arc_owner_files: Vec<String>,
-    /// Sub-directories of the root the check does not read: the backends and
-    /// the platform-specific trees whose job is to name the primitives the
-    /// rest of the crate must not.
+    /// Root sub-directories skipped by the check. Covers backends and
+    /// platform-specific trees that must name primitives forbidden elsewhere
+    /// in the crate.
     #[serde(default)]
     pub(crate) excluded_subtrees: Vec<String>,
     /// Sub-paths that implement the abstraction rather than consume it.
@@ -649,7 +646,7 @@ pub(crate) struct DepQuarantineThreshold {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct DeadExportsThreshold {
-    /// Symbol names that are never flagged (e.g. FFI entry points the scanner
+    /// Symbol names that are never flagged (for example FFI entry points the scanner
     /// cannot see called from non-Rust callers).
     #[serde(default)]
     pub(crate) exempt: Vec<String>,
@@ -658,10 +655,10 @@ pub(crate) struct DeadExportsThreshold {
     /// Configured in `.config/arch/thresholds.toml` (`[dead_exports]`).
     #[serde(default)]
     pub(crate) export_attrs: Vec<String>,
-    /// Workspace-relative path fragments whose definitions `--fix` must never
-    /// auto-delete: platform-gated module directories (e.g. `android/`) whose
-    /// callers live in build configurations or non-Rust code this scan cannot
-    /// see. Reporting still flags them; only autofix is held back.
+    /// Workspace-relative path fragments `--fix` must never auto-delete.
+    /// Protects platform-gated directories (for example `android/`) whose
+    /// callers live in unseen build configs or non-Rust code. Reporting still
+    /// flags them; only autofix is held back.
     #[serde(default)]
     pub(crate) fix_protect_paths: Vec<String>,
     /// Crates skipped entirely (neither defs collected nor refs counted):
@@ -722,7 +719,7 @@ impl Default for GenericParamCountThreshold {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct TraitImplCountThreshold {
     /// Number of `impl Trait for X` blocks targeting one local type
-    /// (per file, since the AST view is per-file). High count → god-type
+    /// (per file, since the AST view is per-file). High count -> god-type
     /// implementing too many roles.
     pub(crate) warn: usize,
 }
@@ -827,12 +824,12 @@ impl Default for SingleImplSizeThreshold {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct SingleWordFilenamesThreshold {
-    /// `warn` (track via baseline) or `deny` (fail on new offenders) or `off`.
+    /// `warn` (track through baseline) or `deny` (fail on new offenders) or `off`.
     pub(crate) severity: AccessorSeverity,
     /// Filenames that always pass regardless of word count
     /// (`mod.rs`, `lib.rs`, `main.rs`, `build.rs`).
     pub(crate) exempt_filenames: Vec<String>,
-    /// Glob patterns of paths to skip entirely (e.g. `**/tests/**`).
+    /// Glob patterns of paths to skip entirely (for example `**/tests/**`).
     #[serde(default)]
     pub(crate) exempt_globs: Vec<String>,
     /// Maximum number of `_`-separated tokens in the filename stem.
@@ -879,8 +876,8 @@ pub(crate) struct RedundantAccessorsThreshold {
     /// ...). Patterns are matched as plain (`Some`) or path suffix (`Box::new`).
     #[serde(default = "kithara_devtools_ratchet::parse::default_wrapper_ctors")]
     pub(crate) wrapper_ctors: Vec<String>,
-    /// Method names that mutate when applied to `self.<field>`: `store`, `set`,
-    /// `swap`, `fetch_add`, ... Used by P3 to find a setter that targets the
+    /// Mutating method names applied to `self.<field>`, such as `store`, `set`,
+    /// `swap`, and `fetch_add`. Used by P3 to find a setter that targets the
     /// same field as a `*_handle()` getter.
     #[serde(default = "default_writer_methods")]
     pub(crate) writer_methods: Vec<String>,
@@ -973,7 +970,7 @@ fn default_writer_methods() -> Vec<String> {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct MixedEntitiesThreshold {
-    /// Files with this many sizable types → deny.
+    /// Files with this many sizable types -> deny.
     pub(crate) deny: usize,
     /// A type is "sizable" if its `impl` surface has at least this many `fn`s
     /// across `impl X` and `impl Trait for X` blocks combined.
@@ -982,7 +979,7 @@ pub(crate) struct MixedEntitiesThreshold {
     /// blocks (own + trait impls). Catches structural types whose surface is
     /// spread across many trait implementations rather than methods.
     pub(crate) min_impl_blocks: usize,
-    /// Files with this many sizable types → warn.
+    /// Files with this many sizable types -> warn.
     pub(crate) warn: usize,
 }
 

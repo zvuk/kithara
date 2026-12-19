@@ -130,11 +130,10 @@ fn is_terminator_expr(cfg: &GuardCascadeConfig, e: &Expr) -> bool {
 }
 
 /// True when the guards form a binding-dependency chain: some guard's test
-/// expression references an identifier bound by an earlier guard (e.g.
+/// expression references an identifier bound by an earlier guard (for example
 /// `let Some(item) = map.get(&id) else {..}` after `let Some(id) = ..`).
-/// The only collapse for such a chain is an Option-returning resolver
-/// helper — a wrapper that inlines back to the same chain — so the cascade
-/// is not independently parallelizable and must not be flagged.
+/// Collapsing it only creates an Option-returning helper with the same chain.
+/// So it cannot run in parallel and must not be flagged.
 fn is_dependency_chain(guards: &[Stmt]) -> bool {
     let mut bound: HashSet<String> = HashSet::new();
     for stmt in guards {
@@ -238,9 +237,9 @@ mod tests {
 
     #[test]
     fn dependency_chain_not_flagged() {
-        // Each guard extracts from the previous binding (entry → peer →
+        // Each guard extracts from the previous binding (entry -> peer ->
         // progress). The only collapse is an Option-resolver wrapper, which
-        // inlines back to the same chain — so this is not a real cascade.
+        // inlines back to the same chain - so this is not a real cascade.
         let n = count_violations(
             r#"{
                 let Some(entry) = peer_entry else { return; };

@@ -44,7 +44,7 @@ fn verify_real_dir(path: &Path, label: &str) -> Result<()> {
     Ok(())
 }
 
-/// Ensure `target` is a real non-symlinked directory located inside `root`,
+/// Make sure `target` is a real non-symlinked directory located inside `root`,
 /// creating missing intermediate directories without removing prior contents.
 ///
 /// # Errors
@@ -94,7 +94,7 @@ pub fn ensure_real_dir_within(root: &Path, target: &Path, label: &str) -> Result
     Ok(())
 }
 
-/// Atomically publish `bytes` to `path` via a synced sibling temporary file,
+/// Atomically publish `bytes` to `path` through a synced sibling temporary file,
 /// rejecting symlinked destination files or parent directories.
 ///
 /// # Errors
@@ -120,7 +120,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Append one newline-terminated record to `path` and flush it to disk,
+/// Append one newline-ended record to `path` and flush it to disk,
 /// rejecting symlinked destination files.
 ///
 /// # Errors
@@ -138,7 +138,7 @@ pub fn append_line_synced(path: &Path, line: &str) -> Result<()> {
         .with_context(|| format!("sync ledger {}", path.display()))
 }
 
-/// Acquire an exclusive advisory lock inside `directory`, rejecting symlinks.
+/// Get an exclusive advisory lock inside `directory`, rejecting symlinks.
 ///
 /// # Errors
 ///
@@ -167,9 +167,9 @@ pub fn lock_publication(directory: &Path, lock_name: &str, subject: &str) -> Res
 
 /// Resolves `.` and `..` lexically without touching the filesystem.
 ///
-/// `Component::RootDir` and `Prefix` are kept as ordinary components so a path
-/// that climbs within an absolute root stays absolute, while a leading relative
-/// `..` with nothing to pop is dropped.
+/// `Component::RootDir` and `Prefix` stay as ordinary components so climbed
+/// absolute paths remain absolute. Leading relative `..` components with
+/// nothing to pop are dropped.
 #[must_use]
 pub fn normalize_lexical_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();

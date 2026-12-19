@@ -87,9 +87,8 @@ struct IdentVisitor<'a> {
     suppress: &'a Suppressions,
     out: &'a mut Vec<Violation>,
     rel: &'a str,
-    /// `true` while traversing inside a `#[cfg(test)]` module — test code
-    /// can legitimately use names like `flags_max_retries_const` that
-    /// describe the rule's own behaviour without smelling like a retry.
+    /// `true` inside a `#[cfg(test)]` module. Test code can use names like
+    /// `flags_max_retries_const` to describe rule behavior without retrying.
     inside_test_mod: bool,
 }
 

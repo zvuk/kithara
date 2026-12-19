@@ -19,15 +19,11 @@ pub struct SemverArgs {
 
 /// Runs the configured public-surface comparison against a revision.
 ///
-/// The wrapper exists for the lease, not for the flags. `cargo semver-checks`
-/// builds rustdoc for every crate twice and clones the baseline revision into
-/// `CARGO_TARGET_DIR`, which on Linux runners is a volume the host budgets. A
-/// bare `cargo` invocation holds no job lease, and between two crates it holds
-/// no `.cargo-lock` either, so a reclaim in a sibling job reads the whole
-/// target as abandoned: the clone this run had been reading for seven minutes
-/// disappeared, and the failure surfaced as `failed to canonicalize manifest
-/// path` on whichever crate came next. Running under `xtask` puts the lane
-/// behind the same lease every other build lane holds.
+/// This wrapper holds the job lease. `cargo semver-checks` builds rustdoc
+/// twice and clones the baseline into `CARGO_TARGET_DIR`. Bare `cargo` holds
+/// no job lease and drops `.cargo-lock` between crates. A sibling reclaim can
+/// then delete the active baseline clone as abandoned. Running under `xtask`
+/// keeps the lane behind the shared build lease.
 pub(crate) fn run(args: &SemverArgs, ctx: &Ctx) -> Result<()> {
     check_tool(
         "cargo",
@@ -73,12 +69,10 @@ fn packages_to_compare<'a>(
 
 /// The comparison, pinned to the default feature set.
 ///
-/// Left alone, cargo-semver-checks turns on every feature whose name does not
-/// look experimental. The facade does not survive that: its beat backend names
-/// three models, the crate embeds one and refuses the rest with
-/// `compile_error!`, and one of the three needs bytes that are quantized on a
-/// developer machine. The surface this stage is about is the one a consumer
-/// gets from a plain dependency, and that is the default set.
+/// Left alone, cargo-semver-checks enables every non-experimental feature.
+/// The facade fails there because its beat backend embeds one of three models
+/// and rejects the rest with `compile_error!`. One model also needs locally
+/// quantized bytes. This stage checks the default feature set consumers get.
 fn semver_args<'a>(
     baseline: &'a str,
     packages: &[&'a str],
@@ -193,9 +187,9 @@ mod tests {
         assert!(!args.contains(&"--workspace"));
     }
 
-    /// The heuristic feature set enables everything that does not look
-    /// experimental, which for this facade means three mutually exclusive beat
-    /// models at once and a build that cannot resolve its own model bytes.
+    /// The heuristic feature set enables every non-experimental feature.
+    /// For this facade, that selects three exclusive beat models and fails to
+    /// resolve model bytes.
     #[test]
     fn semver_command_pins_the_default_feature_set() {
         let args = semver_args("origin/main", &["kithara"], &[]);

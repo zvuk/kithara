@@ -11,8 +11,8 @@ fn set(value: Option<&OsStr>) -> bool {
     value.is_some_and(|value| !value.is_empty())
 }
 
-/// What a Clippy run must drop from its environment to get the caching that
-/// suits where it runs, or nothing when what it inherited already suits it.
+/// Environment variables a Clippy run must drop for suitable caching.
+/// Returns nothing if the inherited environment already matches.
 #[must_use]
 pub fn clippy_cleared() -> &'static [&'static str] {
     clippy_cleared_for(in_ci())

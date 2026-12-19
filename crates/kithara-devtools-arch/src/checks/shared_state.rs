@@ -69,7 +69,7 @@ impl Check<crate::config::ArchConfig> for SharedState {
 
 /// Returns the set of (1-based) line numbers covered by any `#[cfg(test)]`
 /// inline module in `file`. External test files (`#[path = "..."]`) are out of
-/// scope — those live in `tests/` and are already excluded by ignore globs.
+/// scope - those live in `tests/` and are already excluded by ignore globs.
 fn collect_cfg_test_lines(file: &File) -> HashSet<usize> {
     let mut lines = HashSet::new();
     for item in &file.items {
@@ -118,10 +118,9 @@ fn strip_line_comment(line: &str) -> &str {
 
 /// Replace the *contents* of `"..."` string literals on a single line with
 /// blanks so that pattern matchers can ignore literal text. Preserves the
-/// surrounding quotes and the string length, and handles `\"` escapes. Raw
-/// strings (`r"…"` / `r#"…"#`) are also handled at single-line granularity;
-/// multi-line raw strings are out of scope (rare in production code) and are
-/// only stripped on the line where they begin.
+/// surrounding quotes and the string length, and handles `\"` escapes.
+/// Raw strings (`r"..."` / `r#"..."#`) are stripped on one line only.
+/// Multi-line raw strings are stripped only on their opening line.
 fn strip_string_literals(code: &str) -> String {
     let mut out = String::with_capacity(code.len());
     let mut chars = code.chars().peekable();

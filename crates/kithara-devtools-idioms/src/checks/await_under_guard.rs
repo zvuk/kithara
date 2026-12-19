@@ -77,7 +77,7 @@ impl Check<crate::config::IdiomsConfig> for AwaitUnderGuard {
 #[derive(Debug, Clone)]
 struct ActiveGuard {
     binding: String,
-    /// Lock-acquiring method name (e.g. `lock_sync`, `read`).
+    /// Lock-acquiring method name (for example `lock_sync`, `read`).
     method: String,
     /// Source line of the `let g = ...` statement.
     decl_line: usize,
@@ -161,7 +161,7 @@ impl AwaitVisitor<'_> {
     }
 }
 
-/// `let <ident> = <expr>.<method>()` where method acquires a sync lock —
+/// `let <ident> = <expr>.<method>()` where method takes a sync lock -
 /// returns the registered guard binding.
 fn guard_from_local(local: &Local) -> Option<ActiveGuard> {
     let ident = super::pat_ident_string(&local.pat, true)?;
@@ -179,7 +179,7 @@ fn guard_from_local(local: &Local) -> Option<ActiveGuard> {
     })
 }
 
-/// `drop(<ident>)` or `mem::drop(<ident>)` — returns the dropped binding.
+/// `drop(<ident>)` or `mem::drop(<ident>)` - returns the dropped binding.
 fn drop_call_target(e: &Expr) -> Option<String> {
     let Expr::Call(ExprCall { func, args, .. }) = e else {
         return None;

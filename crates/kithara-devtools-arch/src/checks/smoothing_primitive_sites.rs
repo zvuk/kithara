@@ -132,11 +132,9 @@ impl<'ast> Visit<'ast> for Functions {
 }
 
 /// Names bound inside one function body. `elements` are bound per step by a
-/// loop or closure over a sequence; `tainted` adds sequence parameters and
-/// every local computed from a sequence; `fed` are states some assignment
-/// takes from a sequence, so the state follows the signal. A closure passed
-/// to a method (an iterator adaptor) binds elements; any other closure binds
-/// parameters like a function.
+/// loop or closure over a sequence. `tainted` adds sequence parameters and
+/// locals derived from them. `fed` holds states assigned from a sequence.
+/// Iterator adaptor closures bind elements; other closures bind parameters.
 #[derive(Default)]
 struct Bindings<'ast> {
     elements: BTreeSet<String>,

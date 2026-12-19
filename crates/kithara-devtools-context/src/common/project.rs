@@ -298,7 +298,7 @@ pub struct WorkspaceScan {
     /// Empty selects Cargo target roots; explicit lint scopes override these roots.
     pub default_roots: Vec<PathBuf>,
     pub exclude: Vec<String>,
-    /// Directories a scope token may name outside `crates/`. A token whose
+    /// Directories a scope token can name outside `crates/`. A token whose
     /// first component is one of these resolves to a workspace path rather
     /// than to a crate.
     #[serde(default = "default_top_level_dirs")]
@@ -328,7 +328,7 @@ pub struct OrphansConfig {
     pub exclude_packages: Vec<String>,
     /// Upper bound on concurrent `cargo modules` runs. Each holds a whole
     /// rust-analyzer database, so the sweep is capped by what the job's
-    /// memory holds as well as by its cores.
+    /// memory holds and by its cores.
     #[serde(default = "default_orphans_max_parallelism")]
     pub max_parallelism: usize,
 }
@@ -411,18 +411,17 @@ pub struct LintExcludeConfig {
     /// Workspace-relative globs whose violations are dropped from every lint
     /// namespace (`arch`, `style`, `idioms`) so baselines measure production
     /// debt, not test code. `#[cfg(test)]` blocks are stripped automatically
-    /// (AST) on top of this — no glob can match inline test modules.
+    /// (AST) on top of this - no glob can match inline test modules.
     pub paths: Vec<String>,
-    /// ast-grep rule IDs that must scan the FULL tree — tests included —
-    /// bypassing [`Self::paths`]. Hard-correctness bans (e.g. `arch.no-direct-time`)
+    /// ast-grep rule IDs that must scan the FULL tree - tests included -
+    /// bypassing [`Self::paths`]. Hard-correctness bans (for example `arch.no-direct-time`)
     /// where test code is NOT exempt: routing time through one primitive only
     /// works if tests obey it too. Run in a second ast-grep pass per rule with
     /// no exclude globs; the rule's own `files:` / `ignores:` scope it.
     pub scan_all_rules: Vec<String>,
-    /// Build tooling, dropped by [`Self::runtime_paths`] alone: it is not a
-    /// runtime path, so architecture and idiom rules have nothing to say about
-    /// it, and their lexical rules misfire on the lint engine's own sources,
-    /// which carry the patterns they detect. `style` keeps these files.
+    /// Build tooling dropped only by [`Self::runtime_paths`]. It is not a
+    /// runtime path, and arch or idiom lexical rules misfire on the lint
+    /// engine's own sources. `style` keeps these files.
     pub tooling_paths: Vec<String>,
 }
 
@@ -461,9 +460,8 @@ pub struct HealthConfig {
     /// Crates excluded from the `cargo hack --feature-powerset` stage.
     pub feature_powerset_exclude: Vec<String>,
     /// Crates whose deadlock findings the stage reports without failing on.
-    /// Only this workspace's own crates belong here: a dependency is out of
-    /// the verdict already, and this list is for a finding that has an owner
-    /// and a place it is being fixed.
+    /// List only workspace crates here. Dependencies are excluded already;
+    /// this list tracks owned findings with an active fix.
     pub lockbud_exclude: Vec<String>,
     /// Crates whose manifest a generator owns, so "is this dependency used?"
     /// is a question about the generator rather than about the code.
@@ -514,9 +512,9 @@ const fn default_health_stdout_tail_lines() -> usize {
 pub struct FeatureInvariant {
     /// Feature whose presence marks a crate as carrying this rule.
     pub when_feature: String,
-    /// Features every combination carries. A group of one is expressed here:
-    /// `--at-least-one-of` needs two or more names, and where only one backend
-    /// survives its target gate there is nothing to choose between.
+    /// Features every combination carries. Express a group of one here.
+    /// `--at-least-one-of` needs two or more names, leaving no choice when
+    /// only one backend survives its target gate.
     pub always: Vec<String>,
     /// Groups the powerset must pick from rather than leave empty.
     pub at_least_one_of: Vec<Vec<String>>,
@@ -595,9 +593,8 @@ pub struct TestCommandConfig {
     pub default_backend: String,
     pub default_lane: String,
     pub loom_lane: String,
-    /// The file that owns every runner profile, so a lane's verdict reads the
-    /// retry count and the report location where they are declared rather than
-    /// keeping a second copy of them here.
+    /// The file that owns every runner profile. The lane verdict reads the
+    /// retry count and report path from here instead of duplicating them.
     pub nextest_config: String,
     pub flash: TestFlashConfig,
     pub no_block: TestNoBlockConfig,
@@ -606,12 +603,10 @@ pub struct TestCommandConfig {
     /// Tests whose retried pass a lane tolerates, each naming the issue that
     /// owns the defect.
     ///
-    /// Empty is the intended state. A retry exists to keep the failing
-    /// attempt's evidence, not to let the lane pass on it, so an entry here is
-    /// a visible act in the diff with an owner attached — not a list a lane
-    /// grows to stay green.
+    /// Empty is the intended state. Retries keep the failing try's evidence,
+    /// not a green lane. Each entry is a visible, owned exception in the diff.
     pub known_flakes: Vec<KnownFlake>,
-    /// Selection receipts that require an executed case from a given namespace.
+    /// Selection receipts that require a run case from a given namespace.
     pub required_case_prefixes: BTreeMap<String, String>,
     /// The tests a draft runs whatever it names.
     pub required: TestRequiredConfig,
@@ -698,12 +693,11 @@ pub struct TestLaneConfig {
     pub default_features: Vec<String>,
     /// Toggles whose feature none of this lane's packages declares.
     ///
-    /// `default_flash`/`default_no_block`/`default_load` say what a lane runs with by
-    /// default, which a caller may override. This says the lane cannot carry
-    /// the toggle at all: cargo applies an unqualified feature to every
-    /// selected package and fails the whole run when none of them declares it,
-    /// so a run-wide request has to leave such a lane alone. Valid entries are
-    /// `flash`, `no-block` and `load`.
+    /// `default_flash`/`default_no_block`/`default_load` set defaults a caller
+    /// can override. This list marks toggles the lane cannot carry at all.
+    /// Cargo fails if an unqualified feature applies to packages without it, so
+    /// run-wide requests skip this lane. Valid entries are `flash`, `no-block`,
+    /// and `load`.
     pub undeclared_toggles: Vec<String>,
 }
 
@@ -782,12 +776,9 @@ pub struct StressConfig {
     pub render: StressRenderBudgets,
     /// The directory a lane builds into, relative to the checkout it builds.
     ///
-    /// A stress run that inherits `CARGO_TARGET_DIR` builds into whatever
-    /// directory the machine shares with everything else on it, and a stress
-    /// run lasts hours: five of them lost a whole lane when those binaries
-    /// disappeared mid-run and every remaining repeat failed to exec in
-    /// milliseconds. Naming the directory here is what makes the artifacts the
-    /// lane runs belong to the revision the lane was asked about.
+    /// Inheriting `CARGO_TARGET_DIR` builds into a shared machine directory.
+    /// During long stress runs, other lanes cleared those binaries mid-run and
+    /// broke repeats. Naming a directory keeps artifacts tied to this revision.
     pub build_dir: String,
     pub default_filter: String,
     /// The tier a run repeats when it names neither a tier nor lanes.
@@ -804,10 +795,9 @@ pub struct StressConfig {
     pub raw_output: String,
     pub report_output: String,
     pub test_threads: String,
-    /// The lanes one run is made of, executed in order. More than one is the
-    /// normal case: a clock the fixtures' delays collapse under answers a
-    /// different question than a clock they survive, and a run covering
-    /// only one of them cannot say which of the two a flake belongs to.
+    /// The lanes one run is made of, run in order. More than one is normal.
+    /// Different clocks expose different failures, so testing only one cannot
+    /// classify a flake.
     pub default_modes: Vec<String>,
     pub workflow_job_timeout_minutes: u64,
     pub default_count: usize,
@@ -821,7 +811,7 @@ pub struct StressConfig {
 pub struct StressArtifactConfig {
     pub envelope_dir: Option<String>,
     pub line_log: Option<String>,
-    /// Per-attempt exit codes of a lane that repeats a command. A sanitizer
+    /// Per-try exit codes of a lane that repeats a command. A sanitizer
     /// leaves no per-test verdict, so this is the whole of what such a lane
     /// can be counted by.
     pub attempts: String,
@@ -834,9 +824,8 @@ pub struct StressArtifactConfig {
     /// Where the test runner leaves its report, relative to the subject
     /// checkout.
     ///
-    /// nextest's store is rooted at the workspace root and does not follow
-    /// `CARGO_TARGET_DIR`, so the report stays put while the build is sent to
-    /// the run's own directory.
+    /// Nextest's store is rooted at the workspace root, not `CARGO_TARGET_DIR`.
+    /// So the report stays put while the build goes to the run directory.
     pub subject_junit: String,
 }
 
@@ -855,8 +844,8 @@ pub struct StressTierConfig {
     /// The test lanes every lane mode repeats, in order. The repository owns
     /// the campaign's domain and any distinct feature or backend selections.
     pub lanes: Vec<String>,
-    /// The tier answers for every lane the project does not exempt: a lane it
-    /// does not name is one a lane it names runs whole, with its features.
+    /// The tier covers every lane the project does not exempt. Any unnamed
+    /// lane runs whole with its own features.
     pub covers_every_lane: bool,
 }
 
@@ -866,28 +855,25 @@ pub struct StressTierConfig {
 pub struct StressModeConfig {
     pub raw_path_env: BTreeMap<String, String>,
     pub set_env: BTreeMap<String, String>,
-    /// Where this command leaves a `JUnit` report, relative to the checkout
-    /// root rather than to `build_dir`: the runner's store anchors on the
-    /// workspace it tests, not on the directory it builds into.
+    /// Where this command writes a `JUnit` report, relative to the checkout
+    /// root, not `build_dir`. The runner store anchors on the workspace, not
+    /// the build directory.
     ///
-    /// An exit code names no test. When the command runs its tests under a
-    /// runner that writes a report anyway, that report is what turns "something
-    /// aborted" into "this test aborted, this often". The runner overwrites the
-    /// file every attempt, so the lane keeps a copy of each.
+    /// An exit code names no test. A runner report shows which test aborted
+    /// and how often. The runner overwrites it on each run, so the lane copies
+    /// every run.
     pub attempt_junit: Option<String>,
     /// A command this lane runs instead of the configured test runner.
     ///
-    /// Some lanes cannot be described as a feature set: a sanitizer lane picks
-    /// its own toolchain, compiler flags and runtime library, and that contract
-    /// belongs to the recipe that owns it rather than to a second copy here.
+    /// Some lanes are not feature sets. A sanitizer picks its own toolchain,
+    /// compiler flags, and runtime library, owned by its recipe.
     /// The run launches the command and reads what it leaves behind. Empty
     /// means the lane runs the configured test runner and is measured per test.
     pub command: Vec<String>,
     /// The clock this mode asks every lane for; unset keeps each lane's own.
     ///
-    /// A mode is a question about one toggle, not a feature list: a lane whose
-    /// packages declare no such toggle keeps it off, and the rest of the lane
-    /// — its backend, its own features — stays what the lane says it is.
+    /// A mode sets one toggle, not a feature list. Lanes without that toggle
+    /// keep it off and keep their own backend and features.
     pub flash: Option<bool>,
     /// The blocking detector this mode asks every lane for; unset keeps each
     /// lane's own.
@@ -895,15 +881,12 @@ pub struct StressModeConfig {
     pub load: Option<bool>,
     /// Nextest concurrency for this lane mode; unset inherits the run's budget.
     pub test_threads: Option<String>,
-    /// Whether the command performs the run's repeats itself.
+    /// Whether the command runs the repeats itself.
     ///
-    /// A command that runs its tests under nextest can be handed the count
-    /// through `KITHARA_STRESS_REPEATS` and launched once: the workspace builds
-    /// once, and every repeat lands in one report carrying a per-test verdict,
-    /// which is what lets the lane stand in the same comparison as the lanes the
-    /// run drives directly. Launched once per repeat instead, the same lane
-    /// pays a rebuild and a cold start each time and can report only an exit
-    /// code — and an exit code names no test.
+    /// A nextest command can take the count in `KITHARA_STRESS_REPEATS` and run
+    /// once. The workspace builds once, and one report holds per-test verdicts.
+    /// Launching once per repeat rebuilds and cold-starts each time, leaving
+    /// only an exit code that names no test.
     pub owns_repeats: bool,
 }
 
@@ -1065,8 +1048,8 @@ impl StressConfig {
             .with_context(|| format!("stress tier `{name}` is not configured"))
     }
 
-    /// A lane names the directory its evidence lands in, so listing one twice would let the second
-    /// run overwrite the first and report half of what it did.
+    /// Each lane names its evidence directory. Listing a lane twice would let
+    /// the second run overwrite the first and lose results.
     pub(crate) fn validate(&self) -> Result<()> {
         require_value("stress.nextest_config", &self.nextest_config)?;
         require_value("stress.nextest_profile", &self.nextest_profile)?;

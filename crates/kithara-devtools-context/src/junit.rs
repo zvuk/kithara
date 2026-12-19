@@ -14,7 +14,7 @@ pub struct CaseTiming {
     pub output: String,
     pub suite: String,
     pub failed: bool,
-    /// The case failed an attempt and passed a later one. It is not a failure
+    /// The case failed one try and passed a later one. It is not a failure
     /// and it is not a clean pass: a report that counts only failures reads a
     /// retried run as green.
     pub flaky: bool,
@@ -26,9 +26,9 @@ pub struct CaseTiming {
 
 impl CaseTiming {
     /// The case carries a failure payload in [`CaseTiming::output`]: it either
-    /// failed outright, or it failed an attempt the runner retried into a
-    /// pass. Both describe a defect that reproduced, so a pass that reads the
-    /// output for a symptom, a wait graph or a dump envelope must take both.
+    /// failed outright, or it failed a try the runner retried into a pass.
+    /// Both describe a reproduced defect. Passes checking symptoms, wait
+    /// graphs, or dump envelopes must inspect both.
     #[must_use]
     pub fn failing(&self) -> bool {
         self.failed || self.flaky
@@ -45,14 +45,12 @@ pub struct JunitReport {
 
 /// # Errors
 ///
-/// Fails when the document is not `XML`, a `testcase` identity is empty, a
-/// stress suite does not own its testcase, or an executed case's `time`
-/// attribute is missing, negative, non-finite, or not a number. A skipped stress testcase is also
-/// rejected because it is not per-iteration execution evidence. Ordinary
-/// skipped cases carry no execution evidence and are omitted. The testcase
-/// limit rejects the artifact; an oversized retained output only truncates its
-/// own case and marks it [`CaseTiming::output_truncated`]. A case that passed
-/// on a retry is not a failure and is marked [`CaseTiming::flaky`].
+/// Fails on non-`XML`, empty `testcase` identity, or unowned stress testcase.
+/// Also fails if a run case has an invalid or missing `time` attribute.
+/// A skipped stress testcase is also rejected because it is not per-iteration
+/// evidence. Ordinary skipped cases are omitted. The testcase limit rejects
+/// the artifact; oversized output truncates its case and sets
+/// [`CaseTiming::output_truncated`]. Retried passes set [`CaseTiming::flaky`].
 pub fn parse_junit(xml: &str) -> Result<Vec<CaseTiming>> {
     parse_junit_report(xml).map(|report| report.cases)
 }
@@ -173,12 +171,11 @@ fn failure_output(node: roxmltree::Node<'_, '_>) -> (String, bool) {
     (output, truncated)
 }
 
-/// The failing attempt of a case the runner retried into a pass.
+/// The failing try of a case the runner retried into a pass.
 ///
-/// That attempt lives inside `flakyFailure` or `flakyError`, streams included.
-/// The `testcase` keeps its own `system-out` and `system-err`, but they belong
-/// to the attempt that passed, so reading the case the ordinary way returns
-/// the green run and drops the red one it is evidence of.
+/// That try lives inside `flakyFailure` or `flakyError`, streams included.
+/// `testcase` keeps `system-out` and `system-err` from the passing try.
+/// Reading the case normally returns the green run and drops the red one.
 fn retried_failure_output(node: roxmltree::Node<'_, '_>) -> (String, bool) {
     let mut output = String::new();
     let mut truncated = false;
@@ -206,8 +203,8 @@ fn append_streams(output: &mut String, node: roxmltree::Node<'_, '_>) -> bool {
     truncated
 }
 
-/// A Rust panic puts the same header in both `message` and the body's first line; keeping both
-/// would spend the retained signature on repeating the header instead of the assertion's own
+/// A Rust panic puts the same header in `message` and the body's first line.
+/// Keeping both wastes the retained signature instead of showing assertion
 /// values.
 fn append_failure_description(output: &mut String, node: roxmltree::Node<'_, '_>) -> bool {
     let kind = node
@@ -238,9 +235,8 @@ fn append_failure_description(output: &mut String, node: roxmltree::Node<'_, '_>
 }
 
 /// Appends within the per-case budget and drops the tail beyond it, reporting
-/// whether anything was dropped. One case's runaway output must not invalidate
-/// the artifact: the head — where the assertion text lives — stays evidence,
-/// and the whole lane keeps its other cases.
+/// whether anything was dropped. One runaway output must not invalidate the
+/// artifact. The head keeps the assertion text, and other cases remain intact.
 fn append_output(output: &mut String, separator: &str, text: &str) -> bool {
     let separator = if output.is_empty() { "" } else { separator };
     let budget = consts::MAX_CASE_OUTPUT_BYTES.saturating_sub(output.len());
@@ -271,9 +267,8 @@ fn stress_suite(suite: &str) -> Option<(&str, usize)> {
 mod tests {
     use super::*;
 
-    /// The header is worth keeping once. Kept twice it consumed the retained
-    /// output a report row can show, and what fell off the end was the only
-    /// part that says which defect this is: the assertion's own values.
+    /// The header is worth keeping once. Kept twice, it filled the retained
+    /// report output and cut off the assertion values that identify the defect.
     #[test]
     fn a_panic_header_lifted_into_the_message_is_not_kept_twice() {
         let cases = parse_junit(consts::PANIC).expect("parse junit");
@@ -320,8 +315,8 @@ mod tests {
         assert!(cases[0].flaky);
     }
 
-    /// The retry is the only run a report can describe; without its streams a
-    /// flaky row names a test and says nothing about why it broke.
+    /// The retry is the only run a report can describe. Without its streams,
+    /// a flaky row cannot explain why the test broke.
     #[test]
     fn a_retried_pass_keeps_the_failing_attempts_streams() {
         let cases = parse_junit(consts::RETRIED).expect("parse junit");
@@ -339,7 +334,7 @@ mod tests {
         );
     }
 
-    /// The `testcase` streams belong to the attempt that passed. Retaining them
+    /// The `testcase` streams belong to the passing try. Retaining them
     /// as the case's output describes the green run under a red heading.
     #[test]
     fn a_retried_pass_drops_the_passing_attempts_streams() {

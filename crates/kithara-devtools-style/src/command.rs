@@ -188,10 +188,10 @@ pub fn run_with_checks(
     Ok(())
 }
 
-/// Runs every selected fixer in registry order, then the whole chain again
-/// while any of them still rewrote a file: a fixer can leave work for one that
-/// ran before it, as a reorder that moves associated consts ahead of spaced
-/// methods leaves those methods touching for `declaration_spacing`.
+/// Runs every selected fixer in registry order, repeating while any fixer
+/// rewrote a file. A fixer can create work for an earlier fixer. For example,
+/// reordering associated consts ahead of spaced methods leaves those methods
+/// touching for `declaration_spacing`.
 fn run_fix(
     selected: &[&dyn Check<StyleConfig>],
     ctx: &Context<'_>,

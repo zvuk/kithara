@@ -169,9 +169,9 @@ pub(crate) fn run(args: &OrphansArgs, ctx: &Ctx) -> Result<()> {
     verdict(&merge(reports), &root, args.deny)
 }
 
-/// How many runs the job has room for. A fixed count answers to the machine
-/// the sweep was written on, and a CI container holds fewer rust-analyzer
-/// databases than that: the kernel kills the job before it reports anything.
+/// How many runs the job has room for. A fixed count only fits the author's
+/// machine. CI containers fit fewer rust-analyzer databases, or the kernel
+/// kills the job early.
 fn workers(cpus: usize, memory: Option<u64>, max_parallelism: usize) -> usize {
     let by_memory = memory.map_or(max_parallelism, |bytes| {
         usize::try_from(bytes / consts::WORKER_MEMORY).unwrap_or(max_parallelism)
@@ -484,9 +484,8 @@ mod tests {
         assert!(orphans.is_empty());
     }
 
-    /// A worker the kernel kills leaves nothing behind, and a package reported
-    /// as unchecked without a reason reads as a broken tool rather than as a
-    /// job that ran out of room.
+    /// A worker killed by the kernel leaves no output. Reporting it unchecked
+    /// without a reason looks like a broken tool instead of OOM.
     #[test]
     fn a_run_that_said_nothing_reports_how_it_ended() {
         assert!(

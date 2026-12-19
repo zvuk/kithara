@@ -135,7 +135,7 @@ pub fn apply_path_excludes(report: &mut Report, patterns: &[String]) {
 /// Drop violations that land on a line inside a `#[cfg(test)]`-predicated item
 /// (`mod tests { ... }`, a test `fn`, a test `impl`, ...). Complements the
 /// path-glob pass: inline test modules in production `src/*.rs` files are test
-/// code but are not matched by path globs. Only `test`-keyed cfgs count —
+/// code but are not matched by path globs. Only `test`-keyed cfgs count -
 /// `#[cfg(feature = ...)]` and other cfgs are left untouched. Files that fail
 /// to parse are skipped (their violations are kept).
 pub fn apply_cfg_test_exclusion(report: &mut Report, scan: &Scan) {
@@ -147,7 +147,7 @@ pub fn apply_cfg_test_exclusion(report: &mut Report, scan: &Scan) {
 
 /// Drop violations inside an inline `mod` whose leaf name or file-relative
 /// `::`-path matches a glob. Complements the path-glob and `#[cfg(test)]`
-/// passes with sub-file, module-scoped exclusion (e.g. scope out a whole
+/// passes with sub-file, module-scoped exclusion (for example scope out a whole
 /// `mod legacy {}` without listing files). A no-op when `patterns` is empty.
 pub fn apply_module_excludes(report: &mut Report, patterns: &[String], scan: &Scan) {
     if patterns.is_empty() {
@@ -161,7 +161,7 @@ pub fn apply_module_excludes(report: &mut Report, patterns: &[String], scan: &Sc
 }
 
 /// Parse every file referenced by a violation once and collect its excluded
-/// line ranges via `collect`. Files that fail to parse contribute no ranges
+/// line ranges through `collect`. Files that fail to parse contribute no ranges
 /// (their violations are kept).
 struct FileExclusion {
     lines: BTreeSet<usize>,
@@ -192,7 +192,7 @@ fn ranges_by_file(
 }
 
 /// Keep a violation unless its line falls inside one of its file's ranges.
-/// Violations whose key carries no line (e.g. `file.rs::Name`) are kept.
+/// Violations whose key carries no line (for example `file.rs::Name`) are kept.
 fn retain_outside_ranges(report: &mut Report, ranges: &BTreeMap<String, FileExclusion>) {
     report.violations.retain(|v| {
         let Some(excluded) = ranges.get(key_path(&v.key)) else {
@@ -210,9 +210,9 @@ fn key_path(key: &str) -> &str {
 }
 
 /// Extract the 1-based source line a violation key points at. The line is the
-/// first `:`-separated field after the `.rs` path portion, e.g. `561` in
+/// first `:`-separated field after the `.rs` path portion, for example `561` in
 /// `crates/x/src/foo.rs:561:for_body`. Returns `None` for keys that carry no
-/// line (e.g. `file.rs::Name`).
+/// line (for example `file.rs::Name`).
 fn key_line(key: &str) -> Option<usize> {
     let path = key_path(key);
     let rest = key.get(path.len()..)?.strip_prefix(':')?;
@@ -221,10 +221,9 @@ fn key_line(key: &str) -> Option<usize> {
 }
 
 /// Count lines in `src` that do not fall inside a `#[cfg(test)]` item range.
-/// File-keyed checks (e.g. `file_size`) carry no line in their violation key,
-/// so the line-based [`apply_cfg_test_exclusion`] pass cannot reach them — they
-/// fold the same test-code exclusion in here instead, measuring only the
-/// production surface. Returns the raw line count when `src` fails to parse.
+/// File-keyed checks (for example `file_size`) have no line key for
+/// [`apply_cfg_test_exclusion`]. They call this to measure only production
+/// lines. Returns the raw line count when `src` fails to parse.
 #[must_use]
 pub fn non_test_line_count(src: &str) -> usize {
     let total = src.lines().count();

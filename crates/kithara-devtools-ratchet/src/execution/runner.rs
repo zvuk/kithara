@@ -91,7 +91,7 @@ pub fn run_checks<C: CheckConfig>(
         .collect()
 }
 
-/// Execute fixers sequentially against each check's effective scope.
+/// Run fixers sequentially against each check's effective scope.
 /// The caller owns write admission, repeat passes and output. It sees every
 /// selected check in registry order; `None` denotes a check without an autofix.
 ///

@@ -40,7 +40,7 @@ pub enum CoreCommand {
     /// Per-package `cargo modules orphans` with `--cfg-test`.
     Orphans(orphans::OrphansArgs),
     #[cfg(feature = "lint")]
-    /// Workspace linters: arch, style, idioms (run all, or one via subcommand).
+    /// Workspace linters: arch, style, idioms (run all, or one through subcommand).
     Lint(lint::LintArgs),
     /// Compare perf results.
     PerfCompare(perf_compare::PerfCompareArgs),
@@ -61,7 +61,7 @@ pub enum CoreCommand {
     Test(test::TestArgs),
     /// Compare nextest test identities across a package split.
     TestCensus(test::CensusArgs),
-    /// Execute or independently verify a repeated-test evidence run.
+    /// Run or independently check a repeated-test evidence run.
     Stress {
         #[command(subcommand)]
         command: stress::StressCommand,

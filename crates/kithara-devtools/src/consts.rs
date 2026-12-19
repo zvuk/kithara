@@ -21,7 +21,7 @@ pub(crate) const OPENSPEC_SKILLS: [&str; 6] = [
 ];
 
 /// Substrings that mark an environment-level failure rather than a real
-/// regression — typically a missing tool or unpublished baseline.
+/// regression - typically a missing tool or unpublished baseline.
 /// When any of these appear in the stage log on non-zero exit the stage
 /// is reported as SKIP instead of FAIL.
 pub(crate) const ENV_SKIP_MARKERS: &[&str] = &[
@@ -120,9 +120,9 @@ pub(crate) const MARKER: &str = "orphaned module `";
 /// one has no such file and is bounded by its cores alone.
 pub(crate) const MEMORY_MAX: &str = "/sys/fs/cgroup/memory.max";
 
-/// What one `cargo modules` run needs. It loads the whole workspace into a
-/// rust-analyzer database and peaked at three gibibytes on this one, so
-/// the budget is that measurement with room for the workspace to grow.
+/// What one `cargo modules` run needs. It loads the workspace into a
+/// rust-analyzer database and peaked at three gibibytes here. This budget
+/// keeps headroom for workspace growth.
 pub(crate) const WORKER_MEMORY: u64 = 3584 * 1024 * 1024;
 
 #[cfg(test)]

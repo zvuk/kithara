@@ -70,7 +70,7 @@ fn count_pattern(files: &[PathBuf], pattern: &Regex) -> Result<usize> {
     Ok(total)
 }
 
-/// Collect `.rs` files from multiple directories (skipping missing ones).
+/// Collect `.rs` files from more than one directory (skipping missing ones).
 fn collect_rs_files(dirs: &[&Path]) -> Result<Vec<PathBuf>> {
     let mut all = Vec::new();
     for dir in dirs {

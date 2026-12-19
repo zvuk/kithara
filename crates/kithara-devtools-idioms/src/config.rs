@@ -145,7 +145,7 @@ impl Default for DerivableConfig {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct EventConfig {
     pub(crate) enabled: bool,
-    /// The workspace-relative owner may implement the selected Event contract manually.
+    /// The workspace-relative owner can implement the selected Event contract manually.
     pub(crate) owner_path: Option<PathBuf>,
 }
 
@@ -390,7 +390,7 @@ pub(crate) struct BranchChainsConfig {
     /// If false, `if let` chains are excluded (they often have no `match` form).
     #[serde(default)]
     pub(crate) count_if_let: bool,
-    /// Threshold for any chain regardless of structure — generic cognitive-load
+    /// Threshold for any chain regardless of structure - generic cognitive-load
     /// signal.
     #[serde(default = "default_general_arms")]
     pub(crate) general_arms: usize,
@@ -399,7 +399,7 @@ pub(crate) struct BranchChainsConfig {
     #[serde(default = "default_heterogeneous_arms")]
     pub(crate) heterogeneous_arms: usize,
     /// Threshold for homogeneous chains (all arms test the same expression
-    /// with the same operator) — strongest match-conversion hint.
+    /// with the same operator) - strongest match-conversion hint.
     #[serde(default = "default_homogeneous_arms")]
     pub(crate) homogeneous_arms: usize,
 }
@@ -441,7 +441,7 @@ pub(crate) struct GuardCascadeConfig {
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
     /// Macro idents that count as terminators in the guard body
-    /// (`panic!()`, `bail!()`, …).
+    /// (`panic!()`, `bail!()`, ...).
     #[serde(default = "default_terminator_macros")]
     pub(crate) terminator_macros: Vec<String>,
     /// Threshold for consecutive guard statements (early-return ifs and
@@ -485,11 +485,10 @@ pub(crate) struct FunctionBranchDensityConfig {
     pub(crate) exempt_files: Vec<String>,
     /// Warn when a single function body owns more than this many branch
     /// decisions (if / match-dispatch / loop / `&&` / `||` / let-else).
-    /// Density is attributed to the function that *owns* the branches, not
-    /// to thin callers that merely route into dense callees. Always a
-    /// warning — never escalated. Existing code that breaches the threshold
-    /// is technical debt, not an accepted floor; the detector keeps firing
-    /// on every audit run so the noise stays visible until restructured.
+    /// Density belongs to the function that *owns* the branches, not thin
+    /// callers that only route into dense callees. Always a warning - never
+    /// escalated. Existing breaches are technical debt, not a floor. The
+    /// detector keeps firing on every audit run until restructured.
     #[serde(default = "default_density_warn_own")]
     pub(crate) warn_own: usize,
 }
@@ -516,7 +515,7 @@ pub(crate) struct AccumulatorLoopsConfig {
     pub(crate) detect: Vec<String>,
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
-    /// Skip loops with `break`/`continue`/`return` inside the body — converting
+    /// Skip loops with `break`/`continue`/`return` inside the body - converting
     /// to an iterator chain there changes control flow semantics.
     #[serde(default = "default_true")]
     pub(crate) ignore_with_break: bool,

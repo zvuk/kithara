@@ -388,8 +388,8 @@ mod per_file_declaration_tests {
         (together, apart)
     }
 
-    /// A check that reports the first file of its scope only when another
-    /// file is beside it, so its verdict depends on what else was scanned.
+    /// Reports the first file in scope only when another file is beside it.
+    /// Its verdict depends on what else was scanned.
     struct Neighbourly;
 
     impl Check<IdiomsConfig> for Neighbourly {

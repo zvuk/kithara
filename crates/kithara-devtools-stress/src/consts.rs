@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-/// Hands the run's repeat count to a lane that performs its own repeats.
+/// Hands the run's repeat count to a lane that runs its own repeats.
 pub(crate) const REPEATS_ENV: &str = "KITHARA_STRESS_REPEATS";
 
 #[cfg(test)]

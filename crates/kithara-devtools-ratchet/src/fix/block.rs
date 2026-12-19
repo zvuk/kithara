@@ -2,7 +2,7 @@ use std::ops::Range;
 
 /// Byte ranges describing one item plus its attached trivia.
 ///
-/// `bytes` is the slice that should be moved as a single opaque blob when
+/// `bytes` is the slice that must be moved as a single opaque blob when
 /// the item is reordered. `item_bytes` points to the bare item span and is
 /// kept around for diagnostics and ordering keys.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -24,7 +24,7 @@ pub enum ExpansionError {
     ItemsOutOfOrder,
     /// Two adjacent block ranges overlap after trivia expansion. This
     /// happens when one item's span (as reported by syn) extends past
-    /// the start of the next item — usually attribute or doc-comment
+    /// the start of the next item - usually attribute or doc-comment
     /// spans behaving unexpectedly. Skipping the scope keeps the source
     /// safe.
     OverlappingBlocks { a: Range<usize>, b: Range<usize> },
@@ -105,9 +105,8 @@ pub fn expand_blocks(
     Ok(blocks)
 }
 
-/// Start of the outer comments attached directly above an item that starts
-/// at `item_start`, never reaching before `lower_bound`: the bytes that move
-/// with the item when it moves alone.
+/// Start of outer comments directly above `item_start`, never before
+/// `lower_bound`. These bytes move with the item.
 #[must_use]
 pub fn leading_trivia_start(src: &str, item_start: usize, lower_bound: usize) -> usize {
     expand_leading(src, item_start, lower_bound)
@@ -119,9 +118,8 @@ pub fn line_start(src: &str, at: usize) -> usize {
     src[..at].rfind('\n').map_or(0, |pos| pos + 1)
 }
 
-/// The bytes to remove when deleting `range`: its indentation too when it
-/// opens its line, and the whitespace after it up to the next line with
-/// content, so no blank line is left behind.
+/// Bytes to remove when deleting `range`. Includes leading indentation if it
+/// starts the line, plus trailing whitespace up to the next non-blank line.
 #[must_use]
 pub fn deletion_range(src: &str, range: Range<usize>) -> Range<usize> {
     let line = line_start(src, range.start);
@@ -147,10 +145,9 @@ pub fn deletion_range(src: &str, range: Range<usize>) -> Range<usize> {
 
 /// Walk backwards from `item_start` absorbing contiguous outer comments
 /// that immediately precede the item (no blank line between them and the
-/// item). Stops at `lower_bound`. The result is the first comment's own
-/// start, never its indentation, so every block starts at a token whether or
-/// not it absorbed a comment, and a block moved into another slot keeps that
-/// slot's indentation.
+/// item). Stops at `lower_bound`. Returns the first comment's start, never its
+/// indentation. Every block starts at a token whether it absorbed a comment,
+/// keeping the target slot's indentation.
 fn expand_leading(src: &str, item_start: usize, lower_bound: usize) -> usize {
     let bytes = src.as_bytes();
     let mut cursor = item_start;

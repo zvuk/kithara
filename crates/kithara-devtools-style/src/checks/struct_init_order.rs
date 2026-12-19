@@ -141,9 +141,9 @@ struct InitOrderVisitor<'a, 'src> {
 }
 
 impl<'ast> Visit<'ast> for InitOrderVisitor<'_, '_> {
-    /// A reordered struct literal's nested literals travel inside the moved blocks, so touching
-    /// them now would stage overlapping edits; the caller's fix loop revisits them on the next
-    /// pass.
+    /// Nested literals travel inside moved blocks, so touching them now would
+    /// stage overlapping edits. The caller's fix loop revisits them on the
+    /// next pass.
     fn visit_expr_struct(&mut self, e: &'ast ExprStruct) {
         let order = expected_order(
             self.cfg,
@@ -176,10 +176,9 @@ impl<'ast> Visit<'ast> for InitOrderVisitor<'_, '_> {
 }
 
 /// Reorder one `Foo { ... }` literal in place. Returns `Ok(true)` when a
-/// reorder was staged, `Ok(false)` when the literal was already ordered or
-/// too small to matter; returns `Err(reason)` only when the engine refused
-/// (floating comment, missing trailing comma, `..base` rest, etc.) so the
-/// caller can log it.
+/// reorder was staged, or `Ok(false)` when already ordered or too small.
+/// Returns `Err(reason)` when refused (including floating comment, missing
+/// trailing comma, and `..base` rest) so callers can log it.
 fn try_fix_expr_struct(
     src: &str,
     e: &ExprStruct,
@@ -221,13 +220,12 @@ fn try_fix_expr_struct(
 }
 
 /// The block's source with a `,` between its field and its trailing trivia,
-/// whether or not the author wrote one there.
+/// whether the author wrote one there.
 ///
-/// The last field of a literal is allowed to go without a comma, and a block
-/// that moves out of the last slot needs one to keep the literal parsing.
-/// The comma goes in ahead of any trailing comment, so the comment stays a
-/// comment and a comma inside it separates nothing, and `just fmt` takes the
-/// trailing one back off a literal that fits on its line.
+/// The last field can omit its comma, and a block moving out of that slot
+/// needs one to parse. Put the comma before trailing comments so comments
+/// stay intact and ignore commas inside them. `just fmt` strips redundant
+/// trailing commas on single-line literals.
 fn block_with_comma(src: &str, block: &BlockRange) -> String {
     let tail = &src[block.item_bytes.end..block.bytes.end];
     let before_comment = tail
@@ -252,7 +250,7 @@ struct InitKey {
     idx: usize,
 }
 
-/// The fields of one literal as written and as they should read, with the
+/// The fields of one literal as written and as they must read, with the
 /// rule that decided the second.
 struct ExpectedOrder {
     rule: &'static str,
@@ -260,14 +258,13 @@ struct ExpectedOrder {
     expected: Vec<InitKey>,
 }
 
-/// How the literal's fields should read.
+/// How the literal's fields must read.
 ///
-/// A literal whose fields are all shorthand carries no evaluation order to
-/// preserve, so it reads in the order its type declares — the order
-/// `clippy::inconsistent_struct_constructor` demands and the one
-/// [`super::struct_field_order`] rewrites declarations into. Every other
-/// literal keeps the shorthand-before-explicit rule, which says nothing
-/// about the declaration and so cannot disagree with it.
+/// All-shorthand literals have no evaluation order to preserve, so they match
+/// declaration order (`clippy::inconsistent_struct_constructor` and
+/// [`super::struct_field_order`]). Every other literal uses the
+/// shorthand-before-explicit rule, which ignores declaration order and cannot
+/// conflict with it.
 fn expected_order(
     cfg: &StructInitOrderConfig,
     decls: &DeclIndex,
@@ -304,10 +301,10 @@ fn expected_order(
 /// The field order every named-field declaration in one file gives, keyed by
 /// the name a literal writes in front of the brace.
 ///
-/// A name two declarations share resolves to nothing unless they agree: the
-/// literal names one of them and the index cannot say which. A literal whose
-/// fields are not the fields of the declaration found under its name is
-/// reading some other type, and orders by the fallback rule.
+/// A name shared by two declarations resolves to nothing unless they agree:
+/// the index cannot tell which one applies. A literal whose fields differ
+/// from the matched declaration targets another type and uses the fallback
+/// rule.
 #[derive(Default)]
 struct DeclIndex {
     by_name: HashMap<(String, String), Option<Vec<String>>>,
@@ -353,10 +350,9 @@ impl DeclIndex {
         }
     }
 
-    /// Where each field of the literal sits in the declaration, or `None`
-    /// when the declaration cannot decide the order: the literal spells an
-    /// initializer out (whose evaluation order is the author's), or names a
-    /// type this file does not declare, or names one it declares twice.
+    /// Where each literal field sits in the declaration, or `None` when
+    /// declaration order cannot apply. Applies when the literal spells out an
+    /// initializer, names an undeclared type, or names a duplicate type.
     fn positions(
         &self,
         krate: &str,
@@ -419,10 +415,9 @@ impl<'ast> Visit<'ast> for DeclCollector<'_> {
     }
 }
 
-/// The name under which [`DeclIndex`] holds the literal's declaration, when
-/// the literal names one this file can hold: a bare `Foo { ... }`, or
-/// `Self { ... }` inside an `impl`. A qualified path names a declaration that
-/// may live in another file, where this index cannot see it.
+/// The key for the literal's declaration in [`DeclIndex`], when declared in
+/// this file (`Foo { ... }` or `Self { ... }` in an `impl`). Qualified paths
+/// can refer to declarations in other files outside this index.
 fn declared_name(e: &ExprStruct, self_ty: Option<&str>) -> Option<String> {
     if e.path.leading_colon.is_some() || e.path.segments.len() != 1 {
         return None;
@@ -463,9 +458,9 @@ fn classify(cfg: &StructInitOrderConfig, fv: &FieldValue) -> InitKey {
     }
 }
 
-/// Mirrors the autofix safety model: a `..base` rest, or an explicit initializer reading a local
-/// that a shorthand field may move first, makes reordering a possible use-after-move, so
-/// detection refuses these the same way the fix does.
+/// Mirrors the autofix safety model. A `..base` rest or a local read that a
+/// shorthand field can move risks use-after-move. Detection refuses these like
+/// the fix does.
 fn check_expr_struct(rel: &str, e: &ExprStruct, order: ExpectedOrder, out: &mut Vec<Violation>) {
     if e.fields.len() < 2 {
         return;
@@ -515,13 +510,11 @@ fn check_expr_struct(rel: &str, e: &ExprStruct, order: ExpectedOrder, out: &mut 
 }
 
 /// True iff the literal has a shorthand field and some explicit initializer
-/// reads a local binding. Putting the shorthand fields first moves their
-/// locals ahead of that read, and a local can borrow from a moved one without
-/// naming it: `let hash = root.name(); S { hash: hash.to_owned(), root }`
-/// stops compiling once `root` moves first. Only types could prove a read
-/// independent, and a binding may be spelled in any case, so every unqualified
-/// single-segment expression path other than `self` counts, and so does every
-/// macro, whose tokens and format strings no visitor reads.
+/// reads a local binding. Moving shorthand fields first can precede that
+/// read, and a local can borrow from a moved one.
+/// `let hash = root.name(); S { hash: hash.to_owned(), root }` breaks once
+/// `root` moves first. Only types prove reads independent, and bindings can
+/// use any case. Every non-`self` single-segment path and every macro counts.
 fn shorthand_first_may_move_a_borrow(fields: &Punctuated<FieldValue, Token![,]>) -> bool {
     fields.iter().any(|fv| fv.colon_token.is_none())
         && fields
@@ -534,7 +527,7 @@ fn shorthand_first_may_move_a_borrow(fields: &Punctuated<FieldValue, Token![,]>)
             })
 }
 
-/// Whether an expression reads something that may be a local binding.
+/// Whether an expression reads something that can be a local binding.
 struct LocalReads(bool);
 
 impl<'ast> Visit<'ast> for LocalReads {

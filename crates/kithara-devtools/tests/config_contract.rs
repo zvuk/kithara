@@ -382,10 +382,9 @@ features = []
     assert!(format!("{error:#}").contains("stress.artifacts.envelope_dir"));
 }
 
-/// Left unnamed, the build directory is whatever the host already had in
-/// `CARGO_TARGET_DIR` — a directory shared with everything else on that machine,
-/// which is how five runs lost a whole lane to binaries cleared under them. The
-/// config has to say it rather than fall back to the environment.
+/// If unnamed, the build directory falls back to the host `CARGO_TARGET_DIR`.
+/// That shared directory caused five runs to lose binaries cleared by other
+/// lanes. The config must name it explicitly.
 #[test]
 fn a_stress_config_must_name_the_directory_it_builds_into() {
     let temp = tempdir().expect("tempdir");
@@ -469,8 +468,8 @@ exclude = ["crates/generated/**"]
     assert_eq!(rels, ["crates/app/src/lib.rs"]);
 }
 
-/// A lane names what it builds and what runs it as typed keys, which is what
-/// lets every executor and the planner derive the same cargo build from it.
+/// A lane names its build and runner as typed keys. Every executor and the
+/// planner can then derive the same cargo build from it.
 #[test]
 fn a_test_lane_is_typed_cargo_options_and_a_runner() {
     let temp = tempdir().expect("tempdir");
@@ -541,8 +540,8 @@ runner.cargo.doc = true
     );
 }
 
-/// The argv keys are gone: a lane that still spells its command is refused
-/// at load instead of running something its typed keys do not say.
+/// The argv keys are gone. A lane that still spells its command is refused at
+/// load instead of bypassing its typed keys.
 #[test]
 fn a_test_lane_cannot_spell_its_command() {
     let temp = tempdir().expect("tempdir");

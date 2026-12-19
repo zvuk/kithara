@@ -29,16 +29,16 @@ pub struct AstGrepArgs {
     #[arg(long = "allow-dirty")]
     pub allow_dirty: bool,
     /// Apply rule fixes by passing `--update-all` to ast-grep. Only rules
-    /// that declare a `fix:` block in `.config/ast-grep/*.yml` actually
-    /// rewrite anything; rules without one stay reporting-only.
-    /// Refuses to run on a dirty working tree unless `--allow-dirty`.
+    /// with a `fix:` block in `.config/ast-grep/*.yml` rewrite code; rules
+    /// without one only report.
+    /// Refuses to run on a dirty working tree unless `--allow-dirty` is set.
     #[arg(long)]
     pub fix: bool,
     /// Print one diagnostic per line instead of grouping by rule.
     #[arg(long)]
     pub raw: bool,
     /// Promote every warning to an error (passes `--warning` to ast-grep).
-    /// Use for exhaustive sweeps when warning-level rules should also fail.
+    /// Use for exhaustive sweeps when warning-level rules must also fail.
     #[arg(long)]
     pub strict: bool,
 }
@@ -90,15 +90,12 @@ pub(crate) fn run(args: &AstGrepArgs, ctx: &Ctx) -> Result<()> {
     run_grouped(args, ctx)
 }
 
-/// Exclude test code from ast-grep at the source, consistent with the
-/// `arch`/`style`/`idioms` namespaces. Each `[lint_exclude].paths` glob is
-/// passed as a negated `--globs` so ast-grep skips those files for scanning
-/// AND `--fix`, uniformly across all rules (per-rule `ignores:` blocks vary).
-/// ast-grep's `--globs` "always overrides any other ignore logic". A file a
-/// `#[cfg(test)] mod name;` declaration brings in is excluded the same way:
-/// ast-grep does no cfg evaluation and reads one file at a time, so the
-/// attribute standing in the parent is invisible to every rule. Inline
-/// test-only items are filtered from the structured diagnostics below.
+/// Exclude test code from ast-grep at the source, like `arch`, `style`, and
+/// `idioms`. Each `[lint_exclude].paths` glob becomes a negated `--globs`
+/// so ast-grep skips those files for scans and `--fix`.
+/// `--globs` always overrides other ignore logic. Files from
+/// `#[cfg(test)] mod name;` are also excluded because ast-grep reads one file
+/// at a time without cfg checks. Inline test-only items are filtered below.
 fn add_exclude_globs(cmd: &mut Command, ctx: &Ctx) {
     let project = &ctx.config;
     for pat in &project.lint_exclude.runtime_paths() {
@@ -265,9 +262,9 @@ fn restrict_autofix_scope(
     Ok(())
 }
 
-/// Runs a second pass for hard-correctness rules that must also see tests: the main scan applies
-/// `[lint_exclude].paths` (production-only), so scan-all rules run together
-/// without exclude globs, replacing their production-only findings.
+/// Runs a second pass for hard-correctness rules that also inspect tests.
+/// The main scan excludes `[lint_exclude].paths`. Scan-all rules run together
+/// without exclude globs and replace their production-only findings.
 fn run_grouped(args: &AstGrepArgs, ctx: &Ctx) -> Result<()> {
     let rules = Rules::load(ctx)?;
     let paths = filter_file_paths(ctx, &source_paths(ctx, &args.paths)?, true)?;
@@ -405,10 +402,9 @@ fn severity_rank(s: &str) -> u8 {
     }
 }
 
-/// Print ONLY the rules that FAIL the run — error-severity always, plus
-/// warning-severity under `--strict` (the severities ast-grep exits non-zero
-/// on) — to stderr with each hit's `file:line:col`, so the actionable subset
-/// stands out from the full grouped dump above instead of being buried in it.
+/// Print only failing rules to stderr with each `file:line:col` hit.
+/// That includes error severity always, and warning severity under `--strict`.
+/// This highlights actionable failures separately from the grouped dump above.
 /// Mirrors the arch ratchet's focused-failure block.
 fn print_failing_rules(groups: &BTreeMap<String, RuleGroup>, strict: bool) -> usize {
     let threshold = if strict { 1 } else { 0 };
@@ -1171,7 +1167,7 @@ mod tests {
     }
 
     /// Copies the raw-test rules and their shared `block-on-*` utils into a
-    /// fixture so autofix runs resolve `matches:` references via `utilDirs`.
+    /// fixture so autofix runs resolve `matches:` references through `utilDirs`.
     fn install_raw_test_rules(root: &tempfile::TempDir) {
         let project = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         for util in ["block-on-fn-ref.yml", "block-on-call.yml"] {
@@ -1232,7 +1228,7 @@ mod tests {
     #[test]
     fn raw_test_with_block_on_is_flagged_and_not_autofixed() {
         // Every `block_on` invocation shape is diagnosed by the block-on rule
-        // and shielded from the native autofix — including macro-wrapped,
+        // and shielded from the native autofix - including macro-wrapped,
         // turbofish, multiline, and attribute/comment-gapped forms.
         for source in [
             "#[test]\nfn t() { runtime.block_on(kithara_platform::time::sleep(1)); }\n",

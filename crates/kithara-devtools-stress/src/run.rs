@@ -36,9 +36,9 @@ pub struct StressRunSpec {
 ///
 /// # Errors
 ///
-/// Returns an error when the run inputs are invalid, listing does not
-/// produce a usable inventory, the `JUnit` destination is not fresh, nextest
-/// cannot complete the stress run, or any recorded attempt failed.
+/// Returns an error if run inputs are invalid or listing gives no usable
+/// inventory. Also fails if the `JUnit` path is dirty, nextest cannot
+/// finish, or any recorded try failed.
 pub fn run(
     args: &StressRunSpec,
     subject_root: &Path,
@@ -95,9 +95,9 @@ pub fn run(
     validate_primary_evidence(&args.inventory, &args.junit, args.count, &args.render)
 }
 
-/// Whether the subject's `JUnit` path is clear is the whole run's business, not one lane's, since
-/// several lanes write that one path in sequence; the run requires an untouched path before
-/// starting and clears the previous lane's file before each run.
+/// Keeping the subject's `JUnit` path clear is a run-wide rule, because
+/// lanes write that path in sequence. The run checks for an untouched
+/// path first and clears the previous file before each lane.
 pub(crate) fn validate(args: &StressRunSpec) -> Result<()> {
     validate_stress_count(args.count, args.max_count)?;
     ensure!(!args.filter.trim().is_empty(), "stress filter is empty");

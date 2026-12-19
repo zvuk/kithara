@@ -103,11 +103,9 @@ fn quoted(arg: &str) -> String {
     }
 }
 
-/// Every lane of `tests/fixtures/test-lanes.toml` renders the command
-/// `test-lane-commands.txt` records, alone and under the two callers the
-/// gates are: one that names a profile and one that names a filterset. The
-/// fixture's lanes between them set every typed key, so a change to how a
-/// key becomes an argument shows up as a reviewed diff.
+/// Every lane in `tests/fixtures/test-lanes.toml` renders the command in
+/// `test-lane-commands.txt`, alone and with a profile or filterset caller.
+/// Those lanes set every typed key, so argument changes show in the diff.
 #[test]
 fn every_typed_lane_key_renders_the_recorded_command() {
     let fixtures = testing::package().join("tests/fixtures");
@@ -857,9 +855,8 @@ fn a_lane_that_names_an_environment_runs_with_it() {
     );
 }
 
-/// A lane says which tests it runs with a filter, never with a runner profile
-/// of its own: the caller's profile is how a gate gives every lane one retry
-/// policy and one report, and a lane that swapped it out kept neither.
+/// A lane selects tests with a filter, never with its own runner profile.
+/// The caller's profile sets one retry policy and report for every lane.
 #[test]
 fn a_lane_cannot_name_a_runner_profile() {
     let error = toml::from_str::<TestCommandConfig>(
@@ -1015,9 +1012,8 @@ fn a_nextest_lane_resolves_relative_cargo_before_its_path_changes() {
     assert!(!cargo.starts_with(temp.path()), "Cargo uses the lane PATH");
 }
 
-/// A lane is clean only once its report agrees. The verdict lives past
-/// the exit code because nextest exits zero on a retried pass, so a lane
-/// read by status alone reported a defect that reproduced as a clean run.
+/// A lane is clean only once its report agrees. nextest exits zero on a
+/// retried pass, so exit status alone hides reproduced defects.
 ///
 /// The lane runs a program that exits without building anything while its
 /// command line still names the runner profile it would have run under.
@@ -1512,9 +1508,8 @@ fn the_runners_translate_only_the_profile_flag() {
     );
 }
 
-/// nextest unions repeated `-E`, so a caller filterset would widen a
-/// filtered lane; the lane's filter and the caller's are intersected into
-/// one expression instead, whatever spelling the caller used.
+/// nextest unions repeated `-E` flags, which would widen a filtered lane.
+/// Combine the lane's filter and the caller's with an intersection instead.
 #[test]
 fn a_caller_filterset_narrows_a_filtered_lane() {
     let project = synthetic_project();
@@ -1604,9 +1599,8 @@ fn filtersets(args: &[String]) -> Vec<&str> {
         .collect()
 }
 
-/// A narrowed request only takes tests away: its filterset is intersected
-/// with the lane's own and with the caller's, whose filtersets nextest would
-/// otherwise union with it.
+/// A narrowed request only removes tests. Its filterset intersects both
+/// the lane's filter and the caller's instead of unioning them in nextest.
 #[test]
 fn a_narrowed_request_runs_only_what_every_filterset_selects() {
     let project = synthetic_project();

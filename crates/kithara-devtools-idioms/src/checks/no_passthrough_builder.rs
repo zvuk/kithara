@@ -48,7 +48,7 @@ impl Check<crate::config::IdiomsConfig> for NoPassthroughBuilder {
 /// Set of named-field struct idents declared in the same file with
 /// at least `min_field_count` fields. We restrict the check to
 /// in-file structs because cross-file inspection requires resolution
-/// we don't have at the AST level.
+/// we do not have at the AST level.
 fn collect_named_field_structs(items: &[Item]) -> HashSet<String> {
     let mut out = HashSet::new();
     for item in items {
@@ -112,9 +112,9 @@ fn check_fn(
     out.push(Violation::warn(consts::ID, key, msg));
 }
 
-/// Returns (`param_ident`, `type_ident`) when the function takes a single
-/// named-field struct parameter (by value or by reference), and that
-/// struct is declared in the same file.
+/// Returns (`param_ident`, `type_ident`) for a single named-field struct
+/// parameter (by value or reference). That struct must be declared in the same
+/// file.
 fn single_struct_param(
     inputs: &Punctuated<FnArg, syn::Token![,]>,
     structs: &HashSet<String>,
@@ -149,9 +149,8 @@ struct Usage {
     /// Set of field names of `param` that the body uses in a passthrough
     /// shape (direct setter / direct assignment / `if let Some` setter).
     fields: HashSet<String>,
-    /// `true` once we see something disqualifying — any expression that
-    /// touches `param.X` together with another field, or any control
-    /// flow more complex than the recognised passthrough shapes.
+    /// `true` once a disqualifying shape appears. Includes touching `param.X`
+    /// with another field, or control flow beyond known passthrough shapes.
     disqualified: bool,
 }
 
@@ -280,7 +279,7 @@ fn record_passthrough_uses(expr: &Expr, param: &str, usage: &mut Usage) {
 
 /// Recurse through a chain expression, populating `counts` with each
 /// occurrence of `param.<field>`. Returns `false` if the shape is
-/// disqualifying (two fields in one call, arithmetic, etc.).
+/// disqualifying (two fields in one call, arithmetic, or similar).
 fn walk_passthrough(expr: &Expr, param: &str, counts: &mut HashMap<String, usize>) -> bool {
     match expr {
         Expr::MethodCall(mc) => {
@@ -336,8 +335,8 @@ fn walk_passthrough(expr: &Expr, param: &str, counts: &mut HashMap<String, usize
 
 /// `Some(<expr>)` where `<expr>` is `param.field` is part of a
 /// passthrough; we treat it as a normal `param.field` use here.
-/// Returns the field name when `expr` is `param.<field>` or
-/// `param.<field>.clone()` / `.into()` / `.as_ref()` etc.
+/// Returns the field name for `param.<field>` or trivial wrappers like
+/// `.clone()`, `.into()`, and `.as_ref()`.
 fn expr_param_field(expr: &Expr, param: &str) -> Option<String> {
     match expr {
         Expr::Field(f) => {
@@ -377,9 +376,8 @@ fn expr_param_field(expr: &Expr, param: &str) -> Option<String> {
 }
 
 /// Recurse and check if any sub-expression accesses `param.<something>`.
-/// Used to decide whether an unrecognised shape is innocuous (no
-/// `param` use at all) or disqualifying (touches `param` in a way the
-/// passthrough analyser does not understand).
+/// Distinguishes unused shapes (no `param` access) from disqualifying shapes
+/// that touch `param` in unsupported ways.
 fn expr_touches_param_anywhere(expr: &Expr, param: &str) -> bool {
     struct V<'a> {
         param: &'a str,

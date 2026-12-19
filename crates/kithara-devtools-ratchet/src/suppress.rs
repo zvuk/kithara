@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 /// Per-file map of suppressions extracted from comment directives.
 #[derive(Debug, Default)]
 pub struct Suppressions {
-    /// Line number (1-based) → set of check ids suppressed for that
+    /// Line number (1-based) -> set of check ids suppressed for that
     /// line. An empty set means "suppress everything for this line".
     by_line: HashMap<usize, Suppress>,
 }

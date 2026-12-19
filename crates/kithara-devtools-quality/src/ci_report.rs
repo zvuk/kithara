@@ -61,10 +61,9 @@ pub fn run(args: &CiReportArgs, ctx: &Ctx) -> Result<()> {
 /// Every producer in the run, in the order a reader wants them: the verdict
 /// first, then what the verdict was drawn from.
 ///
-/// The assessment and the duplication report were archived by the run and read
-/// by nobody - the collector waited for three of the five jobs and rendered
-/// what those three left. A measurement taken, uploaded and never opened is
-/// the same cost as one that was never taken.
+/// The assessment and duplication reports were archived, but nobody read them.
+/// The collector waited for only three of five jobs. Unread measurements waste
+/// the same cost as uncollected ones.
 fn render(artifacts: &Path, config: &ProjectConfig, revision: &str) -> Result<String> {
     let budgets = &config.ci_report;
     let mut out = String::new();
@@ -97,9 +96,8 @@ fn type_cohesion(artifacts: &Path, rows: usize, revision: &str) -> Result<String
     lcom::render_file(&assessment, rows)
 }
 
-/// The health report is this workspace's own artifact rather than a foreign
-/// tool's, so the file to look for is the tail of the path the health command
-/// was configured to write, not a second spelling of it.
+/// The health report is a workspace artifact, not an external tool output.
+/// Look for the filename configured in `health.report_path`, not a second copy.
 fn health_report_name(config: &HealthConfig) -> Result<&str> {
     Path::new(&config.report_path)
         .file_name()
@@ -223,11 +221,9 @@ fn parallel_chains(artifacts: &Path, rows: usize, revision: &str) -> Result<Stri
 
 /// A row budget counts lines, and a fenced block is not one line.
 ///
-/// The similarity report draws its candidate map as a `mermaid` block. Cutting
-/// the report at its budget shipped the opening fence without the closing one,
-/// and every renderer then read the rest of the document as code - the map
-/// showed up as an error on a page whose job all reported success. A cap that
-/// can cut a fence has to close it.
+/// The similarity report draws its candidate map as a `mermaid` block.
+/// Truncating mid-block omitted the closing fence, so renderers parsed the rest
+/// as code. A cap that cuts a fence must close it.
 fn capped(text: &str, rows: usize, artifact: &str) -> String {
     let mut out = String::new();
     let mut fenced = false;
@@ -335,8 +331,8 @@ fn missing(section: &str, artifact: &str) -> String {
     format!("\n## {section}\n\nNo `{artifact}` artifact in this run.\n")
 }
 
-/// A manifest field as a reader sees it: a string as itself, anything else as
-/// the JSON it is, and an absent one named rather than skipped.
+/// Formats a manifest field for display: strings unchanged, other values as
+/// JSON. Absent fields print a placeholder instead of being skipped.
 fn field(value: &Value, name: &str) -> String {
     match value.get(name) {
         None => "unavailable".to_owned(),
@@ -368,7 +364,7 @@ fn named(path: &Path, name: &str) -> bool {
 }
 
 /// Whether the artifact this file came from is the one named. Downloads keep
-/// the run id and attempt suffix added by the uploader.
+/// the run id and try suffix added by the uploader.
 fn under(path: &Path, name: &str) -> bool {
     path.components().any(|component| {
         component.as_os_str().to_str().is_some_and(|found| {
@@ -399,9 +395,8 @@ fn parent_named(path: &Path, name: &str) -> bool {
         .is_some_and(|found| found == name)
 }
 
-/// Artifact layouts differ by how many paths their upload listed, so the
-/// report locates its inputs by name rather than by a path the workflow would
-/// have to keep in step.
+/// Artifact layouts vary with the number of uploaded paths.
+/// The report finds inputs by name so workflows do not mirror paths.
 fn find(root: &Path, accept: &impl Fn(&Path) -> bool) -> Result<Option<PathBuf>> {
     if !root.is_dir() {
         return Ok(None);

@@ -141,12 +141,11 @@ pub struct LaneToggles {
 
 /// Resolve one toggle for a lane.
 ///
-/// A lane lists a toggle in `undeclared_toggles` when none of its packages
-/// declares that feature: the tools have no `no-block`, the UI crates have no
-/// `flash`. Cargo applies an unqualified feature to every selected package and
-/// fails the run when none of them declares it, so a run-wide request — the
-/// gate asks every lane it runs for the detector — must leave such a lane
-/// alone. A lane that merely defaults a toggle off still honours the request.
+/// A lane lists a toggle in `undeclared_toggles` if no package declares
+/// it, such as `no-block` in tools or `flash` in UI crates. Cargo applies
+/// unqualified features to every selected package and fails if none declare
+/// it. So run-wide requests skip such lanes. Lanes that only default a
+/// toggle off still honor the request.
 pub(super) fn toggle(
     name: &str,
     requested: Option<bool>,
@@ -223,9 +222,8 @@ pub(super) fn lane_features(
     Ok(features)
 }
 
-/// What a lane runs with when `request` asks for it, or with no request:
-/// the backend and toggles the request names, else the lane's defaults,
-/// else the project's.
+/// Returns the backend and toggles a lane runs with. Uses `request` if
+/// present, else the lane's defaults, else the project's.
 pub(super) fn requested<'a>(
     test: &'a TestCommandConfig,
     lane_name: &'a str,
@@ -241,9 +239,9 @@ pub(super) fn requested<'a>(
     )
 }
 
-/// What a lane runs with when a caller asks only for its toggles: the lane's
-/// own backend, and the same toggle rule a request follows, so a toggle the
-/// lane does not declare stays off and an unset one keeps the lane's default.
+/// Returns what a lane runs with when a caller asks only for toggles.
+/// Keeps the lane's backend and applies request toggle rules: undeclared
+/// toggles stay off and unset toggles keep defaults.
 ///
 /// # Errors
 ///

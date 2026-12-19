@@ -34,7 +34,7 @@ impl Check<crate::config::IdiomsConfig> for FunctionBranchDensity {
 
 /// Walk every function / method definition in `items`, attributing branch
 /// density to the function that *owns* the branches (no call-graph descent).
-/// A thin entry point that merely calls into dense callees is not flagged; the
+/// A thin entry point that only calls into dense callees is not flagged; the
 /// dense callee is, at its own declaration span.
 fn collect_dense_fns(items: &[Item], rel: &str, warn_own: usize, out: &mut Vec<Violation>) {
     for item in items {
@@ -144,8 +144,8 @@ impl<'ast> Visit<'ast> for BranchCounter {
         visit::visit_expr_loop(self, node);
     }
 
-    /// A `match` lowers to a jump table, not an if/else-if ladder, so variant dispatch counts as
-    /// one branch; each arm guard is a sequential conditional and counts separately.
+    /// A `match` lowers to a jump table, so variant dispatch counts as one
+    /// branch. Each arm guard is sequential and counts separately.
     fn visit_expr_match(&mut self, node: &'ast ExprMatch) {
         if node.arms.len() > 1 {
             self.own_branches += 1;
@@ -158,9 +158,9 @@ impl<'ast> Visit<'ast> for BranchCounter {
         visit::visit_expr_match(self, node);
     }
 
-    /// `?` lowers to a discriminant test plus a cold early-return that LLVM marks unlikely, so
-    /// error-plumbing is not counted as hot-path branch pressure; data-dependent control flow
-    /// inside the fallible expression is still counted by descent.
+    /// `?` lowers to a discriminant test and cold early return. Error plumbing
+    /// is excluded from branch pressure. Control flow inside the expression is
+    /// still counted by descent.
     fn visit_expr_try(&mut self, node: &'ast syn::ExprTry) {
         visit::visit_expr_try(self, node);
     }
@@ -204,7 +204,7 @@ mod tests {
     #[test]
     fn guardless_match_dispatch_counts_as_one() {
         // A guardless `match` is a single jump-table dispatch, not an
-        // `if/else-if` ladder — arm count must not inflate the score.
+        // `if/else-if` ladder - arm count must not inflate the score.
         let n = count_body(
             r#"{
                 match x {
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn question_mark_alone_counts_zero() {
-        // A bare `?` is a predictable cold early-return — no hot-path
+        // A bare `?` is a predictable cold early-return - no hot-path
         // branch-predictor pressure, so it must not score.
         let n = count_body(
             r#"{
@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn straight_line_body_scores_zero() {
         // A thin pass-through / data-plumbing body owns no branches even if it
-        // calls into dense callees — owner-attribution does not blame it.
+        // calls into dense callees - owner-attribution does not blame it.
         let n = count_body(
             r#"{
                 let a = first();

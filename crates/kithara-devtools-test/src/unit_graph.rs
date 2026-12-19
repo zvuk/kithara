@@ -219,7 +219,7 @@ impl UnitGraph {
             .any(|&root| packages.contains(&self.units[root].pkg_id))
     }
 
-    /// Visits paths Cargo actually compiles in this configuration.
+    /// Visits paths Cargo compiles in this configuration.
     pub fn inputs(&self) -> impl Iterator<Item = (&str, &Path)> {
         self.units.iter().filter_map(|unit| {
             Some((

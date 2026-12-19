@@ -1,4 +1,4 @@
-//! Correlates per-attempt stress failures with runtime evidence.
+//! Correlates per-try stress failures with runtime evidence.
 
 mod correlate;
 

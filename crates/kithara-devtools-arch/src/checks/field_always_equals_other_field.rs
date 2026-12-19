@@ -53,9 +53,8 @@ fn emit(idx: &WorkspaceStructIndex, min_call_sites: usize, out: &mut Vec<Violati
 }
 
 /// `Some(sample_expression_string)` if both fields are present and equal at
-/// every site, after filtering out the shorthand noise pattern (where `a` is
-/// written as `a` and `b` as `b` — the strings match `a` and `b` literally,
-/// which doesn't actually mean the values are tied).
+/// every site. Filters shorthand noise where `a` is written as `a` and `b` as
+/// `b`, because matching field names do not tie values.
 fn pair_always_equal(a: &str, b: &str, sites: &[&LiteralSite]) -> Option<String> {
     let mut sample: Option<&str> = None;
     for site in sites {

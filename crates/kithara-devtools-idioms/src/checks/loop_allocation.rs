@@ -78,7 +78,7 @@ struct LoopVisitor<'a> {
     rel: &'a str,
     /// Depth of enclosing error / early-exit contexts: `return`/`break`
     /// values and `map_err` closures. Allocations there run at most once
-    /// (or only on the error path), not per loop iteration — flag only
+    /// (or only on the error path), not per loop iteration - flag only
     /// when this is 0.
     cold_depth: usize,
     /// Depth of enclosing for/while/loop scopes. Allocation expressions

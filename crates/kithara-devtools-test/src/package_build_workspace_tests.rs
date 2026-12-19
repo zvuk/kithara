@@ -108,10 +108,9 @@ fn artifact_work(output: &[u8]) -> Result<(usize, u64)> {
 /// The nextest profile a measured Draft execution runs under.
 ///
 /// The lane resolves to `flash`, whose one-second timeout kills the stress
-/// suites the Draft selection names, and how many it kills depends on the
-/// host's load rather than on the build. A measurement runs the selection
-/// under the repository's real-clock profile, so a run that ends is a workload
-/// that ran.
+/// suites the Draft selection names. Load, not the build, decides how many
+/// die. A measurement runs under the real-clock profile, so a run that ends
+/// is a workload that ran.
 const MEASURED_PROFILE: &str = "fast";
 
 /// The receipt field that reports a Draft execution, and the value it carries
@@ -140,7 +139,7 @@ fn execution_verdict(full_passed: bool, narrowed_passed: bool) -> ExecutionVerdi
     }
 }
 
-/// How long the lane's Draft selection takes to execute in the build it has,
+/// How long the lane's Draft selection takes to run in the build it has,
 /// and whether it ran to the end.
 fn draft_execution(
     lane: &ResolvedLane,
@@ -230,9 +229,9 @@ struct Qualification<'a> {
     pins: &'a Pins,
 }
 
-/// Records one lane's receipt: an execution that did not run to the end in
-/// both builds keeps its measured costs and still fails the qualification, and
-/// the next admitted configuration then carries the controlled pair.
+/// Records one lane's receipt. An execution that stopped early in both
+/// builds keeps its measured costs and fails qualification. The next
+/// admitted configuration then carries the controlled pair.
 fn record(name: &str, receipt: &Value, failures: &mut Vec<String>, measured_execution: &mut bool) {
     if receipt[EXECUTION_FIELD] == EXECUTION_INCOMPLETE {
         failures.push(format!(
@@ -243,9 +242,9 @@ fn record(name: &str, receipt: &Value, failures: &mut Vec<String>, measured_exec
     }
 }
 
-/// Qualifies one lane, and takes its build directories away afterwards
-/// whatever the lane's own verdict was: one lane's build must not fill the
-/// qualification host's temporary directory for the next one.
+/// Qualifies one lane and removes its build directories regardless of
+/// verdict. One lane's build must not fill the host's temporary directory
+/// for the next lane.
 fn qualify(
     qualification: &Qualification<'_>,
     name: &str,
@@ -259,9 +258,8 @@ fn qualify(
 }
 
 /// A retained full build is reported with its reason. An admitted package
-/// build is measured beside the full build it replaces, one twin at a time:
-/// the admission's own build is taken away as soon as it has been proved, so
-/// the host never holds two cold builds of a lane at once.
+/// build is measured beside its full twin, one at a time. The admission's
+/// build is removed once proved, so the host never holds two cold builds.
 fn qualify_lane(
     qualification: &Qualification<'_>,
     name: &str,
@@ -514,9 +512,9 @@ fn an_execution_counts_only_when_both_builds_ran_the_selection() {
     );
 }
 
-/// A receipt whose Draft execution did not run to the end in both builds still
-/// fails the qualification, keeps its measured costs, and leaves the controlled
-/// pair to the next admitted configuration.
+/// A receipt whose Draft execution stopped early in both builds still fails
+/// qualification. It keeps its measured costs and leaves the controlled pair
+/// to the next admitted configuration.
 #[test]
 fn an_incomplete_execution_fails_the_qualification_and_keeps_its_receipt() {
     for (full, narrowed) in [(true, false), (false, true), (false, false)] {

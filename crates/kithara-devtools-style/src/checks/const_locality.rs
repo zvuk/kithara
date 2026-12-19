@@ -126,11 +126,10 @@ impl Finding {
     }
 }
 
-/// Parse every scoped file and every other file of the crates they belong
-/// to, then report the consts of the scoped files. A const is only local
-/// when no other file of its crate names it, so the crate is read whole even
-/// when the scope is narrower: a narrower read would move a const out from
-/// under a file it did not see.
+/// Parse every scoped file and every other file in their crates, then
+/// report consts in scoped files. A const is local only when no other crate
+/// file names it. Narrower reads could move a const out from under another
+/// file.
 fn analyze(ctx: &Context<'_>) -> Result<Vec<FileFindings>> {
     let scoped: HashSet<PathBuf> = ctx.scan.rs_files(ctx.scope)?.iter().cloned().collect();
     let crates: HashSet<String> = scoped
@@ -198,9 +197,9 @@ fn crate_key_for(workspace_root: &Path, file: &Path) -> String {
     String::new()
 }
 
-/// A const is only "local to one fn" when every reference to its name is an expression-position use
-/// inside a single fn/method body in the const's own module; any other reference makes the locality
-/// claim unprovable, so analysis stays conservative and skips it.
+/// A const is local to one fn when every reference is an expression use
+/// inside one fn/method body of its module. Any other reference makes
+/// locality unprovable, so analysis skips it.
 fn analyze_file(rel: &str, file: &syn::File, external: &HashSet<&str>) -> Vec<Finding> {
     let mut consts: Vec<ConstSite> = Vec::new();
     collect_consts(&file.items, 0, &mut Vec::new(), &mut consts);
@@ -303,9 +302,8 @@ fn is_intra_crate(vis: &Visibility) -> bool {
     }
 }
 
-/// Moves the const, with the comments attached above it, to the top of the
-/// body that opens at `body`, dropping its visibility and re-indenting it to
-/// that body.
+/// Moves the const and its attached comments to the top of the body at
+/// `body`. Drops its visibility and re-indents it to match that body.
 /// Move every const a single fn owns into that fn. Consts bound for one body
 /// are inserted together, so they stay one block.
 fn stage_moves(src: &str, findings: &[Finding], rw: &mut SourceRewriter<'_>) {
@@ -432,9 +430,9 @@ fn format_owner(o: &Owner) -> String {
 /// Walks an entire file and records, for one const name, every reference
 /// site. References found in an expression position inside a single fn or
 /// impl-method body are recorded as `owners`. Any reference in a
-/// disqualifying position — fn signature, type / const-generic / array
+/// disqualifying position - fn signature, type / const-generic / array
 /// length, macro or attribute token stream, doc comment, or a non-fn item
-/// — sets `disqualified`, so the caller refuses to flag the const.
+/// sets `disqualified`, so the caller refuses to flag the const.
 struct RefAnalyzer<'a> {
     /// Module path where the const is declared. An expression-position
     /// reference from a *different* module is a cross-module use, not a
@@ -443,7 +441,7 @@ struct RefAnalyzer<'a> {
     name: &'a str,
     /// `Some` while visiting a fn/method block body; carries that body's owner.
     current_owner: Option<Owner>,
-    /// Module path currently being visited.
+    /// Module path being visited.
     current_mod_path: Vec<String>,
     owners: Vec<Owner>,
     disqualified: bool,
@@ -620,7 +618,7 @@ fn token_stream_mentions(tokens: &TokenStream, name: &str) -> bool {
     })
 }
 
-/// The identifiers a format string captures inline — `{NAME}`, `{NAME:>4}` —
+/// The identifiers a format string captures inline - `{NAME}`, `{NAME:>4}` -
 /// which name a binding from inside a string literal, where no path is seen.
 /// An escaped `{{` opens no capture.
 fn format_captures(text: &str) -> impl Iterator<Item = &str> {
@@ -673,7 +671,7 @@ fn collect_token_idents(tokens: &TokenStream, out: &mut HashSet<String>) {
     }
 }
 
-/// Collects every identifier name referenced anywhere in a file — path
+/// Collects every identifier name referenced anywhere in a file - path
 /// segments, macro token streams, and attribute tokens. Used to detect
 /// cross-file uses of a const name within the same crate.
 struct NameCollector<'a> {

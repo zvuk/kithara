@@ -993,7 +993,7 @@ mod subject {
 pub enum StressCommand {
     /// Run every configured lane and preserve the evidence.
     Run(RunArgs),
-    /// Independently verify and render a downloaded run artifact.
+    /// Independently check and render a downloaded run artifact.
     Report(ReportArgs),
 }
 
@@ -1022,7 +1022,7 @@ pub struct RunArgs {
     /// Fresh raw evidence directory owned by this run.
     #[arg(long)]
     output: Option<PathBuf>,
-    /// Subject workspace whose tests are selected and executed.
+    /// Subject workspace whose tests are selected and ran.
     #[arg(long, default_value = ".")]
     subject_root: PathBuf,
     /// Configured stress mode; repeat the flag for several, empty for the
@@ -1078,14 +1078,14 @@ pub struct ReportArgs {
     expected_controller_sha: String,
     #[arg(long)]
     expected_subject_sha: String,
-    /// Mode to verify; repeat to verify several, empty for the project's list.
+    /// Mode to check; repeat to check several, empty for the project's list.
     #[arg(long = "mode")]
     modes: Vec<String>,
-    /// Configured repeatable test lane to verify; repeat for several, empty for the
+    /// Configured repeatable test lane to check; repeat for several, empty for the
     /// tier's lanes.
     #[arg(long = "lane", conflicts_with = "tier")]
     lanes: Vec<String>,
-    /// Configured stress tier to verify; empty for the project's default tier.
+    /// Configured stress tier to check; empty for the project's default tier.
     #[arg(long)]
     tier: Option<String>,
 }
@@ -1124,7 +1124,7 @@ pub fn run_stderr_output(command: &mut Command, path: &Path) -> Result<ExitStatu
 struct Paths {
     envelopes: Option<PathBuf>,
     lines: Option<PathBuf>,
-    /// One `JUnit` copy per attempt of a command lane, named by attempt.
+    /// One `JUnit` copy per try of a command lane, named by try.
     attempt_junit: PathBuf,
     attempts: PathBuf,
     inventory: PathBuf,
@@ -1138,11 +1138,10 @@ struct Paths {
 
 /// What the report expects a unit's manifest to say.
 ///
-/// The unit comes from `units`, the same place the run took it from. A unit
-/// records the runner `units` gave it, so anything else the report expects is
-/// a second opinion about the same question, and the two disagree exactly
-/// where the units differ most — a command mode runs its own command and would
-/// read as evidence of unknown origin against the test runner's identity.
+/// The unit comes from `units`, the same place the run took it from. It
+/// records the runner `units` gave it. Expecting anything else creates a
+/// conflict: a command mode runs its own command and would look foreign
+/// against the test runner's identity.
 struct ReportExpectation<'a> {
     config: &'a StressConfig,
     unit: &'a Unit<'a>,
@@ -1170,11 +1169,9 @@ impl Paths {
 
 /// Runs every unit, in order, into one evidence directory.
 ///
-/// A unit that fails does not stop the ones after it. A run exists to
-/// find out which mode and lane a flake belongs to, and a run that stopped at
-/// the first red unit would answer that question only when the answer was
-/// already known. The first failure is what the caller sees, once every unit
-/// has finished.
+/// A unit that fails does not stop later units. A run finds which mode and lane
+/// own a flake, so stopping early would hide that answer. The caller sees the
+/// first failure once every unit finishes.
 fn execute_run(args: &RunArgs, ctx: &Ctx, admit: &dyn Fn(&Path) -> Result<()>) -> Result<()> {
     let config = &ctx.config.stress;
     ensure!(config.is_configured(), "stress run is not configured");
@@ -1226,21 +1223,18 @@ fn execute_run(args: &RunArgs, ctx: &Ctx, admit: &dyn Fn(&Path) -> Result<()>) -
 
 /// Where a lane building `root` leaves its artifacts.
 ///
-/// The run names this directory instead of inheriting `CARGO_TARGET_DIR`, and it
-/// belongs to the checkout it builds: a lane that builds into a directory shared
-/// with the rest of the machine can have its binaries taken away while it is
-/// still running them, and a stress run that lasts hours is the one most likely
-/// to be standing there when it happens.
+/// The run sets this directory instead of inheriting `CARGO_TARGET_DIR`, owned
+/// by the checkout it builds. Shared build directories can evict binaries
+/// mid-run, and multi-hour stress runs are most exposed to that eviction.
 fn build_root(root: &Path, config: &StressConfig) -> PathBuf {
     root.join(&config.build_dir)
 }
 
 /// Where the test runner leaves the report a lane is measured by.
 ///
-/// Anchored at the checkout, not the build directory: nextest's store is
-/// rooted at the workspace root and does not follow `CARGO_TARGET_DIR`, so a
-/// report anchor under the build directory points where no report is ever
-/// written.
+/// Anchored at the checkout, not the build directory. Nextest's store lives at
+/// the workspace root and ignores `CARGO_TARGET_DIR`, so anchoring under the
+/// build directory misses every report.
 fn subject_junit(subject_root: &Path, config: &StressConfig) -> PathBuf {
     subject_root.join(&config.artifacts.subject_junit)
 }
@@ -1260,12 +1254,11 @@ fn validate_filter(filter: Option<&str>, default_filter: &str, units: &[Unit<'_>
     Ok(())
 }
 
-/// Records one exit code per attempt, in order.
-/// Separates one attempt's output from the next in the lane's shared log.
+/// Records one exit code per try, in order.
+/// Separates one try's output from the next in the lane's shared log.
 ///
-/// The attempts append to one file, so without a boundary a finding cannot be
-/// told apart from the same finding on a later attempt — and a violation that
-/// fires once in fifty would be indistinguishable from one that fires always.
+/// Tries append to one file. Without a boundary, a finding cannot be linked to
+/// its try, and a one-in-fifty violation looks constant.
 fn mark_attempt(log: &Path, attempt: usize) -> Result<()> {
     let mut file = OpenOptions::new()
         .create(true)
@@ -1282,15 +1275,12 @@ fn write_attempts(path: &Path, codes: &[i32]) -> Result<()> {
 }
 
 /// Runs a lane's own command as many times as the lane needs, and records what
-/// each attempt did.
+/// each try did.
 ///
-/// Repetition is the point: a violation that fires on one attempt in two is a
-/// defect with a rate, and a single green run has never been evidence that it is
-/// gone. Which side performs the repeats is the lane's own business. A command
-/// that runs its tests under nextest is handed the count and launched once, so
-/// the workspace builds once and every repeat lands in one report that names the
-/// test; a command that cannot is launched once per repeat, and then an exit
-/// code per attempt is all there is to collect.
+/// Repetition is the point: a violation firing on one try in two has a rate.
+/// One green run never proves it gone. Either side can run the repeats.
+/// Nextest-backed commands get the count once, building once into one report.
+/// Other commands launch once per repeat, leaving only exit codes per try.
 fn run_command_lane(
     subject_root: &Path,
     mode: &StressModeConfig,
@@ -1335,20 +1325,17 @@ fn run_command_lane(
 
 /// How many times the run launches a command lane to buy `count` repeats.
 ///
-/// One launch when the command repeats internally, `count` launches when it does
-/// not. The distinction is what the lane's numbers mean afterwards: launches are
-/// what an exit code can speak about, repeats are what a rate is measured over,
-/// and reporting one as the other is how a lane that ran fifty times reads as
-/// though it ran once.
+/// One launch when the command repeats internally, `count` launches when it
+/// does not. Launches tell what an exit code covers; repeats define the rate.
+/// Mixing them makes a fifty-repeat lane look like one run.
 fn command_lane_attempts(mode: &StressModeConfig, count: usize) -> usize {
     if mode.owns_repeats { 1 } else { count }
 }
 
 /// Keeps this attempt's report, if the command left one.
 ///
-/// An aborted attempt may leave nothing at all — that absence is itself
-/// evidence, and it is recorded by the copy that is missing rather than by an
-/// error here.
+/// An aborted try can leave nothing behind. That absence is evidence, recorded
+/// by the missing copy rather than by an error here.
 fn keep_attempt_report(report: &Path, directory: &Path, attempt: usize) -> Result<()> {
     if !report.is_file() {
         return Ok(());
@@ -1450,7 +1437,7 @@ impl RunInputs {
 }
 
 /// The build lease is held for the lane so the host's build-cache budget leaves these artifacts
-/// alone while the lane is still executing them.
+/// alone while the lane is still running them.
 fn run_lane(
     inputs: &RunInputs,
     config: &StressConfig,
@@ -1590,13 +1577,12 @@ fn render_raw_report(paths: &Paths, count: usize, config: &StressConfig) -> Resu
     crate::report::run(&args)
 }
 
-/// Verifies every unit of a downloaded run and renders them as one report.
+/// Checks every unit of a downloaded run and renders them as one report.
 ///
-/// The units are read independently — each carries its own manifest, inventory
-/// and `JUnit`, and each is checked against what the project says it should have
-/// been. They are rendered together because the question a run answers is a
-/// comparison, and a comparison split across documents is one the reader has
-/// to make by hand.
+/// Units are read independently. Each carries its own manifest, inventory, and
+/// `JUnit`, checked against what the project says it must be. They render
+/// together because a run answers a comparison, which must live in one
+/// document.
 fn run_report(args: &ReportArgs, ctx: &Ctx) -> Result<()> {
     let config = &ctx.config.stress;
     ensure!(config.is_configured(), "stress run is not configured");
@@ -1786,10 +1772,9 @@ fn compare(
 
 /// Why this lane is not clean, or `None` when it is.
 ///
-/// A lane can be red for two unrelated reasons: the evidence cannot be trusted,
-/// or the evidence is fine and the tests failed. The first already has a
-/// sentence; the second needs one, because "the check did not pass" with nothing
-/// named sends the reader looking for output that was never printed.
+/// A lane can be red for two reasons: untrusted evidence, or failing tests.
+/// The first already has a sentence. The second needs one, because a bare
+/// "the check did not pass" sends readers chasing unprinted output.
 fn unclean_reason(excluded: Option<&str>, verdict: &Result<()>) -> Option<String> {
     if let Some(reason) = excluded {
         return Some(reason.to_owned());
@@ -1800,11 +1785,11 @@ fn unclean_reason(excluded: Option<&str>, verdict: &Result<()>) -> Option<String
         .map(|_| "recorded a failed test or attempt".to_owned())
 }
 
-/// The verdict's findings, for the log the operator actually reads.
+/// The verdict's findings, for the log the operator reads.
 ///
 /// The report itself is a document a workflow puts in a step summary. The
 /// process that wrote it exits with "the check ran and did not pass. Its
-/// findings are above" — and above, in the job log, there was nothing. These
+/// findings are above" - and above, in the job log, there was nothing. These
 /// lines are that "above": which lane, and why.
 fn unclean_summary(unclean: &[(String, String)], report: &Path) -> Option<String> {
     if unclean.is_empty() {
@@ -1818,11 +1803,10 @@ fn unclean_summary(unclean: &[(String, String)], report: &Path) -> Option<String
     Some(summary)
 }
 
-/// Why this lane may not stand beside the others, or `None` when it may.
+/// Why this lane cannot stand beside the others, or `None` when it can.
 ///
-/// Named rather than counted: "one lane was dropped" sends the reader back to
-/// the per-lane sections to work out which one and why, and that is the join
-/// the run document exists to spare them.
+/// Named rather than counted. Saying "one lane was dropped" forces readers back
+/// to per-lane sections to join lane and reason, which this document must do.
 fn exclusion_reason(trusted: bool, lane: &crate::report::LaneReport) -> Option<String> {
     if !trusted {
         return Some("failed provenance against its expected identity".to_owned());
@@ -1842,16 +1826,14 @@ fn exclusion_reason(trusted: bool, lane: &crate::report::LaneReport) -> Option<S
 
 /// Reads what a command lane recorded and states it as rates.
 ///
-/// A lane that repeats internally has a report per repeat, so it says how often
-/// each test failed — the same number the run's own lanes report, which is
-/// what lets a sanitizer lane stand in the cross-lane comparison. A lane launched
-/// per repeat has only its exit codes, and how many attempts the command rejected
-/// is all it can say. Either way the number is the one a one-shot gate cannot
-/// produce: a sanitizer that aborts on one attempt in two is green half the time,
-/// and half the time is what has kept its defect open.
+/// A lane that repeats internally has one report per repeat and reports
+/// per-test failure rates, joining cross-lane comparisons. A lane launched per
+/// repeat has only exit codes and rejected tries. Either way, one-shot gates
+/// miss rates: a sanitizer aborting on one try in two looks green half the
+/// time.
 ///
-/// A lane launched per repeat records no retried passes: exit codes cannot say
-/// that an attempt failed and was retried into a pass.
+/// A lane launched per repeat records no retried passes: exit codes cannot
+/// show that a try failed and retried into a pass.
 fn command_lane_report(
     paths: &Paths,
     mode: &StressModeConfig,
@@ -1961,13 +1943,12 @@ fn command_lane_report(
     }
 }
 
-/// Why a command lane may not stand beside the others, or `None`.
+/// Why a command lane cannot stand beside the others, or `None`.
 ///
-/// A lane launched per repeat falls short when the run rejected launches; a
-/// lane that repeats inside one launch falls short when its own report records
-/// fewer repeats than it was given. Both leave a rate measured over fewer
-/// attempts than requested, and which one it was is what the run document has
-/// to print instead of guessing.
+/// Per-repeat launches fall short when the run rejects launches. Single-launch
+/// repeats fall short when the report records fewer repeats than requested.
+/// Both measure rates over fewer tries than requested, and the document must
+/// name which occurred.
 fn command_lane_shortfall(observed: usize, expected: usize, short: bool) -> Option<String> {
     if observed != expected {
         return Some(format!(
@@ -1977,23 +1958,22 @@ fn command_lane_shortfall(observed: usize, expected: usize, short: bool) -> Opti
     short.then(|| "the command recorded fewer repeats than it was given".to_owned())
 }
 
-/// The denominator a log finding may be reported against, or `None` when the log
-/// cannot say.
+/// The denominator a log finding can be reported against, or `None` when the
+/// log cannot say.
 ///
-/// Findings are attributed by the attempt marker written before each launch. A
-/// lane that repeats inside one launch writes one marker, so every finding it
-/// reports belongs to "attempt 0" — a rate computed from that would say 100% for
-/// a violation that fired once in fifty repeats. The per-test table above carries
-/// the rate for those lanes; this refuses to invent a second one.
+/// Findings use the try marker written before each launch. A single-launch lane
+/// writes one marker, tagging every finding `attempt 0`. Using that would
+/// claim 100% for a one-in-fifty violation. The per-test table carries that
+/// rate instead.
 fn attributable(mode: &StressModeConfig, observed: usize) -> Option<usize> {
     (!mode.owns_repeats).then_some(observed)
 }
 
 /// Reports what the sanitizer itself said, and says so when it said nothing.
 ///
-/// A rejected attempt with no finding is not a smaller version of a finding: it
-/// means the command failed for a reason this report cannot name, and printing
-/// only a count there would read as though the cause had been located.
+/// A rejected try with no finding is not a smaller finding. The command failed
+/// for an unnamed reason, so printing only a count would imply a located
+/// cause.
 fn append_findings(
     markdown: &mut String,
     log: &Path,
@@ -2049,7 +2029,7 @@ fn append_findings(
     }
 }
 
-/// Lists each finding with the attempts it appeared on, out of the attempts the
+/// Lists each finding with the tries it appeared on, out of the tries the
 /// lane ran.
 fn append_rated_findings(
     markdown: &mut String,
@@ -2092,12 +2072,10 @@ fn append_unrated_findings(
 
 /// Checks the job's own result against the run as a whole.
 ///
-/// A red job means some lane failed, and which one is a fact about the
-/// run rather than about any single manifest. Checking it per lane would
-/// call every lane that passed a liar; checking it here catches the case that
-/// actually matters — a job reported as failed whose lanes all say they
-/// succeeded, which means the failure came from somewhere the evidence does
-/// not cover.
+/// A red job means some lane failed, which is a run-wide fact rather than a
+/// manifest fact. Checking per lane would blame passing lanes. Checking here
+/// catches a failed job whose lanes all report success, meaning the failure
+/// happened outside covered evidence.
 fn verify_run_result(execute_result: ExecuteResult, exit_codes: &[Option<i32>]) -> Result<()> {
     if matches!(execute_result, ExecuteResult::Success) {
         return Ok(());
@@ -2215,9 +2193,8 @@ fn invalidate_result(markdown: &mut String) {
 
 /// The directory the whole run writes into, one level above its lanes.
 ///
-/// Freshness is demanded here rather than per lane: the lanes are created
-/// inside it as they run, so asking each of them for a directory that does not
-/// exist yet would fail on the second one.
+/// Freshness is demanded here rather than per lane. Lanes are created inside it
+/// as they run, so checking each lane would fail on the second one.
 fn prepare_run_root(root: &Path) -> Result<()> {
     ensure!(
         !root
@@ -2256,12 +2233,9 @@ fn prepare_raw_directory(paths: &Paths) -> Result<()> {
 
 /// Removes what the previous lane left at the subject's one `JUnit` path.
 ///
-/// Staging is a copy with no proof of freshness, so the proof has to come from
-/// the path being empty when the lane starts. Without this, a lane whose
-/// nextest died before writing evidence would have its predecessor's `JUnit`
-/// staged under its own name, and the report would attribute one lane's
-/// failures to the other — the exact confusion a multi-lane run exists to
-/// resolve.
+/// Staging copies without proving freshness, so the path must start empty for
+/// each lane. Otherwise, a lane whose nextest died early could stage the
+/// previous lane's `JUnit` and attribute its failures to the wrong lane.
 fn clear_previous_lane_junit(junit: &Path) -> Result<()> {
     match fs::remove_file(junit) {
         Ok(()) => Ok(()),
@@ -2479,7 +2453,7 @@ mod tests {
         mode
     }
 
-    /// A lane whose command performs the run's repeats itself.
+    /// A lane whose command runs the run's repeats itself.
     fn self_repeating_mode() -> StressModeConfig {
         let mut mode = per_repeat_mode();
         mode.owns_repeats = true;
@@ -2496,9 +2470,8 @@ mod tests {
         (config, per_repeat_mode())
     }
 
-    /// A project with a lane on the project's backend, a lane on a backend of
-    /// its own whose packages carry no flash, and a lane whose detector is on
-    /// by default.
+    /// A project with a default-backend lane, a separate-backend lane without
+    /// flash, and a lane whose detector defaults on.
     fn lanes_project() -> ProjectConfig {
         let lane = |package: &str| TestLaneConfig {
             cargo: TestCargoOptions {
@@ -2558,10 +2531,9 @@ mod tests {
         }
     }
 
-    /// A mode names the clock and the detector it is about; the rest of the
-    /// lane stays the lane's. Forcing one backend on every lane built a
-    /// backend half of them do not declare, and appending the mode's features
-    /// raw handed a lane a toggle none of its packages has.
+    /// A mode names its clock and detector; the rest stays the lane's. Forcing
+    /// one backend built undeclared backends, and appending raw mode features
+    /// gave lanes toggles their packages lack.
     #[test]
     fn a_mode_runs_each_lane_on_its_own_backend_and_toggles() {
         let project = lanes_project();
@@ -2699,10 +2671,9 @@ mod tests {
         );
     }
 
-    /// A run repeats every lane mode on every lane it names and a command mode
-    /// once, each into a directory of its own. A lane that declares no flash
-    /// resolves the same under both clocks, and repeating it under the second
-    /// would spend hours measuring the same tests a second time.
+    /// A run repeats every lane mode on each named lane and each command mode
+    /// once, in separate directories. A lane without flash resolves identically
+    /// under both clocks, so repeating it wastes hours on identical tests.
     #[test]
     fn a_run_is_each_mode_on_each_lane_without_repeating_what_it_ran() {
         let project = lanes_project();
@@ -2835,11 +2806,9 @@ mod tests {
         }
     }
 
-    /// The report has to expect the command the mode was told to run. Expecting
-    /// the test runner instead condemns a unit that did exactly what the
-    /// project asked, and a condemned unit leaves the comparison — which is how
-    /// a run can repeat its sanitizer modes and still report nothing about
-    /// them.
+    /// The report must expect the command the mode ran. Expecting the test
+    /// runner condemns a valid unit and drops it from comparison. That hides
+    /// repeated sanitizer modes from the report.
     #[test]
     fn a_command_mode_is_expected_to_have_run_its_own_command() {
         let (config, _) = command_lane_config();
@@ -2862,10 +2831,9 @@ mod tests {
         );
     }
 
-    /// nextest's store is rooted at the workspace root and ignores
-    /// `CARGO_TARGET_DIR`, so the report anchor stays on the checkout even
-    /// while the build is sent to the run's own directory. Anchoring it under
-    /// the build directory reads a path where no report is ever written.
+    /// Nextest's store lives at the workspace root and ignores `CARGO_TARGET_DIR`,
+    /// so the report anchor stays on the checkout. Anchoring it under the build
+    /// directory points where no report is ever written.
     #[test]
     fn a_lane_is_measured_by_the_report_under_the_checkout_it_tests() {
         let mut config = StressConfig::default();
@@ -2888,7 +2856,7 @@ mod tests {
         paths
     }
 
-    /// A sanitizer that fires on one attempt in two is green half the time. The
+    /// A sanitizer that fires on one try in two is green half the time. The
     /// run's job is to state that as a rate rather than as a verdict.
     #[test]
     fn a_command_lane_reports_how_many_attempts_the_command_rejected() {
@@ -2912,7 +2880,7 @@ mod tests {
     }
 
     /// An exit code says a lane is red. It does not say which contract broke,
-    /// where, or on which attempts — and without that the reader is back to
+    /// where, or on which tries - and without that the reader is back to
     /// opening the log and guessing.
     #[test]
     fn a_command_lane_names_the_violation_the_sanitizer_reported() {
@@ -2948,7 +2916,7 @@ mod tests {
         assert!(report.markdown.contains("50.00%"), "{}", report.markdown);
     }
 
-    /// A rejected attempt the report cannot explain must say so. Printing only
+    /// A rejected try the report cannot explain must say so. Printing only
     /// a count there reads as though the cause had been located.
     #[test]
     fn a_rejection_without_a_sanitizer_report_is_declared_unexplained() {
@@ -3010,13 +2978,13 @@ mod tests {
 
     /// A lane that repeats inside one launch pays for a rebuild and a cold start
     /// per launch. Launched fifty times, it pays fifty of each for the fifty
-    /// repeats its own runner was going to perform anyway.
+    /// repeats its own runner was going to run anyway.
     #[test]
     fn a_lane_that_owns_its_repeats_is_launched_once() {
         assert_eq!(recorded_repeats(&self_repeating_mode(), 3).len(), 1);
     }
 
-    /// The count has to reach the runner that performs the repeats. Without it
+    /// The count has to reach the runner that runs the repeats. Without it
     /// the lane runs its selection once and the report calls that fifty.
     #[test]
     fn a_lane_that_owns_its_repeats_is_handed_the_count() {
@@ -3033,8 +3001,8 @@ mod tests {
         assert_eq!(recorded_repeats(&per_repeat_mode(), 3).len(), 3);
     }
 
-    /// Handing the count to a lane launched per repeat would multiply the two:
-    /// three launches of three repeats each, for the three that were asked for.
+    /// Passing the count to a per-repeat launch multiplies them: three launches
+    /// of three repeats each for three requested.
     #[test]
     fn a_lane_that_does_not_own_its_repeats_is_not_handed_a_count() {
         assert!(
@@ -3097,10 +3065,9 @@ mod tests {
         (consts::SUITE.to_owned(), consts::CASE.to_owned())
     }
 
-    /// A lane that repeats internally is measured per test, like the lanes the
-    /// run drives itself. Without those rates it contributes nothing to the
-    /// cross-lane comparison — which is how a run can repeat three sanitizer
-    /// lanes and say nothing about any test in them.
+    /// A lane that repeats internally is measured per test like runner-driven
+    /// lanes. Without those rates, it contributes nothing to cross-lane
+    /// comparisons, leaving repeated sanitizer tests invisible.
     #[test]
     fn a_self_repeating_lane_reports_a_rate_per_test() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -3204,7 +3171,7 @@ mod tests {
         );
     }
 
-    /// A lane that verified and passed is not a finding.
+    /// A lane that checked and passed is not a finding.
     #[test]
     fn a_trustworthy_lane_that_passed_is_clean() {
         assert!(unclean_reason(None, &Ok(())).is_none());
@@ -3253,10 +3220,9 @@ mod tests {
         assert!(report.incomplete.is_some(), "{}", report.markdown);
     }
 
-    /// The run document is the only place a reader learns why a lane was struck
-    /// out, and it used to assert one cause for every shortfall. Run 33752112563
-    /// printed "fewer iterations than requested" against a lane whose own
-    /// section reported all fifty it was asked for.
+    /// The run document tells readers why a lane was struck out. It used to
+    /// blame every shortfall on one cause: run 33752112563 printed "fewer
+    /// iterations than requested" for a lane reporting all fifty.
     #[test]
     fn an_excluded_lane_is_named_by_the_shortfall_it_reported() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -3297,9 +3263,8 @@ mod tests {
         );
     }
 
-    /// A lane launched once writes one attempt marker, so every finding in its
-    /// log belongs to "attempt 0". A rate computed from that would say 100% for a
-    /// violation that fired once in fifty repeats.
+    /// A lane launched once writes one try marker, tagging every finding
+    /// `attempt 0`. Using that would claim 100% for a one-in-fifty violation.
     #[test]
     fn a_self_repeating_lane_does_not_rate_its_findings_by_attempt() {
         let temp = tempfile::tempdir().expect("tempdir");

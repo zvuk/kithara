@@ -64,13 +64,13 @@ impl Check<crate::config::ArchConfig> for RedundantReexport {
 #[derive(Debug)]
 struct CrateInfo {
     /// All `pub use` records (strict `pub`, not `pub(crate)`/`pub(super)`):
-    /// target canonical path → list of sites.
+    /// target canonical path -> list of sites.
     pub_uses: BTreeMap<String, Vec<ReexportSite>>,
     /// Local types (struct/enum/trait/type alias) defined anywhere in the crate
-    /// with `pub` or `pub(crate)` visibility — keyed by the bare ident.
+    /// with `pub` or `pub(crate)` visibility - keyed by the bare ident.
     pub_local_types: BTreeSet<String>,
     crate_name: String,
-    /// `(impl_target_ident, assoc_type_ident, alias_ident, file, span)` —
+    /// `(impl_target_ident, assoc_type_ident, alias_ident, file, span)` -
     /// associated types of public traits on public-reachable types.
     assoc_types: Vec<AssocTypeRecord>,
 }
@@ -81,7 +81,7 @@ struct ReexportSite {
     ident: String,
     /// `true` when the `pub use` lives in `lib.rs` at the crate root (the
     /// primary mountpoint for a type's canonical name). `false` when it lives
-    /// in a nested module (`pub mod internal`, `pub mod ffi`, ...) — an
+    /// in a nested module (`pub mod internal`, `pub mod ffi`, ...) - an
     /// alternative mountpoint that introduces a second path.
     is_root_lib: bool,
     col: usize,

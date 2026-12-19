@@ -169,7 +169,7 @@ fn collect_use_tree(
 }
 
 /// Try to map a `crate::a::b::c` path to a `.rs` file under `<crate_root>/src/`.
-/// Tries `src/a/b/c.rs`, `src/a/b/c/mod.rs`, `src/a/b.rs` (the last segment may be an item).
+/// Tries `src/a/b/c.rs`, `src/a/b/c/mod.rs`, `src/a/b.rs` (the last segment can be an item).
 fn resolve_module_to_file(crate_root: &Path, segments: &[String]) -> Option<PathBuf> {
     if segments.is_empty() {
         return None;

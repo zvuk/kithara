@@ -70,9 +70,8 @@ fn hold_within(directory: &Path, bound: Duration) -> io::Result<Lease> {
 
 /// Takes the shared lock on the open lease `file` at `path`.
 ///
-/// A reclaim moves a directory away before it lets go of the lock, so a lock
-/// a waiter then gets can guard a file that no longer sits at `path`. That
-/// lock is no lease, and `None` tells the caller to open the lease again.
+/// A reclaim moves a directory away before releasing its lock. A waiter can
+/// get a lock on a file no longer at `path`. `None` tells the caller to reopen.
 fn take(file: File, path: &Path, deadline: Instant) -> io::Result<Option<Lease>> {
     let probe = file.try_clone()?;
     let subject = format!("the build directory lease {}", path.display());
@@ -105,10 +104,9 @@ pub fn evict(directory: &Path) -> io::Result<Option<Eviction>> {
     fence(open(&path)?, &path)
 }
 
-/// Takes the exclusive lock on the open lease `file` at `path`, or nothing
-/// when a job holds it or the lease no longer sits at `path`: another eviction
-/// moved the directory away while this one opened it, and the lock would
-/// guard the moved directory, not whatever stands at `path` now.
+/// Takes the exclusive lock on the open lease `file` at `path`.
+/// Returns `None` if held or moved away while opening. Otherwise the lock
+/// would guard the moved directory, not the current `path`.
 fn fence(file: File, path: &Path) -> io::Result<Option<Eviction>> {
     let probe = file.try_clone()?;
     let lock = match FileLock::try_exclusive(file) {
@@ -214,8 +212,8 @@ mod tests {
         drop((first, second));
     }
 
-    /// A lock does not cross a virtual machine's boundary, so a lease also
-    /// says it is alive in a file an evictor on the other side can read.
+    /// A lock does not cross a VM boundary. So a lease also marks liveness in
+    /// a file an evictor on the other side can read.
     #[test]
     fn a_held_lease_beats() {
         let temp = TempDir::new().unwrap();
@@ -320,8 +318,8 @@ mod tests {
         drop(eviction);
     }
 
-    /// An evictor moves a directory away before it lets go of its lease, so
-    /// the lock a waiting job then gets guards a directory that is gone.
+    /// An evictor moves a directory away before releasing its lease.
+    /// A waiting job's lock then guards a directory that is gone.
     #[test]
     fn a_lock_on_a_lease_moved_away_is_no_lease() {
         let temp = TempDir::new().unwrap();
@@ -337,10 +335,9 @@ mod tests {
         assert!(taken.is_none(), "a lock on the moved lease guards nothing");
     }
 
-    /// Two evictions race for one directory: the one that loses opens the
-    /// lease, the winner moves the directory aside, and a job builds in a new
-    /// one at the old path. The loser's lock guards the moved directory, and
-    /// taking it for the new one would move a live build away.
+    /// Two evictions race for one directory while a new build starts at the
+    /// old path. The loser's lock guards the moved directory. Treating it as
+    /// the new lease would evict a live build.
     #[test]
     fn an_eviction_lock_on_a_lease_moved_away_is_no_eviction() {
         let temp = TempDir::new().unwrap();

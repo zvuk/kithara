@@ -484,8 +484,8 @@ mod tests {
 
     /// The double's file name, which keeps the platform's executable suffix.
     ///
-    /// Windows refuses to start a file that has lost its `.exe`, so the copy
-    /// each test makes is named the same way as the binary Cargo built.
+    /// Windows refuses to start files without `.exe`. Test copies keep the
+    /// suffix from the binary Cargo built.
     fn double_name() -> String {
         format!(
             "{DOUBLE}{}",

@@ -14,10 +14,9 @@ pub(crate) struct Blocker {
 
 /// Names what stopped the lane, or `None` when its log carries no diagnostic.
 ///
-/// The first diagnostic is the reason: `rustc` prints the defect it found
-/// before `cargo` prints that it could not compile, and `cargo` prints that
-/// before the runner prints the exit code it propagated. Reading the last line
-/// would name the messenger.
+/// The first diagnostic is the reason. `rustc` prints the defect before
+/// `cargo` reports the build failure, and `cargo` prints before the runner
+/// reports the exit code. Reading the last line names only the messenger.
 pub(crate) fn blocker(log: &str, budgets: &StressRenderBudgets) -> Option<Blocker> {
     let clean = strip_ansi(log);
     let mut seen = BTreeSet::new();
@@ -36,9 +35,9 @@ pub(crate) fn blocker(log: &str, budgets: &StressRenderBudgets) -> Option<Blocke
     Some(Blocker { reason, lines })
 }
 
-/// `cargo` prefixes its own failures and every `rustc` diagnostic it forwards
-/// with `error`, so those two shapes are all a log needs to name the cause: the
-/// coded diagnostic that broke the build, and the command that gave up on it.
+/// `cargo` prefixes its failures and forwarded `rustc` diagnostics with
+/// `error`. Those two shapes name both the coded diagnostic that broke the
+/// build and the command that stopped on it.
 fn diagnostic(line: &str) -> bool {
     let line = line.trim_start();
     line.starts_with("error[") || line.starts_with("error:")

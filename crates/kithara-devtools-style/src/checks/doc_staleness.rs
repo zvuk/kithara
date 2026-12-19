@@ -93,8 +93,8 @@ fn scan_content(
     violations
 }
 
-/// The Rust identifier a span names, or `None` when the span is prose, a
-/// command, a path, or any other shape the sources cannot be asked about.
+/// The Rust identifier a span names, or `None` for prose, commands, paths,
+/// or other shapes the sources cannot match.
 fn identifier(span: &str) -> Option<String> {
     let text = span.trim();
     if text.is_empty() || text.contains(char::is_whitespace) {
