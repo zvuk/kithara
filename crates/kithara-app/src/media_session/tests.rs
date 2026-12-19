@@ -138,7 +138,12 @@ async fn laba_595_play_and_pause_commands_are_idempotent_unlike_toggle(tone_mp3:
                 command: Command::Deck { deck, cmd },
                 seq,
             });
-            crate::mock::render_rig(rig, 128);
+            rig.until(
+                "deck A settles into the commanded playback state",
+                Rig::DEADLINE,
+                |_| {},
+                |rig| rig.queues[0].is_playing() == playing,
+            );
             assert_eq!(rig.queues[0].is_playing(), playing);
         }
     })
