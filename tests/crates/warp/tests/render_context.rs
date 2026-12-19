@@ -1,6 +1,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
 
+mod allowed_render;
+
 use std::num::NonZeroU32;
 
 use ::kithara::{

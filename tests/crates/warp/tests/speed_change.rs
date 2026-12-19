@@ -39,8 +39,8 @@ const BEATS_PER_BAR: usize = 4;
 /// renders ahead plus one block.
 const CHANGE_REACH_FRAMES: usize = 48_000;
 
-struct Onset {
-    frame: usize,
+pub(super) struct Onset {
+    pub(super) frame: usize,
     downbeat: bool,
 }
 
@@ -76,7 +76,7 @@ fn session() -> HostConfig<TestPools> {
 }
 
 #[kithara_test_utils::kithara::hang_watchdog]
-async fn playing_deck(
+pub(super) async fn playing_deck(
     temp_dir: &TestTempDir,
     backend: StretchKind,
     keylock: bool,
@@ -218,7 +218,7 @@ async fn play(temp_dir: &TestTempDir, backend: StretchKind, keylock: bool) -> Ta
     }
 }
 
-fn onsets(master: &[f32]) -> Vec<Onset> {
+pub(super) fn onsets(master: &[f32]) -> Vec<Onset> {
     /// A beat the pulse's onset crosses: a fifth of the quieter beat's peak.
     const ONSET_LEVEL: f32 = 0.06;
     /// Frames after an onset no other onset starts: well past a 40 ms pulse and
