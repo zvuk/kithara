@@ -445,6 +445,7 @@ fn unknown_media_translation_refuses_commands_without_changing_the_snapshot(#[ca
 #[kithara::test]
 fn an_alignment_replaces_older_future_speeds_without_cancelling_keylock() {
     let (mut track, mut inbox) = playing_prepared(Duration::ZERO);
+    retain_projection_source(&mut track, NonZeroU32::new(48_000).expect("rate"));
     let segment = track.segment.id;
     let mut rig = rig();
     command_at_zero(
@@ -572,6 +573,7 @@ fn an_alignment_replaces_older_future_speeds_without_cancelling_keylock() {
 #[kithara::test]
 fn independent_lane_speeds_keep_their_time_order_after_an_earlier_insertion() {
     let (mut track, mut inbox) = playing_prepared(Duration::ZERO);
+    retain_projection_source(&mut track, NonZeroU32::new(48_000).expect("rate"));
     let segment = track.segment.id;
     let future = track
         .send_lane(
@@ -620,6 +622,7 @@ fn independent_lane_speeds_keep_their_time_order_after_an_earlier_insertion() {
 #[kithara::test]
 fn a_pending_next_speed_still_blocks_projection_after_an_applied_timed_speed() {
     let (mut track, mut inbox) = playing_prepared(Duration::ZERO);
+    retain_projection_source(&mut track, NonZeroU32::new(48_000).expect("rate"));
     let segment = track.segment.id;
     let mut rig = rig();
     in_pass(&mut rig, frame(0), |out| {
@@ -694,6 +697,7 @@ fn planned_media_position_integrates_the_raw_prefix_before_clamping(
     track.extent.media_origin = Some(Duration::from_millis(576));
     track.segment.speed = 2.0;
     arm_playing(&mut track, Position::ZERO);
+    retain_projection_source(&mut track, NonZeroU32::new(1_000).expect("millisecond clock"));
     let (position, speed) = track
         .planned(
             frame(at),

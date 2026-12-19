@@ -19,7 +19,7 @@ fn a_late_lane_answer_is_published_with_its_owner_turn() {
     let segment = track.segment.id;
     let bound = Bound::AtOrAfter(frame(128));
     in_pass(&mut rig, frame(0), |out| track.tick(frame(0), out));
-    assert_eq!(track.entry(bound), None);
+    assert_eq!(track_entry(&track, &mut rig, bound), None);
     inbox.drain();
     inbox
         .next_due(LaneFrame { segment, frame: 0 }, 1)
@@ -33,12 +33,12 @@ fn a_late_lane_answer_is_published_with_its_owner_turn() {
         track.lane_receipt().is_none(),
         "a late reply cannot bypass the owner's next turn"
     );
-    assert_eq!(track.entry(bound), None);
+    assert_eq!(track_entry(&track, &mut rig, bound), None);
     in_pass(&mut rig, frame(128), |out| track.tick(frame(128), out));
     assert!(
         matches!(track.lane_receipt(), Some(Settled::Applied { seq: answered, .. }) if answered == seq)
     );
-    assert_eq!(track.entry(bound), Some(frame(128)));
+    assert_eq!(track_entry(&track, &mut rig, bound), Some(frame(128)));
     assert!(track.lane_receipt().is_none());
 }
 
@@ -151,9 +151,9 @@ async fn a_segment_entry_keeps_its_native_curve_and_waits_for_native_readiness(
     let segment = track.segment.id;
     let bound = Bound::AtOrAfter(frame(128));
     assert!(!track.segment.ready);
-    assert_eq!(track.entry(bound), None);
+    assert_eq!(track_entry(&track, &mut rig, bound), None);
     track.status = TrackStatus::Loading;
-    assert_eq!(track.entry(bound), None);
+    assert_eq!(track_entry(&track, &mut rig, bound), None);
     assert_ne!(
         track
             .lane_commands
@@ -193,9 +193,9 @@ async fn a_segment_entry_keeps_its_native_curve_and_waits_for_native_readiness(
     );
     assert_eq!(track.prepared_speed(), applied.then_some(&curve));
     assert_eq!(track.segment.ready, applied);
-    assert_eq!(track.entry(bound), applied.then_some(frame(128)));
+    assert_eq!(track_entry(&track, &mut rig, bound), applied.then_some(frame(128)));
     track.status = TrackStatus::Loaded;
-    assert_eq!(track.entry(bound), applied.then_some(frame(128)));
+    assert_eq!(track_entry(&track, &mut rig, bound), applied.then_some(frame(128)));
     if !applied {
         for host_rate in [false, true] {
             for status in [
@@ -375,7 +375,10 @@ async fn assert_preparation_refusal(host_rate: bool, initial: TrackStatus, reser
         in_pass(&mut rig, frame(32), |out| track.prepare_entry(frame(128), out)),
         Err(PlayError::Lane(reason)) if reason == failure
     ));
-    assert_eq!(track.entry(Bound::AtOrAfter(frame(128))), None);
+    assert_eq!(
+        track_entry(&track, &mut rig, Bound::AtOrAfter(frame(128))),
+        None
+    );
     assert!(matches!(
         in_pass(&mut rig, frame(32), |out| track.admit(
             TrackSettingsChange::Speed(1.25), When::Next, out
@@ -409,7 +412,10 @@ async fn assert_preparation_refusal(host_rate: bool, initial: TrackStatus, reser
     in_pass(&mut rig, frame(256), |out| track.tick(frame(256), out));
     assert_eq!(track.snapshot().status, failed);
     assert_eq!(track.play, None);
-    assert_eq!(track.entry(Bound::AtOrAfter(frame(384))), None);
+    assert_eq!(
+        track_entry(&track, &mut rig, Bound::AtOrAfter(frame(384))),
+        None
+    );
     assert!(!track.snapshot().pending_lane);
 }
 
@@ -1022,9 +1028,9 @@ fn an_older_native_ready_receipt_cannot_admit_the_replacement_segment() {
     let current = track.segment.id;
     let bound = Bound::AtOrAfter(frame(128));
     assert!(!track.segment.ready);
-    assert_eq!(track.entry(bound), None);
+    assert_eq!(track_entry(&track, &mut rig, bound), None);
     track.status = TrackStatus::Loading;
-    assert_eq!(track.entry(bound), None);
+    assert_eq!(track_entry(&track, &mut rig, bound), None);
     assert_ne!(old, current);
     inbox.drain();
     inbox
@@ -1047,9 +1053,9 @@ fn an_older_native_ready_receipt_cannot_admit_the_replacement_segment() {
         .expect("old receipt intake")
     );
     assert!(!track.segment.ready);
-    assert_eq!(track.entry(bound), None);
+    assert_eq!(track_entry(&track, &mut rig, bound), None);
     track.status = TrackStatus::Loaded;
-    assert_eq!(track.entry(bound), None);
+    assert_eq!(track_entry(&track, &mut rig, bound), None);
     track.status = TrackStatus::Loading;
     assert!(track.snapshot().pending_lane);
     assert_eq!(track.prepared_speed(), Some(&curve));
@@ -1074,9 +1080,9 @@ fn an_older_native_ready_receipt_cannot_admit_the_replacement_segment() {
     );
     assert!(track.segment.ready);
     assert_eq!(track.segment.id, current);
-    assert_eq!(track.entry(bound), Some(frame(128)));
+    assert_eq!(track_entry(&track, &mut rig, bound), Some(frame(128)));
     track.status = TrackStatus::Loaded;
-    assert_eq!(track.entry(bound), Some(frame(128)));
+    assert_eq!(track_entry(&track, &mut rig, bound), Some(frame(128)));
     assert!(!track.snapshot().pending_lane);
 }
 
@@ -1287,6 +1293,7 @@ fn an_alignment_uses_one_credit_and_settles_every_part(#[case] applied: bool) {
     }
     assert!(inbox.next_due(at, 1).is_none());
     track.settle_lane();
+    retain_projection_source(&mut track, mock::SAMPLE_RATE);
     assert_eq!(
         track.lane_commands.operations().len(),
         if applied { 2 } else { 0 }

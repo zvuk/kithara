@@ -271,7 +271,10 @@ async fn lane_retirement_survives_a_full_dispatcher(#[case] drive: RetirementDri
     let mut replies = rig.block(frame(0), 0.0);
     settle(&mut track, &mut rig, &mut replies);
     assert_eq!(track.status(), TrackStatus::Loaded);
-    assert_eq!(track.entry(Bound::AtOrAfter(frame(0))), Some(frame(0)));
+    assert_eq!(
+        track_entry(&track, &mut rig, Bound::AtOrAfter(frame(0))),
+        Some(frame(0))
+    );
 }
 
 #[kithara::test]

@@ -41,7 +41,10 @@ pub trait Player {
     ) -> Result<Option<Seq>, PlayError>;
 
     /// The proven entry nearest to `bound` on its requested side, if known.
-    fn entry(&self, bound: Bound) -> Option<SessionFrame>;
+    ///
+    /// `out` lends the owner pass. A pass-dependent player without clocks
+    /// answers `None`.
+    fn entry(&self, bound: Bound, out: &Outbox<'_>) -> Option<SessionFrame>;
 
     /// Takes what an executor answered: what the player holds from it moves in,
     /// and the outcome goes up.

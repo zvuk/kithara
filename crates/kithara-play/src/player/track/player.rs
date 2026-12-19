@@ -23,7 +23,7 @@ impl Player for PlayerImpl {
     type Command = TrackCommand;
     type Snapshot = TrackSnapshot;
 
-    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
+    fn entry(&self, bound: Bound, _out: &Outbox<'_>) -> Option<SessionFrame> {
         if self.preparation_closed() {
             return None;
         }

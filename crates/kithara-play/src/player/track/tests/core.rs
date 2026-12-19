@@ -332,6 +332,10 @@ pub(super) fn lane_applied(
     }
 }
 
+pub(super) fn track_entry(track: &Track, rig: &mut Rig, bound: crate::Bound) -> Option<SessionFrame> {
+    in_pass(rig, frame(0), |out| track.entry(bound, out))
+}
+
 pub(super) fn in_pass<R>(
     rig: &mut Rig,
     now: SessionFrame,
@@ -1503,6 +1507,7 @@ fn worker_handoff_geometry_derives_source_output_and_beat_together() {
         position: Position::ZERO,
     });
     let rate = NonZeroU32::new(48_000).expect("sample rate");
+    retain_projection_source(&mut track, rate);
     let mut geometry = Vec::new();
     for (at, source, beat) in [(96_000, 96_000, 4.0), (120_000, 120_000, 5.0)] {
         let (position, speed) = track
@@ -3937,7 +3942,10 @@ async fn a_loaded_track_sends_each_change_to_its_lane() {
     let segment = track.segment.id;
     assert_ne!(segment, SegmentId::FIRST);
     assert!(!track.segment.ready);
-    assert_eq!(track.entry(crate::Bound::AtOrAfter(frame(128))), None);
+    assert_eq!(
+        track_entry(&track, &mut rig, crate::Bound::AtOrAfter(frame(128))),
+        None
+    );
     inbox.drain();
     let due = inbox
         .next_due(LaneFrame { segment, frame: 0 }, 1)
@@ -4126,7 +4134,10 @@ async fn an_unchanged_speed_target_still_cancels_a_ramp() {
                 if *id == segment && from.is_zero() && *speed == curve)
             );
             assert!(!track.segment.ready);
-            assert_eq!(track.entry(crate::Bound::AtOrAfter(frame(128))), None);
+            assert_eq!(
+                track_entry(&track, &mut rig, crate::Bound::AtOrAfter(frame(128))),
+                None
+            );
         }
         assert_eq!(track.snapshot().speed, 1.0);
         due.apply(lane_applied(None, (!sounding).then_some(segment)));

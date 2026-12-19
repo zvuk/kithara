@@ -23,7 +23,7 @@ use super::{
         settings::{TrackSettings, TrackSettingsChange},
     },
     core::PlayerImpl,
-    geometry::{RestatedLaw, curve_area, curve_speed},
+    geometry::{RestatedLaw, law_rate, remaining_law},
     seat::Seat,
     state::{EndPlan, Lane, LaneOperation, PlannedChange, Position, TrackStatus},
 };
@@ -117,47 +117,36 @@ impl Track for PlayerImpl {
         at: SessionFrame,
         sample_rate: NonZeroU32,
     ) -> Result<(Position, f64), PlayError> {
-        let media_origin = self.extent.media_origin.ok_or(PlayError::Untimed)?;
-        let (mark, target) = self.planned_target(at)?;
+        let (mark, span, offset) = self.planned_span()?;
+        let (_, target) = self.planned_target(at)?;
         let commands = self.lane_changes(true)?;
-        let base = SpeedCurve::Constant(self.segment.speed);
-        let mut curve = &base;
-        let mut origin = f64::from(self.segment.speed);
-        let mut start = 0;
+        let mut trajectory = self.trajectory_at(mark, span, offset, sample_rate, &commands)?;
         let mut cursor = mark.lane.frame;
-        let mut position = mark.position.as_secs_f64();
-        for (frame, _, change) in commands.iter().filter(|(frame, _, _)| *frame <= target) {
+        for (frame, _, change) in commands
+            .iter()
+            .filter(|(frame, _, _)| *frame > mark.lane.frame && *frame <= target)
+        {
             if frame > cursor {
-                position += curve_area(
-                    curve,
-                    origin,
-                    cursor.saturating_sub(start),
-                    frame.saturating_sub(start),
-                )? / f64::from(sample_rate.get());
+                trajectory
+                    .advance_by(0, sample_rate, frame - cursor)
+                    .map_err(|error| PlayError::Internal(error.to_string()))?;
                 cursor = frame;
             }
-            match change {
-                PlannedChange::Speed(next) => {
-                    origin = curve_speed(curve, origin, frame.saturating_sub(start))?;
-                    start = frame;
-                    curve = next;
-                }
-                PlannedChange::Jump(to) if frame > mark.lane.frame => position = to.as_secs_f64(),
-                PlannedChange::Jump(_) => {}
-            }
+            project_change(&mut trajectory, &change, sample_rate)?;
         }
-        position += curve_area(
-            curve,
-            origin,
-            cursor.saturating_sub(start),
-            target.saturating_sub(start),
-        )? / f64::from(sample_rate.get());
-        let position =
-            Position::try_from_secs_f64((position - media_origin.as_secs_f64()).max(0.0))
+        if target > cursor {
+            trajectory
+                .advance_by(0, sample_rate, target - cursor)
                 .map_err(|error| PlayError::Internal(error.to_string()))?;
+        }
+        let ratio = trajectory
+            .at_offset(0, sample_rate, 0)
+            .map_err(|error| PlayError::Internal(error.to_string()))?;
         Ok((
-            position,
-            curve_speed(curve, origin, target.saturating_sub(start))?,
+            self.media_from_ratio(ratio)?,
+            trajectory
+                .rate_at_offset(0)
+                .map_err(|error| PlayError::Internal(error.to_string()))?,
         ))
     }
 
@@ -217,7 +206,7 @@ impl Track for PlayerImpl {
             if frame > target && law.is_empty() {
                 law.restate(curve, origin, target.saturating_sub(start), 0)?;
             }
-            origin = curve_speed(curve, origin, frame.saturating_sub(start))?;
+            origin = law_rate(curve, origin, frame.saturating_sub(start))?;
             start = frame;
             curve = next;
             if frame > target {
@@ -241,7 +230,7 @@ impl Track for PlayerImpl {
         {
             return Ok(false);
         }
-        Ok(self.entry(Bound::AtOrAfter(at)).is_some())
+        Ok(self.entry(Bound::AtOrAfter(at), out).is_some())
     }
 
     fn prepared_speed(&self) -> Option<&SpeedCurve> {
@@ -396,9 +385,8 @@ impl PlayerImpl {
                 break;
             }
         }
-        let base = SpeedCurve::Constant(self.segment.speed);
-        let mut curve = &base;
-        let mut origin = f64::from(self.segment.speed);
+        let rate = self.lane_rate();
+        let mut trajectory = SourceTrajectory::new(self.segment.speed);
         let mut start = 0;
         for operation in &prefix[anchor_index.unwrap_or(0)..] {
             let Some(next) = speed_curve(&operation.command) else {
@@ -410,11 +398,24 @@ impl PlayerImpl {
             let Some(at) = operation.frame_for(segment) else {
                 continue;
             };
-            origin = curve_speed(curve, origin, at.saturating_sub(start))?;
-            curve = next;
+            if at > start {
+                trajectory
+                    .advance_by(0, rate, at - start)
+                    .map_err(|error| PlayError::Internal(error.to_string()))?;
+            }
+            trajectory
+                .replace(next.clone())
+                .map_err(|error| PlayError::Internal(error.to_string()))?;
             start = at;
         }
-        curve_speed(curve, origin, frame.saturating_sub(start))?
+        if frame > start {
+            trajectory
+                .advance_by(0, rate, frame - start)
+                .map_err(|error| PlayError::Internal(error.to_string()))?;
+        }
+        trajectory
+            .rate_at_offset(0)
+            .map_err(|error| PlayError::Internal(error.to_string()))?
             .to_f32()
             .ok_or(PlayError::Untimed)
     }
@@ -474,6 +475,59 @@ impl PlayerImpl {
         })
         .map(Some)
         .ok_or(PlayError::Untimed)
+    }
+
+    fn lane_rate(&self) -> NonZeroU32 {
+        self.observed_source
+            .or(self.source_basis)
+            .map_or(NonZeroU32::MIN, |source| source.spec.sample_rate)
+    }
+
+    fn media_from_ratio(&self, ratio: (u128, NonZeroU128)) -> Result<Position, PlayError> {
+        let source = self.observed_source.ok_or(PlayError::Untimed)?;
+        let origin = self.extent.media_origin.ok_or(PlayError::Untimed)?;
+        let span = SourceSpan::try_from((
+            ratio.0,
+            ratio.1.get(),
+            ratio.1,
+            source.spec.sample_rate,
+            1,
+        ))
+        .map_err(|()| PlayError::Untimed)?;
+        let raw = span.position_at(0).ok_or(PlayError::Untimed)?;
+        Ok(self.content_position_from(origin, raw))
+    }
+
+    pub(super) fn continued_speed(&self) -> Result<SpeedCurve, PlayError> {
+        let frame = match self
+            .resume
+            .or(self.mark)
+            .filter(|mark| mark.lane.segment == self.segment.id)
+        {
+            Some(mark) => mark.lane.frame,
+            None if matches!(
+                self.status,
+                TrackStatus::Loading | TrackStatus::Loaded | TrackStatus::Paused { .. }
+            ) =>
+            {
+                0
+            }
+            None => return Ok(SpeedCurve::Constant(self.projected_settings().speed())),
+        };
+        let commands = self.lane_changes(false)?;
+        let base = SpeedCurve::Constant(self.segment.speed);
+        let mut curve = base.clone();
+        let mut origin = f64::from(self.segment.speed);
+        let mut start = 0;
+        for (at, _, change) in commands.iter().filter(|(at, _, _)| *at <= frame) {
+            let PlannedChange::Speed(next) = change else {
+                continue;
+            };
+            origin = law_rate(&curve, origin, at.saturating_sub(start))?;
+            start = at;
+            curve = next.clone();
+        }
+        remaining_law(&curve, origin, frame.saturating_sub(start))
     }
 
     fn planned_span(&self) -> Result<(SlotMark, SourceSpan, u64), PlayError> {
