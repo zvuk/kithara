@@ -6,6 +6,7 @@ use kithara_devtools::{Ctx, util::nightly_toolchain, verdict::ChildFailure};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::command::check_rust_component_nightly;
 use crate::{ci::process::Process, consts};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
@@ -46,10 +47,6 @@ struct LibraryTests {
     #[serde(rename = "default-features")]
     default_features: bool,
     features: Vec<String>,
-}
-
-pub(super) fn run(args: &TestArgs, ctx: &Ctx) -> Result<()> {
-    execute(args, ctx, &Process::new(&ctx.root, BTreeMap::new()))
 }
 
 fn libraries<'a>(
@@ -120,7 +117,7 @@ fn fixture_binaries(messages: &str) -> Result<BTreeMap<OsString, OsString>> {
     Ok(binaries)
 }
 
-fn execute(args: &TestArgs, ctx: &Ctx, process: &Process) -> Result<()> {
+pub(super) fn execute(args: &TestArgs, ctx: &Ctx, process: &Process) -> Result<()> {
     if args.suite == Suite::WebCodecs && args.browser != Browser::Chrome {
         return Err(ChildFailure::inherited(
             "the WebCodecs suite requires chrome".to_owned(),
@@ -134,6 +131,9 @@ fn execute(args: &TestArgs, ctx: &Ctx, process: &Process) -> Result<()> {
             .into_iter()
             .map(|p| (p.name.as_str(), &p.metadata)),
     )?;
+    // Every suite below rebuilds `std` from `rust-src`. A nightly without it
+    // fails here, before the native builds.
+    check_rust_component_nightly(process, "rust-src")?;
     let cargo = ctx.config.tools.program("cargo");
     process.run(
         cargo,
@@ -304,6 +304,38 @@ mod tests {
         assert!(fixture_binaries(&browser_only).is_err());
     }
 
+    /// The suite rebuilds `std` from `rust-src`. A nightly without it fails
+    /// the suite before the native builds start, not inside the first
+    /// fixture build.
+    #[test]
+    fn a_nightly_without_rust_src_refuses_before_any_build() {
+        let (_root, ctx) = workspace("");
+        let process = Process::recording(
+            &ctx.root,
+            Recording::default().with_reply(
+                &["rustup", "component", "list", "--installed", "--toolchain"],
+                "rustfmt-aarch64-apple-darwin\n",
+            ),
+        );
+        let args = TestArgs {
+            browser: Browser::Safari,
+            suite: Suite::All,
+            audio_route: AudioRoute::Include,
+        };
+
+        let error = execute(&args, &ctx, &process).unwrap_err();
+
+        let message = format!("{error:#}");
+        assert!(message.contains("rust-src not installed"), "{message}");
+        assert!(message.contains(&nightly_toolchain()), "{message}");
+        let recording = process.recorded().unwrap();
+        let steps = recording.steps();
+        assert!(
+            steps.iter().all(|step| step.program == "rustup"),
+            "a build started before the prerequisite was proven: {steps:?}"
+        );
+    }
+
     fn values<'a>(step: &'a Step, flag: &'a str) -> Vec<&'a str> {
         step.args
             .windows(2)
@@ -374,13 +406,19 @@ mod tests {
             let process = Process::recording(
                 &ctx.root,
                 Recording::default()
+                    .with_reply(
+                        &["rustup", "component", "list", "--installed", "--toolchain"],
+                        "rust-src\n",
+                    )
                     .with_reply(&[ctx.config.tools.program("cargo")], FIXTURE_MESSAGES),
             );
             execute(&args, &ctx, &process).unwrap();
             let recording = process.recorded().unwrap();
             let steps = recording.steps();
-            prepares_the_runner(&steps[..4], &target);
-            let tests = &steps[4..];
+            assert_eq!(steps[0].program, "rustup");
+            assert_eq!(values(&steps[0], "--toolchain"), [nightly_toolchain()]);
+            prepares_the_runner(&steps[1..5], &target);
+            let tests = &steps[5..];
             for step in tests {
                 assert_eq!(
                     step.env["CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER"],
