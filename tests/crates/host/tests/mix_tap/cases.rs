@@ -575,7 +575,7 @@ async fn deck_fx_reverb_open_change_and_close_during_playback() {
 }
 
 /// Opens the chorus, sweeps rate and depth to both extremes, switches rate to
-/// 48 kHz, and closes it during playback. Under RTSan, callbacks must not
+/// 48 kHz, and closes it during playback. Under `RTSan`, callbacks must not
 /// allocate, free, or block.
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_chorus_open_change_retune_and_close_during_playback() {
@@ -684,7 +684,7 @@ async fn deck_fx_chorus_open_change_retune_and_close_during_playback() {
 }
 
 /// Opens the phaser, sweeps depth and feedback to both extremes, switches rate
-/// to 48 kHz, and closes it during playback. Under RTSan, callbacks must not
+/// to 48 kHz, and closes it during playback. Under `RTSan`, callbacks must not
 /// allocate, free, or block.
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_phaser_open_sweep_retune_and_close_during_playback() {

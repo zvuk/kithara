@@ -328,7 +328,7 @@ mod tests {
     }
 
     /// Captures the retired bounded spin failure. The old benchmark counted
-    /// each read try against 16_384 reads and failed while input still
+    /// each read try against `16_384` reads and failed while input still
     /// arrived. The policy yields to the producer instead.
     #[kithara::test]
     fn held_pending_producer_outlives_the_finite_spin_budget() {
