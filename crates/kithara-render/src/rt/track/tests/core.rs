@@ -38,9 +38,7 @@ fn an_adopted_segment_never_uses_a_held_obsolete_packet(#[case] check_mark: bool
     receiver
         .recycle(PcmPacket::Chunk(chunk(spec, old, 0, 0, &[1.0])))
         .expect("first reverse entry");
-    ring.push(PcmPacket::Chunk(chunk(
-        spec, old, 10, 10, &[1.0; 8],
-    )));
+    ring.push(PcmPacket::Chunk(chunk(spec, old, 10, 10, &[1.0; 8])));
     ring.push(PcmPacket::Chunk(chunk(
         spec,
         intermediate,
@@ -66,12 +64,8 @@ fn an_adopted_segment_never_uses_a_held_obsolete_packet(#[case] check_mark: bool
         [1.0],
         "the intermediate packet is held before the next Adopt"
     );
-    ring.push(PcmPacket::Chunk(chunk(
-        spec, current, 100, 1000, &[2.0; 8],
-    )));
-    ring.push(PcmPacket::Chunk(chunk(
-        spec, current, 108, 1008, &[2.0; 8],
-    )));
+    ring.push(PcmPacket::Chunk(chunk(spec, current, 100, 1000, &[2.0; 8])));
+    ring.push(PcmPacket::Chunk(chunk(spec, current, 108, 1008, &[2.0; 8])));
     assert!(
         resource
             .receiver

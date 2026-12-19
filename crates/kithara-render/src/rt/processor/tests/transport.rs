@@ -579,13 +579,7 @@ fn a_deferred_adopt_restarts_an_ended_slot_after_repeated_eof_observation() {
     let old = SegmentId::FIRST;
     let current = old.next();
     let mut packets = PacketRing::new(spec, Duration::from_secs(1), 4);
-    packets.push(PcmPacket::Chunk(chunk(
-        spec,
-        old,
-        0,
-        0,
-        &[LEVEL; 8],
-    )));
+    packets.push(PcmPacket::Chunk(chunk(spec, old, 0, 0, &[LEVEL; 8])));
     let mut end = chunk(spec, old, 4, 4, &[]);
     end.meta.end_of_track = true;
     packets.push(PcmPacket::Chunk(end));

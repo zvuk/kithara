@@ -46,7 +46,7 @@ fn packet(
     let lane = u64::try_from(index * PACKET).expect("fixture lane frame");
     let chunk = chunk(spec, segment, lane, lane, &samples);
     let pointer = chunk.samples.as_ptr();
-    (PcmPacket::Chunk(Box::new(chunk)), pointer)
+    (PcmPacket::Chunk(chunk), pointer)
 }
 
 fn identity(packet: &PcmPacket) -> *const f32 {

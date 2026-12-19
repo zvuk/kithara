@@ -421,10 +421,7 @@ async fn a_preloaded_read_still_parks_when_underruns_block() {
         let mut receiver = fixture.receiver.take().expect("receiver");
         let writer = kithara_platform::thread::spawn_named("pcm-writer", move || {
             fixture
-                .push(PcmPacket::Chunk(chunk(
-                    SegmentId::FIRST,
-                    &[0.7, 0.8],
-                )))
+                .push(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[0.7, 0.8])))
                 .expect("wake blocked reader");
             fixture
         });

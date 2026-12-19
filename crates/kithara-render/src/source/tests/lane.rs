@@ -737,7 +737,7 @@ where
         match source.step_track() {
             TrackStep::Produced(Fetch::Data { data, .. }) => return data,
             TrackStep::StateChanged | TrackStep::Blocked(_) => flush_deferred(source),
-            other => panic!("lane produced no PCM: {other:?}"),
+            _ => panic!("lane produced no PCM"),
         }
     }
     panic!("lane stalled before PCM");
@@ -795,7 +795,7 @@ fn a_program_boundary_keeps_each_side_identity(quarter: Vec<f32>) {
                 }
             }
             TrackStep::StateChanged | TrackStep::Blocked(_) => {}
-            other => panic!("lane failed at the program boundary: {other:?}"),
+            _ => panic!("lane failed at the program boundary"),
         }
         flush_deferred(&mut source);
     }
@@ -806,7 +806,10 @@ fn a_program_boundary_keeps_each_side_identity(quarter: Vec<f32>) {
     assert_eq!(before.render_revision, 0);
     assert_eq!(after.render_revision, seq.get());
     assert_eq!(
-        before.source_span.expect("before mapping").render_revision(),
+        before
+            .source_span
+            .expect("before mapping")
+            .render_revision(),
         0
     );
     assert_eq!(

@@ -4329,7 +4329,7 @@ async fn an_unconsumed_pending_speed_load_keeps_its_exact_content_entry() {
     pcm.meta.end_timestamp = raw + spec.duration_for(512).expect("PCM interval");
     pcm.meta.media_origin = Some(origin);
     pcm.meta.visible_origin = Some(position + origin);
-    packets.push(kithara_render::PcmPacket::Chunk(Box::new(pcm)));
+    packets.push(kithara_render::PcmPacket::Chunk(pcm));
     let mut opened = opened_fixture(&mut rig, "pending-speed-entry").await;
     opened.opened.pcm = Box::new(packets.receiver.take().expect("initial PCM receiver"));
     opened.opened.playhead = packets.playhead();

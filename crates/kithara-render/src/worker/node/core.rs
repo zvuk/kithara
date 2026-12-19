@@ -467,10 +467,7 @@ mod tests {
     }
 
     fn stage(fixture: &mut NodeFixture, value: f32) {
-        fixture.stage(PcmPacket::Chunk(chunk(
-            SegmentId::FIRST,
-            &[value],
-        )));
+        fixture.stage(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[value])));
     }
 
     /// A full lead is rechecked within half of the packet it holds beyond the
@@ -489,16 +486,10 @@ mod tests {
                 "a lane that has not output a packet keeps the configured poll"
             );
             for _ in 0..chunks {
-                fixture.stage(PcmPacket::Chunk(chunk(
-                    SegmentId::FIRST,
-                    &[0.25; 480],
-                )));
+                fixture.stage(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[0.25; 480])));
                 assert_eq!(fixture.node.admit(), TickResult::Progress);
             }
-            fixture.stage(PcmPacket::Chunk(chunk(
-                SegmentId::FIRST,
-                &[0.5; 480],
-            )));
+            fixture.stage(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[0.5; 480])));
             assert_eq!(
                 fixture.node.admit(),
                 TickResult::Backpressured,
@@ -562,10 +553,7 @@ mod tests {
         let mut fixture = NodeFixture::framed(CHUNKS, QUANTUM);
         let mut queued = 0;
         loop {
-            fixture.stage(PcmPacket::Chunk(chunk(
-                SegmentId::FIRST,
-                &[0.25; PACKET],
-            )));
+            fixture.stage(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[0.25; PACKET])));
             match fixture.node.admit() {
                 TickResult::Progress => queued += 1,
                 TickResult::Backpressured => break,
@@ -582,10 +570,7 @@ mod tests {
         const QUANTUM: usize = 512;
         let mut fixture = NodeFixture::framed(1, QUANTUM);
         let admit = |fixture: &mut NodeFixture| {
-            fixture.stage(PcmPacket::Chunk(chunk(
-                SegmentId::FIRST,
-                &[0.25; QUANTUM],
-            )));
+            fixture.stage(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[0.25; QUANTUM])));
             fixture.node.admit()
         };
         assert_eq!(admit(&mut fixture), TickResult::Progress);
@@ -653,10 +638,7 @@ mod tests {
         const QUANTUM: usize = 512;
         let mut fixture = NodeFixture::framed(1, QUANTUM);
         for packet in 0..4 {
-            fixture.stage(PcmPacket::Chunk(chunk(
-                SegmentId::FIRST,
-                &[0.25; QUANTUM],
-            )));
+            fixture.stage(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[0.25; QUANTUM])));
             assert_eq!(
                 fixture.node.admit(),
                 TickResult::Progress,

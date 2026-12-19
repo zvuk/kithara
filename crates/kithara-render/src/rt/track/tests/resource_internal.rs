@@ -183,13 +183,7 @@ async fn reset_for_seek_drops_buffered_samples() {
 
     let segment = SegmentId::FIRST.next();
     let samples = kithara_test_fixtures::unit_fixtures::render_seek_after();
-    packets.push(PcmPacket::Chunk(chunk(
-        spec(),
-        segment,
-        0,
-        1024,
-        &samples,
-    )));
+    packets.push(PcmPacket::Chunk(chunk(spec(), segment, 0, 1024, &samples)));
     pr.select_segment(segment);
 
     let mut left2 = vec![0.0f32; 128];

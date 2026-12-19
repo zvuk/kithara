@@ -133,18 +133,18 @@ async fn current_program_pcm_keeps_identities_after_stale_segment_drain() {
     let current = old.next();
     let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("rate"));
     let mapping = std::num::NonZeroU64::new(11);
-    let mut stale = chunk(spec, old, 0, 0, &[0.1, 0.1]);
+    let mut stale = crate::mock::chunk(spec, old, 0, 0, &[0.1, 0.1]);
     stale.meta.source_revision = 3;
     stale.meta.render_revision = 1;
     stale.meta.mapping_revision = mapping;
-    let mut live = chunk(spec, current, 0, 8, &[0.7, 0.7]);
+    let mut live = crate::mock::chunk(spec, current, 0, 8, &[0.7, 0.7]);
     live.meta.source_revision = 4;
     live.meta.render_revision = 9;
     live.meta.mapping_revision = mapping;
+    fixture.push(PcmPacket::Chunk(stale)).expect("stale packet");
     fixture
-        .push(PcmPacket::Chunk(stale))
-        .expect("stale packet");
-    fixture.push(PcmPacket::Chunk(live)).expect("current packet");
+        .push(PcmPacket::Chunk(live))
+        .expect("current packet");
     resource.select_segment(current);
     let mut left = [-1.0; 1];
     let mut right = [-1.0; 1];

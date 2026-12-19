@@ -426,13 +426,13 @@ fn cached_source_progress_does_not_need_a_render_turn() {
     let seq = load(&mut track, &mut rig, Position::from_secs(10));
     let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("source rate"));
     let mut packets = PacketRing::with_duration(spec, None, 1);
-    packets.push(PcmPacket::Chunk(Box::new(chunk(
+    packets.push(PcmPacket::Chunk(chunk(
         spec,
         SegmentId::FIRST,
         0,
         0,
         &[0.5; 8],
-    ))));
+    )));
     let source = packets.playhead();
     let opened = OpenedTrack {
         src: Arc::from("paused"),

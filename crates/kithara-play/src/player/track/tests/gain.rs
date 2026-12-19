@@ -76,10 +76,10 @@ pub(super) fn prepared_outputs() -> PreparedOutputs {
         let source = chunk(spec, SegmentId::FIRST, 0, 0, &[sample; 512]);
         sample_buffers[index] =
             u64::try_from(source.samples.as_ptr().addr()).expect("sample address fits probe");
-        ring.push(PcmPacket::Chunk(Box::new(source)));
+        ring.push(PcmPacket::Chunk(source));
         let mut end = chunk(spec, SegmentId::FIRST, 256, 256, &[]);
         end.meta.end_of_track = true;
-        ring.push(PcmPacket::Chunk(Box::new(end)));
+        ring.push(PcmPacket::Chunk(end));
         mixer
             .send(
                 When::At(frame(ORIGIN)),

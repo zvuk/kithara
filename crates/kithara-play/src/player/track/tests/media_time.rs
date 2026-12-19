@@ -721,7 +721,7 @@ fn public_media_extent_uses_the_same_basis_as_public_position(
     );
     let mut pcm = kithara_render::mock::chunk(spec, SegmentId::FIRST, 0, visible_ms, &[0.5; 2]);
     pcm.meta.media_origin = Some(Duration::from_millis(576));
-    packets.push(kithara_render::PcmPacket::Chunk(Box::new(pcm)));
+    packets.push(kithara_render::PcmPacket::Chunk(pcm));
     let receiver = packets.receiver.take().expect("prepared source receiver");
     assert_eq!(packets.playhead().duration(), Some(Duration::from_secs(2)));
     let source = receiver.next_chunk_info().expect("immutable source packet");

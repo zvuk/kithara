@@ -531,21 +531,15 @@ fn adopt_never_mixes_a_blocked_older_packet_or_publishes_its_mark(#[case] check_
     let mut receiver = packets.receiver.take().expect("receiver");
     for _ in 0..2 {
         receiver
-            .recycle(PcmPacket::Chunk(chunk(
-                spec, old, 0, 0, &[1.0; 2],
-            )))
+            .recycle(PcmPacket::Chunk(chunk(spec, old, 0, 0, &[1.0; 2])))
             .expect("fill reverse ring");
     }
     assert!(
         receiver
-            .recycle(PcmPacket::Chunk(chunk(
-                spec, old, 0, 0, &[1.0; 2]
-            )))
+            .recycle(PcmPacket::Chunk(chunk(spec, old, 0, 0, &[1.0; 2])))
             .is_err()
     );
-    packets.push(PcmPacket::Chunk(chunk(
-        spec, old, 0, 0, &[1.0; 32],
-    )));
+    packets.push(PcmPacket::Chunk(chunk(spec, old, 0, 0, &[1.0; 32])));
     let resource = Box::new(receiver);
     let instant = Fade::Crossfade(crate::mock::envelope(
         CrossfadeSettings::new(Seconds(0.0), CrossfadeCurve::Linear, 1.0, 0.5)

@@ -338,17 +338,12 @@ where
         let start = u64::try_from(pending.consumed_frames).ok()?;
         let end = start.checked_add(u64::try_from(frames).ok()?)?;
         let geometry = pending.chunk.meta.source_geometry()?;
-        let source = geometry.for_output_range(start..end)?;
         resolve_held_source_range(
             &pending.chunk,
             pending.chunk.meta.segment,
             pending.chunk.meta.source_revision,
-            source.start()..source.end(),
-        )?;
-        Some(super::range::HeldFrames {
-            offset: pending.consumed_frames,
-            count: frames,
-        })
+            geometry.source_ratio_at(start)?..geometry.source_ratio_at(end)?,
+        )
     }
 
     fn span_meta(original: AudioChunkInfo, offset: usize, frames: usize) -> Option<AudioChunkInfo> {
@@ -411,10 +406,7 @@ where
             return false;
         }
 
-        let remaining_frames = pending
-            .chunk
-            .frames()
-            .checked_sub(pending.consumed_frames);
+        let remaining_frames = pending.chunk.frames().checked_sub(pending.consumed_frames);
         let Some(remaining_frames) = remaining_frames else {
             self.quantum_failed = true;
             return false;
@@ -428,10 +420,6 @@ where
             self.quantum_failed = true;
             return false;
         };
-        if held.offset != pending.consumed_frames || held.count != frames {
-            self.quantum_failed = true;
-            return false;
-        }
         let Some(source_start) = held.offset.checked_mul(channels) else {
             self.quantum_failed = true;
             return false;
@@ -1382,15 +1370,16 @@ mod tests {
             },
             samples,
         );
-        let held = crate::source::resolve_held_source_range(
+        let held = resolve_held_source_range(
             &chunk,
             chunk.meta.segment,
             chunk.meta.source_revision,
-            2..6,
+            (2, std::num::NonZeroU128::MIN)..(6, std::num::NonZeroU128::MIN),
         )
         .expect("ordinary source range");
-        let sliced = WarpSource::<Unimock, TestPools>::span_meta(chunk.meta, held.offset, held.count)
-            .expect("metadata slice");
+        let sliced =
+            WarpSource::<Unimock, TestPools>::span_meta(chunk.meta, held.offset, held.count)
+                .expect("metadata slice");
         assert_eq!((held.offset, held.count), (2, 4));
         assert_eq!(sliced.frames, 4);
         assert_eq!(chunk.samples.as_ptr(), pointer);
