@@ -85,13 +85,16 @@ async fn open_test_audio(
 /// when called from a flash test.
 #[kithara::flash(true)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-async fn next_chunk(audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>, stage: &str) {
+async fn next_chunk(
+    audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>,
+    stage: &str,
+) -> AudioChunk {
     loop {
         hang_tick!();
         match AudioRead::next_chunk(audio) {
-            Ok(ChunkOutcome::Chunk(_)) => {
+            Ok(ChunkOutcome::Chunk(chunk)) => {
                 hang_reset!();
-                return;
+                return *chunk;
             }
             Ok(ChunkOutcome::Eof { .. }) => {
                 panic!("unexpected EOF while waiting for {stage}");
@@ -226,8 +229,6 @@ async fn decoder_file_reads_samples(#[case] asset: SignalAsset) {
         Duration::from_secs(2); cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_APE_MULTIFRAME_44100_2CH_16BIT,
         Duration::from_secs(0); cfg(not(wasm)))]
-#[case(SignalAsset::PROFILE_APE_MULTIFRAME_44100_2CH_16BIT,
-        Duration::from_secs(2); cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_FLAC_ID3, Duration::from_secs(0); cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_FLAC_ID3, Duration::from_secs(2); cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_MP3_ID3, Duration::from_secs(0); cfg(not(wasm)))]
@@ -253,6 +254,62 @@ async fn decoder_file_single_seek(#[case] asset: SignalAsset, #[case] target: Du
     let spec_after = decoder.spec();
     assert_eq!(spec.sample_rate, spec_after.sample_rate);
     assert_eq!(spec.channels(), spec_after.channels());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[kithara::flash(true)]
+#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
+async fn collect_linear_pcm(audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>) -> Vec<f32> {
+    let mut pcm = Vec::new();
+    loop {
+        hang_tick!();
+        match AudioRead::next_chunk(audio) {
+            Ok(ChunkOutcome::Chunk(chunk)) => {
+                hang_reset!();
+                pcm.extend_from_slice(chunk.as_ref());
+            }
+            Ok(ChunkOutcome::Eof { .. }) => return pcm,
+            Ok(ChunkOutcome::Pending { .. }) => {
+                audio.preload().expect("preload must succeed");
+                time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(e) => panic!("decode error during the linear read: {e}"),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
+async fn ape_seek_inside_a_frame_matches_linear_pcm() {
+    let asset = SignalAsset::PROFILE_APE_MULTIFRAME_44100_2CH_16BIT;
+    let (_server, url) = source(asset).await;
+    let Some(mut linear) = open_test_audio(asset, &url, DecoderBackend::default(), None).await
+    else {
+        return;
+    };
+    let spec = linear.spec();
+    let target = Duration::from_secs(2);
+    let target_frame = spec.frames_for(target).expect("2 s maps to a frame").get();
+    let channels = usize::from(spec.channels());
+    let linear_pcm = collect_linear_pcm(&mut linear).await;
+    let start = target_frame
+        .checked_mul(channels)
+        .expect("target sample index");
+
+    let Some(mut seeked) = open_test_audio(asset, &url, DecoderBackend::default(), None).await
+    else {
+        return;
+    };
+    seeked.seek(target).expect("seek to 2 s");
+    let chunk = next_chunk(&mut seeked, "after mid-frame APE seek").await;
+    assert_eq!(
+        chunk.meta.frame_offset,
+        u64::try_from(target_frame).expect("target frame")
+    );
+    let end = start
+        .checked_add(chunk.samples.len())
+        .expect("seeked chunk sample range");
+    assert_eq!(&chunk.samples[..], &linear_pcm[start..end]);
 }
 
 #[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1), platform = all)]
