@@ -71,8 +71,3 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(view.iter().all(|s| s.get() == 0));
     Ok(())
 }
-
-#[test]
-fn external_public_contract() -> Result<(), Box<dyn std::error::Error>> {
-    main()
-}
