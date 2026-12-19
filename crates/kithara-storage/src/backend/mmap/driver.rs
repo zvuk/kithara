@@ -46,10 +46,15 @@ pub struct MmapOptions {
 /// Mmap state machine.
 ///
 /// - `Active`: read-write mmap, used during streaming/writing.
+/// - `Rewrite`: owns a unique staging file; unmapped while publication is retried.
 /// - `Committed`: read-only mmap, after commit (no writes allowed).
 /// - `Empty`: zero-length committed resource (no mmap needed).
 pub(super) enum MmapState {
     Active(MemoryMappedFile),
+    Rewrite {
+        mapping: Option<MemoryMappedFile>,
+        file: tempfile::TempPath,
+    },
     Committed(Arc<MemoryMappedFile>),
     Empty,
 }
@@ -58,6 +63,7 @@ impl MmapState {
     pub(super) fn as_readable(&self) -> Option<&MemoryMappedFile> {
         match self {
             Self::Active(m) => Some(m),
+            Self::Rewrite { mapping, .. } => mapping.as_ref(),
             Self::Committed(m) => Some(m.as_ref()),
             Self::Empty => None,
         }
@@ -66,6 +72,10 @@ impl MmapState {
     pub(super) fn len(&self) -> u64 {
         match self {
             Self::Active(m) => m.len(),
+            Self::Rewrite { mapping, file } => mapping.as_ref().map_or_else(
+                || fs::metadata(file).map_or(0, |m| m.len()),
+                MemoryMappedFile::len,
+            ),
             Self::Committed(m) => m.len(),
             Self::Empty => 0,
         }
@@ -367,8 +377,9 @@ mod tests {
         driver.write_at(0, b"data", false).unwrap();
         driver.commit(Some(4)).unwrap();
 
-        driver.config.path = dir.path().join("missing").join("resource.dat");
+        driver.config.path = dir.path().join("missing.dat");
         assert!(driver.write_at(0, b"lost", true).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 
         let mut buf = [0; 4];
         assert_eq!(driver.read_committed(0, &mut buf).unwrap(), Some(4));
@@ -596,6 +607,46 @@ mod tests {
         assert_eq!(&bytes, b"fextt");
     }
 
+    #[kithara::test]
+    fn rewrite_generations_are_isolated_and_cleaned_on_drop() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("isolated.dat");
+        let (first, _) = MmapDriver::open(MmapOptions::for_path(path.clone()).build()).unwrap();
+        first.write_at(0, b"base", false).unwrap();
+        first.commit(Some(4)).unwrap();
+        let (second, _) = MmapDriver::open(MmapOptions::for_path(path.clone()).build()).unwrap();
+        first.reactivate().unwrap();
+        second.reactivate().unwrap();
+        first.write_at(0, b"one!", false).unwrap();
+        second.write_at(0, b"two!", false).unwrap();
+        first.commit(Some(4)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"one!");
+        drop(second);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[kithara::test]
+    #[case::sized(Some(4))]
+    #[case::unknown(None)]
+    fn failed_rewrite_commit_retries_its_own_generation(#[case] final_len: Option<u64>) {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("retry.dat");
+        let (mut driver, _) =
+            MmapDriver::open(MmapOptions::for_path(path.clone()).build()).unwrap();
+        driver.write_at(0, b"old!", false).unwrap();
+        driver.commit(Some(4)).unwrap();
+        driver.reactivate().unwrap();
+        driver.write_at(0, b"new!", false).unwrap();
+        driver.config.path = dir.path().join("missing").join("retry.dat");
+        assert!(driver.commit(final_len).is_err());
+        assert!(driver.commit(final_len).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"old!");
+        driver.config.path = path.clone();
+        driver.commit(final_len).unwrap();
+        assert_eq!(&fs::read(&path).unwrap()[..4], b"new!");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
     fn create_resource_growing_by(dir: &TempDir, initial: u64, factor: u64) -> MmapResource {
         Resource::open(
             CancelToken::never(),
@@ -690,12 +741,12 @@ mod tests {
         res.write_at(0, b"first").unwrap();
         let res = res.commit(Some(5)).unwrap();
 
-        let _writer = res.reactivate().unwrap();
+        let writer = res.reactivate().unwrap();
+        assert_eq!(writer.read_inflight_at(reservation, &mut [0]).unwrap(), 0);
 
-        let rewrite = dir.path().join("test.dat.kithara-rewrite");
         assert_eq!(
-            fs::metadata(&rewrite).unwrap().len(),
-            reservation,
+            writer.read_inflight_at(reservation - 1, &mut [0]).unwrap(),
+            1,
             "the rewrite generation must be reserved like the first one"
         );
     }
