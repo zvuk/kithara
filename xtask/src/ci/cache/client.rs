@@ -673,4 +673,12 @@ mod tests {
             Some(consts::SCCACHE_PREFIX)
         );
     }
+
+    #[test]
+    fn the_cache_service_image_matches_the_compose_contract() {
+        assert_eq!(
+            stack()["services"]["cache"]["image"].as_str(),
+            Some(consts::CACHE_SERVICE_IMAGE),
+        );
+    }
 }

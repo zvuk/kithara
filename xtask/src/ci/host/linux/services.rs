@@ -207,7 +207,8 @@ fn required_images(host: &LinuxHost, pins: &CiPins) -> Result<Vec<String>> {
 /// Everything the installed fleet depends on, in the order cleanup is told it.
 /// Both spellings of each image are kept: the pin is what a rebuild compares
 /// against, and the floating tag is what the running containers hold.
-/// The collector runs the first tag, so it must be the installed one.
+/// The cache service image is kept with them, so cleanup does not treat it as
+/// superseded. The collector runs the first tag, so it must be the installed one.
 pub(super) fn installed_images(host: &LinuxHost, pins: &CiPins) -> Result<Vec<String>> {
     let mut images = Vec::new();
     for (toolchain, runner) in flavor_images(host, pins) {
@@ -221,6 +222,12 @@ pub(super) fn installed_images(host: &LinuxHost, pins: &CiPins) -> Result<Vec<St
     }
     if let Some(manager) = &host.gitlab {
         images.push(manager.helper_image.clone());
+    }
+    if !images
+        .iter()
+        .any(|image| image == consts::CACHE_SERVICE_IMAGE)
+    {
+        images.push(consts::CACHE_SERVICE_IMAGE.to_owned());
     }
     Ok(images)
 }
@@ -951,6 +958,70 @@ mod tests {
                     "{image}:\n{text}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_cleanup_unit_protects_the_cache_service_image() {
+        let host = host_fixture();
+        let pins = &fixture().pins;
+        let keep = installed_images(&host, pins).expect("the pins carry tags");
+        let text = cleanup_unit(&host, &keep, &deployment_fixture());
+
+        assert_eq!(
+            keep.first(),
+            Some(&floating_tag(&pins.linux_image).unwrap())
+        );
+        assert!(
+            keep.iter()
+                .any(|image| image == consts::CACHE_SERVICE_IMAGE)
+        );
+        assert!(
+            text.contains(&format!("--keep {}", consts::CACHE_SERVICE_IMAGE)),
+            "{text}"
+        );
+    }
+
+    /// The cleanup timer runs after the checkout pins have moved, so it must
+    /// keep the images this machine was installed to run rather than the ones
+    /// the repository currently names.
+    #[test]
+    fn installed_keep_references_survive_checkout_pin_bumps() {
+        let host = host_fixture();
+        let mut installed_pins = fixture().pins.clone();
+        installed_pins.linux_image = "kithara-ci:linux-20260806d".into();
+        installed_pins.linux_runner_image = "kithara-ci-runner:linux-20260806d".into();
+        installed_pins.linux_android_image = "kithara-ci-android:linux-20260806c".into();
+        installed_pins.linux_android_runner_image =
+            "kithara-ci-android-runner:linux-20260806c".into();
+
+        let keep = installed_images(&host, &installed_pins).expect("the pins carry tags");
+        let text = cleanup_unit(&host, &keep, &deployment_fixture());
+
+        let mut checkout_pins = fixture().pins;
+        checkout_pins.linux_image = "kithara-ci:linux-20260999z".into();
+        checkout_pins.linux_runner_image = "kithara-ci-runner:linux-20260999z".into();
+        checkout_pins.linux_android_image = "kithara-ci-android:linux-20260999z".into();
+        checkout_pins.linux_android_runner_image =
+            "kithara-ci-android-runner:linux-20260999z".into();
+
+        for image in &keep {
+            assert!(
+                text.contains(&format!("--keep {image}")),
+                "{image}:\n{text}"
+            );
+        }
+        assert!(
+            text.contains(&format!("--keep {}", consts::CACHE_SERVICE_IMAGE)),
+            "{text}"
+        );
+        for pin in [
+            &checkout_pins.linux_image,
+            &checkout_pins.linux_runner_image,
+            &checkout_pins.linux_android_image,
+            &checkout_pins.linux_android_runner_image,
+        ] {
+            assert!(!text.contains(pin), "{pin} is not installed:\n{text}");
         }
     }
 

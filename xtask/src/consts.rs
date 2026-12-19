@@ -363,6 +363,11 @@ pub(crate) const PINS_PATH: &str = ".config/ci-pins.toml";
 /// Repository-relative location of the cache stack's Compose file.
 pub(crate) const CACHE_COMPOSE_FILE: &str = "docker/ci-cache.compose.yml";
 
+/// Local image tag declared by [`CACHE_COMPOSE_FILE`] for the shared cache
+/// service. Pinned by test against that Compose file so cleanup and installed
+/// service policy protect the cache image even without a repository checkout.
+pub(crate) const CACHE_SERVICE_IMAGE: &str = "kithara-ci-cache:local";
+
 /// Where the cache stack's own processes reach the store: beside them, in
 /// the one container the stack is.
 pub(crate) const CACHE_STORE_URL: &str = "http://127.0.0.1:9000";
@@ -441,6 +446,13 @@ pub(crate) const BUILD_CACHE_AGE: &str = "168h";
 /// Label applied to every Docker image built by this repository so shared-host
 /// dangling image prunes never touch unrelated stacks.
 pub(crate) const DOCKER_PROJECT_LABEL: &str = "kithara.project=kithara";
+
+pub(crate) const PROJECT_IMAGE_REPOSITORIES: &[&str] = &[
+    "kithara-ci",
+    "kithara-ci-runner",
+    "kithara-ci-android",
+    "kithara-ci-android-runner",
+];
 
 #[cfg(test)]
 pub(crate) const LISTED: &str = "kithara-ci:linux-20260729\n\
