@@ -116,22 +116,9 @@ fn plan_replacement_keeps_the_peer_lane_and_the_callback_untouched(#[case] obser
             .collect::<Vec<_>>()
     };
     let mut outputs = prepared_outputs();
-    let buffers = trace.as_ref().map(|trace| {
-        let events = read_events(trace);
-        let mut buffers: Vec<_> = events
-            .iter()
-            .rev()
-            .take(2)
-            .map(|event| {
-                event.field("sample_start").expect("read buffer")
-                    - event.field("sample_offset").expect("read offset") * 4
-            })
-            .collect();
-        buffers.sort_unstable();
-        assert_eq!(buffers.len(), 2);
-        assert_ne!(buffers[0], buffers[1]);
-        buffers
-    });
+    let mut buffers = outputs.sample_buffers;
+    buffers.sort_unstable();
+    assert_ne!(buffers[0], buffers[1]);
     let credits = outputs
         .tracks
         .each_ref()
@@ -146,6 +133,7 @@ fn plan_replacement_keeps_the_peer_lane_and_the_callback_untouched(#[case] obser
             dispatcher,
             tracks,
             _lanes: lanes,
+            ..
         } = &mut outputs;
         let offset = i64::try_from(round * ROUND_FRAMES).expect("small round offset");
         let now = frame(ORIGIN + 2 + offset);
@@ -214,7 +202,7 @@ fn plan_replacement_keeps_the_peer_lane_and_the_callback_untouched(#[case] obser
                 .block_frames(now, [&mut left, &mut right])
                 .expect("bounded real processing");
         };
-        if let (Some(trace), Some(buffers)) = (&trace, &buffers) {
+        if let Some(trace) = &trace {
             let before = read_events(trace).len();
             render();
             let events = read_events(trace);
@@ -233,8 +221,9 @@ fn plan_replacement_keeps_the_peer_lane_and_the_callback_untouched(#[case] obser
                 .collect();
             actual.sort_unstable();
             assert_eq!(
-                &actual, buffers,
-                "replacement keeps the original read buffers"
+                actual.as_slice(),
+                buffers.as_slice(),
+                "replacement reads the producer packet buffers"
             );
         } else {
             assert_no_alloc::assert_no_alloc(render);
@@ -536,4 +525,62 @@ fn descending_constant_speeds_fold_to_two_operations(#[case] count: u64) {
         .map(|operation| operation.seq)
         .collect();
     assert_eq!(kept, [sent[sent.len() - 1], sent[0]]);
+}
+
+/// A pending speed cannot displace the applied sequence maximum: its later
+/// refusal must reveal the same prepared speed after consumed history folds.
+#[kithara::test]
+fn pending_speed_rejection_keeps_the_applied_prepared_speed() {
+    let (mut track, _) = projecting_track();
+    let (sender, mut inbox) = lane();
+    replace_lane_sender(&mut track.lane, sender);
+    let mut sent = Vec::new();
+    for (at, speed) in [(10, 1.25), (0, 1.5), (30, 2.0)] {
+        sent.push(
+            track
+                .send_lane(
+                    LaneCommand::SetSpeed(SpeedCurve::Constant(speed)),
+                    When::At(lane_at(&track, at)),
+                )
+                .expect("admitted speed"),
+        );
+    }
+    inbox.drain();
+    for expected in [sent[1], sent[0]] {
+        let due = inbox
+            .next_due(lane_at(&track, 0), 13)
+            .expect("applied speed");
+        assert_eq!(due.seq(), expected);
+        due.apply(LaneApplied {
+            source_basis: None,
+            engine_latency: FrameCount::new(0),
+            ready: None,
+        });
+    }
+    consume_through(&mut track, 12);
+    track.settle_lane();
+    assert!(
+        track
+            .lane_commands
+            .operations()
+            .iter()
+            .any(|operation| operation.seq == sent[2] && !operation.applied)
+    );
+    let due = inbox
+        .next_due(lane_at(&track, 30), 1)
+        .expect("pending speed");
+    assert_eq!(due.seq(), sent[2]);
+    due.refuse(kithara_audio::TrackFailureKind::Render);
+    track.settle_lane();
+    assert_eq!(track.prepared_speed(), Some(&SpeedCurve::Constant(1.5)));
+    let kept: Vec<_> = track
+        .lane_commands
+        .operations()
+        .iter()
+        .map(|operation| {
+            assert!(operation.applied);
+            operation.seq
+        })
+        .collect();
+    assert_eq!(kept, [sent[1], sent[0]], "only two applied speeds survive");
 }

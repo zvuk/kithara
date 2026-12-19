@@ -1,7 +1,8 @@
 use kithara_command::Target;
 use kithara_render::{
+    PcmPacket,
     bridge::{ParameterKnot, SlotGainProgram},
-    mock::pcm_samples,
+    mock::{PacketRing, chunk, pcm_samples},
     rt::StreamShape,
 };
 
@@ -50,6 +51,7 @@ pub(super) struct PreparedOutputs {
     pub(super) dispatcher: Sender<DispatcherProtocol<ResourceLoad>>,
     pub(super) tracks: [Track; 2],
     pub(super) _lanes: [Inbox<LaneProtocol>; 2],
+    pub(super) sample_buffers: [u64; 2],
 }
 
 pub(super) fn prepared_outputs() -> PreparedOutputs {
@@ -66,14 +68,25 @@ pub(super) fn prepared_outputs() -> PreparedOutputs {
     let (mut second, second_lane) = prepared_track();
     second.seat = seated(B);
     let mut tracks = [first, second];
-    for ((track, slot), sample) in tracks.iter().zip([A, B]).zip([0.5, -0.25]) {
+    let mut sample_buffers = [0; 2];
+    let spec = AudioSpec::stereo(mock::SAMPLE_RATE);
+    for (index, ((track, slot), sample)) in tracks.iter().zip([A, B]).zip([0.5, -0.25]).enumerate()
+    {
+        let mut ring = PacketRing::new(spec, Duration::from_secs(1), 2);
+        let source = chunk(spec, SegmentId::FIRST, 0, 0, &[sample; 512]);
+        sample_buffers[index] =
+            u64::try_from(source.samples.as_ptr().addr()).expect("sample address fits probe");
+        ring.push(PcmPacket::Chunk(Box::new(source)));
+        let mut end = chunk(spec, SegmentId::FIRST, 256, 256, &[]);
+        end.meta.end_of_track = true;
+        ring.push(PcmPacket::Chunk(Box::new(end)));
         mixer
             .send(
                 When::At(frame(ORIGIN)),
                 DeckPart::Attach {
                     slot,
                     item_id: track.item,
-                    pcm: pcm_samples(1.0, &[sample; 512], true),
+                    pcm: Box::new(ring.receiver.take().expect("fixture receiver")),
                     segment: SegmentId::FIRST,
                 },
             )
@@ -106,6 +119,7 @@ pub(super) fn prepared_outputs() -> PreparedOutputs {
         dispatcher,
         tracks,
         _lanes: [first_lane, second_lane],
+        sample_buffers,
     }
 }
 
@@ -157,6 +171,7 @@ fn slot_gain_envelopes_are_independent_during_overlap() {
             mut dispatcher,
             mut tracks,
             _lanes,
+            ..
         } = prepared_outputs();
         let mut sequences = Vec::new();
         for (track, program) in tracks.iter_mut().zip(programs()) {
@@ -212,6 +227,7 @@ fn slot_gain_automation_is_bounded_and_rt_safe() {
         mut dispatcher,
         mut tracks,
         _lanes,
+        ..
     } = prepared_outputs();
     let program =
         SlotGainProgram::new(vec![knot(ORIGIN + 5, 0.0, CurveShape::HOLD)]).expect("exact mute");
@@ -258,6 +274,7 @@ fn gain_program_late_and_unready_requests_leave_applied_pcm_unchanged() {
         mut dispatcher,
         mut tracks,
         _lanes,
+        ..
     } = prepared_outputs();
     let late = SlotGainProgram::new(vec![knot(ORIGIN + 1, 0.0, CurveShape::HOLD)])
         .expect("finite exact step");
@@ -292,6 +309,7 @@ fn future_gain_program_cannot_mute_a_reused_attachment() {
         dispatcher: _dispatcher,
         tracks,
         _lanes,
+        ..
     } = prepared_outputs();
     let observed = mixer.ends.snapshot.read().slots[0];
     let binding = observed.binding.expect("original sounding attachment");
@@ -372,6 +390,7 @@ fn output_cubic_composes_with_existing_equal_power_track_fade() {
             mut dispatcher,
             mut tracks,
             _lanes,
+            ..
         } = prepared_outputs();
         with_mixer(&mut mixer, &mut dispatcher, frame(ORIGIN + 2), |out| {
             tracks[0].apply(TrackCommand::GainProgram(programs()[0].clone()), out)
@@ -439,6 +458,7 @@ fn committed_gain_batch_returns_only_after_its_last_slot_finishes() {
         dispatcher: _dispatcher,
         tracks: _tracks,
         _lanes,
+        ..
     } = prepared_outputs();
     let parts = [A, B]
         .into_iter()
@@ -518,6 +538,7 @@ fn muted_complete_output_stays_muted_in_the_evicted_consumer_tail() {
         mut dispatcher,
         mut tracks,
         _lanes,
+        ..
     } = prepared_outputs();
     let program = SlotGainProgram::new(vec![knot(ORIGIN + 5, 0.0, CurveShape::HOLD)])
         .expect("exact complete-output mute");
