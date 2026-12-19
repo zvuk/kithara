@@ -71,7 +71,7 @@ Do not scan unchanged legacy files across the workspace or edit lint baselines.
 ### 3. Run scoped checks and sort fixes
 
 ```bash
-just lint style --check comment_hygiene --check doc_ste --path <path>
+just lint style --check comment_hygiene --path <path>
 just lint typos <path>
 just lint ast-grep <path>
 ```

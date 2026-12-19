@@ -47,7 +47,8 @@ Each fact has one owner. Link to the owner; do not restate it.
   and reuse existing crates first.
 - No `[patch.crates-io]` overrides or workarounds (build patches, git, path,
   vendored copies, patched CI tools). Use publish-compatible crates directly.
-  A fork is valid only if unmaintained and publish-safe.
+  A fork is valid only if it blocks no crates.io publishing and this project
+  neither maintains nor publishes it.
 - Name the canonical owner before editing shared state, shared types, or
   cross-crate contracts. Ask if unclear. Never add parallel mutable sources of
   truth; stage ownership transfers explicitly.

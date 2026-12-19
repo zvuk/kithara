@@ -68,7 +68,7 @@ Use one term per concept across Kithara docs:
 
 ## Scope And Enforcement
 
-- `just lint style --check doc_ste` checks tracked Markdown, `docs/rules/**/*.mdc`, and `xtask/src/release/app-readme.txt`.
+- `doc_ste` checks tracked Markdown, `docs/rules/**/*.mdc`, and `xtask/src/release/app-readme.txt`.
 - `just lint style --check doc_size` enforces byte budgets from `.config/style/thresholds.toml`.
 - `just lint style --check non_english_text` rejects Cyrillic in tracked text, including `.ron` and `.txt` assets.
 - `just lint style --check comment_hygiene` caps Rust doc blocks at 12 prose lines.
