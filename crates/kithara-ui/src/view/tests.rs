@@ -574,8 +574,8 @@ fn a_write_declared_on_a_control_that_makes_no_gesture_fails_to_compile_naming_i
 #[kithara::test]
 fn a_view_or_page_write_on_a_control_that_makes_no_gesture_names_its_state() {
     for (binding, state) in [
-        (r#"View(id: "group")"#, "group"),
-        (r#"Page(id: "pages")"#, "pages"),
+        (r#"View(id: "group")"#, "deck-b/group"),
+        (r#"Page(id: "pages")"#, "deck-b/pages"),
     ] {
         let source = format!(r#"Spacer(id: "target", write: {binding})"#);
         let Err(error) = compiled(&source) else {
