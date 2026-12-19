@@ -547,8 +547,8 @@ fn every_interpolation_takes_frames_from_its_next_block_at_a_one_frame_chunk(
     );
 }
 
-/// On a ramp input `output[k]` is the cursor of frame `k`, the running sum
-/// of the rates before it; after the glide the ratio is exactly the target.
+/// On a ramp input, `output[k]` equals the running sum of prior rates.
+/// After the glide, the ratio equals the target.
 #[kithara::test(native)]
 fn glide_ramp_lands_on_its_target_rate() {
     const FRAMES: u16 = 256;

@@ -1120,12 +1120,9 @@ mod native {
 
     /// A backpressured task ticks no more often than its park budget allows.
     ///
-    /// Both ends of the count are read at the window's own edges. The task
-    /// starts ticking before the observer can time it, and on a loaded host
-    /// the gap between its first tick and the window opening is itself worth
-    /// several parks; counting from task start charges the window with ticks
-    /// that happened outside it. The window's own ceiling needs no slack
-    /// beyond the park already in flight when it opened.
+    /// Both ends of the count are read at the window's edges. The task starts
+    /// ticking before timing begins, so starting earlier adds pre-window parks.
+    /// The window ceiling needs no slack beyond the park in flight at open.
     #[kithara::test(native, flash(false))]
     fn scheduler_does_not_busy_spin_on_backpressure() {
         const OBSERVE_WINDOW: Duration = Duration::from_millis(80);

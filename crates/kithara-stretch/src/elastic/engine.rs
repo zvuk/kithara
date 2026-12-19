@@ -12,10 +12,10 @@ pub(crate) struct PitchScale(f64);
 
 /// Exact-span time-stretch engine.
 ///
-/// The caller owns the transport: every call names the source span and the
-/// output span in frames, and the frame counts are the only rate control. An
-/// engine never chooses a rate, a direction or a phase on its own, so two
-/// engines fed the same plan advance through the source identically.
+/// The caller owns the transport. Every call names source and output spans in
+/// frames, and frame counts are the only rate control.
+/// An engine never picks a rate, direction, or phase alone. Two engines with
+/// the same plan advance through the source identically.
 pub trait ElasticEngine: Send + 'static {
     /// Immutable limits, latency and rate window of this engine.
     fn capabilities(&self) -> ElasticCapabilities;

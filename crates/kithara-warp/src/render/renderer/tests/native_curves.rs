@@ -264,11 +264,10 @@ fn native_retarget_rejects_incompatible_cached_source_geometry(
     );
 }
 
-/// A speed step the renderer takes at least one engine latency ahead stays in
-/// the engine: on its frame the new law replaces a law already at its speed.
-/// A nearer step, which the engine has been fed past, is left to re-prime the
-/// engine on its frame; a nearer step of another law moves the one taken, and
-/// a reset withdraws it.
+/// A speed step taken at least one engine latency ahead stays in the
+/// engine. On its frame, the new law replaces the matching law. A nearer
+/// step re-primes the engine on its frame. A nearer step of another law
+/// moves the taken step, and a reset withdraws it.
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]

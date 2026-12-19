@@ -1,6 +1,6 @@
 /// Retained configuration that exposes an owned control-thread snapshot.
 ///
-/// Snapshotting may clone or allocate and does not imply realtime safety.
+/// Snapshotting can clone or allocate and does not imply realtime safety.
 /// Validation, preparation and application stay with the domain owner.
 /// ```compile_fail
 /// #[derive(kithara_config::Config)]
@@ -22,7 +22,7 @@ pub trait Config {
 
 /// An owner that retains the configuration governing its behavior.
 ///
-/// Consumers should read settings through this reference. A snapshot from
+/// Consumers must read settings through this reference. A snapshot from
 /// [`Config::values`] is for observation, not a second mutable source.
 /// The derive accepts exactly one configuration binding.
 ///

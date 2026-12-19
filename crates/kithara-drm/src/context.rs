@@ -2,7 +2,7 @@
 
 /// AES-128-CBC decryption context.
 ///
-/// Carried as a per-acquire `ProcessCtx` trait object
+/// Carried as a per-`acquire` `ProcessCtx` trait object
 /// when decrypting a resource on commit.
 #[derive(Clone, Default, derive_more::Debug, Hash, PartialEq, Eq)]
 pub struct DecryptContext {

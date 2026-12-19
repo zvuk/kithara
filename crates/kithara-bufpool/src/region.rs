@@ -14,7 +14,7 @@ use crate::{
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RegionStats {
-    /// Bytes currently tracked by every pool in the region.
+    /// Bytes tracked by every pool in the region.
     pub allocated_bytes: usize,
     /// Region-wide hard byte limit.
     pub max_bytes: usize,
@@ -59,7 +59,7 @@ impl<S> PoolRegion<S> {
         })
     }
 
-    /// Acquire an empty buffer from the pool registered for `K`.
+    /// Get an empty buffer from the pool registered for `K`.
     #[must_use]
     pub fn get<K>(&self) -> K::Buffer
     where
@@ -70,7 +70,7 @@ impl<S> PoolRegion<S> {
         K::__get(&slot.core, PoolAccess::new())
     }
 
-    /// Acquire a buffer whose length is at least `len` elements.
+    /// Get a buffer whose length is at least `len` elements.
     ///
     /// # Errors
     ///
@@ -97,7 +97,7 @@ impl<S> PoolRegion<S> {
         K::__stats(&slot.core, PoolAccess::new())
     }
 
-    /// Acquire a buffer of at least `capacity` elements as the slots of a
+    /// Get a buffer of at least `capacity` elements as the slots of a
     /// single-producer single-consumer ring.
     ///
     /// The buffer returns to its pool once both halves are dropped, and its
@@ -105,8 +105,8 @@ impl<S> PoolRegion<S> {
     ///
     /// # Errors
     ///
-    /// Returns an error when `capacity` is zero, or when the buffer cannot be
-    /// acquired under the region budget.
+    /// Returns an error when `capacity` is zero, or when the region budget
+    /// rejects the buffer.
     pub fn ring<K>(&self, capacity: usize) -> Result<RingHalves<K::Buffer>, PoolError>
     where
         K: PoolKeyWithLen,

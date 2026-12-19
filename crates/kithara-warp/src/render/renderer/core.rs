@@ -133,7 +133,7 @@ pub struct WarpRenderer<S> {
     /// chunk takes this buffer; the consumed input becomes its replacement.
     pub(in crate::render) scratch: Option<SampleBuffer>,
     pub(in crate::render) pools: PoolRegion<S>,
-    /// Engine kind currently prepared by the scheduler shell.
+    /// Engine kind prepared by the scheduler shell.
     pub(in crate::render) current_kind: StretchKind,
     /// Pitch the lane last asked for.
     pub(in crate::render) requested_pitch: Pitch,
@@ -154,7 +154,7 @@ pub struct WarpRenderer<S> {
     /// engine failure. The intent is consumed even when preparation fails.
     pub(in crate::render) rebuild_pending: bool,
     /// Reset requested by seek or a return to unity passthrough. The scheduler
-    /// shell performs it outside the checked render core.
+    /// shell runs it outside the checked render core.
     pub(in crate::render) reset_pending: bool,
     /// Last pitch factor pushed to the backend; avoids redundant updates.
     pub(in crate::render) applied_pitch: f64,
@@ -328,7 +328,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
     /// unrendered controls can still replace it without discarding live state.
     ///
     /// # Errors
-    /// Returns [`WarpRenderError::NeedsService`] if previously queued unity
+    /// Returns [`WarpRenderError::NeedsService`] if before queued unity
     /// output must be consumed before applying the next batch, or the engine's
     /// admission error if preparation fails.
     pub fn prepare_engine_latency(
@@ -809,8 +809,8 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         Ok(())
     }
 
-    /// Returns the law to the speed it held before a step taken ahead of its
-    /// lane frame; the batch that brings the step applies it there.
+    /// Returns the law to its speed before an early lookahead step. The batch
+    /// carrying that step applies it at its lane frame.
     pub(super) fn withdraw_speed_ahead(&mut self) {
         if let Some(held) = self.speed_ahead.take() {
             self.trajectory = Trajectory::new(held);

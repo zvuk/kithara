@@ -167,7 +167,7 @@ impl ComputeContext {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum ComputeSubmitError {
-    /// The owning task or an additional domain cancellation source fired.
+    /// The owning task or another domain cancellation source fired.
     #[error("compute task is cancelled")]
     Cancelled,
     /// This worker has no configured compute pool.

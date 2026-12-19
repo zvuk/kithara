@@ -45,14 +45,11 @@ pub(super) struct Peers {
 impl Peers {
     /// Register a new peer.
     ///
-    /// The peer's `peer_cancel` is the [`crate::peer::PeerHandle`]'s own cancel token
-    /// (carried through `RegisteredPeerEntry::cancel`). When the last
-    /// `PeerHandle` clone drops, `PeerInner::Drop` fires that token and
-    /// this registry detects the cancellation on its next `poll_peers`
-    /// pass, removing the peer entry (and releasing its `Arc<dyn Peer>`).
-    /// Without this, the Registry held a sibling child token of the
-    /// whole-Downloader cancel and never saw per-peer drops — the peer
-    /// Arc would leak until the entire Downloader shut down.
+    /// The peer's `peer_cancel` is [`crate::peer::PeerHandle`]'s cancel token
+    /// (`RegisteredPeerEntry::cancel`). When the last handle drops,
+    /// `PeerInner::Drop` fires it. The next `poll_peers` removes the entry
+    /// and releases `Arc<dyn Peer>`. Otherwise a Downloader-level child token
+    /// missed per-peer drops and leaked the `Arc` until shutdown.
     pub(super) fn add(&mut self, entry: RegisteredPeerEntry) {
         self.entries.insert(PeerEntry {
             peer: entry.peer,

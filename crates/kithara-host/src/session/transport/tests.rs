@@ -287,8 +287,8 @@ fn begin_pass_at(state: &mut SessionState<(), TestPools>, now: i64) {
     });
 }
 
-/// Ends the stream's frame axis as a route restart does: the owner drops its
-/// pass clock, and the transport ends the axis when its stream stops.
+/// Ends the stream's frame axis like a route restart. The owner drops
+/// its pass clock, and the transport ends the axis when its stream stops.
 fn restart_axis(state: &mut SessionState<(), TestPools>) {
     state.iteration_clock = None;
     let (mut logger, _logger_rx) = realtime_logger(RealtimeLoggerConfig::default());

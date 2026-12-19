@@ -34,7 +34,7 @@ pub(crate) struct Accepted {
     #[field(get, copy, vis = "pub(crate)")]
     asap: bool,
     placed: Placed,
-    /// A newer change took its place; its batch may still wait for an answer.
+    /// A newer change took its place; its batch can still wait for an answer.
     #[field(get, copy, vis = "pub(crate)")]
     superseded: bool,
     pub(crate) shared: bool,
@@ -100,9 +100,9 @@ impl Accepted {
         }
     }
 
-    /// Leaves the setting to `newer` when it is a later change of the same
-    /// setting the transport applied after this change's refused frame:
-    /// placed again, this change would undo it.
+    /// Leaves the setting to `newer` if it is a later change to the same
+    /// setting applied after this change's refused frame. Re-placing this
+    /// change would undo it.
     pub(crate) fn yield_to(&mut self, newer: &Self) {
         if newer.caller > self.caller && same_setting(newer.change, self.change) {
             self.superseded = true;
@@ -141,10 +141,10 @@ pub(crate) struct Placement {
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct SessionTimeline {
-    /// The tempo the transport executed: the confirmed anchor, which a tempo
+    /// The tempo the transport ran: the confirmed anchor, which a tempo
     /// placed without a frame moves, and the steps it applied.
     applied: TempoTrajectory,
-    /// The accepted tempo map: the executed tempo with the steps of the
+    /// The accepted tempo map: the ran tempo with the steps of the
     /// accepted tempos still in flight.
     #[field(get, vis = "pub(crate)")]
     trajectory: TempoTrajectory,
@@ -211,7 +211,7 @@ impl SessionTimeline {
     }
 
     /// Refuses a step the map cannot take on `frame`: the transport already
-    /// passed a frame at or before an executed step.
+    /// passed a frame at or before a ran step.
     fn check_step(&self, frame: SessionFrame, tempo: Tempo) -> Result<(), PlayError> {
         if self.applied.anchor_at(frame).frame() == frame
             || self.applied.changes_after(frame).next().is_some()
@@ -255,11 +255,10 @@ impl SessionTimeline {
         self.replan();
     }
 
-    /// Follows the transport onto a new axis: the map starts again from the
-    /// anchor the transport confirmed, with the accepted steps placed on it.
-    /// A tempo accepted for the next block holds the old axis until it is
-    /// answered: the block it lands in is unknown, so the confirmed anchor
-    /// may not carry it yet.
+    /// Follows the transport onto a new axis from its confirmed anchor,
+    /// placing accepted steps on it. A tempo for the next block holds the
+    /// old axis until answered. Its target block is unknown, so the
+    /// confirmed anchor cannot be assumed to carry it yet.
     /// On the same axis, retires confirmed history after the previous pass's
     /// readers finish, retaining the basis of every unanswered tempo.
     /// An unanswered frame remains replaceable until its receipt is settled.
@@ -293,17 +292,17 @@ impl SessionTimeline {
         self.replan();
     }
 
-    /// Plans an accepted change at `when` on the axis of `epoch`, or `None`
-    /// when a newer accepted change of the same setting decides it instead of
-    /// the `caller` placed again.
+    /// Plans an accepted change at `when` on `epoch`'s axis. Returns `None`
+    /// when a newer accepted change of that setting replaces re-placed
+    /// `caller`.
     ///
-    /// A newer tempo takes the place of an accepted one the transport has not
-    /// reached: the one on its frame, and the earliest one when it is earliest.
+    /// A newer tempo replaces an unreached accepted tempo on its frame,
+    /// and the earliest one when it is earliest.
     ///
     /// # Errors
     ///
     /// [`PlayError::Late`] for a tempo at or before a step the map already
-    /// executes, and [`PlayError::Internal`] for a step the map cannot represent.
+    /// runs, and [`PlayError::Internal`] for a step the map cannot represent.
     pub(crate) fn plan(
         &self,
         caller: Option<Seq>,
@@ -379,7 +378,7 @@ impl SessionTimeline {
         Ok(trajectory)
     }
 
-    /// Builds the accepted map again: the executed tempo with the step of
+    /// Builds the accepted map again: the ran tempo with the step of
     /// every accepted tempo in flight on the current axis.
     fn replan(&mut self) {
         let mut map = self.applied.clone();

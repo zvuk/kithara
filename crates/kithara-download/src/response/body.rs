@@ -11,7 +11,7 @@ use kithara_platform::{CancelGroup, tokio};
 /// Async byte stream with cancel + timeout.
 ///
 /// Wraps the raw HTTP body stream. Consumer pulls chunks at own pace,
-/// providing natural backpressure. I/O happens on the consumer's task,
+/// giving natural backpressure. I/O happens on the consumer's task,
 /// not on the downloader's worker threads.
 #[derive(derive_more::Debug)]
 pub struct BodyStream {
@@ -19,10 +19,9 @@ pub struct BodyStream {
     inner: HttpBody,
 }
 
-/// Bytes-backed body — `Send` on every target. Used to ferry a fully buffered
-/// channel-path response across the wasm worker boundary (the raw HTTP stream
-/// is `!Send` on wasm; collecting it on the download worker and re-wrapping the
-/// bytes keeps the boundary clean).
+/// Bytes-backed body that is `Send` on every target. Moves a buffered
+/// channel-path response across the wasm worker boundary. The raw HTTP
+/// stream is `!Send` on wasm, so the download worker collects it first.
 impl From<Bytes> for BodyStream {
     fn from(bytes: Bytes) -> Self {
         Self {
@@ -56,14 +55,10 @@ impl BodyStream {
 
     /// Wrap an HTTP [`ByteStream`] with per-chunk cancellation.
     ///
-    /// The idle/stall timeout and its retry/resume live one layer down in
-    /// the net crate's resilient body (`HttpClient` wraps every streaming
-    /// fetch), which is the single owner of stall detection — so this
-    /// wrapper only races the body against the per-fetch cancel and never
-    /// imposes a second, conflicting idle timer.
-    /// Received bytes past `limit` end the stream with
-    /// [`NetError::TooLarge`], so a body without a declared length is held to
-    /// the same bound as one with it.
+    /// The net crate's resilient body (`HttpClient`) owns idle/stall timeouts
+    /// and retry/resume. This wrapper only races against per-fetch cancel and
+    /// adds no second idle timer. Bytes past `limit` end the stream with
+    /// [`NetError::TooLarge`], bounding undeclared lengths too.
     pub(crate) fn wrap_http(
         byte_stream: ByteStream,
         cancel: CancelGroup,
@@ -76,7 +71,7 @@ impl BodyStream {
 
     /// Stream chunks through a writer, return total bytes written.
     ///
-    /// The writer runs on the consumer's task — not on the downloader's
+    /// The writer runs on the consumer's task - not on the downloader's
     /// worker threads.
     ///
     /// # Errors
@@ -114,9 +109,8 @@ struct WrapState {
 }
 
 /// Wrap a [`ByteStream`] with per-chunk cancellation and the request's byte
-/// limit. The idle/stall timeout (and its retry/resume) is owned by the net
-/// crate's resilient body one layer down, so there is no second idle timer
-/// here — only the per-fetch cancel races the body.
+/// limit. The net crate's resilient body owns idle/stall timeouts and
+/// retry/resume. Here only per-fetch cancel races the body.
 fn wrap_with_cancel(byte_stream: ByteStream, cancel: CancelGroup, limit: Option<u64>) -> HttpBody {
     Box::pin(stream::unfold(
         WrapState {

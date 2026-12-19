@@ -25,7 +25,7 @@ impl BeatGridId {
     /// Allocates an identity unique to this process.
     ///
     /// Every grid owner uses this allocation site so points from independent
-    /// sessions and tracks cannot acquire equal stamps accidentally.
+    /// sessions and tracks cannot get equal stamps accidentally.
     ///
     /// # Errors
     ///

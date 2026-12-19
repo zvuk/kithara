@@ -60,9 +60,8 @@ impl<P: Protocol> Sent<P> {
 pub struct Sender<P: Protocol> {
     receipts: HeapCons<Receipt<P>>,
     commands: HeapProd<Sent<P>>,
-    /// Declared after `commands`: the sender lets go of its end of the ring
-    /// before the doorbell rings for the last time, so the executor it wakes
-    /// reads the channel closed.
+    /// Declared after `commands`. The sender drops its ring end before ringing
+    /// the final doorbell, so the woken executor sees the channel closed.
     doorbell: Doorbell,
     /// Rung by the executor with each receipt; wakes `holder` while one holds.
     answered: Arc<AtomicWaker>,
@@ -156,10 +155,10 @@ impl<P: Protocol> Sender<P> {
     ///
     /// # Errors
     ///
-    /// Returns the batch whole as [`SendError::Target`] when its basis names a
-    /// target at or past the configured count, as [`SendError::Closed`] once
-    /// the inbox is gone, and as [`SendError::Full`] when the channel's
-    /// capacity of batches is already in flight. None spends a number.
+    /// Returns the batch whole as [`SendError::Target`] if its basis names an
+    /// out-of-range target. Returns [`SendError::Closed`] once the inbox is
+    /// gone, or [`SendError::Full`] when capacity is full. None spends a
+    /// number.
     pub fn send(&mut self, when: When<P::Clock>, batch: Batch<P>) -> Result<Seq, SendError<P>> {
         if !self.gate.enter() {
             return Err(SendError::Closed(batch));
@@ -228,9 +227,9 @@ impl<P: Protocol> Sender<P> {
 
 /// Builds a channel to one executor.
 ///
-/// The sender starts with one credit per batch of capacity and gets a credit
-/// back with each receipt, so the executor's schedule and its receipt ring
-/// never overflow.
+/// The sender starts with one credit per batch of capacity. Each receipt
+/// returns one credit, so neither the schedule nor the receipt ring
+/// overflows.
 #[must_use]
 pub fn channel<P: Protocol>(config: ChannelConfig) -> (Sender<P>, Inbox<P>) {
     let capacity = config.capacity.get();

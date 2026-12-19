@@ -1,7 +1,7 @@
 use super::BeatGridStamp;
 use crate::{BeatEvidence, FrameUncertainty, MapRegion};
 
-/// Why a grid cannot currently answer queries.
+/// Why a grid cannot answer queries now.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum BeatGridUnavailable {
@@ -17,13 +17,13 @@ pub enum BeatGridUnavailable {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum BeatGridState {
-    /// Partial geometry may gain coverage in later revisions.
+    /// Partial geometry can gain coverage in later revisions.
     Building,
     /// The bounded grid will not gain more coverage.
     Complete,
     /// The grid describes a live coordinate domain.
     Live,
-    /// The grid cannot currently answer any query.
+    /// The grid cannot answer any query now.
     Unavailable(BeatGridUnavailable),
 }
 
@@ -81,7 +81,7 @@ impl<T> BeatEstimate<T> {
 pub enum BeatGridQuery<T> {
     /// The snapshot resolved the requested coordinate.
     Resolved(T),
-    /// A later revision may cover the requested grid region.
+    /// A later revision can cover the requested grid region.
     Uncovered { required: MapRegion },
     /// The complete bounded grid proves the coordinate is outside its domain.
     OutsideDomain,
@@ -95,9 +95,8 @@ pub enum BeatGridQuery<T> {
 }
 
 impl<T> BeatGridQuery<T> {
-    /// Continues with `resolve` only where the grid answered, carrying every
-    /// refusal out unchanged so a composed query states the reason the first
-    /// grid gave rather than one invented for it.
+    /// Continues with `resolve` only when the grid answered. Refusals pass
+    /// through unchanged so composed queries report the first grid's reason.
     pub(crate) fn and_then<U>(
         self,
         resolve: impl FnOnce(T) -> BeatGridQuery<U>,

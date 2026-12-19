@@ -4,7 +4,7 @@ use fdk_aac_sys as sys;
 
 use crate::StreamInfo;
 
-/// Failure to configure, feed, or execute the native decoder.
+/// Failure to configure, feed, or run the native decoder.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {

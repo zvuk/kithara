@@ -9,8 +9,8 @@ use super::{
 };
 use crate::config::{field::Live, patch::renamed};
 
-/// `CheckedConfig` whenever the struct declares a check error or a live field,
-/// then the change enum, `LiveConfig`, `<Name>Control` and `<Name>Exec` when it
+/// `CheckedConfig` if the struct declares a check error or live field.
+/// Adds the change enum, `LiveConfig`, `<Name>Control`, and `<Name>Exec` if it
 /// has a live field.
 pub(super) fn expand(
     item: &DeriveInput,
@@ -50,8 +50,8 @@ pub(super) fn change_name(item: &DeriveInput) -> Ident {
     format_ident!("{}Change", item.ident, span = Span::call_site())
 }
 
-/// A field type with `Self` spelled as the struct and its generics, for items
-/// in which `Self` names the change enum, an owner or the snapshot.
+/// A field type with `Self` replaced by the struct and its generics.
+/// Used where `Self` names the change enum, an owner, or the snapshot.
 pub(super) fn spelled(ty: &Type, item: &DeriveInput) -> TokenStream {
     let name = &item.ident;
     let (_, ty_generics, _) = item.generics.split_for_impl();

@@ -30,7 +30,7 @@ pub enum QueueRepeatMode {
 pub enum TrackStatus {
     /// Queued but loading has not started.
     Pending,
-    /// Currently loading.
+    /// Loading now.
     Loading,
     /// Loading longer than the soft timeout.
     Slow,
@@ -38,7 +38,7 @@ pub enum TrackStatus {
     Loaded,
     /// Loading or playback failed with a typed failure classification and detail.
     Failed(SourceFailure),
-    /// Consumed by the engine after playback — needs a fresh load before
+    /// Consumed by the engine after playback - needs a fresh load before
     /// it can be selected again.
     Consumed,
     /// In-flight load was overridden by a later [`Queue::select`] of a
@@ -75,9 +75,8 @@ pub enum QueueEvent {
     TrackMetadataChanged {
         id: TrackId,
     },
-    /// A track's analysis read state changed: the read of its document
-    /// began, was answered with the analysis, or failed, or the source it
-    /// changed to requests no document. The entry's
+    /// A track's analysis read state changed.
+    /// The read started, returned analysis, failed, or the new source requests none.
     /// [`TrackEntry::analysis`](crate::TrackEntry::analysis) holds the state.
     TrackAnalysisChanged {
         id: TrackId,
@@ -86,7 +85,7 @@ pub enum QueueEvent {
     TrackBeatGridChanged {
         id: TrackId,
     },
-    /// The currently playing track changed.
+    /// The playing track changed.
     CurrentTrackChanged {
         id: Option<TrackId>,
     },
@@ -97,7 +96,7 @@ pub enum QueueEvent {
     },
     /// Queue reached the end and is not repeating.
     QueueEnded,
-    /// The current track failed to load or continue, and the queue may have skipped it.
+    /// The current track failed to load or continue, and the queue can skip it.
     TrackLoadFailed {
         id: TrackId,
         failure: SourceFailure,
@@ -125,7 +124,7 @@ pub enum QueueEvent {
     UpcomingChanged,
     /// A crossfade between tracks just started. Emitted when
     /// [`Queue::select`](https://docs.rs/kithara-queue) triggers the engine
-    /// to fade from a currently-playing track to the newly selected one.
+    /// to fade from the playing track to the newly selected one.
     /// UIs can inspect the exact profile captured for this transition.
     CrossfadeStarted {
         settings: crate::CrossfadeSettings,

@@ -31,12 +31,11 @@ mod consts {
     pub(super) const INTERP_OP: &str = "glide interpolation";
 }
 
-/// Per channel the window is `[history | input | tail]`: history is the last
-/// consumed frame, the tail repeats the last input frame `after + 1` times,
-/// so an exact span reads its last positions inside the window. With the
-/// filter on, the persistent filter advances over consumed frames only and a
-/// lookahead copy filters the rest, so the output does not depend on how
-/// the stream is chunked.
+/// Each channel window is `[history | input | tail]`.
+/// `history` holds the last consumed frame; `tail` repeats the last input `after + 1` times.
+/// This lets an exact span read its final positions inside the window.
+/// The persistent filter advances only over consumed frames.
+/// A lookahead copy filters the rest, keeping output chunk-independent.
 #[derive(fieldwork::Fieldwork)]
 pub(in crate::glide) struct GlideEngine {
     windows: SmallVec<[SampleBuffer; 8]>,

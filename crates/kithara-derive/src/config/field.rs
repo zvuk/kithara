@@ -20,8 +20,8 @@ pub(super) struct Wrap {
     pub(super) with: Path,
 }
 
-/// How a live field's change is executed: on the shared path of its owner's
-/// executor, or by a method of the owner named after the field.
+/// How a live field change runs: on the owner executor's shared path, or
+/// through an owner method named after the field.
 #[derive(Clone, Copy)]
 pub(super) enum Live {
     Shared,

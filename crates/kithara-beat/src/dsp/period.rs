@@ -209,11 +209,9 @@ mod tests {
         periods(&curve, Tempo::default(), &pools).expect("the estimates fit the region")
     }
 
-    /// Estimates are whole lags: the lag nearest the true period and its
-    /// neighbours are correct answers, another metrical level (14 lags away
-    /// at the closest) is not. A trailing estimate whose window is mostly
-    /// past the audio wobbles wider, and one that has run out of clicks
-    /// reports no period at all, which is not a tempo reading.
+    /// Estimates are whole lags. The nearest lag and its neighbours are valid;
+    /// another metrical level (at least 14 lags away) is not. A trailing window
+    /// past the audio wobbles wider. A window with no clicks reports no period.
     #[kithara::test(native)]
     fn a_click_track_yields_its_own_tempo(
         clicks_120_20s: Vec<f32>,
@@ -264,9 +262,9 @@ mod tests {
         );
     }
 
-    /// The decoder sizes its state space from the longest period it is given
-    /// and allocates against it, so a period from outside the searched range
-    /// is not a wrong answer but an unbounded allocation.
+    /// The decoder sizes its state space from the longest given period. A
+    /// period outside the searched range causes an unbounded allocation, not
+    /// just a wrong answer.
     #[kithara::test(native)]
     fn every_period_stays_inside_the_searched_range(clicks_120_20s: Vec<f32>) {
         let pools = pools();

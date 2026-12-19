@@ -102,9 +102,9 @@ impl HostRoot {
         self.grid = grid;
     }
 
-    /// Takes the grid of a route boundary: a later revision `stamp` names,
-    /// on the session axis of `epoch` at `sample_rate`, with no geometry
-    /// until the transport commits one.
+    /// Takes a route boundary grid for the later revision `stamp` names,
+    /// on `epoch`'s axis at `sample_rate`. Leaves geometry empty until the
+    /// transport commits one.
     pub(crate) fn publish_unavailable(
         &mut self,
         stamp: BeatGridStamp,
@@ -358,7 +358,7 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) timeline: SessionTimeline,
     pub(crate) tempo_admission: super::tempo::TempoAdmission,
     pub(crate) start_stream_fn: StartStreamFn<T>,
-    /// Set when the output device is acquired once and cannot be rebuilt, so
+    /// Set when the output device is taken once and cannot be rebuilt, so
     /// an idle session must keep it rather than release it.
     pub(crate) retains_output: bool,
     pub(crate) output_phase: OutputPhase,
@@ -452,9 +452,9 @@ impl<T, S> SessionState<T, S> {
         state
     }
 
-    /// Starts an owner pass. The transport snapshot is read before the clock:
-    /// a block publishes its snapshot after the stream advanced its clock, so
-    /// the clock read next counts frames on the axis the snapshot confirms.
+    /// Starts an owner pass. Reads the transport snapshot before the
+    /// clock. A block publishes its snapshot after advancing its clock, so
+    /// the next clock read counts on the confirmed snapshot's axis.
     pub(crate) fn begin_iteration(&mut self) {
         self.retired_contexts.retain(|ctx| ctx.is_active());
         let snapshot = self
@@ -668,9 +668,8 @@ fn build_fx_activation_init<S: 'static>(
     })
 }
 
-/// Settles the starting values `defaults` the rack negotiated at the stream's
-/// sample rate into `base`, keeping every value the user set or a root batch
-/// confirmed.
+/// Settles `defaults` negotiated by the rack at the stream rate into
+/// `base`. Keeps every value set by the user or confirmed by a root batch.
 ///
 /// # Errors
 ///
@@ -787,10 +786,10 @@ fn create_firewheel_context<T, S: 'static>(
     Ok(())
 }
 
-/// Installs the output chain on a running context only. Firewheel builds the
-/// processors of nodes added to a stopped context in its next activation, out
-/// of reach of the rollback in `create_session_output`, so a stopped context
-/// gets the chain from the first call after its stream runs.
+/// Installs the output chain on a running context only. On a stopped
+/// context, Firewheel builds processors during the next activation,
+/// outside `create_session_output`'s rollback. A stopped context gets
+/// the chain on the first call after its stream runs.
 fn ensure_session_output<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionError>
 where
     S: HasPool<f32> + Send + Sync + 'static,
@@ -865,11 +864,11 @@ where
     Ok(())
 }
 
-/// Adds the output chain to `ctx`, each node recorded in `added` as it lands,
-/// connects it in order to the graph output, returns each of `sends` into the
-/// head of the chain and compiles the graph. The mix passes through `chain`
-/// in order ahead of the ducking master. Returns the head, the limiter and
-/// metronome nodes, and the send nodes in slot order.
+/// Adds the output chain to `ctx`, recording each node in `added` as it
+/// lands. Connects it to graph output, routes each send in `sends` to the
+/// chain head, and compiles the graph. The mix passes through `chain` in
+/// order ahead of the ducking master. Returns head, limiter, metronome,
+/// and send nodes in slot order.
 fn build_session_output<S>(
     ctx: &mut SessionGraph,
     limiter: LimiterNode<S, SessionLimiter>,
@@ -1311,9 +1310,9 @@ mod tests {
     }
 
     /// A region without room for the limiter's lookahead makes the graph
-    /// reject the output chain. None of the chain's nodes may stay behind: a
-    /// node flagged as built without a processor would be scheduled by the
-    /// next compile and break the render.
+    /// reject the output chain. None of the chain's nodes can stay behind.
+    /// A node flagged as built without a processor gets scheduled by the
+    /// next compile and breaks the render.
     #[kithara::test]
     fn a_rejected_output_chain_leaves_none_of_its_nodes_behind() {
         let mut state = test_state(crate::session::offline::mock::start);
@@ -1363,12 +1362,11 @@ mod tests {
         render_block(&mut state, 0);
     }
 
-    /// Firewheel builds the processors of nodes added to a stopped context in
-    /// its next activation, where no rollback reaches them. The output chain
-    /// therefore waits for a running context: until then a deck has nothing to
-    /// join, a region without room for the lookahead cannot break the
-    /// activation, and once the stream runs the chain is built whole or
-    /// rejected whole.
+    /// Firewheel builds processors of nodes added to a stopped context on
+    /// next activation, where rollback cannot reach them. The output chain
+    /// waits for a running context. Until then, no deck can join and
+    /// undersized regions cannot break activation. Once running, the chain
+    /// builds whole or fails whole.
     #[kithara::test]
     fn the_output_chain_waits_for_a_running_context() {
         let rate = NonZeroU32::new(48_000).expect("fixture rate");

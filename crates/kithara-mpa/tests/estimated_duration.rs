@@ -193,11 +193,11 @@ fn assert_seeks_to_ten_seconds(reader: &mut MpaReader<'_>) {
     }
 }
 
-/// Without a Xing/Info or VBRI frame the length can only be extrapolated from
-/// the frames read at open, and that holds only for a constant bitrate. Here
-/// the inspected frames alternate 320/256 kbps and the remaining 983 carry
-/// 32 kbps: averaging them puts the end near 3.3 s instead of 26.1 s, and a
-/// published end that early refuses a seek to 10 s the stream holds.
+/// Without a Xing/Info or VBRI frame, length is extrapolated from frames
+/// read at open. That holds only for constant bitrate. Here inspected
+/// frames alternate 320/256 kbps while 983 others carry 32 kbps. Averaging
+/// puts the end near 3.3 s instead of 26.1 s. That early end refuses a
+/// seek to 10 s the stream holds.
 #[kithara::test]
 fn a_headerless_stream_with_mixed_leading_bitrates_publishes_no_duration() {
     let frames: Vec<Vec<u8>> = (0..consts::FRAMES)

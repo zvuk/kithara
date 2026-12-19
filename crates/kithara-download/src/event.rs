@@ -18,7 +18,7 @@ use url::Url;
 pub struct RequestId(NonZeroU64);
 
 impl RequestId {
-    /// Construct from a non-zero `u64`. Use a monotonic source (e.g.
+    /// Construct from a non-zero `u64`. Use a monotonic source (for example
     /// an `AtomicU64` started at 1).
     #[must_use]
     pub const fn new(id: NonZeroU64) -> Self {
@@ -35,7 +35,7 @@ impl RequestId {
 /// HTTP method of a Downloader request.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum RequestMethod {
-    /// HTTP GET, streaming body. Default — used for large downloads
+    /// HTTP GET, streaming body. Default - used for large downloads
     /// (segments, files) that write directly to storage.
     #[default]
     Get,
@@ -63,7 +63,7 @@ pub enum RequestPriority {
 
 /// Why a fetch was cancelled.
 ///
-/// Distinguishes the cancel paths so subscribers can tell e.g. a
+/// Distinguishes the cancel paths so subscribers can tell for example a
 /// source-request cancellation from a peer drop or a downloader-wide shutdown.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, kithara::IntoProbeArg)]
@@ -71,13 +71,13 @@ pub enum RequestPriority {
 pub enum CancelReason {
     /// The protocol's per-request cancel token fired, retiring in-flight work.
     EpochCancel,
-    /// The peer's own cancel token fired — the last `PeerHandle` clone
+    /// The peer's own cancel token fired - the last`PeerHandle` clone
     /// was dropped, the protocol is shutting down its track.
     PeerCancel,
     /// Downloader-wide shutdown (the `Downloader` cancel token fired).
     DownloaderShutdown,
     /// The request's `CancelGroup` was already cancelled when the
-    /// Downloader tried to spawn the fetch — the fetch never started.
+    /// Downloader tried to spawn the fetch - the fetch never started.
     BeforeStart,
 }
 
@@ -102,7 +102,7 @@ pub enum DownloaderEvent {
         method: RequestMethod,
         priority: RequestPriority,
     },
-    /// HTTP fetch started — slot acquired, task spawned. Between
+    /// HTTP fetch started - slot got, task spawned. Between
     /// [`RequestEnqueued`](Self::RequestEnqueued) and this event there
     /// can be an arbitrary delay bounded by `max_concurrent` (slot
     /// pressure indicator: `wait_in_queue`).
@@ -123,8 +123,8 @@ pub enum DownloaderEvent {
         bytes_transferred: u64,
         /// Wall time from `RequestStarted` until the HTTP body finished.
         duration: Duration,
-        /// Pre-computed (`bytes / duration` → bps) so subscribers
-        /// don't repeat the math.
+        /// Pre-computed (`bytes / duration` -> bps) so subscribers
+        /// do not repeat the math.
         bandwidth_bps: u64,
     },
     RequestRetrying {
@@ -162,7 +162,7 @@ pub enum DownloaderEvent {
     RequestFailed {
         request_id: RequestId,
         error: NetError,
-        /// `error.retryability() == Retryability::Transient` — pre-evaluated.
+        /// `error.retryability() == Retryability::Transient` - pre-evaluated.
         retryable: bool,
     },
     /// HTTP fetch was cancelled before completion.
@@ -173,7 +173,7 @@ pub enum DownloaderEvent {
         bytes_transferred: u64,
     },
     /// Effective priority of an in-queue (not-yet-started) request
-    /// changed. Reserved shape — the Downloader does not emit this
+    /// changed. Reserved shape - the Downloader does not emit this
     /// today (priority is immutable post-enqueue). Will be emitted
     /// when the scheduler learns to demote prefetch on demand arrival.
     PriorityChanged {

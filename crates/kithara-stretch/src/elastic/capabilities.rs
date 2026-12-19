@@ -154,9 +154,9 @@ impl ElasticCapabilities {
         Ok(())
     }
 
-    /// Buffer shape and rate checks shared by rendering and priming; priming
-    /// spans are bounded by the declared latency rather than by the block
-    /// limits, so it validates these without the limit checks.
+    /// Buffer shape and rate checks shared by rendering and priming. Priming
+    /// spans use the declared latency instead of block limits, so these
+    /// checks skip the limit checks.
     pub(crate) fn validate_spans(
         self,
         request: ElasticRequest,

@@ -628,9 +628,8 @@ async fn parent_shutdown_settles_a_stalled_job_and_empty_targets_never_spawn() {
     .expect("parent cancellation releases the stalled job");
 }
 
-/// The coordinator runs one prefetch at a time, so a probe that never answers
-/// must end when its job is cancelled: a takeover frees the worker for the
-/// next target.
+/// The coordinator runs one prefetch at a time.
+/// A stalled probe must end on cancellation so a takeover frees the worker.
 #[kithara::test(tokio)]
 #[kithara::hang_watchdog]
 async fn a_stalled_probe_does_not_hold_the_prefetch_worker() {

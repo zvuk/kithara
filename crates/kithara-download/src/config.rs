@@ -11,7 +11,7 @@ use kithara_platform::{CancelToken, time::Duration};
 pub struct DownloaderConfig {
     /// HTTP client used for all fetches. Cloned by the Downloader to
     /// share the underlying `reqwest::Client` (and its connection pool)
-    /// with the caller. Pass a single shared `HttpClient` to multiple
+    /// with the caller. Pass a single shared `HttpClient` to more than one
     /// Downloaders to share keep-alive sockets across them.
     #[config(
         skip = "HTTP transport resource retained by the downloader",
@@ -34,11 +34,11 @@ pub struct DownloaderConfig {
     /// this duration, the Downloader publishes
     /// [`DownloaderEvent::LoadSlow`](crate::DownloaderEvent::LoadSlow)
     /// on the peer's bus (if any). The request itself is not aborted
-    /// — it keeps running until hard timeout fires.
+    ///  - it keeps running until hard timeout fires.
     #[config(builder(default = Duration::from_secs(2)), patch(humantime))]
     pub(crate) soft_timeout: Duration,
-    /// Optional parent cancel. `Some` → the download loop's scope is a child
-    /// of it (composed); `None` → the Downloader owns a standalone scope. The
+    /// Optional parent cancel. `Some` -> the download loop's scope is a child
+    /// of it (composed); `None` -> the Downloader owns a standalone scope. The
     /// `CancelScope` seam lives in [`Downloader::new`](super::Downloader::new).
     #[config(skip = "composed into the downloader cancel scope", patch(skip))]
     pub(crate) cancel: Option<CancelToken>,
@@ -56,19 +56,16 @@ pub struct DownloaderConfig {
     /// at dispatch time so `max_concurrent = 1` never deadlocks.
     #[config(builder(default = 1))]
     pub(crate) urgent_slot_reserve: usize,
-    /// Capacity of the per-peer bounded command channel. A peer that fills
-    /// it backpressures its own producer instead of the download loop, so
-    /// this bounds the queue one peer may build ahead of the fetcher. The
-    /// default is deep enough that a peer's planning burst does not block on
-    /// the download loop, shallow enough that a stalled fetcher stops the
-    /// producer rather than growing an unbounded backlog.
+    /// Capacity of the per-peer bounded command channel. Filling it
+    /// backpressures the peer's producer, bounding how far one peer can queue
+    /// ahead of the fetcher. The default fits a planning burst without
+    /// blocking, yet stops producers if the fetcher stalls.
     #[config(builder(default = 32))]
     pub(crate) peer_cmd_channel_capacity: usize,
 }
 
-/// Builds a real `HttpClient`, so Miri cannot reach it for the same reason it
-/// cannot reach the download tests: the shared client initialises `aws-lc`, a C
-/// library Miri cannot enter.
+/// Builds a real `HttpClient`. Miri cannot reach this or the download tests
+/// because the shared client initializes `aws-lc`, a C library.
 #[cfg(all(test, not(miri)))]
 mod tests {
     use kithara_abr::AbrSettings;
@@ -130,7 +127,7 @@ mod tests {
                 .expect("the document types");
         // The inner field is seeded away from its 0.8 default, so the second
         // assertion can tell "left alone" from "the nested struct was rebuilt
-        // from `Default`" — the failure a nested apply is most likely to have.
+        // from `Default`" - the failure a nested apply is most likely to have.
         let mut config = DownloaderConfig::for_client(client())
             .runtime(kithara_platform::tokio::runtime::Handle::current())
             .abr_settings(AbrSettings::builder().down_hysteresis_ratio(0.55).build())

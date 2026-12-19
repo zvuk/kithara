@@ -721,10 +721,9 @@ fn http(status: u16, retry_after_secs: Option<u64>) -> LoadRefusal {
     })
 }
 
-/// A selected track the server rate-limits settles with its hint instead of
-/// asking again. The selection wants the track, but a 429 is an answer rather
-/// than an outage, and reopening against its `Retry-After` would hammer the
-/// server without end.
+/// A rate-limited selected track settles with its hint instead of retrying.
+/// A 429 is an answer, not an outage.
+/// Reopening against `Retry-After` hammers the server without end.
 #[kithara::test(tokio)]
 async fn a_rate_limited_selected_open_settles_with_the_hint(#[by_ref] worker_owner: &WorkerOwner) {
     let (mut queue, mut rig, dir) = empty_queue(&worker_owner.0);

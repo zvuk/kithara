@@ -2,7 +2,7 @@ use std::{ffi::c_void, fs};
 
 use crate::{BytesEncodeRequest, BytesEncodeTarget, EncodeError, EncodeResult, EncodedBytes};
 
-/// The character width of the SDK's file entry point and the terminated path
+/// The character width of the SDK's file entry point and the stopped path
 /// spelling it takes: UTF-16 units, read from the OS string itself.
 #[cfg(windows)]
 mod wide {
@@ -22,7 +22,7 @@ mod wide {
     }
 }
 
-/// The character width of the SDK's file entry point and the terminated path
+/// The character width of the SDK's file entry point and the stopped path
 /// spelling it takes: UTF-32 code points, read from the Unicode text.
 #[cfg(not(windows))]
 mod wide {

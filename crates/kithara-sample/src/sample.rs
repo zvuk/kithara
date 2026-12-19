@@ -45,7 +45,7 @@ impl<T: SampleRepr, P: SamplePolicy<T>> Sample<T, P> {
         Ok(Self::from_validated(T::EQUILIBRIUM))
     }
 
-    /// Sanitize `raw` via `T::sanitize_raw` and clip into policy `P`.
+    /// Sanitize `raw` through `T::sanitize_raw` and clip into policy `P`.
     /// # Errors
     /// Returns [`SampleError::InvalidPolicy`] if `P` is invalid.
     #[inline]

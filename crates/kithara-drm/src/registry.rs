@@ -33,7 +33,7 @@ impl KeyRequest {
 
 /// Final wire request prepared by a [`KeyRequestResolver`].
 ///
-/// The URL and headers may contain authentication material, so the
+/// The URL and headers can contain authentication material, so the
 /// [`Debug`](fmt::Debug) implementation redacts every field.
 #[non_exhaustive]
 pub struct PreparedKeyRequest {

@@ -70,15 +70,14 @@ pub enum BoxHeaderError {
 
 /// Parse an MP4 box header prefix starting at `offset`.
 ///
-/// `bytes` holds the prefix bytes already available starting at `offset`,
-/// and `limit` carries the known enclosing extent (file length or parent box
-/// end) when one exists.
+/// `bytes` holds available prefix bytes from `offset`. `limit` carries the
+/// known enclosing extent (file length or parent box end) when present.
 ///
 /// # Errors
 ///
-/// Returns [`BoxHeaderError`] when `limit` cannot hold the header, the declared
-/// box size is smaller than its header, offset addition overflows `u64`, or
-/// the box extends past `limit`.
+/// Returns [`BoxHeaderError`] if `limit` is too short, box size is smaller
+/// than its header, offset addition overflows `u64`, or the box passes
+/// `limit`.
 pub fn parse_box_header(
     bytes: &[u8],
     offset: u64,

@@ -104,8 +104,9 @@ enum StartDeviceError {
     Graph(String),
 }
 
-/// A failed lookup says nothing about whether the requested device exists, so it must not
-/// pass for a confirmed absence and reroute audio to the default device.
+/// A failed lookup does not prove the requested device is absent. It must
+/// not pass for a confirmed absence or reroute audio to the default
+/// device.
 #[derive(Debug)]
 enum DiscoveryError {
     Enumerate(cpal::Error),
@@ -140,7 +141,7 @@ impl StartDeviceError {
     }
 }
 
-/// Only these kinds mean the same route cannot succeed on a later attempt.
+/// Only these kinds mean the same route cannot succeed on a later try.
 fn cpal_start_error(kind: cpal::ErrorKind, message: String) -> StreamStartError {
     if matches!(
         kind,
@@ -326,11 +327,11 @@ fn start_output<D, T>(
     }
 }
 
-/// With the default channels and sample format, prefers the requested rate,
-/// then the default config if it fits the maximum, then the closest supported
-/// rate within that maximum, the higher of two equally close rates.
-/// A narrowband default uses the requested music rate when supported, then
-/// 48 kHz or 44.1 kHz, allowing the device's music channel configuration.
+/// Uses default channels and sample format. Prefers the requested rate,
+/// then the default config within the maximum, then the closest supported
+/// rate within the maximum (higher on tie). A narrowband default uses the
+/// requested music rate when supported, then 48 kHz or 44.1 kHz, allowing
+/// the device's music channel configuration.
 fn select_format(
     default: cpal::SupportedStreamConfig,
     configs: impl IntoIterator<Item = cpal::SupportedStreamConfigRange>,

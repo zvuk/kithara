@@ -32,7 +32,7 @@ pub(crate) fn publish_cancelled(
 }
 
 /// Compute pre-rounded bandwidth in bps. Guards against zero duration
-/// (cache hits / instant responses) so subscribers don't repeat the
+/// (cache hits / instant responses) so subscribers do not repeat the
 /// math or hit a div-by-zero.
 fn bandwidth_bps(bytes: u64, duration: Duration) -> u64 {
     /// Bits per byte × milliseconds-per-second-power-of-ten conversion
@@ -71,10 +71,10 @@ impl Cancellation<'_> {
     }
 }
 
-/// All the per-fetch context `deliver` needs: identity (request id, peer id,
-/// abr controller), the fetch start (`started`), the body sinks (writer +
-/// completion callback), the `bus` for telemetry, and the three nested cancel
-/// tokens (peer, epoch, downloader) used to classify cancellation reasons.
+/// Per-fetch context for `deliver`: request ID, peer ID, ABR controller,
+/// and `started` timestamp. Also carries body sinks (writer and completion
+/// callback), telemetry `bus`, and nested cancel tokens (peer, epoch,
+/// downloader) for classifying cancellation reasons.
 pub(crate) struct DeliveryContext<'a> {
     pub(crate) cancellation: Cancellation<'a>,
     pub(crate) peer_id: AbrPeerId,
@@ -91,8 +91,8 @@ pub(crate) struct DeliveryContext<'a> {
 /// Route a fetch result to its target and publish the matching
 /// `DownloaderEvent` on `bus` (if any).
 ///
-/// Collects the body on the downloader's possibly-separate worker so only `Send` bytes cross back
-/// to the caller; the raw HTTP body stream is `!Send` on wasm.
+/// Collects the body on the download worker so only `Send` bytes cross to
+/// the caller. The raw HTTP body stream is `!Send` on wasm.
 /// Returns completion work for the caller to run after the network deadline is disarmed.
 #[kithara::probe(request_id)]
 pub(crate) async fn deliver(
@@ -282,7 +282,7 @@ fn failure_or_cancel_event(
     }
 }
 
-/// Route a cancellation to its target. Does NOT publish events — use
+/// Route a cancellation to its target. Does NOT publish events - use
 /// [`crate::batch::deliver_cancelled_with_event`] for that.
 ///
 /// The oneshot is the channel path's completion signal, matching `deliver`,

@@ -26,7 +26,7 @@ pub enum EncodeError {
     ContainerLimitExceeded {
         /// Container whose hard byte limit was exceeded.
         container: ContainerFormat,
-        /// Byte length the operation attempted to represent.
+        /// Byte length the operation tried to represent.
         attempted_bytes: u64,
         /// Largest byte length representable by `container`.
         max_bytes: u64,

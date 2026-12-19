@@ -108,9 +108,9 @@ pub trait Protocol {
 
 /// Commands applied together, and the basis they were computed from.
 ///
-/// The basis lists every target the batch shifts, each with the last batch
-/// expected to have shifted it by the time this one applies, or `None` when
-/// no batch should have. Parameters shift no time and carry an empty basis.
+/// The basis lists every target the batch shifts, with the last batch expected
+/// to shift it. Use `None` when no batch must have shifted it. Parameters
+/// shift no time and carry an empty basis.
 #[derive(Debug)]
 pub struct Batch<P: Protocol> {
     /// Targets this batch shifts, each with the batch expected to shift it last.

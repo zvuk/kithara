@@ -83,9 +83,10 @@ impl AcquiredOutput {
     }
 }
 
-/// A missing device displaces a pinned selection. An invalidated stream, which `CoreAudio`
-/// reports when the nominal sample rate changes, and a changed default only ask the route
-/// to reopen, so the requested device is resolved again before any fallback.
+/// A missing device displaces a pinned selection. An invalidated stream
+/// (reported by `CoreAudio` on nominal rate change) or a changed default
+/// only requests reopen. The requested device resolves again before any
+/// fallback.
 fn route_change_reason(kind: ErrorKind) -> Option<RouteChangeReason> {
     match kind {
         ErrorKind::DeviceNotAvailable => Some(RouteChangeReason::OldDeviceUnavailable),
@@ -583,9 +584,9 @@ mod tests {
         );
     }
 
-    /// A sentinel buffer proves the trailing 116-frame chunk was converted before
-    /// the invocation closed; the end record counts converted chunks, so an early
-    /// end record would publish 3 instead of 4 (`rtsan-admit` reads that count).
+    /// A sentinel buffer proves the trailing 116-frame chunk converted
+    /// before close. The end record counts converted chunks, so an early
+    /// record publishes 3 instead of 4 (`rtsan-admit` reads that count).
     #[kithara::test]
     fn converted_output_converts_a_trailing_partial_chunk_before_its_end_record() {
         probe::register_probes();

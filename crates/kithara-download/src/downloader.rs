@@ -63,9 +63,9 @@ mod platform {
         SerialLane::default()
     }
 
-    /// Runs the download loop on a dedicated Web Worker: the decoder blocks the engine worker in
-    /// `wait_range` via `Atomics.wait`, so a `spawn_local` loop on that same worker would never be
-    /// polled and its fetches would never complete the bytes the blocking read waits for.
+    /// Runs the download loop on a dedicated Web Worker. The decoder blocks
+    /// the engine worker in `wait_range` through `Atomics.wait`. A `spawn_local`
+    /// loop on that worker would never poll or finish those fetches.
     pub(super) fn spawn_run(
         inner: Arc<DownloaderInner>,
         rx: mpsc::UnboundedReceiver<RegisteredPeerEntry>,
@@ -77,11 +77,11 @@ mod platform {
     }
 }
 
-/// Unified downloader — sole HTTP client owner and fetch orchestrator.
+/// Unified downloader - sole HTTP client owner and fetch orchestrator.
 ///
-/// Created once at the application level, then shared (via [`Clone`]) across
+/// Created once at the application level, then shared (through [`Clone`]) across
 /// protocol configs. Owns the [`kithara_net::HttpClient`] and the runtime handle.
-/// Protocols obtain a [`PeerHandle`] via [`register`](Self::register) and
+/// Protocols get a [`PeerHandle`] through [`register`](Self::register) and
 /// issue fetches through [`PeerHandle::execute`]. The download loop runs while
 /// any clone or [`PeerHandle`] is alive, and stops when the last one drops.
 #[derive(Clone, derive_more::Debug, kithara_config::ConfigOwner)]
@@ -93,9 +93,9 @@ pub struct Downloader {
     _owner: Arc<LoopOwner>,
 }
 
-/// Held by every user-facing handle, [`Downloader`] clones and [`PeerHandle`]s
-/// alike, and never by the download loop: when the last handle goes, the loop's
-/// own subtree is cancelled, so a loop can never keep itself running.
+/// Held by every user-facing [`Downloader`] and [`PeerHandle`], never by the
+/// download loop. Dropping the last handle cancels the loop subtree, so the
+/// loop cannot keep itself running.
 struct LoopOwner {
     cancel: CancelToken,
 }
@@ -127,7 +127,7 @@ pub(super) struct RegisteredPeerEntry {
 /// Both [`Downloader`] and [`PeerHandle`] hold an `Arc` to this; cloning
 /// either is just an Arc bump.
 pub(super) struct DownloaderInner {
-    /// Shared ABR controller. One per Downloader — peers register through
+    /// Shared ABR controller. One per Downloader - peers register through
     /// `register()` and fetch-completion hooks call
     /// `controller.record_bandwidth(...)` automatically.
     pub(super) abr: Arc<AbrController>,
@@ -146,7 +146,7 @@ pub(super) struct DownloaderInner {
     pub(super) lane: SerialLane,
     pub(super) cancel: CancelToken,
     pub(super) config: super::config::DownloaderConfig,
-    /// Receiver — taken once by [`ensure_spawned`](Downloader::ensure_spawned).
+    /// Receiver - taken once by [`ensure_spawned`](Downloader::ensure_spawned).
     pub(super) register_rx: Mutex<Option<mpsc::UnboundedReceiver<RegisteredPeerEntry>>>,
     /// Sender for registering new peers (cold path).
     pub(super) register_tx: mpsc::UnboundedSender<RegisteredPeerEntry>,
@@ -206,7 +206,7 @@ impl Downloader {
         }
     }
 
-    /// Ensure the download loop is running (lazy spawn on first register
+    /// Make sure the download loop is running (lazy spawn on first register
     /// in an async-capable context).
     fn ensure_spawned(&self) {
         let Some(rx) = self.inner.register_rx.lock().take() else {

@@ -153,9 +153,9 @@ fn finish_route_restart<T, S>(
     Ok(RouteRestartStatus::Ready)
 }
 
-/// Brings the Host grid up to what the render graph has committed: on every
-/// session tick and offline block, so the Host grid follows the tempo it
-/// clicks with no deck ticking.
+/// Updates the Host grid to what the render graph committed. Runs on every
+/// session tick and offline block so the grid follows tempo with no deck
+/// ticking.
 ///
 /// Nothing is committed while no graph runs or a route restart holds the
 /// session grid.

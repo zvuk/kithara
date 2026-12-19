@@ -42,8 +42,8 @@ pub(super) fn run_loop(
     }
 }
 
-/// Ask the OS for the dispatcher's thread class before the first pass, so no
-/// task ever runs on a thread scheduled below what its work needs.
+/// Ask the OS for the dispatcher thread class before the first pass. No
+/// task then runs on a thread scheduled below its work needs.
 fn claim_thread_class(class: ThreadClass, observer: &mut dyn Observer) {
     let refused = thread::set_current_class(class)
         .err()
@@ -98,8 +98,8 @@ pub(super) fn run_pass(
 
 /// A task identifier as a probe field, with `0` standing for no task.
 ///
-/// Identifiers are handed out from one upwards, so zero names nothing and a
-/// probe reader needs no companion flag to tell an absent task from task one.
+/// Identifiers start at one, so zero names nothing. Probe readers need no
+/// companion flag to distinguish an absent task from task one.
 const fn task_field(task: Option<TaskId>) -> u64 {
     match task {
         Some(task) => task.get(),
@@ -299,8 +299,8 @@ pub(super) fn produce_pass(
     report
 }
 
-/// A tick is slow once it costs more than the budget it was given; one that
-/// lands exactly on the budget spent no more than it was allowed to.
+/// A tick is slow once it exceeds its budget. A tick landing exactly on
+/// its budget spent no more than allowed.
 pub(super) const fn is_slow_tick(elapsed: Duration, threshold: Duration) -> bool {
     elapsed.as_nanos() > threshold.as_nanos()
 }

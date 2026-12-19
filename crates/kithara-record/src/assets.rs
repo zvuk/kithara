@@ -23,7 +23,7 @@ impl<S> AssetPartSink<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Acquire a new pending asset resource as a recording transaction.
+    /// Get a new pending asset resource as a recording transaction.
     ///
     /// # Errors
     /// Returns an assets error or rejects an already committed resource.

@@ -4,9 +4,8 @@ use ringbuf::storage::Storage;
 
 /// Ring storage that keeps an owner alive and addresses its slice in place.
 ///
-/// The owner sits behind its own allocation and is not touched again until
-/// the storage drops, so the slot pointer taken at construction stays valid
-/// whether the slice lives inside the owner or on the heap.
+/// The owner sits in its own allocation until storage drops.
+/// The initial slot pointer stays valid for inline or heap-backed slices.
 pub struct OwnedSlice<B> {
     owner: NonNull<B>,
     slots: NonNull<u8>,

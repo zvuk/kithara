@@ -1,9 +1,9 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 
-//! Timing parity: every engine, in the geometry the product builds, lands a
-//! kick at the output frame its source advance names, so two engines fed one
-//! plan place every beat alike.
+//! Timing parity: each engine, in product geometry, lands kicks at the
+//! projected output frame. Two engines fed one plan place every beat
+//! alike.
 
 use kithara_stretch::{ElasticBackendConfig, ElasticConfig, ElasticRequest, StretchKind};
 use kithara_test_utils::{bufpool::pools as default_pools, kithara};
@@ -24,7 +24,7 @@ mod consts {
     pub(super) const ENVELOPE_FRAMES: usize = 32;
     /// An onset crosses this fraction of its kick's envelope peak.
     pub(super) const ONSET_FRACTION: f32 = 0.5;
-    /// A kick onset may land 5 ms off its projected output frame.
+    /// A kick onset can land 5 ms off its projected output frame.
     pub(super) const TOLERANCE_FRAMES: f64 = 240.0;
     /// Half the window an onset is searched in around its projected frame,
     /// inside the output spacing of kicks at the fastest rate.
@@ -79,9 +79,9 @@ fn onsets(interleaved: &[f32], expected: &[f64]) -> Vec<Option<f64>> {
 /// A rate trajectory: source frames per output frame at an output frame.
 type Profile = fn(usize) -> f64;
 
-/// The rate trajectories every engine must place kicks alike on: constant
-/// rates across the envelope, a steady ramp, and the step changes a
-/// retargeting Host tempo makes.
+/// Rate trajectories where every engine must place kicks alike. Covers
+/// constant rates across the envelope, a steady ramp, and retargeting
+/// Host tempo steps.
 fn profiles() -> [(&'static str, Profile); 7] {
     [
         ("constant 0.6", |_| 0.6),
@@ -114,11 +114,10 @@ fn whole(frames: f64) -> usize {
     frames.floor().to_usize().expect("advance fits usize")
 }
 
-/// Kick onsets of `backend`'s output along `profile`, fed the way Warp feeds
-/// a projected engine: primed at the cue, then advanced in
-/// [`CONTROL_QUANTUM`]-frame requests that admit the source the projection
-/// names one engine latency ahead while naming the audible advance, against
-/// the output frames the audible advance projects the source onsets to.
+/// Kick onsets of `backend` output along `profile`, fed like Warp feeds
+/// projected engines. Primes at the cue and advances in [`CONTROL_QUANTUM`]
+/// frames. Admits source one latency ahead and compares against projected
+/// audible output frames.
 fn misplaced_kicks(backend: StretchKind, name: &str, profile: Profile) -> Vec<String> {
     let config = ElasticConfig::builder()
         .backend(backend)

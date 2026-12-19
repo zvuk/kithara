@@ -20,12 +20,12 @@ pub enum SampleError {
     /// Checked arithmetic overflowed the representation or finite float range.
     #[error("checked sample arithmetic overflow")]
     ArithmeticOverflow,
-    /// Checked floating-point division attempted to divide by zero.
+    /// Checked floating-point division tried to divide by zero.
     #[error("division by zero in sample arithmetic")]
     DivideByZero,
 }
 
-/// Failure admitting a raw slice or executing a block operation.
+/// Failure admitting a raw slice or running a block operation.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Error)]
 pub enum SliceError {
     /// Range policy bound was invalid before any elements were admitted.

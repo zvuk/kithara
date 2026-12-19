@@ -8,7 +8,7 @@ pub enum PoolError {
          {allocated_bytes} of {max_bytes} already tracked"
     )]
     OverallBudgetExceeded {
-        /// Additional bytes requested by the operation.
+        /// More bytes requested by the operation.
         additional_bytes: usize,
         /// Bytes tracked when the request was rejected.
         allocated_bytes: usize,
@@ -21,9 +21,9 @@ pub enum PoolError {
          {allocated_bytes} of {max_bytes} region bytes tracked"
     )]
     AllocationFailed {
-        /// Additional bytes requested by the operation.
+        /// More bytes requested by the operation.
         additional_bytes: usize,
-        /// Region bytes tracked while the allocation was attempted.
+        /// Region bytes tracked when the allocation was tried.
         allocated_bytes: usize,
         /// Region-wide hard byte limit.
         max_bytes: usize,

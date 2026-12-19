@@ -37,7 +37,7 @@ struct LameExtension {
     trim: LameTag,
 }
 
-/// Try to read a Xing/Info tag from the provided MPEG frame.
+/// Try to read a Xing/Info tag from the given MPEG frame.
 pub(crate) fn try_read_info_tag(buf: &[u8], header: &FrameHeader) -> Option<XingInfoTag> {
     try_read_info_tag_inner(buf, header).ok().flatten()
 }
@@ -196,8 +196,8 @@ fn read_lame_trailer<B: ReadBytes + FiniteStream>(
     Ok(None)
 }
 
-/// Perform a fast check to see if the packet contains a Xing/Info tag. If this returns true, the
-/// packet should be parsed fully to ensure it is in fact a tag.
+/// Run a fast check for a Xing/Info tag in the packet. If true, parse the
+/// packet fully to confirm it is a tag.
 pub(crate) fn is_maybe_info_tag(buf: &[u8], header: &FrameHeader) -> bool {
     const MIN_XING_TAG_LEN: usize = 8;
 
@@ -225,7 +225,7 @@ pub(crate) struct VbriTag {
     pub(crate) num_mpeg_frames: u32,
 }
 
-/// Try to read a VBRI tag from the provided MPEG frame.
+/// Try to read a VBRI tag from the given MPEG frame.
 pub(crate) fn try_read_vbri_tag(buf: &[u8], header: &FrameHeader) -> Option<VbriTag> {
     try_read_vbri_tag_inner(buf, header).ok().flatten()
 }
@@ -260,8 +260,8 @@ fn try_read_vbri_tag_inner(buf: &[u8], header: &FrameHeader) -> Result<Option<Vb
     Ok(Some(VbriTag { num_mpeg_frames }))
 }
 
-/// Perform a fast check to see if the packet contains a VBRI tag. If this returns true, the
-/// packet should be parsed fully to ensure it is in fact a tag.
+/// Run a fast check for a VBRI tag in the packet. If true, parse the
+/// packet fully to confirm it is a tag.
 pub(crate) fn is_maybe_vbri_tag(buf: &[u8], header: &FrameHeader) -> bool {
     const MIN_VBRI_TAG_LEN: usize = 26;
     if header.layer != MpegLayer::Layer3 {

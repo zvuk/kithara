@@ -1,6 +1,6 @@
 macro_rules! config_derives {
     () => {
-        /// `#[derive(Config)]` — the builder, accessors, retained snapshot, field checks
+        /// `#[derive(Config)]` - the builder, accessors, retained snapshot, field checks
         /// and live field changes of a configuration struct, all declared through
         /// `#[config(...)]`.
         #[proc_macro_derive(Config, attributes(config))]

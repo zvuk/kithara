@@ -49,7 +49,7 @@ pub enum OutputDeviceSelection {
     Named(OutputDeviceId),
 }
 
-/// The requested selection and the route actually acquired by the owner.
+/// The requested selection and the route the owner got.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct OutputDeviceSnapshot {
     pub requested: OutputDeviceSelection,

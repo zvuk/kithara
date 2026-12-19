@@ -72,10 +72,10 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
     ///
     /// A live native keylock engine reads its law one latency ahead: it renders
     /// through a step known that early, and `set_speed` then keeps the stream.
-    /// The step is taken when `lead` is at least that latency, the law holds
-    /// its speed, and `curve` opens on another speed the engine renders
-    /// natively, unity excepted. Any other step re-primes the engine on its
-    /// frame. A later call moves the step; [`Self::reset`] withdraws it.
+    /// The step is taken when `lead` meets that latency and the law holds its
+    /// speed. `curve` must also open on another native speed, except unity. Any
+    /// other step re-primes the engine on its frame. A later call moves the
+    /// step; [`Self::reset`] withdraws it.
     ///
     /// # Errors
     /// Returns an error when the stepped law is not representable.
@@ -202,9 +202,9 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         Ok(Some((start, self.native_cached_frames(projection)?)))
     }
 
-    /// Geometry of the packet of `frames` outputs that starts `output` frames
-    /// past `start`: its span from the last boundary of the law inside it on,
-    /// and the packet frame that span starts at.
+    /// Geometry of a packet of `frames` outputs starting `output` frames past
+    /// `start`. Gives its span from the last law boundary inside the packet,
+    /// and that span's packet start frame.
     pub(super) fn native_cached_span(
         &self,
         start: u64,

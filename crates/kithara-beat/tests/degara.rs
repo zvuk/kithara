@@ -9,7 +9,7 @@ use num_traits::cast::ToPrimitive;
 
 const MIN_F: f64 = 0.85;
 
-/// How far a beat's confidence may move and still match its reference.
+/// How far a beat's confidence can move and still match its reference.
 const CONFIDENCE_TOLERANCE: f32 = 1e-3;
 
 /// Set to record the spectral references instead of checking them.

@@ -19,7 +19,7 @@ pub enum AbrReason {
     UrgentDownSwitch,
     /// The active variant cannot deliver the segment the reader is blocked on
     /// (its in-flight fetch crossed the downloader's `soft_timeout`). Staying
-    /// cannot grow the buffer, so ABR escapes to a bandwidth-viable variant —
+    /// cannot grow the buffer, so ABR escapes to a bandwidth-viable variant -
     /// the buffer-too-low up-switch gate does not apply to a non-delivering
     /// variant.
     EscapeStalled,
@@ -37,7 +37,7 @@ pub enum BandwidthSource {
 /// Duration shape for a variant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VariantDuration {
-    /// Single total duration (e.g. MP3, WAV).
+    /// Single total duration (for example MP3, WAV).
     Total(Duration),
     /// Per-segment durations (HLS).
     Segmented(Vec<Duration>),

@@ -74,7 +74,7 @@ impl<T: SampleRepr, L: BoundSpec<T>> SamplePolicy<T> for Bounded<L> {
     }
 }
 
-/// Rational float bound `NUM / DEN` (defaults to `DEN = 1`, e.g. `RatioBound<1>` = `1.0`).
+/// Rational float bound `NUM / DEN` (defaults to `DEN = 1`, for example `RatioBound<1>` = `1.0`).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RatioBound<const NUM: u16, const DEN: u16 = 1>;
 

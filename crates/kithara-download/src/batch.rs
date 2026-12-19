@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{DownloaderEvent, FetchCmd, RequestId, RequestPriority};
 
-/// Collects slot entries and executes them via fire-and-forget spawn.
+/// Collects slot entries and runs them through fire-and-forget spawn.
 pub(super) struct BatchGroup {
     entries: Vec<SlotEntry>,
 }

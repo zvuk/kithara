@@ -11,7 +11,7 @@ pub enum AbrMode {
     /// Automatic bitrate adaptation.
     /// Optional initial variant index (defaults to 0 when `None`).
     Auto(Option<VariantIndex>),
-    /// Manual variant selection — ABR disabled, fixed variant.
+    /// Manual variant selection - ABR disabled, fixed variant.
     Manual(VariantIndex),
 }
 
@@ -27,8 +27,8 @@ impl AbrMode {
     }
 
     /// Manual mode pinned to variant `idx`. Shorthand for
-    /// `Manual(VariantIndex::new(idx))` — the index is wrapped without a
-    /// bounds check; validate at trust boundaries via
+    /// `Manual(VariantIndex::new(idx))` - the index is wrapped without a
+    /// bounds check; validate at trust boundaries through
     /// [`VariantIndex::try_new`] / `AbrHandle::set_mode`.
     #[must_use]
     pub const fn manual(idx: usize) -> Self {

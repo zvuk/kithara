@@ -551,10 +551,9 @@ fn an_auto_intent_formed_under_the_lock_is_published_only_after_unlock() {
 }
 
 /// Ping-pong root (#107): a queued `Manual(w)` boundary switch must die
-/// the moment the user re-pins to another variant. Without the supersede
-/// rule the slot is only cleared by `commit_pending` or a seek, so a
-/// later boundary commits the superseded pin against the user's latest
-/// choice.
+/// the moment the user re-pins to another variant. Without the supersede rule,
+/// only `commit_pending` or a seek clears the slot. A later boundary then
+/// commits the old pin against the user's choice.
 #[kithara::test]
 fn set_mode_clears_superseded_pending() {
     let state = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
@@ -574,11 +573,10 @@ fn set_mode_clears_superseded_pending() {
     );
 }
 
-/// A user pinning the variant the controller had already queued keeps that
-/// queued switch — but it is the user's switch now, and the `VariantApplied`
-/// it eventually publishes is the only thing telling the app which it was.
-/// Left as the throughput reason, a manual switch reaches the app disguised as
-/// an automatic one, and a listener waiting for its own command never hears it.
+/// A user pinning the queued variant keeps that switch as the user's switch.
+/// The `VariantApplied` it publishes tells the app which source sent it. If
+/// left as a throughput reason, the manual switch looks automatic. A listener
+/// waiting for its own command never hears it.
 #[kithara::test]
 fn manual_mode_restating_a_queued_target_claims_it_as_manual() {
     let state = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
@@ -593,11 +591,10 @@ fn manual_mode_restating_a_queued_target_claims_it_as_manual() {
     );
 }
 
-/// A listener's pick is a new intent even when the machine happened to want
-/// the same variant. The attempt already in flight for it may die for reasons
-/// of its own — a discarded session, a rebuilt reader — and every holder of
-/// its ticket may say so. Sharing that ticket makes the command and the dead
-/// attempt one object, and the command goes down with it, unheard.
+/// A listener's pick is a new intent even when the machine wanted the same
+/// variant. The running try can die for its own reasons (a discarded session
+/// or rebuilt reader). Every holder of its ticket can report that. Sharing
+/// the ticket ties the command to the dead try, so it goes unheard.
 #[kithara::test]
 fn a_manual_pick_outlives_the_abort_of_the_attempt_it_restated() {
     let state = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
@@ -616,7 +613,7 @@ fn a_manual_pick_outlives_the_abort_of_the_attempt_it_restated() {
 }
 
 /// Re-pinning a manual override the slot already carries is one command said
-/// twice. A fresh ticket there would orphan the attempt already running for
+/// twice. A fresh ticket there would orphan the try already running for
 /// it and start the same switch over.
 #[kithara::test]
 fn re_pinning_the_same_manual_override_keeps_its_attempt() {
@@ -635,7 +632,7 @@ fn re_pinning_the_same_manual_override_keeps_its_attempt() {
     );
 }
 
-/// The restated switch keeps the target the controller queued — claiming it
+/// The restated switch keeps the target the controller queued - claiming it
 /// for the user must not re-aim it.
 #[kithara::test]
 fn manual_mode_restating_a_queued_target_keeps_that_target() {
@@ -645,9 +642,9 @@ fn manual_mode_restating_a_queued_target_keeps_that_target() {
     assert_eq!(state.pending_target(), Some(VariantIndex::new(2)));
 }
 
-/// Same supersede rule when the re-pin lands mid-seek (state locked):
-/// the queued intent dies at `set_mode`, not at unlock — otherwise the
-/// post-unlock boundary would commit the stale pin.
+/// Same supersede rule when the re-pin lands mid-seek (state locked). The
+/// queued intent dies at `set_mode`, not at unlock. Otherwise the
+/// post-unlock boundary commits the stale pin.
 #[kithara::test]
 fn set_mode_under_lock_clears_superseded_pending() {
     let state = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
@@ -664,10 +661,10 @@ fn set_mode_under_lock_clears_superseded_pending() {
 }
 
 /// Race half of the supersede rule: a tick that read the old mode can
-/// reach `request_target` after `set_mode` already cleared the slot. A
-/// manual pin admits exactly one pending target — its own index — so a
-/// conflicting write is refused instead of resurrecting the stale intent
-/// (`Stay` arms never clean the slot, so it would stay polluted).
+/// reach `request_target` after `set_mode` already cleared the slot. A manual
+/// pin allows one pending target: its own index. A conflicting write is
+/// refused so it cannot resurrect the stale intent (`Stay` arms never clean
+/// the slot).
 #[kithara::test]
 fn request_target_refuses_target_conflicting_with_manual_pin() {
     let state = AbrState::new(AbrMode::Manual(VariantIndex::new(0)));
@@ -720,7 +717,7 @@ fn min_switch_interval_prevents_oscillation() {
         .expect("a changed decision must queue a claimable request");
     assert!(state.commit_pending(claim, settled));
 
-    // Evidence that would immediately send the variant back down — this is the
+    // Evidence that would immediately send the variant back down - this is the
     // oscillation the interval exists to damp.
     let reversal = AbrView {
         estimate_bps: Some(1),
@@ -825,8 +822,8 @@ fn urgent_down_switch_is_not_held_by_the_switch_interval() {
 
 /// A locked `AbrState` must never change variant, regardless of bandwidth
 /// samples. Parametrized to cover both directions:
-/// * locked-at-0 under very-high bandwidth → up-switch rejected
-/// * locked-at-2 under very-low bandwidth → down-switch rejected
+/// * locked-at-0 under very-high bandwidth -> up-switch rejected
+/// * locked-at-2 under very-low bandwidth -> down-switch rejected
 #[kithara::test]
 #[case::rejects_up_switch(0, 20_000_000, 100_000)]
 #[case::rejects_down_switch(2, 10_000, 1)]
@@ -921,9 +918,9 @@ async fn poll_controller(controller: &Arc<AbrController>, deadline_elapsed: bool
     poll_controller_at(controller, Instant::now(), deadline_elapsed).await
 }
 
-/// Drive one poll pass at an instant the caller names. A test that states what
-/// a wall-clock interval holds owns the clock the controller reads, so the
-/// assertion is the property and not a race against the test's own setup.
+/// Drive one poll pass at an instant the caller names. Tests asserting a
+/// wall-clock interval own the controller clock. The assertion checks the
+/// property, not setup timing.
 async fn poll_controller_at(
     controller: &Arc<AbrController>,
     now: Instant,
@@ -1041,9 +1038,9 @@ fn audio_variants_4tier() -> Vec<VariantInfo> {
 
 /// Cold-start with the default `initial_throughput_bps = Some(2 Mbps)`
 /// seed: first `tick` must request the highest variant fitting under
-/// `2 Mbps / safety_factor (1.5) ≈ 1.33 Mbps` — variant 3 (900 kbps).
-/// Without the seed (pre-refactor), `estimate_bps()` returns `None` →
-/// `AbrReason::NoEstimate` → no pending switch and the player would
+/// `2 Mbps / safety_factor (1.5) ≈ 1.33 Mbps` - variant 3 (900 kbps).
+/// Without the seed (pre-refactor), `estimate_bps()` returns `None` ->
+/// `AbrReason::NoEstimate` -> no pending switch and the player would
 /// stay on the initial LQ variant until samples accumulate.
 #[kithara::test(tokio)]
 async fn auto_mode_with_default_seed_picks_high_variant_on_cold_start() {
@@ -1066,7 +1063,7 @@ async fn auto_mode_with_default_seed_picks_high_variant_on_cold_start() {
 
 /// Explicit opt-out: `initial_throughput_bps = None` preserves the
 /// historical cold-start path. First `tick` sees no estimate, returns
-/// `AbrReason::NoEstimate`, no pending switch — player stays on the
+/// `AbrReason::NoEstimate`, no pending switch - player stays on the
 /// initial variant (0).
 #[kithara::test(tokio)]
 async fn auto_mode_without_seed_stays_on_initial_variant_on_cold_start() {
@@ -1086,12 +1083,11 @@ async fn auto_mode_without_seed_stays_on_initial_variant_on_cold_start() {
 }
 
 /// The six below state the anti-oscillation interval, and none of them sleeps.
-/// `switch_interval_remaining` measures from the session's start, so each names
-/// that instant through `new_at` and drives the controller at instants derived
-/// from it: the interval either holds or has expired by arithmetic, never by
-/// how long the test's own setup took. That is what lets them run under an
-/// interpreter hundreds of times slower than the machine, and it is stricter
-/// besides - the retry deadline is asserted exactly rather than slept through.
+/// `switch_interval_remaining` measures from session start, so each names that
+/// instant with `new_at`. They drive the controller at instants derived from it,
+/// so arithmetic decides expiry instead of setup time. That lets them run
+/// under a slow interpreter. It is also stricter because the retry deadline is
+/// asserted exactly instead of slept through.
 #[kithara::test(tokio)]
 async fn min_interval_ticks_without_another_bandwidth_sample() {
     const INTERVAL: Duration = Duration::from_millis(20);
@@ -1353,11 +1349,10 @@ async fn dropped_peer_does_not_leave_a_due_tick_deadline_spinning() {
 }
 
 /// Prod trace (`runtime_manual_switch_works_when_all_segments_cached`): an
-/// `UrgentDownSwitch` latched on the initial 2 Mbps seed survived nine
-/// `AlreadyOptimal` ticks after the estimate recovered, then committed a
-/// quality drop the controller no longer wanted. `AlreadyOptimal` is the
-/// live verdict for the current variant, so the tick must retract the
-/// stale throughput-driven pending.
+/// `UrgentDownSwitch` latched on the 2 Mbps seed survived nine
+/// `AlreadyOptimal` ticks after recovery. It then committed an unwanted
+/// quality drop. `AlreadyOptimal` is the live verdict for the current variant,
+/// so the tick must retract the stale throughput-driven pending.
 #[kithara::test(tokio)]
 async fn tick_already_optimal_retracts_stale_throughput_pending() {
     let controller = AbrController::new(settings_fast());
@@ -1418,11 +1413,10 @@ fn tick_min_interval_hold_preserves_pending() {
     drop(handle);
 }
 
-/// Full production path of the #107 ping-pong: pinning to 2 queues a
-/// boundary switch via the synchronous tick inside `set_mode`; re-pinning
-/// back to the current variant must kill that queued switch instead of
-/// leaving it to commit at the next boundary against the user's latest
-/// choice.
+/// Full production path of the #107 ping-pong. Pinning to 2 queues a boundary
+/// switch through the synchronous tick inside `set_mode`. Re-pinning back to
+/// the current variant must kill that queued switch. Otherwise the next
+/// boundary commits it against the user's latest choice.
 #[kithara::test(tokio)]
 async fn set_mode_back_to_current_kills_queued_switch() {
     let controller = AbrController::new(settings_fast());

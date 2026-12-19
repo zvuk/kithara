@@ -407,11 +407,10 @@ where
         Ok((window, span))
     }
 
-    /// Drain one bounded output chunk of the outgoing source before its decoder
-    /// changes the source clock to `revision`: the outputs that start before
-    /// the physical end of the fed source. `None` means none is left; the
-    /// renderer is then reset, and the first window of `revision` starts at the
-    /// phase the next output leaves past that end.
+    /// Drains one bounded output chunk of the outgoing source before switching
+    /// its decoder clock to `revision`. This emits outputs starting before the
+    /// fed source ends. `None` means none remain; the renderer resets and
+    /// starts `revision` at the phase after that end.
     ///
     /// # Errors
     /// Returns a service request when the engine needs re-priming, an empty

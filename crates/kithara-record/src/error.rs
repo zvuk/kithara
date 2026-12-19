@@ -15,7 +15,7 @@ pub enum RecordingError<E: Error + 'static> {
     /// Destination write or commit failure.
     #[error("recording sink failed: {0}")]
     Sink(#[source] E),
-    /// Operation attempted after the transaction stopped being active.
+    /// Operation tried after the transaction stopped being active.
     #[error("recording part is no longer active")]
     Inactive,
     /// Total input frame count cannot be represented.

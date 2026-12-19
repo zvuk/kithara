@@ -86,9 +86,9 @@ impl StreamActivity {
     }
 }
 
-/// Suspends or resumes the output as the session's work asks. A running
-/// session no deck `held` any more that has shared sends idles once its
-/// output has fallen quiet, so the sends ring out what they hold first.
+/// Suspends or resumes output as session work demands. A running session
+/// with shared sends and no `held` deck idles only after output falls
+/// quiet, so sends ring out first.
 pub(crate) fn sync_stream_activity<T: StreamControl, S>(
     state: &mut SessionState<T, S>,
     deck_demand: bool,

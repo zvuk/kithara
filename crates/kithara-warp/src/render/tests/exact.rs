@@ -544,9 +544,8 @@ pub(super) fn supported_tail(renderer: &mut WarpRenderer) -> Vec<[f32; 2]> {
     }
 }
 
-/// Every output frame departs from the source-supported prefix of the retired
-/// engine's tail by at most the weight the fade over that prefix gives the
-/// incoming side.
+/// Each output frame departs from the retired tail's source-supported
+/// prefix. The bound is the incoming fade weight over that prefix.
 pub(super) fn assert_fades_from(output: &[[f32; 2]], tail: &[[f32; 2]]) {
     let peak = output
         .iter()

@@ -15,7 +15,7 @@ use kithara_play::{
 use crate::{ActionAtItemEnd, PlaybackOrder, consts};
 
 /// What a [`Queue`](crate::Queue) runs with that changes while it runs. The
-/// queue executes both fields itself; a change at a session frame is refused
+/// queue runs both fields itself; a change at a session frame is refused
 /// as untimed.
 #[derive(Clone, Copy, Debug, PartialEq, Config, Patch)]
 #[config(default, fields(value, get(copy)), patch(fallible))]
@@ -57,7 +57,7 @@ where
     #[config(builder(default), patch(nested, fallible), debug(skip))]
     pub(crate) mixer: DeckMixerConfig,
 
-    /// The live fields the queue executes itself.
+    /// The live fields the queue runs itself.
     #[config(builder(default), patch(nested, fallible), debug(skip))]
     pub(crate) settings: QueueSettings,
 
@@ -104,10 +104,9 @@ where
     #[config(skip = "injected runtime", patch(skip), debug(skip))]
     pub(crate) runtime: Option<RuntimeHandle>,
 
-    /// Whether the initial target (the first track appended to a queue with
-    /// nothing selected) starts playing once it loads; when off, it loads and
-    /// enters paused. A document cannot
-    /// name it, because starting playback is the embedding's choice.
+    /// Whether the first appended track on an empty selection auto-plays on load.
+    /// When off, it loads and enters paused. A document cannot name this field,
+    /// because starting playback is the embedding's choice.
     #[config(sdk, builder(default = false), patch(skip))]
     pub(crate) should_autoplay: bool,
 

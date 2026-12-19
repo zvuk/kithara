@@ -131,9 +131,9 @@ impl StreamCore {
 
     /// Output frames between the previous grain centre and the next one.
     ///
-    /// Bungee resamples its output by the pitch and ramps that ratio linearly
-    /// between adjacent grains, so the span is the next grain's `unit_hop`
-    /// scaled by `2 * pitch / (previous_pitch + pitch)`.
+    /// Bungee resamples its output by the pitch and ramps linearly between
+    /// adjacent grains. The span is the next grain's `unit_hop` scaled by
+    /// `2 * pitch / (previous_pitch + pitch)`.
     fn grain_output_hop(&self, unit_hop: f64) -> f64 {
         let pitch = self.request.pitch;
         unit_hop * 2.0 * pitch / (self.grain_pitch + pitch)

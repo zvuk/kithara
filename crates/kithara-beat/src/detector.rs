@@ -26,9 +26,8 @@ pub enum BeatDetectError {
 
 /// A beat detector: mono audio at the detector's own rate in, marks out.
 ///
-/// Both backends in this crate implement it, and so does anything a caller
-/// supplies of its own; the analysis pass drives one through this contract and
-/// never names a backend.
+/// Both backends in this crate implement it, and callers can supply their own.
+/// The analysis pass uses this contract and never names a backend.
 #[cfg_attr(
     any(test, feature = "mock"),
     kithara_test_macros::mock(api = [BeatDetectorMock])

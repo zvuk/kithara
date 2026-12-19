@@ -1,6 +1,6 @@
-/// Window the box walk reads through. Box headers are 8 or 16 bytes and the
-/// `moov`/`moof` boxes an index is made of are kilobytes, so one window
-/// absorbs a whole run of small reads. A `BufReader` cannot stand in here:
+/// Window the box walk reads through. Box headers are 8 or 16 bytes, and
+/// `moov`/`moof` index boxes are kilobytes, so one window absorbs many small
+/// reads. A `BufReader` cannot stand in here:
 /// every box read ends in an absolute seek, which would drop its buffer.
 pub(crate) const WALK_WINDOW_BYTES: usize = 16 * 1024;
 
@@ -43,7 +43,7 @@ pub(crate) const SAMPLE_BYTES: u32 = 24_384;
 #[cfg(test)]
 pub(crate) const FRAGMENTS: u32 = 8;
 
-/// Bytes a header walk may pull. Box headers are 8 bytes and the
+/// Bytes a header walk can pull. Box headers are 8 bytes and the
 /// `moov`/`moof` boxes are hundreds, so the read-ahead window dominates.
 #[cfg(test)]
 pub(crate) const WALK_BUDGET_BYTES: u64 = 256 * 1024;

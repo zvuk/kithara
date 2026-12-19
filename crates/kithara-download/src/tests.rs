@@ -313,11 +313,10 @@ async fn cancelled_abr_deadline_rearms_the_next_live_peer() {
 ///
 /// This replaces the `sleep(poll)` + wall-clock-deadline busy loops these
 /// tests used to drive: the waiter parks on the completion *event*, not on
-/// a virtual-clock deadline. Under flash a virtual deadline would race the
-/// clock past in-flight real socket bytes and false-trip; parking on the
-/// event lets the clock advance through the (virtual) server delays while
-/// the REAL fetch round-trips drive the count. The harness `timeout(...)`
-/// (REAL wall time) is the only backstop.
+/// a virtual-clock deadline. Under flash, a virtual deadline races past
+/// in-flight socket bytes and false-trips. Parking on the event advances
+/// virtual delays while real fetch round-trips drive the count. The harness
+/// `timeout(...)` (real wall time) is the only backstop.
 struct CompletionGate {
     done: AtomicUsize,
     ready: Notify,
@@ -396,10 +395,9 @@ impl Peer for QueuedPeer {
     }
 }
 
-/// `max_concurrent: 0` parks the peer's batch in the priority slots without
-/// ever spawning a fetch, so cancelling the downloader leaves `Downloader::run`
-/// with the queue full — the shape that used to strand every claim those
-/// commands carried.
+/// `max_concurrent: 0` parks the peer's batch in priority slots without
+/// spawning a fetch. Cancelling the downloader leaves `Downloader::run`
+/// with a full queue, which used to strand carried claims.
 #[kithara::test(tokio, timeout(Long))]
 async fn downloader_shutdown_cancels_queued_commands() {
     const COMMANDS: usize = 2;
@@ -549,9 +547,9 @@ async fn queued_streaming_cancellation_completes_off_the_async_runtime_thread(
     );
 }
 
-/// A downloader with no parent cancel is shut down by its last handle: the loop
-/// must not keep itself alive, or it strands every command it still queues and
-/// keeps its client and ABR controller for the life of the runtime.
+/// A downloader with no parent cancel shuts down with its last handle.
+/// The loop must not stay alive, strand queued commands, or retain its
+/// client and ABR controller.
 #[kithara::test(tokio, timeout(Long))]
 async fn dropping_the_last_handle_shuts_a_parentless_downloader_down() {
     const COMMANDS: usize = 2;
@@ -1217,7 +1215,7 @@ async fn peer_handle_downloader_cancel_cascades() {
     );
 }
 
-/// Verify that the Downloader never exceeds `max_concurrent` in-flight
+/// Check that the Downloader never exceeds `max_concurrent` in-flight
 /// HTTP connections, even when many commands are submitted at once.
 #[kithara::test(tokio, timeout(Long))]
 async fn max_concurrent_limits_inflight_connections() {
@@ -1299,8 +1297,8 @@ async fn many_downloaders_global_peak_stays_bounded() {
     );
 }
 
-/// Verify that `poll_next` (streaming path) also respects `max_concurrent`.
-/// A Peer produces 1000 HEAD commands via `poll_next`. Peak must stay ≤ `max_concurrent`.
+/// Check that `poll_next` (streaming path) also respects `max_concurrent`.
+/// A Peer produces 1000 HEAD commands through `poll_next`. Peak must stay <=`max_concurrent`.
 #[kithara::test(tokio, timeout(Long))]
 async fn poll_next_respects_max_concurrent() {
     const MAX_CONCURRENT: usize = 5;
@@ -1308,7 +1306,7 @@ async fn poll_next_respects_max_concurrent() {
     let (server, in_flight) = spawn_in_flight_server().await;
     let url = server.url("/data");
 
-    /// Peer that produces `remaining` HEAD commands via `poll_next`,
+    /// Peer that produces `remaining` HEAD commands through `poll_next`,
     /// counting each completion into a shared [`CompletionGate`].
     struct FloodPeer {
         cancel: CancelToken,
@@ -1611,13 +1609,13 @@ async fn probe_less_commands_saturate_max_concurrent() {
     );
 }
 
-/// Verify that Downloaders sharing a single [`HttpClient`] reuse the same
-/// keep-alive pool across **successive** Downloader lifetimes: tracks come and
-/// go, ABR `switch_variant` rebuilds Downloaders, and the queue advances.
+/// Check that Downloaders sharing one [`HttpClient`] reuse its keep-alive
+/// pool across **successive** lifetimes. Tracks cycle, ABR `switch_variant`
+/// rebuilds Downloaders, and the queue advances.
 ///
 /// Contract:
 /// - The caller builds one [`HttpClient`] and hands a clone to every
-///   Downloader via [`DownloaderConfig::client`]. `reqwest::Client` is
+///   Downloader through [`DownloaderConfig::client`]. `reqwest::Client` is
 ///   internally `Arc`'d so all clones share one connection pool.
 /// - When a Downloader is dropped, its keep-alive connections stay in the
 ///   shared pool's idle list and are picked up by the next Downloader.
@@ -1766,7 +1764,7 @@ async fn soft_timeout_publishes_load_slow_on_peer_bus() {
     // Real server delay via the free fn (NOT flash-rewritten), so the slow
     // response outlasts the REAL soft_timeout. An inline handler would have
     // its `time::sleep` rewritten to a virtual sleep that collapses to ~0 wall
-    // time under flash — the real soft_timeout would then never fire and no
+    // time under flash - the real soft_timeout would then never fire and no
     // LoadSlow would be published.
     let server = spawn_slow_server(SLOW_SERVER_DELAY_MS).await;
     let url = server.url("/data");
@@ -2335,9 +2333,9 @@ fn demand_probe(flag: &Arc<AtomicBool>) -> DemandFn {
     Box::new(move || probe.load(Ordering::Acquire))
 }
 
-/// One fetch in flight at a time over a slow-body server: the lead
-/// command's `on_response` fires before the queue moves again, so a
-/// flag it flips is what the next scheduler pass sees.
+/// One fetch in flight at a time over a slow-body server. The lead
+/// command's `on_response` fires before the queue moves, so flag flips
+/// appear in the next scheduler pass.
 async fn one_slot_downloader() -> (Downloader, TestHttpServer) {
     const PER_REQUEST_BODY_DELAY_MS: u64 = 100;
 
@@ -2362,11 +2360,10 @@ async fn run_one_batch(dl: &Downloader, gate: &Arc<CompletionGate>, batch: Vec<F
     drop(handle);
 }
 
-/// A prefetch is stamped `Low` against the reader position at emit time;
-/// when the reader then parks on its bytes, the live demand probe must
-/// walk it past urgent work stamped after it — otherwise the audible
-/// track starves behind an entire construction window (the
-/// `UrgentDownSwitch` hang: v0's demanded bytes queued behind all of v1).
+/// A prefetch is stamped `Low` from the reader position at emit time.
+/// If the reader then parks on those bytes, the demand probe promotes it
+/// past newer urgent work. Otherwise the audible track starves behind a
+/// construction window, as in the `UrgentDownSwitch` hang.
 #[kithara::test(
     tokio,
     timeout(Long),
@@ -2418,7 +2415,7 @@ async fn a_demanded_prefetch_overtakes_later_stamped_urgent_work() {
 
 /// One scheduler pass can demote and escalate through the same slot. The
 /// command whose demand dropped yields to the queue, and the newly
-/// demanded one takes the front — neither may be confused for the other.
+/// demanded one takes the front - neither can be confused for the other.
 #[kithara::test(
     tokio,
     timeout(Long),
@@ -2518,7 +2515,7 @@ async fn admission_capacity_is_shared_by_peer_priority(#[case] later_active: boo
 
 /// Negative case: when both peers are idle (PLAYING=false), the
 /// Downloader is free to service them in any order. The test asserts
-/// only liveness — every cmd eventually completes — so we do not lock
+/// only liveness - every cmd eventually completes - so we do not lock
 /// in FIFO behaviour that the Registry is not required to uphold.
 #[kithara::test(tokio, timeout(Long))]
 async fn both_peers_idle_no_priority_ordering_asserted() {
@@ -2574,11 +2571,9 @@ async fn both_peers_idle_no_priority_ordering_asserted() {
     );
 }
 
-/// Deterministic Registry-level routing test. Drives a stub `Peer`
-/// whose `priority()` the test flips between High and Low, then
-/// submits a command through the public `PeerHandle::execute` path and
-/// confirms the response still flows — proving that the Registry
-/// accepts priority-tagged commands from peers with either priority.
+/// Deterministic Registry-level routing test. Drives a stub `Peer` whose
+/// `priority()` flips between High and Low. Submits a command through
+/// `PeerHandle::execute` and confirms responses flow for both priorities.
 #[kithara::test(tokio, timeout(Long))]
 async fn peer_handle_execute_respects_either_peer_priority() {
     struct FlippablePeer {
@@ -2688,9 +2683,9 @@ async fn a_peer_registered_outside_a_runtime_leaves_the_loop_serving() {
     );
 }
 
-/// A request's byte limit holds whatever the response declares: a body that
-/// declares no length and never ends is cut off once it passes the limit, and
-/// a declared length past it is refused before any of its body.
+/// A request's byte limit holds regardless of the declared length.
+/// An endless body without a length stops past the limit. A declared
+/// length past the limit is refused before its body.
 #[kithara::test(tokio, timeout(Long))]
 #[case::endless_undeclared("/endless")]
 #[case::declared_past_the_limit("/declared")]

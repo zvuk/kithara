@@ -9,9 +9,9 @@ use super::{
 };
 use crate::config::field::Live;
 
-/// `<Name>Control`: on any owner that configures the struct, a getter of each
-/// field with an accessor, a `Nested` getter of each nested live field and a
-/// setter of each live value field.
+/// `<Name>Control`: on any owner that configures the struct, adds getters for
+/// accessor fields. Also adds `Nested` getters for nested live fields and
+/// setters for live value fields.
 pub(super) fn control(item: &DeriveInput, members: &[Member<'_>]) -> Result<TokenStream> {
     let name = &item.ident;
     let visibility = &item.vis;
@@ -90,9 +90,9 @@ pub(super) fn control(item: &DeriveInput, members: &[Member<'_>]) -> Result<Toke
     })
 }
 
-/// `<Name>Exec`: how an owner executes a change, each `live(owner)` field
+/// `<Name>Exec`: how an owner runs a change, each `live(owner)` field
 /// through its own method and every other live field through `exec_live`.
-/// The provided `exec` binds prefixed names, so a constant in scope never
+/// The given `exec` binds prefixed names, so a constant in scope never
 /// turns them into patterns.
 pub(super) fn exec(
     item: &DeriveInput,
@@ -143,7 +143,7 @@ pub(super) fn exec(
     }
     let exec_live = shared.then(|| {
         quote! {
-            /// Executes a change of a live field that is not `live(owner)`.
+            /// Runs a change of a live field that is not `live(owner)`.
             fn #exec_live(&mut self, change: #change, at: Self::At, cx: &mut #cx) -> Self::Output;
         }
     });
@@ -151,12 +151,12 @@ pub(super) fn exec(
     Ok(quote! {
         #[doc = #subject]
         #visibility trait #exec<#cx: ?Sized> {
-            /// When a change executes.
+            /// When a change runs.
             type At;
-            /// What executing a change yields.
+            /// What running a change yields.
             type Output;
 
-            /// Executes one change through the method of its field.
+            /// Runs one change through the method of its field.
             fn exec(&mut self, #received: #change, #moment: Self::At, #context: &mut #cx) -> Self::Output {
                 match #received {
                     #(#arms,)*

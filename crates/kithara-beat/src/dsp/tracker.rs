@@ -123,9 +123,9 @@ mod tests {
         60.0 / gaps[gaps.len() / 2]
     }
 
-    /// The band decides which metrical level the tracker reports: one click
-    /// train reads as its own tempo under the default band, and as its half
-    /// under a band holding only the half.
+    /// The band sets which metrical level the tracker reports. One click train
+    /// reads at its own tempo under the default band. Under a half-tempo band
+    /// it reads at half tempo.
     #[kithara::test(native)]
     fn the_band_holds_the_tempo_the_tracker_reports(clicks_120_20s: Vec<f32>) {
         let clicks_per_minute = 120.0;
@@ -220,7 +220,7 @@ mod tests {
     }
 
     /// A tracker takes its buffers from a shared region, so the same audio
-    /// must decode to the same grid however it is reached.
+    /// must decode to the same grid but it is reached.
     #[kithara::test(native)]
     fn the_same_audio_yields_the_same_marks(clicks_150_12s: Vec<f32>, clicks_change_24s: Vec<f32>) {
         let pcm = clicks_change_24s;
@@ -293,8 +293,8 @@ mod optimality {
         test_pools::pools,
     };
 
-    /// The chain starts at the beat state, as if a beat fell just before the
-    /// first frame; every frame then pays one transition and one observation.
+    /// The chain starts at the beat state, like a beat before frame zero. Each
+    /// frame then pays one transition and one observation.
     fn score(
         beats: &[usize],
         hazards: &[SampleBuffer],

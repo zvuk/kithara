@@ -11,7 +11,7 @@ use crate::{WarpControls, consts};
 
 /// Fixed resources used to construct one resident [`super::Warp`].
 ///
-/// [`WarpConfigPatch`] is what a configuration document may say about it.
+/// [`WarpConfigPatch`] is what a configuration document can say about it.
 #[derive(Clone, Debug, Patch, Config)]
 #[config(builder(state_mod(vis = "pub")), patch(fallible), fields(value))]
 #[non_exhaustive]
@@ -115,9 +115,8 @@ mod tests {
         );
     }
 
-    /// Backend geometry merges one engine at a time: a patch naming only
-    /// Signalsmith must leave Bungee's built value standing, or a document
-    /// tuning one engine would reset the other.
+    /// Backend geometry merges one engine at a time. A patch naming only
+    /// Signalsmith leaves Bungee unchanged instead of resetting it.
     #[kithara::test]
     fn a_patch_naming_one_backend_leaves_the_other_standing() {
         use kithara_stretch::{BungeeConfig, ElasticBackendConfig, SignalsmithConfig};

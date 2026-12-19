@@ -65,9 +65,9 @@ impl Protocol for HostProtocol {
     type Refusal = TransportProcessError;
     type Target = Infallible;
 
-    /// A tempo sent before the proposal is on its planned trajectory, and one
-    /// sent after it on the same frame runs after it; only a later tempo that
-    /// steps before the proposal's frame invalidates it.
+    /// A tempo sent before the proposal sits on its planned trajectory.
+    /// One sent after it on the same frame runs after it. Only a later
+    /// tempo stepping before the proposal's frame invalidates it.
     fn conflicts(
         (seq, when, proposal): (Seq, When<SessionFrame>, &Batch<Self>),
         (other_seq, other_when, retained): (Seq, When<SessionFrame>, &Batch<Self>),
@@ -137,8 +137,9 @@ impl<T, S> HostSettingsExec<()> for SessionState<T, S> {
 }
 
 impl<T, S> SessionState<T, S> {
-    /// Validates a batch of session FX slot parameter changes whole and places it on the root queue,
-    /// or applies it directly while no stream or held deck exists.
+    /// Validates a batch of session FX slot parameter changes as a whole.
+    /// Places it on the root queue, or applies it directly when no stream
+    /// or held deck exists.
     pub(crate) fn exec_fx(
         &mut self,
         at: When<SessionFrame>,
@@ -190,12 +191,11 @@ impl<T, S> SessionState<T, S> {
         Ok(Some(seq))
     }
 
-    /// Sends an accepted change to the transport. A change for as soon as
-    /// possible goes on the first frame the transport can still apply it at
-    /// while the pass clock counts frames on the transport's axis, and to the
-    /// next block otherwise; a tempo takes its step on the accepted map.
-    /// `caller` names the accepted change placed again; `None` then means a
-    /// newer accepted change of the same setting decides it instead.
+    /// Sends an accepted change to the transport. An as-soon-as-possible
+    /// change goes on the first applicable frame while the pass clock
+    /// counts on the transport's axis. Otherwise it targets the next block.
+    /// A tempo takes its step on the accepted map. `caller` names a
+    /// re-placed change; `None` means a newer change of that setting wins.
     fn place(
         &mut self,
         caller: Option<Seq>,
@@ -239,10 +239,10 @@ impl<T, S> SessionState<T, S> {
     }
 }
 
-/// An accepted change for as soon as possible whose frame the transport
-/// refused. It goes on a new frame once the receipts read with it are
-/// settled: a newer change of its setting the same block refused no longer
-/// stands, and one the block applied keeps the setting.
+/// An accepted as-soon-as-possible change whose frame the transport
+/// refused. It moves to a new frame once receipts read with it settle.
+/// A newer change refused in the same block no longer stands; one applied
+/// in that block keeps the setting.
 pub(crate) struct Moved {
     accepted: Accepted,
     change: HostSettingsChange,
@@ -288,12 +288,11 @@ fn settle_fx_receipt<T, S>(
     cmds.iter().all(|p| matches!(p, HostPart::Fx(_)))
 }
 
-/// Settles one root receipt the owner routed here. An applied change moves
-/// into the settings the Host reads; a tempo it changed is announced. A
-/// change for as soon as possible whose frame the transport refused joins
-/// `moved`, for [`place_moved`] once the receipts read with it are settled;
-/// any other refused change leaves the accepted map and its caller gets the
-/// answer.
+/// Settles one root receipt routed here by the owner. An applied change
+/// updates Host settings, and a tempo change is announced. A refused
+/// as-soon-as-possible change joins `moved` for [`place_moved`] after
+/// sibling receipts settle. Any other refused change leaves the accepted
+/// map and answers its caller.
 pub(crate) fn settle_receipt<T, S>(
     state: &mut SessionState<T, S>,
     receipt: &Receipt<HostProtocol>,

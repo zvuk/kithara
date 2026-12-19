@@ -362,9 +362,9 @@ fn assert_exact_samples(actual: &[f32], expected: &[f32]) {
     }
 }
 
-/// The source span an engine accepts at a declared envelope edge: the planner
-/// quantizes the same way, so a conformance request is never a rounding step
-/// outside the window it is meant to exercise.
+/// Source span an engine accepts at a declared envelope edge. The planner
+/// quantizes the same way so conformance requests stay inside the tested
+/// window.
 fn source_frames_at(rate: f64, output_frames: usize, round_up: bool) -> usize {
     let frames = output_frames
         .to_f64()

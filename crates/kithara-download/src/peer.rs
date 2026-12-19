@@ -24,7 +24,7 @@ use crate::{InitialResponse, RequestPriority};
 ///
 /// `Send` on every target, unlike a streaming [`FetchResponse`] whose
 /// wasm body is `!Send`. The download worker collects the body before
-/// replying so the engine worker — possibly a different Web Worker — only
+/// replying so the engine worker - possibly a different Web Worker - only
 /// ever receives `Send` data. [`PeerHandle::execute`]/[`batch`] re-wrap it
 /// into a [`FetchResponse`] so callers see the same API.
 pub(super) type CollectedResponse = (Headers, Bytes, Option<Url>);
@@ -53,18 +53,18 @@ fn collected_into_response((headers, bytes, url): CollectedResponse) -> FetchRes
 /// interface without knowing domain specifics.
 ///
 /// All methods have defaults so that simple peers (File) only need
-/// to exist — the Downloader drives everything through `execute()`.
+/// to exist - the Downloader drives everything through`execute()`.
 /// Complex peers (HLS) override `poll_next` to let the Downloader
-/// drive media segment downloads via per-command `writer`/`on_complete`
+/// drive media segment downloads through per-command `writer`/`on_complete`
 /// closures in [`FetchCmd`].
 pub trait Peer: Abr {
-    /// Yield the next batch of commands for the Downloader to execute.
+    /// Yield the next batch of commands for the Downloader to run.
     ///
     /// Returns `Ready(Some(batch))` with one or more self-contained
     /// [`FetchCmd`]s. Each command carries its own `writer` and
-    /// `on_complete` closures — the Downloader calls them directly.
+    /// `on_complete` closures - the Downloader calls them directly.
     ///
-    /// `budget` bounds new acquisitions. A pending acquisition may hand off its
+    /// `budget` bounds new acquisitions. A pending acquisition can hand off its
     /// batch even if capacity has since dropped. The downloader queues that
     /// batch and checks capacity again before starting requests.
     ///
@@ -82,9 +82,9 @@ pub trait Peer: Abr {
 
 /// How the Downloader delivers the response for a command.
 pub(super) enum ResponseTarget {
-    /// Imperative path: send via oneshot (`execute` / `batch`). Carries a
+    /// Imperative path: send through oneshot (`execute` / `batch`). Carries a
     /// fully collected [`CollectedResponse`] (not a stream) so the payload
-    /// stays `Send` across the download↔engine worker boundary on wasm.
+    /// stays `Send` across the download<->engine worker boundary on wasm.
     Channel(oneshot::Sender<Result<CollectedResponse, NetError>>),
     /// Headers immediately, bounded live body on the download worker.
     Open(oneshot::Sender<Result<OpenedResponse, NetError>>),
@@ -123,7 +123,7 @@ pub(super) struct InternalCmd {
     pub(super) peer: Option<thunderdome::Index>,
     /// Stable id allocated by the Downloader on enqueue. Carried in
     /// every `DownloaderEvent` for this fetch's lifecycle so subscribers
-    /// can correlate Enqueued → Started → Completed/Failed/Cancelled.
+    /// can correlate Enqueued -> Started -> Completed/Failed/Cancelled.
     pub(super) request_id: crate::RequestId,
     pub(super) priority: RequestPriority,
     pub(super) response: ResponseTarget,
@@ -190,11 +190,11 @@ impl PeerHandle {
 
     /// Submit a batch of fetch commands and await all responses.
     ///
-    /// Commands execute in parallel. Results are returned **in array
+    /// Commands run in parallel. Results are returned **in array
     /// order**, not completion order.
     ///
     /// # Errors
-    /// Individual commands may fail independently. Each slot in the
+    /// Individual commands can fail independently. Each slot in the
     /// returned `Vec` contains its own `Result`.
     pub async fn batch(&self, cmds: Vec<FetchCmd>) -> Vec<Result<FetchResponse, NetError>> {
         let mut receivers: Vec<Option<oneshot::Receiver<Result<CollectedResponse, NetError>>>> =
@@ -241,7 +241,7 @@ impl PeerHandle {
 
     /// Submit a single fetch command and await the response.
     ///
-    /// Always runs at `High` priority — imperative requests are
+    /// Always runs at `High` priority - imperative requests are
     /// latency-sensitive.
     ///
     /// # Errors

@@ -13,9 +13,9 @@ use sha2::{Digest, Sha256};
 const CACHE_ENV: &str = "KITHARA_BEAT_MODEL_CACHE";
 const FULL_FILE: &str = "beat_this_full.onnx";
 
-/// A model the build names to the compiler through `env`. `source` is the URL
-/// it is fetched from and the SHA-256 it has to hash to; a model without one
-/// has to be in the cache already.
+/// A model the build names to the compiler through `env`. `source` gives the
+/// URL and required SHA-256 hash. A model without `source` must already be
+/// cached.
 struct Model {
     env: &'static str,
     file: &'static str,

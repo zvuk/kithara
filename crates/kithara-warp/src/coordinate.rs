@@ -90,7 +90,7 @@ impl Beat {
 /// An exact integral beat identity carried by a sparse marker.
 ///
 /// Ordinal zero is the canonical downbeat for maps using the default meter
-/// origin. Pickups therefore use negative ordinals.
+/// origin. Pickups so use negative ordinals.
 #[derive(
     Clone,
     Copy,
@@ -149,9 +149,8 @@ impl FrameQuantity<FrameUncertaintyTag> {
 
 /// How far a decoded asset is known to run.
 ///
-/// An asset whose length nobody has established yet is a different statement
-/// from one that is empty, so the unknown end is named rather than spelled as
-/// a frame count no decoder would produce.
+/// An asset with an unknown length differs from an empty asset. The unknown
+/// end is named instead of using a bogus frame count.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
 pub enum AssetExtent {

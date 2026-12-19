@@ -8,7 +8,7 @@ use crate::{
     KeyError, KeyEstimate, KeyResume, correlation, grid::FrameGrid, profile::FrameProfile,
 };
 
-/// Estimates a track's global key from ranges of its PCM that may arrive in
+/// Estimates a track's global key from ranges of its PCM that can arrive in
 /// any order, with gaps, or twice.
 pub struct KeyEstimator {
     grid: FrameGrid,

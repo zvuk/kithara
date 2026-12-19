@@ -11,30 +11,27 @@ use crate::{RequestMethod, RequestPriority};
 pub type WriterFn = Box<dyn FnMut(&[u8]) -> io::Result<()> + Send>;
 
 /// Per-command response callback. Fires once on the streaming path
-/// when the HTTP response is in hand — past validation, headers
-/// available, body about to stream. Mirrors [`OnCompleteFn`] on the
-/// other end of the fetch lifecycle: peers use it to seed metadata
-/// (Content-Length, Content-Type) eagerly so a reader blocked on the
-/// first byte already sees a populated coord.
+/// when the HTTP response is in hand - past validation, headers
+/// available, body about to stream. Like [`OnCompleteFn`], peers use it to
+/// seed `Content-Length` and `Content-Type` so blocked readers see metadata.
 pub type OnResponseFn = Box<dyn FnOnce(&Headers) + Send>;
 
 /// Per-command streaming completion handler. On native, it runs on the blocking pool, including
 /// cancellation before dispatch. A started request awaits the handler before releasing its slot.
 ///
 /// Receives `(bytes_written, response_headers, error)`. Headers are
-/// `Some` once the HTTP response made it past validation (so `Content-Type`,
-/// `Content-Length`, etc. can be captured); `None` when the fetch failed
-/// before headers were received.
+/// `Some` once HTTP validation passes (giving `Content-Type` and
+/// `Content-Length`). `None` if the fetch failed before headers arrived.
 pub type OnCompleteFn = Box<dyn FnOnce(u64, Option<&Headers>, Option<&NetError>) + Send>;
 
 /// Per-command slow-fetch hook. Fires once when the fetch outlasts
-/// `DownloaderConfig::soft_timeout` without completing — the twin of
+/// `DownloaderConfig::soft_timeout` without completing - the twin of
 /// [`OnCompleteFn`] for the mid-flight "still pending, now slow"
 /// transition. The request keeps running; this is advisory, fired at the
 /// same point that publishes [`DownloaderEvent::LoadSlow`](crate::DownloaderEvent::LoadSlow).
 pub type OnSlowFn = Box<dyn FnOnce() + Send>;
 
-/// Per-command live demand probe: does a reader currently block on this
+/// Per-command live demand probe: does a reader block on this command's
 /// command's bytes? The scheduler re-polls it on every loop pass and
 /// treats `true` as [`RequestPriority::High`]. It runs on the download
 /// loop, so it must be a lock-free read and must not re-enter the
@@ -49,9 +46,9 @@ pub(super) type ResponseValidator = fn(&Headers) -> NetResult<()>;
 
 /// A single download command.
 ///
-/// Built by protocol code via [`FetchCmd::get`] / [`FetchCmd::head`]
-/// constructors and executed via
-/// [`PeerHandle::execute`](super::PeerHandle::execute). The downloader
+/// Built by protocol code through [`FetchCmd::get`] / [`FetchCmd::head`]
+/// constructors and run through
+/// [`PeerHandle::execute`](super::PeerHandle::run). The downloader
 /// establishes the HTTP connection and returns a
 /// [`FetchResponse`](super::FetchResponse) with headers and a body stream.
 #[derive(Builder)]
@@ -65,32 +62,32 @@ pub struct FetchCmd {
     /// Optional per-request retry policy, sharing the configured transport.
     pub(crate) retry_policy: Option<kithara_net::RetryPolicy>,
     /// Epoch cancel token from the Peer. When set, the Downloader
-    /// combines it with the track-level cancel via [`CancelGroup`].
+    /// combines it with the track-level cancel through [`CancelGroup`].
     #[debug(skip)]
     pub(crate) cancel: Option<CancelToken>,
     /// Live demand probe; `None` when the peer cannot tell.
     #[debug(skip)]
     pub(crate) demand: Option<DemandFn>,
-    /// Additional HTTP headers for this request.
+    /// Extra HTTP headers for this request.
     #[debug(skip)]
     pub(crate) headers: Option<Headers>,
     /// Streaming path completion handler. `None` for channel path (`execute`/`batch`).
     #[debug(skip)]
     pub(crate) on_complete: Option<OnCompleteFn>,
-    /// Streaming path response callback — fires once when the
+    /// Streaming path response callback - fires once when the
     /// response is ready, before the body streams. `None` for the
     /// channel path (`execute`/`batch`).
     #[debug(skip)]
     pub(crate) on_response: Option<OnResponseFn>,
-    /// Streaming path slow hook — fires once at `soft_timeout` if the
-    /// fetch has not completed. `None` for callers that don't observe
+    /// Streaming path slow hook - fires once at`soft_timeout` if the
+    /// fetch has not completed. `None` for callers that do not observe
     /// slowness. The request keeps running regardless.
     #[debug(skip)]
     pub(crate) on_slow: Option<OnSlowFn>,
     /// Scheduling priority for proactive peer fetches.
     #[debug(skip)]
     pub(crate) priority: Option<RequestPriority>,
-    /// Most body bytes the response may carry. A declared length past it
+    /// Most body bytes the response can carry. A declared length past it
     /// refuses the response before its body; received bytes past it end the
     /// transfer. Either ends the request with [`NetError::TooLarge`].
     pub(crate) max_bytes: Option<u64>,
@@ -125,7 +122,7 @@ impl FetchCmd {
         Self::builder(url).method(RequestMethod::Head)
     }
 
-    /// Whether a reader currently blocks on this command's bytes, per the
+    /// Whether a reader blocks on this command's bytes, per the
     /// live [`DemandFn`] probe. `false` when no probe was attached.
     pub(crate) fn is_demanded(&self) -> bool {
         self.demand.as_ref().is_some_and(|probe| probe())
@@ -137,7 +134,7 @@ impl FetchCmd {
         self.priority
     }
 
-    /// Escalate an already-built command's scheduling priority (e.g. a
+    /// Escalate an already-built command's scheduling priority (for example a
     /// decoder-blocking init/segment fetch promoted after the peer decides
     /// it is owed urgent service).
     pub const fn set_priority(&mut self, priority: RequestPriority) {

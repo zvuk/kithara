@@ -30,11 +30,10 @@ pub enum GridProjectionError {
 
 /// One recording's beat geometry as it sounds on the grid it follows.
 ///
-/// The projection answers in the target's coordinates and holds no geometry of
-/// its own: every answer is recomputed from the two grids at the moment it is
-/// asked, so nothing it returns can drift away from either of them. It carries
-/// the source's identity and revision, because it describes the same recording
-/// and must be refused by the same stamp.
+/// The projection answers in target coordinates and holds no geometry of
+/// its own. It recomputes every answer from both grids on demand, avoiding
+/// drift. It carries source identity and revision so the same stamp rejects
+/// stale queries.
 #[derive(Debug)]
 pub(super) struct GridProjection {
     source: BeatGridSnapshot,
@@ -196,8 +195,8 @@ impl BeatGridView for GridProjection {
     /// Resolves the source frame that sounds at a stamped output position.
     ///
     /// This is the whole relation the renderer needs: an absolute position
-    /// rather than a ratio, so the rounding error of one block is absorbed by
-    /// the next instead of accumulating into a phase drift.
+    /// instead of a ratio. Each block absorbs prior rounding error rather than
+    /// accumulating phase drift.
     fn source_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<AssetFrame> {
         self.beat_at(position)
             .and_then(|beat| self.source.position_at(*beat.value()))
@@ -247,10 +246,9 @@ impl BeatGridView for GridProjection {
 
 /// Resolves how many frames of one axis carry a single beat at a tempo.
 ///
-/// The ratio a projection applies is a relation between two grids rather than
-/// a fact read off one, and it is this quotient on each side that relates
-/// them, so neither side can be stated without naming both its axis and the
-/// tempo measured on it.
+/// The projection ratio relates two grids rather than describing one. This
+/// quotient connects both sides, so stating either side requires naming its
+/// axis and tempo.
 fn frames_per_beat(axis: MapAxis, tempo: BeatsPerMinute) -> f64 {
     f64::from(axis.sample_rate().get()) / f64::from(tempo)
 }

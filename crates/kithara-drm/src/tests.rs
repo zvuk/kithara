@@ -24,7 +24,7 @@ mod decrypt {
         (0u8..=u8::MAX).cycle().take(len).collect()
     }
 
-    /// Roundtrip: encrypt → decrypt single chunk.
+    /// Roundtrip: encrypt -> decrypt single chunk.
     #[kithara::test(wasm)]
     #[case::hello(b"Hello, DRM world! This is a test of AES-128-CBC.".as_slice(), [0x42u8; 16], [0x13u8; 16])]
     #[case::exact_block(&[0x55u8; 16], [0xAAu8; 16], [0xBBu8; 16])]

@@ -22,7 +22,7 @@ pub struct TaskConfig {
 }
 
 impl TaskConfig {
-    /// Create a task with no additional cancel source and priority zero.
+    /// Create a task with no other cancel source and priority zero.
     #[must_use]
     pub fn new() -> Self {
         Self::default()

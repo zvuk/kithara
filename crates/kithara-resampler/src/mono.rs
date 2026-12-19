@@ -54,7 +54,7 @@ where
     /// # Errors
     ///
     /// Returns [`ResamplerBuildError`] when backend construction fails or the
-    /// injected pool cannot provide the configured scratch buffers.
+    /// injected pool cannot give the configured scratch buffers.
     pub fn new<S>(config: MonoStreamConfig<B, S>) -> Result<Self, ResamplerBuildError>
     where
         S: HasPool<f32>,

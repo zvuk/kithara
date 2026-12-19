@@ -32,7 +32,7 @@ impl SampleRates {
     }
 }
 
-/// Quickly check if a header sync word may be valid.
+/// Quickly check if a header sync word can be valid.
 #[inline]
 pub(crate) fn check_header(header: u32) -> bool {
     if (header & consts::HEADER_BITS_VERSION_MASK) >> consts::HEADER_BITS_VERSION_SHIFT == 0x1 {
@@ -57,13 +57,13 @@ pub(crate) fn check_header(header: u32) -> bool {
     true
 }
 
-/// Returns true if the provided frame header word is synced.
+/// Returns true if the given frame header word is synced.
 #[inline(always)]
 pub(crate) const fn is_frame_header_word_synced(sync: u32) -> bool {
     (sync & consts::HEADER_BITS_SYNC_MASK) == consts::HEADER_BITS_SYNC_MASK
 }
 
-/// Synchronize the provided reader to the end of the frame header and return it as a `u32`.
+/// Synchronize the given reader to the end of the frame header and return it as a `u32`.
 pub(crate) fn sync_frame<B: ReadBytes>(reader: &mut B) -> Result<u32> {
     let mut sync = 0u32;
 

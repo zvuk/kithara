@@ -11,7 +11,7 @@ use crate::{BackendCapabilities, StretchKind, consts};
 
 /// Signalsmith preparation geometry.
 ///
-/// [`SignalsmithConfigPatch`] is what a configuration document may say about it.
+/// [`SignalsmithConfigPatch`] is what a configuration document can say about it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Patch, Config)]
 #[config(validate_builder, builder(state_mod(vis = "pub")), patch(validate = Self::validate, error = ElasticError), fields(value, get(copy)))]
 #[non_exhaustive]
@@ -38,7 +38,7 @@ impl SignalsmithConfig {
 
 /// Bungee native synthesis geometry.
 ///
-/// [`BungeeConfigPatch`] is what a configuration document may say about it.
+/// [`BungeeConfigPatch`] is what a configuration document can say about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Patch, Config)]
 #[config(default, builder(state_mod(vis = "pub")))]
 #[non_exhaustive]
@@ -50,7 +50,7 @@ pub struct BungeeConfig {
 
 /// Per-backend preparation parameters carried by the common elastic facade.
 ///
-/// [`ElasticBackendConfigPatch`] is what a configuration document may say
+/// [`ElasticBackendConfigPatch`] is what a configuration document can say
 /// about it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Patch, Config)]
 #[config(

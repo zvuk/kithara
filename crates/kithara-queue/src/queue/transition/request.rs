@@ -399,10 +399,9 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    /// Enters the armed target when its participants take the handover. One
-    /// still holding a published speed refuses with `NotReady` until its
-    /// receipt: an untimed target then waits for the owner's next turn, and
-    /// an exact entry is refused instead of waiting.
+    /// Enters the armed target when its participants take the handover.
+    /// A participant holding a published speed returns `NotReady` until its receipt.
+    /// An untimed target waits for the next turn; an exact entry is refused.
     pub(in crate::queue) fn enter_armed(
         &mut self,
         out: &mut Outbox<'_>,

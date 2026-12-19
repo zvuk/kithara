@@ -40,12 +40,9 @@ pub trait HostOwner<S>:
     /// Settings reports root application; later source faults remain local playback failures.
     ///
     /// # Errors
-    /// Propagates registration and deck-close refusals; returns
-    /// [`PlayError::Late`] or [`PlayError::Untimed`] for inadmissible timing,
-    /// [`PlayError::InvalidParameter`] for invalid settings, and
-    /// [`PlayError::Session`] for graph, tap, backend, or
-    /// [`SessionError::HostQueueFull`](crate::session::SessionError::HostQueueFull)
-    /// admission failures.
+    /// Propagates registration and deck-close refusals.
+    /// Returns [`PlayError::Late`] or [`PlayError::Untimed`] for bad timing, and [`PlayError::InvalidParameter`] for invalid settings.
+    /// Returns [`PlayError::Session`] for graph, tap, backend, or [`SessionError::HostQueueFull`](crate::session::SessionError::HostQueueFull) failures.
     /// Returns [`PlayError::Internal`] for owner setup failure, and
     /// [`PlayError::Closed`] for a retired command channel.
     fn apply(&mut self, command: Self::Command) -> Result<Option<Seq>, PlayError>;

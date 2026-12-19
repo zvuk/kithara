@@ -25,10 +25,9 @@ use crate::{
     track::TrackSource,
 };
 
-/// What the queue opens each track with: its sources become prepared
-/// configs, and the tasks beside a load report a slow transfer or a cover to
-/// the queue's mailbox. The open itself goes through the track to the
-/// dispatcher of the deck's owner.
+/// What the queue uses to open each track.
+/// Sources become prepared configs, and side tasks report slow transfers or covers
+/// to the queue's mailbox. The open goes through the track to the deck owner's dispatcher.
 pub(crate) struct Loader<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -173,7 +172,7 @@ where
     ///
     /// - [`TrackSource::Uri`] uses the queue store and downloader; other options
     ///   keep their defaults. Callers wanting custom behavior build a
-    ///   configured [`ResourceConfig`] and pass it via
+    ///   configured [`ResourceConfig`] and pass it through
     ///   [`TrackSource::Config`].
     /// - [`TrackSource::Config`] is passed through untouched (DRM keys,
     ///   headers, format hints preserved).
@@ -198,10 +197,9 @@ where
             .map_err(QueueError::from)
     }
 
-    /// Read the track's cover beside its audio, over the load's transport and
-    /// the track's token, and report it to the queue, which places it while
-    /// that token lives. The audio never waits for the cover, and a cover
-    /// that never arrives leaves the load untouched.
+    /// Read the track's cover beside its audio using the load transport and token.
+    /// Report it to the queue, which places it while the token lives.
+    /// Audio never waits for the cover, and a missing cover leaves the load intact.
     fn read_cover(
         &self,
         runtime: &RuntimeHandle,
@@ -382,9 +380,8 @@ async fn slow_transfer<S>(
     }
 }
 
-/// Whether the dispatcher's refusal of an open is worth asking for again as
-/// it stands: only an open that failed on a network cause a later ask can
-/// answer.
+/// Whether to retry a refused open as it stands.
+/// Returns `true` only for a network cause that a later ask can answer.
 pub(crate) fn asks_again(refusal: &LoadRefusal) -> bool {
     match refusal {
         LoadRefusal::Open(error) => can_answer_later(error),
@@ -396,12 +393,11 @@ pub(crate) fn asks_again(refusal: &LoadRefusal) -> bool {
     }
 }
 
-/// Retry only when the error's typed network cause can answer later and is
-/// not a rate limit: a 429 is an answer, not an outage, so asking again would
-/// hammer the server past its `Retry-After`, and the settled failure carries
-/// the hint for whoever decides to try later. Error chains, not messages or
-/// asynchronous bus events, provide the verdict. Parser/codec failures and
-/// stalled transfers are never connectivity retries.
+/// Retry only for a typed network cause that can answer later, excluding rate limits.
+/// A 429 is an answer, not an outage; retrying ignores `Retry-After`.
+/// The settled failure carries that hint for later callers.
+/// Error chains, not messages or async bus events, decide the verdict.
+/// Parser, codec, and stalled-transfer failures are never connectivity retries.
 fn can_answer_later(error: &(dyn StdError + 'static)) -> bool {
     find_net_cause(error).is_some_and(|net| {
         net.can_answer_later()
@@ -816,9 +812,8 @@ mod tests {
         }
     }
 
-    /// A spent budget over a refusal keeps the resource askable: the load is
-    /// repeated while the selection wants it, which is how a track chosen during
-    /// an outage starts once connectivity returns.
+    /// A spent budget over a refusal keeps the resource askable.
+    /// The load repeats while selected, so a track starts once connectivity returns.
     #[kithara::test]
     fn a_refused_host_can_answer_later() {
         let refused = NetError::RetryExhausted {
@@ -834,9 +829,9 @@ mod tests {
         assert!(can_answer_later(&Error::other(refused)));
     }
 
-    /// A rate limit is an answer rather than an outage: asking again right
-    /// away hammers the server past its `Retry-After`, and the settled failure
-    /// carries the hint for whoever decides to try later.
+    /// A rate limit is an answer, not an outage.
+    /// Retrying at once ignores `Retry-After`.
+    /// The settled failure carries that hint for later callers.
     #[kithara::test]
     fn a_rate_limit_is_not_asked_again() {
         let limited = |retry_after_secs| NetError::Status {
@@ -862,9 +857,8 @@ mod tests {
         assert!(can_answer_later(&Error::other(gone)));
     }
 
-    /// A transfer that established and then stopped delivering is the net layer's
-    /// own verdict: repeating it would spin instead of telling the user, the
-    /// contract `stalled_master_playlist_fails_load` pins.
+    /// A transfer that starts and then stalls is the net layer's own verdict.
+    /// Repeating it spins instead of notifying the user (`stalled_master_playlist_fails_load`).
     #[kithara::test]
     fn a_stalled_transfer_is_not_asked_again() {
         let stalled = NetError::RetryExhausted {
@@ -874,7 +868,7 @@ mod tests {
         assert!(!can_answer_later(&Error::other(stalled)));
     }
 
-    /// A missing resource answers the same however long one waits.
+    /// A missing resource answers the same but long one waits.
     #[kithara::test]
     fn a_missing_resource_is_not_asked_again() {
         let missing = NetError::Status {
@@ -886,8 +880,8 @@ mod tests {
         assert!(!can_answer_later(&Error::other(missing)));
     }
 
-    /// A failure the network had no part in — an unparseable container, a codec
-    /// the build does not carry — is not a connectivity question.
+    /// A failure the network had no part in - an unparseable container, a codec
+    /// the build does not carry - is not a connectivity question.
     #[kithara::test]
     fn a_failure_with_no_network_cause_is_not_asked_again() {
         let local = Error::other("unsupported container");

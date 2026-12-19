@@ -58,8 +58,8 @@ fn starts(output: &AudioChunk) -> Vec<(u128, u128)> {
         .collect()
 }
 
-/// Feeds the next source window of `meta`, cut to its first `staged` frames
-/// when given, and returns the window's law, the fed end and its output starts.
+/// Feeds the next `meta` source window, optionally cut to its first
+/// `staged` frames. Returns the window law, fed end, and output starts.
 fn feed(
     renderer: &mut WarpRenderer<TestPools>,
     meta: AudioChunkInfo,

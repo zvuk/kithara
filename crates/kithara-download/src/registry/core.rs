@@ -31,9 +31,8 @@ pub(crate) enum FetchProgress {
     /// No in-flight fetches and no queued work. Legitimate quiet; the
     /// watchdog must stay silent.
     Idle,
-    /// At least one of: a command was drained from a peer's channel, a
-    /// peer yielded a batch, an ABR tick ran, an in-flight fetch
-    /// completed (inflight decremented), or a new fetch was dispatched.
+    /// At least one event ran: a peer channel command drained, a peer
+    /// yielded a batch, an ABR tick ran, a fetch ended, or one started.
     Advanced,
     /// Pending work exists (inflight > 0 or slots non-empty) but this
     /// tick observed no forward motion. Consecutive stalls across the
@@ -97,7 +96,7 @@ impl Registry {
     }
 
     /// Poll registrations and ABR readiness inside `poll_fn`, then process urgent and throttled demand.
-    /// No competing select arm may drop a batch and lose unspawned commands' completion callbacks.
+    /// No competing select arm can drop a batch and lose unspawned commands' completion callbacks.
     /// Latch an elapsed ABR deadline: re-polling its completed future after peer cancellation would panic.
     /// Returns [`FetchProgress`] so quiet completion wakes cannot trigger the downloader watchdog.
     /// ABR deadlines, the tick timestamp, and batch enqueue stamps share the
@@ -198,11 +197,10 @@ impl Registry {
     }
 }
 
-/// A queued command still owns its peer's claim — the HLS segment slot and the
-/// single non-`Clone` `AssetWriter` both ride in its `on_complete`. Dropping the
-/// registry (downloader cancel leaves `Downloader::run`) would drop those
-/// closures uncalled and strand the claim, so teardown delivers the
-/// cancellation every queued command was still waiting for.
+/// A queued command still owns its peer's claim - the HLS segment slot and the
+/// single non-`Clone` `AssetWriter` both ride in its `on_complete`. Dropping
+/// the registry on cancel would drop those closures uncalled and strand
+/// the claim. Teardown delivers each queued command's cancellation instead.
 ///
 /// Peer channels need no such drain: they carry only imperative
 /// `ResponseTarget::Channel` commands, whose caller already learns of the
@@ -218,7 +216,7 @@ impl Drop for Registry {
 /// variants. `inflight_enter` is the snapshot taken at the start of the
 /// tick; `inflight_exit` is the value after processing. An exit below
 /// enter means at least one fetch completed while this tick was running
-/// — which counts as forward motion regardless of whether any new cmds
+///  - which counts as forward motion regardless of whether any new cmds
 /// were drained or batches dispatched.
 ///
 /// Pure function of its inputs so the invariant can be exhaustively

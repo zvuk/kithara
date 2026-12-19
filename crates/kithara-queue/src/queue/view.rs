@@ -556,7 +556,7 @@ where
             #[expr($.map(f32::from))]
             #[call(gain)]
             pub fn eq_gain(&self, band: usize) -> Option<f32>;
-            /// The revision of the latest executed EQ layout, which addresses `set_eq_kill`.
+            /// The revision of the latest applied EQ layout, which addresses `set_eq_kill`.
             #[must_use]
             #[call(layout)]
             pub fn eq_layout(&self) -> Option<LayoutRevision>;

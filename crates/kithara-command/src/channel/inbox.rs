@@ -187,7 +187,7 @@ impl<P: Protocol> Inbox<P> {
     /// Validates on a non-realtime executor without execution or ledger mutation.
     /// One proposal reserves this entire level until its decision or execution.
     /// A conflicting retained batch aborts an unpublished proposal; after
-    /// acceptance newly arriving batches are refused until the proposal executes.
+    /// acceptance newly arriving batches are refused until the proposal runs.
     /// Existing future batches are never removed to make a candidate admissible.
     /// The executor must call this before rendering and keep the validated basis
     /// unchanged, or refuse the proposal before changing it.

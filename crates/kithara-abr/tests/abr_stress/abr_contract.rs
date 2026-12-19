@@ -121,7 +121,7 @@ async fn no_op_switch_never_surfaces_a_decision() {
          for a flip that didn't happen"
     );
     assert_eq!(state.current_variant_index(), VariantIndex::new(1));
-    // Pending slot is left untouched — peek is read-only. The slot will
+    // Pending slot is left untouched - peek is read-only. The slot will
     // be consumed only when a new `request_target` overwrites it or when
     // peek's invariants line up against a different current_variant.
     assert_eq!(state.pending_target(), Some(VariantIndex::new(1)));

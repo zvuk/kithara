@@ -100,7 +100,7 @@ fn a_document_value_outside_the_range_is_refused_by_name_and_by_bounds() {
     assert!(message.contains("100"), "the ceiling is named: {message}");
 }
 
-/// A knob clamps in Rust. A document never does — this is the one place the
+/// A knob clamps in Rust. A document never does - this is the one place the
 /// declarative macro would have let a `NaN` through silently.
 #[kithara::test]
 fn a_document_never_clamps_even_for_a_clamping_type() {

@@ -50,7 +50,7 @@ impl<P: Protocol> Deferred<'_, P> {
             #[must_use]
             #[field]
             pub fn basis(&self) -> &[(P::Target, Option<Seq>)];
-            /// Commands the executor may inspect before parking.
+            /// Commands the executor can inspect before parking.
             #[must_use]
             #[field]
             pub fn commands(&self) -> &[P::Command];

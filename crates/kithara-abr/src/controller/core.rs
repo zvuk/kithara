@@ -76,7 +76,7 @@ pub struct AbrSettings {
     pub(crate) initial_throughput_bps: Option<u64>,
     /// Global data-saver cap.
     pub(crate) max_bandwidth_bps: Option<u64>,
-    /// Minimum relative delta (0.0–1.0) between `BandwidthEstimate` emits.
+    /// Minimum relative delta (0.0-1.0) between`BandwidthEstimate` emits.
     #[config(builder(default = consts::BANDWIDTH_EMIT_MIN_DELTA_RATIO))]
     pub(crate) bandwidth_emit_min_delta_ratio: f64,
     /// Hysteresis ratio for down-switch.
@@ -93,7 +93,7 @@ pub struct AbrSettings {
 /// Shared per-player ABR controller.
 ///
 /// Holds the bandwidth estimator (one per controller) and a map of
-/// registered peers. Constructed via [`AbrController::new`]; peers are
+/// registered peers. Constructed through [`AbrController::new`]; peers are
 /// attached with [`AbrController::register`].
 #[derive(kithara_config::ConfigOwner)]
 #[config_owner(settings)]

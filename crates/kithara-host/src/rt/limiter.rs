@@ -10,12 +10,10 @@ use crate::consts;
 
 /// The lowest gain the session limiter applied since the last read.
 ///
-/// The limiter lowers the cell to the lowest gain of every block it renders,
-/// and replaces it with the gain since the switch rested off once it did; a
-/// read takes the gain and leaves unity. The cell holds the bits of a gain from
-/// zero to one, and the bits of such floats order as the floats do, so
-/// `fetch_min` keeps the lowest. Every access is `Relaxed`: the cell carries no
-/// other data, and a report a read misses waits in the cell for the next read.
+/// The limiter lowers the cell to each rendered block's lowest gain, resetting after resting off.
+/// A read takes the gain and leaves unity.
+/// Gain bits in zero to one order like floats, so `fetch_min` keeps the lowest.
+/// Every access is `Relaxed`; missed reports stay in the cell for the next read.
 #[derive(Clone, Debug)]
 pub(crate) struct LimiterReduction(Arc<AtomicU32>);
 
@@ -48,9 +46,8 @@ impl LimiterReduction {
     }
 }
 
-/// The session's side of its limiter: the ceiling and the on state the render
-/// graph applied from the first frame of each span of a block, and the cell
-/// each block's gain goes to.
+/// The session's limiter state.
+/// Holds the ceiling and on state applied per span, plus the cell receiving each block's gain.
 #[derive(Clone, Debug)]
 pub(crate) struct SessionLimiter(LimiterReduction);
 

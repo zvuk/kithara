@@ -20,7 +20,7 @@ pub struct PhaseError {
 }
 
 impl PhaseError {
-    /// The error wrapped to the nearest multiple of `period` beats.
+    /// The error wrapped to the nearest integer times `period` beats.
     pub(super) fn wrapped(self, period: f64) -> f64 {
         let phase = self.beats.rem_euclid(period);
         if phase > period / 2.0 {

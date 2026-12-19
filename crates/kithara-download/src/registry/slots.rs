@@ -24,8 +24,8 @@ enum Slot {
     LowLow = 3,
 }
 
-/// Map (`peer_priority`, `cmd_priority`) → slot index.
-/// Processing order: 0 → 1 → 2 → 3.
+/// Map (`peer_priority`, `cmd_priority`) -> slot index.
+/// Processing order: 0 -> 1 -> 2 -> 3.
 pub(super) const fn slot_index(peer_prio: RequestPriority, cmd_prio: RequestPriority) -> usize {
     match (peer_prio, cmd_prio) {
         (RequestPriority::High, RequestPriority::High) => Slot::HighHigh as usize,
@@ -57,10 +57,9 @@ impl Slots {
         }
     }
 
-    /// Push a fetch command onto its priority slot -- the moment a request
-    /// becomes eligible for dispatch. Wakes the urgent slot (`High`/`High`
-    /// or `High`/`Low`) consumer so it doesn't sit on the queue until the
-    /// next periodic poll, and fans the descriptor out to bus subscribers.
+    /// Push a fetch command onto its priority slot when eligible for dispatch.
+    /// Wakes the urgent (`High`/`High` or `High`/`Low`) consumer immediately
+    /// and sends the descriptor to bus subscribers.
     #[kithara::probe(request_id = entry.cmd.request_id, priority = entry.cmd.priority)]
     pub(super) fn enqueue(&mut self, slot: usize, entry: SlotEntry) {
         let request_id = entry.cmd.request_id;
@@ -87,7 +86,7 @@ impl Slots {
     }
 
     /// Whether any queued entry can be admitted under the given limits.
-    /// Used by `Registry::tick` to decide if the scheduler should park
+    /// Used by `Registry::tick` to decide if the scheduler must park
     /// instead of busy-spinning when the reserve blocks all Low work.
     /// Shares the exact `can_admit` predicate with `BatchGroup::process`.
     pub(super) fn has_admissible_work(&self, limits: AdmissionLimits) -> bool {
@@ -148,13 +147,12 @@ impl Slots {
 
     /// Re-ask `peer.priority()` and the command's live demand probe for
     /// each queued command, and move it to the correct slot when either
-    /// answer changed. An escalation goes to the *front* of its new slot:
-    /// a reader now blocks on those bytes, and the point is overtaking the
-    /// queue that starved it. A demotion goes to the back.
+    /// answer changed. Escalations go to the *front* so blocked readers
+    /// overtake the queue that starved them. Demotions go to the back.
     ///
-    /// Each slot is rebuilt in one pass rather than patched by index: a
-    /// slot can be both a source and a destination in the same pass, and
-    /// a `push_front` shifts every index recorded before it.
+    /// Each slot rebuilds in one pass instead of patching by index.
+    /// One slot can be both source and destination, and `push_front` shifts
+    /// earlier indices.
     pub(super) fn reschedule(
         &mut self,
         peer_priority: impl Fn(Index) -> Option<RequestPriority>,

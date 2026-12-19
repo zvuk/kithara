@@ -76,9 +76,9 @@ impl LiveIntakeControl {
     /// Return `spec` when it differs from `current` and the intake still accepts PCM.
     ///
     /// `None` means the caller returns without queueing a boundary or waking.
-    /// Callers that receive `Some` build the [`crate::FormatChange`] from their
-    /// frame cursor, call [`Self::reconfigure`], publish `spec` only when that
-    /// returns `true`, and wake after the attempt, including overflow.
+    /// Callers receiving `Some` build [`crate::FormatChange`] from their frame
+    /// cursor and call [`Self::reconfigure`]. They publish `spec` only on
+    /// `true`, and wake after the try, including overflow.
     #[must_use]
     pub fn format_boundary(&self, current: AudioSpec, spec: AudioSpec) -> Option<AudioSpec> {
         if spec == current || !self.is_accepting() {

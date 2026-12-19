@@ -209,10 +209,9 @@ mod oracle {
     use super::{Frames, Novelty, consts, tests::peaks};
     use crate::test_pools::pools;
 
-    /// The phase law in `f64`: each bin predicted from the previous magnitude
-    /// and the previous phase advanced by the last step, a silent bin at phase
-    /// zero. Returns the difference and the summed magnitudes of the current
-    /// and previous bins, which scale its admissible error.
+    /// Phase law in `f64`: predict each bin from the previous magnitude and
+    /// phase advanced by the last step. Silent bins have phase zero. Returns
+    /// the difference and summed magnitudes that scale the admissible error.
     fn difference(re: &[f32], im: &[f32], state: &mut [Vec<f64>; 3]) -> (f64, f64) {
         let [magnitudes, phases, steps] = state;
         let (mut total, mut scale) = (0.0, 0.0);

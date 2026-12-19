@@ -3,7 +3,7 @@ use url::Url;
 
 use super::BodyStream;
 
-/// Response from a fetch — headers available immediately, body as
+/// Response from a fetch - headers available immediately, body as
 /// async stream.
 #[derive(derive_more::Debug)]
 pub struct FetchResponse {

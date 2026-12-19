@@ -14,8 +14,8 @@ impl<S> WarpRenderer<S>
 where
     S: HasPool<f32>,
 {
-    /// Starts the first window of the revision a source cut left its phase to
-    /// at that phase; a window of another revision leaves it in place.
+    /// Starts the first window of the source-cut revision at its saved phase.
+    /// Windows of other revisions leave that phase in place.
     fn apply_carried_phase(&mut self, meta: AudioChunkInfo) -> Result<(), crate::WarpRenderError> {
         let Some(carried) = self
             .carried_phase
