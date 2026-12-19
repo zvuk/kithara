@@ -4,7 +4,7 @@ use kithara_assets::{
     AcquisitionResult, AssetReader, AssetResource, AssetWriter, ReadSide, ResourceKey, WriteSide,
 };
 use kithara_bufpool::HasPool;
-use kithara_download::FetchCmd;
+use kithara_download::{FetchCmd, FetchPeer};
 use kithara_net::{Headers, NetError};
 use kithara_platform::{
     CancelScope, CancelToken,
@@ -16,10 +16,7 @@ use tracing::warn;
 use url::Url;
 
 use super::{ArtifactDocument, ArtifactRequest};
-use crate::{
-    peer::FetchPeer,
-    resource::{PlaybackResamplerBackend, ResourceConfig, ResourceSrc},
-};
+use crate::resource::{PlaybackResamplerBackend, ResourceConfig, ResourceSrc};
 
 /// Largest document any artifact can arrive as. An analysis document or
 /// cover summarizes a track instead of copying it. Anything past this is a

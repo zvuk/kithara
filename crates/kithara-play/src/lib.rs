@@ -5,7 +5,6 @@
 mod error;
 mod failure;
 mod guard;
-mod peer;
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 use serde as _;

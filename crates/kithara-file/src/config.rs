@@ -47,15 +47,21 @@ where
     /// spinning a tokio worker.
     #[config(value, builder(default = Duration::from_millis(10)), patch(humantime))]
     pub(crate) tmp_claim_poll_interval: Duration,
-    #[config(skip = "transferred to the file event bus", builder(name = events), patch(skip))]
+    #[config(
+        skip = "transferred to the file event bus",
+        builder(name = events),
+        patch(skip),
+        get(ref)
+    )]
     pub(crate) bus: Option<EventBus>,
-    #[config(skip = "composed into the file cancel scope", patch(skip))]
+    #[config(skip = "composed into the file cancel scope", patch(skip), get(ref))]
     pub(crate) cancel: Option<CancelToken>,
     #[config(skip = "transferred to the asset scope", patch(skip))]
     pub discriminator: Option<String>,
     #[config(
         skip = "retained downloader handle has no patch representation",
-        patch(skip)
+        patch(skip),
+        get(ref)
     )]
     #[debug(skip)]
     pub(crate) downloader: Option<Downloader>,

@@ -11,7 +11,7 @@ use kithara_assets::{
 };
 use kithara_bufpool::{ByteBuffer, HasPool, PoolRegion};
 use kithara_config::ConfigOwner;
-use kithara_download::{FetchCmd, PeerHandle};
+use kithara_download::{FetchCmd, FetchPeer, PeerHandle};
 use kithara_file::{File, source_extension};
 use kithara_hls::Hls;
 use kithara_net::{Headers, RangeSpec};
@@ -22,7 +22,6 @@ use kithara_platform::{
 use url::Url;
 
 use super::{Inner, offline};
-use crate::peer::FetchPeer;
 
 pub(super) type WriterSlot<S> = Arc<Mutex<Option<AssetWriter<S>>>>;
 
