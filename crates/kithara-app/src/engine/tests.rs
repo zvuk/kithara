@@ -387,9 +387,8 @@ async fn serve_tracks(
     }
 }
 
-/// Captures `beats` host beats at `host_bpm`, asserts that deck A plays
-/// through them with every click on a host beat and the accented clicks on
-/// the host downbeats, and returns the capture.
+/// Captures `beats` host beats at `host_bpm` and returns the capture. Checks
+/// that deck A clicks on every host beat, with accents on downbeats.
 fn assert_on_host_beats(rig: &mut Rig, host_bpm: f64, beats: usize) -> Rendered {
     let period = Duration::from_secs_f64(60.0 / host_bpm);
     let measured = period * u32::try_from(beats).expect("beat count fits u32");
@@ -793,9 +792,8 @@ async fn sync_on_a_playing_deck_with_a_grid_past_its_end(rhythm_a_wav: String) {
     drop(served);
 }
 
-/// A synced deck crossfades from one rhythm track into the next, whose grid
-/// the analysis holds when that track loads (`ready`) or publishes only once
-/// the crossfade was asked for.
+/// A synced deck crossfades between rhythm tracks. Analysis holds the next
+/// track's grid at load (`ready`) or publishes it when crossfade starts.
 async fn crossfade_into_the_next_track(first: String, second: String, ready: bool) {
     let grid = || Some(fixtures::settled_analysis(rhythm_grid()));
     let (next, _) = watch::channel(if ready { grid() } else { None });
@@ -1161,9 +1159,9 @@ fn peak(rig: &mut Rig, length: Duration) -> f32 {
     pcm.iter().fold(0.0, |peak, sample| peak.max(sample.abs()))
 }
 
-/// A pause on a synced deck also holds the track it was sent to, which waits
-/// for a grid: the grid starts nothing through the next host bar and the beat
-/// after it, and a Play then sounds the selected track.
+/// A pause on a synced deck also holds the target track waiting for a grid.
+/// That grid starts nothing across the next bar and beat. Play then starts the
+/// selected track.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_paused_synced_deck_stays_silent_when_its_selected_track_gets_a_grid(
     constant_fifth_wav: String,
@@ -1278,8 +1276,8 @@ fn tap_pause(rig: &mut Rig) {
     );
 }
 
-/// A Play taking back a tap pause just after a host downbeat sounds before the
-/// next host bar, with every click on a host beat and the accents on the bar.
+/// A Play resuming a tap pause after a host downbeat sounds before the next
+/// bar. Every click hits a host beat, with accents on bars.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_resume_on_a_synced_deck_sounds_at_once(rhythm_a_wav: String) {
     let Synced { rig, served } = synced_one(rhythm_a_wav, 124.0).await;
@@ -1487,8 +1485,8 @@ fn pressed(rig: &mut Rig, locked: bool) -> Rendered {
     measure
 }
 
-/// A playing deck at +8% holds its tone's pitch with the default keylock; the
-/// chip turns keylock off and the tone sounds 8% sharp, then on and it returns.
+/// A deck at +8% holds tone pitch with default keylock. Turning keylock off
+/// makes it 8% sharp; turning it back on restores pitch.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn the_keylock_chip_holds_the_pitch_of_a_playing_deck(long_wav: String) {
     let rig = OffThread::spawn("engine", || {
@@ -1558,9 +1556,9 @@ struct Played {
     through: Vec<f32>,
 }
 
-/// Deck A plays synced at `SYNC_BPM`. A chip press turns keylock off before
-/// the steady `measure`; then a press on, a MASTER BPM step to `STEPPED_BPM`
-/// with its settle, and a press off each precede a `measure`.
+/// Deck A plays synced at `SYNC_BPM`. Keylock turns off before `measure`.
+/// Turning it on, stepping MASTER BPM to `STEPPED_BPM`, and turning it off
+/// each precede a `measure`.
 fn through_a_step_and_a_toggle(
     rig: &mut Rig,
     mut measure: impl FnMut(&mut Rig, f64) -> Rendered,
@@ -1590,9 +1588,8 @@ fn joined(parts: &[&Rendered]) -> Vec<f32> {
         .collect()
 }
 
-/// Under SYNC, deck A's clicks stay on the host beats right after a press of
-/// the key lock chip on, after a MASTER BPM step settles and right after a
-/// press off.
+/// Under SYNC, deck A clicks stay on host beats after three events: keylock
+/// chip pressed on, MASTER BPM step settled, and keylock chip pressed off.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_synced_deck_stays_on_the_beat_across_a_tempo_step_and_a_keylock_toggle(
     rhythm_a_wav: String,
@@ -1608,9 +1605,9 @@ async fn a_synced_deck_stays_on_the_beat_across_a_tempo_step_and_a_keylock_toggl
     drop(served);
 }
 
-/// Under SYNC, a tone plays on through a press of the key lock chip on, a
-/// MASTER BPM step and a press off with no silent run and no step between
-/// samples steeper than its steady unlocked tone's.
+/// Under SYNC, a tone plays through keylock on, MASTER BPM step, and keylock
+/// off. No silent gap occurs, and sample steps stay within steady unlocked
+/// slope.
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_synced_tone_plays_on_without_a_gap_across_a_tempo_step_and_a_keylock_toggle(
     long_wav: String,
@@ -1744,9 +1741,8 @@ fn step_transpose(rig: &mut Rig, step: &str) {
     rig.frame();
 }
 
-/// The two clicks of a double click on the chip toggle KEY LOCK twice and
-/// its reset clears the transpose, all in one batch the way a host sends
-/// them: KEY LOCK ends as it was.
+/// Double-clicking the chip toggles KEY LOCK twice and resets transpose in one
+/// batch, matching host behavior. KEY LOCK ends where it started.
 #[kithara::test(native, tokio)]
 async fn a_double_click_on_the_key_lock_chip_resets_the_transpose_and_keeps_key_lock() {
     let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
@@ -1800,10 +1796,10 @@ fn stepped_up(rig: &mut Rig) -> f64 {
     pitch(rig, &measured.pcm)
 }
 
-/// Two presses of the chip's up step raise a 440 Hz tone two semitones with
-/// KEY LOCK on; with KEY LOCK off at +8% each press raises the tone's
-/// tempo-following pitch by a semitone. The chip reads the shift as `+N` or
-/// with a minus sign, nothing at 0, and the steps stop at an octave down.
+/// Two up-step presses raise a 440 Hz tone two semitones with KEY LOCK on.
+/// With it off at +8%, each raises tempo-following pitch by one semitone. The
+/// chip reads the shift as `+N` or with a minus sign, nothing at 0, and the
+/// steps stop at an octave down.
 #[kithara::test(native, tokio, timeout(Long))]
 #[case::locked(true, 1.0)]
 #[case::unlocked(false, consts::KEYLOCK_SPEED)]

@@ -16,8 +16,8 @@ use crate::{
 /// Decorator for crash-safe whole-file writes over a single-owner
 /// [`ResourceWriter`].
 ///
-/// For file-backed resources: write-rename pattern ensures that the target file
-/// is either the old version or the new version — never a partial write. The
+/// For file-backed resources: write-rename pattern makes sure that the target file
+/// is either the old version or the new version - never a partial write. The
 /// file is rewritten in place across flushes (`OpenMode::ReadWrite` index
 /// files), so the wrapped writer commits in place rather than being consumed.
 ///
@@ -59,8 +59,8 @@ impl<D: DriverIo> Atomic<D> {
     /// # Errors
     /// Propagates filesystem errors and the inner commit error.
     ///
-    /// The inner resource still maps the canonical path, and Windows refuses to replace a mapped
-    /// file, so this branch commits and reopens it instead of renaming over it.
+    /// The inner resource still maps the canonical path, which Windows refuses to replace.
+    /// This branch commits and reopens instead of renaming over it.
     pub fn write_all(&self, data: &[u8]) -> StorageResult<()> {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = self.inner.path() {

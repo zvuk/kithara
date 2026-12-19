@@ -10,16 +10,16 @@ use crate::PlayError;
 /// The speed and pitch a track plays at, both changing while it plays; its
 /// deck decides whether its pitch can move, from the deck's backend.
 ///
-/// A change of one field goes to the track's render lane as one lane command;
-/// the lane's receipt moves it into the settings the track's owner reads. The
-/// track executes its speed itself: it alone knows where its lane stands.
+/// Changing one field sends one command to the track's render lane. The
+/// lane's receipt moves it into owner-readable settings. The
+/// track runs its speed itself: it alone knows where its lane stands.
 #[derive(Clone, Copy, Debug, PartialEq, Config, Patch)]
 #[config(default, check(error = PlayError), fields(value, get(copy)))]
 pub struct TrackSettings {
     /// How fast the track plays, 1.0 at its own tempo.
     #[config(live(owner), check = check_speed, builder(default = 1.0))]
     speed: f32,
-    /// Controls executed by the renderer.
+    /// Controls ran by the renderer.
     #[config(nested, live, builder(default), patch(skip))]
     controls: WarpControls,
 }

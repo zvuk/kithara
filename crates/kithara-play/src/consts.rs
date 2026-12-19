@@ -23,8 +23,8 @@ pub(crate) const NOT_DROPPED: u8 = 0;
 #[cfg(test)]
 pub(crate) const RATE_RING_PACKETS: usize = 16;
 
-/// Upper bound on the ticks that fill a lane; a filled ring stops progress far
-/// sooner, so the bound only turns a livelock into a failure.
+/// Upper bound on the ticks that fill a lane. A filled ring stops progress
+/// far sooner, so the bound only turns a livelock into a failure.
 #[cfg(test)]
 pub(crate) const FILL_TICKS: usize = 1_024;
 

@@ -17,7 +17,7 @@ pub enum BeatGridSource {
     },
     /// A document in the beat crate's JSON schema.
     Grid(ArtifactRequest),
-    /// The JSON object itself; this variant performs no artifact I/O.
+    /// The JSON object itself; this variant does no artifact I/O.
     Json(String),
 }
 

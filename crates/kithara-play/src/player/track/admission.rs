@@ -643,8 +643,8 @@ impl PlayerImpl {
     }
 
     /// Whether a published tempo child still stands between this track and a
-    /// conflicting command: its lane receipt has not arrived, or its votes
-    /// published it and the track has not taken its owner turn to accept it.
+    /// conflicting command. True while its lane receipt has not arrived, or
+    /// votes published it before the track took its owner turn.
     pub(super) fn tempo_custody(&self) -> bool {
         self.speed_unanswered()
             || matches!(

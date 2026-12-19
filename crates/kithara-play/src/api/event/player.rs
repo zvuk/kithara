@@ -27,8 +27,8 @@ impl Default for MediaTime {
 
 impl MediaTime {
     const DURATION_TIMESCALE: i32 = 600;
-    /// Anchor for "indefinite" media times: an `f64`→`i64` conversion
-    /// overflow or a `NaN` input is mapped to this value. Queried via
+    /// Anchor for "indefinite" media times: an `f64`->`i64` conversion
+    /// overflow or a `NaN` input is mapped to this value. Queried through
     /// [`MediaTime::is_indefinite`]; carried by [`MediaTime::POSITIVE_INFINITY`].
     pub const INDEFINITE_VALUE: i64 = i64::MAX;
     pub const INVALID: Self = Self {
@@ -222,11 +222,10 @@ pub enum PlayerEvent {
     RateChanged {
         rate: f32,
     },
-    /// An item began rendering. Published for whichever slot's item
-    /// entered `Playing`, so it carries [`ItemRole`] for the same reason
-    /// [`ItemDidPlayToEnd`](Self::ItemDidPlayToEnd) does: a slot the phase
-    /// no longer holds can start its own item while a different one is
-    /// being heard.
+    /// An item began rendering. Published for whichever slot's item entered
+    /// `Playing`, so it carries [`ItemRole`] like
+    /// [`ItemDidPlayToEnd`](Self::ItemDidPlayToEnd). A slot the phase no longer
+    /// holds can start its own item while another item plays.
     PlaybackStarted {
         item: ItemRole,
     },
@@ -251,10 +250,10 @@ pub enum PlayerEvent {
     /// A track aborted mid-stream because the underlying decoder /
     /// source reported a non-recoverable error, or because the render
     /// context could not serve it. Distinct from
-    /// [`ItemDidPlayToEnd`](Self::ItemDidPlayToEnd): the track did
-    /// NOT reach its natural end and queue consumers must treat this
-    /// as a track-failure signal (skip-and-flag) rather than a
-    /// normal auto-advance. `fault` names which defect ended it.
+    /// [`ItemDidPlayToEnd`](Self::ItemDidPlayToEnd): the track did NOT reach
+    /// its natural end. Queue consumers must treat this as a track-failure
+    /// signal (skip-and-flag) instead of a normal auto-advance. `fault` names
+    /// which defect ended it.
     ItemDidFail {
         item: ItemRole,
         fault: PlaybackFault,

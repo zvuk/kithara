@@ -165,10 +165,9 @@ fn rule(provider: &DrmProvider, grant: Option<KeyAccess>) -> Result<DomainKeyRul
         .build())
 }
 
-/// Fresh salt for one key request. The upstream WAF validates alphabet and
-/// length -- iOS ships an 8-char lowercase-hex salt for zvuk.com while zvq.me
-/// staging takes a 16-char alphanumeric one -- so both come from the provider's
-/// own declaration.
+/// Fresh salt for one key request. Upstream WAF checks alphabet and length:
+/// iOS uses 8-char hex for zvuk.com, zvq.me staging uses 16-char alphanumeric.
+/// Both come from the provider declaration.
 fn salt(seed: &SeedSpec) -> String {
     match seed.alphabet {
         SeedAlphabet::Hex => {

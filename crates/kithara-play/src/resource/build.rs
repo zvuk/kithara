@@ -69,12 +69,11 @@ impl<S, B: Default + Send + Sync> ResourceConfig<S, B>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Storage identity of the file session a [`prefetch`](Self::prefetch) of
-    /// this source claims, or `None` when the source is local, known to be
-    /// HLS, or has no valid storage identity.
+    /// Storage identity of the file session a [`prefetch`](Self::prefetch) claims.
+    /// Returns `None` for local sources, known HLS sources, or invalid identities.
     ///
-    /// An HTTP candidate's session is claimed before its protocol is resolved,
-    /// so this is the identity playback takes over when it starts the track.
+    /// An HTTP candidate claims its session before protocol resolution.
+    /// Playback takes over this identity when it starts the track.
     #[must_use]
     pub fn prefetch_key(&self) -> Option<ResourceKey> {
         if !matches!(SourceType::detect(&self.src), Ok(SourceType::RemoteFile(_))) {
@@ -83,15 +82,15 @@ where
         self.build_file_stream_config(None).0.resource_key().ok()
     }
 
-    /// Cache a remote file without opening a decoder, for a queue that plays
-    /// it next. An HTTP candidate is resolved from its initial response the
-    /// way playback resolves it: a file session is kept only when the response
-    /// classifies as a file, and that response is handed to the session instead
-    /// of being fetched again; an HLS delivery is left to its own preparation
-    /// path. Cancelling `parent` interrupts a probe that has not answered, so a
-    /// stalled origin never holds the caller's worker. A returned lease keeps a
-    /// cancelled prefix alive until playback attaches; its owner must hold it
-    /// through the handoff.
+    /// Cache a remote file without opening a decoder for the next track.
+    /// Resolve an HTTP candidate from its initial response, as playback does.
+    /// Keep a file session only when the response classifies as a file.
+    /// Hand that response to the session instead of fetching it again.
+    /// Leave HLS delivery to its own preparation path.
+    ///
+    /// Cancelling `parent` stops an unanswered probe, freeing the caller's worker.
+    /// A returned lease keeps a cancelled prefix alive until playback attaches.
+    /// Its owner must hold the lease through the handoff.
     ///
     /// # Errors
     /// Returns resolution, storage, or transfer failures; cancellation returns `None`.
@@ -232,10 +231,9 @@ mod tests {
             .build()
     }
 
-    /// `download_batch_size` reached the built stream through no path while
-    /// `ResourceConfig` re-declared HLS knobs one by one: it never mirrored
-    /// this one, so a caller going through `PlayerConfig` could not set it at
-    /// all. Carrying the HLS patch whole closes that gap for every knob the
+    /// `ResourceConfig` re-declared HLS knobs one by one and missed
+    /// `download_batch_size`, so `PlayerConfig` callers could not set it.
+    /// Carrying the HLS patch whole closes that gap for every knob the
     /// crate declares, now and later.
     #[kithara::test(tokio)]
     async fn an_hls_knob_the_resource_never_declared_reaches_the_built_config() {
@@ -261,9 +259,9 @@ mod tests {
         assert_eq!(built.stream().values().reader_event_capacity, 512);
     }
 
-    /// The per-call `hint` still lands as the file source's extension: it is
-    /// per-call input, read by the decoder as well, so it stays on
-    /// `ResourceConfig` and is mapped into `FileConfig::extension` once here.
+    /// The per-call `hint` still lands as the file source's extension.
+    /// It stays on `ResourceConfig` for the decoder and maps into
+    /// `FileConfig::extension` once here.
     #[kithara::test(tokio)]
     async fn the_per_call_hint_becomes_the_file_extension() {
         let mut config = config("https://example.com/track/stream");
@@ -274,9 +272,8 @@ mod tests {
         assert_eq!(built.hint(), Some("flac"));
     }
 
-    /// A document-named `extension` backs the per-call hint rather than being
-    /// dropped: nothing more specific names one for a URL that carries no
-    /// extension and no caller hint.
+    /// A document-named `extension` backs the per-call hint.
+    /// It stays useful when a URL carries no extension and no caller hint.
     #[kithara::test(tokio)]
     async fn a_document_extension_stands_when_nothing_more_specific_names_one() {
         let mut config = config("https://example.com/track/stream");

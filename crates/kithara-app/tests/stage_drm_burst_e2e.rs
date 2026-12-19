@@ -49,7 +49,7 @@ fn parse_media(media: &str) -> (Option<String>, Vec<String>) {
     (init, segments)
 }
 
-/// Extract `total` from `Content-Range: bytes 0-0/TOTAL` — this is
+/// Extract `total` from `Content-Range: bytes 0-0/TOTAL` - this is
 /// what production's `SizeEstimator::content_length` reads for the
 /// `RangeGet` probe.
 fn total_from_range(headers: &Headers) -> Option<u64> {

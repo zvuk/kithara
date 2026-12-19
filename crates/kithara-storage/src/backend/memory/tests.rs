@@ -210,9 +210,8 @@ fn test_status_failed() {
     assert_eq!(reader.status(), ResourceStatus::Failed("boom".to_string()));
 }
 
-/// The anti-hang stamp is what makes an abandoned resource poisonous to its
-/// successor, so `abandon` must leave none: the caller releasing this way is
-/// the one re-dispatching the write.
+/// `abandon` must leave no anti-hang stamp that would poison a successor.
+/// The caller releasing this way re-dispatches the write.
 #[kithara::test(timeout(Quick))]
 fn abandoned_writer_leaves_no_failure_stamp() {
     let res = create_resource();

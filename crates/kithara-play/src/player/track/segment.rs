@@ -4,7 +4,7 @@ use kithara_signal::SegmentId;
 
 use super::state::Position;
 
-/// The lane segment a track currently follows.
+/// The lane segment a track follows.
 ///
 /// A cue, seek, host-rate change or repeat issues a new segment and replaces
 /// the whole value, so a new segment starts unready. A cancelled repeat
@@ -89,9 +89,9 @@ pub(super) struct Adoption {
 /// The deck adoptions a track has open.
 ///
 /// Segment issue and repeat push adoptions; their receipts take them back.
-/// When the deck refuses an adoption as stale or outdated, a newer epoch has
-/// overtaken it: its caller waits in `newest_epoch` until the deck has room
-/// to adopt the current segment under that epoch. Release, a refused attach
+/// When the deck refuses an adoption as stale or outdated, a newer epoch
+/// has overtaken it. Its caller waits in `newest_epoch` until the deck has
+/// room to adopt under that epoch. Release, a refused attach
 /// and returned PCM clear everything; a supersede and a failed preparation
 /// drop only the waiting caller.
 #[derive(Default)]

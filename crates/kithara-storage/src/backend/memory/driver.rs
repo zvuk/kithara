@@ -39,7 +39,7 @@ pub struct MemOptions {
 
 /// Internal state of the growable memory driver.
 pub(super) struct MemState {
-    /// Pool-managed byte buffer. Grows via `ensure_len()`.
+    /// Pool-managed byte buffer. Grows through `ensure_len()`.
     pub(super) buf: ByteBuffer,
     /// Logical length: highest write extent across all writes.
     pub(super) len: u64,

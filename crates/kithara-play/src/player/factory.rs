@@ -16,9 +16,9 @@ pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> 
     /// Receives the Host trajectory after a tempo publication decision.
     fn accept_tempo(&mut self, _trajectory: &kithara_sync::TempoTrajectory) {}
 
-    /// Checks a configuration change without sending it. Receipt intake may
-    /// change admission before a subsequent apply. Some contains the number of
-    /// deck credits its immediate batch needs; None means no immediate batch,
+    /// Checks a configuration change without sending it. Receipt intake can
+    /// change admission before a subsequent apply. `Some` holds the deck
+    /// credits needed for its immediate batch. `None` means no immediate batch,
     /// including unchanged settings and preparation deferred to a load receipt.
     ///
     /// # Errors
@@ -30,9 +30,9 @@ pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> 
         out: &super::Outbox<'_>,
     ) -> Result<Option<usize>, PlayError>;
 
-    /// Arbitrates that custody against an entry that is about to commit: an
-    /// unpublished candidate yields to it and can no longer publish behind it,
-    /// and a published one stands. Returns whether the custody stands, so the
+    /// Arbitrates that custody against an entry about to commit. An unpublished
+    /// candidate yields and can no longer publish behind it; a published one
+    /// stands. Returns whether the custody stands, so the
     /// caller can refuse before it changes anything else.
     fn arbitrate_tempo_custody(&mut self) -> bool {
         self.holds_tempo_custody()
@@ -63,8 +63,8 @@ pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> 
     }
 
     /// Whether a published tempo child still stands between this track and a
-    /// conflicting command: its lane receipt has not arrived, or its votes
-    /// published it and the track has not taken its owner turn yet. Reads the
+    /// conflicting command. True while its lane receipt has not arrived, or
+    /// votes published it before the track's owner turn. Reads the
     /// admission seam without sending anything.
     fn holds_tempo_custody(&self) -> bool {
         false

@@ -78,9 +78,9 @@ impl Catalog {
         self.entries.get(&id).map(|entry| &entry.playable)
     }
 
-    /// Loads a catalogue track with an optional owner-resolved stream,
-    /// retaining an existing resource with the same identity unless its
-    /// resolved URL, headers, or cache scope changed.
+    /// Loads a catalogue track with an optional owner-resolved stream. Keeps
+    /// an existing resource with the same identity unless URL, headers, or
+    /// cache scope changed.
     ///
     /// # Errors
     /// Returns invalid drag data, a typed source fault, or the queue's refusal.
@@ -501,8 +501,8 @@ mod tests {
             assert_eq!(direct_err.open_calls.load(Ordering::SeqCst), 1);
         }
 
-        /// Runs `job` against a queue mounted on the offline host, on a thread
-        /// of its own: the host's calls block, and a test body is an async poll.
+        /// Runs `job` against a queue on the offline host in a dedicated
+        /// thread. Host calls block, while a test body is an async poll.
         async fn with_mounted_queue<J>(job: J)
         where
             J: FnOnce(&AppQueueControl, &AppConfig) + Send + 'static,

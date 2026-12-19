@@ -1051,7 +1051,7 @@ mod tests {
         (opened, lane, sender, dir)
     }
 
-    /// Host blocks a speed change may wait behind a full lane ring before it sounds.
+    /// Host blocks a speed change can wait behind a full lane ring before it sounds.
     fn rate_change_window() -> usize {
         let ring_lead = geometry(
             &WarpConfig::builder().build(),
@@ -1402,13 +1402,12 @@ mod tests {
         assert_eq!(snapshot.slots[1].state, SlotState::Playing);
     }
 
-    /// Pin (W3 Task 3.3 (b)): a mid-session unload — i.e. dropping the
-    /// `Resource` — cancels the whole per-track subtree, not just the `Audio`
-    /// half. The per-track token `T` is passed by identity into both the inner
-    /// stream (File/Hls) and the `Audio` config; under propagate-down both take
-    /// `T.child()`, so `Audio::Drop` alone would only reach its own child and
-    /// leave the stream-side fetch loops running. `Resource::Drop` must cancel
-    /// `T` so the stream subtree (modelled here by `stream_sub`) is torn down.
+    /// Pin (W3 Task 3.3 (b)): dropping `Resource` mid-session cancels the whole
+    /// per-track subtree, not only `Audio`. Both the inner stream (File/Hls) and
+    /// `Audio` config take `T.child()` from the same token `T`.
+    /// So `Audio::Drop` alone leaves the stream-side fetch loops running.
+    /// `Resource::Drop` must cancel `T` to stop the stream subtree
+    /// (modelled here by `stream_sub`).
     #[kithara::test(native)]
     fn drop_cancels_whole_per_track_subtree_not_just_audio() {
         let track = CancelToken::never();
@@ -1427,9 +1426,8 @@ mod tests {
         assert!(track.is_cancelled());
     }
 
-    /// A load whose track is cancelled ends at once, refused `Cancelled`,
-    /// without opening its source: whoever sent it does not wait on an open
-    /// nobody wants.
+    /// A load for a cancelled track stops at once with `Cancelled`.
+    /// It does not open its source or make the sender wait.
     #[kithara::test(tokio)]
     async fn a_cancelled_load_is_refused_without_opening_its_source() {
         let pools = pools();
@@ -1468,9 +1466,8 @@ mod tests {
         );
     }
 
-    /// An open in flight ends the moment its track is cancelled, refused
-    /// `Cancelled`, and gives its worker slot back: the next load opens
-    /// instead of finding the worker full.
+    /// A cancelled open in flight ends at once with `Cancelled`.
+    /// It returns its worker slot, so the next load can open.
     #[kithara::test(native, tokio)]
     #[kithara::hang_watchdog(ctx = String)]
     async fn an_open_in_flight_ends_cancelled_and_frees_its_slot() {

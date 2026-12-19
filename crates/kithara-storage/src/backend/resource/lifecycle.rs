@@ -29,9 +29,8 @@ impl<D: DriverIo> ResourceCore<D> {
     /// snapshot through a guard only: writers retire what they displace, so
     /// dropping the guard never frees a range tree on the audio thread.
     ///
-    /// Takes a lock-free fast path once committed: a published snapshot always covers the whole
-    /// `[0, committed_len)` since both drivers are linear with no eviction, so coverage reduces to
-    /// a single length comparison.
+    /// Uses a lock-free fast path once committed.
+    /// Linear drivers never evict, so coverage reduces to one length check on `[0, committed_len)`.
     pub(super) fn contains_range_inner(&self, range: Range<u64>) -> bool {
         if range.is_empty() {
             return true;
@@ -53,9 +52,8 @@ impl<D: DriverIo> ResourceCore<D> {
         self.inner.gate.notify_all();
     }
 
-    /// The committed snapshot stays published across a `reactivate`, so this confirms the lock-free
-    /// lifecycle flag is still committed before trusting the snapshot's length as the resource's
-    /// final length.
+    /// The committed snapshot stays published across `reactivate`.
+    /// Checks the lock-free lifecycle flag before trusting the snapshot length as final.
     pub(super) fn len_inner(&self) -> Option<u64> {
         if self.inner.committed.load(Ordering::Acquire)
             && let Some(committed_len) = self.inner.driver.committed_len()
@@ -88,7 +86,7 @@ impl<D: DriverIo> ResourceCore<D> {
 
     /// Notify the original observer after the canonical backing is readable,
     /// before publishing readiness. Callers release their handover locks first
-    /// because an observer may read the resource it is recording.
+    /// because an observer can read the resource it is recording.
     pub(super) fn notify_commit_inner(&self, final_len: Option<u64>) {
         if let Some(len) = final_len
             && let Some(observer) = self.inner.observer.as_ref()
@@ -98,7 +96,7 @@ impl<D: DriverIo> ResourceCore<D> {
     }
 
     /// Publish readiness after the observer has recorded availability. Whoever
-    /// sees `Committed` may evict the resource, so its record must already exist.
+    /// sees `Committed` can evict the resource, so its record must already exist.
     /// The displaced availability snapshot is retired to the write side.
     pub(super) fn publish_commit_inner(&self, final_len: Option<u64>) {
         self.inner.committed.store(true, Ordering::Release);
@@ -126,8 +124,8 @@ impl<D: DriverIo> ResourceCore<D> {
         self.inner.gate.notify_all();
     }
 
-    /// A new write generation starts armed: `abandon` only waives the anti-hang stamp for the
-    /// writer that owns this refill, never for whoever writes next over the same core.
+    /// A new write generation starts armed.
+    /// `abandon` waives the anti-hang stamp only for this refill's writer.
     pub(super) fn reactivate_inner(&self) -> StorageResult<()> {
         if self.inner.cancel.is_cancelled() {
             return Err(crate::StorageError::Cancelled);
@@ -154,10 +152,8 @@ impl<D: DriverIo> ResourceCore<D> {
         self.inner.driver.release_backing(final_len)
     }
 
-    /// Whether dropping an uncommitted writer should mark the core failed.
-    /// `false` once the resource is committed, already failed, cancelled
-    /// (cancellation is a routine shutdown, not a writer error), or explicitly
-    /// abandoned by a caller that owns the refill.
+    /// Whether dropping an uncommitted writer marks the core failed.
+    /// `false` when committed, failed, cancelled (routine shutdown), or explicitly abandoned.
     pub(super) fn should_fail_on_drop(&self) -> bool {
         if self.inner.cancel.is_cancelled() || !self.inner.stamp_on_drop.load(Ordering::Acquire) {
             return false;

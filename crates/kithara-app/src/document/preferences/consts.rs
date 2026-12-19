@@ -1,11 +1,11 @@
-//! The document keys the settings window may write.
+//! The document keys the settings window can write.
 
 use super::{
     ApplyClass,
     keys::{Key, Leaf, Shape},
 };
 
-/// The keys the settings window may write. A key that is not listed here is
+/// The keys the settings window can write. A key that is not listed here is
 /// refused by the store, so a row can only seat a value the app owns.
 pub(crate) const KEYS: &[Key] = &[
     Key {

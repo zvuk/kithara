@@ -2,9 +2,8 @@
 //! references resolved to at build time. The application parses the same text
 //! at startup, so the build decides nothing about what a field means.
 //!
-//! When the `zvuk` feature is enabled, `app.zvuk.yaml` is passed as a bake
-//! overlay so the internal Zvuk sections layer over the base document on
-//! non-wasm32 targets.
+//! When `zvuk` is enabled, `app.zvuk.yaml` acts as a bake overlay. It layers
+//! internal Zvuk sections over the base document on non-wasm32 targets.
 //!
 //! Reference resolution order for a given name, at run time:
 //! 1. The process environment.
@@ -14,9 +13,9 @@
 //! Values read from an environment reference are emitted as `obfstr!("...")` so
 //! a shipped secret is not a plain run of bytes in `strings` output.
 //!
-//! Lanes that build against a real key server set `KITHARA_DRM_REQUIRE` (any
-//! non-empty value): an upfront pass then validates every reference in
-//! `app.yaml` and fails the build listing all missing variables.
+//! Lanes building against a real key server set `KITHARA_DRM_REQUIRE` to a
+//! non-empty value. An upfront pass then checks every `app.yaml` reference and
+//! lists missing variables.
 //!
 //! `app.yaml`, `app.web.yaml`, `app.zvuk.yaml` and an existing `.env` are
 //! `rerun-if-changed`.
@@ -107,11 +106,10 @@ fn emit_document(code: &mut String, yaml_src: &str) {
     .expect("write to String never fails");
 }
 
-/// Emit the second place a reference is resolved from. The table carries only
-/// the names this build found a value for and answers `None` to everything
-/// else, so a name it had nothing for reaches the startup unresolved and is
-/// named there. Values are wrapped with `obfstr!()` so a shipped secret is not
-/// a plain run of bytes in `strings` output.
+/// Emit the second place a reference is resolved from. The table stores only
+/// names found in this build and returns `None` otherwise. Missing names fail
+/// at startup and are named there. Values are wrapped with `obfstr!()` so a
+/// shipped secret is not a plain run of bytes in `strings` output.
 fn emit_env_table(code: &mut String, resolved: &[(String, String)]) {
     // A build that resolved nothing -- every lane without credentials -- has no
     // table to match against, and a `match` left with one wildcard arm is not a
@@ -138,9 +136,9 @@ fn emit_env_table(code: &mut String, resolved: &[(String, String)]) {
 
 /// Embed this application's own UI folder, read from the folder itself.
 ///
-/// A document added to the folder ships by that alone, so the screens the
-/// application draws and the files it is written in cannot drift apart. A
-/// package laid out on disk still wins over these when the application runs.
+/// A document added to the folder ships directly. Drawn screens and source
+/// files cannot drift apart. A package laid out on disk still wins over these
+/// when the application runs.
 fn emit_ui_documents(manifest_dir: &Path, out_dir: &Path) {
     let root = manifest_dir.join("assets").join("ui");
     println!("cargo:rerun-if-changed={}", root.display());

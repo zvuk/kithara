@@ -52,7 +52,7 @@ struct ActiveTask {
 /// An analysis pass opened before either decoder starts.
 ///
 /// Opening creates the bounded producer transport synchronously. The app can
-/// therefore attach the producer to playback before it asynchronously opens
+/// so attach the producer to playback before it asynchronously opens
 /// the pass's fallback reader, then hand this value back to [`AnalysisWorker::start`].
 pub struct AnalysisPass {
     demand: AnalysisDemand,
@@ -195,7 +195,7 @@ impl AnalysisWorker {
     ///
     /// # Errors
     ///
-    /// Returns an error when the playback ingress cannot be acquired under
+    /// Returns an error when the playback ingress cannot be got under
     /// the pool budget.
     pub fn analyze(
         &self,
@@ -228,7 +228,7 @@ impl AnalysisWorker {
     ///
     /// # Errors
     ///
-    /// Returns an error when the playback ingress cannot be acquired under
+    /// Returns an error when the playback ingress cannot be got under
     /// the pool budget.
     pub fn open(
         &self,
@@ -258,10 +258,9 @@ impl AnalysisWorker {
     ///
     /// # Errors
     ///
-    /// Rejects a settled or malformed checkpoint, analyzer/config drift, an
-    /// unknown source extent, and a different configured chunk size, and
-    /// fails when the playback ingress cannot be acquired under the pool
-    /// budget.
+    /// Rejects settled or malformed checkpoints, analyzer or config drift,
+    /// unknown extent, or mismatched chunk size. Also fails if playback ingress
+    /// cannot be got under the pool budget.
     pub fn open_resume(
         &self,
         progress: AnalysisProgress,

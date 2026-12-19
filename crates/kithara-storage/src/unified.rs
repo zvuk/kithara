@@ -20,7 +20,7 @@ pub enum StorageResource {
     /// File-backed mmap resource (atomic or passthrough decorator).
     #[cfg(not(target_arch = "wasm32"))]
     Mmap(Arc<AtomicChunked<crate::MmapDriver>>),
-    /// In-memory resource (always passthrough — memory has no
+    /// In-memory resource (always passthrough - memory has no
     /// torn-write hazard).
     Mem(Arc<AtomicChunked<MemDriver>>),
 }

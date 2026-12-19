@@ -175,10 +175,9 @@ fn classify_windows_labels_pure_signals_including_wrap(
     );
 }
 
-/// A splice is a splice wherever it falls. The frame it lands on is set by
-/// whatever the renderer had committed when the flush arrived, so a reader
-/// that saw only the steps inside a window would report the same stream as
-/// continuous in one run and broken in the next.
+/// A splice is a splice wherever it falls. Its landing frame depends on what
+/// the renderer committed when the flush arrived. Checking only inside a window
+/// would call the same stream continuous once and broken next.
 #[kithara::test(native)]
 fn a_splice_on_a_window_boundary_still_breaks_the_class(ascending_pcm: Vec<f32>) {
     const JUMP: usize = SAW_PERIOD / 2;

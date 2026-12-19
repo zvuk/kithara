@@ -44,9 +44,9 @@ impl TryFrom<(&[u8], &AnalysisFingerprint)> for AnalysisProgress {
     }
 }
 
-/// The part of a stored snapshot the `active` analyzers still produce: an
-/// artifact stored under another tag is dropped, and a snapshot left with
-/// nothing is a miss, unless neither it nor `active` names any analyzer.
+/// Part of a stored snapshot that `active` analyzers still produce. Drops
+/// artifacts stored under other tags. Returns a miss if empty, unless neither
+/// side names any analyzer.
 fn narrow(
     stored: &TrackAnalysis,
     active: &AnalysisFingerprint,

@@ -81,9 +81,9 @@ fn fit_segment(ctx: &GridFitCtx<'_>, segment: Segment) -> (f64, f64, f64) {
     (intercept, slope, max_resid)
 }
 
-/// Step 4 split point: snap the midpoint of `[start, end]` to a multiple of
-/// `align` bars while keeping both halves at least `min_seg` bars long; fall
-/// back to the raw midpoint so alignment never blocks a needed split.
+/// Step 4 split point: snap the `[start, end]` midpoint to whole `align` bars.
+/// Keep both halves at least `min_seg` bars long. Use the raw midpoint if
+/// alignment blocks a split.
 fn aligned_mid(start: usize, end: usize, align: usize, min_seg: usize) -> usize {
     let raw_mid = usize::midpoint(start, end);
     if align == 0 {
@@ -106,7 +106,7 @@ fn aligned_mid(start: usize, end: usize, align: usize, min_seg: usize) -> usize 
 }
 
 /// Step 4: recursively split `[start, end]` until each leaf's trusted
-/// downbeats fit one line within `residual_ms`, or the leaf is too short to
+/// downbeats fit one line within `residual_ms`. Stop when the leaf cannot
 /// split into two `min_leaf_bars` halves.
 fn bisect_segment(ctx: &GridFitCtx<'_>, segment: Segment, visit: &mut impl FnMut(Segment)) {
     let (start, end) = (segment.first(), segment.second());

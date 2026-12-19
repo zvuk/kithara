@@ -896,11 +896,10 @@ mod tests {
         ))
     }
 
-    /// Every publication of a real pass states the shared grid, and it states
-    /// it in media seconds on the source axis rather than in the frames the
-    /// artifact keeps. The same pass run on a server writes these documents;
-    /// a client that cannot run a detector reads them back unchanged, which is
-    /// what the round trip at the end stands for.
+    /// Every real pass states the shared grid in media seconds on the source
+    /// axis, not artifact frames. A server run writes these documents. A
+    /// client without a detector reads them back unchanged, which this round
+    /// trip checks.
     #[kithara::test(native)]
     fn every_publication_of_a_pass_states_the_grid_it_found(analysis_silence: Vec<f32>) {
         /// Chunks of source the pass reads before it is asked for a grid: enough

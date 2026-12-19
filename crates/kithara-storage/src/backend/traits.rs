@@ -17,29 +17,29 @@ mod kithara {
 /// condvar coordination, cancellation) is managed by
 /// [`Resource<D>`](crate::backend::Resource).
 ///
-/// Each driver manages its own interior mutability (e.g. `Mutex<MmapState>`
+/// Each driver manages its own interior mutability (for example `Mutex<MmapState>`
 /// for mmap, `Mutex<Vec<u8>>` for memory).
 #[kithara::mock(api = DriverIoMock)]
 pub trait DriverIo: Send + Sync + 'static {
-    /// Finalize backing store (e.g. mmap: resize + reopen read-only; memory: truncate).
+    /// Finalize backing store (for example mmap: resize + reopen read-only; memory: truncate).
     ///
     /// # Errors
     ///
-    /// Returns error if the backing store cannot be finalized (e.g. file
+    /// Returns error if the backing store cannot be finalized (for example file
     /// truncation or read-only reopen fails).
     fn commit(&self, final_len: Option<u64>) -> StorageResult<()>;
 
     /// Length of the published committed snapshot, if any.
     ///
     /// Returns `Some(n)` iff an immutable committed snapshot of length `n`
-    /// is currently published; `None` while active/growing or with no
+    /// is published; `None` while active/growing or with no
     /// snapshot. Mutually consistent with [`read_committed`](Self::read_committed).
     fn committed_len(&self) -> Option<u64>;
 
     /// Filesystem path, if any.
     fn path(&self) -> Option<&Path>;
 
-    /// Reopen for writing (e.g. mmap: reopen as read-write; memory: no-op).
+    /// Reopen for writing (for example mmap: reopen as read-write; memory: no-op).
     ///
     /// # Errors
     ///
@@ -59,11 +59,11 @@ pub trait DriverIo: Send + Sync + 'static {
 
     /// Read bytes at `offset` from the published committed snapshot into `buf`.
     ///
-    /// Returns `Ok(Some(n))` where `n = min(buf.len(), snapshot_len - offset)`
-    /// when a committed snapshot is published, or `Ok(None)` when none is
-    /// (the resource is active, or a concurrent `reactivate` cleared the
-    /// snapshot between a [`committed_len`](Self::committed_len) check and this
-    /// read). The caller falls back to the locked read path on `None`.
+    /// Returns `Ok(Some(n))` with `n = min(buf.len(), snapshot_len - offset)`
+    /// when a committed snapshot exists.
+    /// Returns `Ok(None)` when active or cleared by `reactivate` after
+    /// [`committed_len`](Self::committed_len).
+    /// The caller falls back to the locked read path on `None`.
     ///
     /// # Errors
     ///
@@ -73,8 +73,8 @@ pub trait DriverIo: Send + Sync + 'static {
     /// Schedule dirty mapped bytes in the final prefix for writeback and drop
     /// every handle this driver holds on its own path. `None` covers all mapped
     /// bytes; the caller owns durability and any later truncation. A publisher
-    /// that replaces the file — the atomic-chunked rename, the whole-payload
-    /// atomic write — calls this first. Windows refuses to resize, rename, or
+    /// that replaces the file - the atomic-chunked rename, the whole-payload
+    /// atomic write - calls this first. Windows refuses to resize, rename, or
     /// replace a file while a mapping is alive, so an open mapping makes that
     /// publication fail outright. The driver reopens at the next commit or write.
     ///
@@ -91,7 +91,7 @@ pub trait DriverIo: Send + Sync + 'static {
     /// Returns the valid data window for ring buffer drivers.
     ///
     /// When `Some(window)`, any ranges before `window.start` have been evicted
-    /// and should be removed from the available set. Returns `None` for
+    /// and must be removed from the available set. Returns `None` for
     /// linear drivers where all written data is retained.
     fn valid_window(&self) -> Option<Range<u64>> {
         None
@@ -99,8 +99,8 @@ pub trait DriverIo: Send + Sync + 'static {
 
     /// Write bytes at offset.
     ///
-    /// `committed` comes from common state — the driver decides whether to
-    /// reject (e.g. memory) or reopen as read-write (e.g. mmap `ReadWrite` mode).
+    /// `committed` comes from common state - the driver decides whether to
+    /// reject (for example memory) or reopen as read-write (for example mmap `ReadWrite` mode).
     ///
     /// # Errors
     ///
@@ -113,7 +113,7 @@ pub trait DriverIo: Send + Sync + 'static {
 /// [`Resource<D>`](crate::backend::Resource).
 ///
 /// Field order is (visibility, type, name): `Option` first, then the
-/// `RangeSet`, then the boolean — keeps both this struct and its
+/// `RangeSet`, then the boolean - keeps both this struct and its
 /// initializer sites canonical.
 #[derive(Default)]
 pub struct DriverState {
@@ -150,7 +150,7 @@ pub trait Driver: DriverIo {
 ///
 /// Fires after the state lock is released so observer implementations
 /// are free to take their own locks without risking deadlocks against
-/// `wait_range` waiters. Storage knows nothing about resource keys —
+/// `wait_range` waiters. Storage knows nothing about resource keys -
 /// implementations capture any attribution context themselves (see
 /// `kithara-assets::index::ScopedAvailabilityObserver`).
 pub trait AvailabilityObserver: Send + Sync {
@@ -160,9 +160,8 @@ pub trait AvailabilityObserver: Send + Sync {
     /// acting on that status is ordered after this record.
     fn on_commit(&self, final_len: u64);
 
-    /// Called when an active writer ends without committing (`abandon`, `fail`,
-    /// or dropping an uncommitted writer) so observers can drop uncommitted
-    /// ranges no longer backed by a live writer.
+    /// Called when an active writer ends uncommitted (`abandon`, `fail`, or drop).
+    /// Observers can then drop ranges without a live writer.
     fn on_discard(&self) {}
 
     /// Record that `range` has just become available.

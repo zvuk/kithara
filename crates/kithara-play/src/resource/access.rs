@@ -23,9 +23,8 @@ where
         self.analysis.as_ref()
     }
 
-    /// The I/O an artifact document of this track is read over: the same
-    /// downloader, the same asset store scope, and the same headers policy as
-    /// the audio.
+    /// The I/O used to read a track's artifact document. Shares the audio's
+    /// downloader, asset store scope, and headers policy.
     #[must_use]
     pub const fn artifact_fetch(&self) -> ArtifactFetch<'_, S, B> {
         ArtifactFetch::new(self)

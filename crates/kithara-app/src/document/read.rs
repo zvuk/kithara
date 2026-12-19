@@ -41,10 +41,9 @@ impl Config {
         Ok((document, disabled))
     }
 
-    /// Expands each DRM provider on its own. A provider is credentials for one
-    /// key server, so one whose references resolve nowhere is left out rather
-    /// than stopping a build that has none of them; every other reference in
-    /// the document stays required.
+    /// Expands each DRM provider on its own. A provider holds credentials for
+    /// one key server. If its references resolve nowhere, it is omitted; all
+    /// other references stay required.
     fn expand_providers(
         providers: &mut Vec<Value>,
         lookup: &dyn Fn(&str) -> Option<String>,
@@ -76,7 +75,7 @@ impl Config {
     /// environment references expanded over the result.
     ///
     /// `explicit` is a path the operator named and must exist; `beside` is the
-    /// conventional file next to the executable and may be absent.
+    /// conventional file next to the executable and can be absent.
     ///
     /// # Errors
     /// Returns [`LoadError`] when a named file is missing or unreadable, a
@@ -103,8 +102,8 @@ impl Config {
         Self::load_with_preferences(explicit, beside, Some(preferences), &secret)
     }
 
-    /// An explicit `null` for a named key blanks that key, but an empty file at the root is treated
-    /// as one left to fill in later rather than an override that wipes the document.
+    /// An explicit `null` blanks a named key. An empty root file waits to be
+    /// filled later instead of wiping the document.
     #[cfg(test)]
     pub(super) fn load_with(
         explicit: Option<&Path>,
@@ -223,10 +222,9 @@ impl Config {
     }
 }
 
-/// The message for a schema failure, taken from the pre-expansion tree: the
-/// offending position still names its `$KITHARA_...` reference there, which is
-/// both what the operator has to fix and safe to log. A failure the expanded
-/// tree alone has is reported without the value that caused it.
+/// Schema failure message taken from the pre-expansion tree. Offending paths
+/// keep their `$KITHARA_...` names, which are safe to log and actionable.
+/// Errors only in the expanded tree omit the offending value.
 ///
 /// This is an error-*reporting* rule, not a state-resolution fallback chain:
 /// the loader's value path stays single and unchanged -- `document` above is

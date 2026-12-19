@@ -41,8 +41,8 @@ pub fn source(asset: &Asset) -> io::Result<AudioReference> {
     read("source_pcm", asset)
 }
 
-/// Read a bounded frame range of the build-decoded input used by whole-track
-/// analysis without reading or retaining the full PCM payload when backed by a
+/// Read a bounded frame range from the build-decoded input for whole-track
+/// analysis. Avoids reading or keeping the full PCM payload when backed by a
 /// store file.
 ///
 /// # Errors

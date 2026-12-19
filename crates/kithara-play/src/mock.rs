@@ -575,8 +575,8 @@ impl MixerRig {
     }
 }
 
-/// A deck no audio thread runs and a dispatcher no worker drains: what a
-/// player sends lands here for the test to answer as they would.
+/// A deck no audio thread runs and a dispatcher no worker drains. Player
+/// sends land here for the test to answer as they would.
 pub struct DeckRig<S> {
     pub ring: ScopedSender<DeckProtocol, DeckProtocol>,
     pub scope: ScopeId,

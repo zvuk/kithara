@@ -13,7 +13,7 @@ pub enum OpenMode {
     Auto,
     /// Always read-write. Existing files are opened without truncation.
     /// Writes after commit transparently reopen the file as read-write.
-    /// Use for files that are rewritten in place (e.g. index files).
+    /// Use for files that are rewritten in place (for example index files).
     ReadWrite,
     /// Always read-only. Existing files are committed; missing files
     /// are treated as empty committed resources. Writes are rejected.
@@ -27,7 +27,7 @@ pub enum WaitOutcome {
     Ready,
     /// The resource has been committed and the requested range starts at/after EOF.
     Eof,
-    /// A seek or flush interrupted the wait. The caller should abort the current
+    /// A seek or flush interrupted the wait. The caller must abort the current
     /// read and check for pending seeks.
     Interrupted,
 }
@@ -45,13 +45,9 @@ pub enum ResourceStatus {
     /// lifecycle has not progressed past `Active` (no committed
     /// bytes, no recorded failure).
     ///
-    /// `Committed { .. }` and `Failed(_)` retain priority because
-    /// their data outcomes already classify the resource — observers
-    /// that want to read the bytes a `Committed` resource produced
-    /// before being cancelled need not be denied. Treat `Cancelled`
-    /// as the routine shutdown signal that supersedes `Active`
-    /// **only** when there is no other lifecycle classification to
-    /// surface.
+    /// `Committed { .. }` and `Failed(_)` retain priority over cancellation.
+    /// Observers can still read bytes produced before cancellation.
+    /// Treat `Cancelled` as superseding `Active` only when no other outcome exists.
     Cancelled,
 }
 

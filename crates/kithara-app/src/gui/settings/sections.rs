@@ -1,8 +1,7 @@
 //! The core sections the settings window lists, ahead of the plugins.
 //!
-//! A section is seated only when at least one of its rows has a value in the
-//! configuration document, so a section whose feature has no working value yet
-//! has no entry here and no document beside it.
+//! A section appears only when at least one row has a config document value.
+//! Sections without a working value stay absent with no document beside them.
 
 /// One core section of the settings window.
 pub(in crate::gui) struct Section {

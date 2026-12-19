@@ -12,17 +12,16 @@ pub(crate) mod consts {
 
     /// Time-tick interval while playback is paused or stopped.
     ///
-    /// 500 ms (2 Hz) is 5× less CPU than active playback, yet still pumps iced's
-    /// message loop often enough that user-driven updates (mixer faders, EQ
-    /// bands, background variant discovery) propagate promptly to the view.
+    /// 500 ms (2 Hz) uses 5x less CPU than active playback. It still pumps
+    /// iced's loop often enough for mixer, EQ, and variant updates to reach
+    /// the view quickly.
     pub(crate) const TICK_INTERVAL_IDLE_MS: u64 = 500;
 }
 
-/// Which iced subscriptions should be active, and at what rate.
+/// Which iced subscriptions must be active, and at what rate.
 ///
-/// Playback drives the tick at display rate for smooth waveform motion;
-/// idle drops it low because redraws are the dominant Main Thread cost and
-/// only user-driven updates need to propagate.
+/// Playback ticks at display rate for smooth waveforms. Idle drops the rate
+/// because redraws dominate Main Thread cost and only user updates need work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SubscriptionConfig {
     /// Global keyboard listener for Delete/Backspace shortcuts.

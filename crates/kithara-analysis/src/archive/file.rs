@@ -160,10 +160,9 @@ impl AnalysisFile {
     ///
     /// # Errors
     ///
-    /// Accepts a stored fingerprint whose tags are part of
-    /// `expected_fingerprint`, as a narrowed pass writes; rejects any other,
-    /// invalid bounds, overflow, malformed index entries, and a latest payload
-    /// inconsistent with the header/index.
+    /// Accepts a stored fingerprint whose tags sit in `expected_fingerprint`,
+    /// as a narrowed pass writes. Rejects any other mismatch, invalid bounds,
+    /// overflow, malformed index entries, or inconsistent header/index payload.
     pub fn parse(
         bytes: &[u8],
         expected_fingerprint: &AnalysisFingerprint,

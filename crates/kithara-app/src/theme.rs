@@ -7,11 +7,10 @@ use serde::Deserialize;
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 /// Application color palette. Single source of truth: the frontend
-/// converts from this to its framework-specific color type via [`From`].
+/// converts from this to its framework-specific color type through [`From`].
 ///
-/// [`PalettePatch`] is what a configuration document may say about it: every
-/// color is a key of its own, so a document that renames one accent keeps the
-/// other fifteen the theme already chose.
+/// [`PalettePatch`] is what a configuration document can set. Each color has
+/// its own key, so changing one accent keeps the other fifteen theme colors.
 #[derive(Debug, Clone, Copy, Config, Patch)]
 #[config(builder(none), fields(value))]
 pub struct Palette {

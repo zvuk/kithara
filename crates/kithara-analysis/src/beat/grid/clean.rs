@@ -108,9 +108,9 @@ pub(super) fn find_stable_window(
     Ok(best.map(|(_, idx, med)| (idx, med)))
 }
 
-/// Step 2: a downbeat is an outlier when the gap leading into it falls
-/// outside the hard bar bounds or deviates from the neighbour-window median
-/// factor by more than `outlier_ratio`. The first downbeat never is.
+/// Step 2: marks a downbeat as an outlier when its incoming gap leaves hard
+/// bar bounds. Also marks it when it diverges from the window median by over
+/// `outlier_ratio`. The first downbeat never is.
 pub(super) fn classify_outliers(
     db: &[f32],
     nominal_bar: f64,
