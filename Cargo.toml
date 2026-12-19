@@ -311,7 +311,7 @@ deployment-target = "15.6"
 [workspace.package]
 version = "0.0.1-alpha5"
 edition = "2024"
-# Capped at 1.99 so the pinned wasm nightly (`nightly-2026-07-29`, rustc 1.99.0-nightly) builds workspace crates.
+# Capped at 1.99 so the pinned wasm nightly (`rustc 1.99.0-nightly`) builds workspace crates.
 rust-version = "1.99"
 authors = ["kithara contributors"]
 license = "MIT OR Apache-2.0"
