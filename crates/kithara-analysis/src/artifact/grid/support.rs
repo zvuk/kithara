@@ -132,7 +132,16 @@ impl TrackAnalysis {
         let mut last_measured_frame: Option<u64> = None;
         let mut window_drifts = Vec::new();
         let mut measured_observations: Vec<(u64, f64, Option<i64>)> = Vec::new();
-        let mut first_inlier: Option<GridBeat> = None;
+        support.phase_seconds = self
+            .grid()
+            .and_then(|grid| {
+                grid.as_raw()
+                    .beats
+                    .iter()
+                    .find(|beat| is_measured_grid_beat(self, beat))
+            })
+            .zip(support.period_seconds)
+            .and_then(|(beat, period)| selected_phase_seconds(*beat, period));
         for (&frame, confidence) in snapshot
             .artifact()
             .beats()
@@ -205,7 +214,6 @@ impl TrackAnalysis {
                 finish_run(&mut support, &mut run);
                 continue;
             };
-            first_inlier.get_or_insert(beat);
             support.observe(self, &mut run, frame, beat);
         }
         finish_run(&mut support, &mut run);
@@ -222,9 +230,6 @@ impl TrackAnalysis {
             }
             Some(inliers.to_f64()? / support.observed_beats.to_f64()?)
         });
-        support.phase_seconds = first_inlier
-            .zip(support.period_seconds)
-            .and_then(|(beat, period)| selected_phase_seconds(beat, period));
         if let (Some(period), Some(phase)) = (support.period_seconds, support.phase_seconds) {
             let mut max_residual: Option<f64> = None;
             let mut sum_sq = 0.0;
@@ -260,6 +265,7 @@ impl TrackAnalysis {
             support.period_seconds,
             support.max_window_drift_seconds,
             support.max_residual_seconds,
+            follows_selected_lattice(self, support.period_seconds, support.phase_seconds),
         );
         support
     }
@@ -330,11 +336,7 @@ fn seconds_to_nanos(seconds: f64) -> Option<i128> {
 
 fn nearest(analysis: &TrackAnalysis, at: f64) -> Option<GridBeat> {
     let beats = &analysis.grid()?.as_raw().beats;
-    let evidence = analysis
-        .beat()
-        .and_then(crate::artifact::BeatSnapshot::evidence);
-    let is_measured =
-        |beat: &GridBeat| !evidence.is_some_and(|evidence| evidence.is_extrapolated(beat.ordinal));
+    let is_measured = |beat: &GridBeat| is_measured_grid_beat(analysis, beat);
     let index = beats.partition_point(|beat| beat.at < at);
     let left = beats[..index].iter().rev().find(|beat| is_measured(beat));
     let right = beats[index..].iter().find(|beat| is_measured(beat));
@@ -383,4 +385,29 @@ fn finish_measured_run(
 ) {
     collect_window_drifts(run, window_beats, step_beats, period_seconds, window_drifts);
     run.clear();
+}
+
+fn is_measured_grid_beat(analysis: &TrackAnalysis, beat: &GridBeat) -> bool {
+    !analysis
+        .beat()
+        .and_then(crate::artifact::BeatSnapshot::evidence)
+        .is_some_and(|evidence| evidence.is_extrapolated(beat.ordinal))
+}
+
+fn follows_selected_lattice(
+    analysis: &TrackAnalysis,
+    period: Option<f64>,
+    phase: Option<f64>,
+) -> bool {
+    let Some((grid, (period, phase))) = analysis.grid().zip(period.zip(phase)) else {
+        return false;
+    };
+    grid.as_raw()
+        .beats
+        .iter()
+        .filter(|beat| is_measured_grid_beat(analysis, beat))
+        .all(|beat| {
+            lattice_residual_seconds(beat.at, beat.ordinal, phase, period)
+                .is_some_and(|residual| residual <= 1e-9 + 8.0 * f64::EPSILON * beat.at.abs())
+        })
 }

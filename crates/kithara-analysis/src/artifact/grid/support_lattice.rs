@@ -76,14 +76,16 @@ pub(super) fn collect_window_drifts(
     if times.len() <= window_beats || step_beats == 0 {
         return;
     }
-    let mut start = 0;
-    while start + window_beats < times.len() {
+    let last = times.len() - 1 - window_beats;
+    let starts = (0..=last)
+        .step_by(step_beats)
+        .chain((last % step_beats != 0).then_some(last));
+    for start in starts {
         if let Some(drift) =
             measured_window_drift_seconds(&times[start..], window_beats, period_seconds)
         {
             out.push(drift);
         }
-        start += step_beats;
     }
 }
 
@@ -104,6 +106,7 @@ pub(super) fn classify(
     period_seconds: Option<f64>,
     max_window_drift_seconds: Option<f64>,
     max_residual_seconds: Option<f64>,
+    geometry_matches: bool,
 ) -> GridSupportClass {
     match (
         period_seconds,
@@ -111,7 +114,8 @@ pub(super) fn classify(
         max_residual_seconds,
     ) {
         (Some(_), Some(drift), Some(residual))
-            if drift <= STEADY_WINDOW_DRIFT_SECONDS
+            if geometry_matches
+                && drift <= STEADY_WINDOW_DRIFT_SECONDS
                 && residual <= consts::STEADY_TOLERANCE_SECONDS =>
         {
             GridSupportClass::Steady

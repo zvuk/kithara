@@ -664,3 +664,46 @@ fn constant_window_period_does_not_hide_global_phase_outliers() {
     assert_eq!(support.classification(), GridSupportClass::NonSteady);
     round_trip(&analysis);
 }
+
+#[kithara::test]
+fn a_changed_tail_is_measured_when_it_ends_between_window_steps() {
+    let mut observations = marks(80);
+    for (index, (frame, _)) in observations.iter_mut().enumerate().skip(65) {
+        *frame += u64::try_from(index - 64).expect("fixture ordinal") * 48;
+    }
+    let analysis = publication(observations, full_coverage(), Vec::new(), geometry(80));
+    let support = analysis.grid_support();
+    assert!(support.max_window_drift_seconds().unwrap() > 0.010);
+    assert_eq!(support.classification(), GridSupportClass::NonSteady);
+    round_trip(&analysis);
+}
+
+#[kithara::test]
+fn a_fully_rejected_lattice_keeps_its_phase_and_measured_residual() {
+    let mut observations = marks(65);
+    for (frame, _) in &mut observations {
+        *frame += 4_800;
+    }
+    let analysis = publication(observations, full_coverage(), Vec::new(), geometry(65));
+    let support = analysis.grid_support();
+    assert_eq!(support.coherence(), Some(0.0));
+    assert_eq!(support.phase_seconds(), Some(0.0));
+    assert!((support.max_residual_seconds().unwrap() - 0.1).abs() < 1e-9);
+    assert_eq!(support.supported_bounds(), None);
+    assert_eq!(support.classification(), GridSupportClass::NonSteady);
+    round_trip(&analysis);
+}
+
+#[kithara::test]
+fn supplied_grid_jitter_cannot_claim_one_steady_lattice() {
+    let mut grid = geometry(65);
+    for beat in grid.iter_mut().skip(1).step_by(2) {
+        beat.at += 0.005;
+    }
+    let analysis = publication(marks(65), full_coverage(), Vec::new(), grid);
+    let support = analysis.grid_support();
+    assert_eq!(support.max_window_drift_seconds(), Some(0.0));
+    assert_eq!(support.max_residual_seconds(), Some(0.0));
+    assert_eq!(support.classification(), GridSupportClass::NonSteady);
+    round_trip(&analysis);
+}
