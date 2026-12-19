@@ -1210,23 +1210,41 @@ fn central_four_bar_anchor_rejects_truncated_fourth_bar() {
 
 #[kithara::test(native)]
 fn central_four_bar_anchor_rejects_contradictory_half_vote_window() {
-    let beats = steady_frames(0..16);
     let check = |bs: &[u64], dbs: &[u64], end: u64| {
         let frames: Vec<u64> = dbs.iter().map(|&b| b * consts::PERIOD_48).collect();
         meter_pair(&grid48(bs, &frames, Some(end * consts::PERIOD_48)))
     };
 
-    assert_eq!(check(&beats, &[0, 4, 8, 9, 11, 14], 16), None);
-    assert_eq!(check(&beats, &[0, 4, 8], 16), None);
-    assert_eq!(check(&beats, &[0, 4, 8, 12], 16), Some((4, 0)));
-
+    // Sparse later observations establish the global vote without another complete window.
     let split: Vec<u64> = steady_frames(0..16)
         .into_iter()
-        .chain(steady_frames(20..28))
+        .chain((20..56).step_by(4).map(|beat| beat * consts::PERIOD_48))
         .collect();
-    assert_eq!(check(&split, &[0, 4, 8, 9, 11, 14, 20, 24], 28), None);
-    assert_eq!(check(&split, &[0, 4, 8, 20, 24], 28), None);
-    assert_eq!(check(&split, &[0, 4, 8, 12, 20, 24], 28), Some((4, 0)));
+    let supported = [0, 4, 8, 12, 20, 24, 28, 32, 36, 40, 44, 48, 52];
+    let conflicting = [
+        0, 4, 8, 9, 10, 11, 12, 13, 20, 24, 28, 32, 36, 40, 44, 48, 52,
+    ];
+    assert_eq!(
+        crate::artifact::meter::voted_bar(conflicting.iter().copied()),
+        Some((4, 0))
+    );
+    assert_eq!(
+        conflicting
+            .iter()
+            .filter(|&&beat| beat < 16 && beat % 4 == 0)
+            .count(),
+        4
+    );
+    assert_eq!(
+        conflicting
+            .iter()
+            .filter(|&&beat| beat < 16 && beat % 4 != 0)
+            .count(),
+        4
+    );
+    let conflicting = conflicting.map(|beat| u64::try_from(beat).expect("nonnegative ordinal"));
+    assert_eq!(check(&split, &supported, 56), Some((4, 0)));
+    assert_eq!(check(&split, &conflicting, 56), None);
 }
 
 #[kithara::test(native)]

@@ -190,18 +190,20 @@ fn window_downbeat_phase(window: &[(u64, GridBeat)], downbeats: &[(i64, f32)]) -
     let end_ord = window[consts::CENTRAL_WINDOW_BEATS - 1].1.ordinal;
     let candidate = usize::try_from(start_ord.rem_euclid(4)).ok()?;
     let first_idx = downbeats.partition_point(|&(ord, _)| ord < start_ord);
+    let end_idx = downbeats.partition_point(|&(ord, _)| ord <= end_ord);
 
     let mut counts = [0_usize; consts::FOUR_BEAT_BAR];
     let mut conf_sum = [0.0_f64; consts::FOUR_BEAT_BAR];
-    for &(ord, conf) in downbeats.get(first_idx..).unwrap_or_default() {
-        if ord > end_ord {
-            break;
-        }
+    for observations in downbeats[first_idx..end_idx].chunk_by(|a, b| a.0 == b.0) {
+        let ord = observations[0].0;
         let Ok(phase) = usize::try_from(ord.rem_euclid(4)) else {
             continue;
         };
         counts[phase] += 1;
-        conf_sum[phase] += f64::from(conf);
+        conf_sum[phase] += observations
+            .iter()
+            .map(|&(_, conf)| f64::from(conf))
+            .fold(0.0, f64::max);
     }
 
     let total: usize = counts.iter().sum();

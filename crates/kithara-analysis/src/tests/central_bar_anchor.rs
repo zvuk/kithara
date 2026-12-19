@@ -70,6 +70,23 @@ fn central_bar_anchor_requires_four_measured_bar_starts() {
 }
 
 #[kithara::test]
+fn central_bar_anchor_duplicate_does_not_replace_a_missing_bar_start() {
+    let analysis = publication(48_000, &[0, 4, 8, 8], 11);
+    assert_eq!(
+        analysis
+            .beat()
+            .expect("measured snapshot")
+            .artifact()
+            .downbeats()
+            .len(),
+        4
+    );
+    assert_eq!(anchor(grid(&analysis)), None);
+    let complete = publication(48_000, &[0, 4, 8, 8, 12], 11);
+    assert_eq!(anchor(grid(&complete)), Some(0));
+}
+
+#[kithara::test]
 fn central_bar_anchor_breaks_equal_distance_ties_by_the_earlier_window() {
     // Windows 22..38 and 26..42 have equal distance from midpoint beat 31.5.
     let analysis = publication(48_000, &[22, 26, 30, 34, 38], 11);
