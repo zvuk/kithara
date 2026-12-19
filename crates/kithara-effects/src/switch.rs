@@ -12,9 +12,8 @@ use crate::{
 ///
 /// It declares the parameters of `inner` in their order, then Enabled: a
 /// stepped 0 or 1 that starts at 0. Its processor crossfades linearly over
-/// 5 ms between its input and the output of `inner`, which hears the full
-/// input while any of its output is heard; switched on, the output of
-/// `inner` passes whole. Switched off, the input passes bit for bit while
+/// 5 ms between input and `inner`. While audible, `inner` receives full input;
+/// when on, its output passes whole. Switched off, the input passes bit for bit while
 /// `inner` hears silence until its tail is exhausted, and then no calls.
 #[derive(Clone, Copy, Debug)]
 pub struct Switch<C>(C);

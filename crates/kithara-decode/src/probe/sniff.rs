@@ -19,7 +19,7 @@ pub(crate) struct ProbeHint {
     pub(crate) codec: Option<AudioCodec>,
     /// Container format hint.
     pub(crate) container: Option<ContainerFormat>,
-    /// File extension hint (e.g., "mp3", "aac").
+    /// File extension hint (for example, "mp3", "aac").
     pub(crate) extension: Option<String>,
 }
 

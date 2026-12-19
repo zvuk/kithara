@@ -101,9 +101,9 @@ fn scalar(shape: Progression, positions: &mut [f64], endpoints: [f64; 2]) {
     }
 }
 
-/// Lanes are evaluated by inline functions, not closures: under the size
-/// profile a closure called twice stays out of line, outside the dispatched
-/// target features, and every vector operation in it becomes a call.
+/// Inline functions evaluate lanes instead of closures. Under the size
+/// profile, a closure called twice stays out of line, turning vector ops
+/// into calls.
 #[inline(always)]
 pub(in crate::backend) fn kernel<S: Simd>(
     simd: S,

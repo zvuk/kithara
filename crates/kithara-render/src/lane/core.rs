@@ -40,7 +40,7 @@ pub struct LaneFrame {
     pub frame: u64,
 }
 
-/// A change executed at the lane's output cursor.
+/// A change that ran at the lane's output cursor.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum LaneCommand {
@@ -77,10 +77,9 @@ impl Protocol for LaneProtocol {
     type Refusal = TrackFailureKind;
     type Target = LaneTarget;
 
-    /// Work that runs before the proposal conflicts unless the proposal's
-    /// basis accounts for it; work that runs after it conflicts when it shifts
-    /// a target the proposal shifts without accounting for the proposal, since
-    /// the proposal applying first would make it stale.
+    /// Earlier work conflicts unless the proposal's basis accounts for it.
+    /// Later work conflicts if it shifts a shared target without accounting for the proposal.
+    /// Applying the proposal first would otherwise make that work stale.
     fn conflicts(
         (seq, when, batch): (Seq, When<LaneFrame>, &Batch<Self>),
         (other_seq, other_when, other): (Seq, When<LaneFrame>, &Batch<Self>),

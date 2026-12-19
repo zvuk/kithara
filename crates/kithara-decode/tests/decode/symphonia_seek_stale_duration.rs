@@ -38,8 +38,8 @@ fn decoder_config() -> TestDecoderConfig {
 }
 
 /// Xing-headered MP3 reports the full duration even when probed against
-/// a 6 % slice of the file. Duration is therefore *not* the bit that
-/// goes stale; it's the byte availability that does.
+/// a 6 % slice of the file. Duration is so *not* the bit that
+/// goes stale; it is the byte availability that does.
 #[kithara::test]
 fn xing_partial_probe_reports_full_duration(tone_mp3: &'static [u8]) {
     let full = tone_mp3;
@@ -62,11 +62,9 @@ fn xing_partial_probe_reports_full_duration(tone_mp3: &'static [u8]) {
     );
 }
 
-/// Regression guard for the real failure mode: when the decoder's source
-/// only holds part of the file, a seek whose target byte lies past the
-/// available data must surface an error (not hang, not silently succeed).
-/// This is the `decoder.seek` error path that the FSM hands off to
-/// recreation.
+/// Regression guard: on a partial source, seeking past available bytes must
+/// return an error (no hang or silent success). The FSM hands that
+/// `decoder.seek` error path off to recreation.
 #[kithara::test]
 fn partial_decoder_seek_past_available_bytes_errors(tone_mp3: &'static [u8]) {
     let full = tone_mp3;

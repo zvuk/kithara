@@ -15,7 +15,7 @@ mod kithara {
 #[kithara::mock(api = AudioReadMock)]
 pub trait AudioRead {
     /// Cached span: the timestamp up to which the source's bytes are on disk
-    /// and need no further network. Unrelated to [`Self::position`] — bytes
+    /// and need no further network. Unrelated to [`Self::position`] - bytes
     /// land ahead of the decoder. Readers with no download side report `0`.
     fn cached_span(&self) -> Duration {
         Duration::from_secs(0)
@@ -24,7 +24,7 @@ pub trait AudioRead {
     /// Decoded-ahead frontier: the timestamp up to which audio has been
     /// decoded and is ready to play. Always `>=` [`Self::position`].
     /// Authoritative source for the buffered/playable window; non-adaptive
-    /// or chunk-less readers may report `0`.
+    /// or chunk-less readers can report `0`.
     fn decoded_frontier(&self) -> Duration {
         Duration::from_secs(0)
     }
@@ -58,7 +58,7 @@ pub trait AudioRead {
     ///
     /// # Errors
     ///
-    /// Same as [`Self::read`] — terminal source failures are surfaced
+    /// Same as [`Self::read`] - terminal source failures are surfaced
     /// as `Err(AudioReadError)`.
     fn read_planar<'a>(
         &mut self,
@@ -140,9 +140,9 @@ pub trait AudioControl {
 /// **Terminal-state contract.** Three failure-mode-agnostic outcomes
 /// are distinguishable by the caller:
 ///
-/// - `Ok(ReadOutcome::Frames { .. })` — reader is alive and produced frames.
-/// - `Ok(ReadOutcome::Eof { .. })` — natural end of stream.
-/// - `Err(AudioReadError)` — decoder or channel failure.
+/// - `Ok(ReadOutcome::Frames { .. })` - reader is alive and produced frames.
+/// - `Ok(ReadOutcome::Eof { .. })` - natural end of stream.
+/// - `Err(AudioReadError)` - decoder or channel failure.
 pub trait AudioReader: AudioRead + AudioSession + AudioControl + Send {}
 
 impl<T> AudioReader for T where T: AudioRead + AudioSession + AudioControl + Send {}

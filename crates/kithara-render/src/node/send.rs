@@ -16,9 +16,9 @@ use crate::{
     rt::{FxSlotStore, read_fx_slots},
 };
 
-/// One session FX slot's effect hearing the node input and writing what it
-/// writes: a rack slot's shared SEND returns its wet signal alone, a master
-/// slot passes its processed full signal on.
+/// One session FX slot's effect over the node input.
+/// A rack slot's shared SEND returns only its wet signal.
+/// A master slot passes on its processed full signal.
 pub struct SendNode {
     effect: Mutex<Option<Box<dyn DeckEffect>>>,
     slot: FxSlotAddress,

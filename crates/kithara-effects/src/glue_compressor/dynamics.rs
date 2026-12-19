@@ -45,8 +45,8 @@ impl Dynamics {
         self.makeup_at_rest = true;
     }
 
-    /// Whether silent input leaves no gain history: both poles and the make-up
-    /// average have decayed to exact zero, so a skipped silent block is not stale.
+    /// True when silent input leaves no gain history. Both poles and the
+    /// make-up average must be exact zero.
     pub(super) fn tail_exhausted(&self) -> bool {
         self.reduction.is_reset() && self.makeup_at_rest
     }

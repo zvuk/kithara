@@ -22,7 +22,7 @@ const DELAY: f64 = 150.25;
 const GAIN: f32 = 0.5;
 /// The -120 dBFS floor at or under which a written sample counts as silent.
 const FLOOR: f32 = 1e-6;
-/// How far the comb may sit from the `f64` model of its loop.
+/// How far the comb can sit from the `f64` model of its loop.
 const MODEL: f64 = 1e-5;
 const REGULAR: [usize; 1] = [64];
 const IRREGULAR: [usize; 6] = [37, 64, 13, 50, 1, 63];

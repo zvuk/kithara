@@ -5,8 +5,8 @@ use kithara_signal::FrameCount;
 
 use super::track::{PlayerTrack, ReadPcm};
 
-/// What a slot still sounds of the consumer a `Replace` took out of it: its next frames, ramped
-/// down to silence, played under the consumer that took its place.
+/// Remaining tail of a consumer removed by `Replace`.
+/// Its next frames ramp to silence under the replacement consumer.
 pub(crate) struct SlotTail {
     left: SampleBuffer,
     right: SampleBuffer,

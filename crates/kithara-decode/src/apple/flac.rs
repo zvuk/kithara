@@ -4,12 +4,12 @@ use crate::error::{DecodeError, DecodeResult};
 /// Normalise the two STREAMINFO carrier shapes to the raw 34-byte body:
 ///   - the fMP4 `dfLa` demuxer yields the STREAMINFO body directly;
 ///   - standalone `AudioFileServices` exposes the magic cookie as the
-///     `dfLa` `FLACSpecificBox` verbatim — `[size:4][b"dfLa"]
-///     [version+flags:4][metadata block hdr:4][STREAMINFO:34]` — from
+///     `dfLa` `FLACSpecificBox` verbatim - `[size:4][b"dfLa"]
+///     [version+flags:4][metadata block hdr:4][STREAMINFO:34]` - from
 ///     which the body is sliced.
 ///
-/// The `dfLa` box header is size (4 bytes) plus `dfLa` (4) plus version and flags (4), followed by a
-/// 4-byte block header, before the STREAMINFO body.
+/// The `dfLa` header has size (4), `dfLa` (4), version and flags (4), and a
+/// 4-byte block header before STREAMINFO.
 pub(crate) fn streaminfo_body(extra: &[u8]) -> DecodeResult<&[u8]> {
     const DFLA_STREAMINFO_OFFSET: usize = 16;
     let body = if extra.get(4..8) == Some(b"dfLa") {
@@ -25,10 +25,9 @@ pub(crate) fn streaminfo_body(extra: &[u8]) -> DecodeResult<&[u8]> {
 
 /// Parsed FLAC `STREAMINFO` fields needed to bootstrap decode without the
 /// full-file packet-table scan that `kAudioFilePropertyAudioDataPacketCount`
-/// triggers on a VBR FLAC stream. `total_samples` yields the exact track
-/// duration (0 when the encoder left it unknown); `max_frame_size` bounds
-/// the VBR read buffer when `AudioFileServices` cannot report a maximum
-/// packet size (streaming open).
+/// triggers on a VBR FLAC stream. `total_samples` gives exact duration (0 if
+/// unknown). `max_frame_size` bounds the VBR read buffer on streaming opens
+/// without a reported max packet size.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StreamInfo {
     pub(crate) total_samples: u64,
@@ -39,17 +38,14 @@ pub(crate) struct StreamInfo {
 }
 
 impl StreamInfo {
-    /// Header headroom added to the verbatim-subframe worst case when the
-    /// encoder leaves `max_frame_size` unset (frame + subframe headers and
-    /// the CRC footer never approach this, but it keeps the bound safe).
+    /// Header headroom added to the verbatim-subframe worst case when
+    /// `max_frame_size` is unset. Headers and CRC footer stay well below it.
     const HEADER_HEADROOM: u64 = 1024;
 
-    /// Upper bound (bytes) on a single FLAC frame, used to size the VBR
-    /// read buffer when `AudioFileServices` reports no maximum packet size
-    /// (streaming open, where the packet table is never built). Prefers the
-    /// encoder-declared `max_frame_size`; falls back to the verbatim-subframe
-    /// worst case (`max_block_size * channels * bytes_per_sample`) plus
-    /// header headroom when the encoder left it 0.
+    /// Upper bound (bytes) on one FLAC frame. Sizes the VBR read buffer when
+    /// streaming opens report no max packet size. Uses `max_frame_size` when
+    /// set; otherwise uses `max_block_size * channels * bytes_per_sample` plus
+    /// header headroom.
     pub(crate) fn max_frame_bytes(self) -> usize {
         let declared = u64::from(self.max_frame_size);
         let bytes_per_sample = u64::from(self.bits_per_sample).div_ceil(8).max(1);
@@ -84,9 +80,8 @@ mod tests {
 
     use super::*;
 
-    /// Build a raw 34-byte STREAMINFO with the given fields packed exactly
-    /// as the FLAC spec lays them out, so the parser is exercised against
-    /// the real bit layout (not a fixture that happens to round-trip).
+    /// Build a raw 34-byte STREAMINFO matching the FLAC bit layout. This tests
+    /// the parser against real bits rather than a round-trip fixture.
     fn streaminfo(
         max_block: u16,
         max_frame: u32,

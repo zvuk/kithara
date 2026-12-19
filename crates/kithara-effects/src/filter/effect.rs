@@ -93,7 +93,7 @@ impl FilterEffect {
         self.knob.set_value(target);
     }
 
-    /// The knob value the filter currently runs at.
+    /// The knob value the filter runs at now.
     #[must_use]
     pub fn knob(&self) -> f64 {
         self.knob.current_value()

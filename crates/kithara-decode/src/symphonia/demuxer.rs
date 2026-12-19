@@ -99,16 +99,14 @@ impl SymphoniaDemuxer {
 
     /// Build from an already-constructed `FormatReader`.
     ///
-    /// The factory layer is responsible for wiring up the
-    /// `Source -> MediaSource` adapter and probing the right reader
-    /// for the container; `SymphoniaDemuxer` only deals with the
-    /// post-bootstrap object.
+    /// The factory wires the `Source -> MediaSource` adapter and probes the
+    /// container reader. `SymphoniaDemuxer` only handles the constructed
+    /// object.
     ///
     /// # Errors
     ///
-    /// Returns a [`crate::DecodeError`] when the reader exposes no
-    /// audio track or the audio track's codec parameters are missing
-    /// fields the demuxer needs (sample rate, channel count).
+    /// Returns [`crate::DecodeError`] if no audio track exists, or if required
+    /// track parameters (sample rate, channel count) are missing.
     pub(crate) fn from_reader_with_layout(
         format_reader: Box<dyn FormatReader>,
         byte_pos_handle: Option<Arc<AtomicU64>>,
@@ -387,7 +385,7 @@ impl SymphoniaDemuxer {
         self.byte_len_handle = handle;
     }
 
-    /// Set encoder trim obtained from container metadata.
+    /// Set encoder trim got from container metadata.
     pub(crate) const fn set_gapless(&mut self, gapless: Option<crate::gapless::DeclaredGapless>) {
         self.track_info.gapless = gapless;
     }
@@ -457,9 +455,8 @@ mod tests {
 
     use super::*;
 
-    /// Source modelling a reader that publishes an exact length and refuses
-    /// any seek beyond it, the way the HLS session reader does once every
-    /// segment size is known.
+    /// Models a reader with an exact length that refuses seeks past it. This
+    /// matches the HLS session reader once every segment size is known.
     struct PublishedEndSource {
         bytes: Vec<u8>,
         pos: u64,
@@ -518,9 +515,9 @@ mod tests {
     }
 
     fn wav_demuxer(tone_wav: &[u8]) -> SymphoniaDemuxer {
-        /// Tail withheld from the WAV fixture so the source publishes a length
-        /// shorter than the header's frame count, the way a variant publishes
-        /// only the segments whose sizes are already exact.
+        /// Withholds tail bytes from the WAV fixture so published length is
+        /// shorter than the header count. Matches a variant with some exact
+        /// segments.
         const WITHHELD_TAIL_BYTES: usize = 4 * 1024;
 
         let mut bytes = tone_wav.to_vec();

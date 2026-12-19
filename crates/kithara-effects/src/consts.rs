@@ -3,9 +3,8 @@ use core::num::NonZeroUsize;
 use kithara_dsp::param::{DEFAULT_SMOOTH_SECONDS, MIN_SETTLE_RATIO, SmootherConfig};
 
 pub(crate) const EQ_BLOCK_FRAMES: usize = 256;
-/// Highest cutoff the deck filter knob map gives, as a share of the sample
-/// rate: below Nyquist with margin, and above every default cutoff at 44.1 kHz
-/// and up.
+/// Highest cutoff of the deck filter knob map as a share of sample rate.
+/// Stays below Nyquist yet above every default cutoff from 44.1 kHz up.
 pub(crate) const NYQUIST_SHARE: f64 = 0.45;
 
 /// Frames of stack scratch per feedback-comb channel.
@@ -27,8 +26,8 @@ pub(crate) const LOG_FREQ_BASE: f32 = 10.0;
 pub(crate) const Q_REFERENCE_BANDS: f32 = 10.0;
 pub(crate) const Q_SCALE_FACTOR: f32 = 1.4;
 
-/// The law a live limiter control moves by: a one-pole curve over 5 ms that
-/// snaps onto its target within the smallest share of its span.
+/// Curve for a live limiter control. A 5 ms one-pole snaps onto its target
+/// within the smallest share of its span.
 pub(crate) const LIMITER_TRANSITION: SmootherConfig = SmootherConfig {
     smooth_seconds: 0.005,
     settle_ratio: MIN_SETTLE_RATIO,
@@ -52,16 +51,15 @@ pub(crate) const STEREO: NonZeroUsize = NonZeroUsize::new(2).expect("invariant: 
 #[cfg(test)]
 pub(crate) const CEILING: f32 = 0.98;
 
-/// How far a reconstructed level may sit from the ceiling. The detector's kernel is
+/// How far a reconstructed level can sit from the ceiling. The detector's kernel is
 /// shorter than a full reconstruction, and on the fixtures here the two disagree by
 /// about two parts in ten thousand.
 #[cfg(test)]
 pub(crate) const DETECTOR_RESOLUTION: f32 = 1e-3;
 
-/// How far above its samples a step out of silence reconstructs. A block that starts at
-/// full level carries that overshoot, and the limiter has to duck by it; the fixtures
-/// below start exactly that way, so their output lands a step overshoot under the
-/// ceiling rather than on it.
+/// How far above its samples a step out of silence reconstructs. Full-level
+/// starts carry that overshoot, so the limiter must duck. These fixtures
+/// start that way and land one overshoot below the ceiling.
 #[cfg(test)]
 pub(crate) const STEP_OVERSHOOT: f32 = 1.1351;
 
@@ -100,8 +98,8 @@ pub(crate) const PHASER_STEREO_TURNS: f64 = 0.25;
 pub(crate) const SUB_MONO_LOW_CUT_HZ: f64 = 25.0;
 /// Gain from a stereo sum or difference to its mid or side plane.
 pub(crate) const SUB_MONO_MID_SIDE: f32 = 0.5;
-/// Glide of a sub-mono crossover change: the shared one-pole at its default
-/// time, settling at the finest step so the end of a glide does not step.
+/// Glide for a sub-mono crossover change. Uses the shared one-pole at its
+/// default time and finest settle step to prevent end steps.
 pub(crate) const SUB_MONO_SMOOTHING: SmootherConfig = SmootherConfig {
     smooth_seconds: DEFAULT_SMOOTH_SECONDS,
     settle_ratio: MIN_SETTLE_RATIO,
@@ -130,13 +128,11 @@ pub(crate) const SATURATOR_OVERSAMPLED_FRAMES: usize =
 pub(crate) const SATURATOR_DRIVE_GAIN: f64 = 3.981_071_705_534_972_2;
 /// Time constant of the input and shaped power averages that match loudness.
 pub(crate) const SATURATOR_MATCH_SECONDS: f64 = 0.3;
-/// Power added to every frame before both averages, so the matching gain
-/// stays finite through silence and the averages settle on it instead of
-/// decaying into subnormals: a stereo frame of eight oversampled samples at
-/// about -100 dBFS.
+/// Power added to every frame before both averages. Keeps matching gain finite
+/// through silence at roughly -100 dBFS (eight oversampled stereo samples).
 pub(crate) const SATURATOR_POWER_FLOOR: f32 = 1e-9;
-/// Averaged power at or below which the level matching has settled back on
-/// the floor, so sound after a silence is matched as on a fresh saturator.
+/// Averaged power where level matching settles back onto the floor.
+/// Post-silence sound then matches like a fresh saturator.
 pub(crate) const SATURATOR_SETTLED_POWER: f32 = 2.0 * SATURATOR_POWER_FLOOR;
 /// Largest input magnitude the saturator takes, +60 dBFS; louder samples are
 /// clamped so oversampled planes and power averages stay finite.
@@ -147,13 +143,12 @@ pub(crate) const SATURATOR_SMOOTHING: SmootherConfig = SmootherConfig {
     smooth_seconds: DEFAULT_SMOOTH_SECONDS,
     settle_ratio: MIN_SETTLE_RATIO,
 };
-/// Length of the saturator fade between the input and the shaped output: it
-/// opens as Drive leaves zero and closes once a glide to zero would settle.
+/// Saturator fade length between input and shaped output. Opens when Drive
+/// leaves zero and closes when a glide to zero settles.
 /// Its last step before the input stays under -100 dB at 44.1 kHz and above.
 pub(crate) const SATURATOR_FADE_SECONDS: f64 = 0.02;
-/// Twelfth-order elliptic low-pass at eight times the base rate, as
-/// `[b0, b1, b2, a1, a2]` sections with the gain spread evenly: 0.05 dB
-/// ripple up to 0.43 of the base rate and about 110 dB down from 0.55 of it.
+/// Twelfth-order elliptic low-pass at 8x base rate as `[b0, b1, b2, a1, a2]`.
+/// Spread gain gives 0.05 dB ripple to 0.43 and -110 dB from 0.55 of rate.
 /// The corner scales with the rate, so one set serves every rate.
 pub(crate) const SATURATOR_LOW_PASS: [[f64; 5]; 6] = [
     [

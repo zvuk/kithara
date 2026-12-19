@@ -293,9 +293,8 @@ async fn eof_playback_stopped_notification_carries_item_id(constant_half: &'stat
     assert!(saw_eof_stop);
 }
 
-/// Count the EOF stops a run of blocks published, with no ordering claim of
-/// its own — the caller's assertion is about whether the end was reported at
-/// all, not about what preceded it.
+/// Count EOF stops published across a run of blocks, ignoring order.
+/// Callers check whether the end was reported, not what came before it.
 fn count_eof_stops(rx: &mut impl Consumer<Item = DeckEvent>) -> usize {
     collect_notifications(rx)
         .iter()
@@ -324,11 +323,10 @@ fn read_past_the_end(track: &mut PlayerTrack, tx: &mut HeapProd<DeckEvent>) {
     }
 }
 
-/// Bug #5. `seek_seconds` publishes the next epoch *before* it sends the
-/// matching `PlayerCmd::Seek`, so a block that renders past EOF in that window
-/// renders a position the user has already left. Reporting the end there hands
-/// the queue an `ItemDidPlayToEnd` and it auto-advances out from under the seek
-/// the processor is about to apply — the track flips while the seek is settling.
+/// Bug #5. `seek_seconds` publishes the next epoch *before* sending `PlayerCmd::Seek`.
+/// A block rendered past EOF in that window reflects an old position.
+/// Reporting the end emits `ItemDidPlayToEnd` and triggers auto-advance.
+/// The track then flips while the seek is settling.
 #[kithara::test(tokio)]
 async fn a_published_seek_holds_the_natural_end_report(constant_half: &'static [u8]) {
     let mut track = make_track_with(constant_half, 0.01, ITEM);
@@ -345,9 +343,8 @@ async fn a_published_seek_holds_the_natural_end_report(constant_half: &'static [
     );
 }
 
-/// The hold is released by the seek itself, so it costs blocks of silence, not
-/// the end-of-track signal: once the track is re-based onto the published
-/// epoch, the very same drained feeder reports the end.
+/// The seek releases the hold, costing silence rather than the end signal.
+/// Once re-based onto the published epoch, the drained feeder reports EOF.
 #[kithara::test(tokio)]
 async fn observing_the_seek_epoch_releases_the_held_end(constant_half: &'static [u8]) {
     let mut track = make_track_with(constant_half, 0.01, ITEM);

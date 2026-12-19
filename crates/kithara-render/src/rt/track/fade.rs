@@ -181,9 +181,8 @@ impl TrackFade {
         }
     }
 
-    /// The side of `CrossfadeSettings::gains` this fade sounds for the frames
-    /// from `first`: the incoming gain on the way in, the outgoing one on the
-    /// way out.
+    /// Side of `CrossfadeSettings::gains` used for frames from `first`.
+    /// Uses incoming gain fading in and outgoing gain fading out.
     fn crossfade(&self, first: u64, gain: &mut [f32]) {
         let settings = self.envelope.settings();
         let frames = gain.len();
@@ -212,9 +211,8 @@ impl TrackFade {
         }
     }
 
-    /// The curve position `u` of the frames from `first`, mapped through the
-    /// pivot with `CrossfadeSettings::gains`' IEEE operations in the same
-    /// order, so every `u` is bit-identical to the law's.
+    /// Curve position `u` for frames from `first`, mapped through the pivot.
+    /// Uses `CrossfadeSettings::gains` IEEE order so every `u` is bit-identical.
     fn positions(&self, first: u64, u: &mut [f32]) {
         let last = cast::<u64, f32>(self.frames.saturating_sub(1)).unwrap_or(f32::MAX);
         let position = self.envelope.settings().position;

@@ -16,9 +16,9 @@ use crate::{
     },
 };
 
-/// Surfacing EOF while a switch is in flight but the output hold is not yet engaged would latch
-/// `AtEof` and abort the pending intent, so this parks as a transition wait instead and finalizes
-/// one tick later.
+/// Surfacing EOF during an in-flight switch before output hold engages would
+/// latch `AtEof` and abort the pending intent. This parks as a transition wait
+/// instead and finalizes one tick later.
 #[kithara::hang_watchdog]
 pub(crate) fn tick<T: StreamType>(
     core: &mut ActiveDecode,

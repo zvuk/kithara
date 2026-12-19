@@ -70,8 +70,8 @@ pub fn report(inputs: &mut MixerInputs, event: DeckEvent) -> Result<(), DeckEven
 
 type HeldTrack = (TrackId, Box<PcmReceiver>, SegmentId);
 
-/// A deck's mixer with no audio: it holds the consumers attached to its slots and answers every
-/// batch the way the mixer does, its parts back as they applied.
+/// A silent deck mixer that holds consumers attached to its slots.
+/// It answers each batch like the mixer and returns the applied parts.
 pub struct MockDeck {
     inputs: MixerInputs,
     held: Vec<Option<HeldTrack>>,

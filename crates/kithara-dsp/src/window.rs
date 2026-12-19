@@ -1,30 +1,24 @@
 use crate::backend;
 
-/// `output[i]` = ordered `f32` sum of the window of `2*half + 1` samples
-/// centred on `input[first + i]`, edges replicated; returns the number of
-/// outputs written (the common prefix of the requested centres and
-/// `output`), leaving the rest of `output` untouched.
+/// `output[i]` is the ordered `f32` sum over `2*half + 1` samples centered on
+/// `input[first + i]`, replicating edges. Returns written count (common
+/// prefix) and leaves remaining output untouched.
 ///
-/// The in-range samples are summed left to right, then `input[0]` times the
-/// count of missing left samples and the last sample times the count of
-/// missing right samples are added in that order, including zero-count
-/// products. No rolling, prefix or tree sum replaces this order, so the
-/// result is bit-identical to the plain loop. The whole `input` stays the
-/// halo whatever `first` and `output.len()` select. No allocation.
+/// Sums in-range samples left to right, then adds `input[0]` times missing
+/// left count and last sample times missing right count. Includes zero-count
+/// products. Matches the plain loop bit for bit without rolling or tree sums.
+/// The whole `input` stays the halo regardless of slice selection. No alloc.
 pub fn centred_sums(input: &[f32], half: usize, first: usize, output: &mut [f32]) -> usize {
     backend::centred::sums(input, half, first, output)
 }
 
-/// `output[i]` = largest sample of the neighbourhood of `2*half + 1` samples
-/// centred on `input[first + i]`, clipped to the input and including the
-/// centre; returns the number of outputs written, leaving the rest of
-/// `output` untouched.
+/// `output[i]` is the largest sample in the clipped `2*half + 1` window
+/// centered on `input[first + i]`. Returns written count and leaves remaining
+/// output untouched.
 ///
-/// `NaN` samples never win a comparison, so a window holding only `NaN`
-/// yields negative infinity; infinities and equal values compare as in
-/// `>`, and no tie is resolved: the value is the maximum, not its position.
-/// The whole `input` stays the halo whatever `first` and `output.len()`
-/// select. No allocation.
+/// `NaN` never wins, so an all-`NaN` window gives negative infinity.
+/// Infinities and ties compare with `>`, returning the value only.
+/// The whole `input` stays the halo regardless of slice selection. No alloc.
 pub fn centred_maxima(input: &[f32], half: usize, first: usize, output: &mut [f32]) -> usize {
     backend::centred::maxima(input, half, first, output)
 }
@@ -50,10 +44,9 @@ mod tests {
         1e30,
     ];
 
-    /// The contract spelled out as data: the terms of a centre are its
-    /// in-range samples in index order, then `head * missing_left`, then
-    /// `tail * missing_right`; the sum folds them one by one from negative
-    /// zero.
+    /// The contract as data: in-range samples in index order, then
+    /// `head * missing_left`, then `tail * missing_right`. Folds from
+    /// negative zero.
     fn terms(values: &[f32], half: usize, centre: usize) -> Vec<f32> {
         let head = values.first().copied().unwrap_or(0.0);
         let tail = values.last().copied().unwrap_or(0.0);

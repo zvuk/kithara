@@ -866,9 +866,9 @@ mod isomp4 {
         is_eof && reader.format_info().format == FORMAT_ID_ISOMP4
     }
 
-    /// The isomp4 reader drops its atom cursor once it reads past the last atom,
-    /// after which no packet read can resynchronize it, even behind a seek. An
-    /// exhausted isomp4 reader is rebuilt over the same stream before it seeks.
+    /// The isomp4 reader drops its atom cursor past the last atom. Later
+    /// packet reads cannot resync even after seek, so rebuild exhausted
+    /// readers first.
     pub(super) fn rewind_if_needed(
         reader: &mut Option<Box<dyn FormatReader>>,
         exhausted: &mut bool,

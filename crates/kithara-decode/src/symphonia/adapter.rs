@@ -12,15 +12,13 @@ use symphonia_core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOption
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, with)]
 pub(crate) struct ReadSeekAdapter<R> {
-    /// Dynamic byte length. Updated externally via `Arc<AtomicU64>`.
+    /// Dynamic byte length. Updated externally through `Arc<AtomicU64>`.
     /// 0 means unknown (returns None from `byte_len()`).
     byte_len: Arc<AtomicU64>,
-    /// Live read-cursor position. Updated on every `Read::read` /
-    /// `Seek::seek` so the decoder layer can read it after
-    /// `format_reader.seek()` to learn the absolute byte offset
-    /// where the next packet body will be read from. The pipeline
-    /// uses this to plug a real byte target into `Stream::seek`,
-    /// avoiding ad-hoc `frame × bytes_per_frame` recomputation.
+    /// Live read-cursor position, updated on every `Read::read` and
+    /// `Seek::seek`. The decoder reads it after `format_reader.seek()` to get
+    /// the next packet's byte offset. The pipeline passes that target to
+    /// `Stream::seek` instead of recomputing `frame * bytes_per_frame`.
     byte_pos: Arc<AtomicU64>,
     /// Controls whether seek operations are allowed.
     /// Used to temporarily disable seeking during fMP4 reader initialization
@@ -39,10 +37,9 @@ pub(crate) struct ReadSeekAdapter<R> {
 }
 
 impl<R: Seek> ReadSeekAdapter<R> {
-    /// Build the adapter. `shared_handle` is `Some` to publish/read the
-    /// byte length through an externally owned cell instead of a fresh
-    /// one; `seek_enabled` starts the adapter seekable or not (toggled
-    /// later via `seek_enabled_handle`).
+    /// Build the adapter. Pass `Some(shared_handle)` to share byte length
+    /// through an external cell instead of a new one. `seek_enabled` sets the
+    /// initial seek mode (toggled later through `seek_enabled_handle`).
     pub(crate) fn new(
         mut inner: R,
         shared_handle: Option<Arc<AtomicU64>>,
@@ -91,11 +88,9 @@ impl<R: Seek> ReadSeekAdapter<R> {
         Ok(Some(end))
     }
 
-    /// Put `reader` back to `entry` after a failed seek. `Seek` does not
-    /// promise an untouched cursor on failure: a reader that did move is
-    /// sought back, a reader that cannot be is the error, and a reader that
-    /// did not move is left alone so a source refusing the end seek stays
-    /// openable.
+    /// Put `reader` back to `entry` after a failed seek. `Seek` can move the
+    /// cursor on failure. Seek back if it moved; return any failure. Leave an
+    /// unmoved cursor alone so sources refusing end seek stay openable.
     fn restore_entry(reader: &mut R, entry: u64) -> io::Result<()> {
         if reader
             .stream_position()

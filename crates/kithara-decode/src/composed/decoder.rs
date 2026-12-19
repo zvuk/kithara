@@ -38,9 +38,8 @@ fn pending_after_progress(
 }
 
 impl HeadStrip {
-    /// Stops once a packet comes back whole: from there on the decoder is
-    /// through its delay, and a short packet is the stream's own tail
-    /// rather than more strip.
+    /// Stops once a packet comes back whole. After that, the decoder is past
+    /// its delay, so a short packet is the stream tail.
     const fn record(&mut self, supplied: u64, emitted: u64) {
         if self.settled || supplied == 0 {
             return;
@@ -123,10 +122,9 @@ where
     }
 
     /// Build the output `AudioChunk` from a just-filled pool buffer plus
-    /// the demuxed frame's metadata. Inlined fields (rather than taking
-    /// `&Frame<'_>`) so the caller can release the demuxer borrow before
-    /// invoking this — needed because `Frame<'_>` borrows into the
-    /// demuxer state and would conflict with `&mut self` here.
+    /// the demuxed frame's metadata. Takes inlined fields instead of
+    /// `&Frame<'_>` so callers can release the demuxer borrow first.
+    /// `Frame<'_>` borrows the demuxer and would conflict with `&mut self`.
     #[kithara::probe(timestamp, frames)]
     fn build_chunk(
         &mut self,
@@ -575,10 +573,10 @@ where
         self.spec
     }
 
-    /// The frames between a packet's timestamp and the PCM the decoder has
-    /// actually produced for it.
+    /// The frames between a packet's timestamp and the PCM the decoder
+    /// produced for it.
     ///
-    /// A codec's PTS bias and observed jumps may explain only part of its
+    /// A codec's PTS bias and observed jumps can explain only part of its
     /// algorithmic strip. The directly observed strip remains authoritative
     /// when output timestamps already account for the removed prefix, including
     /// after a seek. Taking the maximum keeps variant-splice offsets consistent.

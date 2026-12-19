@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// Safe wrapper around an Apple `AudioFile` handle backed by an
-/// arbitrary `Read + Seek` source via `audio_file_open_with_callbacks`.
+/// arbitrary `Read + Seek` source through `audio_file_open_with_callbacks`.
 pub(crate) struct AppleAudioFile {
     pub(in crate::apple) data_format: AudioStreamBasicDescription,
     pub(in crate::apple) packet_count: Option<u64>,
@@ -72,11 +72,10 @@ impl AppleAudioFile {
 
     /// Open a complete local `source` as an audio file. `hint` is one of the
     /// `kAudioFile*Type` four-cc constants in [`crate::apple::consts`]; pass `None` to let
-    /// `AudioFileServices` auto-detect. The total length is fully present, so
-    /// the size is frozen ([`SizeMode::Snapshot`]) and the packet count /
-    /// max packet size are resolved eagerly — for VBR formats with no on-disk
-    /// index (FLAC) that triggers a full-file scan, so streamed sources must
-    /// use [`Self::open_sized_streaming`] instead.
+    /// `AudioFileServices` auto-detect. Total length is known, so size freezes
+    /// ([`SizeMode::Snapshot`]) and packet count and max size resolve eagerly.
+    /// On VBR formats without an index (FLAC), that scans the whole file.
+    /// Streamed sources must use [`Self::open_sized_streaming`] instead.
     pub(crate) fn open<S>(
         mut source: BoxedSource,
         hint: Option<u32>,
@@ -94,7 +93,7 @@ impl AppleAudioFile {
     /// `read_packet_count` and `read_max_packet_size` force a full-file scan for VBR formats with
     /// no on-disk packet index, such as FLAC.
     /// Discard stale callback errors after a successful open: optional streamed tail probes
-    /// may fail without invalidating the opened file.
+    /// can fail without invalidating the opened file.
     fn open_inner<S>(
         source: BoxedSource,
         hint: Option<u32>,
@@ -229,7 +228,7 @@ impl AppleAudioFile {
     ///
     /// A staged FLAC index translates only packets below its frontier.
     /// Non-FLAC translation requires a known source extent. `None` also covers
-    /// packets the native parser cannot map; callers may estimate a seek byte
+    /// packets the native parser cannot map; callers can estimate a seek byte
     /// from authoritative duration and source-length metadata.
     pub(crate) fn packet_to_byte(&self, packet: u64) -> Option<u64> {
         match self.flac_frontier {
@@ -257,12 +256,12 @@ impl AppleAudioFile {
             .checked_add(self.handle.callbacks().origin())
     }
 
-    /// Probe the source length via a seek-to-end. Success leaves the cursor at
+    /// Probe the source length through a seek-to-end. Success leaves the cursor at
     /// absolute 0. A failed end or zero seek restores the entry cursor.
     /// `None` means the source reports no length (`ErrorKind::Unsupported`
-    /// — e.g. a chunked stream with no `Content-Length`, or a streamed source
+    ///  - for example a chunked stream with no`Content-Length`, or a streamed source
     /// not yet committed). A streamed source reports its TRUE total here (never
-    /// a partial in-flight prefix) — see [`Self::open_sized_streaming`].
+    /// a partial in-flight prefix) - see [`Self::open_sized_streaming`].
     fn probe_end(mut source: BoxedSource) -> DecodeResult<(BoxedSource, Option<u64>)> {
         let entry = source.stream_position()?;
         let end = match source.seek(SeekFrom::End(0)) {

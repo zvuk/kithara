@@ -42,7 +42,7 @@ mod consts {
     pub(super) const MP3_DECODER_DELAY: u64 = 528 + 1;
 
     /// Symphonia packets are unidimensional (single audio track) so
-    /// we pin `track_id` = 0 — Symphonia uses the field for routing
+    /// we pin `track_id` = 0 - Symphonia uses the field for routing
     /// across multiplexed streams that we never produce.
     pub(super) const TRACK_ID: u32 = 0;
 }
@@ -58,7 +58,7 @@ pub(crate) struct SymphoniaCodec {
     /// Output snapshots are always derived from this original declaration clock.
     declared_gapless: Option<DeclaredGapless>,
     codec: Option<AudioCodec>,
-    /// One-shot guard for first-frame diagnostic log — compares the
+    /// One-shot guard for first-frame diagnostic log - compares the
     /// declared [`AudioSpec`] (from container `TrackInfo`) against the
     /// actual `decoded.spec()` returned by the codec. Catches SBR/PS
     /// rate-doubling (HE-AAC v2: container declares core rate, decoder
@@ -133,7 +133,7 @@ impl SymphoniaCodec {
     }
 
     /// Build a [`SymphoniaCodec`] from `TrackInfo` with extra options
-    /// from [`SymphoniaConfig`]. Currently only [`SymphoniaConfig::gapless`]
+    /// from [`SymphoniaConfig`]. Only [`SymphoniaConfig::gapless`]
     /// matters: when set, `AudioDecoderOptions::gapless = true` so the
     /// Symphonia codec emits priming-trimmed output internally for codecs
     /// that report it (FLAC, Opus, Vorbis).
@@ -205,9 +205,9 @@ impl SymphoniaCodec {
         })
     }
 
-    /// Whether `SymphoniaCodec::open` can accept this codec via
+    /// Whether `SymphoniaCodec::open` can accept this codec through
     /// [`TrackInfo`] alone. `AudioCodec::Pcm` / `AudioCodec::Adpcm` need
-    /// bit-depth + endianness which the generic enum does not encode —
+    /// bit-depth + endianness which the generic enum does not encode -
     /// the factory routes those through [`Self::open_native`] using the
     /// demuxer's native `AudioCodecParameters` instead.
     #[must_use]
@@ -636,8 +636,8 @@ mod tests {
         }
     }
 
-    /// An HE-AAC track whose media rate is the 24 kHz core declares its trim
-    /// in core frames; the codec decodes SBR to 48 kHz and trims output frames.
+    /// An HE-AAC track with a 24 kHz core declares trim in core frames.
+    /// The codec decodes SBR to 48 kHz and trims output frames.
     #[cfg(all(not(target_arch = "wasm32"), feature = "fdk-aac"))]
     #[kithara::test]
     fn declared_trim_is_scaled_from_the_media_rate_to_the_output_rate() {

@@ -16,10 +16,9 @@ use crate::{
 /// Frames the decoder drops from the head of its decoded signal, counted as they are
 /// dropped rather than declared up front.
 ///
-/// `supplied` comes from the packet's own duration converted at the output
-/// sample rate, so it is already in the domain the decoder emits in: an
-/// SBR codec whose access unit is 1024 core frames but 2048 output frames
-/// is measured against 2048, not against a core-rate constant.
+/// `supplied` converts the packet duration to the output sample rate. It
+/// already matches the output domain. For an SBR codec (1024 core frames,
+/// 2048 output frames), compare against 2048.
 #[derive(Clone, Copy, Debug, Default, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(super) struct HeadStrip {
@@ -47,7 +46,7 @@ pub(crate) struct ComposedDecoder<D: Demuxer, C: FrameCodec, S> {
     pub(super) origin: PcmOriginState,
     /// Reader-side event sink. Single-owner `Box<dyn ReaderEventSink>` -
     /// `None` skips emission entirely; `Some(_)` calls `on_chunk` /
-    /// `on_seek` directly via `&mut` after the inner outcome resolves.
+    /// `on_seek` directly through `&mut` after the inner outcome resolves.
     /// No lock on the produce-core. Folded in from the former
     /// `HookedDecoder` decorator - every decoder is hookable now.
     pub(super) hooks: Option<BoxedEventSink>,
@@ -63,7 +62,7 @@ pub(crate) struct ComposedDecoder<D: Demuxer, C: FrameCodec, S> {
     /// The `(timestamp, frame)` the decoded PCM timeline is anchored at.
     /// `None` after open and every seek: the next emitted chunk anchors it on
     /// its packet time. A contiguous chunk is stamped from the anchor, not from
-    /// its packet time, which a container may round to a coarser timescale.
+    /// its packet time, which a container can round to a coarser timescale.
     pub(super) timeline: Option<(Duration, u64)>,
     pub(super) zero_frame_count: u32,
     /// Cumulative frame counter. Anchored to `landed_at` on seek (so the
@@ -78,7 +77,7 @@ pub(crate) struct ComposedDecoder<D: Demuxer, C: FrameCodec, S> {
 
 /// Runtime wiring required to build a [`ComposedDecoder`].
 ///
-/// The host must provide its configured pool region explicitly.
+/// The host must give its configured pool region explicitly.
 pub(crate) struct DecoderRuntime<S> {
     pub(crate) byte_len_handle: Option<Arc<AtomicU64>>,
     pub(crate) hooks: Option<BoxedEventSink>,

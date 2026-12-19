@@ -104,17 +104,16 @@ pub(crate) fn decoded_profile(
 /// `ComposedDecoder<D, C, S>`.
 ///
 /// Implementations consume one demuxed frame at a time and write
-/// interleaved f32 PCM into the caller-provided pool buffer (`out`).
-/// They never see container bytes — container parsing is the demuxer's
-/// job. They never allocate their own output `Vec<f32>` — output flows
-/// through the injected typed pool region, which keeps the hot path zero-alloc
-/// once the pool is warm.
+/// interleaved f32 PCM into the caller-given pool buffer (`out`).
+/// They never see container bytes - container parsing is the demuxer's
+/// job. They never allocate their own `Vec<f32>`. Output uses the injected
+/// typed pool region, keeping warm hot paths zero-alloc.
 pub(crate) trait FrameCodec: Send + 'static {
-    /// Decode one demuxed frame into `out` (interleaved f32, from the shared typed pool
-    /// region); returns frames written, `0` for a consumed packet that produced no PCM
-    /// (warm-up / backpressure). The frame retains its actual encoded presentation
-    /// interval. `packet_desc` carries opaque per-packet VBR metadata (Apple MP3/ALAC
-    /// serialize an `AudioStreamPacketDescription`); empty for CBR.
+    /// Decode one demuxed frame into `out` (interleaved f32 from the shared
+    /// pool). Returns frames written, or `0` for warm-up or backpressure. The
+    /// frame keeps its encoded presentation interval. `packet_desc` holds
+    /// opaque VBR metadata (Apple `AudioStreamPacketDescription`); empty for
+    /// CBR.
     ///
     /// # Errors
     ///
@@ -134,7 +133,7 @@ pub(crate) trait FrameCodec: Send + 'static {
     }
 
     /// Codec-owned presentation time of the most recent non-empty PCM output.
-    /// A buffering codec may expose its input anchor before producing PCM; callers
+    /// A buffering codec can expose its input anchor before producing PCM; callers
     /// use that value as a chunk position only when output is non-empty.
     /// `None` uses synchronous packet timing and infers leading strip from its duration.
     fn decoded_pts(&self) -> Option<Duration> {
@@ -146,7 +145,7 @@ pub(crate) trait FrameCodec: Send + 'static {
         0
     }
 
-    /// Reset internal codec state — called after seek. Backends that
+    /// Reset internal codec state - called after seek. Backends that
     /// can fail to reset (Android `AMediaCodec_flush`) propagate the
     /// error through `DecodeResult` so the seek path can surface it.
     ///
@@ -184,11 +183,11 @@ pub(crate) trait FrameCodec: Send + 'static {
         Ok(())
     }
 
-    /// Seek priming requirements for `codec` — packets/frames/bytes the
+    /// Seek priming requirements for `codec` - packets/frames/bytes the
     /// demuxer must back off before the seek target so this codec can
     /// fully prime its MDCT/SBR overlap-add state. Default returns
     /// [`CodecPriming::default()`] (no priming required). Backends that
-    /// manage priming internally (e.g. Symphonia fdk-aac / mpa) keep the
+    /// manage priming internally (for example Symphonia fdk-aac / mpa) keep the
     /// default; Apple `AudioConverter` overrides with per-codec values.
     fn priming(&self, _codec: AudioCodec) -> CodecPriming {
         CodecPriming::default()
@@ -211,12 +210,12 @@ pub(crate) trait FrameCodec: Send + 'static {
         0
     }
 
-    /// Codec-owned playback contract — currently the captured
+    /// Codec-owned playback contract - the captured
     /// [`crate::GaplessInfo`] (encoder priming + trailing padding in
     /// PCM frames). Default returns the empty contract; per-platform
     /// implementations override when their codec exposes
     /// priming numbers (Apple `kAudioConverterPrimeInfo`, Symphonia
-    /// `AudioDecoderOptions::gapless`, Android via the demuxer's
+    /// `AudioDecoderOptions::gapless`, Android through the demuxer's
     /// container probe).
     ///
     /// `ComposedDecoder<D, C, S>` forwards this through

@@ -101,9 +101,8 @@ where
 
 struct LimiterProcessor<C> {
     limiter: PeakLimiter,
-    /// Set while the stream rate needs more lookahead than the limiter holds: the
-    /// output stays silent until a stream that fits, which starts at the controls
-    /// of the last silent block.
+    /// Set when stream rate needs more lookahead than the limiter holds.
+    /// Output stays silent until a fitting stream resumes at last controls.
     muted: bool,
     session: C,
 }
@@ -435,8 +434,8 @@ mod tests {
 
     #[kithara::test]
     fn a_restart_takes_nothing_from_a_region_holding_exactly_the_reserve() {
-        /// 0.25 ms at the highest rate, 96 kHz, trails by 24 frames: one f32 gain target each,
-        /// and each delayed plane holds those frames and one 256-frame chunk. Every rate trails
+        /// At 96 kHz, 0.25 ms trails by 24 frames: one f32 gain target plus one
+        /// 256-frame chunk per delayed plane. Every rate trails
         /// by less than the three blocks compared after a restart, so a restart that kept
         /// delayed audio would sound it.
         const RESERVE: usize = (24 + 2 * (24 + 256)) * size_of::<f32>();

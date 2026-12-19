@@ -3,8 +3,8 @@ use ringbuf::{HeapProd, traits::Producer};
 
 use crate::bridge::{DeckEvent, RtMetrics, Slot};
 
-/// What a track reports through for one render block: the events its owner reacts to, the
-/// counters it samples, and where on the session clock the block starts.
+/// Per-block reporting sink for a track.
+/// Carries owner events, sampled counters, and the block's session-clock start.
 pub struct RtSink<'a> {
     pub(super) events: &'a mut HeapProd<DeckEvent>,
     pub(super) metrics: &'a RtMetrics,

@@ -394,13 +394,10 @@ fn render_past_ring(node: &mut Node) -> u64 {
     node.source.cursor().frame
 }
 
-/// A lane whose ring is full has one packet rendered that it cannot queue
-/// yet, so its cursor stands on the frame an ASAP proposal takes and the
-/// proposal is due when the lane first reads it. Until that packet is
-/// admitted the lane renders nothing. Expiring the proposal in the service
-/// that voted decided the shared change before a peer on the same worker
-/// got its first turn. The lane keeps the proposal and decides it in the
-/// first service that renders.
+/// A full-ring lane holds one unqueued packet at the ASAP proposal frame.
+/// The proposal is due on first read, while the lane renders nothing until admission.
+/// Expiring it during the vote would decide before a peer on the same worker runs.
+/// The lane keeps the proposal and decides it in the first service that renders.
 #[kithara::test(tokio)]
 #[case::peer_votes(true)]
 #[case::owner_delayed(false)]

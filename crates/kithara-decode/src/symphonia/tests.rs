@@ -589,7 +589,7 @@ fn mpa_seek_retry_interrupted_in_side_info_keeps_pts_aligned_with_data(mpeg_eigh
     // A retried scan legitimately picks a shallower bit-reservoir reference
     // (its frame ring restarts at the checkpoint), so fault/control equality
     // does not hold here. The pinned property is narrower: packet data must
-    // stay aligned with pts — without a rollback the retry would deliver
+    // stay aligned with pts - without a rollback the retry would deliver
     // frame 7's bytes under frame 6's timestamp.
     fault_control.arm_at(6 * consts::MPEG_FRAME_LEN + 5, 1);
 

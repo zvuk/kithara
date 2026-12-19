@@ -132,8 +132,8 @@ fn assert_bypass(switch: &mut dyn DeckEffect, probe: &Probe, input: &Planes) {
     assert_eq!(probe.heard().len(), calls);
 }
 
-/// Checks the crossfade of `input` with its processed output at the share
-/// `t` gives each frame, in fade steps; a settled end is exact to the bit.
+/// Checks the crossfade between `input` and processed output at step `t`.
+/// Settled ends match bit for bit.
 fn assert_mix(output: &Planes, input: &Planes, t: impl Fn(usize) -> usize) {
     let fade = FADE.to_f32().expect("fade");
     for (out, dry) in output.iter().zip(input) {

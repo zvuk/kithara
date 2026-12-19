@@ -58,7 +58,7 @@ where
     S: HasPool<f32>,
 {
     /// Builds the stage over a decoded source and its Warp renderer; `lane`
-    /// brings the lane commands it executes at frames of its output.
+    /// brings the lane commands it runs at frames of its output.
     pub fn new(
         source: T,
         warp: kithara_warp::WarpRenderer<S>,
@@ -194,7 +194,7 @@ where
         self.retired_input = Some(pending.chunk);
     }
 
-    /// Executes commands at the output cursor before producing more samples,
+    /// Runs commands at the output cursor before producing more samples,
     /// then shows the renderer the speed law the next timed batch brings.
     /// Returns whether a command reset the decoded source.
     ///
@@ -757,9 +757,9 @@ where
         self.warp.reset();
     }
 
-    /// Drains the outgoing source to its physical end, one bounded packet per
-    /// step, before adopting the decoder's source clock change; the incoming
-    /// revision starts at the phase the outgoing tail leaves past that end.
+    /// Drains the outgoing source to its end, one bounded packet per step,
+    /// before adopting the new decoder source clock.
+    /// The incoming revision starts at the phase left past that end.
     fn step_cut(&mut self) -> Option<TrackStep<AudioChunk>> {
         let Some(next) = self.clock_change() else {
             if matches!(self.drain_state, DrainState::Cut) {

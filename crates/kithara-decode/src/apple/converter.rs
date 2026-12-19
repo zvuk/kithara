@@ -15,7 +15,7 @@ use crate::{
 
 pub(crate) type ConverterInputState = AudioConverterPacketInput;
 
-/// Rate the codec's embedded `AudioConverter` should emit at, given the conversion the
+/// Rate the codec's embedded `AudioConverter` must emit at, given the conversion the
 /// caller asked for.
 #[cfg(feature = "apple-codec-embedded-resampler")]
 pub(crate) fn embedded_target_output_rate(requested: Option<NonZeroU32>) -> Option<u32> {
@@ -31,10 +31,10 @@ pub(crate) const fn embedded_target_output_rate(_requested: Option<NonZeroU32>) 
 
 /// Query `kAudioConverterPrimeInfo` from a live converter.
 ///
-/// Returns `None` when the converter is null or when the property is
-/// not yet populated (AAC reports priming only after at least one
-/// `audio_converter_fill_complex_buffer` call has consumed an input packet —
-/// see `refresh_after_first_chunk` callsites).
+/// Returns `None` if the converter is null or the property is not populated.
+/// AAC reports priming only after at least one
+/// `audio_converter_fill_complex_buffer` call consumes an input packet (see
+/// `refresh_after_first_chunk` callsites).
 pub(crate) fn prime_info_from_converter(
     converter: &AudioConverter,
 ) -> Option<AudioConverterPrimeInfo> {
@@ -44,7 +44,7 @@ pub(crate) fn prime_info_from_converter(
 /// Map raw `AudioConverterPrimeInfo` into our `GaplessInfo` contract.
 ///
 /// Returns `None` when the codec reports no encoder priming and no
-/// trailing padding — there is nothing for the [`crate::GaplessTrimmer`] to do
+/// trailing padding - there is nothing for the [`crate::GaplessTrimmer`] to do
 /// in that case.
 pub(crate) fn gapless_info_from_prime_info(info: AudioConverterPrimeInfo) -> Option<GaplessInfo> {
     if info.leading_frames == 0 && info.trailing_frames == 0 {

@@ -50,8 +50,8 @@ fn id3(frames: &[(&str, &[u8])]) -> Vec<u8> {
     id3_tag(3, 0, &id3_body(frames))
 }
 
-/// `ID3v2.3` unsynchronisation: `0` follows every `0xff` that ends the bytes or
-/// precedes `0` or a byte from `0xe0`, so the body holds no MPEG sync word.
+/// `ID3v2.3` unsynchronisation inserts `0` after `0xff` at end or before `0`
+/// or `0xe0..=0xff`. That prevents MPEG sync words in the body.
 fn unsynchronize(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     for (index, &byte) in bytes.iter().enumerate() {

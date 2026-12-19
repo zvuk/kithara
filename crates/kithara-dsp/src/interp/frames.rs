@@ -76,10 +76,9 @@ pub fn weighted_frames(
     Ok(())
 }
 
-/// Writes the weighted sums of `weights.len()` consecutive frames, `stride`
-/// samples apart and starting at `samples[0]`, into `output[..channels]`, with
-/// the order and refusal contract of [`weighted_frames`] for offsets
-/// `0, stride, 2 * stride, ...`.
+/// Writes weighted sums of `weights.len()` frames, `stride` apart from
+/// `samples[0]`, into `output[..channels]`. Matches [`weighted_frames`]
+/// order and errors for offsets `0, stride, 2 * stride, ...`.
 ///
 /// # Errors
 /// [`InterpError::InvalidShape`] if nonzero channels lack output scratch,

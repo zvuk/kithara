@@ -51,19 +51,16 @@ pub(crate) struct Fmp4SegmentDemuxer<S> {
     cursor: Option<SegmentCursor>,
     pending: Option<PendingReason>,
     seek: Option<SegmentSeek>,
-    /// Host pool region. Each segment cursor draws its read buffer
-    /// from here and returns it on drop, so a steady-state decode loop
-    /// recycles one high-water allocation instead of mallocing per
-    /// segment (and per variant-switch demuxer recreate).
+    /// Host pool region. Each segment cursor takes its read buffer here and
+    /// returns it on drop. Steady-state decode recycles one high-water buffer
+    /// instead of allocating per segment or recreate.
     pools: PoolRegion<S>,
     track_info: TrackInfo,
     /// Index of the next segment to decode. Sequential playback advances
     /// this by one per segment; a seek sets it to the segment after the
-    /// landing segment. Advancing by index (rather than by the previous
-    /// segment's `byte_range.end`) keeps the decode cursor stable when the
-    /// live byte-layout shifts mid-playback — a segment's size estimate is
-    /// corrected to its real length on commit, and a byte-based advance
-    /// would then re-resolve to the wrong segment and silently skip one.
+    /// landing segment. Advancing by index (not `byte_range.end`) keeps the
+    /// cursor stable if the live layout shifts. On commit, a size estimate
+    /// changes to its real length; byte advances would skip a segment.
     next_segment_index: u32,
 }
 
@@ -75,10 +72,9 @@ where
     ///
     /// [`ByteMap::segment_at_index`] answers about the layout as published so
     /// far, so `None` covers both "past the last segment" and "this one is not
-    /// described yet". Reading the second as end-of-stream is how a variant
-    /// holding six of its seven segments reported EOF on its first chunk,
-    /// which failed the incoming generation of an ABR up-switch and discarded
-    /// the transition for good. [`ByteMap::segment_count`] separates the two:
+    /// described yet". Treating the second as EOF made a 6-of-7 segment
+    /// variant end on chunk one and killed ABR up-switches.
+    /// [`ByteMap::segment_count`] separates the two:
     /// an index the layout counts is a segment still owed.
     fn ensure_cursor(&mut self) -> DecodeResult<EnsureCursor> {
         if self.cursor.is_some() {
@@ -117,10 +113,9 @@ where
         Ok(EnsureCursor::Ready)
     }
 
-    /// Fill and parse the cursor's segment. After a seek, a segment whose own
-    /// first frame starts after the seek reach hands the cursor to the
-    /// segment before it; the index only descends, so the walk ends at the
-    /// first segment.
+    /// Fill and parse the cursor's segment. After a seek, if a segment starts
+    /// after the seek reach, move back to the prior segment. The index only
+    /// descends, so the walk stops at segment zero.
     fn fill_cursor(&mut self) -> DecodeResult<FillStatus> {
         loop {
             let cursor = self
@@ -457,7 +452,7 @@ impl<S: HasPool<u8>> Fmp4SegmentDemuxer<S> {
 }
 
 /// Where a seek landed relative to its target: the requested `target`
-/// time, the `landed_at` time actually reached, and the `segment_index`
+/// time, the `landed_at` time reached, and the `segment_index`
 /// it landed in. Inputs to [`compute_preroll_byte`].
 struct PrerollProbe {
     landed_at: Duration,
@@ -509,9 +504,8 @@ fn compute_duration(segments: &Arc<dyn ByteMap>, wait: PrepareWait) -> Option<Du
 
 /// Index of the first frame whose decode time covers `skip`.
 ///
-/// Frames are in decode order, so the answer is the last frame that starts at
-/// or before `skip`: starting one frame later would drop audio the caller
-/// asked for. A `skip` past the segment's last frame keeps that last frame,
+/// Frames are in decode order. Pick the last frame starting at or before
+/// `skip`; a later frame would drop requested audio. A `skip` past the last
 /// leaving the cursor with something to emit rather than an empty segment.
 fn frame_at_or_before(frames: &[Fmp4Frame], skip: Duration, init: &Fmp4InitInfo) -> usize {
     let started_by_skip = |frame: &Fmp4Frame| init.time_at(frame.decode_time) <= skip;

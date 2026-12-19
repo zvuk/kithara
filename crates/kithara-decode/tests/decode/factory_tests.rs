@@ -72,9 +72,9 @@ fn apple_mp3_decoder(
 }
 
 /// With the SRC fused into the Apple codec there is no external resampler
-/// backend to fall back on — `NoResamplerBackend` is the whole story on device.
-/// A host rate that differs from the source rate must therefore be served by
-/// the codec itself, which is what a route change asks for at runtime.
+/// backend to fall back on -`NoResamplerBackend` is the whole story on device.
+/// A host rate different from the source rate must use the codec itself.
+/// That matches what a runtime route change requests.
 #[cfg(feature = "apple-codec-embedded-resampler")]
 #[kithara::test(platform = apple)]
 fn apple_fused_src_decodes_at_the_requested_host_rate(tone_mp3: &'static [u8]) {

@@ -34,8 +34,8 @@ fn sample_rate_from_asbd(rate: f64) -> Option<u32> {
 }
 
 /// [`Demuxer`] over [`AppleAudioFile`] for standalone
-/// container formats. Currently wires WAV/PCM, FLAC, AAC (M4A/ADTS) and
-/// ALAC (M4A/CAF); extends via additional file-type hints.
+/// container formats. Wires WAV/PCM, FLAC, AAC (M4A/ADTS), and ALAC
+/// (M4A/CAF); extends through other file-type hints.
 ///
 /// The [`AppleAudioFile`] packet descriptor (a `#[repr(C)]` POD) is
 /// serialized into `last_packet_desc_blob` and exposed to the codec
@@ -51,7 +51,7 @@ pub(crate) struct AppleAudioFileDemuxer {
     /// packet-to-byte translation is unavailable or unsafe to extend.
     byte_len: Option<Arc<AtomicU64>>,
     byte_map: Option<Arc<dyn ByteMap>>,
-    /// `Some(packets_per_call)` for CBR (`LinearPCM`) — every `next_frame`
+    /// `Some(packets_per_call)` for CBR (`LinearPCM`) - every`next_frame`
     /// issues one batched `audio_file_read_packet_data` for that many
     /// packets. `None` for VBR: one packet per call so
     /// each `Frame` carries its own `AudioStreamPacketDescription`.
@@ -73,9 +73,8 @@ pub(crate) enum SourceOpenMode {
 }
 
 impl AppleAudioFileDemuxer {
-    /// Target ~16 `KiB` per CBR read — large enough to amortise the
-    /// source `wait_range` cost on streamed sources (HLS), small enough
-    /// to keep the in-flight buffer bounded.
+    /// Target ~16 `KiB` per CBR read. This amortises source `wait_range` cost
+    /// on streams (HLS) while keeping the in-flight buffer bounded.
     pub(super) const CBR_BATCH_TARGET_BYTES: u32 = 16 * 1024;
 
     fn audio_spec(&self) -> DecodeResult<AudioSpec> {
@@ -86,12 +85,10 @@ impl AppleAudioFileDemuxer {
         )
     }
 
-    /// Estimate the source byte offset the decoder resumes reading at after a
-    /// seek that landed at `landed_at`, from the linear ratio of the landed
-    /// time to the track duration scaled by the total byte length. `None`
-    /// unless both the total byte length (live handle) and a positive track
-    /// duration are known — callers that get `None` leave the stream cursor
-    /// untouched (the pre-existing size-less behavior).
+    /// Estimate the resume byte offset after a seek landed at `landed_at`.
+    /// Scales total byte length by `landed_at / duration`. Returns `None`
+    /// unless total bytes and positive duration are known. Callers that get
+    /// `None` leave the stream cursor unchanged.
     fn estimate_landed_byte(&self, landed_at: Duration) -> Option<u64> {
         let total_bytes = self.byte_len.as_ref()?.load(Ordering::Acquire);
         if total_bytes == 0 {
@@ -111,10 +108,9 @@ impl AppleAudioFileDemuxer {
 
     /// Single source of truth: maps `(codec, container)` to the
     /// `kAudioFileXxxType` four-cc hint `AudioFileServices` needs.
-    /// Returns `None` when Apple's standalone file path can't handle the
-    /// combination — the factory consults this through [`Self::supports`]
-    /// before dispatching, so any new (codec, container) only needs one
-    /// match arm here.
+    /// Returns `None` if Apple's standalone path cannot handle the combination.
+    /// The factory checks [`Self::supports`] before dispatch. Each new codec
+    /// and container pair needs one match arm here.
     const fn file_type_id(codec: AudioCodec, container: ContainerFormat) -> Option<u32> {
         Some(match (codec, container) {
             (AudioCodec::Pcm, ContainerFormat::Wav) => consts::FILE_WAVE_TYPE,
@@ -386,7 +382,7 @@ impl AppleAudioFileDemuxer {
     }
 
     /// Inject encoder priming/padding metadata probed by the factory
-    /// layer (e.g. `iTunSMPB`/`elst` for AAC).
+    /// layer (for example `iTunSMPB`/`elst` for AAC).
     /// `AudioFileServices` does not expose MP4 edit lists,
     /// so the factory probes the source separately and pipes the
     /// captured trim counts through here.
@@ -538,9 +534,9 @@ struct PacketChunk {
 }
 
 impl AppleAudioFileDemuxer {
-    /// Data not ready surfaces as `Pending`, never `Err`, since an `Err` is classified as
-    /// `Interrupted` upstream and retried hot instead of parking the worker; the packet cursor is
-    /// left unadvanced.
+    /// Not-ready data surfaces as `Pending`, never `Err`. An `Err` maps to
+    /// `Interrupted` and retries hot instead of parking the worker. The packet
+    /// cursor stays unadvanced.
     fn read_frame(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
         if self
             .total_packets
@@ -745,11 +741,10 @@ mod tests {
 
     /// `supports` is the exact predicate the decoder factory gates
     /// standalone `AudioFileServices` dispatch on.
-    /// Native FLAC (`fLaC`, `audio/flac`) is the regression contract: the iOS
-    /// build ships no Symphonia fallback, so a `false` here is precisely the
-    /// `Unsupported codec: Flac` the device hit on every `streamfl` track.
-    /// fMP4-FLAC and container-less FLAC must stay `false` — those route
-    /// through the segment-aware path, not this standalone one.
+    /// Native FLAC (`fLaC`, `audio/flac`) is the regression contract. The iOS
+    /// build has no Symphonia fallback, so `false` causes `Unsupported codec:
+    /// Flac` on every `streamfl` track. fMP4-FLAC and container-less FLAC must
+    /// stay `false`; they use the segment-aware path.
     #[kithara::test(platform = apple)]
     #[case(AudioCodec::Pcm, Some(ContainerFormat::Wav), true)]
     #[case(AudioCodec::Mp3, Some(ContainerFormat::MpegAudio), false)]
@@ -771,7 +766,7 @@ mod tests {
     }
 
     /// Streamed source: bytes past `ready` are not delivered yet. Mirrors
-    /// `Stream::probe_read` — a read at/past the boundary fails with an
+    /// `Stream::probe_read` - a read at/past the boundary fails with an
     /// `Interrupted` `io::Error` carrying a typed [`StreamPending`] payload.
     struct NotReadySource {
         inner: Cursor<Vec<u8>>,
@@ -987,11 +982,10 @@ mod tests {
         assert_eq!(actual_pcm, expected_pcm);
     }
 
-    /// Contract pin (#110): "data not ready" from the source must surface
-    /// as `DemuxOutcome::Pending`, never as `Err`. An `Err` here is
-    /// classified `Interrupted` by the decode loop, which retries
-    /// immediately — a hot spin that burns a core for as long as the
-    /// stall lasts instead of parking the worker.
+    /// Contract pin (#110): "data not ready" must return
+    /// `DemuxOutcome::Pending`, never `Err`. The decode loop classifies `Err`
+    /// as `Interrupted` and retries right away. That hot spin burns a core
+    /// instead of parking the worker.
     #[kithara::test(platform = apple)]
     fn next_frame_surfaces_not_ready_as_pending_not_err(tone_wav: &'static [u8]) {
         let bytes = tone_wav.to_vec();
@@ -1017,7 +1011,7 @@ mod tests {
     /// Regression (#device-flac-slow-load): a streamed FLAC must open
     /// without `AudioFileServices` scanning the whole file to build a packet
     /// table (the `packet_count()` query a complete open issues). The scan
-    /// reads to EOF — 3–37 s of startup latency on device and a full
+    /// reads to EOF - 3-37 s of startup latency on device and a full
     /// download wait on a streamed source.
     #[kithara::test(platform = apple)]
     fn open_flac_demuxer_does_not_require_tail_bytes(flac_saw: &'static [u8]) {
@@ -1057,15 +1051,12 @@ mod tests {
         }
     }
 
-    /// Streaming FLAC regression (#device-flac-stall): when a read crosses
-    /// the not-yet-downloaded boundary, the demuxer must surface `Pending`
-    /// so the worker parks and wakes on more data. `AudioFileServices` masks
-    /// the read-callback failure as a graceful EOF (noErr, 0 packets) for
-    /// FLAC; before the fix that ended the track mid-stream — on device the
-    /// track played a fraction of a second then stalled, advancing only by
-    /// another fraction on a manual play kick (and seeks skipped to the next
-    /// track). The fix needs both the sized streaming open (`AudioFile` knows
-    /// more data exists) and `read_packet` consulting the stashed error.
+    /// Streaming FLAC regression (#device-flac-stall). When a read crosses the
+    /// undownloaded boundary, return `Pending` so the worker parks for more
+    /// data. `AudioFileServices` hides the read-callback failure as EOF (noErr,
+    /// 0 packets) for FLAC. Before the fix, tracks ended mid-stream and needed
+    /// manual play kicks. The fix combines a sized streaming open with
+    /// `read_packet` checking the stashed error.
     #[kithara::test(platform = apple)]
     fn flac_streaming_not_ready_surfaces_pending_not_eof(flac_saw: &'static [u8]) {
         let bytes = flac_saw.to_vec();
@@ -1402,8 +1393,8 @@ mod tests {
         }
     }
 
-    /// Streaming source that counts `seek(End)` calls — one per `get_size`
-    /// re-query — to pin the size-query cost. `seek(End)` returns the full,
+    /// Streaming source that counts `seek(End)` calls - one per`get_size`
+    /// re-query - to pin the size-query cost.`seek(End)` returns the full,
     /// fixed file length (the realistic case where `Content-Length` is known
     /// at open), so a correct decoder needs the size exactly once.
     struct CountingSource {
@@ -1476,14 +1467,12 @@ mod tests {
         }
     }
 
-    /// Perf contract (#device-flac-stall, regression guard): the streamed-FLAC
-    /// size query must be BOUNDED, not issued per packet. The first live-size
-    /// fix re-read the source length on every `get_size`, and
-    /// `AudioFileServices` calls `get_size` ~per packet — on device that turned
-    /// each `seek(End)` (priming + `phase_at`/`contains_range`) into per-packet
-    /// work, ballooning `step_track` to 10–77 ms and starving the audio worker
-    /// (`step_track took too long`), i.e. a fresh stall. With the full length
-    /// known at open, the decoder must resolve the size O(1), not O(packets).
+    /// Perf contract (#device-flac-stall): streamed-FLAC size queries must be
+    /// BOUNDED, not per packet. The first fix re-read source length on every
+    /// `get_size`, which `AudioFileServices` calls near every packet. On
+    /// device, each `seek(End)` ran per packet and pushed `step_track` to
+    /// 10-77 ms, starving the audio worker. With full length known at open,
+    /// size lookup must stay O(1).
     #[kithara::test(platform = apple)]
     fn flac_streaming_size_query_is_bounded(flac_saw: &'static [u8]) {
         let bytes = flac_saw.to_vec();

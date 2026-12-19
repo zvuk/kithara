@@ -25,13 +25,13 @@ pub mod filter;
 /// place them.
 pub mod interp;
 mod layout;
-/// Parameter smoothing and A/B mixing owned by firewheel, re-exported as the
-/// one import path the workspace uses; a re-export can later become a local
-/// type of the same name without touching consumers.
+/// Parameter smoothing and A/B mixing owned by firewheel, re-exported at one
+/// workspace path. A re-export can become a local type later without caller
+/// changes.
 pub mod param;
-/// Real FFT lengths every backend runs; with the `spectrum` feature, the real
-/// FFT over a Hann window, the complex spectral difference of its bins, and
-/// the autocorrelation of a frame.
+/// Real FFT lengths supported by every backend. With `spectrum`, also adds
+/// Hann-windowed real FFT, complex spectral difference, and frame
+/// autocorrelation.
 pub mod spectrum;
 mod vector;
 /// Centred window sums and maxima over caller-owned slices.

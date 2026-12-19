@@ -5,9 +5,8 @@ use crate::{
     interp::{InterpError, Interpolation},
 };
 
-/// `interp::interpolate` in scalar code: the taps of each position are a
-/// gather, and moving them lane by lane into vectors costs more than the
-/// formula saves.
+/// Scalar `interp::interpolate`. Taps are gathered per position, so moving
+/// them into vectors lane by lane costs more than the formula saves.
 pub(crate) fn interpolate(
     method: Interpolation,
     window: &[f32],
@@ -57,8 +56,8 @@ fn check(
 /// Evaluates `eval` on the taps `[y(b − 1), y(b), y(b + 1), y(b + 2)]` at
 /// `x = p − b`, `b = ⌊p⌋`. A tap outside the window reads zero; the caller
 /// has checked that every tap a method uses lies inside. The formulas run in
-/// `f64` and round once to `f32`: neighbours of opposite sign cancel in the
-/// coefficients, and `f32` steps there lose more than four epsilons. They use
+/// `f64` and round once to `f32`. Opposite-sign neighbors cancel in the
+/// coefficients, and `f32` steps lose over four epsilons. They use
 /// `*` and `+`: a scalar `mul_add` on a target without FMA is a libm call.
 #[inline(always)]
 fn kernel(

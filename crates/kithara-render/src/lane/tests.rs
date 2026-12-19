@@ -283,7 +283,7 @@ fn an_earlier_alignment_rejects_old_future_speed_and_keeps_fresh_controls() {
     assert!(matches!(receipt.outcome(), Outcome::Applied { .. }));
 }
 
-/// A terminal seek error ends the executing segment command with its cause,
+/// A terminal seek error ends the running segment command with its cause,
 /// instead of leaving the batch unanswered.
 #[kithara::test]
 fn a_terminal_seek_error_refuses_the_segment_command_it_executes() {

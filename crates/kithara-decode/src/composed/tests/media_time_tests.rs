@@ -543,9 +543,8 @@ fn assert_consecutive_chunks_join(chunks: &[kithara_signal::AudioChunkInfo]) -> 
     chunks.len().saturating_sub(1)
 }
 
-/// A variant switch hands the timeline to a second decoder instance: the
-/// target variant, opened at `at` with its own packet layout on the same
-/// container clock.
+/// A variant switch moves the timeline to a second decoder instance. It opens
+/// the target variant at `at` with its own packet layout on the same clock.
 #[derive(Clone, Copy, Debug)]
 struct Switch {
     packet_frames: u32,

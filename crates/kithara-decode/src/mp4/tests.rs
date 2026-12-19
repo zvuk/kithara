@@ -116,8 +116,8 @@ mod cursors {
 
 use cursors::{CountingCursor, NoEndSeekCursor, TrickleCursor};
 
-/// Fixture visitor that simply records every callback. Tests assert on the
-/// recorded sequence to verify scanner behavior.
+/// Fixture visitor that records every callback. Tests assert on the
+/// recorded sequence to check scanner behavior.
 #[derive(Default, Debug, PartialEq, Eq)]
 struct RecordingVisitor {
     in_track: Option<RecordedTrack>,

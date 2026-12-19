@@ -1,6 +1,6 @@
-//! Names the platform backends the enabled features select for the target,
-//! so the sources gate on `apple_backend`, `android_backend` and
-//! `symphonia_demuxer` instead of repeating the feature and target predicates.
+//! Names the platform backends enabled for the target. Sources gate on
+//! `apple_backend`, `android_backend`, and `symphonia_demuxer` instead of
+//! repeating feature and target predicates.
 
 use std::env;
 

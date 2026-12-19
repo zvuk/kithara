@@ -1,13 +1,12 @@
 pub use firewheel_core::dsp::fade::FadeCurve;
 
-/// The outgoing and incoming gains of `curve` at each progress in
-/// `positions`, as [`FadeCurve::compute_gains_0_to_1`] defines them, over the
-/// common prefix of the three slices; returns its length.
+/// Writes outgoing and incoming gains of `curve` for `positions` per
+/// [`FadeCurve::compute_gains_0_to_1`]. Uses the common prefix of all three
+/// slices and returns its length.
 ///
 /// Progress at or below `10^-5` gives exactly `(1, 0)`, at or above `0.99999`
-/// exactly `(0, 1)`. Between them, the equal-power curves stay within 2 ulp
-/// of their `f64` values at the same `f32` angle `pi/2*u`; `SquareRoot` and
-/// `Linear` stay within 1 ulp of theirs.
+/// exactly `(0, 1)`. Between them, equal-power curves stay within 2 ulp of
+/// `f64` at `pi/2*u`. `SquareRoot` and `Linear` stay within 1 ulp.
 pub fn gains(
     curve: FadeCurve,
     positions: &[f32],

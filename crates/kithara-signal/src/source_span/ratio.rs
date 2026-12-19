@@ -126,10 +126,9 @@ impl Ratio {
         self.combine(other, u128::checked_sub)
     }
 
-    /// Combines coprime fractions over their least common denominator. Only the
-    /// shared factor of the denominators can divide the combined numerator, so
-    /// the result is reduced by a divisor of that factor instead of the whole
-    /// common denominator.
+    /// Combines coprime fractions over their least common denominator.
+    /// Only the shared denominator factor can divide the numerator.
+    /// Reduction uses a divisor of that factor, not the full denominator.
     fn combine(self, other: Self, numerator: fn(u128, u128) -> Option<u128>) -> Option<Self> {
         let first_den = self.denominator.get();
         let other_den = other.denominator.get();
@@ -213,7 +212,7 @@ impl Ratio {
         })
     }
 
-    /// Least common multiple of two positive denominators.
+    /// LCM of two positive denominators.
     #[must_use]
     pub fn common(first: NonZeroU128, second: NonZeroU128) -> Option<NonZeroU128> {
         let common = NonZeroU128::new(divisor(first.get(), second.get()))?;

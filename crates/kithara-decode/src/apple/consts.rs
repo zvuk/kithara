@@ -14,16 +14,16 @@ pub(crate) const AAC_FRAMES_PER_PACKET: u32 = 1024;
 pub(crate) const BITS_PER_F32_SAMPLE: u32 = 32;
 pub(crate) const BYTES_PER_F32_SAMPLE: u32 = 4;
 pub(crate) const CONVERTER_ERR_NO_DATA_NOW: OSStatus = AUDIO_CONVERTER_ERR_NO_DATA_NOW;
-/// `'adts'` — raw AAC ADTS-framed bitstream file-type hint.
+/// `'adts'` - raw AAC ADTS-framed bitstream file-type hint.
 pub(crate) const FILE_AAC_ADTS_TYPE: u32 = AUDIO_FILE_AAC_ADTS_TYPE;
-/// `'caff'` — Core Audio Format file-type hint.
+/// `'caff'` - Core Audio Format file-type hint.
 pub(crate) const FILE_CAF_TYPE: u32 = AUDIO_FILE_CAF_TYPE;
-/// `'flac'` — native FLAC bitstream file-type hint (macOS 10.13+ /
+/// `'flac'` - native FLAC bitstream file-type hint (macOS 10.13+ /
 /// iOS 11+). Same four-cc as [`FORMAT_FLAC`].
 pub(crate) const FILE_FLAC_TYPE: u32 = AUDIO_FILE_FLAC_TYPE;
-/// `'m4af'` — M4A (ALAC / AAC) file-type hint.
+/// `'m4af'` - M4A (ALAC / AAC) file-type hint.
 pub(crate) const FILE_M4A_TYPE: u32 = AUDIO_FILE_M4A_TYPE;
-/// `'WAVE'` — RIFF WAV file-type hint for `audio_file_open_with_callbacks`.
+/// `'WAVE'` - RIFF WAV file-type hint for`audio_file_open_with_callbacks`.
 pub(crate) const FILE_WAVE_TYPE: u32 = AUDIO_FILE_WAVE_TYPE;
 /// Audio Interchange File Format.
 pub(crate) const FILE_AIFF_TYPE: u32 = AUDIO_FILE_AIFF_TYPE;
@@ -34,25 +34,24 @@ pub(crate) const FLAC_STREAMINFO_LEN: usize = 34;
 /// Same as [`FLAC_STREAMINFO_LEN`] typed for the
 /// `METADATA_BLOCK_LENGTH` u8 byte in the Apple FLAC magic cookie.
 pub(crate) const FLAC_STREAMINFO_LEN_U8: u8 = 34;
-/// `'alac'` — Apple Lossless Audio Codec input format ID.
+/// `'alac'` - Apple Lossless Audio Codec input format ID.
 pub(crate) const FORMAT_APPLE_LOSSLESS: AudioFormatID = AUDIO_FORMAT_APPLE_LOSSLESS;
 pub(crate) const FORMAT_FLAC: AudioFormatID = AUDIO_FORMAT_FLAC;
 pub(crate) const FORMAT_FLAGS_NATIVE_FLOAT_PACKED: AudioFormatFlags =
     AUDIO_FORMAT_FLAGS_NATIVE_FLOAT_PACKED;
 pub(crate) const FORMAT_LINEAR_PCM: AudioFormatID = AUDIO_FORMAT_LINEAR_PCM;
-/// `'aac '` — MPEG-4 AAC LC input format ID. Also used as a hint for
+/// `'aac '` - MPEG-4 AAC LC input format ID. Also used as a hint for
 /// HE-AAC v1/v2: the actual codec class is derived from the ESDS
-/// cookie via `kAudioFormatProperty_FormatList`.
+/// cookie through `kAudioFormatProperty_FormatList`.
 pub(crate) const FORMAT_MPEG4_AAC: AudioFormatID = AUDIO_FORMAT_MPEG4_AAC;
-/// `'.mp3'` — MPEG-1/2 Layer 3 input format ID.
+/// `'.mp3'` - MPEG-1/2 Layer 3 input format ID.
 pub(crate) const FORMAT_MPEG_LAYER3: AudioFormatID = AUDIO_FORMAT_MPEG_LAYER3;
-/// `'flst'` — `audio_format_get_property_raw` property that enumerates all
+/// `'flst'` -`audio_format_get_property_raw` property that enumerates all
 /// `AudioFormatListItem`s an ESDS-wrapped cookie can decode to. For
-/// HE-AAC v1/v2 the ESDS encodes multiple compatible layers (LC
-/// base, HE-AAC v1 SBR, HE-AAC v2 PS). Apple returns them sorted
-/// from MOST rich to LEAST rich (channel count first, then sample
-/// rate), so `items[0]` is the full output format (e.g. stereo
-/// 44.1 kHz for HE-AAC v2). Specifier = `AudioFormatInfo` struct
+/// HE-AAC v1/v2 the ESDS encodes more than one compatible layer (LC base,
+/// HE-AAC v1 SBR, HE-AAC v2 PS). Apple sorts them from MOST rich to LEAST
+/// rich (channel count, then sample rate). `items[0]` is the full output
+/// format (for example stereo 44.1 kHz for HE-AAC v2). Specifier = `AudioFormatInfo` struct
 /// containing a partial ASBD (`format_id` required) + ESDS cookie.
 pub(crate) const FORMAT_PROPERTY_FORMAT_LIST: u32 = AUDIO_FORMAT_PROPERTY_FORMAT_LIST;
 

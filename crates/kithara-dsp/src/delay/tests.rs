@@ -48,9 +48,8 @@ fn read_frame(line: &DelayLine, tap: super::Tap) -> [f32; 2] {
 
 /// Independent scalar model of [`DelayLine::read_modulated`]: each frame `i`
 /// reads the chord at `delays[i]` frames behind its write slot. After `written`
-/// frames, output frame `i` writes at `written + i`, so it reads the frames at
-/// `written + i - whole` (newer) and one older, drawn from a plain per-channel
-/// history of every frame in write order. Frames before the first write are
+/// frames, output frame `i` writes at `written + i`. It reads
+/// `written + i - whole` (newer) and one older frame from write history.
 /// silence.
 fn modulated_reference(
     history: &[[f32; 2]],
@@ -296,9 +295,8 @@ fn a_tap_reaching_past_a_shorter_line_is_refused_untouched() {
         .expect("tap within the short line");
 }
 
-/// Fractional taps read in spans of every length up to their whole delay,
-/// including one whose older neighbour is the oldest frame, against the
-/// chord of a plain history vector across several wraps.
+/// Checks fractional taps in spans up to their whole delay against a plain
+/// history vector across wraps. Includes taps hitting the oldest frame.
 #[kithara::test]
 #[case::short(1.5, 0.5)]
 #[case::quarter(2.25, 0.25)]
@@ -360,9 +358,8 @@ fn reset_returns_to_silence_and_the_first_cursor() {
     }
 }
 
-/// A pure delay of `lookahead` frames written a block at a time and read back
-/// after the write at `block + lookahead`, so zero lookahead takes the same
-/// path; blocks of irregular length cross the wrap at varying offsets.
+/// Writes a pure delay of `lookahead` frames in irregular blocks across wraps.
+/// Reads back at `block + lookahead`, including zero lookahead.
 #[kithara::test]
 #[case::no_lookahead(0)]
 #[case::three_frames(3)]
@@ -407,10 +404,9 @@ fn debug_names_the_shape_without_the_history() {
     );
 }
 
-/// Modulated reads against a plain scalar history, across several wraps, for a
-/// constant fractional delay (identical to [`DelayLine::read`] with a [`Tap`])
-/// and a per-frame sweep over `[1.5..=capacity - 0.5]`, plus the integer and
-/// fractional near-capacity boundaries.
+/// Checks modulated reads against scalar history across wraps. Covers a
+/// constant fractional delay (matching [`DelayLine::read`]), a sweep over
+/// `[1.5..=capacity - 0.5]`, and near-capacity boundaries.
 #[kithara::test]
 fn modulated_reads_match_scalar_chord_across_wraps_and_constant_delay() {
     for capacity in [FIVE, NonZeroUsize::new(64).expect("nonzero")] {

@@ -16,7 +16,7 @@ pub(crate) struct SymphoniaConfig {
     pub(crate) byte_map: Option<Arc<dyn ByteMap>>,
     #[config(skip = "transferred to the native parser input")]
     pub(crate) reader_control: Option<ReaderControl>,
-    /// File extension hint for Symphonia probe (e.g., `"mp3"`, `"aac"`).
+    /// File extension hint for Symphonia probe (for example, `"mp3"`, `"aac"`).
     ///
     /// Used by the probe path when no container is known up-front.
     #[config(skip = "consumed by the probe", builder(into))]
@@ -26,7 +26,7 @@ pub(crate) struct SymphoniaConfig {
     /// When `true`, [`SymphoniaCodec::open_with_config`](super::SymphoniaCodec::open_with_config)
     /// flips `AudioDecoderOptions::gapless = true` so codecs that
     /// internally trim (FLAC/Opus/Vorbis) honour it. MP3 priming is
-    /// applied separately via
+    /// applied separately through
     /// [`crate::codec::FrameCodec::decoder_algo_delay`].
     #[config(value, builder(default))]
     pub(crate) gapless: bool,

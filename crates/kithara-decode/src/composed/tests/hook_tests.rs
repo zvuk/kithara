@@ -497,7 +497,7 @@ fn owned_hooks_fire_exactly_once_per_chunk(trim_silence: Vec<f32>, zero_packet: 
     }
     let _ = decoder.next_chunk().unwrap();
 
-    // WHY: single-owner Box hooks must fire once per next_chunk — three
+    // WHY: single-owner Box hooks must fire once per next_chunk - three
     // PCM chunks then one Eof, never doubled, never dropped.
     assert_eq!(
         log.lock().unwrap().chunks,

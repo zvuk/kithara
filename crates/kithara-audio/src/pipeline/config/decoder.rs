@@ -28,7 +28,7 @@ where
 
 /// Decoder construction settings, including decoder-side resampling.
 ///
-/// [`AudioDecoderConfigPatch`] is what a configuration document may say about
+/// [`AudioDecoderConfigPatch`] is what a configuration document can say about
 /// it, reached through `audio.decoder`.
 #[derive(Clone, Debug, Config, Patch)]
 #[config(default, builder(state_mod(vis = "pub")), fields(value))]

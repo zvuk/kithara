@@ -32,10 +32,9 @@ compile_error!(
 
 /// Which decoder implementation constructs the decode path.
 ///
-/// A configuration document names the variant in `snake_case`. The variants
-/// are gated by the features and targets that can actually provide them, so a
-/// build that has no Apple backend refuses `apple` by name rather than
-/// accepting a value it could not honour.
+/// A configuration document names the variant in `snake_case`. Features and
+/// targets gate each variant. A build without Apple refuses `apple` by name
+/// instead of accepting an unsupported value.
 ///
 /// Defaults to the enabled native platform backend, or Symphonia elsewhere.
 /// Android never dispatches to another
@@ -105,7 +104,7 @@ impl DecoderFactory {
     /// # Errors
     ///
     /// Returns error if codec cannot be determined or decoder creation fails.
-    /// No fallback — a failure is terminal.
+    /// No fallback - a failure is terminal.
     pub fn create_from_media_info<R, B, S>(
         source: R,
         media_info: &MediaInfo,

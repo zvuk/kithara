@@ -8,12 +8,12 @@ use crate::{InputState, PrepareWait, codec::CodecPriming, error::DecodeResult};
 
 /// Container-side demuxer trait.
 ///
-/// Implementations parse a container (HLS-fmp4, file-mp4, MP3, OGG, …)
+/// Implementations parse a container (HLS-fmp4, file-mp4, MP3, OGG, ...)
 /// and emit raw codec frames with timing metadata. The codec layer
 /// ([`crate::codec::FrameCodec`]) consumes those frames into PCM.
 pub(crate) trait Demuxer: Send {
     /// Total duration if the container can compute one (HLS playlist
-    /// total, mp4 `mvhd`, …); `None` for live or unbounded streams.
+    /// total, mp4 `mvhd`, ...);`None` for live or unbounded streams.
     fn duration(&self) -> Option<crate::DecoderDuration>;
 
     /// Sanitized container tags captured once during open.
@@ -31,10 +31,9 @@ pub(crate) trait Demuxer: Send {
     }
 
     /// Pull the next demuxed frame, borrowing the bytes from internal
-    /// demuxer state. The caller must consume the frame (typically by
-    /// passing it to a [`crate::codec::FrameCodec`]) before calling
-    /// `next_frame` again — the `Frame<'_>` borrow scope ends with the
-    /// next mutable call on `self`.
+    /// demuxer state. Consume the frame (for example in a
+    /// [`crate::codec::FrameCodec`]) before calling `next_frame` again. The
+    /// `Frame<'_>` borrow ends at the next mutable call on `self`.
     ///
     /// # Errors
     ///
@@ -98,7 +97,7 @@ pub(crate) trait Demuxer: Send {
     }
 
     /// Seek to `target`, backing off by `priming` for codec warm-up when supported.
-    /// Android and Apple `AudioFile` may ignore pre-roll and return `PrerollHint::NotNeeded`.
+    /// Android and Apple `AudioFile` can ignore pre-roll and return `PrerollHint::NotNeeded`.
     /// Returns the actual landing point or `PastEof` beyond the known extent.
     ///
     /// # Errors
@@ -131,16 +130,16 @@ pub(crate) struct TrackInfo {
     pub(crate) packet_tick: Duration,
     /// Total track duration if available.
     pub(crate) duration: Option<crate::DecoderDuration>,
-    /// Container-level gapless metadata — populated by demuxers that
-    /// can extract it without consuming the decoder (MP4 `iTunSMPB`
-    /// or track `elst`, FLAC `padded_sample_count`, etc.). `None` when
+    /// Container-level gapless metadata - populated by demuxers that
+    /// can extract it without consuming the decoder (for example MP4
+    /// `iTunSMPB`, track `elst`, or FLAC `padded_sample_count`). `None` when
     /// the demuxer either skipped probing (gapless disabled) or saw no
     /// recognised source. Codec-level capture (`AppleCodec` `PrimeInfo`
     /// refresh, `Symphonia` `AudioDecoderOptions::gapless`) supplements
     /// this for codecs whose priming is not container-visible.
     pub(crate) gapless: Option<crate::gapless::DeclaredGapless>,
-    /// Codec-specific extra data — `AudioSpecificConfig` (AAC),
-    /// `STREAMINFO` (FLAC), `esds` cookie (Apple), etc. Empty when the
+    /// Codec-specific extra data (for example `AudioSpecificConfig` for AAC,
+    /// `STREAMINFO` for FLAC, or `esds` cookie for Apple). Empty when the
     /// codec needs no extra data.
     pub(crate) extra_data: Vec<u8>,
     /// Channel count.
@@ -150,14 +149,14 @@ pub(crate) struct TrackInfo {
 }
 
 /// One demuxed audio frame, borrowed from the demuxer's internal state.
-/// The borrow lifetime is tied to the `&mut self` of the producing
-/// `next_frame` call — the codec layer consumes it on the same loop
-/// iteration, so the lifetime never escapes [`Demuxer::next_frame`].
+/// Borrow lifetime ties to `&mut self` of the producing `next_frame` call.
+/// The codec consumes it in the same loop iteration, so it never escapes
+/// [`Demuxer::next_frame`].
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub(crate) struct Frame<'a> {
-    /// Raw frame bytes — slice into the demuxer's owned buffer (mp4
-    /// segment, Symphonia `Packet`, etc.). Zero-copy: never cloned.
+    /// Raw frame bytes - slice into the demuxer's owned buffer (for example an
+    /// mp4 segment or Symphonia `Packet`). Zero-copy: never cloned.
     pub(crate) data: &'a [u8],
     /// Opaque per-packet metadata for codecs that need it for VBR
     /// decoding. Apple-native MP3 / ALAC paths pass a serialized
@@ -193,7 +192,7 @@ impl From<kithara_stream::SegmentDescriptor> for PacketMetadata {
 pub(crate) enum DemuxOutcome<'a> {
     /// One frame demuxed. Caller routes it to the codec layer.
     Frame(Frame<'a>),
-    /// No frame available right now — caller should re-poll later.
+    /// No frame available right now - caller must re-poll later.
     Pending(PendingReason),
     /// Natural end of stream.
     Eof,
@@ -206,7 +205,7 @@ pub(crate) enum DemuxSeekOutcome {
     /// Accepted seek with no landing coordinate yet; continue through `prepare_seek`.
     Pending(PendingReason),
     /// Successfully landed inside the stream. `landed_at` is the
-    /// authoritative target (≤ requested target). `landed_byte` is the
+    /// authoritative target (<= requested target).`landed_byte` is the
     /// optional byte-level cursor where playback continues.
     Landed {
         landed_at: Duration,

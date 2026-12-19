@@ -1,5 +1,5 @@
-//! A deck renders full lane packets whatever its decoder's chunking: a packet
-//! ends early only at a cut (a command, a discontinuity, the end of the track).
+//! A deck renders full lane packets regardless of decoder chunking.
+//! A packet ends early only at a command, discontinuity, or track end.
 
 use kithara_bufpool::PoolRegion;
 
@@ -202,10 +202,9 @@ fn a_stalled_source_holds_staged_frames_for_the_next_packet() {
     assert_eq!(packets.first().map(|&(start, _)| start), Some(0));
 }
 
-/// A decoder stamps each chunk when it emits it, so the outgoing frames a new
-/// revision finds are the lane's own, staged or still pending in the chunk it
-/// cuts into packets. They end the outgoing source before the lane adopts the
-/// revision, and none of them renders after it.
+/// A decoder stamps chunks on emission.
+/// Outgoing frames held by the lane end before a new revision is adopted.
+/// None of them renders after it.
 #[kithara::test]
 #[case::staged(SHORT, false)]
 #[case::pending(PACKET + SHORT, true)]
@@ -260,7 +259,7 @@ fn a_discontinuity_never_joins_staged_frames_to_the_next_chunk(
     );
 }
 
-/// An ABR variant promotion keeps the raw source coordinates but may drop the
+/// An ABR variant promotion keeps the raw source coordinates but can drop the
 /// generation's visible origin. Frames on both sides still join into one
 /// packet, which carries the origin of the chunk it ends in.
 #[kithara::test]

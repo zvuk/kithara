@@ -83,7 +83,7 @@ impl<S> Audio<S> {
         self.activity.clone()
     }
 
-    /// Currently selected adaptive variant.
+    /// Selected adaptive variant.
     #[must_use]
     pub fn current_variant(&self) -> Option<kithara_abr::VariantInfo> {
         self.abr.as_ref()?.current_variant()

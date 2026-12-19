@@ -1,5 +1,5 @@
 /// Frames a mono source must fill in one planar read, and the source
-/// frames it may consume doing so. A mono chunk carries one sample per
+/// frames it can consume doing so. A mono chunk carries one sample per
 /// frame, so filling `MONO_OUTPUT_FRAMES` output frames must consume
 /// exactly that many source frames.
 #[cfg(test)]

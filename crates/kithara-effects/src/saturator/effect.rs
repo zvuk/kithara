@@ -34,15 +34,16 @@ pub enum SaturatorError {
     ParameterDomain,
 }
 
-/// Prepared stereo saturator. Each channel runs at eight times the rate: the input is zero-stuffed,
-/// scaled by eight and low-passed. Drive raises the level by up to 12 dB into `tanh` and blends
-/// that curve over the straight line, and the same twelfth-order elliptic low-pass removes
-/// everything above 0.43 of the base rate before every eighth sample is kept. Both filters are
-/// causal, so no delay is added beyond their own phase. One gain, the square root of the ratio of
-/// slow averages of input and shaped stereo power, matches both channels to the input level. Drive
-/// glides; any Drive above zero, once faded in, plays only the shaped output. A glide to zero ends
-/// in a short fade to the input, and Drive settles at zero on the frame the fade does, from which
-/// the input passes bit for bit. Non-finite samples count as silence.
+/// Prepared stereo saturator. Each channel runs at eight times the rate:
+/// input is zero-stuffed, scaled by eight, and low-passed. Drive adds up to
+/// 12 dB into `tanh` and blends over the straight line. The twelfth-order
+/// elliptic low-pass removes content above 0.43 of base rate before
+/// decimation. Both filters are causal, adding only their phase delay.
+///
+/// One gain matches both channels using slow averages of input and shaped
+/// power. Drive glides; nonzero Drive, once faded in, plays shaped output.
+/// A glide to zero fades to input; Drive settles when the fade ends, passing
+/// input bit for bit. Non-finite samples count as silence.
 #[non_exhaustive]
 pub struct Saturator {
     max_rate: NonZeroU32,
@@ -184,9 +185,8 @@ impl Saturator {
         Ok(())
     }
 
-    /// Shapes the frames before Drive settles at zero; once both filters are
-    /// at rest, silent input only feeds the power floor to the averages until
-    /// they settle on it.
+    /// Shapes frames before Drive settles at zero. Once both filters rest,
+    /// silent input only feeds the power floor until averages settle.
     fn process_active(
         &mut self,
         input: [&[f32]; 2],
@@ -226,9 +226,8 @@ impl Saturator {
         Ok(())
     }
 
-    /// Advances Drive and the fade frame by frame up to the first frame that
-    /// settles into bypass, and derives the curve controls of the frames
-    /// before it.
+    /// Advances Drive and fade frame by frame until bypass settles.
+    /// Computes curve controls for all frames before that point.
     fn span_controls(&mut self, count: usize) -> SpanControls {
         let (mut drives, mut pre_gains, mut blends) = (
             [0.0_f64; consts::SATURATOR_CHUNK_FRAMES],
@@ -327,9 +326,9 @@ impl Saturator {
 
     /// Advances the Drive glide and the fade by one frame.
     ///
-    /// The fade opens whenever Drive is not landing at zero. Once a glide to
-    /// zero would settle, the fade closes instead and Drive keeps gliding
-    /// unsettled until the fade reaches the input, so both land on one frame.
+    /// The fade opens whenever Drive is not landing at zero. When a zero glide
+    /// settles, the fade closes and Drive glides until both reach input on
+    /// the same frame.
     fn next_controls(&mut self) -> (f64, f64) {
         if !self.drive.has_settled() {
             self.drive.next_smoothed();
@@ -413,9 +412,8 @@ impl Saturator {
         Ok(())
     }
 
-    /// Whether both filters hold no history since their residual retired and
-    /// the level matching has settled back on the power floor, so sound after
-    /// the silence starts as on a fresh saturator.
+    /// True when both filters hold no history and level matching settled on
+    /// the power floor. Sound after silence then starts like a fresh saturator.
     #[must_use]
     pub fn tail_exhausted(&self) -> bool {
         self.at_rest() && self.settled
@@ -505,9 +503,8 @@ fn saturate(
     }
 }
 
-/// The gains of the first `count` frames that match averaged shaped power to
-/// averaged input power; both averages hold the power floor, so neither is
-/// zero once a frame has been averaged.
+/// Gains of the first `count` frames matching shaped power to input power.
+/// Both averages include the power floor, so neither is zero after one frame.
 fn matching_gains(
     powers: &[[f32; consts::SATURATOR_CHUNK_FRAMES]; consts::STEREO.get()],
     count: usize,
@@ -575,8 +572,8 @@ fn fade_step(rate: NonZeroU32) -> f64 {
         .recip()
 }
 
-/// Smoothstep of the linear fade position: exactly 0 and 1 at the ends with a
-/// flat start and finish, so the output takes no step entering or leaving it.
+/// Smoothstep of linear fade position. Exact 0 and 1 at ends with flat slopes,
+/// avoiding steps on entry or exit.
 fn blend_of(fade: f64) -> f64 {
     fade * fade * (-2.0_f64).mul_add(fade, 3.0)
 }

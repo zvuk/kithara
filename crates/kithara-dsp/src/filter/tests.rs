@@ -144,9 +144,8 @@ fn silence_resets_to_the_state_of_a_fresh_filter() {
     assert_eq!(bits(&after), bits(&fresh));
 }
 
-/// At a quarter of the rate with `Q = 1/2` the section is the FIR
-/// `(1 + 2z⁻¹ + z⁻²) / 4`: after `[1, −½]` the next output is `0` while the
-/// section still remembers `−½`, so a one-frame call looks silent.
+/// At quarter rate with `Q = 1/2`, the section is FIR `(1 + 2z^-1 + z^-2) / 4`.
+/// After `[1, -0.5]`, output is `0` while state keeps `-0.5`, looking silent.
 #[kithara::test]
 fn a_quiet_call_shorter_than_the_section_memory_keeps_the_state() {
     let fir = design(RATE, RATE / 4.0, 0.5);
@@ -576,7 +575,7 @@ fn zero_input_never_grows_under_per_frame_modulation(#[case] q: f64) {
             Response::LowPass,
         )
         .expect("modulated decay");
-    // `|y2| ≤ ‖y‖ ≤ ‖s‖` and the stored state starts at norm 2·|y(kick)| ≤ 2.
+    // `|y2| ≤ ‖y‖ ≤ ‖s‖` and the stored state starts at norm 2 * |y(kick)| <= 2.
     assert!(
         plane
             .iter()

@@ -10,7 +10,7 @@ use crate::spectrum::{FftLen, SpectrumError};
 mod consts {
     use super::RealDft;
 
-    /// Samples a pool buffer may hold before its first `RealDft::ALIGN`
+    /// Samples a pool buffer can hold before its first `RealDft::ALIGN`
     /// boundary: an `f32` sits on four bytes.
     pub(super) const SLACK: usize = RealDft::ALIGN / size_of::<f32>() - 1;
 }
@@ -60,9 +60,8 @@ impl Dft {
     /// matches the portable backend's.
     pub(crate) const WINDOW_SCALE: f32 = 0.5;
 
-    /// Bins `0..=N/2` of the work's frame into `re` and `im`: the Nyquist
-    /// bin vDSP packs into `im[0]` moves to the last bin, and both edge bins
-    /// are real.
+    /// Bins `0..=N/2` of the work's frame into `re` and `im`.
+    /// The Nyquist bin from `im[0]` moves last; both edge bins are real.
     pub(crate) fn forward(
         &self,
         work: &mut Work,

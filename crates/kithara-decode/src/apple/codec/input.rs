@@ -6,7 +6,7 @@ use kithara_stream::AudioCodec;
 use super::super::{consts, converter::derive_aac_asbd_from_esds, flac};
 use crate::{DecodeError, DecodeResult, demuxer::TrackInfo};
 
-/// Computed Apple input-format triple — ASBD, frames-per-packet
+/// Computed Apple input-format triple - ASBD, frames-per-packet
 /// estimate, optional magic cookie.
 pub(super) struct AppleInputFormat {
     pub(super) asbd: AudioStreamBasicDescription,

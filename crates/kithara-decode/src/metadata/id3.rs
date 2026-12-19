@@ -329,10 +329,9 @@ impl<R: Read + Seek + ?Sized, S: HasPool<u8>> Reader<'_, R, S> {
         self.skip_unsynchronised(body, extended_size(version, size)?)
     }
 
-    /// Reads one run of an unsynchronised tag body into `out` without the
-    /// padding `0` after each `0xff`, returning how many bytes it wrote;
-    /// `0` once the tag ended. A run never holds more source bytes than
-    /// `out` has room, so it cannot write past the frame being parsed.
+    /// Reads one unsynchronised tag run into `out`, removing padding `0` after
+    /// each `0xff`. Returns bytes written, or `0` at tag end. A run never holds
+    /// more source bytes than `out` has room.
     fn pull(&mut self, body: &mut TagBody, out: &mut [u8]) -> io::Result<usize> {
         let mut raw = [0u8; ID3_UNSYNCHRONISED_RUN_BYTES];
         loop {

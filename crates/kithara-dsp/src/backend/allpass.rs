@@ -3,10 +3,9 @@ use std::ops::{Add, Div, Mul, Sub};
 use fearless_simd::{f64x2, prelude::*};
 use num_traits::ToPrimitive;
 
-/// One frame of a channel pair through `STAGES` normalized first-order
-/// all-pass sections in two-lane `f64x2`: feeds `feedback` times the previous
-/// output into the input, runs every stage at the lane's gain and stores the
-/// output for the next frame.
+/// Runs one channel-pair frame through `STAGES` normalized all-pass stages
+/// in `f64x2`. Feeds `feedback` times the last output into input, runs each
+/// stage at lane gain, and stores the output.
 #[inline(always)]
 pub(crate) fn cascade_pair<S: Simd, const STAGES: usize>(
     simd: S,

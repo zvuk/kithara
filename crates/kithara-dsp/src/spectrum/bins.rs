@@ -1,12 +1,12 @@
 use crate::backend;
 
-/// Complex spectral difference: `Σ |X − X̂|` over the common prefix of the
-/// planes, where `X̂ = X₁²·conj(X₂) / (|X₁|·|X₂|)` is the previous bin turned
-/// once more by the phase step between the two before it. A silent earlier
-/// bin, including one whose square rounds to zero, counts as phase zero and
+/// Complex spectral difference: `sum |X - X^|` over the common plane prefix.
+/// `X^ = X1^2*conj(X2) / (|X1|*|X2|)` rotates the last bin by the prior phase
+/// step. A silent earlier bin, including one whose square rounds to zero, counts as phase zero and
 /// a silent previous bin predicts zero. `bins` is `[re, im]`; caller-owned
 /// `history` is `[previous_re, previous_im, earlier_re, earlier_im]`, zeroed
 /// for a new sequence, and afterwards holds the current and previous bins.
+///
 /// Empty input returns `+0.0` and plane tails stay untouched.
 /// Allocation-free, lanes accumulate separately; accurate for non-zero
 /// magnitudes in `2e-18..=9.2e18`. Above it `(|X| + |X₁|)²` overflows; below

@@ -48,7 +48,7 @@ pub struct DecoderConfig<B, S> {
     /// Cancellation and availability owned by this opened input generation.
     #[config(skip = "transferred to the native parser input")]
     pub(crate) reader_control: Option<ReaderControl>,
-    /// File extension hint for Symphonia probe (e.g., "mp3", "aac").
+    /// File extension hint for Symphonia probe (for example, "mp3", "aac").
     #[cfg(feature = "symphonia")]
     #[config(skip = "consumed by the decoder probe", builder(into))]
     pub(crate) hint: Option<String>,

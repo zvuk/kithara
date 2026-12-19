@@ -271,10 +271,9 @@ impl StandaloneCase {
 }
 
 /// Apple's standalone `AudioFileServices` path decodes every non-fMP4
-/// container codec the production stream layer routes to it. `NativeFlac`
-/// is the regression contract: zvuk `streamfl` tracks are raw `fLaC`
-/// bitstreams that the device must decode through the Apple backend (the
-/// only decoder shipped in the iOS build — no Symphonia fallback).
+/// container codec routed to it. `NativeFlac` is the regression contract:
+/// zvuk `streamfl` tracks are raw `fLaC` bitstreams. The iOS build ships only
+/// Apple's backend, with no Symphonia fallback.
 #[kithara::test(platform = apple)]
 #[case::alac(StandaloneCase::AlacM4a)]
 #[case::native_flac(StandaloneCase::NativeFlac)]
@@ -299,7 +298,7 @@ fn apple_decodes_standalone(#[case] case: StandaloneCase, standalone_audio: [&'s
     );
 
     // The FLAC fixture is a non-silent sawtooth, so audible PCM proves the
-    // `dfLa` magic cookie was decoded for real — not silence/garbage that a
+    // `dfLa` magic cookie was decoded for real - not silence/garbage that a
     // frame count alone would let through. (The ALAC fixture is silence.)
     if matches!(case, StandaloneCase::NativeFlac) {
         let peak = samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()));

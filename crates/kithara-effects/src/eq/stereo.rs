@@ -243,9 +243,9 @@ impl StereoEq {
         }
     }
 
-    /// Takes `layout`, retuned to this EQ's rate, to cross over to once the crossover in
-    /// progress settles, and hands back the layout it displaces: one still waiting, or the one
-    /// the last crossover retired. Nothing it held is freed here.
+    /// Takes `layout`, retuned to this rate, to apply once the active crossover
+    /// settles. Returns the displaced waiting or retired layout without freeing
+    /// anything.
     pub fn take_layout(&mut self, mut layout: Box<EqLayout>) -> Option<Box<EqLayout>> {
         layout.update_sample_rate(self.sample_rate);
         layout.clear_kills();

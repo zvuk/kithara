@@ -15,10 +15,9 @@ use crate::{
     rt::FxSlotStore,
 };
 
-/// Where each parameter of a deck keeps its program state: the fixed
-/// controls, then each EQ band the deck has room for, then each unit's route,
-/// then each unit's effect parameters, each unit as wide as the effect
-/// declaring the most.
+/// Layout of each deck parameter's program state.
+/// Order: fixed controls, EQ bands, unit routes, then unit effect parameters.
+/// Each unit reserves width for the effect declaring the most parameters.
 #[derive(Clone, Copy)]
 struct Slots {
     bands: usize,

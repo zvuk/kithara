@@ -15,7 +15,7 @@ pub enum SeekLifecycleStage {
 
 /// Position of a seek target inside the source's variant/segment grid.
 ///
-/// All fields are `Option`: callers may know only some coordinates (e.g. a
+/// All fields are `Option`: callers can know only some coordinates (for example a
 /// pre-decode `SeekRequest` knows the variant but not the resolved byte
 /// range yet). Empty `SegmentLocation::default()` means "no information".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -122,7 +122,7 @@ pub enum TrackFailureKind {
     /// Decoder recreation failed at a source byte offset.
     #[error("decoder recreation failed at offset {offset}")]
     RecreateFailed {
-        /// The attempted source byte offset.
+        /// The source byte offset tried on recreate.
         offset: u64,
     },
     /// The source cancelled before natural EOF.

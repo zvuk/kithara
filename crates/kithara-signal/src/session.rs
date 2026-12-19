@@ -86,10 +86,8 @@ pub type TransportRevision = Revision<TransportRevisionTag>;
 
 /// The physical output axis covered by one render pass.
 ///
-/// This is the neutral half of a render context: the exact session-output
-/// frames, the rate they are counted in, the axis generation they belong to,
-/// and the transport fence they were committed under. It carries no musical
-/// geometry.
+/// Neutral half of a render context with no musical geometry.
+/// Holds session-output frames, sample rate, axis generation, and transport fence.
 #[derive(Clone, Debug, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(get)]
 #[non_exhaustive]

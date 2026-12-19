@@ -11,9 +11,8 @@ pub struct GainDb(f32);
 
 impl GainDb {
     /// The gain a knob sitting at `knob` asks for: `0.0` is [`Self::MIN`],
-    /// `0.5` is unity, `1.0` is [`Self::MAX`]. Each half of the travel is
-    /// scaled against its own end, so unity stays in the middle of the knob
-    /// even though the range around it is not symmetric.
+    /// `0.5` is unity, `1.0` is [`Self::MAX`]. Each half scales against its
+    /// own end, keeping unity centered despite the asymmetric range.
     #[must_use]
     pub fn at_knob(knob: f32) -> Self {
         let offset = knob.clamp(0.0, 1.0) - 0.5;
@@ -35,9 +34,8 @@ impl GainDb {
         0.5 + db / (2.0 * Self::half_span(db))
     }
 
-    /// This gain as a linear amplitude. The floor of the range means the band
-    /// is off, so it maps to exact zero rather than to the very small number
-    /// the dB curve gives there.
+    /// This gain as a linear amplitude. The floor means the band is off and
+    /// maps to exact zero instead of a tiny dB value.
     pub(crate) fn linear(self) -> f32 {
         if self == Self::MIN {
             return 0.0;
@@ -72,8 +70,8 @@ mod tests {
         assert_eq!(GainDb::at_knob(1.0), GainDb::MAX);
     }
 
-    /// The two halves are scaled separately, so the mapping is only usable if
-    /// it survives a round trip at every position, not just at the three ends.
+    /// Because the two halves scale separately, check round trips at every
+    /// position, not only at the three ends.
     #[kithara::test]
     fn a_knob_position_survives_the_round_trip() {
         for step in 0..=20u8 {
@@ -97,8 +95,8 @@ mod tests {
         assert_eq!(GainDb::MIN.linear(), 0.0);
     }
 
-    /// A request below the floor is held at the floor, so it kills the band
-    /// too rather than landing on the dB curve's value for it.
+    /// Requests below the floor clamp to the floor and kill the band instead
+    /// of using the dB curve value.
     #[kithara::test]
     fn a_gain_under_the_floor_is_exact_silence_as_well() {
         assert_eq!(GainDb::from(-30.0).linear(), 0.0);

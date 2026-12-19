@@ -11,9 +11,8 @@ use crate::{
     error::{DecodeError, DecodeResult},
 };
 
-/// Per-channel sample count to drop from the head of the target packet
-/// so the emitted chunk starts at the user's seek target rather than
-/// at the packet boundary. Returns 0 when `frame_pts >= target` or
+/// Per-channel samples dropped from the target packet head so output starts
+/// at the seek target, not the packet boundary. Returns 0 when
 /// `sample_rate == 0`. Rounds to nearest sample (half-up) so the trim
 /// matches `round(target_secs * sample_rate)` callers use to index
 /// PCM by absolute sample frame.

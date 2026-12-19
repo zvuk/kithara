@@ -19,7 +19,7 @@ pub struct InvalidCrossfade {
 pub enum CrossfadeCurve {
     /// Controls amplitude directly; unrelated tracks can have a perceived-power dip.
     Linear,
-    /// Approximately preserves power for uncorrelated tracks, but correlated material can sum louder.
+    /// About preserves power for uncorrelated tracks, but correlated material can sum louder.
     #[default]
     EqualPower,
 }

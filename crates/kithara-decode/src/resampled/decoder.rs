@@ -261,12 +261,10 @@ where
     /// Resamples every whole block the buffered input affords and emits them
     /// as one chunk.
     ///
-    /// A resampler consumes a fixed input block, so emitting one chunk per
-    /// block would hand the consumer pieces a fraction of the size the
-    /// decoder produced, while the bypassed path hands over whole decoder
-    /// chunks. A consumer that plans its work per chunk then sees the stream
-    /// break up for no reason other than the presence of a resampler, so the
-    /// blocks of one input chunk are coalesced back into one output chunk.
+    /// A resampler consumes fixed input blocks. Emitting per block breaks
+    /// chunks into pieces smaller than the bypassed path. That splits work for
+    /// per-chunk consumers only because a resampler exists. Coalesce all
+    /// blocks from one input chunk into one output chunk.
     #[kithara::hang_watchdog]
     fn drain_ready(&mut self) -> DecodeResult<Option<AudioChunk>> {
         loop {

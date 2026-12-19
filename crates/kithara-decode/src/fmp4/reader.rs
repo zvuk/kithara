@@ -55,15 +55,14 @@ pub(super) fn read_publication_boundary(source: &mut BoxedSource) -> DecodeResul
 pub(crate) enum FillStatus {
     /// Buffer fully populated.
     Ready,
-    /// Source signalled a typed pending reason — caller should
+    /// Source signalled a typed pending reason - caller must
     /// surface this as `DecoderChunkOutcome::Pending(reason)` and
     /// retry on the next `next_chunk` call.
     Pending(PendingReason),
 }
 
-/// Pool-backed segment read buffer. Drawn from the host pool region and
-/// returned to it on drop, so a steady-state decode loop recycles one
-/// high-water allocation across segments instead of mallocing per
+/// Pool-backed segment read buffer. Taken from the host pool and returned on
+/// drop. A warm decode loop recycles one buffer instead of allocating per
 /// segment.
 pub(crate) type SegmentBuf = ByteBuffer;
 
@@ -83,11 +82,9 @@ pub(crate) struct SegmentReadState {
 }
 
 impl SegmentReadState {
-    /// Build a read state over `range` backed by `buffer`, a buffer
-    /// freshly drawn from the host pool region. The buffer's retained
-    /// capacity (high-water mark carried over from a previous segment
-    /// the pool recycled) is reused; [`Self::sync_buffer_ready`] only
-    /// reallocates when this segment is larger than any seen before.
+    /// Build a read state over `range` with a fresh pooled `buffer`. Retained
+    /// capacity from an earlier segment is reused. [`Self::sync_buffer_ready`]
+    /// reallocates only for a larger segment.
     pub(crate) const fn new(range: Range<u64>, buffer: SegmentBuf) -> Self {
         Self {
             range,
@@ -96,10 +93,9 @@ impl SegmentReadState {
         }
     }
 
-    /// Set `buffer` length to exactly `total`. Growth goes through the
-    /// budget-tracked [`ByteBuffer::ensure_len`] (a plain `resize` via
-    /// `DerefMut` would leak the pool's byte budget); shrink uses
-    /// `truncate`, which keeps capacity so the high-water mark survives.
+    /// Set `buffer` length to `total`. Growth uses budget-tracked
+    /// [`ByteBuffer::ensure_len`] (plain `resize` bypasses the budget). Shrink
+    /// uses `truncate` to keep the high-water capacity.
     fn resize_to(&mut self, total: usize) -> DecodeResult<()> {
         if self.buffer.len() == total {
             return Ok(());
@@ -111,7 +107,7 @@ impl SegmentReadState {
 
     /// Resize `buffer` to the current `total()` and report whether the
     /// segment is already fully filled. Every fill checkpoint runs this
-    /// after a live-range re-resolve that may have grown or shrunk the
+    /// after a live-range re-resolve that can have grown or shrunk the
     /// target.
     fn sync_buffer_ready(&mut self) -> DecodeResult<bool> {
         let total = self.total();
@@ -126,12 +122,10 @@ impl SegmentReadState {
 }
 
 /// Which range in the live layout to re-resolve `state.range` against
-/// on each iteration. Init reads (no `segment_index`) must re-query
-/// [`ByteMap::init_segment_range`] because the post-decrypt init
-/// size on DRM streams can shrink between cursor setup and the actual
-/// read (PKCS7 padding strips up to 16 bytes off the encrypted estimate).
-/// Media reads must re-query [`ByteMap::segment_at_index`] for the
-/// same reason on individual segment sizes.
+/// on each iteration. Init reads (no `segment_index`) re-query
+/// [`ByteMap::init_segment_range`] because DRM PKCS7 padding can shrink the
+/// init size after cursor setup. Media reads re-query
+/// [`ByteMap::segment_at_index`] for the same reason.
 #[derive(Clone, Copy)]
 pub(crate) enum LiveRange<'a> {
     Init(&'a dyn ByteMap),
@@ -151,17 +145,13 @@ impl<'a> LiveRange<'a> {
 }
 
 /// Drive a `BoxedSource` to fill `state.buffer` with all bytes in
-/// `state.range`. Resumable across multiple calls.
+/// `state.range`. Resumable across more than one call.
 ///
 /// `live` lets the loop re-resolve `state.range` against the live layout
-/// on each iteration. When a DRM init or media segment commits with a
-/// smaller post-decrypt size than the HEAD estimate, the layout's
-/// reported byte range shrinks; without this re-resolve, `state.range`
-/// (captured at cursor-setup time) extends past the segment's actual
-/// end, and `HlsSource::read_at` happily fills the buffer's tail with
-/// bytes from the next segment (or from the seg-0 moof after the init).
-/// `re_mp4` then parses the trailing splice as a malformed box and
-/// errors with "failed to fill whole buffer".
+/// on each iteration. If DRM shrinks an init or media segment after commit,
+/// the layout range shrinks too. Without re-resolve, stale `state.range`
+/// reads past the segment into the next segment or seg-0 moof. `re_mp4` then
+/// fails with "failed to fill whole buffer".
 #[kithara::hang_watchdog]
 pub(crate) fn fill_segment_buffer(
     source: &mut BoxedSource,
@@ -221,13 +211,10 @@ fn finish_segment_buffer(
 }
 
 /// Re-resolve `state.range` against the live layout. Returns `true` if
-/// the range moved. When `state.range.start` shifts, any bytes already
-/// accumulated in `state.buffer` describe the OLD position in the
-/// virtual byte map (the underlying segment data now lives at a
-/// different virtual address) — we reset `state.filled = 0` and re-read
-/// from the new start. When only `state.range.end` shrinks, the prefix
-/// stays valid; cap `state.filled` so the loop doesn't try to re-read
-/// trimmed-off bytes.
+/// the range moved. If `state.range.start` shifts, buffered bytes belong to
+/// an old virtual offset. Reset `state.filled = 0` and re-read from the new
+/// start. If only `state.range.end` shrinks, keep the prefix and cap
+/// `state.filled`.
 fn refresh_range(state: &mut SegmentReadState, live: LiveRange<'_>) -> bool {
     let Some(new_range) = live.resolve() else {
         return false;
@@ -266,7 +253,7 @@ mod tests {
     use crate::{test_pools::pools, traits::BoxedSource};
 
     /// Fixed multi-segment layout whose `segment_at_index` returns each
-    /// segment's byte range unchanged — `fill_segment_buffer`'s live
+    /// segment's byte range unchanged -`fill_segment_buffer`'s live
     /// re-resolve is a no-op, isolating the buffer-capacity behaviour.
     struct FixedLayout {
         segments: Vec<Range<u64>>,
@@ -315,12 +302,10 @@ mod tests {
         }
     }
 
-    /// R-fmp4buf: segment read buffers are drawn from the typed pool region and
-    /// returned to it on drop, so a warm decode loop pays no per-segment
-    /// `malloc`. Once one warm-up read sizes a pooled buffer to the max
-    /// segment, every subsequent segment — larger or smaller — must reuse
-    /// it: the pool's `alloc_misses` must not grow and the recycled buffer
-    /// keeps the high-water capacity, with payload intact.
+    /// R-fmp4buf: segment buffers come from the typed pool and return on drop,
+    /// avoiding per-segment `malloc`. After warm-up sizes one buffer to the
+    /// max segment, later segments reuse it. `alloc_misses` stays flat and
+    /// capacity holds.
     #[kithara::test]
     fn pooled_segment_buffer_recycles_without_per_segment_malloc() {
         let max_size = 400usize;
@@ -454,11 +439,9 @@ mod tests {
         }
     }
 
-    /// Single-segment layout whose end shrinks by a few bytes once
-    /// `segment_at_index` has been polled `shrink_after` times — the
-    /// post-decrypt PKCS7 size correction (`S0 -> S0'`) seen through the
-    /// fill loop's live re-resolve, timed to land between the two
-    /// `refresh_range` calls of one fill iteration.
+    /// Single-segment layout whose end shrinks after `shrink_after` polls of
+    /// `segment_at_index`. Models post-decrypt PKCS7 shrinking (`S0 -> S0'`)
+    /// between the two `refresh_range` calls of one fill iteration.
     struct ShrinkingLayout {
         polls: AtomicUsize,
         full_end: u64,
@@ -514,14 +497,11 @@ mod tests {
         }
     }
 
-    /// R-fmp4shrink: when a DRM segment's end shrinks mid-fill (PKCS7 trims
-    /// the HEAD estimate after some bytes are already read), the
-    /// already-read prefix `[0, filled)` is valid — `refresh_range` keeps
-    /// `state.filled`, so the prefix MUST survive the buffer resize.
-    /// Regression for the `fill_segment_buffer` bug where the post-seek
-    /// re-resolve called `buffer.clear()` and zeroed that prefix, handing
-    /// `re_mp4` a buffer whose box-size field read `0x00000000` ("invalid
-    /// box size 0 at offset 0" -> decode failure -> producer failed).
+    /// R-fmp4shrink: when PKCS7 trims a DRM segment mid-fill, the read prefix
+    /// `[0, filled)` stays valid. `refresh_range` keeps `state.filled`, so the
+    /// prefix MUST survive resize. Guards against the `fill_segment_buffer` bug
+    /// where `buffer.clear()` zeroed the prefix, causing `re_mp4` to fail with
+    /// box size 0.
     #[kithara::test]
     #[case::ready(None, false)]
     #[case::read_retired(Some(InputFault::Reason(PendingReason::SessionRetired)), false)]

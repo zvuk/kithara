@@ -18,7 +18,7 @@ pub enum DecoderDuration {
 /// Decoder-owned per-track playback contract.
 ///
 /// `#[non_exhaustive]` because callers construct it with
-/// `..Default::default()` and the decoder may add further track-level facts.
+/// `..Default::default()` and the decoder can add further track-level facts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DecoderTrackInfo {
@@ -149,9 +149,8 @@ pub(crate) fn checked_audio_spec(
 
 /// Immutable original PCM geometry before a nonzero seek.
 ///
-/// Position follows the decoder's physical output clock. The comparison basis
-/// removes only the head gap reflected in that first position; wrappers retain
-/// its exact time independently of codec modelling and later PTS gaps.
+/// Position follows the physical output clock. The comparison basis drops
+/// only the head gap in that first position. Wrappers retain it unchanged.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct PcmOrigin {

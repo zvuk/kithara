@@ -286,8 +286,8 @@ fn streamed_apple(
     (decoded, ready.load(Ordering::Acquire) == u64::MAX)
 }
 
-/// A streamed MP3 that the decoder reaches before its bytes do must play on once they arrive:
-/// the same span, the same pulse per beat, and the same beat grid as Symphonia on the same file.
+/// A streamed MP3 reached before its bytes arrive must continue once they do.
+/// It must match Symphonia in span, pulse per beat, and beat grid.
 #[kithara::test(platform = apple)]
 #[case::seek_past_the_download(Some(consts::SEEK))]
 #[case::read_up_to_the_download(None)]

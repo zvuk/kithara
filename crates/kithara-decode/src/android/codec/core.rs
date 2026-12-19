@@ -55,7 +55,7 @@ enum QueuedOutput {
 
 /// Frame-level codec wrapping Android's `AMediaCodec`.
 ///
-/// fMP4 uses demuxer-provided gapless metadata. Standalone files retain the
+/// fMP4 uses demuxer-given gapless metadata. Standalone files retain the
 /// extractor's complete format when configuring `MediaCodec`, including PCM
 /// encoding and codec delay/padding. Output timestamps and EOS come from the
 /// codec's output queue.
@@ -80,8 +80,8 @@ impl AndroidCodec {
     /// # Errors
     ///
     /// Returns [`DecodeError::UnsupportedCodec`] for codecs the
-    /// `MediaCodec` codec layer doesn't accept; any FFI failure
-    /// surfaces as [`DecodeError::Backend`] via [`DecodeError::from`].
+    /// `MediaCodec` codec layer does not accept; any FFI failure
+    /// surfaces as [`DecodeError::Backend`] through [`DecodeError::from`].
     pub(crate) fn open_with_config(track: &TrackInfo) -> DecodeResult<Self> {
         let format = build_format(codec_mime(track.codec)?, track)?;
         Self::open_with_format(track, &format)
@@ -140,7 +140,7 @@ impl AndroidCodec {
     }
 
     /// Whether `MediaCodec` accepts this codec at the codec layer alone
-    /// (i.e. without an extractor providing per-track metadata).
+    /// (that is without an extractor giving per-track metadata).
     ///
     /// Container support is decided separately by the decoder factory.
     pub(crate) fn supports(codec: AudioCodec) -> bool {

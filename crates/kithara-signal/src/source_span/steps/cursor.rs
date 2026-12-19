@@ -14,9 +14,8 @@ use super::{
 };
 use crate::{ExponentialApproach, consts};
 
-/// One output frame's exact source coordinate: the decoded-source frame it
-/// falls in, the fraction past that frame, and the source advance to the next
-/// output frame.
+/// Exact source coordinate for one output frame.
+/// Holds the decoded-source frame, fraction past it, and advance to the next output.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct SourceStep {

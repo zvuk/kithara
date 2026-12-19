@@ -1,4 +1,4 @@
-//! Gapless trimmer — applies leading/trailing trim to a decoded PCM stream.
+//! Gapless trimmer - applies leading/trailing trim to a decoded PCM stream.
 
 mod buffer;
 mod core;

@@ -16,8 +16,8 @@ const NEXT: u64 = 50_000;
 /// First frame of a third source after a second clock change.
 const LATER: u64 = 90_000;
 const INCOMING_FRAMES: u32 = 16_384;
-/// Outgoing frames of the interleaving lanes: at 1.25 the last output before
-/// them sits at 102.5 and the next one at 103.75, inside the first quantum.
+/// Outgoing frames of the interleaving lanes.
+/// At 1.25, the prior output is 102.5 and the next is 103.75 in quantum one.
 const OUTGOING_FRAMES: u64 = 103;
 const QUANTUM: usize = 128;
 /// Lane frame of a command that lands between two packets of a keylocked cut.
@@ -96,7 +96,7 @@ fn ramp(pools: &PoolRegion<TestPools>, revision: u64, frame: u64, frames: u64) -
 }
 
 /// A decoder whose source clock changes with its stamp revision; it prepares
-/// the format of its latest stamp ahead of the render and may end.
+/// the format of its latest stamp ahead of the render and can end.
 struct ClockSource {
     stamp: SourceDiscontinuity,
     chunks: VecDeque<AudioChunk>,
@@ -347,9 +347,9 @@ fn reduced(numerator: u128, denominator: u128) -> (u128, u128) {
     (numerator / a, denominator / a)
 }
 
-/// Positions of the first `outputs` frames over `sources`: each source emits
-/// every output before its end, and the next one starts at the phase past it
-/// or, without a carry, on its own first frame.
+/// Positions of the first `outputs` frames over `sources`.
+/// Each source emits all outputs before its end.
+/// The next starts at the carried phase, or its first frame without a carry.
 fn law(sources: &[Source], outputs: usize) -> Vec<(u128, u128)> {
     let mut phase = 0;
     let mut positions = Vec::new();
@@ -858,9 +858,9 @@ fn repeated_clock_changes_carry_each_tail_phase(#[case] second: u64) {
     assert_law(&lane, outcome, &expected);
 }
 
-/// A carried half frame on keylocked unity: the whole incoming window of 129
-/// frames holds one output past its 128-output quantum, and the next cut
-/// finds no staged frame yet still owes it.
+/// A carried half frame on keylocked unity.
+/// The 129-frame incoming window holds one output past its 128-output quantum.
+/// The next cut finds no staged frame but still owes that output.
 #[kithara::test]
 fn a_keylocked_unity_cut_emits_the_output_its_half_phase_leaves() {
     const WHOLE: u64 = 129;
@@ -901,9 +901,8 @@ fn a_keylocked_unity_cut_emits_the_output_its_half_phase_leaves() {
     assert_law(&lane, outcome, &expected);
 }
 
-/// An approach law crossing its segment boundary inside the cut ends the
-/// outgoing source as its true EOF does; a decoder that also raises its
-/// sample rate starts at that phase on its own clock.
+/// An approach law crossing a segment boundary mid-cut ends the outgoing source.
+/// If the decoder raises its sample rate, it starts at that phase on its clock.
 #[kithara::test]
 #[case::short(Staged::ShortOf(3))]
 #[case::zero_staged(Staged::None)]
@@ -981,9 +980,8 @@ fn an_approach_cut_crosses_its_segment_boundary_into_a_faster_clock(#[case] stag
 /// Exact source position of output `k` of a handover.
 type Handover = fn(u128) -> (u128, u128);
 
-/// Source position of output `k` of a 1.25 → 1.0 handover over 8 outputs
-/// from source frame 160: a step at 1.125, or a linear ramp whose position
-/// is `160 + 1.25 k - k² / 64`.
+/// Source position of output `k` for a 1.25 -> 1.0 handover over 8 outputs
+/// from frame 160: step at 1.125, or ramp `160 + 1.25 k - k^2 / 64`.
 fn stepped_handover(k: u128) -> (u128, u128) {
     reduced(160 * SCALE + 9 * k, SCALE)
 }
