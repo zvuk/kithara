@@ -42,12 +42,17 @@ impl SpectralDelayConfig {
     }
 }
 
+impl Default for SpectralDelayConfig {
+    fn default() -> Self {
+        Self::builder()
+            .build()
+            .expect("default delay fits the default history")
+    }
+}
+
 const fn default_fft_len() -> FftLen {
     match FftLen::new(DEFAULT_FFT_LEN) {
         Ok(len) => len,
-        Err(_) => match FftLen::new(16) {
-            Ok(len) => len,
-            Err(_) => panic!("invariant: 16 and 2048 are valid FFT lengths"),
-        },
+        Err(_) => panic!("invariant: 2048 is a valid FFT length"),
     }
 }

@@ -446,6 +446,23 @@ fn feedback_repeats_a_tone_burst_six_db_down_at_each_assigned_delay() {
 }
 
 #[kithara::test]
+fn zero_hop_feedback_sums_the_coincident_repeats() {
+    let input = music(8_192);
+    let mut dry = effect(0.001, 0.25, TILT_FLAT, 0.0);
+    let mut feedback = effect(0.001, 0.25, TILT_FLAT, FEEDBACK_HALF);
+    let dry = process_stereo(&mut dry, &input[0], &input[1]);
+    let wet = process_stereo(&mut feedback, &input[0], &input[1]);
+    for (dry, wet) in dry.iter().zip(&wet) {
+        assert!(dry.iter().any(|sample| sample.abs() > FLOOR));
+        assert!(
+            dry.iter()
+                .zip(wet)
+                .all(|(dry, wet)| (wet - 2.0 * dry).abs() < 1e-5)
+        );
+    }
+}
+
+#[kithara::test]
 fn a_timed_tilt_change_is_bit_identical_across_block_partitions() {
     const CHANGE_AT: usize = 4096;
     let length = CHANGE_AT + FFT + frames(RATE / 2);
@@ -457,6 +474,28 @@ fn a_timed_tilt_change_is_bit_identical_across_block_partitions() {
     let right = render_blocks(&mut uneven, &input, &IRREGULAR, &changes);
     assert_eq!(bits(&left[0]), bits(&right[0]), "left partition identity");
     assert_eq!(bits(&left[1]), bits(&right[1]), "right partition identity");
+}
+
+#[kithara::test]
+fn silence_and_tail_retirement_do_not_change_partition_identity() {
+    let mut input = click(32_768);
+    input[0].fill(0.0);
+    input[1].fill(0.0);
+    for frame in [1_003, 17_111] {
+        input[0][frame] = 0.5;
+        input[1][frame] = -0.25;
+    }
+    let mut regular = effect(0.025, 0.25, TILT_FLAT, 0.0);
+    let mut uneven = effect(0.025, 0.25, TILT_FLAT, 0.0);
+    let left = render_blocks(&mut regular, &input, &[64], &[]);
+    let right = render_blocks(&mut uneven, &input, &[1, 37, 513, 7], &[]);
+    for (left, right) in left.iter().zip(&right) {
+        assert!(
+            left.iter()
+                .zip(right)
+                .all(|(left, right)| left.to_bits() == right.to_bits())
+        );
+    }
 }
 
 #[kithara::test]

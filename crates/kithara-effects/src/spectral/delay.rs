@@ -6,7 +6,7 @@ use std::{
 use kithara_bufpool::{HasPool, PoolError, PoolRegion, SampleBuffer};
 use kithara_dsp::{
     last_loud,
-    spectrum::{Fft, FftLen, ShortTime, Spectrum, SpectrumError},
+    spectrum::{Fft, FftLen, ShortTime, SpectrumError},
 };
 use num_traits::ToPrimitive;
 
@@ -52,8 +52,6 @@ pub struct SpectralDelay {
     left: Channel,
     right: Channel,
     depth: SampleBuffer,
-    scratch_re: SampleBuffer,
-    scratch_im: SampleBuffer,
     fft_len: FftLen,
     hops: NonZeroUsize,
     sample_rate: NonZeroU32,
@@ -120,8 +118,6 @@ impl SpectralDelay {
             left: Channel::new(fft_len, plane, pools)?,
             right: Channel::new(fft_len, plane, pools)?,
             depth: zeroed(pools, bins)?,
-            scratch_re: zeroed(pools, bins)?,
-            scratch_im: zeroed(pools, bins)?,
             fft_len,
             hops,
             sample_rate: rate,
@@ -166,39 +162,45 @@ impl SpectralDelay {
             crate::deck_effect::stereo_frame_count(input, &wet).ok_or(SpectralDelayError::Shape)?;
         let [in_left, in_right] = input;
         let [out_left, out_right] = wet;
-        let last = input.iter().filter_map(|plane| last_loud(plane, 0.0)).max();
-        let was_exhausted = self.tail_exhausted();
-        if was_exhausted && last.is_none() {
-            out_left.fill(0.0);
-            out_right.fill(0.0);
-            return Ok(());
-        }
-        process_channel(
-            &mut self.left,
-            in_left,
-            out_left,
-            &self.depth,
-            f32::from(self.feedback),
-            self.hops.get(),
-            self.fft_len.bins(),
-            &mut self.scratch_re,
-            &mut self.scratch_im,
-        )?;
-        process_channel(
-            &mut self.right,
-            in_right,
-            out_right,
-            &self.depth,
-            f32::from(self.feedback),
-            self.hops.get(),
-            self.fft_len.bins(),
-            &mut self.scratch_re,
-            &mut self.scratch_im,
-        )?;
-        self.advance_tail(last, frames)?;
-        if self.tail_exhausted() {
-            self.reset_history();
-            self.tail_age = self.tail_bound;
+        let mut cursor = 0;
+        while cursor < frames {
+            if self.tail_exhausted() {
+                let offset = in_left[cursor..]
+                    .iter()
+                    .zip(&in_right[cursor..])
+                    .position(|(&left, &right)| left != 0.0 || right != 0.0)
+                    .unwrap_or(frames - cursor);
+                let start = cursor + offset;
+                out_left[cursor..start].fill(0.0);
+                out_right[cursor..start].fill(0.0);
+                cursor = start;
+                if cursor == frames {
+                    break;
+                }
+                self.tail_age = 0;
+            }
+            let remaining = self.tail_bound - self.tail_age;
+            let count = remaining
+                .min(
+                    (frames - cursor)
+                        .to_u64()
+                        .ok_or(SpectralDelayError::Shape)?,
+                )
+                .to_usize()
+                .ok_or(SpectralDelayError::Shape)?;
+            let end = cursor + count;
+            let span = [&in_left[cursor..end], &in_right[cursor..end]];
+            let last = span.iter().filter_map(|plane| last_loud(plane, 0.0)).max();
+            let feedback = f32::from(self.feedback);
+            self.left
+                .process(span[0], &mut out_left[cursor..end], &self.depth, feedback)?;
+            self.right
+                .process(span[1], &mut out_right[cursor..end], &self.depth, feedback)?;
+            self.advance_tail(last, count)?;
+            if self.tail_exhausted() {
+                self.reset_history();
+            }
+            cursor = end;
         }
         Ok(())
     }
@@ -237,6 +239,14 @@ impl SpectralDelay {
             index: change.index,
             value: change.value,
         };
+        if !self
+            .parameters
+            .get(change.index)
+            .is_some_and(|domain| domain.contains(change.value))
+        {
+            return Err(invalid());
+        }
+        let was_exhausted = self.tail_exhausted();
         let param = SpectralParam::try_from(change.index).map_err(|()| invalid())?;
         match param {
             SpectralParam::Longest => {
@@ -264,7 +274,7 @@ impl SpectralDelay {
             }
         }
         self.tail_bound = self.declared_tail()?;
-        if self.tail_exhausted() {
+        if was_exhausted {
             self.tail_age = self.tail_bound;
         } else {
             self.restart_tail();
@@ -331,8 +341,6 @@ impl SpectralDelay {
     fn reset_history(&mut self) {
         self.left.reset();
         self.right.reset();
-        self.scratch_re.fill(0.0);
-        self.scratch_im.fill(0.0);
     }
 }
 
@@ -372,6 +380,28 @@ impl Channel {
         })
     }
 
+    fn process(
+        &mut self,
+        input: &[f32],
+        output: &mut [f32],
+        depth: &[f32],
+        feedback: f32,
+    ) -> Result<(), SpectralDelayError> {
+        let Self {
+            kernel,
+            re,
+            im,
+            write,
+        } = self;
+        let hops = re.len() / depth.len();
+        kernel.process(input, output, |spectrum| {
+            delay_plane(spectrum.re_mut(), re, *write, depth, feedback);
+            delay_plane(spectrum.im_mut(), im, *write, depth, feedback);
+            *write = (*write + 1) % hops;
+        })?;
+        Ok(())
+    }
+
     fn reset(&mut self) {
         self.kernel.reset();
         self.re.fill(0.0);
@@ -380,127 +410,30 @@ impl Channel {
     }
 }
 
-fn process_channel(
-    channel: &mut Channel,
-    input: &[f32],
-    output: &mut [f32],
+/// Each plane has the same prepared hop count and bin count as the depth table.
+fn delay_plane(
+    spectrum: &mut [f32],
+    history: &mut [f32],
+    write: usize,
     depth: &[f32],
     feedback: f32,
-    hops: usize,
-    bins: usize,
-    scratch_re: &mut [f32],
-    scratch_im: &mut [f32],
-) -> Result<(), SpectralDelayError> {
-    let Channel {
-        kernel,
-        re,
-        im,
-        write,
-    } = channel;
-    kernel.process(input, output, |spectrum| {
-        apply_hop(
-            spectrum, re, im, write, depth, feedback, hops, bins, scratch_re, scratch_im,
-        );
-    })?;
-    Ok(())
-}
-
-fn apply_hop(
-    spectrum: &mut Spectrum,
-    history_re: &mut [f32],
-    history_im: &mut [f32],
-    write: &mut usize,
-    depth: &[f32],
-    feedback: f32,
-    hops: usize,
-    bins: usize,
-    scratch_re: &mut [f32],
-    scratch_im: &mut [f32],
 ) {
-    if hops == 0 {
-        return;
-    }
-    let slot = *write;
-    for (bin, depth_k) in depth.iter().enumerate().take(bins) {
-        let delay = depth_to_hops(*depth_k, hops);
-        let (out_re, out_im) = if delay == 0 {
-            (
-                spectrum.re().get(bin).copied().unwrap_or(0.0),
-                spectrum.im().get(bin).copied().unwrap_or(0.0),
-            )
+    let bins = depth.len();
+    let hops = history.len() / bins;
+    let direct_gain = (1.0 - feedback).recip();
+    for (bin, (sample, depth)) in spectrum.iter_mut().zip(depth).enumerate() {
+        let delay = depth
+            .to_usize()
+            .expect("prepared depth is a whole hop count");
+        // At zero depth, output = input + feedback * output. Feedback below
+        // unity bounds this coincident sum without a recursive computation.
+        let output = if delay == 0 {
+            *sample * direct_gain
         } else {
-            read_bin(history_re, history_im, slot, delay, hops, bin, bins)
+            history[((write + hops - delay) % hops) * bins + bin]
         };
-        if let Some(sample) = scratch_re.get_mut(bin) {
-            *sample = out_re;
-        }
-        if let Some(sample) = scratch_im.get_mut(bin) {
-            *sample = out_im;
-        }
-    }
-    for (bin, ((in_re, in_im), (out_re, out_im))) in spectrum
-        .re()
-        .iter()
-        .zip(spectrum.im())
-        .zip(scratch_re.iter().zip(scratch_im.iter()))
-        .enumerate()
-        .take(bins)
-    {
-        write_bin(
-            history_re,
-            history_im,
-            slot,
-            bin,
-            bins,
-            *in_re + feedback * *out_re,
-            *in_im + feedback * *out_im,
-        );
-    }
-    for (dst, src) in spectrum.re_mut().iter_mut().zip(scratch_re.iter()) {
-        *dst = *src;
-    }
-    for (dst, src) in spectrum.im_mut().iter_mut().zip(scratch_im.iter()) {
-        *dst = *src;
-    }
-    *write = slot.wrapping_add(1);
-    if *write == hops {
-        *write = 0;
-    }
-}
-
-fn read_bin(
-    history_re: &[f32],
-    history_im: &[f32],
-    write: usize,
-    delay: usize,
-    hops: usize,
-    bin: usize,
-    bins: usize,
-) -> (f32, f32) {
-    let back = delay.min(hops);
-    let hop = write.wrapping_add(hops).wrapping_sub(back) % hops;
-    let index = hop.saturating_mul(bins).saturating_add(bin);
-    (
-        history_re.get(index).copied().unwrap_or(0.0),
-        history_im.get(index).copied().unwrap_or(0.0),
-    )
-}
-
-fn write_bin(
-    history_re: &mut [f32],
-    history_im: &mut [f32],
-    write: usize,
-    bin: usize,
-    bins: usize,
-    re: f32,
-    im: f32,
-) {
-    let index = write.saturating_mul(bins).saturating_add(bin);
-    if let Some(sample) = history_re.get_mut(index) {
-        *sample = re;
-    }
-    if let Some(sample) = history_im.get_mut(index) {
-        *sample = im;
+        history[write * bins + bin] = *sample + feedback * output;
+        *sample = output;
     }
 }
 
@@ -596,6 +529,9 @@ fn history_hops(
         .to_usize()
         .ok_or(SpectralDelayError::Geometry(geometry_rate))?
         .max(1);
+    if hops > usize::from(u16::MAX) {
+        return Err(SpectralDelayError::Geometry(geometry_rate));
+    }
     NonZeroUsize::new(hops).ok_or(SpectralDelayError::Geometry(geometry_rate))
 }
 
