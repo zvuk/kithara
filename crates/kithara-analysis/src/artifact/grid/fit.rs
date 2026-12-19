@@ -265,8 +265,11 @@ fn stretches<'a>(
             .filter(|(_, beat)| !line.supports(beat.at))
             .collect();
         if departures.len() >= 2 {
-            let mut gaps: Vec<_> = departures
+            // Measure adjacent observations around departures. Removing
+            // parent-line matches would turn these into missing-beat gaps.
+            let mut gaps: Vec<_> = changed
                 .windows(2)
+                .filter(|pair| !line.supports(pair[0].1.at) || !line.supports(pair[1].1.at))
                 .map(|pair| {
                     let gap = pair[1].1.at - pair[0].1.at;
                     gap / (gap / line.period).round().max(1.0)
@@ -277,7 +280,14 @@ fn stretches<'a>(
                 return false;
             };
             let support = other.score(changed).0;
-            let bounds = separate(changed, line, other);
+            let mut bounds = separate(changed, line, other);
+            if bounds.start > 0 {
+                let previous = changed[bounds.start - 1].1.at;
+                let precision = 1e-9 + 8.0 * f64::EPSILON * previous.abs();
+                if line.residual(previous) <= precision && other.residual(previous) <= precision {
+                    bounds.start -= 1;
+                }
+            }
             let seam = other.intercept
                 + other.coordinate(changed[bounds.start].1.at).round() * other.period;
             if support >= consts::MIN_STEADY_BEATS
@@ -592,5 +602,24 @@ mod tests {
         let live = place(&steady, 120.0, None, None).expect("live fits");
         assert!(bounded.archive_witness_eligible);
         assert_eq!(bounded.measured, live.measured);
+    }
+
+    #[kithara::test]
+    fn ninety_bpm_departure_retains_its_measured_period() {
+        let markers: Vec<_> = (0..95_u32)
+            .map(|ordinal| {
+                let frame = if ordinal < 48 {
+                    u64::from(ordinal) * 24_000
+                } else {
+                    47 * 24_000 + u64::from(ordinal - 47) * 32_000
+                };
+                let at = frame.to_f64().expect("fixture source frame") / 48_000.0;
+                (frame, GridBeat { at, ordinal: 0 })
+            })
+            .collect();
+        let placement = place(&markers, 120.0, None, None).expect("placement");
+        assert_eq!(placement.measured.len(), markers.len());
+        let last = placement.stretches.last().expect("closing stretch");
+        assert!((last.line.period - 2.0 / 3.0).abs() < 1e-6);
     }
 }
