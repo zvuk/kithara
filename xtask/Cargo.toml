@@ -32,6 +32,7 @@ cli = [
     "dep:clap",
     "dep:delegate",
     "dep:derive_more",
+    "dep:fieldwork",
     "dep:filetime",
     "dep:fs4",
     "dep:glob",
@@ -63,6 +64,7 @@ cargo_metadata = { workspace = true, optional = true }
 clap = { workspace = true, optional = true }
 delegate = { workspace = true, optional = true }
 derive_more = { workspace = true, optional = true }
+fieldwork = { workspace = true, optional = true }
 filetime = { workspace = true, optional = true }
 fs4 = { workspace = true, optional = true }
 glob = { workspace = true, optional = true }

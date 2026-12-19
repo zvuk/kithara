@@ -851,17 +851,19 @@ mod tests {
             );
             return;
         }
-        let status = Command::new(env::current_exe().unwrap())
+        let output = Command::new(env::current_exe().unwrap())
             .args([
                 "--exact",
-                "ci::process::tests::recordings_isolate_job_context_from_executor",
+                "runner::tests::recordings_isolate_job_context_from_executor",
                 "--nocapture",
             ])
             .env(CHILD, "1")
             .env("GIT_CLONE_PATH", "executor-checkout")
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("1 passed"), "{stdout}");
     }
 
     /// One tool asked two questions needs two answers: `xcrun` both creates a

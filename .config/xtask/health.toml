@@ -51,6 +51,7 @@ lockbud_exclude = [
   "kithara-devtools-arch",
   "kithara-devtools-context",
   "kithara-devtools-idioms",
+  "kithara-devtools-lease",
   "kithara-devtools-perf",
   "kithara-devtools-quality",
   "kithara-devtools-ratchet",
