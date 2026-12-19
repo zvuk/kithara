@@ -272,9 +272,14 @@ where
 /// Turns a physical window pointer into the logical point the UI speaks in.
 ///
 /// A pointer the window has not yet placed, or has left, is unknown, and so
-/// is any pointer under a non-positive or non-finite scale factor.
+/// is any pointer under a non-positive or non-finite scale factor, or one
+/// whose logical position does not fit a finite `f32`.
 pub(super) fn scale_pointer(pointer: PhysicalPosition<f64>, scale: f64, known: bool) -> Option<Pt> {
-    (known && scale.is_finite() && scale > 0.0).then(|| logical_point(pointer, scale))
+    if !known || !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let at = logical_point(pointer, scale);
+    (at.x.is_finite() && at.y.is_finite()).then_some(at)
 }
 
 fn logical_point(pointer: PhysicalPosition<f64>, scale: f64) -> Pt {

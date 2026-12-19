@@ -125,6 +125,19 @@ fn a_known_pointer_is_scaled_into_logical_points() {
         scale_pointer(PhysicalPosition::new(100.0, 50.0), 0.0, true),
         None
     );
+    for (x, y) in [
+        (f64::NAN, 1.0),
+        (1.0, f64::INFINITY),
+        (f64::NEG_INFINITY, 1.0),
+        (1.0e300, 1.0),
+        (1.0, -1.0e300),
+    ] {
+        assert_eq!(
+            scale_pointer(PhysicalPosition::new(x, y), 2.0, true),
+            None,
+            "({x}, {y})"
+        );
+    }
 }
 
 #[kithara::test]
