@@ -13,7 +13,7 @@ fn detects_whole_attribute_stacks_in_either_order() {
         "#[kithara::test(native)] #[cfg(windows)] fn check() {}",
         "#[cfg(feature = \"x\")] /* reason */ #[should_panic] #[kithara::test] fn check() {}",
         "#[cfg(all(unix, not(miri),))] #[kithara::test] fn trailing() {}",
-        "#[cfg(all(unix, not(miri)))] #[case::one(1)] fn check() {}",
+        "#[cfg(all(unix, not(miri)))] #[kithara::test] #[case::one(1)] fn check() {}",
         "mod nested { #[cfg(unix)] #[kithara::test] fn check() {} }",
         "macro_rules! checks { () => { #[cfg(unix)] #[kithara::test] fn $name() {} }; }",
     ] {
@@ -79,4 +79,70 @@ fn fixes_without_changing_case_scope_or_existing_options() {
 #[test]
 fn scans_tests_and_tooling() {
     assert_eq!(TestCfg.policy(), ScanPolicy::WorkspaceSources);
+}
+
+#[test]
+fn skips_macro_matchers_and_fixes_only_expansion_bodies() {
+    let matcher = "macro_rules! m { (#[cfg(unix)] #[kithara::test] $item:item) => { $item }; }";
+    assert!(inspect(matcher).is_empty());
+    assert_eq!(rewrite(matcher, &inspect(matcher)), matcher);
+    for (open, close) in [("{", "}"), ("(", ")"), ("[", "]")] {
+        let source = format!(
+            "macro_rules! m {open} (#[cfg(unix)] #[kithara::test] $item:item) => {{ $item }}; () => {{ #[cfg(windows)] #[kithara::test] fn check() {{}} }}; {close}"
+        );
+        let findings = inspect(&source);
+        assert_eq!(findings.len(), 1, "{source}");
+        let fixed = rewrite(&source, &findings);
+        assert_eq!(
+            fixed,
+            source.replace(
+                "#[cfg(windows)] #[kithara::test]",
+                "#[kithara::test(cfg(windows))]"
+            )
+        );
+        assert!(inspect(&fixed).is_empty());
+    }
+}
+
+#[test]
+fn uses_argument_tokens_for_commas_after_comments() -> syn::Result<()> {
+    for (args, expected) in [
+        ("native, /* reason */", "native, /* reason */cfg(unix)"),
+        ("native, // reason\n", "native, // reason\ncfg(unix)"),
+        ("/* reason */", "/* reason */cfg(unix)"),
+        ("native /* reason */", "native /* reason */, cfg(unix)"),
+    ] {
+        let source = format!("#[cfg(unix)] #[kithara::test({args})] fn check() {{}}");
+        let fixed = rewrite(&source, &inspect(&source));
+        assert_eq!(
+            fixed,
+            format!("#[kithara::test({expected})] fn check() {{}}")
+        );
+        let function = syn::parse_str::<syn::ItemFn>(&fixed)?;
+        let syn::Meta::List(attribute) = &function.attrs[0].meta else {
+            panic!("expected harness arguments");
+        };
+        let _ = attribute.parse_args::<kithara_test_args::TestArgs>()?;
+        assert!(inspect(&fixed).is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn requires_the_kithara_test_owner_for_case_stacks() {
+    for source in [
+        "#[cfg(unix)] #[rstest] #[case(1)] fn check(#[case] n: u8) {}",
+        "#[rstest::rstest] #[case::one(1)] #[cfg(unix)] fn check(#[case] n: u8) {}",
+        "#[cfg(unix)] #[case::one(1)] fn template() {}",
+        "#[cfg(unix)] #[kithara::asset(ext = \"wav\")] #[case::one(1)] fn asset() {}",
+    ] {
+        assert!(inspect(source).is_empty(), "{source}");
+        assert_eq!(rewrite(source, &inspect(source)), source);
+    }
+    let source = "#[cfg(unix)] #[case::one(1)] #[kithara::test] fn check(#[case] n: u8) {}";
+    assert_eq!(inspect(source).len(), 1);
+    assert_eq!(
+        rewrite(source, &inspect(source)),
+        "#[case::one(1)] #[kithara::test(cfg(unix))] fn check(#[case] n: u8) {}"
+    );
 }

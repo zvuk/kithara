@@ -8,7 +8,7 @@ use syn::Meta;
 pub(super) struct Finding {
     pub(super) line: usize,
     gates: Vec<Group>,
-    harness: Option<Group>,
+    harness: Group,
 }
 
 /// Tokens retain macro templates and skip strings and comments.
@@ -38,6 +38,20 @@ fn inspect_tokens(tokens: TokenStream, findings: &mut Vec<Finding>) {
         if !attributes.is_empty() {
             inspect_attributes(&attributes, findings);
         }
+        if let [
+            TokenTree::Ident(keyword),
+            TokenTree::Punct(bang),
+            TokenTree::Ident(_),
+            TokenTree::Group(body),
+            ..,
+        ] = &tokens[index..]
+            && keyword == "macro_rules"
+            && bang.as_char() == '!'
+        {
+            inspect_macro_rules(body.stream(), findings);
+            index += 4;
+            continue;
+        }
         if let Some(TokenTree::Group(group)) = tokens.get(index) {
             inspect_tokens(group.stream(), findings);
         }
@@ -45,11 +59,27 @@ fn inspect_tokens(tokens: TokenStream, findings: &mut Vec<Finding>) {
     }
 }
 
+/// Matchers describe input tokens. Only expansion bodies contain emitted code.
+fn inspect_macro_rules(tokens: TokenStream, findings: &mut Vec<Finding>) {
+    let tokens: Vec<_> = tokens.into_iter().collect();
+    for rule in tokens.windows(4) {
+        if let [
+            TokenTree::Group(_),
+            TokenTree::Punct(equal),
+            TokenTree::Punct(arrow),
+            TokenTree::Group(body),
+        ] = rule
+            && equal.as_char() == '='
+            && arrow.as_char() == '>'
+        {
+            inspect_tokens(body.stream(), findings);
+        }
+    }
+}
+
 fn inspect_attributes(attributes: &[Group], findings: &mut Vec<Finding>) {
     let mut gates = Vec::new();
     let mut harness = None;
-    let mut case = false;
-    let mut asset = false;
     for group in attributes {
         let Ok(meta) = syn::parse2::<Meta>(group.stream()) else {
             continue;
@@ -64,13 +94,11 @@ fn inspect_attributes(attributes: &[Group], findings: &mut Vec<Finding>) {
             gates.push(group.clone());
         } else if names == ["kithara", "test"] {
             harness = Some(group.clone());
-        } else if names == ["kithara", "asset"] {
-            asset = true;
-        } else if names.first().is_some_and(|name| name == "case") {
-            case = true;
         }
     }
-    if !gates.is_empty() && (harness.is_some() || (case && !asset)) {
+    if !gates.is_empty()
+        && let Some(harness) = harness
+    {
         findings.push(Finding {
             line: gates[0].span().start().line,
             gates,
@@ -125,10 +153,12 @@ fn inner(source: &str, group: &Group) -> String {
     source[group.span_open().byte_range().end..group.span_close().byte_range().start].to_owned()
 }
 
-fn append(source: &str, group: &Group, option: &str) -> (Range<usize>, String) {
+fn append(group: &Group, option: &str) -> (Range<usize>, String) {
     let end = group.span_close().byte_range().start;
-    let prefix = inner(source, group);
-    let separator = if prefix.trim().is_empty() || prefix.trim_end().ends_with(',') {
+    let last = group.stream().into_iter().last();
+    let separator = if last.is_none()
+        || matches!(last, Some(TokenTree::Punct(comma)) if comma.as_char() == ',')
+    {
         ""
     } else {
         ", "
@@ -138,10 +168,8 @@ fn append(source: &str, group: &Group, option: &str) -> (Range<usize>, String) {
 
 fn edits(source: &str, finding: &Finding) -> Vec<(Range<usize>, String)> {
     // A gate on a parameterized function applies to every case. Never move it
-    // to the next case alone. Standalone case templates need an explicit edit.
-    let Some(harness) = &finding.harness else {
-        return Vec::new();
-    };
+    // to the next case alone.
+    let harness = &finding.harness;
     let predicates: Vec<_> = finding
         .gates
         .iter()
@@ -168,7 +196,7 @@ fn edits(source: &str, finding: &Finding) -> Vec<(Range<usize>, String)> {
                 format!("all({}, {predicate})", inner(source, existing)),
             ));
         } else {
-            edits.push(append(source, &args, &format!("cfg({predicate})")));
+            edits.push(append(&args, &format!("cfg({predicate})")));
         }
     } else {
         let end = harness.span_close().byte_range().start;
