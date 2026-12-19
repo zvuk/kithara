@@ -1107,13 +1107,16 @@ mod tests {
             .build()
     }
 
-    fn published(analysis: &TrackAnalysis) -> BpmInfo {
+    fn announcement(analysis: &TrackAnalysis) -> Option<BpmInfo> {
         let grid = analysis.grid().expect("the publication states a grid");
         bpm_info_from_grid(
             grid.as_raw(),
             analysis.beat().and_then(BeatSnapshot::confidence),
         )
-        .expect("a grid names a tempo")
+    }
+
+    fn published(analysis: &TrackAnalysis) -> BpmInfo {
+        announcement(analysis).expect("a grid names a tempo")
     }
 
     #[kithara::test(native)]
@@ -1130,11 +1133,11 @@ mod tests {
 
     #[kithara::test(native)]
     fn a_tempo_with_nothing_detected_publishes_no_confidence() {
-        let info = published(&analysed(vec![(0, None), (22_050, None)]));
+        let info = announcement(&analysed(vec![(0, None), (22_050, None)]));
 
-        assert_eq!(
-            info.confidence, None,
-            "an extrapolated grid names no confidence rather than a zero"
+        assert!(
+            info.is_none(),
+            "a grid with no measured marker names no tempo, so nothing claims a confidence"
         );
     }
 

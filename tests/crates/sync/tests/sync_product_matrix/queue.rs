@@ -45,7 +45,7 @@ const SOURCES: &[&str] = &[
     "rhythm_wav_house_124_aligned",
     "rhythm_wav_downtempo_96_aligned",
     "rhythm_wav_techno_132_aligned",
-    "rhythm_wav_trip_hop_74_aligned",
+    "rhythm_wav_16s_trip_hop_74_aligned",
     "rhythm_wav_breakbeat_140_aligned",
 ];
 const REAL_SOURCES: &[&str] = &[
@@ -179,13 +179,18 @@ impl Voice {
             "native stereo fixture"
         );
         if self.kind == MusicCase::Natural {
+            let expected_secs = if self.asset.entry().name.starts_with("rhythm_wav_16s_") {
+                16
+            } else {
+                12
+            };
             assert_eq!(
                 fixture
                     .presentation_frames
                     .expect("exact native presentation")
                     .get(),
-                u64::from(RATE) * 12,
-                "the fixed fixture is twelve seconds of stereo music"
+                u64::from(RATE) * expected_secs,
+                "the fixed fixture matches its declared stereo duration"
             );
         }
         tracing::info!(target: "kithara_test::sync::queue321", phase = "reference_prepared",
@@ -2189,12 +2194,12 @@ impl QueueMusic {
             let model = provider.beat_grid(index);
             let entry = Position::from_secs_f64(start.seconds(Some(&model)));
             let pinned_cue = match *name {
-                "library_flac_48k_zvuk_176114086" => Some((64, 29.664161797)),
+                "library_flac_48k_zvuk_176114086" => Some((64, 29.664094936)),
                 "library_flac_48k_zvuk_113675858" if self.forward_oracle => {
-                    Some((128, 58.197003289))
+                    Some((128, 58.197023491))
                 }
-                "library_flac_48k_zvuk_113675858" => Some((96, 43.651788585)),
-                "library_flac_48k_zvuk_122881119" => Some((66, 32.153970477)),
+                "library_flac_48k_zvuk_113675858" => Some((96, 43.651798117)),
+                "library_flac_48k_zvuk_122881119" => Some((66, 32.153950926)),
                 _ => None,
             };
             if let Some((ordinal, seconds)) = pinned_cue {
@@ -4090,7 +4095,7 @@ async fn one_queue_crossfades_five_music_tracks_and_retargets_host_during_overla
             ("rhythm_wav_house_124_aligned", Start::Seconds(0.0)),
             ("rhythm_wav_downtempo_96_aligned", Start::Seconds(0.0)),
             ("rhythm_wav_techno_132_aligned", Start::Seconds(0.0)),
-            ("rhythm_wav_trip_hop_74_aligned", Start::Seconds(0.0)),
+            ("rhythm_wav_16s_trip_hop_74_aligned", Start::Seconds(0.0)),
             ("rhythm_wav_breakbeat_140_aligned", Start::Seconds(0.0)),
         ],
         0,

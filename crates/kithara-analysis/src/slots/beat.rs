@@ -10,7 +10,7 @@ use super::{Intake, Opens};
 pub(crate) use crate::beat::{DetectOutput, DetectRequest};
 use crate::{
     BeatArtifact, BlobError,
-    beat::{BeatAnalyzer, BeatDetector, BeatPassConfig, GridParams, extend_over},
+    beat::{BeatAnalyzer, BeatDetector, BeatPassConfig, GridParams},
     config::BeatAnalysisConfig,
     model::detector as default_beat_detector,
     progress::BeatResume,
@@ -215,13 +215,7 @@ where
             None => analyzer.snapshot_deferred(ending),
         };
         match grid {
-            Ok(grid) => {
-                let grid = match extent {
-                    Some(extent) => extend_over(grid, extent, analyzer.source_rate()),
-                    None => grid,
-                };
-                Some((grid, analyzer.unanalysed(extent)))
-            }
+            Ok(grid) => Some((grid, analyzer.unanalysed(extent))),
             Err(error) => {
                 warn!(?error, "beat analysis failed; leaving the beat slot empty");
                 None

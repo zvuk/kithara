@@ -5,11 +5,13 @@ use kithara_platform::time::Duration;
 use kithara_sync::Meter;
 use kithara_test_utils::kithara;
 use num_traits::cast::ToPrimitive;
+use rangemap::RangeSet;
 
 use super::BeatGridUnavailable;
 use crate::{
     BeatArtifact,
     artifact::{
+        FitRegion,
         snapshot::{BeatSnapshot, BeatState},
         track::{AnalysisToken, TrackAnalysis},
     },
@@ -51,10 +53,21 @@ fn artifact_analysis_at(
     state: BeatState,
     origin: Option<Duration>,
 ) -> TrackAnalysis {
+    let mut coverage = RangeSet::new();
+    let covered_end = extent.or_else(|| {
+        artifact
+            .beats()
+            .last()
+            .and_then(|&frame| frame.checked_add(1))
+    });
+    if let Some(end) = covered_end.filter(|&end| end > 0) {
+        coverage.insert(0..end);
+    }
     TrackAnalysis::builder()
         .maybe_media_origin(origin)
         .token(AnalysisToken::from("track-42"))
         .source_sample_rate(NonZeroU32::new(rate).expect("invariant: a fixture rate is set"))
+        .coverage(coverage)
         .beat(BeatSnapshot::new(artifact, state, Vec::new()))
         .maybe_extent(extent)
         .revision(7)
@@ -471,16 +484,21 @@ fn a_marker_that_names_no_beat_is_left_out_of_the_grid() {
 
 #[kithara::test(native)]
 fn the_bar_the_downbeats_keep_becomes_the_meter() {
-    let beats: Vec<u64> = (0..9).map(|beat| beat * consts::PERIOD_48).collect();
+    let beats: Vec<u64> = (0..16).map(|beat| beat * consts::PERIOD_48).collect();
     let model = grid(&analysis(
         consts::RATE_48,
         &beats,
-        &[0, 4 * consts::PERIOD_48, 8 * consts::PERIOD_48],
+        &[
+            0,
+            4 * consts::PERIOD_48,
+            8 * consts::PERIOD_48,
+            12 * consts::PERIOD_48,
+        ],
         None,
         BeatState::Final,
     ));
 
-    assert_eq!(downbeat_ordinals(&model), [0, 4, 8]);
+    assert_eq!(downbeat_ordinals(&model), [0, 4, 8, 12]);
     assert_eq!(
         model
             .as_raw()
@@ -594,9 +612,9 @@ fn a_marker_past_the_stated_length_is_dropped_rather_than_published() {
 #[kithara::test]
 fn a_raw_grid_with_an_origin_matches_the_imported_media_grid() {
     let imported = BeatGridModel::try_from(RawBeatGrid {
-        duration: Some(4.5),
+        duration: Some(8.0),
         bpm: 120.0,
-        beats: (0..9)
+        beats: (0..16)
             .map(|ordinal| GridBeat {
                 at: f64::from(ordinal) * 0.5,
                 ordinal: i64::from(ordinal),
@@ -617,17 +635,17 @@ fn a_raw_grid_with_an_origin_matches_the_imported_media_grid() {
     for offset in [529, 1105] {
         let raw = BeatArtifact::new(
             120.0,
-            (0..9)
+            (0..16)
                 .map(|beat| (offset + beat * 22_050, Some(1.0)))
                 .collect(),
-            [0, 4, 8]
+            [0, 4, 8, 12]
                 .map(|beat| (offset + beat * 22_050, Some(0.9)))
                 .to_vec(),
         );
         let analysis = artifact_analysis_at(
             rate.get(),
             raw.clone(),
-            Some(offset + 198_450),
+            Some(offset + 352_800),
             BeatState::Final,
             Some(spec.duration_for(offset).expect("origin is representable")),
         );
@@ -636,7 +654,7 @@ fn a_raw_grid_with_an_origin_matches_the_imported_media_grid() {
             analysis.beat().expect("raw artifact survives").artifact(),
             &raw
         );
-        assert_eq!(analysis.extent(), Some(offset + 198_450));
+        assert_eq!(analysis.extent(), Some(offset + 352_800));
     }
 }
 
@@ -724,5 +742,563 @@ fn an_extent_before_the_media_origin_is_a_typed_refusal() {
             origin: 24_000,
             end: 12_000,
         })
+    );
+}
+
+fn meter_pair(model: &BeatGridModel) -> Option<(u16, i64)> {
+    model
+        .as_raw()
+        .meter
+        .map(|m| (m.beats_per_bar.get(), m.origin_beat_ordinal))
+}
+
+fn steady_frames(range: std::ops::Range<u64>) -> Vec<u64> {
+    range.map(|beat| beat * consts::PERIOD_48).collect()
+}
+
+fn measured_frames(range: std::ops::Range<u64>) -> Vec<(u64, Option<f32>)> {
+    range
+        .map(|beat| (beat * consts::PERIOD_48, Some(0.9)))
+        .collect()
+}
+
+fn grid48(beats: &[u64], downbeats: &[u64], extent: Option<u64>) -> BeatGridModel {
+    grid(&analysis(
+        consts::RATE_48,
+        beats,
+        downbeats,
+        extent,
+        BeatState::Final,
+    ))
+}
+
+#[kithara::test(native)]
+fn extrapolated_markers_in_artifact_do_not_influence_fit_or_meter() {
+    let beats: Vec<(u64, Option<f32>)> = measured_frames(0..32)
+        .into_iter()
+        .chain((32..64u64).map(|b| (b * consts::PERIOD_48 + 1_440, None)))
+        .collect();
+    let downbeats: Vec<(u64, Option<f32>)> = measured_frames(0..32)
+        .into_iter()
+        .step_by(4)
+        .chain(
+            (33..64u64)
+                .step_by(4)
+                .map(|b| (b * consts::PERIOD_48 + 1_440, None)),
+        )
+        .collect();
+    let model = grid(&artifact_analysis(
+        consts::RATE_48,
+        BeatArtifact::new(consts::BPM, beats, downbeats),
+        None,
+        BeatState::Final,
+    ));
+
+    assert_eq!(ordinals(&model), (0..32).collect::<Vec<_>>());
+    assert!((model.as_raw().bpm - consts::BPM).abs() < 0.01);
+    assert_eq!(meter_pair(&model), Some((4, 0)));
+}
+
+#[kithara::test(native)]
+fn drifted_fade_tail_extrapolates_from_steady_line() {
+    let beats: Vec<(u64, Option<f32>)> = measured_frames(0..64)
+        .into_iter()
+        .chain((64..67u64).map(|b| (b * consts::PERIOD_48 - 13_440, Some(0.6))))
+        .collect();
+    let downbeats: Vec<(u64, Option<f32>)> =
+        measured_frames(0..64).into_iter().step_by(4).collect();
+    let extent = 43 * u64::from(consts::RATE_48);
+    let analysis = artifact_analysis(
+        consts::RATE_48,
+        BeatArtifact::new(consts::BPM, beats, downbeats),
+        Some(extent),
+        BeatState::Final,
+    );
+    let model = grid(&analysis);
+    let raw_beats = &model.as_raw().beats;
+    let last = raw_beats.last().expect("outro extrapolated beats exist");
+    assert!(
+        last.at >= 42.0 && last.at < 43.0,
+        "outro must reach fade tail on steady line, got {last:?}"
+    );
+    assert_eq!(last.ordinal, 85);
+    assert_eq!(raw_beats.len(), 86);
+    assert!((raw_beats[64].at - 32.0).abs() < 1e-6);
+
+    let support = analysis.grid_support();
+    assert_eq!(support.inlier_beats(), Some(64));
+    assert_eq!(
+        support.clean_spans(),
+        std::slice::from_ref(&(0..63 * consts::PERIOD_48 + 1))
+    );
+}
+
+#[kithara::test(native)]
+fn vocal_intro_projects_bounded_up_to_horizon_and_stops_at_media_origin() {
+    let long = artifact_analysis(
+        consts::RATE_48,
+        BeatArtifact::new(
+            consts::BPM,
+            measured_frames(40..80),
+            measured_frames(40..80).into_iter().step_by(4).collect(),
+        ),
+        Some(80 * consts::PERIOD_48),
+        BeatState::Final,
+    );
+    let long_model = grid(&long);
+    assert_eq!(long_model.as_raw().beats.len(), 72);
+    assert_eq!(long_model.as_raw().beats[0].ordinal, -32);
+    assert!((long_model.as_raw().beats[0].at - 4.0).abs() < 1e-6);
+    assert_eq!(long.grid_support().inlier_beats(), Some(40));
+    assert_eq!(
+        long.grid_support().clean_spans(),
+        std::slice::from_ref(&(40 * consts::PERIOD_48..79 * consts::PERIOD_48 + 1))
+    );
+
+    let beats_short_intro = steady_frames(12..52);
+    let short_model = grid48(&beats_short_intro, &[], Some(52 * consts::PERIOD_48));
+    assert_eq!(short_model.as_raw().beats[0].ordinal, -12);
+    assert!((short_model.as_raw().beats[0].at - 0.0).abs() < 1e-6);
+    assert_eq!(short_model.as_raw().beats.len(), 52);
+}
+
+#[kithara::test(native)]
+fn short_steady_run_does_not_extrapolate() {
+    let model = grid48(
+        &steady_frames(0..4),
+        &[],
+        Some(10 * u64::from(consts::RATE_48)),
+    );
+    assert_eq!(model.as_raw().beats.len(), 4);
+}
+
+#[kithara::test(native)]
+fn unresolved_internal_gap_is_not_filled_by_extrapolation() {
+    let beats: Vec<u64> = steady_frames(0..32)
+        .into_iter()
+        .chain(steady_frames(40..72))
+        .collect();
+    let model = grid48(&beats, &[], Some(72 * consts::PERIOD_48));
+    assert_eq!(model.as_raw().beats.len(), 64);
+    assert_eq!(ordinals(&model), (0..32).chain(40..72).collect::<Vec<_>>());
+}
+
+#[kithara::test(native)]
+fn extrapolation_stops_at_unanalysed_coverage_and_tempo_split() {
+    let measured = measured_frames(40..80);
+    let extent = 80 * consts::PERIOD_48;
+    let rate = u64::from(consts::RATE_48);
+    let full_cov: RangeSet<u64> = std::iter::once(0..extent).collect();
+
+    for (label, min_at, max_len, cov, unanalysed, regions) in [
+        (
+            "unanalysed hole",
+            17.0,
+            46_usize,
+            full_cov.clone(),
+            std::iter::once(15 * rate..17 * rate).collect(),
+            Vec::new(),
+        ),
+        (
+            "covered range",
+            18.0,
+            44,
+            std::iter::once(18 * rate..extent).collect(),
+            Vec::new(),
+            Vec::new(),
+        ),
+        (
+            "FitRegion split",
+            18.0,
+            44,
+            full_cov,
+            Vec::new(),
+            vec![
+                FitRegion::new(0, 18 * rate, 0.9),
+                FitRegion::new(18 * rate, extent, 1.0),
+            ],
+        ),
+    ] {
+        let m = grid(&gap_test_analysis(
+            measured.clone(),
+            cov,
+            unanalysed,
+            regions,
+            extent,
+        ));
+        assert!(
+            m.as_raw()
+                .beats
+                .first()
+                .is_some_and(|b| b.at >= min_at - 1e-9),
+            "intro crossed {label}: {:?}",
+            m.as_raw().beats.first()
+        );
+        assert!(
+            m.as_raw().beats.len() > 40 && m.as_raw().beats.len() <= max_len,
+            "{label}: unexpected len {}",
+            m.as_raw().beats.len()
+        );
+        if max_len == 44 {
+            assert_eq!(m.as_raw().beats.len(), 44, "{label}");
+        }
+    }
+}
+
+#[kithara::test(native)]
+fn unknown_extent_publishes_measured_geometry_only() {
+    let model = grid48(&steady_frames(16..80), &[], None);
+    assert_eq!(model.as_raw().beats.len(), 64);
+    assert!((model.as_raw().beats[0].at - 8.0).abs() < 1e-6);
+}
+
+#[kithara::test(native)]
+fn central_four_bar_anchor_prefers_clean_central_bars_over_shifted_intro() {
+    let downbeats = [1, 5, 24, 28, 32, 36, 40].map(|b| b * consts::PERIOD_48);
+    assert_eq!(
+        meter_pair(&grid48(&steady_frames(0..64), &downbeats, None)),
+        Some((4, 0))
+    );
+}
+
+#[kithara::test(native)]
+fn central_four_bar_anchor_returns_none_on_equidistant_phase_conflict() {
+    let downbeats = [5, 9, 13, 17, 43, 47, 51, 55].map(|b| b * consts::PERIOD_48);
+    assert_eq!(
+        grid48(&steady_frames(0..64), &downbeats, None)
+            .as_raw()
+            .meter,
+        None
+    );
+}
+
+#[kithara::test(native)]
+fn central_four_bar_anchor_rejects_short_nine_beat_track() {
+    let downbeats = [0, 4, 8].map(|b| b * consts::PERIOD_48);
+    let model = grid48(&steady_frames(0..9), &downbeats, None);
+    assert_eq!(model.as_raw().beats.len(), 9);
+    assert_eq!(model.as_raw().meter, None);
+}
+
+#[kithara::test(native)]
+fn non_four_meters_two_three_five_preserve_general_voted_bar() {
+    let beats = steady_frames(0..24);
+    for bar in [2u64, 3, 5] {
+        let downbeats = (1..24)
+            .step_by(usize::try_from(bar).expect("bar fits usize"))
+            .map(|b| b * consts::PERIOD_48)
+            .collect::<Vec<_>>();
+        let model = grid48(&beats, &downbeats, None);
+        assert_eq!(
+            meter_pair(&model),
+            Some((u16::try_from(bar).expect("bar fits u16"), 1)),
+            "{bar}/4"
+        );
+    }
+}
+
+fn drifted_outro_analysis(drifted_end: u64) -> TrackAnalysis {
+    let beats: Vec<(u64, Option<f32>)> = measured_frames(0..48)
+        .into_iter()
+        .chain((48..drifted_end).map(|b| (b * consts::PERIOD_48 - 4_800, Some(0.6))))
+        .collect();
+    let downbeats: Vec<(u64, Option<f32>)> =
+        measured_frames(0..48).into_iter().step_by(4).collect();
+    artifact_analysis(
+        consts::RATE_48,
+        BeatArtifact::new(consts::BPM, beats, downbeats),
+        Some(100 * consts::PERIOD_48),
+        BeatState::Final,
+    )
+}
+
+#[kithara::test(native)]
+fn soft_fading_edge_within_one_bar_still_extrapolates_with_reduced_horizon() {
+    let analysis = drifted_outro_analysis(52);
+    let model = grid(&analysis);
+    let raw_beats = &model.as_raw().beats;
+    let last = raw_beats.last().expect("outro extrapolated beats exist");
+    assert!(
+        last.ordinal > 51,
+        "expected outro extrapolation, got {last:?}"
+    );
+
+    let evidence = analysis
+        .beat()
+        .and_then(|beat| beat.evidence())
+        .expect("extrapolation evidence attached");
+    assert_eq!(evidence.extrapolated().len(), 1);
+    let range = &evidence.extrapolated()[0];
+    assert_eq!(range, &(52..80));
+    assert_eq!(last.ordinal + 1, range.end);
+
+    let support = analysis.grid_support();
+    assert_eq!(support.inlier_beats(), Some(48));
+    assert_eq!(
+        support.clean_spans(),
+        std::slice::from_ref(&(0..47 * consts::PERIOD_48 + 1))
+    );
+}
+
+#[kithara::test(native)]
+fn drifted_edge_exceeding_one_bar_does_not_extrapolate() {
+    let analysis = drifted_outro_analysis(54);
+    let model = grid(&analysis);
+    assert_eq!(model.as_raw().beats.len(), 54);
+    assert_eq!(
+        model.as_raw().beats.last().map(|beat| beat.ordinal),
+        Some(53)
+    );
+    assert_eq!(analysis.beat().and_then(|beat| beat.evidence()), None);
+}
+
+#[kithara::test(native)]
+fn ambiguous_bar_spacing_tie_does_not_promote_to_four_four() {
+    let downbeats = [0, 4, 8, 11, 14].map(|b| b * consts::PERIOD_48);
+    let model = grid48(
+        &steady_frames(0..16),
+        &downbeats,
+        Some(16 * consts::PERIOD_48),
+    );
+    assert_eq!(model.as_raw().meter, None);
+}
+
+type GapBoundaryCase = (
+    &'static str,
+    RangeSet<u64>,
+    Vec<std::ops::Range<u64>>,
+    Vec<FitRegion>,
+);
+
+fn gap_boundary_cases(gap_start: u64, gap_end: u64, extent: u64) -> [GapBoundaryCase; 3] {
+    let mut full_coverage = RangeSet::new();
+    full_coverage.insert(0..extent);
+
+    let mut uncovered = RangeSet::new();
+    if gap_start > 0 {
+        uncovered.insert(0..gap_start);
+    }
+    if gap_end < extent {
+        uncovered.insert(gap_end..extent);
+    }
+
+    [
+        (
+            "unanalysed gap",
+            full_coverage.clone(),
+            std::iter::once(gap_start..gap_end).collect(),
+            Vec::new(),
+        ),
+        ("uncovered gap", uncovered, Vec::new(), Vec::new()),
+        (
+            "FitRegion split",
+            full_coverage,
+            Vec::new(),
+            vec![
+                FitRegion::new(0, gap_start, 1.0),
+                FitRegion::new(gap_end, extent, 1.0),
+            ],
+        ),
+    ]
+}
+
+fn gap_test_analysis(
+    beats: Vec<(u64, Option<f32>)>,
+    coverage: RangeSet<u64>,
+    unanalysed: Vec<std::ops::Range<u64>>,
+    regions: Vec<FitRegion>,
+    extent: u64,
+) -> TrackAnalysis {
+    let artifact = BeatArtifact::with_regions(consts::BPM, beats, Vec::new(), regions);
+    TrackAnalysis::builder()
+        .media_origin(Duration::ZERO)
+        .token(AnalysisToken::from("track-42"))
+        .source_sample_rate(NonZeroU32::new(consts::RATE_48).expect("invariant: rate is set"))
+        .coverage(coverage)
+        .beat(BeatSnapshot::new(artifact, BeatState::Final, unanalysed))
+        .extent(extent)
+        .revision(7)
+        .build()
+}
+
+fn assert_gap_blocks_extrapolation(
+    beats: &[(u64, Option<f32>)],
+    gap: std::ops::Range<u64>,
+    extent_beats: u64,
+    is_intro: bool,
+    want_ord: i64,
+) {
+    let p = consts::PERIOD_48;
+    for (label, cov, unanalysed, regions) in
+        gap_boundary_cases(gap.start * p, gap.end * p, extent_beats * p)
+    {
+        let a = gap_test_analysis(beats.to_vec(), cov, unanalysed, regions, extent_beats * p);
+        assert_eq!(a.beat().and_then(BeatSnapshot::evidence), None, "{label}");
+        let model = grid(&a);
+        let beats = &model.as_raw().beats;
+        let edge = if is_intro {
+            beats.first()
+        } else {
+            beats.last()
+        };
+        assert_eq!(edge.map(|beat| beat.ordinal), Some(want_ord), "{label}");
+    }
+}
+
+#[kithara::test(native)]
+fn outro_extrapolation_does_not_gather_inliers_across_boundary_gaps() {
+    let beats: Vec<_> = measured_frames(0..24)
+        .into_iter()
+        .chain(measured_frames(31..32))
+        .collect();
+    assert_gap_blocks_extrapolation(&beats, 24..31, 64, false, 31);
+}
+
+#[kithara::test(native)]
+fn intro_extrapolation_does_not_gather_inliers_across_boundary_gaps() {
+    let beats: Vec<_> = measured_frames(16..17)
+        .into_iter()
+        .chain(measured_frames(24..48))
+        .collect();
+    assert_gap_blocks_extrapolation(&beats, 17..24, 48, true, 0);
+}
+
+#[kithara::test(native)]
+fn empty_coverage_blocks_extrapolation_and_central_four_meter() {
+    let artifact = BeatArtifact::new(
+        consts::BPM,
+        measured_frames(24..64),
+        measured_frames(24..64).into_iter().step_by(4).collect(),
+    );
+    let analysis = TrackAnalysis::builder()
+        .media_origin(Duration::ZERO)
+        .token(AnalysisToken::from("track-empty-cov"))
+        .source_sample_rate(NonZeroU32::new(consts::RATE_48).expect("invariant: rate is non-zero"))
+        .beat(BeatSnapshot::new(artifact, BeatState::Final, Vec::new()))
+        .extent(64 * consts::PERIOD_48)
+        .revision(7)
+        .build();
+    assert_eq!(analysis.beat().and_then(BeatSnapshot::evidence), None);
+    let model = grid(&analysis);
+    assert_eq!(model.as_raw().beats.len(), 40);
+    assert_eq!(model.as_raw().meter, None);
+}
+
+#[kithara::test(native)]
+fn central_four_bar_anchor_rejects_truncated_fourth_bar() {
+    let downbeats = [3, 7, 11, 15].map(|b| b * consts::PERIOD_48);
+    assert_eq!(
+        grid48(
+            &steady_frames(0..16),
+            &downbeats,
+            Some(16 * consts::PERIOD_48)
+        )
+        .as_raw()
+        .meter,
+        None
+    );
+    assert_eq!(
+        meter_pair(&grid48(
+            &steady_frames(0..19),
+            &downbeats,
+            Some(19 * consts::PERIOD_48)
+        )),
+        Some((4, 3))
+    );
+}
+
+#[kithara::test(native)]
+fn central_four_bar_anchor_rejects_contradictory_half_vote_window() {
+    let beats = steady_frames(0..16);
+    let check = |bs: &[u64], dbs: &[u64], end: u64| {
+        let frames: Vec<u64> = dbs.iter().map(|&b| b * consts::PERIOD_48).collect();
+        meter_pair(&grid48(bs, &frames, Some(end * consts::PERIOD_48)))
+    };
+
+    assert_eq!(check(&beats, &[0, 4, 8, 9, 11, 14], 16), None);
+    assert_eq!(check(&beats, &[0, 4, 8], 16), Some((4, 0)));
+
+    let split: Vec<u64> = steady_frames(0..16)
+        .into_iter()
+        .chain(steady_frames(20..28))
+        .collect();
+    assert_eq!(check(&split, &[0, 4, 8, 9, 11, 14, 20, 24], 28), None);
+    assert_eq!(check(&split, &[0, 4, 8, 20, 24], 28), Some((4, 0)));
+}
+
+#[kithara::test(native)]
+fn midtrack_breakdown_phase_flip_does_not_override_global_majority_meter() {
+    let dbs: Vec<u64> = (0..48u64)
+        .step_by(4)
+        .chain([50, 54, 58, 62, 66, 70])
+        .chain((80..128u64).step_by(4))
+        .map(|b| b * consts::PERIOD_48)
+        .collect();
+    assert_eq!(
+        meter_pair(&grid48(&steady_frames(0..128), &dbs, None)),
+        Some((4, 0))
+    );
+}
+
+#[kithara::test(native)]
+fn globally_contradictory_downbeats_do_not_promote_minority_midpoint_run() {
+    let dbs = [
+        0, 2, 4, 6, 10, 14, 17, 21, 31, 35, 39, 43, 49, 53, 58, 62, 64, 68,
+    ]
+    .map(|b| b * consts::PERIOD_48);
+    assert_eq!(meter_pair(&grid48(&steady_frames(0..80), &dbs, None)), None);
+}
+
+#[kithara::test(native)]
+fn extrapolation_horizon_shortens_with_period_uncertainty_across_tempos() {
+    for (bpm, period) in [(90.0_f64, 32_000_u64), (144.0_f64, 20_000_u64)] {
+        let beats: Vec<(u64, Option<f32>)> = (0..64u64).map(|i| (i * period, Some(0.9))).collect();
+        let steady = artifact_analysis(
+            consts::RATE_48,
+            BeatArtifact::new(bpm, beats, Vec::new()),
+            Some(120 * period),
+            BeatState::Final,
+        );
+        assert_eq!(
+            steady
+                .beat()
+                .and_then(BeatSnapshot::evidence)
+                .map(crate::artifact::BeatEvidence::extrapolated),
+            Some(std::slice::from_ref(&(64..96))),
+            "expected full 32-beat horizon at {bpm} BPM"
+        );
+    }
+
+    let period = 32_000_u64;
+    let ramped_beats: Vec<(u64, Option<f32>)> = (0..96u64)
+        .map(|i| {
+            let offset = if i < 64 {
+                0_i64
+            } else {
+                -1_536_i64 + i64::try_from((i - 64) * 3_072 / 31).expect("offset fits i64")
+            };
+            let frame = u64::try_from(
+                1_000_i64 + i64::try_from(i * period).expect("frame fits i64") + offset,
+            )
+            .expect("positive frame");
+            (frame, Some(0.9))
+        })
+        .collect();
+    let uncertain = artifact_analysis(
+        consts::RATE_48,
+        BeatArtifact::new(90.0, ramped_beats, Vec::new()),
+        Some(140 * period),
+        BeatState::Final,
+    );
+    assert_eq!(uncertain.grid_support().inlier_beats(), Some(96));
+    let evidence = uncertain
+        .beat()
+        .and_then(BeatSnapshot::evidence)
+        .expect("outro extrapolated");
+    let range = &evidence.extrapolated()[0];
+    assert_eq!(range.start, 96);
+    assert!(
+        (1..32).contains(&(range.end - range.start)),
+        "expected shortened horizon under OLS period uncertainty, got {range:?}"
     );
 }

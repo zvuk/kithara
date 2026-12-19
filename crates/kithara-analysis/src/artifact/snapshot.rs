@@ -12,14 +12,39 @@ pub enum BeatState {
     Final,
 }
 
+/// Immutable projection provenance stored alongside a [`BeatSnapshot`].
+#[derive(Clone, Debug, Default, Eq, PartialEq, fieldwork::Fieldwork)]
+#[fieldwork(opt_in)]
+pub(crate) struct BeatEvidence {
+    #[field(get, deref = "[Range<i64>]", vis = "pub(crate)")]
+    extrapolated: Vec<Range<i64>>,
+}
+
+impl BeatEvidence {
+    pub(crate) const fn from_extrapolated(extrapolated: Vec<Range<i64>>) -> Self {
+        Self { extrapolated }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.extrapolated.is_empty()
+    }
+
+    pub(crate) fn is_extrapolated(&self, ordinal: i64) -> bool {
+        self.extrapolated
+            .iter()
+            .any(|range| range.contains(&ordinal))
+    }
+}
+
 /// The beat artifact of one snapshot.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct BeatSnapshot {
     artifact: BeatArtifact,
-    state: BeatState,
-    confidence: Option<f32>,
     unanalysed: Vec<Range<u64>>,
+    evidence: Option<BeatEvidence>,
+    confidence: Option<f32>,
+    state: BeatState,
 }
 
 impl BeatSnapshot {
@@ -28,8 +53,9 @@ impl BeatSnapshot {
         Self {
             confidence: artifact_confidence(&artifact),
             artifact,
-            state,
             unanalysed,
+            evidence: None,
+            state,
         }
     }
 
@@ -44,6 +70,14 @@ impl BeatSnapshot {
     #[must_use]
     pub const fn confidence(&self) -> Option<f32> {
         self.confidence
+    }
+
+    pub(crate) const fn evidence(&self) -> Option<&BeatEvidence> {
+        self.evidence.as_ref()
+    }
+
+    pub(crate) fn set_evidence(&mut self, evidence: Option<BeatEvidence>) {
+        self.evidence = evidence;
     }
 
     #[must_use]

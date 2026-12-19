@@ -196,8 +196,10 @@ fn archived_partial_resumes_without_decoding_completed_chunks(archive_tone: Vec<
         resumed.waveform().expect("resumed waveform"),
         uninterrupted.waveform().expect("uninterrupted waveform")
     );
-    let resumed_beat = resumed.beat().expect("resumed beat").artifact();
-    let uninterrupted_beat = uninterrupted.beat().expect("uninterrupted beat").artifact();
+    let resumed_snapshot = resumed.beat().expect("resumed beat");
+    let uninterrupted_snapshot = uninterrupted.beat().expect("uninterrupted beat");
+    let resumed_beat = resumed_snapshot.artifact();
+    let uninterrupted_beat = uninterrupted_snapshot.artifact();
     assert_eq!(resumed_beat.beats(), uninterrupted_beat.beats());
     assert_eq!(
         resumed_beat.beat_confidence(),
@@ -207,5 +209,10 @@ fn archived_partial_resumes_without_decoding_completed_chunks(archive_tone: Vec<
     assert_eq!(
         resumed_beat.downbeat_confidence(),
         uninterrupted_beat.downbeat_confidence()
+    );
+    assert_eq!(resumed.grid(), uninterrupted.grid());
+    assert_eq!(
+        resumed_snapshot.evidence(),
+        uninterrupted_snapshot.evidence()
     );
 }

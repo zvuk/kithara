@@ -198,10 +198,16 @@ impl<State: track_analysis_builder::IsComplete> TrackAnalysisBuilder<State> {
     #[must_use]
     pub fn build(self) -> TrackAnalysis {
         let mut snapshot = self.build_snapshot();
+        if let Some(beat) = &mut snapshot.beat {
+            beat.set_evidence(None);
+        }
         if snapshot.grid.is_none() && snapshot.beat.is_some() {
-            match BeatGridModel::try_from(&snapshot) {
-                Ok(grid) => {
-                    snapshot.grid = Some(grid);
+            match super::project(&snapshot) {
+                Ok(projected) => {
+                    snapshot.grid = Some(projected.grid);
+                    if let Some(beat) = &mut snapshot.beat {
+                        beat.set_evidence(projected.evidence);
+                    }
                     if snapshot.grid_confidence.is_none() {
                         snapshot.grid_confidence =
                             snapshot.beat().and_then(BeatSnapshot::confidence);
