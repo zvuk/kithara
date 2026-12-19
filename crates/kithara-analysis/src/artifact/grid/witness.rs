@@ -134,7 +134,7 @@ pub(crate) fn confirm_period(ctx: &PeriodWitnessInput<'_>) -> Option<PeriodWitne
     if !input_ready(ctx) {
         return None;
     }
-    let slice = longest_contiguous_stretch(ctx)?;
+    let slice = stretch_clean(ctx)?;
     let (first_ord, last_ord) = (slice.first()?.1.ordinal, slice.last()?.1.ordinal);
     let span_beats = usize::try_from(last_ord.checked_sub(first_ord)?.checked_add(1)?).ok()?;
     let min_span = consts::PERIOD_WITNESS_WINDOWS * consts::PERIOD_WITNESS_MIN_WINDOW_BEATS;
@@ -250,26 +250,24 @@ fn span_clean(ctx: &PeriodWitnessInput<'_>, span: &Range<u64>) -> bool {
     ctx.boundaries.clean(ctx.coverage, span)
 }
 
-fn longest_contiguous_stretch<'a>(ctx: &PeriodWitnessInput<'a>) -> Option<&'a [(u64, GridBeat)]> {
-    const MIN_STRETCH_LEN: usize = 2;
-    let mut best: &'a [(u64, GridBeat)] = &[];
-    let mut start = 0_usize;
-    for i in 1..ctx.stretch_beats.len() {
-        let (prev, curr) = (ctx.stretch_beats[i - 1].0, ctx.stretch_beats[i].0);
-        let ok = curr
+fn stretch_clean<'a>(ctx: &PeriodWitnessInput<'a>) -> Option<&'a [(u64, GridBeat)]> {
+    let (first, last) = (ctx.stretch_beats.first()?, ctx.stretch_beats.last()?);
+    let end = last.0.checked_add(1)?;
+    (first.0 < last.0 && span_clean(ctx, &(first.0..end))).then_some(ctx.stretch_beats)
+}
+
+fn event_edge_clean(ctx: &PeriodWitnessInput<'_>, frame: u64, first: u64, last: u64) -> bool {
+    if frame < first {
+        first
             .checked_add(1)
-            .is_some_and(|end| span_clean(ctx, &(prev..end)));
-        if !ok {
-            if i - start > best.len() {
-                best = &ctx.stretch_beats[start..i];
-            }
-            start = i;
-        }
+            .is_some_and(|end| span_clean(ctx, &(frame..end)))
+    } else if frame > last {
+        frame
+            .checked_add(1)
+            .is_some_and(|end| span_clean(ctx, &(last..end)))
+    } else {
+        true
     }
-    if ctx.stretch_beats.len() - start > best.len() {
-        best = &ctx.stretch_beats[start..];
-    }
-    (best.len() >= MIN_STRETCH_LEN).then_some(best)
 }
 
 fn collect_window(
@@ -298,14 +296,7 @@ fn collect_window(
         if t < t_lo || t >= t_hi {
             continue;
         }
-        let edge_ok = if ev.frame() < first.0 {
-            span_clean(ctx, &(ev.frame()..first.0))
-        } else if ev.frame() > last.0 {
-            span_clean(ctx, &(last.0..ev.frame()))
-        } else {
-            true
-        };
-        if !edge_ok {
+        if !event_edge_clean(ctx, ev.frame(), first.0, last.0) {
             continue;
         }
         let [kick, snare, _] = ev.raw_voices();

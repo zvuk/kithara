@@ -248,10 +248,25 @@ fn attach_beat_evidence(
         if !evidence.extrapolated().is_empty() {
             validate_extrapolated_edges(&grid.as_raw().beats, evidence.extrapolated())?;
         }
+        if let Some(witness) = evidence.period_witness() {
+            validate_period_witness_bpm(grid.as_raw().bpm, witness)?;
+        }
         beat.set_evidence(Some(evidence));
     }
     if observations.is_some() {
         beat.set_observations(observations);
+    }
+    Ok(())
+}
+
+fn validate_period_witness_bpm(grid_bpm: f64, witness: &PeriodWitness) -> Result<(), BlobError> {
+    const WITNESS_BPM_REL_TOLERANCE: f64 = 1e-6;
+    let witness_bpm = witness.bpm();
+    if !grid_bpm.is_finite()
+        || grid_bpm <= 0.0
+        || (witness_bpm - grid_bpm).abs() > grid_bpm * WITNESS_BPM_REL_TOLERANCE
+    {
+        return Err(BlobError::Corrupt);
     }
     Ok(())
 }

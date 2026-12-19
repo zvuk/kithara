@@ -523,9 +523,10 @@ fn unrelated_opposite_channel_tonal_and_noise_do_not_invent_snare() {
     assert!(obs.is_available() && obs.events().iter().all(|e| e.snare() == 0.0));
 }
 
-fn steady_nn_beats(
+fn steady_nn_beats_meter(
     count: usize,
     period: f64,
+    beats_per_bar: usize,
     bias_sec: impl Fn(usize) -> f64,
 ) -> (Vec<Mark>, Vec<Mark>) {
     let beats: Vec<_> = (0..count)
@@ -534,8 +535,16 @@ fn steady_nn_beats(
             (u64_at(frame_at(SR, t)), Some(0.95_f32))
         })
         .collect();
-    let downbeats: Vec<_> = beats.iter().step_by(4).copied().collect();
+    let downbeats: Vec<_> = beats.iter().step_by(beats_per_bar).copied().collect();
     (beats, downbeats)
+}
+
+fn steady_nn_beats(
+    count: usize,
+    period: f64,
+    bias_sec: impl Fn(usize) -> f64,
+) -> (Vec<Mark>, Vec<Mark>) {
+    steady_nn_beats_meter(count, period, 4, bias_sec)
 }
 
 fn kick_events(frames: impl IntoIterator<Item = u64>) -> Vec<PercussionEvent> {
@@ -550,7 +559,8 @@ fn full_cov(extent: u64) -> RangeSet<u64> {
     std::iter::once(0..extent).collect()
 }
 
-fn build_witness_doc(
+fn build_witness_doc_bpm(
+    bpm: f64,
     beats: Vec<(u64, Option<f32>)>,
     downbeats: Vec<(u64, Option<f32>)>,
     events: Vec<PercussionEvent>,
@@ -559,9 +569,9 @@ fn build_witness_doc(
     regions: Vec<FitRegion>,
 ) -> TrackAnalysis {
     let artifact = if regions.is_empty() {
-        BeatArtifact::new(BPM_NOMINAL, beats, downbeats)
+        BeatArtifact::new(bpm, beats, downbeats)
     } else {
-        BeatArtifact::with_regions(BPM_NOMINAL, beats, downbeats, regions)
+        BeatArtifact::with_regions(bpm, beats, downbeats, regions)
     };
     let mut snap = BeatSnapshot::new(artifact, BeatState::Final, Vec::new());
     snap.set_observations(Some(PercussionObservations::new(events, extent, true)));
@@ -576,6 +586,25 @@ fn build_witness_doc(
         .fingerprint(AnalysisFingerprint::builder().beat("perc-test:v1").build())
         .beat(snap)
         .build()
+}
+
+fn build_witness_doc(
+    beats: Vec<(u64, Option<f32>)>,
+    downbeats: Vec<(u64, Option<f32>)>,
+    events: Vec<PercussionEvent>,
+    extent: u64,
+    coverage: RangeSet<u64>,
+    regions: Vec<FitRegion>,
+) -> TrackAnalysis {
+    build_witness_doc_bpm(
+        BPM_NOMINAL,
+        beats,
+        downbeats,
+        events,
+        extent,
+        coverage,
+        regions,
+    )
 }
 
 fn central_anchor_beat(doc: &TrackAnalysis, count: usize) -> kithara_beat::GridBeat {
@@ -904,4 +933,300 @@ fn long_span_high_harmonic_confirms_period_without_lobe_aliasing() {
         "got bpm {} vs {BPM_LONG_TRUE}",
         grid.as_raw().bpm
     );
+}
+
+#[kithara::test(native)]
+fn long_split_stretch_with_conflicting_second_segment_does_not_confirm_global_period() {
+    let count = 112_usize;
+    let extent = u64_at(frame_at(SR, 60.0));
+    let (beats, downbeats) = steady_nn_beats(count, PERIOD_NOMINAL, |_| 0.0);
+    let events = kick_events((0..count).map(|i| {
+        let off = if i < 64 {
+            0.0
+        } else if i % 2 == 0 {
+            0.11
+        } else {
+            -0.11
+        };
+        u64_at(frame_at(
+            SR,
+            0.5 + i.to_f64().unwrap_or(0.0) * PERIOD_LONG_TRUE + off,
+        ))
+    }));
+    let split = u64_at(frame_at(SR, 0.5 + 64.0 * PERIOD_NOMINAL));
+    let mut gapped = RangeSet::new();
+    gapped.insert(0_u64..split);
+    gapped.insert(split + 100..extent);
+    let doc_gap = build_witness_doc(
+        beats.clone(),
+        downbeats.clone(),
+        events.clone(),
+        extent,
+        gapped,
+        Vec::new(),
+    );
+    assert_eq!(doc_gap.beat().and_then(BeatSnapshot::period_witness), None);
+    assert!((doc_gap.grid().expect("gap grid").as_raw().bpm - BPM_NOMINAL).abs() < 0.01);
+
+    let regions = vec![
+        FitRegion::new(0, split, 1.0),
+        FitRegion::new(split, extent, 1.0),
+    ];
+    let doc_split = build_witness_doc(beats, downbeats, events, extent, full_cov(extent), regions);
+    assert_eq!(
+        doc_split.beat().and_then(BeatSnapshot::period_witness),
+        None
+    );
+    assert!((doc_split.grid().expect("split grid").as_raw().bpm - BPM_NOMINAL).abs() < 0.01);
+
+    let var_extent = u64_at(frame_at(SR, 50.0));
+    let p_fast = 60.0 / 128.0;
+    let var_beats: Vec<_> = (0..96_usize)
+        .map(|i| {
+            let t = if i < 64 {
+                0.5 + i.to_f64().unwrap_or(0.0) * PERIOD_NOMINAL
+            } else {
+                0.5 + 64.0 * PERIOD_NOMINAL + (i - 64).to_f64().unwrap_or(0.0) * p_fast
+            };
+            (u64_at(frame_at(SR, t)), Some(0.95_f32))
+        })
+        .collect();
+    let var_downbeats: Vec<_> = var_beats.iter().step_by(4).copied().collect();
+    let var_events = kick_events((0..96_usize).map(|i| {
+        let t = if i < 64 {
+            0.5 + i.to_f64().unwrap_or(0.0) * PERIOD_NOMINAL
+        } else {
+            let off = if i % 2 == 0 { 0.11 } else { -0.11 };
+            0.5 + 64.0 * PERIOD_NOMINAL + (i - 64).to_f64().unwrap_or(0.0) * p_fast + off
+        };
+        u64_at(frame_at(SR, t))
+    }));
+    let doc_multi = build_witness_doc(
+        var_beats,
+        var_downbeats,
+        var_events,
+        var_extent,
+        full_cov(var_extent),
+        Vec::new(),
+    );
+    assert_eq!(
+        doc_multi.beat().and_then(BeatSnapshot::period_witness),
+        None
+    );
+}
+
+#[kithara::test(native)]
+fn right_boundary_observation_on_uncovered_or_next_region_frame_is_excluded() {
+    let count = 64_usize;
+    let extent = u64_at(frame_at(SR, 36.0));
+    let (beats, downbeats) = steady_nn_beats(count, PERIOD_NOMINAL, |_| 0.0);
+    let quiet = PercussionEvent::encode_amp(0.25);
+    let loud = PercussionEvent::encode_amp(3.5);
+    let mut events: Vec<_> = (0..count)
+        .map(|i| {
+            let f = u64_at(frame_at(
+                SR,
+                0.5 + i.to_f64().unwrap_or(0.0) * PERIOD_REFINED,
+            ));
+            PercussionEvent::from_raw(f, [quiet, 0, 0])
+        })
+        .collect();
+    let boundary = beats[count - 1].0 + u64_at(frame_at(SR, 0.25 * PERIOD_REFINED));
+    events.push(PercussionEvent::from_raw(boundary, [loud, 0, 0]));
+
+    let doc_full = build_witness_doc(
+        beats.clone(),
+        downbeats.clone(),
+        events.clone(),
+        extent,
+        full_cov(extent),
+        Vec::new(),
+    );
+    assert_eq!(doc_full.beat().and_then(BeatSnapshot::period_witness), None);
+
+    let mut cov_cut = RangeSet::new();
+    cov_cut.insert(0_u64..boundary);
+    let doc_gap = build_witness_doc(
+        beats.clone(),
+        downbeats.clone(),
+        events.clone(),
+        extent,
+        cov_cut,
+        Vec::new(),
+    );
+    assert!(
+        doc_gap
+            .beat()
+            .and_then(BeatSnapshot::period_witness)
+            .is_some()
+    );
+
+    let regions = vec![
+        FitRegion::new(0, boundary, 1.0),
+        FitRegion::new(boundary, extent, 1.0),
+    ];
+    let doc_region = build_witness_doc(beats, downbeats, events, extent, full_cov(extent), regions);
+    assert!(
+        doc_region
+            .beat()
+            .and_then(BeatSnapshot::period_witness)
+            .is_some()
+    );
+}
+
+#[kithara::test(native)]
+fn period_witness_rejects_retiming_when_retained_original_inliers_drop_below_three_quarters() {
+    let count = 48_usize;
+    let extent = u64_at(frame_at(SR, 28.0));
+    let p_nom = PERIOD_NOMINAL;
+    let p_new = 0.4956;
+    let pin = 24_i64;
+    let pin_at = 0.5 + 24.0 * p_nom;
+    let beats: Vec<_> = (0..count)
+        .map(|i| {
+            let d = i64::try_from(i).expect("ord") - pin;
+            let t_nom = 0.5 + i.to_f64().unwrap_or(0.0) * p_nom;
+            let t_new = pin_at + d.to_f64().unwrap_or(0.0) * p_new;
+            let t = if i < 6 {
+                t_new + 0.018
+            } else if i < 42 {
+                t_nom
+            } else {
+                t_new - 0.018
+            };
+            (u64_at(frame_at(SR, t)), Some(0.95_f32))
+        })
+        .collect();
+    let base = build_witness_doc(
+        beats.clone(),
+        Vec::new(),
+        Vec::new(),
+        extent,
+        full_cov(extent),
+        Vec::new(),
+    );
+    let base_grid = base.grid().expect("base grid");
+    assert!(
+        (base_grid.as_raw().bpm - BPM_NOMINAL).abs() < 0.01,
+        "got bpm {}",
+        base_grid.as_raw().bpm
+    );
+    let rate = f64::from(SR);
+    let (mut old_inliers, mut new_inliers, mut retained) = (0_usize, 0_usize, 0_usize);
+    for (idx, (&(frame, _), beat)) in beats.iter().zip(&base_grid.as_raw().beats).enumerate() {
+        let obs = frame.to_f64().unwrap_or(0.0) / rate;
+        let d = i64::try_from(idx).expect("ord") - pin;
+        let new_at = pin_at + d.to_f64().unwrap_or(0.0) * p_new;
+        let was_in = (obs - beat.at).abs() <= 0.04;
+        let is_in = (obs - new_at).abs() <= 0.04;
+        old_inliers += usize::from(was_in);
+        new_inliers += usize::from(is_in);
+        retained += usize::from(was_in && is_in);
+    }
+    assert_eq!(old_inliers, 36);
+    assert_eq!(new_inliers, 31);
+    assert_eq!(retained, 19);
+
+    let events = kick_events((0..count).map(|i| {
+        let d = i64::try_from(i).expect("ord") - pin;
+        u64_at(frame_at(SR, pin_at + d.to_f64().unwrap_or(0.0) * p_new))
+    }));
+    let doc = build_witness_doc(
+        beats,
+        Vec::new(),
+        events,
+        extent,
+        full_cov(extent),
+        Vec::new(),
+    );
+    assert_eq!(doc.beat().and_then(BeatSnapshot::period_witness), None);
+}
+
+#[kithara::test(native)]
+fn period_witness_generalizes_across_meters_tempos_swing_and_ghost_notes() {
+    let count = 60_usize;
+    let strong = PercussionEvent::encode_amp(1.0);
+    let ghost = PercussionEvent::encode_amp(0.15);
+
+    let cases: &[(usize, f64, f64, u8, bool)] = &[
+        (2, 72.0, 72.108, 1, false),
+        (3, 96.0, 95.856, 2, true),
+        (5, 148.0, 148.222, 1, false),
+        (4, 174.0, 173.739, 3, false),
+    ];
+    for &(meter_num, bpm_nom, bpm_true, expected_h, ghost_eighths) in cases {
+        let p_nom = 60.0 / bpm_nom;
+        let p_true = 60.0 / bpm_true;
+        let extent = u64_at(frame_at(SR, 1.0 + count.to_f64().unwrap_or(0.0) * p_nom));
+        let (beats, downbeats) = steady_nn_beats_meter(count, p_nom, meter_num, |_| 0.0);
+        let mut events = Vec::new();
+        for i in 0..count {
+            let base_t = 0.5 + i.to_f64().unwrap_or(0.0) * p_true;
+            events.push(PercussionEvent::from_raw(
+                u64_at(frame_at(SR, base_t)),
+                [strong, 0, 0],
+            ));
+            if ghost_eighths {
+                events.push(PercussionEvent::from_raw(
+                    u64_at(frame_at(SR, base_t + 0.31 * p_true)),
+                    [ghost, 0, 0],
+                ));
+                events.push(PercussionEvent::from_raw(
+                    u64_at(frame_at(SR, base_t + 0.5 * p_true)),
+                    [strong, 0, 0],
+                ));
+            } else if expected_h == 3 {
+                events.push(PercussionEvent::from_raw(
+                    u64_at(frame_at(SR, base_t + (2.0 / 3.0) * p_true)),
+                    [strong, 0, 0],
+                ));
+            }
+        }
+        events.sort_by_key(PercussionEvent::frame);
+
+        let base = build_witness_doc_bpm(
+            bpm_nom,
+            beats.clone(),
+            downbeats.clone(),
+            Vec::new(),
+            extent,
+            full_cov(extent),
+            Vec::new(),
+        );
+        let base_anchor = (meter_num == 4).then(|| central_anchor_beat(&base, count));
+        let doc = build_witness_doc_bpm(
+            bpm_nom,
+            beats,
+            downbeats,
+            events,
+            extent,
+            full_cov(extent),
+            Vec::new(),
+        );
+        let witness = doc
+            .beat()
+            .and_then(BeatSnapshot::period_witness)
+            .unwrap_or_else(|| panic!("witness expected for {meter_num}/4 @ {bpm_nom}"));
+        assert_eq!(witness.harmonic(), expected_h, "meter {meter_num}/4");
+        assert!(
+            (witness.bpm() - bpm_true).abs() < 0.02 && (witness.bpm() - bpm_nom).abs() > 0.05,
+            "meter {meter_num}/4 got bpm {} vs {bpm_true} (nom {bpm_nom})",
+            witness.bpm()
+        );
+        let grid = doc.grid().expect("grid");
+        assert_eq!(
+            grid.as_raw().meter.expect("meter").beats_per_bar.get(),
+            u16::try_from(meter_num).expect("meter u16")
+        );
+        if let Some(anchor) = base_anchor {
+            let refined_at = grid
+                .as_raw()
+                .beats
+                .iter()
+                .find(|b| b.ordinal == anchor.ordinal)
+                .expect("anchor beat")
+                .at;
+            assert_eq!(refined_at, anchor.at);
+        }
+    }
 }

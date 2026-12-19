@@ -224,43 +224,49 @@ fn retimed_at(ordinal: i64, pin_ord: i64, pin_at: f64, period: f64) -> Option<f6
     Some(fit::TempoLine::round_nanos(pin_at + delta * period))
 }
 
+fn in_retime_bounds(
+    (obs, new_at): (f64, f64),
+    duration: Option<f64>,
+    max_drift: f64,
+    prev_at: Option<f64>,
+) -> bool {
+    new_at.is_finite()
+        && new_at >= 0.0
+        && duration.is_none_or(|d| new_at <= d)
+        && (obs - new_at).abs() <= max_drift
+        && prev_at.is_none_or(|prev| new_at > prev)
+}
+
 fn validate_retime(
     slice: &[(u64, GridBeat)],
     (pin_ord, pin_at): (i64, f64),
     new_period: f64,
     (origin, rate, duration): (u64, f64, Option<f64>),
-) -> Option<(f64, f64)> {
+) -> bool {
     const INLIER_KEEP_NUM: usize = 3;
     const INLIER_KEEP_DEN: usize = 4;
 
-    let (mut old_inliers, mut new_inliers) = (0_usize, 0_usize);
-    let (mut first_at, mut prev_at): (Option<f64>, Option<f64>) = (None, None);
+    let (mut old_inliers, mut retained_inliers) = (0_usize, 0_usize);
+    let mut prev_at: Option<f64> = None;
     let max_drift = ORDINAL_TOLERANCE_BEATS * new_period;
     for &(frame, beat) in slice {
-        let obs = frame.checked_sub(origin)?.to_f64()? / rate;
-        if (obs - beat.at).abs() <= crate::consts::STEADY_TOLERANCE_SECONDS {
-            old_inliers += 1;
+        let Some(obs) = frame.checked_sub(origin).and_then(|rel| rel.to_f64()) else {
+            return false;
+        };
+        let obs = obs / rate;
+        let Some(new_at) = retimed_at(beat.ordinal, pin_ord, pin_at, new_period) else {
+            return false;
+        };
+        if !in_retime_bounds((obs, new_at), duration, max_drift, prev_at) {
+            return false;
         }
-        let new_at = retimed_at(beat.ordinal, pin_ord, pin_at, new_period)?;
-        if !new_at.is_finite()
-            || new_at < 0.0
-            || duration.is_some_and(|d| new_at > d)
-            || (obs - new_at).abs() > max_drift
-            || prev_at.is_some_and(|prev| new_at <= prev)
-        {
-            return None;
-        }
-        if (obs - new_at).abs() <= crate::consts::STEADY_TOLERANCE_SECONDS {
-            new_inliers += 1;
-        }
-        first_at.get_or_insert(new_at);
+        let was_inlier = (obs - beat.at).abs() <= crate::consts::STEADY_TOLERANCE_SECONDS;
+        let is_inlier = (obs - new_at).abs() <= crate::consts::STEADY_TOLERANCE_SECONDS;
+        old_inliers += usize::from(was_inlier);
+        retained_inliers += usize::from(was_inlier && is_inlier);
         prev_at = Some(new_at);
     }
-    let keeps_inliers = new_inliers * INLIER_KEEP_DEN >= old_inliers * INLIER_KEEP_NUM;
-    if !keeps_inliers {
-        return None;
-    }
-    Some((first_at?, prev_at?))
+    retained_inliers * INLIER_KEEP_DEN >= old_inliers * INLIER_KEEP_NUM
 }
 
 fn apply_period_witness(
@@ -272,8 +278,9 @@ fn apply_period_witness(
     (origin, rate, duration): (u64, f64, Option<f64>),
 ) -> Option<PeriodWitness> {
     let observations = snapshot.observations()?;
-    let dom_idx = placement.dominant?;
-    let stretch = placement.stretches.get(dom_idx)?;
+    let [stretch] = placement.stretches.as_slice() else {
+        return None;
+    };
     let (range, nominal_period) = (stretch.range.clone(), stretch.line.period());
     let slice = &placement.measured[range.clone()];
     let pin = match central_anchor {
@@ -291,16 +298,12 @@ fn apply_period_witness(
         boundaries,
     })?;
     let new_period = witness.period_seconds();
-    let (first_at, last_at) = validate_retime(
+    if !validate_retime(
         slice,
         (pin_ord, pin_at),
         new_period,
         (origin, rate, duration),
-    )?;
-    if range.start > 0 && placement.measured[range.start - 1].1.at >= first_at {
-        return None;
-    }
-    if range.end < placement.measured.len() && last_at >= placement.measured[range.end].1.at {
+    ) {
         return None;
     }
     for (_, beat) in &mut placement.measured[range] {
@@ -308,7 +311,9 @@ fn apply_period_witness(
             beat.at = new_at;
         }
     }
-    placement.stretches[dom_idx].line.set_period(new_period);
+    if let Some(stretch) = placement.stretches.first_mut() {
+        stretch.line.set_period(new_period);
+    }
     placement.bpm = crate::consts::SECONDS_PER_MINUTE / new_period;
     Some(witness)
 }

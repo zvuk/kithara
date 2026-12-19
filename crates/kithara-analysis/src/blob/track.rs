@@ -1028,6 +1028,17 @@ mod tests {
         *bad_w.last_mut().expect("harmonic byte") = 5;
         assert_corrupt_with_tlv(&base, 9, consts::BEAT_TAG, &bad_w);
         assert_corrupt_with_tlv(&kad_body(&doc), 9, consts::BEAT_TAG, &w_payload);
+        for bad_period in [1.0, 0.501] {
+            let bad_witness =
+                PeriodWitness::try_new(bad_period, 0.95, 0.002, 1).expect("valid witness fields");
+            let mut bad_bpm_payload = vec![v2, f_wit];
+            let mut bw = Writer::new(&mut bad_bpm_payload);
+            bw.write_f64(bad_witness.period_seconds());
+            bw.write_f32(bad_witness.coherence());
+            bw.write_f32(bad_witness.spread_seconds());
+            bw.write_u8(bad_witness.harmonic());
+            assert_corrupt_with_tlv(&base, 9, consts::BEAT_TAG, &bad_bpm_payload);
+        }
 
         let full_ev = extrapolated_beat_doc();
         let full_obs = PercussionObservations::new(
