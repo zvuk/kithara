@@ -1,10 +1,10 @@
 //! Immutable analytical fixtures for the public steady-lattice contract.
 //! No detector, audio, or model runs. Provenance: token `steady-lattice-v1`,
 //! revision 11, fingerprint `steady-lattice-fixture:v1`, source axis 48 kHz
-//! raw frames, media zero at frame 0. Coverage is half-open over the stated
+//! raw frames, media zero at frame 0, first onset at 2 s. Coverage spans the
 //! extent. Observed markers are 50 fps quantized unless a test names another
 //! source. Held-out true onsets stay off the detector. Thresholds: 15 ms
-//! onset, lattice step 1 us, 10 ms drift over 32 beats, constant host 120 BPM.
+//! onset, lattice step 2 ns, 10 ms drift over 32 beats, constant host 120 BPM.
 
 use std::num::{NonZeroU16, NonZeroU32};
 
@@ -26,7 +26,7 @@ const STEADY_BPM: f64 = 127.14;
 const HOST_BPM: f64 = 120.0;
 const BEAT_COUNT: u32 = 80;
 const ONSET_LIMIT_SECONDS: f64 = 0.015;
-const LATTICE_STEP_SECONDS: f64 = 1e-6;
+const LATTICE_STEP_SECONDS: f64 = 2e-9;
 const LOCAL_BPM_LIMIT: f64 = 0.2;
 const PHASE_LIMIT_BEATS: f64 = 1e-3;
 const DETECTOR_GAP_SHORT: f64 = 0.46;
@@ -37,7 +37,7 @@ fn rate() -> NonZeroU32 {
 }
 
 fn true_onset_seconds(ordinal: u32) -> f64 {
-    f64::from(ordinal) * 60.0 / STEADY_BPM
+    2.0 + f64::from(ordinal) * 60.0 / STEADY_BPM
 }
 
 fn quantized_frame(ordinal: u32) -> u64 {
@@ -82,7 +82,7 @@ fn publication(
 }
 
 fn quantized_extent(count: u32) -> u64 {
-    quantized_frame(count - 1) + 1
+    quantized_frame(count - 1) + u64::from(RATE)
 }
 
 fn published_grid(analysis: &TrackAnalysis) -> &BeatGridModel {
@@ -202,6 +202,15 @@ fn quantized_127_14_fit_stays_on_one_lattice_with_held_out_onsets() {
         quantized_extent(BEAT_COUNT),
     );
     assert_preconditions(&analysis);
+    let support = analysis.grid_support();
+    assert_eq!(support.classification(), crate::GridSupportClass::Steady);
+    assert!(support.max_residual_seconds().expect("measured residual") <= ONSET_LIMIT_SECONDS);
+    assert!(
+        support
+            .max_window_drift_seconds()
+            .expect("measured windows")
+            <= 0.010
+    );
     let published = published_grid(&analysis);
     let projected = projected_grid(&analysis);
     assert_eq!(published.as_raw().beats, projected.as_raw().beats);
@@ -286,8 +295,14 @@ fn steady_lattice_uses_a_constant_source_law_over_the_full_span() {
     assert_preconditions(&analysis);
     let model = published_grid(&analysis);
     let beats = &model.as_raw().beats;
-    let first = beats[0];
-    let last = *beats.last().expect("fitted beats");
+    let first = *beats
+        .iter()
+        .find(|beat| beat.ordinal == 0)
+        .expect("first measured beat");
+    let last = *beats
+        .iter()
+        .find(|beat| beat.ordinal == i64::from(BEAT_COUNT - 1))
+        .expect("last measured beat");
     let source = source_grid(model);
     let host = host();
     let cue = media_duration(first.at);
@@ -301,7 +316,10 @@ fn steady_lattice_uses_a_constant_source_law_over_the_full_span() {
     let cue_bpm = source
         .bpm_at_frame(first.at * f64::from(RATE))
         .expect("source tempo at the cue");
-    for beat in beats {
+    for beat in beats
+        .iter()
+        .filter(|beat| beat.ordinal >= first.ordinal && beat.ordinal <= last.ordinal)
+    {
         let bpm = source
             .bpm_at_frame(beat.at * f64::from(RATE))
             .expect("source tempo on a listed beat");
@@ -322,17 +340,23 @@ fn steady_lattice_uses_a_constant_source_law_over_the_full_span() {
         .expect("invariant: full-span horizon is a frame count");
     let (curve, _) = speed_curve(&host, &source, cue, SessionFrame::new(0), None, horizon)
         .expect("full-span speed curve");
-    let SpeedCurve::Constant(speed) = curve else {
-        panic!("steady lattice must use one constant source advance, got {curve:?}");
+    let speed = match curve {
+        SpeedCurve::Constant(speed) => f64::from(speed),
+        SpeedCurve::Approach(law) => {
+            assert_eq!(law.time_constant(), 0.0, "one constant analytic law");
+            assert_eq!(law.initial(), law.target());
+            law.target()
+        }
+        other => panic!("steady lattice must use one constant source advance, got {other:?}"),
     };
     let expected = (HOST_BPM / 60.0) * (60.0 / cue_bpm);
     assert!(
-        (f64::from(speed) - expected).abs() < 1e-4,
+        (speed - expected).abs() < 1e-12,
         "constant speed {speed} missed host/source ratio {expected}"
     );
 
-    let end_session = SessionFrame::new(i64::try_from(horizon).expect("horizon fits i64"));
-    let consumed = f64::from(speed) * output_seconds;
+    let end_session = SessionFrame::new(i64::try_from(horizon - 1).expect("horizon fits i64"));
+    let consumed = speed * (output_seconds - 1.0 / f64::from(RATE));
     let end_position = media_duration(first.at + consumed);
     let end_phase = phase_error(&host, &source, end_position, end_session).expect("end phase");
     assert!(
@@ -349,7 +373,7 @@ fn steady_lattice_uses_a_constant_source_law_over_the_full_span() {
         .expect("source frame at the last beat")
         / f64::from(RATE);
     assert!(
-        (landed - last.at).abs() <= ONSET_LIMIT_SECONDS,
+        (landed - last.at).abs() <= LATTICE_STEP_SECONDS,
         "full-span landing {landed} missed last beat {}",
         last.at
     );
@@ -413,7 +437,7 @@ fn a_real_tempo_change_keeps_piecewise_geometry_and_source_law() {
     let (curve, _) = speed_curve(&host, &source, cue, SessionFrame::new(0), None, horizon)
         .expect("piecewise speed curve");
     assert!(
-        !matches!(curve, SpeedCurve::Constant(_)),
+        matches!(curve, SpeedCurve::ApproachSteps(_)),
         "variable tempo must keep a piecewise source law, got {curve:?}"
     );
 }
