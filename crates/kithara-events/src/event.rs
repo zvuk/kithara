@@ -17,11 +17,11 @@ pub trait Event: Clone + Debug + Send + Sync + 'static {}
 /// Every `Event` is a one-member set through the blanket impl below; a
 /// multi-member set is a consumer-local enum with `#[derive(EventSet)]`.
 ///
-/// A multi-member receiver polls its members in declaration order and yields
-/// the first that has an event queued, so it reports no order between
-/// members: an earlier-declared member preempts one that published first.
+/// A multi-member receiver polls in declaration order and yields the first
+/// queued event. Earlier members preempt later ones, giving no cross-member
+/// order.
 /// Publication order holds inside a member, which is where a consumer reads
-/// it from — a one-member receiver.
+/// it from - a one-member receiver.
 pub trait EventSet: Sized + Send + 'static {
     type Receivers: Send;
 

@@ -55,7 +55,7 @@ impl<T> Receiver<T> {
         to self.0 {
             /// Iterate over received values, blocking until all senders disconnect.
             pub fn iter(&self) -> impl Iterator<Item = T> + '_;
-            /// Iterate over currently-available values without blocking.
+            /// Iterate over available values without blocking.
             pub fn try_iter(&self) -> impl Iterator<Item = T> + '_;
             /// Try to receive without blocking.
             ///

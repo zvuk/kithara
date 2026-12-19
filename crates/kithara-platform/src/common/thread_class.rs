@@ -8,10 +8,10 @@ pub enum ThreadClass {
     Normal,
     /// A thread that keeps an audio output buffer filled ahead of the device.
     ///
-    /// The buffer drains while the thread waits for a CPU, and an ordinary
-    /// thread can wait longer than the buffer lasts once the machine is
-    /// oversubscribed. The class puts it ahead of ordinary work, at the
-    /// priority each platform gives its own media playback threads.
+    /// The buffer drains while the thread waits for a CPU. On an oversubscribed
+    /// machine, ordinary threads can wait longer than the buffer lasts. The
+    /// class puts it ahead of ordinary work, at the priority each platform
+    /// gives its own media playback threads.
     AudioFeed,
 }
 

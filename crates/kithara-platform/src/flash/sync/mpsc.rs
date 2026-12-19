@@ -55,9 +55,8 @@ impl<T> Sender<T> {
     ///
     /// Returns [`SendError`] if the receiver has been dropped.
     ///
-    /// Notifies after releasing the queue lock; since a receiver always registers its wait and
-    /// bumps `waiters` under that lock before parking, a zero count guarantees no receiver is
-    /// parked.
+    /// Notifies after releasing the queue lock. Receivers register and bump
+    /// `waiters` under that lock before parking, so zero guarantees none park.
     pub fn send(&self, value: T) -> Result<(), SendError<T>> {
         let mut queue = self.0.queue.lock();
         if !self.0.receiver_alive.load(Ordering::Acquire) {
@@ -98,10 +97,9 @@ impl<T> Drop for Sender<T> {
 impl<T> Receiver<T> {
     /// Block until a value arrives.
     ///
-    /// The `no_block` detector hears this at the call and not at the park: a
-    /// message already queued returns without ever waiting, and a detector
-    /// that only saw the wait would judge the same code differently from one
-    /// run to the next.
+    /// The `no_block` detector hears this at the call, not at the park. Queued
+    /// messages return without waiting. A detector seeing only waits would
+    /// judge the same code differently across runs.
     ///
     /// # Errors
     ///
@@ -174,7 +172,7 @@ impl<T> Receiver<T> {
             #[expr(std::iter::from_fn(move || $.ok()))]
             #[call(recv)]
             pub fn iter(&self) -> impl Iterator<Item = T> + '_;
-            /// Iterate over currently-available values without blocking.
+            /// Iterate over available values without blocking.
             #[expr(std::iter::from_fn(move || $.ok()))]
             #[call(try_recv)]
             pub fn try_iter(&self) -> impl Iterator<Item = T> + '_;

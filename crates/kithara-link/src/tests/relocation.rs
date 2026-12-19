@@ -414,10 +414,10 @@ fn relocated(relocation: Relocation, to: u32, model: BeatGridModel) -> (Deck, Co
     (deck, control, rig)
 }
 
-/// A synced relocation lands where its grid places it: on the first beat
-/// before it starts, on the last beat past a final grid; a final grid without
-/// beats refuses SYNC once and moves the deck as asked; a provisional grid that
-/// ends before it parks it.
+/// A synced relocation lands where its grid places it: the first beat
+/// before start, or the last beat past a final grid. A final grid without
+/// beats refuses SYNC once and moves as asked. A provisional grid ending
+/// before it parks it.
 #[kithara::test]
 #[case::seek_before_the_first_beat(
     Relocation::Seek,
@@ -566,8 +566,8 @@ fn synchronized_transport_intercepts_seek_and_resume_but_admits_pause() {
     );
 }
 
-/// A silent start lands on the first frame the deck delivery admits, here
-/// frame 128, when its cue's phase allows; a cue one frame earlier waits a bar.
+/// A silent start lands on the first frame deck delivery admits (here
+/// frame 128) when cue phase allows. A cue one frame earlier waits a bar.
 #[kithara::test]
 #[case::on_the_deck_delivery(128, 128)]
 #[case::a_frame_before_it(127, 96_127)]

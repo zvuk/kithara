@@ -12,11 +12,11 @@ use crate::{
     sync::Arc,
 };
 
-/// `RwLock` under `flash`: a real `parking_lot` lock — flash-blind to the engine
-/// by contract — wrapped so the diagnostics registry sees its creation site, the
-/// current writer (and where it locked), the live reader count, and any thread
-/// blocked acquiring it. Observation only. Tracking is live only when
-/// `KITHARA_FLASH_SYNC_TRACE` is set; otherwise `meta` is `None`.
+/// `RwLock` under `flash`: a real `parking_lot` lock wrapped for the
+/// diagnostics registry. It stays flash-blind to the engine by contract.
+/// Tracking exposes creation site, writer, reader count, and blocked waiters.
+/// Observation only. Active only when `KITHARA_FLASH_SYNC_TRACE` is set;
+/// otherwise `meta` is `None`.
 pub struct RwLock<T> {
     inner: NativeRwLock<T>,
     meta: Option<Arc<PrimEntry>>,

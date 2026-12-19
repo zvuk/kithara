@@ -6,7 +6,7 @@ use crate::sync::{
 };
 
 /// A synchronous cancel-waker: invoked from the cancelling thread when the node
-/// is cancelled. Cheap, non-blocking, idempotent — typically a `Condvar`/`Notify`
+/// is cancelled. Cheap, non-blocking, idempotent - typically a`Condvar`/`Notify`
 /// wake.
 pub(super) type SyncWaker = Arc<dyn Fn() + Send + Sync>;
 
@@ -39,12 +39,12 @@ struct WakerSlots {
 /// One node in the propagate-down cancel tree.
 ///
 /// `flag` is the single hot field (one `Acquire` load on the RT read path).
-/// `_parent` keeps the ancestor `Arc` chain alive while any descendant lives — it
-/// is **never read** (the walk is always *down* through `children`), only held so
-/// that dropping every clone of an intermediate token cannot deallocate a node a
-/// `Weak` child still needs to reach. The leading underscore marks it as held for
-/// its ownership effect alone (no read, no `allow`). `children` is the cold
-/// propagation path; dead `Weak`s are swept in `cancel()`/`child()`.
+/// `_parent` keeps the ancestor `Arc` chain alive while any descendant lives.
+/// It is **never read** (walks go *down* through `children`). It keeps an
+/// intermediate node allocated while a `Weak` child still needs it. The
+/// leading underscore marks ownership-only retention (no read, no `allow`).
+/// `children` is the cold propagation path; dead `Weak`s sweep in
+/// `cancel()`/`child()`.
 #[derive(Default)]
 pub(super) struct Node {
     flag: AtomicBool,
@@ -57,9 +57,8 @@ impl Node {
     /// Cancel this node and, recursively, every live descendant.
     ///
     /// Idempotent: the `AcqRel` swap returns the prior value, so a repeat cancel
-    /// neither re-drains nor re-walks. The flag is set with `Release` semantics
-    /// **before** any waker fires, so a thread observing the wake is guaranteed
-    /// to see the flag (pairs with the `Acquire` load in `is_cancelled`).
+    /// neither re-drains nor re-walks. `Release` sets the flag **before** any
+    /// waker fires, pairing with the `Acquire` load in `is_cancelled`.
     pub(super) fn cancel(self: &Arc<Self>) {
         if self.flag.swap(true, Ordering::AcqRel) {
             return;
@@ -83,10 +82,10 @@ impl Node {
         }
     }
 
-    /// Derive a child. Born under the parent's children-lock so a concurrent
-    /// `cancel()` either includes the new child in its snapshot or has already
-    /// set the parent flag — in the latter case the child is born cancelled
-    /// (`flag = true`, `fired = true`) so a future/waker on it never parks.
+    /// Derive a child under the parent's children-lock. A concurrent `cancel()`
+    /// either includes the child or already set the parent flag. In the latter
+    /// case the child starts cancelled (`flag = true`, `fired = true`), so
+    /// waits never park.
     pub(super) fn child(parent: &Arc<Self>) -> Arc<Self> {
         let mut kids = parent.children.lock();
         let born_cancelled = parent.flag.load(Ordering::Acquire);
@@ -108,8 +107,8 @@ impl Node {
         self.flag.load(Ordering::Acquire)
     }
 
-    /// Overwrite the waker of an existing parked slot (each `Future::poll` may
-    /// arrive with a fresh `Context`). If the slot is gone the node has fired —
+    /// Overwrite the waker of an existing parked slot (each `Future::poll` can
+    /// arrive with a fresh `Context`). If the slot is gone the node has fired -
     /// wake the new waker so the poll resolves.
     pub(super) fn refresh_task(&self, id: u64, waker: &Waker) {
         let mut w = self.wakers.lock();
@@ -181,14 +180,14 @@ mod tests {
         );
     }
 
-    /// Children bound (plan Task 3.2 Step 5): per-fetch/epoch churn derives and
-    /// drops many children; dead `Weak`s must be swept so the parent's vec stays
-    /// bounded. Observable only here (the field is module-private).
+    /// Children bound (plan Task 3.2 Step 5): per-fetch/epoch churn creates and
+    /// drops many children. Dead `Weak`s must sweep so the parent's vec stays
+    /// bounded. Observable only here (field is module-private).
     #[kithara::test(timeout(Long))]
     fn child_churn_sweeps_dead_weaks() {
         let root = Node::root();
         for _ in 0..1000 {
-            // Child dropped immediately — its `Weak` goes dead.
+            // Child dropped immediately - its`Weak` goes dead.
             let _ = Node::child(&root);
         }
         // Deriving a live child sweeps the 1000 dead `Weak`s, then pushes one.

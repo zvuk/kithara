@@ -11,9 +11,9 @@ use crate::{
     sync::Arc,
 };
 
-/// One waiter's wake handle: a flag + condvar so the parked OS thread blocks
-/// off-lock and wakes when the engine (clock jump), an `unpark`, or a
-/// `signal_condvar` fires it. The flag is set under its own lock before
+/// One waiter's wake handle: a flag + condvar for off-lock blocking. Wakes
+/// on engine clock jumps, `unpark`, or `signal_condvar`. The flag is set under
+/// its own lock before
 /// `notify_all`, so a fire that lands before the block is not lost.
 pub(crate) struct Token {
     cv: Condvar,
@@ -68,9 +68,9 @@ impl Token {
 
 /// [`Token::wait`]'s loop body: `woken` is checked under the lock before every
 /// block and re-checked after every wake (spurious-wake safe). The guard
-/// enters as a parameter and drops on return — the same hold window as an
-/// in-line loop (parameter form keeps clippy's `significant_drop_tightening`
-/// from mis-suggesting an early drop inside the loop).
+/// enters as a parameter and drops on return, keeping the in-line hold
+/// window. This avoids clippy's `significant_drop_tightening` false
+/// positive inside the loop.
 fn wait_set(cv: &Condvar, mut woken: MutexGuard<'_, bool>) {
     while !*woken {
         woken = cv.wait(woken);
@@ -83,20 +83,20 @@ fn wait_set(cv: &Condvar, mut woken: MutexGuard<'_, bool>) {
 /// `signal_condvar` collect these and fire them AFTER releasing the engine
 /// `core` lock.
 pub(crate) enum Wake {
-    /// A blocked OS thread (`park_timeout`, `Condvar`): wake via the `Token`.
+    /// A blocked OS thread (`park_timeout`, `Condvar`): wake through the `Token`.
     Sync(Arc<Token>),
     /// An async grant is published under core with one retained credit. Its
     /// unique AsyncHandle settles the creating task or untracked engine owner.
     Task {
         waker: Waker,
         granted: Arc<AtomicBool>,
-        /// Identity of the async task that registered this waiter — `(task id,
+        /// Identity of the async task that registered this waiter - `(task id,
         /// spawn site)` captured from
         /// [`ctx::cur_async`](crate::flash::ctx::cur_async) at registration. The
-        /// task releases its `active_async` slot when it parks, so it is gone from
-        /// the holder map by dump time; this preserved copy is what names WHICH
-        /// task is parked on this primitive. `None` when no task context was
-        /// active (e.g. a non-participated `block_on`).
+        /// task releases its `active_async` slot on park, removing it from the
+        /// holder map. This copy names the parked task in dumps. `None` when no
+        /// task context was
+        /// active (for example a non-participated `block_on`).
         task: Option<(u64, &'static Location<'static>)>,
     },
 }

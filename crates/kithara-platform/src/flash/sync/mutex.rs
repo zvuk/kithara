@@ -10,12 +10,11 @@ use crate::{
     sync::Arc,
 };
 
-/// `Mutex` under `flash`: a real `parking_lot` lock — flash-blind to the
-/// quiescence engine/clock by contract (bounded critical sections) — wrapped so
-/// the diagnostics registry can see who created it, who holds it, and who is
-/// blocked acquiring it. Observation only: blocking semantics, lock order and
-/// fairness are unchanged. Tracking is live only when `KITHARA_FLASH_SYNC_TRACE`
-/// is set; otherwise `meta` is `None` and the hot path is a single null check.
+/// `Mutex` under `flash`: a real `parking_lot` lock wrapped for the
+/// diagnostics registry. It stays flash-blind to the quiescence engine and
+/// clock (bounded critical sections). Tracking exposes creator, holder, and
+/// blocked waiters without changing lock order or fairness. Active only when
+/// `KITHARA_FLASH_SYNC_TRACE` is set; otherwise `meta` is `None`.
 pub struct Mutex<T> {
     inner: NativeMutex<T>,
     meta: Option<Arc<PrimEntry>>,
@@ -50,7 +49,7 @@ impl<T> Mutex<T> {
         }
     }
 
-    /// Try to acquire the lock without blocking.
+    /// Try to get the lock without blocking.
     ///
     /// # Errors
     ///
@@ -91,7 +90,7 @@ pub struct MutexGuard<'a, T> {
 
 impl<'a, T> MutexGuard<'a, T> {
     /// The inner native guard, for the flash [`Condvar`](super::Condvar) native
-    /// arm's in-place wait (which must not move the guard — `Drop` forbids it).
+    /// arm's in-place wait (which must not move the guard -`Drop` forbids it).
     #[inline]
     pub(in crate::flash) fn native_mut(&mut self) -> &mut NativeGuard<'a, T> {
         &mut self.inner
@@ -99,7 +98,7 @@ impl<'a, T> MutexGuard<'a, T> {
 
     /// Temporarily unlock the mutex, run `f`, then relock before returning.
     ///
-    /// The data may change while unlocked: re-validate any predicate after
+    /// The data can change while unlocked: re-validate any predicate after
     /// the call (classic condvar-style usage).
     #[inline]
     pub fn unlocked<F: FnOnce()>(&mut self, f: F) {

@@ -18,10 +18,10 @@ pub use crate::common::{
 
 /// Process-wide cell for the wasm-bindgen JS shim filename (without `.js`)
 /// that spawned Workers import for `initSync`. The consumer crate sets this
-/// once to its own wasm-bindgen output name — `kithara-platform` cannot know
-/// it, and `wasm_safe_thread`'s Performance-API auto-detection is unreliable
-/// when other `.js` files (e.g. a COOP/COEP service worker) load at the same
-/// base path and sort first. Function-local so it is not a bare module-level
+/// once to its wasm-bindgen output name, since `kithara-platform` cannot
+/// know it. `wasm_safe_thread`'s Performance-API auto-detection fails when
+/// other `.js` files (for example a service worker) sort first.
+/// Function-local so it is not a bare module-level
 /// static.
 fn wasm_shim_name() -> &'static OnceLock<String> {
     static CELL: OnceLock<String> = OnceLock::new();
@@ -29,16 +29,16 @@ fn wasm_shim_name() -> &'static OnceLock<String> {
 }
 
 /// Register the wasm-bindgen shim name used when spawning Worker threads.
-/// Call once from the consumer's wasm entry point (e.g. `wasm_bindgen(start)`)
+/// Call once from the consumer's wasm entry point (for example `wasm_bindgen(start)`)
 /// before any [`spawn`]. Idempotent: the first value wins.
 pub fn set_wasm_shim_name(name: impl Into<String>) {
     let _ = wasm_shim_name().set(name.into());
 }
 
 /// Keeps the calling Web Worker's event loop driving async tasks and timers.
-/// Call once at the start of a long-lived runtime worker: `wasm_safe_thread`
-/// otherwise closes it after its spawn closure returns and tracked tasks drain,
-/// killing spawned futures after one microtask drain. The registration is never
+/// Call once when starting a long-lived runtime worker. Otherwise
+/// `wasm_safe_thread` closes it once tasks drain, killing futures after one
+/// microtask drain. The registration is never
 /// released because the engine worker lives for the page's lifetime.
 pub fn keep_worker_alive() {
     wasm_safe_thread::task_begin();

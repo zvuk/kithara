@@ -63,10 +63,9 @@ fn spin_for(d: Duration) {
 
 /// Spend `cpu` of this thread's own CPU time.
 ///
-/// A work budget reads CPU, and wall time buys an unknown share of it: a
-/// loaded runner can hand a 50 ms wall spin less than the 10 ms of CPU the
-/// budget is asking about, and the poll under test would then have spent
-/// nothing to flag.
+/// A work budget reads CPU, and wall time buys an unknown share of it. A
+/// loaded runner can hand a 50 ms spin under 10 ms of CPU, leaving nothing
+/// to flag.
 fn spin_cpu_for(cpu: Duration) {
     let start = ThreadTime::try_now().expect("thread CPU clock");
     while start.try_elapsed().expect("thread CPU clock") < cpu {
@@ -227,10 +226,10 @@ fn budget_ignores_paused_time() {
     let _ = poll_once(fut);
 }
 
-/// The CPU twin of [`budget_ignores_paused_time`]. A pause takes its region out
-/// of the poll's wall, so the CPU that region burned has to leave with it:
-/// weighing a net wall against a gross CPU reads every sanctioned pass of real
-/// arithmetic as a spin, and the blanket tier panics on exactly that label. The
+/// The CPU twin of [`budget_ignores_paused_time`]. A pause removes its
+/// region from wall, so that region's CPU must leave too. Weighing net
+/// wall against gross CPU misreads sanctioned arithmetic as a spin and
+/// triggers the blanket tier. The
 /// Cochlea oracle poll reported 129ms of CPU inside 2.8ms of wall on that
 /// arithmetic.
 #[kithara::test(native)]
@@ -262,9 +261,9 @@ fn budget_ignores_paused_cpu() {
 
 /// A poll that sat without working does not spend a work budget.
 ///
-/// This is the shape a loaded runner produces: 58.7ms of wall against 42us of
-/// CPU, which a wall budget reads as an overrun and a work budget reads as the
-/// deschedule it was.
+/// This matches a loaded runner: 58.7ms of wall against 42us of CPU. A wall
+/// budget reads that as an overrun, while a work budget recognizes the
+/// deschedule.
 #[kithara::test(native)]
 fn a_work_budget_ignores_a_poll_that_did_no_work() {
     const WORK_TEST_SLEEP_MS: u64 = 50;

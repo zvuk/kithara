@@ -184,8 +184,8 @@ impl<P: Track> Linked<P> {
         Ok(seq)
     }
 
-    /// A Play the grid does not cover waits, and a stopped track moves to the
-    /// grid's boundary or refuses SYNC when a final grid holds none.
+    /// A Play outside the grid waits. A stopped track moves to the grid
+    /// boundary, or refuses SYNC when a final grid holds none.
     fn park_play(&mut self, required: Position, at: When<SessionFrame>, out: &mut Outbox<'_>) {
         self.waiting = Some(Waiting::Play { required, at });
         let snapshot = self.inner.snapshot();

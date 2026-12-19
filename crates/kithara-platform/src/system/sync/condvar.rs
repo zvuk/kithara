@@ -24,9 +24,9 @@ impl Condvar {
 
     /// In-place [`wait`](Self::wait): atomically release the guard's mutex and
     /// park, re-acquiring on wake - without consuming the guard. The by-value
-    /// `wait` delegates here (so this is exercised in production), and the flash
-    /// facade calls it directly to keep its own holder bookkeeping across the
-    /// wait without moving the guard (its `Drop` forbids the move).
+    /// `wait` delegates here (so production exercises it). The flash facade
+    /// calls it directly to track holders across the wait without moving the
+    /// guard (`Drop` forbids moves).
     #[inline]
     #[track_caller]
     pub(crate) fn wait_ref<T>(&self, guard: &mut MutexGuard<'_, T>) {
@@ -46,7 +46,7 @@ impl Condvar {
     }
 
     /// In-place [`wait_timeout`](Self::wait_timeout). `deadline` is the real
-    /// `std::time::Instant` (via `web_time`).
+    /// `std::time::Instant` (through `web_time`).
     #[inline]
     #[track_caller]
     pub(crate) fn wait_timeout_ref<T>(&self, guard: &mut MutexGuard<'_, T>, deadline: Instant) {

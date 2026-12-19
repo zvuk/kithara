@@ -16,7 +16,7 @@ use crate::{
     types::{Headers, RangeSpec},
 };
 
-/// One attempt of each request on a raw backend, reported to the request's observer.
+/// One try of each request on a raw backend, reported to the request's observer.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait RawNet: MaybeSend + MaybeSync {

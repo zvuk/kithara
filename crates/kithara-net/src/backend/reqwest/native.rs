@@ -28,7 +28,7 @@ mod client {
 use super::wreq as client;
 
 /// A native compression transform. Request code owns the exact header because
-/// browser emulation may add one independently of the enabled decoders.
+/// browser emulation can add one independently of the enabled decoders.
 type ClientBuilderMod = fn(ClientBuilder) -> ClientBuilder;
 
 /// Build the HTTP `Client` from the selected client's builder plus the pool,

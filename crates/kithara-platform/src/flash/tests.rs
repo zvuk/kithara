@@ -42,9 +42,9 @@ fn guard() -> MutexGuard<'static, ()> {
 }
 
 /// Generous real-time bound: every engine test below must return in ~0 real
-/// time because nothing blocks on the wall clock. A bug that stops the engine
-/// advancing would hang; this only exists so a hung join surfaces as a slow
-/// test rather than masking a bug — it is never reached on the correct path.
+/// time because nothing blocks on the wall clock. A bug that stops clock
+/// advance would hang. This bound surfaces a hung join as a slow test, and
+/// correct paths never reach it.
 fn assert_fast(start: RealInstant) {
     assert!(
         start.elapsed() < Duration::from_secs(2),
@@ -52,15 +52,13 @@ fn assert_fast(start: RealInstant) {
     );
 }
 
-/// Run `body` as a quiescence participant of `flash` the way the production
-/// spawn bracket does: `reset_credit()` at entry (a pooled OS thread must not
-/// inherit a stale credit) and `on_participant_exit()` at exit (a thread that
-/// woke to `Running` and exits drops its `active` slot). The harness uses this
-/// everywhere a real spawn would, since `std::thread::spawn` in tests has no
-/// platform bracket. The credit halves (`reset_credit`/`mark_dedicated`) are
-/// thread-local — one per thread, instance-agnostic — while the `active`
-/// bookkeeping lands on `flash`, the SAME instance every engine call of the
-/// body must use (splitting them across two engines underflows one of them).
+/// Run `body` as a quiescence participant of `flash` like the production
+/// spawn bracket. Resets credit at entry (so pooled threads drop stale
+/// credits) and calls `on_participant_exit()` at exit (dropping `active`).
+/// The harness uses this because `std::thread::spawn` has no bracket.
+/// Thread-local credit halves (`reset_credit`/`mark_dedicated`) are
+/// instance-agnostic. Every engine call in `body` must use `flash` so
+/// `active` bookkeeping never splits and underflows.
 fn bracketed_on<F: FnOnce()>(flash: &FlashInner, body: F) {
     credit::reset_credit();
     // The harness threads stand in for dedicated `spawn_named` pacers, so they must
@@ -74,13 +72,11 @@ fn bracketed_on<F: FnOnce()>(flash: &FlashInner, body: F) {
     flash.on_participant_exit();
 }
 
-/// Spawn one parked waiter per duration on `flash`. Under lazy-credit a thread
-/// is invisible until its first wrapped wait, so to batch the multiset
-/// deterministically a test-only coordinator holds one RUNNING slot until EVERY
-/// worker has parked; dropping it is the single `active -> 0` edge and the
-/// advance sees all the deadlines at once. Each worker is `bracketed_on` so its
-/// wake-to-`Running`-then-exit drops its slot (no `active` leak). Joins all
-/// workers.
+/// Spawn one parked waiter per duration on `flash`. Under lazy-credit,
+/// threads stay invisible until their first wait. A test-only coordinator
+/// holds one RUNNING slot until every worker parks; dropping it triggers
+/// one `active -> 0` edge for the full multiset. Each worker uses
+/// `bracketed_on` so exiting after wake drops its slot. Joins all workers.
 fn run_parked_waiters_on(flash: &Arc<FlashInner>, secs: &[u64]) {
     let coordinator = flash.test_hold();
     let handles: Vec<_> = secs
@@ -207,11 +203,10 @@ fn dynamic_is_noop_without_ambient() {
     assert!(!flash_enabled(), "dynamic flash without ambient stays real");
 }
 
-/// The `restore_mode` LIFO guard must catch a non-LIFO mode-scope drop (a
-/// scope restored while a later-created scope is still alive) instead of
-/// silently resurrecting a stale mode. The interleave must be value-visible:
+/// The `restore_mode` LIFO guard must catch non-LIFO mode-scope drops
+/// instead of resurrecting a stale mode. The interleave must be value-visible:
 /// a same-value interleave is invisible to the value-compare assert by
-/// construction, hence `true` vs `false`. Mode is pure TLS (no engine state),
+/// construction, so `true` vs `false`. Mode is pure TLS (no engine state),
 /// so no GUARD; `feature = "flash"` is structural (the whole module is gated
 /// in `lib.rs`), only the assert needs `debug_assertions`.
 #[cfg(debug_assertions)]
@@ -223,13 +218,12 @@ fn non_lifo_mode_scope_drop_is_caught() {
     drop(outer);
 }
 
-/// A parked async task that gets signalled must stay counted as non-quiescent
-/// until it is actually RE-POLLED — not merely until its current poll returns.
-/// Between `waker.wake()` (task queued/runnable) and the next `poll`, the engine
-/// must NOT advance the virtual clock, or it starves the runnable task: the HLS
-/// seek-test `DecodeError::Interrupted` root cause (a parked sync reader's budget
-/// burns while a runnable download task never runs in virtual time). Drives the
-/// production `participate` poll-wrapper directly — no runtime.
+/// A parked async task that gets signalled must stay counted as
+/// non-quiescent until RE-POLLED, not only until its current poll returns.
+/// Between `waker.wake()` and the next `poll`, the engine must NOT advance
+/// the clock or starve the runnable task. That caused HLS seek-test
+/// `DecodeError::Interrupted` (a reader's budget burned while a download
+/// waited). Drives `participate` directly, with no runtime.
 #[kithara::test(native, flash(false))]
 fn woken_async_task_stays_counted_until_repolled() {
     let _g = guard();
@@ -293,9 +287,9 @@ fn dropping_a_participating_task_preserves_its_borrowed_receiver() {
 }
 
 /// A pinning task's spawn site says WHERE it came from, never what it is doing.
-/// A run's nine hangs were all pinned by one task at one spawn site, with
-/// nothing in the dump to separate a task spinning through wake-poll-park from
-/// one the runtime never re-polled after a wake. The poll count separates them.
+/// One run had nine hangs pinned by one task at one spawn site. The dump
+/// could not separate spinning tasks from un-polled tasks. The poll count
+/// separates them.
 #[kithara::test(native, flash(false))]
 fn a_task_that_has_never_been_polled_pins_the_clock_at_zero_polls() {
     let _g = guard();
@@ -337,9 +331,9 @@ fn a_pinning_task_reports_the_polls_it_entered() {
     assert!(dump.contains("polls=1"), "{dump}");
 }
 
-/// The stress report reads a wedge from these five names: it masks their
-/// values as per-attempt noise so hangs cluster by shape, and what is left is
-/// the shape itself. A rename here would silently shatter every hang into its
+/// The stress report reads a wedge from these five names. It masks their
+/// values as per-try noise so hangs cluster by shape. A rename here would
+/// silently shatter every hang into its
 /// own cluster, so the header's vocabulary is pinned on this side of the
 /// crate boundary.
 #[kithara::test(native, flash(false))]
@@ -359,11 +353,11 @@ fn the_dump_header_names_every_way_an_advance_can_end() {
     }
 }
 
-/// The holder line is the dump's only lead on a wedged engine, and a spawned
-/// job claims its credit on the CHILD thread: a `#[track_caller]` claim there
-/// names the platform shim, so every blocking job in the process reads the
-/// same and the dump cannot tell a decoder rebuild from a probe. The site is
-/// therefore taken on the PARENT at spawn and carried in the reservation.
+/// The holder line is the dump's only lead on a wedged engine. A spawned
+/// job claims credit on the CHILD thread. A `#[track_caller]` claim there
+/// names the platform shim, so every blocking job looks identical in dumps.
+/// The site is
+/// so taken on the PARENT at spawn and carried in the reservation.
 #[cfg(not(feature = "loom"))]
 #[kithara::test(native, flash(false))]
 fn a_spawned_holder_is_named_by_its_spawn_site_not_the_platform_shim() {
@@ -388,11 +382,10 @@ fn a_spawned_holder_is_named_by_its_spawn_site_not_the_platform_shim() {
     );
 }
 
-/// The holder line's age is the dump's only measure of how long the engine has
-/// been pinned, and it used to be read off the VIRTUAL clock — the clock that
-/// holder is stopping. It therefore printed 0 in exactly the case it exists
-/// for: every wedge dump of the 2026-09-26 stress run said the pin was 0 ns
-/// old after minutes of real time. It is aged on the real clock instead.
+/// The holder line's age measures how long the engine stayed pinned. It
+/// used to read the VIRTUAL clock that the holder stopped. So it printed 0
+/// on every wedge dump of the 2026-09-26 stress run after minutes of real
+/// time. It is aged on the real clock instead.
 #[cfg(not(feature = "loom"))]
 #[kithara::test(native, flash(false))]
 fn a_pinning_holder_is_aged_on_the_real_clock_not_the_virtual_one_it_stops() {
@@ -413,11 +406,11 @@ fn a_pinning_holder_is_aged_on_the_real_clock_not_the_virtual_one_it_stops() {
     );
 }
 
-/// A dump lists EVERY parked waiter and says nothing about which one the clock
-/// is waiting on: the four hangs of run #11 each had one deadline-less
-/// waiter holding it, and the pin had to be re-derived by hand from the
-/// counters. A deadline-less waiter is freed by nothing but a matching signal,
-/// so when its task is still counted, that waiter IS the pin — mark it.
+/// A dump lists EVERY parked waiter without naming which one blocks the
+/// clock. Run #11's four hangs each had one deadline-less waiter, requiring
+/// manual derivation from counters. A deadline-less waiter is freed by
+/// nothing but a matching signal,
+/// so when its task is still counted, that waiter IS the pin - mark it.
 #[kithara::test(native, flash(false))]
 fn a_deadline_less_waiter_of_a_counted_task_is_marked_as_pinning() {
     let _g = guard();
@@ -433,7 +426,7 @@ fn a_deadline_less_waiter_of_a_counted_task_is_marked_as_pinning() {
     let mut task = Box::pin(participate(
         async move {
             // Park on the deadline-less waiter WITHOUT ending this poll, so the
-            // snapshot catches the task still counted — the shape every real
+            // snapshot catches the task still counted - the shape every real
             // hang dump showed: `state=Running` plus an `indef` entry naming
             // that same task.
             let mut wait = Box::pin(notify.notified());
@@ -458,8 +451,8 @@ fn a_deadline_less_waiter_of_a_counted_task_is_marked_as_pinning() {
 }
 
 /// The other half of that contract. A healthy flash test parks hundreds of
-/// deadline-less waiters whose tasks are simply idle; marking those would make
-/// the pin marker — and the parking stack it gates — noise again.
+/// idle deadline-less waiters. Marking them would turn the pin marker and
+/// its parking stack into noise again.
 #[kithara::test(native, flash(false))]
 fn a_deadline_less_waiter_of_a_parked_task_is_not_marked_as_pinning() {
     let _g = guard();
@@ -489,15 +482,12 @@ fn a_deadline_less_waiter_of_a_parked_task_is_not_marked_as_pinning() {
     assert!(!dump.contains("pins_clock"), "{dump}");
 }
 
-/// A task left `RUNNABLE` by a wake keeps its slot until it is re-polled — but
-/// on a `current_thread` runtime the only thread that can re-poll it is the
-/// `block_on` thread, and a synchronous engine wait taken INSIDE a poll (a
-/// render loop's deliberate pace) blocks exactly that thread. The bridged branch
-/// releases the BLOCKING task's slot, not the stranded one's, so the stranded
-/// task pins the clock, the pace deadline never fires, and the poll that would
-/// clear the pin never runs — the crossfade hang, whose sixteen dumps all named
-/// one `Runnable` task with a frozen poll count. A task no live thread can poll
-/// must not pin the clock. Broken: this hangs forever (the deadlock verbatim).
+/// A task woken `RUNNABLE` keeps its slot until re-polled. On a
+/// `current_thread` runtime, only the `block_on` thread can re-poll it, and
+/// an inner wait blocks that thread. The bridged branch frees the blocking
+/// task's slot, not the stranded one's. That caused the crossfade hang:
+/// sixteen dumps showed one frozen `Runnable` task. Tasks no live thread
+/// can poll must not pin the clock. Broken: this hangs forever.
 #[kithara::test(native, flash(false))]
 fn a_runnable_task_whose_only_poller_is_bridged_does_not_pin_the_clock() {
     let _g = guard();
@@ -521,8 +511,8 @@ fn a_runnable_task_whose_only_poller_is_bridged_does_not_pin_the_clock() {
         },
         Location::caller(),
     ));
-    // Park it, then wake it: `Runnable` with the slot held, and this thread —
-    // its only possible poller — is about to block instead of re-polling it.
+    // Park it, then wake it: `Runnable` with the slot held, and this thread -
+    // its only possible poller - is about to block instead of re-polling it.
     assert!(stranded.as_mut().poll(&mut cx).is_pending());
     notify.notify_one();
     assert_eq!(
@@ -591,13 +581,11 @@ fn base_keeps_backward_offset_positive() {
     assert_eq!(now.duration_since(earlier), Duration::from_secs(3600));
 }
 
-/// A timeout dates its deadline from the clock the engine reads when the
-/// deadline is REGISTERED, and the work it guards registers waits of its own.
-/// Arming after that work runs would therefore date the deadline from a clock
-/// the work had already moved, and a 100ms timeout over a 150ms wait would land
-/// at 250ms - the longer inner wait outliving the shorter timeout. Driven by a
-/// bare manual poll, which pins nothing, so every registration advances the
-/// clock at once: the same mid-poll advance a paced `flash(io)` region allows.
+/// A timeout dates its deadline when REGISTERED, and guarded work registers
+/// waits too. Arming after that work runs dates the deadline from a moved
+/// clock. A 100ms timeout over a 150ms wait would then land at 250ms. A
+/// bare manual poll pins nothing, so every registration advances at once,
+/// matching paced `flash(io)`.
 #[kithara::test(native, flash(false))]
 fn a_timeout_arms_its_deadline_before_the_work_it_guards_moves_the_clock() {
     let _g = guard();
@@ -804,7 +792,7 @@ fn first_park_bootstraps_and_self_advances() {
 
     // No coordinator: a lone thread is uncounted (Credit::None) until its first
     // wrapped wait. That first park bootstraps to `Parked` WITHOUT touching
-    // `active`, so `active` is already 0 — the engine advances immediately to the
+    // `active`, so `active` is already 0 - the engine advances immediately to the
     // waiter's deadline. This is the lazy-credit bootstrap edge, the replacement
     // for the old explicit-register/drop transition.
     let waiter = {
@@ -932,29 +920,27 @@ fn xs(state: &mut u64) -> u64 {
 
 /// Adversarial multi-threaded stress over EVERY engine wait path with racing
 /// wakers AND the lazy-credit edge cases, run for many rounds. Proves the
-/// all-under-the-`core`-lock protocol never underflows `active` (a `debug_assert` would
-/// panic) and never loses a wakeup (a lost wake hangs → the join never completes
-/// → the generous `assert_fast` bound surfaces it as a stalled test rather than
-/// a silent pass), and that lazy credit always nets to zero.
+/// all-under-the-`core`-lock protocol never underflows `active` (a
+/// `debug_assert` would panic). Proves no lost wakeup occurs (`assert_fast`
+/// surfaces any stall), and lazy credit always nets to zero.
 ///
 /// Each round, alongside `K` mixed-kind waiters, three lazy-credit-specific
 /// workers run concurrently:
 ///   - **busy-spin**: never enters a wrapped wait (just yields a bounded count
-///     then exits). It must stay `Credit::None` → uncounted → invisible to the
+///     then exits). It must stay `Credit::None` -> uncounted -> invisible to the
 ///     engine; it must NOT stall the clock and must NOT touch `active`.
-///   - **decoder-build-like**: does N condvar waits with racing signals, then
-///     EXITS while last-woken (`Running`), wrapped by the spawn-bracket
-///     (`bracketed_on`) so the exit drops its `active` slot — proving no leak from
-///     the bootstrap-then-run-then-exit path the production `spawn_blocking`
-///     bracket covers.
+///   - **decoder-build-like**: does N condvar waits with racing signals,
+///     then EXITS while last-woken (`Running`). Uses `bracketed_on` so exit
+///     drops its `active` slot, proving no leak on the `spawn_blocking`
+///     path.
 ///   - **scheduler-like**: a park/wake loop (`park_timed_unparkable` raced by
-///     `unpark`) then exits — mirrors the audio worker.
+///     `unpark`) then exits - mirrors the audio worker.
 ///
 /// The `K` mixed waiters cover:
-///   - Thread park raced by a sibling `unpark` (either ordering) — self-releases
-///     via its deadline even when the racing unpark is lost, so it never hangs.
-///   - Timed condvar raced by `signal_condvar` — self-releases via its deadline.
-///   - Untimed condvar (no deadline) — released by the main thread re-signalling
+///   - Thread park raced by a sibling `unpark` (either ordering) - self-releases
+///     through its deadline even when the racing unpark is lost, so it never hangs.
+///   - Timed condvar raced by `signal_condvar` - self-releases through its deadline.
+///   - Untimed condvar (no deadline) - released by the main thread re-signalling
 ///     each registered cvid, the register-then-signal ordering storage relies on.
 ///
 /// A test-only coordinator (`test_hold`) holds one RUNNING slot until the spin
@@ -980,7 +966,7 @@ fn stress_mixed_waits_no_underflow_no_lost_wakeup() {
         // released. Polling `indef_count() == 0` alone is racy: a slow untimed
         // worker may not have called `register_condvar_untimed` when the loop
         // first observes an empty map, so it would exit before that worker parks
-        // and then the worker would wait forever. The counter closes that window —
+        // and then the worker would wait forever. The counter closes that window -
         // it starts non-zero and only the worker itself decrements it post-wake.
         let mut untimed_cvids: Vec<super::ids::CvId> = Vec::new();
         let untimed_left = Arc::new(AtomicUsize::new(0));
@@ -1153,7 +1139,7 @@ fn stress_mixed_waits_no_underflow_no_lost_wakeup() {
 
     // This test spawns hundreds of OS threads (per round: the mixed waiters, the
     // three lazy-credit workers, and one racer each), so its wall-time is
-    // dominated by real thread spawn/join, NOT engine waits — every virtual wait
+    // dominated by real thread spawn/join, NOT engine waits - every virtual wait
     // still collapses to zero. The bound is a hang ceiling: a genuine lost wakeup
     // stalls a join indefinitely (60s+ before this fires), far above the
     // thread-churn cost. It is deliberately looser than `assert_fast`'s 2s, which
@@ -1164,9 +1150,9 @@ fn stress_mixed_waits_no_underflow_no_lost_wakeup() {
     );
 }
 
-/// The advance SEQUENCE is a pure function of the deadline multiset, independent
-/// of thread scheduling — so a fixed scenario produces a byte-identical
-/// `advance_log` and final clock across repeated `reset()`+run. Uses only timed
+/// The advance SEQUENCE depends only on the deadline multiset, not thread
+/// scheduling. Fixed scenarios produce byte-identical `advance_log` and
+/// final clock across repeated `reset()` runs. Uses only timed
 /// condvar waiters (deterministic deadlines, no racing wake) so the only source
 /// of clock motion is the engine's min-jump rule.
 #[kithara::test(native, flash(false))]
@@ -1238,12 +1224,11 @@ fn stress_advance_log_is_deterministic_across_runs() {
 }
 
 /// Regression for the flash(false) `yield_now` wedge (the `local_seek_middle_hang`
-/// post-seek silence). With ambient OFF the surrounding task keeps its
-/// `active_async` slot across the yield (its other primitives are REAL), so an
-/// engine-backed yield could never be granted — its grant needs `active_async ==
-/// 0`, a circular dependency the engine cannot break with no driver. `yield_now`
-/// therefore branches on `flash_ambient`: a real scheduler yield when ambient is
-/// off, so it resolves on the next poll WITHOUT the engine.
+/// post-seek silence). With ambient OFF, the task keeps its `active_async`
+/// slot across yields (its other primitives are REAL). An engine-backed
+/// yield cannot be granted because it needs `active_async == 0`. `yield_now`
+/// branches on `flash_ambient` for a real scheduler yield, resolving on the
+/// next poll without the engine.
 #[kithara::test(native, flash(false))]
 fn ambient_off_yield_now_is_real_passthrough() {
     let _g = guard();
@@ -1274,9 +1259,9 @@ fn ambient_off_yield_now_is_real_passthrough() {
     );
 }
 
-/// Under ambient ON, `yield_now` stays engine-backed: it registers a yield-waiter
-/// and parks (resolved only by an engine advance / the lone-yield rescue), so a
-/// flash(true) busy-poll loop still relinquishes the virtual clock. This guards
+/// Under ambient ON, `yield_now` stays engine-backed: it registers a
+/// yield-waiter and parks (resolved by advance or lone-yield rescue).
+/// Flash(true) busy-poll loops still relinquish the virtual clock. This guards
 /// against over-correcting the flash(false) fix into making yield real everywhere.
 #[kithara::test(native, flash(false))]
 fn ambient_on_yield_now_is_engine_backed() {
@@ -1325,11 +1310,10 @@ fn a_granted_yield_keeps_credit_until_consumed_or_cancelled() {
 }
 
 /// A yielder is a RUNNABLE participant, so every turn it asks for is handed to
-/// it. Rationing them — one per virtual instant, say — strands any task that
-/// yields more than once before its first deadline, and sends the clock to the
-/// farthest park it can find while that work is still in flight. Budgets on
-/// that path then expire on the virtual clock having spent no real seconds,
-/// and the hang detectors fire on a stall that never happened.
+/// it. Rationing turns (one per virtual instant) strands multi-yield
+/// tasks before their first deadline. The clock then jumps to the farthest
+/// park while work remains in flight. Budgets expire with no real seconds
+/// spent, and hang detectors report false stalls.
 #[kithara::test(native, flash(false))]
 fn repeated_yields_are_each_granted_never_rationed() {
     const YIELDS: usize = 4;
@@ -1365,12 +1349,11 @@ fn repeated_yields_are_each_granted_never_rationed() {
     );
 }
 
-/// An ambient `task::spawn_blocking` closure is REAL WORK IN FLIGHT: while it
-/// runs (between engine parks) the virtual clock must not advance, or a parked
-/// sibling sees `active == 0` and jumps its deadline against time the work never
-/// had (the watchdog-burn failure mode). The closure spins until a real-time
-/// helper releases it ~50ms later; a 10ms-virtual engine park taken meanwhile
-/// must be held (measured in REAL elapsed) until the closure exits.
+/// An ambient `task::spawn_blocking` closure is REAL WORK IN FLIGHT. While
+/// it runs, the virtual clock must not advance, or siblings jump deadlines
+/// early (watchdog-burn failure). The closure spins until a real-time
+/// helper releases it ~50ms later. A 10ms-virtual park taken meanwhile
+/// must wait (in REAL elapsed time) until exit.
 #[kithara::test(native, flash(false))]
 fn ambient_blocking_closure_pins_virtual_clock() {
     let _g = guard();
@@ -1410,14 +1393,12 @@ fn ambient_blocking_closure_pins_virtual_clock() {
     );
 }
 
-/// The other half of what a pooled closure declares: `spin_loop` is work, a
-/// cooperative yield is the absence of it, and only the first may pin the
-/// clock. Both reach the engine as one dedicated credit, so until the yield
-/// told the engine apart from the work, the one thread able to freeze the
-/// clock held the one yield unable to thaw it — a spin that outlived every
-/// virtual deadline around it, which is how
-/// `test_seek_complete_emitted_only_after_output_commit[chunk]` reached an
-/// outer kill with its holder still on CPU.
+/// The other half of pooled-closure behavior: `spin_loop` is work, and
+/// cooperative yield is not. Only the first can pin the clock. Both carry
+/// one dedicated credit, so without distinguishing them, one thread froze
+/// the clock while yielding. That spin outlived every virtual deadline,
+/// hitting an outer kill in
+/// `test_seek_complete_emitted_only_after_output_commit[chunk]`.
 ///
 /// Mirrors [`ambient_blocking_closure_pins_virtual_clock`]: same shape, same
 /// 50ms real release, opposite verdict on the sibling's 10ms virtual park.
@@ -1452,10 +1433,10 @@ fn a_backing_off_blocking_closure_releases_the_virtual_clock() {
 }
 
 /// A gate poll is a deadline the clock owes a stop, not a backstop under an
-/// edge, even though it parks a thread. A yielder beside it used to be turned
-/// back at the current instant whenever every other park was a thread park,
-/// so a loop that backed off until a backpressured worker's poll moved its
-/// data froze the clock short of that poll. That is how
+/// edge, even though it parks a thread. Yielders beside it once returned at
+/// the current instant whenever other parks were thread parks. So a loop
+/// waiting on a backpressured worker froze the clock before that poll. That
+/// is how
 /// `packaged_abr_switch_keeps_player_continuity` spun at 1.07 virtual seconds
 /// through millions of yields.
 #[kithara::test(native, flash(false))]
@@ -1471,9 +1452,9 @@ fn a_yielding_closure_lets_the_clock_reach_a_gate_poll() {
     );
 }
 
-/// A runnable yield is the opposite promise: the closure still has work, so it
-/// pins the clock as a spinning closure does
-/// ([`ambient_blocking_closure_pins_virtual_clock`]) and the sibling's 10ms
+/// A runnable yield is the opposite promise: the closure still has work. It
+/// pins the clock like a spinning closure
+/// ([`ambient_blocking_closure_pins_virtual_clock`]). The sibling's 10ms
 /// park waits for the closure to finish.
 #[kithara::test(native, flash(false))]
 fn a_runnable_yield_holds_the_virtual_clock() {
@@ -1487,10 +1468,9 @@ fn a_runnable_yield_holds_the_virtual_clock() {
 
 /// The async twin of [`a_runnable_yield_holds_the_virtual_clock`]. A task that
 /// yields with work in hand stays counted across the turn, so a deadline
-/// registered before the yields does not come due. A yield that claimed the
-/// task had nothing to do sent the clock to the next deadline, past work
-/// already queued behind it: a stored `Notify` permit for a segment the reader
-/// was waiting on, skipped by a 30 s ABR re-tick.
+/// registered before the yields does not come due. A yield claiming no work
+/// sent the clock to the next deadline, skipping queued work. A 30 s ABR
+/// re-tick then skipped a stored `Notify` permit for a waiting reader.
 #[kithara::test(native, flash(false))]
 fn a_runnable_task_yield_holds_the_virtual_clock() {
     let _g = guard();
@@ -1519,9 +1499,9 @@ fn park_for_10ms() {
     forward::park_for(Duration::from_millis(10));
 }
 
-/// Run an ambient `spawn_blocking` closure that loops on `wait` until a helper
-/// releases it ~50ms real later, and return the real time a 10ms virtual engine
-/// `park` took meanwhile.
+/// Run an ambient `spawn_blocking` closure that loops on `wait` until a
+/// helper releases it ~50ms real later. Return the real time a 10ms
+/// virtual engine `park` took meanwhile.
 fn park_beside_a_waiting_closure(wait: fn(), park: fn()) -> Duration {
     let _g = guard();
     reset();
@@ -1596,8 +1576,8 @@ fn a_joined_blocking_closure_holds_the_clock_until_its_joiner_wakes() {
     );
 }
 
-/// The same window for an async task: on a current-thread runtime the task
-/// first runs once its joiner has parked on it, and it finishes in that poll.
+/// The same window for an async task. On a current-thread runtime, the task
+/// first runs once its joiner parks on it, finishing in that poll.
 #[kithara::test(native, flash(false))]
 fn a_joined_task_holds_the_clock_until_its_joiner_wakes() {
     let _g = guard();
@@ -1634,12 +1614,11 @@ fn an_unjoined_task_lets_the_clock_advance_when_it_finishes() {
     assert_eq!(took, Duration::from_secs(1));
 }
 
-/// A poll of the handle that the task budget turns away registers no join
-/// wake, and a runtime that stops running drops the wake it deferred. A slot
-/// held for that poll would then have nothing to release it. Here the root
-/// task spends its budget, polls the handle once and returns while the closure
-/// is still running; the closure finishes with nobody waiting on it, and the
-/// clock must stay free.
+/// A handle poll turned away by the task budget registers no join wake. A
+/// stopped runtime drops deferred wakes, so a held slot would never
+/// release. Here the root task spends its budget, polls once, and returns
+/// while the closure runs. The closure finishes unawaited, and the clock
+/// must stay free.
 #[kithara::test(native, flash(false))]
 fn a_join_poll_the_budget_turns_away_holds_no_slot() {
     let _g = guard();
@@ -1680,17 +1659,15 @@ fn a_join_poll_the_budget_turns_away_holds_no_slot() {
     assert_eq!(start.elapsed(), Duration::from_secs(1));
 }
 
-/// A starved poll loop must not buy virtual time with its own backoff. A dated
-/// backoff registers a free `Timed` deadline that the engine services in
-/// isolation: each wake re-polls and re-sleeps, so a consumer whose producer is
-/// waiting on real work walks the clock forward by itself until it has expired
-/// the producer's own deadlines - the `phase_continuity` wall timeout, where an
-/// async pull raced the clock 1060 virtual seconds inside a 25s budget while
-/// every producer sat parked. Routed through `spawn_blocking` the same backoff
-/// is an undated engine yield: with no deadline to reach, it leaves the clock
-/// where it found it. Distinct from
-/// `a_backing_off_blocking_closure_releases_the_virtual_clock`, which pins the
-/// other half - that the backoff lets a sibling's deadline fire.
+/// A starved poll loop must not buy virtual time with its own backoff. A
+/// dated backoff registers a free `Timed` deadline serviced in isolation.
+/// Each wake re-polls and re-sleeps, walking the clock forward past
+/// real-work producers' deadlines. That caused the `phase_continuity` wall
+/// timeout (1060 virtual seconds inside a 25s budget). Routed through
+/// `spawn_blocking`, the backoff is an undated yield that leaves the clock
+/// still. Distinct from
+/// `a_backing_off_blocking_closure_releases_the_virtual_clock`, which pins
+/// the release half.
 #[kithara::test(native, flash(false))]
 fn a_starved_backoff_loop_does_not_advance_the_virtual_clock() {
     const STARVED_BACKOFF_STEP_MS: u64 = 1;
@@ -1723,10 +1700,10 @@ fn a_starved_backoff_loop_does_not_advance_the_virtual_clock() {
 }
 
 /// `park_timeout`/`unpark` are a CROSS-THREAD pair, but each side resolves its
-/// mode from its OWN thread flags — and those may disagree. Here the target has
-/// no ambient (a raw pool thread, e.g. `tokio::task::spawn_blocking`) so its park
-/// is a real OS park; the waker runs on a flash-ACTIVE callstack (the audio
-/// worker's `run_loop`). The wake must land on the OS slot too, not vanish into
+/// mode from its OWN thread flags - and those can disagree. Here the target
+/// has no ambient (for example `tokio::task::spawn_blocking`), so it uses a
+/// real OS park. The waker runs on a flash-ACTIVE stack (audio worker
+/// `run_loop`). The wake must land on the OS slot too, not vanish into
 /// the engine's `unpark_pending` while the target sleeps out its full real
 /// timeout. Delivery must hold in BOTH orderings (wake-then-park / park-then-wake),
 /// so no synchronization beyond the handle send is needed.
@@ -1749,11 +1726,11 @@ fn unpark_from_flash_callstack_reaches_real_parked_thread() {
     assert_fast(start);
 }
 
-/// PIN — `park_for` resumes via the bare TLS `mark_running`, NOT
-/// `WaitGuard::resume`. The harness `park_for` site is un-bracketed (no spawn
-/// bracket balances its credit), so the non-dedicated `resume` arm would
-/// wrongly settle the firer's wake bump (`active -= 1` + advance). The bump
-/// must therefore still be visible after `park_for` returns; converting
+/// PIN -`park_for` resumes through the bare TLS `mark_running`, NOT
+/// `WaitGuard::resume`. The un-bracketed harness `park_for` site lacks a
+/// spawn bracket, so the non-dedicated `resume` arm would wrongly settle
+/// the firer's wake bump (`active -= 1` + advance). The bump
+/// must so still be visible after `park_for` returns; converting
 /// `park_for` to `resume()` turns this red deterministically.
 #[kithara::test(native, flash(false))]
 fn park_for_keeps_firer_bump_unsettled() {
@@ -1918,8 +1895,8 @@ fn required_worker_poll_is_not_starved_by_repeated_yields() {
 }
 
 /// The pooled body can finish before Tokio publishes its result. A pending join
-/// must keep the clock still across that gap, including unwind; native wakes that
-/// only yield cooperative budget must not settle the handoff early.
+/// must hold the clock still across that gap, including unwind. Native
+/// wakes that yield cooperative budget must not settle early.
 #[kithara::test(native, flash(false))]
 fn blocking_join_holds_credit_until_native_result_publication() {
     struct StagedBlocking {

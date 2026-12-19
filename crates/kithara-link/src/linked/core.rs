@@ -34,7 +34,7 @@ fn resolves(waiting: Waiting, grid: &BeatGridModel, required: Position) -> bool 
 
 /// What a refused synchronization step does next.
 pub(super) enum Refusal {
-    /// Room or a timed pass may come.
+    /// Room or a timed pass can come.
     Retry,
     /// The step is given up.
     Drop,

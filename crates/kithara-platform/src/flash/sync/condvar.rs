@@ -14,14 +14,10 @@ use crate::{
 };
 
 /// Condvar under `flash`. Each operation matches on the construction-latched
-/// [`Backend`] (see its contract): when the test is flash-eligible, waits
-/// register on the quiescence engine (keyed by the latched cvid) and
-/// `notify_*` signal that group, so a timed wait collapses the virtual clock;
-/// otherwise the wrapped [`NativeCondvar`] drives a true wall-clock wait/wake
-/// (the default-real path, and the only path until `#[kithara::flash]`
-/// annotations land). The engine cvid and the native condvar share the SAME
-/// domain mutex, so the unified predicate state is consistent across both
-/// park/wake mechanisms.
+/// [`Backend`] (see its contract). When flash-eligible, waits register on the
+/// quiescence engine by cvid and `notify_*` signals that group so timed waits
+/// collapse virtual time. Otherwise [`NativeCondvar`] drives real wall-clock
+/// waits. Both share the same domain mutex for consistent predicate state.
 pub struct Condvar {
     backend: Backend,
     native: NativeCondvar,
@@ -60,13 +56,11 @@ impl Condvar {
         }
     }
 
-    /// Untimed wait. Flash: register an untimed engine waiter (no deadline)
-    /// BEFORE releasing the domain guard, so any predicate change + notify
-    /// (which must take the domain lock, then signal) is serialized after our
-    /// engine entry; block off-lock with the guard released, re-acquire on wake.
-    /// Native: `Condvar::wait` atomically releases the domain guard
-    /// and parks, re-acquiring on wake — the same lost-wakeup-free handshake on
-    /// the real lock.
+    /// Untimed wait. Flash: register an untimed engine waiter before releasing
+    /// the domain guard so predicate changes and notifies serialize after our
+    /// entry. Block off-lock, then get the lock again on wake. Native:
+    /// `Condvar::wait` atomically releases the guard, parks, and gets the lock
+    /// again on wake.
     #[inline]
     #[must_use]
     pub fn wait<'a, T>(&self, mut guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
@@ -95,16 +89,11 @@ impl Condvar {
     }
 
     /// Timed wait using a deadline from [`Self::instant`]. Flash: register an
-    /// engine waiter (deadline = `deadline`'s absolute virtual nanos) BEFORE
-    /// releasing the domain guard, fire advance-due tokens, then block off-lock
-    /// until the engine crosses the deadline or a `notify_*` signals our cvid.
-    /// Native: wait out the remaining wall-clock budget (`deadline` is a
-    /// virtual `Instant` over the real monotonic clock when flash is off) via
-    /// `wait_timeout(now + remaining)`, which is `parking_lot`'s `wait_for`, so
-    /// the condvar wakes on `notify_*` or the timeout. Re-acquire on wake; the
-    /// caller re-checks its predicate. The entry is taken under the domain
-    /// guard so a concurrent predicate change and notify cannot land between
-    /// the caller's check and this park.
+    /// engine waiter at `deadline`'s virtual nanos before releasing the guard,
+    /// fire advance-due tokens, and block until deadline or notify. Native:
+    /// wait out remaining wall-clock budget through `wait_timeout`. Get the
+    /// lock again on wake and re-check the predicate. Entry registration under
+    /// the guard prevents lost wakeups.
     #[inline]
     #[must_use]
     pub fn wait_timeout<'a, T>(

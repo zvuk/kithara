@@ -12,10 +12,9 @@ use crate::{
 };
 
 /// Shared edge API: a monotonic counter ("something happened") plus a wake
-/// and a bounded wait. Snapshot [`current`](Self::current) BEFORE checking
-/// your (possibly externally-locked) predicate, then pass that snapshot to a
-/// wait — the wait returns immediately if the counter already moved, so a
-/// `signal` racing the predicate check is never lost.
+/// and a bounded wait. Snapshot [`current`](Self::current) before checking
+/// your predicate, then pass that snapshot to a wait. The wait returns at
+/// once if the counter moved, so racing signals are never lost.
 pub trait WaitGate {
     /// Snapshot the edge counter.
     fn current(&self) -> u64;
@@ -61,7 +60,7 @@ impl<S> CondvarGate<S> {
             pub fn notify_all(&self);
             /// Park until the next [`notify_all`](Self::notify_all). The caller holds
             /// `guard` (having re-checked its predicate under it); the lock is
-            /// released for the park and re-acquired on wake.
+            /// released for the park and taken again on wake.
             #[must_use]
             pub fn wait<'a>(&self, guard: MutexGuard<'a, S>) -> MutexGuard<'a, S>;
             /// Park until the next [`notify_all`](Self::notify_all) or a deadline from [`Self::instant`].
@@ -72,7 +71,7 @@ impl<S> CondvarGate<S> {
     }
 }
 
-/// Exclusive section whose holder may wait on other threads. A contended
+/// Exclusive section whose holder can wait on other threads. A contended
 /// [`lock`](Self::lock) parks on the platform condvar, so under `flash` the
 /// contender does not hold the virtual clock; use [`Mutex`] for bounded sections.
 #[derive(Default)]
@@ -158,7 +157,7 @@ impl Default for ThreadGate {
 
 impl ThreadGate {
     /// Record a deferred edge without waking the waiter: one atomic RMW, no
-    /// syscall, so a real-time thread may call it. The next wait observes it,
+    /// syscall, so a real-time thread can call it. The next wait observes it,
     /// and a [`wait_poll_timeout`](Self::wait_poll_timeout) poll observes it at
     /// its next deadline.
     pub fn post(&self) {
@@ -481,14 +480,14 @@ mod tests {
         assert!(waiter.join().expect("allocation waiter thread"));
     }
 
-    /// The scheduler's shape: a `spawn_named` thread — counted `active` by the
-    /// quiescence engine for its whole life — loops `wait_timeout` while
-    /// something else keeps the edge moving. `wait_timeout` returns at once
-    /// whenever the edge moved, so the loop never parks; a participant that
-    /// never parks never lets the engine quiesce, and the virtual clock a
-    /// sleeper waits on cannot advance. The sleep below is the discriminator:
-    /// if a spinning participant can freeze the clock, it never returns. While
-    /// a participant spins the clock keeps real pace, so the sleep is short.
+    /// The scheduler's shape: a `spawn_named` thread (counted `active` by the
+    /// quiescence engine) loops `wait_timeout` while another thread moves the
+    /// edge. `wait_timeout` returns immediately when the edge moves, so the
+    /// loop never parks. A non-parking participant blocks quiescence and stops
+    /// the virtual clock a sleeper waits on. The sleep below is the
+    /// discriminator: if a spinning participant can freeze the clock, it never
+    /// returns. While a participant spins, the clock keeps real pace, so the
+    /// sleep is short.
     #[kithara::test]
     fn a_spinning_gate_waiter_must_not_freeze_the_virtual_clock() {
         let gate = Arc::new(ThreadGate::default());

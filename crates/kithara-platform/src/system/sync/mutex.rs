@@ -17,7 +17,7 @@ impl<T> Mutex<T> {
             #[inline]
             #[expr(MutexGuard($))]
             pub fn lock(&self) -> MutexGuard<'_, T>;
-            /// Try to acquire the lock without blocking.
+            /// Try to get the lock without blocking.
             ///
             /// # Errors
             ///
@@ -41,7 +41,7 @@ pub struct MutexGuard<'a, T>(pub(crate) parking_lot::MutexGuard<'a, T>);
 impl<T> MutexGuard<'_, T> {
     /// Temporarily unlock the mutex, run `f`, then relock before returning.
     ///
-    /// The data may change while unlocked: re-validate any predicate after
+    /// The data can change while unlocked: re-validate any predicate after
     /// the call (classic condvar-style usage).
     #[inline]
     pub fn unlocked<F: FnOnce()>(&mut self, f: F) {

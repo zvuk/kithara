@@ -16,7 +16,7 @@ use crate::{
 };
 
 pub(crate) mod consts {
-    /// How far, in nanoseconds, the paced clock may trail real time when a
+    /// How far, in nanoseconds, the paced clock can trail real time when a
     /// deadline is registered: a few OS timer quanta.
     pub(crate) const MAX_PACE_LAG_NANOS: u64 = 50_000_000;
 }
@@ -58,13 +58,11 @@ impl Registry {
 
     /// Async slots that genuinely pin quiescence. A counted task normally does:
     /// its poll is queued and the clock must not jump past it. The exception is
-    /// a task STRANDED behind a bridged wait — `Runnable` on a runtime with one
-    /// poller, that poller blocked on the engine mid-poll. Nothing can move
-    /// such a task, so counting it deadlocks the engine: the blocking wait's
-    /// deadline is only reached by an advance the task forbids, and the poll
-    /// that would clear it only runs once that wait returns. Counted by
-    /// subtraction from `active_async`, so a holder map that ever fell behind
-    /// the counter errs toward pinning.
+    /// a task STRANDED behind a bridged wait - `Runnable` on a runtime with one
+    /// poller blocked mid-poll. Nothing can move that task, so counting it
+    /// deadlocks the engine. The wait needs an advance the task forbids, while
+    /// the clearing poll needs the wait to return. Counted by subtraction from
+    /// `active_async`, so a lagging holder map errs toward pinning.
     fn pinning_async(&self) -> usize {
         if self.active_async == 0 || self.bridged.is_empty() {
             return self.active_async;
@@ -116,8 +114,8 @@ impl Registry {
     }
 }
 
-/// Result of an advance attempt: the wakes to fire after releasing the `core`
-/// lock via [`WakeBatch::fire`]. `#[must_use]`: a dropped batch is a lost wakeup.
+/// Result of trying an advance: the wakes to fire after releasing the `core`
+/// lock through [`WakeBatch::fire`]. `#[must_use]`: a dropped batch is a lost wakeup.
 #[must_use]
 pub(crate) struct WakeBatch(Vec<Wake>);
 
@@ -132,9 +130,9 @@ impl WakeBatch {
 }
 
 impl Core {
-    /// Where the next advance lands: the earliest deadline when paced or when
-    /// a yielder waits for whatever comes due first, else the first one that
-    /// owes a stop, else the earliest. `None` when nothing is timed.
+    /// Where the next advance lands. Picks the earliest deadline when paced or
+    /// when a yielder waits for the first due item. Otherwise picks the first
+    /// owed stop, or else the earliest deadline. `None` when nothing is timed.
     fn advance_target(&self, paced: bool, posts: u64) -> Option<u64> {
         let (&(earliest, _), _) = self.sched.timed.iter().next()?;
         if paced || !self.sched.yielders.is_empty() {
@@ -149,11 +147,10 @@ impl Core {
         Some(owed.unwrap_or(earliest))
     }
 
-    /// Bounds how far the paced clock may trail real time when a deadline is
-    /// registered. A timer's overshoot carries to the next deadline, which is
-    /// what keeps short timers at real pace where the OS sleeps in coarse
-    /// quanta; real time banked beyond that — an op in flight long before the
-    /// deadline existed — would let the deadline fire that much early.
+    /// Bounds how far the paced clock can trail real time when a deadline is
+    /// registered. A timer's overshoot carries to the next deadline, keeping
+    /// short timers at real pace under coarse OS quanta. Real time banked
+    /// earlier (from a long-running op) would otherwise fire the deadline early.
     fn bound_pace_lag(&mut self, clock: &Clock) {
         let Some((real, virt)) = self.sched.pace_anchor else {
             return;
@@ -193,7 +190,7 @@ impl Core {
     }
 
     /// Decrement the async slot count under a held `core` lock and return the
-    /// advance the quiescent edge may unblock. The caller fires it after
+    /// advance the quiescent edge can unblock. The caller fires it after
     /// releasing the lock.
     fn release_async(&mut self, clock: &Clock) -> WakeBatch {
         debug_assert!(
@@ -247,10 +244,10 @@ impl Core {
 
     /// Releases yielders immediately when timed parks are only edge backstops.
     /// Otherwise advances to the next owed stop, waking its waiting yielders too.
-    /// Ordinary sleeps owe a stop; a gate poll owes one once something it may
+    /// Ordinary sleeps owe a stop; a gate poll owes one once something it can
     /// observe happened after it last checked ([`ParkRole::Poll`]). A yielder
-    /// beside a poll is not released in place: it waits for the poll's
-    /// deadline, which is where the work it yields to becomes visible.
+    /// beside a poll waits for the poll's deadline, where the work it yields to
+    /// becomes visible.
     fn try_advance_once(&mut self, clock: &Clock) -> WakeBatch {
         let paced = self.sched.real_io != 0 && self.sched.pace_anchor.is_some();
         if self.registry.active != 0
@@ -306,10 +303,9 @@ impl Core {
 impl FlashInner {
     /// Record the provenance of an engine-backed primitive (its kind + creation
     /// site) under its `cvid`, so the hang dump can label that primitive's parked
-    /// waiters. A no-op unless sync tracing is on ([`diag::trace_enabled`]) — the
-    /// `bool` check happens BEFORE the `core` lock, so primitive constructors can
-    /// call this unconditionally right after [`Self::next_condvar_id`] for ~zero
-    /// cost when tracing is off.
+    /// waiters. A no-op unless sync tracing is on ([`diag::trace_enabled`]). The
+    /// `bool` check runs before the `core` lock, so constructors can call this
+    /// unconditionally after [`Self::next_condvar_id`] at near-zero cost.
     pub(in crate::flash) fn describe_cvid(
         &self,
         cvid: CvId,
@@ -403,12 +399,12 @@ impl FlashInner {
     }
 
     /// Virtual `thread::sleep`: block until the virtual clock reaches `now + d`. A
-    /// pure timed waiter ([`WaitKind::Timed`]) — woken SOLELY by the engine crossing
+    /// pure timed waiter ([`WaitKind::Timed`]) - woken SOLELY by the engine crossing
     /// its deadline, never by an `unpark` (a `thread::sleep` cannot be cut short,
     /// unlike [`FlashInner::park_timed_unparkable`]). Computes the deadline and
     /// registers the entry + accounts the wait in ONE `core` hold, so no advance
     /// can slip between reading the clock and inserting. Same accounting as
-    /// `park_for` — the firer `active += 1`'s the woken entry,
+    /// `park_for` - the firer`active += 1`'s the woken entry,
     /// [`FlashInner::resume_after_wait`] settles it.
     pub(in crate::flash) fn sleep_timed(&self, d: crate::flash::Duration) {
         let delta = crate::flash::duration_to_nanos(d);
@@ -430,7 +426,7 @@ impl FlashInner {
     }
 
     /// Wake a thread parked in [`FlashInner::park_timed_unparkable`]. If it is
-    /// currently parked, remove its timed entry, `active += 1`, and fire its
+    /// parked, remove its timed entry, `active += 1`, and fire its
     /// token after releasing the `core` lock. If it is not parked, set
     /// `unpark_pending` so its next park returns at once (mirrors std `unpark`'s
     /// one-token semantics).
@@ -454,17 +450,14 @@ impl FlashInner {
         s.sched.unpark_pending.insert(thread_id);
     }
 
-    /// Sim cooperative yield (`thread::yield_now` under `flash`). A busy-poll loop
-    /// that calls this RELINQUISHES the engine: it parks as a yield-waiter (dropping
-    /// its `active` credit) so the virtual clock can advance past it, and is woken on
-    /// the next clock advance to re-check. Without this a spin loop holds
-    /// `active != 0` forever, freezing the very clock it polls against — a livelock
-    /// (the loop waits for time its own spinning prevents from advancing). Falls
-    /// back to a real OS yield ONLY when nothing could ever wake it (no timed
-    /// waiter), so a sibling's pure-CPU progress is never blocked behind a wait that
-    /// can never fire. Accounting mirrors [`FlashInner::park_timed_unparkable`]:
-    /// `enter_wait_locked` drops the credit, the firer re-adds `active`, and the
-    /// woken thread `mark_running`s.
+    /// Sim cooperative yield (`thread::yield_now` under `flash`). A busy-poll
+    /// loop parks as a yield-waiter and drops its `active` credit so the clock
+    /// can advance. The next clock advance wakes it to re-check. Otherwise a
+    /// spin loop holds `active != 0` forever and livelocks the clock it polls.
+    /// It uses a real OS yield only with no timed waiter, so pure-CPU work
+    /// never blocks. Accounting mirrors [`FlashInner::park_timed_unparkable`]:
+    /// `enter_wait_locked` drops credit, the firer re-adds `active`, and the
+    /// thread calls `mark_running`.
     pub(in crate::flash) fn yield_until_advance(&self) {
         let token = Token::new();
         let mut s = self.core.lock();
@@ -486,15 +479,13 @@ impl FlashInner {
 
 /// Async-yield and condvar waiter surface: registers plus the condvar signal.
 impl FlashInner {
-    /// Register a TIMED condvar waiter (woken by the deadline OR a signal for
-    /// `cvid`). The caller holds the DOMAIN guard when calling this (lock order
-    /// domain -> core). Accounts the wait via
-    /// [`enter_wait_locked`](FlashInner::enter_wait_locked), evaluates the
-    /// advance rule, and returns the token to block on plus the advance-due
-    /// tokens the caller must fire AFTER releasing the domain guard, plus the
-    /// [`WaitGuard`] the caller consumes (`resume()`) once `token.wait()`
-    /// returns — the condvar bracket spans modules, so the obligation travels
-    /// in the return tuple into the wrapper's off-lock closure.
+    /// Register a TIMED condvar waiter (woken by deadline or `cvid` signal).
+    /// The caller holds the DOMAIN guard (lock order domain -> core). Accounts
+    /// the wait through [`enter_wait_locked`](FlashInner::enter_wait_locked)
+    /// and evaluates the advance rule. Returns the wait token, advance-due
+    /// tokens to fire after releasing the domain guard, and [`WaitGuard`] to
+    /// call `resume()` on after `token.wait()`. The condvar bracket spans
+    /// modules, so the guard travels to the off-lock closure.
     pub(in crate::flash) fn register_condvar_timed(
         &self,
         deadline_nanos: u64,
@@ -722,10 +713,10 @@ impl FlashInner {
     }
 }
 
-/// Async task slot accounting: the spawn-time acquire plus the gate FSM
+/// Async task slot accounting: the spawn-time slot grant plus the gate FSM
 /// transitions coupled to the counter under the `core` lock.
 impl FlashInner {
-    /// Acquire a Runnable task slot and install its canonical grant record.
+    /// Get a Runnable task slot and install its canonical grant record.
     /// The gate shares diagnostics with that record, which remains after Done
     /// until its final grant receipt settles.
     pub(in crate::flash) fn async_acquire(&self, loc: &'static Location<'static>) -> Arc<TaskGate> {
@@ -745,9 +736,9 @@ impl FlashInner {
         gate
     }
 
-    /// Gate completion under the `core` lock: mark `Done` and move the slot into
-    /// a [`HeldSlot`] for the task's joiner, atomically (the counterpart of
-    /// [`FlashInner::gate_park`]'s release arm for a poll that returned Ready).
+    /// Gate completion under the `core` lock. Marks `Done` and atomically moves
+    /// the slot into a [`HeldSlot`] for the joiner, mirroring
+    /// [`FlashInner::gate_park`]'s release arm for a `Ready` poll.
     pub(super) fn gate_complete(&self, state: &AtomicTaskState, id: u64) -> HeldSlot {
         let mut s = self.core.lock();
         state.store(TaskState::Done);
@@ -755,9 +746,9 @@ impl FlashInner {
         s.hold_async(id)
     }
 
-    /// Gate drop under the `core` lock: swap to `Done`; the slot, iff the task
-    /// still held one (its prior state was counted — `Runnable`/`Running`/
-    /// `RunningNotified`), moves into a [`HeldSlot`] for the task's joiner.
+    /// Gate drop under the `core` lock: swap to `Done`. If the prior state was
+    /// counted (`Runnable`/`Running`/`RunningNotified`), move the slot into a
+    /// [`HeldSlot`] for the task's joiner.
     pub(super) fn gate_drop(&self, state: &AtomicTaskState, id: u64) -> Option<HeldSlot> {
         let mut s = self.core.lock();
         let previous = state.swap(TaskState::Done);
@@ -770,15 +761,13 @@ impl FlashInner {
         }
     }
 
-    /// Gate park under the `core` lock: atomically CAS `Running`→`Parked` and release
-    /// the async slot, or — a wake landed mid-poll, so the state is `RunningNotified`
-    /// and the CAS fails ([`ParkOutcome::WokenMidPoll`]) — store `Runnable`, keeping
-    /// the slot for the re-poll the wake already scheduled. Holding the lock across
-    /// the CAS and the counter update is what closes the wake→poll race: a concurrent
-    /// [`FlashInner::gate_wake_parked`] acquire can no longer interleave between a
-    /// lock-free CAS and a separately-locked release, which would leave a re-runnable
-    /// task uncounted and over-release on its next park. Returns the fully-handled
-    /// outcome (callers need no further action on either arm).
+    /// Gate park under the `core` lock. Atomically CAS `Running`->`Parked` and
+    /// release the slot. If a wake landed mid-poll (`RunningNotified`,
+    /// [`ParkOutcome::WokenMidPoll`]), store `Runnable` and keep the slot.
+    /// Holding the lock across CAS and counter update closes the wake->poll
+    /// race. Concurrent [`FlashInner::gate_wake_parked`] calls cannot
+    /// interleave and leave a re-runnable task uncounted. Returns the handled
+    /// outcome; callers need no further action.
     pub(super) fn gate_park(&self, state: &AtomicTaskState, id: u64) -> ParkOutcome {
         let mut s = self.core.lock();
         if state.compare_exchange(TaskState::Running, TaskState::Parked) {
@@ -793,12 +782,12 @@ impl FlashInner {
         }
     }
 
-    /// Wake a PARKED gate under the `core` lock: CAS `Parked`→`Runnable` and acquire
-    /// the slot atomically. Returns [`WakeOutcome::Resumed`] when it transitioned
-    /// (the caller then forwards the runtime waker), [`WakeOutcome::NotParked`] if
-    /// the state was not `Parked` (the caller's wake loop re-reads and handles the
-    /// current state lock-free). Coupling the acquire to the CAS under the lock is
-    /// the counterpart to [`FlashInner::gate_park`]'s release.
+    /// Wake a PARKED gate under the `core` lock: CAS `Parked`->`Runnable` and
+    /// take the slot atomically. Returns [`WakeOutcome::Resumed`] on transition
+    /// (caller forwards the runtime waker). Returns [`WakeOutcome::NotParked`]
+    /// otherwise so the caller's wake loop handles the state lock-free.
+    /// Coupling the slot grant to the CAS mirrors [`FlashInner::gate_park`]'s
+    /// release.
     pub(super) fn gate_wake_parked(
         &self,
         state: &AtomicTaskState,
@@ -820,13 +809,11 @@ impl FlashInner {
 /// Async waiter registration plus the notify/channel signal surface.
 impl FlashInner {
     /// Register an UNTIMED async channel waiter for `cvid`. Unlike
-    /// [`FlashInner::register_notify_async`] this NEVER consumes a permit: a sim
-    /// channel (`tokio::sync::mpsc`/`oneshot`) holds its own queue as the source of
-    /// truth, so the engine waiter is a pure wakeup with no permit bookkeeping. The
-    /// caller must register WHILE holding the channel's own queue lock so a
-    /// concurrent producer cannot signal-with-no-waiter between the empty-check and
-    /// the park (no lost wakeup). Returns `(handle, advance)`; fire the advance
-    /// after dropping the queue lock.
+    /// [`FlashInner::register_notify_async`], this NEVER consumes a permit.
+    /// Sim channels (`tokio::sync::mpsc`/`oneshot`) own their queue, so the
+    /// engine waiter is a pure wakeup. Register WHILE holding the queue lock so
+    /// no producer signals between the empty-check and the park. Returns
+    /// `(handle, advance)`; fire the advance after dropping the queue lock.
     pub(in crate::flash) fn register_channel_async(
         &self,
         cvid: CvId,
@@ -863,12 +850,10 @@ impl FlashInner {
     }
 
     /// Signal a sim channel `cvid`: wake one (`all == false`) or every
-    /// (`all == true`) parked waiter. Unlike [`FlashInner::signal_notify`] it stores
-    /// NO permit when none is parked — the channel's queue already holds the
-    /// produced item (or the closed flag), and the next receiver/sender poll
-    /// re-checks that queue (or the live-count) directly, so a missed signal is
-    /// harmless. `all` is for the close edges (a dropped receiver wakes every
-    /// blocked sender; a dropped last sender wakes the receiver).
+    /// (`all == true`) parked waiter. Unlike [`FlashInner::signal_notify`], it
+    /// stores NO permit when none is parked. The queue holds items or closure,
+    /// and the next poll re-checks it directly, so missed signals are harmless.
+    /// `all` is for close edges (dropped receiver or last sender).
     pub(in crate::flash) fn signal_channel(&self, cvid: CvId, all: bool) {
         let mut s = self.core.lock();
         if s.sched.indef.is_empty() {
@@ -916,9 +901,9 @@ impl FlashInner {
         }
     }
 
-    /// Signal an async `Notify` for `cvid`: wake at most one waiter; if none are
-    /// parked, store a permit so the next `notified()` resolves at once (tokio
-    /// `notify_one` semantics).
+    /// Signal an async `Notify` for `cvid`: wake at most one waiter. If none
+    /// are parked, store a permit so the next `notified()` resolves at once
+    /// (tokio `notify_one` semantics).
     pub(in crate::flash) fn signal_notify(&self, cvid: CvId) {
         let mut s = self.core.lock();
         let woken_key = s
@@ -946,10 +931,10 @@ impl FlashInner {
 }
 
 /// Test-only coordinator that holds a RUNNING slot in `active` for its lifetime,
-/// so the engine cannot advance until it is dropped. The harness uses it to
-/// batch many waiters: hold it, let every worker register + park (each park
-/// bootstraps to `Parked` without touching `active`), then drop it as the single
-/// `active -> 0` edge so the advance sees the full multiset at once.
+/// so the engine cannot advance until it is dropped. The harness holds it
+/// while workers register and park (bootstrapping to `Parked` without
+/// touching `active`). Dropping it triggers one `active -> 0` edge so the
+/// advance sees the full multiset at once.
 ///
 /// Production has NO coordinator: a real root bootstraps lazily on its first
 /// wrapped wait. This exists only to make the harness's deliberately-batched
@@ -963,10 +948,9 @@ pub(crate) struct TestHold<'a> {
 }
 
 /// The async counterpart: a task occupying its `active_async` slot across an
-/// await, the way one mid-flight over a real I/O op does. Production acquires
-/// the slot through the spawn gate, which is wired to the process engine, so a
-/// pure-scheduler test on a LOCAL instance has no other way to express a held
-/// slot.
+/// await, the way one mid-flight over a real I/O op does. Production gets
+/// the slot through the spawn gate on the process engine. A pure-scheduler
+/// test on a LOCAL instance uses this to hold a slot.
 #[cfg(test)]
 #[must_use]
 pub(crate) struct TestHoldAsync<'a> {
@@ -979,12 +963,12 @@ impl FlashInner {
         self.core.lock().sched.advance_log.clone()
     }
 
-    /// Test-only: number of currently parked cooperative-yield waiters.
+    /// Test-only: number of parked cooperative-yield waiters.
     pub(in crate::flash) fn diag_yield_count(&self) -> usize {
         self.core.lock().sched.yielders.len()
     }
 
-    /// Test-only: number of currently parked untimed waiters.
+    /// Test-only: number of parked untimed waiters.
     pub(in crate::flash) fn indef_count(&self) -> usize {
         self.core.lock().sched.indef.len()
     }
@@ -999,7 +983,7 @@ impl FlashInner {
         TestHoldAsync { flash: self }
     }
 
-    /// Test-only: number of currently parked timed waiters.
+    /// Test-only: number of parked timed waiters.
     pub(in crate::flash) fn timed_count(&self) -> usize {
         self.core.lock().sched.timed.len()
     }
@@ -1010,7 +994,7 @@ impl FlashInner {
             #[expr($.registry.total_active())]
             #[call(lock)]
             pub(in crate::flash) fn active_count(&self) -> usize;
-            /// Test-only: number of async tasks the engine currently counts as
+            /// Test-only: number of async tasks the engine counts as
             /// non-quiescent (runnable or running). A task woken but not yet re-polled MUST
             /// be counted here, or the clock can advance past it.
             #[expr($.registry.active_async)]

@@ -4,12 +4,11 @@ use crate::sync::Arc;
 
 /// Values a writer displaced from an `ArcSwap`, held until quiesced.
 ///
-/// A swap pays every reader debt on the displaced value before it returns,
-/// so once this list is a value's only owner no reader guard resolves to it
-/// and none can. Holding displaced values here makes every reader guard drop
-/// a pure decrement: frees run only in [`retire`](Self::retire) or
-/// [`collect`](Self::collect), on the
-/// writer, whose `&mut` borrow is its serialization.
+/// A swap pays every reader debt on the displaced value before returning.
+/// Once this list is its sole owner, no reader guard can resolve to it.
+/// Holding displaced values here makes each guard drop a pure decrement.
+/// Frees run only in [`retire`](Self::retire) or [`collect`](Self::collect)
+/// under the writer's `&mut` borrow.
 #[derive_where::derive_where(Default)]
 pub struct Retired<T> {
     displaced: Vec<Arc<T>>,
@@ -37,9 +36,9 @@ mod tests {
     use super::*;
     use crate::sync::Weak;
 
-    /// A reader guard held across retires is never the last owner of the value
-    /// they displaced: its drop leaves the value to the list, and the first
-    /// retire after that drop frees it.
+    /// A reader guard held across retires is never the last owner of displaced
+    /// values. Dropping it leaves the value on the list, and the next retire
+    /// frees it.
     #[kithara::test]
     fn displaced_value_is_freed_by_the_writer() {
         let published = ArcSwap::from_pointee(0_u8);

@@ -39,7 +39,7 @@ pub mod error {
     #[derive(Debug, Clone, Copy, derive_more::Display, PartialEq, Eq, derive_more::Error)]
     #[error(ignore)]
     pub enum TryRecvError {
-        /// No message is currently buffered for this receiver.
+        /// No message is buffered for this receiver.
         #[display("channel empty")]
         Empty,
         /// All senders dropped and the ring is drained.
@@ -51,7 +51,7 @@ pub mod error {
     }
 
     /// Returned by `Sender::send` when there are no live receivers; carries the
-    /// value back. Callers typically discard it via `.ok()`.
+    /// value back. Callers typically discard it through `.ok()`.
     #[derive(derive_more::Debug, derive_more::Display)]
     #[debug("SendError(..)")]
     #[display("sending on a channel with no receivers")]
@@ -62,9 +62,9 @@ pub mod error {
 
 pub use error::{RecvError, SendError, TryRecvError};
 
-/// Wake coordination shared by both halves (not generic over the payload): the
-/// gate (off-flash parked-receiver wakers + the `closed` latch) plus the live
-/// sender count and the construction-latched [`Backend`].
+/// Wake coordination shared by both halves (not generic over the payload).
+/// Holds the gate (off-flash wakers + `closed` latch), live sender count,
+/// and construction-latched [`Backend`].
 struct Shared {
     /// Live sender handles; the last to drop closes the channel.
     senders: AtomicUsize,
@@ -263,8 +263,8 @@ pub struct Recv<'a, T> {
 impl<T: Clone> Future for Recv<'_, T> {
     type Output = Result<T, RecvError>;
 
-    /// Holds the gate across the try-receive and the waiter registration, so a concurrent `send` is
-    /// either observed by this `try_recv` or wakes the waiter registered here.
+    /// Holds the gate across try-receive and waiter registration, so a
+    /// concurrent `send` is observed by `try_recv` or wakes this waiter.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let rx = &mut *self.get_mut().rx;
         match rx.pending.as_ref() {
@@ -355,10 +355,9 @@ mod tests {
     }
 
     /// One sender fans out to several subscribers across worker threads; each
-    /// must receive every message. Subscribers park on the engine waiter between
-    /// sends; a lost wakeup would strand one forever (all tasks on untimed
-    /// waiters, no timed waiter to advance to: a real-time hang caught by the
-    /// harness timeout).
+    /// must receive every message. Subscribers park on the engine waiter
+    /// between sends. A lost wakeup strands one forever (all untimed waiters,
+    /// so the harness timeout catches the real-time hang).
     #[kithara::test(tokio, multi_thread)]
     async fn fan_out_no_lost_wakeup() {
         flash::reset();
@@ -403,7 +402,7 @@ mod tests {
     }
 
     /// A receiver that overflows its ring observes `Lagged` (recoverable), then
-    /// resumes from the oldest still-buffered message — tokio's overflow-drop
+    /// resumes from the oldest still-buffered message - tokio's overflow-drop
     /// semantics, preserved by the hybrid wrapper.
     #[kithara::test(tokio, multi_thread)]
     async fn overflow_reports_lagged() {

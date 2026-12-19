@@ -24,7 +24,7 @@ pub trait WriteOrder: sealed::Sealed {
 /// Relaxed load or store ordering.
 pub struct Relaxed;
 
-/// Acquire load ordering.
+/// `Acquire` load ordering.
 pub struct Acquire;
 
 /// Release store ordering.

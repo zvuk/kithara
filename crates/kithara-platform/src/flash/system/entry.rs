@@ -18,18 +18,18 @@ pub(super) enum WaitKind {
     Condvar(CvId),
 }
 
-/// Where a deadline-less waiter parked, for the hang dump. Only `indef` entries
-/// carry it: a timed waiter is released by the engine crossing its deadline, so
-/// its parking site names nothing the deadline does not already name.
+/// Where a deadline-less waiter parked, for the hang dump. Only `indef`
+/// entries carry it. A timed waiter releases on its deadline, so its
+/// parking site adds nothing.
 pub(super) struct Parked {
     /// The stack that parked, only under `KITHARA_FLASH_SYNC_BT`. Unlike the
-    /// dump's own backtrace this belongs to the waiter, not to the watchdog that
-    /// took the snapshot, so it names the frame that owes the wait.
+    /// dump's own backtrace, this belongs to the waiter, not the watchdog. It
+    /// names the frame that owes the wait.
     pub(super) stack: Option<Backtrace>,
-    /// The OS thread that parked. Read for SYNC waiters — an async waiter's
-    /// parking thread is merely whichever worker polled it. Against
-    /// [`Registry::bridged`] it says whether the wait is held from INSIDE an
-    /// async poll, i.e. whether it strands the tasks that thread owes a poll.
+    /// The OS thread that parked. Read for sync waiters (an async waiter's
+    /// parking thread is only whichever worker polled it). Against
+    /// [`Registry::bridged`], it shows whether the wait runs inside an async
+    /// poll and strands tasks owed a poll on that thread.
     pub(super) thread: ThreadKey,
 }
 
@@ -51,20 +51,16 @@ pub(in crate::flash) enum ParkRole {
     /// The deadline is the event: nothing else releases this waiter on time,
     /// so the clock owes it a stop.
     Deadline,
-    /// The deadline is a BACKSTOP under a [`WaitGate`](crate::sync::WaitGate)
-    /// edge: the waiter expects a signal and carries a timeout only so a
-    /// missed edge cannot wedge it. Re-checking the edge when nothing has
-    /// happened observes nothing, so the clock bounds such a park instead of
-    /// stopping at it.
+    /// The deadline is a backstop under a [`WaitGate`](crate::sync::WaitGate)
+    /// edge. The waiter expects a signal; the timeout only prevents a missed
+    /// edge from wedging it. Re-checking an unchanged edge observes nothing,
+    /// so the clock bounds such a park instead of stopping at it.
     Backstop,
-    /// The deadline is a POLL for state that changes without a wake to this
-    /// waiter: holding the [`Clock::posts`] count read before the poller last
-    /// checked. That count moves on every deferred post and on every wake of
-    /// any participant except a poll's own deadline, since each such wake may
-    /// queue work the poller only finds by looking. Until it moves, re-checking
-    /// observes nothing and the park is a [`ParkRole::Backstop`]; after it
-    /// moves, the poll is how the waiter observes it, so the clock owes it a
-    /// stop.
+    /// The deadline is a poll for state changing without waking this waiter.
+    /// It holds [`Clock::posts`] read before the last check. That count moves
+    /// on every deferred post and wake except a poll deadline, because wakes
+    /// can queue work. Until it moves, the park acts as [`ParkRole::Backstop`].
+    /// After it moves, the clock owes the poller a stop.
     Poll(u64),
 }
 

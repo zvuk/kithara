@@ -60,9 +60,9 @@ struct Fields<'a> {
     done: &'a mut bool,
 }
 
-/// Registers first, since cancel may have fired between the earlier `is_cancelled` check and
-/// registration; `register` returns `None` when already fired, which this resolves immediately
-/// rather than leaving parked.
+/// Registers first because cancel can fire between the earlier
+/// `is_cancelled` check and registration. `register` returns `None` if
+/// already fired, resolving immediately instead of parking.
 fn poll_cancelled(f: &mut Fields<'_>, cx: &mut Context<'_>) -> Poll<()> {
     if *f.done {
         return Poll::Ready(());

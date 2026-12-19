@@ -2,7 +2,7 @@
 /// Per-target implementations live in their platform backends.
 ///
 /// # Safety contract
-/// The value must never be actively used on multiple threads simultaneously.
+/// The value must never be actively used on more than one thread simultaneously.
 /// Any `!Send` JS-backed values must be absent/uninitialized during transfer
 /// and initialized only in the target Web Worker's local JS context.
 /// `FileDownloader` meets this by moving with `writer: None` and creating its

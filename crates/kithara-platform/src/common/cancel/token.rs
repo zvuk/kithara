@@ -11,10 +11,10 @@ use crate::sync::Arc;
 /// [`Clone`] yields the **same** identity (same node), like the legacy token. A
 /// `cancel()` cancels this token's own subtree (epoch/fetch cancels are
 /// legitimate); ancestors and siblings are unaffected. Two constructors mint a
-/// fresh subtree root instead of deriving from a parent —
-/// [`root`](CancelToken::root), the owning master a subsystem holds and cancels
-/// on teardown, and [`never`](CancelToken::never), a sentinel that is never
-/// cancelled. Both are covered by the `cancel_root_sites` guard.
+/// fresh subtree root instead of deriving from a parent.
+/// [`root`](CancelToken::root) is the owning master cancelled on teardown,
+/// and [`never`](CancelToken::never) is never cancelled. Both are covered
+/// by the `cancel_root_sites` guard.
 #[derive(Clone)]
 pub struct CancelToken {
     node: Arc<Node>,
@@ -36,7 +36,7 @@ impl CancelToken {
         }
     }
 
-    /// A token that is never cancelled — a placeholder where a token is required
+    /// A token that is never cancelled - a placeholder where a token is required
     /// but no cancellation source exists. The sentinel sibling of
     /// [`root`](CancelToken::root); both mint a fresh subtree root.
     #[must_use]
@@ -44,14 +44,14 @@ impl CancelToken {
         Self { node: Node::root() }
     }
 
-    /// Register a synchronous waker fired when this token is cancelled — the sync
+    /// Register a synchronous waker fired when this token is cancelled - the sync
     /// counterpart to [`cancelled`](CancelToken::cancelled) for a thread parked
     /// on a (flash-aware) `Condvar`/`Notify`. Registered on THIS node only; an
     /// ancestor `cancel()` reaches it through the down-propagation drain.
     ///
     /// The waker runs on the cancelling thread: keep it cheap, non-blocking, and
     /// idempotent. If the token is already cancelled it fires immediately. The
-    /// returned guard unregisters the waker on drop — hold it for the wait's
+    /// returned guard unregisters the waker on drop - hold it for the wait's
     /// lifetime.
     pub fn on_cancel<F>(&self, waker: F) -> CancelWakerGuard
     where
@@ -63,7 +63,7 @@ impl CancelToken {
         }
     }
 
-    /// Mint a fresh root of a new cancel subtree — the owning master a subsystem
+    /// Mint a fresh root of a new cancel subtree - the owning master a subsystem
     /// holds and cancels on teardown. `Drop` is passive: dropping the root does
     /// **not** cancel its subtree; teardown is an explicit `cancel()`. Minted only
     /// at owner sites (enforced by the `cancel_root_sites` guard). For a token that
@@ -167,7 +167,7 @@ mod tests {
     #[kithara::test(timeout(Long))]
     fn clone_shares_cancel_identity() {
         // WHY: Clone is the SAME token (same node), so cancelling a clone is
-        // observed by the original — distinct from child().
+        // observed by the original - distinct from child().
         let token = CancelToken::never();
         let twin = token.clone();
         twin.cancel();
@@ -185,7 +185,7 @@ mod tests {
         assert!(child.is_cancelled());
     }
 
-    /// A worker token derived via `child()` must observe a master `cancel()`
+    /// A worker token derived through `child()` must observe a master `cancel()`
     /// through its lock-free read, even though nobody calls the worker token's
     /// own `cancel()`.
     #[kithara::test(native, timeout(Long))]
@@ -216,7 +216,7 @@ mod tests {
     }
 
     /// PARENT-LIVENESS PIN: drop every clone of an intermediate token, then
-    /// cancel the root — the grandchild (held alive) must still observe it. The
+    /// cancel the root - the grandchild (held alive) must still observe it. The
     /// legacy grandchild test keeps `mid` alive and would not catch a missing
     /// `parent` liveness field; this one drops it.
     #[kithara::test(timeout(Long))]
@@ -225,7 +225,7 @@ mod tests {
         let leaf = {
             let mid = master.child();
             mid.child()
-            // `mid` dropped here — its node must stay alive via `leaf.parent`.
+            // `mid` dropped here - its node must stay alive via`leaf.parent`.
         };
         assert!(!leaf.is_cancelled());
         master.cancel();
@@ -314,7 +314,7 @@ mod tests {
     #[kithara::test(timeout(Long))]
     fn on_cancel_fires_on_ancestor_cancel() {
         // WHY: a consumer holding a CHILD token must be woken when a master
-        // cancels — the down-propagation drain reaches the child's node.
+        // cancels - the down-propagation drain reaches the child's node.
         let master = CancelToken::root();
         let child = master.child();
         let (fired, waker) = counter();

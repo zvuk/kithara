@@ -1,6 +1,6 @@
-//! Names the backends the enabled features select for the target, so the
-//! sources gate on `apple_backend`, `reqwest_backend`, `wreq_backend`, and
-//! `native_backend` instead of repeating the feature and target predicates.
+//! Names the backends selected by enabled features for the target. Sources
+//! gate on `apple_backend`, `reqwest_backend`, `wreq_backend`, and
+//! `native_backend` instead of repeating predicates.
 //! `native_backend` marks a backend that owns its connections and content
 //! coding: Apple, or the reqwest family off wasm32 where the browser does not.
 

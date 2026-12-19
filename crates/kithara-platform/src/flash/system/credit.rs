@@ -31,22 +31,18 @@ fn current_thread_name() -> Option<Box<str>> {
     std::thread::current().name().map(Box::from)
 }
 
-/// `ThreadKey` of the calling OS thread — the key under which it appears in the
+/// `ThreadKey` of the calling OS thread - the key under which it appears in the
 /// engine's sync-holder dump map (matches `park_timeout`'s keying).
 pub(super) fn current_thread_key() -> ThreadKey {
     ThreadKey::of(current().id())
 }
 
-/// True when the calling OS thread is inside an async-task poll (a runtime
-/// worker driving a [`Participating`](crate::flash::Participating) future) —
-/// non-zero poll depth. A wrapped sync wait taken while this holds is a
-/// BRIDGED wait: the worker is not a dedicated pacer (it returns to the
-/// runtime when the poll yields, parking on the runtime, never on the
-/// engine), and the task it drives is parked for the duration of the block.
-/// Such a wait releases the `active_async` slot on enter and re-acquires it
-/// on wake (so the clock can advance while the worker blocks on the engine),
-/// and NEVER enters the sync `active` count (which would leak — the worker
-/// has no matching `enter_wait`/exit to balance it).
+/// True when the calling OS thread is inside an async-task poll (non-zero
+/// poll depth driving a [`Participating`](crate::flash::Participating) future).
+/// A wrapped sync wait here is bridged because the worker returns to the
+/// runtime on yield and parks the task while blocked. It releases
+/// `active_async` on enter and gets it again on wake so the clock advances.
+/// It never enters sync `active` (workers lack a matching exit).
 fn in_async_poll() -> bool {
     ctx::poll_depth() > 0
 }
@@ -55,9 +51,9 @@ fn in_async_poll() -> bool {
 /// Dedicated threads hold active credit while working between wrapped waits.
 ///
 /// `origin` is a parameter rather than `#[track_caller]` because a spawned
-/// child claims on its OWN thread: the caller here is always the spawn shim,
-/// which reads the same for every consumer and so tells two blocking jobs
-/// apart in the hang dump. The shim passes the site it was called from.
+/// child claims on its own thread. The caller here is always the spawn shim,
+/// which would match across blocking jobs in hang dumps. The shim passes its
+/// call site.
 pub(crate) fn mark_dedicated(origin: &'static Location<'static>) {
     ctx::set_dedicated(true);
     ctx::set_credit(Credit::Running);
@@ -99,14 +95,12 @@ impl DedicatedSlot {
         }
     }
 
-    /// Claim the reservation on a POOLED blocking thread for ONE closure: an
-    /// ambient `task::spawn_blocking` closure is real work in flight, so the
-    /// clock must not advance while it runs (its engine parks still release
-    /// the credit, exactly like a `spawn_named` pacer). The returned
-    /// [`PoolParticipant`] settles the exit and restores the pool thread's
-    /// previous dedicated flag, so a reused thread does not pace later
-    /// unrelated tasks. A closure with a `JoinHandle` passes its `join`, which
-    /// the exit hands the credit to.
+    /// Claim the reservation on a pooled blocking thread for one closure. An
+    /// ambient `task::spawn_blocking` closure is real work, so the clock must
+    /// wait while it runs (engine parks release credit like `spawn_named`).
+    /// The returned [`PoolParticipant`] settles exit and restores the previous
+    /// dedicated flag for thread reuse. Closures with a `JoinHandle` pass
+    /// `join`, receiving the credit on exit.
     pub(crate) fn claim_pooled(mut self) -> PoolParticipant {
         debug_assert!(!self.named, "claim_pooled on a spawn_named slot");
         let join = self.join.take();
@@ -168,8 +162,8 @@ impl DedicatedSlot {
 }
 
 impl Drop for DedicatedSlot {
-    /// An unconsumed reservation returns the raw `active` count directly on drop, since no thread
-    /// ever claimed the slot as credit; this release may itself be the quiescent edge.
+    /// An unconsumed reservation returns raw `active` on drop because no
+    /// thread claimed it. This release can itself be the quiescent edge.
     fn drop(&mut self) {
         if let Some(join) = self.join.take() {
             hand_over(Some(&join), Some(HeldSlot { _priv: () }));
@@ -182,11 +176,9 @@ impl Drop for DedicatedSlot {
     }
 }
 
-/// RAII exit settle of a dedicated spawned thread:
-/// Drop (incl. unwind through a panicking body) runs the participant-exit
-/// settle — read + clear the credit, release the `active` slot if the thread
-/// exits `Running` — and decrements the named-thread count when this
-/// participant owns it.
+/// RAII exit settle for a dedicated spawned thread. `Drop` (including unwind)
+/// reads and clears credit, releasing `active` if the thread exits `Running`.
+/// It also decrements the named-thread count when this participant owns it.
 #[must_use]
 pub(crate) struct Participant {
     _not_send: PhantomData<*mut ()>,
@@ -235,12 +227,11 @@ impl Drop for PoolParticipant {
     }
 }
 
-/// An `active` count no thread holds as credit any more: the slot of work that
-/// has finished, kept until whoever joins that work has been woken. The
-/// runtime wakes a joiner only after the work has returned, so a slot released
-/// as the work returns leaves a moment in which every participant looks parked
-/// and the clock jumps past the joiner. Drop returns the count, which may be
-/// the quiescent edge.
+/// An `active` count no thread holds as credit: the slot of finished work
+/// kept until its joiner wakes. The runtime wakes a joiner only after the
+/// work returns. Releasing earlier would leave all participants parked and
+/// jump the clock past the joiner. Drop returns the count, which can be the
+/// quiescent edge.
 #[must_use]
 pub(crate) struct HeldSlot {
     _priv: (),
@@ -326,9 +317,9 @@ pub(in crate::flash) struct AsyncPollGuard {
 }
 
 impl AsyncPollGuard {
-    /// Enter a task poll: bump the poll depth and publish this task's identity
-    /// (`id`, spawn `loc`) as the top of the stack, so a bridged sync wait taken
-    /// inside the poll can keep the async-holder dump map exact.
+    /// Enter a task poll: bump poll depth and push this task's identity (`id`,
+    /// spawn `loc`). Bridged sync waits inside the poll then keep the
+    /// async-holder dump map exact.
     pub(in crate::flash) fn enter(id: u64, loc: &'static Location<'static>) -> Self {
         ctx::set_poll_depth(ctx::poll_depth().saturating_add(1));
         let prev_cur = ctx::swap_cur_async(Some((id, loc)));
@@ -347,10 +338,9 @@ impl Drop for AsyncPollGuard {
 }
 
 /// Obligation minted with one engine wait under the same `core` lock.
-/// After `token.wait()`, consume it exactly once: production waits use
-/// [`WaitGuard::resume`] to settle the firer's active bump by credit class;
-/// only harness `park_for` uses [`WaitGuard::mark_running`] for its asymmetric
-/// bracket. The guard retains the entering engine so settlement reaches the
+/// After `token.wait()`, consume it once. Production waits call
+/// [`WaitGuard::resume`] to settle the active bump by credit class;
+/// `park_for` calls [`WaitGuard::mark_running`] for its asymmetric bracket. The guard retains the entering engine so settlement reaches the
 /// same `Core`. Dropping it unconsumed leaks the bump and triggers a debug assert.
 #[must_use]
 pub(crate) struct WaitGuard<'a> {
@@ -363,7 +353,7 @@ impl WaitGuard<'_> {
     /// bump, WITHOUT the credit-class dispatch of [`WaitGuard::resume`]. The
     /// harness `park_for` site is un-bracketed (no spawn bracket balances its
     /// credit), so the non-dedicated `resume` arm would wrongly
-    /// `active -= 1` + advance there. Deliberately asymmetric — do not
+    /// `active -= 1` + advance there. Deliberately asymmetric - do not
     /// convert `park_for` to `resume()`.
     #[cfg(test)]
     pub(super) fn mark_running(self) {
@@ -371,7 +361,7 @@ impl WaitGuard<'_> {
         ctx::set_credit(Credit::Running);
     }
 
-    /// Settle the firer's `active` bump per this thread's credit class —
+    /// Settle the firer's `active` bump per this thread's credit class -
     /// see [`FlashInner::resume_after_wait`].
     #[track_caller]
     pub(crate) fn resume(self) {
@@ -382,9 +372,9 @@ impl WaitGuard<'_> {
 }
 
 impl Drop for WaitGuard<'_> {
-    /// Asserting here during a mid-unwind drop (a panic between mint and settle) would double-panic
-    /// into an abort and mask the root panic, so the guard only debug-asserts that unwinding is in
-    /// progress.
+    /// Asserting during a mid-unwind drop would double-panic into an abort
+    /// and mask the root panic. The guard only debug-asserts that unwinding is
+    /// in progress.
     fn drop(&mut self) {
         debug_assert!(
             std::thread::panicking(),
@@ -393,9 +383,8 @@ impl Drop for WaitGuard<'_> {
     }
 }
 
-/// Reset this thread's credit to `None`. Called at the start of a pooled
-/// thread's body (spawn bracket) so a reused OS thread does not inherit a stale
-/// credit from a previous task.
+/// Reset this thread's credit to `None`. Runs at the start of a pooled thread
+/// body so reused OS threads never inherit stale credit.
 pub(crate) fn reset_credit() {
     ctx::set_credit(Credit::None);
 }
@@ -462,11 +451,10 @@ impl FlashInner {
         true
     }
 
-    /// Decrement `active` for a thread that EXITS while `Running` — the balancing
-    /// half of the bootstrap (`None -> Parked` left `active` untouched; the first
-    /// wake then `active += 1`'d it). Called from the spawn bracket after the
-    /// thread's body returns. If the credit was `Running`, drops it from `active`
-    /// and fires any advance the drop unblocks.
+    /// Decrement `active` when a thread exits while `Running`. Balances the
+    /// bootstrap (`None -> Parked` left `active` unchanged; first wake added
+    /// 1). Called from the spawn bracket after the body returns. If credit was
+    /// `Running`, drops it from `active` and fires unblocked advances.
     pub(in crate::flash) fn on_participant_exit(&self) {
         if self.exit_running() {
             self.release_slot().fire();
@@ -479,9 +467,9 @@ impl FlashInner {
         self.core.lock().registry.active += 1;
     }
 
-    /// Settle one unique async receipt after consume or cancellation. The
-    /// grant and entry removal share this lock with the firer, so either the
-    /// entry is removed before grant or its retained credit is returned once.
+    /// Settle one unique async receipt after consume or cancellation. Grant
+    /// and entry removal share this lock with the firer, so either removal
+    /// precedes grant or retained credit returns once.
     fn release_async_wait(&self, handle: &AsyncHandle) {
         let mut s = self.core.lock();
         match handle.key {
@@ -515,10 +503,9 @@ impl FlashInner {
         adv.fire();
     }
 
-    /// Return an `active` count no thread holds as credit — a reservation no
-    /// thread ever claimed ([`DedicatedSlot`]), a finished participant's
-    /// [`HeldSlot`], or an exiting thread's cleared credit — and fire any
-    /// advance the release unblocks.
+    /// Return an `active` count no thread holds as credit: an unclaimed
+    /// [`DedicatedSlot`], a finished [`HeldSlot`], or an exiting thread's
+    /// cleared credit. Fires any advance the release unblocks.
     fn release_slot(&self) -> WakeBatch {
         let mut s = self.core.lock();
         debug_assert!(
@@ -532,8 +519,8 @@ impl FlashInner {
     /// Resume accounting after a wrapped sync wait's `token.wait()` returned. The firer
     /// always `active += 1`'d the woken Sync entry to cover wake latency; how that is
     /// settled depends on the thread:
-    /// - BRIDGED (runtime worker mid async-poll): undo the `active` bump and re-acquire
-    ///   the `active_async` slot released on enter.
+    /// - BRIDGED (runtime worker mid async-poll): undo the `active` bump and get
+    ///   the `active_async` slot again (released on enter).
     /// - NON-DEDICATED, non-async: undo the `active` bump (the thread is not a pacer and
     ///   never entered `active` on the wait side).
     /// - DEDICATED pacer: keep the bump and mark the thread `Running`.

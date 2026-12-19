@@ -9,9 +9,9 @@ use super::Mutex;
 
 /// Single-assignment cell safe on both browser main and worker threads.
 ///
-/// Reads use a lock-free `Acquire` fast path; slow-path initialization
+/// Reads use a lock-free `Acquire` fast path. Slow-path initialization
 /// serializes on [`Mutex`] instead of `std::sync::OnceLock`'s futex wait
-/// (which traps with `Atomics.wait` on the browser main thread).
+/// (which traps with `Atomics.wait` on the main thread).
 pub struct OnceLock<T> {
     init: Mutex<()>,
     initialized: AtomicBool,

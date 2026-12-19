@@ -436,12 +436,11 @@ async fn a_retry_policy_handle_leaves_the_original_policy(
     );
 }
 
-/// Serves the initial stalled response to every establish (a request carrying no
-/// `Range` header) and answers resumes in order: the first is refused, the
-/// second completes, and any later one is unexpected. Counting resumes rather
-/// than raw requests keeps the refusal sequence intact when the client
-/// legitimately retries a transient establish failure, which `RetryNet` does by
-/// design and `inactivity_timeout` bounds.
+/// Serves the initial stalled response to every establish (no `Range` header).
+/// Answers resumes in order: first refused, second completes, later ones
+/// unexpected. Counting resumes instead of raw requests preserves that order
+/// when `RetryNet` retries a transient establish failure within
+/// `inactivity_timeout`.
 async fn refused_resume_server(always_refused: bool) -> (TestHttpServer, Arc<AtomicU32>) {
     let resumes = Arc::new(AtomicU32::new(0));
     let seen = Arc::clone(&resumes);

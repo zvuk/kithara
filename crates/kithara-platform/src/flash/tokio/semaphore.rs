@@ -36,9 +36,8 @@ struct Inner {
 
 /// `Semaphore` under `flash`. See module docs.
 pub struct Semaphore {
-    /// Park/wake mechanism latched ONCE at construction (see [`Backend`]); used
-    /// by every acquire/release so an acquirer and a releaser on threads of
-    /// different ambient still agree on the mechanism.
+    /// Park/wake mechanism latched ONCE at construction (see [`Backend`]). Used
+    /// by every get/release so threads of different ambient agree on it.
     backend: Backend,
     inner: Mutex<Inner>,
 }
@@ -62,9 +61,9 @@ impl Semaphore {
         }
     }
 
-    /// Acquire a permit, awaiting one while none is free. The returned permit
-    /// releases its slot on `Drop`. Mirrors `tokio`'s owned acquire (the slot is
-    /// tied to the `Arc`, not a borrow), the only form the workspace uses.
+    /// Get a permit, awaiting one while none is free. The returned permit
+    /// releases its slot on `Drop`. Mirrors `tokio`'s owned permit (tied to the
+    /// `Arc`, not a borrow), the only form the workspace uses.
     #[must_use = "the permit is released as soon as it is dropped"]
     pub fn acquire_owned(self: Arc<Self>) -> AcquireOwned {
         AcquireOwned {
@@ -78,7 +77,7 @@ impl Semaphore {
     /// like the `mpsc` `space` group.
     ///
     /// Takes the waker under the same lock a park uses, so the count bump and the wake stay atomic
-    /// with respect to a concurrent park.
+    /// for a concurrent park.
     fn release(&self) {
         let mut inner = self.inner.lock();
         inner.permits += 1;
@@ -129,8 +128,8 @@ impl Unpin for AcquireOwned {}
 impl Future for AcquireOwned {
     type Output = Result<OwnedSemaphorePermit, AcquireError>;
 
-    /// Registers the waiter while holding the count lock, so a concurrent `release` (same lock,
-    /// then signal) cannot slip its wake between this check and the park.
+    /// Registers the waiter under the count lock, so a concurrent `release`
+    /// cannot slip its wake between this check and the park.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         if let Some(Parked::Engine(handle)) = this.pending.as_ref() {
@@ -202,12 +201,10 @@ mod tests {
         pub(super) const TASKS: usize = 16;
     }
 
-    /// Many tasks contend for a few permits; each acquires, yields (forcing the
-    /// others to park on the engine waiter), then releases by dropping the
-    /// permit. Every task must eventually acquire — a lost wakeup on a permit
-    /// release would strand a parked acquirer forever (all tasks on untimed
-    /// waiters, no timed waiter to advance to: a real-time hang caught by the
-    /// harness timeout).
+    /// Many tasks contend for a few permits; each gets one, yields (forcing
+    /// others to park), then drops the permit. Every task must get a permit.
+    /// A lost wakeup strands a waiter forever on untimed waiters, causing a
+    /// hang caught by the harness timeout.
     #[kithara::test(tokio, multi_thread)]
     async fn contention_no_lost_wakeup() {
         flash::reset();
@@ -231,9 +228,8 @@ mod tests {
         assert_eq!(done.load(Ordering::SeqCst), consts::TASKS);
     }
 
-    /// A permit dropped while an acquirer is parked must wake it: hold the sole
-    /// permit, park a second acquirer, then release — the parked acquirer
-    /// proceeds rather than hanging.
+    /// A permit dropped while an acquirer is parked must wake it. Hold the sole
+    /// permit, park a second acquirer, then release so it proceeds.
     #[kithara::test(tokio, multi_thread)]
     async fn release_wakes_parked_acquirer() {
         flash::reset();

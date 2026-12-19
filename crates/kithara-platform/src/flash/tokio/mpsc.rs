@@ -40,7 +40,7 @@ pub(super) struct Inner<T> {
 }
 
 /// Pair-carrying local form of the construction latch
-/// [`crate::flash::ids::Backend`] (see its contract — same latch expression,
+/// [`crate::flash::ids::Backend`] (see its contract - same latch expression,
 /// same fixed-for-life semantics): an engine channel keys TWO waiter groups.
 #[derive(Clone, Copy)]
 enum Backend {
@@ -55,9 +55,9 @@ enum Backend {
 }
 
 pub(super) struct Shared<T> {
-    /// Park/wake mechanism latched ONCE at channel creation (see [`Backend`]):
-    /// every wake/park on both halves uses it, so a sender/receiver on a thread
-    /// that did not inherit the test's ambient still reaches an engine-parked peer.
+    /// Park/wake mechanism latched ONCE at channel creation (see [`Backend`]).
+    /// Every wake/park on both halves uses it, so threads without ambient still
+    /// reach an engine-parked peer.
     backend: Backend,
     inner: Mutex<Inner<T>>,
     /// `Some(cap)` bounded, `None` unbounded.
@@ -88,7 +88,7 @@ impl<T> Shared<T> {
         })
     }
 
-    /// Register an additional live sender handle (a clone).
+    /// Register another live sender handle (a clone).
     pub(super) fn add_sender(&self) {
         self.inner.lock().senders += 1;
     }
@@ -108,9 +108,9 @@ impl<T> Shared<T> {
         }
     }
 
-    /// Wake parked senders: the engine `space` cvid on the flash path (one if
-    /// `!all`, every if `all`), else the real wakers the caller drained under the
-    /// lock. `wakers` is empty on the flash path.
+    /// Wake parked senders: the engine `space` cvid on flash (one if `!all`,
+    /// all if `all`). Otherwise wakes drained real wakers; `wakers` is empty on
+    /// flash.
     fn wake_space(&self, all: bool, wakers: Vec<Waker>) {
         match self.backend {
             Backend::Engine { space, .. } => system::signal_channel(space, all),
@@ -125,10 +125,10 @@ impl<T> Shared<T> {
 }
 
 /// How a [`Recv`]/[`Send`] future parked, so re-poll and `Drop` use the matching
-/// teardown — engine cancel vs. removing the stored real waker. `Real` carries a
-/// clone of the waker so a dropped sender can remove EXACTLY its own entry from
-/// the shared `space_wakers` list (leaving a stale waker there would steal a
-/// freed-slot wake from a still-blocked sender — a lost wakeup).
+/// teardown - engine cancel compared to removing the stored real waker.
+/// `Real` clones the waker so a dropped sender removes only its own entry
+/// from `space_wakers`. Leaving a stale waker would steal a wake from a
+/// blocked sender (lost wakeup).
 enum Parked {
     Engine(system::AsyncHandle),
     Real(Waker),
@@ -171,8 +171,8 @@ pub fn unbounded_channel<T>() -> (UnboundedSender<T>, UnboundedReceiver<T>) {
     )
 }
 
-/// Takes the receiver's real waker under the same lock it parks under (a no-op on the flash path),
-/// so the push and the wake stay atomic with respect to a concurrent `recv`.
+/// Takes the receiver's real waker under its park lock (a no-op on flash).
+/// Push and wake stay atomic for a concurrent `recv`.
 pub(super) fn push_unbounded<T>(shared: &Shared<T>, value: T) -> Result<(), SendError<T>> {
     let mut inner = shared.inner.lock();
     if !inner.receiver_alive {
@@ -195,7 +195,7 @@ fn take_one_space_waker<T>(backend: Backend, inner: &mut Inner<T>) -> Vec<Waker>
     }
 }
 
-/// Wakes one sender per freed slot, not only on the full-to-not-full edge — draining several slots
+/// Wakes one sender per freed slot, not only on the full-to-not-full edge - draining several slots
 /// first would strand the rest and deadlock. The waker is registered under lock to avoid a missed
 /// wakeup.
 fn poll_recv_inner<T>(
@@ -354,15 +354,15 @@ pub struct Send<'a, T> {
     value: Option<T>,
 }
 
-/// The queued value is moved out via `take`, never structurally pinned, so this `Send` future is
-/// `Unpin` for any payload — letting `poll` use `get_mut`.
+/// The queued value is moved out through `take`, never structurally pinned, so this `Send` future is
+/// `Unpin` for any payload - letting`poll` use `get_mut`.
 impl<T> Unpin for Send<'_, T> {}
 
 impl<T> Future for Send<'_, T> {
     type Output = Result<(), SendError<T>>;
 
-    /// Registers the waiter while holding the queue lock, so a concurrent `recv` that frees a slot
-    /// under the same lock cannot slip its wake between this capacity check and the park.
+    /// Registers the waiter under the queue lock, so a concurrent `recv`
+    /// freeing a slot cannot slip its wake between check and park.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         if let Some(Parked::Engine(handle)) = this.pending.as_ref() {
@@ -497,14 +497,12 @@ mod tests {
         pub(super) const PRODUCERS: usize = 8;
     }
 
-    /// Bounded channel under a multi-thread runtime: many producers fan into a
-    /// single consumer across worker threads, with a capacity small enough to
-    /// exercise backpressure (parked senders woken on each receive). A lost
-    /// wakeup on the `data` cvid (consumer never woken) or the `space` cvid
-    /// (sender never woken) would deadlock — all tasks park on untimed channel waiters,
-    /// the engine has no timed waiter to advance to, and the test hangs in real
-    /// time (caught by the harness timeout). Passing proves the register-under-
-    /// lock handshake is lost-wakeup free both ways.
+    /// Bounded channel under a multi-thread runtime: many producers fan into
+    /// one consumer across workers. Small capacity exercises backpressure
+    /// (parked senders wake on receive). Lost wakeups on `data` or `space`
+    /// cvids deadlock: all tasks wait untimed, so the harness timeout catches
+    /// the hang. Passing proves the register-under-lock handshake is
+    /// lost-wakeup free both ways.
     #[kithara::test(tokio, multi_thread)]
     async fn bounded_fan_in_no_lost_wakeup() {
         flash::reset();

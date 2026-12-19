@@ -49,7 +49,7 @@ pub trait LinkedPlayer: Player {
     /// Returns the refusal of the speed or jump batch, if one is sent.
     fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError>;
 
-    /// Whether the Host should send this player tempo changes.
+    /// Whether the Host must send this player tempo changes.
     fn synced(&self) -> bool;
 }
 
@@ -211,7 +211,7 @@ pub(super) struct Relocation {
     pub(super) sent: Option<Reissued>,
 }
 
-/// The channel-specific representation currently answering a seek.
+/// The channel-specific representation answering a seek.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Reissued {
     /// Answered by the track's lane.

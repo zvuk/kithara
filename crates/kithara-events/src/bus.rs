@@ -292,10 +292,9 @@ mod tests {
         assert!(rx_a.try_recv().is_err());
     }
 
-    /// The bus carries one channel per event type, so a receiver spanning
-    /// several of them has no cross-topic order to report: it hands back
-    /// whichever member it polls first. A caller that wants to know what was
-    /// published first has to subscribe to that one topic.
+    /// The bus has one channel per event type, with no cross-topic order.
+    /// Multi-topic receivers return whichever member polls first. Subscribe to
+    /// one topic for publish order.
     #[kithara::test(tokio)]
     async fn a_receiver_over_several_topics_does_not_preserve_publication_order() {
         let bus = EventBus::new(16);

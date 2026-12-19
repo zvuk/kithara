@@ -12,7 +12,7 @@ pub(crate) fn next_bus_id() -> u64 {
 /// Hierarchical scope path for [`EventBus`](crate::EventBus).
 ///
 /// Stores the chain `[self, parent, grandparent, …, root]`.
-/// Inline for depth ≤ 4 (no heap allocation), spills to heap for deeper trees.
+/// Inline for depth <= 4 (no heap allocation), spills to heap for deeper trees.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BusScope(SmallVec<[u64; 4]>);
 

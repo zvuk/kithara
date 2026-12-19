@@ -18,16 +18,12 @@ use super::{
 use crate::sync::Arc;
 
 pin_project! {
-    /// Spawn poll-wrapper: keeps the wrapped task counted in the engine's
-    /// `active_async` for as long as it is non-quiescent — from becoming runnable
-    /// (spawned, or woken) until it next parks, completes, or drops — via its
-    /// [`TaskGate`]. The gate (not the per-poll bracket) is what closes the wake→poll
-    /// window: a task whose waker has fired but which has not yet been re-polled
-    /// stays counted, so the virtual clock cannot advance past a runnable task.
-    /// Installed at the spawn chokepoint ([`crate::tokio::task::spawn`]) and on the
-    /// test root task, so every async task on the sim path participates. A
-    /// spawned task's slot outlives its end until its joiner is woken (see
-    /// [`Join`]).
+    /// Spawn poll-wrapper keeping the task counted in `active_async` while
+    /// non-quiescent (from spawn or wake until park, complete, or drop)
+    /// through [`TaskGate`]. The gate closes the wake->poll window so a woken
+    /// but unpolled task stays counted and the clock cannot pass it. Installed
+    /// at [`crate::tokio::task::spawn`] and the test root task. A spawned
+    /// task's slot outlives its end until its joiner wakes (see [`Join`]).
     pub struct Participating<F> {
         #[pin]
         fut: F,
@@ -75,13 +71,12 @@ impl<F: Future> Future for Participating<F> {
 }
 
 /// Wrap `fut` so it participates in quiescence accounting (see [`Participating`]).
-/// The task occupies an `active_async` slot immediately — a constructed/spawned
-/// task is runnable until polled — balanced when it parks, completes, or drops.
+/// The task occupies an `active_async` slot immediately - a constructed/spawned
+/// task is runnable until polled - balanced when it parks, completes, or drops.
 ///
-/// `loc` is the spawn site (a [`crate::tokio::task::spawn`] caller, forwarded via
-/// `#[track_caller]`, or a direct test caller). It is the task's stable identity
-/// in the engine's `active_async` holder map, so a quiescence-hang dump names
-/// WHICH spawn pins the clock instead of printing a bare counter.
+/// `loc` is the spawn site (a [`crate::tokio::task::spawn`] caller, forwarded through
+/// `#[track_caller]`, or a direct test caller). It identifies the task in the
+/// engine's `active_async` holder map, so hang dumps name the pinning spawn.
 pub fn participate<F: Future>(fut: F, loc: &'static Location<'static>) -> Participating<F> {
     Participating {
         fut,

@@ -34,9 +34,9 @@ const PASS: i64 = 1_024;
 const BEAT: u32 = 24_000;
 const COVERED: u32 = 1_440_000;
 
-/// A 4/4 grid at 120 BPM whose odd beats sit a tenth of a microsecond late,
-/// as a steady track's analysis rounds: no two neighbouring intervals share a
-/// slope, and the deck still plays within 1e-6 of speed 1.
+/// A 4/4 grid at 120 BPM with odd beats 0.1 us late, matching steady
+/// analysis rounding. No two neighboring intervals share a slope, yet the
+/// deck plays within 1e-6 of speed 1.
 fn steady() -> BeatGridModel {
     let mut raw = grid(BEAT, 0, Some((4, 0)), COVERED).as_raw().clone();
     for beat in raw.beats.iter_mut().filter(|beat| beat.ordinal % 2 == 1) {

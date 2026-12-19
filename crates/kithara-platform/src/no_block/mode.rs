@@ -53,9 +53,10 @@ impl Drop for PanicMode {
 /// Judge blocking waits in `panic` mode while the guard lives, whatever
 /// `KITHARA_NO_BLOCK` the lane configured.
 ///
-/// A test asserting that a blocking wait panics takes this instead of writing
-/// `KITHARA_NO_BLOCK`: mutating the process environment while any other thread
-/// reads it is undefined behaviour. Process-global rather than thread-local
+/// A test asserting that a blocking wait panics takes this instead of
+/// writing `KITHARA_NO_BLOCK`. Mutating the process environment while
+/// another thread reads it is undefined behavior. Process-global rather
+/// than thread-local
 /// because a watched poll runs on whichever thread drives it, not on the
 /// thread that declared the mode.
 pub fn force_panic_mode() -> PanicMode {

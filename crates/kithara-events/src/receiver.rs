@@ -64,7 +64,7 @@ impl<E: Event> TopicReceiver<E> {
     }
 }
 
-/// A receiver for one [`EventSet`] — one channel per member.
+/// A receiver for one [`EventSet`] - one channel per member.
 #[derive(derive_more::Debug)]
 pub struct EventReceiver<S: EventSet> {
     #[debug(skip)]

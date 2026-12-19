@@ -1,4 +1,4 @@
-/// Native pool tasks need no additional platform context.
+/// Native pool tasks need no more platform context.
 pub use std::convert::identity as wrap_pool_task;
 use std::sync::atomic::Ordering;
 pub use std::time::Duration;
@@ -128,10 +128,9 @@ where
     std::thread::spawn(f)
 }
 
-/// Spawn a new named thread WITHOUT the named-thread counter bracket: the
-/// single `thread::Builder` site shared by [`spawn_named`] (which wraps `f`
-/// in `counted`) and callers that own their own counting bracket - for those,
-/// delegating to [`spawn_named`] would double-count.
+/// Spawn a new named thread without the named-thread counter bracket. This
+/// single `thread::Builder` site serves [`spawn_named`] (which wraps `f` in
+/// `counted`) and self-counted callers to avoid double-counting.
 ///
 /// # Panics
 ///
@@ -182,12 +181,11 @@ pub fn sleep(duration: Duration) {
     std::thread::sleep(duration);
 }
 
-/// Back off a synchronous poll loop whose data is produced by another
-/// engine-visible thread (e.g. the analysis decode loop waiting on the audio
-/// worker's ring). Off the sim path this is a real `sleep(duration)` throttle.
-/// Under `flash` it relinquishes the quiescence engine as a deadline-less
-/// cooperative yield instead, so the virtual clock is paced by the producer's
-/// progress rather than inflated by a free virtual timer. See
+/// Back off a synchronous poll loop fed by another engine-visible thread
+/// (for example analysis decode waiting on the audio worker's ring). Off
+/// the sim path this is a real `sleep(duration)` throttle. Under `flash`,
+/// it yields cooperatively with no deadline. The virtual clock tracks the
+/// producer instead of advancing on a free virtual timer. See
 /// `crate::flash::thread::paced_backoff`.
 #[inline]
 #[track_caller]

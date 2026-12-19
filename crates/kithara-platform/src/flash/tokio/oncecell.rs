@@ -16,9 +16,9 @@ use crate::flash::{
     system,
 };
 
-/// Init-coordination state, separate from the value's [`OnceLock`]: whether a
-/// caller currently owns the init, plus the real-wake slots for callers parked
-/// behind it (off the flash path; empty on the engine path).
+/// Init-coordination state, separate from the value's [`OnceLock`]. Tracks
+/// whether a caller owns init, plus real-wake slots for parked callers
+/// (empty on the engine path).
 #[derive(Debug, Default)]
 struct Init {
     wakers: Vec<Waker>,
@@ -49,7 +49,7 @@ impl<T> OnceCell<T> {
     }
 
     /// Release the init claim and wake every parked waiter so each re-checks the
-    /// value (set ⇒ resolves) or contends for the next turn (init failed). On
+    /// value (set => resolves) or contends for the next turn (init failed). On
     /// the flash path one `signal_channel(_, true)` wakes all engine waiters.
     fn finish_init(&self) {
         let mut init = self.init.lock();
@@ -83,9 +83,8 @@ impl<T> OnceCell<T> {
     }
 
     /// Get the value, or run `f` to initialize it. The first caller runs `f`;
-    /// concurrent callers park until it resolves, then observe the value (on
-    /// `Ok`) or take a turn to retry (on `Err` — the cell stays empty, matching
-    /// `tokio`).
+    /// concurrent callers park until it resolves. They observe the value on
+    /// `Ok` or retry on `Err` (the cell stays empty, matching `tokio`).
     ///
     /// # Errors
     /// Propagates the initializer's error; the cell stays uninitialized so a
@@ -185,7 +184,7 @@ enum Parked {
 }
 
 /// Future that parks a losing caller until the current initializer resolves.
-/// Resolving means only "the state changed — re-check it"; the caller's loop
+/// Resolving means only "the state changed - re-check it"; the caller's loop
 /// re-evaluates the authoritative value / `in_progress` state, so a spurious
 /// wake just re-parks.
 struct AwaitChange<'a, T> {
@@ -207,8 +206,8 @@ impl<T> Unpin for AwaitChange<'_, T> {}
 impl<T> Future for AwaitChange<'_, T> {
     type Output = ();
 
-    /// Registers the waiter while holding the init lock, so a concurrent `finish_init` (same lock,
-    /// then signal) cannot slip its wake between this check and the park.
+    /// Registers the waiter under the init lock, so a concurrent `finish_init`
+    /// cannot slip its wake between this check and the park.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
         match this.pending.as_ref() {
@@ -298,9 +297,9 @@ mod tests {
     /// Many tasks race `get_or_try_init` on a shared cell; the winning
     /// initializer yields before producing the value, so the losers park on the
     /// engine waiter. The init closure must run EXACTLY once and every caller
-    /// must observe the same value. A lost wakeup would leave a loser parked
-    /// forever (all tasks on untimed waiters, no timed waiter to advance to —
-    /// a real-time hang caught by the harness timeout).
+    /// must observe the same value. A lost wakeup leaves a loser parked
+    /// forever. All tasks sit on untimed waiters, so the harness timeout
+    /// catches the hang.
     #[kithara::test(tokio, multi_thread)]
     async fn concurrent_init_runs_once_no_lost_wakeup() {
         const WAITERS: usize = 8;
@@ -330,8 +329,8 @@ mod tests {
     }
 
     /// A failing initializer leaves the cell empty so a later call retries and
-    /// succeeds — and the failure must wake the cell's init slot rather than
-    /// wedge a subsequent caller.
+    /// succeeds. The failure must wake the init slot instead of wedging later
+    /// callers.
     #[kithara::test(tokio, multi_thread)]
     async fn failed_init_retries() {
         flash::reset();

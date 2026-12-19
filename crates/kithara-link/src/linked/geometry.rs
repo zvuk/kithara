@@ -19,7 +19,7 @@ pub(super) fn cue_position(track: &TrackSnapshot) -> Position {
 pub(super) enum Placement {
     /// The command lands on this position.
     At(Position),
-    /// A later grid may place it.
+    /// A later grid can place it.
     Wait,
     /// The final grid ends before it.
     Refused,

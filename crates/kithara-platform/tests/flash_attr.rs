@@ -66,7 +66,7 @@ fn prod_flash_io_paces_virtual_clock_across_await() {
         "virtual sleep must be paced to real time while a flash(io) op is in flight: {paced:?}"
     );
 
-    // Releasing the op (guard drops with the future) resumes full collapse —
+    // Releasing the op (guard drops with the future) resumes full collapse -
     // a leaked counter would leave the 1h sleep below paced (the test hangs).
     tx.send(()).ok();
     io_thread.join().expect("io thread panicked");

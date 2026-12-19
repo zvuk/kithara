@@ -8,9 +8,8 @@ use crate::{
 };
 
 /// What kind of synchronization primitive a [`PrimEntry`] describes. Lock kinds
-/// (`Mutex`/`RwLock`) carry holder/waiter state; the engine-backed kinds (added
-/// in the cvid-labeling stage) carry a `cvid` so the dump correlates an opaque
-/// engine waiter with the real primitive.
+/// (`Mutex`/`RwLock`) carry holder and waiter state. Engine-backed kinds carry
+/// a `cvid` so dumps correlate opaque engine waiters with real primitives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::flash) enum PrimKind {
     Mutex,
@@ -26,7 +25,7 @@ pub(in crate::flash) enum PrimKind {
     OnceCell,
 }
 
-/// A thread currently blocked trying to acquire a lock.
+/// A thread blocked trying to get a lock.
 struct AcquireRec {
     at: &'static Location<'static>,
     thread: ThreadDesc,
@@ -48,7 +47,7 @@ struct ReaderRec {
 }
 
 /// Mutable runtime state of one lock primitive, behind an uninstrumented
-/// `native` lock (NEVER the wrapped `flash` lock — that would recurse).
+/// `native` lock (NEVER the wrapped `flash` lock - that would recurse).
 #[derive(Default)]
 struct LockState {
     pending: BTreeMap<ThreadKey, AcquireRec>,
@@ -80,8 +79,8 @@ impl PrimEntry {
         s.holder = Some(HolderRec { at, thread });
     }
 
-    /// Record that the current thread is now blocked trying to acquire this lock
-    /// (call BEFORE the blocking acquire). Cleared by [`Self::acquired`].
+    /// Record that the current thread is blocked trying to get this lock
+    /// (call before blocking). Cleared by [`Self::acquired`].
     pub(in crate::flash) fn enter_pending(&self, at: &'static Location<'static>) {
         let thread = ThreadDesc::current();
         let key = thread.key;
@@ -185,9 +184,9 @@ static REGISTRY: LazyLock<Mutex<RegistryInner>> = LazyLock::new(|| {
     })
 });
 
-/// Register a primitive and return the `Arc<PrimEntry>` it should hold for its
-/// lifetime, or `None` when tracing is off (so the primitive carries no overhead
-/// beyond a null check). `created_at` is the construction site (`#[track_caller]`).
+/// Register a primitive and return the `Arc<PrimEntry>` it must hold for its
+/// lifetime. Returns `None` when tracing is off (zero overhead beyond a null
+/// check). `created_at` is the construction site (`#[track_caller]`).
 pub(in crate::flash) fn register(
     kind: PrimKind,
     cvid: Option<u64>,
@@ -260,9 +259,9 @@ mod tests {
     use super::{PrimKind, build, snapshot};
 
     /// `build` is the toggle-free core, so these tests are deterministic without
-    /// touching the process-wide `KITHARA_FLASH_SYNC_TRACE` env. Assertions key on
-    /// THIS entry's id tag (not global counts), so they hold even when other tests
-    /// share the process (cargo test threads) rather than nextest's per-test fork.
+    /// touching the process-wide `KITHARA_FLASH_SYNC_TRACE` env. Assertions key
+    /// on this entry's id tag, not global counts. They hold even when tests
+    /// share a process under cargo test threads.
     #[kithara::test(native)]
     fn registers_holder_and_prunes_on_drop() {
         let loc: &'static Location<'static> = Location::caller();

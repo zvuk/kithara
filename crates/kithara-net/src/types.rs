@@ -88,11 +88,11 @@ pub(crate) fn accept_encoding_value(compression: Compression) -> String {
 }
 
 /// TLS+HTTP fingerprint the native `client-wreq` backend impersonates. The
-/// DRM keyserver sits behind an anti-bot WAF that fingerprints the TLS
-/// `ClientHello` (JA3) and 418-rejects non-browser stacks; presenting a real
-/// browser fingerprint via `wreq` is what gets a 200. Default `Safari` matches
-/// iOS `URLSession`. Inert under the `client-reqwest` backend and on wasm32
-/// (the browser fetch already carries a real fingerprint).
+/// DRM keyserver sits behind an anti-bot WAF that checks TLS `ClientHello`
+/// (JA3) and 418-rejects non-browser stacks. Presenting a browser fingerprint
+/// through `wreq` gets a 200. Default `Safari` matches iOS `URLSession`. Inert
+/// under `client-reqwest` and on wasm32 (browser fetch carries a real
+/// fingerprint).
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -275,7 +275,7 @@ impl RetryPolicy {
         min(exponential_delay, self.max_delay)
     }
 
-    /// Whether `attempt` may be retried: budget left and the error is transient.
+    /// Whether `attempt` can be retried: budget left and the error is transient.
     #[must_use]
     pub fn should_retry(&self, error: &NetError, attempt: u32) -> bool {
         if attempt >= self.max_retries {
@@ -299,7 +299,7 @@ pub struct NetOptions {
     /// Defaults to 30 seconds to tolerate mobile-network stalls.
     #[config(builder(default = Duration::from_secs(30)), patch(humantime))]
     pub(crate) inactivity_timeout: Duration,
-    /// How long a pooled connection may sit idle before it is dropped.
+    /// How long a pooled connection can sit idle before it is dropped.
     /// Governs the same pool as [`Self::pool_max_idle_per_host`]: the count
     /// caps how many idle connections survive, this caps how long. The
     /// default matches the keep-alive window CDNs commonly advertise, so a
@@ -316,7 +316,7 @@ pub struct NetOptions {
     #[config(nested, builder(default), patch(nested))]
     pub(crate) retry_policy: RetryPolicy,
     /// Accept invalid TLS certificates (self-signed, expired, wrong hostname).
-    /// **Security risk** — use only for local development and test servers.
+    /// **Security risk** - use only for local development and test servers.
     #[config(builder(default))]
     pub(crate) is_insecure: bool,
     /// Apple `NSURLSession` streaming body queue capacity, measured in

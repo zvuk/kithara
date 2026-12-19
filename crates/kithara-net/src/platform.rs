@@ -16,10 +16,10 @@ mod target {
     /// multi-threaded tokio runtime.
     pub type HttpBody = Pin<Box<dyn Stream<Item = Result<Bytes, NetError>> + Send>>;
 
-    /// Re-issue the fetch resuming from `consumed` absolute body bytes (the caller
-    /// closes over the url/range/headers and the inner `Net`, mapping `consumed`
-    /// onto `RangeSpec { start: orig_start + consumed, .. }`, and computes `skip`
-    /// from the response status).
+    /// Re-issue the fetch resuming from `consumed` absolute body bytes. The
+    /// caller closes over url/range/headers and inner `Net`, maps `consumed` to
+    /// `RangeSpec { start: orig_start + consumed, .. }`, and computes `skip`
+    /// from status.
     pub(crate) type Refetch =
         Box<dyn Fn(u64) -> BoxFuture<'static, Result<Resumed, NetError>> + Send + Sync>;
 
@@ -47,10 +47,10 @@ mod target {
     /// Carries no `Send` bound: `JsValue`-based browser streams are `!Send`.
     pub type HttpBody = Pin<Box<dyn Stream<Item = Result<Bytes, NetError>>>>;
 
-    /// Re-issue the fetch resuming from `consumed` absolute body bytes (the caller
-    /// closes over the url/range/headers and the inner `Net`, mapping `consumed`
-    /// onto `RangeSpec { start: orig_start + consumed, .. }`, and computes `skip`
-    /// from the response status).
+    /// Re-issue the fetch resuming from `consumed` absolute body bytes. The
+    /// caller closes over url/range/headers and inner `Net`, maps `consumed` to
+    /// `RangeSpec { start: orig_start + consumed, .. }`, and computes `skip`
+    /// from status.
     pub(crate) type Refetch =
         Box<dyn Fn(u64) -> LocalBoxFuture<'static, Result<Resumed, NetError>>>;
 

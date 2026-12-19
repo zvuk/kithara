@@ -32,7 +32,7 @@ impl<T> Receiver<T> {
             #[expr(std::iter::from_fn(move || $.ok()))]
             #[call(recv)]
             pub fn iter(&self) -> impl Iterator<Item = T> + '_;
-            /// Iterate over currently-available values without blocking.
+            /// Iterate over available values without blocking.
             #[expr(std::iter::from_fn(move || $.ok()))]
             #[call(try_recv)]
             pub fn try_iter(&self) -> impl Iterator<Item = T> + '_;
@@ -53,7 +53,7 @@ impl<T> Receiver<T> {
             pub async fn recv_async(&self) -> Result<T, RecvError>;
             /// Block until a value arrives or `deadline` elapses.
             ///
-            /// On worker threads this parks via `Atomics.wait`; on the browser main
+            /// On worker threads this parks through `Atomics.wait`; on the browser main
             /// thread (where `Atomics.wait` is disallowed) it falls back to spinning
             /// until the deadline. Callers must only block on worker threads.
             ///
