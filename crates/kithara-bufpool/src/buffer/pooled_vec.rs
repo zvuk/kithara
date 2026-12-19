@@ -39,6 +39,10 @@ impl<T, const SHARDS: usize> PooledVec<T, SHARDS> {
             /// Returns an error when capacity overflows, exceeds the region budget,
             /// or cannot be allocated.
             pub fn try_push(&mut self, value: T) -> Result<(), PoolError>;
+            /// Reserve room for `additional` elements without changing length.
+            /// # Errors
+            /// Returns an error if capacity overflows or exceeds the pool budget.
+            pub fn try_reserve(&mut self, additional: usize) -> Result<(), PoolError>;
             /// Grow to at least `min_len` default elements under the region budget.
             ///
             /// # Errors

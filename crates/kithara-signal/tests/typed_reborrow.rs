@@ -1,0 +1,100 @@
+use std::{cell::Cell, num::NonZeroU32};
+
+use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot, VecKey};
+use kithara_signal::{
+    AudioChunkInfo, AudioSpec, Chunk, FrameCount, Interleaved, Planar, Sample, SampleError,
+    SamplePolicy,
+};
+use kithara_test_utils::{kithara, memory};
+
+#[global_allocator]
+static ALLOCATOR: memory::Counting = memory::Counting;
+
+thread_local! {
+    static CHECKS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[derive(Clone, Copy)]
+struct Counted;
+
+impl SamplePolicy<i64> for Counted {
+    const IS_FULL_SCALE_COMPATIBLE: bool = false;
+
+    fn validate() -> Result<(), SampleError> {
+        Ok(())
+    }
+
+    fn check(_: i64) -> Result<(), SampleError> {
+        CHECKS.with(|checks| checks.set(checks.get() + 1));
+        Ok(())
+    }
+
+    fn clip(value: i64) -> Result<i64, SampleError> {
+        Ok(value)
+    }
+}
+
+#[derive(Pool)]
+struct Pools {
+    samples: PoolSlot<VecKey<Sample<i64, Counted>, 8>>,
+}
+
+#[kithara::test]
+fn typed_reborrows_and_range_splits_neither_scan_nor_allocate() {
+    let pools = Pools::builder(OverallBudget(4096))
+        .samples(PoolConfig::builder().max_buffers(8).build())
+        .build()
+        .expect("test region");
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("nonzero rate"));
+    let raw = [i64::MAX - 1, i64::MAX, 1, 2, 3, 4, 5, 6];
+    CHECKS.with(|checks| checks.set(0));
+    let admitted = Interleaved::<i64, Counted>::try_from_raw(&raw, spec, FrameCount::new(4))
+        .expect("first admission");
+    assert_eq!(CHECKS.with(Cell::get), raw.len());
+    let mut planar = Planar::<i64, Counted>::new(&pools, spec, FrameCount::new(4))
+        .expect("planar capacity");
+    planar
+        .channel_mut(0)
+        .expect("left")
+        .copy_from_slice(&admitted.samples()[..4]);
+    let mut samples = pools.get::<VecKey<Sample<i64, Counted>, 8>>();
+    samples.try_reserve(raw.len()).expect("chunk capacity");
+    samples
+        .try_extend(admitted.samples().iter().copied())
+        .expect("typed producer");
+    let mut chunk = Chunk::new(
+        AudioChunkInfo {
+            spec,
+            frames: 4,
+            end_timestamp: spec.duration_for(4).expect("duration"),
+            ..AudioChunkInfo::default()
+        },
+        samples,
+    )
+    .expect("typed chunk");
+    let replacement = Sample::<i64, Counted>::new(17).expect("replacement");
+    CHECKS.with(|checks| checks.set(0));
+    let (_, heap) = memory::measure(|| {
+        let ranged = admitted.range(1..4).expect("offset range");
+        let (left, right) = ranged.samples().split_at(2).expect("frame split");
+        assert_eq!(left.len() + right.len(), 6);
+        let view = planar.view().range(1..3).expect("planar offset");
+        assert_eq!(view.channel_samples(0).expect("left")[0].get(), i64::MAX);
+        planar
+            .channel_samples_mut(1)
+            .expect("right")
+            .fill(replacement);
+        chunk.trim_start(FrameCount::new(1)).expect("active trim");
+        assert_eq!(
+            chunk.view().expect("view").range(1..2).expect("range").samples()[0].get(),
+            3
+        );
+        let mut samples = chunk.samples_mut().expect("mutable borrow");
+        let (mut first, second) = samples.split_at_mut(2).expect("disjoint split");
+        first.fill(replacement);
+        assert_eq!(second[0].get(), 3);
+    });
+    assert_eq!(CHECKS.with(Cell::get), 0);
+    assert_eq!((heap.held, heap.peak), (0, 0));
+    assert_eq!(chunk.samples().expect("samples")[0].get(), 17);
+}
