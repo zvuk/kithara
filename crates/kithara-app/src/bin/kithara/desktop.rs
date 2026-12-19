@@ -138,7 +138,7 @@ pub(super) fn main(shutdown: CancelToken) -> AppResult {
     let host = pools::host(
         HostConfig::builder(config.worker.pools().clone())
             .fx_rack(production_fx_rack(rate, DEFAULT_MAX_SAMPLE_RATE))
-            .master_fx(production_master_fx())
+            .master_fx(production_master_fx(None))
             .settings(
                 HostSettings::builder()
                     .maybe_sample_rate(config.sample_rate)

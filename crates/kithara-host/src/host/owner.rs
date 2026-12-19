@@ -3,6 +3,7 @@ use std::{marker::PhantomData, ops::Deref};
 use kithara_bufpool::HasPool;
 use kithara_command::{Live, Ticket, When};
 use kithara_config::{ConfigOwner, Configure};
+use kithara_effects::graphic_eq::{BANDS, BandLevelReader};
 use kithara_output::OutputGroup;
 use kithara_platform::{maybe_send::MaybeSend, sync::Arc};
 use kithara_play::{FxRackSnapshot, FxSlotChange, PlayError};
@@ -268,10 +269,13 @@ impl<S, O: HostOwner<S>> Host<S, O> {
         self.dispatcher.dispatch(command).map_err(Into::into)
     }
 
-    pub(in crate::host) fn session_root(settings: HostSettings) -> Result<SessionRoot, PlayError> {
+    pub(in crate::host) fn session_root(
+        settings: HostSettings,
+        levels: Option<BandLevelReader>,
+    ) -> Result<SessionRoot, PlayError> {
         let id = BeatGridId::allocate().map_err(SessionError::from)?;
         let root = HostRoot::new(id, settings.sample_rate());
-        let view = RootView::new(&root, settings);
+        let view = RootView::new(&root, settings, levels);
         Ok(SessionRoot { id, root, view })
     }
 
@@ -304,6 +308,10 @@ impl<S, O: HostOwner<S>> Host<S, O> {
             /// Zero when none applied, off, or silent. Each call starts the next interval.
             #[must_use]
             pub fn take_limiter_reduction(&self) -> f32;
+            /// The largest absolute sample in each band of the production master EQ since the last call, in ascending frequency order.
+            /// `None` while the confirmed Enabled of the EQ is 0 or the session has no band level reader. Each call starts the next interval.
+            #[must_use]
+            pub fn take_master_band_levels(&self) -> Option<[f32; BANDS]>;
         }
     }
 }
@@ -328,6 +336,7 @@ where
     {
         let channel_config = config.channel_config();
         let session_output = config.session_output()?;
+        let levels = config.master_band_levels();
         match config {
             HostConfig::Realtime {
                 output,
@@ -337,7 +346,7 @@ where
                 ..
             } => {
                 let settings = Live::new(settings)?;
-                let root = Self::session_root(*settings.config())?;
+                let root = Self::session_root(*settings.config(), levels)?;
                 root.view.publish_fx(&session_output.fx_snapshot());
                 let (dispatcher, platform) = Platform::realtime(
                     root.root,
@@ -364,7 +373,7 @@ where
             }
             #[cfg(feature = "offline")]
             config @ HostConfig::Offline { .. } => {
-                let root = Self::session_root(config.settings())?;
+                let root = Self::session_root(config.settings(), levels)?;
                 root.view.publish_fx(&session_output.fx_snapshot());
                 let (dispatcher, platform, runtime) = Platform::offline(
                     config,

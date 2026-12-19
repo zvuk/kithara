@@ -13,11 +13,14 @@ use kithara::{
     command::When,
     effects::{
         DeckEffect, FxParamChange, FxParamDescriptor, Switch,
-        glue_compressor::GlueCompressorConfig, saturator::SaturatorConfig, sub_mono::SubMonoConfig,
+        glue_compressor::GlueCompressorConfig,
+        graphic_eq::{BANDS, BandLevelReader, GraphicEqConfig, band_levels},
+        saturator::SaturatorConfig,
+        sub_mono::SubMonoConfig,
     },
     host::{
-        DEFAULT_MAX_SAMPLE_RATE, Host, HostConfig, HostSettings, RealtimeOutput, Tap,
-        production_master_fx,
+        DEFAULT_MAX_SAMPLE_RATE, FxRackSnapshot, FxSlotParamSnapshot, Host, HostConfig,
+        HostSettings, RealtimeOutput, Tap, production_master_fx,
     },
     output::{LiveOutput, OutputGroup},
     platform::time::{Duration, WallInstant},
@@ -163,16 +166,18 @@ async fn mastered_deck(
     ducking: SessionDuckingMode,
 ) -> OfflinePlayer {
     play_source(
-        session(rack, master, ducking).await,
+        session(rack, master, None, ducking).await,
         asset_source(&assets::fixed_constant_wav_cd_fifth_1323000()).into(),
     )
     .await
 }
 
 /// A session blocking on underrun with `rack` and `master`, ducked by `ducking`.
+/// `levels` reads the band levels of its master EQ.
 async fn session(
     rack: Vec<FxSlot>,
     master: Vec<FxSlot>,
+    levels: Option<BandLevelReader>,
     ducking: SessionDuckingMode,
 ) -> OfflinePlayer {
     let settings = HostSettings::builder()
@@ -186,6 +191,7 @@ async fn session(
         HostConfig::offline(pools())
             .fx_rack(rack)
             .master_fx(master)
+            .maybe_master_band_levels(levels)
             .settings(settings)
             .build(),
     )
@@ -256,26 +262,46 @@ async fn the_master_gain_scales_the_send_return() {
 /// Blocks of a master chain take.
 const MASTERED_BLOCKS: usize = 32;
 
-/// Enabled production chain with full Glue runs Sub, Glue, and Drive before
-/// hard ducking. Full Glue compresses the sine deck, constant deck, and return.
-/// When off, master tap matches no chain bit for bit.
+/// Enabled production chain with full Glue runs Sub, Glue, Drive and EQ
+/// before hard ducking. Full Glue compresses the sine deck, constant deck, and
+/// return. One batch recalls the EQ curve and keeps it on; the session
+/// confirms it and reads ten band peaks. When off, master tap matches no
+/// chain bit for bit and reads no band levels.
 #[kithara::test(tokio, platform = all)]
 async fn the_master_chain_processes_the_mix_ahead_of_ducking() {
-    let absent = mastered_take(Vec::new(), SessionDuckingMode::Off, Vec::new()).await;
-    let off = mastered_take(production_master_fx(), SessionDuckingMode::Off, Vec::new()).await;
+    let (absent, ..) = mastered_take(Vec::new(), None, SessionDuckingMode::Off, &[]).await;
+    let (writer, reader) = band_levels();
+    let production = production_master_fx(Some(writer));
+    let (off, _, levels) =
+        mastered_take(production, Some(reader), SessionDuckingMode::Off, &[]).await;
     let bits = |take: &[f32]| take.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
     assert_eq!(bits(&absent), bits(&off));
+    assert_eq!(levels, None, "the EQ is off");
     assert!(absent.iter().all(|s| s.abs() < 0.98));
-    let edits: Vec<_> = [(1, 0), (0, 1), (1, 1), (2, 1)]
+    let switches: Vec<_> = [(1, 0), (0, 1), (1, 1), (2, 1), (3, 11)]
         .map(|(slot, index)| FxSlotChange::new(Master(slot), index, 1.0))
         .into();
+    let curve = [-6.0, 6.0, 4.0, 2.0, 0.0, -2.0, -4.0, -2.0, 0.0, 2.0, 4.0];
+    let recall = curve.iter().enumerate();
+    let recall: Vec<_> = recall
+        .map(|(index, gain)| FxSlotChange::new(Master(3), index, *gain))
+        .collect();
     let hard = SessionDuckingMode::Hard;
-    let on = mastered_take(production_master_fx(), hard, edits.clone()).await;
+    let (writer, reader) = band_levels();
+    let production = production_master_fx(Some(writer));
+    let batches = [switches.clone(), recall.clone()];
+    let (on, fx, levels) = mastered_take(production, Some(reader), hard, &batches).await;
+    let eq = fx.slot(Master(3)).expect("the EQ slot").params();
+    let confirmed: Vec<_> = eq.iter().map(FxSlotParamSnapshot::value).collect();
+    assert_eq!(confirmed, [&curve[..], &[1.0]].concat(), "recalled and on");
+    assert!(levels.is_some_and(|peaks| peaks.iter().all(|peak| *peak > 0.0)));
+    let edits = [switches, recall].concat();
     let rate = NonZeroU32::new(SAMPLE_RATE).expect("sample rate");
-    let reference: [FxSlot; 3] = [
+    let reference: [FxSlot; 4] = [
         Arc::new(Switch::new(SubMonoConfig::default())),
         Arc::new(Switch::new(GlueCompressorConfig::default())),
         Arc::new(Switch::new(SaturatorConfig::default())),
+        Arc::new(Switch::new(GraphicEqConfig::default())),
     ];
     let through = |planes: [Vec<f32>; 2]| {
         let chain = reference.iter().enumerate();
@@ -308,14 +334,16 @@ async fn the_master_chain_processes_the_mix_ahead_of_ducking() {
 }
 
 /// Master tap of a sine deck and constant deck sending half to [`Late`].
-/// Runs through `master` before `ducking`, after `edits`.
+/// Runs through `master` before `ducking`, after each batch of `edits`.
+/// Also returns the confirmed FX values and the band levels `levels` reads.
 async fn mastered_take(
     master: Vec<FxSlot>,
+    levels: Option<BandLevelReader>,
     ducking: SessionDuckingMode,
-    edits: Vec<FxSlotChange>,
-) -> Vec<f32> {
+    edits: &[Vec<FxSlotChange>],
+) -> (Vec<f32>, FxRackSnapshot, Option<[f32; BANDS]>) {
     let harness = load_source(
-        session(vec![Late::slot(64)], master, ducking).await,
+        session(vec![Late::slot(64)], master, levels, ducking).await,
         asset_source(&assets::metronome_sine_wav_half()).into(),
     )
     .await;
@@ -325,17 +353,20 @@ async fn mastered_take(
         .run(&other, |queue| queue.fx(When::Next, half))
         .await;
     sent.expect("the constant deck sends");
-    if !edits.is_empty() {
-        harness.host().fx(When::Next, edits).await.expect("edited");
+    for batch in edits {
+        let edited = harness.host().fx(When::Next, batch.clone()).await;
+        edited.expect("edited");
     }
     let tap = harness.host().attach_tap(Tap::Master, ROOMY_CAPACITY).await;
     let mut tap = tap.expect("master tap");
     let _ = render_blocks(&harness, MASTERED_BLOCKS).await;
     let take = tap.drain();
     assert_eq!(harness.metrics().underruns(), 0);
+    let fx = harness.host().fx_snapshot().await;
+    let levels = harness.host().take_master_band_levels().await;
     drop(owned);
     harness.close().await;
-    take
+    (take, fx, levels)
 }
 
 /// The frames a [`Late`] slot holds back.

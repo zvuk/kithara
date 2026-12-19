@@ -81,7 +81,7 @@ impl ProcessHost {
             let rate = HostSettings::default().sample_rate();
             let config = HostConfig::builder(pools.clone())
                 .fx_rack(production_fx_rack(rate, DEFAULT_MAX_SAMPLE_RATE))
-                .master_fx(production_master_fx())
+                .master_fx(production_master_fx(None))
                 .output(self.output)
                 .build();
             self.session = Some(SessionHost::new(config, pools)?);

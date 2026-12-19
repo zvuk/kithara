@@ -2,7 +2,7 @@ use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
 
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_command::Live;
-use kithara_effects::LimiterConfig;
+use kithara_effects::{LimiterConfig, graphic_eq::BandLevelReader};
 use kithara_output::{
     OfflineRenderError, OfflineRenderReport, OfflineRenderRequest, OfflineRenderer, RenderSink,
 };
@@ -68,6 +68,7 @@ impl<S> HostConfig<S> {
         #[builder(default = DeckMixerConfig::default().slots())] max_deck_slots: NonZeroUsize,
         #[builder(default)] fx_rack: crate::rt::FxRack<S>,
         #[builder(default)] master_fx: crate::rt::FxRack<S>,
+        master_band_levels: Option<BandLevelReader>,
         #[builder(default)] limiter: LimiterConfig,
         #[builder(default = crate::consts::DEFAULT_MAX_SAMPLE_RATE)] max_sample_rate: NonZeroU32,
         #[builder(default)] settings: HostSettings,
@@ -85,6 +86,7 @@ impl<S> HostConfig<S> {
             max_deck_slots,
             fx_rack,
             master_fx,
+            master_band_levels,
             limiter,
             max_sample_rate,
             settings: settings.started(limiter),

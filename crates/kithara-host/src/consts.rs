@@ -1,11 +1,15 @@
 use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
 
 use kithara_platform::time::Duration;
+use kithara_play::FxSlotAddress;
 
 pub(crate) const SESSION_PUMP_INTERVAL: Duration = Duration::from_millis(10);
 
 /// The bits of a unity gain: a limiter that reduced nothing.
 pub(crate) const UNITY_GAIN_BITS: u32 = 1.0_f32.to_bits();
+
+/// The graphic EQ slot of the production master chain, after Drive.
+pub(crate) const MASTER_EQ: FxSlotAddress = FxSlotAddress::Master(3);
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {

@@ -2,7 +2,7 @@ use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
 
 use kithara_bufpool::PoolRegion;
 use kithara_command::{ChannelConfig, ScopedConfig};
-use kithara_effects::LimiterConfig;
+use kithara_effects::{LimiterConfig, graphic_eq::BandLevelReader};
 use kithara_render::rt::DeckMixerConfig;
 #[cfg(feature = "offline")]
 use {
@@ -40,6 +40,8 @@ pub enum HostConfig<S> {
         fx_rack: FxRack<S>,
         /// Effects the mix passes through ahead of ducking, in signal order.
         master_fx: FxRack<S>,
+        /// Reader paired with the band level writer of the production master EQ.
+        master_band_levels: Option<BandLevelReader>,
         /// Session output limiter policy.
         limiter: LimiterConfig,
         /// Highest output rate the session serves. Default: 192 kHz. Ceiling: 768 kHz.
@@ -69,6 +71,8 @@ pub enum HostConfig<S> {
         fx_rack: FxRack<S>,
         /// Effects the mix passes through ahead of ducking, in signal order.
         master_fx: FxRack<S>,
+        /// Reader paired with the band level writer of the production master EQ.
+        master_band_levels: Option<BandLevelReader>,
         /// Session output limiter policy.
         limiter: LimiterConfig,
         /// Highest output rate the session serves. Default: 192 kHz. Ceiling: 768 kHz.
@@ -102,6 +106,7 @@ impl<S> HostConfig<S> {
         #[builder(default = DeckMixerConfig::default().slots())] max_deck_slots: NonZeroUsize,
         #[builder(default)] fx_rack: FxRack<S>,
         #[builder(default)] master_fx: FxRack<S>,
+        master_band_levels: Option<BandLevelReader>,
         #[builder(default)] limiter: LimiterConfig,
         #[builder(default = consts::DEFAULT_MAX_SAMPLE_RATE)] max_sample_rate: NonZeroU32,
         #[builder(default)] settings: HostSettings,
@@ -116,6 +121,7 @@ impl<S> HostConfig<S> {
             max_deck_slots,
             fx_rack,
             master_fx,
+            master_band_levels,
             limiter,
             max_sample_rate,
             settings: settings.started(limiter),
@@ -214,6 +220,19 @@ impl<S> HostConfig<S> {
             settings.sample_rate(),
             pools.clone(),
         )
+    }
+
+    /// The reader of the production master EQ band levels.
+    pub(crate) fn master_band_levels(&self) -> Option<BandLevelReader> {
+        match self {
+            Self::Realtime {
+                master_band_levels, ..
+            } => master_band_levels.clone(),
+            #[cfg(feature = "offline")]
+            Self::Offline {
+                master_band_levels, ..
+            } => master_band_levels.clone(),
+        }
     }
 
     /// Settings the Host starts with.

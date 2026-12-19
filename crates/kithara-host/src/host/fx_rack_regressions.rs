@@ -126,7 +126,7 @@ impl RackHost {
         let rate = NonZeroU32::new(requested_hz).expect("fixture rate");
         let root = HostRoot::new(BeatGridId::allocate().expect("fixture grid"), rate);
         let settings = HostSettings::builder().sample_rate(rate).build();
-        let root_view = RootView::new(&root, settings);
+        let root_view = RootView::new(&root, settings, None);
         let state = SessionState::<DeviceBackend, TestPools>::new(
             root,
             root_view,
