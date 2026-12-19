@@ -40,6 +40,7 @@ const INPUT_FRAMES: usize = 88_200;
 const INFO_HEADER_BYTES: u64 = 1_044;
 const RAGGED_FRAME_SIZES: [usize; 8] = [1, 3, 17, 64, 509, 1_023, 2_048, 777];
 
+#[derive(Default)]
 struct MemorySink {
     bytes: Vec<u8>,
     writes: Arc<Mutex<Vec<(u64, usize)>>>,
@@ -59,20 +60,6 @@ struct SinkWatch {
 }
 
 impl MemorySink {
-    fn new() -> Self {
-        Self {
-            bytes: Vec::new(),
-            writes: Arc::new(Mutex::new(Vec::new())),
-            committed: Arc::new(AtomicBool::new(false)),
-            aborted: Arc::new(AtomicBool::new(false)),
-            fail_on_offset_zero_write: false,
-            fail_on_commit: false,
-            order_log: None,
-            commit_event: None,
-            write_event: None,
-        }
-    }
-
     fn watch(&self) -> SinkWatch {
         SinkWatch {
             writes: Arc::clone(&self.writes),
@@ -176,19 +163,17 @@ impl SinkWatch {
     }
 }
 
-fn mp3_encode_config() -> EncodeConfig {
-    EncodeConfig::builder()
-        .codec(AudioCodec::Mp3)
-        .container(ContainerFormat::MpegAudio)
-        .sample_rate(SAMPLE_RATE)
-        .channels(CHANNELS)
-        .bit_rate(BIT_RATE)
-        .build()
-}
-
 fn recording_config() -> RecordingConfig {
     RecordingConfig::builder()
-        .encode(mp3_encode_config())
+        .encode(
+            EncodeConfig::builder()
+                .codec(AudioCodec::Mp3)
+                .container(ContainerFormat::MpegAudio)
+                .sample_rate(SAMPLE_RATE)
+                .channels(CHANNELS)
+                .bit_rate(BIT_RATE)
+                .build(),
+        )
         .build()
 }
 
@@ -289,9 +274,9 @@ fn sidecar_text(bytes: &[u8]) -> String {
 fn recording_core_streams_mp3_incrementally_and_commits_sidecar_after_audio() {
     let order_log = Arc::new(Mutex::new(Vec::new()));
     let audio_sink =
-        MemorySink::new().with_order_log(Arc::clone(&order_log), None, Some("audio_commit"));
+        MemorySink::default().with_order_log(Arc::clone(&order_log), None, Some("audio_commit"));
     let audio_watch = audio_sink.watch();
-    let sidecar_sink = MemorySink::new().with_order_log(
+    let sidecar_sink = MemorySink::default().with_order_log(
         Arc::clone(&order_log),
         Some("sidecar_write"),
         Some("sidecar_commit"),
@@ -332,9 +317,9 @@ fn recording_core_streams_mp3_incrementally_and_commits_sidecar_after_audio() {
 
 #[kithara::test(native)]
 fn recording_core_emits_json_chapter_sidecar_on_clean_finish() {
-    let audio_sink = MemorySink::new();
+    let audio_sink = MemorySink::default();
     let audio_watch = audio_sink.watch();
-    let sidecar_sink = MemorySink::new();
+    let sidecar_sink = MemorySink::default();
     let sidecar_watch = sidecar_sink.watch();
     let mut recording = open_core(audio_sink, Some(INPUT_FRAMES as u64));
     push_ragged(&mut recording, &stereo_pcm(INPUT_FRAMES));
@@ -370,13 +355,17 @@ fn assert_aborted_pair(audio_watch: &SinkWatch, sidecar_watch: &SinkWatch) {
 fn finalization_failure_leaves_audio_and_sidecar_uncommitted() {
     let samples = stereo_pcm(INPUT_FRAMES);
     let cases = [
-        (MemorySink::new(), Some((INPUT_FRAMES as u64) + 1), true),
-        (MemorySink::new().fail_on_offset_zero_write(), None, false),
-        (MemorySink::new().fail_on_commit(), None, false),
+        (MemorySink::default(), Some((INPUT_FRAMES as u64) + 1), true),
+        (
+            MemorySink::default().fail_on_offset_zero_write(),
+            None,
+            false,
+        ),
+        (MemorySink::default().fail_on_commit(), None, false),
     ];
     for (audio_sink, expected_frames, is_mismatch) in cases {
         let audio_watch = audio_sink.watch();
-        let sidecar_sink = MemorySink::new();
+        let sidecar_sink = MemorySink::default();
         let sidecar_watch = sidecar_sink.watch();
         let mut recording = open_core(audio_sink, expected_frames);
         push_ragged(&mut recording, &samples);
@@ -398,7 +387,7 @@ fn finalization_failure_leaves_audio_and_sidecar_uncommitted() {
 
 #[kithara::test(native)]
 fn dropping_mp3_recording_before_finish_aborts_uncommitted_sink() {
-    let audio_sink = MemorySink::new();
+    let audio_sink = MemorySink::default();
     let audio_watch = audio_sink.watch();
     let mut recording = open_core(audio_sink, None);
     push_ragged(&mut recording, &stereo_pcm(INPUT_FRAMES));

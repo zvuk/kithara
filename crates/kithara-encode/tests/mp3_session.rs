@@ -77,18 +77,21 @@ fn mp3_validation_rejects_invalid_profiles_and_parameters() {
         );
     }
 
-    for (rate, ch, br) in [
-        (44_000, CHANNELS, 320_000),
-        (SAMPLE_RATE, 3, 320_000),
-        (SAMPLE_RATE, CHANNELS, 0),
-    ] {
-        let cfg = EncodeConfig::builder()
+    let mp3_cfg = |rate, ch, br| {
+        EncodeConfig::builder()
             .codec(AudioCodec::Mp3)
             .container(ContainerFormat::MpegAudio)
             .sample_rate(rate)
             .channels(ch)
             .bit_rate(br)
-            .build();
+            .build()
+    };
+    for (rate, ch, br) in [
+        (44_000, CHANNELS, 320_000),
+        (SAMPLE_RATE, 3, 320_000),
+        (SAMPLE_RATE, CHANNELS, 0),
+    ] {
+        let cfg = mp3_cfg(rate, ch, br);
         assert!(matches!(
             EncoderSession::new(&cfg),
             Err(EncodeError::InvalidInput(_))
@@ -99,14 +102,8 @@ fn mp3_validation_rejects_invalid_profiles_and_parameters() {
         ));
     }
 
-    let valid_mp3 = EncodeConfig::builder()
-        .codec(AudioCodec::Mp3)
-        .container(ContainerFormat::MpegAudio)
-        .sample_rate(SAMPLE_RATE)
-        .channels(CHANNELS)
-        .bit_rate(320_000)
-        .build();
-    let container = ContainerSession::new(&valid_mp3).expect("mpeg container");
+    let container =
+        ContainerSession::new(&mp3_cfg(SAMPLE_RATE, CHANNELS, 320_000)).expect("mpeg container");
     assert!(matches!(
         container.finish(),
         Err(EncodeError::InvalidInput(_))
