@@ -62,7 +62,7 @@ struct PrefetchWindow {
 }
 
 impl PrefetchWindow {
-    fn new<S>(
+    fn queue_caps<S>(
         variant: &HlsVariant<S>,
         ctx: &PlanCtx<S>,
         construction_end: Option<PlannedFetch>,
@@ -238,7 +238,7 @@ where
         let prefetch_base = position
             .max(self.prefetch_anchor())
             .max(wait_end.unwrap_or_default().saturating_sub(1));
-        let window = PrefetchWindow::new(self, ctx, construction_end, prefetch_base);
+        let window = PrefetchWindow::queue_caps(self, ctx, construction_end, prefetch_base);
         let mut resume_at: Option<u64> = None;
         while remaining > 0 {
             hang_tick!();
@@ -250,53 +250,81 @@ where
                 }
             };
             hang_reset!();
-            let catalogue = self.segments();
-            let entry = match planned {
-                PlannedFetch::Init => self.init(),
-                PlannedFetch::Segment(seg_idx) => {
-                    catalogue.segment(seg_idx as usize).map(AsRef::as_ref)
+            match self.segment_command(
+                ctx,
+                planned,
+                handle,
+                &SegmentEmit {
+                    audible,
+                    owed_through,
+                    cancel: &cancel,
+                    lookahead,
+                },
+            ) {
+                SegmentCommand::Emit(cmd) => {
+                    out.push(cmd);
+                    remaining -= 1;
                 }
-            };
-            let Some(entry) = entry else {
-                continue;
-            };
-            let Some(handle) = handle else {
-                if should_defer(entry) {
-                    deferred.push((planned, plan_revision));
-                }
-                continue;
-            };
-            if let Some(actual) = entry.committed_len(&self.resources.scope) {
-                handle.into_loaded(actual);
-                ctx.signal.fire();
-                continue;
+                SegmentCommand::Skip => {}
+                SegmentCommand::Defer => deferred.push((planned, plan_revision)),
             }
-            let cmd = match planned {
-                PlannedFetch::Init => self.build_fetch_cmd(ctx, entry, handle, cancel.clone()),
-                PlannedFetch::Segment(seg_idx) => {
-                    let beyond_owed = is_beyond_owed(seg_idx, audible, owed_through);
-                    let token = token_for_segment(seg_idx, beyond_owed, &cancel, lookahead);
-                    self.emit_fetch_cmd(ctx, seg_idx, handle, token)
-                }
-            };
-            let Some(mut cmd) = cmd else {
-                if should_defer(entry) {
-                    deferred.push((planned, plan_revision));
-                }
-                continue;
-            };
-            if is_owed_planned(planned, audible, owed_through) {
-                cmd.set_priority(RequestPriority::High);
-            }
-            out.push(cmd);
-            remaining -= 1;
         }
-        requeue_deferred(self, deferred);
+        replay_deferred(self, deferred);
         self.defer_prefetch_until(resume_at.unwrap_or(consts::NO_PREFETCH_DEFERRAL));
         if self.take_prefetch_resume_at(current_position()) {
             ctx.signal.wake_peer();
         }
         out
+    }
+
+    fn segment_command(
+        self: &Arc<Self>,
+        ctx: &PlanCtx<S>,
+        planned: PlannedFetch,
+        handle: Option<FetchClaim<Downloading, S>>,
+        emit: &SegmentEmit<'_>,
+    ) -> SegmentCommand {
+        let catalogue = self.segments();
+        let entry = match planned {
+            PlannedFetch::Init => self.init(),
+            PlannedFetch::Segment(seg_idx) => {
+                catalogue.segment(seg_idx as usize).map(AsRef::as_ref)
+            }
+        };
+        let Some(entry) = entry else {
+            return SegmentCommand::Skip;
+        };
+        let Some(handle) = handle else {
+            return if should_defer(entry) {
+                SegmentCommand::Defer
+            } else {
+                SegmentCommand::Skip
+            };
+        };
+        if let Some(actual) = entry.committed_len(&self.resources.scope) {
+            handle.into_loaded(actual);
+            ctx.signal.fire();
+            return SegmentCommand::Skip;
+        }
+        let cmd = match planned {
+            PlannedFetch::Init => self.build_fetch_cmd(ctx, entry, handle, emit.cancel.clone()),
+            PlannedFetch::Segment(seg_idx) => {
+                let beyond_owed = is_beyond_owed(seg_idx, emit.audible, emit.owed_through);
+                let token = token_for_segment(seg_idx, beyond_owed, emit.cancel, emit.lookahead);
+                self.emit_fetch_cmd(ctx, seg_idx, handle, token)
+            }
+        };
+        let Some(mut cmd) = cmd else {
+            return if should_defer(entry) {
+                SegmentCommand::Defer
+            } else {
+                SegmentCommand::Skip
+            };
+        };
+        if is_owed_planned(planned, emit.audible, emit.owed_through) {
+            cmd.set_priority(RequestPriority::High);
+        }
+        SegmentCommand::Emit(cmd)
     }
 
     #[kithara::probe(
@@ -406,7 +434,20 @@ fn token_for_segment(
     }
 }
 
-fn requeue_deferred<S>(variant: &HlsVariant<S>, deferred: Vec<(PlannedFetch, PlanRevision)>)
+struct SegmentEmit<'a> {
+    audible: bool,
+    owed_through: Option<u32>,
+    cancel: &'a CancelToken,
+    lookahead: &'a Mutex<BTreeMap<u32, CancelToken>>,
+}
+
+enum SegmentCommand {
+    Defer,
+    Emit(FetchCmd),
+    Skip,
+}
+
+fn replay_deferred<S>(variant: &HlsVariant<S>, deferred: Vec<(PlannedFetch, PlanRevision)>)
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
@@ -492,55 +533,37 @@ mod tests {
     }
 
     #[kithara::test]
-    fn a_claimed_tmp_requeues_without_a_budget() {
-        for failures in [1, consts::BUDGET, u8::MAX] {
-            assert_eq!(
-                settle_for(&tmp_claimed(), failures, consts::BUDGET),
+    fn settle_for_answers_error_failures_and_budget() {
+        let claimed = tmp_claimed();
+        let io_err = other();
+        let rows = [
+            (&claimed, 1, consts::BUDGET, AcquireSettle::Requeue),
+            (
+                &claimed,
+                consts::BUDGET,
+                consts::BUDGET,
                 AcquireSettle::Requeue,
-                "a live writer's tmp must never fail the slot ({failures} failures)"
-            );
-        }
-    }
-
-    #[kithara::test]
-    fn another_error_retries_inside_the_budget() {
-        for failures in 1..consts::BUDGET {
-            assert_eq!(
-                settle_for(&other(), failures, consts::BUDGET),
+            ),
+            (&claimed, u8::MAX, consts::BUDGET, AcquireSettle::Requeue),
+            (&io_err, 1, consts::BUDGET, AcquireSettle::Requeue),
+            (
+                &io_err,
+                consts::BUDGET - 1,
+                consts::BUDGET,
                 AcquireSettle::Requeue,
-                "failure {failures} of {BUDGET} must not be terminal",
-                BUDGET = consts::BUDGET
-            );
+            ),
+            (&io_err, consts::BUDGET, consts::BUDGET, AcquireSettle::Fail),
+            (&io_err, u8::MAX, consts::BUDGET, AcquireSettle::Fail),
+            (
+                &io_err,
+                consts::BUDGET,
+                consts::BUDGET + 1,
+                AcquireSettle::Requeue,
+            ),
+            (&io_err, 1, 0, AcquireSettle::Fail),
+        ];
+        for (err, failures, budget, settle) in rows {
+            assert_eq!(settle_for(err, failures, budget), settle);
         }
-    }
-
-    #[kithara::test]
-    fn another_error_fails_the_slot_once_the_budget_is_spent() {
-        assert_eq!(
-            settle_for(&other(), consts::BUDGET, consts::BUDGET),
-            AcquireSettle::Fail
-        );
-    }
-
-    #[kithara::test]
-    fn a_saturated_counter_stays_terminal() {
-        assert_eq!(
-            settle_for(&other(), u8::MAX, consts::BUDGET),
-            AcquireSettle::Fail
-        );
-    }
-
-    #[kithara::test]
-    fn the_budget_comes_from_the_caller() {
-        assert_eq!(
-            settle_for(&other(), consts::BUDGET, consts::BUDGET + 1),
-            AcquireSettle::Requeue,
-            "a raised budget must grant the extra round"
-        );
-    }
-
-    #[kithara::test]
-    fn a_zero_budget_settles_on_the_first_failure() {
-        assert_eq!(settle_for(&other(), 1, 0), AcquireSettle::Fail);
     }
 }

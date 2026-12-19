@@ -45,7 +45,7 @@ where
             segment: entry.segment,
             anchor: entry.anchor,
         };
-        let Some(exact_anchor) = self.layout.try_published(|| {
+        let Some(exact_anchor) = self.layout.try_published(|_| {
             self.exact_prefix_complete_now(demand.segment)
                 .then(|| self.segment_byte_offset(demand.segment))
                 .flatten()
@@ -161,7 +161,7 @@ where
 
     fn exact_seek_projection_ready(&self, demand: ExactSeekDemand) -> bool {
         self.layout
-            .try_published(|| {
+            .try_published(|_| {
                 let exact_anchor = self
                     .exact_prefix_complete_now(demand.segment)
                     .then(|| self.segment_byte_offset(demand.segment))
@@ -339,7 +339,7 @@ where
             return false;
         };
         self.layout
-            .try_published(|| match self.exact_byte_demand_published(byte) {
+            .try_published(|_| match self.exact_byte_demand_published(byte) {
                 None => Some(false),
                 Some(ExactByteDemand::Init) => Some(matches!(demand, SizeDemand::Init)),
                 Some(ExactByteDemand::PrefixBefore(segment)) => Some(match demand {

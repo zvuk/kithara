@@ -12,17 +12,27 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     pub(crate) fn authoritative_len(&self) -> Option<u64> {
-        self.layout.try_published(|| {
+        self.layout.try_published(|_| {
             let total = self.total_bytes();
             (self.layout.is_complete() && total > 0 && self.sizes_complete()).then_some(total)
         })
     }
 
     pub(crate) fn eof_at(&self, offset: u64) -> bool {
-        self.eof_at_with(offset, || {})
+        self.layout
+            .try_published(|published| {
+                let total = self.total_bytes();
+                Some(self.eof_at_published(offset, total, published))
+            })
+            .unwrap_or(false)
     }
 
-    pub(in crate::variant) fn eof_at_published(&self, offset: u64, total: u64) -> bool {
+    pub(in crate::variant) fn eof_at_published(
+        &self,
+        offset: u64,
+        total: u64,
+        _published: &crate::variant::map::offsets::Published,
+    ) -> bool {
         let eof = total > 0 && offset >= total && self.eof_ready();
         if eof {
             debug!(
@@ -36,16 +46,6 @@ where
             );
         }
         eof
-    }
-
-    fn eof_at_with(&self, offset: u64, before_ready: impl FnOnce()) -> bool {
-        self.layout
-            .try_published(|| {
-                let total = self.total_bytes();
-                before_ready();
-                Some(self.eof_at_published(offset, total))
-            })
-            .unwrap_or(false)
     }
 
     pub(crate) fn eof_ready(&self) -> bool {
@@ -71,7 +71,7 @@ where
         served_from = u64::from(self.served_from())
     )]
     pub(crate) fn find_at_offset(&self, byte_offset: u64) -> Option<(u32, u64, u64)> {
-        self.layout.try_published(|| {
+        self.layout.try_published(|_| {
             self.seek_alias_at(byte_offset)
                 .or_else(|| self.layout.find_at_offset(byte_offset))
         })
@@ -138,13 +138,6 @@ where
             pub(crate) fn init_byte_range(&self) -> Range<u64>;
             #[call(authoritative_len)]
             pub(crate) fn stream_len(&self) -> Option<u64>;
-            #[cfg(test)]
-            #[call(eof_at_with)]
-            pub(crate) fn eof_at_before_ready_check(
-                &self,
-                offset: u64,
-                before_ready: impl FnOnce(),
-            ) -> bool;
         }
         to self.layout {
             /// Virtual byte offset of segment `seg_idx` in the combined stream.

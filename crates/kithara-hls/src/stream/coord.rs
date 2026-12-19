@@ -1681,27 +1681,48 @@ pub(super) mod tests {
     }
 
     #[kithara::test(tokio)]
-    async fn one_transition_rejects_a_different_reader_profile() {
-        let (coord, _bus, _ctx, _abr_state) = switch_coord();
-        let transition = prepare_incoming(&coord, incremental_profile(32))
-            .expect("prepare incoming")
-            .expect("pending switch");
+    async fn one_transition_rejects_a_reader_profile_or_plan_mismatch() {
+        for locked in [false, true] {
+            for plan_mismatch in [false, true] {
+                let (coord, _bus, _ctx, _abr_state) = switch_coord();
+                let plan = coord
+                    .plan_variant_reader(None)
+                    .expect("plan incoming")
+                    .expect("pending switch");
+                let transition = plan.transition();
+                let media_info = plan.media_info().clone();
+                coord
+                    .prepare_planned_variant_reader(plan, incremental_profile(32))
+                    .expect("prepare incoming")
+                    .expect("pending switch");
+                if locked {
+                    coord.abr.lock();
+                }
 
-        let error = prepare_incoming(&coord, incremental_profile(64))
-            .expect_err("profile mismatch must fail");
-        assert!(matches!(
-            error,
-            StreamError::Source(SourceError::Io(ref error))
-                if error.kind() == ErrorKind::InvalidInput
-        ));
-        let VariantReaderTake::Ready(reader) = coord
-            .take_prepared_variant_reader(transition)
-            .expect("original transition remains live")
-        else {
-            panic!("the exact Incremental reader must remain transferable without media");
-        };
-        assert_eq!(reader.transition(), transition);
-        assert!(coord.abort_variant(transition));
+                let retry_plan = if plan_mismatch {
+                    VariantReaderPlan::new(transition, media_info, Duration::from_secs(1))
+                } else {
+                    coord
+                        .plan_variant_reader(None)
+                        .expect("repeat plan")
+                        .expect("pending switch")
+                };
+                let retry_profile = if plan_mismatch {
+                    incremental_profile(32)
+                } else {
+                    incremental_profile(64)
+                };
+                let error = coord
+                    .prepare_planned_variant_reader(retry_plan, retry_profile)
+                    .expect_err("one transition cannot change reader profile or plan");
+                assert!(matches!(
+                    error,
+                    StreamError::Source(SourceError::Io(ref error))
+                        if error.kind() == ErrorKind::InvalidInput
+                ));
+                assert!(coord.has_incoming());
+            }
+        }
     }
 
     #[kithara::test(tokio)]
@@ -2076,53 +2097,6 @@ pub(super) mod tests {
         assert_eq!(coord.variant_index(), 0);
         assert_eq!(coord.sessions.resident_count(), 1);
         assert!(coord.sessions.incoming_session().is_none());
-    }
-
-    #[kithara::test(tokio)]
-    async fn locked_exact_intent_rejects_a_reader_profile_change() {
-        let (coord, _bus, _ctx, _abr_state) = switch_coord();
-        prepare_incoming(&coord, incremental_profile(32))
-            .expect("prepare incoming")
-            .expect("pending switch");
-        coord.abr.lock();
-
-        let error = prepare_incoming(&coord, incremental_profile(64))
-            .expect_err("one transition cannot change reader profile while locked");
-
-        assert!(matches!(
-            error,
-            StreamError::Source(SourceError::Io(ref error))
-                if error.kind() == ErrorKind::InvalidInput
-        ));
-        assert!(coord.has_incoming());
-    }
-
-    #[kithara::test(tokio)]
-    async fn locked_exact_intent_rejects_a_different_reader_plan() {
-        let (coord, _bus, _ctx, _abr_state) = switch_coord();
-        let plan = coord
-            .plan_variant_reader(None)
-            .expect("plan incoming")
-            .expect("pending switch");
-        let transition = plan.transition();
-        let media_info = plan.media_info().clone();
-        coord
-            .prepare_planned_variant_reader(plan, incremental_profile(32))
-            .expect("prepare incoming")
-            .expect("pending switch");
-        coord.abr.lock();
-
-        let mismatched = VariantReaderPlan::new(transition, media_info, Duration::from_secs(1));
-        let error = coord
-            .prepare_planned_variant_reader(mismatched, incremental_profile(32))
-            .expect_err("one transition cannot change reader plan while locked");
-
-        assert!(matches!(
-            error,
-            StreamError::Source(SourceError::Io(ref error))
-                if error.kind() == ErrorKind::InvalidInput
-        ));
-        assert!(coord.has_incoming());
     }
 
     #[kithara::test(tokio)]

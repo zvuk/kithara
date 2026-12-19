@@ -34,8 +34,7 @@ where
                 profile: slot_profile,
                 transition: slot_transition,
             }) => {
-                validate_hls_reader_plan(&plan, &media_info, landing_time)?;
-                validate_reader_profile(slot_profile, profile)?;
+                reconcile_incoming_slot(&plan, profile, &media_info, landing_time, slot_profile)?;
                 return Ok(Some(slot_transition));
             }
             Some(AdmittedClaim::Ready { claim, state }) => (claim, state),
@@ -59,8 +58,13 @@ where
         if let Some(slot) = state.incoming.as_ref()
             && slot.transition == transition
         {
-            validate_hls_reader_plan(&plan, &slot.session.media_info(), slot.landing_time)?;
-            validate_reader_profile(slot.profile, profile)?;
+            reconcile_incoming_slot(
+                &plan,
+                profile,
+                &slot.session.media_info(),
+                slot.landing_time,
+                slot.profile,
+            )?;
             return Ok(Some(transition));
         }
         let discarded = self.discard_other_incoming(&mut state, claim);
@@ -121,6 +125,17 @@ where
         }
         result
     }
+}
+
+fn reconcile_incoming_slot(
+    plan: &VariantReaderPlan,
+    profile: ReaderProfile,
+    media_info: &MediaInfo,
+    landing_time: Duration,
+    slot_profile: ReaderProfile,
+) -> StreamResult<()> {
+    validate_hls_reader_plan(plan, media_info, landing_time)?;
+    validate_reader_profile(slot_profile, profile)
 }
 
 fn validate_hls_reader_plan(

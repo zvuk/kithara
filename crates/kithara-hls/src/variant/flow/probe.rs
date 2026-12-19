@@ -81,36 +81,6 @@ where
         changed
     }
 
-    #[cfg(test)]
-    pub(in crate::variant) fn apply_resolved_size_before_layout_publication(
-        &self,
-        demand: SizeDemand,
-        len: u64,
-        before_publish: impl FnOnce(),
-    ) -> bool {
-        if len == 0 {
-            return false;
-        }
-        let mut changed = false;
-        self.layout.apply_commit_before_publish(
-            || {
-                changed = self.store_resolved_size_atom(demand, len);
-                self.init_route_size()
-            },
-            before_publish,
-        );
-        changed
-    }
-
-    #[cfg(test)]
-    pub(in crate::variant) fn apply_resolved_size_without_seek_completion(
-        &self,
-        demand: SizeDemand,
-        len: u64,
-    ) -> bool {
-        self.store_resolved_size(demand, len)
-    }
-
     fn build_size_probe_cmd(
         self: &Arc<Self>,
         ctx: &PlanCtx<S>,
