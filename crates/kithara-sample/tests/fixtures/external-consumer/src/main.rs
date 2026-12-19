@@ -1,5 +1,4 @@
 #![forbid(unsafe_code)]
-
 use kithara_sample::{
     FullScale, Sample, SampleDomain, SampleError, SamplePolicy, SampleRepr, SampleSlice,
     SampleSliceMut,

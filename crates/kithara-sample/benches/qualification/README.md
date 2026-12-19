@@ -25,15 +25,6 @@ CARGO_BUILD_JOBS=4 nice -n 10 cargo test --manifest-path crates/kithara-sample/t
 cargo tree --manifest-path crates/kithara-sample/tests/fixtures/external-consumer/Cargo.toml --edges normal,build
 ```
 
-Local checks on `aarch64-apple-darwin`, rustc `1.99.0 (b940084d7)`, LLVM `23.1.1`:
-
-| Check | Result |
-| --- | --- |
-| `cargo test -p kithara-sample`, with four jobs and nice priority | 18 passed, 5 suites |
-| External consumer | 1 passed |
-| External normal/build graph | Sample, ordered-float, thiserror, and their dependencies only |
-| `just fmt check` | Passed |
-
 Layout tests cover all 12 built-in types and 1-, 2-, 4-, and 8-byte storage.
 Prepared copy and silence fill allocate nothing and retain pointer identity across these types.
 Existing allocation tests cover selected float, unsigned, and 24-bit arithmetic.
