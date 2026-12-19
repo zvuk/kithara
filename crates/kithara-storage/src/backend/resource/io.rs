@@ -566,7 +566,7 @@ mod tests {
 
     #[kithara::test(timeout(Long))]
     #[case::mem(Backend::Mem)]
-    #[cfg_attr(unix, case::mmap(Backend::Mmap))]
+    #[case::mmap(Backend::Mmap; cfg(unix))]
     fn concurrent_generation_rewrite_never_tears_a_read(#[case] backend: Backend) {
         match backend {
             Backend::Mem => run_concurrent_generation_rewrite(&open_mem()),
@@ -658,7 +658,7 @@ mod tests {
 
     #[kithara::test(timeout(Long))]
     #[case::mem(Backend::Mem)]
-    #[cfg_attr(unix, case::mmap(Backend::Mmap))]
+    #[case::mmap(Backend::Mmap; cfg(unix))]
     fn concurrent_varying_length_rewrite_via_wait_range_stays_consistent(#[case] backend: Backend) {
         match backend {
             Backend::Mem => run_concurrent_varying_length_rewrite(&open_mem()),
