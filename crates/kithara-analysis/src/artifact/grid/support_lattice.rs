@@ -3,16 +3,16 @@ use num_traits::ToPrimitive;
 
 use crate::consts;
 
-/// Median measured window drift admitted as a steady lattice, in seconds.
+/// Maximum measured window drift admitted as a steady lattice, in seconds.
 pub(super) const STEADY_WINDOW_DRIFT_SECONDS: f64 = 0.010;
 
 /// Steady-fit class of one immutable publication.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum GridSupportClass {
-    /// Measured `32`-beat windows keep median drift at most `10` ms.
+    /// All measured `32`-beat windows keep drift at most `10` ms.
     Steady,
-    /// Separated measured windows disagree beyond the `10` ms median gate.
+    /// Measured windows or global residuals reject the selected lattice.
     NonSteady,
     /// The publication lacks a selected lattice or enough measured windows.
     Insufficient,
@@ -47,16 +47,19 @@ pub(super) fn measured_window_drift_seconds(
     if window_beats < 2 || times.len() <= window_beats || period_seconds <= 0.0 {
         return None;
     }
-    let half = window_beats / 2;
-    if half == 0 || window_beats != half * 2 {
-        return None;
-    }
-    let mut intervals = Vec::with_capacity(window_beats);
-    for pair in times[..=window_beats].windows(2).take(window_beats) {
-        intervals.push(pair[1] - pair[0]);
-    }
-    let window_period = median(&mut intervals)?;
-    let drift = half.to_f64()? * (window_period - period_seconds).abs();
+    let mean = window_beats.to_f64()? / 2.0;
+    let (variance, covariance) = times[..=window_beats].iter().enumerate().try_fold(
+        (0.0, 0.0),
+        |(variance, covariance), (index, at)| {
+            let centered = index.to_f64()? - mean;
+            Some((
+                variance + centered * centered,
+                covariance + centered * (at - times[0]),
+            ))
+        },
+    )?;
+    let window_period = covariance / variance;
+    let drift = window_beats.to_f64()? * (window_period - period_seconds).abs();
     drift.is_finite().then_some(drift)
 }
 
@@ -99,11 +102,21 @@ pub(super) fn median(values: &mut [f64]) -> Option<f64> {
 
 pub(super) fn classify(
     period_seconds: Option<f64>,
-    median_window_drift_seconds: Option<f64>,
+    max_window_drift_seconds: Option<f64>,
+    max_residual_seconds: Option<f64>,
 ) -> GridSupportClass {
-    match (period_seconds, median_window_drift_seconds) {
-        (Some(_), Some(drift)) if drift <= STEADY_WINDOW_DRIFT_SECONDS => GridSupportClass::Steady,
-        (Some(_), Some(_)) => GridSupportClass::NonSteady,
+    match (
+        period_seconds,
+        max_window_drift_seconds,
+        max_residual_seconds,
+    ) {
+        (Some(_), Some(drift), Some(residual))
+            if drift <= STEADY_WINDOW_DRIFT_SECONDS
+                && residual <= consts::STEADY_TOLERANCE_SECONDS =>
+        {
+            GridSupportClass::Steady
+        }
+        (Some(_), Some(_), Some(_)) => GridSupportClass::NonSteady,
         _ => GridSupportClass::Insufficient,
     }
 }

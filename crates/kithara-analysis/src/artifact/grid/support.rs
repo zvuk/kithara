@@ -64,11 +64,14 @@ pub struct GridSupport<'analysis> {
     /// Half-open hull of measured inliers that support the selected lattice.
     supported_bounds: Option<Range<u64>>,
     /// Median measured disagreement of `32`-beat windows with the selected period.
-    /// Each window drift is `16` beats times the absolute median-interval error.
+    /// Each drift is `32` times the window regression period error.
     /// Snapped geometry does not replace this measured value.
     #[field(get, copy)]
     median_window_drift_seconds: Option<f64>,
-    /// Median measured drift gate used for [`classification`](Self::classification).
+    /// Maximum measured window drift in seconds.
+    #[field(get, copy)]
+    max_window_drift_seconds: Option<f64>,
+    /// Measured drift gate used for [`classification`](Self::classification).
     #[field(get, copy)]
     steady_drift_tolerance_seconds: f64,
     /// Steady, non-steady, or insufficient class of the selected lattice.
@@ -102,6 +105,7 @@ impl TrackAnalysis {
             rms_residual_seconds: None,
             supported_bounds: None,
             median_window_drift_seconds: None,
+            max_window_drift_seconds: None,
             steady_drift_tolerance_seconds: STEADY_WINDOW_DRIFT_SECONDS,
             classification: GridSupportClass::Insufficient,
         };
@@ -127,7 +131,7 @@ impl TrackAnalysis {
         let mut measured_run: Vec<f64> = Vec::new();
         let mut last_measured_frame: Option<u64> = None;
         let mut window_drifts = Vec::new();
-        let mut measured_observations: Vec<(f64, Option<i64>)> = Vec::new();
+        let mut measured_observations: Vec<(u64, f64, Option<i64>)> = Vec::new();
         let mut first_inlier: Option<GridBeat> = None;
         for (&frame, confidence) in snapshot
             .artifact()
@@ -189,7 +193,7 @@ impl TrackAnalysis {
                 measured_run.push(observed_at);
                 last_measured_frame = Some(frame);
                 let nearest_ordinal = nearest(self, observed_at).map(|beat| beat.ordinal);
-                measured_observations.push((observed_at, nearest_ordinal));
+                measured_observations.push((frame, observed_at, nearest_ordinal));
             }
             let placed = origin
                 .and_then(|origin| frame.checked_sub(origin))
@@ -202,13 +206,6 @@ impl TrackAnalysis {
                 continue;
             };
             first_inlier.get_or_insert(beat);
-            match &mut support.supported_bounds {
-                Some(bounds) => {
-                    bounds.start = bounds.start.min(frame);
-                    bounds.end = bounds.end.max(end);
-                }
-                bounds @ None => *bounds = Some(frame..end),
-            }
             support.observe(self, &mut run, frame, beat);
         }
         finish_run(&mut support, &mut run);
@@ -232,7 +229,7 @@ impl TrackAnalysis {
             let mut max_residual: Option<f64> = None;
             let mut sum_sq = 0.0;
             let mut count = 0.0;
-            for (observed_at, ordinal) in measured_observations {
+            for (frame, observed_at, ordinal) in measured_observations {
                 let Some(ordinal) = ordinal else {
                     continue;
                 };
@@ -240,6 +237,15 @@ impl TrackAnalysis {
                 else {
                     continue;
                 };
+                if residual <= support.inlier_tolerance_seconds {
+                    match &mut support.supported_bounds {
+                        Some(bounds) => {
+                            bounds.start = bounds.start.min(frame);
+                            bounds.end = bounds.end.max(frame + 1);
+                        }
+                        bounds @ None => *bounds = Some(frame..frame + 1),
+                    }
+                }
                 max_residual =
                     Some(max_residual.map_or(residual, |previous| previous.max(residual)));
                 sum_sq += residual * residual;
@@ -248,9 +254,13 @@ impl TrackAnalysis {
             support.max_residual_seconds = max_residual;
             support.rms_residual_seconds = (count > 0.0).then_some((sum_sq / count).sqrt());
         }
+        support.max_window_drift_seconds = window_drifts.iter().copied().reduce(f64::max);
         support.median_window_drift_seconds = median(&mut window_drifts);
-        support.classification =
-            classify(support.period_seconds, support.median_window_drift_seconds);
+        support.classification = classify(
+            support.period_seconds,
+            support.max_window_drift_seconds,
+            support.max_residual_seconds,
+        );
         support
     }
 }

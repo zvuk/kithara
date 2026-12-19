@@ -632,3 +632,35 @@ fn synthetic_markers_without_confidence_cannot_confirm_a_steady_fit() {
     assert_eq!(support.classification(), GridSupportClass::Insufficient);
     round_trip(&analysis);
 }
+
+#[kithara::test]
+fn a_minority_changed_window_cannot_hide_behind_zero_median_drift() {
+    // Immutable analytical fixture: 65 markers at 120 BPM. One later
+    // 16-beat stretch has a 1 ms longer period. Earlier windows stay flat.
+    let mut observations = marks(65);
+    for (index, (frame, _)) in observations.iter_mut().enumerate() {
+        if index >= 48 {
+            *frame += u64::try_from(index - 48).expect("fixture ordinal") * 48;
+        }
+    }
+    let analysis = publication(observations, full_coverage(), Vec::new(), geometry(65));
+    let support = analysis.grid_support();
+    assert!(support.max_window_drift_seconds().unwrap() > 0.010);
+    assert_eq!(support.classification(), GridSupportClass::NonSteady);
+    round_trip(&analysis);
+}
+
+#[kithara::test]
+fn constant_window_period_does_not_hide_global_phase_outliers() {
+    let mut observations = marks(65);
+    // A phase-shifted island preserves most interval periods but does not
+    // support the declared global phase. Confidence cannot admit this island.
+    for (frame, _) in &mut observations[16..48] {
+        *frame += 4_800;
+    }
+    let analysis = publication(observations, full_coverage(), Vec::new(), geometry(65));
+    let support = analysis.grid_support();
+    assert!(support.max_residual_seconds().unwrap() > 0.04);
+    assert_eq!(support.classification(), GridSupportClass::NonSteady);
+    round_trip(&analysis);
+}
