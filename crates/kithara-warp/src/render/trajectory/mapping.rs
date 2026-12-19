@@ -160,7 +160,7 @@ impl Trajectory {
     ///
     /// # Errors
     /// Returns an error for unrepresentable source or output coordinates.
-    pub(in crate::render) fn at_offset(
+    pub fn at_offset(
         &self,
         start: u64,
         rate: NonZeroU32,
