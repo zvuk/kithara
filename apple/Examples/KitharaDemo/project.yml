@@ -58,11 +58,19 @@ targetTemplates:
           - $(SRCROOT)/scripts/bake-secrets.swift
           - $(SRCROOT)/../../../.env
         basedOnDependencyAnalysis: false
+      - name: Package demo playlists
+        script: |
+          set -eo pipefail
+          unset SDKROOT
+          /usr/bin/xcrun --sdk macosx swift "$SRCROOT/scripts/fetch-playlists.swift"
+        inputFiles:
+          - $(SRCROOT)/scripts/fetch-playlists.swift
+          - $(SRCROOT)/Resources/MixPlaylist/playlist.json
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/DemoPlaylists.json
+        basedOnDependencyAnalysis: false
     sources:
       - Sources
-      - path: Resources/MixPlaylist
-        type: folder
-        buildPhase: resources
     dependencies:
       - package: Kithara
         product: Kithara
