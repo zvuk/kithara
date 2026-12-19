@@ -4824,7 +4824,7 @@ fn planned_end_uses_the_visible_length_in_the_raw_source_clock(#[case] origin: O
     }
 }
 
-fn projecting_track() -> (Track, NonZeroU32) {
+pub(super) fn projecting_track() -> (Track, NonZeroU32) {
     let rate = NonZeroU32::new(1_000).expect("fixture native rate");
     let spec = AudioSpec::stereo(rate);
     let source = AudioChunkInfo {
