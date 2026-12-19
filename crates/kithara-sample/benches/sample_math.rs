@@ -2,8 +2,8 @@ use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use kithara_sample::{
-    Bounded, Finite, FullScale, I24, RatioBound, Sample, SampleRepr, SampleSlice, SampleSliceMut,
-    sanitize,
+    Bounded, Finite, FullScale, I24, RatioBound, RoundNearest, Sample, SampleRepr, SampleSlice,
+    SampleSliceMut, sanitize,
 };
 
 type Unit = Bounded<RatioBound<1>>;
@@ -152,5 +152,79 @@ fn bench_int_ops(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, bench_float_ops, bench_int_ops);
+criterion_group!(benches, bench_float_ops, bench_int_ops, bench_conversions);
 criterion_main!(benches);
+
+fn bench_conversions(c: &mut Criterion) {
+    let mut group = c.benchmark_group("sample_conversions");
+    for &len in LENS {
+        let raw: Vec<_> = (i16::MIN..=i16::MAX).cycle().take(len).collect();
+        let typed: Vec<_> = raw
+            .iter()
+            .map(|&x| Sample::<i16>::new(x).expect("valid code"))
+            .collect();
+        let mut output = vec![0.0_f32; len];
+        for (&raw, &typed) in raw.iter().zip(&typed) {
+            assert_eq!(
+                Sample::<f32>::from(typed).get().to_bits(),
+                (f32::from(raw) / 32768.0).to_bits()
+            );
+        }
+        group.bench_function(bid("i16_f32_typed_exact", len), |b| {
+            b.iter(|| {
+                for (slot, &source) in output.iter_mut().zip(black_box(&typed)) {
+                    *slot = Sample::<f32>::from(source).get();
+                }
+                black_box(&output);
+            });
+        });
+        group.bench_function(bid("i16_f32_raw_exact", len), |b| {
+            b.iter(|| {
+                for (slot, &source) in output.iter_mut().zip(black_box(&raw)) {
+                    *slot = f32::from(source) / 32768.0;
+                }
+                black_box(&output);
+            });
+        });
+        let float: Vec<_> = [-1.25_f32, -0.5, 0.25, 0.5, 1.25]
+            .into_iter()
+            .cycle()
+            .take(len)
+            .collect();
+        let typed_float: Vec<_> = float
+            .iter()
+            .map(|&x| Sample::<f32>::new(x).expect("finite"))
+            .collect();
+        let mut codes = vec![0_i16; len];
+        for (&raw, &source) in float.iter().zip(&typed_float) {
+            let code: Sample<i16> = source.try_convert(RoundNearest).expect("full scale");
+            let expected: i16 = num_traits::cast(
+                (f64::from(raw) * 32768.0).round().clamp(-32768.0, 32767.0),
+            )
+            .expect("clamped PCM16 code");
+            assert_eq!(code.get(), expected);
+        }
+        group.bench_function(bid("f32_i16_typed_nearest", len), |b| {
+            b.iter(|| {
+                for (slot, &source) in codes.iter_mut().zip(black_box(&typed_float)) {
+                    let code: Sample<i16> =
+                        source.try_convert(RoundNearest).expect("full scale");
+                    *slot = code.get();
+                }
+                black_box(&codes);
+            });
+        });
+        group.bench_function(bid("f32_i16_raw_nearest", len), |b| {
+            b.iter(|| {
+                for (slot, &source) in codes.iter_mut().zip(black_box(&float)) {
+                    *slot = num_traits::cast(
+                        (f64::from(source) * 32768.0).round().clamp(-32768.0, 32767.0),
+                    )
+                    .expect("clamped PCM16 code");
+                }
+                black_box(&codes);
+            });
+        });
+    }
+    group.finish();
+}

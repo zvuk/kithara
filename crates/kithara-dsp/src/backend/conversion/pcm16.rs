@@ -1,12 +1,12 @@
 use std::ops::{Div, Mul};
 
 use fearless_simd::prelude::*;
-use num_traits::cast;
+use kithara_sample::{pcm16_to_f32, quantize_pcm16, round_pcm16_scaled};
 
 pub(in crate::backend) fn decode_scalar(bytes: &[u8], output: &mut [f32]) -> usize {
     let pairs = bytes.as_chunks::<2>().0;
     for (slot, pair) in output.iter_mut().zip(pairs) {
-        *slot = f32::from(i16::from_le_bytes(*pair)) / 32768.0;
+        *slot = pcm16_to_f32(i16::from_le_bytes(*pair));
     }
     pairs.len().min(output.len())
 }
@@ -38,7 +38,7 @@ pub(in crate::backend) fn decode_kernel<S: Simd>(
 
 pub(in crate::backend) fn encode_scalar(input: &[f32], output: &mut [i16]) -> usize {
     for (slot, sample) in output.iter_mut().zip(input) {
-        *slot = quantize(sample * 32768.0);
+        *slot = quantize_pcm16(*sample);
     }
     input.len().min(output.len())
 }
@@ -59,18 +59,8 @@ pub(in crate::backend) fn encode_kernel<S: Simd>(
     {
         let scaled = crate::backend::simd::vector::<S>(simd, input).mul(scale);
         for (slot, sample) in output.iter_mut().zip(scaled.as_slice()) {
-            *slot = quantize(*sample);
+            *slot = round_pcm16_scaled(f64::from(*sample));
         }
     }
     count
-}
-
-/// Scalar rounding keeps half-away ties independent of the SIMD rounding mode.
-fn quantize(scaled: f32) -> i16 {
-    cast(
-        scaled
-            .round()
-            .clamp(f32::from(i16::MIN), f32::from(i16::MAX)),
-    )
-    .unwrap_or(0)
 }

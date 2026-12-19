@@ -31,6 +31,8 @@
 #[doc = include_str!("../README.md")]
 mod readme {}
 
+mod conversion;
+mod dither;
 mod error;
 mod float;
 mod int;
@@ -40,6 +42,10 @@ mod repr;
 mod sample;
 mod slice;
 
+pub use conversion::{
+    ConvertFrom, RoundNearest, Truncate, pcm16_to_f32, quantize_pcm16, round_pcm16_scaled,
+};
+pub use dither::TpdfDither;
 pub use error::{SampleError, SliceError};
 pub use float::FloatSample;
 pub use int::IntSample;
