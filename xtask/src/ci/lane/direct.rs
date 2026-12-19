@@ -132,6 +132,7 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
         );
         return Ok(());
     }
+    build_cache::admit_lane(var)?;
     let target = Target::enter(
         &ctx.root,
         LaneTarget {
@@ -140,9 +141,6 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
         },
         var,
     )?;
-    if let Target::Alias { alias, build } = &target {
-        ask_for_room(alias, build, var)?;
-    }
     let text = |name: &str| var(name).and_then(|value| value.into_string().ok());
     let wrapped = ci_in(var) || var("RUSTC_WRAPPER").is_some_and(|wrapper| !wrapper.is_empty());
     // The container names kache's host layer, its remote and store; the
@@ -192,35 +190,6 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
         publish_timings(build, var);
     }
     result
-}
-
-/// Admits this job once its build volume has the room the executor names. It
-/// reclaims idle builds in the runner's build root and slots first. The build
-/// is entered before asking, so its lease protects this job's build from
-/// reclaim.
-///
-/// The executor that names the build root names the room too. A job told one
-/// without the other has no room to ask for, and asking for none would admit
-/// every job onto a full volume.
-fn ask_for_room(
-    alias: &Path,
-    build: &BuildDir,
-    var: &dyn Fn(&str) -> Option<OsString>,
-) -> Result<()> {
-    let mut searched: Vec<&Path> = Vec::new();
-    for directory in [alias.parent(), build.path().parent()]
-        .into_iter()
-        .flatten()
-    {
-        if !searched.contains(&directory) {
-            searched.push(directory);
-        }
-    }
-    let roots: Vec<PathBuf> = searched
-        .iter()
-        .map(|directory| directory.to_path_buf())
-        .collect();
-    build_cache::admit_for_job(build.path(), &searched, &|| Ok(roots.clone()), var)
 }
 
 /// Publishes while the slot is still held. The job owns `RUNNER_TEMP`, which
@@ -1983,15 +1952,20 @@ cargo.packages = ["tools"]
         assert!(!seen.exists(), "a refused lane runs none of its steps");
     }
 
-    /// Short of room, a job first takes back the builds no job holds beside
-    /// its own. It enters its build before asking, so its own lease keeps
-    /// that one out of the reclaim.
+    /// A waiting job must not hold its old artifacts out of reclamation.
+    /// Other jobs keep their slots while admission reclaims idle builds.
     #[cfg(unix)]
     #[test]
-    fn a_ci_lane_short_of_room_reclaims_idle_builds_but_not_its_own() {
+    fn build_cache_admission_reclaims_the_waiting_lanes_old_slot() {
         let temp = tempfile::tempdir().expect("create fixture workspace");
         let builds = tempfile::tempdir().expect("create the runner's build root");
         let (ctx, args) = trivial_lane(temp.path());
+        let own = builds.path().join("trivial-0");
+        fs::create_dir_all(own.join("debug")).unwrap();
+        fs::write(own.join("debug/artifact"), vec![0_u8; 400_000]).unwrap();
+        let active = builds.path().join("active-0");
+        let active_lease = lease::hold(&active).unwrap();
+        fs::write(active.join("artifact"), "live job").unwrap();
         let idle = builds.path().join("other-0");
         fs::create_dir_all(idle.join("debug")).expect("create an idle build");
         fs::write(idle.join("debug/artifact"), vec![0_u8; 400_000]).expect("fill the idle build");
@@ -2017,9 +1991,14 @@ cargo.packages = ["tools"]
             "an idle build is reclaimed before a refusal"
         );
         assert!(
-            builds.path().join("trivial-0").is_dir(),
-            "the job's own build survives the reclaim its lease kept it out of"
+            !own.exists(),
+            "a waiting lane must leave its old slot reclaimable"
         );
+        assert_eq!(
+            fs::read_to_string(active.join("artifact")).unwrap(),
+            "live job"
+        );
+        drop(active_lease);
     }
 
     /// Outside a CI job, an alias-named directory is still where Cargo was

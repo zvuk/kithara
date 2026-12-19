@@ -131,7 +131,7 @@ pub(crate) fn admit(
     let deadline = Instant::now() + wait;
     loop {
         let free = free_bytes(volume)?;
-        let reclaimed_from = reclaim_shortfall(&roots()?, searched, free, required)?;
+        let scanned_roots = reclaim_shortfall(&roots()?, searched, free, required)?;
         let free = free_bytes(volume)?;
         if free >= required {
             return Ok(());
@@ -139,7 +139,7 @@ pub(crate) fn admit(
         let Some(left) = deadline.checked_duration_since(Instant::now()) else {
             bail!(
                 "{}",
-                refusal(volume, free, required, searched, reclaimed_from)
+                refusal(volume, free, required, searched, scanned_roots)
             );
         };
         warn!(
@@ -175,6 +175,28 @@ pub(crate) fn admit_for_job(
         told(consts::JOB_ROOM_BYTES_ENV)?,
         Duration::from_secs(told(consts::JOB_ROOM_WAIT_ENV)?),
     )
+}
+
+/// Waits for room before a lane takes a slot. Taking the slot first pins its
+/// old artifacts while admission needs to reclaim them. Live jobs keep their
+/// locks; waiting jobs leave idle slots available to the shared budget.
+pub(crate) fn admit_lane(var: &dyn Fn(&str) -> Option<OsString>) -> Result<()> {
+    if !super::environment::ci_in(var) {
+        return Ok(());
+    }
+    let Some(root) = var("CARGO_TARGET_DIR").map(PathBuf::from) else {
+        return Ok(());
+    };
+    let slots = var(consts::BUILD_SLOTS_ENV).map_or_else(|| root.clone(), PathBuf::from);
+    let mut roots = vec![root.clone(), slots];
+    roots.sort();
+    roots.dedup();
+    for directory in &roots {
+        fs::create_dir_all(directory)
+            .with_context(|| format!("create CI build root {}", directory.display()))?;
+    }
+    let searched: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
+    admit_for_job(&root, &searched, &|| Ok(roots.clone()), var)
 }
 
 /// Admits a leased build selected outside the declared Linux lane adapter.
@@ -257,22 +279,65 @@ fn refusal(
     free: u64,
     required: u64,
     searched: &[&Path],
-    reclaimed_from: usize,
+    scanned_roots: usize,
 ) -> String {
-    if reclaimed_from == 0 {
-        return format!(
+    let message = if scanned_roots == 0 {
+        format!(
             "the volume holding {} has {free} bytes free and a job needs {required}; no \
              reclaimable build cache sits under {}, so the space is held by live work or by \
              trees the build-cache budget does not own",
             volume.display(),
             listed(searched)
-        );
-    }
+        )
+    } else {
+        format!(
+            "the volume holding {} has {free} bytes free after scanning {scanned_roots} \
+             build root(s); a job needs {required} bytes; searched {}",
+            volume.display(),
+            listed(searched)
+        )
+    };
     format!(
-        "the volume holding {} has {free} bytes free after reclaiming from {reclaimed_from} \
-         build cache(s); a job needs {required} bytes",
-        volume.display()
+        "{message}; top-level cache usage (allocated bytes): {}",
+        cache_usage(searched)
     )
+}
+
+/// Measures siblings of build mounts such as `/cache/builds` and
+/// `/cache/target`. Other layouts report their declared roots. Symlinks are
+/// measured without following them, and read errors stay in the diagnosis.
+fn cache_usage(searched: &[&Path]) -> String {
+    let parent = searched
+        .first()
+        .and_then(|path| path.parent())
+        .filter(|parent| {
+            searched.len() > 1
+                && parent.parent().is_some()
+                && searched.iter().all(|path| path.parent() == Some(*parent))
+        });
+    let roots = parent.map_or_else(|| searched.to_vec(), |parent| vec![parent]);
+    let mut usage = Vec::new();
+    for root in roots {
+        match fs::read_dir(root) {
+            Ok(entries) => {
+                for entry in entries {
+                    match entry {
+                        Ok(entry) => {
+                            let path = entry.path();
+                            match directory_sizes(&path) {
+                                Ok((bytes, _)) => usage.push(format!("{}={bytes}", path.display())),
+                                Err(error) => usage.push(format!("{}: {error:#}", path.display())),
+                            }
+                        }
+                        Err(error) => usage.push(format!("{}: {error}", root.display())),
+                    }
+                }
+            }
+            Err(error) => usage.push(format!("{}: {error}", root.display())),
+        }
+    }
+    usage.sort();
+    usage.join(", ")
 }
 
 fn listed(paths: &[&Path]) -> String {
@@ -1101,7 +1166,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_that_reclaimed_says_how_much_it_had_to_work_with() {
+    fn a_refusal_that_scanned_says_how_many_roots_it_searched() {
         let message = refusal(
             Path::new("/ci/builds/kithara.target/lint"),
             10,
@@ -1111,8 +1176,43 @@ mod tests {
         );
 
         assert!(
-            message.contains("after reclaiming from 3 build cache(s)"),
-            "the refusal must say how many caches it emptied: {message}"
+            message.contains("after scanning 3 build root(s)"),
+            "the refusal must say how many roots it scanned: {message}"
+        );
+    }
+
+    #[test]
+    fn build_cache_refusal_reports_top_level_cache_usage() {
+        let cache = tempfile::tempdir().unwrap();
+        let builds = cache.path().join("builds");
+        let target = cache.path().join("target");
+        for path in [&builds, &target] {
+            fs::create_dir(path).unwrap();
+        }
+        let kache = cache.path().join("kache");
+        fs::create_dir(&kache).unwrap();
+        fs::write(kache.join("blob"), [0_u8; 4096]).unwrap();
+        let (bytes, _) = directory_sizes(&kache).unwrap();
+
+        let message = refusal(&builds, 10, 20, &[&builds, &target], 2);
+
+        assert!(
+            message.contains("after scanning 2 build root(s)"),
+            "{message}"
+        );
+        assert!(
+            message.contains("top-level cache usage (allocated bytes)"),
+            "{message}"
+        );
+        for path in [&builds, &target] {
+            assert!(
+                message.contains(&format!("{}=", path.display())),
+                "{message}"
+            );
+        }
+        assert!(
+            message.contains(&format!("{}={bytes}", kache.display())),
+            "{message}"
         );
     }
 
