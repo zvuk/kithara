@@ -172,14 +172,26 @@ impl<'a> ToolchainInstaller<'a> {
             );
         }
 
+        self.verify_installation(
+            installed_stable,
+            &crate::consts::MAC_STABLE_COMPONENTS,
+            &stable_targets(),
+        )?;
+        self.verify_installation(
+            nightly,
+            &[("rust-src", "rust-src")],
+            &["wasm32-unknown-unknown"],
+        )
+    }
+
+    fn verify_installation(
+        &self,
+        toolchain: &str,
+        components: &[(&str, &str)],
+        targets: &[&str],
+    ) -> Result<()> {
         let components_output = self.rustup_query(
-            &[
-                "component",
-                "list",
-                "--installed",
-                "--toolchain",
-                installed_stable,
-            ],
+            &["component", "list", "--installed", "--toolchain", toolchain],
             "list installed Rust components",
         )?;
         let installed_components: Vec<&str> = components_output
@@ -187,7 +199,7 @@ impl<'a> ToolchainInstaller<'a> {
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .collect();
-        let missing_components: Vec<&str> = crate::consts::MAC_STABLE_COMPONENTS
+        let missing_components: Vec<&str> = components
             .iter()
             .filter(|(_, reported_prefix)| {
                 !installed_components.iter().any(|entry| {
@@ -198,20 +210,14 @@ impl<'a> ToolchainInstaller<'a> {
             .collect();
         if !missing_components.is_empty() {
             bail!(
-                "host does not match pins: Rust toolchain `{installed_stable}` is missing \
+                "host does not match pins: Rust toolchain `{toolchain}` is missing \
                  component(s) {}; run host:provision (KITHARA_PROVISION=1)",
                 missing_components.join(", ")
             );
         }
 
         let targets_output = self.rustup_query(
-            &[
-                "target",
-                "list",
-                "--installed",
-                "--toolchain",
-                installed_stable,
-            ],
+            &["target", "list", "--installed", "--toolchain", toolchain],
             "list installed Rust targets",
         )?;
         let installed_targets: BTreeSet<&str> = targets_output
@@ -219,13 +225,14 @@ impl<'a> ToolchainInstaller<'a> {
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .collect();
-        let missing_targets: Vec<&str> = stable_targets()
-            .into_iter()
+        let missing_targets: Vec<&str> = targets
+            .iter()
+            .copied()
             .filter(|target| !installed_targets.contains(target))
             .collect();
         if !missing_targets.is_empty() {
             bail!(
-                "host does not match pins: Rust toolchain `{installed_stable}` is missing \
+                "host does not match pins: Rust toolchain `{toolchain}` is missing \
                  target(s) {}; run host:provision (KITHARA_PROVISION=1)",
                 missing_targets.join(", ")
             );
@@ -330,7 +337,6 @@ impl<'a> ToolchainInstaller<'a> {
         for toolchain in [
             &self.config.pins.stable_toolchain,
             &self.config.pins.msrv_toolchain,
-            &self.config.pins.nightly_toolchain,
         ] {
             run(
                 &["toolchain", "install", toolchain, "--component", "rust-src"],
@@ -339,13 +345,15 @@ impl<'a> ToolchainInstaller<'a> {
         }
         run(
             &[
-                "component",
-                "add",
-                "rustfmt",
-                "--toolchain",
+                "toolchain",
+                "install",
                 &self.config.pins.nightly_toolchain,
+                "--component",
+                "rustfmt,rust-src",
+                "--target",
+                "wasm32-unknown-unknown",
             ],
-            "install nightly formatter",
+            "install pinned nightly with WASM prerequisites",
         )?;
         run(
             &[
@@ -393,16 +401,7 @@ impl<'a> ToolchainInstaller<'a> {
                 "install stable Rust target",
             )?;
         }
-        run(
-            &[
-                "target",
-                "add",
-                "wasm32-unknown-unknown",
-                "--toolchain",
-                &self.config.pins.nightly_toolchain,
-            ],
-            "install nightly WASM target",
-        )
+        Ok(())
     }
 
     fn install_cargo_tools(&self) -> Result<()> {
@@ -774,6 +773,16 @@ mod tests {
             .iter()
             .map(|step| step.args.iter().map(String::as_str).collect())
             .collect();
+        let nightly = config.pins.nightly_toolchain.as_str();
+        assert!(args_list.contains(&vec![
+            "toolchain",
+            "install",
+            nightly,
+            "--component",
+            "rustfmt,rust-src",
+            "--target",
+            "wasm32-unknown-unknown"
+        ]));
         let stable = config.pins.stable_toolchain.as_str();
         assert!(
             args_list.contains(&vec![
@@ -992,6 +1001,35 @@ mod tests {
             message.contains(&config.pins.nightly_toolchain),
             "{message}"
         );
+
+        for (kind, missing) in [
+            ("component", "rust-src"),
+            ("target", "wasm32-unknown-unknown"),
+        ] {
+            let partial = Process::recording(
+                directory.path(),
+                recording(&format!("{stable} (default)\n{nightly}\n")).with_reply(
+                    &[
+                        "rustup",
+                        kind,
+                        "list",
+                        "--installed",
+                        "--toolchain",
+                        &config.pins.nightly_toolchain,
+                    ],
+                    "",
+                ),
+            );
+            let error = ToolchainInstaller::new(&config, &partial)
+                .verify_rust(None)
+                .expect_err("stable installations cannot satisfy nightly requirements");
+            let message = error.to_string();
+            assert!(
+                message.contains(&config.pins.nightly_toolchain),
+                "{message}"
+            );
+            assert!(message.contains(missing), "{message}");
+        }
 
         let present_nightly = Process::recording(
             directory.path(),
