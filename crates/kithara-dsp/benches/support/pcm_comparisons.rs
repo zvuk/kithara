@@ -71,7 +71,10 @@ fn ingress_simd<S: Simd, T>(
         return 0;
     };
     let scale = S::f32s::splat(simd, scale);
-    for (src, dst) in input.chunks(S::f32s::LEN).zip(output.chunks_mut(S::f32s::LEN)) {
+    for (src, dst) in input
+        .chunks(S::f32s::LEN)
+        .zip(output.chunks_mut(S::f32s::LEN))
+    {
         let values = S::i32s::from_fn(simd, |lane| src.get(lane).map_or(0, &code));
         let converted = values.to_float::<S::f32s>().div(scale);
         for (slot, lane) in dst.iter_mut().zip(converted.as_slice()) {
@@ -99,7 +102,9 @@ fn gain32_kernel<S: Simd>(simd: S, samples: &mut [f32]) -> usize {
     let splat = S::f32s::splat(simd, GAIN32);
     let mut chunks = samples.chunks_exact_mut(S::f32s::LEN);
     for chunk in &mut chunks {
-        S::f32s::from_slice(simd, chunk).mul(splat).store_slice(chunk);
+        S::f32s::from_slice(simd, chunk)
+            .mul(splat)
+            .store_slice(chunk);
     }
     for sample in chunks.into_remainder() {
         *sample *= GAIN32;
@@ -111,7 +116,9 @@ fn gain64_kernel<S: Simd>(simd: S, samples: &mut [f64]) -> usize {
     let splat = S::f64s::splat(simd, GAIN64);
     let mut chunks = samples.chunks_exact_mut(S::f64s::LEN);
     for chunk in &mut chunks {
-        S::f64s::from_slice(simd, chunk).mul(splat).store_slice(chunk);
+        S::f64s::from_slice(simd, chunk)
+            .mul(splat)
+            .store_slice(chunk);
     }
     for sample in chunks.into_remainder() {
         *sample *= GAIN64;
@@ -133,8 +140,9 @@ fn dyadic_i16(len: usize) -> Vec<i16> {
 }
 
 fn dyadic_i32(len: usize) -> Vec<i32> {
-    (0..len)
-        .map(|i| (i32::try_from(i % 97).unwrap_or(0) - 48) * 65_536)
+    dyadic_i16(len)
+        .into_iter()
+        .map(|code| i32::from(code) << 16)
         .collect()
 }
 
@@ -166,7 +174,10 @@ fn prefixed<T: Copy>(data: &[T], offset: usize, fill: T) -> (Vec<T>, usize) {
     let start = padding + offset;
     storage[start..start + data.len()].copy_from_slice(data);
     storage.truncate(start + data.len());
-    assert_eq!(storage[start..].as_ptr().addr() % 64, offset * std::mem::size_of::<T>());
+    assert_eq!(
+        storage[start..].as_ptr().addr() % 64,
+        offset * std::mem::size_of::<T>()
+    );
     (storage, start)
 }
 
@@ -223,10 +234,14 @@ fn throughput(
 }
 
 fn case_id(ch: usize, off: usize, name: &str, size: usize, lanes: usize) -> BenchmarkId {
-    BenchmarkId::new("case", canonical_id(format!(
-        "{ch}ch_off{off}_{name}_samples{size}_frames{}_w{lanes}_level{:?}",
-        size / ch, Level::new()
-    )))
+    BenchmarkId::new(
+        "case",
+        canonical_id(format!(
+            "{ch}ch_off{off}_{name}_samples{size}_frames{}_w{lanes}_level{:?}",
+            size / ch,
+            Level::new()
+        )),
+    )
 }
 
 fn check_convert(
@@ -239,8 +254,17 @@ fn check_convert(
     let (count, want) = (run(&mut actual), oracle(&mut expect));
     assert_eq!(want, n);
     assert_eq!(count, want);
-    assert!(actual[..want].iter().zip(&expect).all(|(a, b)| a.to_bits() == b.to_bits()));
-    assert!(actual[want..].iter().all(|s| s.to_bits() == POISON32.to_bits()));
+    assert!(
+        actual[..want]
+            .iter()
+            .zip(&expect)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+    );
+    assert!(
+        actual[want..]
+            .iter()
+            .all(|s| s.to_bits() == POISON32.to_bits())
+    );
 }
 
 fn bench_convert(
@@ -286,7 +310,11 @@ fn bench_ingress(c: &mut Criterion, simd: bool, width: usize) {
                             });
                         }
                     } else if i32_group {
-                        let raw = if full { full_i32(size) } else { dyadic_i32(size) };
+                        let raw = if full {
+                            full_i32(size)
+                        } else {
+                            dyadic_i32(size)
+                        };
                         let (input, start) = prefixed(&raw, off, 0);
                         for (name, form) in forms(simd, false) {
                             check_convert(
@@ -333,7 +361,12 @@ fn bench_gain32(c: &mut Criterion, simd: bool, width: usize, group_name: &str, f
                 for (name, form) in forms(simd, true) {
                     let mut probe = input.clone();
                     assert_eq!(apply_gain32(form, &mut probe), size);
-                    assert!(probe.iter().zip(&expect).all(|(a, b)| a.to_bits() == b.to_bits()));
+                    assert!(
+                        probe
+                            .iter()
+                            .zip(&expect)
+                            .all(|(a, b)| a.to_bits() == b.to_bits())
+                    );
                     throughput(&mut group, size);
                     let prepare = || {
                         let (mut work, start) = prefixed(&input, off, POISON32);
@@ -342,17 +375,30 @@ fn bench_gain32(c: &mut Criterion, simd: bool, width: usize, group_name: &str, f
                     };
                     let (mut checked, start) = prepare();
                     assert_eq!(apply_gain32(form, &mut checked[start..start + size]), size);
-                    assert!(checked[start..start + size].iter().zip(&expect)
-                        .all(|(actual, expected)| actual.to_bits() == expected.to_bits()));
-                    assert!(checked[..start].iter().all(|s| s.to_bits() == POISON32.to_bits()));
-                    assert!(checked[start + size..]
-                        .iter()
-                        .all(|s| s.to_bits() == POISON32.to_bits()));
+                    assert!(
+                        checked[start..start + size]
+                            .iter()
+                            .zip(&expect)
+                            .all(|(actual, expected)| actual.to_bits() == expected.to_bits())
+                    );
+                    assert!(
+                        checked[..start]
+                            .iter()
+                            .all(|s| s.to_bits() == POISON32.to_bits())
+                    );
+                    assert!(
+                        checked[start + size..]
+                            .iter()
+                            .all(|s| s.to_bits() == POISON32.to_bits())
+                    );
                     group.bench_function(case_id(ch, off, name, size, lane_width(false)), |b| {
                         b.iter_batched_ref(
                             prepare,
                             |(work, start)| {
-                                std::hint::black_box(apply_gain32(form, &mut work[*start..*start + size]))
+                                std::hint::black_box(apply_gain32(
+                                    form,
+                                    &mut work[*start..*start + size],
+                                ))
                             },
                             BatchSize::SmallInput,
                         );
@@ -377,7 +423,12 @@ fn bench_gain64(c: &mut Criterion, simd: bool, width: usize, group_name: &str) {
                 for (name, form) in forms(simd, false) {
                     let mut probe = input.clone();
                     assert_eq!(apply_gain64(form, &mut probe), size);
-                    assert!(probe.iter().zip(&expect).all(|(a, b)| a.to_bits() == b.to_bits()));
+                    assert!(
+                        probe
+                            .iter()
+                            .zip(&expect)
+                            .all(|(a, b)| a.to_bits() == b.to_bits())
+                    );
                     throughput(&mut group, size);
                     let prepare = || {
                         let (mut work, start) = prefixed(&input, off, 7.0);
@@ -386,17 +437,30 @@ fn bench_gain64(c: &mut Criterion, simd: bool, width: usize, group_name: &str) {
                     };
                     let (mut checked, start) = prepare();
                     assert_eq!(apply_gain64(form, &mut checked[start..start + size]), size);
-                    assert!(checked[start..start + size].iter().zip(&expect)
-                        .all(|(actual, expected)| actual.to_bits() == expected.to_bits()));
-                    assert!(checked[..start].iter().all(|s| s.to_bits() == 7.0_f64.to_bits()));
-                    assert!(checked[start + size..]
-                        .iter()
-                        .all(|s| s.to_bits() == 7.0_f64.to_bits()));
+                    assert!(
+                        checked[start..start + size]
+                            .iter()
+                            .zip(&expect)
+                            .all(|(actual, expected)| actual.to_bits() == expected.to_bits())
+                    );
+                    assert!(
+                        checked[..start]
+                            .iter()
+                            .all(|s| s.to_bits() == 7.0_f64.to_bits())
+                    );
+                    assert!(
+                        checked[start + size..]
+                            .iter()
+                            .all(|s| s.to_bits() == 7.0_f64.to_bits())
+                    );
                     group.bench_function(case_id(ch, off, name, size, lane_width(true)), |b| {
                         b.iter_batched_ref(
                             prepare,
                             |(work, start)| {
-                                std::hint::black_box(apply_gain64(form, &mut work[*start..*start + size]))
+                                std::hint::black_box(apply_gain64(
+                                    form,
+                                    &mut work[*start..*start + size],
+                                ))
                             },
                             BatchSize::SmallInput,
                         );
@@ -442,7 +506,12 @@ fn check_pipeline(
     if kind == "native_gain" {
         let mut expect = native.to_vec();
         scale_scalar(&mut expect, GAIN32);
-        assert!(floats.iter().zip(&expect).all(|(a, b)| a.to_bits() == b.to_bits()));
+        assert!(
+            floats
+                .iter()
+                .zip(&expect)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
         assert_eq!(state, 0);
         assert!(encoded.iter().all(|sample| *sample == POISON16));
         assert!(floats[size..].iter().all(|sample| *sample == POISON32));
@@ -459,8 +528,12 @@ fn check_pipeline(
         encode_dither(&decoded, &mut expect, &mut oracle);
         assert_eq!(state, oracle.state());
     }
-    assert!(floats.iter().zip(&decoded)
-        .all(|(actual, expected)| actual.to_bits() == expected.to_bits()));
+    assert!(
+        floats
+            .iter()
+            .zip(&decoded)
+            .all(|(actual, expected)| actual.to_bits() == expected.to_bits())
+    );
     assert!(floats[size..].iter().all(|sample| *sample == POISON32));
     assert_eq!(&encoded[..size], expect.as_slice());
     assert!(encoded[size..].iter().all(|s| *s == POISON16));
@@ -498,9 +571,19 @@ fn bench_pipeline(c: &mut Criterion, width: usize) {
                         &mut state,
                     );
                     check_pipeline(
-                        kind, &native, &floats[float_start..], &encoded, count, size, state.state(),
+                        kind,
+                        &native,
+                        &floats[float_start..],
+                        &encoded,
+                        count,
+                        size,
+                        state.state(),
                     );
-                    assert!(floats[..float_start].iter().all(|sample| *sample == POISON32));
+                    assert!(
+                        floats[..float_start]
+                            .iter()
+                            .all(|sample| *sample == POISON32)
+                    );
                     throughput(&mut group, size);
                     let native_owned = native.clone();
                     let (wire_owned, wire_start) = prefixed(&bytes, off, 0x5a);

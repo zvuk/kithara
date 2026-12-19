@@ -198,17 +198,15 @@ fn bench_conversions(c: &mut Criterion) {
         let mut codes = vec![0_i16; len];
         for (&raw, &source) in float.iter().zip(&typed_float) {
             let code: Sample<i16> = source.try_convert(RoundNearest).expect("full scale");
-            let expected: i16 = num_traits::cast(
-                (f64::from(raw) * 32768.0).round().clamp(-32768.0, 32767.0),
-            )
-            .expect("clamped PCM16 code");
+            let expected: i16 =
+                num_traits::cast((f64::from(raw) * 32768.0).round().clamp(-32768.0, 32767.0))
+                    .expect("clamped PCM16 code");
             assert_eq!(code.get(), expected);
         }
         group.bench_function(bid("f32_i16_typed_nearest", len), |b| {
             b.iter(|| {
                 for (slot, &source) in codes.iter_mut().zip(black_box(&typed_float)) {
-                    let code: Sample<i16> =
-                        source.try_convert(RoundNearest).expect("full scale");
+                    let code: Sample<i16> = source.try_convert(RoundNearest).expect("full scale");
                     *slot = code.get();
                 }
                 black_box(&codes);
@@ -218,7 +216,9 @@ fn bench_conversions(c: &mut Criterion) {
             b.iter(|| {
                 for (slot, &source) in codes.iter_mut().zip(black_box(&float)) {
                     *slot = num_traits::cast(
-                        (f64::from(source) * 32768.0).round().clamp(-32768.0, 32767.0),
+                        (f64::from(source) * 32768.0)
+                            .round()
+                            .clamp(-32768.0, 32767.0),
                     )
                     .expect("clamped PCM16 code");
                 }
