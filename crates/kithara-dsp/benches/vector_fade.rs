@@ -452,6 +452,44 @@ fn routed_vector_fade(c: &mut Criterion) {
     group.finish();
 }
 
+fn typed_vector_gain(c: &mut Criterion) {
+    let mut group = c.benchmark_group("typed_gain");
+    for size in [128_usize, 513] {
+        let input = tone(size);
+        let mut float = input.clone();
+        let mut typed = input.clone();
+        kithara_dsp::scale_in_place(&mut float, 0.5);
+        kithara_dsp::pcm::scale_in_place(&mut typed, 0.5, kithara_dsp::pcm::Store::Checked)
+            .expect("in-range f32 gain");
+        assert!(float.iter().zip(&typed).all(|(a, b)| a.to_bits() == b.to_bits()));
+        let cap = typed.capacity();
+        group.throughput(Throughput::Elements(u64::try_from(size).expect("size")));
+        for (name, typed_path) in [("f32_float_entry", false), ("f32_typed_entry", true)] {
+            let owned = input.clone();
+            group.bench_function(BenchmarkId::new(name, size), move |b| {
+                b.iter_batched_ref(
+                    || owned.clone(),
+                    |buf| {
+                        if typed_path {
+                            kithara_dsp::pcm::scale_in_place(
+                                buf,
+                                0.5,
+                                kithara_dsp::pcm::Store::Checked,
+                            )
+                            .expect("in-range f32 gain");
+                        } else {
+                            kithara_dsp::scale_in_place(buf, 0.5);
+                        }
+                    },
+                    BatchSize::SmallInput,
+                );
+            });
+        }
+        assert_eq!(typed.capacity(), cap);
+    }
+    group.finish();
+}
+
 fn criterion_benchmarks(c: &mut Criterion) {
     vector(c);
     fade_gains(c);
@@ -459,6 +497,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
     detector(c);
     envelope(c);
     routed_vector_fade(c);
+    typed_vector_gain(c);
 }
 
 struct VectorPrepared {
