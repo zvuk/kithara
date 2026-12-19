@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     path::{Path, PathBuf},
 };
 
@@ -35,11 +35,6 @@ impl DriverIo for MmapDriver {
 
         if let Some(len) = final_len {
             if len > 0 {
-                let needs_truncate = matches!(
-                    &*mmap_guard,
-                    MmapState::Active(mmap, _) if len < mmap.len()
-                );
-
                 #[cfg(windows)]
                 if rewrite_temp.is_some()
                     && let Some(m) = mmap_guard.as_readable()
@@ -47,17 +42,11 @@ impl DriverIo for MmapDriver {
                     m.flush()?;
                 }
 
-                self.unmap_for_commit(&mut mmap_guard)?;
+                self.prepare(&mut mmap_guard, Some(len))?;
 
-                let source = rewrite_temp.as_deref().unwrap_or(&self.config.path);
-
-                if needs_truncate {
-                    let file_len = fs::metadata(source).map_or(0, |m| m.len());
+                if let MmapState::Pending(f, _) = &*mmap_guard {
+                    let file_len = f.metadata()?.len();
                     if file_len > len {
-                        let f = OpenOptions::new()
-                            .write(true)
-                            .open(source)
-                            .map_err(|e| StorageError::Failed(format!("truncate open: {e}")))?;
                         f.set_len(len)
                             .map_err(|e| StorageError::Failed(format!("truncate: {e}")))?;
                     }
@@ -76,7 +65,7 @@ impl DriverIo for MmapDriver {
                 {
                     m.flush()?;
                 }
-                self.unmap_for_commit(&mut mmap_guard)?;
+                self.prepare(&mut mmap_guard, None)?;
                 displaced = self.publish(&mut mmap_guard)?;
             }
         }
@@ -248,6 +237,8 @@ impl MmapDriver {
         let generation = tempfile::tempdir_in(parent)?;
         let empty = generation.path().join("empty");
         File::create(&empty)?;
+        #[cfg(windows)]
+        self.prepare(mmap, Some(0))?;
         fs::rename(&empty, &self.config.path)?;
         let displaced = self.committed.swap(None);
         *mmap = MmapState::Empty;
@@ -262,12 +253,6 @@ impl MmapDriver {
             unreachable!("commit unmapped the driver")
         };
         let file = file.try_clone()?;
-        #[cfg(windows)]
-        if let Some(old) = self.committed.swap(None) {
-            self.retired.lock().retire(old);
-        }
-        #[cfg(windows)]
-        self.retired.lock().collect();
         if let Some(Err(error)) = temp.take().map(|p| p.persist(&self.config.path)) {
             *temp = Some(error.path);
             return Err(error.error.into());
@@ -277,12 +262,19 @@ impl MmapDriver {
         Ok(self.committed.swap(Some(arc)))
     }
 
-    fn unmap_for_commit(&self, state: &mut MmapState) -> StorageResult<()> {
+    fn prepare(&self, state: &mut MmapState, len: Option<u64>) -> StorageResult<()> {
         *state = match std::mem::replace(state, MmapState::Empty) {
             MmapState::Active(m, p) => MmapState::Pending(m.unmap().expect("unique active map"), p),
             pending @ MmapState::Pending(..) => pending,
+            MmapState::Empty if len == Some(0) => MmapState::Empty,
             _ => MmapState::Pending(File::open(&self.config.path)?, None),
         };
+        #[cfg(windows)]
+        if let Some(old) = self.committed.swap(None) {
+            self.retired.lock().retire(old);
+        }
+        #[cfg(windows)]
+        self.retired.lock().collect();
         Ok(())
     }
 
