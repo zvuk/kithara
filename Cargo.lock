@@ -6856,7 +6856,7 @@ dependencies = [
  "criterion",
  "kithara-test-utils",
  "num-traits",
- "ordered-float 5.5.0",
+ "ordered-float 5.5.1",
  "thiserror 2.0.21",
 ]
 

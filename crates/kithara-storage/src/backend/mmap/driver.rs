@@ -474,6 +474,15 @@ mod tests {
         assert_eq!(driver.read_committed(0, &mut bytes).unwrap(), Some(7));
         assert_eq!(&bytes, b"payload");
         driver.config.path = path.clone();
+        driver.reactivate().unwrap();
+        driver.config.path = dir.path().join("blocked");
+        fs::create_dir(&driver.config.path).unwrap();
+        assert!(driver.commit(Some(0)).is_err());
+        #[cfg(windows)]
+        assert!(matches!(&*driver.mmap.lock(), MmapState::Pending(..)));
+        assert_eq!(driver.read_committed(0, &mut bytes).unwrap(), Some(7));
+        assert_eq!(&bytes, b"payload");
+        driver.config.path = path.clone();
         driver.commit(Some(0)).unwrap();
         assert_eq!(fs::metadata(path).unwrap().len(), 0);
         assert_eq!(driver.committed_len(), None);
