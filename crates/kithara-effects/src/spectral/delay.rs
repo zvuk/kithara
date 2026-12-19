@@ -254,23 +254,34 @@ impl SpectralDelay {
                 if f64::from(longest) > f64::from(self.max_delay) {
                     return Err(invalid());
                 }
+                if longest == self.longest {
+                    return Ok(());
+                }
                 self.longest = longest;
                 self.rebuild_depths()?;
             }
             SpectralParam::Tilt => {
-                self.tilt = change
+                let tilt = change
                     .value
                     .to_f32()
                     .and_then(Tilt::checked)
                     .ok_or_else(invalid)?;
+                if tilt == self.tilt {
+                    return Ok(());
+                }
+                self.tilt = tilt;
                 self.rebuild_depths()?;
             }
             SpectralParam::Feedback => {
-                self.feedback = change
+                let feedback = change
                     .value
                     .to_f32()
                     .and_then(Feedback::checked)
                     .ok_or_else(invalid)?;
+                if feedback == self.feedback {
+                    return Ok(());
+                }
+                self.feedback = feedback;
             }
         }
         self.tail_bound = self.declared_tail()?;
@@ -310,7 +321,6 @@ impl SpectralDelay {
         tail_frames(
             self.latency(),
             hop_frames(self.fft_len),
-            max_depth_hops(&self.depth),
             self.longest,
             self.sample_rate,
             self.feedback,
@@ -491,23 +501,6 @@ fn log_axis(bin: usize, fft_len: FftLen, rate_hz: f64) -> f64 {
     ((freq.ln() - LOG_HZ_MIN.ln()) / span).clamp(0.0, 1.0)
 }
 
-fn depth_to_hops(depth: f32, max_hops: usize) -> usize {
-    depth
-        .to_f64()
-        .and_then(|hops| hops.round().to_usize())
-        .unwrap_or(0)
-        .min(max_hops)
-}
-
-fn max_depth_hops(depth: &[f32]) -> usize {
-    depth
-        .iter()
-        .copied()
-        .map(|value| depth_to_hops(value, usize::MAX))
-        .max()
-        .unwrap_or(0)
-}
-
 fn hop_frames(fft_len: FftLen) -> usize {
     fft_len.get() / 4
 }
@@ -535,27 +528,22 @@ fn history_hops(
     NonZeroUsize::new(hops).ok_or(SpectralDelayError::Geometry(geometry_rate))
 }
 
+/// Round the complete tail horizon to one hop, once. This keeps the first echo
+/// and prevents each repeat's rounding error from extending the deadline.
 fn tail_frames(
     latency: usize,
     hop: usize,
-    max_depth: usize,
     longest: Longest,
     rate: NonZeroU32,
     feedback: Feedback,
 ) -> Result<u64, SpectralDelayError> {
     let latency = latency.to_u64().ok_or(SpectralDelayError::Geometry(rate))?;
-    let rounded = max_depth
-        .checked_mul(hop)
-        .and_then(|frames| frames.to_u64())
+    let repeats = tail_repeats(feedback)
+        .to_f64()
         .ok_or(SpectralDelayError::Geometry(rate))?;
-    let declared = (f64::from(longest) * f64::from(rate.get()))
-        .ceil()
+    let hop = hop.to_f64().ok_or(SpectralDelayError::Geometry(rate))?;
+    let body = ((f64::from(longest) * f64::from(rate.get()) * repeats / hop).ceil() * hop)
         .to_u64()
-        .ok_or(SpectralDelayError::Geometry(rate))?;
-    let delay = rounded.max(declared);
-    let repeats = tail_repeats(feedback);
-    let body = delay
-        .checked_mul(repeats)
         .ok_or(SpectralDelayError::Geometry(rate))?;
     latency
         .checked_add(body)

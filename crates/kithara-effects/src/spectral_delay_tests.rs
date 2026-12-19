@@ -159,13 +159,13 @@ fn delay_frames(hz: f64, longest_s: f64, tilt_v: f32) -> usize {
     hops.to_usize().expect("a hop count fits usize") * HOP
 }
 
-fn goertzel(samples: &[f32], hz: f64) -> f64 {
+fn goertzel(samples: impl IntoIterator<Item = f64>, hz: f64) -> f64 {
     let omega = TAU * hz / f64::from(RATE);
     let coeff = 2.0 * omega.cos();
     let mut s1 = 0.0;
     let mut s2 = 0.0;
     for sample in samples {
-        let s0 = f64::from(*sample) + coeff * s1 - s2;
+        let s0 = sample + coeff * s1 - s2;
         s2 = s1;
         s1 = s0;
     }
@@ -176,22 +176,37 @@ fn band_peak_frame(samples: &[f32], hz: f64) -> usize {
     let window = FFT;
     let step = HOP / 2;
     let last = samples.len().saturating_sub(window);
-    (0..=last)
+    let (frame, energy) = (0..=last)
         .step_by(step)
         .map(|start| {
-            let energy = goertzel(&samples[start..start + window], hz);
+            let weighted =
+                samples[start..start + window]
+                    .iter()
+                    .enumerate()
+                    .map(|(index, sample)| {
+                        let hann = 0.5 * (1.0 - (TAU * index_f64(index) / index_f64(window)).cos());
+                        f64::from(*sample) * hann
+                    });
+            let energy = goertzel(weighted, hz);
             (start + window / 2, energy)
         })
         .max_by(|(_, left), (_, right)| left.total_cmp(right))
-        .map(|(frame, _)| frame)
-        .expect("the render covers one analysis window")
+        .expect("the render covers one analysis window");
+    assert!(
+        energy > f64::from(FLOOR),
+        "the click carries energy near {hz} Hz"
+    );
+    frame
 }
 
 fn window_energy(samples: &[f32], centre: usize, hz: f64) -> f64 {
     let half = FFT / 2;
     let start = centre.saturating_sub(half);
     let end = (centre + half).min(samples.len());
-    goertzel(&samples[start..end], hz)
+    goertzel(
+        samples[start..end].iter().map(|sample| f64::from(*sample)),
+        hz,
+    )
 }
 
 fn render_blocks(
@@ -245,7 +260,7 @@ fn tail_bound(latency: usize, longest_s: f64, feedback_v: f32) -> usize {
 }
 
 fn assert_near_time(actual: usize, expected: usize, what: &str) {
-    let slack = FFT;
+    let slack = HOP;
     assert!(
         actual.abs_diff(expected) <= slack,
         "{what}: peak {actual} vs expected {expected} within {slack} frames"
@@ -413,7 +428,7 @@ fn a_click_leaves_each_band_after_the_tilt_delay(#[case] tilt_v: f32) {
         let latest = *peaks.iter().max().expect("four band peaks");
         let earliest = *peaks.iter().min().expect("four band peaks");
         assert!(
-            latest.saturating_sub(earliest) <= FFT,
+            latest.saturating_sub(earliest) <= HOP,
             "flat tilt keeps every band together: {peaks:?}"
         );
     }
@@ -464,7 +479,7 @@ fn zero_hop_feedback_sums_the_coincident_repeats() {
 
 #[kithara::test]
 fn a_timed_tilt_change_is_bit_identical_across_block_partitions() {
-    const CHANGE_AT: usize = 4096;
+    const CHANGE_AT: usize = 4096 + 37;
     let length = CHANGE_AT + FFT + frames(RATE / 2);
     let input = music(length);
     let changes = [(CHANGE_AT, param(TILT_INDEX, f64::from(TILT_HIGHS_LAST)))];
@@ -474,6 +489,16 @@ fn a_timed_tilt_change_is_bit_identical_across_block_partitions() {
     let right = render_blocks(&mut uneven, &input, &IRREGULAR, &changes);
     assert_eq!(bits(&left[0]), bits(&right[0]), "left partition identity");
     assert_eq!(bits(&left[1]), bits(&right[1]), "right partition identity");
+    let mut unchanged = effect(0.25, 2.0, TILT_FLAT, 0.0);
+    let baseline = render_blocks(&mut unchanged, &input, &REGULAR, &[]);
+    let first_diff = left[0]
+        .iter()
+        .zip(&baseline[0])
+        .position(|(changed, plain)| changed.to_bits() != plain.to_bits());
+    assert!(
+        first_diff.is_some_and(|frame| (CHANGE_AT..=CHANGE_AT + HOP).contains(&frame)),
+        "timed tilt takes effect within one hop: {first_diff:?}"
+    );
 }
 
 #[kithara::test]
@@ -571,6 +596,50 @@ fn silent_input_reports_exhaustion_within_the_declared_tail_bound() {
     assert!(
         ringing.tail_exhausted(),
         "feedback 0.5 exhausts within the declared decay bound"
+    );
+}
+
+#[kithara::test]
+fn hop_rounding_does_not_accumulate_past_the_tail_deadline() {
+    const DEADLINE: usize = 962_048;
+    let mut delay = effect(1.0, 2.0, TILT_FLAT, FEEDBACK_HALF);
+    let _ = process_stereo(&mut delay, &[1.0], &[-0.5]);
+    let silence = vec![0.0; DEADLINE - 1];
+    let _ = process_stereo(&mut delay, &silence, &silence);
+    assert!(
+        !delay.tail_exhausted(),
+        "tail remains active before the deadline"
+    );
+    let _ = process_stereo(&mut delay, &[0.0], &[0.0]);
+    assert!(
+        delay.tail_exhausted(),
+        "one second at 48 kHz and feedback 0.5 drains by 962048 silent frames"
+    );
+}
+
+#[kithara::test]
+fn repeated_unchanged_commands_preserve_elapsed_silence() {
+    const LONGEST: f64 = 0.064;
+    let mut delay = effect(LONGEST, 2.0, TILT_FLAT, FEEDBACK_HALF);
+    let _ = process_stereo(&mut delay, &[1.0], &[-0.5]);
+    let deadline = FFT + 61_440;
+    let mut rendered = 0;
+    while rendered < deadline {
+        for change in [
+            param(LONGEST_INDEX, LONGEST),
+            param(TILT_INDEX, f64::from(TILT_FLAT)),
+            param(FEEDBACK_INDEX, f64::from(FEEDBACK_HALF)),
+        ] {
+            delay.set(change).expect("unchanged valid control");
+        }
+        let count = 257.min(deadline - rendered);
+        let silence = vec![0.0; count];
+        let _ = process_stereo(&mut delay, &silence, &silence);
+        rendered += count;
+    }
+    assert!(
+        delay.tail_exhausted(),
+        "unchanged automation does not restart the tail"
     );
 }
 

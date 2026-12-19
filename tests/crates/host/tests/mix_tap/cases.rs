@@ -759,7 +759,7 @@ async fn deck_fx_phaser_open_sweep_retune_and_close_during_playback() {
 }
 
 /// Opens the spectral delay, sweeps longest delay, tilt and feedback to both
-/// extremes, switches rate to 48 kHz, and closes it during playback. Under
+/// extremes, switches rate to `48 kHz`, and closes it during playback. Under
 /// `RTSan`, callbacks must not allocate, free, or block.
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_spectral_delay_install_sweep_and_clear_during_playback() {

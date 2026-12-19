@@ -1441,8 +1441,9 @@ async fn deck_fx_spectral_delay_follows_audio_time() {
         .zip(unchanged.as_chunks::<CHANNELS>().0)
         .position(|(r, u)| r[0].to_bits() != u[0].to_bits() || r[1].to_bits() != u[1].to_bits());
     assert!(
-        first_diff_frame.is_some_and(|frame| frame >= CHANGE_AT),
-        "the spectral delay stays with the unchanged take until CHANGE_AT"
+        first_diff_frame
+            .is_some_and(|frame| (CHANGE_AT..=CHANGE_AT + FFT_FRAMES / 4).contains(&frame)),
+        "the spectral delay changes within one analysis hop after CHANGE_AT: {first_diff_frame:?}"
     );
     assert!(
         regular.iter().all(|s| s.is_finite()),
