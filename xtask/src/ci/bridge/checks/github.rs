@@ -973,7 +973,11 @@ mod tests {
             aggregate(&observe_values(&pull(), &[], &[], &mirrors, &[]).unwrap()),
             "pending"
         );
-        for name in ["kithara/github-ci", "kithara/ci", "kithara/check/linux-lint"] {
+        for name in [
+            "kithara/github-ci",
+            "kithara/ci",
+            "kithara/check/linux-lint",
+        ] {
             let native = observe_values(
                 &pull(),
                 &[],
