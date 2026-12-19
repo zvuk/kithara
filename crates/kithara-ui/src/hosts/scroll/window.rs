@@ -300,14 +300,21 @@ mod tests {
         assert_eq!(view.measured(300.0, 250.0), 50.0);
     }
 
+    fn track() -> Rect {
+        let Some((track, _)) = Bar::new(builtin::skin()).geometry(window(), 1.0, 0.0) else {
+            panic!("test window has room for a scroll track");
+        };
+        track
+    }
+
     #[kithara::test]
     fn a_window_with_nothing_hidden_draws_no_indicator() {
         assert!(drawn(&viewport(80.0, 100.0)).is_empty());
     }
 
     #[kithara::test]
-    fn an_overflowing_window_draws_a_track_and_a_thumb() {
-        assert_eq!(drawn(&viewport(300.0, 100.0)).len(), 2);
+    fn an_overflowing_window_draws_only_a_thumb() {
+        assert_eq!(drawn(&viewport(300.0, 100.0)).len(), 1);
     }
 
     /// The thumb says how much of the content the window shows: a third of it
@@ -315,21 +322,21 @@ mod tests {
     #[kithara::test]
     fn the_thumb_is_the_visible_share_of_the_track() {
         let drawn = drawn(&viewport(300.0, 100.0));
-        let [track, thumb] = drawn.as_slice() else {
-            panic!("an overflowing window draws a track and a thumb: {drawn:?}");
+        let [thumb] = drawn.as_slice() else {
+            panic!("an overflowing window draws only a thumb: {drawn:?}");
         };
 
-        assert_eq!(thumb.h, (track.h / 3.0).round());
+        assert_eq!(thumb.h, (track().h / 3.0).round());
     }
 
     #[kithara::test]
     fn the_thumb_starts_at_the_top_of_the_track_before_any_wheel() {
         let drawn = drawn(&viewport(300.0, 100.0));
-        let [track, thumb] = drawn.as_slice() else {
-            panic!("an overflowing window draws a track and a thumb: {drawn:?}");
+        let [thumb] = drawn.as_slice() else {
+            panic!("an overflowing window draws only a thumb: {drawn:?}");
         };
 
-        assert_eq!(thumb.y, track.y);
+        assert_eq!(thumb.y, track().y);
     }
 
     /// At the end of the travel the thumb is at the end of its own, so the
@@ -342,25 +349,26 @@ mod tests {
         }
 
         let drawn = drawn(&view);
-        let [track, thumb] = drawn.as_slice() else {
-            panic!("an overflowing window draws a track and a thumb: {drawn:?}");
+        let [thumb] = drawn.as_slice() else {
+            panic!("an overflowing window draws only a thumb: {drawn:?}");
         };
+        let track = track();
 
         assert_eq!(thumb.y + thumb.h, track.y + track.h);
     }
 
-    /// The track hangs inside the window it belongs to, the way a frame side
+    /// The thumb hangs inside the window it belongs to, the way a frame side
     /// does: a bar centred on the right edge would put half of itself outside
     /// the window, on whatever is drawn beside it.
     #[kithara::test]
-    fn the_track_hangs_inside_the_window() {
+    fn the_thumb_hangs_inside_the_window() {
         let drawn = drawn(&viewport(300.0, 100.0));
-        let [track, _] = drawn.as_slice() else {
-            panic!("an overflowing window draws a track and a thumb: {drawn:?}");
+        let [thumb] = drawn.as_slice() else {
+            panic!("an overflowing window draws only a thumb: {drawn:?}");
         };
         let window = window();
 
-        assert!(track.x + track.w <= window.x + window.w);
+        assert!(thumb.x + thumb.w <= window.x + window.w);
     }
 
     fn press(phase: PointerPhase, x: f32, y: f32) -> Input<'static> {
