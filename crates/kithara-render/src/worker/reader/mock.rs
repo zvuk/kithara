@@ -171,7 +171,9 @@ impl PacketRing {
         )
     }
 
-    pub(crate) fn with_wake(
+    /// Build a fixture ring with explicit producer wake and offline blocking policy.
+    #[must_use]
+    pub fn with_wake(
         spec: AudioSpec,
         duration: Duration,
         capacity: usize,

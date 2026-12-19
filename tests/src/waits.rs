@@ -264,9 +264,8 @@ where
 }
 
 /// Wait for the requested loader's terminal status within `deadline`.
-/// Loading includes real I/O and need not publish intermediate status changes.
+/// External transports own I/O pacing; loading can use modeled sources too.
 /// Buffered events wake checks; only the current queue state completes the wait.
-#[kithara::flash(io)]
 pub async fn wait_for_loader_done_event<S>(
     rx: &mut EventReceiver<TestEvent>,
     queue: &QueueControl<S>,

@@ -14,7 +14,8 @@ use kithara::{
     audio::{AudioDecoderConfig, AudioEvent, SeekLifecycleStage},
     decode::DecoderBackend,
     download::{Downloader, DownloaderConfig, DownloaderEvent},
-    events::{EventReceiver, TrackId, TryRecvError},
+    events::{EventBus, EventReceiver, ScopeLabel, TrackId, TryRecvError},
+    hls::HlsEvent,
     host::HostConfig,
     net::NetOptions,
     platform::{
@@ -53,6 +54,53 @@ const WARMUP: Duration = Duration::from_millis(500);
 /// while no single gap does.
 const LOADING_IDLE_BUDGET: Duration = Duration::from_millis(500);
 const SOURCE_RESPONSE_GAP: Duration = Duration::from_millis(200);
+
+#[kithara::test(native)]
+fn source_load_progress_includes_attributed_hls_settlement() {
+    let id = TrackId(7);
+    for track in [Some(id), Some(TrackId(8)), None] {
+        let bus = EventBus::new(1).scoped_labeled(ScopeLabel {
+            track,
+            ..ScopeLabel::default()
+        });
+        let mut events = bus.subscribe::<TestEvent>();
+        for (event, progress) in [
+            (
+                HlsEvent::PlaylistsLoaded {
+                    duration: Some(Duration::from_secs(60)),
+                    has_protected_content: true,
+                    is_live: false,
+                },
+                true,
+            ),
+            (
+                HlsEvent::SegmentReadComplete {
+                    variant: 0,
+                    segment_index: 0,
+                    bytes_read: 1,
+                },
+                true,
+            ),
+            (
+                HlsEvent::SegmentReadComplete {
+                    variant: 0,
+                    segment_index: 0,
+                    bytes_read: 0,
+                },
+                false,
+            ),
+            (HlsEvent::EndOfStream, false),
+        ] {
+            bus.publish(event);
+            let event = events.try_recv().expect("source event");
+            assert_eq!(
+                kithara_integration_tests::user_sim::harness::is_track_source_progress(&event, id),
+                progress && track == Some(id),
+                "track={track:?}, event={event:?}",
+            );
+        }
+    }
+}
 
 /// Matrix of track kinds the user-simulation harness exercises. Each case
 /// lights up a different path through the player. Multi-variant HLS mirrors

@@ -280,7 +280,12 @@ impl Census {
         drop(queue);
         drop(tracks);
         drop(startup);
+        let worker = harness.resource_prep().worker.clone();
         harness.close().await;
+        task::spawn_sync(move || worker.shutdown_and_join())
+            .await
+            .expect("census worker join task")
+            .expect("census worker teardown");
     }
 }
 
@@ -1107,6 +1112,39 @@ async fn a_queue_plays_every_track_end_to_end(
     temp_dir: TestTempDir,
 ) {
     run_census(prepare_tracks(origins).await, seam, &temp_dir).await;
+}
+
+/// Offline queue waits keep modeled producer readiness on virtual time.
+#[kithara::test(native, tokio, timeout(Heavy), platform = all)]
+async fn offline_pcm_wait_keeps_modeled_producer_delay_virtual() {
+    use std::num::NonZeroU32;
+
+    use ::kithara::signal::AudioSpec;
+    use kithara_render::mock::{PacketRing, wait_for_packet};
+
+    let spec = AudioSpec::stereo(NonZeroU32::new(SAMPLE_RATE).expect("sample rate"));
+    let delay = Duration::from_millis(1_500);
+    let mut ring = PacketRing::with_wake(spec, delay, 1, 1, true, Default::default());
+    let receiver = ring.receiver.take().expect("offline consumer");
+    let started = time::Instant::now();
+    let producer = task::spawn(async move {
+        time::sleep(delay).await;
+        drop(ring);
+    });
+    task::spawn_sync(move || {
+        wait_for_packet(&receiver);
+        assert!(
+            receiver.is_closed(),
+            "the producer must finish before the wait"
+        );
+    })
+    .await
+    .expect("offline wait");
+    producer.await.expect("modeled producer");
+    assert!(
+        started.elapsed() >= delay,
+        "the modeled wait must remain load-bearing"
+    );
 }
 
 /// The reported premature switch occurred where an HLS stream hands over to

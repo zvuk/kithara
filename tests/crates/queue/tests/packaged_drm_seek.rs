@@ -197,6 +197,18 @@ async fn run_seek_scenario(
     queue.run(move |q| q.remove(id)).await.expect("remove");
     tick_handle.stop().await;
     queue.close().await;
+    let worker = config.worker.clone();
+    let store = config.store.clone();
+    drop(config);
+    let mut released = kithara::platform::tokio::task::spawn_sync(move || {
+        worker
+            .shutdown_and_join()
+            .expect("DRM seek worker teardown");
+        store.close()
+    })
+    .await
+    .expect("DRM seek teardown task");
+    assert!(released.changed().await.is_err(), "DRM seek cache release");
     eprintln!(
         "DRM_SEEK_TIMING wall_ns={} clock_ns={}",
         wall.elapsed().as_nanos(),

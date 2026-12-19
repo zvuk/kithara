@@ -230,6 +230,8 @@ async fn run_case_paced(
             .build()
     };
     let initial_mode = scenario.first().map_or_else(AbrMode::default, |&(m, _)| m);
+    #[cfg(not(target_arch = "wasm32"))]
+    let store_for_close = store.clone();
     let hls_config = HlsConfig::for_url(created.master_url())
         .downloader(create_test_downloader())
         .store(store)
@@ -313,6 +315,23 @@ async fn run_case_paced(
         "phase continuity broken on {} scan(s) (fixture={fixture:?} backend={backend:?} drm={drm}): {drifts:?}",
         drifts.len(),
     );
+    drop(abr_handle);
+    drop(audio);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut released = kithara::platform::tokio::task::spawn_sync(move || {
+            worker
+                .shutdown_and_join()
+                .expect("phase scan worker teardown");
+            store_for_close.close()
+        })
+        .await
+        .expect("phase scan teardown task");
+        assert!(
+            released.changed().await.is_err(),
+            "phase scan cache release"
+        );
+    }
 }
 
 #[kithara::test(
