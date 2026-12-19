@@ -6,9 +6,8 @@ use serde::Deserialize;
 /// External programs this project addresses by role rather than by a literal
 /// spelled at the call site.
 ///
-/// A role absent from the table resolves to its own name, so an empty table
-/// reproduces a hard-coded literal exactly: nothing has to be configured for a
-/// fresh project to work, and no entry exists that can only equal its default.
+/// A missing role resolves to its own name. An empty table matches hard-coded
+/// literals, so fresh projects need no config or redundant entries.
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(transparent)]
 pub struct ToolsConfig {

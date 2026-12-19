@@ -88,10 +88,9 @@ impl Scan {
 
     /// A view of the workspace holding `path` alone.
     ///
-    /// Every file list it answers is that one path, whatever scope is asked
-    /// for, and its generation is the one this scan captured when the view was
-    /// created. A check run over it judges that file and nothing else, which is
-    /// what lets its verdict be kept per file.
+    /// Returns only that path for any requested scope, at the captured
+    /// generation. Checks run on it judge only that file, allowing per-file
+    /// verdict caching.
     #[must_use]
     pub fn for_file(&self, path: &Path) -> Self {
         let alias = self.workspace_root.join(path);
@@ -250,9 +249,8 @@ impl Scan {
     /// Write `contents` to `path` and publish a new source generation so every
     /// later read, parse, and digest in this scan sees the new bytes.
     ///
-    /// An autofix writes through here: the next fix in the same run then edits
-    /// what this one left instead of the text read before it, which it would
-    /// otherwise write back over this one's edits.
+    /// Autofix writes through here so the next fix edits the updated text.
+    /// Otherwise it would read stale bytes and overwrite earlier edits.
     ///
     /// # Errors
     ///
@@ -289,9 +287,8 @@ impl Scan {
         to self {
             /// The SHA-256 of `path`'s contents, or `None` if it cannot be read.
             ///
-            /// Hashed once per source generation from its owned bytes, so a run that
-            /// asks every check about the same file hashes its bytes once and never
-            /// disagrees with the cached source text.
+            /// Hashed once per source generation from owned bytes.
+            /// Checks reuse one hash that always matches the cached source text.
             #[must_use]
             #[expr($.digest())]
             #[call(generation)]

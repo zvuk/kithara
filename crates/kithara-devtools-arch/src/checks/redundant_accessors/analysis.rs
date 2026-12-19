@@ -209,7 +209,7 @@ fn analyze_target_type(target: &Target<'_>, sites: &[ImplSite<'_>], out: &mut Ve
 
 /// Scan an `impl` block for `delegate! { to self.<field> { … } }` macro
 /// invocations, returning the field names found at the top level. Recursion
-/// into the brace-delimited body group is unnecessary — the `delegate` crate
+/// into the brace-delimited body group is unnecessary - the `delegate` crate
 /// places `to self.<field>` directly at the top of its macro body.
 fn collect_delegate_targets(im: &syn::ItemImpl) -> Vec<String> {
     let mut out = Vec::new();

@@ -80,9 +80,9 @@ fn decisions(ctx: &Ctx, fid: usize, f: &FnFact, chains: &mut Vec<Chain>) {
     }
 }
 
-/// The region an arm alone reaches: the targets of its own sites that no
-/// other site of the function reaches and only the function calls, grown
-/// through their callees. The arm's cfg comes along.
+/// The region reached only by one arm: targets of its sites that no other
+/// site reaches and only this function calls, plus their callees. The arm's
+/// cfg comes along.
 fn arm_side<'b>(
     ctx: &Ctx,
     fid: usize,

@@ -85,9 +85,9 @@ impl Check<crate::config::StyleConfig> for CommentHygiene {
     }
 }
 
-/// First lines of the prose blocks the report shows, per file: the same
-/// blocks `run` reports once the workspace's lint excludes drop test code and
-/// excluded modules, so the fix removes nothing the report does not name.
+/// First lines of the prose blocks the report shows per file. Matches the
+/// blocks `run` reports after excludes drop test code and excluded modules,
+/// so the fix keeps unflagged comments.
 fn reported_category_lines(ctx: &Context<'_>) -> Result<HashMap<String, HashSet<usize>>> {
     let cfg = &ctx.config.thresholds.comment_hygiene;
     let excludes = compile_globs(&cfg.exclude_paths);
@@ -504,10 +504,9 @@ fn category_findings<'a>(
         })
 }
 
-/// The prose the documentation rule forbids, one entry per comment a reader
-/// sees: a standalone plain `//` line with the lines that continue it, or a
-/// lone trailing or block comment. A marker on the first line covers the
-/// whole block.
+/// Prose forbidden by the documentation rule, one entry per visible comment.
+/// Each entry is a standalone `//` block, trailing comment, or block comment.
+/// A marker on the first line covers the whole block.
 fn category_blocks<'a>(
     cfg: &CommentHygieneConfig,
     src: &str,
@@ -634,9 +633,9 @@ fn prose_lines(run: &[&Comment]) -> usize {
     }
 }
 
-/// Start lines of everything that can carry a doc comment. A statement cannot,
-/// which is why a comment inside a function body has no doc position to move to
-/// and has to be answered by the code instead.
+/// Start lines of items that can carry a doc comment. Statements cannot,
+/// so comments inside a function body have no doc position. Code must
+/// express them instead.
 fn collect_doc_target_lines(file: &File) -> HashSet<usize> {
     struct V {
         lines: HashSet<usize>,
@@ -752,11 +751,10 @@ impl Edit {
     }
 }
 
-/// Promote each prose block that sits above an item to a doc comment, remove
-/// every other reported prose block whole, and delete oversized `//!` file
-/// headers whole: a comment survives only as short documentation. `reported`
-/// holds the first lines of the category blocks the report names, so code the
-/// report excludes keeps its prose comments.
+/// Promote prose blocks above items to doc comments, delete other reported
+/// blocks, and delete oversized `//!` headers. Comments survive only as short
+/// docs. `reported` holds the first lines of reported blocks, so excluded
+/// code keeps its prose comments.
 fn apply_fix(
     src: &str,
     comments: &[Comment],
@@ -786,7 +784,7 @@ fn apply_fix(
 
 /// Delete each contiguous `//!` run that exceeds the doc size limit. Those are
 /// file and module headers: a truncated stump is still prose junk, so the fix
-/// drops the whole block. Oversized outer `///` stays report-only — deleting
+/// drops the whole block. Oversized outer `///` stays report-only - deleting
 /// it would strip `# Errors` contracts that clippy requires on `Result`
 /// APIs, and inventing a replacement is a judgment pass. Whitelisted inline
 /// markup and `/* */` blocks also stay report-only.

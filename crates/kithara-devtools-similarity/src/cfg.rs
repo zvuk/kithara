@@ -115,7 +115,7 @@ impl Predicate {
         atoms: &[Atom],
         enabled: &mut BTreeSet<Atom>,
     ) -> bool {
-        /// `cfg` keys that may hold several values in one build; every other keyed
+        /// `cfg` keys that can hold several values in one build; every other keyed
         /// atom (`target_os`, `target_arch`, ...) has exactly one value per build.
         const MULTI_VALUED_KEYS: &[&str] = &[
             "feature",

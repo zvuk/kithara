@@ -7,9 +7,8 @@ use crate::{Ctx, common::project::FeatureInvariant};
 
 #[derive(Debug, Args)]
 pub struct PowersetArgs {
-    /// Skip dev-dependencies. The health run leaves them in, because a crate
-    /// whose tests need a feature its library does not is still a crate whose
-    /// feature set is wrong.
+    /// Skip dev-dependencies. The health run keeps them because a crate whose
+    /// tests need an extra library feature still has a broken feature set.
     #[arg(long)]
     pub no_dev_deps: bool,
     /// Select one complete part of the canonical feature-check plan.
@@ -42,11 +41,10 @@ pub(crate) fn run(args: &PowersetArgs, ctx: &Ctx) -> Result<()> {
 
 /// The selected complete part of the workspace feature-check plan, in order.
 ///
-/// One pass covers the workspace. Crates that declare a backend invariant are
-/// held out of it and checked on their own with that invariant applied, because
-/// `--at-least-one-of` silently drops combinations from a crate that has none
-/// of the named features — applied workspace-wide it would quietly narrow the
-/// coverage of every other crate.
+/// One pass covers the workspace. Crates with a backend invariant run
+/// separately with that invariant applied. Workspace-wide `--at-least-one-of`
+/// would drop combinations from crates without those features and reduce
+/// coverage.
 fn plan(
     ctx: &Ctx,
     no_dev_deps: bool,

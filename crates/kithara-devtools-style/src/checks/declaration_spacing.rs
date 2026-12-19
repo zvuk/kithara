@@ -16,11 +16,10 @@ pub(crate) mod consts {
 
 /// Blank lines between neighbouring declarations in one item list or block.
 ///
-/// One-line `const`, `static` or `type` declarations of one kind, set apart
-/// by a blank line after every single one, are written solid: a blank line
-/// between neighbours that are otherwise alike marks no group. Runs where some
-/// neighbours already touch are grouped on purpose and stay as they are, as
-/// does anything with a doc comment, an attribute or a comment of its own.
+/// One-line `const`, `static`, or `type` declarations separated by blank
+/// lines are written solid. A blank line between matching neighbours marks no
+/// group. Runs where some neighbours touch stay grouped. Items with doc
+/// comments, attributes, or comments keep their spacing.
 ///
 /// Two neighbouring items with no blank line between them get one when either
 /// spans more than one line, attributes and doc comments included. Module

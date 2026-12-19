@@ -165,9 +165,8 @@ fn chain(ctx: &Ctx, found: &Finding) -> Chain {
     )
 }
 
-/// The nearest common caller and what in it separates the two roots, at the
-/// line where the split shows; the most specific split wins among callers at
-/// one distance.
+/// Nearest common caller and what separates the two roots at the split line.
+/// Among callers at the same distance, the most specific split wins.
 fn fork(ctx: &Ctx, x: usize, y: usize) -> (Split, Option<Fork>) {
     let (ax, ay) = (ctx.graph.ancestors(x), ctx.graph.ancestors(y));
     let common: Vec<(usize, Node)> = ax

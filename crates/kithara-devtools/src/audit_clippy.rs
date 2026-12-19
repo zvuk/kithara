@@ -82,7 +82,7 @@ fn run_clippy_passes(mut fix: Option<Command>, mut report: Command, raw: bool) -
     Ok(())
 }
 
-/// The report pass keeps going past a target that fails to build, so one sweep
+/// The report pass continues past targets that fail to build. One sweep then
 /// names every broken target instead of only the first few cargo scheduled.
 fn clippy_command(args: &AuditClippyArgs, ctx: &Ctx, fix: bool) -> Command {
     let mut cmd = Command::new("cargo");

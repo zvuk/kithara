@@ -26,25 +26,23 @@ struct Declared {
     /// Where the profile writes its report, relative to the profile's own
     /// store directory.
     junit: Option<String>,
-    /// Attempts the profile grants after the first.
+    /// Tries the profile grants after the first.
     retries: u64,
 }
 
 /// What a lane leaves behind to be judged by.
 ///
-/// nextest keeps a failing attempt — its streams, its panic and its dump —
-/// and exits zero when a retry passes, so a lane judged by its exit code
-/// alone reads a defect that reproduced as a clean run. The retry makes that
-/// attempt legible; it is not permission to pass. A red lane is read from the
-/// same report, so its error names the tests instead of pointing thousands of
-/// lines up.
+/// nextest keeps a failing try, including its streams, panic, and dump.
+/// It exits zero when a retry passes, so exit code alone hides reproduced
+/// defects. The retry makes that try legible, not green. A red lane reads
+/// the same report so its error names the tests directly.
 #[derive(Debug)]
 pub(crate) enum Evidence {
     /// The lane runs no nextest profile that keeps a report: its exit status
     /// is the whole verdict.
     Status,
     /// The report the lane's nextest profile writes to `path`, from a
-    /// profile that grants `retries` attempts after the first.
+    /// profile that grants `retries` tries after the first.
     Report { path: PathBuf, retries: u64 },
 }
 
@@ -52,9 +50,9 @@ impl Evidence {
     /// Removes the report an earlier run left, so the report read after this
     /// run is this run's own. A shared build directory keeps another job's.
     ///
-    /// A report that cannot be removed is logged, not returned: nextest
-    /// overwrites it once it records a test, so only a lane that stopped
-    /// before that can read it, and such a lane is red whatever it names.
+    /// An unremovable report is logged, not returned. nextest overwrites it
+    /// once a test records, so only an earlier-stopped lane reads it and
+    /// stays red.
     pub(crate) fn clear(&self) {
         let Self::Report { path, .. } = self else {
             return;
@@ -74,9 +72,8 @@ impl Evidence {
     ///
     /// # Errors
     ///
-    /// When the nextest config cannot be read, or when the profile grants
-    /// retries and keeps no report: a retried pass would leave nothing to
-    /// judge the lane by.
+    /// Returns an error if the nextest config cannot be read. Also errors
+    /// when the profile grants retries without a report to judge them.
     pub(crate) fn of(root: &Path, config: &TestCommandConfig, command: &Command) -> Result<Self> {
         let Some(profile) = nextest_profile(command) else {
             return Ok(Self::Status);
@@ -99,11 +96,10 @@ impl Evidence {
     ///
     /// # Errors
     ///
-    /// A [`ChildFailure`] with the lane's exit code when the lane is red or
-    /// passed a test only on a retry that no `known` entry owns, naming the
-    /// tests its report blames; an error when a green lane's profile declares
-    /// a report the lane did not leave or that cannot be read. A red lane
-    /// keeps its code whatever its report holds.
+    /// Returns [`ChildFailure`] with the lane's exit code if red or if a
+    /// retry passed without a `known` entry, naming the blamed tests. Errors
+    /// if a green lane's report is missing or unreadable. A red lane keeps
+    /// its exit code regardless of report contents.
     pub(crate) fn verdict(
         &self,
         lane_name: &str,
@@ -161,7 +157,7 @@ fn read_cases(report: &Path) -> Result<Vec<CaseTiming>> {
     parse_junit(&xml).with_context(|| format!("parse test lane JUnit at {}", report.display()))
 }
 
-/// What the report blames: the cases that failed every attempt, and the
+/// What the report blames: the cases that failed every try, and the
 /// retried passes no registry entry owns. `None` when it blames nothing.
 fn named(cases: &[CaseTiming], known: &[KnownFlake], report: &Path) -> Option<String> {
     let failed = cases.iter().filter(|case| case.failed).collect::<Vec<_>>();
@@ -207,9 +203,8 @@ fn report_path(root: &Path, profile: &str, relative: &str) -> PathBuf {
         .join(relative)
 }
 
-/// The nextest profile a lane's command runs its tests under, or `None` when
-/// the lane runs no nextest, or builds with `--no-run` and runs no test, and
-/// so cannot retry anything.
+/// Returns the nextest profile the lane's command runs under. Returns `None`
+/// if it skips nextest or uses `--no-run` and cannot retry tests.
 ///
 /// `--profile` names the Cargo profile to `cargo test` and the runner profile
 /// to `cargo nextest`, so it is only read past the `nextest` subcommand. The

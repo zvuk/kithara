@@ -5,7 +5,7 @@ use kithara_devtools_context::common::project::{StressEvidenceConfig, StressRend
 use super::evidence::{backtrace_signature, strip_ansi};
 use crate::consts;
 
-/// Every distinct finding, and the attempts it appeared in.
+/// Every distinct finding, and the tries it appeared in.
 pub(crate) type Findings = BTreeMap<String, BTreeSet<usize>>;
 
 /// Groups a log's sanitizer findings by what they say, not by how often the
@@ -113,9 +113,9 @@ fn finish(
 
 /// The contract a sanitizer says was violated, from its report header.
 ///
-/// The header names the sanitizer and then the violation, and both matter: a
-/// run may repeat more than one sanitizer, and a finding that did not say
-/// which one it came from could not be read.
+/// The header names the sanitizer and then the violation. Both matter
+/// because a run can repeat more than one sanitizer, and a finding must
+/// name its source.
 fn error_kind(line: &str) -> Option<String> {
     let (_, tail) = line.split_once("ERROR: ")?;
     let (sanitizer, violation) = tail.split_once(": ")?;
@@ -161,8 +161,8 @@ mod tests {
         assert_eq!(attempts, &BTreeSet::from([0]));
     }
 
-    /// A violation that fires on some attempts and not others is the whole
-    /// reason the lane is repeated. Reporting it without saying which attempts
+    /// A violation that fires on some tries and not others is the whole
+    /// reason the lane is repeated. Reporting it without saying which tries
     /// would leave a one-in-fifty violation looking the same as a certain one.
     #[test]
     fn the_same_violation_on_two_attempts_is_one_finding_with_both_attempts() {
@@ -208,14 +208,12 @@ mod tests {
         assert!(!signature.contains("rt_metrics"), "{signature}");
     }
 
-    /// A finding whose stack is addresses names the contract and the call but
-    /// cannot name a place. Rendering it like any other finding would read as
-    /// "this violation has no project frames", which is a claim about the code
-    /// rather than about the run — and it is the claim that sends a reader
-    /// looking in the wrong place.
+    /// A finding whose stack is addresses names the contract and call, not a
+    /// source site. Rendering it normally implies "no project frames", which
+    /// falsely blames code instead of the run.
     #[test]
     fn a_stack_the_symbolizer_never_resolved_is_declared_unsymbolized() {
-        /// What the run of 2026-08-15 actually collected: a stack the
+        /// What the run of 2026-08-15 collected: a stack the
         /// sanitizer printed without a symbolizer, so every frame is an address.
         const UNSYMBOLIZED: &str = "\
 ==2837838==ERROR: RealtimeSanitizer: unsafe-library-call

@@ -6,7 +6,7 @@ use clap::ValueEnum;
 
 /// Downstream tool whose flag dialect `Scope::flags_for` emits. Used by
 /// `just tooling xtask scope --for=<TOOL>` for shell substitution in Just
-/// recipes (`just ci audit`, etc.).
+/// recipes (such as `just ci audit`).
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum Tool {
     Xtask,
@@ -99,14 +99,14 @@ fn classify_token(
 pub struct Scope {
     /// Crate names from `--crate <name>`, resolved against Cargo membership.
     pub(crate) crates: Vec<String>,
-    /// Additional roots used by checks whose policy covers workspace source
+    /// Extra roots used by checks whose policy covers workspace source
     /// outside the historical `crates/` default.
     pub extra_roots: Vec<PathBuf>,
     /// Workspace-relative paths from `--path <p>`.
     pub(crate) paths: Vec<PathBuf>,
-    /// True when any path is outside `crates/` (e.g. `tests/`, `xtask/`).
+    /// True when any path is outside `crates/` (for example `tests/`, `xtask/`).
     /// Tells `flags_for(Clippy|Fmt)` to fall back to workspace-wide because
-    /// those tools don't accept arbitrary path scoping.
+    /// those tools do not accept arbitrary path scoping.
     pub(crate) has_noncrate_path: bool,
     cargo: Option<CargoScope>,
 }
@@ -273,11 +273,9 @@ impl Scope {
         self.crates.is_empty() && self.paths.is_empty()
     }
 
-    /// Test whether a workspace-relative path/key is in scope. Used to
-    /// filter baseline entries (which are recorded as workspace-relative
-    /// path keys) before ratchet diffing on a scoped run — without this,
-    /// a scoped run would report out-of-scope baseline entries as
-    /// "improvements" because they don't appear in the scoped report.
+    /// Test whether a workspace-relative path or key is in scope.
+    /// Filters baseline keys before ratchet diffing on scoped runs.
+    /// Without this, out-of-scope baseline entries look like improvements.
     #[must_use]
     pub fn key_in_scope(&self, key: &str) -> bool {
         if self.is_empty() {
@@ -322,7 +320,7 @@ impl Scope {
     /// Resolve a list of user-supplied scope tokens (typically from
     /// positional `just tooling xtask scope` args) into a `Scope`. Each token is
     /// classified as a bare crate name, a `crates/<name>[/...]` path, or
-    /// a non-crate workspace path (`tests/`, `xtask/`, …).
+    /// a non-crate workspace path (`tests/`, `xtask/`, ...).
     ///
     /// # Errors
     ///

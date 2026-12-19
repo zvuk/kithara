@@ -12,7 +12,7 @@ pub enum RewriteError {
 }
 
 /// Stages a sequence of replacements over `src` and produces the rewritten
-/// string in `finish()`. No write is performed until `finish()` is called.
+/// string in `finish()`. No write runs until `finish()` is called.
 pub struct SourceRewriter<'src> {
     src: &'src str,
     edits: Vec<(Range<usize>, String)>,

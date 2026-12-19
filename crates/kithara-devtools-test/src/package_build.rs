@@ -142,11 +142,10 @@ fn package_ids(metadata: &Metadata, packages: &BTreeSet<String>) -> BTreeSet<Str
 /// The candidate a narrowed build runs, the identities its roots are compared
 /// by, and the roots it leaves out.
 ///
-/// A root the draft scope leaves can still be a package the selected tests
-/// compile. Cargo derives `CARGO_PRIMARY_PACKAGE` from the roots, so such a
-/// package keeps its root rather than losing the environment main gave it;
-/// only a root the selection never compiles is dropped. `None` when the scope
-/// leaves no such root, so nothing would be narrowed.
+/// A root the draft scope leaves can still be compiled by selected tests.
+/// Cargo derives `CARGO_PRIMARY_PACKAGE` from the roots, so that package keeps
+/// its root. Only roots the selection never compiles are dropped. Returns
+/// `None` when the scope leaves no such root to narrow.
 fn narrowed_candidate(
     lane: &ResolvedLane,
     packages: BTreeSet<String>,

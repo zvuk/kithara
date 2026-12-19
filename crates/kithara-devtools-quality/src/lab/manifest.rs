@@ -5,7 +5,7 @@ use clap::ValueEnum;
 use kithara_devtools_context::lock::FileLock;
 use serde::{Deserialize, Serialize};
 
-/// Result of one callback-tail lab profile attempt.
+/// Result of one callback-tail lab profile run.
 ///
 /// External consumers must reject unknown variants rather than infer success.
 /// Callers that publish a native report hold [`FileLock`] from

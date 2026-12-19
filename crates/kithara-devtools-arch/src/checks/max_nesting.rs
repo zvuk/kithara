@@ -62,7 +62,7 @@ fn crate_name_from(rel: &Path) -> Option<&str> {
     None
 }
 
-/// Depth of file relative to `crates/<crate>/src/`. `src/foo/bar/baz.rs` → 2.
+/// Depth of file relative to `crates/<crate>/src/`. `src/foo/bar/baz.rs` -> 2.
 fn depth_under_src(rel: &Path) -> Option<usize> {
     let mut comps = rel.components();
     let crates = comps.next()?;

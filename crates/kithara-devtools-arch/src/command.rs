@@ -60,7 +60,7 @@ pub struct ArchArgs {
     /// Override config directory (default `.config/arch`).
     #[arg(long, default_value = ".config/arch")]
     pub config_dir: PathBuf,
-    /// Run only one check by id (e.g. `direction`, `canonical_types`). Repeatable.
+    /// Run only one check by id (for example `direction`, `canonical_types`). Repeatable.
     #[arg(long = "check")]
     pub check: Vec<String>,
     /// Restrict scan to specific crate(s) by name. Repeatable.

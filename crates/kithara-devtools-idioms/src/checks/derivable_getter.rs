@@ -118,10 +118,9 @@ impl DerivableGetter {
 }
 
 impl Check<crate::config::IdiomsConfig> for DerivableGetter {
-    /// A getter is left alone when the architecture's redundant-accessor
-    /// check pairs it with a public field on the same declaration, which may
-    /// live in another module, so the verdict about the file holding the getter
-    /// depends on other files.
+    /// A getter is skipped if paired with a public field by
+    /// `redundant_accessors`. That declaration can live in another module, so
+    /// this file's verdict depends on other files.
     fn caches_by_file(&self) -> bool {
         false
     }

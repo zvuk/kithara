@@ -47,10 +47,9 @@ impl VerdictCache {
     ///
     /// `program` is the executable reaching the verdicts, and `config` the
     /// configuration its checks were loaded with, as they see it. With
-    /// `workspace_root` they make the salt every store is read against. The
-    /// program counts by its size and modification time: Cargo links a
-    /// binary anew on every build, so another build of the linter never
-    /// reads as this one.
+    /// `workspace_root` they make the salt every store is read against.
+    /// The program is keyed by size and mtime, so rebuilds invalidate cached
+    /// verdicts.
     ///
     /// # Errors
     ///
@@ -91,10 +90,10 @@ impl VerdictCache {
     ///
     /// A file whose kept verdict names the bytes `scan` read is not judged
     /// again. Any other file is handed to `judge` as a view of the workspace
-    /// holding that file alone, and its verdict is kept. A file that cannot be
-    /// read is judged the same way and nothing about it is kept: the check
-    /// decides what an unreadable file means, as it does over a whole scope.
-    /// Verdicts for files outside `files` stay, so a partial run leaves the rest.
+    /// holding that file alone, and its verdict is kept. Unreadable files go
+    /// to `judge` without caching, letting the check handle them like a full
+    /// scope. Verdicts for files outside `files` stay, so a partial run leaves
+    /// the rest.
     ///
     /// # Errors
     ///

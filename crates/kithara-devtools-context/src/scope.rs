@@ -9,7 +9,7 @@ use crate::common::{
 
 #[derive(Debug, Args)]
 pub struct ScopeArgs {
-    /// Downstream tool whose flag dialect should be emitted.
+    /// Downstream tool whose flag dialect must be emitted.
     #[arg(long = "for", value_enum)]
     pub for_tool: Tool,
     /// Zero or more scope tokens. Empty = whole workspace.

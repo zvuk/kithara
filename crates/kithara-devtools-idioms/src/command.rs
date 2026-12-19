@@ -285,9 +285,9 @@ mod tests {
         }
     }
 
-    /// A module file sorts before its directory's files by key and after
-    /// them by path, so a check judged file by file meets its files in
-    /// another order than the one it reports in over the whole scope.
+    /// A module file sorts before its directory's files by key, but after them
+    /// by path. So per-file checks visit files in a different order than
+    /// full-scope reporting.
     fn fake_redundant_accessors(
         _metadata: &cargo_metadata::Metadata,
         workspace_root: &Path,

@@ -11,16 +11,12 @@ use crate::{common::exclude::module_paths, io::normalize_lexical_path};
 
 /// Every file some `mod` declaration names, whatever gates it.
 ///
-/// `cargo modules orphans` answers from one resolved configuration and pairs a
-/// file with its parent by directory convention, so a module behind a `cfg`
-/// this build does not set, or one reached through `#[path]` from a sibling
-/// file, reads as unreferenced to it. Both are declared in the source, and this
-/// walk reads the declaration instead of the resolution.
+/// `cargo modules orphans` resolves one config and uses directory convention.
+/// Modules behind inactive `cfg` gates or sibling `#[path]` attributes can look
+/// unreferenced. This walk reads source declarations instead of resolution.
 ///
-/// The build script is read alongside `src` because `cargo modules` selects
-/// only a library or a binary: a file the build script alone names is
-/// declared in the source, yet invisible to every target a sweep can ask
-/// about.
+/// Also read the build script alongside `src`. `cargo modules` selects only a
+/// library or binary, so build-script-only files stay invisible to sweeps.
 pub(super) fn declared_files(src: &Path, build_script: Option<&Path>) -> Result<HashSet<PathBuf>> {
     let mut declared = HashSet::new();
     walk(src, &mut declared)?;
@@ -297,9 +293,8 @@ mod tests {
         assert!(!found.contains("stray.rs"));
     }
 
-    /// `cargo modules` selects only a library or a binary, so a file the build
-    /// script alone names is invisible to every target a sweep can ask about
-    /// while still being declared in the source.
+    /// `cargo modules` selects only a library or binary. A file named only in
+    /// the build script stays invisible to sweeps, though declared in source.
     #[test]
     fn a_declaration_the_build_script_alone_names_counts_as_declared() {
         let found = names_at_package_root(

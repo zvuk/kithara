@@ -33,11 +33,11 @@ pub struct LintArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum LintCommand {
-    /// Architectural fitness functions (topology, layers, file size, …).
+    /// Architectural fitness functions (topology, layers, file size, ...).
     Arch(ArchArgs),
-    /// Code-style fitness functions (const locality, field/item ordering, …).
+    /// Code-style fitness functions (const locality, field/item ordering, ...).
     Style(StyleArgs),
-    /// Idiomatic-construction fitness functions (branch chains, accumulators, …).
+    /// Idiomatic-construction fitness functions (branch chains, accumulators, ...).
     Idioms(IdiomsArgs),
 }
 

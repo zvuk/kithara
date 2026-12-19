@@ -88,11 +88,10 @@ impl<'ast> Visit<'ast> for BoxVisitor<'_> {
 
 impl BoxVisitor<'_> {
     /// Walk one function body: every `Box::new(StructLiteral)` call is a
-    /// candidate. A candidate is exempt when it is bound to a local whose
-    /// heap pointer escapes to a raw pointer somewhere in the same body
-    /// (an FFI "pinned allocation"). Nested functions are visited
-    /// separately by the outer `Visit` walk, so each `Box::new` is scored
-    /// against exactly its own enclosing body.
+    /// candidate. Exempt candidates bind to locals whose heap pointer escapes
+    /// to a raw pointer in the same body (pinned FFI). Nested functions are
+    /// visited separately by the outer `Visit` walk, so each `Box::new` is
+    /// scored against exactly its own enclosing body.
     fn scan_fn(&mut self, block: &Block) {
         let mut finder = CallFinder { calls: Vec::new() };
         finder.visit_block(block);
@@ -125,10 +124,9 @@ impl BoxVisitor<'_> {
     }
 }
 
-/// Collects every `Box::new(StructLiteral)` call in a body. When the call
-/// is the direct initializer of a `let <ident> = ...;` binding, records
-/// the bound identifier so the escape scanner can decide whether the box
-/// is a pinned FFI allocation.
+/// Collects every `Box::new(StructLiteral)` call in a body. If the call
+/// initializes a `let <ident> = ...;` binding, it records the ident so the
+/// escape scanner checks pinned FFI use.
 struct CallFinder<'ast> {
     calls: Vec<(&'ast ExprCall, Option<String>)>,
 }
@@ -154,11 +152,10 @@ impl<'ast> Visit<'ast> for CallFinder<'ast> {
     }
 }
 
-/// Records the names of locals whose value escapes to a raw pointer:
-/// either `Box::into_raw(<ident>)` or a cast to `*mut _` / `*const _`
-/// whose base expression roots at `<ident>` (e.g. `<ident>.as_mut() as
-/// *mut T`, `&*<ident> as *const T`). These are the pinned-allocation
-/// FFI uses that justify the heap box.
+/// Records locals whose value escapes to a raw pointer. Covers
+/// `Box::into_raw(<ident>)` and casts to `*mut _` or `*const _` rooted at
+/// `<ident>` (for example `<ident>.as_mut() as *mut T`). These are pinned FFI
+/// allocations that justify the box.
 struct EscapeScanner {
     escaped: Vec<String>,
 }

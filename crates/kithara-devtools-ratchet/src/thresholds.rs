@@ -31,7 +31,7 @@ impl Thresholds {
             .context("parse built-in thresholds")
     }
 
-    /// Load and validate every top-level ID before any check executes.
+    /// Load and validate every top-level ID before any check runs.
     ///
     /// # Errors
     /// Returns an error for unreadable files, invalid TOML, unknown IDs or
@@ -67,7 +67,7 @@ impl Thresholds {
         Ok(Self { table })
     }
 
-    /// Parse one check's configuration. Check schemas should use
+    /// Parse one check's configuration. Check schemas must use
     /// `#[serde(default, deny_unknown_fields)]`.
     ///
     /// # Errors

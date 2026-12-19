@@ -406,9 +406,9 @@ fn losing_every_feature_gated_root_retains_the_full_build() {
     );
 }
 
-/// A root the draft scope leaves stays when the selected tests compile it, so
-/// that package keeps the `CARGO_PRIMARY_PACKAGE` main gave it; a root the
-/// selection never compiles is dropped and never built.
+/// A root the draft scope leaves stays when selected tests compile it, so
+/// that package keeps `CARGO_PRIMARY_PACKAGE`. A root the selection never
+/// compiles is dropped and never built.
 #[test]
 fn a_root_the_selection_compiles_keeps_its_environment_and_another_root_is_dropped() {
     let (temporary, ctx) = workspace("compile_error!(\"a dropped root must not be compiled\");\n");

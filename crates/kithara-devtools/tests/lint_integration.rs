@@ -1,6 +1,6 @@
 #![cfg(feature = "lint")]
 
-//! Integration tests verifying `kithara-devtools` wires cross-crate lint callbacks.
+//! Integration tests checking `kithara-devtools` wires cross-crate lint callbacks.
 
 use std::{collections::BTreeSet, fs, path::Path};
 

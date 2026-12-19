@@ -709,9 +709,9 @@ fn complete_additions(
     }
 }
 
-/// `thiserror::Error` reads `#[from]` itself, on the field rather than the variant, and writes the
-/// conversion from it; a second derive of `From` is what the compiler refuses, so the enum takes
-/// the spelling its own derive already understands.
+/// `thiserror::Error` reads `#[from]` on the field and generates the
+/// conversion. A second `From` derive is rejected, so the enum uses its own
+/// derive attribute.
 fn complete_from(
     src: &str,
     item: &Item,

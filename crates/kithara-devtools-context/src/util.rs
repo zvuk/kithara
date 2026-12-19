@@ -43,7 +43,7 @@ pub fn nightly_toolchain() -> String {
 ///
 /// # Errors
 ///
-/// Returns an error if `tool` cannot be executed successfully with `args`.
+/// Returns an error if `tool` cannot run successfully with `args`.
 pub fn check_tool(tool: &str, args: &[&str], install_hint: &str) -> Result<()> {
     let ok = Command::new(tool)
         .args(args)
@@ -62,7 +62,7 @@ pub fn check_tool(tool: &str, args: &[&str], install_hint: &str) -> Result<()> {
 /// the user can override with `--allow-dirty` once they understand that
 /// our edits will mix with their own.
 ///
-/// `scope_label` identifies the caller in the error message (e.g. "typos").
+/// `scope_label` identifies the caller in the error message (for example "typos").
 ///
 /// # Errors
 ///
@@ -98,11 +98,11 @@ pub fn ensure_clean_tree(root: &Path, allow_dirty: bool, scope_label: &str) -> R
     Ok(())
 }
 
-/// Check whether a Rust target is installed (via `rustup`).
+/// Check whether a Rust target is installed (through `rustup`).
 ///
 /// # Errors
 ///
-/// Returns an error if `rustup target list --installed` cannot be executed or
+/// Returns an error if `rustup target list --installed` cannot run or
 /// its output cannot be read.
 pub fn check_rust_target(target: &str) -> Result<bool> {
     let output = Command::new("rustup")

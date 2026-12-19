@@ -1,5 +1,5 @@
-//! Runtime lines whose presence or repetition separates failing attempts
-//! from passing attempts of the same test.
+//! Runtime lines whose presence or repetition separates failing tries
+//! from passing tries of the same test.
 use std::{collections::BTreeMap, fmt::Write as _, sync::LazyLock};
 
 use kithara_devtools_context::{common::project::StressRenderBudgets, junit::CaseTiming};
@@ -137,7 +137,7 @@ fn collect_failure_rows(test: &str, group: &Group, rows: &mut Vec<Row>) {
     /// Below this repetition count a line is retry noise, not a spin.
     const SPIN_MIN_REPEATS: u64 = 16;
 
-    /// Failing attempts must out-repeat passing ones by this factor to call a spin.
+    /// Failing tries must out-repeat passing ones by this factor to call a spin.
     const SPIN_RATIO: u64 = 10;
 
     for (template, failed) in &group.failed.presence {
@@ -330,9 +330,9 @@ mod tests {
             .join("\n")
     }
 
-    /// The whole point of the section: a line every failure emits and no green
-    /// does is the closest stored evidence to a cause, and the reader should
-    /// not have to diff attempt outputs by hand to find it.
+    /// A line every failure emits and no green run emits is the closest
+    /// stored evidence to a cause. Readers must not have to diff try outputs
+    /// by hand to find it.
     #[test]
     fn a_line_only_failures_emit_is_reported_with_coverage_and_repetition() {
         let cases = vec![
@@ -351,9 +351,9 @@ mod tests {
         assert!(out.contains("x3-x5"), "{out}");
     }
 
-    /// Jitter must not split a template: epochs, offsets, and positions differ
-    /// on every attempt, yet the emitting statement is one code site and the
-    /// report must show one row for it.
+    /// Jitter must not split a template. Epochs, offsets, and positions
+    /// change on every try, but the emitting statement is one site and needs
+    /// one row.
     #[test]
     fn numeric_jitter_does_not_split_a_template() {
         let cases = vec![
@@ -441,7 +441,7 @@ mod tests {
         assert!(!out.contains("only in failures"), "{out}");
     }
 
-    /// Prose that merely mentions a level word is not runtime evidence; a
+    /// Prose that only mentions a level word is not runtime evidence; a
     /// template requires a level and a module-path target.
     #[test]
     fn only_level_and_target_shaped_lines_become_templates() {

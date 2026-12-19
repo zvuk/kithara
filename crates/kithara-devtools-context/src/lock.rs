@@ -21,14 +21,14 @@ pub struct Wait<'a> {
 
 /// A `flock` held on an open file, released when this drops.
 ///
-/// The release is explicit. The lock lives on the open file description, which
-/// every process forked while the descriptor was open holds a duplicate of
-/// until it execs, so closing frees nothing while one of those is alive.
-/// Unlocking acts on the description and is seen by every duplicate at once.
+/// The release is explicit. The lock lives on the open file description,
+/// duplicated by forked processes until exec. Closing alone frees nothing while
+/// duplicates live. Unlocking acts on the description and is seen by every
+/// duplicate at once.
 ///
-/// A lock taken by waiting never waits in silence: the first failed attempt
-/// logs what the caller waits for and who holds it, the wait repeats that
-/// every [`consts::LOCK_WAIT_HEARTBEAT`], and the take logs how long it took.
+/// Waiting locks log progress instead of blocking silently. The first failed
+/// try logs the target and holder. Waits repeat every
+/// [`consts::LOCK_WAIT_HEARTBEAT`], and taking the lock logs the duration.
 #[derive(Debug)]
 pub struct FileLock {
     file: File,
@@ -41,9 +41,8 @@ impl FileLock {
     /// records `wait.holder` in the file until the lock is released.
     ///
     /// `file` must be a lock file with no content of its own, open for
-    /// reading and writing. A record that cannot be written is logged, not
-    /// returned: it only names the holder to a waiter, and a job never fails
-    /// for its diagnostics.
+    /// reading and writing. Write errors are logged, not returned. The record
+    /// only names the holder for waiters and never fails a job.
     ///
     /// # Errors
     ///
@@ -54,7 +53,7 @@ impl FileLock {
 
     /// Takes an exclusive lock while `check` permits waiting.
     ///
-    /// The checkpoint runs before each attempt, including an uncontended take.
+    /// The checkpoint runs before each try, including an uncontended take.
     /// Recording and release follow [`Self::exclusive`].
     ///
     /// # Errors
@@ -96,10 +95,9 @@ impl FileLock {
 
     /// Takes `file`'s shared lock, waiting out an exclusive holder.
     ///
-    /// `file` must be open for reading and writing: no exclusive holder
-    /// exists while this lock is held, so a record in the file names one
-    /// that died holding it, and this clears it. A record that cannot be
-    /// cleared is logged, not returned: a waiter reading it sees its `since`.
+    /// `file` must be open for reading and writing. No exclusive holder exists
+    /// under this lock, so any record belongs to a dead holder and is cleared.
+    /// Clear errors are logged, not returned: waiters still see `since`.
     ///
     /// # Errors
     ///
@@ -440,8 +438,8 @@ mod tests {
         assert_eq!(record(&directory), "");
     }
 
-    /// A record left by a holder that died with the lock names nobody who
-    /// holds it now: shared readers clear it when they take the lock.
+    /// A record left by a dead holder names no active holder.
+    /// Shared readers clear it when they take the lock.
     #[test]
     fn a_wait_on_shared_holders_says_they_left_no_record() {
         let directory = TempDir::new().expect("temporary directory");
@@ -533,8 +531,8 @@ mod tests {
         }
     }
 
-    /// The record only names the holder to a waiter: a lock file this holder
-    /// cannot write still locks, and the job that took it works on.
+    /// The record only names the holder to a waiter.
+    /// An unwritable lock file still locks, and the job continues.
     #[test]
     fn a_lock_it_cannot_record_in_still_holds() {
         let directory = TempDir::new().expect("temp dir");

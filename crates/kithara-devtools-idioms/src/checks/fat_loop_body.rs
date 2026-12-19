@@ -89,7 +89,7 @@ fn analyze_file(source: SuppressedFile<'_>, file: &syn::File, cfg: &FatLoopBodyC
 
 /// Count statements that contribute to loop-body "fatness". A
 /// `let x = <plain expr>;` binding is sequential data plumbing (build a
-/// value, read a slice, clone a handle) — a readable pipeline step, not
+/// value, read a slice, clone a handle) - a readable pipeline step, not
 /// interleaved complexity. Only control-flow-bearing bindings and
 /// non-binding statements (calls, assignments, expression statements)
 /// count. Mirrors the `loop_allocation` / `guard_cascade` philosophy:
@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn many_call_statements_still_flagged() {
-        // Distinct actions (calls / assignments) ARE fatness — a tick body
+        // Distinct actions (calls / assignments) ARE fatness - a tick body
         // with too many of them plus control flow still flags.
         let src = "fn x(items: &[i32]) { \
                    for it in items { \

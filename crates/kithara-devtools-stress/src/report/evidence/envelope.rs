@@ -22,9 +22,9 @@ use super::{
 };
 use crate::consts;
 
-/// Flight-recorder tail lines from attempt envelopes, clustered across
-/// repeats. Only failed attempts write dumps, so the passed column stays
-/// zero; the signal is how many failed attempts share a line.
+/// Flight-recorder tail lines from try envelopes, clustered across
+/// repeats. Only failed tries write dumps, so the passed column stays
+/// zero; the signal is how many failed tries share a line.
 #[derive(Debug, Default)]
 pub(super) struct FlightClusters {
     pub(super) events: BTreeMap<String, SignatureCluster>,
@@ -248,9 +248,9 @@ pub(super) fn append(
 /// Joins OS readings to engine holders by thread name; hashed engine IDs cannot
 /// be looked up externally. Counts distinguish exited/leaked holders, parked
 /// instances (`S`/`D`), and runnable ones (`R`); volatile IDs and ticks stay raw.
-/// Parked counts include the kernel wait channel because a wedge parks every
-/// thread: futex means a lock held without releasing credit, reactor means I/O,
-/// and timer means a real deadline. Runnable threads have no wait channel.
+/// Parked counts include the kernel wait channel. A wedge parks every thread:
+/// futex means a held lock, reactor means I/O, and timer means a real deadline.
+/// Runnable threads have no wait channel.
 fn thread_census(lines: &[String]) -> Vec<String> {
     let mut census: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
     for line in lines {
@@ -280,9 +280,8 @@ fn thread_census(lines: &[String]) -> Vec<String> {
 /// The name, scheduler state, and wait channel of one
 /// `tid=... name=... state=... wchan=...` reading.
 ///
-/// The channel is absent for a thread that is not waiting on one: a runnable
-/// thread reports `0`, and a dump taken where the kernel does not publish the
-/// channel omits the field.
+/// Threads not waiting on a channel omit it. A runnable thread reports `0`,
+/// and kernels that do not publish the channel omit the field.
 fn thread_reading(line: &str) -> Option<(String, String, Option<String>)> {
     let field = |key: &str| {
         line.split_whitespace()
@@ -294,7 +293,7 @@ fn thread_reading(line: &str) -> Option<(String, String, Option<String>)> {
 }
 
 /// Cluster the flight-recorder tails of one envelope. Both lanes share the
-/// attempt attribution, so they differ only in which ring they came from.
+/// try attribution, so they differ only in which ring they came from.
 fn add_flight_signatures(
     flight: &mut FlightClusters,
     envelope: &AttemptEnvelope,
@@ -318,7 +317,7 @@ fn add_flight_signatures(
 }
 
 /// Cluster the wait-graph signatures carried by one envelope payload, and
-/// record them on the attempt's dossier when the attempt failed.
+/// record them on the try's dossier when the try failed.
 fn add_wait_signatures(
     wait_clusters: &mut BTreeMap<String, SignatureCluster>,
     dossiers: &mut BTreeMap<AttemptKey, AttemptDossier>,
@@ -377,7 +376,7 @@ fn envelope_files(dir: &Path) -> Option<EnvelopeFiles> {
 }
 
 /// The tick counter measures how long the watchdog watched, not what stalled.
-/// Left in the signature it split one stall into a cluster per attempt — the
+/// Left in the signature it split one stall into a cluster per try - the
 /// section grouped nothing exactly where grouping was its purpose.
 fn normalize_diagnostic(text: &str, budgets: &StressRenderBudgets) -> String {
     static TICKS: LazyLock<Regex> =
@@ -387,12 +386,11 @@ fn normalize_diagnostic(text: &str, budgets: &StressRenderBudgets) -> String {
 
 /// Flight lines carry per-call numeric fields (`seq=7`, `queue_len=12`) that
 /// vary on every firing; left in place each firing becomes its own cluster.
-/// String fields — the branch and probe names that identify the site — stay.
+/// String fields - the branch and probe names that identify the site - stay.
 ///
 /// `caller_line` is exempt: it is a source location, not a per-call counter.
-/// Masked, the section named the file a probe fired from and erased the line
-/// inside it, so reading a signature meant opening the raw dump to find the
-/// site by hand — the one thing the section exists to spare.
+/// Masking it kept only the file name and erased the line. Readers had to
+/// open raw dumps by hand to find the site.
 fn normalize_flight_line(line: &str, budgets: &StressRenderBudgets) -> String {
     static NUMERIC_FIELDS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(\w+)=\d+\b").expect("numeric field regex"));
@@ -408,10 +406,9 @@ fn normalize_flight_line(line: &str, budgets: &StressRenderBudgets) -> String {
     normalize_signature(&masked, budgets)
 }
 
-/// The in-test recorder folds a line that repeats inside its window, so a
-/// line can arrive already counted. The count says how many firings the line
-/// stands for — it belongs in the folded tail, never in the signature, where
-/// it would split one cause into a cluster per repeat count.
+/// The in-test recorder folds repeated lines inside its window, so lines can
+/// arrive pre-counted. Keep the count in the folded tail, never in the
+/// signature, so one cause stays one cluster.
 fn split_recorded_repeats(line: &str) -> (&str, usize) {
     let Some(rest) = line.strip_suffix(')') else {
         return (line, 1);
@@ -422,12 +419,10 @@ fn split_recorded_repeats(line: &str) -> (&str, usize) {
     count.parse().map_or((line, 1), |count| (head, count))
 }
 
-/// Run-length encode a flight tail: a starving pass loop fires the same probe
-/// hundreds of times in a row, and `line (x312)` says so where three hundred
-/// identical rows would say nothing. Grouping folds on the normalized form so
-/// drifting values do not split one loop into many rows, but each group shows
-/// its last firing's real field values — the tail is the verdict, and a
-/// verdict of `queue_head=<n>` names no cause.
+/// Run-length encode a flight tail. A starving pass loop fires one probe
+/// hundreds of times, and `line (x312)` replaces identical rows. Group on
+/// the normalized form so drifting values stay folded. Keep each group's
+/// last real field values, because `queue_head=<n>` names no cause.
 fn fold_flight_tail(lines: &[String], budgets: &StressRenderBudgets) -> Vec<String> {
     struct Group {
         key: String,
@@ -463,20 +458,20 @@ fn fold_flight_tail(lines: &[String], budgets: &StressRenderBudgets) -> Vec<Stri
         .collect()
 }
 
-/// The newest run-length groups of a folded tail — the dossier's bounded view.
+/// The newest run-length groups of a folded tail - the dossier's bounded view.
 fn newest_groups(mut tail: Vec<String>) -> Vec<String> {
     /// Newest run-length groups of a failed attempt's probe tail kept in its
-    /// dossier row. The tail's tempo is the verdict — a branch marker repeated
-    /// hundreds of times is a starving pass loop — so groups carry `(xN)` counts.
+    /// dossier row. The tail's tempo is the verdict - a branch marker repeated
+    /// hundreds of times is a starving pass loop - so groups carry `(xN)` counts.
     const FLIGHT_TAIL_GROUPS: usize = 4;
 
     let newest = tail.len().saturating_sub(FLIGHT_TAIL_GROUPS);
     tail.split_off(newest)
 }
 
-/// A tail line kept readable: real field values stay, only the recorder's
-/// per-firing counters go — they order lines inside the ring and differ on
-/// every firing, saying nothing about the state a group stands for.
+/// Keep tail lines readable with real field values. Drop only the
+/// recorder's per-firing counters, which order the ring and differ on
+/// every firing without describing state.
 fn display_flight_line(line: &str) -> String {
     static RECORDER_COUNTERS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\s+(?:seq|thread_id|thread_seq|install_id)=\d+\b")
@@ -566,7 +561,7 @@ mod tests {
     }
 
     /// One stall is one row: the watchdog's tick counter differs on every
-    /// attempt and must not split a cluster.
+    /// try and must not split a cluster.
     #[test]
     fn tick_counts_do_not_split_a_diagnostic_signature() {
         let first = normalize_diagnostic(
@@ -584,8 +579,8 @@ mod tests {
     }
 
     /// The recorder folds a line that repeats inside its window, so the same
-    /// event reaches the report already counted — and the count differs per
-    /// attempt. Left in the signature it would split one cause per count.
+    /// event reaches the report already counted - and the count differs per
+    /// try. Left in the signature it would split one cause per count.
     #[test]
     fn a_recorded_repeat_count_does_not_split_one_flight_line_into_many() {
         let first = normalize_flight_line(
@@ -600,9 +595,8 @@ mod tests {
         assert_eq!(first, second);
     }
 
-    /// The count is evidence in its own right — how many firings the folded
-    /// line stands for — so the tail must carry it, not drop it with the
-    /// signature.
+    /// The count is evidence of how many firings a folded line represents.
+    /// Keep it in the tail instead of dropping it with the signature.
     #[test]
     fn a_folded_tail_sums_the_recorded_repeat_counts() {
         let folded = fold_flight_tail(
@@ -617,9 +611,9 @@ mod tests {
         assert!(folded[0].ends_with("(x12)"), "{folded:?}");
     }
 
-    /// The dossier tail is the verdict: a starving loop's last firing names
-    /// the exact state it died in, so each folded group must keep real field
-    /// values instead of `<n>` placeholders.
+    /// The dossier tail is the verdict. A starving loop's last firing names
+    /// the failure state, so each folded group keeps real field values
+    /// instead of `<n>`.
     #[test]
     fn a_folded_tail_keeps_the_last_firing_field_values() {
         let folded = fold_flight_tail(&[
@@ -634,9 +628,8 @@ mod tests {
         assert!(folded[0].ends_with("(x2)"), "{folded:?}");
     }
 
-    /// The recorder's per-firing counters order lines inside the ring and
-    /// differ on every firing; in a tail group they are noise that buries the
-    /// state fields the group exists to show.
+    /// The recorder's per-firing counters order the ring and differ on every
+    /// firing. In a tail group, they are noise that hides state fields.
     #[test]
     fn a_folded_tail_drops_the_recorder_counters() {
         let folded = fold_flight_tail(&[
@@ -667,9 +660,9 @@ mod tests {
         assert!(folded[0].ends_with("(x3)"), "{folded:?}");
     }
 
-    /// The event tail is the state chronology immediately preceding the
-    /// failure — it must land in the failed attempt's dossier next to the
-    /// probe tail instead of staying only in the raw dump.
+    /// The event tail gives the state timeline right before failure. It must
+    /// land in the failed try's dossier beside the probe tail, not only in
+    /// the raw dump.
     #[test]
     fn the_event_tail_lands_in_the_dossier() {
         let temp = tempfile::tempdir().expect("tempdir");

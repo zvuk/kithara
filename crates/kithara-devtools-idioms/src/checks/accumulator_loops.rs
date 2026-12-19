@@ -221,7 +221,7 @@ fn is_lit_one(e: &Expr) -> bool {
 /// (`stream::iter(..).then(..).collect().await`), which changes the
 /// concurrency model and pulls in a dependency. Skip it. Nested closures
 /// and nested loops own their own `.await`, so they are not descended
-/// into — only an await in this loop's own body counts.
+/// into - only an await in this loop's own body counts.
 fn body_has_await(b: &Block) -> bool {
     let mut v = AwaitFinder { found: false };
     v.visit_block(b);
@@ -278,7 +278,7 @@ mod tests {
     #[test]
     fn in_place_element_scale_not_flagged() {
         // `*sample *= gain` mutates the iterated element (a map/scale),
-        // not a loop-external accumulator — there is no `.sum()`/`.fold()`
+        // not a loop-external accumulator - there is no `.sum()`/`.fold()`
         let src = "fn f(samples: &mut [f32], gain: f32) { \
                    for sample in samples { *sample *= gain; } }";
         assert_eq!(count(src), 0);

@@ -36,9 +36,8 @@ pub(crate) struct Manifest {
     pub(crate) schema: u32,
 }
 
-/// What a stress lane ran: a test lane resolved from the configuration, or a
-/// mode's own command in its own words, so the report verifies either the
-/// same way.
+/// What a stress lane ran: a test lane from config or a mode's own command.
+/// The report checks either shape the same way.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum StressRunner {
@@ -95,13 +94,12 @@ impl ManifestConfig {
     }
 }
 
-/// Where the lane actually built, recorded rather than reconstructed.
+/// Where the lane built, recorded rather than reconstructed.
 ///
-/// A lane whose binaries went missing mid-run fails every remaining repeat in
-/// milliseconds, and the one fact that names the cause — the directory those
-/// binaries were in — used to appear nowhere in the evidence. It is an
-/// observation, not a policy: the reporting machine has no such directory and
-/// must not be asked to agree about one.
+/// A lane whose binaries vanish mid-run fails remaining repeats in
+/// milliseconds. That missing directory used to appear nowhere in the
+/// evidence. It is an observation, not policy: the reporting host lacks
+/// that directory and must not agree about one.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BuildSnapshot {
@@ -491,9 +489,9 @@ impl Manifest {
         );
     }
 
-    /// A job's result covers every lane in it at once, so a red job means one lane failed, not
-    /// necessarily this one; a lane that passed inside a failed job legitimately has a zero exit
-    /// code.
+    /// A job's result covers every lane in it, so a red job means some lane
+    /// failed, not necessarily this one. A passing lane inside a failed job
+    /// validly has a zero exit code.
     fn validate_timing(
         &self,
         expected: &ExpectedProvenance,
@@ -993,9 +991,9 @@ mod tests {
         assert!(error.to_string().contains("schema"), "{error:#}");
     }
 
-    /// A manifest of another schema may name its runner in a shape this
-    /// version cannot read; the refusal names the schema, which is what a
-    /// person needs to know, rather than the first field that failed.
+    /// A manifest of another schema can name its runner in an unreadable
+    /// shape. The refusal names the schema instead of the first field that
+    /// failed.
     #[test]
     fn a_manifest_of_another_schema_is_refused_by_its_version_before_its_shape() {
         let temp = tempfile::tempdir().expect("tempdir");

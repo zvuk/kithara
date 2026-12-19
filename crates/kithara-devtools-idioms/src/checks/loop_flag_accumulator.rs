@@ -57,10 +57,9 @@ fn analyze_file(source: super::runner::SuppressedFile<'_>, file: &syn::File) {
     Functions(source).visit_file(file);
 }
 
-/// Identifiers assigned `false` anywhere in the function body. A flag that
-/// is toggled both ways is mutable cross-iteration / dedup state, not a
-/// monotone find-first latch reducible to `.any()`, so it must not be
-/// flagged.
+/// Identifiers assigned `false` anywhere in the function body. A flag toggled
+/// both ways is mutable dedup state, not a monotone latch for `.any()`.
+/// It must not be flagged.
 fn reset_flags(block: &Block) -> HashSet<String> {
     struct Reset {
         names: HashSet<String>,
@@ -241,10 +240,9 @@ fn check_loop(
 
 /// Identifiers read as an r-value inside the loop body. A find-first latch
 /// is write-only within the loop (set, never consumed) and read only
-/// *after* the loop. A flag read inside the loop — e.g. as its own
-/// re-entry guard `if !flag && pred { ...; flag = true }` — participates in
-/// loop control and cannot be folded into `.any()` without changing
-/// behaviour, so it must not be flagged.
+/// *after* the loop. A flag read inside the loop (such as
+/// `if !flag && pred { ...; flag = true }`) controls the loop. Folding it
+/// into `.any()` changes behavior, so it must not be flagged.
 fn read_idents(body: &Block) -> HashSet<String> {
     struct Reads {
         names: HashSet<String>,

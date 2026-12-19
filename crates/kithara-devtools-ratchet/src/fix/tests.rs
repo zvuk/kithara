@@ -60,11 +60,9 @@ fn engine_round_trip_is_identity_for_basic_struct() {
     assert_eq!(out, src, "identity round-trip changed source");
 }
 
-/// Reverse three blocks and verify the comment multiset is preserved.
-/// Demonstrates that `///` doc-comments stay glued to their item, that
-/// outer line comments without a blank line follow their item, and that
-/// trailing inline comments (`//` and `/* */`) move with the trailing
-/// comma.
+/// Reverse three blocks and check the comment multiset is preserved.
+/// Shows that `///` doc comments stay glued to their item.
+/// Also keeps adjacent outer comments and trailing inline comments attached.
 #[test]
 fn engine_reverse_three_fields_preserves_comments() {
     let src = "\
@@ -110,7 +108,7 @@ fn engine_reverse_three_fields_preserves_comments() {
     assert!(after.contains("/// doc-a"), "doc-a comment lost: {after}");
 }
 
-/// I2: a no-op swap (identity) is byte-identical to the source — the
+/// I2: a no-op swap (identity) is byte-identical to the source - the
 /// engine never mutates anything when fed the original block contents.
 #[test]
 fn engine_identity_swap_is_byte_identical() {

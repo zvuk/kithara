@@ -5,8 +5,8 @@ use serde_json::{Deserializer, Value};
 
 use super::adapter::{InvocationSpec, ReportKind};
 
-/// Renders a report another invocation already judged and carries no verdict of its own, but an
-/// empty render means the render died quietly and the run would publish a blank page.
+/// Renders a report already judged by another run and carries no verdict.
+/// An empty render means rendering died silently and would publish a blank page.
 pub(super) fn validate_report(path: &Path, invocation: &InvocationSpec) -> Result<bool> {
     let text =
         fs::read_to_string(path).with_context(|| format!("read report: {}", path.display()))?;

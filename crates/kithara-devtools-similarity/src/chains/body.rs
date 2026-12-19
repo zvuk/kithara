@@ -1,6 +1,5 @@
-//! Body facts: every call site with the decision arms enclosing it, the arms
-//! themselves with their line span and inline tokens, and the local bindings
-//! whose types the resolver infers receivers from.
+//! Body facts: call sites with enclosing decision arms, arm spans and inline
+//! tokens, and local bindings used to infer receivers.
 
 use kithara_devtools_ratchet::parse::starts_uppercase;
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
@@ -146,7 +145,7 @@ pub(super) enum SiteKind {
     New,
 }
 
-/// A place in a body that may reach another function.
+/// A place in a body that can reach another function.
 #[derive(Debug)]
 pub(super) struct Site {
     pub(super) recv: Option<Desc>,

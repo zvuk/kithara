@@ -2,7 +2,7 @@ use std::fmt;
 
 use anyhow::Error;
 
-/// A child-command failure that should be reported without a wrapper backtrace.
+/// A child-command failure that must be reported without a wrapper backtrace.
 #[derive(Debug)]
 #[non_exhaustive]
 #[derive(derive_more::Error)]
@@ -73,11 +73,10 @@ impl ChildFailure {
 /// A check ran to completion and did not pass.
 ///
 /// This is not an error: nothing went wrong with the tool, and there is no
-/// state to inspect. Carried as one so it can travel the same `Result` as a
-/// real failure, and recognised at the top so the two print differently - a
-/// failure earns a backtrace, a verdict earns a sentence. Twenty-three frames
-/// of runtime internals under "the code has ten style violations" says the
-/// program broke, which is the one thing that did not happen.
+/// state to inspect. It uses `Result` to share the return channel with real
+/// failures. The top level prints failures with backtraces and verdicts as a
+/// sentence. A backtrace under style violations would wrongly say the program
+/// broke.
 #[derive(Debug, derive_more::Error)]
 #[error(ignore)]
 pub struct NotClean {

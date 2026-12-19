@@ -50,7 +50,7 @@ pub fn run_process(request: &ProcessRequest<'_>) -> Result<ProcessOutcome, Proce
     run_process_with_env(request, &[])
 }
 
-/// Run a child process with captured files and additional environment variables.
+/// Run a child process with captured files and more environment variables.
 ///
 /// # Errors
 /// Returns `ProcessError` when spawning fails or the executable is missing.

@@ -82,7 +82,7 @@ pub struct VizArgs {
     #[arg(long)]
     pub(crate) scenario: Option<String>,
 
-    /// Merge a previously captured manual JSONL trace.
+    /// Merge a before captured manual JSONL trace.
     #[arg(long)]
     pub(crate) trace: Option<PathBuf>,
 

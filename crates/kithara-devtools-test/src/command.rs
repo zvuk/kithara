@@ -26,16 +26,17 @@ use super::{
 #[derive(Debug, Args)]
 #[command(trailing_var_arg = true)]
 pub struct TestArgs {
-    /// Arguments for the configured test command. Recipe-level flags accepted anywhere:
-    /// `--lane=<configured-name>`, `--flash=true|false|on|off`, `--no-flash`,
-    /// `--loom=true|false|on|off`, `--no-loom`, `--no-block=true|false|on|off`,
-    /// `--load=true|false|on|off`, `--net-backend=<configured-name>`, `--narrow=<filterset>`,
-    /// `--platform=<configured-name>` (only the tests declared for that platform),
-    /// `--draft` (the lane's share of the required packages and the pull request's
-    /// `KITHARA_PR_TESTS` block; admitted Cargo suites keep their native selection),
-    /// `--rest-of-draft` (what a passed `--draft` run of the same block left of the lane),
-    /// `--selection-output=<path>` (JSON lane names), and `--expected-tests=<path>`
-    /// (UTF-8 TSV: binary ID, tab, full test name per line).
+    /// Arguments for the configured test command. Recipe-level flags work anywhere:
+    ///
+    /// - `--lane=<configured-name>`, `--flash=true|false|on|off`, `--no-flash`.
+    /// - `--loom=true|false|on|off`, `--no-loom`, `--no-block=true|false|on|off`.
+    /// - `--load=true|false|on|off`, `--net-backend=<configured-name>`, `--narrow=<filterset>`.
+    /// - `--platform=<configured-name>`: only tests declared for that platform.
+    /// - `--draft`: required packages and the PR's `KITHARA_PR_TESTS` block.
+    ///   Admitted Cargo suites keep native selection.
+    /// - `--rest-of-draft`: the lane share left by a passed `--draft` run.
+    /// - `--selection-output=<path>`: JSON lane names.
+    /// - `--expected-tests=<path>`: UTF-8 TSV (binary ID, tab, test name per line).
     #[arg(value_name = "ARGS", allow_hyphen_values = true)]
     pub(crate) args: Vec<String>,
 }
@@ -96,8 +97,8 @@ pub(super) fn run_draft(
     execute(test, root, lane, &mut command)
 }
 
-/// Whether the test command given `args` runs any lane: a `--draft` run of a
-/// lane that holds none of the draft scope `pr_tests` completes runs nothing.
+/// Whether the test command given `args` runs any lane. A `--draft` run
+/// of a lane holding none of draft scope `pr_tests` runs nothing.
 ///
 /// # Errors
 ///
@@ -226,9 +227,8 @@ pub fn selection_receipt<'a>(
         .transpose()
 }
 
-/// Reports build time before the verdict rather than after it: a red lane is exactly when the
-/// build's share of the wall clock needs explaining, and reporting after an early return would
-/// print the number only for lanes that passed.
+/// Reports build time before the verdict, not after it. A red lane needs
+/// build-time context, and an early return would skip printing it.
 pub(super) fn run_lane(
     test: &TestCommandConfig,
     root: &Path,
@@ -247,7 +247,7 @@ pub(super) fn run_lane(
     execute(test, root, lane_name, &mut command)
 }
 
-/// Runs a lane's command and judges it by its report as well as its status.
+/// Runs a lane's command and judges it by its report and its status.
 pub(super) fn execute(
     test: &TestCommandConfig,
     root: &Path,
@@ -353,9 +353,9 @@ pub fn nextest_command_for_lane(
 }
 
 /// Resolve a test request (`--lane`, `--platform`, `--narrow`, toggles, and
-/// runner arguments) narrowed to the workspace packages and test targets that
-/// can match its selection, returning the narrowed lane and passthrough runner
-/// arguments. Documentation arguments are consumed into the resolved lane.
+/// runner arguments) to matching workspace packages and test targets.
+/// Returns the narrowed lane and passthrough runner arguments. Documentation
+/// arguments are consumed into the resolved lane.
 ///
 /// # Errors
 ///
@@ -561,9 +561,9 @@ mod selection_tests {
         }
     }
 
-    /// What a passed draft leaves of a lane is the lane's own command with
-    /// the draft scope taken out: a lane the draft held loses that share, one
-    /// it held none of runs whole, and a Cargo suite it held ran whole already.
+    /// What a passed draft leaves of a lane: its command without the draft
+    /// scope. A held lane loses that share, an unheld lane runs whole, and a
+    /// held Cargo suite already ran whole.
     #[test]
     fn the_rest_of_a_draft_is_the_lane_without_the_draft_scope() {
         let mut test = drafted();

@@ -150,7 +150,7 @@ fn render_type(ty: &Type) -> String {
 }
 
 /// Last path segment of a peeled `TypePath`, if any. Returns None for
-/// compound types with multiple type args (`HashMap<K, V>`).
+/// compound types with more than one type arg (`HashMap<K, V>`).
 fn leaf_struct_name(ty: &Type) -> Option<String> {
     let Type::Path(TypePath { path, .. }) = ty else {
         return None;

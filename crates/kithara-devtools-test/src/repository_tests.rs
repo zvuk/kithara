@@ -518,10 +518,10 @@ fn build_closure<'a>(selected: &BTreeSet<&'a str>, metadata: &'a Metadata) -> BT
     built
 }
 
-/// Every feature a lane resolves to, at its defaults and with each toggle it
-/// can carry requested on, is one its build declares: `pkg/feature` by a
-/// member the lane builds, a bare feature by a member it selects, since
-/// cargo applies a bare feature to the selected packages only.
+/// Every feature a lane resolves to, by default or with each toggle on, must
+/// be declared by its build. A member the lane builds declares `pkg/feature`.
+/// A selected member declares a bare feature, because cargo applies bare
+/// features to selected packages only.
 #[test]
 fn every_feature_a_lane_resolves_to_is_declared_by_its_build() {
     let metadata = this_workspace();
@@ -598,9 +598,9 @@ fn flag_groups<S: AsRef<str>>(args: &[S]) -> Vec<(String, Option<String>)> {
 mod native {
     use super::*;
 
-    /// Contract 15: the pinned nextest asks `cargo test` to build exactly the
-    /// cargo arguments a lane derives, so the typed options are the build every
-    /// runner of the lane gets and the build the planner reads.
+    /// Contract 15: the pinned nextest asks `cargo test` for the exact cargo
+    /// arguments a lane derives. Those typed options define the build every
+    /// runner gets and the build the planner reads.
     ///
     /// Each nextest lane lists through the pinned nextest with `CARGO` pointed at
     /// a script that captures the first lane's real metadata and records its

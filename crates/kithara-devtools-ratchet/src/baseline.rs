@@ -12,9 +12,9 @@ use super::violation::{Report, Severity, Violation};
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 pub struct Baseline {
-    /// Per-check entries: `check_id` → (`key` → recorded count).
+    /// Per-check entries: `check_id` -> (`key` -> recorded count).
     /// Cannot use `deny_unknown_fields` here because `serde(flatten)` over a
-    /// map collects all remaining fields — those are the per-check sections.
+    /// map collects all remaining fields - those are the per-check sections.
     #[serde(flatten)]
     pub checks: BTreeMap<String, BTreeMap<String, u64>>,
     #[serde(default = "default_schema_version")]
@@ -174,12 +174,10 @@ impl Baseline {
 
 /// Canonical, line-insensitive identity of a violation key for ratchet
 /// matching. A key looks like `<rel/path.rs>[:line[:col]][:Type][::name]`.
-/// This strips the leading `:line[:col]` numeric segments that follow the file
-/// path *iff* a symbolic segment (a type, field, or name) follows them, so a
-/// violation keeps its identity when an unrelated edit shifts its line number
-/// (e.g. rustfmt re-wrapping an import block above it). Purely positional keys
-/// (`path:line:col` with no symbolic tail, such as a loop-body location) are
-/// returned unchanged, since the line is their only stable handle.
+/// Strips leading `:line[:col]` segments only if a symbolic segment follows.
+/// That keeps violation identity when unrelated edits shift line numbers
+/// (for example rustfmt wrapping imports). Purely positional keys
+/// (`path:line:col` with no symbolic tail) stay unchanged.
 fn canonical_key(key: &str) -> String {
     let Some((path, rest)) = key.split_once(':') else {
         return key.to_string();

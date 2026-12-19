@@ -126,9 +126,9 @@ pub fn qualified(scope: &[String], name: &str) -> String {
 }
 
 /// Stable string for "subject" expressions (paths, field chains, zero-arg
-/// method calls, references). Returns `None` for literals/calls/closures —
+/// method calls, references). Returns `None` for literals/calls/closures -
 /// expressions that cannot be a sensible canonical key for grouping or
-/// equality (e.g. for matching same-source loops or accumulator targets).
+/// equality (for example for matching same-source loops or accumulator targets).
 #[must_use]
 pub fn canonical_subject(e: &Expr) -> Option<String> {
     match e {
@@ -191,10 +191,10 @@ pub enum AccessKind {
 
 #[derive(Debug, Clone)]
 pub struct PassthroughOpts {
-    /// `as_ref`, `as_mut`, `as_str`, `as_slice`, `borrow`, `lock`, `read`, ... —
+    /// `as_ref`, `as_mut`, `as_str`, `as_slice`, `borrow`, `lock`, `read`, ... -
     /// 0-arg methods that expose internal data.
     pub expose_methods: Vec<String>,
-    /// `Some`, `Ok`, `Box::new`, `Cow::Borrowed`, ... — single-arg ctors that
+    /// `Some`, `Ok`, `Box::new`, `Cow::Borrowed`, ... - single-arg ctors that
     /// wrap a passthrough value and preserve data identity.
     pub wrapper_ctors: Vec<String>,
 }
@@ -342,7 +342,7 @@ fn expr_to_passthrough(e: &Expr, opts: &PassthroughOpts) -> Option<AccessPath> {
 }
 
 /// Render an `Expr::Path` callee as `"a::b::c"`. Returns `None` for non-path
-/// callees (e.g. closures, parenthesised expressions).
+/// callees (for example closures, parenthesised expressions).
 fn path_string(e: &Expr) -> Option<String> {
     let Expr::Path(p) = e else { return None };
     let segs: Vec<String> = p
@@ -406,9 +406,8 @@ pub fn first_self_field(e: &Expr) -> Option<String> {
 }
 
 /// Detect whether the return type **exposes** an interior-mutability handle.
-/// Recognized shapes: `&T`, `&mut T`, `T`, `Option<T>`, `Arc<T>`, `Rc<T>`,
-/// `Arc<&T>`, etc., where any path segment in the type tree matches one of
-/// `mutable_types` (by last identifier of that segment).
+/// Matches `&T`, `&mut T`, `T`, `Option<T>`, `Arc<T>`, `Rc<T>`, and `Arc<&T>`.
+/// Any segment matching `mutable_types` by its last ident triggers a hit.
 ///
 /// Used by P3 (mutation handle detection) to flag `pub(crate) fn x_handle(&self) ->
 /// Arc<AtomicUsize>` style methods, not just `&AtomicUsize` references.
@@ -489,7 +488,7 @@ pub fn collect_self_field_writes(method: &ImplItemFn, writer_methods: &[String])
 #[derive(Debug)]
 pub struct Scope<'a> {
     pub impls: Vec<&'a ItemImpl>,
-    /// Module path components, e.g. `["foo", "bar"]`. Empty for file root.
+    /// Module path components, for example `["foo", "bar"]`. Empty for file root.
     pub path: Vec<String>,
     pub structs: Vec<&'a syn::ItemStruct>,
 }

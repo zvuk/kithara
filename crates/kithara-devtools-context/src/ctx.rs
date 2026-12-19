@@ -82,7 +82,7 @@ impl Ctx {
     /// Resolves the selected workspace dependency graph with Cargo metadata.
     ///
     /// # Errors
-    /// Returns an error if executing `cargo metadata` fails.
+    /// Returns an error if running `cargo metadata` fails.
     pub fn resolved_metadata(&self) -> Result<Metadata> {
         MetadataCommand::new()
             .manifest_path(self.root.join("Cargo.toml"))

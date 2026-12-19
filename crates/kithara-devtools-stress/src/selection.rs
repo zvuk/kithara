@@ -121,8 +121,8 @@ pub(super) fn resolve_lanes(
     Ok(lanes)
 }
 
-/// A mode or a lane names the directory its evidence lands in, so it has to be
-/// a plain directory name rather than anything that could climb out of the run.
+/// A mode or lane names the directory its evidence lands in. It must be a
+/// plain directory name that cannot climb out of the run.
 pub(super) fn validate_directory_name(kind: &str, name: &str) -> Result<()> {
     let mut components = Path::new(name).components();
     let single =

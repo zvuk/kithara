@@ -24,9 +24,9 @@ pub(crate) struct Coverage {
     pub(crate) functions: usize,
 }
 
-/// Decision rows come before pairs, and the shorter side ranks them. A row
-/// over the functions of a listed row is dropped; every row needs enough units
-/// and lines on each side, and a decision row needs alike sides.
+/// Decision rows come before pairs, and the shorter side ranks them.
+/// Rows over a listed row's functions are dropped. Every row needs enough units
+/// and lines, and decision rows need alike sides.
 pub(super) fn long_chains(chains: Vec<Chain>, config: &ChainConfig) -> Vec<Chain> {
     let mut rows: Vec<Chain> = chains
         .into_iter()

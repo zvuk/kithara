@@ -81,7 +81,7 @@ pub struct AssessArgs {
 ///
 /// # Errors
 ///
-/// Returns an error if collecting signals, executing analyzers, or writing artifacts fails.
+/// Returns an error if collecting signals, running analyzers, or writing artifacts fails.
 pub fn run(args: &AssessArgs, ctx: &Ctx) -> Result<()> {
     let start_source = collect::capture_source(ctx)?;
     let draft = collect::collect(args, ctx, &start_source, &[])?;
