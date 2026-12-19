@@ -91,7 +91,7 @@ impl BroadcastPhase {
         let is_on_air = broadcast.is_on_air();
         let telemetry = broadcast.telemetry();
         let qr_ascii = if is_on_air && !url.is_empty() {
-            qr::encode(&url).to_ascii()
+            qr::encode(&url).to_string()
         } else {
             String::new()
         };

@@ -84,7 +84,7 @@ impl Engine {
             output_devices: probe_output_devices(),
             probe_output_devices,
             broadcast,
-            master_outputs: MasterOutputsHandle::new(),
+            master_outputs: MasterOutputsHandle::default(),
             recording,
             analysis,
             config,

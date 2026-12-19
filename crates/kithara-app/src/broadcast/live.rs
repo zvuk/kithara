@@ -71,7 +71,7 @@ impl Packager for Backend {
             return Ok(None);
         };
         let mut config = config.with_sample_rate(sample_rate);
-        config.bind = bind_mode.socket_addr();
+        config.bind = bind_mode.into();
         let (output, handle) = Broadcast::start(config)?;
         let output: Box<dyn LiveOutput> = Box::new(output);
         master.set_slot(host, MasterSlot::Broadcast, Some(output))?;

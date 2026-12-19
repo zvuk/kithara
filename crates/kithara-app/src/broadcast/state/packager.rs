@@ -1,7 +1,26 @@
-use std::error::Error;
+use std::{
+    error::Error,
+    net::{Ipv4Addr, SocketAddr},
+};
 
-use super::super::BroadcastBindMode;
 use crate::{master_outputs::MasterOutputsHandle, pools::AppHost};
+
+/// Loopback by default; LAN binds every interface on an ephemeral port.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BroadcastBindMode {
+    #[default]
+    Loopback,
+    Lan,
+}
+
+impl From<BroadcastBindMode> for SocketAddr {
+    fn from(mode: BroadcastBindMode) -> Self {
+        match mode {
+            BroadcastBindMode::Loopback => Self::from((Ipv4Addr::LOCALHOST, 0)),
+            BroadcastBindMode::Lan => Self::from((Ipv4Addr::UNSPECIFIED, 0)),
+        }
+    }
+}
 
 pub(crate) type BroadcastResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -82,7 +101,7 @@ mod tests {
     fn a_request_without_a_measured_rate_keeps_asking() {
         let mut bar = broadcaster::<Unmeasured>();
         let host = host();
-        let mut master = MasterOutputsHandle::new();
+        let mut master = MasterOutputsHandle::default();
 
         bar.toggle(&mut master);
         bar.poll(&host, &mut master);
@@ -104,21 +123,21 @@ mod tests {
     fn a_request_no_packager_can_serve_returns_the_bar_to_off() {
         let mut bar = broadcaster::<Absent>();
         let host = host();
-        let mut master = MasterOutputsHandle::new();
+        let mut master = MasterOutputsHandle::default();
 
         bar.toggle(&mut master);
         bar.poll(&host, &mut master);
 
         assert!(matches!(bar.phase, Phase::Off));
         assert!(!bar.is_on_air());
-        assert!(bar.last_error().is_some());
+        assert!(bar.telemetry().last_error.is_some());
     }
 
     #[kithara::test]
     fn a_served_request_puts_the_bar_on_air_with_the_stream_url() {
         let mut bar = broadcaster::<Ready>();
         let host = host();
-        let mut master = MasterOutputsHandle::new();
+        let mut master = MasterOutputsHandle::default();
 
         bar.toggle(&mut master);
         assert!(!bar.is_on_air(), "a request is not yet a stream");
@@ -132,7 +151,7 @@ mod tests {
     fn stopping_hands_over_a_job_and_finishes_only_on_completion() {
         let mut bar = broadcaster::<Ready>();
         let host = host();
-        let mut master = MasterOutputsHandle::new();
+        let mut master = MasterOutputsHandle::default();
         bar.toggle(&mut master);
         bar.poll(&host, &mut master);
 
@@ -156,7 +175,7 @@ mod tests {
     fn toggling_a_pending_request_withdraws_it() {
         let mut bar = broadcaster::<Unmeasured>();
         let host = host();
-        let mut master = MasterOutputsHandle::new();
+        let mut master = MasterOutputsHandle::default();
         bar.toggle(&mut master);
 
         assert!(
@@ -174,13 +193,16 @@ mod tests {
 
     #[kithara::test]
     fn bind_mode_defaults_to_loopback_and_rebinds_on_mode_change() {
-        let (mut bar, host, mut master) =
-            (broadcaster::<Ready>(), host(), MasterOutputsHandle::new());
+        let (mut bar, host, mut master) = (
+            broadcaster::<Ready>(),
+            host(),
+            MasterOutputsHandle::default(),
+        );
         assert_eq!(bar.bind_mode(), BroadcastBindMode::Loopback);
         assert_eq!(
             (
-                BroadcastBindMode::Loopback.socket_addr(),
-                BroadcastBindMode::Lan.socket_addr()
+                SocketAddr::from(BroadcastBindMode::Loopback),
+                SocketAddr::from(BroadcastBindMode::Lan)
             ),
             (
                 SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
@@ -206,7 +228,7 @@ mod tests {
         absent.poll(&host, &mut master);
         assert!(
             matches!(absent.phase, Phase::Off)
-                && absent.last_error() == Some("no packager in this build")
+                && absent.telemetry().last_error.as_deref() == Some("no packager in this build")
         );
     }
 }

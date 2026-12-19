@@ -1,11 +1,6 @@
-const MAX_BYTES: usize = 78;
-const FORMAT_MASK0_L: u16 = 0x77c4;
-const VERSIONS: [(usize, usize, usize, usize); 4] = [
-    (21, 19, 7, 17),
-    (25, 34, 10, 32),
-    (29, 55, 15, 53),
-    (33, 80, 20, 78),
-];
+use std::fmt::{self, Write as _};
+
+use crate::consts::{QR_FORMAT_MASK0_L, QR_MAX_BYTES, QR_MAX_CODEWORDS, QR_MAX_ECC, QR_VERSIONS};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct QrMatrix {
@@ -18,17 +13,19 @@ impl QrMatrix {
     pub(crate) fn get(&self, x: usize, y: usize) -> bool {
         x < self.size && y < self.size && self.modules[y * self.size + x]
     }
+}
 
-    #[must_use]
-    pub(crate) fn to_ascii(&self) -> String {
-        (0..self.size)
-            .map(|y| {
-                (0..self.size)
-                    .map(|x| if self.get(x, y) { '#' } else { ' ' })
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+impl fmt::Display for QrMatrix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for y in 0..self.size {
+            if y > 0 {
+                f.write_char('\n')?;
+            }
+            for x in 0..self.size {
+                f.write_char(if self.get(x, y) { '#' } else { ' ' })?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -40,25 +37,23 @@ pub(crate) fn encode(payload: &str) -> QrMatrix {
             modules: Vec::new(),
         };
     }
-    let bytes = &payload.as_bytes()[..payload.len().min(MAX_BYTES)];
-    let idx = VERSIONS
+    let bytes = &payload.as_bytes()[..payload.len().min(QR_MAX_BYTES)];
+    let idx = QR_VERSIONS
         .iter()
         .position(|r| bytes.len() <= r.3)
         .unwrap_or(3);
-    let (s, data_cw, ecc_cw, _) = VERSIONS[idx];
+    let (s, data_cw, ecc_cw, _) = QR_VERSIONS[idx];
     let (mut m, mut r) = (vec![false; s * s], vec![false; s * s]);
     paint_finders(s, &mut m, &mut r);
     paint_fixed(idx + 1, s, &mut m, &mut r);
-    let words = codewords(bytes, data_cw, ecc_cw);
-    let bits: Vec<bool> = words
-        .iter()
-        .flat_map(|&b| (0..8).rev().map(move |k| (b >> k) & 1 == 1))
-        .collect();
+    let (words, word_len) = codewords(bytes, data_cw, ecc_cw);
+    let total_bits = word_len * 8;
     for (i, (x, y)) in data_coords(s, &r).into_iter().enumerate() {
-        m[y * s + x] = bits.get(i).copied().unwrap_or(false) ^ ((x + y) % 2 == 0);
+        let bit = i < total_bits && ((words[i / 8] >> (7 - (i % 8))) & 1 == 1);
+        m[y * s + x] = bit ^ ((x + y) % 2 == 0);
     }
     for i in 0..15 {
-        let bit = (FORMAT_MASK0_L >> i) & 1 == 1;
+        let bit = (QR_FORMAT_MASK0_L >> i) & 1 == 1;
         let (x1, y1) = match i {
             0..=5 => (8, i),
             6 => (8, 7),
@@ -79,36 +74,37 @@ pub(crate) fn encode(payload: &str) -> QrMatrix {
     }
 }
 
-fn codewords(bytes: &[u8], data_cw: usize, ecc_cw: usize) -> Vec<u8> {
-    let mut bits = Vec::with_capacity(data_cw * 8);
-    for (v, w) in [
-        (0b0100_u8, 4),
-        (u8::try_from(bytes.len()).unwrap_or(u8::MAX), 8),
-    ] {
-        bits.extend((0..w).rev().map(|k| (v >> k) & 1 == 1));
+fn push_bits(buf: &mut [u8], bit_pos: &mut usize, val: u8, width: usize) {
+    for k in (0..width).rev() {
+        if (val >> k) & 1 == 1 {
+            buf[*bit_pos / 8] |= 1 << (7 - (*bit_pos % 8));
+        }
+        *bit_pos += 1;
     }
-    bits.extend(
-        bytes
-            .iter()
-            .flat_map(|&b| (0..8).rev().map(move |k| (b >> k) & 1 == 1)),
+}
+
+fn codewords(bytes: &[u8], data_cw: usize, ecc_cw: usize) -> ([u8; QR_MAX_CODEWORDS], usize) {
+    let mut data = [0_u8; QR_MAX_CODEWORDS];
+    let mut bit_pos = 0;
+    push_bits(&mut data, &mut bit_pos, 0b0100, 4);
+    push_bits(
+        &mut data,
+        &mut bit_pos,
+        u8::try_from(bytes.len()).unwrap_or(u8::MAX),
+        8,
     );
-    bits.resize((bits.len() + 4).min(data_cw * 8).next_multiple_of(8), false);
-    let mut data: Vec<u8> = bits
-        .chunks(8)
-        .map(|c| {
-            c.iter()
-                .enumerate()
-                .fold(0, |v, (i, &s)| v | (u8::from(s) << (7 - i)))
-        })
-        .collect();
+    for &b in bytes {
+        push_bits(&mut data, &mut bit_pos, b, 8);
+    }
+    let padded_bits = (bit_pos + 4).min(data_cw * 8).next_multiple_of(8);
     let mut pad = 0xec_u8;
-    while data.len() < data_cw {
-        data.push(pad);
+    for slot in &mut data[padded_bits / 8..data_cw] {
+        *slot = pad;
         pad ^= 0xfd;
     }
-    data.truncate(data_cw);
-    data.extend(rs(&data, ecc_cw));
-    data
+    let (payload, ecc) = data.split_at_mut(data_cw);
+    rs(payload, ecc_cw, &mut ecc[..ecc_cw]);
+    (data, data_cw + ecc_cw)
 }
 
 fn paint_finders(s: usize, m: &mut [bool], r: &mut [bool]) {
@@ -173,29 +169,30 @@ fn data_coords(s: usize, r: &[bool]) -> Vec<(usize, usize)> {
     out
 }
 
-fn rs(data: &[u8], degree: usize) -> Vec<u8> {
-    let mut g = vec![1_u8];
+fn rs(data: &[u8], degree: usize, out: &mut [u8]) {
+    let mut g = [0_u8; QR_MAX_ECC + 1];
+    g[0] = 1;
     for p in 0..degree {
-        let (mut next, root) = (
-            vec![0_u8; g.len() + 1],
-            (0..p).fold(1_u8, |v, _| gf_mul(v, 2)),
-        );
-        for (j, &c) in g.iter().enumerate() {
-            (next[j], next[j + 1]) = (next[j] ^ c, next[j + 1] ^ gf_mul(c, root));
+        let mut next = [0_u8; QR_MAX_ECC + 1];
+        let root = (0..p).fold(1_u8, |v, _| gf_mul(v, 2));
+        for j in 0..=p {
+            let c = g[j];
+            next[j] ^= c;
+            next[j + 1] ^= gf_mul(c, root);
         }
         g = next;
     }
-    let mut w = data.to_vec();
-    w.resize(data.len() + degree, 0);
+    let mut w = [0_u8; QR_MAX_CODEWORDS];
+    w[..data.len()].copy_from_slice(data);
     for i in 0..data.len() {
         let f = w[i];
         if f != 0 {
-            g.iter()
-                .enumerate()
-                .for_each(|(j, &c)| w[i + j] ^= gf_mul(c, f));
+            for (j, &c) in g[..=degree].iter().enumerate() {
+                w[i + j] ^= gf_mul(c, f);
+            }
         }
     }
-    w.split_off(data.len())
+    out[..degree].copy_from_slice(&w[data.len()..data.len() + degree]);
 }
 
 fn gf_mul(mut a: u8, mut b: u8) -> u8 {
@@ -265,6 +262,6 @@ mod tests {
             (0..len).map(|i| read(12 + i * 8, 8)).collect::<Vec<_>>(),
             url.as_bytes()
         );
-        assert!(!m.to_ascii().is_empty());
+        assert!(!m.to_string().is_empty());
     }
 }

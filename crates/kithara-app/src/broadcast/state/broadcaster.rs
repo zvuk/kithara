@@ -8,8 +8,10 @@ use kithara::platform::{
 use super::{BroadcastTelemetry, Packager};
 use crate::{broadcast::BroadcastBindMode, master_outputs::MasterOutputsHandle, pools::AppHost};
 
+#[derive(fieldwork::Fieldwork)]
 pub(crate) struct Broadcaster<P: Packager> {
     pub(super) phase: Phase<P>,
+    #[fieldwork(get(vis = "pub(crate)", copy))]
     bind_mode: BroadcastBindMode,
     config: P::Config,
     last_error: Option<String>,
@@ -37,10 +39,6 @@ impl<P: Packager> Broadcaster<P> {
         }
     }
 
-    pub(crate) fn bind_mode(&self) -> BroadcastBindMode {
-        self.bind_mode
-    }
-
     pub(crate) fn complete_stop(&mut self) {
         if matches!(self.phase, Phase::Stopping) {
             self.phase = if mem::take(&mut self.restart_after_stop) {
@@ -62,10 +60,6 @@ impl<P: Packager> Broadcaster<P> {
 
     pub(crate) const fn is_pending(&self) -> bool {
         matches!(self.phase, Phase::Requested | Phase::Stopping)
-    }
-
-    pub(crate) fn last_error(&self) -> Option<&str> {
-        self.last_error.as_deref()
     }
 
     pub(crate) fn poll(&mut self, host: &AppHost, master: &mut MasterOutputsHandle) {

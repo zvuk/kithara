@@ -1,6 +1,6 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
-#[cfg(all(not(target_arch = "wasm32"), test))]
+#[cfg(not(target_arch = "wasm32"))]
 use kithara_platform::time::Duration;
 
 #[cfg(test)]
@@ -25,6 +25,12 @@ pub(crate) const TICK_FRAMES: NonZeroUsize = match NonZeroUsize::new(4_096) {
     Some(value) => value,
     None => unreachable!(),
 };
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const MAX_TRACKED_PEERS: usize = 256;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const LISTENER_WINDOW: Duration = Duration::from_secs(15);
 
 #[cfg(test)]
 pub(crate) const MPEG_TIMESCALE: u32 = 90_000;

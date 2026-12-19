@@ -11,9 +11,7 @@ use ringbuf::{
     traits::{Consumer, Observer, Producer, Split},
 };
 
-use crate::pools::AppHost;
-
-const RING_CAP: usize = 16;
+use crate::{consts::MASTER_OUTPUT_RING_CAP, pools::AppHost};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MasterSlot {
@@ -63,16 +61,39 @@ impl LiveOutput for MasterOutputs {
     }
 }
 
+type SlotChannel = (HeapProd<SlotCmd>, HeapCons<Box<dyn LiveOutput>>);
+
+#[derive(Default)]
 pub(crate) struct MasterOutputsHandle {
-    channel: Option<(HeapProd<SlotCmd>, HeapCons<Box<dyn LiveOutput>>)>,
+    channel: Option<SlotChannel>,
     pending_clears: [bool; 2],
 }
 
 impl MasterOutputsHandle {
-    pub(crate) fn new() -> Self {
-        Self {
-            channel: None,
-            pending_clears: [false; 2],
+    pub(crate) fn clear_slot(&mut self, slot: MasterSlot) {
+        self.drain_retired();
+        if let Some((tx, _)) = self.channel.as_mut() {
+            self.pending_clears[slot as usize] = tx.try_push((slot, None)).is_err();
+        }
+    }
+
+    pub(crate) fn detach(&mut self, host: &AppHost) {
+        self.clear_slot(MasterSlot::Recording);
+        self.clear_slot(MasterSlot::Broadcast);
+        let _ = host.detach_outputs(Tap::Master);
+        self.drain_retired();
+        (self.channel, self.pending_clears) = (None, [false; 2]);
+    }
+
+    pub(crate) fn drain_retired(&mut self) {
+        let Some((tx, rx)) = self.channel.as_mut() else {
+            return;
+        };
+        while rx.try_pop().is_some() {}
+        for slot in [MasterSlot::Recording, MasterSlot::Broadcast] {
+            if self.pending_clears[slot as usize] && tx.try_push((slot, None)).is_ok() {
+                self.pending_clears[slot as usize] = false;
+            }
         }
     }
 
@@ -83,8 +104,10 @@ impl MasterOutputsHandle {
         output: Option<Box<dyn LiveOutput>>,
     ) -> Result<(), PlayError> {
         if output.is_some() && self.channel.is_none() {
-            let ((ct, cr), (rt, rr)) =
-                (HeapRb::new(RING_CAP).split(), HeapRb::new(RING_CAP).split());
+            let ((ct, cr), (rt, rr)) = (
+                HeapRb::new(MASTER_OUTPUT_RING_CAP).split(),
+                HeapRb::new(MASTER_OUTPUT_RING_CAP).split(),
+            );
             let mut group = OutputGroup::new();
             group.push(MasterOutputs {
                 slots: [None, None],
@@ -103,33 +126,6 @@ impl MasterOutputsHandle {
         }
         Ok(())
     }
-
-    pub(crate) fn clear_slot(&mut self, slot: MasterSlot) {
-        self.drain_retired();
-        if let Some((tx, _)) = self.channel.as_mut() {
-            self.pending_clears[slot as usize] = tx.try_push((slot, None)).is_err();
-        }
-    }
-
-    pub(crate) fn drain_retired(&mut self) {
-        let Some((tx, rx)) = self.channel.as_mut() else {
-            return;
-        };
-        while rx.try_pop().is_some() {}
-        for slot in [MasterSlot::Recording, MasterSlot::Broadcast] {
-            if self.pending_clears[slot as usize] && tx.try_push((slot, None)).is_ok() {
-                self.pending_clears[slot as usize] = false;
-            }
-        }
-    }
-
-    pub(crate) fn detach(&mut self, host: &AppHost) {
-        self.clear_slot(MasterSlot::Recording);
-        self.clear_slot(MasterSlot::Broadcast);
-        let _ = host.detach_outputs(Tap::Master);
-        self.drain_retired();
-        (self.channel, self.pending_clears) = (None, [false; 2]);
-    }
 }
 
 #[cfg(test)]
@@ -139,18 +135,21 @@ mod tests {
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
-    use kithara::{platform::sync::Arc, signal::ChannelLayout};
+    use ::kithara::platform::sync::Arc;
     use kithara_test_utils::kithara;
 
     use super::*;
 
     struct Probe(Arc<AtomicUsize>, Arc<AtomicBool>);
+
     impl LiveOutput for Probe {
         fn reconfigure(&mut self, _: AudioSpec) {}
+
         fn write_stereo(&mut self, _: usize, _: &[f32], _: &[f32]) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
     }
+
     impl Drop for Probe {
         fn drop(&mut self) {
             self.1.store(true, Ordering::Release);
@@ -159,16 +158,15 @@ mod tests {
 
     #[kithara::test(native)]
     fn recording_and_broadcast_slots_coexist_without_drops_or_rt_drops() {
-        let spec = AudioSpec::new(
-            ChannelLayout::Stereo,
-            NonZeroU32::new(48_000).expect("rate"),
-        );
+        let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("rate"));
         for (keep, other) in [
             (MasterSlot::Recording, MasterSlot::Broadcast),
             (MasterSlot::Broadcast, MasterSlot::Recording),
         ] {
-            let ((mut tx, cr), (rt, mut rx)) =
-                (HeapRb::new(RING_CAP).split(), HeapRb::new(RING_CAP).split());
+            let ((mut tx, cr), (rt, mut rx)) = (
+                HeapRb::new(MASTER_OUTPUT_RING_CAP).split(),
+                HeapRb::new(MASTER_OUTPUT_RING_CAP).split(),
+            );
             let mut out = MasterOutputs {
                 slots: [None, None],
                 last_spec: None,

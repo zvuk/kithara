@@ -14,15 +14,16 @@ use kithara_platform::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, WallInstant},
+    time::WallInstant,
     tokio::{net::TcpListener as TokioListener, runtime::Builder as RuntimeBuilder},
 };
 use tower_http::cors::CorsLayer;
 
-use crate::{BroadcastError, BroadcastResult, window::PlaylistSnapshot};
-
-const MAX_TRACKED_PEERS: usize = 256;
-const LISTENER_WINDOW: Duration = Duration::from_secs(15);
+use crate::{
+    BroadcastError, BroadcastResult,
+    consts::{LISTENER_WINDOW, MAX_TRACKED_PEERS},
+    window::PlaylistSnapshot,
+};
 
 #[derive(Debug, Default)]
 pub(crate) struct ListenerTracker {
@@ -30,6 +31,11 @@ pub(crate) struct ListenerTracker {
 }
 
 impl ListenerTracker {
+    fn active_count(&mut self, now: WallInstant) -> u32 {
+        self.prune(now);
+        u32::try_from(self.peers.len()).unwrap_or(u32::MAX)
+    }
+
     fn prune(&mut self, now: WallInstant) {
         self.peers
             .retain(|(_, seen)| now.saturating_duration_since(*seen) <= LISTENER_WINDOW);
@@ -47,11 +53,6 @@ impl ListenerTracker {
             self.peers.swap_remove(idx);
         }
         self.peers.push((ip, now));
-    }
-
-    fn active_count(&mut self, now: WallInstant) -> u32 {
-        self.prune(now);
-        u32::try_from(self.peers.len()).unwrap_or(u32::MAX)
     }
 }
 
@@ -78,7 +79,6 @@ pub(crate) fn reachable_url_addr(bind: SocketAddr, lan: Option<IpAddr>) -> Optio
         .map(|ip| SocketAddr::new(ip, bind.port()))
 }
 
-#[derive(Debug)]
 pub(crate) struct Origin {
     pub(crate) master: Arc<str>,
     pub(crate) snapshot: ArcSwap<PlaylistSnapshot>,
@@ -98,13 +98,17 @@ impl Origin {
         }
     }
 
+    pub(crate) fn active_listeners(&self) -> u32 {
+        self.listeners.lock().active_count(WallInstant::now())
+    }
+
+    pub(crate) fn last_error(&self) -> Option<Arc<str>> {
+        self.last_error.lock().clone()
+    }
+
     pub(crate) fn record_request(&self, peer: IpAddr) {
         self.served_requests.fetch_add(1, Ordering::Release);
         self.listeners.lock().record(peer, WallInstant::now());
-    }
-
-    pub(crate) fn active_listeners(&self) -> u32 {
-        self.listeners.lock().active_count(WallInstant::now())
     }
 
     pub(crate) fn served_requests(&self) -> u64 {
@@ -113,10 +117,6 @@ impl Origin {
 
     pub(crate) fn set_last_error(&self, message: impl Into<Arc<str>>) {
         *self.last_error.lock() = Some(message.into());
-    }
-
-    pub(crate) fn last_error(&self) -> Option<Arc<str>> {
-        self.last_error.lock().clone()
     }
 }
 

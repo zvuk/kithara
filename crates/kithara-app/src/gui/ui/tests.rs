@@ -4380,6 +4380,16 @@ mod stage_visibility {
     fn recording_and_lan_broadcast_writes_translate_cleanly() {
         let mut rig = Rig::offline();
         let s = &mut rig.ui;
+        let write = |s: &mut _, key: &str, value| {
+            translate(
+                s,
+                UiEvent::Write {
+                    key: key.to_owned(),
+                    value,
+                },
+            )
+        };
+        let press = |s: &mut _, key: &str| write(s, key, WriteValue::Trigger);
         assert!(matches!(
             (
                 press(s, "recording.toggle"),

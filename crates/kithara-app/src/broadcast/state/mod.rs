@@ -10,4 +10,5 @@ mod ready;
 mod unmeasured;
 
 pub(crate) use broadcaster::Broadcaster;
+pub use packager::BroadcastBindMode;
 pub(crate) use packager::{BroadcastResult, BroadcastTelemetry, Packager};

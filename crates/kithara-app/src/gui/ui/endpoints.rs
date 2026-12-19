@@ -23,12 +23,30 @@ impl Endpoint {
     const VARIANT: &[&str] = &["deck", "variant"];
     const WINDOW: &[&str] = &["window"];
 
+    const fn command(id: &'static str, value: ValueKind) -> Self {
+        Self {
+            id,
+            value,
+            scopes: Self::GLOBAL,
+            category: EndpointCategory::Command,
+        }
+    }
+
     fn desc(&self) -> EndpointDesc {
         self.scopes
             .iter()
             .fold(EndpointDesc::new(self.value), |desc, scope| {
                 desc.with_scope(scope)
             })
+    }
+
+    const fn telemetry(id: &'static str, value: ValueKind) -> Self {
+        Self {
+            id,
+            value,
+            scopes: Self::GLOBAL,
+            category: EndpointCategory::Telemetry,
+        }
     }
 }
 
@@ -642,114 +660,24 @@ static ENDPOINTS: &[Endpoint] = &[
         value: ValueKind::Trigger,
         scopes: Endpoint::GLOBAL,
     },
-    Endpoint {
-        category: EndpointCategory::Telemetry,
-        id: "broadcast.lan_enabled",
-        value: ValueKind::Bool,
-        scopes: Endpoint::GLOBAL,
-    },
-    Endpoint {
-        category: EndpointCategory::Telemetry,
-        id: "broadcast.segments",
-        value: ValueKind::Text,
-        scopes: Endpoint::GLOBAL,
-    },
-    Endpoint {
-        category: EndpointCategory::Telemetry,
-        id: "broadcast.dropped_samples",
-        value: ValueKind::Text,
-        scopes: Endpoint::GLOBAL,
-    },
-    Endpoint {
-        category: EndpointCategory::Telemetry,
-        id: "broadcast.active_listeners",
-        value: ValueKind::Text,
-        scopes: Endpoint::GLOBAL,
-    },
-    Endpoint {
-        category: EndpointCategory::Telemetry,
-        id: "broadcast.last_error",
-        value: ValueKind::Text,
-        scopes: Endpoint::GLOBAL,
-    },
-    Endpoint {
-        category: EndpointCategory::Telemetry,
-        id: "broadcast.qr",
-        value: ValueKind::Text,
-        scopes: Endpoint::GLOBAL,
-    },
-    Endpoint {
-        category: EndpointCategory::Command,
-        id: "broadcast.toggle_lan",
-        value: ValueKind::Trigger,
-        scopes: Endpoint::GLOBAL,
-    },
-    Endpoint {
-        category: EndpointCategory::Command,
-        id: "broadcast.copy_url",
-        value: ValueKind::Trigger,
-        scopes: Endpoint::GLOBAL,
-    },
-    Endpoint {
-        category: EndpointCategory::Telemetry,
-        id: "recording.active",
-        value: ValueKind::Bool,
-        scopes: Endpoint::GLOBAL,
-    },
-    Endpoint {
-        category: EndpointCategory::Telemetry,
-        id: "recording.elapsed",
-        value: ValueKind::Text,
-        scopes: Endpoint::GLOBAL,
-    },
-    Endpoint {
-        category: EndpointCategory::Telemetry,
-        id: "recording.bytes",
-        value: ValueKind::Text,
-        scopes: Endpoint::GLOBAL,
-    },
-    Endpoint {
-        category: EndpointCategory::Telemetry,
-        id: "recording.clipped",
-        value: ValueKind::Bool,
-        scopes: Endpoint::GLOBAL,
-    },
-    Endpoint {
-        category: EndpointCategory::Telemetry,
-        id: "recording.gain",
-        value: ValueKind::Scalar,
-        scopes: Endpoint::GLOBAL,
-    },
-    Endpoint {
-        category: EndpointCategory::Telemetry,
-        id: "recording.last_error",
-        value: ValueKind::Text,
-        scopes: Endpoint::GLOBAL,
-    },
-    Endpoint {
-        category: EndpointCategory::Command,
-        id: "recording.toggle",
-        value: ValueKind::Trigger,
-        scopes: Endpoint::GLOBAL,
-    },
-    Endpoint {
-        category: EndpointCategory::Command,
-        id: "recording.cut",
-        value: ValueKind::Trigger,
-        scopes: Endpoint::GLOBAL,
-    },
-    Endpoint {
-        category: EndpointCategory::Command,
-        id: "recording.clear_clip",
-        value: ValueKind::Trigger,
-        scopes: Endpoint::GLOBAL,
-    },
-    Endpoint {
-        category: EndpointCategory::Command,
-        id: "recording.gain.set",
-        value: ValueKind::Scalar,
-        scopes: Endpoint::GLOBAL,
-    },
+    Endpoint::telemetry("broadcast.lan_enabled", ValueKind::Bool),
+    Endpoint::telemetry("broadcast.segments", ValueKind::Text),
+    Endpoint::telemetry("broadcast.dropped_samples", ValueKind::Text),
+    Endpoint::telemetry("broadcast.active_listeners", ValueKind::Text),
+    Endpoint::telemetry("broadcast.last_error", ValueKind::Text),
+    Endpoint::telemetry("broadcast.qr", ValueKind::Text),
+    Endpoint::command("broadcast.toggle_lan", ValueKind::Trigger),
+    Endpoint::command("broadcast.copy_url", ValueKind::Trigger),
+    Endpoint::telemetry("recording.active", ValueKind::Bool),
+    Endpoint::telemetry("recording.elapsed", ValueKind::Text),
+    Endpoint::telemetry("recording.bytes", ValueKind::Text),
+    Endpoint::telemetry("recording.clipped", ValueKind::Bool),
+    Endpoint::telemetry("recording.gain", ValueKind::Scalar),
+    Endpoint::telemetry("recording.last_error", ValueKind::Text),
+    Endpoint::command("recording.toggle", ValueKind::Trigger),
+    Endpoint::command("recording.cut", ValueKind::Trigger),
+    Endpoint::command("recording.clear_clip", ValueKind::Trigger),
+    Endpoint::command("recording.gain.set", ValueKind::Scalar),
     Endpoint {
         category: EndpointCategory::Model,
         id: "ui.app.config_path",

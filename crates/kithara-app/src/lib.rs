@@ -9,6 +9,8 @@ mod broadcast;
 pub mod catalog;
 pub mod config;
 #[cfg(feature = "gui")]
+mod consts;
+#[cfg(feature = "gui")]
 pub mod deck;
 pub mod document;
 #[cfg(feature = "gui")]
