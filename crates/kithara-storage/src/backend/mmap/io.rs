@@ -29,16 +29,15 @@ impl DriverIo for MmapDriver {
         let mut displaced = None;
 
         let rewrite_temp: Option<PathBuf> = match &*mmap_guard {
-            MmapState::Rewrite { file, .. } => Some(file.to_path_buf()),
+            MmapState::Rewrite(_, file) => Some(file.to_path_buf()),
             _ => None,
         };
 
         if let Some(len) = final_len {
             if len > 0 {
-                let needs_truncate = matches!(
-                    &*mmap_guard,
-                    MmapState::Active(_) | MmapState::Rewrite { .. }
-                ) && len < mmap_guard.len();
+                let needs_truncate =
+                    matches!(&*mmap_guard, MmapState::Active(_) | MmapState::Rewrite(..))
+                        && len < mmap_guard.len();
 
                 #[cfg(windows)]
                 if rewrite_temp.is_some()
@@ -63,23 +62,12 @@ impl DriverIo for MmapDriver {
                     }
                 }
 
-                if let Some(temp) = rewrite_temp.as_deref() {
-                    fs::rename(temp, &self.config.path)
-                        .map_err(|e| StorageError::Failed(format!("rewrite rename: {e}")))?;
-                }
-
-                *mmap_guard = MmapState::Empty;
-                let arc = Arc::new(MemoryMappedFile::open_ro(&self.config.path)?);
-                *mmap_guard = MmapState::Committed(Arc::clone(&arc));
-                displaced = self.committed.swap(Some(arc));
+                displaced = self.publish(&mut mmap_guard, source)?;
             } else {
                 displaced = self.commit_empty(&mut mmap_guard, rewrite_temp.as_deref())?;
             }
         } else {
-            let is_active = matches!(
-                *mmap_guard,
-                MmapState::Active(_) | MmapState::Rewrite { .. }
-            );
+            let is_active = matches!(*mmap_guard, MmapState::Active(_) | MmapState::Rewrite(..));
             if is_active {
                 #[cfg(windows)]
                 if rewrite_temp.is_some()
@@ -88,18 +76,8 @@ impl DriverIo for MmapDriver {
                     m.flush()?;
                 }
                 Self::unmap_for_commit(&mut mmap_guard);
-                if let Some(temp) = rewrite_temp.as_deref() {
-                    fs::rename(temp, &self.config.path)
-                        .map_err(|e| StorageError::Failed(format!("rewrite rename: {e}")))?;
-                }
-                *mmap_guard = MmapState::Empty;
-                if self.config.path.exists()
-                    && fs::metadata(&self.config.path).is_ok_and(|m| m.len() > 0)
-                {
-                    let arc = Arc::new(MemoryMappedFile::open_ro(&self.config.path)?);
-                    *mmap_guard = MmapState::Committed(Arc::clone(&arc));
-                    displaced = self.committed.swap(Some(arc));
-                }
+                let source = rewrite_temp.as_deref().unwrap_or(&self.config.path);
+                displaced = self.publish(&mut mmap_guard, source)?;
             }
         }
 
@@ -127,14 +105,11 @@ impl DriverIo for MmapDriver {
 
         match &*mmap_guard {
             MmapState::Active(active) if active.path().exists() => {}
-            MmapState::Rewrite { file, .. } if file.exists() => {}
+            MmapState::Rewrite(_, file) if file.exists() => {}
             _ => {
                 let file = self.rewrite_temp()?;
                 let rw = MemoryMappedFile::create_rw(&file, self.config.initial_len)?;
-                *mmap_guard = MmapState::Rewrite {
-                    mapping: Some(rw),
-                    file,
-                };
+                *mmap_guard = MmapState::Rewrite(Some(rw), file);
             }
         }
 
@@ -147,11 +122,9 @@ impl DriverIo for MmapDriver {
             let mmap_guard = self.mmap.lock();
             if let Some(mmap) = mmap_guard.as_readable() {
                 mmap.read_into(offset, buf)?;
-            } else if matches!(*mmap_guard, MmapState::Rewrite { .. }) {
+            } else if matches!(*mmap_guard, MmapState::Rewrite(..)) {
                 drop(mmap_guard);
-                return Err(StorageError::Failed(
-                    "rewrite awaiting commit retry".to_owned(),
-                ));
+                return Err(StorageError::Failed("unmapped rewrite".to_owned()));
             }
         }
         Ok(buf.len())
@@ -186,10 +159,8 @@ impl DriverIo for MmapDriver {
     fn release_backing(&self, final_len: Option<u64>) -> StorageResult<()> {
         let mut mmap_guard = self.mmap.lock();
         #[cfg(windows)]
-        if matches!(
-            *mmap_guard,
-            MmapState::Active(_) | MmapState::Rewrite { .. }
-        ) && let Some(mmap) = mmap_guard.as_readable()
+        if matches!(*mmap_guard, MmapState::Active(_) | MmapState::Rewrite(..))
+            && let Some(mmap) = mmap_guard.as_readable()
         {
             match final_len.filter(|len| *len < mmap.len()) {
                 Some(len) => mmap.schedule_flush_range(0, len)?,
@@ -224,18 +195,13 @@ impl DriverIo for MmapDriver {
             if committed {
                 match (&*mmap_guard, self.config.mode) {
                     (MmapState::Committed(_), OpenMode::ReadWrite) => {
-                        // Preserve untouched bytes in a separate generation: readers may
-                        // still hold the immutable committed mapping of the original file.
                         let file = self.rewrite_temp()?;
                         fs::copy(&self.config.path, &file)?;
                         let rw = MemoryMappedFile::open_rw(&file)?;
                         displaced = self.committed.swap(None);
-                        *mmap_guard = MmapState::Rewrite {
-                            mapping: Some(rw),
-                            file,
-                        };
+                        *mmap_guard = MmapState::Rewrite(Some(rw), file);
                     }
-                    (MmapState::Active(_) | MmapState::Rewrite { .. }, _)
+                    (MmapState::Active(_) | MmapState::Rewrite(..), _)
                     | (MmapState::Empty, OpenMode::Auto | OpenMode::ReadWrite) => {}
                     _ => {
                         return Err(StorageError::Failed(
@@ -251,11 +217,7 @@ impl DriverIo for MmapDriver {
                 *mmap_guard = MmapState::Active(mmap);
             }
 
-            if let MmapState::Rewrite {
-                mapping: slot @ None,
-                file,
-            } = &mut *mmap_guard
-            {
+            if let MmapState::Rewrite(slot @ None, file) = &mut *mmap_guard {
                 *slot = Some(MemoryMappedFile::open_rw(&*file)?);
             }
             let Some(mmap) = mmap_guard.as_readable() else {
@@ -301,8 +263,25 @@ impl MmapDriver {
         Ok(displaced)
     }
 
+    /// Map the exact generation before publishing its name. Mappings are keyed by file identity.
+    fn publish(
+        &self,
+        state: &mut MmapState,
+        source: &Path,
+    ) -> StorageResult<Option<Arc<MemoryMappedFile>>> {
+        let arc = Arc::new(MemoryMappedFile::open_ro(source)?);
+        if let MmapState::Rewrite(_, file) = std::mem::replace(state, MmapState::Empty)
+            && let Err(error) = file.persist(&self.config.path)
+        {
+            *state = MmapState::Rewrite(None, error.path);
+            return Err(error.error.into());
+        }
+        *state = MmapState::Committed(Arc::clone(&arc));
+        Ok(self.committed.swap(Some(arc)))
+    }
+
     fn unmap_for_commit(state: &mut MmapState) {
-        if let MmapState::Rewrite { mapping, .. } = state {
+        if let MmapState::Rewrite(mapping, _) = state {
             *mapping = None;
         } else {
             *state = MmapState::Empty;

@@ -51,10 +51,7 @@ pub struct MmapOptions {
 /// - `Empty`: zero-length committed resource (no mmap needed).
 pub(super) enum MmapState {
     Active(MemoryMappedFile),
-    Rewrite {
-        mapping: Option<MemoryMappedFile>,
-        file: tempfile::TempPath,
-    },
+    Rewrite(Option<MemoryMappedFile>, tempfile::TempPath),
     Committed(Arc<MemoryMappedFile>),
     Empty,
 }
@@ -63,7 +60,7 @@ impl MmapState {
     pub(super) fn as_readable(&self) -> Option<&MemoryMappedFile> {
         match self {
             Self::Active(m) => Some(m),
-            Self::Rewrite { mapping, .. } => mapping.as_ref(),
+            Self::Rewrite(mapping, _) => mapping.as_ref(),
             Self::Committed(m) => Some(m.as_ref()),
             Self::Empty => None,
         }
@@ -72,7 +69,7 @@ impl MmapState {
     pub(super) fn len(&self) -> u64 {
         match self {
             Self::Active(m) => m.len(),
-            Self::Rewrite { mapping, file } => mapping.as_ref().map_or_else(
+            Self::Rewrite(mapping, file) => mapping.as_ref().map_or_else(
                 || fs::metadata(file).map_or(0, |m| m.len()),
                 MemoryMappedFile::len,
             ),
@@ -608,42 +605,45 @@ mod tests {
     }
 
     #[kithara::test]
-    fn rewrite_generations_are_isolated_and_cleaned_on_drop() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("isolated.dat");
-        let (first, _) = MmapDriver::open(MmapOptions::for_path(path.clone()).build()).unwrap();
-        first.write_at(0, b"base", false).unwrap();
-        first.commit(Some(4)).unwrap();
-        let (second, _) = MmapDriver::open(MmapOptions::for_path(path.clone()).build()).unwrap();
-        first.reactivate().unwrap();
-        second.reactivate().unwrap();
-        first.write_at(0, b"one!", false).unwrap();
-        second.write_at(0, b"two!", false).unwrap();
-        first.commit(Some(4)).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"one!");
-        drop(second);
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-    }
-
-    #[kithara::test]
-    #[case::sized(Some(4))]
-    #[case::unknown(None)]
-    fn failed_rewrite_commit_retries_its_own_generation(#[case] final_len: Option<u64>) {
+    #[case::sized(Some(4), 4)]
+    #[case::unknown(None, 64 * 1024)]
+    fn rewrite_commit_retries(#[case] final_len: Option<u64>, #[case] size: u64) {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("retry.dat");
         let (mut driver, _) =
             MmapDriver::open(MmapOptions::for_path(path.clone()).build()).unwrap();
         driver.write_at(0, b"old!", false).unwrap();
         driver.commit(Some(4)).unwrap();
+        let (second, _) = MmapDriver::open(MmapOptions::for_path(path.clone()).build()).unwrap();
         driver.reactivate().unwrap();
+        second.reactivate().unwrap();
         driver.write_at(0, b"new!", false).unwrap();
+        second.write_at(0, b"two!", false).unwrap();
         driver.config.path = dir.path().join("missing").join("retry.dat");
         assert!(driver.commit(final_len).is_err());
         assert!(driver.commit(final_len).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"old!");
         driver.config.path = path.clone();
+        let blocker = {
+            let state = driver.mmap.lock();
+            let MmapState::Rewrite(_, file) = &*state else {
+                panic!("expected staged retry")
+            };
+            let blocker = MemoryMappedFile::open_rw(file).unwrap();
+            drop(state);
+            blocker
+        };
+        assert!(driver.commit(final_len).is_err());
+        assert!(driver.commit(final_len).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"old!");
+        drop(blocker);
         driver.commit(final_len).unwrap();
         assert_eq!(&fs::read(&path).unwrap()[..4], b"new!");
+        assert_eq!(fs::metadata(&path).unwrap().len(), size);
+        let mut bytes = [0; 4];
+        assert_eq!(driver.read_committed(0, &mut bytes).unwrap(), Some(4));
+        assert_eq!(&bytes, b"new!");
+        drop(second);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
