@@ -102,6 +102,16 @@ fn wait_parts(handle: &LiveRecordingHandle, parts: u64) {
     }
 }
 
+fn wav_sample_rate(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(bytes[24..28].try_into().expect("WAV sample rate"))
+}
+
+enum LiveStep {
+    Write(usize, usize),
+    Cut,
+    Reconfigure(u32),
+}
+
 fn wait_result(handle: &LiveRecordingHandle) -> Result<LiveRecordingReport, LiveRecordingError> {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
@@ -115,37 +125,75 @@ fn wait_result(handle: &LiveRecordingHandle) -> Result<LiveRecordingReport, Live
 
 #[kithara::test(native)]
 fn manual_cut_and_rotation_publish_exact_independent_parts(record_labels: Vec<f32>) {
-    let parts = Parts::default();
-    let config = LiveRecordingConfig::builder(
-        Worker::new(WorkerConfig::new()),
-        pools(),
-        TestFactory {
-            parts: parts.clone(),
-        },
-    )
-    .recording(RecordingConfig::builder().build())
-    .buffer_frames(NonZeroUsize::new(32).expect("test buffer frames"))
-    .tick_frames(NonZeroUsize::new(8).expect("test tick frames"))
-    .rotation_frames(NonZeroU64::new(4).expect("test rotation frames"))
-    .build();
-    let (mut output, handle) = LiveRecorder::start(config).expect("start live recorder");
+    let rows = [
+        (
+            Some(NonZeroU64::new(4).expect("test rotation frames")),
+            vec![
+                LiveStep::Write(0, 6),
+                LiveStep::Cut,
+                LiveStep::Write(6, 12),
+                LiveStep::Write(12, 18),
+            ],
+            9,
+            vec![
+                (record_labels[..6].to_vec(), 48_000),
+                (record_labels[6..14].to_vec(), 48_000),
+                (record_labels[14..18].to_vec(), 48_000),
+            ],
+        ),
+        (
+            None,
+            vec![
+                LiveStep::Write(0, 6),
+                LiveStep::Reconfigure(44_100),
+                LiveStep::Write(6, 12),
+            ],
+            6,
+            vec![
+                (record_labels[..6].to_vec(), 48_000),
+                (record_labels[6..12].to_vec(), 44_100),
+            ],
+        ),
+    ];
+    for (rotation_frames, steps, frames, expected) in rows {
+        let parts = Parts::default();
+        let config = LiveRecordingConfig::builder(
+            Worker::new(WorkerConfig::new()),
+            pools(),
+            TestFactory {
+                parts: parts.clone(),
+            },
+        )
+        .recording(RecordingConfig::builder().build())
+        .buffer_frames(NonZeroUsize::new(32).expect("test buffer frames"))
+        .tick_frames(NonZeroUsize::new(8).expect("test tick frames"))
+        .maybe_rotation_frames(rotation_frames)
+        .build();
+        let (mut output, handle) = LiveRecorder::start(config).expect("start live recorder");
 
-    write(&mut output, &record_labels[..6]);
-    handle.cut();
-    write(&mut output, &record_labels[6..12]);
-    write(&mut output, &record_labels[12..18]);
-    let report = wait_result(&handle).expect("finish live recorder");
+        for step in steps {
+            match step {
+                LiveStep::Write(start, end) => write(&mut output, &record_labels[start..end]),
+                LiveStep::Cut => handle.cut(),
+                LiveStep::Reconfigure(rate) => output.reconfigure(AudioSpec::stereo(
+                    NonZeroU32::new(rate).expect("test sample rate"),
+                )),
+            }
+        }
+        let report = wait_result(&handle).expect("finish live recorder");
 
-    assert_eq!(report.frames, 9);
-    assert_eq!(report.parts, 3);
-    let parts = parts.0.lock().clone();
-    assert_eq!(parts.len(), 3);
-    assert_eq!(wav_samples(&parts[0]), [1.0, 101.0, 2.0, 102.0, 3.0, 103.0]);
-    assert_eq!(
-        wav_samples(&parts[1]),
-        [4.0, 104.0, 5.0, 105.0, 6.0, 106.0, 7.0, 107.0]
-    );
-    assert_eq!(wav_samples(&parts[2]), [8.0, 108.0, 9.0, 109.0]);
+        assert_eq!(report.frames, frames);
+        assert_eq!(
+            report.parts,
+            u64::try_from(expected.len()).expect("part count fits in u64")
+        );
+        let parts = parts.0.lock().clone();
+        assert_eq!(parts.len(), expected.len());
+        for (part, (samples, rate)) in parts.iter().zip(&expected) {
+            assert_eq!(wav_samples(part), *samples);
+            assert_eq!(wav_sample_rate(part), *rate);
+        }
+    }
 }
 
 #[kithara::test(native)]

@@ -199,45 +199,49 @@ where
             });
         }
 
-        while position < request.frames().start {
-            if cancel.is_cancelled() {
-                return Err(OfflineRenderError::Cancelled { rendered_frames: 0 });
-            }
-            let remaining = request.frames().start - position;
-            let frames = remaining.min(u64::from(self.max_block_frames.get()));
-            let frames = u32::try_from(frames).map_err(OfflineRenderError::backend)?;
-            let _ = self.render_at(position, frames)?;
-            position = position
-                .checked_add(u64::from(frames))
-                .ok_or_else(|| OfflineRenderError::backend(TimelineOverflow))?;
-        }
-
-        let mut rendered_frames = 0;
-        while position < request.frames().end {
-            if cancel.is_cancelled() {
-                return Err(OfflineRenderError::Cancelled { rendered_frames });
-            }
-            let remaining = request.frames().end - position;
-            let frames = remaining.min(u64::from(self.max_block_frames.get()));
-            let frames = u32::try_from(frames).map_err(OfflineRenderError::backend)?;
-            let block = self.render_at(position, frames)?;
-            if cancel.is_cancelled() {
-                return Err(OfflineRenderError::Cancelled { rendered_frames });
-            }
-            sink.write(&block)
-                .map_err(|error| OfflineRenderError::sink(rendered_frames, error))?;
-            position = position
-                .checked_add(u64::from(frames))
-                .ok_or_else(|| OfflineRenderError::backend(TimelineOverflow))?;
-            rendered_frames = rendered_frames
-                .checked_add(u64::from(frames))
-                .ok_or_else(|| OfflineRenderError::backend(TimelineOverflow))?;
-        }
+        self.advance(&mut position, request.frames().start, cancel, None)?;
+        let rendered_frames =
+            self.advance(&mut position, request.frames().end, cancel, Some(sink))?;
         if cancel.is_cancelled() {
             return Err(OfflineRenderError::Cancelled { rendered_frames });
         }
         debug_assert_eq!(rendered_frames, requested_frames);
         Ok(OfflineRenderReport::new(rendered_frames))
+    }
+
+    fn advance(
+        &self,
+        position: &mut u64,
+        until: u64,
+        cancel: &CancelToken,
+        mut sink: Option<&mut dyn RenderSink>,
+    ) -> Result<u64, OfflineRenderError> {
+        let mut rendered_frames = 0;
+        while *position < until {
+            if cancel.is_cancelled() {
+                return Err(OfflineRenderError::Cancelled { rendered_frames });
+            }
+            let remaining = until - *position;
+            let frames = remaining.min(u64::from(self.max_block_frames.get()));
+            let frames = u32::try_from(frames).map_err(OfflineRenderError::backend)?;
+            let block = self.render_at(*position, frames)?;
+            if let Some(sink) = sink.as_mut() {
+                if cancel.is_cancelled() {
+                    return Err(OfflineRenderError::Cancelled { rendered_frames });
+                }
+                sink.write(&block)
+                    .map_err(|error| OfflineRenderError::sink(rendered_frames, error))?;
+            }
+            *position = position
+                .checked_add(u64::from(frames))
+                .ok_or_else(|| OfflineRenderError::backend(TimelineOverflow))?;
+            if sink.is_some() {
+                rendered_frames = rendered_frames
+                    .checked_add(u64::from(frames))
+                    .ok_or_else(|| OfflineRenderError::backend(TimelineOverflow))?;
+            }
+        }
+        Ok(rendered_frames)
     }
 
     fn render_at(
@@ -293,7 +297,9 @@ mod tests {
     use kithara_command::When;
     use kithara_config::{Configure, LiveConfig};
     use kithara_effects::{Ceiling, LookaheadMs};
-    use kithara_output::{OfflineRenderRequest, OfflineRenderer, RenderSinkError};
+    use kithara_output::{
+        OfflineRenderError, OfflineRenderRequest, OfflineRenderer, RenderSinkError,
+    };
     use kithara_platform::CancelScope;
     use kithara_signal::{ChannelLayout, SessionFrame};
     use kithara_test_utils::{
@@ -398,6 +404,75 @@ mod tests {
             host.render(&request, &cancel.token(), &mut Discard),
             Err(OfflineRenderError::SessionModeUnavailable)
         ));
+    }
+
+    struct CancelOnFirstWrite {
+        token: CancelToken,
+        samples: Vec<f32>,
+    }
+
+    impl RenderSink for CancelOnFirstWrite {
+        fn write(&mut self, samples: &[f32]) -> Result<(), RenderSinkError> {
+            self.samples.extend_from_slice(samples);
+            self.token.cancel();
+            Ok(())
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum CancelPhase {
+        Skip,
+        Sink,
+    }
+
+    #[kithara::test(native)]
+    #[case::skip_phase(CancelPhase::Skip)]
+    #[case::sink_phase(CancelPhase::Sink)]
+    fn a_cancelled_offline_render_stops_where_it_lands(#[case] phase: CancelPhase) {
+        let mut host = tempo_host();
+        let spec = AudioSpec::stereo(consts::SAMPLE_RATE);
+        match phase {
+            CancelPhase::Skip => {
+                let request = OfflineRenderRequest::builder()
+                    .spec(spec)
+                    .frames(256..384)
+                    .build();
+                let cancel = CancelScope::new(None);
+                cancel.cancel();
+                let mut sink = Capture::default();
+                assert!(matches!(
+                    host.render(&request, &cancel.token(), &mut sink),
+                    Err(OfflineRenderError::Cancelled { rendered_frames: 0 })
+                ));
+                assert!(sink.0.is_empty());
+                let follow = OfflineRenderRequest::builder()
+                    .spec(spec)
+                    .frames(0..128)
+                    .build();
+                let report = host
+                    .render(&follow, &CancelScope::new(None).token(), &mut Discard)
+                    .expect("a cancelled skip leaves the timeline at frame 0");
+                assert_eq!(report.frames, 128);
+            }
+            CancelPhase::Sink => {
+                let request = OfflineRenderRequest::builder()
+                    .spec(spec)
+                    .frames(0..512)
+                    .build();
+                let cancel = CancelScope::new(None);
+                let mut sink = CancelOnFirstWrite {
+                    token: cancel.token(),
+                    samples: Vec::new(),
+                };
+                assert!(matches!(
+                    host.render(&request, &cancel.token(), &mut sink),
+                    Err(OfflineRenderError::Cancelled {
+                        rendered_frames: 128
+                    })
+                ));
+                assert_eq!(sink.samples.len(), 256);
+            }
+        }
     }
 
     #[kithara::test(native)]
