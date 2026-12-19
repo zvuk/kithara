@@ -17,9 +17,9 @@ use crate::{
     traits::{Decoder, DecoderChunkOutcome, DecoderSeekOutcome},
 };
 
-enum Step<'a> {
-    Frame(Frame<'a>, PacketMetadata),
-    Drain(Frame<'a>, PacketMetadata),
+enum Step<'frame> {
+    Frame(Frame<'frame>, PacketMetadata),
+    Drain(Frame<'frame>, PacketMetadata),
     Output,
     Pending(PendingReason, PacketMetadata),
     Unpublished,
@@ -37,7 +37,7 @@ struct DecodedFrame {
 fn pending_after_progress(
     reason: PendingReason,
     advanced: bool,
-    metadata: crate::demuxer::PacketMetadata,
+    metadata: PacketMetadata,
     decoded_end: u64,
 ) -> DecoderChunkOutcome {
     match (advanced, reason) {
@@ -145,7 +145,7 @@ where
         buf: SampleBuffer,
         frames: u32,
         timestamp: Duration,
-        packet: crate::demuxer::PacketMetadata,
+        packet: PacketMetadata,
     ) -> AudioChunk {
         if let PcmOriginState::Observing(packet) = self.origin {
             self.origin = packet.map_or(PcmOriginState::Sealed, |packet| {
@@ -350,6 +350,9 @@ where
         }))
     }
 
+    /// A head-trimmed packet keeps its end time, so the missing prefix precedes its PCM. Duration
+    /// rounding can leave the frame's end past the target even when the packet is fully pre-target
+    /// in sample space.
     fn trim_and_budget(
         &mut self,
         decoded: DecodedFrame,

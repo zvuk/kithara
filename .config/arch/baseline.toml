@@ -29,13 +29,6 @@ schema_version = 1
 
 [fn_cyclomatic]
 "crates/kithara-broadcast/src/service/task.rs::BroadcastTask::process" = 3
-"crates/kithara-decode/src/android/codec.rs::AndroidCodec::read_output" = 1
-"crates/kithara-decode/src/ape.rs::ApeDecoder::prepare_chunk" = 1
-"crates/kithara-decode/src/apple/demuxer.rs::AppleAudioFileDemuxer::open" = 8
-"crates/kithara-decode/src/apple/demuxer.rs::AppleAudioFileDemuxer::read_frame" = 1
-"crates/kithara-decode/src/apple/file/callbacks.rs::CallbackCtx::read_at" = 2
-"crates/kithara-decode/src/composed/decoder.rs::ComposedDecoder::next_chunk_inner" = 9
-"crates/kithara-decode/src/fmp4/sample.rs::read_esds_decoder_specific_info" = 3
 "crates/kithara-hls/src/stream/transition/prepare.rs::HlsCoord::prepare_planned_variant_reader" = 5
 "crates/kithara-hls/src/variant/io/dispatch.rs::HlsVariant::dispatch_from" = 6
 "crates/kithara-hls/src/variant/io/read.rs::HlsVariant::range_ready_published_with" = 4
