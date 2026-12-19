@@ -1,6 +1,5 @@
+use kithara_dsp::{routes::ratio_ramp, spectrum::Spectrum};
 use kithara_signal::ChannelLayout;
-use kithara_dsp::routes::ratio_ramp;
-use kithara_dsp::spectrum::Spectrum;
 use realfft::num_complex::Complex;
 
 #[derive(Clone, Copy)]
@@ -78,29 +77,23 @@ struct SvfFixedPrepared {
 }
 
 fn prepare_svf_fixed(frames: usize, response: Response, mode: SvfFixedMode) -> SvfFixedPrepared {
-    let rate = NonZeroU32::new(48_000).expect("rate");
-    let samples: Vec<_> = tone(frames)
-        .into_iter()
-        .map(|sample| 0.25 * sample)
-        .collect();
-    let planes = [samples.clone(), samples];
-    let cutoffs = vec![4000.0; frames];
-    let design = SvfDesign::new(rate, 4000.0, FRAC_1_SQRT_2, response).expect("design");
-    let gain = (std::f64::consts::PI * 4000.0 / f64::from(rate.get())).tan();
-    let damping = FRAC_1_SQRT_2.recip();
-    let a1 = (1.0 + gain * (gain + damping)).recip();
-    let a2 = gain * a1;
-    let coefficients = [a1, a2, gain * a2, damping];
-    SvfFixedPrepared {
-        frames,
-        response,
-        mode,
+    let SvfFixedInput {
+        rate: _,
         planes,
         cutoffs,
         design,
         coefficients,
+    } = svf_fixed_input(frames, response);
+    SvfFixedPrepared {
+        frames,
+        response,
+        mode,
         filter: StateVariableFilter::<2>::new(),
+        planes,
+        cutoffs,
+        design,
         state: [[0.0_f64; 2]; 2],
+        coefficients,
     }
 }
 
@@ -606,9 +599,7 @@ fn native_curve_cubic(mut prepared: CurvePrepared) -> CurvePrepared {
     match prepared.implementation {
         CurveImplementation::Native => prepared.shape.process(values, endpoints),
         CurveImplementation::Route(name) => {
-            curve_route(parameter_cubic::routes(), name)(
-                values, endpoints, 0.2, 0.6,
-            );
+            curve_route(parameter_cubic::routes(), name)(values, endpoints, 0.2, 0.6);
         }
     }
     prepared
@@ -759,17 +750,20 @@ struct RampPrepared {
     kernel: ramp::Kernel,
 }
 
-fn prepare_ramp(frames: usize, implementation: RouteImplementation) -> RampPrepared {
-    let route = match implementation {
+fn route_form(implementation: RouteImplementation) -> usize {
+    match implementation {
         RouteImplementation::Simd => 0,
         RouteImplementation::Entry => 1,
-    };
+    }
+}
+
+fn prepare_ramp(frames: usize, implementation: RouteImplementation) -> RampPrepared {
     let input = tone(frames);
     RampPrepared {
         output: input.clone(),
         input,
         kernel: ramp::routes()
-            .nth(route)
+            .nth(route_form(implementation))
             .expect("route")
             .1,
     }
@@ -797,16 +791,12 @@ struct DivPrepared {
 }
 
 fn prepare_div(frames: usize, implementation: RouteImplementation) -> DivPrepared {
-    let route = match implementation {
-        RouteImplementation::Simd => 0,
-        RouteImplementation::Entry => 1,
-    };
     let input = tone(frames);
     DivPrepared {
         output: input.clone(),
         input,
         kernel: div::routes()
-            .nth(route)
+            .nth(route_form(implementation))
             .expect("route")
             .1,
     }
@@ -833,16 +823,11 @@ struct MulAddPrepared {
 }
 
 fn prepare_mul_add(frames: usize, implementation: RouteImplementation) -> MulAddPrepared {
-    let route = match implementation {
-        RouteImplementation::Simd => 0,
-        RouteImplementation::Entry => 1,
-    };
-    let input = tone(frames);
     MulAddPrepared {
         output: vec![0.25; frames],
-        input,
+        input: tone(frames),
         kernel: mul_add::routes()
-            .nth(route)
+            .nth(route_form(implementation))
             .expect("route")
             .1,
     }
@@ -978,12 +963,7 @@ fn prepare_crossover(
         CrossoverImplementation::Scalar => Some(1),
         CrossoverImplementation::Entry => Some(2),
     };
-    let kernel = route.map(|route| {
-        crossover::routes()
-            .nth(route)
-            .expect("crossover route")
-            .1
-    });
+    let kernel = route.map(|route| crossover::routes().nth(route).expect("crossover route").1);
     CrossoverPrepared {
         baseline: matches!(implementation, CrossoverImplementation::Df1)
             .then(|| Frame::new(&frequencies)),
@@ -1107,12 +1087,11 @@ struct SvfPrepared {
 
 fn prepare_svf(frames: usize, response: Response) -> SvfPrepared {
     let rate = NonZeroU32::new(48_000).expect("rate");
-    let tone: Vec<f32> =
-        std::iter::successors(Some(0.0_f32), |phase| Some(phase + consts::TONE_STEP))
-            .take(frames)
-            .map(|phase| 0.25 * phase.sin())
-            .collect();
-    let planes = [tone.clone(), tone];
+    let samples: Vec<_> = tone(frames)
+        .into_iter()
+        .map(|sample| 0.25 * sample)
+        .collect();
+    let planes = [samples.clone(), samples];
     let cutoffs = vec![4000.0; frames];
     let mut filter = StateVariableFilter::<2>::new();
     let mut probe = planes.clone();

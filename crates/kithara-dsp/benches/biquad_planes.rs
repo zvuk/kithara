@@ -53,12 +53,15 @@ struct Prepared {
     planes: Vec<Vec<f32>>,
 }
 
+fn plane_tone(frames: usize) -> Vec<f32> {
+    (0..frames)
+        .map(|frame| (frame.to_f32().expect("bounded frame") * 0.0625).sin() * 0.5)
+        .collect()
+}
+
 fn prepare(frames: usize) -> Prepared {
     let (mut together, mut individual) = filters();
-    let tone: Vec<_> = (0..frames)
-        .map(|frame| (frame.to_f32().expect("bounded frame") * 0.0625).sin() * 0.5)
-        .collect();
-    let template = vec![tone; PLANES.get()];
+    let template = vec![plane_tone(frames); PLANES.get()];
     let mut expected = template.clone();
     let mut actual = template.clone();
     for (filter, plane) in individual.iter_mut().zip(&mut expected) {
@@ -173,9 +176,7 @@ fn bench_windows(c: &mut Criterion) {
     let (mut together, mut individual) = filters();
     let mut group = c.benchmark_group("biquad_windows");
     for frames in [128, 512, 4_096] {
-        let tone: Vec<_> = (0..frames)
-            .map(|frame| (frame.to_f32().expect("bounded frame") * 0.0625).sin() * 0.5)
-            .collect();
+        let tone = plane_tone(frames);
         let packed: Vec<_> = tone.iter().flat_map(|sample| [*sample; 8]).collect();
         let template = vec![tone; PLANES.get()];
         let mut expected = template.clone();

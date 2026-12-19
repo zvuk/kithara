@@ -131,46 +131,7 @@ pub(crate) fn apply_frames(
 }
 
 fn trim_start(chunk: &mut AudioChunk, drop_frames: usize) -> DecodeResult<()> {
-    let spec = chunk.spec();
-    let frame_offset = chunk
-        .meta
-        .frame_offset
-        .checked_add(drop_frames as u64)
-        .ok_or_else(mapping_error)?;
-    let source_span = chunk
-        .meta
-        .source_span
-        .map(|span| {
-            span.for_output_range(drop_frames as u64..u64::from(chunk.meta.frames))
-                .ok_or_else(mapping_error)
-        })
-        .transpose()?;
-    let timestamp = if let Some(span) = source_span {
-        span.position_at(0).ok_or_else(mapping_error)?
-    } else {
-        let elapsed = spec
-            .duration_for(frame_offset)?
-            .checked_sub(spec.duration_for(chunk.meta.frame_offset)?)
-            .ok_or_else(mapping_error)?;
-        chunk
-            .meta
-            .timestamp
-            .checked_add(elapsed)
-            .ok_or_else(mapping_error)?
-    };
-    let channels = usize::from(spec.channels().max(1));
-    let drop_samples = drop_frames.saturating_mul(channels);
-    let len = chunk.samples.len();
-    chunk.samples.copy_within(drop_samples..len, 0);
-    chunk.samples.truncate(len - drop_samples);
-    chunk.meta.frame_offset = frame_offset;
-    chunk.meta.timestamp = timestamp;
-    chunk.meta.source_span = source_span;
-    chunk.meta.frames = chunk
-        .meta
-        .frames
-        .saturating_sub(u32::try_from(drop_frames).unwrap_or(u32::MAX));
-    Ok(())
+    chunk.trim_start(drop_frames).ok_or_else(mapping_error)
 }
 
 #[cfg(test)]

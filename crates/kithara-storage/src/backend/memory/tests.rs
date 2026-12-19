@@ -21,51 +21,49 @@ fn create_resource() -> MemResource {
     MemResource::new(CancelToken::never(), byte_buffer(&pools))
 }
 
-#[kithara::test]
-fn displaced_committed_snapshot_is_reclaimed_by_next_writer() {
+fn open_driver(initial_data: Vec<u8>) -> MemDriver {
     let pools = pools();
-    let (driver, _) = MemDriver::open(
+    MemDriver::open(
         MemOptions::builder()
             .buffer(byte_buffer(&pools))
-            .initial_data(b"first".to_vec())
+            .initial_data(initial_data)
             .build(),
     )
-    .unwrap();
-    let reader = driver.committed.load();
-    let old: Weak<Vec<u8>> = Arc::downgrade(reader.as_ref().unwrap());
+    .expect("MemDriver::open with initial_data is infallible")
+    .0
+}
 
-    driver.reactivate().unwrap();
-    driver.write_at(0, b"second", false).unwrap();
-    driver.commit(Some(6)).unwrap();
+#[kithara::test]
+fn displaced_committed_snapshot_is_reclaimed_by_next_writer() {
+    let driver = open_driver(b"first".to_vec());
+    let reader = driver.committed.load();
+    let old: Weak<Vec<u8>> = Arc::downgrade(reader.as_ref().expect("committed snapshot"));
+
+    driver.reactivate().expect("reactivate");
+    driver.write_at(0, b"second", false).expect("write");
+    driver.commit(Some(6)).expect("commit");
     drop(reader);
     assert!(old.upgrade().is_some(), "reader drop freed displaced bytes");
 
-    driver.reactivate().unwrap();
-    driver.write_at(0, b"third!", false).unwrap();
-    driver.commit(Some(6)).unwrap();
+    driver.reactivate().expect("reactivate");
+    driver.write_at(0, b"third!", false).expect("write");
+    driver.commit(Some(6)).expect("commit");
     assert!(old.upgrade().is_none(), "next writer must reclaim bytes");
 }
 
 #[kithara::test]
 fn clearing_committed_bytes_retires_the_snapshot() {
-    let pools = pools();
-    let (driver, _) = MemDriver::open(
-        MemOptions::builder()
-            .buffer(byte_buffer(&pools))
-            .initial_data(b"first".to_vec())
-            .build(),
-    )
-    .unwrap();
+    let driver = open_driver(b"first".to_vec());
     let reader = driver.committed.load();
-    let old: Weak<Vec<u8>> = Arc::downgrade(reader.as_ref().unwrap());
+    let old: Weak<Vec<u8>> = Arc::downgrade(reader.as_ref().expect("committed snapshot"));
 
-    driver.commit(Some(0)).unwrap();
+    driver.commit(Some(0)).expect("clear commit");
     assert_eq!(driver.committed_len(), None);
     drop(reader);
     assert!(old.upgrade().is_some(), "clear left reader to free bytes");
 
-    driver.write_at(0, b"next", false).unwrap();
-    driver.commit(Some(4)).unwrap();
+    driver.write_at(0, b"next", false).expect("write");
+    driver.commit(Some(4)).expect("commit");
     assert!(old.upgrade().is_none(), "next writer must reclaim bytes");
 }
 

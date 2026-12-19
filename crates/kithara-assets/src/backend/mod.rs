@@ -1,3 +1,4 @@
+mod cleanup;
 mod deletion;
 #[cfg(not(target_arch = "wasm32"))]
 mod disk;

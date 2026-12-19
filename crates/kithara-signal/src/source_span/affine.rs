@@ -17,9 +17,9 @@ pub(super) enum Offset {
 impl Offset {
     fn add(self, other: Self) -> Option<Self> {
         match (self, other) {
-            (Self::Add(first), Self::Add(second)) => Some(Self::Add(first.add(second)?)),
+            (Self::Add(first), Self::Add(second)) => Some(Self::Add(first.checked_add(second)?)),
             (Self::Subtract(first), Self::Subtract(second)) => {
-                Some(Self::Subtract(first.add(second)?))
+                Some(Self::Subtract(first.checked_add(second)?))
             }
             (Self::Add(first), Self::Subtract(second)) => Self::difference(first, second),
             (Self::Subtract(first), Self::Add(second)) => Self::difference(second, first),
@@ -28,8 +28,8 @@ impl Offset {
 
     fn apply(self, value: Ratio) -> Option<Ratio> {
         match self {
-            Self::Add(offset) => value.add(offset),
-            Self::Subtract(offset) => value.sub(offset),
+            Self::Add(offset) => value.checked_add(offset),
+            Self::Subtract(offset) => value.checked_sub(offset),
         }
     }
 
@@ -46,8 +46,8 @@ impl Offset {
 
     fn scaled(self, scale: Ratio) -> Option<Self> {
         match self {
-            Self::Add(value) => Some(Self::Add(value.mul(scale)?)),
-            Self::Subtract(value) => Some(Self::Subtract(value.mul(scale)?)),
+            Self::Add(value) => Some(Self::Add(value.checked_mul(scale)?)),
+            Self::Subtract(value) => Some(Self::Subtract(value.checked_mul(scale)?)),
         }
     }
 }
@@ -59,12 +59,12 @@ impl Affine {
         }
         Some(Self {
             scale,
-            offset: Offset::difference(position, pivot.mul(scale)?)?,
+            offset: Offset::difference(position, pivot.checked_mul(scale)?)?,
         })
     }
 
     pub(super) fn apply(self, value: Ratio) -> Option<Ratio> {
-        self.offset.apply(value.mul(self.scale)?)
+        self.offset.apply(value.checked_mul(self.scale)?)
     }
 
     pub(super) fn identity() -> Option<Self> {
@@ -75,12 +75,12 @@ impl Affine {
     }
 
     pub(super) fn scale(self, value: Ratio) -> Option<Ratio> {
-        value.mul(self.scale)
+        value.checked_mul(self.scale)
     }
 
     pub(super) fn then(self, next: Self) -> Option<Self> {
         Some(Self {
-            scale: self.scale.mul(next.scale)?,
+            scale: self.scale.checked_mul(next.scale)?,
             offset: self.offset.scaled(next.scale)?.add(next.offset)?,
         })
     }

@@ -1,22 +1,18 @@
+#![forbid(unsafe_code)]
+
+mod pattern;
+
 use std::num::NonZeroUsize;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use kithara_dsp::{
     delay::{DelayDiffuser, DelayLine},
     filter::OnePoleLowPass,
+    routes::{delay_blend, delay_diffuse, one_pole_low_pass},
 };
 use kithara_test_utils::bufpool::pools;
-use kithara_dsp::routes::delay_blend;
-use kithara_dsp::routes::delay_diffuse;
-use kithara_dsp::routes::one_pole_low_pass;
 
-fn tone(frames: usize) -> Vec<f32> {
-    [0.25, -0.125, 0.375, -0.5, 0.0625, 0.75, -0.25]
-        .into_iter()
-        .cycle()
-        .take(frames)
-        .collect()
-}
+use crate::pattern::tone;
 
 fn assert_bits(actual: &[f32], expected: &[f32]) {
     assert_eq!(
@@ -534,3 +530,22 @@ pub(crate) fn native_blocks_read_fractional(mut prepared: BlocksPrepared) -> Blo
         .expect("read span");
     prepared
 }
+
+metabench::main!(
+    criterion = benchmarks,
+    benchmarks = [
+        DELAY_DIFFUSE,
+        DELAY_BLEND,
+        ONE_POLE_2_NATIVE,
+        ONE_POLE_2_PROCESS,
+        ONE_POLE_2_SCALAR,
+        ONE_POLE_8_NATIVE,
+        ONE_POLE_8_PROCESS,
+        ONE_POLE_8_SCALAR,
+        BLOCKS_DIFFUSER,
+        BLOCKS_SCALAR,
+        BLOCKS_READ_INTEGER,
+        BLOCKS_READ_FRACTIONAL,
+    ],
+    allocator = std::alloc::System,
+);

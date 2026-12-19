@@ -8,6 +8,7 @@ use std::{
 };
 
 use kithara_bufpool::ByteBuffer;
+use kithara_platform::sync::Arc;
 use kithara_storage::StorageError;
 use rkyv::{
     api::high::{HighSerializer, HighValidator},
@@ -130,6 +131,26 @@ impl<S> IndexCell<S> {
     }
 }
 
+/// Hydrate a persisted [`IndexCell`] at `path`, falling back to [`Default`]
+/// when `hydrate` fails, then attach `write` for later flushes.
+pub(crate) fn hydrate_index_cell<S>(
+    path: PathBuf,
+    hydrate: impl FnOnce(&IndexFile) -> AssetsResult<S>,
+    write: WriteIndex<S>,
+) -> Arc<IndexCell<S>>
+where
+    S: Default,
+{
+    let file = IndexFile::new(path);
+    let initial = hydrate(&file).unwrap_or_else(|e| {
+        tracing::debug!("read existing index failed: {e}");
+        S::default()
+    });
+    let cell = IndexCell::new(initial);
+    cell.persist_to(file, write);
+    Arc::new(cell)
+}
+
 /// Reads an index file and validates it as `A`. An empty file or one that
 /// fails validation reads as `None`: the index starts empty and its next
 /// flush replaces the file.
@@ -161,4 +182,38 @@ where
     let bytes = rkyv::to_bytes::<RkyvError>(record)
         .map_err(|e| AssetsError::Storage(StorageError::Failed(e.to_string())))?;
     file.write(&bytes, durable)
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct StubState(u32);
+
+    fn noop_write(state: &StubState, _file: &IndexFile, durable: bool) -> AssetsResult<()> {
+        if durable && state.0 == u32::MAX {
+            Err(AssetsError::InvalidKey)
+        } else {
+            Ok(())
+        }
+    }
+
+    #[kithara::test]
+    fn hydrate_index_cell_uses_hydrate_result() {
+        let dir = tempfile::tempdir().expect("tempdir for persistence test");
+        let path = dir.path().join("index.bin");
+        let cell = hydrate_index_cell(path, |_| Ok(StubState(7)), noop_write);
+        assert_eq!(cell.state.0, 7);
+    }
+
+    #[kithara::test]
+    fn hydrate_index_cell_falls_back_to_default_on_error() {
+        let dir = tempfile::tempdir().expect("tempdir for persistence test");
+        let path = dir.path().join("index.bin");
+        let cell = hydrate_index_cell(path, |_| Err(AssetsError::InvalidKey), noop_write);
+        assert_eq!(cell.state.0, 0);
+    }
 }

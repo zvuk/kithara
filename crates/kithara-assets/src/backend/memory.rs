@@ -17,7 +17,7 @@ use super::AssetDeleter;
 use crate::{
     decorator::{Assets, Capabilities},
     error::{AssetsError, AssetsResult},
-    index::{AvailabilityIndex, PinDurability, ScopedAvailabilityObserver},
+    index::{AvailabilityIndex, ScopedAvailabilityObserver},
     layout::ResourceKey,
     resource::{AcquisitionResult, AssetResourceState, BaseReader, BaseWriter, RequestIdentity},
     store::{AssetStoreConfig, AssetStoreConfigOwnerAccess, StorageBackend},
@@ -98,13 +98,7 @@ impl AssetDeleter for MemAssetDeleter {
     fn delete_asset(&self, asset_root: &str) -> AssetsResult<()> {
         self.active_resources
             .retain(|k, _| k.key.asset_root() != Some(asset_root));
-        self.availability.clear_root(asset_root);
-        let pins_result = self
-            .pins
-            .remove(asset_root, PinDurability::Durable)
-            .map(|_| ());
-        let lru_result = self.lru.remove(asset_root);
-        pins_result.and(lru_result)
+        super::cleanup::clear_asset_indexes(&self.availability, &self.pins, &self.lru, asset_root)
     }
 
     fn remove_resource(&self, key: &ResourceKey) -> AssetsResult<()> {

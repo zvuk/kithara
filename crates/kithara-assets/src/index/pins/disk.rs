@@ -4,13 +4,14 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use dashmap::DashMap;
 use kithara_bufpool::ByteBuffer;
-use kithara_platform::sync::Arc;
 
 use super::core::{PinCounts, PinsIndex};
 use crate::{
     error::AssetsResult,
     index::{
-        persistence::{IndexCell, IndexFile, read_archived, schema::PinsIndexFile, write_record},
+        persistence::{
+            IndexFile, hydrate_index_cell, read_archived, schema::PinsIndexFile, write_record,
+        },
         schema::ArchivedPinsIndexFile,
     },
 };
@@ -23,15 +24,8 @@ impl PinsIndex {
     /// [`PinsIndex::add`] or [`PinsIndex::remove`] flush a real change.
     #[must_use]
     pub fn with_persist_at(path: PathBuf, mut buffer: ByteBuffer) -> Self {
-        let file = IndexFile::new(path);
-        let initial = read_pins(&file, &mut buffer).unwrap_or_else(|e| {
-            tracing::debug!("read existing pins.bin failed: {e}");
-            DashMap::new()
-        });
-        let inner = IndexCell::new(initial);
-        inner.persist_to(file, write_pins);
         Self {
-            inner: Arc::new(inner),
+            inner: hydrate_index_cell(path, |file| read_pins(file, &mut buffer), write_pins),
         }
     }
 }

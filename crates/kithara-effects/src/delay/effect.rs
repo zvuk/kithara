@@ -14,7 +14,10 @@ use super::{
     DelayTime, Feedback, FeedbackDelayConfig, FeedbackHighPass, comb::FeedbackComb,
     param::DelayParam,
 };
-use crate::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, consts};
+use crate::{
+    DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, consts,
+    deck_effect::checked_domains,
+};
 
 /// Stereo deck FX delay: unfiltered first echo, then a Butterworth high-pass on each repeat.
 /// Time/capacity count frames; time changes cross over 20 ms.
@@ -49,7 +52,7 @@ impl<S: HasPool<f32>> crate::FxSlot<S> for FeedbackDelayConfig {
 
 fn parameter_domains(capacity: NonZeroUsize) -> [FxParamDescriptor; 3] {
     let capacity: f64 = capacity.get().as_();
-    [
+    checked_domains([
         (
             f64::from(DelayTime::MIN)..=capacity.min(f64::from(DelayTime::MAX)),
             FxParamUnit::Frames,
@@ -66,10 +69,8 @@ fn parameter_domains(capacity: NonZeroUsize) -> [FxParamDescriptor; 3] {
             FxParamUnit::Hertz,
             FxParamMapping::Log,
         ),
-    ]
-    .map(|(range, unit, mapping)| {
-        FxParamDescriptor::checked(range, unit, Some(mapping)).expect("prepared parameter domain")
-    })
+    ])
+    .expect("prepared parameter domain")
 }
 
 impl FeedbackDelay {

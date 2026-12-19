@@ -19,7 +19,7 @@ use crate::{
     consts,
     decorator::{Assets, Capabilities},
     error::{AssetsError, AssetsResult},
-    index::{AvailabilityIndex, OfflinePinIndex, PinDurability},
+    index::{AvailabilityIndex, OfflinePinIndex},
     layout::{ResourceKey, ResourceKeyKind},
     resource::{
         AcquisitionResult, AssetResourceState, BaseReader, BaseWriter, RequestIdentity,
@@ -149,13 +149,12 @@ impl AssetDeleter for DiskAssetDeleter {
     fn delete_asset(&self, asset_root: &str) -> AssetsResult<()> {
         self.offline.with_deletion_permit(asset_root, || {
             delete_asset_dir(&self.root_dir, asset_root).map_err(AssetsError::from)?;
-            self.availability.clear_root(asset_root);
-            let pins_result = self
-                .pins
-                .remove(asset_root, PinDurability::Durable)
-                .map(|_| ());
-            let lru_result = self.lru.remove(asset_root);
-            pins_result.and(lru_result)
+            super::cleanup::clear_asset_indexes(
+                &self.availability,
+                &self.pins,
+                &self.lru,
+                asset_root,
+            )
         })
     }
 
@@ -546,7 +545,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        index::{EvictConfig, LruIndex, PinsIndex},
+        index::{EvictConfig, LruIndex, PinDurability, PinsIndex},
         resource::{ReadSide, WriteSide},
     };
 

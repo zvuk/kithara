@@ -122,6 +122,79 @@ impl fmt::Debug for dyn DeckEffect {
     }
 }
 
+macro_rules! impl_deck_effect {
+    ($ty:ty) => {
+        impl $crate::DeckEffect for $ty {
+            fn parameters(&self) -> &[$crate::FxParamDescriptor] {
+                Self::parameters(self)
+            }
+
+            fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
+                let [left, right] = wet;
+                if Self::process(self, input, [&mut *left, &mut *right]).is_err() {
+                    left.fill(0.0);
+                    right.fill(0.0);
+                }
+            }
+
+            fn set(&mut self, change: $crate::FxParamChange) {
+                let _ = Self::set(self, change);
+            }
+
+            fn tail_exhausted(&self) -> bool {
+                Self::tail_exhausted(self)
+            }
+
+            fn update_sample_rate(&mut self, sample_rate: ::std::num::NonZeroU32) {
+                let _ = self.retune(sample_rate);
+            }
+        }
+    };
+}
+
+pub(crate) use impl_deck_effect;
+
+/// Validates matching planar stereo lengths and runs `process_span` over `CHUNK`-sized spans.
+#[inline]
+pub(crate) fn process_stereo_chunks<const CHUNK: usize, E>(
+    input: [&[f32]; 2],
+    wet: [&mut [f32]; 2],
+    shape_err: E,
+    mut process_span: impl FnMut([&[f32]; 2], [&mut [f32]; 2]) -> Result<(), E>,
+) -> Result<(), E> {
+    stereo_frame_count(input, &wet).ok_or(shape_err)?;
+    let [first, second] = input;
+    let [left, right] = wet;
+    for (((in_left, in_right), out_left), out_right) in first
+        .chunks(CHUNK)
+        .zip(second.chunks(CHUNK))
+        .zip(left.chunks_mut(CHUNK))
+        .zip(right.chunks_mut(CHUNK))
+    {
+        process_span([in_left, in_right], [out_left, out_right])?;
+    }
+    Ok(())
+}
+
+/// Checks ordered `(range, unit, mapping)` entries into one fixed descriptor array.
+pub(crate) fn checked_domains<const N: usize>(
+    domains: [(RangeInclusive<f64>, FxParamUnit, FxParamMapping); N],
+) -> Option<[FxParamDescriptor; N]> {
+    let mut checked = [const { None }; N];
+    for (slot, (range, unit, mapping)) in checked.iter_mut().zip(domains) {
+        *slot = Some(FxParamDescriptor::checked(range, unit, Some(mapping))?);
+    }
+    Some(checked.map(|slot| slot.expect("every domain slot populated by the loop above")))
+}
+
+/// Shared stereo plane length when `input` and `wet` agree, otherwise `None`.
+#[inline]
+pub(crate) fn stereo_frame_count(input: [&[f32]; 2], wet: &[&mut [f32]; 2]) -> Option<usize> {
+    let [first, second] = input;
+    let frames = first.len();
+    (second.len() == frames && wet.iter().all(|plane| plane.len() == frames)).then_some(frames)
+}
+
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
@@ -171,5 +244,121 @@ mod tests {
             }
             assert_eq!(descriptor.contains(1.5), mapping.is_some());
         }
+    }
+
+    #[kithara::test]
+    fn process_stereo_chunks_rejects_mismatched_planes() {
+        let left_in = [0.0_f32; 4];
+        let right_in = [0.0_f32; 3];
+        let mut left_out = [0.0_f32; 4];
+        let mut right_out = [0.0_f32; 4];
+        let result = process_stereo_chunks::<2, &str>(
+            [&left_in, &right_in],
+            [&mut left_out, &mut right_out],
+            "shape",
+            |_, _| Ok(()),
+        );
+        assert_eq!(result, Err("shape"));
+    }
+
+    #[kithara::test]
+    fn process_stereo_chunks_splits_into_chunk_spans() {
+        let left_in = [1.0_f32, 2.0, 3.0, 4.0, 5.0];
+        let right_in = [6.0_f32, 7.0, 8.0, 9.0, 10.0];
+        let mut left_out = [0.0_f32; 5];
+        let mut right_out = [0.0_f32; 5];
+        let mut spans = Vec::new();
+        process_stereo_chunks::<2, ()>(
+            [&left_in, &right_in],
+            [&mut left_out, &mut right_out],
+            (),
+            |input, wet| {
+                spans.push((input[0].len(), input[1].len(), wet[0].len(), wet[1].len()));
+                wet[0].copy_from_slice(input[0]);
+                wet[1].copy_from_slice(input[1]);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(spans, vec![(2, 2, 2, 2), (2, 2, 2, 2), (1, 1, 1, 1)]);
+        assert_eq!(left_out, left_in);
+        assert_eq!(right_out, right_in);
+    }
+
+    #[kithara::test]
+    fn stereo_frame_count_accepts_matching_planes() {
+        let left_in = [0.0_f32; 8];
+        let right_in = [0.0_f32; 8];
+        let mut left_out = [0.0_f32; 8];
+        let mut right_out = [0.0_f32; 8];
+        assert_eq!(
+            stereo_frame_count([&left_in, &right_in], &[&mut left_out, &mut right_out]),
+            Some(8)
+        );
+    }
+
+    #[kithara::test]
+    fn stereo_frame_count_rejects_mismatched_planes() {
+        let left_in = [0.0_f32; 4];
+        let right_in = [0.0_f32; 4];
+        let mut left_out = [0.0_f32; 4];
+        let mut right_out = [0.0_f32; 3];
+        assert_eq!(
+            stereo_frame_count([&left_in, &right_in], &[&mut left_out, &mut right_out]),
+            None
+        );
+        let short_right = [0.0_f32; 2];
+        let mut matched_left = [0.0_f32; 4];
+        let mut matched_right = [0.0_f32; 4];
+        assert_eq!(
+            stereo_frame_count(
+                [&left_in, &short_right],
+                &[&mut matched_left, &mut matched_right]
+            ),
+            None
+        );
+    }
+
+    #[kithara::test]
+    fn checked_domains_keeps_index_bounds_units_and_mapping() {
+        let domains = checked_domains([
+            (0.0..=1.0, FxParamUnit::Ratio, FxParamMapping::Linear),
+            (20.0..=20_000.0, FxParamUnit::Hertz, FxParamMapping::Log),
+            (1.0..=8.0, FxParamUnit::Frames, FxParamMapping::Linear),
+        ])
+        .expect("finite ordered domains");
+        let expected = [
+            (0.0..=1.0, FxParamUnit::Ratio, Some(FxParamMapping::Linear)),
+            (
+                20.0..=20_000.0,
+                FxParamUnit::Hertz,
+                Some(FxParamMapping::Log),
+            ),
+            (1.0..=8.0, FxParamUnit::Frames, Some(FxParamMapping::Linear)),
+        ];
+        for (index, (descriptor, (range, unit, mapping))) in
+            domains.iter().zip(expected).enumerate()
+        {
+            assert_eq!(descriptor.range(), &range, "index {index}");
+            assert_eq!(descriptor.unit(), unit, "index {index}");
+            assert_eq!(descriptor.mapping(), mapping, "index {index}");
+            assert!(descriptor.contains(*range.start()) && descriptor.contains(*range.end()));
+            assert!(!descriptor.contains(range.start() - 1.0));
+            assert!(!descriptor.contains(range.end() + 1.0));
+            assert!(!descriptor.contains(f64::NAN));
+        }
+        assert!(!domains[1].contains(0.0));
+    }
+
+    #[kithara::test]
+    fn checked_domains_rejects_the_array_when_any_entry_is_invalid() {
+        assert!(checked_domains([(0.0..=1.0, FxParamUnit::Hertz, FxParamMapping::Log)]).is_none());
+        assert!(
+            checked_domains([
+                (0.0..=1.0, FxParamUnit::Ratio, FxParamMapping::Linear),
+                (2.0..=1.0, FxParamUnit::Seconds, FxParamMapping::Linear),
+            ])
+            .is_none()
+        );
     }
 }

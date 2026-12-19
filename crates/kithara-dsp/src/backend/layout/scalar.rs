@@ -60,37 +60,49 @@ pub(in crate::backend) fn split<'a, I: ExactSizeIterator<Item = &'a mut [f32]>>(
     split_with(job, deinterleave_pair, gather)
 }
 
+pub(super) fn split_mono_stereo<'a, I, Pair>(job: &mut Split<'_, I>, pair: Pair) -> Option<usize>
+where
+    I: ExactSizeIterator<Item = &'a mut [f32]>,
+    Pair: FnOnce(&[f32], &mut [f32], &mut [f32]) -> usize,
+{
+    let frames = job.frames();
+    if frames == 0 || job.planes.len() == 0 {
+        return Some(0);
+    }
+    match (job.channels.get(), job.planes.len()) {
+        (1, 1) => {
+            if let Some(plane) = job.planes.next().and_then(|p| p.get_mut(job.range.clone())) {
+                plane.copy_from_slice(job.input);
+            }
+            Some(frames)
+        }
+        (2, 2) => {
+            if let (Some(left), Some(right)) = (
+                job.planes.next().and_then(|p| p.get_mut(job.range.clone())),
+                job.planes.next().and_then(|p| p.get_mut(job.range.clone())),
+            ) {
+                pair(job.input, left, right);
+            }
+            Some(frames)
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn split_with<'a, I: ExactSizeIterator<Item = &'a mut [f32]>>(
     mut job: Split<'_, I>,
     pair: impl FnOnce(&[f32], &mut [f32], &mut [f32]) -> usize,
     gather: impl Fn(&[f32], NonZeroUsize, &mut [f32]) -> usize,
 ) -> usize {
-    let frames = job.frames();
-    if frames == 0 || job.planes.len() == 0 {
-        return 0;
+    if let Some(frames) = split_mono_stereo(&mut job, pair) {
+        return frames;
     }
-    match (job.channels.get(), job.planes.len()) {
-        (1, 1) => {
-            if let Some(plane) = job.planes.next().and_then(|p| p.get_mut(job.range)) {
-                plane.copy_from_slice(job.input);
-            }
-        }
-        (2, 2) => {
-            if let (Some(left), Some(right)) = (
-                job.planes.next().and_then(|p| p.get_mut(job.range.clone())),
-                job.planes.next().and_then(|p| p.get_mut(job.range)),
-            ) {
-                pair(job.input, left, right);
-            }
-        }
-        _ => {
-            for (channel, plane) in job.planes.enumerate() {
-                if let (Some(plane), Some(input)) =
-                    (plane.get_mut(job.range.clone()), job.input.get(channel..))
-                {
-                    gather(input, job.channels, plane);
-                }
-            }
+    let frames = job.frames();
+    for (channel, plane) in job.planes.enumerate() {
+        if let (Some(plane), Some(input)) =
+            (plane.get_mut(job.range.clone()), job.input.get(channel..))
+        {
+            gather(input, job.channels, plane);
         }
     }
     frames
