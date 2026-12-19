@@ -164,9 +164,9 @@ fn moof_box(index: u32, data_offset: i32) -> Vec<u8> {
     mp4_box(*b"moof", &moof)
 }
 
-/// One `moof` + `mdat` pair. The `trun` data offset is measured against the
-/// finished `moof`, so the samples it addresses land on the `mdat` payload
-/// the way a real muxer writes them.
+/// One `moof` + `mdat` pair. The `trun` data offset measures against the
+/// finished `moof`. Addressed samples land on the `mdat` payload as a real
+/// muxer writes them.
 pub(crate) fn media_segment(index: u32) -> Vec<u8> {
     let probe_len = moof_box(index, 0).len();
     let data_offset = i32::try_from(probe_len + 8).expect("test moof fits the trun data offset");

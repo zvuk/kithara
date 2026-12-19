@@ -206,9 +206,8 @@ impl SessionAnchor {
     /// Approaches `beats_per_second` from the tempo playing at `frame`, over a
     /// time constant of `smooth_seconds`.
     ///
-    /// The beat and the tempo at `frame` are the ones this anchor already
-    /// plays, so a target that arrives while an earlier one is still being
-    /// approached neither steps the music nor is refused.
+    /// The beat and tempo at `frame` match what this anchor plays. A new
+    /// target during an active approach neither steps the music nor fails.
     ///
     /// # Errors
     ///

@@ -155,10 +155,8 @@ impl<S, O: HostOwner<S>> Host<S, O> {
     /// Sends a batch of session FX slot parameter changes to apply at `at`, whole or not at all.
     ///
     /// # Errors
-    /// Returns [`PlayError::FxSlot`] when any slot or parameter domain check fails,
-    /// [`PlayError::Late`] or [`PlayError::Untimed`] for inadmissible timing,
-    /// [`PlayError::Session`] when the host queue is full, or [`PlayError::SessionGone`]
-    /// if the owner stops or drops the post.
+    /// Returns [`PlayError::FxSlot`] for failed slot or parameter checks, or [`PlayError::Late`]/[`PlayError::Untimed`] for bad timing.
+    /// Returns [`PlayError::Session`] when full, or [`PlayError::SessionGone`] if the owner stops.
     pub fn fx(&self, at: When<SessionFrame>, changes: Vec<FxSlotChange>) -> Result<(), PlayError> {
         self.ask(HostCommand::Fx { at, changes })
     }
@@ -302,10 +300,8 @@ impl<S, O: HostOwner<S>> Host<S, O> {
             #[must_use]
             #[call(sample_rate)]
             pub fn output_sample_rate(&self) -> SessionSampleRate;
-            /// The deepest gain reduction the session limiter applied since
-            /// the last call, in positive decibels: zero when it applied none,
-            /// while it is off, and when no audio rendered since. Each call
-            /// starts the next interval.
+            /// The deepest gain reduction the session limiter applied since the last call, in positive decibels.
+            /// Zero when none applied, off, or silent. Each call starts the next interval.
             #[must_use]
             pub fn take_limiter_reduction(&self) -> f32;
         }

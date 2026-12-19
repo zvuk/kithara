@@ -51,10 +51,9 @@ impl<C: LiveConfig, P: Protocol> Live<C, P> {
         })
     }
 
-    /// Folds every copy in flight into the configuration in the order the
-    /// executor applies them, `(When, Seq)`, for an owner about to destroy its
-    /// executor: the receipts a dropped inbox answers then carry no copy.
-    /// Returns whether there was a copy, so the configuration may have
+    /// Folds every in-flight copy into the config in apply order `(When, Seq)`.
+    /// Used before destroying an executor, since dropped-inbox receipts carry
+    /// no copy. Returns whether any copy existed, meaning the config can have
     /// changed.
     pub fn abandon(&mut self) -> bool {
         let abandoned = !self.in_flight.is_empty();
@@ -68,7 +67,7 @@ impl<C: LiveConfig, P: Protocol> Live<C, P> {
     }
 
     /// Checks `change` and applies it at once, for a configuration without an
-    /// executor or a field its owner executes itself.
+    /// executor or a field its owner runs itself.
     ///
     /// # Errors
     ///

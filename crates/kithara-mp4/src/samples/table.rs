@@ -33,9 +33,8 @@ pub struct Sample {
 ///
 /// # Errors
 ///
-/// Returns [`Mp4Error`] when a box header or body does not parse, when a
-/// `moof` is not followed by an `mdat`, or when a sample's byte range leaves
-/// the body.
+/// Returns [`Mp4Error`] if a box header or body fails to parse, a `moof`
+/// lacks a following `mdat`, or a sample range leaves the body.
 pub fn read_samples<R: ReadAt>(
     source: &R,
     total: u64,

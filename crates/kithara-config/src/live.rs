@@ -48,8 +48,8 @@ pub trait LiveConfig: CheckedConfig + Copy {
     /// One change of one live field.
     type Change: Copy + Debug;
 
-    /// Whether a field is `live(owner)`, executed by the owner's own method.
-    /// A nested live config has none: its parent's owner executes it whole.
+    /// Whether a field is `live(owner)`, ran by the owner's own method.
+    /// A nested live config has none: its parent's owner runs it whole.
     /// ```compile_fail
     /// #[derive(Clone, Copy, kithara_config::Config)]
     /// #[config(builder(none))]
@@ -74,7 +74,7 @@ pub trait LiveConfig: CheckedConfig + Copy {
 /// The owner of a live configuration, addressed by the configuration's change
 /// type so one owner configures several configurations without ambiguity.
 pub trait Configure<Ch> {
-    /// When a change executes; `Default` is the nearest moment.
+    /// When a change runs; `Default` is the nearest moment.
     type At: Default;
     /// The configuration the changes belong to.
     type Config: LiveConfig<Change = Ch>;
@@ -83,7 +83,7 @@ pub trait Configure<Ch> {
     /// What the owner answers once it accepts a change.
     type Output;
 
-    /// Hands one change of one field to the owner to execute at `at`.
+    /// Hands one change of one field to the owner to run at `at`.
     ///
     /// # Errors
     ///

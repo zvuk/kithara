@@ -34,10 +34,10 @@ pub(super) struct TransportFrame {
     pub(super) session_epoch: SessionEpoch,
 }
 
-/// The transport's half of the Host queue: the settings as the render graph
-/// applied them, the beat anchor they put on the render clock, both split at
-/// the frames of the block the changes applied on, and the inbox the session
-/// owner sends changes through.
+/// The transport's half of the Host queue. Holds applied settings and the
+/// beat anchor on the render clock, split at the frames where changes
+/// applied. Also holds the inbox that the session owner sends changes
+/// through.
 pub(crate) struct TransportState {
     inbox: Option<ScopedInbox<HostProtocol, DeckProtocol>>,
     inbox_exchange: Option<InboxExchange>,
@@ -192,14 +192,12 @@ impl TransportState {
         Ok(())
     }
 
-    /// Applies the batches due inside the block in time order, each from its
-    /// frame on. A batch applies whole or not at all: its commands stage on
-    /// copies, and only a batch whose every command staged opens a span on
-    /// its frame. Only a batch that re-anchors the beats takes a new
-    /// transport revision. A block that does not follow the last one refuses
-    /// every tempo change due in it with `continuity`'s error, since no beat
-    /// anchor is known on its frames; a metronome or ducking change applies
-    /// in any block.
+    /// Applies batches due inside the block in time order from each batch's
+    /// frame on. A batch is atomic: commands stage on copies, and a span
+    /// opens only if every command staged. Only a batch that re-anchors
+    /// beats takes a new transport revision. A non-contiguous block refuses
+    /// due tempo changes with `continuity`'s error because no beat anchor
+    /// is known. Metronome and ducking changes apply in any block.
     fn apply_due(
         &mut self,
         info: &ProcInfo,
@@ -419,9 +417,9 @@ impl TransportState {
         Ok(())
     }
 
-    /// Ends the stream's frame axis: refuses every change waiting for a frame
-    /// on it, keeps the ones for the next block, and leaves the beat it
-    /// stopped on for the next stream to anchor.
+    /// Ends the stream's frame axis. Refuses every change waiting for a
+    /// frame on it and keeps changes for the next block. Leaves the stop
+    /// beat for the next stream to anchor.
     fn restart(&mut self, spans: &mut AppliedSpans) -> Result<(), TransportProcessError> {
         self.refuse_ended_axis()?;
         if let Some(snapshot) = self.snapshot.take() {

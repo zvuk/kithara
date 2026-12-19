@@ -272,8 +272,8 @@ fn plan(
     (laws(&curve), frames, coverage)
 }
 
-/// The bounded plan is the unbounded plan through its coverage: the law the
-/// unbounded plan starts there is the bounded plan's last, and it starts on
+/// The bounded plan matches the unbounded plan through its coverage. The law
+/// the unbounded plan starts there is the bounded plan's last, starting on
 /// the first boundary at or past `reach`.
 fn assert_cut(
     bounded: &[(u64, ExponentialApproach)],

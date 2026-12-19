@@ -23,7 +23,7 @@ pub(crate) enum Seen {
     Dropped,
 }
 
-/// A deck that reports every call its holder makes, and its drop. A test may
+/// A deck that reports every call its holder makes, and its drop. A test can
 /// stop watching before the holder lets the deck go.
 struct Probe(mpsc::Sender<Seen>, PlayWorker<TestPools>);
 

@@ -10,10 +10,10 @@ use crate::{
 
 /// Clone-able handle returned by [`AbrController::register`].
 ///
-/// Mirrors the shape of `PeerHandle` in `kithara-stream`: the consumer
+/// Mirrors the shape of `PeerHandle` in `kithara-stream`. The consumer
 /// attaches the track-scoped event bus with [`Self::with_bus`] and keeps
-/// the handle alive for the lifetime of the peer. The bus lives inside
-/// the handle — peers stay free of event-bus plumbing.
+/// the handle alive while the peer lives. The bus lives inside
+/// the handle, so peers stay free of event-bus plumbing.
 #[derive(Clone)]
 pub struct AbrHandle {
     inner: Arc<HandleInner>,
@@ -50,7 +50,7 @@ impl AbrHandle {
         state.claim_pending_decision(state.current_variant_index())
     }
 
-    /// Clear the escape condition — see [`AbrState::clear_escape`]. No-op for
+    /// Clear the escape condition - see [`AbrState::clear_escape`]. No-op for
     /// stateless handles.
     pub fn clear_escape(&self) {
         if let Some(state) = self.inner.state.as_ref() {
@@ -59,14 +59,14 @@ impl AbrHandle {
     }
 
     /// Current variant's full metadata (bandwidth, name, codecs,
-    /// container, duration shape). Pulled live each call — no caching.
+    /// container, duration shape). Pulled live each call - no caching.
     #[must_use]
     pub fn current_variant(&self) -> Option<VariantInfo> {
         let idx = self.inner.state.as_ref()?.current_variant_index();
         self.variants().into_iter().find(|v| v.variant_index == idx)
     }
 
-    /// Current variant index — `None` for peers without state. Unwrapped to
+    /// Current variant index -`None` for peers without state. Unwrapped to
     /// `usize` at this public boundary: consumers in `kithara-audio` /
     /// `kithara-stream` carry their own (unrelated) index space, so the
     /// typed [`VariantIndex`] stops here.
@@ -89,7 +89,7 @@ impl AbrHandle {
         }
     }
 
-    /// Flag the active variant as non-delivering — see
+    /// Flag the active variant as non-delivering - see
     /// [`AbrState::mark_escape`]. The caller must follow with
     /// [`Self::reevaluate`] so a tick observes the flag. No-op when stateless.
     pub fn mark_escape(&self) {
@@ -124,9 +124,9 @@ impl AbrHandle {
     }
 
     /// Trigger an out-of-band ABR re-evaluation. Used by the HLS layer after
-    /// [`Self::mark_escape`]: the flag is set under the HLS state lock, but the
-    /// tick reads `peer.progress()` (which re-locks that state), so the tick
-    /// must fire OUTSIDE the lock. Mirrors the controller's `on_*` hooks.
+    /// [`Self::mark_escape`]: the flag is set under the HLS state lock, and the
+    /// tick calls `peer.progress()`. Call it outside that lock, matching the
+    /// controller's `on_*` hooks.
     #[kithara::probe]
     pub fn reevaluate(&self) {
         self.inner.controller.tick(self.inner.peer_id);
@@ -181,8 +181,8 @@ impl AbrHandle {
     }
 
     /// Pull the live variant list from the peer. Returns an empty vec
-    /// when the peer has been dropped or has no variants — callers
-    /// should treat empty the same as "not yet registered".
+    /// when the peer has been dropped or has no variants. Callers
+    /// must treat empty the same as "not yet registered".
     #[must_use]
     pub fn variants(&self) -> Vec<VariantInfo> {
         self.inner
@@ -202,7 +202,7 @@ impl AbrHandle {
 
     delegate::delegate! {
         to self.inner.state {
-            /// `true` while the active variant is flagged non-delivering — see
+            /// `true` while the active variant is flagged non-delivering - see
             /// [`AbrState::is_escaping`].
             #[must_use]
             #[expr($.is_some_and(|s| s.is_escaping()))]
@@ -220,7 +220,7 @@ impl AbrHandle {
         }
         to self {
             /// Side-effects after an exact transition promoted its incoming
-            /// generation: emits `VariantApplied` via bus and nothing else.
+            /// generation: emits `VariantApplied` through bus and nothing else.
             ///
             /// The caller is the audio worker, which is not a runtime thread, so this
             /// path must not schedule async work. The stuck-reader watchdog is a
@@ -300,7 +300,7 @@ mod tests {
     }
 
     /// Peer that answers with the state it is given. `variants` keeps its
-    /// `Abr` default — unimock rejects a clause no test reaches, so the
+    /// `Abr` default - unimock rejects a clause no test reaches, so the
     /// variant-reading tests use [`abr_peer_with_variants`] instead.
     fn abr_peer(state: &Arc<AbrState>) -> Arc<dyn Abr> {
         Arc::new(Unimock::new((

@@ -39,9 +39,9 @@ impl Default for BackendConfig {
     }
 }
 
-/// The offline stream. There is no device behind it: the renderer drives the
-/// processor itself, one requested block at a time, so a caller pulls audio at
-/// whatever pace it likes instead of a sound card setting it.
+/// The offline stream. It has no device behind it: the renderer drives the
+/// processor one requested block at a time. Callers pull audio at their own
+/// pace instead of a sound card pacing it.
 pub(crate) struct OfflineStream {
     inbox: Option<OfflineInbox>,
     processor: Box<SessionProcessor>,

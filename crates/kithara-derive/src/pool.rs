@@ -41,8 +41,8 @@ fn resolve_owner_path() -> Result<TokenStream2> {
 /// The dependency lookup for one owner package.
 ///
 /// A missing dependency is an absence. Every other resolver failure is a real
-/// error — an unreadable manifest, invalid TOML, a missing manifest directory —
-/// and keeps its own context instead of reading as an absent dependency.
+/// error: unreadable manifest, invalid TOML, or missing manifest directory.
+/// Errors keep their own context instead of reading as absent.
 fn lookup(package: &str) -> core::result::Result<Option<FoundCrate>, ResolverError> {
     match crate_name(package) {
         Ok(found) => Ok(Some(found)),
@@ -56,9 +56,9 @@ fn lookup(package: &str) -> core::result::Result<Option<FoundCrate>, ResolverErr
 ///
 /// The owner is singular. A crate that depends on the facade reaches the pool
 /// types through `kithara::bufpool`; a crate that depends on the pool crate
-/// reaches them through `kithara_bufpool`. A crate that depends on both names
-/// two owners and cannot say which one it means, and the facade's `bufpool`
-/// module is optional, so that manifest is refused rather than guessed.
+/// reaches them through `kithara_bufpool`. Depending on both names two owners
+/// with no clear choice. The facade's `bufpool` module is optional, so that
+/// manifest is refused rather than guessed.
 fn owner_path_for(
     facade: core::result::Result<Option<FoundCrate>, ResolverError>,
     pool: core::result::Result<Option<FoundCrate>, ResolverError>,

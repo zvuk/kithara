@@ -227,9 +227,9 @@ fn latency_receipt_uses_the_prepared_replacement(#[case] backend: StretchKind) {
     assert_eq!(renderer.engine_latency(), latency);
 }
 
-/// Switching keylock off at unity retires the engine into a crossfade that
-/// fades its retained tail into the passthrough source by the linear law and
-/// then passes the source through bit-identical.
+/// Turning keylock off at unity retires the engine into a linear crossfade.
+/// It fades the retained tail into passthrough, then passes the source
+/// through bit-identical.
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]

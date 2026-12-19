@@ -55,14 +55,12 @@ pub enum TempoError {
     },
 }
 
-/// The tempo the signal detector searches: the band its period estimates stay
-/// inside and the tempo it prefers within that band, both in BPM, together
-/// with how tightly it holds a tempo once found.
+/// The tempo the signal detector searches: the period-estimate band and
+/// preferred tempo (both in BPM), plus how tightly it holds a tempo.
 ///
-/// [`TempoPatch`] is what a configuration document may say about it. Every key
-/// is optional and one a document does not name keeps the value already in
-/// place, but the merged policy is judged as a whole before it is committed:
-/// a band the comb never scores is refused, not clamped.
+/// [`TempoPatch`] is what a configuration document can say about it. Every key
+/// is optional; unnamed keys keep their current values. The merged policy is
+/// validated before commit, so an unscored band is refused rather than clamped.
 #[derive(Clone, Copy, Debug, PartialEq, Config, Patch)]
 #[config(builder(existing), fields(value), patch(validate = Self::validated, error = TempoError))]
 pub struct Tempo {
@@ -75,9 +73,9 @@ pub struct Tempo {
 
 #[bon]
 impl Tempo {
-    /// A policy over the defaults: band and prior in BPM, tolerance in
-    /// seconds, drift in BPM per second measured at the prior, so one rate
-    /// reaches further in period the slower that prior is.
+    /// A policy over the defaults. Band and prior are in BPM, tolerance in
+    /// seconds, and drift in BPM/s at the prior. A slower prior widens the
+    /// period range for the same drift rate.
     ///
     /// # Errors
     /// [`TempoError`] when a value falls where the periodicity stage reads
@@ -131,7 +129,7 @@ impl Tempo {
             .saturating_sub(consts::PERIOD_COMB_HARMONICS - 1)
     }
 
-    /// How far consecutive beats may fall from the period, in seconds.
+    /// How far consecutive beats can fall from the period, in seconds.
     #[must_use]
     pub const fn tolerance(&self) -> f32 {
         self.tolerance
@@ -149,7 +147,7 @@ impl Tempo {
 
     /// This policy, once every value in it is one the periodicity stage can
     /// search. The single gate every route in holds: the fallible builder
-    /// above, and the merge [`TempoPatch`] performs.
+    /// above, and the merge [`TempoPatch`] runs.
     ///
     /// # Errors
     /// [`TempoError`] when a value falls where the periodicity stage reads

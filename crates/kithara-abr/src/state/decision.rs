@@ -14,7 +14,7 @@ use crate::{AbrMode, AbrReason, VariantIndex, VariantInfo, controller::AbrSettin
 #[probe_arg(encode_only, by_ref, with = Self::encode_probe_arg)]
 #[non_exhaustive]
 pub enum AbrDecision {
-    /// No switch — stay on `current`; `reason` records why.
+    /// No switch - stay on`current`; `reason` records why.
     Stay {
         current: VariantIndex,
         reason: AbrReason,
@@ -89,10 +89,9 @@ impl From<&AbrDecision> for AbrReason {
 /// Produce a decision without mutating state, then hold it back if the
 /// anti-oscillation interval has not elapsed.
 ///
-/// The interval is applied to the decision rather than ahead of it, so urgency
-/// is known before it is judged: a rescue off a variant that stopped delivering
-/// must not wait out an interval whose whole purpose is to settle *quality*
-/// choices. A manual pin is the user's own decision and is never held.
+/// The interval runs on the decision, not ahead of it, so urgency is known
+/// first. A rescue off a stalled variant must not wait out an interval that
+/// settles *quality* choices. A manual pin is the user's decision and never waits.
 #[kithara::probe(
     can_switch = state.can_switch_now(now, view.settings.min_switch_interval),
     locked = state.is_locked(),
@@ -118,15 +117,15 @@ fn is_rescue(decision: &AbrDecision) -> bool {
     super::pending::is_rescue(decision.reason())
 }
 
-/// Phase 1: parallel computes. None of the `let X = expr` lines branches —
+/// Phase 1: parallel computes. None of the `let X = expr` lines branches -
 /// the compiler can reorder/coalesce these atomic reads, and the CPU
 /// schedules them in parallel.
 ///
 /// Phase 2: a single tuple-match dispatches to the early-exit outcome or
-/// extracts the bandwidth estimate. One statement, one decision site —
-/// jump-table eligible. The manual arm precedes the lock arm: a lock gates
-/// *publication* of a pending decision, never the formation of the user's
-/// intent, which [`AbrState::pending_claim`] withholds until unlock.
+/// extracts the bandwidth estimate. One statement, one decision site -
+/// The manual arm precedes the lock arm. A lock gates *publication* of a
+/// pending decision, not the user's intent. [`AbrState::pending_claim`] holds
+/// that intent until unlock.
 ///
 /// Phase 3: bandwidth-aware switch logic (`up_switch` / `down_switch`)
 /// runs on the gates' shared output; no further early returns.

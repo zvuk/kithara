@@ -253,7 +253,7 @@ impl<'s> MpaReader<'s> {
         })
     }
 
-    /// Reads a packet into caller-provided bounded storage.
+    /// Reads a packet into caller-given bounded storage.
     ///
     /// # Errors
     /// Returns the source or MPEG framing error without advancing a transient read.
@@ -382,11 +382,9 @@ impl<'s> MpaReader<'s> {
         Ok(())
     }
 
-    /// Seeks the media source stream to a byte position roughly where the packet with the required
-    /// timestamp should be located.
-    /// Parses frames forward from the current position until the frame holding
-    /// `required_ts` is reached, leaving the reader on the reference frame a
-    /// decoder needs to resume from.
+    /// Seeks the media source stream roughly to the byte position for the
+    /// required timestamp. Parses frames forward until reaching `required_ts`.
+    /// Leaves the reader on the reference frame a decoder needs to resume.
     fn scan_to(&mut self, pending: &mut PendingSeek) -> Result<()> {
         loop {
             self.reader
@@ -475,7 +473,7 @@ impl<'s> MpaReader<'s> {
         Ok(())
     }
 
-    /// Seeks using caller-provided packet scratch storage.
+    /// Seeks using caller-given packet scratch storage.
     ///
     /// # Errors
     /// Returns source, framing, or seek errors.
@@ -691,10 +689,10 @@ fn check_seek_bounds(
     Ok(())
 }
 
-/// Rolls the reader back to `checkpoint` when `result` is a transient
-/// (`Interrupted`/`WouldBlock`) I/O error so the caller can be retried from
-/// the same frame boundary. Requires a seekback buffer covering the bytes
-/// consumed since `checkpoint`.
+/// Rolls the reader back to `checkpoint` on a transient
+/// (`Interrupted`/`WouldBlock`) I/O error so the caller can retry from the
+/// same boundary. Requires a seekback buffer covering bytes consumed since
+/// `checkpoint`.
 fn roll_back_transient<T>(
     reader: &mut MediaSourceStream<'_>,
     checkpoint: u64,
@@ -797,7 +795,7 @@ fn read_mpeg_frame_strict_into(
     }
 }
 
-/// Check if a sync word parses to a frame header that is similar to the one provided.
+/// Check if a sync word parses to a frame header similar to the given header.
 fn is_frame_header_similar(header: &FrameHeader, sync: u32) -> bool {
     if let Ok(candidate) = header::parse_frame_header(sync)
         && header.version == candidate.version

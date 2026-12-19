@@ -47,7 +47,7 @@ struct Strip {
     pan: i8,
 }
 
-/// A rate its owner executes itself beside a beat that goes the shared way.
+/// A rate its owner runs itself beside a beat that goes the shared way.
 #[derive(Clone, Copy, Debug, PartialEq, Config)]
 #[config(default, fields(value, get(copy), builder(default)))]
 struct Clock {
@@ -57,7 +57,7 @@ struct Clock {
     beat: u8,
 }
 
-/// Only owner-executed fields: its executor has no shared path to write.
+/// Only owner-run fields: its executor has no shared path to write.
 #[derive(Clone, Copy, Debug, PartialEq, Config)]
 #[config(default, fields(value, get(copy), builder(default)))]
 struct Rate {
@@ -147,7 +147,7 @@ impl Configure<ToneChange> for Desk {
     }
 }
 
-/// An owner of a strip that records every change it is asked to execute.
+/// An owner of a strip that records every change it is asked to run.
 #[derive(Default)]
 struct Mixer {
     strip: RefCell<Strip>,

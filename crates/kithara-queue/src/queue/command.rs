@@ -778,10 +778,9 @@ where
         Ok(sent.map(SeekBatch::seq))
     }
 
-    /// A staged source change gives way to a seek that reaches the sounding
-    /// track. A seek that sends nothing yields it at once, since nothing can
-    /// refuse it; one that reaches the track yields it only once the track
-    /// took it, so a refusal leaves the change staged.
+    /// A staged source change gives way to a seek that reaches the sounding track.
+    /// A seek that sends nothing yields it at once.
+    /// A sent seek yields it only after acceptance, so refusal keeps the change staged.
     fn yield_staged_source(
         &mut self,
         changing: Option<TrackId>,

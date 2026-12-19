@@ -197,9 +197,9 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
     Ok(quote! { #builder #accessors #owner_accessors #default #debug #snapshot #live })
 }
 
-/// Field checks need the struct's error type and live fields a struct whose
-/// fields alone it checks: a whole-struct check would be skipped by a change
-/// of one field.
+/// Field checks need the struct's error type and live fields on a struct that
+/// checks fields only. A whole-struct check would be skipped when one field
+/// changes.
 fn validate_live(
     item: &DeriveInput,
     members: &[Member<'_>],
@@ -508,7 +508,7 @@ mod tests {
         let expanded = expansion(quote! {
             #[config(builder(state_mod(vis = "pub")))]
             pub struct Settings {
-                /// How far the ratio may go.
+                /// How far the ratio can go.
                 #[config(value, builder(default = Consts::MAX_BAR_RATIO))]
                 ratio: f64,
                 #[config(skip = "set while running", builder(skip = Phase::Idle))]
@@ -520,7 +520,7 @@ mod tests {
 
         assert!(expanded.contains("# [builder (state_mod (vis = \"pub\"))] pub fn new"));
         assert!(expanded.contains(
-            "# [doc = r\" How far the ratio may go.\"] # [builder (default = Consts :: MAX_BAR_RATIO)] ratio : f64"
+            "# [doc = r\" How far the ratio can go.\"] # [builder (default = Consts :: MAX_BAR_RATIO)] ratio : f64"
         ));
         assert!(expanded.contains(
             "let phase : Phase = Phase :: Idle ; \

@@ -807,9 +807,9 @@ fn a_released_sender_is_not_woken_by_a_receipt() {
     assert_eq!(sender.receipts().count(), 1);
 }
 
-/// A batch built on the sender's basis for a target applies after the batch
-/// before it shifted that target; once a batch on it comes back rejected, the
-/// basis falls back to the last one that applied.
+/// A batch built on the sender basis applies after the prior batch for that
+/// target. If a batch on it is rejected, the basis reverts to the last applied
+/// one.
 #[kithara::test]
 fn the_sender_bases_each_batch_on_the_last_one_that_shifts_its_target() {
     let (sender, mut inbox) = pair(4, 2);

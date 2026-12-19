@@ -35,15 +35,15 @@ mod consts {
     pub(super) const BEAT_HZ: f64 = 1_760.0;
     /// Tone of a downbeat click.
     pub(super) const DOWNBEAT_HZ: f64 = 2_200.0;
-    /// Rise of a click and of its duck from silence to their peak. A
-    /// raised-cosine rise and fall keep the click and its duck band-limited.
-    /// Between samples the duck's modulation still folds the mix's content
-    /// near Nyquist back over the limiter's true-peak ceiling; the rise sets
-    /// how much, the fall, hold and release add nothing. Measured at the
-    /// worst phase with a tone at the ceiling at 44.1 kHz under a full duck
-    /// and a click at the ceiling: about a ten-thousandth of a decibel at DC,
-    /// under a thousandth up to 16 kHz, under a hundredth up to 20 kHz, under
-    /// four hundredths up to 21 kHz, and about 3.7 dB at 22 kHz.
+    /// Rise of a click and its duck from silence to peak. A
+    /// raised-cosine rise and fall keep both band-limited.
+    ///
+    /// Between samples, duck modulation folds content near Nyquist over the
+    /// limiter's true-peak ceiling. Only the rise sets how much; fall,
+    /// hold, and release add nothing. With a ceiling tone at 44.1 kHz,
+    /// worst phase, full duck, and ceiling click: ~0.0001 dB at DC and
+    /// <0.001 dB to 16 kHz. Peaks stay <0.01 dB to 20 kHz, <0.04 dB to
+    /// 21 kHz, and ~3.7 dB at 22 kHz.
     pub(super) const ATTACK_SECONDS: f64 = 0.002;
     /// Peak of a beat click relative to a downbeat click.
     pub(super) const BEAT_RATIO: f64 = 0.625;
@@ -75,17 +75,17 @@ mod consts {
     pub(super) const IDENTITY_CLICK: [f32; DELAY_CHUNK_FRAMES] = [-0.0; DELAY_CHUNK_FRAMES];
 }
 
-/// How the Host metronome sounds. A click is a sine tone under a 2 ms
-/// raised-cosine rise and a raised-cosine fall; under it the mix is ducked
-/// by the same rise, held down through the fall and the hold, and returned
-/// by a raised-cosine release. A duck at least as deep as the level keeps
-/// the ducked mix plus the click under the limiter ceiling at every sample;
-/// a shallower duck, or none, lets a loud mix plus the click pass it.
+/// How the Host metronome sounds. A click is a sine tone with a 2 ms
+/// raised-cosine rise and fall. Under it, the mix ducks with the same
+/// rise, holds through fall and hold, and returns with a raised-cosine
+/// release. A duck at least as deep as the level keeps the sum under
+/// the limiter ceiling at every sample. A shallower duck lets a loud
+/// mix plus the click pass the ceiling.
 ///
-/// The builder takes any values; the Host checks them when it starts and
-/// refuses a config out of the bounds each field names with
-/// [`PlayError::InvalidParameter`], naming `metronome_level`,
-/// `metronome_duck`, `metronome_decay`, `metronome_hold` or
+/// The builder accepts any values. When the Host starts, it checks
+/// them against each field's bounds and returns
+/// [`PlayError::InvalidParameter`] naming `metronome_level`,
+/// `metronome_duck`, `metronome_decay`, `metronome_hold`, or
 /// `metronome_release`.
 #[derive(Clone, Copy, Debug, PartialEq, Config)]
 #[config(
@@ -100,7 +100,7 @@ pub struct MetronomeConfig {
     #[config(live, builder(default = consts::DEFAULT_ENABLED))]
     enabled: bool,
     /// Peak of a downbeat click as a share of the limiter ceiling, above
-    /// zero and at most one; a beat click peaks at five eighths of it.
+    /// zero and at most one. A beat click peaks at five eighths of it.
     #[config(live, check = Self::level_bounds, builder(default = consts::DEFAULT_LEVEL))]
     level: f32,
     /// Share of the mix the duck takes away while the click sounds, from
@@ -181,14 +181,14 @@ impl Shape {
     }
 }
 
-/// The Host metronome between the limiter and `graph_out`: a click on every
-/// session beat while the Host settings the render graph applied switch it
-/// on and the transport runs. A click sounds at the level those settings
-/// carry when it starts, under the limiter ceiling they carry as it leaves.
+/// The Host metronome between the limiter and `graph_out`. It clicks on
+/// every session beat when applied settings switch it on and the
+/// transport runs. A click uses the level from when it starts and the
+/// limiter ceiling when it leaves.
 ///
-/// The limiter's mix trails the session by its lookahead, so the duck and
-/// the click trail it by the same frames through the metronome's own delay
-/// and land on the music they were rendered for.
+/// The limiter's mix trails the session by its lookahead. The metronome
+/// delays its duck and click by the same frames so both align with the
+/// music they were rendered for.
 #[derive_where::derive_where(Clone, Debug)]
 pub(crate) struct MetronomeNode<S> {
     shape: Shape,
@@ -335,11 +335,10 @@ impl Click {
 #[derive(Debug, Default)]
 struct Metronome {
     click: Option<Click>,
-    /// The next session beat owed a click while the transport runs on from
-    /// [`Self::reached`]. A beat is owed by its ordinal, not by the frame it
-    /// rounds to: a route restart rounds the beats on the new rate's frame
-    /// grid, which can move a beat across the restart frame in either
-    /// direction.
+    /// The next session beat owed a click while the transport runs from
+    /// [`Self::reached`]. A beat is owed by ordinal, not rounded frame.
+    /// A route restart rounds beats on the new rate's grid, which can move
+    /// a beat across the restart frame either way.
     owed: Option<i64>,
     /// The session beat the last rendered block ended on. A block starting
     /// anywhere else follows a seek or a stretch the metronome did not
@@ -358,13 +357,15 @@ impl Metronome {
         }
     }
 
-    /// Renders the duck and the click of one block starting at session frame
-    /// `start` into `gain` and `click`: the sounding click first, then a new click at `beats`' level on every owed session
-    /// beat of its trajectory whose frame is before the block's end, taking
-    /// over the duck of the click it cuts off. A block continuing the last one owes the beats from its owed
-    /// beat on, clicking one a restart rounded behind the block on its first
-    /// frame; any other block owes the beats from its start on. Returns
-    /// whether the block was touched.
+    /// Renders the duck and click of one block from session frame `start`
+    /// into `gain` and `click`. First it advances the sounding click.
+    /// Then it starts a click at `beats`' level for each owed beat of its
+    /// trajectory before block end, taking over the cut-off duck.
+    ///
+    /// A block continuing the last owes beats from its owed beat. If a
+    /// restart rounded one behind the block, it clicks on the first frame.
+    /// Other blocks owe beats from `start`. Returns whether the block was
+    /// touched.
     fn render(
         &mut self,
         beats: Option<(SessionAnchor, f32)>,
@@ -497,16 +498,16 @@ struct MetronomeProcessor {
     latency: usize,
     /// Output frames still owed a pair the delay holds.
     unpaid: usize,
-    /// Set while the stream rate needs more lookahead than the delay holds;
-    /// the limiter silences the mix until a stream fits, and the click with it,
-    /// while the ceiling keeps following the session.
+    /// Set while the stream rate needs more lookahead than the delay holds.
+    /// The limiter silences the mix and click until a stream fits, while
+    /// the ceiling still follows the session.
     muted: bool,
 }
 
 impl MetronomeProcessor {
-    /// A processor at `sample_rate` clicking in `shape` under `limiter`'s
-    /// ceiling and trailing by its lookahead, its delay storage for every
-    /// stream rate up to `max_rate` taken from `pools` once.
+    /// Creates a processor at `sample_rate` clicking in `shape` under
+    /// `limiter`'s ceiling and lookahead. Delay storage for stream rates
+    /// up to `max_rate` comes from `pools` once.
     fn new<S: HasPool<f32>>(
         shape: Shape,
         limiter: LimiterConfig,
@@ -583,9 +584,9 @@ impl MetronomeProcessor {
         }
     }
 
-    /// Moves the ceiling over a block of `frames` frames to the ceiling each of
-    /// `spans` carries from its first frame on, scaling each frame of `click`,
-    /// if any, by the ceiling it leaves under.
+    /// Moves the ceiling over `frames` frames to each span's ceiling in
+    /// `spans` from its first frame on. Scales each frame of `click`, if
+    /// present, by the ceiling it leaves under.
     fn follow(
         &mut self,
         spans: Option<impl Iterator<Item = (Range<usize>, Span)>>,

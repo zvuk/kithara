@@ -20,11 +20,9 @@ mod consts {
     pub(super) const GAIN_SPAN: f32 = 1.0;
 }
 
-/// The first stage of the session output: it scales the mix by the amplitude
-/// of the ducking volume the Host settings the render graph applied carry,
-/// from the frame each applied on. The amplitude moves to each new ducking
-/// along a 62 ms curve that settles at the finest step the filter supports,
-/// so neither the change nor its end steps the signal.
+/// First stage of session output.
+/// Scales the mix by the ducking amplitude from applied Host settings, starting on each apply frame.
+/// The amplitude follows a 62 ms curve to the filter's finest step, avoiding signal steps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MasterNode;
 

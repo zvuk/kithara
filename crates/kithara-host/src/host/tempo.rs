@@ -180,7 +180,7 @@ where
         }
     }
 
-    /// Runs before receipts are routed: a unanimous decision executes without
+    /// Runs before receipts are routed: a unanimous decision runs without
     /// an owner turn, so the owner accepts it before its root receipt.
     pub(super) fn poll_tempo(&mut self) {
         self.adopt_tempo();

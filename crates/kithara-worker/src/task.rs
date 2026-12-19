@@ -53,7 +53,7 @@ pub enum TickResult {
     Done,
 }
 
-/// Domain task executed in short quanta by one dispatcher thread.
+/// Domain task run in short quanta by one dispatcher thread.
 pub trait Task: 'static {
     /// How soon the full sink of a backpressured task can take more work.
     ///
@@ -78,7 +78,7 @@ pub trait Task: 'static {
     /// Reclaim deferred resources outside the task tick.
     fn recycle(&mut self) {}
 
-    /// Perform one short quantum of work.
+    /// Run one short quantum of work.
     fn tick(&mut self) -> TickResult;
 
     /// Prepare dispatcher-thread-local state before the first tick.

@@ -17,7 +17,7 @@ pub enum QueueError {
     #[error("unknown track id: {0:?}")]
     UnknownTrackId(TrackId),
 
-    /// Operation attempted on a track that has not finished loading.
+    /// Operation tried on a track that has not finished loading.
     #[error("track not ready: {0:?}")]
     NotReady(TrackId),
 

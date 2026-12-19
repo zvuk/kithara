@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use super::error::BeatGridError;
 use crate::consts;
 
-/// Whether the producer may still revise the grid it published.
+/// Whether the producer can still revise the grid it published.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]

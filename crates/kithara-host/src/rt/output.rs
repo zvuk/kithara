@@ -105,10 +105,10 @@ pub fn production_master_fx<S>() -> FxRack<S> {
     ]
 }
 
-/// The session output chain: the FX rack whose slots every deck and the
-/// session's sends are built from, then on the mix the master chain, the
-/// limiter and the metronome whose click ducks the limited signal under it.
-/// Its processors take their storage from the one region the chain holds.
+/// The session output chain. It holds the FX rack whose slots every deck
+/// and session send build from. On the mix follow the master chain,
+/// limiter, and metronome ducking the limited signal. Processors take
+/// storage from the chain's single region.
 #[derive_where::derive_where(Debug)]
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
@@ -211,7 +211,7 @@ impl<S> SessionOutput<S> {
     }
 
     /// One processor per definition, prepared at `rate` with storage for
-    /// every rate a session serves and verified against the `declared`
+    /// every rate a session serves and checked against the `declared`
     /// parameter domains of its slot.
     fn prepare_slots(
         &self,
@@ -242,9 +242,9 @@ impl<S> SessionOutput<S> {
             .collect()
     }
 
-    /// The limiter at the ceiling and the on state of `settings`, reporting
-    /// its gain into `reduction`, its lookahead storage for every rate a
-    /// session serves taken once when its processor is built.
+    /// Builds the limiter at `settings`' ceiling and on state, reporting
+    /// gain into `reduction`. Lookahead storage for every rate a session
+    /// serves is taken once when built.
     pub(crate) fn limiter(
         &self,
         settings: HostSettings,
@@ -259,9 +259,9 @@ impl<S> SessionOutput<S> {
         )
     }
 
-    /// The metronome `settings` shape, under the limiter's ceiling and
-    /// trailing by its lookahead, its delay storage for every rate a session
-    /// serves taken once when its processor is built.
+    /// Builds the metronome with `settings`' shape, under the limiter's
+    /// ceiling and trailing by its lookahead. Delay storage for every rate
+    /// a session serves is taken once when built.
     pub(crate) fn metronome(&self, settings: HostSettings) -> MetronomeNode<S> {
         MetronomeNode::new(
             settings.metronome(),

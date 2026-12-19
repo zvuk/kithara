@@ -30,7 +30,7 @@ impl Directory {
         Self { entries, pin }
     }
 
-    /// Enumerate canonical names and their verified payload ranges.
+    /// Enumerate canonical names and their checked payload ranges.
     pub fn entries(&self) -> impl Iterator<Item = (&str, Range<u64>)> {
         self.entries
             .iter()

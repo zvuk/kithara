@@ -106,9 +106,9 @@ pub(in crate::render) fn flush_serviced(fx: &mut WarpRenderer) -> Option<AudioCh
 
 const LANE_STEPS: usize = 1 << 16;
 
-/// Decoded source held between quanta and rendered the way the render lane
-/// renders it: service, prepare the window from the held source, supply
-/// exactly the prepared frames, and keep the unconsumed suffix.
+/// Decoded source held between quanta and rendered like the render lane.
+/// It services, prepares the window, supplies exact prepared frames, and
+/// keeps the unconsumed suffix.
 #[derive(Default)]
 pub(in crate::render) struct LaneFeed {
     held: Vec<f32>,

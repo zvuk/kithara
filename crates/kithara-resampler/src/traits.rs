@@ -49,7 +49,7 @@ pub trait Resampler: Send + 'static {
     /// # Errors
     ///
     /// Returns [`ResamplerError`] if the backend cannot flush its tail into the
-    /// provided buffers.
+    /// given buffers.
     fn drain_into_buffer(&mut self, output: &mut [&mut [f32]]) -> Result<usize, ResamplerError> {
         let _ = output;
         Ok(0)

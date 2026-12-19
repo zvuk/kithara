@@ -74,7 +74,7 @@ impl NavigationState {
     }
 
     /// Settles the shuffle bag on `tracks`, drawing a new cycle once the
-    /// running one has nothing left to offer and may start over.
+    /// running one has nothing left to offer and can start over.
     fn draw_cycle(&mut self, tracks: &[TrackId], current: Option<TrackId>, allow_wrap: bool) {
         if self.playback_order != PlaybackOrder::Shuffle {
             return;
@@ -381,9 +381,9 @@ pub(crate) mod tests {
         assert!(nav.bag.contains(&tracks[2]));
     }
 
-    /// Reading the successor is not choosing it: the caller can still refuse,
-    /// and the cursor must stay on the track that is actually sounding until
-    /// `select` commits. Otherwise the next end-of-item names a track the
+    /// Reading the successor is not choosing it; the caller can still refuse.
+    /// Keep the cursor on the sounding track until `select` commits.
+    /// Otherwise the next end-of-item names a track the
     /// cursor has already left, and the advance is dropped in silence.
     #[kithara::test]
     fn a_successor_the_caller_never_commits_leaves_the_cursor_where_it_was() {

@@ -27,13 +27,12 @@ pub struct TrackEntry {
     /// Canonical source location: a normalized URL or a file path.
     /// `None` only for a non-UTF-8 file path.
     pub url: Option<String>,
-    /// Display name derived from the URL or caller-supplied. May be empty.
+    /// Display name derived from the URL or caller-supplied. Can be empty.
     pub name: String,
     /// Lowercase search terms prepared when tags or the source change.
     pub search_text: String,
-    /// The source's metadata, with its unset fields filled from the decoder's
-    /// tags once the track's resource is admitted; the cover read from the
-    /// source's artwork becomes its artwork.
+    /// The source's metadata, filled from decoder tags once the resource is admitted.
+    /// The cover read from the source's artwork becomes its artwork.
     #[field(get)]
     metadata: TrackMetadata,
     /// What the queue knows of the analysis document the source requests.
@@ -89,7 +88,7 @@ where
     /// Load from URL / path. Queue fills in defaults from `QueueConfig`.
     #[from]
     Uri(String),
-    /// Caller-assembled resource config (DRM, headers, etc.). Boxed because
+    /// Caller-assembled resource config (for example DRM and headers). Boxed because
     /// [`ResourceConfig`] is ~100 bytes larger than the `Uri` variant.
     #[from]
     Config(Box<ResourceConfig<S>>),
@@ -155,7 +154,7 @@ where
 }
 
 /// Single owner of everything the queue knows about one track. Dropping the
-/// record aborts its load via [`TrackLoad`].
+/// record aborts its load through [`TrackLoad`].
 pub(crate) struct TrackRecord<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -264,13 +263,10 @@ where
 /// Authoritative store for the queue's track list.
 ///
 /// Single owner of `Vec<TrackRecord>`, held by the [`Queue`](crate::Queue)
-/// alone; what becomes of a track's load reaches it through the deck track
-/// that opened it. Every status transition MUST go through
-/// [`Tracks::set_status`] (or the load ops below), which records its
-/// [`QueueEvent::TrackStatusChanged`] for the queue to announce, so the
-/// published rows and the event stream never drift. Every edit moves
-/// [`Tracks::revision`], which tells the queue the rows it published are out
-/// of date.
+/// alone; load outcomes arrive through the deck track that opened it.
+/// Every status change must use [`Tracks::set_status`] or the load ops below.
+/// They record [`QueueEvent::TrackStatusChanged`] so rows and events stay in sync.
+/// Every edit moves [`Tracks::revision`] to mark published rows out of date.
 #[derive_where::derive_where(Default)]
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
@@ -449,9 +445,8 @@ where
         read
     }
 
-    /// Place what `id`'s analysis read `read` answered and record
-    /// [`QueueEvent::TrackAnalysisChanged`], unless the track no longer holds
-    /// that read: a removed track or a replaced request drops its answer.
+    /// Place `id`'s analysis result `read` and record [`QueueEvent::TrackAnalysisChanged`].
+    /// Drops the answer if the track was removed or its request changed.
     pub(crate) fn place_analysis(
         &mut self,
         id: TrackId,
@@ -665,12 +660,10 @@ where
         })
     }
 
-    /// `id`'s track opened on the deck or in the background: the token passes to its
-    /// resource, the metadata the caller left unset fills from the decoder's
-    /// tags, and the track is `Loaded`. `false` when the load was cancelled
-    /// meanwhile: the cancel is the last word on it, and the track is left
-    /// `Cancelled` for the queue to let go. An already `Loaded` or `Consumed` record also
-    /// returns `false` without announcing another status change.
+    /// Records that `id` opened on the deck or in the background.
+    /// Passes the token to the resource, fills unset metadata, and marks `Loaded`.
+    /// Returns `false` if cancelled, leaving the track `Cancelled` for release.
+    /// An already `Loaded` or `Consumed` record also returns `false` silently.
     pub(crate) fn loaded(&mut self, id: TrackId, metadata: &TrackMetadata) -> bool {
         let Some(record) = self.record_mut(id) else {
             return false;
@@ -699,8 +692,8 @@ where
         self.records_mut().iter_mut().find(|record| record.id == id)
     }
 
-    /// The records for a direct edit. Callers that only need to flip status
-    /// should prefer [`Self::set_status`].
+    /// The records for a direct edit. Callers that only flip status
+    /// must use [`Self::set_status`].
     pub(crate) fn records_mut(&mut self) -> &mut Vec<TrackRecord<S>> {
         self.revision += 1;
         &mut self.records
@@ -708,10 +701,9 @@ where
 
     /// `id`'s open was refused with `failure`. Returns whether to ask again.
     ///
-    /// A cancel is the last word on a load, whatever its open ended with. A
-    /// refusal a later ask can answer keeps a `wanted` track loading, so a
-    /// track chosen during an outage plays once the network answers; a load
-    /// nobody waits for fails. A track no longer loading has nothing to fail.
+    /// A cancel is the last word on a load, whatever its open ended with.
+    /// A retryable refusal keeps a `wanted` track loading until the network answers.
+    /// An unwanted load fails. A track no longer loading has nothing to fail.
     pub(crate) fn refused(
         &mut self,
         id: TrackId,
@@ -817,10 +809,9 @@ where
     }
 }
 
-/// The failure a queue error describes. [`QueueError::Play`] is transparent and
-/// reports the play error's own source in place of the play error, so the play
-/// error is what the classifier gets; a failure the engine already classified
-/// inside it is kept as it is.
+/// The failure a queue error describes.
+/// [`QueueError::Play`] is transparent, so the classifier inspects the play error itself.
+/// A failure already classified by the engine stays unchanged.
 pub(crate) fn failure_of(error: &QueueError) -> SourceFailure {
     match error {
         QueueError::Play(play_error) => SourceFailure::classify(play_error),
@@ -996,9 +987,8 @@ mod tests {
         failure_of(&refusal(reason))
     }
 
-    /// A failure the engine already classified keeps its kind and detail
-    /// through the queue error that carries it; a queue error that is only
-    /// text classifies as unclassified.
+    /// An engine-classified failure keeps its kind and detail inside a queue error.
+    /// A text-only queue error classifies as unclassified.
     #[kithara::test]
     fn a_queue_error_yields_the_failure_it_carries() {
         let classified = SourceFailure::new(
@@ -1344,9 +1334,8 @@ mod tests {
         assert_eq!(status(&tracks), TrackStatus::Cancelled);
     }
 
-    /// A track the load opened before the caller cancelled it, and that the
-    /// queue settles only afterwards, is not admitted: the cancel is the last
-    /// word on that load.
+    /// A track opened before cancel and settled afterward is not admitted.
+    /// The cancel is the last word on that load.
     #[kithara::test]
     fn a_track_whose_load_was_cancelled_is_not_admitted() {
         let mut tracks = tracks_with(TrackId(1));

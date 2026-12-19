@@ -2,7 +2,7 @@ use super::LevelInbox;
 use crate::{Protocol, PublicationState, Rejection, When};
 
 impl<P: Protocol> LevelInbox<'_, P> {
-    /// Confirms bounded proposal safety without executing it or changing its ledger.
+    /// Confirms bounded proposal safety without running it or changing its ledger.
     /// Validators must not allocate or block when this is called on a render executor.
     /// Only an already accepted proposal can exclude later arrivals.
     pub fn prepare_timed<F>(&mut self, start: P::Clock, mut validate: F) -> bool

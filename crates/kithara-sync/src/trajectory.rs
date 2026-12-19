@@ -4,7 +4,7 @@ use kithara_signal::SessionFrame;
 
 use crate::{SessionAnchor, SessionBeat, Tempo, TrajectoryError};
 
-/// Host tempo over session time, retaining the executed approach at every target.
+/// Host tempo over session time, keeping the applied approach at each target.
 #[derive(Clone, Debug, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub struct TempoTrajectory {

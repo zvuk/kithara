@@ -172,7 +172,7 @@ impl<'a, T: SampleRepr, P: SamplePolicy<T>> SampleSliceMut<'a, T, P> {
         Ok(())
     }
 
-    /// Sanitize `raw` elements into `self` via `T::sanitize_raw` and clip into `P`.
+    /// Sanitize `raw` elements into `self` through `T::sanitize_raw` and clip into `P`.
     /// # Errors
     /// Returns [`SliceError::LengthMismatch`] or [`SliceError::InvalidPolicy`].
     pub fn sanitize_from(&mut self, raw: &[T::Raw]) -> Result<(), SliceError> {

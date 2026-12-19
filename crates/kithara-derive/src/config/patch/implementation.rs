@@ -19,18 +19,17 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
 
 /// How one source field reaches the generated patch.
 enum Merge {
-    /// The field's own type is a configuration with a patch of its own: the
-    /// document names it under a key of the same name and the merge recurses.
-    /// A nested configuration that judges itself refuses through its own
-    /// patch error, which this one carries under the key that reached it.
+    /// The field type is a configuration with its own patch. The document names
+    /// it under the same key, and the merge recurses. A nested configuration
+    /// that refuses reports its own patch error under that key.
     Nested { fallible: bool },
-    /// The field holds something a document cannot spell -- a live handle, a
-    /// variant carrying one -- and a separate wire type is what a document
-    /// says instead. The key carries the wire type and the merge converts.
+    /// The field holds a value a document cannot spell, such as a live handle.
+    /// A separate wire type appears in the document instead. The merge converts
+    /// from that wire type.
     Wire { from: Path },
-    /// The field is already an `Option`, so the patch carries it as it
-    /// stands: a document names the value bare, and leaving the key out is
-    /// the only way to keep the value in place.
+    /// The field is already an `Option`, so the patch keeps it as is.
+    /// A document names the bare value. Omitting the key keeps the current
+    /// value.
     Optional,
     /// Everything else: the patch wraps the field's type in `Option`.
     Value,
@@ -64,7 +63,7 @@ pub(crate) struct Check {
     pub(crate) error: Type,
 }
 
-/// One source field, sorted by whether a document may name it.
+/// One source field, sorted by whether a document can name it.
 enum Classified<'a> {
     Key(Box<DocumentField<'a>>),
     Skipped,
@@ -100,9 +99,9 @@ impl DocumentField<'_> {
         cfgs(&self.forwarded)
     }
 
-    /// A patch key is exactly as reachable as the patch that holds it: the
-    /// source field's own visibility describes who may write the
-    /// configuration, not who may read what a document said.
+    /// A patch key has the same visibility as its patch struct. The source
+    /// field's visibility controls writes to the configuration, not reads of
+    /// what a document said.
     fn declaration(&self, visibility: &Visibility, patch: &Ident) -> TokenStream2 {
         let Self {
             ident,
@@ -156,9 +155,9 @@ impl DocumentField<'_> {
         matches!(self.merge, Merge::Nested { fallible: true })
     }
 
-    /// This key's merge, written onto `target` -- the caller's own value when
-    /// nothing can refuse it, and a staged copy when the whole is judged
-    /// before it is committed.
+    /// This key's merge, written onto `target`. When nothing can refuse it,
+    /// `target` is the caller's value. When validation runs first, `target` is
+    /// a staged copy.
     fn merge_statement(&self, target: &TokenStream2, error: &Ident) -> TokenStream2 {
         let ident = self.ident;
         let cfgs = self.cfgs();
@@ -258,8 +257,8 @@ fn derive(input: &DeriveInput) -> Result<TokenStream2> {
 /// The error the generated merge refuses with, and the impls that name the key
 /// it refused under. Nothing is emitted for a configuration that cannot refuse.
 ///
-/// A declared refusal with nothing left to refuse — every fallible key gated
-/// out by the current features — still emits the type, uninhabited. The
+/// A declared refusal with nothing left to refuse - every fallible key gated
+/// out by the current features - still emits the type, uninhabited. The
 /// signature is the struct's declaration, not the feature set's.
 fn refusals(
     document: &[DocumentField<'_>],
@@ -344,9 +343,9 @@ fn refusals(
     })
 }
 
-/// The merge itself. A configuration that can refuse builds a candidate beside
-/// the caller's value and only commits a judged one, so a refused document
-/// leaves the caller holding exactly what it had.
+/// The merge itself. A fallible configuration builds a candidate beside the
+/// caller's value and commits only if valid. A refused document leaves the
+/// caller's value unchanged.
 fn apply(
     document: &[DocumentField<'_>],
     refusal: Option<&Refusal>,
@@ -458,10 +457,10 @@ fn named_fields(input: &DeriveInput) -> Result<&Punctuated<Field, Token![,]>> {
 
 /// What `#[patch(...)]` on the struct itself said.
 ///
-/// The declaration is the struct's, not a consequence of the fields the
-/// current features leave standing: `cfg` is resolved before this derive runs,
-/// so a gated fallible field is simply absent here, and inferring the
-/// signature from what is left would move it from build to build.
+/// The declaration belongs to the struct, not to the remaining fields.
+/// `cfg` resolves before this derive runs, so gated fallible fields are absent
+/// here. Inferring the signature from remaining fields would change it across
+/// builds.
 fn refusal(input: &DeriveInput) -> Result<Option<Refusal>> {
     refusal_from_attributes(&input.attrs, input.ident.span())
 }
@@ -477,10 +476,9 @@ pub(crate) fn validation(
     Ok(refusal_from_attributes(attributes, span)?.and_then(|refusal| refusal.validate))
 }
 
-/// The patch options a struct or a field declares, spelled either as
-/// `#[patch(...)]` or as the `patch(...)` group of its `#[config(...)]`, which
-/// is where a configuration type keeps every facet. Only one spelling per item:
-/// two would be two lists of the same options that could disagree.
+/// The patch options a struct or field declares, as `#[patch(...)]` or the
+/// `patch(...)` group of `#[config(...)]`. Use only one spelling per item so
+/// two lists cannot disagree.
 fn patch_attributes(attributes: &[Attribute], defaults: bool) -> Result<Vec<Attribute>> {
     let mut native: Vec<Attribute> = attributes
         .iter()
@@ -746,8 +744,8 @@ fn classify<'a>(field: &'a Field, defaults: &[Attribute]) -> Result<Classified<'
 }
 
 /// What a field said about travelling as a type of its own. Both halves are
-/// required: the wire type alone leaves the merge with nothing to convert
-/// with, and the conversion alone leaves the key without a type to parse.
+/// required. The wire type alone lacks a conversion, and the conversion alone
+/// lacks a type to parse.
 fn wire_of(field: &Field, wire: Option<Type>, from: Option<Path>) -> Result<Option<(Type, Path)>> {
     match (wire, from) {
         (Some(wire), Some(from)) => Ok(Some((wire, from))),

@@ -64,8 +64,8 @@ impl BeatPredictor {
     ///
     /// Returns `(beat_logits, downbeat_logits)`, each of length T.
     ///
-    /// Sentinel initialization lets every frame be overwritten by some chunk, and chunks are
-    /// processed in reverse order so earlier ones are written last and win in overlapping regions.
+    /// Sentinel initialization lets chunks overwrite every frame. Chunks run in
+    /// reverse order, so earlier chunks write last and win in overlaps.
     pub(crate) fn predict<S>(
         &self,
         mel: &Tensor,
@@ -231,14 +231,14 @@ mod tests {
 
     #[kithara::test(native)]
     fn generate_starts_short() {
-        // 100 frames — fits in a single chunk.
+        // 100 frames - fits in a single chunk.
         let starts = generate_starts(100).collect::<Vec<_>>();
         assert_eq!(starts, vec![-6]);
     }
 
     #[kithara::test(native)]
     fn generate_starts_exact_chunk() {
-        // Exactly 1500 frames — needs 2 chunks: after border trimming the
+        // Exactly 1500 frames - needs 2 chunks: after border trimming the
         // first chunk only covers frames 0..1488.
         let starts = generate_starts(1500).collect::<Vec<_>>();
         assert_eq!(starts.len(), 2);

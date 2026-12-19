@@ -55,9 +55,8 @@ where
     pub(crate) source: BeatGridSource,
 }
 
-/// One read of a track's analysis document, as the queue hands it to the
-/// loader: the settings it reads with, the request they carry, and the token
-/// and number its answer comes back with.
+/// One analysis-document read sent from the queue to the loader.
+/// Holds the read settings, request, token, and sequence number for the answer.
 pub(crate) struct AnalysisRead<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -105,7 +104,7 @@ pub(crate) struct TrackLoad {
     /// The track's token; once the load opens it belongs to the resource.
     #[field(get, vis = "pub(crate)")]
     token: CancelToken,
-    /// Ends the tasks watching the load, however the load ends.
+    /// Ends the tasks watching the load, but the load ends.
     #[field(get, vis = "pub(crate)")]
     watch: CancelToken,
     /// Protocol known synchronously when the load started, if any.

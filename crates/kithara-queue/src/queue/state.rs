@@ -645,9 +645,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// A load's transitions reach its track on the queue's owner: whatever the
-    /// load did meanwhile, the track keeps the status the owner left it with
-    /// until the executor holding the queue drains it.
+    /// A load's transitions reach its track on the queue's owner.
+    /// The track keeps the owner's status until the queue executor drains them.
     #[kithara::test(tokio)]
     #[kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
     async fn a_load_reaches_its_track_only_when_the_holder_drains_the_queue(
@@ -850,9 +849,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// Turning repeat on at the last track makes the first track upcoming,
-    /// and the queue says so: the deck follows the upcoming track on this
-    /// event, though no transition target changed.
+    /// Turning repeat on at the last track makes the first track upcoming.
+    /// The queue emits this event so the deck follows it, even unchanged.
     #[kithara::test(tokio)]
     async fn turning_repeat_on_announces_the_new_upcoming_track(
         #[by_ref] worker_owner: &WorkerOwner,
@@ -896,9 +894,8 @@ pub(crate) mod tests {
         dir.finish().await;
     }
 
-    /// A queue event is heard only with the view that shows it, in the order
-    /// the queue made its changes: a handle that hears a track change reads
-    /// that change.
+    /// Each queue event arrives in change order with the view that shows it.
+    /// A handle that hears a track change reads that change.
     #[kithara::test]
     fn a_current_item_event_is_published_with_its_committed_queue_view(
         #[by_ref] worker_owner: &WorkerOwner,

@@ -67,9 +67,9 @@ impl Default for PendingState {
 }
 
 impl PendingState {
-    /// Hand out the identity of one transition attempt. Two intents that
-    /// share a ticket are indistinguishable to every holder of it, so a
-    /// slot written for a new reason takes a new ticket.
+    /// Hand out the identity of one transition try. Two intents that
+    /// share a ticket look equal to every holder of it. A slot written
+    /// for a new reason takes a new ticket.
     ///
     /// # Panics
     ///
@@ -82,9 +82,9 @@ impl PendingState {
     }
 }
 
-/// Captured intent of a pending switch: the target variant index plus
-/// the reason the requestor (controller, manual UI, scheduler) wants
-/// recorded once the boundary commit lands.
+/// Captured intent of a pending switch. Holds the target variant index and
+/// the reason the caller (controller, manual UI, scheduler) records once the
+/// boundary commit lands.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PendingApply {
     pub(super) reason: AbrReason,
@@ -105,11 +105,10 @@ const fn is_throughput_driven(reason: AbrReason) -> bool {
     )
 }
 
-/// A switch the active variant's failure forced, rather than one taken to
-/// improve quality. Its premise is that the variant stopped delivering, and
-/// no amount of throughput evidence speaks to that: an estimate recovers as
-/// soon as some *other* variant's segment lands, while the stalled one is
-/// still stalled.
+/// A switch forced by the active variant's failure, not to improve quality.
+/// The variant stopped delivering, and throughput cannot disprove that. The
+/// estimate recovers when another variant's segment lands while the stalled
+/// variant stays stalled.
 pub(super) const fn is_rescue(reason: AbrReason) -> bool {
     matches!(
         reason,
@@ -219,10 +218,10 @@ impl AbrState {
 
     /// Drop a throughput-driven pending whose target the live decision no
     /// longer wants. Called from the controller tick's
-    /// `Stay { AlreadyOptimal }` arm — the one verdict that re-affirms
+    /// `Stay { AlreadyOptimal }` arm - the one verdict that re-affirms
     /// `current` against fresh evidence. Without it, an urgent down-switch
-    /// latched on the initial throughput seed outlives the estimate that
-    /// justified it and commits a quality drop at the next boundary.
+    /// latched on the initial seed outlives that estimate. It then commits a
+    /// quality drop at the next boundary.
     ///
     /// Manual and first-pick intents are not throughput claims, and a rescue
     /// is not one either (see [`is_rescue`]). A pending that already targets
@@ -238,12 +237,11 @@ impl AbrState {
 
     /// Applies a validated mode and clears any superseded pending switch.
     ///
-    /// A manual pin on the target the slot already holds keeps that intent
-    /// alive, but under a fresh ticket. The ticket is the identity of one
-    /// transition attempt, and the slot it finds may already be claimed:
-    /// reusing the ticket would let that attempt's abort cancel the command
-    /// the listener has just given. Re-pinning what is already a manual
-    /// override on that target restates nothing and keeps its ticket.
+    /// A manual pin on the target already in the slot keeps that intent under
+    /// a fresh ticket. The ticket identifies one transition try, and the slot
+    /// can already be claimed. Reusing it lets that try's abort cancel the
+    /// listener's new command. Re-pinning an existing manual override on that
+    /// target keeps its ticket.
     ///
     /// # Panics
     ///
@@ -278,10 +276,9 @@ impl AbrState {
             /// - state is locked (the seek-no-switch / blender invariant);
             /// - pending target equals `current` (no-op switch).
             ///
-            /// Does not mutate. `current` is supplied by the caller to avoid a
-            /// race with concurrent reads of [`current_variant_index`]; pass
-            /// `self.current_variant_index()` if you do not need an externally
-            /// pinned snapshot.
+            /// Does not mutate. The caller passes `current` to avoid races with
+            /// concurrent [`current_variant_index`] reads. Pass
+            /// `self.current_variant_index()` if you need no pinned snapshot.
             #[must_use]
             #[expr($.map(PendingAbrDecision::decision))]
             #[call(claim_pending_decision)]

@@ -49,15 +49,15 @@ impl BeatGridSnapshot {
 
     /// Freezes one recording's geometry as it sounds on the grid it follows.
     ///
-    /// The projection answers in the target's coordinates and keeps the
-    /// source's identity and revision, so a caller holding a stale coordinate
-    /// of the recording is refused by the stamp it already knows.
+    /// The projection answers in target coordinates and keeps source identity
+    /// and revision. Callers holding stale recording coordinates are rejected
+    /// by the known stamp.
     ///
     /// # Errors
     ///
-    /// Returns [`GridProjectionError`] when either grid is on the wrong axis,
-    /// when the alignment names another revision of either grid, or when the
-    /// target places no position at the beat the alignment names.
+    /// Returns [`GridProjectionError`] if either grid uses the wrong axis. Also
+    /// returns it if alignment names another revision, or if the target has no
+    /// position at that beat.
     pub fn projection(
         source: Self,
         target: Self,

@@ -44,8 +44,8 @@ impl<P: Protocol> Due<'_, P> {
         self.outcome = Some(Outcome::Applied { data, at: self.at });
     }
 
-    /// Records the batch and eagerly answers outdated batches now, retaining this batch
-    /// and its credit until the executor completes it or the level returns its leftovers.
+    /// Records the batch and eagerly answers outdated batches. Keeps this batch
+    /// and its credit until the executor finishes or returns leftovers.
     pub fn commit(mut self) -> Seq {
         self.inbox.docket.ledger.record(&self.basis, self.seq);
         debug_assert!(

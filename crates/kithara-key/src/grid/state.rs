@@ -29,9 +29,9 @@ impl KeyResume {
     ///
     /// # Errors
     ///
-    /// [`BlobError::Version`] for state of another layout, and
-    /// [`BlobError::Corrupt`] for a truncated state, a non-finite sum, or a
-    /// pending frame that is out of order, mis-sized or already evaluated.
+    /// [`BlobError::Version`] for state of another layout.
+    /// [`BlobError::Corrupt`] for truncated state, a non-finite sum, or a
+    /// pending frame out of order, mis-sized, or already evaluated.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, BlobError> {
         let sum = read_versioned_sum(reader)?;
         let end = reader.read_optional_u64()?;

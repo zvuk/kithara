@@ -8,7 +8,7 @@ use num_traits::ToPrimitive;
 /// or the analysis parameters change.
 pub const WAVEFORM_BYTES_VERSION: u32 = 1;
 
-/// Most buckets a waveform may carry. The analyzer coarsens its fold factor
+/// Most buckets a waveform can carry. The analyzer coarsens its fold factor
 /// when native columns would exceed this format limit.
 pub const MAX_BUCKETS: usize = 1 << 19;
 
@@ -134,13 +134,13 @@ impl Waveform {
     }
 }
 
-/// Parses the versioned bytes written by [`Waveform::write_to`]. A version mismatch, a
-/// zero span, a body that is not a whole number of buckets, or too many columns
-/// is a typed error the caller treats as a cache miss.
+/// Parses versioned bytes written by [`Waveform::write_to`]. Bad version,
+/// zero span, misaligned body, or too many columns returns a cache-miss
+/// error.
 ///
-/// Returns [`BlobError::Version`] when the header version does not match
-/// [`WAVEFORM_BYTES_VERSION`], and [`BlobError::Corrupt`] when the span is zero
-/// or the body is truncated, mis-sized, or exceeds the column limit.
+/// Returns [`BlobError::Version`] if header version differs from
+/// [`WAVEFORM_BYTES_VERSION`]. Returns [`BlobError::Corrupt`] for zero
+/// span, truncated or mis-sized body, or excess columns.
 impl TryFrom<&[u8]> for Waveform {
     type Error = BlobError;
 

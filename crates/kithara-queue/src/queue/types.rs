@@ -150,12 +150,12 @@ impl Target {
     }
 }
 
-/// Where a new track should land in the queue's internal `Vec`.
+/// Where a new track lands in the queue's internal `Vec`.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Placement {
-    /// Push past the tail — used by `Queue::append`.
+    /// Push past the tail - used by`Queue::append`.
     Append,
-    /// Insert at a caller-resolved position — used by `Queue::insert`
+    /// Insert at a caller-resolved position - used by`Queue::insert`
     /// after it looks up `after_id`.
     At(usize),
 }

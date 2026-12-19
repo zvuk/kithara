@@ -57,7 +57,7 @@ pub trait Estimator: Send + Sync {
     fn push_sample(&self, bytes: u64, duration: Duration, source: BandwidthSource);
 
     /// Seed an initial throughput estimate before any real samples land.
-    /// Treated as a transient prior — real EWMA samples replace it via
+    /// Treated as a transient prior - real EWMA samples replace it through
     /// the `min(fast, slow)` consensus once they accumulate weight.
     fn seed_initial_bps(&self, bps: u64);
 }

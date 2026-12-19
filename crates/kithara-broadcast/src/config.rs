@@ -15,7 +15,7 @@ use crate::{BroadcastError, BroadcastResult, consts};
 
 /// Audio, segmentation, retention, and origin settings for a live broadcast.
 ///
-/// [`BroadcastConfigPatch`] is what a configuration document may say about it.
+/// [`BroadcastConfigPatch`] is what a configuration document can say about it.
 #[derive(Config, Patch)]
 #[config(fields(value))]
 #[non_exhaustive]
@@ -75,9 +75,9 @@ pub struct BroadcastConfig<S> {
     /// Optional cancellation parent for the broadcast lifetime.
     #[config(skip = "composed into the broadcast cancel scope", patch(skip))]
     pub cancel: Option<CancelToken>,
-    /// Packager task priority. Not a document key: `Priority` carries no
-    /// `Deserialize`, and giving `kithara-worker` one for a knob nobody has
-    /// asked to tune widens that crate's surface for nothing.
+    /// Packager task priority. Not a document key: `Priority` has no
+    /// `Deserialize`, and adding one in `kithara-worker` would widen its API
+    /// for an unrequested knob.
     #[config(builder(default = Priority::new(0)), patch(skip))]
     pub priority: Priority,
     /// Loopback on an ephemeral port.

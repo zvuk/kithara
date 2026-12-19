@@ -24,9 +24,9 @@ pub trait BeatGridView: Debug + Send + Sync + 'static {
     /// Resolves the beat at a stamped native position, or the first charted
     /// beat after it when a finished grid has no geometry there.
     ///
-    /// A view whose every covered position already resolves answers exactly
-    /// [`Self::beat_at`]; a view with gaps answers the start of the next
-    /// segment only where its lifecycle proves the gap stays empty.
+    /// Views where every covered position resolves match [`Self::beat_at`].
+    /// Views with gaps return the next segment start only when their lifecycle
+    /// proves the gap stays empty.
     fn beat_at_or_next(
         &self,
         position: MapPoint<MapPosition>,
@@ -61,9 +61,9 @@ pub trait BeatGridView: Debug + Send + Sync + 'static {
 
     /// Resolves the recording frame that sounds at a stamped native position.
     ///
-    /// A view that describes a recording as analysed answers the position it
-    /// was asked about; a projection answers the frame of the recording it
-    /// carries, which is the absolute relation a renderer reads.
+    /// A view describing an analysed recording returns the queried position. A
+    /// projection returns the carried recording's frame, the absolute relation
+    /// a renderer reads.
     fn source_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<AssetFrame>;
 
     /// Returns the composite identity and revision.
@@ -83,9 +83,9 @@ pub trait BeatGridView: Debug + Send + Sync + 'static {
 
 /// Refuses a query stamped for a different revision of the same grid.
 ///
-/// Every view answers only for the exact stamp it carries, so a caller holding
-/// an older coordinate learns which revision it must re-resolve against
-/// instead of silently reading numbers off the wrong geometry.
+/// Every view answers only for its exact stamp. Callers holding an older
+/// coordinate learn which revision to re-resolve against instead of reading
+/// the wrong geometry.
 pub(super) fn stale<T>(grid: &impl BeatGridView, given: BeatGridStamp) -> Option<BeatGridQuery<T>> {
     let expected = grid.stamp();
     (given != expected).then_some(BeatGridQuery::Stale { expected, given })

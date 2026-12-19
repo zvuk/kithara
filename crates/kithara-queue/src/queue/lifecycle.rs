@@ -1509,9 +1509,9 @@ mod analysis_tests {
         }
     }
 
-    /// Analysis documents served for as long as the server lives: `/a`, `/b`
-    /// and `/c` answer at once with revisions 1, 2 and 3, `/held` answers
-    /// revision 9 once released, and `/missing` is an error.
+    /// Analysis documents served for the life of the server.
+    /// `/a`, `/b`, and `/c` return revisions 1, 2, and 3 immediately.
+    /// `/held` returns revision 9 once released; `/missing` returns an error.
     struct Served {
         server: TestHttpServer,
         seen: Arc<Mutex<Vec<&'static str>>>,

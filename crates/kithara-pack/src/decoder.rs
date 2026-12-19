@@ -17,7 +17,7 @@ pub enum Event<'a> {
 /// Incremental USTAR framing with one 512-byte header and bounded path metadata.
 ///
 /// Payload events borrow the caller's input. Nothing is admitted until `finish`
-/// verifies the caller's immutable archive pin. Dropping this owner cancels it.
+/// checks the caller's immutable archive pin. Dropping this owner cancels it.
 pub struct Decoder {
     index: Index<Range<u64>>,
     pin: PackPin,
@@ -119,7 +119,7 @@ impl Decoder {
         Ok(Entry { range, path })
     }
 
-    /// Verify framing, exact length and SHA-256 before publishing staged resources.
+    /// Check framing, exact length and SHA-256 before publishing staged resources.
     ///
     /// # Errors
     /// Refuses failed, incomplete, truncated or incorrectly pinned transfers.

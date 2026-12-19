@@ -820,9 +820,9 @@ mod transpose {
         )
     }
 
-    /// A steady pitch sounds at its factor of the source pitch, the speed
-    /// included only without keylock, and the timeline keeps the source's
-    /// length at the speed. At unity a shift leaves the bypass.
+    /// A steady pitch sounds at its factor of source pitch. Speed applies
+    /// only without keylock, and timeline keeps source length at that speed.
+    /// At unity a shift leaves the bypass.
     #[kithara::test]
     #[case::signalsmith_keylock(StretchKind::Signalsmith, true, 1.08, 3; cfg(feature = "stretch-signalsmith"))]
     #[case::signalsmith_vinyl(StretchKind::Signalsmith, false, 1.08, -2; cfg(feature = "stretch-signalsmith"))]
@@ -864,8 +864,8 @@ mod transpose {
         );
     }
 
-    /// An octave up at a speed well below the deck's 0.5 floor fits the
-    /// projected stages: the shift renders rather than failing on the render path.
+    /// An octave up well below the deck's 0.5 floor fits projected stages.
+    /// The shift renders instead of failing on the render path.
     #[kithara::test]
     #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
     #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
@@ -879,9 +879,9 @@ mod transpose {
         assert_peak(&out, consts::F0 * 2.0, "keylock on, 0.3, +12");
     }
 
-    /// Renders two seconds at `config`, applies `change` live and renders four
-    /// more: the pitch moves from `before` to `after` while the source position
-    /// runs on without a jump.
+    /// Renders two seconds at `config`, applies `change` live, and renders
+    /// four more. Pitch moves from `before` to `after` while source position
+    /// advances without jumping.
     fn assert_live_change(
         warp_sine: &[f32],
         config: &WarpConfig,
@@ -913,9 +913,9 @@ mod transpose {
         }
     }
 
-    /// A live pitch change moves the pitch to the new pitch's factor while the
-    /// source position runs on without a jump: a shift with keylock off,
-    /// keylock off under a shift, and a shift under keylock.
+    /// A live pitch change shifts pitch smoothly while source position keeps
+    /// advancing. Covers shift with keylock off, keylock off under shift, and
+    /// shift under keylock.
     #[kithara::test]
     #[case::signalsmith_vinyl_shift(StretchKind::Signalsmith, false, 0, Pitch::Vinyl { shift: semitones(5) }; cfg(feature = "stretch-signalsmith"))]
     #[case::signalsmith_unlock(StretchKind::Signalsmith, true, 3, Pitch::Vinyl { shift: semitones(3) }; cfg(feature = "stretch-signalsmith"))]

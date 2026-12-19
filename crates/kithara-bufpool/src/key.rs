@@ -47,7 +47,7 @@ pub trait PoolKey: sealed::Sealed {
         access: PoolAccess,
     ) -> Result<Self::Core, PoolError>;
 
-    /// Acquire an empty buffer from the slot.
+    /// Get an empty buffer from the slot.
     #[doc(hidden)]
     fn __get(core: &Self::Core, access: PoolAccess) -> Self::Buffer;
 
@@ -58,7 +58,7 @@ pub trait PoolKey: sealed::Sealed {
 
 /// A pool key whose guard can be initialized to a requested element length.
 pub trait PoolKeyWithLen: PoolKey {
-    /// Acquire a buffer and grow it to `len` elements.
+    /// Get a buffer and grow it to `len` elements.
     #[doc(hidden)]
     fn __get_with_len(
         core: &Self::Core,

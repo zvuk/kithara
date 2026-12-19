@@ -17,8 +17,7 @@ pub(super) const NOVELTY_FFT: FftLen = match FftLen::new(FRAMES_FRAME) {
     Err(_) => unreachable!(),
 };
 
-/// Analysis stride, 23.2 ms: the rate the difference is actually
-/// measured at.
+/// Analysis stride, 23.2 ms: the rate where the difference is measured.
 pub(super) const NOVELTY_STRIDE: usize = 2 * FRAMES_HOP;
 
 /// Fastest tempo the detector tracks.

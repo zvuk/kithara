@@ -321,7 +321,7 @@ impl TryFrom<RangeInclusive<MapPosition>> for MapRegion {
 /// An immutable ordered collection of non-overlapping grid segments.
 ///
 /// When two segments touch in both coordinate spaces, their shared seam belongs
-/// to the following segment. Forward and inverse queries therefore select the
+/// to the following segment. Forward and inverse queries so select the
 /// same meter, evidence, and uncertainty at a relation change.
 #[derive(Clone, Debug, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
@@ -338,9 +338,9 @@ impl SegmentSet {
     ///
     /// # Errors
     ///
-    /// Returns [`SegmentError`] for an axis or extent mismatch, unrepresentable
-    /// tempo, ordering error, overlap, reversed musical coordinates, or a seam
-    /// that touches in only one coordinate space.
+    /// Returns [`SegmentError`] for axis or extent mismatch, bad tempo, bad
+    /// order, or overlap. Also rejects reversed musical coordinates and seams
+    /// touching in only one space.
     pub fn new(axis: MapAxis, segments: Vec<MapSegment>) -> Result<Self, SegmentError> {
         for (index, segment) in segments.iter().enumerate() {
             if segment.kind() != axis.kind() {

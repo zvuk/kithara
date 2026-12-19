@@ -14,14 +14,14 @@ use crate::{AbrMode, VariantIndex};
 bitflags! {
     /// Composable boolean control-state for [`AbrState`], orthogonal to the
     /// `mode` (Auto/Manual, carries an index) and the reentrant `lock` count.
-    /// Lives in its own [`AtomicU8`] — room to grow as more escape-class
+    /// Lives in its own [`AtomicU8`] - room to grow as more escape-class
     /// states are added.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct AbrFlags: u8 {
         /// The active variant cannot deliver the segment the reader is blocked
         /// on (set by the HLS stall detector). While set, `evaluate()` excludes
         /// the current variant from candidacy and skips the buffer-too-low
-        /// up-switch gate — staying cannot grow the buffer.
+        /// up-switch gate - staying cannot grow the buffer.
         const ESCAPE = 1 << 0;
     }
 }
@@ -29,7 +29,7 @@ bitflags! {
 /// Per-peer ABR state owned by a peer and shared with the controller.
 ///
 /// Variants live in the peer (single source of truth) and reach the
-/// state's `decide()` via [`AbrView::variants`]. The state itself only
+/// state's `decide()` through [`AbrView::variants`]. The state itself only
 /// tracks runtime control: current index, mode, switch timing, locks,
 /// pending boundary commit.
 pub struct AbrState {
@@ -41,7 +41,7 @@ pub struct AbrState {
     pub(super) mode: AtomicUsize,
     reference_instant: Instant,
     /// Phase 2 boundary-commit slot. `Some` means a switch has been
-    /// requested via [`request_target`](AbrState::request_target) and
+    /// requested through [`request_target`](AbrState::request_target) and
     /// the scheduler has not yet observed it on a segment boundary.
     /// Replace-pending semantics: a fresh `request_target` overwrites
     /// any prior unobserved entry (latest-wins, matching the
@@ -61,7 +61,7 @@ impl AbrState {
         Self::new_at(mode, Instant::now())
     }
 
-    /// Clear the escape condition — the active variant is delivering again, or
+    /// Clear the escape condition - the active variant is delivering again, or
     /// a switch off it has been published. Idempotent.
     pub fn clear_escape(&self) {
         self.flags
@@ -115,10 +115,10 @@ impl AbrState {
         self.lock_count.load(Ordering::Acquire)
     }
 
-    /// Flag the active variant as non-delivering — set by the HLS stall
-    /// detector when the reader is parked at a clean boundary on a segment
-    /// whose in-flight fetch has crossed the downloader's `soft_timeout`.
-    /// Idempotent. The caller triggers an out-of-band re-tick (see
+    /// Flag the active variant as non-delivering. The HLS stall detector sets
+    /// this when the reader parks at a clean boundary on a segment whose
+    /// in-flight fetch crossed `soft_timeout`. Idempotent. The caller triggers
+    /// an out-of-band re-tick (see
     /// [`AbrHandle::reevaluate`](crate::AbrHandle::reevaluate)) so `evaluate()`
     /// observes it.
     pub fn mark_escape(&self) {
@@ -143,10 +143,9 @@ impl AbrState {
 
     /// Build an `AbrState` whose session starts at `reference`.
     ///
-    /// The anti-oscillation interval before the first switch is measured from
-    /// the session's start, so a test that states what that interval holds has
-    /// to be able to say when the session started - otherwise the assertion is
-    /// a race against its own setup.
+    /// Before the first switch, the anti-oscillation interval starts at the
+    /// session start. Tests that assert that interval must set the session
+    /// start. Otherwise the assertion races against setup.
     #[must_use]
     pub(crate) fn new_at(mode: AbrMode, reference: Instant) -> Self {
         let initial_variant = match mode {
@@ -197,10 +196,9 @@ impl AbrState {
     delegate::delegate! {
         to self {
             /// Whether the anti-oscillation interval has elapsed. Before the first
-            /// switch it is measured from the start of the session: that is when the
-            /// throughput estimate rests on the fewest samples, so a fast first segment
-            /// must not be enough to flip the variant out from under a listener who has
-            /// barely started playing.
+            /// switch, it counts from the start of the session. The throughput
+            /// estimate has the fewest samples then, so a fast first segment must
+            /// not flip the variant right as playback starts.
             #[expr($.is_zero())]
             #[call(switch_interval_remaining)]
             pub(super) fn can_switch_now(&self, now: Instant, min_interval: Duration) -> bool;

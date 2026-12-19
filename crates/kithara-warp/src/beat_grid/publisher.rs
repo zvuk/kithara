@@ -4,10 +4,9 @@ use super::{BeatGridId, BeatGridSnapshot};
 
 /// Live publisher of immutable beat-grid snapshots.
 ///
-/// Implementors are grid owners, not grid data: a player owns its decoder and
-/// its reader, and on wasm those are bound to the worker that created them.
-/// The bound is therefore `MaybeSend`, which is `Send` on every threaded
-/// target and nothing on wasm.
+/// Implementors are grid owners, not grid data. A player owns its decoder
+/// and reader, which on wasm bind to the creating worker. The bound is
+/// `MaybeSend`, which is `Send` on threaded targets and empty on wasm.
 pub trait BeatGrid: MaybeSend + MaybeSync + 'static {
     /// Returns the stable identity of this grid owner.
     fn id(&self) -> BeatGridId;

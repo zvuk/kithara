@@ -2,7 +2,7 @@ use std::io;
 
 use kithara::{bufpool::PoolError, platform::tokio::task::JoinError};
 
-/// A batch could not be configured, executed or written.
+/// A batch could not be configured, run, or written.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum RunError {

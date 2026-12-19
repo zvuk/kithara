@@ -14,9 +14,9 @@ use crate::{
 
 /// What a Host runs with that changes while it runs.
 ///
-/// A change of one field goes to the Host through
-/// [`kithara_config::Configure`], at the next block or at a session frame;
-/// the getters read the settings as the render last applied them.
+/// A single-field change goes to the Host through
+/// [`kithara_config::Configure`] at the next block or a session frame.
+/// Getters read the last settings applied by the render.
 #[derive(Clone, Copy, Debug, PartialEq, Config)]
 #[config(
     default,

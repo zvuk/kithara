@@ -86,9 +86,9 @@ impl From<ComputePool> for PoolConfig {
 #[serde(rename_all = "snake_case", deny_unknown_fields, tag = "mode")]
 #[non_exhaustive]
 pub enum ComputePool {
-    /// An empty struct variant, not a unit one: serde checks
-    /// `deny_unknown_fields` against a variant's own field list, and a unit
-    /// variant has none, so `mode: disabled` would swallow any key beside it.
+    /// An empty struct variant, not a unit one. Serde checks
+    /// `deny_unknown_fields` against variant fields, so a unit variant has none
+    /// and `mode: disabled` would swallow sibling keys.
     Disabled {},
     Owned {
         name: String,

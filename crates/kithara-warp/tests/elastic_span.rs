@@ -8,9 +8,9 @@ use kithara_warp::build_engine;
 const CONTINUITY_EPSILON: f64 = 1.0e-6;
 const MAX_OUTPUT_FRAMES: usize = 480;
 
-/// The planner reads capabilities, never an engine, so one declared window is
-/// enough to pin its quantization; every engine renders what it plans, which
-/// the conformance suite covers.
+/// The planner reads capabilities, not engines, so one window pins its
+/// quantization. Every engine renders what it plans; the conformance suite
+/// covers that.
 fn capabilities() -> ElasticCapabilities {
     let config = ElasticConfig::builder()
         .pools(default_pools())

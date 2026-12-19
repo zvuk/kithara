@@ -14,9 +14,9 @@ pub trait ReadAt {
 /// Seeking cursor over a [`ReadAt`] source, bounded by the file length and
 /// backed by one reusable window.
 ///
-/// The mp4 walk skips a box it does not need by seeking past it, so the
-/// `mdat` payload - every byte of the track - is never transferred, and the
-/// window is refilled only when the walk lands outside it.
+/// The mp4 walk skips unneeded boxes by seeking past them, so the `mdat`
+/// payload (every track byte) is never transferred. The window refills only
+/// when the walk lands outside it.
 pub(crate) struct ReadAtCursor<'a, R: ReadAt> {
     source: &'a R,
     /// Fixed-size scratch, refilled in place.
@@ -24,7 +24,7 @@ pub(crate) struct ReadAtCursor<'a, R: ReadAt> {
     pos: u64,
     total: u64,
     window_start: u64,
-    /// Bytes of `window` the last refill actually filled.
+    /// Bytes of `window` the last refill filled.
     window_len: usize,
 }
 
@@ -41,7 +41,7 @@ impl<'a, R: ReadAt> ReadAtCursor<'a, R> {
     }
 
     /// Bytes of the window that start at the cursor, refilling it first when
-    /// the cursor sits outside the window it currently holds.
+    /// the cursor sits outside the window it holds.
     fn windowed(&mut self) -> io::Result<&[u8]> {
         let offset = self.pos.checked_sub(self.window_start);
         let hit = offset

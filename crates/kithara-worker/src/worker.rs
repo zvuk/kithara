@@ -7,9 +7,9 @@ use crate::{
 /// Cloneable owner of shared worker runtime resources.
 ///
 /// Keep an application-owned clone while players use the worker. The last
-/// clone shuts down on drop. Inside a runtime context, or with a configured
-/// runtime, that drop hands the join to the runtime's blocking pool, which the
-/// runtime owner waits for; elsewhere it joins in place. A thread cannot join
+/// clone shuts down on drop. With a runtime context or configured runtime,
+/// drop hands the join to the blocking pool for its owner. Elsewhere it joins
+/// in place. A thread cannot join
 /// itself, so a release on one of the worker's own threads joins every other
 /// worker thread.
 #[derive(Clone)]

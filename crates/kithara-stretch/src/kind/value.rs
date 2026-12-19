@@ -1,5 +1,5 @@
 bitflags::bitflags! {
-    /// Functions a compiled stretch backend can actually render.
+    /// Functions a compiled stretch backend can render.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub struct BackendCapabilities: u8 {
         /// Change source advance per output frame.

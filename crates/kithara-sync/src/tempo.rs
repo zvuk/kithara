@@ -3,9 +3,9 @@ use kithara_derive::Ranged;
 /// A musical tempo in beats per minute, inside the range the session clock can
 /// carry.
 ///
-/// The upper bound is what keeps the anchor arithmetic finite: an unbounded
-/// tempo overflows the beat span of a single block, and the transport could
-/// place no beat anchor on it.
+/// The upper bound keeps the anchor arithmetic finite. An unbounded tempo
+/// overflows the beat span of a single block, so the transport could not
+/// place a beat anchor on it.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, fieldwork::Fieldwork, Ranged)]
 #[fieldwork(get)]
 #[ranged(min = 1.0, max = 1_000.0, default = 120.0)]

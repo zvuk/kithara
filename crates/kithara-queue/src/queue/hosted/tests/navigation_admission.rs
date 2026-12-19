@@ -43,9 +43,8 @@ fn lane_at(frame: i64) -> LaneFrame {
 struct HeldLane(Inbox<LaneProtocol>);
 
 impl HeldLane {
-    /// Applies the next batch the lane holds at its frame, answering the
-    /// track's lane: a published child, or the batch a command left for the
-    /// next block.
+    /// Applies the next batch the lane holds at its frame.
+    /// That batch is a published child or one left for the next block.
     fn apply(&mut self, at: i64) {
         self.0
             .next_due(lane_at(at), 1)

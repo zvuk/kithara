@@ -71,8 +71,8 @@ fn config(backend: StretchKind, keylock: bool, speed: f32) -> WarpConfig {
 }
 
 /// Left channel of `tone` rendered for `frames` output frames quantum by
-/// quantum as the render lane renders it, with each press applied as a batch
-/// at its frame.
+/// quantum like the render lane. Applies each press as a batch at its
+/// frame.
 #[kithara::hang_watchdog]
 fn render(
     config: &WarpConfig,
@@ -164,10 +164,9 @@ fn twin_step(
     steps(&twins[index].1[from..required]).fold(0.0, f32::max)
 }
 
-/// From the step into the first press on, every step stays within the
-/// steepest steady side's step plus the gain slope of the shortest keylock
-/// fade across both sides. The sides are every reachable keylock state and
-/// distinct speed of the script on its backend; equal sides render equal twins.
+/// From the first press on, steps stay within the steepest steady step
+/// plus the shortest keylock fade slope. Sides cover reachable keylock
+/// states and distinct speeds; equal sides match.
 fn assert_continuous(tone: &[f32], scenario: &Scenario, twins: &mut SteadyTwins) {
     let mut speeds = vec![scenario.speed];
     let mut add_speed = |speed: f32| {
@@ -227,10 +226,9 @@ fn assert_continuous(tone: &[f32], scenario: &Scenario, twins: &mut SteadyTwins)
     }
 }
 
-/// Every retirement a lane press causes fades the old side into the new one
-/// without a click: keylock toggles both ways, a press and its release
-/// inside the fade, keylock off inside a speed change's fade, and entry to
-/// and exit from keylocked unity.
+/// Every retirement from a lane press fades cleanly without clicks. Covers
+/// keylock toggles, press-release inside a fade, keylock off during a
+/// speed fade, and keylocked unity entry or exit.
 #[kithara::test(timeout(Long))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
@@ -467,9 +465,9 @@ fn retirement_scripts(backend: StretchKind) -> Vec<Scenario> {
     scenarios
 }
 
-/// Batches the lane applies before one render sound as their net batch: two
-/// speed changes that leave and reenter a keylock speed, and a speed change
-/// then keylock on from vinyl unity.
+/// Batches applied before one render sound like their net batch. Covers
+/// leaving and reentering a keylock speed, and speed change then keylock
+/// on from vinyl unity.
 #[kithara::test]
 fn batches_before_a_render_sound_as_their_net_batch(warp_sine: Vec<f32>) {
     let backends: Vec<_> = StretchKind::supporting(BackendCapabilities::KEYLOCK).collect();

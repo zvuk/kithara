@@ -188,9 +188,9 @@ fn a_session_tick_publishes_the_session_grid_the_graph_committed() {
     );
 }
 
-/// The Host keeps the output engaged only while it holds a deck: handing
-/// back the last one releases the device, so the platform's audio session
-/// can be deactivated.
+/// The Host keeps the output engaged only while it holds a deck. Handing
+/// back the last one releases the device so the platform audio session
+/// can deactivate.
 #[kithara::test]
 fn removing_the_last_deck_releases_the_output() {
     device(|dev| *dev = AudioDevice::default());
@@ -206,12 +206,11 @@ fn removing_the_last_deck_releases_the_output() {
     );
 }
 
-/// The browser hands its output over once, on a user gesture, and a closed
-/// `AudioContext` can never be resumed: releasing it on idle leaves every
-/// later context suspended, so the player reports playback over silence.
-/// The exception belongs to the session that declared it, not to the
-/// target it happens to be compiled for — a mock backend on the same
-/// target still releases its device above.
+/// The browser grants its output once on a user gesture, and a closed
+/// `AudioContext` never resumes. Releasing it on idle leaves later
+/// contexts suspended, so playback runs over silence. The exception
+/// belongs to the session that declared it, not to the compile target.
+/// A mock backend on the same target still releases its device above.
 #[kithara::test]
 fn a_session_that_retains_its_output_keeps_it_when_the_last_deck_leaves() {
     device(|dev| *dev = AudioDevice::default());
