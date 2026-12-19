@@ -146,7 +146,7 @@ async fn seek_burst_then_tail_read_stays_contiguous(#[case] ephemeral: bool) {
 ///
 /// capacity=2 is the minimum for fMP4 segments with init+media resources.
 /// Without `PlanOutcome::Idle` + backfill guard + TOCTOU Retry:
-/// - downloader hot-spins on empty Batch → hang detector fires
+/// - downloader hot-spins on empty Batch -> hang detector fires
 /// - or backfill rewind re-downloads evicted segments infinitely
 ///
 /// This test is RED before steps 4-6 fixes.

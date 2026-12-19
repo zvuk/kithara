@@ -20,9 +20,8 @@ pub enum SweepMode {
 
 /// Waveform a fixture carries, sampled per frame.
 ///
-/// Every sample is deterministic in `(frame, sample_rate)`: the same pair
-/// always yields the same value, which is what lets one body be rendered in
-/// pieces, at an offset, or twice.
+/// Every sample is deterministic in `(frame, sample_rate)`.
+/// The same pair gives the same value, so one body renders consistently in pieces or twice.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub enum Wave {
@@ -130,7 +129,7 @@ impl Wave {
     /// # Panics
     ///
     /// Panics unless both frequencies are finite and positive and the span is
-    /// non-empty. A logarithmic sweep additionally needs two distinct
+    /// non-empty. A logarithmic sweep also needs two distinct
     /// frequencies: its phase divides by the ratio's logarithm.
     /// A full-scale sine at `hz`.
     #[must_use]

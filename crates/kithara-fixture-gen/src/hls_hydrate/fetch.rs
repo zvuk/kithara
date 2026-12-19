@@ -282,9 +282,8 @@ pub(crate) fn hydrate(
     store_drm_bundle(context, loaded, &keys, media, master_url)
 }
 
-/// The widest variant of a VOD as one file: its initialization section and
-/// every segment in playlist order, each decrypted with the key and IV that
-/// apply to it.
+/// The widest variant of a VOD as one file. Contains its initialization
+/// section and every segment in playlist order, decrypted with its key and IV.
 pub(crate) fn flatten(master_url: &Url, options: &Options) -> Result<Vec<u8>, HydrateError> {
     let (public, key, deadline) = prepare_clients(master_url, options)?;
     let clients = FetchClients {

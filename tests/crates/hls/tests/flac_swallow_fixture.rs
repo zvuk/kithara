@@ -39,25 +39,23 @@ const PLAY_SECS: f64 = 18.0;
 /// The committed playhead advances ~one decoded chunk (~0.1 s) per
 /// `write_playhead` event from `PlayheadWrite::advance`. A single forward step
 /// beyond this is the production
-/// swallow — the playhead leaping forward by ~one segment with no seek.
+/// swallow - the playhead leaping forward by ~one segment with no seek.
 const MAX_COMMITTED_STEP_SECS: f64 = 0.5;
 
 /// Delay the FLAC top variant's segments from this index on so the reader
-/// hits `wait_range budget exceeded` under the playback deadline — the
+/// hits `wait_range budget exceeded` under the playback deadline - the
 /// underrun condition the swallow needs.
 const DELAY_FROM_SEG: usize = 6;
 const SEGMENT_DELAY_MS: u64 = 700;
 
 fn build_fixture() -> HlsFixtureBuilder {
-    /// Make the HEAD-announced FLAC segment size disagree with the real `GET`
-    /// body — the production zvuk CDN does this (observed 2026-05-27: HEAD
-    /// `Content-Length` 622944 vs `GET` body 1128064 on `segment-1-slossless`).
+    /// Makes the HEAD-announced FLAC segment size disagree with the `GET` body,
+    /// matching zvuk CDN (HEAD `Content-Length` 622944 against `GET` 1128064 on
+    /// `segment-1-slossless`).
     ///
-    /// kithara builds its byte-layout from the announced size, then the fMP4
-    /// demuxer's segment cursor used to advance by the previous segment's
-    /// `byte_range.end` (a byte offset). When the announced size disagrees with
-    /// the real one, that byte offset re-resolves to the wrong segment and the
-    /// demuxer silently skips one whole segment — the swallow.
+    /// kithara builds byte layout from announced size, while fMP4 used to
+    /// advance by previous `byte_range.end`. On mismatch, that offset resolved
+    /// to the wrong segment and skipped a whole segment (the swallow).
     /// An over-estimate makes the byte-advance overshoot the next segment
     /// deterministically, without any FLAC frame straddling a truncated read
     /// (which an under-estimate would cause). The fix advances by segment index
@@ -93,16 +91,15 @@ async fn play_paced(player: &mut OfflinePlayer, windows: u64, window_secs: f64) 
     }
 }
 
-/// Deterministic, credential-free mirror of `zvuk_prod_flac_swallow`. Repeats
-/// the reported user scenario on a local DRM fixture: pin the FLAC lossless
-/// top variant once (no seeks, no further ABR) and play it out at playback pace
-/// through the real player loop offline.
+/// Deterministic, credential-free mirror of `zvuk_prod_flac_swallow`. Pins
+/// the FLAC lossless top variant on a local DRM fixture with no seeks or
+/// ABR. Plays it out at playback pace through the offline player loop.
 ///
-/// The bug: the source timeline's `committed_position` jumps forward by ~one
-/// segment with no seek when a slow FLAC segment isn't ready by the real-time
-/// deadline. Detector: the `committed_ns` `write_playhead` USDT probe emitted by
-/// `PlayheadWrite::advance` — fail if the committed playhead ever jumps
-/// forward by more than [`MAX_COMMITTED_STEP_SECS`] in a single commit.
+/// The bug: `committed_position` jumps ~one segment without a seek when a
+/// slow FLAC segment misses the deadline. Detector: the `committed_ns`
+/// `write_playhead` USDT probe emitted by `PlayheadWrite::advance` - fail if
+/// the committed playhead ever jumps forward by more than
+/// [`MAX_COMMITTED_STEP_SECS`] in a single commit.
 #[kithara::test(tokio, multi_thread, timeout(Heavy))]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::android(platform = android, DecoderBackend::default())]

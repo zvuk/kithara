@@ -62,9 +62,8 @@ impl StartupFixture {
 
 /// Guard for the S13 lazy-size startup contract.
 ///
-/// Startup must not issue eager size probes for either file-like WAV or
-/// segment-aware fMP4. Exact sizes are resolved only when a seek/read path
-/// actually needs them.
+/// Startup must not issue eager size probes for WAV or fMP4. Exact sizes are
+/// resolved only when a seek or read path needs them.
 #[kithara::test(tokio, native, serial, timeout(Long), platform = all)]
 #[case::wav_file_like(StartupFixture::WavFileLike, wav_startup().await)]
 #[case::flac_fmp4(StartupFixture::FlacFmp4, flac_startup().await)]

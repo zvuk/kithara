@@ -48,11 +48,11 @@ enum Fixture {
     Single(Codec),
     /// AAC on the lower variants + FLAC lossless on the top variant, the same
     /// 440 Hz sine encoded into every variant. Mirrors production masters where
-    /// "switch to highest quality" is a cross-codec AAC→FLAC variant change.
+    /// "switch to highest quality" is a cross-codec AAC->FLAC variant change.
     AacWithFlacTop,
-    /// HE-AAC v2 on the lower variants + FLAC on the top variant, every
-    /// variant padded by the same encoder delay and declaring its whole
-    /// leading delay in an MP4 edit list.
+    /// HE-AAC v2 on lower variants and FLAC on the top variant.
+    /// Every variant uses the same encoder delay and declares its leading
+    /// delay in an MP4 edit list.
     EditListedHeV2WithFlacTop,
     UndeclaredHeV2WithFlacTop,
     NativeEditListedHeV2WithFlacTop,
@@ -82,7 +82,7 @@ mod apple {
 
 /// Play the lower variant through the first half, then switch to the top
 /// variant and play to the end. On [`Fixture::AacWithFlacTop`] this is the
-/// production "switch to highest quality" AAC→FLAC change.
+/// production "switch to highest quality" AAC->FLAC change.
 fn switch_to_top_mid() -> Vec<(AbrMode, f64)> {
     vec![
         (AbrMode::manual(0), 0.0),
@@ -197,11 +197,9 @@ async fn run_case(
     run_case_paced(fixture, backend, ephemeral, drm, scenario, server, None).await;
 }
 
-/// `run_case` with an optional consumer pace: a real sleep after every
-/// 128-frame read, emulating the full-suite CPU contention where the
-/// consumer lags the producer and the outlet ring fills. Used by the
-/// paced diagnostic cases to reproduce the load-gated recreate-seam
-/// drift in isolation.
+/// `run_case` with optional consumer pacing: sleeps after every 128-frame
+/// read. This models CPU contention where the consumer lags and the outlet
+/// ring fills. Paced diagnostic cases use it to isolate recreate-seam drift.
 async fn run_case_paced(
     fixture: Fixture,
     backend: DecoderBackend,
@@ -647,9 +645,9 @@ async fn phase_continuity_hls_undeclared_he_v2_seek_into_flac() {
     );
 }
 
-/// Late-track switch script for the paced pin below: the load-gated
-/// recreate-seam duplicates fired on the 0.83/0.93 switch commits, so the
-/// paced scan covers only that tail instead of the whole track.
+/// Late-track switch script for the paced pin below.
+/// Recreate-seam duplicates occurred on the 0.83 and 0.93 commits, so this
+/// scan covers only that tail.
 fn late_switches() -> Vec<(AbrMode, f64)> {
     vec![
         (AbrMode::manual(0), 0.78),
@@ -659,9 +657,9 @@ fn late_switches() -> Vec<(AbrMode, f64)> {
 }
 
 /// Paced pin for the load-gated recreate-seam duplicate (`resume_target`
-/// vs `decode_head` in `execute_recreation`): the same seek+switch seams as
-/// `multi_switch`, but the consumer sleeps after every read so `committed`
-/// lags the producer the way full-suite CPU contention makes it lag.
+/// compared to `decode_head` in `execute_recreation`). Uses the seams from
+/// `multi_switch`, but sleeps after each read so `committed` lags the producer
+/// as under CPU contention.
 #[kithara::test(tokio, native, serial, timeout(Heavy), hang_timeout_secs(10))]
 #[case::aac_lc_symphonia_pace1ms(platform = not(android), Fixture::Single(Codec::AacLc),
     DecoderBackend::Symphonia,
@@ -704,41 +702,18 @@ async fn phase_continuity_hls_diag_paced(
     .await;
 }
 
-/// Pins real, uncompensated decoder-warmup phase drifts at HLS seek/switch
-/// seams. None of these break within a single steady codec — they surface only
-/// where the decoder is repositioned, because the per-codec decode delay is not
-/// reflected in the output timeline:
+/// Pins uncompensated decoder-warmup phase drifts at HLS seek and switch seams.
+/// Drifts appear only when repositioning because codec delay is absent from output:
 ///
-/// - **Cross-codec switch** (`cross_codec_switch_*`): switching to the
-///   highest-quality variant (AAC→FLAC, mirroring zvuk masters) drops
-///   ~1024 samples (one AAC access unit) at the seam. The historical AAC/FLAC
-///   default priming differed by 1024 frames, so
-///   the seam jumps `≈ 21.878 samples = 1024 mod (44100/440)`. Both backends,
-///   with and without DRM.
-/// - **Cross-codec switch with edit lists** (`edit_listed_he_v2_to_flac_*`):
-///   HE-AAC v2 → FLAC where every variant declares its whole leading delay
-///   in `elst`. The source clock still steps back by the outgoing codec delay
-///   at the seam (6144 frames on Symphonia, 7106 with the SBR delay on Apple),
-///   whether or not the edit list declares it, so the seam ignores the
-///   declared content zero.
-/// - **In-variant seek** (`he_v2_in_variant_seek_apple`): a plain seek with no
-///   variant change in HE-AAC v2 (Apple) drifts ~40 samples post-seek — the
-///   SBR/PS warmup applied on the variant-switch recreate path is missing on
-///   the plain in-variant seek path.
+/// - **Cross-codec switch** (`cross_codec_switch_*`): AAC->FLAC drops ~1024 samples
+///   (one AAC access unit), jumping `21.878 = 1024 mod (44100/440)`. Both backends.
+/// - **Edit-listed switch** (`edit_listed_he_v2_to_flac_*`): HE-AAC v2 -> FLAC with
+///   `elst` delays still steps back by codec delay (6144 Symphonia, 7106 Apple).
+/// - **In-variant seek** (`he_v2_in_variant_seek_apple`): HE-AAC v2 Apple seek drifts
+///   ~40 samples; SBR/PS warmup is missing outside variant-switch recreate.
 ///
-/// `#[ignore]`d, not deleted: acceptance targets for the replanned HLS
-/// decoder-warmup / per-codec algo-delay work (decoder owns warmup). Drop the
-/// `#[ignore]` when that fix lands. Run with `--run-ignored`.
-///
-/// NOTE: this does NOT cover the separately reported production symptom — a
-/// 1–5 s forward position jump every 10–30 s during sustained FLAC playback on
-/// the real-time (cpal) player. That is invisible to offline `Audio::read()`
-/// pulls (which spin on `Pending` and never skip content). A player-loop offline
-/// repro (`kithara::play::flac_realtime_player_continuity`, driving the real
-/// `PlayerProcessor` via `OfflinePlayer::render`) was built and stays green
-/// across sustained FLAC, the AAC→FLAC switch, 48 kHz resampling, and forced
-/// underruns — so the symptom needs true real-time cpal pressure or the live
-/// production stream, not a paced offline pull.
+/// Ignored until decoder-owned warmup lands; run with `--run-ignored`. Does not
+/// cover the 1-5 s cpal FLAC forward jump (offline repro stays green).
 #[kithara::test(tokio, native, serial, timeout(Long), hang_timeout_secs(1))]
 #[ignore = "pins real regression — uncompensated decoder warmup at HLS seek/switch seams (cross-codec AAC→FLAC ~1024 samples, HE-AAC v2→FLAC by the codec delay; he_v2 in-variant seek ~40 samples); unignore when HLS decoder-warmup / per-codec algo-delay fix lands"]
 #[case::cross_codec_switch_apple_drm(platform = apple, Fixture::AacWithFlacTop,

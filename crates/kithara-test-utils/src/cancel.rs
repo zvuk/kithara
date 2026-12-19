@@ -6,9 +6,9 @@ use crate::kithara;
 
 /// Cancels its scope when dropped.
 ///
-/// [`CancelScope`] drop is passive. A test that hands the token to workers
-/// must cancel on the way out, including panic unwind, or those workers keep
-/// reading after the fixture directory is gone.
+/// [`CancelScope`] drop is passive. A test passing the token to workers must
+/// cancel on exit, including panic unwind. Otherwise workers keep reading
+/// after the fixture directory is gone.
 #[must_use]
 pub struct CancelOnDrop {
     scope: CancelScope,
@@ -22,7 +22,7 @@ impl CancelOnDrop {
         }
     }
 
-    /// The token workers should clone. Cancelling the guard cancels it.
+    /// The token workers must clone. Cancelling the guard cancels it.
     #[must_use]
     pub fn token(&self) -> CancelToken {
         self.scope.token()

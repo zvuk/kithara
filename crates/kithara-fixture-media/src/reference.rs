@@ -11,7 +11,7 @@ pub struct AudioReferenceHeader {
     pub sample_rate: u32,
     /// Interleaved channels per frame.
     pub channels: u16,
-    /// Exact declared presentation frame count, when the source provides one.
+    /// Exact declared presentation frame count, when the source gives one.
     pub presentation_frames: Option<NonZeroU64>,
     /// Total persisted PCM frames in the payload.
     pub total_frames: u64,
@@ -26,7 +26,7 @@ pub struct AudioReference {
     pub sample_rate: u32,
     /// Interleaved channels per frame.
     pub channels: u16,
-    /// Exact declared presentation frame count, when the source provides one.
+    /// Exact declared presentation frame count, when the source gives one.
     pub presentation_frames: Option<NonZeroU64>,
 }
 

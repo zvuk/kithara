@@ -8,12 +8,10 @@ use super::excluded::{self, Origin};
 
 /// Live and peak heap byte counters for one observation scope.
 ///
-/// Signed, because the counter only sees what this binary allocates: a target
-/// that links `std` dynamically frees buffers through here that `std` itself
-/// allocated before this allocator was installed, and were the balance
-/// unsigned that free would underflow it and the next allocation would panic
-/// on the overflowing add — a panic inside the global allocator, which the
-/// runtime can only answer by aborting the process.
+/// Signed because the counter tracks only allocations from this binary. Dynamic
+/// `std` frees buffers allocated before this allocator was installed. An
+/// unsigned counter would underflow and panic inside the allocator, aborting
+/// the process.
 pub(super) struct Balance {
     live: AtomicIsize,
     peak: AtomicIsize,
@@ -102,8 +100,8 @@ impl Counters {
 
 static COUNTERS: Counters = Counters::new();
 
-/// Live heap bytes this scope currently holds, and zero while the balance
-/// stands below where it started.
+/// Live heap bytes this scope holds, and zero while the balance stands below
+/// where it started.
 #[must_use]
 pub fn live_bytes() -> usize {
     COUNTERS

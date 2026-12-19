@@ -269,12 +269,10 @@ async fn run_case(
     );
 }
 
-/// Socket-free twin of [`run_case`]: the fixture bytes are read from a local
-/// file via `FileSrc::Local` (which builds its own private `AssetStore` and
-/// never registers a `Downloader` / issues an HTTP request), so the entire
-/// playback pipeline — storage waits, decode, resample — runs without any
-/// loopback transport. This is the path the `flash` quiescence engine can
-/// virtualize end to end. Asserts the identical phase-continuity contract.
+/// Socket-free twin of [`run_case`]. Reads bytes through `FileSrc::Local`,
+/// which builds a private `AssetStore` with no `Downloader` or HTTP. The
+/// pipeline runs without loopback transport so `flash` can virtualize it
+/// end to end. Asserts the same phase-continuity contract.
 async fn local_run_case(source: (SignalAsset, TestTempDir, PathBuf), backend: DecoderBackend) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend);
@@ -347,10 +345,10 @@ async fn local_run_case(source: (SignalAsset, TestTempDir, PathBuf), backend: De
 /// First flash equivalence proof on a socket-free pipeline.
 ///
 /// Reads a sine MP3 fixture straight from disk through `FileSrc::Local` and
-/// runs the production phase-continuity scan. Because `FileSrc::Local` builds
-/// its own `AssetStore` and never registers a `Downloader`, there is no async
-/// HTTP fetch for the virtual clock to race past — the whole pipeline collapses
-/// onto the quiescence engine. Run the SAME test twice for the proof:
+/// runs the production phase-continuity scan. `FileSrc::Local` builds its
+/// own `AssetStore` with no `Downloader`, removing async HTTP fetches.
+/// The whole pipeline collapses onto the quiescence engine. Run the SAME
+/// test twice for the proof:
 ///
 /// - default (real clock):    `cargo test … phase_continuity_file_local_socket_free`
 /// - sim (virtual clock):     `cargo test … --features flash phase_continuity_file_local_socket_free`
@@ -358,7 +356,7 @@ async fn local_run_case(source: (SignalAsset, TestTempDir, PathBuf), backend: De
 /// Both must hold the sub-0.5-sample phase oracle bit-for-bit; the sim run is
 /// deterministic and faster (the storage condvar / park waits collapse to zero
 /// real time). The sub-0.5-sample assertions in `e2e_phase_scan` ARE the PCM
-/// oracle — any virtualization-induced divergence trips them.
+/// oracle - any virtualization-induced divergence trips them.
 #[kithara::test(
     tokio,
     native,
@@ -950,10 +948,10 @@ async fn build_aac_sine_audio(
         .expect("create Audio<Stream<File>>")
 }
 
-/// Read forward until the first scan window whose fitted amplitude clears
-/// [`MIN_SIGNAL_AMP`], returning that window's measured sine phase and the
-/// absolute frame index it was consumed at. Drives the decoder offline
-/// exactly like the production scan harness (`read_block` semantics).
+/// Read forward until a scan window's fitted amplitude clears
+/// [`MIN_SIGNAL_AMP`]. Return its measured sine phase and absolute frame
+/// index. Drives the decoder offline like the production scan harness
+/// (`read_block` semantics).
 fn first_signal_window_phase(
     audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>,
     chan: usize,
@@ -989,26 +987,14 @@ fn first_signal_window_phase(
 
 /// Deterministic regression for the AAC seek-to-0 decoder warm-up drift.
 ///
-/// The fdk-aac C decoder retains MDCT/QMF/SBR overlap-add state that
-/// `AudioDecoder::reset` (called on the seek path via `codec.flush()`) does
-/// not clear. So the first access unit decoded after a seek used to inherit
-/// the *pre-seek* overlap tail and emit a ~2-AU phase-shifted (or
-/// fully-contaminated) first chunk — non-deterministically, gated on how
-/// many packets were decoded before the seek arrived. Offline the load
-/// harness only caught it intermittently (`phase_continuity_hls_aac_lc_*`,
-/// `jump_samples ≈ ±43.46`); this forces the exact pre-condition without
-/// relying on scheduler timing:
+/// fdk-aac retains MDCT/QMF/SBR overlap-add state that `AudioDecoder::reset`
+/// does not clear. The first post-seek access unit inherited *pre-seek*
+/// overlap tail, shifting phase by ~2 AUs (`jump_samples ≈ ±43.46`).
 ///
-/// 1. a *cold* `Audio` reads its first signal window at frame 0 — the
-///    ground-truth phase the sine carries at the start of the stream;
-/// 2. a *seeked* `Audio` decodes deep into the stream (so the fdk overlap
-///    state is fully warmed / non-cold), seeks back to 0, then reads its
-///    first signal window at frame 0.
+/// 1. A *cold* `Audio` reads frame 0 for ground-truth sine phase.
+/// 2. A *seeked* `Audio` decodes deep, seeks to 0, then reads frame 0.
 ///
-/// Both windows describe the same absolute content frame, so their measured
-/// phases must match within sub-sample tolerance. Before the reset rebuild
-/// they diverged by ~2 access units; the assertion compares against the
-/// production [`TOLERANCE_SAMPLES`] — the same contract `hls.rs:211` enforces.
+/// Both windows cover frame 0 and must match within [`TOLERANCE_SAMPLES`].
 #[kithara::test(
     tokio,
     native,

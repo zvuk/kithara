@@ -11,9 +11,9 @@ use kithara_platform::{
 };
 
 type Job<T> = Box<dyn FnOnce(&mut T) + Send>;
-/// What the owner thread died of, carried on its completion signal. A panic on
-/// the owner also closes the caller's channel, so a caller without this reports
-/// the closure and the panic that caused it reaches no test.
+/// What the owner thread died of, carried on its completion signal. Without
+/// this, a panic closes the caller's channel and hides the original panic from
+/// the test.
 type OwnerExit = Option<Box<dyn Any + Send>>;
 
 pub struct OffThread<T> {
@@ -127,11 +127,9 @@ impl<T: 'static> OffThread<T> {
 
     /// Wait for the owner to finish, then re-raise whatever it died of.
     ///
-    /// The owner reports its panic on the completion signal, so the wait is
-    /// what makes the payload readable: a caller that skipped it would race
-    /// the unwind and report a closed channel every time. Resuming the payload
-    /// keeps the original message and location, so the failure names the
-    /// assertion that broke rather than the thread that was serving it.
+    /// The owner reports its panic on the completion signal. Waiting lets the
+    /// caller read that payload instead of racing unwind and seeing a closed
+    /// channel. Resuming keeps the original assertion message and location.
     /// Returns when the owner left nothing to re-raise.
     async fn settled(&self) {
         let done = self.done.lock().take();
@@ -144,14 +142,12 @@ impl<T: 'static> OffThread<T> {
     /// Runs `init` on the owner thread, so `T` does not need to be `Send`.
     ///
     /// The owner thread enters the caller's runtime for its whole life, the
-    /// way the product app thread does, so a call may spawn tasks.
+    /// way the product app thread does, so a call can spawn tasks.
     ///
     /// # Errors
-    ///
     /// Returns whatever `init` failed with, after the owner thread has exited.
     ///
     /// # Panics
-    ///
     /// Panics when the owner thread dies before it reports readiness.
     pub async fn spawn<E, I>(name: &'static str, init: I) -> Result<Self, E>
     where
@@ -166,19 +162,16 @@ impl<T: 'static> OffThread<T> {
         .await
     }
 
-    /// Like [`Self::spawn`], plus `tick` once per `interval` of the clock —
+    /// Like [`Self::spawn`], plus `tick` once per `interval` of the clock -
     /// the audio-device callback a device-free session has no device to
-    /// receive. Like a device clock, the schedule does not wait on the owner:
-    /// a call or a slow tick delays the ticks due meanwhile, which then run
-    /// back to back, so the tick count keeps pace with the clock. `tick` is
-    /// serialized with the calls, so it never observes a half-applied one.
+    /// receive. Like a device clock, the schedule does not wait on the owner.
+    /// Slow calls or ticks delay due ticks, which then catch up back to back.
+    /// `tick` is serialized with the calls, so it never observes a half-applied one.
     ///
     /// # Errors
-    ///
     /// Returns whatever `init` failed with, after the owner thread has exited.
     ///
     /// # Panics
-    ///
     /// Panics when the owner thread dies before it reports readiness.
     pub async fn spawn_paced<E, I, P>(
         name: &'static str,
@@ -264,8 +257,8 @@ mod tests {
         let (): () = owner.call(|_| panic!("the job's own panic")).await;
     }
 
-    /// A panicking tick has no caller of its own: it kills the owner between
-    /// calls, so teardown is the only place its panic can still be named.
+    /// A panicking tick has no caller and kills the owner between calls.
+    /// Teardown is the only place its panic can be named.
     #[kithara::test(tokio)]
     #[should_panic(expected = "the tick's own panic")]
     async fn close_reports_the_panic_a_tick_raised() {
@@ -330,9 +323,9 @@ mod tests {
         assert!(dropped.load(Ordering::Acquire));
     }
 
-    /// A paced owner stands in for an audio device, whose clock does not wait
-    /// for the callback: a tick that spends half its interval working must
-    /// still leave the owner ticking once per interval of the clock.
+    /// A paced owner stands in for an audio device whose clock does not wait.
+    /// A tick spending half its interval working must leave the owner ticking
+    /// once per interval.
     #[kithara::test(tokio)]
     async fn paced_ticks_keep_pace_with_the_clock_however_long_a_tick_takes() {
         const INTERVAL: Duration = Duration::from_millis(10);

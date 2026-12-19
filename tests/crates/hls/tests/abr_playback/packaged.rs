@@ -108,10 +108,9 @@ pub(crate) async fn create_manual_packaged_abr_fixture() -> (TestServerHelper, U
 
 /// Open the packaged ABR fixture as decoded audio.
 ///
-/// `block_on_underrun` decides what an empty producer ring returns. A caller
-/// that drives the read loop itself and handles [`ReadOutcome::Pending`] wants
-/// `false`; a caller that reads the rendered PCM back wants `true`, because a
-/// zero-filled range is indistinguishable from rendered silence.
+/// `block_on_underrun` decides what an empty producer ring returns. Callers
+/// handling [`ReadOutcome::Pending`] pass `false`. Callers reading rendered
+/// PCM pass `true` because zero-filled underruns resemble silence.
 async fn open_packaged_hls_audio(
     loader: &mut LaneLoader<Hls<TestPools>, NoResamplerBackend, TestPools>,
     pools: &Pools,
@@ -194,7 +193,7 @@ async fn read_audio_some(
 ///
 /// This is the exact scenario from the production crash:
 /// `kithara-app` plays one MP3 plus the plain and encrypted HLS masters.
-/// ABR switches variant on HLS track → worker hangs → all tracks die.
+/// ABR switches variant on HLS track -> worker hangs -> all tracks die.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 pub(crate) async fn abr_switch_on_production_ladder_does_not_hang(
     temp_dir: TestTempDir,
@@ -270,12 +269,10 @@ pub(crate) async fn abr_switch_on_production_ladder_does_not_hang(
 
 /// A packaged ABR variant switch leaves no gap in the rendered PCM.
 ///
-/// The seam window reads its own output back, so it renders over a reader that
-/// parks on an empty producer ring: a zero-filled underrun would otherwise
-/// arrive as silence the decoder never produced, and the measurement would read
-/// how promptly the machine scheduled the decode thread instead of what the
-/// switch did to the signal. With the park in place a silent block can only be
-/// decoded silence, so the run has no tolerance to spend.
+/// The seam window reads its own output back, so the reader parks on empty
+/// rings. Otherwise zero-filled underruns would look like silence and
+/// measure thread scheduling instead of the switch. With parking enabled, a
+/// silent block must be decoded silence.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 pub(crate) async fn packaged_abr_switch_keeps_player_continuity(
     temp_dir: TestTempDir,
@@ -781,30 +778,16 @@ fn read_manual_cross_codec_phase(
     stats
 }
 
-/// Phase P.0 regression: production bug repro from app.log (2026-05-15).
+/// Phase P.0 regression (app.log 2026-05-15): `commit_variant_switch` from 0
+/// to 3 (cross-codec) on boundary 1 stalled `decode_next_chunk` after ~10s.
+/// Earlier tests accepted `total_samples > 0` / `> 1000`, masking the stall.
 ///
-/// Scenario in prod (app.log:103-104):
-/// `commit_variant_switch from=0 to=3 cross_codec=true reason=UpSwitch`
-/// fires on the FIRST boundary crossing. Decoder produces some samples
-/// then stalls; `decode_next_chunk` hangs ~10s later. User experience:
-/// "audio disappeared, the slider kept moving, then the app crashed".
+/// Open Auto(0)=AAC, read >=200 ms, then trigger Manual(3)=FLAC through the
+/// same `commit_variant_switch` branch. Deterministic timing avoids Auto
+/// flakiness when bandwidth estimates can miss the window.
 ///
-/// `abr_switch_on_production_ladder_does_not_hang` and `runtime_cross_codec_manual_switch_no_hang`
-/// already cover the cross-codec path but their assertions accept
-/// `total_samples > 0` / `> 1000` — a single post-init buffer satisfies
-/// them, masking a stall. Sustained playback requires a much higher bar.
-///
-/// Deterministic structure: open Auto(0)=AAC, read >=200 ms of audio to
-/// confirm AAC decoder warmed, then trigger Manual(3)=FLAC. The Manual
-/// path runs through the same `commit_variant_switch` cross-codec branch
-/// as Auto — deterministic timing avoids the Auto-only flakiness where
-/// the bandwidth estimator may or may not commit the switch within the
-/// test window.
-///
-/// The mixed-codec ladder carries variants 0-2 AAC (mp4a.40.2) and
-/// variant 3 FLAC — 37 segments × 6 s each, so about 220 s of audio.
-/// Reading 15 s post-switch must produce at least
-/// `15 × 44_100 × 2 × 0.5 = 661_500` samples (50 % of nominal rate).
+/// Ladder: variants 0-2 AAC, variant 3 FLAC (37 × 6 s, ~220 s). Reading 15 s
+/// post-switch must yield at least `661_500` samples (50% of nominal).
 pub(crate) async fn manual_cross_codec_switch_sustains_post_switch_playback(
     temp_dir: TestTempDir,
     mixed_plain: (TestServerHelper, Url),
@@ -836,13 +819,13 @@ pub(crate) async fn manual_cross_codec_switch_sustains_post_switch_playback(
         .build();
 
     // `block_on_underrun(true)` makes every `read()` park on the worker via
-    // `recv_outcome_blocking` (`#[kithara::flash(true)]` → `park_timeout` on the
+    // `recv_outcome_blocking` (`#[kithara::flash(true)]` ->`park_timeout` on the
     // virtual clock) rather than zero-filling on underrun. The park is what
     // advances virtual time, so the worker keeps delivering real decoded chunks
     // and the post-switch window accumulates true FLAC frames. A genuine
     // post-switch decoder stall then parks forever, the virtual clock cannot
     // pass the hang budget, and the `KITHARA_HANG_TIMEOUT_SECS=5` watchdog fires
-    // — the flash-correct enforcement of the "no >5 s stall" contract.
+    // - the flash-correct enforcement of the "no >5 s stall" contract.
     let config = (
         AudioConfig::<Hls<TestPools>>::for_stream(hls_config)
             .events(bus.clone())
@@ -857,7 +840,7 @@ pub(crate) async fn manual_cross_codec_switch_sustains_post_switch_playback(
     // The post-switch read owns this receiver and drains it inline.
     let mut hls_rx = bus.subscribe();
 
-    /// Phase 1 — AAC warmup. Read until we have at least 200 ms of audio
+    /// Phase 1 - AAC warmup. Read until we have at least 200 ms of audio
     /// (`44_100` × 2 × 0.2 = `17_640` frames) so AAC decoder is fully primed. The
     /// blocking read must run off the test runtime thread: parking it here would
     /// starve the HLS drive/fetch tasks that feed the worker.
@@ -891,7 +874,7 @@ pub(crate) async fn manual_cross_codec_switch_sustains_post_switch_playback(
          got {pre_samples}"
     );
 
-    // Phase 2 — trigger cross-codec Manual switch to FLAC. Runs on the runtime
+    // Phase 2 - trigger cross-codec Manual switch to FLAC. Runs on the runtime
     // thread between the blocking read phases.
     let handle = audio
         .abr_handle()
@@ -900,11 +883,11 @@ pub(crate) async fn manual_cross_codec_switch_sustains_post_switch_playback(
         .set_mode(AbrMode::manual(3))
         .expect("Manual(3) (FLAC) target must be valid");
 
-    // Phase 3 — sustained post-switch playback. Bound by a SAMPLE TARGET, not a
+    // Phase 3 - sustained post-switch playback. Bound by a SAMPLE TARGET, not a
     // wall clock: under flash a parked read collapses real time to ~zero, so a
     // `Instant::now() + 15 s` loop would drain the whole 148 s tail and hit a
     // legitimate end-of-track EOF before any real time elapsed. Reading the
-    // ≥660_000-frame target proves sustained FLAC throughput; `saw_eof` records
+    // >=660_000-frame target proves sustained FLAC throughput; `saw_eof` records
     // a PREMATURE end (the prod stall surfaces as a false EOS), and the read
     // owns `hls_rx` to capture every `VariantApplied` without broadcast lag.
     //

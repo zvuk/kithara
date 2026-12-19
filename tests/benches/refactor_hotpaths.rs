@@ -449,7 +449,7 @@ fn bench_hls_stream_seek_read(c: &mut Criterion) {
     group.finish();
 }
 
-/// Planar ↔ interleaved layout in `kithara-signal`.
+/// Planar <-> interleaved layout in `kithara-signal`.
 fn bench_layout(c: &mut Criterion) {
     let mut group = c.benchmark_group("refactor_layout");
     let pools = pools();

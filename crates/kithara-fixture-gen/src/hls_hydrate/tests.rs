@@ -187,11 +187,10 @@ fn opts() -> Options {
     }
 }
 
-/// The `/hls/<id>.<ext>` route a hydrated resource is published under, computed
-/// independently from the loader: the same stable identity primitive
-/// `store::asset_id` the production `route` uses, but never derived from the
-/// produced manifest. Keeping the extension explicit here means a regression in
-/// `route` or `Kind::extension` still fails the assertion.
+/// The `/hls/<id>.<ext>` route a hydrated resource is published under,
+/// computed independently from the loader. Uses `store::asset_id` like
+/// production `route`, never the produced manifest. Keeping the extension
+/// explicit makes regressions in `route` or `Kind::extension` fail.
 fn hls_route(url: &Url, extension: &str) -> String {
     format!(
         "/hls/{}.{extension}",

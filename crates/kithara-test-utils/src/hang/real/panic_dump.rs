@@ -13,9 +13,9 @@ thread_local! {
     static SOFT_FAIL: Cell<&'static [&'static str]> = const { Cell::new(&[]) };
 }
 
-/// The panicking site already wrote its own envelope (hang watchdog fire,
-/// wall/sync timeout); the very next panic on this thread must not duplicate
-/// it as a second `panic` dump.
+/// The panicking site already wrote its envelope (hang watchdog fire or
+/// wall/sync timeout). The next panic on this thread must not write a duplicate
+/// `panic` dump.
 pub(crate) fn suppress_next_panic_dump() {
     SUPPRESS_NEXT.with(|cell| cell.set(true));
 }
@@ -37,13 +37,10 @@ pub fn suppress_soft_fail_panic_dumps(patterns: &'static [&'static str]) {
 }
 
 /// Process-wide hook recording a `kithara.hang.v1` envelope for every
-/// unexpected panic — assertion failures included, which otherwise die with
-/// stdout as their only trace. The envelope carries the flight-recorder tail
-/// (`write_dump` attaches it to every dump kind), so a red case brings its
-/// own DEBUG context without a pre-arranged filter.
-/// Idempotent; chains to the previously installed hook first: writing the
-/// envelope can outlast the test's wall budget, and the panic message must
-/// already be out when the timeout verdict ends the test.
+/// unexpected panic, including assertion failures. `write_dump` attaches the
+/// flight-recorder tail, adding DEBUG context without a pre-set filter.
+/// Idempotent. Chains to the earlier hook first, because writing the envelope
+/// can outlast the wall budget and the panic message must print first.
 pub fn install_panic_dump() {
     static INSTALL: OnceLock<()> = OnceLock::new();
     INSTALL.get_or_init(|| {

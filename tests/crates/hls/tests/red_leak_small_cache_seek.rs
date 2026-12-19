@@ -117,7 +117,7 @@ async fn red_small_cache_seek_stress_does_not_leak_threads(
 
     for i in 0..consts::STREAM_ITERATIONS {
         // Wait until this iteration's per-stream tasks are reaped (thread count
-        // stops dropping) before logging — not a fixed pacing delay.
+        // stops dropping) before logging - not a fixed pacing delay.
         let threads = run_small_cache_seek_cycle(&hls).await;
         tracing::info!(iter = i, threads, "post-drop");
     }

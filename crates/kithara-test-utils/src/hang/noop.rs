@@ -60,10 +60,9 @@ impl<C: HangDump> HangDetector<C> {
         Self(PhantomData)
     }
 
-    /// No watchdog compiled in: bound an event wait by the fallback timeout
-    /// rather than below it, so a no-`hang` build still re-checks instead of
-    /// blocking forever on a lost wakeup. (`&mut self` mirrors the real
-    /// detector, whose lazy deadline stamp needs it.)
+    /// No watchdog compiled in. Bound an event wait by the fallback timeout so
+    /// a no-`hang` build re-checks instead of blocking forever on lost wakeup.
+    /// (`&mut self` mirrors the real detector's lazy deadline stamp.)
     #[inline(always)]
     #[must_use]
     pub fn remaining(&mut self) -> Duration {
@@ -76,9 +75,9 @@ impl<C: HangDump> HangDetector<C> {
     #[inline(always)]
     pub fn reset_from(&mut self, _file: &'static str, _line: u32) {}
 
-    /// No watchdog compiled in: the context closure is dropped **uncalled**, so
-    /// the app-context collection never executes in a no-`hang` (release) build —
-    /// a semantic guarantee independent of the optimizer.
+    /// No watchdog compiled in. The context closure is dropped **uncalled**,
+    /// skipping context collection in no-`hang` release builds regardless of
+    /// the optimizer.
     #[inline(always)]
     pub fn reset_with<F: FnOnce() -> C>(&mut self, _ctx_fn: F) {}
 
@@ -124,8 +123,8 @@ pub fn default_timeout() -> Duration {
     Duration::from_secs(FALLBACK_SECS)
 }
 
-/// No watchdog compiled in, so there is no budget to shorten: the guard exists
-/// only so a test that asks for a tighter one still compiles.
+/// No watchdog compiled in, so there is no budget to shorten. The guard exists
+/// only so callers asking for a tighter budget compile.
 #[derive(Debug)]
 #[must_use = "the override lasts only while this guard is alive"]
 pub struct TimeoutOverride;

@@ -38,19 +38,18 @@ const CHANNELS: u16 = 2;
 const SEGMENT_SIZE: usize = 32_768;
 const SEGMENT_COUNT: usize = 8;
 /// The segment whose body is withheld; forward playback parks at its start.
-/// Past the first 128 `KiB` of PCM: Android's `AMediaExtractor` reads that far
-/// while it opens the WAV, and a gate inside that window parks the open
-/// itself, before any playback can reach the boundary.
+/// Placed past 128 `KiB` of PCM because `AMediaExtractor` reads that far on
+/// open. An earlier gate parks open before playback starts.
 const GATED_SEGMENT: usize = 5;
 
 /// Window over which the parked worker's `decode_one_step` invocations are
 /// counted while the consumer is blocked at the withheld boundary. A real
-/// budget — long enough that a busy-spin (thousands/sec) blows the bound by
+/// budget - long enough that a busy-spin (thousands/sec) blows the bound by
 /// orders of magnitude.
 const OBSERVE_WINDOW: Duration = Duration::from_millis(700);
 /// Upper bound on `decode_step` firings over the window while parked. The
-/// busy-spin fires it thousands of times per second; a parked worker re-checks
-/// the source phase per wake and stays an order of magnitude below this.
+/// busy-spin fires thousands per second. A parked worker re-checks source
+/// phase per wake and stays far below this.
 const MAX_PARKED_DECODE_STEPS: usize = 100;
 
 fn count_decode_steps(events: &[ProbeEvent]) -> usize {
@@ -221,7 +220,7 @@ fn read_at_boundary(
     let mut frames_before = 0u64;
     let mut frames_after = 0u64;
 
-    // Phase 1: drive forward (blocking reads — the offline-pull contract)
+    // Phase 1: drive forward (blocking reads - the offline-pull contract)
     // until the gate has been released. Before release, reads consume the
     // ready segments 0..GATED_SEGMENT, then block at the withheld
     // boundary. The moment a read blocks (consumes all ready data and the
@@ -233,7 +232,7 @@ fn read_at_boundary(
         if released.load(Ordering::Acquire) {
             break;
         }
-        // Signal "at boundary" once we've decoded a full segment's worth —
+        // Signal "at boundary" once we've decoded a full segment's worth -
         // the worker is now past the ready segments and about to (or
         // already) block on the withheld one.
         if frames_before >= (GATED_SEGMENT as u64) * (SEGMENT_SIZE as u64) / 4 {
@@ -256,7 +255,7 @@ fn read_at_boundary(
         );
     }
 
-    // Phase 2: gate released — playback must resume past the boundary.
+    // Phase 2: gate released - playback must resume past the boundary.
     let resume_deadline = WallInstant::now() + Duration::from_secs(15);
     while frames_after < 4_096 {
         hang_tick!();

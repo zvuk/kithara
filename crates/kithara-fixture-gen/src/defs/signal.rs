@@ -278,10 +278,9 @@ mod clicks126_12s {
 /// The full-length MPEG clip in-process decoders read: minutes rather than
 /// seconds, so duration, seek-by-ratio, and range tests have room to work.
 ///
-/// Embedded rather than stored because the browser suite decodes it end to end
-/// with neither a store nor a server, which is also why the tone stays plain:
-/// the `WebCodecs` and Symphonia backends are compared against each other, not
-/// against a reference waveform.
+/// Embedded rather than stored because the browser suite decodes it end to
+/// end without a store or server. The tone stays plain because `WebCodecs`
+/// and Symphonia are compared to each other, not a reference waveform.
 #[kithara::asset(ext = "mp3", content_type = "audio/mpeg", embed)]
 #[case::sine440_187s(
     Wave::sine(440.0),

@@ -180,11 +180,10 @@ async fn audio_file_mp3_decodes_with_duration(
 /// A streamed track must produce every frame it was built with.
 ///
 /// The tests around this one stop at two seconds, or take the end of the
-/// track from the duration the decoder itself reports. Neither can see a
-/// track that stops in the middle: the reported duration is what arms the
-/// crossfade, so a short report cuts the track and shortens the expectation
-/// by the same amount, and the two agree while both are wrong. The fixture's
-/// built length is the one number a playthrough cannot move.
+/// track from the decoder itself. Neither catches mid-track stops because
+/// reported duration arms the crossfade. A short report shortens both
+/// duration and expectation equally. Only the fixture's built length is
+/// fixed.
 ///
 /// The body is throttled so the reader meets the download frontier an
 /// in-memory server would otherwise hide.
@@ -197,9 +196,8 @@ async fn streamed_mp3_plays_to_the_length_it_was_built_to(
     tone_mp3: &'static [u8],
     #[case] backend: DecoderBackend,
 ) {
-    /// How far the reached position may sit from the built length: two orders
-    /// below the seconds-scale truncation this is written to catch, and well
-    /// above any encoder priming or tail padding.
+    /// Allowed gap between reached position and built length. It sits well
+    /// below seconds-scale truncation and well above priming or tail padding.
     const END_TOLERANCE_SECS: f64 = 0.25;
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -249,11 +247,10 @@ async fn streamed_mp3_plays_to_the_length_it_was_built_to(
     );
 }
 
-/// A headerless MP3 carries no frame count, so its length can only be
-/// extrapolated from the frames read at open, and only while they share one
-/// bitrate. Here eight 320 kbps frames lead a minute at 128 kbps: averaging
-/// them ends the track near 35 s, and a seek to 45 s would land on that false
-/// end instead of the audio the file holds.
+/// A headerless MP3 has no frame count, so length is extrapolated from
+/// initial frames with one bitrate. Eight 320 kbps frames precede a minute
+/// at 128 kbps. Averaging ends the track near 35 s, breaking a seek to
+/// 45 s.
 #[kithara::test(tokio, multi_thread, timeout(Long))]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::android(platform = android, DecoderBackend::default())]
@@ -265,7 +262,7 @@ async fn headerless_mp3_whose_bitrate_changes_plays_past_its_opening_estimate(
     /// Leading 320 kbps frames: fewer than the estimate inspects.
     const HEAD_FRAMES: usize = 8;
     const SEEK: Duration = Duration::from_secs(45);
-    /// How far playback may resume from the seek target: a few MPEG frames.
+    /// How far playback can resume from the seek target: a few MPEG frames.
     const LANDING_TOLERANCE_SECS: f64 = 0.25;
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -323,7 +320,7 @@ async fn headerless_mp3_whose_bitrate_changes_plays_past_its_opening_estimate(
     );
 }
 
-/// Duration must be correct IMMEDIATELY after `PlayWorker::load` — before any
+/// Duration must be correct IMMEDIATELY after `PlayWorker::load` - before any
 /// decode calls. This is what the GUI reads to show track length.
 ///
 /// Uses throttled server: Content-Length is sent immediately but body

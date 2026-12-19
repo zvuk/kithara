@@ -75,20 +75,16 @@ pub const fn timeout_for_clock(real: Duration, flash: Duration, requested: bool)
     if requested && AVAILABLE { flash } else { real }
 }
 
-/// Poll `future` while the clock it runs on stays inside `budget`.
+/// Poll `future` while its clock stays inside `budget`.
 ///
-/// The budget is read, never armed. Under Flash an armed deadline is a timed
-/// waiter the clock owes a stop to: as soon as every participant parks, the
-/// virtual clock jumps to it, and a scenario waiting on an OS thread, a socket
-/// or a `flash(false)` region is moved to its own deadline in no wall time. A
-/// tier bounds what a scenario spends of its clock, so the clock is read at
-/// every poll and again at completion: the budget runs out only when the
-/// scenario itself moves the clock past it. A ready result wins a tie with the
-/// budget. Real time is bounded separately, by the wall deadline.
+/// The budget is read, never armed. Under Flash, an armed deadline lets the
+/// virtual clock jump straight to it on quiescence, expiring OS or socket waits
+/// immediately. Instead, we read the clock on each poll and at completion. The
+/// budget expires only when the scenario advances past it. Ready results win
+/// ties; the wall deadline bounds real time.
 ///
 /// # Errors
-///
-/// Returns [`TimeoutError`] once more than `budget` has passed on the clock.
+/// Returns [`TimeoutError`] once more than `budget` passes on the clock.
 pub async fn within_budget<F: Future>(
     budget: Duration,
     future: F,

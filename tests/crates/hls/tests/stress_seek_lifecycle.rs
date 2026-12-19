@@ -50,7 +50,7 @@ mod consts {
 /// `saw_terminal`).
 ///
 /// `saw_terminal = true` combines natural EOF (`Ok(ReadOutcome::Eof)`) and
-/// terminal producer failure (`Err(DecodeError)`, i.e. `ConsumerPhase::Failed`).
+/// terminal producer failure (`Err(DecodeError)`, that is `ConsumerPhase::Failed`).
 /// Both are permanent for this `Audio` instance, so the stress test treats
 /// them identically: end of this read loop. A terminal Err counts against
 /// the `dead_seeks` tolerance budget (1% of `STRESS_SEEK_ITERATIONS`).
@@ -74,14 +74,10 @@ fn read_with_retry<R: AudioRead>(audio: &mut R, buf: &mut [f32]) -> (usize, usiz
 
 /// Freeze the ladder on the variant phase 2 left active.
 ///
-/// Every variant carries its own waveform so phase 1 can see a switch by
-/// direction, and a promotion crossfades 20 ms across the join - 882 frames
-/// at 44100 Hz that advance by neither `+1` nor `-1`. Phase 3 asks whether
-/// the track reads back intact, not whether ABR still switches, so a
-/// promotion inside it prints a correct blend as corruption: run
-/// 33910610734 blended variant 1 into 2 at frame 1270656 in one attempt of
-/// fifty, and every one of the 882 counted as a break. Pinning to the index
-/// already active drops the pending decision and refuses every later target.
+/// Each variant has its own waveform, and promotion crossfades 20 ms (882
+/// frames at 44100 Hz). Phase 3 checks intact reads, not ABR switches.
+/// Run 33910610734 blended variant 1 into 2 in 1 of 50 tries, marking those
+/// 882 frames as breaks. Pinning drops pending decisions and later targets.
 fn freeze_active_variant(abr: &AbrHandle) -> usize {
     let active = abr
         .current_variant_index()
@@ -270,9 +266,8 @@ impl SawContinuity {
     fn check(&mut self, kind: &str, frame: u64, prev: usize, curr: usize) {
         /// Break sites carried into the continuity panic message.
         ///
-        /// A stress artifact keeps only the panic, and `info!` from a test binary never
-        /// reaches it, so a bare count cannot say whether the phase jumped once over a
-        /// segment gap or drifted everywhere.
+        /// A stress artifact keeps only the panic, not `info!` logs. A bare
+        /// count cannot show whether phase jumped once or drifted everywhere.
         const MAX_REPORTED_BREAKS: usize = 5;
 
         if signal::phase::distance(prev, curr) == 1 {

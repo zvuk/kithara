@@ -46,10 +46,9 @@ fn collect_cache_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
 
 /// After `Stream<File>::new` returns, the async download task races; wait on
 /// the event bus for a terminal `DownloadError` (or `DownloadComplete`)
-/// before inspecting the cache. `rx` must be subscribed BEFORE the
-/// stream starts downloading — `RequestFailed` is fanned out
-/// synchronously in the validator-reject path and a late subscriber
-/// would race the publish.
+/// before inspecting the cache. Subscribe `rx` BEFORE downloading starts;
+/// `RequestFailed` fans out synchronously on validator rejection and a late
+/// subscriber races it.
 async fn wait_for_download_terminal(
     rx: &mut kithara::events::EventReceiver<TestEvent>,
     within: Duration,
@@ -78,9 +77,9 @@ async fn wait_for_download_terminal(
 /// Stream stays alive throughout the test. The captive-portal html response
 /// must not leave a 64 KB orphan mmap parked in the cache directory.
 ///
-/// Without the fix this test is RED: `FileInner.res` still holds a clone of
-/// the pre-allocated `AssetResource`, so `LeaseResource::Drop` doesn't fire
-/// until `Stream<File>` itself is dropped at app shutdown.
+/// Without the fix, this test is RED. `FileInner.res` still holds a clone
+/// of the pre-allocated `AssetResource`, keeping `LeaseResource::Drop`
+/// parked until `Stream<File>` drops at shutdown.
 #[kithara::test(tokio, timeout(Long))]
 async fn remote_file_html_response_does_not_leak_cache_file_while_stream_alive(
     temp_dir: TestTempDir,
@@ -116,9 +115,9 @@ async fn remote_file_html_response_does_not_leak_cache_file_while_stream_alive(
         "expected DownloadError on html response within 5 s",
     );
 
-    // The failure-path cleanup (LeaseResource::Drop → remove_resource) runs
+    // The failure-path cleanup (LeaseResource::Drop -> remove_resource) runs
     // synchronously on the download-failure path, before the terminal
-    // DownloadError event the wait above already observed — so the cache is
+    // DownloadError event the wait above already observed - so the cache is
     // drained by now. Assert directly: the terminal event IS the cleanup-done
     // signal; no extra wait (and no busy-poll).
     let leftover = collect_cache_files(temp_dir.path());
@@ -134,7 +133,7 @@ async fn remote_file_html_response_does_not_leak_cache_file_while_stream_alive(
 }
 
 /// A captive-portal endpoint must not trigger a retry storm on the
-/// Downloader. `run_full_download` is a single attempt; asserting this
+/// Downloader. `run_full_download` is a single try; asserting this
 /// explicitly locks the invariant against future accidental retry loops.
 #[kithara::test(tokio, timeout(Long))]
 async fn remote_file_html_response_does_not_retry_storm(temp_dir: TestTempDir) {

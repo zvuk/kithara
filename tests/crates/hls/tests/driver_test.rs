@@ -25,13 +25,13 @@ use kithara_integration_tests::{
 use kithara_test_utils::{TestTempDir, cancel_token, temp_dir};
 use tracing::info;
 
-/// Driver-1: Verify that seek works AFTER all segments have been downloaded.
+/// Driver-1: Check that seek works AFTER all segments have been downloaded.
 ///
 /// Scenario:
 /// 1. Load all 3 segments from playlist (variant 0, fixed ABR)
 /// 2. Read all data until EOF (segment stream finishes)
 /// 3. Seek back to segment 1 start (offset `200_000`)
-/// 4. Verify segment 1 data is readable
+/// 4. Check segment 1 data is readable
 ///
 /// EXPECTED: seek is processed, segment data is read correctly
 #[kithara::test(tokio, native, timeout(Long), hang_timeout_secs(1))]
@@ -91,9 +91,9 @@ async fn test_driver_seek_after_playlist_finished(
 ///
 /// Scenario:
 /// 1. Start with variant 0, ABR enabled (auto mode)
-/// 2. Read data forward (ABR may switch variants based on throughput)
+/// 2. Read data forward (ABR can switch variants based on throughput)
 /// 3. Seek backward to beginning
-/// 4. Verify data is readable and consistent from the start
+/// 4. Check data is readable and consistent from the start
 ///
 /// This tests seek backward at the Stream<Hls> level with ABR active,
 /// without the full decoder chain.

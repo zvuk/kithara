@@ -53,7 +53,7 @@ async fn aac_decoder_strips_algorithmic_delay_on_first_chunk(
         // Without `outputDelay` handling, fdk-aac's first decoded frame
         // is all zeros (~1685 frames of lookahead silence at AAC-LC).
         // That zero-filled chunk slips through `frames == 0` because the
-        // sample count is non-zero — only the *values* are silent — so
+        // sample count is non-zero - only the *values* are silent - so
         // it surfaces as chunk 0 and the assertion below trips.
         //
         // With our `outputDelay` strip, the lookahead silence is dropped
@@ -84,10 +84,9 @@ async fn aac_decoder_strips_algorithmic_delay_on_first_chunk(
 }
 
 /// fdk-aac's `outputDelay` is lookahead latency, not stripped signal: once
-/// it is dropped, the first PCM frame is the stream's first frame. That PCM
-/// keeps the first packet's time; labelling it later by the dropped count
-/// moves every position this backend reports against every other decoder
-/// of the same stream.
+/// it is dropped, the first PCM frame is the stream's first frame. It keeps
+/// the first packet's time. Shifting it by the dropped count breaks parity
+/// with other decoders.
 #[kithara::test(native, tokio, timeout(Long), hang_timeout_secs(1))]
 async fn aac_output_delay_keeps_the_first_pcm_at_the_first_packet(
     #[future(awt)] aac: (TestServerHelper, Vec<u8>),

@@ -7,9 +7,8 @@ mod consts {
     pub(super) const HALF_PERIOD: i32 = PERIOD / 2;
     /// One saw period in the signed units the wrapping arithmetic here needs.
     ///
-    /// The generator advances the saw by exactly one i16 unit per frame, so a
-    /// phase in units and a phase in frames are the same number; only the type
-    /// differs.
+    /// The generator advances the saw by one i16 unit per frame.
+    /// So phase in units and frames are equal; only the type differs.
     pub(super) const PERIOD: i32 = 65_536;
 }
 

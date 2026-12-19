@@ -31,9 +31,9 @@ mod detector_tests {
         }
     }
 
-    /// Real-clock contract tests of the detector itself: the wait and the
-    /// detector's internal `Instant` must read the SAME (real) clock, so the
-    /// bodies stay un-rewritten via `flash(false)`.
+    /// Real-clock contract tests for the detector. The wait and internal
+    /// `Instant` must read the SAME real clock, so `flash(false)` skips
+    /// rewriting them.
     #[kithara::test(native, flash(false), timeout(Long))]
     #[should_panic(expected = "real clock spent the budget")]
     fn tick_after_timeout_panics() {
@@ -205,9 +205,8 @@ mod native {
     /// clock so the 1ms timeout and the detector's `Instant` read the same clock.
     #[kithara::test(native, flash(false))]
     fn panic_reports_hang_tick_call_site_not_detector_internals() {
-        /// `hang_tick!()` sits exactly one line below the `line!()` marker, so
-        /// the captured expectation equals the line the macro forwards via
-        /// `file!()`/`line!()` — exact and stable under rustfmt.
+        /// `hang_tick!()` sits one line below the `line!()` marker. The
+        /// expected line matches the macro's `file!()`/`line!()` under rustfmt.
         #[kithara::hang_watchdog(timeout = Duration::from_millis(1))]
         fn spin(tick_line: &mut u32) {
             loop {
@@ -558,12 +557,11 @@ mod native {
     /// Panic dumps land where `resolve_dump_dir` sends them. Filenames carry
     /// the pid, and each test filters by its own unique panic message.
     ///
-    /// A directory no dump ever created is an empty result: an expected or
-    /// control-flow unwind writes nothing, so its run has no evidence to look
-    /// at. Only an absent path may mean that; a permission or read error would
-    /// hide real dumps and must still fail the probe.
+    /// A missing dump directory is an empty result. Expected or control-flow
+    /// unwinds write nothing. Only an absent path can mean that; permission or
+    /// read errors must fail the probe.
     ///
-    /// Concurrent suite cleanup may remove the shared dump directory or a
+    /// Concurrent suite cleanup can remove the shared dump directory or a
     /// listed file between `read_dir` and `read_to_string`. Treat those
     /// disappearances as "no matching dump" rather than failing the probe.
     fn panic_dumps_containing(needle: &str) -> Vec<PathBuf> {
@@ -773,9 +771,9 @@ mod native {
         }
     }
 
-    /// A payload that is neither `&str` nor `String` is a dependency unwinding
-    /// for control flow rather than a failing test: `loom` cancels every
-    /// suspended generator that way at the end of each execution.
+    /// A payload that is neither `&str` nor `String` is a control-flow unwind,
+    /// not a test failure. `loom` cancels suspended generators that way after
+    /// each run.
     #[kithara::test]
     fn control_flow_unwinds_are_not_recorded() {
         install_panic_dump();

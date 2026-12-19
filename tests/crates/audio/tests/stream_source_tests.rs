@@ -55,9 +55,9 @@ async fn wait_for_chunk(
     panic!("timed out waiting for ChunkOutcome::Chunk");
 }
 
-/// One read pass with no budget of its own — the caller owns the deadline.
-/// Unlike [`wait_for_frames`], a pass that yields no frames is a result, not a
-/// panic, so a caller can keep the output moving while it watches the bus.
+/// One read pass with no budget of its own - the caller owns the deadline.
+/// Unlike [`wait_for_frames`], yielding no frames is a result, not a panic.
+/// Callers can keep output moving while watching the bus.
 async fn pump_once(
     audio: LaneAudio<Stream<MemStream>, TestPools>,
 ) -> (LaneAudio<Stream<MemStream>, TestPools>, ReadOutcome) {
@@ -89,14 +89,11 @@ async fn basic_decode_to_eof(audio_wav_8000: &'static [u8]) {
 
 /// A route change resumes from admitted Warp progress, not the consumer head.
 ///
-/// The head this is measured against is read immediately before the route is
-/// selected, because that is the moment the property is about. Read after the
-/// switch it also carries whatever the switch handed the reader, so the head
-/// climbs towards the resume point and the comparison ends up between a number
-/// and itself. The read that follows the switch stays and its chunk is now
-/// examined rather than dropped: an off-thread consumer wakes the worker by
-/// reading, so the rebuild needs that read to make progress at all, and it can
-/// be the chunk the rebuild lands in.
+/// The head is measured right before selecting the route, as the contract
+/// requires. Reading after the switch includes switched data and compares
+/// a number against itself. The post-switch read stays and its chunk is
+/// examined instead of dropped. An off-thread consumer wakes the worker by
+/// reading, so rebuild needs that read.
 #[kithara::test(tokio, timeout(Long), hang_timeout_secs(5))]
 #[watchdog::hang_watchdog(timeout = Duration::from_secs(1))]
 #[case(StretchKind::Signalsmith)]

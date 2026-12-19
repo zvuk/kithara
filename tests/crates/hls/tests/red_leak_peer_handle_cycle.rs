@@ -17,7 +17,7 @@ use kithara::{
     },
 };
 
-/// Peer that stashes its own `PeerHandle` clone after registration —
+/// Peer that stashes its own `PeerHandle` clone after registration -
 /// mirroring `HlsPeer` + `SegmentLoader` in production.
 struct SelfReferencingPeer {
     cancel: CancelToken,
@@ -60,16 +60,13 @@ impl Peer for SelfReferencingPeer {
     }
 }
 
-/// A peer that stores its own `PeerHandle` forms a reference cycle with
-/// the Registry: the stored clone keeps `PeerInner.cancel` unfired, so
-/// the Registry never observes the handle drop and the peer arc leaks
-/// until the whole Downloader shuts down.
+/// A peer storing its own `PeerHandle` creates a cycle with the Registry.
+/// The stored clone keeps `PeerInner.cancel` unfired, so the peer leaks until
+/// the Downloader shuts down.
 ///
-/// The contract for self-referencing peers is therefore: *before
-/// dropping the external handle, the user must ask the peer to release
-/// its internal clones.* This is what `HlsSource::Drop →
-/// HlsPeer::teardown()` does in production. This test exercises the
-/// contract with a mini-peer.
+/// Before dropping the external handle, callers must ask the peer to release
+/// internal clones. Production does this in `HlsSource::Drop ->
+/// HlsPeer::teardown()`. This test checks the contract with a small peer.
 #[kithara::test(native, tokio, timeout(Long), hang_timeout_secs(3))]
 async fn registry_releases_peer_when_teardown_clears_self_stored_handle()
 -> Result<(), Box<dyn StdError + Send + Sync>> {

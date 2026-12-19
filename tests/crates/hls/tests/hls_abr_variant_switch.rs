@@ -27,13 +27,13 @@ use tracing::info;
 /// Scenario:
 /// 1. Start reading from variant 0 (slow segment0 triggers ABR down)
 /// 2. ABR triggers switch to variant 2 (faster)
-/// 3. Pipeline starts loading variant 2 segments ahead (e.g., 1, 2)
+/// 3. Pipeline starts loading variant 2 segments ahead (for example, 1, 2)
 /// 4. `SourceReader` needs to read from beginning - triggers seek back
-/// 5. Verify no byte skips/glitches occur
+/// 5. Check no byte skips/glitches occur
 ///
 /// Expected behavior:
-/// - All bytes should be readable sequentially
-/// - Variant switch should be seamless from reader's perspective
+/// - All bytes must be readable sequentially
+/// - Variant switch must be seamless from reader's perspective
 /// - No gaps or duplicates in byte stream
 #[kithara::test(
     native,
@@ -152,7 +152,7 @@ async fn test_abr_variant_switch_no_byte_glitches(
     Ok(())
 }
 
-/// Simpler test without ABR - just verify basic multi-segment reading works
+/// Simpler test without ABR - just check basic multi-segment reading works
 #[kithara::test(native, tokio, timeout(Long), hang_timeout_secs(1), tracing("info"))]
 async fn test_basic_multi_segment_reading(
     temp_dir: TestTempDir,

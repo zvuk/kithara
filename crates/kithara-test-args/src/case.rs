@@ -14,10 +14,10 @@ use crate::{
 ///
 /// An optional leading `platform = <selector>` or `platform = [<selectors>]`
 /// selects target variants for this case. A selector is a platform name or
-/// `not(<name>)`. Options after `;`: `cfg(<predicate>)` compiles the case only
-/// where the predicate holds, `ignore(<predicate>, "<reason>")` ignores it
-/// there, `timeout(<budget>)` replaces the test budget, and `miri` selects
-/// the case for Miri. Predicates are `cfg` predicates where `apple`,
+/// `not(<name>)`. Options after `;`: `cfg(<predicate>)` gates compilation,
+/// `ignore(<predicate>, "<reason>")` ignores the case where true,
+/// `timeout(<budget>)` replaces the test budget, and `miri` selects Miri.
+/// Predicates are `cfg` predicates where `apple`,
 /// `android`, `wasm` and `flash` name the platform targets and the crate's
 /// `flash` feature.
 #[derive(Default, fieldwork::Fieldwork)]

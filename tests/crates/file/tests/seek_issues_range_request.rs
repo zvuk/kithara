@@ -1,8 +1,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
 
-//! Proves a forward seek is served by a range request from the seek target
-//! instead of waiting for the sequential fetch to walk the skipped span.
+//! Proves a forward seek uses a range request from the seek target. It does
+//! not wait for the sequential fetch to walk the skipped span.
 use std::{
     convert::Infallible,
     io::{Read, Seek, SeekFrom},
@@ -46,9 +46,9 @@ fn body() -> Vec<u8> {
 #[derive(Clone)]
 struct RangeState {
     /// Start offset of the first ranged request, or `u64::MAX` while the server
-    /// has only ever been asked for the whole body. First rather than last: the
-    /// backfill of the skipped span arrives as a ranged request too, and the
-    /// claim under test is that the seek is served before it.
+    /// has only ever been asked for the whole body. First rather than last:
+    /// skipped-span backfill also uses a ranged request. The test claims the
+    /// seek is served first.
     first_range_start: Arc<AtomicU64>,
 }
 
@@ -64,11 +64,10 @@ fn range_bounds(headers: &HeaderMap) -> Option<(u64, Option<u64>)> {
     Some((start.parse().ok()?, end))
 }
 
-/// The head request advertises byte ranges, then stalls after a short prefix and
-/// never completes, so the only way to serve a forward seek is a second, ranged
-/// request. A ranged
-/// request is served exactly as bounded: the backfill of the skipped span asks
-/// for a closed range, and the client rejects a `206` that overshoots it.
+/// The head request advertises byte ranges, stalls after a short prefix,
+/// and never completes. Only a ranged request can serve a forward seek.
+/// Backfill requests a closed range, and the client rejects an overshooting
+/// `206`.
 async fn serve(State(state): State<RangeState>, headers: HeaderMap) -> Response {
     /// Bytes the stalled head fetch delivers before it goes quiet forever.
     const HEAD_PREFIX: usize = 64;

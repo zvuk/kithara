@@ -34,9 +34,9 @@ mod consts {
 /// ABR must switch variant at least once during HLS playback.
 ///
 /// V0 segments are delayed after segment 3, making V0 throughput low relative
-/// to its declared bandwidth (5 Mbps). ABR should down-switch to V1 (1 Mbps).
+/// to its declared bandwidth (5 Mbps). ABR must down-switch to V1 (1 Mbps).
 ///
-/// Also verifies that `content_duration` from fast initial segments (< 10ms)
+/// Also checks that `content_duration` from fast initial segments (< 10ms)
 /// is accumulated for buffer level tracking, which is required for up-switch
 /// decisions (`min_buffer_for_up_switch_secs` check).
 #[kithara::fixture]

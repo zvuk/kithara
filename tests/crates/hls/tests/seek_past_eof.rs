@@ -23,7 +23,7 @@ mod consts {
     pub(super) const ACTUAL_SEGMENT_SIZE: usize = shared::SEGMENT_SIZE;
 
     /// Content-Length reported by HEAD (smaller, simulating compressed size).
-    /// ~800 bytes less per segment — matches real-world gzip/brotli overhead.
+    /// ~800 bytes less per segment - matches real-world gzip/brotli overhead.
     pub(super) const HEAD_REPORTED_SIZE: usize = 199_200;
 
     pub(super) const NUM_SEGMENTS: usize = 3;

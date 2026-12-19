@@ -67,9 +67,8 @@ impl Refresh {
 
     /// The selection [`REFRESH_ENV`] asks this build for.
     ///
-    /// An unset or blank parameter reuses everything, `all` rebuilds the whole
-    /// revision, and anything else is a comma-separated list of accessor names
-    /// and producing function names.
+    /// Unset or blank reuses everything; `all` rebuilds the whole revision.
+    /// Any other value is a comma-separated list of accessor and producing function names.
     #[must_use]
     pub fn requested() -> Self {
         let raw = std::env::var(REFRESH_ENV).unwrap_or_default();
@@ -78,9 +77,8 @@ impl Refresh {
 
     /// Whether the entry `func` registers as `name` must be produced again.
     ///
-    /// A producing function names its whole family: a format its assets are
-    /// written in has one version for all of them, so its cases go stale
-    /// together.
+    /// A producing function names its whole family.
+    /// Each format has one version for its assets, so its cases go stale together.
     #[must_use]
     pub fn selects(&self, func: &str, name: &str) -> bool {
         match self {
@@ -95,7 +93,7 @@ impl Refresh {
 
 /// Stable identity of one asset case: `sha2-256(func || 0x00 || case)`.
 ///
-/// The pair is unique by construction — every accessor lands in one flat
+/// The pair is unique by construction - every accessor lands in one flat
 /// module, so two cases sharing both halves could not coexist there.
 #[must_use]
 pub fn asset_id(func: &str, case: &str) -> String {
@@ -305,7 +303,7 @@ pub fn has_entry(namespace: &Path, id: &str, ext: &str) -> bool {
         .is_ok_and(|metadata| metadata.is_file() && metadata.len() != 0)
 }
 
-/// Reads one entry. An empty file counts as absent — a half-written entry must
+/// Reads one entry. An empty file counts as absent - a half-written entry must
 /// never be served.
 #[must_use]
 pub fn read_entry(namespace: &Path, id: &str, ext: &str) -> Option<Vec<u8>> {
@@ -370,8 +368,8 @@ pub struct EntryLock {
 
 /// Takes the exclusive lock for one entry, creating the namespace if needed.
 ///
-/// Callers must re-check the entry after acquiring the lock: a second producer
-/// may have finished it while this one waited.
+/// Callers must re-check the entry after getting the lock: a second producer
+/// can have finished it while this one waited.
 ///
 /// # Errors
 ///
@@ -515,9 +513,8 @@ mod tests {
         assert!(leftovers.is_empty(), "temporary files left: {leftovers:?}");
     }
 
-    /// A build script watches entries and the stamp by date, and a date its
-    /// own run wrote would read as a change on the next build, so every write
-    /// dates them to one instant and a rewrite changes only their bytes.
+    /// A build script watches entries and the stamp by date.
+    /// Dating every write to one instant prevents spurious changes; rewrites change only bytes.
     #[kithara::test(native)]
     fn entries_and_the_stamp_keep_one_date_across_rewrites() {
         let dir = TempDir::new().expect("temp dir");

@@ -4,13 +4,12 @@ use std::fs;
 /// runaway one must not turn a bounded dump into an unbounded file.
 const MAX_THREADS: usize = 128;
 
-/// One line per live thread: name, id, scheduler state, CPU ticks, nice,
-/// wait channel, syscall state, runtime counters, scheduling policy/switches,
-/// and the mapping that holds the PC of a thread blocked outside a syscall.
-/// Name first because readings join engine holders by name before truncation.
+/// One line per live thread: name, id, scheduler state, CPU ticks, nice, wait
+/// channel, syscall state, counters, scheduling policy/switches, and blocked PC
+/// mapping. Name comes first for joining engine holders before truncation.
 ///
 /// Empty on targets without `/proc`, and on any thread whose files vanish
-/// mid-read — a thread exiting during the walk is expected, not an error.
+/// mid-read - a thread exiting during the walk is expected, not an error.
 pub(crate) fn snapshot() -> Vec<String> {
     let Ok(tasks) = fs::read_dir("/proc/self/task") else {
         return Vec::new();
@@ -116,9 +115,9 @@ fn read_trimmed(path: &str) -> Option<String> {
 
 /// Pull the scheduler state, CPU time and nice value out of a `stat` line.
 ///
-/// The comm field is parenthesised and may itself contain spaces and
-/// parentheses, so the fixed-position fields are counted from the LAST `)`:
-/// state first, then `utime` and `stime` eleven and twelve fields later.
+/// The comm field is parenthesised and can contain spaces and parentheses.
+/// Fixed-position fields count from the LAST `)`: state first, then `utime`
+/// and `stime` eleven and twelve fields later.
 fn parse_stat(stat: &str) -> Option<(String, u64, i32)> {
     let after_comm = &stat[stat.rfind(')')? + 1..];
     let fields: Vec<&str> = after_comm.split_whitespace().collect();

@@ -142,8 +142,8 @@ fn has_track_event(events: &Events, kind: &str, item_id: f64) -> bool {
     })
 }
 
-/// What a pass that never reached its end managed to publish, so a deadline
-/// says whether the analysis stalled at the start or merely ran out of budget.
+/// What an unfinished pass published. A deadline shows whether analysis
+/// stalled at start or only ran out of budget.
 fn progress_report(events: &Events, diagnostics: &[BroadcastObservation; 2]) -> String {
     let received = events.borrow();
     let publications = match received.last() {

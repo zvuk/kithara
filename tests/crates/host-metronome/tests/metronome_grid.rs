@@ -42,9 +42,9 @@ mod consts {
     /// The Host places a beat on the frame nearest its exact time: half a
     /// frame, with slack for the float noise of two computations.
     pub(super) const NEAREST_FRAME: f64 = 0.5 + 1e-9;
-    /// A beat this close to a tempo commit could be placed on either side of
-    /// it, and this close to the end of a take could click past it: the ride
-    /// keeps every beat further away.
+    /// Margin around tempo commits and the end of a take. Beats closer than
+    /// this risk shifting sides or clicking past the end. The ride keeps every
+    /// beat further away.
     pub(super) const BOUNDARY_FRAMES: f64 = 2.0;
     /// Halvings that pin an exact beat frame far below float resolution.
     pub(super) const BISECTION_STEPS: usize = 128;
@@ -207,8 +207,8 @@ struct RideStep {
     grid: BeatGridSnapshot,
 }
 
-/// A tempo ride the Host rendered with no deck: its output tap from frame
-/// `start`, every tempo it was given and the frame the ride ended on.
+/// A deckless Host tempo ride: output tap from frame `start`, all applied
+/// tempos, and the final frame.
 struct HostRide {
     output: Vec<f32>,
     start: u64,
@@ -217,9 +217,9 @@ struct HostRide {
 }
 
 impl HostRide {
-    /// The stretches the math places the ride's beats with: the Host runs at
-    /// the first tempo from the first frame it renders, and each change
-    /// commits on its scheduled frame, where the next block starts.
+    /// Stretches used to place the ride's beats. The Host starts at the first
+    /// tempo on frame zero. Each change commits at its scheduled frame, where
+    /// the next block starts.
     fn stretches(&self) -> Vec<Stretch> {
         let mut stretches: Vec<Stretch> = Vec::with_capacity(self.steps.len());
         for step in &self.steps {
@@ -456,9 +456,9 @@ async fn overlay_deck(recording: &[f32], pad: u64) -> OfflinePlayer {
     .await
 }
 
-/// The session frame an [`overlay_deck`] padded by `pad` plays frame 0 of
-/// `recording` on, found with the metronome off: the deck's first sound less
-/// the frames the recording is silent before its first click.
+/// Session frame where an [`overlay_deck`] padded by `pad` plays frame 0 of
+/// `recording`. Found with metronome off: first sound minus leading silence
+/// frames in `recording`.
 async fn recording_start(recording: &[f32], pad: u64) -> u64 {
     let lead = clicks(recording)
         .first()

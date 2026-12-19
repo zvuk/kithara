@@ -61,14 +61,13 @@ async fn stale_tmp_from_a_dead_writer_does_not_brick_a_segment() {
     );
 }
 
-/// An acquire failure the fetch can never recover from has to settle the slot
-/// as failed. Reverting it to `Missing` re-plans the fetch, and that requeue is
-/// invisible to the reader: the slot stays planned, so `range_wait_phase`
-/// answers `WaitingDemand` while `range_has_failed` stays false, and the decode
-/// gate parks with no error to report.
+/// An unrecoverable get failure must settle the slot as failed.
+/// Reverting to `Missing` silently re-plans the fetch. `range_wait_phase` then
+/// reports `WaitingDemand` while `range_has_failed` stays false, parking the
+/// decode gate with no error.
 ///
-/// A directory at the tmp path is the cheapest permanent acquire failure that
-/// needs no fault injection: the claim's `open` can never succeed on it.
+/// A directory at the tmp path forces a permanent failure without fault
+/// injection because `open` can never succeed on it.
 #[kithara::test(tokio, serial, timeout(Long), hang_timeout_secs(1))]
 async fn a_segment_that_can_never_be_acquired_fails_the_read() {
     let fixture = Fixture::new(false).await;

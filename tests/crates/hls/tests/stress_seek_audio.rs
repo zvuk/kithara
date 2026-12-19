@@ -150,24 +150,20 @@ fn asset_open_stats(events: &[ProbeEvent]) -> AssetOpenStats {
     stats
 }
 
-/// Open-count contract. With a cache sized to hold every segment, each
-/// backend resource is opened ~once for the whole run regardless of the
-/// 1000 seek iterations (no re-open thrash). With a capped cache over a
-/// larger track, aggregate opens are schedule-sensitive because background
-/// prefetch and frequency eviction can legitimately displace mmap handles
-/// before later random seeks reuse them. The deterministic capped-cache
-/// contract is therefore write-side: segment acquisition must stay near one
-/// backend open per resource, proving capped read-handle churn does not turn
-/// into re-fetch/re-acquire thrash.
+/// Open-count contract. With a full cache, each backend resource opens about
+/// once across 1000 seeks. With a capped cache, aggregate opens depend on
+/// schedule because prefetch and eviction can displace mmap handles. The
+/// deterministic capped-cache contract is write-side: segment fetch opens stay
+/// near one per resource without re-fetch thrash.
 fn assert_backend_open_count(
     fixture: SeekAudioFixture,
     segment_count: usize,
     cache_capacity_override: Option<usize>,
     events: &[ProbeEvent],
 ) {
-    /// Headroom over the segment count for full-cache open assertions: covers
-    /// the fMP4 init segment plus a few acquire-then-open double-touches before
-    /// the cache settles (observed overhead is ~+4..+5).
+    /// Headroom over segment count for full-cache open checks.
+    /// Covers the fMP4 init segment and a few get-then-open double touches
+    /// before cache settle (observed overhead is ~+4..+5).
     const FULL_CACHE_OPEN_SLACK: usize = 10;
 
     let stats = asset_open_stats(events);
@@ -204,12 +200,10 @@ fn assert_backend_open_count(
     }
 }
 
-/// The three HLS layout/queue-reset probe counts at one instant in the run.
-/// The per-seek-churn contract compares two of these to isolate steady-state
-/// churn from one-time startup size resolution. The marker probes sit on the
-/// three HLS layout/queue reset sites (`Frame::recompute`, `rebuild_queue`,
-/// `reset_for_seek`) that should stay invariant across same-variant seeks on
-/// a fully-cached single-variant in-memory track.
+/// Counts from the three HLS layout and queue reset probes at one instant.
+/// The contract compares two snapshots to isolate steady-state churn from
+/// startup sizing. Probes sit on `Frame::recompute`, `rebuild_queue`, and
+/// `reset_for_seek`, which must stay invariant on a cached track.
 #[derive(Clone, Copy, Debug)]
 struct ChurnSnapshot {
     recompute: usize,
@@ -241,29 +235,24 @@ fn snapshot_hls_churn() -> ChurnSnapshot {
     snap
 }
 
-/// Warmup seek index for the steady-state churn contract. The residual
-/// `recompute`/`rebuild_queue` counts are one-time STARTUP size resolutions:
-/// each of the ~100 placeholder segment estimates is replaced by its exact
-/// byte size the first time a seek touches it, which genuinely shifts the
-/// offset table once. Coupon-collector over 100 segments needs ~460 random
-/// seeks to touch them all, so a warmup in the final third (index 800) lands
-/// well after the cache has fully resolved. The delta over the remaining
-/// `SEEK_ITERATIONS - WARMUP_K` seeks is the true per-seek invariant.
+/// Warmup seek index for steady-state churn checks. Residual `recompute` and
+/// `rebuild_queue` counts come from one-time startup size resolution. Each
+/// ~100 placeholder sizes settle on first seek. Touching all 100 segments
+/// takes ~460 random seeks, so index 800 lands after full resolution. The
+/// remaining `SEEK_ITERATIONS - WARMUP_K` seeks measure the invariant.
 const WARMUP_K: usize = 800;
 
-/// Slack on the steady-state delta. After warmup every segment size is exact,
-/// the layout is canonical, and the fetch plan is satisfied, so all three
-/// reset sites are gated off — the delta is ~0. Kept small enough that a
-/// regression to even ~2/seek churn (which would add `2 * (SEEK_ITERATIONS -
-/// WARMUP_K)` ≈ 400) fails loudly.
+/// Slack on steady-state delta. After warmup, segment sizes are exact and the
+/// fetch plan is satisfied, so the three reset sites stay off (~0 delta).
+/// Small enough that even ~2 resets per seek (`2 * (SEEK_ITERATIONS -
+/// WARMUP_K)`, ~400) fails loudly.
 const STEADY_STATE_SLACK: usize = 8;
 
-/// Steady-state per-seek-churn contract. On a fully-cached single-variant
-/// in-memory track the HLS byte-offset table, the fetch queue, and the seek
-/// reset are all INVARIANT between seeks once the cache has fully resolved:
-/// nothing is downloaded, no variant flips, every segment size is known.
-/// The residual counts captured at `warmup` are legitimate one-time startup
-/// size resolutions; only the DELTA over the final seeks must stay ~0.
+/// Steady-state per-seek churn contract. On a cached single-variant in-memory
+/// track, the offset table, fetch queue, and seek reset stay invariant after
+/// warmup. Nothing downloads, no variant flips, and every size is known.
+/// Counts at `warmup` reflect startup sizing; only the delta over later seeks
+/// must stay near 0.
 fn assert_seek_churn_steady_state(warmup: ChurnSnapshot, end: ChurnSnapshot) {
     let d_recompute = end.recompute - warmup.recompute;
     let d_rebuild = end.rebuild_queue - warmup.rebuild_queue;
@@ -556,12 +545,12 @@ fn resume_after_eof(audio: &mut HlsAudio, buf: &mut [f32], total_secs: f64) {
 /// Scenario:
 /// 1. Receive a prepared file-like WAV or packaged FLAC/fMP4 saw-tooth fixture
 /// 2. Create `Audio<Stream<Hls>>` with a matching media hint
-/// 3. Verify duration
+/// 3. Check duration
 /// 4. 1000 random seeks with verification:
 ///    - Level 1: integrity (finite, range, L==R)
 ///    - Level 2: continuity (consecutive frames follow a pattern)
 ///    - Level 3: position (decoded phase ≈ expected phase)
-/// 5. Final seek near the end → read to EOF
+/// 5. Final seek near the end -> read to EOF
 #[kithara::test(
     tokio,
     native,

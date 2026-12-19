@@ -1,8 +1,6 @@
-/// The watchdog is off under Miri as well as when the feature is: it measures
-/// real seconds and ends a run by aborting the process, and Miri interprets
-/// instructions some hundred times slower than the machine executes them. What
-/// it would report there is the interpreter, and the way it reports is to take
-/// the test binary down with it.
+/// The watchdog is off under Miri and when the feature is off. It measures real
+/// seconds and aborts the process, while Miri runs far slower than native.
+/// It would only report the interpreter and kill the test binary.
 #[cfg(all(feature = "hang", not(miri)))]
 pub(crate) mod real;
 #[cfg(all(feature = "hang", not(miri)))]

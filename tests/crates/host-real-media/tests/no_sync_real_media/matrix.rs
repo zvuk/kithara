@@ -88,9 +88,8 @@ const MP3_TWO: &[Media] = &[
     Media::Mp3(SignalAsset::MP3_SINE880_48K_162S),
 ];
 /// Alternating media put two decks in the same body, `CAPTURE_START_STEP_SECS`
-/// apart. The mix oracle solves for one gain per deck, which needs their stems
-/// independent, so a body read twice has to read differently at the two
-/// offsets: chirps, not steady tones.
+/// apart. The mix oracle solves one gain per deck and needs independent stems.
+/// Chirps make sure the two offsets differ, unlike steady tones.
 const MP3_FOUR: &[Media] = &[
     Media::Mp3(SignalAsset::MP3_SWEEP_UP_60S),
     Media::Mp3(SignalAsset::MP3_SWEEP_DOWN_60S),
@@ -292,14 +291,12 @@ async fn record_no_sync_real_media_artifacts() {
     run_real_media_matrix(true, sources, CASES).await;
 }
 
-/// The one body every HLS deck reads.
+/// The single body every HLS deck reads.
 ///
-/// It sweeps instead of holding a tone because `HLS_MP3_FOUR` puts two decks
-/// in this body `CAPTURE_START_STEP_SECS` apart, and the mix oracle solves a
-/// least-squares system over the deck stems: two windows of the same steady
-/// tone are near-collinear and leave that system singular. The sweep runs
-/// continuously across segments, so the two windows land in different bands,
-/// and its range clears the 440 Hz and 880 Hz tones the MP3 decks carry.
+/// It sweeps because `HLS_MP3_FOUR` puts two decks `CAPTURE_START_STEP_SECS`
+/// apart. Steady tones make the least-squares stem matrix singular. Continuous
+/// sweeps keep both windows in distinct bands and avoid the 440 Hz and 880 Hz
+/// MP3 tones.
 async fn hls_ladder_url(server: &TestServerHelper) -> Url {
     const HLS_LADDER_SEGMENTS: usize = 12;
     const HLS_LADDER_SEGMENT_SECS: f64 = 4.0;
@@ -509,9 +506,8 @@ async fn run_case(
     failures
 }
 
-/// Every signal a case listens to, labelled with its role: each deck's direct
-/// reference, each deck's contribution to the matched mix, the reference mix,
-/// and the final mix.
+/// Signals a case listens to, labeled by role: direct deck references, deck
+/// contributions to the matched mix, reference mix, and final mix.
 fn listened_signals<'a>(
     direct_references: &'a [Vec<f32>],
     matched_mix: &'a oracle::MatchedMixAudio,
@@ -1297,15 +1293,12 @@ async fn prepare_deck(
     (deck, source)
 }
 
-/// Consume one block from every deck and let the clock advance by exactly its
-/// duration.
+/// Consume one block from every deck and advance the clock by its duration.
 ///
-/// The guard puts that advance on the same clock as the decks' producers, which
-/// are registered pacers: the block period elapses only once they have parked.
-/// Without it the sleep is a real `tokio` timer — the test macro rewrites time
-/// calls in the test body, not in the helpers it calls — and the consumer would
-/// drain the rings at host speed against producers advancing at virtual speed,
-/// making every captured window a property of the machine.
+/// The guard shares one clock with the registered deck producers. The period
+/// elapses only after they park. Without it, `tokio` sleeps in real time
+/// because the test macro rewrites only the test body. That drains rings at
+/// host speed while producers run on virtual time.
 #[kithara::flash(true)]
 async fn render_paced(host: &OfflineHostHarness<TestPools>, sample_rate: u32) -> Vec<f32> {
     let block = host.render(BLOCK_FRAMES).await;

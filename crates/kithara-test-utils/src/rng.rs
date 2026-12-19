@@ -1,6 +1,6 @@
-/// Minimal xorshift64 PRNG — deterministic and reproducible.
+/// Minimal xorshift64 PRNG - deterministic and reproducible.
 ///
-/// Use a fixed seed to ensure test results are identical across runs.
+/// Use a fixed seed to make sure test results are identical across runs.
 pub struct Xorshift64(u64);
 
 impl Xorshift64 {

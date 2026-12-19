@@ -1,6 +1,5 @@
-/// Whether a panic message is one a `soft_fail(...)` test tolerates: any
-/// pattern found case-insensitively, with `timeout` also accepting the
-/// `timed out` wording of the test timeout panics.
+/// Checks whether a `soft_fail(...)` test tolerates a panic message. Matches
+/// patterns case-insensitively; `timeout` also accepts `timed out`.
 #[doc(hidden)]
 #[must_use]
 pub fn soft_fail_matches(patterns: &[&str], message: &str) -> bool {
@@ -12,8 +11,8 @@ pub fn soft_fail_matches(patterns: &[&str], message: &str) -> bool {
 }
 
 /// The `soft_fail(...)` verdict for a panic that reached test `test`. The
-/// harness timeout panic quotes the test name, so the name is masked first: a
-/// pattern found only there would tolerate every timeout of that test.
+/// harness timeout panic quotes the test name, so the name is masked first.
+/// Otherwise a match there would tolerate every timeout of that test.
 #[doc(hidden)]
 #[must_use]
 pub fn soft_fail_tolerates(test: &str, patterns: &[&str], message: &str) -> bool {

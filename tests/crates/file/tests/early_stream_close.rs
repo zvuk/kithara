@@ -43,13 +43,11 @@ fn clean_temp_dir() -> TestTempDir {
     dir
 }
 
-/// Wait until the sequential download has reached a terminal state — the
-/// real signal that every byte the early-close server is willing to deliver
-/// has been committed to disk. The early-close GET ends as either a
-/// `RequestCompleted` (server sent its single chunk and closed) or a
-/// `RequestFailed` (premature EOF vs the advertised Content-Length); either
-/// one means the partial cache is now on disk. `rx` must be subscribed
-/// BEFORE the stream starts downloading so the terminal publish is not raced.
+/// Wait until sequential download reaches a terminal state, confirming all
+/// server bytes are on disk. The early-close GET ends as `RequestCompleted`
+/// or `RequestFailed`, leaving the partial cache on disk. `rx` must be
+/// subscribed BEFORE the stream starts downloading so the terminal publish
+/// is not raced.
 async fn wait_for_download_terminal(rx: &mut EventReceiver<TestEvent>, within: Duration) -> bool {
     let deadline = Instant::now() + within;
     loop {
@@ -76,11 +74,10 @@ async fn wait_for_download_terminal(rx: &mut EventReceiver<TestEvent>, within: D
 
 /// Test: early stream close + seek beyond downloaded data.
 ///
-/// After the sequential stream closes at 512KB, a seek to 700KB still
-/// resolves: the file peer's gap walk resumes the truncated transfer
-/// (Range GET from the early-close point) so every byte the seek targets
-/// lands in the partial cache. The seek must succeed and read the correct
-/// bytes at 700KB — proof the on-demand resume path works.
+/// After sequential stream close at 512KB, a seek to 700KB still resolves.
+/// The file peer's gap walk resumes with a Range GET so targeted bytes
+/// enter the partial cache. Reading the right bytes at 700KB proves
+/// on-demand resume works.
 #[kithara::test(
     tokio,
     tracing("kithara_file=debug,kithara::stream::writer=debug,kithara_storage=debug")
@@ -167,7 +164,7 @@ async fn file_stream_closes_early_seek_still_works() {
     // early-close resume has flushed every available byte (here the whole
     // file, resumed past the 512KB close) to the partial cache. Awaiting
     // the event parks on the virtual clock AND resolves on real download
-    // state — no timer pacing the seek against an in-flight fetch.
+    // state - no timer pacing the seek against an in-flight fetch.
     let flushed = wait_for_download_terminal(&mut rx, Duration::from_secs(5)).await;
     assert!(
         flushed,
@@ -226,10 +223,10 @@ async fn file_stream_closes_early_seek_still_works() {
     result.unwrap();
 }
 
-/// Test: partial download cached on disk → reopen same URL → seek still works.
+/// Test: partial download cached on disk -> reopen same URL -> seek still works.
 ///
 /// Phase 1: download 512KB of 1MB, drop stream.
-/// Phase 2: reopen same URL with same cache dir, seek to 700KB → on-demand Range.
+/// Phase 2: reopen same URL with same cache dir, seek to 700KB -> on-demand Range.
 #[kithara::test(
     tokio,
     tracing("kithara_file=debug,kithara::stream::writer=debug,kithara_storage=debug")
@@ -283,13 +280,13 @@ async fn partial_cache_resume_works() {
 
     // Await the join directly, bounded by the harness watchdogs: the blocking
     // read performs REAL network I/O against the test server, while a
-    // `time::timeout` here is virtual under flash — its deadline can burn to
+    // `time::timeout` here is virtual under flash - its deadline can burn to
     // zero in collapsed time and fire while the read is still doing real work.
     let stream1 = phase1.await.expect("Phase 1 panicked");
 
     // Keep `stream1` alive and wait on the real state: the sequential
     // download terminating means the look-ahead has flushed every available
-    // byte to the partial cache. No timer pacing — phase 2 only resumes once
+    // byte to the partial cache. No timer pacing - phase 2 only resumes once
     // the partial data provably exists on disk.
     let flushed = wait_for_download_terminal(&mut rx1, Duration::from_secs(5)).await;
     assert!(

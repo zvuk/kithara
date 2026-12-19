@@ -58,9 +58,8 @@ impl Mp4Bytes {
 ///
 /// # Panics
 ///
-/// Panics above `u32::MAX`. Every caller measures a buffer the muxer already
-/// holds in memory, and a single box that large has no representation in the
-/// 32-bit size field anyway.
+/// Panics above `u32::MAX`. Every caller measures a buffer already in memory.
+/// A single box that large cannot fit in the 32-bit size field.
 pub(crate) fn mp4_len(bytes: usize) -> u32 {
     u32::try_from(bytes).expect("MP4 length fits a 32-bit field")
 }
