@@ -457,6 +457,41 @@ impl LaneCommands {
         }
     }
 
+    /// Folds applied speed history that an applied constant speed of
+    /// `segment` at or before the consumed lane frame `through` supersedes.
+    /// Every projection reads from a consumed mark onwards, and a constant
+    /// law does not depend on the law it replaces, so the earlier speed
+    /// operations no longer change any answer.
+    pub(super) fn fold_superseded_speeds(&mut self, segment: SegmentId, through: u64) {
+        let key = |operation: &LaneOperation| {
+            let speed = operation.applied
+                && operation.segment == segment
+                && matches!(operation.command, LaneCommand::SetSpeed(_));
+            speed
+                .then(|| operation.frame_for(segment))
+                .flatten()
+                .map(|frame| (frame, operation.seq, operation.ordinal))
+        };
+        let Some(anchor) = self
+            .commands
+            .iter()
+            .filter(|operation| {
+                matches!(
+                    operation.command,
+                    LaneCommand::SetSpeed(SpeedCurve::Constant(_))
+                )
+            })
+            .filter_map(key)
+            .filter(|(frame, _, _)| *frame <= through)
+            .max()
+        else {
+            return;
+        };
+        self.retain(|operation| {
+            key(operation).is_none_or(|key| key >= anchor || operation.seq > anchor.1)
+        });
+    }
+
     pub(super) fn applied(
         &mut self,
         seq: Seq,

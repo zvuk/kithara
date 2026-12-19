@@ -1,4 +1,4 @@
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 
 use kithara_render::{
     LaneApplied, PcmPacket,
@@ -17,7 +17,8 @@ const RECYCLE: usize = 1;
 const STALE: usize = 4;
 const PEER_PACKETS: usize = 8;
 const CHECKED_FRAMES: usize = 24;
-const REPLACEMENTS: [f32; 4] = [1.25, 1.5, 0.75, 1.125];
+const REPLACEMENTS: [f32; 8] = [1.25, 1.5, 0.75, 1.125, 1.3, 0.9, 1.4, 1.1];
+const ROUND_FRAMES: usize = 16;
 
 fn lane_at(track: &Track, frame: u64) -> LaneFrame {
     LaneFrame {
@@ -55,6 +56,20 @@ fn identity(packet: &PcmPacket) -> *const f32 {
     chunk.samples.as_ptr()
 }
 
+/// The returned packet still holds the samples and geometry it was pushed
+/// with: no stage rewrote, trimmed or resliced it.
+fn assert_untouched(packet: &PcmPacket, index: usize, value: fn(usize) -> f32) {
+    let PcmPacket::Chunk(chunk) = packet else {
+        panic!("fixture rings carry only PCM chunks");
+    };
+    let lane = u64::try_from(index * PACKET).expect("fixture lane frame");
+    assert_eq!((chunk.meta.lane_frame, chunk.frames()), (lane, PACKET));
+    for (frame, [left, right]) in chunk.samples.as_chunks::<2>().0.iter().enumerate() {
+        let sample = value(index * PACKET + frame).to_bits();
+        assert_eq!([left.to_bits(), right.to_bits()], [sample, sample]);
+    }
+}
+
 fn send_publish(mixer: &mut mock::MixerRig, at: SessionFrame, commands: Vec<DeckPart>) {
     let scope = mixer.scope;
     mixer
@@ -80,11 +95,11 @@ fn drain_receipts(mixer: &mut mock::MixerRig) {
 }
 
 /// Replacing an unpublished exact speed plan on one sounding voice touches
-/// only that voice's lane: the peer lane receives nothing, the owner keeps no
-/// candidate or unapplied operation and regains its lane credit after every
-/// round, and the audio callback renders both voices without allocating or
-/// freeing. Applied operations of the selected segment stay as projection
-/// history, one per applied edit, until the segment changes.
+/// only that voice's lane: the peer lane receives nothing, the peer slot keeps
+/// reading the same chunk at a contiguous lane frame, the owner keeps one
+/// applied speed and no candidate after every round and regains its lane
+/// credit, and the audio callback renders both voices without allocating or
+/// freeing.
 #[kithara::test]
 fn plan_replacement_keeps_the_peer_lane_and_the_callback_untouched() {
     let _observer = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
@@ -93,6 +108,10 @@ fn plan_replacement_keeps_the_peer_lane_and_the_callback_untouched() {
         .tracks
         .each_ref()
         .map(|track| track.lane.available());
+    let peer = outputs.mixer.ends.snapshot.read().slots[1]
+        .mark
+        .expect("sounding peer mark");
+    let peer_source = outputs.mixer.ends.snapshot.read().slots[1].source;
     for (round, speed) in REPLACEMENTS.into_iter().enumerate() {
         let PreparedOutputs {
             mixer,
@@ -100,7 +119,7 @@ fn plan_replacement_keeps_the_peer_lane_and_the_callback_untouched() {
             tracks,
             _lanes: lanes,
         } = &mut outputs;
-        let offset = i64::try_from(round * 32).expect("small round offset");
+        let offset = i64::try_from(round * ROUND_FRAMES).expect("small round offset");
         let now = frame(ORIGIN + 2 + offset);
         let candidate = with_mixer(mixer, dispatcher, now, |out| {
             tracks[0].apply(
@@ -153,29 +172,40 @@ fn plan_replacement_keeps_the_peer_lane_and_the_callback_untouched() {
         );
         assert!(!lanes[1].has_proposals());
         let operations = tracks[0].lane_commands.operations();
-        assert_eq!(operations.len(), round + 1);
-        assert!(operations.iter().all(|operation| operation.applied));
+        assert_eq!(operations.len(), 1, "round {round}");
+        assert_eq!(operations[0].seq, replacement);
+        assert!(operations[0].applied);
+        assert!(tracks[1].lane_commands.operations().is_empty());
         mixer
             .ring
             .publish()
             .expect("published before the checked block");
-        let (mut left, mut right) = ([0.0; 32], [0.0; 32]);
+        let (mut left, mut right) = ([0.0; ROUND_FRAMES], [0.0; ROUND_FRAMES]);
         assert_no_alloc::assert_no_alloc(|| {
             mixer
                 .block_frames(now, [&mut left, &mut right])
                 .expect("bounded real processing");
         });
-        assert_eq!(left, [0.25; 32]);
+        assert_eq!(left, [0.25; ROUND_FRAMES]);
         assert_eq!(right, left);
         assert!(mixer.ring.receipt().is_none());
+        let rendered = u64::try_from((round + 1) * ROUND_FRAMES).expect("rendered frames");
+        let snapshot = mixer.ends.snapshot.read();
+        let mark = snapshot.slots[1].mark.expect("sounding peer mark");
+        assert_eq!(mark.lane.segment, peer.lane.segment);
+        assert_eq!(mark.lane.frame, peer.lane.frame + rendered);
+        assert_eq!(snapshot.slots[1].source, peer_source);
     }
 }
 
 /// Adopting a new segment on one voice retires its stale reader packets
 /// through the reverse ring, at most `recycle_per_block` per callback, with
-/// their sample buffers intact, so the last free happens on the producer
-/// side. The peer voice keeps its own packets in order and renders the same
-/// samples bit for bit, and no callback allocates or frees.
+/// their sample buffers and contents intact, so nothing copied them and the
+/// last free happens on the producer side. The peer voice reads its own
+/// pushed chunks in place: its mark advances one lane frame per session frame
+/// on the original segment, the observed chunk is the pushed one, every
+/// sample matches bit for bit, and its packets come back whole, untouched and
+/// in order. No callback allocates or frees.
 #[kithara::test]
 fn stale_reader_retirement_returns_every_packet_off_the_callback() {
     let _observer = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
@@ -263,16 +293,95 @@ fn stale_reader_retirement_returns_every_packet_off_the_callback() {
         assert_eq!(left[0].to_bits(), ramp(at).to_bits(), "frame {at}");
         assert_eq!(right, left);
         drain_receipts(&mut mixer);
+        let snapshot = mixer.ends.snapshot.read();
+        let mark = snapshot.slots[1].mark.expect("sounding peer mark");
+        let lane = u64::try_from(at + 1).expect("fixture lane frame");
+        assert_eq!(
+            (mark.lane.segment, mark.lane.frame),
+            (old, lane),
+            "frame {at}"
+        );
+        let source = snapshot.slots[1].source.expect("observed peer chunk");
+        let chunk = u64::try_from((at + 1) / PACKET * PACKET).expect("fixture lane frame");
+        assert_eq!(
+            (source.segment, source.lane_frame),
+            (old, chunk),
+            "frame {at}"
+        );
+        assert_eq!(
+            source.frames,
+            u32::try_from(PACKET).expect("fixture frames")
+        );
         let before = retired.len();
         while let Some(packet) = edited.returned() {
+            if retired.len() < STALE {
+                assert_untouched(&packet, retired.len(), |_| 1.0);
+            }
             retired.push(identity(&packet));
         }
         assert!(retired.len() - before <= RECYCLE, "frame {at}");
         while let Some(packet) = peer.returned() {
+            assert_untouched(&packet, consumed.len(), ramp);
             consumed.push(identity(&packet));
         }
     }
     assert!(retired.starts_with(&stale), "{retired:?} != {stale:?}");
     assert_eq!(consumed, peer_packets[..consumed.len()]);
     assert_eq!(consumed.len(), CHECKED_FRAMES / PACKET);
+}
+
+/// Folding applied speeds that a consumed constant speed supersedes changes
+/// no projection: position, rate and restated law at every queried frame
+/// and the consumed speed stay bit for bit, while the history shrinks to
+/// the superseding constant and the unconsumed future.
+#[kithara::test]
+fn folding_superseded_speeds_keeps_every_projection() {
+    let (mut track, rate) = projecting_track();
+    let (sender, _inbox) = lane();
+    replace_lane_sender(&mut track.lane, sender);
+    let segment = track.segment.id;
+    let history = [
+        (2, SpeedCurve::Constant(1.5)),
+        (
+            3,
+            SpeedCurve::Ramp {
+                to: 0.75,
+                frames: NonZeroU64::new(4).expect("nonempty ramp"),
+            },
+        ),
+        (6, SpeedCurve::Constant(1.25)),
+        (10, SpeedCurve::Constant(2.0)),
+    ];
+    let mut sent = Vec::new();
+    for (at, speed) in history {
+        let at = LaneFrame { segment, frame: at };
+        let seq = track
+            .send_lane(LaneCommand::SetSpeed(speed), When::At(at))
+            .expect("admitted speed history");
+        assert_eq!(track.lane_commands.applied(seq, at, segment).count(), 1);
+        sent.push(seq);
+    }
+    track.mark = Some(SlotMark {
+        session: frame(0),
+        lane: lane_at(&track, 8),
+        position: Duration::from_millis(9),
+    });
+    let project = |track: &Track| {
+        let frames = [0, 1, 2, 5, 12, 20];
+        (
+            frames.map(|at| track.planned(frame(at), rate).expect("planned position")),
+            frames.map(|at| track.planned_law(frame(at)).expect("planned law")),
+            track.consumed_speed().expect("consumed speed").to_bits(),
+        )
+    };
+    let before = project(&track);
+    track.lane_commands.fold_superseded_speeds(segment, 8);
+    assert_eq!(project(&track), before);
+    let kept: Vec<_> = track
+        .lane_commands
+        .operations()
+        .iter()
+        .map(|operation| operation.seq)
+        .collect();
+    assert_eq!(kept, sent[2..]);
 }
