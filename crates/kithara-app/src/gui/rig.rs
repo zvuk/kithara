@@ -189,6 +189,7 @@ impl Rig {
         );
     }
 
+    #[cfg(all(feature = "zvuk", not(target_arch = "wasm32")))]
     pub(crate) fn configured(
         runtime: Runtime,
         config: &AppConfig,

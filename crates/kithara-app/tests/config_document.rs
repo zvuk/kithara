@@ -311,10 +311,10 @@ mod public_cold_start {
         );
 
         task::yield_now().await;
+        let observed = requests.lock().clone();
         assert!(
-            requests.lock().is_empty(),
-            "cold startup must issue zero outbound network requests, got: {:?}",
-            requests.lock()
+            observed.is_empty(),
+            "cold startup must issue zero outbound network requests, got: {observed:?}",
         );
         cancel.cancel();
     }

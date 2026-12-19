@@ -18,17 +18,15 @@ pub struct Bake {
 
 /// Bake `app` for `target_arch`.
 ///
-/// A `wasm32` build ignores `overlays`, layers `web` on top, and resolves
-/// nothing, because a browser bundle must not carry a secret. Any other target
-/// embeds `app` verbatim, byte for byte, when `overlays` is empty. When
-/// `overlays` is not empty, each one is merged in order onto `app` via
-/// `crate::merge`, the result is re-serialised to a YAML string, and the
-/// references collected from that merged document are resolved from `env`.
+/// A `wasm32` build ignores `overlays`, layers `web`, and resolves no secrets.
+/// Other targets embed `app` verbatim when `overlays` is empty; otherwise each
+/// overlay is merged in order via `crate::merge`, re-serialised to YAML, and
+/// its `$KITHARA_...` references are resolved from `env`.
 ///
 /// # Errors
 ///
-/// Returns the parse error of `app`, of `web` on a `wasm32` build, of an
-/// overlay when one is merged, or of re-serialising the merged document.
+/// Returns any YAML parse error from `app`, `web` (on `wasm32`), or an overlay,
+/// or a YAML serialisation error when re-emitting the merged document.
 pub fn bake(
     target_arch: &str,
     app: &str,

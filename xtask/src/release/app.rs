@@ -161,10 +161,12 @@ fn prepare_resources(root: &Path, resources: &Path) -> Result<()> {
     for name in ["LICENSE-MIT", "LICENSE-APACHE"] {
         fs::copy(root.join(name), resources.join(name))?;
     }
-    fs::copy(
-        root.join("crates/kithara-app/app.yaml"),
-        resources.join("app.yaml"),
-    )?;
+    for name in ["app.yaml", "app.zvuk.yaml"] {
+        fs::copy(
+            root.join("crates/kithara-app").join(name),
+            resources.join(name),
+        )?;
+    }
     fs::write(resources.join("README.txt"), include_str!("app-readme.txt"))?;
     Ok(())
 }
@@ -317,12 +319,17 @@ mod tests {
         ] {
             assert!(temp.path().join("assets/ui").join(name).is_file(), "{name}");
         }
-        let text = fs::read_to_string(temp.path().join("app.yaml")).unwrap();
+        let base_text = fs::read_to_string(temp.path().join("app.yaml")).unwrap();
         assert_eq!(
-            text,
+            base_text,
             fs::read_to_string(root.join("crates/kithara-app/app.yaml")).unwrap()
         );
-        let config: serde_yaml_ng::Value = serde_yaml_ng::from_str(&text).unwrap();
+        let zvuk_text = fs::read_to_string(temp.path().join("app.zvuk.yaml")).unwrap();
+        assert_eq!(
+            zvuk_text,
+            fs::read_to_string(root.join("crates/kithara-app/app.zvuk.yaml")).unwrap()
+        );
+        let config: serde_yaml_ng::Value = serde_yaml_ng::from_str(&zvuk_text).unwrap();
         assert!(
             config["sources"]["zvuk"]["user_agent"]
                 .as_str()
