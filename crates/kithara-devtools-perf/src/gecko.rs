@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -90,26 +90,51 @@ fn wait_class(leaf: &str) -> &'static str {
     "other-wait"
 }
 
-fn func_name(thread: &Thread, stack_idx: usize) -> &str {
-    let frame = thread.stack_table.frame[stack_idx];
-    let func = thread.frame_table.func[frame];
-    let name = thread.func_table.name[func];
-    thread.string_array.get(name).map_or("", String::as_str)
+fn func_name(thread: &Thread, stack_idx: usize) -> Result<&str> {
+    let frame = thread
+        .stack_table
+        .frame
+        .get(stack_idx)
+        .context("sample stack index")?;
+    let func = thread
+        .frame_table
+        .func
+        .get(*frame)
+        .context("sample frame index")?;
+    let name = thread
+        .func_table
+        .name
+        .get(*func)
+        .context("sample function index")?;
+    let name = thread
+        .string_array
+        .get(*name)
+        .context("sample name index")?;
+    ensure!(!name.is_empty(), "sample frame has no name");
+    Ok(name)
 }
 
 fn owned_frame<'a>(
     thread: &'a Thread,
     mut stack: Option<usize>,
     frame_prefix: &str,
-) -> Option<&'a str> {
+) -> Result<Option<&'a str>> {
+    let mut remaining = thread.stack_table.frame.len();
+    let mut owned = None;
     while let Some(idx) = stack {
-        let name = func_name(thread, idx);
-        if name.contains(frame_prefix) {
-            return Some(name);
+        ensure!(remaining > 0, "sample stack has a cyclic prefix");
+        remaining -= 1;
+        let name = func_name(thread, idx)?;
+        if owned.is_none() && name.contains(frame_prefix) {
+            owned = Some(name);
         }
-        stack = thread.stack_table.prefix[idx];
+        stack = *thread
+            .stack_table
+            .prefix
+            .get(idx)
+            .context("sample prefix index")?;
     }
-    None
+    Ok(owned)
 }
 
 pub(crate) fn summarize(
@@ -119,6 +144,11 @@ pub(crate) fn summarize(
 ) -> Result<ProfileSummary> {
     let profile: Profile = serde_json::from_str(profile_json).context("parse gecko profile")?;
     let interval = profile.meta.interval;
+    ensure!(
+        interval.is_finite() && interval > 0.0,
+        "invalid sampling interval"
+    );
+    let mut sampled = false;
     let mut on_cpu_ms = 0.0;
     let mut off_cpu_ms = 0.0;
     let mut waits: BTreeMap<(String, String), f64> = BTreeMap::new();
@@ -133,10 +163,11 @@ pub(crate) fn summarize(
                 .copied()
                 .flatten()
                 .unwrap_or(0.0);
-            let leaf = func_name(thread, stack_idx);
-            let attributed = owned_frame(thread, Some(stack_idx), frame_prefix)
+            let leaf = func_name(thread, stack_idx)?;
+            let attributed = owned_frame(thread, Some(stack_idx), frame_prefix)?
                 .unwrap_or("(no matching frame)")
                 .to_owned();
+            sampled = true;
             if cpu_delta > 0.0 {
                 on_cpu_ms += interval;
                 *cpu.entry(attributed).or_default() += interval;
@@ -147,6 +178,7 @@ pub(crate) fn summarize(
             }
         }
     }
+    ensure!(sampled, "profile contains no usable sampled stacks");
     let mut waits: Vec<WaitBucket> = waits
         .into_iter()
         .map(|((class, attributed), ms)| WaitBucket {
@@ -174,6 +206,54 @@ pub(crate) fn summarize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profiles_require_a_usable_sampled_stack() {
+        for stacks in [vec![], vec![serde_json::Value::Null]] {
+            let profile = serde_json::json!({
+                "meta": {"interval": 1.0},
+                "threads": [{
+                    "samples": {"stack": stacks},
+                    "stackTable": {"frame": [], "prefix": []},
+                    "frameTable": {"func": []},
+                    "funcTable": {"name": []},
+                    "stringArray": []
+                }]
+            });
+            assert!(summarize(&profile.to_string(), 10, "worker").is_err());
+        }
+        assert!(summarize(r#"{"meta":{"interval":1.0},"threads":[]}"#, 10, "worker").is_err());
+    }
+
+    #[test]
+    fn malformed_sampled_stacks_are_errors() {
+        let valid = serde_json::json!({
+            "meta": {"interval": 1.0},
+            "threads": [{
+                "samples": {"stack": [0]},
+                "stackTable": {"frame": [0], "prefix": [null]},
+                "frameTable": {"func": [0]},
+                "funcTable": {"name": [0]},
+                "stringArray": ["worker"]
+            }]
+        });
+        summarize(&valid.to_string(), 0, "worker").expect("valid off-CPU stack");
+        for (pointer, value) in [
+            ("/meta/interval", serde_json::json!(0.0)),
+            ("/threads/0/samples/stack/0", serde_json::json!(1)),
+            ("/threads/0/stackTable/prefix/0", serde_json::json!(0)),
+            ("/threads/0/frameTable/func/0", serde_json::json!(1)),
+            ("/threads/0/funcTable/name/0", serde_json::json!(1)),
+            ("/threads/0/stringArray/0", serde_json::json!("")),
+        ] {
+            let mut profile = valid.clone();
+            *profile.pointer_mut(pointer).expect("profile field") = value;
+            assert!(
+                summarize(&profile.to_string(), 10, "worker").is_err(),
+                "{pointer}"
+            );
+        }
+    }
 
     #[test]
     fn classifies_on_and_off_cpu() {

@@ -622,7 +622,7 @@ fn selected() {
         };
         runner.filter = Some("test(=selected)".to_owned());
         project.test.lanes.insert("alternate".to_owned(), lane);
-        project.test.no_block.features.push("no-block".to_owned());
+        project.test.no_block.items.push("no-block".to_owned());
         let mut request = params(output.path(), "alternate");
         request.suite_lane = Some("alternate".to_owned());
         request.profile = Some("default".to_owned());

@@ -6,7 +6,7 @@ use kithara_devtools_context::common::project::ProjectConfig;
 use crate::{
     gecko::{ProfileSummary, summarize},
     lanes::RunPaths,
-    profile::IsolatedRun,
+    profile::{IsolatedRun, validate_profiles},
     slow,
     slow::SlowReport,
 };
@@ -116,30 +116,14 @@ pub(crate) fn run(
         &fs::read_to_string(&iso_path).with_context(|| format!("read {}", iso_path.display()))?,
     )
     .context("parse isolated.json")?;
+    validate_profiles(&isolated)?;
     let mut summaries = BTreeMap::new();
     for run in &isolated {
-        if run.timed_out || !run.profile_path.is_file() {
-            continue;
-        }
-        let json = match fs::read_to_string(&run.profile_path) {
-            Ok(json) => json,
-            Err(err) => {
-                println!(
-                    "[perf report] skip profile {} ({err:#})",
-                    run.profile_path.display()
-                );
-                continue;
-            }
-        };
-        match summarize(&json, 20, frame_prefix) {
-            Ok(summary) => {
-                summaries.insert((run.suite.clone(), run.name.clone()), summary);
-            }
-            Err(err) => println!(
-                "[perf report] skip profile {} ({err:#})",
-                run.profile_path.display()
-            ),
-        }
+        let json = fs::read_to_string(&run.profile_path)
+            .with_context(|| format!("read profile {}", run.profile_path.display()))?;
+        let summary = summarize(&json, 20, frame_prefix)
+            .with_context(|| format!("summarize profile {}", run.profile_path.display()))?;
+        summaries.insert((run.suite.clone(), run.name.clone()), summary);
     }
     fs::write(
         paths.report_md(),

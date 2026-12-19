@@ -60,6 +60,35 @@ fn clock_receipt(case: &CaseTiming) -> Option<ClockReceipt<'_>> {
         .then_some(receipt)
 }
 
+/// Require observed clock identities in every repeat and a clock receipt per run.
+fn validate_clock_receipts(runs: &[LaneCases]) -> Result<()> {
+    let instrumented: BTreeSet<_> = runs
+        .iter()
+        .flat_map(|(_, cases)| cases)
+        .filter(|case| {
+            case.output
+                .lines()
+                .any(|line| line.starts_with("KITHARA_TEST_CLOCK"))
+        })
+        .map(|case| (&case.suite, &case.name))
+        .collect();
+    for (lane, cases) in runs {
+        let mut measured = false;
+        for case in cases {
+            let receipt = clock_receipt(case);
+            measured |= receipt.is_some();
+            ensure!(
+                !instrumented.contains(&(&case.suite, &case.name)) || receipt.is_some(),
+                "missing or invalid clock receipt for {} {} in {lane}",
+                case.suite,
+                case.name
+            );
+        }
+        ensure!(measured, "no valid clock receipts for lane {lane}");
+    }
+    Ok(())
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct LaneStat {
     pub(crate) max_ms: f64,
@@ -260,6 +289,7 @@ pub(crate) fn run(data_dir: &Path, run_id: &str, threshold_ms: f64, check: bool)
     validate_threshold(threshold_ms)?;
     let paths = RunPaths::new(data_dir, run_id);
     let (plan, runs) = evidence::read_matrix(&paths, run_id)?;
+    validate_clock_receipts(&runs)?;
     let report = aggregate(&runs, run_id, threshold_ms, &plan.primary_lane);
     fs::write(paths.slow_json(), serde_json::to_vec_pretty(&report)?).context("write slow.json")?;
     fs::write(paths.slow_md(), render_md(&report)).context("write slow.md")?;
@@ -313,6 +343,7 @@ pub(crate) fn load_report(paths: &RunPaths, run_id: &str) -> Result<SlowReport> 
     ensure!(cached.run_id == run_id, "slow report run identity mismatch");
     validate_threshold(cached.threshold_ms)?;
     let (plan, runs) = evidence::read_matrix(paths, run_id)?;
+    validate_clock_receipts(&runs)?;
     Ok(aggregate(
         &runs,
         run_id,
@@ -331,6 +362,25 @@ mod tests {
         timing.suite = suite.into();
         timing.name = name.into();
         timing
+    }
+
+    #[test]
+    fn clock_validation_keeps_uninstrumented_cases() {
+        let mut measured = case("suite", "measured", 0.1);
+        measured.output =
+            r#"KITHARA_TEST_CLOCK {"test":"suite::measured","mode":"real","elapsed_ns":1}"#
+                .to_owned();
+        let runs = vec![
+            (
+                "lane".to_owned(),
+                vec![measured.clone(), case("suite", "plain", 0.1)],
+            ),
+            (
+                "lane".to_owned(),
+                vec![measured, case("suite", "plain", 0.1)],
+            ),
+        ];
+        validate_clock_receipts(&runs).expect("plain tests need no synthetic receipt");
     }
 
     #[test]

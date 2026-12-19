@@ -404,7 +404,7 @@ pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig, root: &Path) 
     Ok(())
 }
 
-fn validate_profiles(runs: &[IsolatedRun]) -> Result<()> {
+pub(crate) fn validate_profiles(runs: &[IsolatedRun]) -> Result<()> {
     for run in runs {
         ensure!(
             run.exit_code == Some(0) && !run.timed_out && run.profile_path.is_file(),
@@ -415,6 +415,9 @@ fn validate_profiles(runs: &[IsolatedRun]) -> Result<()> {
             run.timed_out,
             run.profile_path.display()
         );
+        let json = fs::read_to_string(&run.profile_path).context("read sampled profile")?;
+        crate::gecko::summarize(&json, 0, "")
+            .with_context(|| format!("invalid capture for {} {}", run.suite, run.name))?;
     }
     Ok(())
 }
@@ -426,8 +429,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn empty_capture_cannot_complete_collection() {
+        let output = tempfile::NamedTempFile::new().expect("profile output");
+        fs::write(output.path(), r#"{"meta":{"interval":1.0},"threads":[]}"#)
+            .expect("empty sampler output");
+        let run = IsolatedRun {
+            exit_code: Some(0),
+            profile_path: output.path().to_owned(),
+            name: "offender".to_owned(),
+            suite: "suite".to_owned(),
+            timed_out: false,
+            secs: 1.5,
+        };
+        assert!(validate_profiles(&[run]).is_err());
+    }
+
+    #[test]
     fn unsuccessful_profile_cannot_complete_collection() {
         let output = tempfile::NamedTempFile::new().expect("profile output");
+        fs::write(
+            output.path(),
+            r#"{
+            "meta":{"interval":1.0},
+            "threads":[{
+                "samples":{"stack":[0]},
+                "stackTable":{"frame":[0],"prefix":[null]},
+                "frameTable":{"func":[0]},
+                "funcTable":{"name":[0]},
+                "stringArray":["worker"]
+            }]
+        }"#,
+        )
+        .expect("sampled profile");
         let mut run = IsolatedRun {
             exit_code: Some(0),
             profile_path: output.path().to_owned(),

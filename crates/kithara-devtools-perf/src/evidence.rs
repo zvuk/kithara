@@ -365,7 +365,9 @@ mod tests {
                 "<testsuites uuid=\"execution-{repeat}\" timestamp=\"1970-01-01T00:00:01Z\">\
              <testsuite name=\"demo::tests@stress-0\">\
              <testcase name=\"one\" classname=\"demo::tests\" time=\"{seconds}\" \
-             timestamp=\"1970-01-01T00:00:01Z\"></testcase>\
+             timestamp=\"1970-01-01T00:00:01Z\"><system-out>\
+             KITHARA_TEST_CLOCK {{\"test\":\"demo::one\",\"mode\":\"flash\",\"elapsed_ns\":0}}\
+             </system-out></testcase>\
              </testsuite></testsuites>"
             );
             fs::write(dir.join("junit.xml"), xml).expect("JUnit");
@@ -420,6 +422,75 @@ mod tests {
             .expect("digest"),
         );
         write_json(&dir.join("meta.json"), &meta).expect("update fixture binding");
+    }
+
+    #[test]
+    fn clock_instrumented_cases_require_a_valid_receipt_in_every_repeat() {
+        const RECEIPT: &str =
+            r#"KITHARA_TEST_CLOCK {"test":"demo::one","mode":"flash","elapsed_ns":0}"#;
+        for replacement in [
+            String::new(),
+            "KITHARA_TEST_CLOCK invalid".to_owned(),
+            format!("{RECEIPT}\n{RECEIPT}"),
+            RECEIPT.replace("demo::one", "demo::other"),
+        ] {
+            let (temp, paths) = fixture();
+            crate::slow::run(temp.path(), "run", 1000.0, false).expect("complete receipts");
+            change_report(&paths, 2, |xml| xml.replace(RECEIPT, &replacement));
+            let error = crate::slow::run(temp.path(), "run", 1000.0, false)
+                .expect_err("incomplete clocks must fail even without the duration gate");
+            assert!(error.to_string().contains("clock receipt"), "{error:#}");
+            assert!(crate::slow::load_report(&paths, "run").is_err());
+        }
+    }
+
+    #[test]
+    fn a_matrix_without_any_clock_receipts_is_not_clock_evidence() {
+        let (temp, paths) = fixture();
+        for repeat in 1..=3 {
+            change_report(&paths, repeat, |xml| {
+                let start = xml.find("<system-out>").expect("clock output");
+                let end =
+                    xml.find("</system-out>").expect("clock output end") + "</system-out>".len();
+                xml[..start].to_owned() + &xml[end..]
+            });
+        }
+        let error = crate::slow::run(temp.path(), "run", 1000.0, false)
+            .expect_err("an entirely lost clock stream cannot establish completeness");
+        assert!(error.to_string().contains("clock receipt"), "{error:#}");
+        assert!(!paths.slow_json().exists());
+    }
+
+    #[test]
+    fn report_rejects_an_empty_capture_instead_of_skipping_it() {
+        let (temp, paths) = fixture();
+        crate::slow::run(temp.path(), "run", 1000.0, false).expect("clock evidence");
+        let profiles = paths.profiles_dir(LANE);
+        fs::create_dir_all(&profiles).expect("profiles");
+        let capture = profiles.join("one.json");
+        fs::write(&capture, r#"{"meta":{"interval":1.0},"threads":[]}"#).expect("empty capture");
+        write_json(
+            &profiles.join("isolated.json"),
+            &vec![crate::profile::IsolatedRun {
+                exit_code: Some(0),
+                profile_path: capture,
+                name: "one".to_owned(),
+                suite: "demo::tests".to_owned(),
+                timed_out: false,
+                secs: 1.5,
+            }],
+        )
+        .expect("profile metadata");
+        assert!(
+            crate::report::run(
+                &kithara_devtools_context::common::project::ProjectConfig::default(),
+                temp.path(),
+                "run",
+                LANE,
+            )
+            .is_err()
+        );
+        assert!(!paths.report_md().exists());
     }
 
     #[test]

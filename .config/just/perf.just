@@ -74,7 +74,7 @@ census BACKEND OUTPUT SUITE="workspace":
       fi
       just perf suite matrix --data-dir "$output" --target-root "$target_root" \
         --run-id "$run_id" --repeats 3 --suite-lane "$suite" --profile ci \
-        --lane "$lane" "${checks[@]}" -- "${selection[@]}"
+        --lane "$lane" ${checks[@]+"${checks[@]}"} -- "${selection[@]}"
       just perf suite slow --data-dir "$output" --run-id "$run_id"
       just perf suite profile --data-dir "$output" --target-root "$target_root" \
         --run-id "$run_id" --lane "$lane"
