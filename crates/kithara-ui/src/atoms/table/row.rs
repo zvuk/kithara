@@ -107,9 +107,7 @@ pub(crate) fn table_visible_row_rect(
         table,
     );
     let mut visible = intersect(row, table_body(bounds, table))?;
-    if let Some(scrollbar) =
-        table_vertical_scrollbar_rect(bounds, columns, row_count, horizontal_offset, table)
-    {
+    if let Some(scrollbar) = table_vertical_scrollbar_rect(bounds, row_count, table) {
         visible.w = (scrollbar.x - visible.x).max(0.0);
     }
     (visible.w > 0.0).then_some(visible)
@@ -233,7 +231,7 @@ mod tests {
     }
 
     #[kithara::test]
-    fn row_hits_yield_to_the_visible_scrollbar_lane_at_each_horizontal_edge() {
+    fn row_hits_yield_to_the_thumb_lane_at_the_viewport_edge_for_every_horizontal_offset() {
         let skin = &crate::builtin::skin_doc().table;
         let table = TableMetrics {
             skin,
@@ -265,51 +263,27 @@ mod tests {
                 .expect("the first row must be visible")
         };
 
-        assert_eq!(
-            table_vertical_scrollbar_rect(bounds, &columns, row_count, 0.0, table),
-            None
-        );
-        assert_eq!(row(0.0).w, bounds.w);
+        let scrollbar = table_vertical_scrollbar_rect(bounds, row_count, table)
+            .expect("the thumb lane must exist while the rows overflow");
+        assert_eq!(scrollbar.x + scrollbar.w + skin.scrollbar_margin, bounds.w);
 
-        let partial = maximum - skin.scrollbar_margin;
-        let partial_scrollbar =
-            table_vertical_scrollbar_rect(bounds, &columns, row_count, partial, table)
-                .unwrap_or_else(|| {
-                    panic!("the rail must enter the viewport before maximum scroll")
-                });
-        assert_eq!(row(partial).x + row(partial).w, partial_scrollbar.x);
-
-        let scrollbar = table_vertical_scrollbar_rect(bounds, &columns, row_count, maximum, table)
-            .expect("the rail must be visible at maximum horizontal scroll");
-        let visible = row(maximum);
-        assert_eq!(visible.x + visible.w, scrollbar.x);
-        let y = visible.y + visible.h / 2.0;
-        assert_eq!(
-            table_row_at(
-                Some(Pt {
-                    x: scrollbar.x - 0.5,
-                    y,
-                }),
-                bounds,
-                &columns,
-                row_count,
-                maximum,
-                0.0,
-                table,
-            ),
-            Some(0)
-        );
-        assert_eq!(
-            table_row_at(
-                Some(Pt { x: scrollbar.x, y }),
-                bounds,
-                &columns,
-                row_count,
-                maximum,
-                0.0,
-                table,
-            ),
-            None
-        );
+        for offset in [0.0, maximum / 2.0, maximum] {
+            let visible = row(offset);
+            assert_eq!(visible.x + visible.w, scrollbar.x);
+            let y = visible.y + visible.h / 2.0;
+            let at = |x| {
+                table_row_at(
+                    Some(Pt { x, y }),
+                    bounds,
+                    &columns,
+                    row_count,
+                    offset,
+                    0.0,
+                    table,
+                )
+            };
+            assert_eq!(at(scrollbar.x - 0.5), Some(0));
+            assert_eq!(at(scrollbar.x), None);
+        }
     }
 }

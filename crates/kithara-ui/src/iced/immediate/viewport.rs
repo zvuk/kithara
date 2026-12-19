@@ -14,6 +14,7 @@ use iced::{
     },
     widget::canvas::Frame,
 };
+use kithara_platform::time::Instant;
 
 use crate::{
     backends::{finish, replay_ordered},
@@ -95,7 +96,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
                 x: 0.0,
                 y: 0.0,
             },
-            Bar::new(self.skin),
+            (Bar::new(self.skin), cursor.is_over(bounds)),
             &mut list,
         );
         let list = list.finish();
@@ -223,6 +224,27 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        if matches!(
+            event,
+            Event::Window(iced::window::Event::RedrawRequested(_))
+        ) && tree
+            .state
+            .downcast_ref::<Window>()
+            .thumb_use(false, Instant::now())
+            .animating()
+        {
+            shell.request_redraw();
+        }
+        if let Some(input) = iced_interact::input_at(event, cursor) {
+            let hit = iced_interact::hit(bounds, cursor);
+            let window = tree.state.downcast_mut::<Window>();
+            if window.pointer(input, &hit, Bar::new(self.skin)) {
+                shell.capture_event();
+                shell.invalidate_layout();
+                shell.request_redraw();
+                return;
+            }
+        }
         if cursor.is_over(bounds)
             && let Some(input) = iced_interact::input(event)
             && tree.state.downcast_mut::<Window>().wheel(input)

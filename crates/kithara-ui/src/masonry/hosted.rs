@@ -3,6 +3,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
+use kithara_platform::time::Instant;
 use kithara_test_macros as kithara;
 
 use crate::{
@@ -330,6 +331,13 @@ impl TreePlan<MasonryHostedState> {
             hovered: picture.hovered_row(point, bounds, offset),
             offset,
             search,
+            thumb: engine
+                .scroll_thumb(
+                    &self.path,
+                    point.is_some_and(|point| picture.rows_bounds(bounds).contains(point)),
+                    Instant::now(),
+                )
+                .ok_or(MissingEntry { entry: &self.path })?,
         })
     }
 
@@ -510,12 +518,25 @@ impl TablePlan<MasonryHostedState> {
             vertical,
             picture.metrics(),
         );
+        let over = point.is_some_and(|point| bounds.contains(point));
+        let now = Instant::now();
+        let mut thumb = engine
+            .scroll_thumb(&self.path, over, now)
+            .ok_or(MissingEntry { entry: &self.path })?;
+        if overflows {
+            thumb = thumb.or(engine
+                .scroll_thumb(&self.horizontal_path, over, now)
+                .ok_or(MissingEntry {
+                    entry: &self.horizontal_path,
+                })?);
+        }
         Ok(Drawn {
             hovered,
             pressed,
             columns,
             horizontal,
             vertical,
+            thumb,
         })
     }
 
@@ -1002,9 +1023,10 @@ mod tests {
         let paths: Vec<&str> = descriptors
             .iter()
             .map(|descriptor| match descriptor {
-                Descriptor::Scroll { path, .. } => path.as_str(),
+                Descriptor::Scroll { path, .. } | Descriptor::ColumnDivider { path, .. } => {
+                    path.as_str()
+                }
                 Descriptor::Item { target, .. } => target.as_str(),
-                Descriptor::ColumnDivider { path, .. } => path.as_str(),
                 _ => panic!("unexpected table descriptor"),
             })
             .collect();
@@ -1085,7 +1107,7 @@ mod tests {
                 .handle(
                     Input::Pointer(mouse_input(PointerPhase::Down, Some(anchor_point))),
                     &targets,
-                    kithara_platform::time::Instant::now(),
+                    Instant::now(),
                 )
                 .is_some()
         );
@@ -1212,7 +1234,7 @@ mod tests {
                 .handle(
                     Input::Wheel(Scroll::Lines { x: -1.0, y: 0.0 }),
                     &[wheel_target],
-                    kithara_platform::time::Instant::now(),
+                    Instant::now(),
                 )
                 .is_some()
         );

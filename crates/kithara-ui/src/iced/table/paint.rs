@@ -5,6 +5,7 @@ use iced::{
     mouse::Cursor,
     widget::canvas::{self, Frame, Geometry},
 };
+use kithara_platform::time::Instant;
 
 use super::super::controls::RetainedCanvasState;
 use crate::{
@@ -78,6 +79,7 @@ impl TablePaint {
         bounds: Rectangle,
         cursor: Cursor,
     ) -> Vec<Geometry> {
+        let now = Instant::now();
         let (horizontal, vertical) = state.paint_offsets();
         let size = bounds.size();
         let mut text = state.text.borrow_mut();
@@ -98,6 +100,10 @@ impl TablePaint {
             vertical,
             columns: self.face.columns().to_vec(),
             pressed: state.pressed_index,
+            thumb: state
+                .vertical
+                .thumb_use(point.is_some(), now)
+                .or(state.horizontal.thumb_use(point.is_some(), now)),
         };
         state.mark(bounds, &drawn, &self.face, || {
             self.commands(text, bounds, &drawn)
@@ -255,8 +261,12 @@ impl TableState {
     pub(super) fn reconcile(&mut self, path: &str, config: &TableConfig) {
         self.rebind(path);
         self.face = Some(Rc::clone(&config.face));
-        let horizontal = ScrollConfig::plain(ScrollAxis::Horizontal, config.content_width);
-        let vertical = ScrollConfig::plain(ScrollAxis::Vertical, config.content_height);
+        let skin = &config.face.skin().table;
+        let lane = skin.scrollbar_margin + skin.scrollbar_width;
+        let horizontal =
+            ScrollConfig::plain(ScrollAxis::Horizontal, config.content_width).with_lane(lane);
+        let vertical =
+            ScrollConfig::plain(ScrollAxis::Vertical, config.content_height).with_lane(lane);
         if !self.configured {
             self.drag_index = None;
             self.horizontal = ScrollState::new(horizontal);

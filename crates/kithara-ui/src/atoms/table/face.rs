@@ -6,6 +6,7 @@ use crate::{
     atoms::{
         design::quad::border,
         icon::mark::Marked,
+        scroll_thumb::{self, ThumbUse},
         table::{
             BadgeLetter, ColumnLayout, Table, TableCell, TableMetrics, TableRow, TableRowData,
             column_cells, table_body, table_content_height, table_content_width, table_dividers,
@@ -40,6 +41,7 @@ pub(crate) struct Drawn {
     pub(crate) columns: Vec<ColumnLayout>,
     pub(crate) horizontal: f32,
     pub(crate) vertical: f32,
+    pub(crate) thumb: ThumbUse,
 }
 
 impl TableFace {
@@ -139,16 +141,15 @@ impl TableFace {
         if self.metrics().footer_height() > 0.0 {
             paint_footer(self, &mut content, text, bounds, horizontal, &drawn.columns);
         }
-        paint_vertical_scrollbar(
-            self,
-            &mut content,
-            bounds,
-            horizontal,
-            drawn.vertical,
-            &drawn.columns,
-        );
+        paint_vertical_scrollbar(self, &mut content, bounds, drawn.vertical, drawn.thumb);
         if overflowing {
-            paint_horizontal_scrollbar(self, &mut content, bounds, horizontal, &drawn.columns);
+            paint_horizontal_scrollbar(
+                self,
+                &mut content,
+                bounds,
+                horizontal,
+                (&drawn.columns, drawn.thumb),
+            );
             let mut clipped = DrawListBuilder::default();
             clipped.clip(bounds, content.finish());
             clipped.finish()
@@ -518,29 +519,26 @@ fn paint_vertical_scrollbar(
     paint: &TableFace,
     list: &mut DrawListBuilder,
     bounds: Rect,
-    horizontal: f32,
     offset: f32,
-    columns: &[ColumnLayout],
+    thumb: ThumbUse,
 ) {
     let body = table_body(bounds, paint.metrics());
     let content = table_content_height(paint.rows().len(), &paint.skin.table);
-    let Some(rail) = table_vertical_scrollbar_rect(
-        bounds,
-        columns,
-        paint.rows().len(),
-        horizontal,
-        paint.metrics(),
-    ) else {
+    let Some(track) = table_vertical_scrollbar_rect(bounds, paint.rows().len(), paint.metrics())
+    else {
         return;
     };
-    paint_scrollbar(
+    scroll_thumb::paint(
         list,
-        rail,
-        content,
-        body.h,
-        offset,
+        track,
         ScrollAxis::Vertical,
-        &paint.skin,
+        (content, body.h),
+        offset,
+        (
+            paint.skin.table.scrollbar_width,
+            paint.skin.rgba(paint.skin.table.scroller_color),
+            thumb,
+        ),
     );
 }
 
@@ -549,9 +547,9 @@ fn paint_horizontal_scrollbar(
     list: &mut DrawListBuilder,
     bounds: Rect,
     offset: f32,
-    columns: &[ColumnLayout],
+    (columns, thumb): (&[ColumnLayout], ThumbUse),
 ) {
-    paint_scrollbar(
+    scroll_thumb::paint(
         list,
         Rect {
             h: paint.skin.table.scrollbar_width,
@@ -561,11 +559,17 @@ fn paint_horizontal_scrollbar(
                 - paint.skin.table.scrollbar_margin
                 - paint.skin.table.scrollbar_width,
         },
-        table_content_width(columns, bounds.w, paint.metrics()),
-        bounds.w,
-        offset,
         ScrollAxis::Horizontal,
-        &paint.skin,
+        (
+            table_content_width(columns, bounds.w, paint.metrics()),
+            bounds.w,
+        ),
+        offset,
+        (
+            paint.skin.table.scrollbar_width,
+            paint.skin.rgba(paint.skin.table.scroller_color),
+            thumb,
+        ),
     );
 }
 
@@ -627,43 +631,6 @@ fn shape(
 
 fn paint_frame(list: &mut DrawListBuilder, bounds: Rect, frame: FrameSkin, skin: &Skin) {
     border(list, bounds, frame, skin.rgba(frame.border));
-}
-
-fn paint_scrollbar(
-    list: &mut DrawListBuilder,
-    rail: Rect,
-    content_extent: f32,
-    viewport_extent: f32,
-    offset: f32,
-    axis: ScrollAxis,
-    skin: &Skin,
-) {
-    let maximum = (content_extent - viewport_extent).max(0.0);
-    if viewport_extent <= 0.0 || maximum <= 0.0 {
-        return;
-    }
-    let track_extent = match axis {
-        ScrollAxis::Horizontal => rail.w,
-        ScrollAxis::Vertical => rail.h,
-    };
-    let thumb_extent = (track_extent * viewport_extent / content_extent)
-        .max(skin.table.scrollbar_width)
-        .min(track_extent);
-    let thumb_offset = offset.clamp(0.0, maximum) / maximum * (track_extent - thumb_extent);
-    let thumb = match axis {
-        ScrollAxis::Horizontal => Rect {
-            w: thumb_extent,
-            x: rail.x + thumb_offset,
-            ..rail
-        },
-        ScrollAxis::Vertical => Rect {
-            h: thumb_extent,
-            y: rail.y + thumb_offset,
-            ..rail
-        },
-    };
-    list.fill_rect(rail, skin.rgba(skin.table.scrollbar_background));
-    list.fill_rect(thumb, skin.rgba(skin.table.scroller_color));
 }
 
 fn value_or_dash(value: &str) -> &str {
@@ -819,6 +786,121 @@ mod tests {
         );
     }
 
+    fn overflowing(picture: &TableFace, mut bounds: Rect) -> Rect {
+        bounds.h = picture.skin.table.header_height
+            + picture.metrics().footer_height()
+            + picture.skin.table.grid_gap * 2.0
+            + picture.skin.table.row_height * 1.5;
+        bounds
+    }
+
+    fn with_thumb(drawn: &Drawn, thumb: ThumbUse) -> Drawn {
+        Drawn {
+            thumb,
+            ..drawn.clone()
+        }
+    }
+
+    fn over() -> ThumbUse {
+        ThumbUse {
+            over: true,
+            ..ThumbUse::default()
+        }
+    }
+
+    #[kithara::test]
+    fn scroll_thumb_is_hidden_with_the_pointer_away_and_shown_over_the_table() {
+        let (picture, mut text, bounds, drawn) = fixture();
+        let bounds = overflowing(&picture, bounds);
+        let away = picture.commands(&mut text, bounds, &with_thumb(&drawn, ThumbUse::default()));
+        let inside = picture.commands(&mut text, bounds, &with_thumb(&drawn, over()));
+
+        assert_eq!(inside.commands().len(), away.commands().len() + 1);
+    }
+
+    #[kithara::test]
+    fn scroll_thumb_leaves_every_row_and_column_where_it_was() {
+        let (picture, mut text, bounds, drawn) = fixture();
+        let bounds = overflowing(&picture, bounds);
+        let away = picture.commands(&mut text, bounds, &with_thumb(&drawn, ThumbUse::default()));
+        let inside = picture.commands(&mut text, bounds, &with_thumb(&drawn, over()));
+
+        assert_eq!(
+            &inside.commands()[..away.commands().len()],
+            away.commands(),
+            "the thumb is added over the table, never in place of any of it"
+        );
+    }
+
+    #[kithara::test]
+    fn scroll_thumb_shows_while_held_and_for_a_moment_after_a_scroll() {
+        let (picture, mut text, bounds, drawn) = fixture();
+        let bounds = overflowing(&picture, bounds);
+        let away = picture.commands(&mut text, bounds, &with_thumb(&drawn, ThumbUse::default()));
+        let held = ThumbUse {
+            held: true,
+            ..ThumbUse::default()
+        };
+        let recent = ThumbUse {
+            since_scroll: Some(kithara_platform::time::Duration::from_millis(100)),
+            ..ThumbUse::default()
+        };
+
+        for usage in [held, recent] {
+            let list = picture.commands(&mut text, bounds, &with_thumb(&drawn, usage));
+            assert_eq!(list.commands().len(), away.commands().len() + 1);
+        }
+    }
+
+    #[kithara::test]
+    fn scroll_thumb_is_absent_when_the_rows_fit_even_under_the_pointer() {
+        let (picture, mut text, mut bounds, drawn) = fixture();
+        bounds.h = 2000.0;
+        let away = picture.commands(&mut text, bounds, &with_thumb(&drawn, ThumbUse::default()));
+        let inside = picture.commands(&mut text, bounds, &with_thumb(&drawn, over()));
+
+        assert_eq!(inside, away);
+    }
+
+    #[kithara::test]
+    fn scroll_thumb_stays_on_the_viewport_edge_when_the_table_scrolls_sideways() {
+        let (picture, mut text, bounds, drawn) = fixture();
+        let mut bounds = overflowing(&picture, bounds);
+        bounds.w = 100.0;
+        let skin = &picture.skin.table;
+        let edge = bounds.x + bounds.w - skin.scrollbar_margin - skin.scrollbar_width;
+
+        for horizontal in [0.0, 40.0] {
+            let drawn = Drawn {
+                horizontal,
+                thumb: over(),
+                ..drawn.clone()
+            };
+            let list = picture.commands(&mut text, bounds, &drawn);
+            let found = fills(&list)
+                .iter()
+                .any(|rect| rect.x == edge && rect.w == skin.scrollbar_width);
+            assert!(
+                found,
+                "no thumb at x={edge} with horizontal offset {horizontal}"
+            );
+        }
+    }
+
+    fn fills(list: &DrawList) -> Vec<Rect> {
+        list.commands()
+            .iter()
+            .flat_map(|command| match command {
+                DrawCmd::Clip { list, .. } => fills(list),
+                DrawCmd::Fill {
+                    geom: Geom::Rect(rect),
+                    ..
+                } => vec![*rect],
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
     fn fixture() -> (TableFace, TextContext, Rect, Drawn) {
         let skin = builtin::skin();
         let columns = vec![ColumnLayout {
@@ -857,6 +939,7 @@ mod tests {
                 hovered: None,
                 pressed: None,
                 vertical: 0.0,
+                thumb: ThumbUse::default(),
             },
         )
     }

@@ -112,7 +112,14 @@ impl canvas::Program<Published> for TreeProgram {
             self.picture.skin().tree.row_height,
             self.picture.skin().tree.scrollbar_margin + self.picture.skin().tree.scrollbar_width,
         );
-        let input = iced_interact::input(event)?;
+        if matches!(
+            event,
+            Event::Window(iced::window::Event::RedrawRequested(_))
+        ) && state.scroll.thumb_use(false, Instant::now()).animating()
+        {
+            return Some(Action::request_redraw());
+        }
+        let input = iced_interact::input_at(event, cursor)?;
         if let Some(toggle) = &self.toggle {
             let next =
                 ItemComponent::new(toggle.clone(), self.path.clone(), self.picture.row_count());
@@ -145,11 +152,14 @@ impl canvas::Program<Published> for TreeProgram {
                 }
             }
         }
-        let before = state.scroll.offset;
+        let before = (state.scroll.offset, state.scroll.held());
         let outcome = state
             .scroll
             .handle(input, &iced_interact::hit(bounds, cursor));
-        if outcome.is_captured() && outcome.value().is_none() && state.scroll.offset != before {
+        if outcome.is_captured()
+            && outcome.value().is_none()
+            && (state.scroll.offset, state.scroll.held()) != before
+        {
             Some(Action::request_redraw().and_capture())
         } else {
             index(&self.path, outcome)
@@ -200,7 +210,15 @@ fn geometry(
     );
     let resources = &picture.skin().text_resources;
     let list = shaped_with_resources(&state.text, resources, |text| {
-        picture.row_commands(text, viewport, state.scroll.offset, hovered)
+        picture.row_commands(
+            text,
+            viewport,
+            state.scroll.offset,
+            hovered,
+            state
+                .scroll
+                .thumb_use(cursor.position_in(bounds).is_some(), Instant::now()),
+        )
     });
     state.marks.picture(list);
     state

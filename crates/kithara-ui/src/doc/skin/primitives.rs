@@ -142,7 +142,6 @@ impl LayoutSkin {
 #[non_exhaustive]
 pub struct ScrollSkin {
     pub thumb: ColorRole,
-    pub track: ColorRole,
     pub inset: f32,
     pub min_length: f32,
     pub width: f32,
@@ -156,7 +155,6 @@ pub struct ScrollPatch {
     pub inset: Option<f32>,
     pub min_length: Option<f32>,
     pub thumb: Option<ColorRole>,
-    pub track: Option<ColorRole>,
     pub width: Option<f32>,
 }
 
@@ -164,7 +162,6 @@ impl ScrollSkin {
     /// Takes every field the patch restates, keeping the rest.
     pub(crate) fn patch(&mut self, patch: ScrollPatch) {
         super::patch::patch_field(&mut self.thumb, patch.thumb);
-        super::patch::patch_field(&mut self.track, patch.track);
         super::patch::patch_field(&mut self.inset, patch.inset);
         super::patch::patch_field(&mut self.min_length, patch.min_length);
         super::patch::patch_field(&mut self.width, patch.width);

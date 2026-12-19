@@ -86,7 +86,7 @@ impl FrameHost for Immediate {
                 Clock::default(),
             )
             .with_kinds(&self.kinds)
-            .with_viewport(Some(kithara_ui::geom::Rect {
+            .with_viewport(Some(Rect {
                 x: 0.0,
                 y: 0.0,
                 w: f32::from(consts::WIDTH),
@@ -201,7 +201,7 @@ pub(crate) fn laid_out_rect(
             skin().document(),
             Clock::default(),
         )
-        .with_viewport(Some(kithara_ui::geom::Rect {
+        .with_viewport(Some(Rect {
             x: 0.0,
             y: 0.0,
             w: f32::from(consts::WIDTH),

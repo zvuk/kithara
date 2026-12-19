@@ -714,16 +714,19 @@ impl<S: HostedState> TablePlan<S> {
         let picture = self.picture.borrow();
         let columns = picture.columns();
         let row_count = picture.rows().len();
+        let lane = picture.skin().table.scrollbar_margin + picture.skin().table.scrollbar_width;
         descriptors.push(Descriptor::scroll(
             self.horizontal_path.clone(),
-            ScrollConfig::plain(ScrollAxis::Horizontal, picture.metrics().width(columns)),
+            ScrollConfig::plain(ScrollAxis::Horizontal, picture.metrics().width(columns))
+                .with_lane(lane),
         ));
         descriptors.push(Descriptor::scroll(
             self.path.clone(),
             ScrollConfig::plain(
                 ScrollAxis::Vertical,
                 table_content_height(row_count, &picture.skin().table),
-            ),
+            )
+            .with_lane(lane),
         ));
         descriptors.push(Descriptor::item(
             self.row_target.clone(),

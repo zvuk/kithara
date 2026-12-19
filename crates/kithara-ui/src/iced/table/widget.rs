@@ -157,7 +157,18 @@ impl canvas::Program<Published> for TableProgram {
         bounds: Rectangle,
         cursor: Cursor,
     ) -> Option<Action<Published>> {
-        let input = iced_interact::input(event)?;
+        if matches!(
+            event,
+            Event::Window(iced::window::Event::RedrawRequested(_))
+        ) {
+            let now = Instant::now();
+            if state.vertical.thumb_use(false, now).animating()
+                || state.horizontal.thumb_use(false, now).animating()
+            {
+                return Some(Action::request_redraw());
+            }
+        }
+        let input = iced_interact::input_at(event, cursor)?;
         let drag_point = cursor.position().map(Into::into);
         let point = cursor.position_in(bounds).map(Into::into);
         let viewport = bounds.size();
@@ -184,17 +195,17 @@ impl canvas::Program<Published> for TableProgram {
 
         let body = table_body(bounds, self.paint.face.metrics());
         let vertical_hit = Hit::new(point, body);
-        let before = state.vertical.offset;
+        let before = (state.vertical.offset, state.vertical.held());
         let outcome = state.vertical.handle(input, &vertical_hit);
-        let after = state.vertical.offset;
+        let after = (state.vertical.offset, state.vertical.held());
         if outcome.is_captured() || outcome.value().is_some() {
             return scroll_action(&self.paint.path, outcome, before, after);
         }
 
         let horizontal_hit = Hit::new(point, bounds);
-        let before = state.horizontal.offset;
+        let before = (state.horizontal.offset, state.horizontal.held());
         let outcome = state.horizontal.handle(input, &horizontal_hit);
-        let after = state.horizontal.offset;
+        let after = (state.horizontal.offset, state.horizontal.held());
         scroll_action(
             &format!("{}/scroll-x", self.paint.path),
             outcome,
@@ -340,8 +351,8 @@ impl TableProgram {
 fn scroll_action(
     path: &str,
     outcome: Outcome<usize>,
-    before: f32,
-    after: f32,
+    before: (f32, bool),
+    after: (f32, bool),
 ) -> Option<Action<Published>> {
     if outcome.is_captured() && outcome.value().is_none() && before != after {
         Some(Action::request_redraw().and_capture())

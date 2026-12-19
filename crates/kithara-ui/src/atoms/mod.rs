@@ -13,6 +13,7 @@ pub(crate) mod painter;
 pub(crate) mod picture;
 pub(crate) mod pivot;
 pub(crate) mod readout;
+pub(crate) mod scroll_thumb;
 pub(crate) mod search;
 pub(crate) mod tab;
 pub(crate) mod table;

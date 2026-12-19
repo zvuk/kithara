@@ -701,6 +701,13 @@ impl Widget for Node {
             }
             leaf.animate(ctx, repaint);
         }
+        if let Some(animating) = self.layout.thumb_animating() {
+            ctx.request_paint_only();
+            ctx.request_post_paint();
+            if animating {
+                ctx.request_anim_frame();
+            }
+        }
     }
 
     fn on_pointer_event(
@@ -717,9 +724,23 @@ impl Widget for Node {
             self.queue_pointer(ctx, event);
             return;
         };
+        if self.layout.thumb_pointer(input, &hit) {
+            ctx.set_handled();
+            ctx.request_layout();
+            ctx.request_anim_frame();
+            if self.layout.thumb_held() {
+                if matches!(event, PointerEvent::Down(_)) {
+                    ctx.capture_pointer();
+                }
+            } else if matches!(event, PointerEvent::Up(_) | PointerEvent::Cancel(_)) {
+                ctx.release_pointer();
+            }
+            return;
+        }
         if self.layout.wheel(input) {
             ctx.set_handled();
             ctx.request_layout();
+            ctx.request_anim_frame();
             return;
         }
         if self.carry_spot(ctx, input, &hit) {
@@ -787,7 +808,7 @@ impl Widget for Node {
         let size = ctx.size();
         let mut list = DrawListBuilder::default();
         let bounds = own_box(size);
-        self.layout.indicate(bounds, &mut list);
+        self.layout.indicate(bounds, ctx.has_hovered(), &mut list);
         if let Some(detent) = &self.detent {
             detent.paint(bounds, &mut list);
         }
@@ -812,6 +833,14 @@ impl Widget for Node {
             && leaf.hover(*hovered)
         {
             ctx.request_paint_only();
+        }
+        if matches!(
+            event,
+            Update::HoveredChanged(_) | Update::ChildHoveredChanged(_)
+        ) && self.layout.thumb_animating().is_some()
+        {
+            ctx.request_paint_only();
+            ctx.request_post_paint();
         }
         if matches!(event, Update::FocusChanged(false))
             && let Some(engine) = &self.engine

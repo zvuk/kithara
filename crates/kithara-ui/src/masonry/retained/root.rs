@@ -655,9 +655,7 @@ where
             }
             let routed = engine.route(input, at);
             for node in &routed.repaint {
-                self.root.edit_widget(*node, |mut widget| {
-                    widget.ctx.request_paint_only();
-                });
+                self.root.edit_widget(*node, Node::invalidate);
             }
             if matches!(event, PointerEvent::Down(_)) {
                 self.sync_picker_focus(owner, routed.focused);

@@ -11,6 +11,8 @@ use super::{
     text_input::{TextInputComponent, TextInputSnapshot},
     wave::HeroWaveComponent,
 };
+#[cfg(feature = "masonry")]
+use crate::atoms::scroll_thumb::ThumbUse;
 use crate::{
     draw::Rect,
     engine::model::{Descriptor, EngineEvent, Identity, Kind},
@@ -196,6 +198,15 @@ impl RetainedComponent {
     pub(in crate::engine) fn scroll_offset(&self) -> Option<f32> {
         if let Self::Scroll(component) = self {
             Some(component.offset())
+        } else {
+            None
+        }
+    }
+
+    #[cfg(feature = "masonry")]
+    pub(in crate::engine) fn scroll_thumb(&self, over: bool, now: Instant) -> Option<ThumbUse> {
+        if let Self::Scroll(component) = self {
+            Some(component.thumb_use(over, now))
         } else {
             None
         }
