@@ -18,17 +18,14 @@ use crate::{
 
 /// Reclaim what this project left behind, and nothing else.
 ///
-/// The machine is shared: other stacks keep images and volumes here, so a
-/// blanket `docker system prune` would take theirs. A live cache stays and is
-/// held to a budget instead: the per-runner build roots under the configured
-/// cache root are trimmed here, `kithara-ci-fixtures` is what this exists to
-/// protect, and Cargo home is never touched. Unattached project volumes remain
-/// live while the host declares them; only undeclared leftovers are reclaimed.
+/// The host is shared, so a blanket `docker system prune` would remove other
+/// stacks' images and volumes. Live caches stay under a budget: per-runner
+/// build roots are trimmed, `kithara-ci-fixtures` is kept, and Cargo home is
+/// untouched. Declared unattached volumes stay live; undeclared leftovers are
+/// reclaimed.
 ///
-/// What to keep is named by the caller rather than read from the pins, because
-/// this runs from a timer and the pins move with the repository. Read there,
-/// a bumped pin nobody has installed yet would name the running fleet's image
-/// as superseded and take it out from under the services.
+/// The caller names what to keep because pins move with the repo. Reading pins
+/// from a timer could mark the running fleet's image as superseded.
 pub(super) fn run(process: &Process, host: &LinuxHost, keep: &[String]) -> Result<()> {
     // Every project image would be superseded by an empty list, and this is
     // the one caller whose mistakes are unattended.
@@ -67,9 +64,9 @@ pub(super) fn run(process: &Process, host: &LinuxHost, keep: &[String]) -> Resul
     .context("cleanup left work undone")
 }
 
-/// Immediately reclaim superseded project images, owned untagged images,
-/// orphaned volumes, and old `BuildKit` cache after `ci host provision` builds
-/// new images, without waiting for the periodic cleanup timer.
+/// Immediately reclaim superseded project images, untagged owned images,
+/// orphaned volumes, and old `BuildKit` cache. Runs after `ci host provision`
+/// builds new images, without waiting for the cleanup timer.
 pub(super) fn reclaim_docker_after_provision(
     process: &Process,
     host: &LinuxHost,
@@ -400,12 +397,12 @@ fn label_ownership(labels: &BTreeMap<String, String>, key: &str, value: &str) ->
     }
 }
 
-/// Remove runner `_temp` entries older than 24 hours so large one-off job
-/// artifacts (e.g. nightly stress outputs) do not sit on disk until the next
-/// job on that runner starts.
+/// Remove runner `_temp` entries older than 24 hours. This prevents large
+/// one-off artifacts (such as nightly stress outputs) from sitting on disk
+/// until the next job starts.
 ///
 /// Refuses to traverse symlinked ancestors or symlinked `_temp` directories,
-/// and verifies canonical containment under `workspaces` before deleting.
+/// and checks canonical containment under `workspaces` before deleting.
 fn reclaim_stale_runner_temps(host: &LinuxHost) -> Result<()> {
     const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
     let now = SystemTime::now();
@@ -634,12 +631,10 @@ fn orphaned_volumes<'a>(listed: &'a str, host: &LinuxHost) -> Vec<&'a str> {
         .collect()
 }
 
-/// Where the live build caches sit on disk, so their contents can be held to a
-/// budget: each runner's build root, which holds its xtask bootstrap and the
-/// builds its jobs name, each scope's lane slots, and the lane directories and
-/// xtask bootstraps `production/main` keeps until this layout replaces its
-/// own. One budget over both is what keeps two layouts on one disk inside one
-/// ceiling.
+/// Locations of live build caches held to a single budget. Includes runner
+/// build roots (xtask bootstrap and job builds) and scope lane slots. Also
+/// includes `production/main` lane directories and bootstraps until replaced.
+/// One budget keeps both layouts inside one ceiling.
 fn target_dirs(host: &LinuxHost) -> Result<Vec<PathBuf>> {
     let lanes = host.cache_root.join(consts::PREVIOUS_LANES);
     let mut dirs: Vec<PathBuf> = host
@@ -800,9 +795,8 @@ mod tests {
         }
     }
 
-    /// A job's room depends on the build-cache budget, so a compiler store
-    /// kache cannot collect must not leave the builds unheld, and the tick
-    /// still answers for the store it left.
+    /// Job room depends on the build-cache budget. A kache store that cannot be
+    /// collected must not leave builds unheld, and the tick still reports it.
     #[cfg(unix)]
     #[test]
     fn a_compiler_store_that_fails_to_collect_leaves_the_builds_held_to_their_budget() {
@@ -996,11 +990,10 @@ mod tests {
         );
     }
 
-    /// The budget is held over every directory a job of either layout builds
-    /// in, and nothing else: every directory a runner binds in, except Cargo's
-    /// and Gradle's homes, which hold downloads rather than builds, the
-    /// checkouts and kache's directory, which kache holds to its own budget,
-    /// and each xtask bootstrap the previous layout keeps under its cache root.
+    /// The budget covers every build directory in either layout and nothing
+    /// else. It excludes Cargo and Gradle homes (downloads), checkouts, and
+    /// kache's directory (its own budget). It includes previous-layout xtask
+    /// bootstraps under the cache root.
     #[test]
     fn the_budget_covers_every_directory_a_job_builds_in() {
         use std::collections::BTreeSet;
@@ -1069,8 +1062,8 @@ mod tests {
         );
     }
 
-    /// The emulator lane runs a generation of its own, and a rule that kept one
-    /// tag would delete the image half the fleet is started from.
+    /// The emulator lane runs its own image generation. Keeping only one tag
+    /// would delete the image used by half the fleet.
     #[test]
     fn a_lane_on_an_older_tag_than_the_others_keeps_its_image() {
         let kept = keep(&[
@@ -1087,7 +1080,7 @@ mod tests {
     }
 
     /// The pins move with the repository and the timer does not, so cleanup is
-    /// told what is installed. Were it told what is merely pinned, the newer
+    /// told what is installed. Were it told only what is pinned, the newer
     /// tag would name the running fleet's image as superseded.
     #[test]
     fn an_image_the_fleet_runs_survives_a_pin_it_has_not_been_given() {

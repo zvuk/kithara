@@ -8,9 +8,8 @@ use crate::{ci::process::Process, consts};
 
 /// One CI machine, addressed by the platform it serves.
 ///
-/// Both machines answer the same questions — which images they run, which
-/// runners they register, which agents they keep alive — so they share a
-/// command and differ in the platform that owns the answers.
+/// Both machines answer the same questions about images, runners, and agents.
+/// They share one command, and the platform owns the answers.
 #[derive(Debug, Args)]
 pub(crate) struct HostArgs {
     #[command(subcommand)]
@@ -70,9 +69,9 @@ mod tests {
         assert_eq!(args.pins, std::path::Path::new(crate::consts::PINS_PATH));
     }
 
-    /// A machine provisions itself with no platform in the command line: the
-    /// pipeline that runs this serves both hosts from one job definition, and
-    /// a platform spelled there would be a second place to keep in step.
+    /// A machine provisions itself without a platform flag on the command line.
+    /// One pipeline job definition serves both hosts, avoiding a second place
+    /// to keep the platform name in sync.
     #[test]
     fn a_machine_provisions_itself_without_naming_its_platform() {
         Cli::try_parse_from(["xtask", "ci", "host", "provision"])

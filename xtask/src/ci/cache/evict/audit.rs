@@ -10,8 +10,8 @@ use tracing::debug;
 use super::entry::Entry;
 use crate::consts;
 
-/// A client read or wrote an entry of a scope's bucket, which `scope` names
-/// by its place in the evictor's list, at this second of the store's clock.
+/// A client read or wrote a bucket entry at this store clock second. `scope`
+/// indexes the scope in the evictor's list.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Event {
     pub(super) scope: usize,
@@ -81,11 +81,10 @@ pub(super) fn events(body: &[u8], managed: &[String]) -> Vec<Event> {
         .collect()
 }
 
-/// Hands each request's events to the owner without ever waiting on it, then
-/// answers. The store sends from a task of its own and keeps what it could not
-/// deliver in its queue; a receiver that blocked would only move that queue
-/// here. By the time the store has its answer, the events are with the owner
-/// or counted as dropped.
+/// Hands each request's events to the owner without waiting, then answers. The
+/// store sends from its own task and queues undelivered events. Blocking here
+/// would only move that queue. Events are queued or counted as dropped before
+/// the answer returns.
 pub(super) fn receive(server: &Server, managed: &[String], sender: &SyncSender<Delivery>) {
     let mut dropped = 0;
     for mut request in server.incoming_requests() {

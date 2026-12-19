@@ -24,9 +24,9 @@ pub(in crate::ci::lane) enum ReportTarget {
 
 /// A declared lane's report, captured for the run that writes it.
 ///
-/// `ci lane` and `ci run` both take a declared lane through here, so either
-/// way its steps are told where to write, and a wanted report is handed over
-/// while the build the lane ran in is still held.
+/// `ci lane` and `ci run` both route declared lanes here. Steps learn where to
+/// write, and wanted reports are handed over while the lane's build is still
+/// held.
 pub(crate) struct Capture {
     report: ChromiumReport,
     artifact: CiLaneArtifact,
@@ -36,11 +36,10 @@ impl Capture {
     /// Prepares the report `lane` declares for a run in the build `target`
     /// holds.
     ///
-    /// The build is the one `Target::report_root` places reports in, so a CI
-    /// job runs the lane only in a build it acquired. A GitHub job captures the
-    /// report in its own `RUNNER_TEMP` and hands it to later steps while it
-    /// still holds that build; anywhere else the report stays in the build it
-    /// was written in.
+    /// Reports go under `Target::report_root`, so a CI job runs the lane only
+    /// in a build it got. A GitHub job captures the report in `RUNNER_TEMP`
+    /// and hands it over while holding that build. Anywhere else, the report
+    /// stays in the build where it was written.
     ///
     /// # Errors
     ///
@@ -99,8 +98,8 @@ impl Capture {
 /// Tells later steps, through `GITHUB_ENV`, that `name` is this job's copy in
 /// `dir`. A job cancelled before telling tells nothing.
 ///
-/// The line goes out in one call, yet a short write can still leave part of
-/// the path behind; a reader that needs the whole path checks how it ends.
+/// The line goes out in one call, yet a short write can leave a partial path.
+/// A reader that needs the whole path checks how it ends.
 pub(in crate::ci::lane) fn announce(env_file: &Path, name: &str, dir: &Path) -> io::Result<()> {
     let dir = dir
         .to_str()

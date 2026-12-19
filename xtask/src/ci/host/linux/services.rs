@@ -21,11 +21,9 @@ use crate::{
 
 /// Write one service per runner and hand them to systemd.
 ///
-/// Each service configures its runner just before starting it, so a machine
-/// that has been off for a week still comes back with credentials that were
-/// minted seconds ago rather than ones that expired while it slept. A machine
-/// that hosts the Windows guest also gets the timer that rebuilds it from the
-/// repository at `root`.
+/// Each service configures its runner right before start, minting fresh
+/// credentials after downtime. Hosts running the Windows guest also get the
+/// timer that rebuilds it from `root`.
 pub(super) fn install(
     process: &Process,
     host: &LinuxHost,
@@ -236,12 +234,9 @@ pub(super) fn installed_images(host: &LinuxHost, pins: &CiPins) -> Result<Vec<St
 
 /// Refuse to install services the machine cannot run.
 ///
-/// A unit whose image is absent starts, fails to pull, and is restarted — for
-/// as long as anyone leaves it. The fleet reports nothing except that every
-/// runner is `activating (auto-restart)`, which reads like a runner problem
-/// and is a missing build. The pins move with the repository and the images are
-/// built by hand here, so the two drift apart on their own; this is where the
-/// drift becomes a sentence instead of a symptom.
+/// A unit with a missing image loops in `activating (auto-restart)` instead of
+/// reporting a missing build. Pins move with the repo while images are built
+/// manually, so they drift. This check turns that drift into a clear error.
 fn require_pinned_images(
     process: &Process,
     host: &LinuxHost,
@@ -302,23 +297,16 @@ fn require_pinned_images(
     Ok(image_ids)
 }
 
-/// The host keeps every image generation it has ever built, and nothing else
-/// reclaims them: the machine is shared, so a blanket prune is not available.
-/// Generations share their base layers, so removing five of six freed single
-/// gigabytes rather than the hundreds `docker images` reports per image — the
-/// point is that the count stops growing, not that a run reclaims much.
+/// The host keeps old image generations because shared hosts forbid blanket
+/// prunes. Generations share base layers, so pruning caps image count even when
+/// disk savings are modest.
 ///
-/// The unit names the images to keep rather than reading the pins, because it
-/// runs from a timer with no repository around it — and because what must
-/// survive is what this machine was installed to run, not what the checkout
-/// happens to pin by the time the timer next fires.
+/// The unit names installed images to keep instead of reading repo pins. This
+/// protects the running fleet when checkout pins advance before a rebuild.
 ///
-/// A oneshot has no start timeout unless it is given one, and its timer starts
-/// no second pass while one is still starting: one pass wedged on a mount that
-/// stopped answering or a Docker call that never returns would end cleanup on
-/// this machine for good. `TimeoutStartSec` is what bounds a oneshot; at the
-/// profile's deadline systemd ends the unit's processes and fails the pass, so
-/// the next tick starts a fresh one.
+/// Oneshot timers skip ticks while a run is starting. A wedged mount or Docker
+/// call would stall cleanup permanently. `TimeoutStartSec` bounds each pass so
+/// systemd kills it at the deadline and the next tick starts fresh.
 fn cleanup_unit(host: &LinuxHost, keep: &[String], deployment: &Deployment) -> String {
     format!(
         "[Unit]\n\
@@ -352,8 +340,8 @@ fn cleanup_timer() -> &'static str {
      WantedBy=timers.target\n"
 }
 
-/// Health on a timer, so its journal carries when a service stopped or the
-/// machine lost the outside world, not only what an operator asked for.
+/// Runs health checks on a timer. The journal then records stopped services and
+/// lost network access, not only manual runs.
 fn health_unit(deployment: &Deployment) -> String {
     format!(
         "[Unit]\n\
@@ -379,10 +367,9 @@ fn health_timer() -> &'static str {
      WantedBy=timers.target\n"
 }
 
-/// The guest is built from the answers, the provisioning script and the pins
-/// the repository tracks, so the unit runs in the checkout it was installed
-/// from. The command itself decides whether the guest needs rebuilding; the
-/// timer only asks once a day.
+/// The guest builds from tracked answers, script, and pins, so the unit runs in
+/// the install checkout. The command decides whether to rebuild; the timer runs
+/// daily.
 fn renewal_unit(root: &Path, deployment: &Deployment) -> Result<String> {
     let root = root
         .to_str()
@@ -402,8 +389,8 @@ fn renewal_unit(root: &Path, deployment: &Deployment) -> Result<String> {
     ))
 }
 
-/// Daily: a licence runs for weeks and the rebuild waits for a free guest, so
-/// a day between looks leaves several chances inside the last week.
+/// Runs daily because licences last weeks and rebuilds wait for an idle guest.
+/// This gives several tries during the final week.
 fn renewal_timer() -> &'static str {
     "[Unit]\n\
      Description=Kithara CI Windows guest renewal\n\n\
@@ -417,15 +404,11 @@ fn renewal_timer() -> &'static str {
 /// The budget the whole fleet shares, generated here so that rewriting the
 /// units can never again leave them outside it.
 ///
-/// The host livelocked three times in September with swap exhausted and
-/// nothing in the logs: twenty-seven runners carried 488G of individual
-/// ceilings on a 123G machine, and none of those ceilings ever fired, because
-/// the machine died of their sum. Past `MemoryHigh` the kernel throttles and
-/// reclaims inside the slice; at `MemoryMax` it kills inside the fleet, never
-/// the services the machine runs besides it. Both are shares of the machine's
-/// memory, so the budget follows the hardware. Swap takes no share, so half of
-/// what the machine has is named in bytes, and the other half stays with the
-/// rest of the machine.
+/// The host livelocked three times when 27 runners totaled 488G on 123G RAM.
+/// Individual limits never fired because the sum exhausted swap. `MemoryHigh`
+/// throttles inside the slice; `MemoryMax` kills inside the fleet only. Both
+/// use shares of RAM to follow hardware. Swap takes no share, so half is named
+/// in bytes.
 fn slice(meminfo: &str) -> Result<String> {
     let swap = meminfo
         .lines()
@@ -516,21 +499,16 @@ fn install_renewal_timer(root: &Path, deployment: &Deployment) -> Result<()> {
     Ok(())
 }
 
-/// The runner takes one job and exits, the container goes with it, and systemd
-/// starts the next one. The runner keeps its checkout and caches; checkout
-/// cleans generated files and updates tracked files without retouching unchanged
-/// build-script inputs. Cargo still checks those inputs by modification time.
+/// Each runner takes one job and exits; systemd starts the next. Checkouts keep
+/// caches and unchanged build-script input mtimes for Cargo.
 ///
-/// The cargo home is mounted whole rather than as its registry and its git
-/// checkouts separately: cargo guards both with a lock file kept beside them,
-/// and jobs on this machine run at the same time. Mounting the data without
-/// the lock leaves two of them unpacking one crate into one directory.
+/// Cargo home is mounted whole so Cargo's lock guards registry and git
+/// checkouts together across concurrent jobs.
 ///
-/// `RuntimeDirectoryPreserve=yes` is not an optimisation. Every runner on the
-/// machine declares the same `RuntimeDirectory=kithara-ci`, and systemd removes
-/// a runtime directory when the unit that declared it stops — so one runner
-/// going down deletes the directory the others are still using, and restarting
-/// the fleet has them delete it from under each other until none can start.
+/// `RuntimeDirectoryPreserve=yes` is required. All runners share
+/// `RuntimeDirectory=kithara-ci`, and systemd removes it when one unit stops.
+/// Without this setting, stopping one runner deletes the directory under active
+/// peers and blocks restarts.
 fn unit(
     host: &LinuxHost,
     runner: &LinuxRunner,
@@ -789,10 +767,9 @@ mod tests {
         }
     }
 
-    /// A machine serving both lanes needs both images, and the emulator image
-    /// is named once however many emulator runners there are. What is required
-    /// is the floating tag: the units run that, and a pin the machine has not
-    /// built yet is not what would be missing at start.
+    /// A machine serving both lanes needs both images; the emulator image is
+    /// listed once regardless of runner count. Units use the floating tag, not
+    /// an unbuilt pin.
     #[test]
     fn the_profile_asks_for_every_image_its_runners_start_from() {
         let host = host_fixture();
@@ -847,7 +824,7 @@ mod tests {
     }
 
     /// One wedged pass must not end cleanup on the machine, and how long a
-    /// pass may take is the profile's to say, not this unit's.
+    /// pass can take is the profile's to say, not this unit's.
     #[test]
     fn the_cleanup_unit_ends_a_wedged_pass_at_the_profile_deadline() {
         let mut host = host_fixture();
@@ -874,9 +851,8 @@ mod tests {
         );
     }
 
-    /// The guest is built from files the repository tracks, so the timer that
-    /// rebuilds it has to run where they are and say so: a unit runs from no
-    /// particular directory unless it is told one.
+    /// The guest builds from tracked files, so the rebuild timer must set its
+    /// working directory explicitly. Units have no default directory otherwise.
     #[test]
     fn the_renewal_unit_runs_a_command_this_executable_accepts_in_the_repository() {
         let text = renewal_unit(Path::new("/srv/kithara"), &deployment_fixture())
@@ -932,9 +908,9 @@ mod tests {
         );
     }
 
-    /// Both lanes' images, and the toolchain each was built on. A runner image
-    /// left without its base is rebuilt from scratch; a base kept without its
-    /// runner is the fleet's image deleted out from under it.
+    /// Both lanes' images, and the toolchain each was built on. Without its
+    /// base, a runner rebuilds from scratch. Without its runner, the fleet's
+    /// image is deleted.
     #[test]
     fn the_cleanup_unit_names_every_image_the_fleet_runs() {
         let host = host_fixture();
@@ -986,9 +962,8 @@ mod tests {
         );
     }
 
-    /// The cleanup timer runs after the checkout pins have moved, so it must
-    /// keep the images this machine was installed to run rather than the ones
-    /// the repository currently names.
+    /// The cleanup timer runs after checkout pins move. It must keep the
+    /// installed images, not the ones the repository names now.
     #[test]
     fn installed_keep_references_survive_checkout_pin_bumps() {
         let host = host_fixture();
@@ -1089,9 +1064,8 @@ mod tests {
         assert!(text.contains("--env KACHE_FALLBACK=sccache"), "{text}");
     }
 
-    /// The store's host file is completed where the runner starts, so the unit
-    /// must not hand it to docker as it is: a file written before a key existed
-    /// would reach the job without it.
+    /// The runner completes the store host file at startup. The unit must not
+    /// pass the raw file to Docker, which would omit newly added keys.
     #[test]
     fn a_unit_leaves_the_store_to_the_runtime_environment() {
         let host = host_fixture();
@@ -1132,7 +1106,7 @@ mod tests {
     }
 
     /// No single runner's ceiling ever fired: the host died of the sum of them.
-    /// Every runner therefore lives in the one slice that caps the fleet.
+    /// Every runner so lives in the one slice that caps the fleet.
     #[test]
     fn every_runner_draws_on_the_fleet_memory_budget() {
         let host = host_fixture();
@@ -1152,7 +1126,7 @@ mod tests {
         }
     }
 
-    /// The fleet may throttle and then die inside its slice, never take the
+    /// The fleet can throttle and then die inside its slice, never take the
     /// memory or the swap the rest of the machine runs on.
     #[test]
     fn the_fleet_slice_leaves_memory_and_swap_to_the_rest_of_the_machine() {
@@ -1180,9 +1154,8 @@ mod tests {
         );
     }
 
-    /// The whole fleet declares one runtime directory, so systemd must be told
-    /// to keep it: without this, stopping any single runner removes the
-    /// directory every other runner is still using.
+    /// All runners declare one runtime directory, so systemd must preserve it.
+    /// Otherwise stopping one runner deletes the directory while peers use it.
     #[test]
     fn the_shared_runtime_directory_outlives_a_single_runner() {
         let host = host_fixture();
@@ -1199,9 +1172,8 @@ mod tests {
         assert!(text.contains("RuntimeDirectoryPreserve=yes"), "{text}");
     }
 
-    /// A runner keeps its build root and its workspace to itself: a lane's
-    /// directory lives behind an alias the job re-points, and the checkout is
-    /// the one the alias's builds were keyed against.
+    /// Each runner owns its build root and workspace. Lane directories sit
+    /// behind an alias the job re-points, keyed against that checkout.
     #[test]
     fn every_runner_keeps_its_own_build_root_and_workspace() {
         let host = host_fixture();

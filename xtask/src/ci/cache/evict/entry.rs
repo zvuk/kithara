@@ -38,7 +38,7 @@ impl Entry {
     }
 
     /// Whether a directory prefix fans out across many crate or compile-key
-    /// leaves and should be traversed non-recursively shard by shard.
+    /// leaves and must be traversed non-recursively shard by shard.
     pub(super) fn is_sharded_prefix(prefix: &str) -> bool {
         let Some(trimmed) = prefix.strip_suffix('/') else {
             return false;

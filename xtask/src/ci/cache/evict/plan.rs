@@ -60,10 +60,9 @@ pub(super) struct Victim {
 
 /// The entries to evict, used longest ago first.
 ///
-/// Nothing goes until the bucket holds four fifths of its quota, and then
-/// enough goes to bring it down to thirteen twentieths: a margin wide enough
-/// that a pass every half hour stays ahead of a day's writes, and narrow
-/// enough that what stays is what the fleet still reads.
+/// Nothing is evicted until usage hits four fifths of quota. Eviction then
+/// trims to thirteen twentieths. That margin stays ahead of writes on
+/// half-hour passes while keeping active fleet entries.
 pub(super) fn victims(listing: &Listing, reads: &HashMap<Entry, u64>, quota: u64) -> Vec<Victim> {
     let mut used = listing.used();
     if used < quota / 5 * 4 {
@@ -231,9 +230,8 @@ mod tests {
         );
     }
 
-    /// The startup probe and the snapshot layers fill the budget like any
-    /// object, but evicting the probe turns a lane's cache read-only and the
-    /// snapshots answer to their own retention.
+    /// Startup probes and snapshots count toward the budget. Evicting the probe
+    /// makes a lane's cache read-only. Snapshots use their own retention rules.
     #[test]
     fn what_is_not_an_entry_counts_but_is_never_chosen() {
         let listing = listing(&[(1, 100, 100)], 900);

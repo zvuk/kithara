@@ -205,8 +205,8 @@ mod platform {
         }
     }
 
-    /// The pipe kache 1.2 serves a socket path on: Windows has no socket file, so
-    /// the daemon and its clients name the pipe after a hash of that path.
+    /// The pipe kache 1.2 serves for a socket path. Windows has no socket file,
+    /// so daemon and clients name the pipe from a hash of that path.
     fn pipe_path(socket: &Path) -> PathBuf {
         let hash = blake3::hash(socket.as_os_str().as_encoded_bytes()).to_hex();
         PathBuf::from(format!(r"\\.\pipe\kache-daemon-{}", &hash[..16]))

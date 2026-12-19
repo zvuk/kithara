@@ -46,10 +46,9 @@ pub(in crate::ci::cache) struct Evictor {
 }
 
 impl Evictor {
-    /// Starts hearing the store's audit log on `server`. The store checks
-    /// its webhook once, as it starts, and never again, so the stack listens
-    /// before it starts the store; what the log reports until [`Self::run`]
-    /// reaches the store waits for it.
+    /// Starts hearing the store's audit log on `server`. The store checks its
+    /// webhook once at startup. The stack listens first, and early events wait
+    /// until [`Self::run`] reaches the store.
     pub(in crate::ci::cache) fn listen(
         server: Server,
         buckets: Vec<(String, u64)>,
@@ -110,10 +109,9 @@ impl Owner {
     /// Deliveries the receiver holds for the owner while a listing runs.
     const CHANNEL: usize = 65_536;
 
-    /// Reads each scope's record back. A record that does not read back
-    /// whole is set aside, which only ages its entries; a store that cannot
-    /// be read stops the start, and so does a scope listed twice, since the
-    /// log credits each bucket to its first scope alone.
+    /// Reads each scope's record back. Truncated records are set aside, aging
+    /// their entries. An unreadable store stops startup. Duplicate scopes also
+    /// stop startup, because the log credits each bucket to its first scope.
     fn start(
         store: Store,
         buckets: Vec<(String, u64)>,
@@ -231,9 +229,8 @@ impl Owner {
     }
 
     /// Lists the whole bucket. Sharded compiler caches (`sccache/` and `kache/`)
-    /// are listed one shard at a time, so no one listing holds it all, and the
-    /// log is read between listings, so a long pass does not leave the receiver
-    /// dropping events.
+    /// list one shard at a time so no single listing holds all keys. The log
+    /// is read between shards to avoid dropping events.
     fn listing(&mut self, bucket: &str) -> Result<Listing> {
         let mut listing = Listing::default();
         let mut pending = VecDeque::from([(String::new(), false)]);
@@ -296,9 +293,9 @@ mod tests {
         Entry::parse(&object(first, fill)).expect("a compiler cache object names an entry")
     }
 
-    /// A bucket at the quota [`owner`] gives it: the startup probe, three
-    /// entries of 300 bytes written at seconds 100, 200 and 300, and an
-    /// 87-byte snapshot. `child_b` answers the listing under `sccache/b/`.
+    /// A bucket at [`owner`]'s quota: startup probe, three 300-byte entries at
+    /// seconds 100, 200, and 300, and an 87-byte snapshot. `child_b` answers
+    /// `sccache/b/`.
     fn bucket(child_b: &str) -> String {
         let item = |key: &str, size: u64, at: &str| {
             format!(
@@ -375,10 +372,9 @@ esac
             .expect("the owner holds the receiving end");
     }
 
-    /// The store checks its audit webhook once, as it starts, and never
-    /// again: a listener that is not up by then leaves the evictor blind for
-    /// good. What the store reports before the evictor reaches the store
-    /// waits for it.
+    /// The store checks its audit webhook once at startup. A missing listener
+    /// leaves the evictor blind permanently. Events reported before the evictor
+    /// connects wait for it.
     #[test]
     fn the_audit_log_is_heard_from_the_moment_the_evictor_listens() {
         let server = Server::http("127.0.0.1:0").expect("the evictor binds its listener");

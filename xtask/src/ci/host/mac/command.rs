@@ -57,7 +57,7 @@ enum MacCommand {
     Activate,
     /// Prepare a throwaway macOS guest before `GitLab` Runner starts.
     GuestPrepare,
-    /// Boot the Android emulator and verify it reaches a ready state.
+    /// Boot the Android emulator and check it reaches a ready state.
     SmokeAndroid,
     /// Serve `GitLab` jobs from throwaway macOS VMs.
     RunMacosRunner,
@@ -89,11 +89,9 @@ fn host_vars(config: &CiConfig) -> Result<BTreeMap<OsString, OsString>> {
 
 /// Bring this machine up to what the current commit describes.
 ///
-/// Every step is one this host already owns and every one of them is
-/// idempotent: runner configuration is rewritten from the same profile and
-/// agents are loaded from the installed definitions. The control registration
-/// is issued first, so a token that may not issue it stops the pass before
-/// anything on the host has changed.
+/// Every step is owned by this host and is idempotent. Runner config is
+/// rewritten from the profile and agents load installed definitions. Control
+/// registration runs first, so an invalid token stops changes early.
 pub(in crate::ci::host) fn provision(provision: &Provision<'_>) -> Result<()> {
     let config = CiConfig::load(provision.config, provision.pins)?;
     config.validate_macos_layout()?;
@@ -218,11 +216,9 @@ fn execute(args: &MacArgs, config: &CiConfig, process: &Process) -> Result<()> {
 /// Ends the process once the pass outlives `limit`, from a thread the pass
 /// cannot block.
 ///
-/// The cleanup agent on this host hung for over a day inside `opendir` on a
-/// volume that had stopped answering, having done no work. `launchd` starts no
-/// second instance while the first is alive, so `StartInterval` stopped meaning
-/// anything and cleanup was simply gone with nothing saying so. A check between
-/// steps could not have ended it: the thread never reached the next step.
+/// The cleanup agent once hung for over a day inside `opendir` on a stalled
+/// volume. `launchd` skips `StartInterval` while one instance runs, so cleanup
+/// stopped silently. A check between steps could not end a stuck thread.
 fn end_the_process_after(limit: Duration, expire: impl FnOnce() + Send + 'static) {
     thread::spawn(move || {
         thread::sleep(limit);
@@ -239,11 +235,9 @@ mod tests {
     use super::*;
     use crate::Cli;
 
-    /// The pass this replaces a between-steps check for: the cleanup agent on
-    /// this host hung for over a day inside `opendir` on a volume that had
-    /// stopped answering. A thread that never reaches its next step cannot be
-    /// ended by a check placed between steps, so the deadline has to fire from
-    /// somewhere the pass does not touch.
+    /// The cleanup agent hung for over a day inside `opendir` on a stalled
+    /// volume. A between-steps check cannot stop a stuck thread, so the
+    /// deadline must fire independently.
     #[test]
     fn the_deadline_fires_while_the_pass_is_parked() {
         let (expired, waiting) = mpsc::channel();
@@ -466,10 +460,9 @@ mod tests {
         );
     }
 
-    /// Proves the full contract of the `KITHARA_PIPELINE_KIND=provision` waiver:
-    /// a drifted host (missing a pinned target) is admitted through preflight
-    /// when `KITHARA_PIPELINE_KIND=provision`, runs `install_rust`, and still
-    /// fails `verify_rust` before `install-services` if the pin did not land.
+    /// Tests the `KITHARA_PIPELINE_KIND=provision` waiver end to end. Preflight
+    /// admits a drifted host, runs `install_rust`, and still fails
+    /// `verify_rust` before `install-services` if the pin did not land.
     #[cfg(target_os = "macos")]
     #[test]
     fn provision_waives_preflight_on_drift_but_fails_if_pin_still_missing_after_install() {

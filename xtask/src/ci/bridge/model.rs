@@ -79,9 +79,9 @@ pub(super) enum PipelineObservation {
     Succeeded,
     /// The run was stopped before it could judge anything.
     ///
-    /// Carried apart from `Failed` because it is not a verdict: a queue emptied
-    /// by hand, an auto-cancel, or a runner taken down says only that the
-    /// branch has not been verified yet.
+    /// Carried apart from `Failed` because it is not a verdict. A manual queue
+    /// clear, auto-cancel, or stopped runner means the branch is not checked
+    /// yet.
     Cancelled,
     Failed(String),
     Invalid(String),
@@ -269,9 +269,9 @@ mod tests {
     }
 
     /// A run someone stopped reports nothing about the branch. Reading it as a
-    /// failure marked six pull requests rejected for a queue that was emptied
-    /// underneath them, so the cancellation is carried apart from a verdict —
-    /// and the parent and the child are stopped by the same hands.
+    /// failure falsely rejected six pull requests after a queue clear. So
+    /// cancellation stays separate from verdicts, and the same hands stop both
+    /// parent and child.
     #[test]
     fn a_cancellation_is_carried_apart_from_a_failure() {
         assert_eq!(

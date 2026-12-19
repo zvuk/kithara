@@ -107,11 +107,9 @@ pub(super) fn configure(host: &LinuxHost, runner: &LinuxRunner, env_file: &Path)
 /// Everything a runner's container starts with that is not the same for every
 /// runner: its registration, its trust scope, and its scope's store.
 ///
-/// The store's host file is read and completed here, on every start, rather
-/// than handed to docker as it is. A host file predates any key added after it
-/// was written, and the defaults for those keys live in this binary, so a
-/// container started from the raw file would miss them. Compose starts the
-/// same container from this file, so it gets the same store and scope.
+/// The store host file is read and completed on every start. Older files can
+/// miss keys added later, whose defaults live in this binary. Compose starts
+/// from the same file, so it gets the same store and scope.
 fn runtime_environment(runner: &LinuxRunner, jit_config: &str) -> Result<String> {
     let mut contents = format!(
         "ACTIONS_RUNNER_JITCONFIG={jit_config}\nKITHARA_CACHE_TRUST={}\n",
@@ -129,8 +127,8 @@ fn runtime_environment(runner: &LinuxRunner, jit_config: &str) -> Result<String>
     Ok(contents)
 }
 
-/// Write kache's host file for `runner`'s cache scope: on every start, as the store
-/// environment is, so a bucket or budget the host changed reaches the next job.
+/// Write kache's host file for `runner`'s cache scope on every start. This
+/// passes updated bucket or budget settings to the next job.
 ///
 /// Every runner of a scope writes the same file, and they start together, so
 /// it is replaced whole: a container never reads half of one.
@@ -160,12 +158,10 @@ pub(super) fn write_kache(host: &LinuxHost, runner: &LinuxRunner) -> Result<()> 
 
 /// Mint the token a machine registers itself with, once.
 ///
-/// A container is handed a configuration that serves one job, because a
-/// container is built again for the next one. A guest is installed once and
-/// kept, so it enrols the way a physical machine does: it registers itself and
-/// holds that registration across the jobs and the restarts that follow. The
-/// token minted here is what it registers with, and it expires within the hour
-/// whether or not it was used.
+/// Containers get single-job config because each job builds a new container.
+/// A persistent guest registers once like a physical machine and keeps that
+/// registration across restarts. This token expires within one hour whether
+/// used or not.
 pub(super) fn enrolment_token(host: &LinuxHost, guest: &WindowsGuest) -> Result<String> {
     let credential = host.credential(&guest.repository)?;
     let token = read_token(&credential.token_file)?;
@@ -253,9 +249,9 @@ fn is_prunable(registration: &Registration, runner: &str) -> bool {
         && is_registration_of(&registration.name, runner)
 }
 
-/// Restart every running runner service GitHub holds no registration for: a
-/// listener whose registration was removed never gets a job, and a restart
-/// mints a new one. One repository's failure leaves the others reconciled.
+/// Restart running runner services that GitHub no longer registers. Unregistered
+/// listeners never get jobs; a restart mints a fresh registration. One
+/// repository's failure leaves the others reconciled.
 pub(super) fn restart_unregistered(process: &Process, host: &LinuxHost) -> Result<()> {
     restart_unregistered_from(process, host, |repository| {
         let credential = host.credential(repository)?;
@@ -299,8 +295,8 @@ fn restart_unregistered_from(
     Ok(())
 }
 
-/// Runs are read before the listing and again before a restart, so a run
-/// that ended or was replaced meanwhile, and may hold a job, is left alone.
+/// Reads runs before listing and again before restart. Any run that ended or
+/// changed meanwhile can hold a job, so it is left alone.
 fn restart_repository(
     process: &Process,
     runners: &[&LinuxRunner],
@@ -485,8 +481,8 @@ mod tests {
         path
     }
 
-    /// A container starts from what its host file says and what this binary
-    /// fills in, so a host file that predates a key still yields it.
+    /// A container merges its host file with defaults from this binary, so
+    /// older files missing new keys still get them.
     #[test]
     fn a_runner_starts_with_its_completed_store() {
         let directory = tempfile::tempdir().expect("temporary directory");
@@ -531,9 +527,8 @@ mod tests {
         assert!(!review.contains("KITHARA_CACHE_TRUST=trusted"), "{review}");
     }
 
-    /// A runner's start leaves kache's host file where its container mounts
-    /// its trust's kache directory: the trust's bucket and a store inside the
-    /// mount, held to the profile's budget.
+    /// Runner startup writes kache's host file inside its trust mount. It sets
+    /// the trust bucket, a mounted store, and the profile budget.
     #[test]
     fn a_runner_start_names_its_trusts_kache() {
         let directory = tempfile::tempdir().expect("temporary directory");

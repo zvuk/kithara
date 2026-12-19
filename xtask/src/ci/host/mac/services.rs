@@ -70,9 +70,9 @@ impl<'a> ServiceInstaller<'a> {
         rollback.finish(outcome)
     }
 
-    /// Puts this executable where control jobs and the periodic agents run it
-    /// from, so they run the default branch's code rather than the code of the
-    /// last provisioning pass.
+    /// Installs this executable where control jobs and periodic agents run it.
+    /// They then run the default branch code instead of the last provision
+    /// pass.
     pub(super) fn replace_binary(&self) -> Result<()> {
         require_platform("macos", "service installation supports macOS only")?;
         let source = std::env::current_exe().context("resolving current CI executable")?;
@@ -366,11 +366,9 @@ impl<'a> ServiceInstaller<'a> {
     }
 
     /// Stage and publish all host-config and pins files together as the final
-    /// operation of root service installation. Every file is staged and
-    /// permissioned before any live target is touched; if any persist or the
-    /// final `/etc/kithara-ci/mac-host.toml` move fails, every already-committed
-    /// file under `host_root` is rolled back from its same-directory backup so
-    /// binary rollback sees a consistent previous tuple.
+    /// root install step. Stage and set permissions before touching live files.
+    /// On any persist or final `mac-host.toml` move failure, roll back committed
+    /// files under `host_root` from same-directory backups.
     fn publish_config_and_pins(&self) -> Result<()> {
         let staged = self.stage_config_and_pins()?;
         let lane_config = Path::new(consts::MAC_CONFIG_PATH);
@@ -424,8 +422,8 @@ impl<'a> ServiceInstaller<'a> {
             &logs.join("cleanup.log"),
             &path,
             // Every five minutes, because the host spends faster than that.
-            // Under a build this volume loses about 2.7 GB a minute — measured
-            // dropping from 53 to 31 GB free in eight minutes — so a quarter of
+            // Under a build this volume loses about 2.7 GB a minute - measured
+            // dropping from 53 to 31 GB free in eight minutes - so a quarter of
             // an hour is enough to fall from a healthy 45 GB to the refusal
             // threshold. At fifteen minutes the pass was measured *starting* at
             // 12.5 GB, already refusing work: it arrived at the wreck instead
@@ -463,11 +461,10 @@ impl<'a> ServiceInstaller<'a> {
         Ok(())
     }
 
-    /// The daemon runs the copy under `toolchains/shared-bin`, the one the CI
-    /// user can replace, for the same reason the maintenance agents do: every
-    /// fix to the bridge otherwise needs a password, and the bridge is the part
-    /// that gets fixed while it is being brought up. The secrets stay out of
-    /// reach — they belong to the sync user, and the CI user cannot read them.
+    /// The daemon runs the copy under `toolchains/shared-bin`, which the CI
+    /// user can replace. Otherwise every bridge fix during bring-up needs a
+    /// password. Secrets stay owned by the sync user, unreadable by the CI
+    /// user.
     fn stage_bridge_agent(&self) -> Result<()> {
         let binary = self
             .config
@@ -853,8 +850,8 @@ fn stage_and_rename(target: &Path, write_staged: impl FnOnce(&Path) -> Result<()
     Ok(())
 }
 
-/// Swaps `target` for a copy of `source` in one rename, so a process already
-/// running the old file keeps it and the next one starts the new file.
+/// Swaps `target` with a copy of `source` in one rename. Running processes
+/// keep the old file; new processes start the new one.
 fn replace_executable(source: &Path, target: &Path) -> Result<()> {
     stage_and_rename(target, |staged| {
         fs::copy(source, staged)
@@ -1042,9 +1039,8 @@ mod tests {
         ));
     }
 
-    /// The periodic agents ran `services/bin`, which is `root:wheel`. Every
-    /// fix to cleanup then needed an operator with a password, and the one
-    /// that did not arrive is why this host refused jobs for a week.
+    /// Periodic agents ran `services/bin` (`root:wheel`). Cleanup fixes then
+    /// needed a password; one delayed fix caused jobs to fail for a week.
     #[test]
     fn the_periodic_agents_run_the_binary_the_ci_user_can_replace() {
         let mut config = fixture();

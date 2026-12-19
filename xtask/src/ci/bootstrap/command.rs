@@ -8,7 +8,7 @@ use std::{
 
 use super::{CompilerCache, cache, lease};
 
-/// Execute one compilation phase, optionally holding its build target's lease.
+/// Run one compilation phase, optionally holding its build target's lease.
 ///
 /// # Errors
 /// Returns an error for invalid arguments, an unavailable cache, or a failed lease or child launch.

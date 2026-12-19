@@ -96,10 +96,9 @@ enum LinuxCommand {
 
 /// Bring this machine up to what the current commit describes.
 ///
-/// The images come first because the services refuse to install without them,
-/// and both steps are idempotent: a rebuild whose inputs have not changed is
-/// answered out of the layer cache, and the services are rewritten from the
-/// same profile every time.
+/// Images come first because services refuse to install without them. Both
+/// steps are idempotent: unchanged rebuilds use layer cache, and services are
+/// rewritten from the same profile.
 pub(in crate::ci::host) fn provision(
     process: &Process,
     config: Option<&Path>,
@@ -303,11 +302,9 @@ mod tests {
         );
     }
 
-    /// A runner that starts on a mount nobody handed over cannot write its
-    /// cache: the start creates the directory as root, and the job is not
-    /// root. Provisioning is what brings a machine to this commit, so it
-    /// prepares every mount this commit's runners use before it installs
-    /// the services that start them.
+    /// A runner on an unowned mount cannot write its cache because start creates
+    /// it as root. Provisioning prepares every runner mount before installing
+    /// services.
     #[test]
     fn provisioning_hands_every_cache_mount_over_before_runners_start() {
         let steps = consts::LINUX_PROVISION_STEPS;

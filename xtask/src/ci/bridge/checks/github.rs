@@ -26,11 +26,10 @@ pub(super) fn observe(github: &Github, pull: &PullRequest) -> Result<Snapshot> {
     )
 }
 
-/// Job mirrors come from the head's latest check-runs: each Actions job is a
-/// check-run in its workflow run's check suite, and the latest check-run per
-/// job is the job of the run's current attempt. The per-attempt jobs listing
-/// carries every step and regularly outlives the API gateway's deadline, so
-/// it is never read.
+/// Job mirrors come from the head's latest check-runs. Each Actions job is a
+/// check-run, and the latest one matches the current try. The per-try jobs
+/// listing carries every step and often hits API gateway timeouts, so it is
+/// never read.
 fn observe_current_run(
     pull: &PullRequest,
     mut read_runs: impl FnMut() -> Result<Vec<Value>>,

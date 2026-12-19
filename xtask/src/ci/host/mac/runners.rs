@@ -54,9 +54,9 @@ impl<'a> RunnerManager<'a> {
     /// Longest timeout among jobs admitted by Mac runners (`release:publish`, 240m).
     const MAX_RUNNER_JOB_TIMEOUT_SECS: u64 = 240 * 60;
     /// Environment variables `gitlab-runner verify` binds to selector flags.
-    /// Inside a GitLab CI job (`host:provision`), `CI_SERVER_URL` is exported
-    /// with an empty `CI_SERVER_TOKEN`, turning `verify` into a selector that
-    /// matches no runner in `config.toml` or `control.toml`.
+    /// In a GitLab CI job (`host:provision`), `CI_SERVER_URL` is set with an
+    /// empty `CI_SERVER_TOKEN`. That selector matches no runner in `config.toml`
+    /// or `control.toml`.
     const VERIFY_CLEARED_ENV: [&'static str; 6] = [
         "CI_SERVER_URL",
         "CI_SERVER_TOKEN",
@@ -66,12 +66,11 @@ impl<'a> RunnerManager<'a> {
         "CONFIG_FILE",
     ];
 
-    /// Cargo workers one admitted job may occupy.
+    /// Cargo workers one admitted job can occupy.
     ///
-    /// Derived rather than written down, because the two numbers drifted apart
-    /// the one time they were: admission went from two jobs to three while this
-    /// stayed at four, and twelve compilers on ten cores left nothing for the
-    /// runner, sccache, and the linkers. The spare core is that remainder.
+    /// Derived from admission count and core count so they cannot drift.
+    /// Before, three jobs ran four workers each on ten cores, starving the
+    /// runner, sccache, and linkers. One core stays reserved.
     fn cargo_build_jobs(&self) -> usize {
         self.config
             .host
@@ -329,9 +328,9 @@ impl<'a> RunnerManager<'a> {
         Ok(())
     }
 
-    /// Schedules a one-shot launchd agent that gracefully drains `gitlab-runner`
-    /// with `SIGQUIT`, waits for all in-flight jobs to finish, and reloads the
-    /// runner agent with its updated plist.
+    /// Schedules a one-shot launchd agent to drain `gitlab-runner` with
+    /// `SIGQUIT`. It waits for active jobs to finish, then reloads the agent
+    /// plist.
     fn schedule_detached_reload(
         &self,
         domain: &str,
@@ -409,9 +408,8 @@ impl<'a> RunnerManager<'a> {
             .is_ok_and(|status| status.success())
     }
 
-    /// launchd tears a service down asynchronously, and bootstrapping one
-    /// that is still on its way out fails with `EIO` — which would leave the
-    /// service unloaded and its process stopped.
+    /// launchd tears a service down asynchronously. Bootstrapping one still
+    /// exiting fails with `EIO`, leaving the service unloaded and stopped.
     fn await_unload_with(&self, launchctl: &Path, service: &str) -> Result<()> {
         const ATTEMPTS: u32 = 120;
         const POLL: Duration = Duration::from_millis(500);
@@ -548,11 +546,9 @@ impl<'a> RunnerManager<'a> {
         ))
     }
 
-    /// The control registration takes one job at a time, in a runner process
-    /// of its own so the build registrations' `concurrent` never holds it. It
-    /// carries no compiler cache and no host preflight: a control job compiles
-    /// nothing and claims no room, and runs the host's installed CI executable
-    /// rather than building one.
+    /// The control registration runs one job at a time in its own runner, so
+    /// build `concurrent` never blocks it. It has no compiler cache or
+    /// preflight, and runs the installed CI executable.
     fn control_config(&self, token: &str) -> String {
         let root = self.config.host.host_root.display();
         let builds = self.config.host.build_root().display();
@@ -814,15 +810,12 @@ pub(crate) fn write_secure(path: &Path, contents: &str) -> Result<()> {
 
 /// Provisioning reruns, and some sources are mode `0555` (Homebrew binaries),
 /// so the destination cannot be reopened for writing. Stage beside it and
-/// rename over it: renaming needs no write permission on the file itself, and
-/// it never leaves the destination missing — clearing it first destroyed the
-/// only copy whenever a command installed the executable it was running from.
+/// rename over it. Renaming needs no write permission on the file and keeps a
+/// live copy during self-install.
 ///
-/// Renaming is also what keeps a signed executable runnable. macOS validates a
-/// signature once per inode and caches the verdict; rewriting the bytes in
-/// place leaves that verdict attached to content it no longer describes, and
-/// the kernel answers the next exec with SIGKILL. A rename installs a new
-/// inode, so the next exec is validated afresh.
+/// Renaming also keeps signed executables runnable. macOS caches signature
+/// verdicts per inode. Rewriting bytes in place invalidates the cached verdict,
+/// causing `SIGKILL` on the next exec; renaming creates a fresh inode.
 pub(super) fn replace_file(source: &Path, destination: &Path) -> Result<()> {
     let name = destination
         .file_name()
@@ -1149,13 +1142,10 @@ mod tests {
         }
     }
 
-    /// The budget has to leave the host a core. It is derived rather than
-    /// written down because the two numbers drifted apart the one time they
-    /// were separate: admission went from two jobs to three while the budget
-    /// stayed at four, and twelve compilers on ten cores left the runner,
-    /// sccache, and the linkers nothing to run on. Dividing admission into
-    /// `cores - 1` is what keeps the remainder, and a formula dividing into
-    /// `cores` would hand every core away and still render.
+    /// The budget must reserve one core. Deriving it prevents drift: once
+    /// admission rose to three jobs with budget four, starving the runner,
+    /// sccache, and linkers on ten cores. Dividing `cores - 1` keeps the spare
+    /// core instead of assigning all cores.
     ///
     /// That every rendered block carries the budget is
     /// `rendered_runner_configs_are_valid_toml_and_yaml`'s claim.
@@ -1452,10 +1442,9 @@ mod tests {
         }
     }
 
-    /// A control job takes no build slot and builds nothing: one job at a
-    /// time, under a limit of its own, with no compiler cache, no Cargo job
-    /// budget and no host preflight, and with the host's installed CI
-    /// executable to run.
+    /// A control job takes no build slot and builds nothing. It runs one job
+    /// at a time with its own limit, no compiler cache, no Cargo budget, no
+    /// preflight, and uses the installed CI executable.
     #[test]
     fn the_control_runner_takes_one_job_and_compiles_nothing() {
         let root = crate::testing::workspace::root();
@@ -1521,11 +1510,9 @@ mod tests {
         }
     }
 
-    /// The host takes one macOS job at a time per registration, and registers
-    /// as many as it admits jobs. A registration holding one job checks it out
-    /// at the same path every time, so a lane bound to it finds the build root
-    /// beside that checkout as it left it; a registration holding two puts the
-    /// second at another path, and a lane lands on whichever is free.
+    /// The host registers one macOS job slot per admitted job. Each slot checks
+    /// out at one stable path, keeping the lane build root beside it. Two jobs
+    /// in one registration would split paths across slots.
     #[test]
     fn the_macos_host_registers_one_single_job_runner_per_admitted_job() {
         let config = fixture();

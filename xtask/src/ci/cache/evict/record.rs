@@ -17,8 +17,8 @@ pub(super) fn encode(reads: &HashMap<Entry, u64>) -> Vec<u8> {
     bytes
 }
 
-/// A record that does not read back whole is refused rather than read in
-/// part: the evictor then starts from no reads, which only ages entries.
+/// Partial records are rejected whole. The evictor then starts with no read
+/// history, which only ages entries.
 pub(super) fn decode(bytes: &[u8]) -> Result<HashMap<Entry, u64>> {
     let (&version, body) = bytes.split_first().context("the record is empty")?;
     ensure!(

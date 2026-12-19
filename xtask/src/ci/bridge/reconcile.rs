@@ -32,7 +32,7 @@ pub(super) struct Bridge {
     repo: GitRepo,
 }
 
-/// One verification attempt: a pull-request head judged merged with a
+/// One verification try: a pull-request head judged merged with a
 /// default-branch commit, under the bridge configuration that names both
 /// sides and links the pipeline.
 struct VerificationAttempt<'a> {
@@ -59,7 +59,7 @@ struct LiveVerification {
 
 impl LiveVerification {
     /// Whether `reference` is a branch of this verification, in any naming
-    /// scheme the bridge has used, including the exact reserved attempt.
+    /// scheme the bridge has used, including the exact reserved try.
     fn names(&self, reference: &str) -> bool {
         reference.contains(abbreviate(&self.head_sha))
             && reference.contains(abbreviate(&self.base_sha))
@@ -384,15 +384,13 @@ impl Bridge {
         }
     }
 
-    /// Immediately. Waiting for the default branch's own pipeline gated nothing:
-    /// a red one does not un-merge the commit, so the wait only delayed a
-    /// decision already taken. What it did buy was an hour in which both sides
-    /// could move, and two sides that have both moved cannot be reconciled by a
-    /// fast-forward — the one failure this bridge cannot repair.
+    /// Immediately. Waiting for the default branch pipeline gated nothing.
+    /// Red runs do not undo merges, so waiting only delayed decisions. That
+    /// wait gave both sides an hour to move, preventing fast-forward repairs.
     ///
-    /// `GitLab` changes are judged before merge. GitHub changes are imported only
-    /// when the exact head belongs to a merged pull request; trying to judge one
-    /// after merge cannot protect either branch and can only split them.
+    /// `GitLab` changes are judged before merge. GitHub changes import only
+    /// when the exact head belongs to a merged pull request. Judging after
+    /// merge cannot protect either branch and can only split them.
     fn export_gitlab(&self, gitlab_sha: &str) -> Result<()> {
         self.repo.push_github(&self.github, gitlab_sha)
     }
@@ -646,9 +644,9 @@ fn judge_pull<B: PullBridge>(
     })))
 }
 
-/// The base this tick judges `pull` against. When weighing a moved base
-/// cannot prove the move is disjoint, the designed decision is to
-/// re-verify against `current` rather than leave the pull request pending.
+/// The base this tick judges `pull` against. If weighing a moved base
+/// cannot prove disjointness, re-check against `current` instead of leaving
+/// the pull request pending.
 fn base_for<B: PullBridge>(
     bridge: &B,
     ledger: &Ledger,
@@ -995,9 +993,9 @@ fn verify_pull<B: PullBridge>(
     Ok(())
 }
 
-/// Push the merge an open attempt judges and start its pipeline, unless
-/// the attempt is settled before that: a draft whose test block cannot be
-/// read, a merge that conflicts, or a tree already verified.
+/// Push the merge for an open try and start its pipeline. First check for
+/// early settlement: unreadable draft test block, merge conflict, or checked
+/// tree.
 fn start_pull<B: PullBridge>(bridge: &B, ledger: &Ledger, start: StartAttempt<'_>) -> Result<()> {
     let StartAttempt {
         pull,
@@ -1074,7 +1072,7 @@ fn start_pull<B: PullBridge>(bridge: &B, ledger: &Ledger, start: StartAttempt<'_
     Ok(())
 }
 
-/// Report and verify only while both default branches name the same commit:
+/// Report and check only while both default branches name the same commit:
 /// otherwise the pipeline verdict could be attached to a different head.
 fn reconcile_main_first(
     reconcile_main: impl FnOnce() -> Result<Option<String>>,
@@ -1207,14 +1205,11 @@ fn pending_description(github_branch: &str, base_sha: &str, last_pass: Option<&s
 
 /// Branch a verification runs on.
 ///
-/// Abbreviated, because this name is read by people in `GitLab`'s own interface,
-/// and two full shas in it came to 101 characters — enough to break the layout
-/// of every list the branch appears in. The pair is not what identifies the run
-/// anyway: the pipeline carries `KITHARA_QUARANTINE_HEAD_SHA` and
-/// `KITHARA_QUARANTINE_BASE_SHA` in full, and `verification_pipelines` refuses
-/// any pipeline whose variables disagree. The name only has to address one
-/// branch, and the rule that starts these runs matches the `quarantine/`
-/// prefix alone.
+/// Abbreviated for readability in `GitLab`. Two full shas took 101
+/// characters, breaking list layouts. Pipeline variables
+/// `KITHARA_QUARANTINE_HEAD_SHA` and `KITHARA_QUARANTINE_BASE_SHA` hold full
+/// shas, and `verification_pipelines` rejects mismatches. The branch rule
+/// matches the `quarantine/` prefix alone.
 fn quarantine_ref(head_sha: &str, base_sha: &str, attempt: u64, scope: Scope) -> String {
     format!(
         "quarantine/gh/{}-{}/{}-{attempt}",
@@ -1224,7 +1219,7 @@ fn quarantine_ref(head_sha: &str, base_sha: &str, attempt: u64, scope: Scope) ->
     )
 }
 
-/// The last segment of a verification branch, before its attempt number. A
+/// The last segment of a verification branch, before its try number. A
 /// draft's run is named apart, so a draft marked ready leaves it behind.
 const fn attempt_name(scope: Scope) -> &'static str {
     match scope {
@@ -1245,12 +1240,11 @@ enum BaseChoice {
 
 /// The base a pull request is judged against.
 ///
-/// A verification runs to its verdict against the base it started on: a full
-/// run outlasts the default branch's pace, so following every move would leave
-/// a pull request without a verdict. A draft stays where it was judged until
-/// its author pushes, and a passed draft that turns ready runs its full
-/// verification of the same merge there. Only a settled full verdict on an
-/// older base is weighed against the move.
+/// A verification runs to its verdict on its starting base. Full runs
+/// outlast default-branch pace, so chasing moves would stall verdicts. A draft
+/// stays on its base until its author pushes. A passed draft turning ready runs
+/// full verification on that merge. Only settled full verdicts weigh base
+/// moves.
 fn verification_base(scope: Scope, latest: Option<Latest>, current: &str) -> BaseChoice {
     let Some(latest) = latest else {
         return BaseChoice::On(current.to_owned());
@@ -1280,22 +1274,16 @@ enum Repeatable {
     Reverify,
 }
 
-/// The base a ready head moves to when the default branch moved past its
-/// settled verdict.
+/// The base a ready head moves to after a default-branch advance.
 ///
-/// A full pass stands on the new base only when the affected domains are
-/// disjoint and the same head merges cleanly. If the new base conflicts,
-/// the head moves to `current` without carrying forward so `start_pull` rejects
-/// it as unmergeable.
+/// Full passes carry forward only across disjoint, clean merges. Conflicting
+/// bases move to `current` without carrying forward, so `start_pull` rejects
+/// them.
 ///
-/// For rejections, a move that reaches none of what the head changed leaves the
-/// rejection waiting for its author. One that reaches a full rejection runs
-/// again only the jobs that failed, and only when it reached every one of them:
-/// the others would fail the same way, so the rejection waits for its author,
-/// whose next push runs everything. A draft rejected before its pull request
-/// turned ready never ran the full set, so it runs whole. When weighing a
-/// rejection genuinely cannot decide, the designed decision is to re-verify
-/// against the new base rather than hold pending.
+/// Disjoint rejections stay waiting for the author. A full rejection reruns
+/// failed jobs only if the move reached every failed job. Draft rejections
+/// never ran the full set, so they rerun whole. Undecidable rejections
+/// re-check on the new base.
 fn moved_base(
     current: &str,
     latest: Latest,
@@ -1342,9 +1330,8 @@ fn moved_base(
 }
 
 /// Judges every pull request on the base its verdict moves to. If a transient
-/// ledger or API error prevents resolving one pull request on this tick, it is
-/// logged without overwriting its GitHub status, and what is live is then
-/// unknown so no verification branch is swept (`None`).
+/// error blocks one pull request, log it without overwriting GitHub status.
+/// Live branches are then unknown, so return `None` and skip sweeping.
 fn judge_each<P, B>(
     pulls: &[P],
     mut base_for: impl FnMut(&P) -> Result<B>,
@@ -1379,20 +1366,17 @@ fn scoped(scope: Scope, detail: String) -> String {
 
 /// Twelve hex digits, the width git itself grows to on a repository this size.
 /// Shorter reads better and collides sooner; a collision here would have to
-/// land between two pull-request heads verified against the same base.
+/// land between two pull-request heads checked against the same base.
 fn abbreviate(sha: &str) -> &str {
     &sha[..sha.len().min(12)]
 }
 
 /// The verification branches nothing will ever name again.
 ///
-/// A quarantine ref is addressed by the pair it was judged for, so either side
-/// moving leaves the old branch behind: the base moves when main advances, and
-/// the head moves whenever the author pushes. Judging the base alone left the
-/// second kind standing - nine of them held slots at once on a runner that
-/// takes one job at a time, ahead of the runs people were waiting on. A draft
-/// keeps the base it was judged against, and once it is ready its draft run is
-/// left behind too.
+/// A quarantine ref names a judged pair, so moving either side orphans it.
+/// Base moves on main advance, and head moves on author pushes. Checking only
+/// bases left nine head orphans holding slots on a single-job runner. Ready
+/// pull requests also leave draft runs behind.
 fn superseded_quarantine_refs<'a>(refs: &'a [String], live: &[LiveRef]) -> Vec<&'a str> {
     refs.iter()
         .map(String::as_str)
@@ -1407,17 +1391,12 @@ fn superseded_quarantine_refs<'a>(refs: &'a [String], live: &[LiveRef]) -> Vec<&
 
 /// Cancel and drop the verification branches nothing will name again.
 ///
-/// The bridge pushes one of these per attempt and never reads it back: the
-/// verdict lives in the ledger, and `verify_pull` reserves against whatever
-/// head and base are current now. Nothing addresses an orphan again and
-/// nothing reads its pipeline, so what is left is exhaust - 197 of them had
-/// piled up on `GitLab` by the time anyone counted. Deleting the branch does
-/// not stop its run: a queued pipeline keeps its place in the resource group
-/// after the ref it names is gone, so the cancel has to be its own call.
+/// The bridge pushes one per try and never reads it back. The verdict lives in
+/// the ledger, and `verify_pull` uses current head and base. Orphans are
+/// exhaust; 197 piled up on `GitLab`. Branch deletion does not stop queued
+/// pipelines, so cancellation needs its own call.
 ///
-/// A failed cancel stops the pass before the delete. Removing the branch while
-/// its pipeline still queues is the state this exists to prevent, and the ref
-/// left in place is what the next tick finds it by.
+/// A failed cancel stops before delete, keeping the ref for the next tick.
 fn sweep_quarantine_refs(
     live: &[LiveRef],
     list: impl FnOnce() -> Result<Vec<String>>,
@@ -1554,12 +1533,10 @@ fn admit_pull(
 
 /// Keep a head whose GitHub CI failed off the GitLab hosts.
 ///
-/// Its verdict is already red, and a GitLab run of it only holds a macOS slot
-/// the heads still in review wait for. A running pipeline is stopped and
-/// released with what it had not passed, so a GitHub CI that passes again
-/// resumes the same merge tree instead of starting it over; no new one starts
-/// meanwhile. A pipeline that is no longer running is left to be read, since
-/// what it settled is a verdict. Returns whether the tick ends here.
+/// Its verdict is already red, and a GitLab run only holds a macOS slot. Stop
+/// running pipelines and release unpassed work so passing GitHub CI resumes
+/// the same merge tree. Start no new pipeline meanwhile. Leave finished
+/// pipelines to report verdicts. Returns whether the tick ends here.
 fn hold_for_source(
     attempt: &VerificationAttempt<'_>,
     pipeline_id: Option<u64>,
@@ -1660,10 +1637,9 @@ fn observed_status(
 
 /// One tick of a verification that already owns a pipeline.
 ///
-/// Returns `Ok(None)` when the verification transitioned state (having already
-/// posted and recorded the new state), or `Ok(Some((github_state, detail)))`
-/// when the ledger state stayed unchanged so callers can refresh overwritten
-/// commit statuses without recording a new transition.
+/// Returns `Ok(None)` after posting and recording a state transition. Returns
+/// `Ok(Some((github_state, detail)))` when state is unchanged, so callers can
+/// refresh overwritten commit statuses without recording transitions.
 fn observe_verification(
     attempt: &VerificationAttempt<'_>,
     pipeline_id: u64,
@@ -2661,9 +2637,9 @@ mod tests {
         assert_eq!(entry.attempt, 1);
     }
 
-    /// A draft's pass is posted as success before it is recorded, unless its
-    /// pull request turned ready: then the full run of the same merge still
-    /// follows, and the pull request is never green on the draft's narrower run.
+    /// A draft's pass posts success before recording, unless the pull request
+    /// turned ready. Then the full run still follows, so the pull request is
+    /// never green on the narrower draft run.
     #[test]
     fn success_is_posted_before_verified() {
         for (ready_follows, github_state) in [(false, "success"), (true, "pending")] {
@@ -2708,7 +2684,7 @@ mod tests {
         }
     }
 
-    /// A rebased head whose merge equals one already verified is the same code
+    /// A rebased head whose merge equals one already checked is the same code
     /// under the same CI: it passes without a pipeline, and only then.
     #[test]
     fn a_verified_merge_tree_is_carried_without_a_pipeline() {
@@ -2996,8 +2972,8 @@ mod tests {
     }
 
     /// Pipeline 2338577 was stopped by hand on a head whose GitHub CI had
-    /// failed, and the bridge opened attempt-2 on it a minute later. The
-    /// released attempt now waits for GitHub CI instead of starting a run.
+    /// failed, and the bridge opened try 2 a minute later. The released try
+    /// now waits for GitHub CI instead of starting a run.
     #[test]
     fn a_stopped_head_whose_github_ci_failed_gets_no_new_attempt() {
         assert_eq!(
@@ -3085,8 +3061,8 @@ mod tests {
         );
     }
 
-    /// The name is read in GitLab's interface, where two full shas came to 101
-    /// characters and broke the layout of every list the branch appeared in.
+    /// The name appears in GitLab, where two full shas reached 101 characters
+    /// and broke list layouts.
     #[test]
     fn an_attempt_ref_abbreviates_both_shas() {
         let reference = quarantine_ref(
@@ -3102,9 +3078,9 @@ mod tests {
         );
     }
 
-    /// Shortening must not merge two runs into one branch. Both sides of the pair
-    /// have to keep separating them — a pull request rebased onto a newer base is
-    /// a different verification, not the same one again.
+    /// Shortening must not merge two runs into one branch. Both sides of the
+    /// pair must separate them, because rebasing onto a new base creates a
+    /// different verification.
     #[test]
     fn each_side_of_the_pair_separates_one_run_from_another() {
         let head = "1dba4b9b0689ca0e12a88093f7321fb4c432636e";
@@ -3478,10 +3454,10 @@ mod tests {
         );
     }
 
-    /// A full verification runs 75-85 minutes and main moves every 30-90, so
-    /// restarting it on every move left a long-lived pull request without a
-    /// verdict all day. A verification runs to its verdict against the base it
-    /// started on, and a passed draft turning ready completes the same merge.
+    /// Full verification takes 75-85 minutes while main moves every 30-90.
+    /// Restarting on every move starved long-lived pull requests. A verification
+    /// runs to its verdict on its starting base, and a passed draft turning
+    /// ready completes the same merge.
     /// Only a settled full verdict on an older base is weighed against the
     /// move.
     #[test]
@@ -3667,9 +3643,9 @@ mod tests {
         );
     }
 
-    /// Weighing a moved base that genuinely cannot decide must never hold the
-    /// pull request pending with an error string; it moves the verification to
-    /// the new base so a real pipeline runs and produces a verdict.
+    /// An undecidable moved base must never hold the pull request pending with
+    /// an error. It moves verification to the new base so a pipeline runs and
+    /// produces a verdict.
     #[test]
     fn an_undecidable_move_re_verifies_on_the_new_base_and_sweeps_normally() {
         let judged = RefCell::new(Vec::new());
@@ -3930,11 +3906,10 @@ mod tests {
         assert!(!called.get());
     }
 
-    /// The queue this leaves behind. A pull request that gets a new commit keeps
-    /// its previous verification standing in the resource group, and the mac
-    /// runner takes one job at a time: nine of these were waiting at once, ahead
-    /// of the runs people were waiting on. The base rule cannot see them, because
-    /// the base did not move — the head did.
+    /// The queue this leaves behind. A new commit keeps the previous
+    /// verification in the resource group. Nine waited at once on the
+    /// single-job mac runner, ahead of active runs. The base rule misses them
+    /// because only the head moved.
     #[test]
     fn a_quarantine_ref_for_a_head_no_open_pull_request_names_is_superseded() {
         let refs = [quarantine_ref(
@@ -3965,9 +3940,9 @@ mod tests {
         );
     }
 
-    /// Deleting the branch does not stop its run: `GitLab` keeps a queued pipeline
-    /// in the resource group after the ref it names is gone, so the slot stays
-    /// taken by a commit nobody will merge.
+    /// Deleting the branch does not stop its run. `GitLab` keeps a queued
+    /// pipeline in the resource group after its ref is gone, holding the slot
+    /// for a dead commit.
     #[test]
     fn a_sweep_cancels_the_run_of_every_branch_it_drops() {
         let stale = quarantine_ref(consts::RETIRED_HEAD, consts::CURRENT_BASE, 1, Scope::Full);
@@ -4642,12 +4617,10 @@ mod tests {
         }
     }
 
-    /// A `Draft -> Ready` move on an unchanged `(head_sha, base_sha)` re-runs
-    /// nothing the draft answered for there: the GitLab run carries the reuse
-    /// rule instead of re-creating those jobs, and the only GitHub run started
-    /// is the one ready run the ready gate owns. The draft's green aggregate
-    /// does not identify ready scope, so that run is mandatory - what is
-    /// preserved is the answered-for work, not the ready gate.
+    /// A `Draft -> Ready` move on unchanged `(head_sha, base_sha)` reuses
+    /// answered draft jobs instead of recreating them. Only the ready run
+    /// owned by the ready gate starts. Draft green totals do not identify ready
+    /// scope, so that run is mandatory. Work is preserved, not the gate.
     #[test]
     fn a_same_head_ready_move_dispatches_once_and_reuses_every_job_the_draft_answered() {
         let directory = tempfile::tempdir().unwrap();
@@ -4753,9 +4726,8 @@ mod tests {
     }
 
     /// A preserved `LOW_RISK_DISJOINT` receipt on `(PULL_HEAD, CURRENT_BASE)`
-    /// does not satisfy the ready gate on that same pair when independent Ready
-    /// scope is withheld, even when the merge tree matches the receipt's
-    /// `merge_tree`.
+    /// does not satisfy the ready gate if independent Ready scope is withheld.
+    /// That holds even when `merge_tree` matches.
     #[test]
     fn a_preserved_low_risk_disjoint_status_does_not_satisfy_the_ready_gate() {
         let directory = tempfile::tempdir().unwrap();
@@ -4804,10 +4776,9 @@ mod tests {
         assert_eq!(entry.tree.as_deref(), Some(preserved_tree.as_str()));
     }
 
-    /// A `LOW_RISK_DISJOINT` check cannot promote a draft verification past the
-    /// ready gate: `carry_forward` refuses draft-only proof, and a draft
-    /// turning ready across a disjoint base advance still dispatches the ready
-    /// run and opens a full pipeline.
+    /// A `LOW_RISK_DISJOINT` check cannot promote a draft past the ready gate.
+    /// `carry_forward` refuses draft-only proof. A draft turning ready across a
+    /// disjoint base still dispatches the ready run and opens a full pipeline.
     #[test]
     fn a_disjoint_base_advance_cannot_promote_a_draft_past_the_ready_gate() {
         let directory = tempfile::tempdir().unwrap();
@@ -4878,10 +4849,9 @@ mod tests {
     }
 
     /// A preserved `LOW_RISK_DISJOINT` receipt on `(PULL_HEAD, CURRENT_BASE)`
-    /// does not satisfy full CI on that same pair when an independent answering
-    /// full-CI pipeline is withheld, even when the merge tree matches the
-    /// receipt's `merge_tree`: a red GitHub CI holds it pending, and a green
-    /// one starts a fresh whole run.
+    /// does not satisfy full CI if an independent full-CI pipeline is withheld.
+    /// That holds even when `merge_tree` matches. Red GitHub CI stays pending;
+    /// green starts a fresh whole run.
     #[test]
     fn a_preserved_low_risk_disjoint_status_does_not_satisfy_full_ci() {
         for source_failed in [true, false] {
@@ -4970,9 +4940,9 @@ mod tests {
         }
     }
 
-    /// Even on a disjoint base advance with a clean merge tree, withholding an
-    /// independent answering full-CI pipeline prevents `LOW_RISK_DISJOINT`
-    /// carry-forward and keeps the full-CI gate in charge.
+    /// Even on a disjoint base advance with a clean tree, withholding an
+    /// independent full-CI pipeline blocks `LOW_RISK_DISJOINT` carry-forward.
+    /// The full-CI gate stays in charge.
     #[test]
     fn a_disjoint_advance_without_an_answering_pipeline_does_not_satisfy_full_ci() {
         for source_failed in [true, false] {

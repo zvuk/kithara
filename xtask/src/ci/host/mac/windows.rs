@@ -20,11 +20,9 @@ pub(super) enum Boot {
 
 /// The Windows guest served by a mac, and the disks it is handed.
 ///
-/// This replaces a shell script that lived beside the disk image on the CI
-/// volume, outside the repository, along with two dozen probe scripts from the
-/// session that built the guest. Nothing outside the repository is reviewed,
-/// reproducible, or reachable by a fix, which is the same reason the periodic
-/// agents stopped running a binary only an operator could replace.
+/// This replaces an untracked shell script and probe scripts beside the disk
+/// image. External files are neither reviewed nor reproducible. Periodic agents
+/// similarly moved off operator-only binaries.
 pub(super) struct WindowsHost<'a> {
     guest: &'a WindowsGuest,
     root: PathBuf,
@@ -198,8 +196,8 @@ mod tests {
     use super::*;
     use crate::{ci::config::fixture, testing::install_double};
 
-    /// The tracked fixture describes a mac without a Windows guest, because
-    /// the guest is the one part of a machine profile most hosts do not have.
+    /// The tracked fixture describes a mac without a Windows guest. Most hosts
+    /// do not include one in their machine profile.
     fn config() -> CiConfig {
         let mut config = fixture();
         config.host.windows = Some(WindowsGuest {
@@ -222,11 +220,9 @@ mod tests {
             .boot_arguments(boot)
     }
 
-    /// `qemu` is installed by Homebrew, whose prefix is machine state: the
-    /// default on Apple silicon is `/opt/homebrew`, but a host is free to
-    /// answer elsewhere and the profile is where it says so. Writing one
-    /// machine's answer into this file would leave the guest unstartable on
-    /// every other, with an error naming neither `qemu` nor the prefix.
+    /// `qemu` comes from Homebrew, whose prefix depends on the host. Apple
+    /// silicon defaults to `/opt/homebrew`, but profiles can override it.
+    /// Hardcoding one prefix breaks other hosts with an unclear error.
     #[test]
     fn the_guest_boots_the_qemu_its_profile_points_at() {
         let mut config = config();
@@ -327,8 +323,8 @@ mod tests {
         }));
     }
 
-    /// Without it a guest that deletes a file keeps the blocks forever, which
-    /// is the whole reason the system image sits at 78 GB holding far less.
+    /// Without discard, deleted guest files keep their disk blocks forever.
+    /// That left the system image at 78 GB while holding far less.
     #[test]
     fn the_data_disk_returns_the_blocks_the_guest_frees() {
         let data = arguments(Boot::Installed)

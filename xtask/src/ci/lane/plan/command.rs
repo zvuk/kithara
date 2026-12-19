@@ -40,10 +40,10 @@ pub(crate) struct PlanArgs {
     /// Write the compact admission projection to a file while emitting the full projection.
     #[arg(long, requires = "frontend")]
     write_compact: Option<PathBuf>,
-    /// Verify caller-supplied GitLab frozen admission variables against the resolved plan.
+    /// Check caller-supplied GitLab frozen admission variables against the resolved plan.
     #[arg(long, requires = "frontend")]
     verify_gitlab_env: bool,
-    /// Write verified GitLab admission flags as a dotenv file.
+    /// Write checked GitLab admission flags as a dotenv file.
     #[arg(long, requires = "frontend")]
     write_gitlab_dotenv: Option<PathBuf>,
 }

@@ -17,8 +17,8 @@ use crate::ci::{
     environment::CacheTrust,
 };
 
-/// Machine profile of one Linux CI host: the runners it serves and what each of
-/// them may consume. It is provisioned per machine and never tracked in the
+/// Machine profile of one Linux CI host: the runners it serves and what each
+/// can consume. It is provisioned per machine and never tracked in the
 /// repository; the reviewed build contract lives in
 /// [`crate::ci::config::CiPins`].
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -35,11 +35,11 @@ pub(crate) struct LinuxHost {
     pub(super) compiler_cache_root: Option<PathBuf>,
     /// Scoped credentials with an endpoint reachable from image builds.
     pub(crate) image_cache_env_file: PathBuf,
-    /// Whole gigabytes, such as `50G`, each trust's compiler-cache store may
+    /// Whole gigabytes, such as `50G`, each trust's compiler-cache store can
     /// hold. Defaulted: installed profiles predate the store.
     #[serde(default = "default_compiler_cache_size")]
     pub(crate) compiler_cache_size: String,
-    /// How long one cleanup pass may run before systemd ends it as wedged.
+    /// How long one cleanup pass can run before systemd ends it as wedged.
     /// Defaulted: installed profiles predate it, and refusing to load would
     /// kill the cleanup.
     #[serde(default = "default_cleanup_deadline_seconds")]
@@ -63,9 +63,8 @@ pub(crate) struct LinuxHost {
     /// Serialised last: TOML requires tables after plain values.
     ///
     /// The repositories this machine serves, each with the token that mints
-    /// registrations for it. A GitHub runner registration is bound to exactly
-    /// one repository, so a machine serving two of them holds two credentials
-    /// and runs separate runners against each.
+    /// registrations for it. Each GitHub registration binds to one repository.
+    /// Serving two repositories needs two credentials and separate runners.
     #[serde(default)]
     pub(crate) repositories: Vec<RepositoryCredential>,
     pub(crate) runners: Vec<LinuxRunner>,
@@ -78,9 +77,8 @@ pub(crate) struct LinuxHost {
 
 /// One repository this machine serves, and the token that speaks for it.
 ///
-/// Kept apart from the runners so the path to a secret is written once per
-/// repository rather than once per runner, and so reading the profile answers
-/// "whose work does this machine take" without counting runner entries.
+/// Kept apart from runners so each secret path is written once per repository.
+/// Reading the profile shows which repositories the machine serves directly.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RepositoryCredential {
@@ -133,9 +131,8 @@ pub(crate) struct WindowsGuest {
     pub(crate) disk_gib: u32,
     /// Labels a workflow selects this guest by.
     pub(crate) labels: Vec<String>,
-    /// libvirt network the guest is attached to. This is not the Docker
-    /// network the containers use: the two live in different worlds and a
-    /// name that exists in one means nothing in the other.
+    /// libvirt network the guest is attached to. This differs from the Docker
+    /// container network; names do not carry across them.
     #[serde(default = "default_libvirt_network")]
     pub(crate) network: String,
 }
@@ -154,15 +151,13 @@ pub(crate) struct LinuxRunner {
     pub(crate) target: RunnerTarget,
     /// Mode-0600 S3 credentials scoped to this runner's cache namespace.
     pub(crate) sccache_s3_env_file: PathBuf,
-    /// Whether these credentials may publish immutable target snapshots.
+    /// Whether these credentials can publish immutable target snapshots.
     pub(crate) cache_trust: CacheTrust,
     /// Isolates mutable cache files for runners sharing the same credentials and trust.
     pub(crate) cache_scope: String,
-    /// How many cores one job may use. Handed to the container as a set of
-    /// core numbers rather than a share of the machine: a share is a CFS
-    /// quota, which throttles a job without telling it anything, so `nproc`
-    /// still reports the whole host and Cargo still starts one compilation
-    /// per host core. A set is what makes the container's own view true.
+    /// How many cores one job can use, given as a core set rather than a share.
+    /// A CFS quota throttles silently, so `nproc` and Cargo still see all host
+    /// cores. A core set makes the container view accurate.
     pub(crate) cpus: u32,
     pub(crate) memory: String,
     /// Labels a workflow selects this runner by.
@@ -170,9 +165,8 @@ pub(crate) struct LinuxRunner {
     /// Host devices the job needs, such as `/dev/kvm` for an emulator.
     #[serde(default)]
     pub(crate) devices: Vec<PathBuf>,
-    /// Groups the job joins on top of its own. A device node is typically
-    /// owned by one, and its number is a property of the machine rather than
-    /// of the image, which is why it is named here.
+    /// Groups the job joins on top of its own. Device nodes typically belong
+    /// to a host group whose GID varies per machine.
     #[serde(default)]
     pub(crate) groups: Vec<u32>,
     /// Which image this runner starts from.
@@ -190,7 +184,7 @@ pub(crate) enum RunnerFlavor {
     Android,
 }
 
-/// What one scope's store may hold when the profile does not say: every
+/// What one scope's store can hold when the profile does not say: every
 /// runner of the scope shares it, and kache evicts to it.
 fn default_compiler_cache_size() -> String {
     "50G".to_owned()
@@ -469,8 +463,8 @@ impl LinuxRunner {
     }
 }
 
-/// Docker accepts any CIDR here, so the parse doubles as the check that the
-/// firewall rules built from it cannot be widened by a malformed profile.
+/// Docker accepts any CIDR here. Parsing checks that a malformed profile cannot
+/// widen the generated firewall rules.
 pub(super) fn parse_subnet(value: &str) -> Result<(Ipv4Addr, u32)> {
     let (address, prefix) = value
         .split_once('/')
@@ -499,9 +493,8 @@ pub(crate) mod tests {
 
     use super::*;
 
-    /// An installed profile predating the budget must still load: the binary
-    /// reaches every host before its profile does, and one that refused would
-    /// take the cleanup down on each of them.
+    /// An installed profile predating the budget must still load. The binary
+    /// ships before profiles update, so refusing would stop cleanup on hosts.
     #[test]
     fn a_profile_without_a_build_cache_size_still_loads() {
         let directory = tempfile::tempdir().expect("temp dir");
@@ -825,7 +818,7 @@ repository = "octocat/kithara"
     }
 
     /// The point of the split: one machine, two repositories, and each runner
-    /// reaching the token of the repository it named — neither is the default.
+    /// reaching the token of the repository it named - neither is the default.
     #[test]
     fn a_runner_registers_with_the_repository_it_names() {
         let host = host_fixture();

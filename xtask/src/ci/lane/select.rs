@@ -16,7 +16,7 @@ use crate::{
     consts,
 };
 
-/// Which CI system is asking. A lane may answer them differently, because the
+/// Which CI system is asking. A lane can answer them differently, because the
 /// fleets are different machines with different budgets.
 #[derive(
     Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, ValueEnum,
@@ -121,9 +121,9 @@ pub(crate) struct Selection {
     pub(crate) dependent_final: Vec<Dependent>,
 }
 
-/// The kinds this fleet runs the lane in under the profile: its own list
-/// when the providers split the catalog, both lists for the provider that
-/// runs it alone, and none for the other.
+/// The kinds this fleet runs the lane in under the profile. Returns its own
+/// list when split, both lists when running alone, and none for the other
+/// provider.
 fn membership(lane: &CiLaneConfig, fleet: Fleet, profile: Profile) -> BTreeSet<&str> {
     let (own, other) = match fleet {
         Fleet::Github => (&lane.kinds_github, &lane.kinds_gitlab),
@@ -150,10 +150,10 @@ fn pool<'a>(lane: &CiLaneConfig, pools: &'a [String]) -> Option<&'a str> {
 }
 
 /// A lane with the asked-for role that this pipeline kind schedules, or that
-/// `--only` named directly. `--only all` stands for a full run and leaves out
-/// a lane only narrowing pipelines schedule: its share of a suite is one the
-/// full lanes run whole. Automatic requests honor the lane's automatic kinds.
-/// Provider membership admits an explicit name; an empty membership excludes it.
+/// `--only` named directly. `--only all` means a full run and omits lanes
+/// scheduled only by narrowing pipelines. Full lanes already run those suites
+/// whole. Automatic requests honor the lane's automatic kinds. Provider
+/// membership admits an explicit name; an empty membership excludes it.
 fn is_asked_for(lane: &CiLaneConfig, name: &str, kind: &str, args: &LanesArgs) -> Result<bool> {
     if lane.role != args.role || pool(lane, &args.pools).is_none() {
         return Ok(false);
@@ -511,7 +511,7 @@ mod tests {
         }
     }
 
-    /// A change confined to CI's own executor source is verified by the lanes
+    /// A change confined to CI's own executor source is checked by the lanes
     /// that own it. A lane reading none of that source has nothing to say
     /// about it, and every other kind of change still schedules it.
     #[test]
@@ -1302,9 +1302,9 @@ mod tests {
         assert_eq!(placed, [("apple-lint", "macos"), ("linux-lint", "linux")]);
     }
 
-    /// Split spreads the catalog by each provider's own list; a provider that
-    /// runs alone takes every lane either list names, and the other renders
-    /// nothing, so a switch of profile never drops or doubles a lane.
+    /// Split spreads the catalog by each provider's own list. A solo provider
+    /// takes both lists and the other renders nothing, so switching profiles
+    /// never drops or doubles a lane.
     #[test]
     fn a_profile_moves_every_lane_to_one_provider_without_dropping_any() -> Result<()> {
         let mut gitlab_only = lane("gate", &[], &[]);
@@ -1335,10 +1335,9 @@ mod tests {
         Ok(())
     }
 
-    /// `--only all` stands for a full run. A lane only narrowing pipelines
-    /// schedule gives a branch push its share of suites the full lanes run
-    /// whole, so a full run leaves it out, whatever kind asks; naming it still
-    /// runs it.
+    /// `--only all` stands for a full run. Narrowing-only lanes give branch
+    /// pushes a subset of suites that full lanes run whole. A full run omits
+    /// them for any kind, though naming one still runs it.
     #[test]
     fn all_leaves_out_a_lane_only_a_narrowing_pipeline_schedules() {
         let mut lanes = catalog();
@@ -1363,10 +1362,9 @@ mod tests {
         assert_eq!(names, ["linux-branch"]);
     }
 
-    /// A `main` push renders these four roles with `--only all` and runs each
-    /// `--lane` a GitHub lane names exactly once: a test lane two of its lanes
-    /// run is built twice for nothing, and one only a narrowing pipeline runs
-    /// is never judged whole before a release.
+    /// A `main` push renders these four roles with `--only all`. It runs each
+    /// GitHub `--lane` exactly once. A suite run by two lanes wastes a build,
+    /// and a narrowing-only lane is never judged whole before release.
     #[test]
     fn a_main_push_runs_every_automatic_test_lane_a_github_lane_names_once() {
         let root = crate::testing::workspace::root();

@@ -4,8 +4,8 @@ use anyhow::{Context, Result};
 
 /// Give `path` the mode a Unix machine would enforce.
 ///
-/// Off Unix there is no mode to give: the provisioning this serves never runs
-/// there, and a file the check-only lane never creates has nothing to protect.
+/// Off Unix there is no mode to set. Provisioning never runs there, and the
+/// check-only lane creates no file to protect.
 pub(super) fn set_mode(path: &Path, mode: u32) -> Result<()> {
     platform::apply(path, mode).with_context(|| format!("restricting {}", path.display()))
 }

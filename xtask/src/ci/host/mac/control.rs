@@ -12,7 +12,7 @@ use tracing::info;
 use super::runners::{read_token, write_secure};
 use crate::consts;
 
-/// Where a registration is issued, and the credentials that may issue one.
+/// Where a registration is issued, and the credentials that can issue one.
 pub(super) struct Gitlab<'a> {
     /// The REST root, `<origin>/api/v4`.
     pub(super) api: &'a str,
