@@ -69,9 +69,11 @@ fn sine_pcm(trace: &Trace) -> Vec<f32> {
         .collect()
 }
 
-/// One 3072-frame silent window leads a 60 Hz kick in stereo `f32` PCM.
-/// Peak is 0.5; decay is 40 ms; length is 3840 frames; total length is 24576 frames.
-/// The right channel uses polarity `+1` or `-1`; the comparison bound is 0.1 dB.
+/// A silent window has 3072 frames. A 60 `Hz` kick follows in stereo `f32` `PCM`.
+/// Peak is 0.5. Decay is 40 milliseconds.
+/// The kick has 3840 frames. The full signal has 24576 frames.
+/// The right channel uses polarity `+1` or `-1`.
+/// The comparison bound is 0.1 `dB`.
 fn kick_pcm(polarity: f64) -> Vec<f32> {
     let total = KICK_TOTAL.to_usize().expect("frames");
     let lead = LEAD_FRAMES.to_usize().expect("lead");

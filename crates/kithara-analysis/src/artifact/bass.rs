@@ -4,7 +4,7 @@ use kithara_signal::{AudioSpec, ChannelLayout, FrameCoverage};
 use num_traits::ToPrimitive;
 use rangemap::RangeSet;
 
-use crate::{EnergyMap, TrackAnalysis, WeightedPower};
+use crate::{BeatSnapshot, EnergyMap, TrackAnalysis, WeightedPower};
 
 /// Low-band windows of one [`EnergyMap`], clipped to measured coverage.
 struct BassWindows<'a> {
@@ -74,6 +74,7 @@ impl TrackAnalysis {
     /// source-frame range. Occupancy is `None` when that bar lacks full
     /// coverage. `None` means meter, origin, grid, or energy is missing.
     /// Only consecutive listed bar boundaries form a bar. No duration tail is added.
+    /// Extrapolated endpoints do not form measured bars.
     #[must_use]
     pub fn bass_per_bar(&self, threshold_db: f32) -> Option<(u64, Vec<(Range<u64>, Option<f64>)>)> {
         if !threshold_db.is_finite() {
@@ -142,16 +143,20 @@ impl TrackAnalysis {
             .ok()?;
         let rate = f64::from(self.source_sample_rate().get());
         let geometry = grid.geometry();
+        let evidence = self.beat().and_then(BeatSnapshot::evidence);
         let bars = geometry
             .downbeats()
             .windows(2)
             .filter(|pair| {
                 pair[1].ordinal.checked_sub(pair[0].ordinal)
                     == Some(i64::from(meter.beats_per_bar.get()))
+                    && pair.iter().all(|beat| {
+                        !evidence.is_some_and(|evidence| evidence.is_extrapolated(beat.ordinal))
+                    })
             })
             .filter_map(|pair| {
-                let start = origin.checked_add(media_frame(pair[0].at, rate, f64::floor)?)?;
-                let end = origin.checked_add(media_frame(pair[1].at, rate, f64::ceil)?)?;
+                let start = origin.checked_add(media_frame(pair[0].at, rate)?)?;
+                let end = origin.checked_add(media_frame(pair[1].at, rate)?)?;
                 (start < end).then_some(start..end)
             })
             .collect();
@@ -234,9 +239,9 @@ fn clip_coverage(
     })
 }
 
-fn media_frame(seconds: f64, rate: f64, round: fn(f64) -> f64) -> Option<u64> {
+fn media_frame(seconds: f64, rate: f64) -> Option<u64> {
     if !seconds.is_finite() || seconds < 0.0 {
         return None;
     }
-    round(seconds * rate).to_u64()
+    (seconds * rate).round().to_u64()
 }

@@ -1,8 +1,11 @@
-//! Immutable analytical bass-support fixtures. Source axis is 100 Hz with
-//! 25-frame windows and dB limits `-72..0`. Caller occupancy cut is -36 `dBFS`.
-//! Low-band sample 255 is 0 `dBFS`; sample 0 is -72 `dBFS`. Token `bass-v1`,
-//! snapshot and grid revision 9, media origin 0 unless a case changes it.
-//! Bars are 4/4 at 120 BPM: media 0-2-4 s. Coverage is half-open source frames.
+//! Analytical fixtures use a source rate of 100 `Hz`.
+//! Each window has 25 frames. Level limits are `-72..0` `dB`.
+//! The caller sets the occupancy cut to -36 `dBFS`.
+//! Low-band sample `255` means 0 `dBFS`. Sample `0` means -72 `dBFS`.
+//! The token is `bass-v1`. Default snapshot and grid revisions are `9`.
+//! The default media origin is source frame `0`.
+//! Bars use `4/4` meter at 120 `BPM`. Media boundaries are 0, 2, and 4 seconds.
+//! Coverage uses half-open source-frame ranges.
 
 use std::{
     num::{NonZeroU16, NonZeroU32},
@@ -541,4 +544,118 @@ fn weighted_join_keeps_geometry_revision_across_later_publications() {
         .expect("same geometry in a later publication");
     assert_eq!(occupancy, Some(1.0));
     assert_eq!(power.power(), Some(0.25));
+}
+
+#[kithara::test]
+fn nonintegral_media_times_share_exact_frame_boundaries_and_weighted_ranges() {
+    let source_rate = NonZeroU32::new(48_000).expect("source rate");
+    let bounds = vec![1..96_001, 96_001..192_001];
+    let mut raw = grid(Some(four_four()), REVISION).as_raw().clone();
+    raw.duration = Some(4.1);
+    for beat in &mut raw.beats {
+        let ordinal = u32::try_from(beat.ordinal).expect("fixture ordinal");
+        beat.at = f64::from(ordinal * 24_000 + 1) / 48_000.0;
+    }
+    let energy = EnergyMap::new(
+        source_rate,
+        Some(ChannelLayout::STEREO),
+        4,
+        source_rate,
+        -72.0..0.0,
+        vec![bin(LOUD, LOUD); 5],
+        coverage(std::iter::once(0..240_000)),
+    )
+    .expect("native energy");
+    let bars = bounds
+        .iter()
+        .cloned()
+        .map(|range| WeightedPower::new(range, Some(0.25), 2).expect("native bar"))
+        .collect();
+    let windows = (30..=40_u64)
+        .map(|step| {
+            let end = step * 4_800;
+            WeightedPower::new(end - 144_000..end, Some(0.25), 2).expect("native window")
+        })
+        .collect();
+    let weighted = WeightedLoudness::new(
+        source_rate,
+        ChannelLayout::STEREO,
+        REVISION,
+        192_001,
+        bars,
+        windows,
+    )
+    .expect("native weighted series");
+    let analysis = TrackAnalysis::builder()
+        .token("bass-fractional-frame-v1".into())
+        .source_sample_rate(source_rate)
+        .extent(240_000)
+        .revision(REVISION)
+        .media_origin(Duration::ZERO)
+        .coverage(coverage(std::iter::once(0..240_000)))
+        .energy(energy)
+        .weighted_loudness(weighted)
+        .grid(BeatGridModel::try_from(raw).expect("fractional media geometry"))
+        .build();
+    let (_, measured) = analysis.bass_per_bar(THRESHOLD_DB).expect("confirmed bars");
+    assert_eq!(measured[0].0.end, measured[1].0.start);
+    assert_eq!(
+        measured
+            .iter()
+            .map(|(range, _)| range.clone())
+            .collect::<Vec<_>>(),
+        bounds
+    );
+    for (range, occupancy) in measured {
+        assert_eq!(occupancy, Some(1.0));
+        let (_, power) = analysis
+            .bass_weighted(range.clone(), REVISION, THRESHOLD_DB)
+            .expect("exact native weighted range");
+        assert_eq!(power.range(), range);
+    }
+}
+
+#[kithara::test]
+fn extrapolated_downbeats_leave_only_measured_bars_and_keep_windows() {
+    let mut raw = grid(Some(four_four()), REVISION).as_raw().clone();
+    raw.duration = Some(6.0);
+    raw.beats.extend((9..=12_i32).map(|ordinal| GridBeat {
+        ordinal: i64::from(ordinal),
+        at: f64::from(ordinal) * 0.5,
+    }));
+    let mut snapshot = crate::BeatSnapshot::new(
+        crate::BeatArtifact::new(
+            120.0,
+            (4..=8_u64)
+                .map(|ordinal| (ordinal * 50, Some(1.0)))
+                .collect(),
+            Vec::new(),
+        ),
+        crate::BeatState::Final,
+        Vec::new(),
+    );
+    snapshot.set_evidence(Some(crate::artifact::BeatEvidence::from_extrapolated(
+        vec![0..4, 9..13],
+    )));
+    let measured_coverage = coverage(std::iter::once(0..700));
+    let analysis = TrackAnalysis::builder()
+        .token("bass-extrapolated-edges-v1".into())
+        .source_sample_rate(rate())
+        .extent(700)
+        .revision(REVISION)
+        .media_origin(Duration::ZERO)
+        .coverage(measured_coverage.clone())
+        .energy(map(&[LOUD; 28], measured_coverage, ChannelLayout::STEREO))
+        .grid(BeatGridModel::try_from(raw).expect("edge geometry"))
+        .beat(snapshot)
+        .build_snapshot();
+    assert_eq!(
+        analysis.bass_per_bar(THRESHOLD_DB),
+        Some((REVISION, vec![(200..400, Some(1.0))]))
+    );
+    assert_eq!(analysis.bass_occupancy(0..200, THRESHOLD_DB), Some(1.0));
+    assert_eq!(
+        analysis.bass_windows(0..25).collect::<Vec<_>>(),
+        vec![(0..25, 0.0)]
+    );
 }
