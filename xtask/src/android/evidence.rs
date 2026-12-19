@@ -150,7 +150,7 @@ impl Manifest {
         self.flush();
     }
 
-    /// Record cleanup even when preparation acquired no device.
+    /// Record cleanup even when preparation got no device.
     pub(super) fn cleanup(
         &mut self,
         unmapped: &Result<()>,

@@ -18,14 +18,12 @@ pub(crate) struct LaneTarget<'a> {
     pub(crate) window: Duration,
 }
 
-/// Where a lane builds. These are two environments, not two attempts: each
+/// Where a lane builds. These are two environments, not two tries: each
 /// has exactly one answer.
 #[derive(Debug)]
 pub(crate) enum Target {
-    /// A CI job: the executor names its build root, and the lane builds in a
-    /// slot of its own behind the root's alias, held while this lives. The
-    /// slots are in the root unless the executor says where its runners share
-    /// them.
+    /// A CI job. The executor names the build root, and the lane holds a slot
+    /// behind its alias. Slots sit in the root unless shared elsewhere.
     Alias {
         alias: PathBuf,
         build: Box<BuildDir>,
@@ -75,14 +73,13 @@ impl Target {
         }
     }
 
-    /// Where a run's reports are written: the build an acquired target holds,
-    /// and otherwise the checkout's `target` even when `CARGO_TARGET_DIR` names
-    /// another directory, since nextest keeps its store there and the Android
-    /// and xcresult reports are written there too.
+    /// Where a run writes reports: a held target's build, else the checkout's
+    /// `target`. Nextest, Android, and xcresult reports live there even if
+    /// `CARGO_TARGET_DIR` differs.
     ///
     /// # Errors
     ///
-    /// When a CI job names its target instead of acquiring one.
+    /// When a CI job names its target instead of getting one.
     pub(crate) fn report_root(&self, checkout: &Path, ci: bool) -> Result<PathBuf> {
         match self {
             Self::Alias { build, .. } => {

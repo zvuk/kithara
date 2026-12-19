@@ -48,18 +48,16 @@ pub(crate) struct CiHost {
     pub(crate) cache_root_windows: PathBuf,
     pub(crate) ci_uid: u32,
     pub(crate) ci_user: String,
-    /// How long one cleanup pass may run before it is treated as wedged.
+    /// How long one cleanup pass can run before it is treated as wedged.
     /// Defaulted: installed profiles predate it, and refusing to load would
     /// kill the cleanup on every host that already has one.
     #[serde(default = "default_cleanup_deadline_seconds")]
     pub(crate) cleanup_deadline_seconds: u64,
     /// Cores this machine has.
     ///
-    /// Job admission and per-job Cargo workers are both carved out of this, and
-    /// nothing else states the relation: raising the first without lowering the
-    /// second is how a machine ends up with more compilers than cores and no
-    /// room left for the runner, sccache, and the linkers. Defaulted: installed
-    /// profiles predate the field, and refusing to load would kill every lane.
+    /// Job admission and Cargo workers share this count. Raising admission
+    /// without lowering workers oversubscribes cores, starving runners,
+    /// sccache, and linkers. Defaulted so older installed profiles still load.
     #[serde(default = "default_cores")]
     pub(crate) cores: usize,
     /// Maximum jobs admitted at once.
@@ -94,7 +92,7 @@ pub(crate) struct CiHost {
     pub(crate) pipeline_checkout_cleanup: Option<PipelineCheckoutCleanup>,
     pub(crate) quota_bytes: u64,
     pub(crate) reject_bytes: u64,
-    /// The trees directly below a CI root that cleanup may remove whole.
+    /// The trees directly below a CI root that cleanup can remove whole.
     #[serde(default = "default_removable_roots")]
     pub(crate) removable_roots: Vec<String>,
     /// Whole-gigabyte budget of each local compiler-cache store of one trust:
@@ -185,13 +183,10 @@ pub(crate) struct WindowsGuest {
     /// The disk carrying everything the guest writes: the page file, `TEMP`,
     /// and build trees.
     ///
-    /// Kept apart from the system image because Windows sizes its page file to
-    /// memory, and a `qcow2` grows to hold that and never returns the room on
-    /// its own. Eight gigabytes of RAM cost this host eight to twelve inside
-    /// the image it can neither shrink in place nor copy — the copy needs as
-    /// much free space as the image is large. Trimming the memory instead only
-    /// moves the growth: Windows 11 on ARM wants four gigabytes to begin with,
-    /// and a Rust build under that swaps, which grows the page file back.
+    /// Kept separate from the system image because Windows page files grow
+    /// `qcow2` disks permanently. Eight GB of RAM grew images by 8-12 GB,
+    /// resisting shrinking or copying. Trimming RAM below 4 GB on Windows 11
+    /// ARM causes Rust builds to swap and grow the page file anyway.
     pub(crate) data_disk_gib: u32,
 }
 
@@ -370,21 +365,17 @@ impl CiHost {
         Duration::from_secs(self.cleanup_deadline_seconds)
     }
 
-    /// The headroom a job insists on before it starts. The host stops handing
-    /// out work once the CI volume passes `reject_bytes`, so the room left at
-    /// that point is what the policy already considers too little to start on.
+    /// The headroom a job insists on before it starts. The host stops starting
+    /// work above `reject_bytes`, so that remaining room is the policy minimum.
     pub(crate) const fn free_bytes_for_a_job(&self) -> u64 {
         self.quota_bytes.saturating_sub(self.reject_bytes)
     }
 
     /// How long the gate lets a full volume come back before it refuses.
     ///
-    /// The room a refused job is missing is room its neighbours hold, not room
-    /// that is gone: eight slots share this volume, and a checkout stops being
-    /// active on its own once the job holding it ends. Six merge requests were
-    /// refused in one afternoon, one of them 53 MB short, and every one of them
-    /// passed on a manual retry against unchanged code. Waiting costs the slot
-    /// that retry costs anyway.
+    /// Eight slots share this volume, so missing room is held by neighbors
+    /// until jobs end. Six merge requests failed (one 53 MB short) and passed
+    /// on retry. Waiting uses the same slot time.
     pub(crate) const fn job_room_wait(&self) -> Duration {
         Duration::from_secs(self.job_room_wait_seconds)
     }
@@ -416,8 +407,8 @@ impl CiHost {
             .context("host_xcode_developer_dir must be <Xcode>.app/Contents/Developer")
     }
 
-    /// `launchd` starts agents with a minimal PATH, so any agent that shells
-    /// out to a Homebrew or Cargo tool has to be told where they live.
+    /// `launchd` starts agents with a minimal PATH. Any agent calling Homebrew
+    /// or Cargo tools must be told where they live.
     pub(crate) fn agent_path(&self, home: &Path) -> String {
         format!(
             "{}:{}:{}:/usr/bin:/bin:/usr/sbin:/sbin",
@@ -444,19 +435,14 @@ pub(crate) struct BuildCacheSizeError {
     value: String,
 }
 
-/// Budget a profile inherits when it predates the field, and a floor rather
-/// than a fleet's working set: it is one ceiling for every target directory
-/// the host holds, so a machine serving more than a couple of runners has to
-/// name its own.
+/// Default budget for older profiles, acting as a floor for target directories.
+/// Multi-runner hosts must set their own ceiling.
 ///
-/// It did not read that way, and the Linux host inherited it. Twenty-five
-/// runner caches whose natural total is 524 GB were held to 25 GB, so every
-/// hourly pass freed 470 GB and every job that followed compiled the workspace
-/// from `unicode-ident` — seven minutes of build in front of two minutes of
-/// tests. A profile that serves a fleet sets `build_cache_size` from what the
-/// fleet actually builds and what its volume can spare.
-/// A compiler-cache budget as kache and sccache both read it: a positive
-/// whole number of gigabytes followed by `G`.
+/// The Linux host inherited 25 GB across 25 runner caches (524 GB total).
+/// Hourly passes freed 470 GB, forcing seven-minute full rebuilds before
+/// two-minute tests. Fleet profiles must size `build_cache_size` for real
+/// volume capacity.
+/// Format matches kache and sccache: positive whole gigabytes plus `G`.
 pub(crate) fn is_whole_gigabytes(size: &str) -> bool {
     size.strip_suffix('G').is_some_and(|digits| {
         digits.bytes().all(|byte| byte.is_ascii_digit()) && digits.bytes().any(|byte| byte != b'0')
@@ -504,11 +490,9 @@ fn default_removable_roots() -> Vec<String> {
         .to_vec()
 }
 
-/// Cleanup takes whole any cache directory this list does not name, so a
-/// namespace that has an owner belongs here even when nothing writes to it for
-/// a week. The container's Cargo home is one: the runner names it on the cache
-/// share, and its registry would otherwise be fetched again after every quiet
-/// week.
+/// Cleanup removes any unlisted cache directory whole, so owned namespaces
+/// belong here even when idle. Otherwise the container's Cargo home registry
+/// would re-fetch after every quiet week.
 ///
 /// The code-owned name is spelled once, in
 /// [`CARGO_HOME_DIR`](consts::CARGO_HOME_DIR), so a profile that never
@@ -526,19 +510,17 @@ fn default_cache_namespaces() -> Vec<String> {
     .to_vec()
 }
 
-/// Long enough for a pass that walks hundreds of gigabytes of trees, short
-/// enough that a wedged one costs a handful of cleanup ticks rather than the
-/// day a host lost to one.
+/// Long enough to walk hundreds of gigabytes of trees. Short enough that a
+/// wedged pass costs only a few ticks, not a full day.
 pub(crate) fn default_cleanup_deadline_seconds() -> u64 {
     30 * 60
 }
 
 /// Matched to the heartbeat a dead job leaves behind.
 ///
-/// A checkout is held either by a live job or by the stale claim of one that
-/// was killed, and the claim expires after ten minutes. Waiting that long is
-/// what it takes for the worst case to become reclaimable on its own; waiting
-/// longer only holds a slot open against a volume that genuinely has no room.
+/// Live jobs or stale claims from killed jobs hold checkouts. Claims expire
+/// after ten minutes, so waiting ten lets them reclaim. Waiting longer holds
+/// slots on full volumes.
 pub(crate) const fn default_job_room_wait_seconds() -> u64 {
     600
 }
@@ -918,9 +900,8 @@ mod tests {
         );
     }
 
-    /// An installed profile predating the fields must still load: the binary
-    /// reaches every host before its profile does, and one that refused would
-    /// take every lane down with it.
+    /// Installed profiles predating these fields must still load. Binaries
+    /// reach hosts before profiles, and refusing them would stop every lane.
     #[test]
     fn a_profile_without_a_topology_still_loads() {
         let directory = tempfile::tempdir().expect("temp dir");
@@ -953,7 +934,7 @@ mod tests {
     /// none of them behaves exactly as the constants did.
     ///
     /// Installed profiles predate all six keys, so the defaults are not a
-    /// corner case: they are what every host on the fleet actually loads.
+    /// corner case: they are what every host on the fleet loads.
     #[test]
     fn the_storage_policy_defaults_match_the_constants_they_replace() {
         let directory = tempfile::tempdir().unwrap();

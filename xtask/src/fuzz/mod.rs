@@ -1,9 +1,8 @@
 //! The fuzz invocation layer.
 //!
-//! `tests/fuzz/Cargo.toml` owns every target's policy; this module resolves it,
-//! refuses anything the policy does not cover, seals one versioned record of
-//! the effective invocation before the process starts, and reports the outcome
-//! as a separate record that refers to that seal.
+//! `tests/fuzz/Cargo.toml` owns every target's policy. This module resolves
+//! that policy and refuses uncovered cases. It seals one versioned invocation
+//! record before start and reports the outcome separately.
 
 mod command;
 mod consts;

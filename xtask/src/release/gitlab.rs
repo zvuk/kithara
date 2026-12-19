@@ -52,8 +52,8 @@ pub(super) fn publish(
     }
 }
 
-/// The `GitLab` side replaces the same three things the GitHub side does: the
-/// release, the tag under it, and the package version the release links to.
+/// The `GitLab` side replaces the same three things as GitHub. It replaces the
+/// release, its tag, and the linked package version.
 pub(super) fn replace_nightly(
     cfg: &ReleaseConfig,
     tag: &str,
@@ -93,8 +93,8 @@ pub(super) fn retract(cfg: &ReleaseConfig, tag: &str) -> Result<()> {
 
 fn retract_with(api: &Api, tag: &str) -> Result<()> {
     // Ask before removing. `GitLab` answers a delete for a release that does
-    // not exist with 403 rather than 404 — it evaluates the permission against
-    // nothing — and a first run has nothing to remove. Reading that as a
+    // not exist with 403 rather than 404 - it evaluates the permission against
+    // nothing - and a first run has nothing to remove. Reading that as a
     // permission failure stopped the channel on the one run where there was
     // provably no problem.
     let (code, body) = api.get(&format!("releases/{tag}"))?;

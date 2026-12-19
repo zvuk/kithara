@@ -129,10 +129,10 @@ mod tests {
         }
     }
 
-    /// The retry is what keeps the failing attempt: nextest records it inside
-    /// `flakyFailure`, and the lane's verdict fails on a retried pass anyway.
-    /// Without the retry the same throw leaves one red attempt and no record
-    /// that the test reached a pass on the next one.
+    /// The retry keeps the failing try: nextest records it inside
+    /// `flakyFailure`, and the lane fails on a retried pass anyway.
+    /// Without the retry, the same failure leaves one red try and no record
+    /// that the next try passed.
     #[test]
     fn the_judged_profile_keeps_the_attempt_it_retried() {
         let nextest: toml::Value = toml::from_str(

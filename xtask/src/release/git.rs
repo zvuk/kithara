@@ -65,9 +65,9 @@ impl Remote {
     }
 }
 
-/// The environment that adds `key = value` to git's configuration after the
-/// `count` entries the caller's environment already passes the same way — the
-/// CI job pins the HTTP version so — which stay in force.
+/// The environment adding `key = value` to git's config after existing
+/// entries. The `count` entries the caller already passes, such as HTTP
+/// version, stay active.
 fn config_entry(count: Option<&str>, key: &str, value: &str) -> Result<[(String, String); 3]> {
     let index = count
         .map_or(Ok(0), str::parse::<usize>)
@@ -106,7 +106,7 @@ pub(super) fn token(variable: &str) -> Result<String> {
 }
 
 /// `git` in `root`, whatever repository the caller's environment points at:
-/// a hook or a job may export one, and the release addresses `root` alone.
+/// a hook or a job can export one, and the release addresses `root` alone.
 pub(super) fn command(root: &Path) -> Command {
     let mut command = Command::new("git");
     command
@@ -130,7 +130,7 @@ pub(super) fn git(root: &Path, args: &[&str]) -> Result<String> {
 }
 
 /// Run `command`, feeding it `input`, and answer with its output. The command
-/// is named by its subcommand alone: its environment may carry a token.
+/// is named by its subcommand alone: its environment can carry a token.
 pub(super) fn output(command: &mut Command, input: Option<&[u8]>) -> Result<String> {
     let subcommand = command
         .get_args()

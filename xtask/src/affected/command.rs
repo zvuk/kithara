@@ -1318,24 +1318,17 @@ mod tests {
         );
     }
 
-    /// A selected CI affected or sandbox route that carries the encoded-media
-    /// fuzz campaign has to declare the target metadata (the target source and
-    /// its `tests/fuzz/Cargo.toml` policy manifest), the prepared seeds, the
-    /// sealed invocation record, and the prepared and working corpus paths as
-    /// inputs and keys. A pass cached from static source alone is never a
-    /// fresh campaign.
+    /// Each selected CI affected or sandbox route for the encoded-media fuzz
+    /// campaign must declare its inputs and keys. That includes target source,
+    /// `tests/fuzz/Cargo.toml`, prepared seeds, sealed invocation record, and
+    /// prepared and working corpus paths. A pass cached from static source
+    /// alone is never a fresh campaign.
     ///
-    /// Named affected profiles declare the fuzz evidence custody contract
-    /// beside their owners, so a route that carries the campaign declares its
-    /// inputs instead of routing by package alone. A route that covers none of
-    /// the campaign paths may declare nothing; a route that covers one of them
-    /// has to cover every campaign input class with declared inputs and bind
-    /// each class with its trust key.
-    ///
-    /// The generic `**/Cargo.toml` profile routes manifest edits to the
-    /// config-tooling packages and carries no campaign. The campaign enters a
-    /// route through its execution inputs or a fuzz-carrying lane, which is
-    /// what this test watches.
+    /// Profiles declare fuzz evidence custody beside their owners. A route
+    /// outside campaign paths can declare nothing. A route covering any
+    /// campaign path must cover every input class and bind its trust key.
+    /// The generic `**/Cargo.toml` profile carries no campaign. This test
+    /// watches execution inputs and fuzz-carrying lanes.
     #[test]
     fn no_affected_route_carries_the_encoded_media_campaign_without_its_input_declarations()
     -> Result<()> {

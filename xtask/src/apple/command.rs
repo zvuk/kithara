@@ -26,13 +26,13 @@ use crate::{
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct SingleFrameworkSpec {
-    /// Swift module + framework name (e.g. `Kithara`).
+    /// Swift module + framework name (for example `Kithara`).
     framework_name: String,
     /// `CFBundleIdentifier` for the generated framework.
     bundle_id: String,
     /// `CFBundleShortVersionString` (must be numeric for the plist).
     short_version: String,
-    /// `MinimumOSVersion` / build target (e.g. `15.6`).
+    /// `MinimumOSVersion` / build target (for example `15.6`).
     deployment_target: String,
     /// `CFBundleVersion` build number; defaults to `1`.
     #[serde(default = "default_bundle_version")]
@@ -43,7 +43,7 @@ fn default_bundle_version() -> String {
     "1".to_string()
 }
 
-/// `Info.plist` keys for a single-platform `.framework`, serialized via the
+/// `Info.plist` keys for a single-platform `.framework`, serialized through the
 /// `plist` crate (no hand-written XML).
 #[derive(serde::Serialize)]
 #[serde(rename_all = "PascalCase")]
@@ -187,15 +187,15 @@ pub(crate) enum AppleCommand {
     },
     /// Build the iOS demo, install on a simulator, and launch it.
     ///
-    /// Pass `--debug` to launch with `simctl launch --wait-for-debugger`,
-    /// which suspends the app on entry; the printed PID can then be
-    /// fed to `lldb` (or Zed's `CodeLLDB` "attach" debug config).
+    /// Pass `--debug` to launch with `simctl launch --wait-for-debugger` and
+    /// suspend on entry. Attach `lldb` or Zed's `CodeLLDB` config to the
+    /// printed PID.
     #[command(alias = "demo")]
     Run {
         /// Simulator name or UUID (defaults to a recent iPhone).
         #[arg(long)]
         simulator: Option<String>,
-        /// Xcode scheme to build (e.g. `KitharaDemo_iOS`).
+        /// Xcode scheme to build (for example `KitharaDemo_iOS`).
         #[arg(long)]
         scheme: Option<String>,
         /// Configuration: Debug or Release.
@@ -204,7 +204,7 @@ pub(crate) enum AppleCommand {
         /// Suspend the launched app waiting for an LLDB attach.
         #[arg(long)]
         debug: bool,
-        /// Skip the prerequisite `XCFramework` rebuild — assume the
+        /// Skip the prerequisite `XCFramework` rebuild - assume the
         /// `apple/KitharaFFIInternal.xcframework` is already current.
         #[arg(long)]
         skip_framework: bool,
@@ -213,13 +213,13 @@ pub(crate) enum AppleCommand {
     /// software-fallback backend (Symphonia / fdk-aac) leaked into
     /// any slice. Used as a pre-publish gate from `apple release`.
     Audit {
-        /// Path to the `*.xcframework` directory (e.g.
+        /// Path to the `*.xcframework` directory (for example
         /// `apple/KitharaFFIInternal.xcframework`).
         path: PathBuf,
     },
     /// Generate DocC documentation-extension pages from Rust rustdoc JSON.
     Docgen {
-        /// Verify rustdoc JSON compatibility and allowlist coverage without writing files.
+        /// Check rustdoc JSON compatibility and allowlist coverage without writing files.
         #[arg(long)]
         check: bool,
     },
@@ -296,9 +296,9 @@ pub(crate) fn require_local_framework(root: &FsPath) -> Result<()> {
     Ok(())
 }
 
-/// Run `nm` on every slice's static lib and fail if any software-backend
-/// symbol survived linking or none of the `AudioToolbox` imports that prove the
-/// Apple decode backend is linked remains.
+/// Run `nm` on every static lib slice. Fail if any software-backend symbol
+/// survives linking, or if no `AudioToolbox` import proves the Apple decode
+/// backend is linked.
 fn audit_symbols(xcframework_dir: &FsPath, apple: &AppleConfig, tools: &ToolsConfig) -> Result<()> {
     if !xcframework_dir.is_dir() {
         bail!(
@@ -384,10 +384,9 @@ fn audit_symbols(xcframework_dir: &FsPath, apple: &AppleConfig, tools: &ToolsCon
     Ok(())
 }
 
-/// The sysroot's `llvm-nm` when the toolchain ships one, and the configured
-/// `nm` otherwise. `archive_strings` resolves `strings` through the table for
-/// the same audit, so the fallback resolves too — half a configurable
-/// operation sends a machine that redirected one tool to the wrong other one.
+/// The sysroot's `llvm-nm` when shipped, otherwise the configured `nm`.
+/// `archive_strings` resolves `strings` through the same table. Both paths
+/// resolve together, so redirecting one tool never splits the operation.
 fn symbol_tool(tools: &ToolsConfig) -> PathBuf {
     crate::sysroot::tool("llvm-nm").unwrap_or_else(|| PathBuf::from(tools.program("nm")))
 }
@@ -1105,10 +1104,10 @@ struct ArchBuild<'a> {
 /// Build ONE self-contained `Kithara.xcframework`.
 ///
 /// The three Swift layers (`KitharaFFI` generated binding, `Kithara` API,
-/// `KitharaRx`) are merged into a single module and the Rust static lib is
-/// merged into the framework binary, so a manual drag-in consumer needs no
-/// extra modules or flags. See `apple/README.md` for why the merge +
-/// `internal import` post-pass is necessary (`UniFFI` leaks `RustBuffer`).
+/// `KitharaRx`) merge into one module. The Rust static lib merges into the
+/// framework binary, so drag-in consumers need no extra flags. See
+/// `apple/README.md` for why `internal import` is needed (`UniFFI` leaks
+/// `RustBuffer`).
 fn run_single(profile: crate::BuildProfile, tools: &ToolsConfig) -> Result<()> {
     let metadata = MetadataCommand::new()
         .exec()
@@ -1161,7 +1160,7 @@ fn run_single(profile: crate::BuildProfile, tools: &ToolsConfig) -> Result<()> {
     Ok(())
 }
 
-/// Resolve the pinned `RxSwift` checkout via `SwiftPM` (the merged module imports
+/// Resolve the pinned `RxSwift` checkout through `SwiftPM` (the merged module imports
 /// `RxSwift`, so its module must exist at compile time).
 fn resolve_rxswift(root: &FsPath, tools: &ToolsConfig) -> Result<PathBuf> {
     println!("==> Resolving RxSwift via SwiftPM");
@@ -1204,9 +1203,9 @@ fn merge_sources(apple_dir: &FsPath, merged: &FsPath) -> Result<()> {
     Ok(())
 }
 
-/// Generated-binding transforms: hide the C module behind `internal import`,
-/// demote the `UniFFI` scaffolding that publicly exposes `RustBuffer`, and
-/// rename the two generated protocols that clash with the high-level ones.
+/// Generated-binding transforms: hide the C module behind `internal import`.
+/// Demote `UniFFI` scaffolding that exposes `RustBuffer`, and rename the two
+/// generated protocols that clash with high-level ones.
 fn transform_ffi(src: &str) -> Result<String> {
     const CONVERTER_PREFIXES: &[&str] = &[
         "public func FfiConverter",
@@ -1560,10 +1559,9 @@ fn create_xcframework(frameworks: &[&FsPath], out: &FsPath, tools: &ToolsConfig)
 
 /// Fail unless the shipped public interface is clean and inheritance is on.
 ///
-/// Project-agnostic invariants: the `UniFFI` runtime type `RustBuffer` must
-/// not appear in any public `.swiftinterface` (proof the C-module scaffolding
-/// was fully demoted), and at least one `open class` must be present (proof
-/// the single-module build kept subclassable types).
+/// `RustBuffer` must not appear in any public `.swiftinterface`, proving C-module
+/// scaffolding was demoted. At least one `open class` must remain, proving the
+/// single-module build kept subclassable types.
 fn verify_single(out: &FsPath) -> Result<()> {
     let interfaces = public_swiftinterfaces(out)?;
     if interfaces.is_empty() {
@@ -1594,8 +1592,8 @@ fn verify_single(out: &FsPath) -> Result<()> {
 /// `xcrun` answers with the versioned name, which is a symlink, while
 /// `xcodebuild` resolves `SDKROOT` to the directory behind it. Both spellings
 /// reached one compilation and Swift's explicit module build registered the
-/// SDK's own modules under each: `iPhoneSimulator26.5.sdk/…/module.modulemap:
-/// error: redefinition of module 'SwiftShims'`, previously defined under
+/// SDK's own modules under each: `iPhoneSimulator26.5.sdk/.../module.modulemap:
+/// error: redefinition of module 'SwiftShims'`, before defined under
 /// `iPhoneSimulator.sdk/…`. Resolving here leaves one spelling downstream.
 fn sdk_path(sdk: &str, tools: &ToolsConfig) -> Result<PathBuf> {
     let program = tools.program("xcrun");
@@ -1692,7 +1690,7 @@ fn collect_public_swiftinterfaces(dir: &FsPath, files: &mut Vec<PathBuf>) -> Res
     Ok(())
 }
 
-/// Write the single-platform `.framework` `Info.plist` via the `plist`
+/// Write the single-platform `.framework` `Info.plist` through the `plist`
 /// crate (typed struct -> XML), driven entirely by the spec.
 fn write_info_plist(path: &FsPath, platform: &str, spec: &SingleFrameworkSpec) -> Result<()> {
     let info = FrameworkInfoPlist {
@@ -1919,7 +1917,7 @@ fn locate_built_app(derived_data: &FsPath, scheme: &str, configuration: &str) ->
         .join(format!("{configuration}-iphonesimulator"));
 
     // The xcodegen project splits per-platform schemes (`KitharaDemo_iOS`,
-    // `KitharaDemo_macOS`) but keeps a single `PRODUCT_NAME` → there is
+    // `KitharaDemo_macOS`) but keeps a single `PRODUCT_NAME` -> there is
     // exactly one `*.app` per products dir, and its name is the
     // PRODUCT_NAME, not the scheme. Try the common-case match first,
     // then fall back to "any .app in the directory" so the lookup
@@ -2122,9 +2120,8 @@ mod tests {
         Ok(())
     }
 
-    /// A release slice is fat-LTO'd and stripped, which removes every Rust
-    /// name, so only an import the slice still needs at link time can prove
-    /// what was linked into it.
+    /// A release slice is fat-LTO'd and stripped, removing every Rust name. Only
+    /// an import needed at link time proves what was linked into it.
     #[test]
     fn every_apple_proof_needle_is_an_audio_toolbox_import() {
         let root = crate::testing::workspace::root();
@@ -2428,16 +2425,14 @@ public struct FfiConverterTypeTrackId {
     }
 
     /// Every process this module starts names an owner. Three spellings stay
-    /// literal on purpose: `cargo` and `rustc` are toolchain ground, and `open`
-    /// is a macOS system binary. Everything else resolves through the table,
-    /// `symbol_tool` included.
+    /// literal: `cargo` and `rustc` are toolchain ground, and `open` is a macOS
+    /// system binary. Everything else resolves through the table, `symbol_tool`
+    /// included.
     ///
-    /// Accounting for the argument rather than searching for one spelling is
-    /// what makes this bite: a constant or a `PathBuf::from` evades a text
-    /// search for `Command::new("xcrun")` and fails here. The one hoisted
-    /// local allowed is `program`, which lets a diagnostic interpolate the
-    /// spelling that actually ran; its binding is held to the same owners, so
-    /// the hoist cannot smuggle a literal past the first census.
+    /// Accounting for the argument catches constants and `PathBuf::from` that
+    /// evade text searches for `Command::new("xcrun")`. The one allowed hoisted
+    /// local is `program`, so diagnostics print the spelling that ran. Its
+    /// binding uses the same owners, blocking literals from the first census.
     #[test]
     fn every_process_this_module_starts_has_a_declared_owner() {
         let source = fs::read_to_string(

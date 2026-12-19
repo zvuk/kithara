@@ -696,12 +696,11 @@ fn warm_public_just_runner_and_hook_are_cargo_and_git_free() -> Result<()> {
     Ok(())
 }
 
-/// On CI the executor names where xtask builds, and a job holds that
-/// directory for as long as xtask runs: it sits in the runner's build root,
-/// where an eviction would take it from under the build. Taking it marks it
-/// used now, the date an eviction orders by. The lane's build directory is
-/// not the wrapper's business: Cargo is told an alias there, and a lease taken
-/// through it would make a directory where the alias belongs.
+/// On CI, the executor names where xtask builds, and jobs hold that directory
+/// while running. It sits in the runner's build root, where eviction would
+/// drop it. Holding marks it used now for eviction ordering. The wrapper
+/// ignores the lane build directory; leasing that alias would replace it with
+/// a directory.
 #[test]
 fn ci_public_just_runner_holds_the_xtask_build_before_xtask() -> Result<()> {
     let fixture = Fixture::new()?;
@@ -793,9 +792,9 @@ fn ci_public_just_runner_announces_a_wait_for_the_build_target_lease() -> Result
     Ok(())
 }
 
-/// An eviction moves a build away before it lets go of the lease, so the lock
-/// a waiting job then gets guards a directory that is gone. The job holds the
-/// directory standing at the path instead.
+/// Eviction moves a build away before releasing its lease. A waiting job then
+/// locks a gone directory, so it holds the directory standing at the path
+/// instead.
 #[test]
 fn ci_public_just_runner_holds_the_xtask_build_an_eviction_moved_away() -> Result<()> {
     let fixture = Fixture::new()?;
@@ -1110,11 +1109,10 @@ fn optional_transport_fails_open_before_policy_starts() -> Result<()> {
     Ok(())
 }
 
-/// A generation compiled against an older config schema fails on the first
-/// thing every hook route needs, before any route is read. The hook is
-/// non-blocking, so without a guard the failure is noise on every tool call
-/// rather than a stop; the transport it takes has a branch for exactly this,
-/// and the guard has to reach it.
+/// A generation compiled against an older config schema fails before reading
+/// any hook route. Because the hook is non-blocking, unguarded failure spams
+/// every tool call. The guard must reach the transport branch built for this
+/// case.
 #[test]
 fn the_optional_transport_refuses_a_config_it_cannot_read() -> Result<()> {
     let fixture = Fixture::new()?;
@@ -1478,9 +1476,9 @@ fn an_unnamed_cargo_target_directory_builds_inside_the_checkout() -> Result<()> 
     Ok(())
 }
 
-/// A CI job finds the checkout's `target` linked to the build the last lane
-/// made, so a stale self-cache refreshed into `target` would leave xtask's
-/// units in a lane's directory. The refresh builds where the bootstrap does.
+/// A CI job links `target` to the last lane's build. Refreshing a stale
+/// self-cache into `target` would pollute that directory. The refresh builds
+/// where the bootstrap does.
 #[test]
 fn a_stale_ci_self_cache_refreshes_where_the_bootstrap_builds() -> Result<()> {
     writeln!(io::stderr(), "self-cache-ci-refresh fixture:start")?;
@@ -1860,13 +1858,10 @@ fn lines_until(lines: &mpsc::Receiver<(Stream, String)>, needle: &str) -> Result
 
 /// Waits for `path` while `process` is still alive.
 ///
-/// The condition is the process, not the clock. Reaching this point means
-/// spawning `just`, which compiles the lease helper with a real `rustc` before
-/// it can write anything, so a wall-clock deadline measures how busy the
-/// machine is rather than whether the runner works: on a loaded host these
-/// waits timed out at exactly their deadline while the helper was still
-/// compiling. A process that exits without producing the file is the actual
-/// defect, and it is reported here with the status it exited on.
+/// The condition is the process, not the clock. Spawning `just` compiles the
+/// lease helper with `rustc` first. A wall-clock deadline measures host load,
+/// not runner health, timing out during compilation. Exiting without the file
+/// is the real defect, reported with its exit status.
 fn wait_for_file(path: &Path, process: &mut Child) -> Result<()> {
     while !path.is_file() {
         if let Some(status) = process.try_wait()? {

@@ -50,9 +50,8 @@ pub(super) fn publish(
     Ok(())
 }
 
-/// `gh` amends a release in place but will not take new bytes for an asset
-/// name it already holds, so the release goes away with its tag and comes back
-/// pointing at today's commit.
+/// `gh` amends a release in place, but rejects new bytes for existing asset
+/// names. So the release and tag are removed and recreated at today's commit.
 pub(super) fn replace_nightly(
     repo: &str,
     tag: &str,

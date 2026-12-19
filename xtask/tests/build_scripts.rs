@@ -1,8 +1,8 @@
-//! Cargo reruns a build script when a path or variable it named changes, and
-//! a script that names none is rerun whenever anything in its package is
-//! newer than its last run. On a build directory checkouts share, that is
-//! every claim. So every workspace build script names what it reads before it
-//! can return, and none of them reads a value that changes on every commit.
+//! Cargo reruns a build script when a named path or variable changes.
+//! Without one, it reruns whenever any package file is newer. On a shared
+//! build directory, that happens on every claim. So every workspace build
+//! script names what it reads before returning, and none reads a per-commit
+//! value.
 
 use std::{fs, path::PathBuf};
 
@@ -68,10 +68,9 @@ fn every_build_script_tells_cargo_what_it_reads_before_it_can_return() {
 }
 
 /// Every recipe gets the pinned `ffmpeg` keg on `PKG_CONFIG_PATH` from the root
-/// `justfile`, and a recipe that runs `just` again evaluates that export again.
-/// A build script that reads the variable reruns when its value changes, and
-/// everything built on it is rebuilt, so the value must not depend on how
-/// deeply the recipe that started Cargo was nested.
+/// `justfile`. A recipe that runs `just` again evaluates that export again.
+/// Build scripts reading it rerun on changes, rebuilding dependents. So the
+/// value must not depend on recipe nesting depth.
 #[cfg(unix)]
 #[test]
 fn a_nested_just_hands_build_scripts_the_same_pkg_config_path() {

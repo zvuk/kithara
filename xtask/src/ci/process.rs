@@ -16,8 +16,8 @@ use tracing::{debug, info, warn};
 use crate::consts;
 
 /// One thing a lane asked the executor to do, captured instead of done. The
-/// snapshot built from these is what says a lane still resolves to the command
-/// it resolved to before, without spending a CI run to find out.
+/// snapshot shows that a lane still resolves to the same command without
+/// spending a CI run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Step {
     pub(crate) label: String,
@@ -32,9 +32,9 @@ pub(crate) struct Step {
 pub(crate) struct Recording {
     #[field(get, vis = "pub(crate)")]
     steps: Vec<Step>,
-    /// What `capture` answers, by the command prefix it names. A lane that
-    /// reads a tool's version and compares it to a pin needs an answer to get
-    /// past that check, and one tool asked two questions needs two answers.
+    /// What `capture` answers, by the command prefix it names. A lane checking
+    /// a tool version against a pin needs a reply. One tool asked two
+    /// questions needs two replies.
     replies: Vec<(Vec<String>, String)>,
     /// Environment variables exposed through [`Process::environment_var`] for
     /// this recording, overriding any ambient values from the test process.
@@ -73,9 +73,9 @@ pub(crate) struct Timing {
 /// Something a cache layer did during this job.
 ///
 /// A lane's wall time is mostly decided by what the caches carried, and until
-/// now a log said only that a step ran. These entries say which layer acted,
-/// what it did, and about what - so a pipeline run is itself the evidence,
-/// rather than a local test standing in for one.
+/// now a log said only that a step ran. These entries record which layer
+/// acted, what it did, and on what. A pipeline run then gives its own evidence
+/// instead of a local test.
 #[derive(Debug)]
 pub(crate) struct CacheNote {
     pub(crate) detail: String,
@@ -192,10 +192,9 @@ impl Process {
         command
     }
 
-    /// Where the builds this process runs leave their output. A lane that runs
-    /// a binary it just built has to look where Cargo was told to write it:
-    /// wherever the executor named, or the checkout's `target` when it named
-    /// none.
+    /// Where the builds this process runs leave their output. A lane running a
+    /// binary it built checks where Cargo wrote it. That is the executor's
+    /// target directory, or the checkout's `target` if none was named.
     pub(crate) fn target_dir(&self) -> PathBuf {
         self.vars
             .get(OsStr::new("CARGO_TARGET_DIR"))
@@ -235,9 +234,8 @@ impl Process {
     }
 
     /// A command that runs inside a subdirectory of the checkout. Build tools
-    /// that locate their project by walking up from the working directory —
-    /// Gradle looks for the settings file — need the directory that owns them,
-    /// not the workspace root.
+    /// such as Gradle walk up from the working directory to find project
+    /// files. They need the directory that owns them, not the workspace root.
     pub(crate) fn command_in(&self, program: impl AsRef<OsStr>, relative: &str) -> Command {
         let mut command = Command::new(program);
         command
@@ -311,7 +309,7 @@ impl Process {
     }
 
     /// Record how long a step took. A step that never ran is not recorded, so
-    /// the sum of these is the time the lane actually spent.
+    /// the sum of these is the time the lane spent.
     pub(super) fn time(&self, label: &str, elapsed: Duration, ok: bool) {
         if let Ok(mut journal) = self.journal.lock() {
             journal.steps.push(Timing {
@@ -348,10 +346,10 @@ impl Process {
 
     /// Print what the job spent and what its caches carried.
     ///
-    /// Steps come out slowest first, because the question a CI log is read
-    /// with is where the time went. The cache lines come out in the order the
-    /// layers acted, because that order is the story: what was restored
-    /// before the work, what the work reused, what was written after it.
+    /// Steps come out slowest first, because CI log readers ask where time
+    /// went. Cache lines come out in the order the layers acted. That order
+    /// shows what was restored, what the work reused, and what was written
+    /// after.
     pub(crate) fn report_journal(&self, lane: &str) {
         let Ok(journal) = self.journal.lock() else {
             return;
@@ -468,9 +466,9 @@ impl Process {
         require_os(&expected, label)
     }
 
-    /// What a predecessor job has to have left behind. Recorded rather than
-    /// checked while recording, for the same reason the platform is: whether
-    /// this checkout happens to hold the file says nothing about the lane.
+    /// What a predecessor job has to have left behind. It is recorded, not
+    /// checked while recording, just like the platform. Whether this checkout
+    /// holds the file says nothing about the lane.
     pub(crate) fn require_left_behind(&self, paths: &[String], by: &str) -> Result<()> {
         if self.record(Step::requirement(by, "left behind", paths)) {
             return Ok(());
@@ -484,10 +482,9 @@ impl Process {
         Ok(())
     }
 
-    /// Start a long-running child the lane owns for its duration. Recorded
-    /// rather than spawned while recording: a server that binds a port is a
-    /// side effect, and whether the binary happens to be built is not part of
-    /// what the lane asks for.
+    /// Start a long-running child the lane owns for its duration. It is
+    /// recorded rather than spawned while recording. Binding a port is a side
+    /// effect, and build state is not part of the lane request.
     pub(crate) fn spawn(&self, command: &mut Command, label: &str) -> Result<Option<Child>> {
         if self.record(Step::of(command, label, &self.root)) {
             return Ok(None);
@@ -667,9 +664,8 @@ fn output_text(output: Output, label: &str) -> Result<String> {
 }
 
 /// The borrowed text of a path a host or bridge command takes as a text-only
-/// argument. One strict conversion owns that boundary: the borrow keeps the
-/// caller's value one command argument, and the failure names the path the
-/// platform cannot carry as text.
+/// argument. One strict conversion keeps the value as one argument. On
+/// failure, the error names the path that cannot be text.
 pub(crate) fn path_text(path: &FsPath) -> Result<&str> {
     path.to_str()
         .with_context(|| format!("path is not UTF-8: {}", path.display()))
@@ -929,8 +925,8 @@ mod tests {
         );
     }
 
-    /// A step read from its output hands both streams over in the order they
-    /// were written, and a failure keeps the tail that says why, not the head.
+    /// A step read from its output returns both streams in write order. A
+    /// failure keeps the tail explaining why, not the head.
     #[cfg(unix)]
     #[test]
     fn a_transcript_holds_both_streams_and_a_failure_keeps_its_tail() {

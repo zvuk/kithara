@@ -66,8 +66,8 @@ impl Drop for GenerationLease {
     fn drop(&mut self) {
         drop(self.lock.take());
         if let Some(cleanup) = self.cleanup.take() {
-            // Retention is opportunistic — the next lease to fall away retries
-            // it — but a failure has to be sayable. Discarded, the cache simply
+            // Retention is opportunistic - the next lease to fall away retries
+            // it - but a failure has to be sayable. Discarded, the cache simply
             // stops shrinking and nothing anywhere records why.
             if let Err(error) = cleanup.run() {
                 warn!(%error, "self-cache retention cleanup failed");
@@ -113,10 +113,9 @@ pub(super) struct RefreshLock {
     _lock: FileLock,
 }
 
-/// Held from the start of a build of `xtask` until the binary it built is
-/// copied into a generation: one checkout builds in the directory at a time,
-/// and the host budget leaves the directory alone meanwhile. A CI build claims
-/// the directory for its checkout, settled before the next build may start.
+/// Held while `xtask` builds until the binary copies into a generation. One
+/// checkout builds there at a time, protected from the host budget. A CI build
+/// claims the directory, settled before the next build can start.
 #[derive(Debug)]
 pub(super) struct BuildLock {
     _sources: Option<Claim>,
@@ -148,9 +147,9 @@ pub(super) fn refresh(root: &Path) -> Result<RefreshLock> {
     Ok(RefreshLock { _lock: lock })
 }
 
-/// The lock lives in the build directory, not the checkout: every runner of a
-/// CI host builds in one directory, and Cargo's own lock ends with the build,
-/// before the binary is copied out of it. `var` reads the job's environment.
+/// The lock lives in the build directory, not the checkout. Runners share one
+/// build directory, and Cargo's lock ends before copying. `var` reads the
+/// job's environment.
 pub(super) fn build(
     checkout: &Path,
     target: &Path,
@@ -412,13 +411,10 @@ mod tests {
     /// What the cache holds and how old each entry is.
     ///
     /// A bare `!exists()` failure says only that one generation outlived the
-    /// sweep, which is the one thing already known. The gate has gone red on
-    /// that twice — 2026-08-21 and 2026-08-22 — and stayed green through 925
-    /// repetitions off it, so the next occurrence has to carry its own
-    /// diagnosis: retention protecting the wrong generation shows up as a
-    /// missing sibling, a clock stepped backwards as an age that will not
-    /// subtract, and a cleanup that failed on the way to the delete as
-    /// everything still in place.
+    /// sweep. The gate failed on that twice (2026-08-21 and 2026-08-22) and
+    /// passed 925 repeats. Next time, this census aids diagnosis. A missing
+    /// sibling shows wrong retention; a bad age shows clock rollback.
+    /// Everything still present shows cleanup failed before deleting.
     fn census(cache: &Path) -> Vec<String> {
         let now = SystemTime::now();
         let mut lines = fs::read_dir(cache)
@@ -632,8 +628,8 @@ mod tests {
         Ok(())
     }
 
-    /// The host budget removes what no job leases, and between Cargo's build
-    /// and the copy into a generation Cargo holds no lock of its own there.
+    /// The host budget removes unleased builds. Between Cargo's build and the
+    /// generation copy, Cargo holds no lock there.
     #[test]
     fn the_host_budget_leaves_a_build_directory_alone_while_xtask_builds_there() -> Result<()> {
         let temp = tempfile::tempdir()?;
@@ -692,10 +688,9 @@ mod tests {
         Ok(())
     }
 
-    /// In a CI job xtask builds in the runner's build root, beside the alias
-    /// the lanes build through, and claims its directory as a lane claims its
-    /// own: left unclaimed, it would build against the stamps the last lane's
-    /// claim gave the checkout, which say nothing about what xtask built.
+    /// In CI, xtask builds in the runner's build root beside the lane alias.
+    /// It claims its directory just like a lane does. Left unclaimed, it would
+    /// build against the last lane's stamps, which ignore xtask.
     #[cfg(unix)]
     #[test]
     fn a_ci_build_beside_the_alias_claims_the_checkout() -> Result<()> {

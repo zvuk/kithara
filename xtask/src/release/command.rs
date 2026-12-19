@@ -168,12 +168,11 @@ pub(crate) fn publish_pages(
     Ok(())
 }
 
-/// The rolling build channel. A nightly is not a version: it carries no
-/// manifest checksum, reaches no crate registry, and answers one question —
-/// what does the head of the default branch build into today. One tag holds
-/// it, and every run replaces that tag, its release, and its package files
-/// wholesale, because an asset cannot take new bytes under a name a release
-/// already uses. A consumer pins the tag once and follows the branch.
+/// The rolling build channel. A nightly has no version, manifest checksum, or
+/// registry entry. It shows what the default branch head builds today. One tag
+/// holds it, and each run replaces the tag, release, and assets. Assets cannot
+/// take new bytes under an existing name. A consumer pins the tag once and
+/// follows the branch.
 pub(crate) fn publish_nightly(ctx: &Ctx, source: &str, artifacts: &Path) -> Result<()> {
     let ext = KitharaExt::from_ctx(ctx)?;
     let cfg = &ext.release;
@@ -228,9 +227,9 @@ fn release_assets(cfg: &ReleaseConfig, artifacts: &Path) -> Result<Vec<PathBuf>>
         .collect()
 }
 
-/// Whatever the build jobs handed over. The primary framework has to be there —
-/// without it the channel publishes nothing anyone asked for — and the rest
-/// ships when it was built, so one lane failing does not withhold the others.
+/// Whatever the build jobs handed over. The primary framework must exist so
+/// the channel publishes real output. Other artifacts ship when built, so one
+/// lane failure spares the rest.
 fn nightly_assets(cfg: &ReleaseConfig, artifacts: &Path) -> Result<Vec<PathBuf>> {
     let primary = artifacts.join(&cfg.core_asset);
     if !primary.is_file() {

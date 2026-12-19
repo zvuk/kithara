@@ -79,10 +79,9 @@ impl GitlabConfig {
         })
     }
 
-    /// Every job that runs a declared lane, as (job name, lane name). The
-    /// Windows host carries no `just`, so it reaches xtask through cargo, and
-    /// the Linux pool runs the command GitHub runs; every spelling names the
-    /// same lane, and the lane name is the first word after the subcommand.
+    /// Every job that runs a declared lane, as (job name, lane name). Windows
+    /// lacks `just` and runs xtask through cargo; Linux matches GitHub. Every
+    /// spelling names the same lane right after the subcommand.
     fn lane_jobs(&self) -> Vec<(String, String)> {
         const INVOCATIONS: [&str; 3] = [JUST_LANE, CARGO_LANE, POOL_LANE];
 
@@ -115,7 +114,7 @@ impl GitlabConfig {
     }
 
     /// The pipeline kinds a job's rules admit, following `extends` and
-    /// `!reference` to wherever the rules actually live.
+    /// `!reference` to wherever the rules live.
     fn admitted_kinds(&self, job: &str) -> BTreeSet<String> {
         self.rules_owner(job).map_or_else(BTreeSet::new, |owner| {
             self.admitted_kinds_inner(&owner, false, &mut Vec::new())
@@ -786,10 +785,9 @@ fn judged_jobs_stage_only_checkout_cleaned_verdict_evidence() {
 }
 
 /// A suite run on a native host writes its hang dumps where the job uploads
-/// them. Left unnamed, the harness falls back to the host's scratch root,
-/// which every job of the same trust shares and no job uploads; `target` is
-/// no better here, since it links to the lane's build and outlives the job.
-/// The checkout-cleaned evidence directory holds only this job's dumps.
+/// them. Left unnamed, the harness uses the shared scratch root, which jobs
+/// never upload. `target` links to the lane build and outlives the job. The
+/// checkout-cleaned evidence directory holds only this job's dumps.
 #[test]
 fn every_gitlab_suite_run_uploads_its_own_hang_dumps() {
     const DUMP_DIR: &str = "KITHARA_HANG_DUMP_DIR";
@@ -856,12 +854,10 @@ fn every_gitlab_suite_run_uploads_its_own_hang_dumps() {
     assert!(checked > 0, "no GitLab job runs a suite lane");
 }
 
-/// A lane on a host that carries `just` builds in a build root of its own
-/// checkout's, beside the checkout rather than in it: the runner cleans the
-/// checkout before every job. Cargo is told the root, and the lane runner
-/// builds behind the alias inside it. The bootstrap build sits in the same
-/// root, and the compiler-cache server is the checkout's, so two jobs on one
-/// runner never share one, nor retire the one the other compiles through.
+/// A lane on a `just` host builds beside the checkout, since the runner cleans
+/// it. Cargo gets the root, and the lane runner builds behind its alias. The
+/// bootstrap sits in that root. Each checkout owns its compiler-cache server,
+/// preventing cross-job interference or early shutdown.
 #[test]
 fn every_lane_run_through_just_builds_in_a_root_beside_its_own_checkout() {
     const CHECKOUT: &str = "${CI_PROJECT_DIR}";
@@ -977,9 +973,8 @@ fn job_tags(config: &GitlabConfig, job: &str) -> Vec<String> {
         .collect()
 }
 
-/// The host's executable is what its periodic agents and the control
-/// registration run, so only reviewed default-branch code replaces it, and it
-/// is built on a build registration.
+/// The host executable runs periodic agents and the control registration. Only
+/// reviewed default-branch code replaces it, built on a build registration.
 #[test]
 fn only_a_merge_replaces_the_host_executable_and_a_build_slot_builds_it() {
     let config = GitlabConfig::load(&workspace_root());
@@ -1457,11 +1452,9 @@ fn the_gitlab_only_profile_carries_lanes_with_automatic_kinds() {
     }
 }
 
-/// `GIT_CONFIG_COUNT` is the git binary's protocol and libgit2 does not read
-/// it, so pinning the HTTP version alone leaves Cargo's own fetch on the
-/// stalling one: `deps:deny` spent twenty-five minutes listing the `boringssl`
-/// submodule's refs before its job timed out. The two halves are one
-/// workaround and neither carries the other.
+/// `GIT_CONFIG_COUNT` configures only the git binary, not libgit2. Pinning
+/// HTTP alone leaves Cargo's fetch stalling; `deps:deny` timed out after 25
+/// minutes on `boringssl`. Both halves form one workaround.
 #[test]
 fn cargo_fetches_through_the_git_binary_that_reads_the_pinned_http_version() {
     let pipeline = yaml(workspace_root().join(".gitlab/ci/pipeline.yml"));
@@ -1921,15 +1914,12 @@ fn suite_producers(config: &GitlabConfig, job: &str) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// A run names platforms, or a release version, in the variables it is started
-/// with, and only the trigger hands those to the child. A dispatcher that
-/// spells one as a job variable naming itself hands down the literal `$NAME`
-/// on every run that does not set it, and a rule reads that as a value: a
-/// release run naming no platform started the platform matrix beside the
-/// release.
-/// The bridge starts a draft pull request's run with
-/// `KITHARA_QUARANTINE_DRAFT`. It is a branch in what it runs and a quarantine
-/// in what it may trust, and the quarantine dispatcher leaves it alone.
+/// A run names platforms or a release version in start variables handed only
+/// by the trigger. Self-referencing job variables pass literal `$NAME` when
+/// unset, triggering wrong rules. That once started the platform matrix during
+/// a release without platforms. The bridge starts a draft pull request's run
+/// with `KITHARA_QUARANTINE_DRAFT`. It is a branch in what it runs and a
+/// quarantine in what it can trust. The quarantine dispatcher leaves it alone.
 #[test]
 fn a_draft_pull_request_runs_as_a_branch_under_quarantine_trust() {
     let dispatch = yaml(workspace_root().join(".gitlab-ci.yml"));
@@ -2146,13 +2136,11 @@ fn superseded_review_checks_are_cancelable_in_the_child_pipeline() {
     );
 }
 
-/// The same contract on the Mac mini, followed from the door to the job: a run
-/// started on the default branch with `KITHARA_PROVISION=1` passes the
-/// workflow, one dispatcher turns it into a kind, and that kind carries the
-/// roll-out and nothing else. The rules once named `main`, `nightly` and
-/// `release`, but the workflow admitted no run that could ask, and a variable
-/// the run was started with did not reach the child, so the job could not be
-/// started at all.
+/// The same contract on the Mac mini runs from door to job. A default-branch
+/// run with `KITHARA_PROVISION=1` passes workflow, turns into a kind, and runs
+/// only the roll-out. Rules once named `main`, `nightly`, and `release`, yet
+/// workflow rejected callers and dropped variables. So the job could not start
+/// at all.
 #[test]
 fn a_provisioning_run_on_the_default_branch_reaches_the_mac_roll_out_alone() {
     const DOOR: &str = "($CI_PIPELINE_SOURCE == \"web\" || $CI_PIPELINE_SOURCE == \"api\") && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $KITHARA_PROVISION == \"1\"";
@@ -2234,10 +2222,9 @@ fn a_provisioning_run_on_the_default_branch_reaches_the_mac_roll_out_alone() {
     );
 }
 
-/// Linux work runs on the native pool, never on a guest of the Mac host. A
-/// job runs a lane the way GitHub does exactly when it is on the pool, since
-/// only the pool's workers carry their cache roots in their own environment,
-/// and the pool switch comes first in its rules so it removes every one.
+/// Linux work runs on the native pool, never on a Mac guest. Only pool workers
+/// carry cache roots in their environment. The pool switch comes first in its
+/// rules to remove every guest match.
 #[test]
 fn linux_lanes_run_on_the_native_pool_behind_its_switch() {
     let config = GitlabConfig::load(&workspace_root());

@@ -26,14 +26,12 @@ pub(super) fn validate_version(version: &str) -> Result<()> {
     Ok(())
 }
 
-/// Tag `version` on a commit that stamps the Swift manifest with the built
-/// framework's checksum and renders the changelog on top of `source`, the
-/// commit the release jobs built, and answer with that commit. No branch
-/// moves: the tag alone reaches the stamp commit. A re-run finds the tag it
-/// made and pushes it wherever it is missing. A tag another build made is
-/// replaced, releases and all, while `registered` — the release's crates
-/// crates.io already holds at `version` — is empty, and stops the release once
-/// it is not: the registry keeps what it took, so that release is final.
+/// Tag `version` on a commit stamping the Swift manifest checksum and
+/// changelog on `source`. Returns that commit; no branch moves, only the tag
+/// points to it. A rerun finds its tag and pushes it where missing. Another
+/// build's tag is replaced if `registered` (crates already on crates.io at
+/// `version`) is empty. If crates are already registered, it stops because
+/// registry publishes are final.
 pub(super) fn ensure(
     cfg: &ReleaseConfig,
     tools: &ToolsConfig,
@@ -151,9 +149,9 @@ fn existing_tag(
     Ok(Existing::Replace)
 }
 
-/// Take the release under `tag` down on both remotes, then the tag itself,
-/// here and wherever `found` lists it, so the stamp that replaces it is pushed
-/// everywhere and the changelog no longer sees the old one.
+/// Delete the release under `tag` on both remotes, then delete the tag. It
+/// clears local and listed remote tags so the new stamp pushes everywhere and
+/// the changelog ignores the old one.
 fn retract(
     cfg: &ReleaseConfig,
     root: &Path,
@@ -275,8 +273,8 @@ fn agreed(tag: &str, remotes: &[Remote], found: &[Option<String>]) -> Result<Opt
 }
 
 /// Whether the tagged commit is the stamp of `source` for `version` with the
-/// framework built here: one parent, the built commit, and a manifest that
-/// names the version and the checksum.
+/// framework built here. Checks for one parent (the built commit) and a
+/// manifest naming the version and checksum.
 fn stamp_matches(
     parents: &str,
     manifest: &str,

@@ -11,9 +11,9 @@ use crate::BuildProfile;
 
 pub(super) type Features = BTreeMap<String, BTreeSet<String>>;
 
-/// A `cargo tree` whose output is parsed, so it never inherits a forced colour:
-/// a runner that sets `CARGO_TERM_COLOR=always` wraps the duplicate marker in
-/// escapes, and the marker then reads as a feature name.
+/// A `cargo tree` whose output is parsed, so it never inherits forced color.
+/// `CARGO_TERM_COLOR=always` wraps the duplicate marker in escapes that look
+/// like a feature name.
 fn tree(root: &Path) -> Command {
     let mut command = Command::new("cargo");
     command

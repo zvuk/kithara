@@ -285,8 +285,8 @@ pub(crate) const GLOBAL_CI_INPUTS: &[&str] = &[
 
 /// Source that implements CI itself: the executor every lane runs under,
 /// rather than the command a lane runs. A change confined to these paths is
-/// verified by the lanes that own them, not by the product suites the executor
-/// merely starts. Everything else under `xtask/` is shared with the commands
+/// checked by the lanes that own them, not by the product suites the executor
+/// only starts. Everything else under `xtask/` is shared with the commands
 /// that produce a product verdict, so it stays a full run.
 pub(crate) const CI_ORCHESTRATION_INPUTS: &[&str] = &["xtask/src/ci/"];
 
@@ -333,13 +333,12 @@ pub(crate) const CACHE_REGION: &str = "us-east-1";
 
 /// Where sccache keeps its objects inside a scope's bucket.
 ///
-/// They used to sit at the bucket root with no common prefix, which is why
-/// retention had to be a single unfiltered rule expiring everything after a
-/// day. That rule also governed the snapshot layers, so a multi-gigabyte
-/// source layer would have been republished daily. Naming the compiler cache
-/// gives each layer its own retention, and the evictor its own entries. The
-/// cost is paid once: existing compiler-cache objects sit at the old keys and
-/// are not read again.
+/// They used to sit at the bucket root with no common prefix. That forced one
+/// unfiltered rule expiring everything after a day. That rule also governed
+/// snapshot layers, republishing multi-gigabyte source layers daily. Naming the
+/// compiler cache gives each layer its own retention, and the evictor its own
+/// entries. The cost is paid once: existing compiler-cache objects sit at the
+/// old keys and are not read again.
 pub(crate) const SCCACHE_PREFIX: &str = "sccache";
 
 /// Where kache keeps its objects inside a scope's bucket, beside sccache's.
@@ -372,7 +371,7 @@ pub(crate) const CACHE_SERVICE_IMAGE: &str = "kithara-ci-cache:local";
 /// the one container the stack is.
 pub(crate) const CACHE_STORE_URL: &str = "http://127.0.0.1:9000";
 
-/// How long one request asking the starting store whether it is ready may
+/// How long one request asking the starting store whether it is ready can
 /// take before the next one is due.
 pub(crate) const CACHE_READY_REQUEST: Duration = Duration::from_secs(2);
 
@@ -419,9 +418,9 @@ pub(crate) const PROFILE_KEYS: &[&str] =
 #[cfg(unix)]
 pub(crate) const OPEN_FILES: u64 = 65536;
 
-/// How often the gate re-asks a volume it is waiting on. What it waits for
-/// is a neighbouring job ending, so it re-asks on the scale a job finishes
-/// on rather than the scale a compiler writes files on.
+/// How often the gate re-asks a volume it is waiting on. It waits for a
+/// neighbouring job to finish, so it polls on job scale, not compiler write
+/// scale.
 pub(crate) const JOB_ROOM_POLL: Duration = Duration::from_secs(15);
 
 /// The bytes a CI job needs free on the volume it builds on, told by the
@@ -472,20 +471,19 @@ pub(crate) const BUILD_ROOT_MOUNT: &str = "/cache/target";
 pub(crate) const BUILD_SLOTS_DIR: &str = "builds";
 pub(crate) const BUILD_SLOTS_MOUNT: &str = "/cache/builds";
 
-/// The host directory, under the cache root, holding one kache directory per
-/// trust, and where a Linux runner mounts its trust's: the host file the
-/// runner writes on every start and the store it names.
+/// Host directory under the cache root holding one kache directory per trust.
+/// Linux runners mount their trust's directory there for the runner-written
+/// file and store.
 pub(crate) const KACHE_DIR: &str = "kache";
 pub(crate) const KACHE_MOUNT: &str = "/cache/kache";
 pub(crate) const KACHE_HOST_FILE: &str = "host.toml";
 pub(crate) const KACHE_STORE: &str = "store";
 pub(crate) const KACHE_LOCAL_ROOT_ENV: &str = "KITHARA_CI_COMPILER_CACHE_ROOT";
-/// Where a Linux runner mounts the Cargo home of its trust: the image's own
-/// `CARGO_HOME`, so a job that names no home and one that is told it key their
-/// compilations alike.
+/// Where a Linux runner mounts the Cargo home of its trust. Matching the
+/// image's `CARGO_HOME` keeps compilations keyed alike whether set or omitted.
 pub(crate) const CARGO_HOME_MOUNT: &str = "/home/runner/.cargo";
-/// Where an Android runner mounts its Gradle user home: the default home of
-/// the image's user, so the wrapper and every build find it without being told.
+/// Where an Android runner mounts its Gradle user home. Matching the image
+/// user's default lets the wrapper and builds find it automatically.
 pub(crate) const GRADLE_HOME_MOUNT: &str = "/home/runner/.gradle";
 
 /// The host directory, under the cache root, that `production/main` claims its
@@ -494,10 +492,9 @@ pub(crate) const GRADLE_HOME_MOUNT: &str = "/home/runner/.gradle";
 pub(crate) const PREVIOUS_LANES: &str = "lanes";
 pub(crate) const PREVIOUS_LANES_MOUNT: &str = "/cache/lanes";
 
-/// Where a trusted operator seeds the action archives the official runner
-/// consumes, and where a Linux runner mounts them. The directory is not under
-/// the cache root and never is: a job must not be able to write the executable
-/// action content its own workflow runs.
+/// Where a trusted operator seeds action archives, and where a Linux runner
+/// mounts them. It never sits under the cache root. Jobs must not write
+/// executable action content that their own workflow runs.
 pub(crate) const ACTION_ARCHIVE_ROOT: &str = "/etc/kithara-ci/action-archives";
 pub(crate) const ACTION_ARCHIVE_MOUNT: &str = "/cache/action-archives";
 
@@ -518,8 +515,8 @@ pub(crate) const PREVIOUS_BOOTSTRAP: &str = "bootstrap";
 /// slots, each with its `.lock` beside it.
 pub(crate) const PREVIOUS_TARGET_SLOTS: &str = "target-slots";
 
-/// The cache namespaces `production/main` writes on a Mac host and this layout
-/// does not: its xtask bootstraps, its lane build slots and its compiler-cache
+/// Cache namespaces `production/main` writes on a Mac host that this layout
+/// omits. These are xtask bootstraps, lane build slots, and compiler-cache
 /// slot locks. Cleanup keeps them whatever the profile lists until the branch
 /// that deployed the host merges.
 pub(crate) const PREVIOUS_CACHE_NAMESPACES: [&str; 3] = [
@@ -531,7 +528,7 @@ pub(crate) const PREVIOUS_CACHE_NAMESPACES: [&str; 3] = [
 /// What a job reuses, before its build paths and linker entries are added.
 pub(crate) const CACHE_ENVIRONMENT: [&str; 6] = [
     // Encoded audio fixtures. Their default home is the container's own temp
-    // directory, and a container serves one job and is thrown away — so every
+    // directory, and a container serves one job and is thrown away - so every
     // job re-encoded every fixture it touched, and a test that builds one
     // inside its own deadline lost the race under load. Entries are
     // content-addressed and namespaced by a build fingerprint, so sharing them
@@ -558,28 +555,27 @@ pub(crate) const CACHE_ENVIRONMENT: [&str; 6] = [
     "SCCACHE_BASEDIRS=/runner/_work/kithara/kithara",
 ];
 
-/// Address blocks a job has no business reaching. The machine's neighbours live
-/// on private addresses, and a CI job that can open a port on them is a CI job
-/// that can read a database it was never given.
+/// Address blocks a job has no business reaching. Neighbours live on private
+/// addresses. A CI job opening a port there could read a database it was never
+/// given.
 pub(crate) const PRIVATE_BLOCKS: [&str; 3] = ["172.16.0.0/12", "10.0.0.0/8", "192.168.0.0/16"];
 
-/// A mode only its owner may read and write.
+/// A mode only its owner can read and write.
 pub(crate) const OWNER_ONLY: u32 = 0o600;
 pub(crate) const OWNER_DIRECTORY: u32 = 0o700;
 
-/// A mode anyone may read and run, and only its owner may write.
+/// A mode anyone can read and run, and only its owner can write.
 pub(crate) const EXECUTABLE: u32 = 0o755;
 
-/// A mode anyone may read, and only its owner may write.
+/// A mode anyone can read, and only its owner can write.
 pub(crate) const WORLD_READABLE: u32 = 0o644;
 
 /// Installed profile every Linux CI machine reads through
 /// `KITHARA_CI_LINUX_CONFIG`.
 pub(crate) const LINUX_CONFIG_PATH: &str = "/etc/kithara-ci/linux-host.toml";
 
-/// The machine commands a Linux provisioning pass runs as root, in order: the
-/// cache mounts this commit's runners use are created and handed to the job
-/// user before the services that start those runners are installed.
+/// Root commands a Linux provisioning pass runs in order. They create cache
+/// mounts for the job user before installing the runner services.
 pub(crate) const LINUX_PROVISION_STEPS: [&str; 2] = ["bootstrap", "install-services"];
 
 pub(crate) const API_VERSION: &str = "X-GitHub-Api-Version";
@@ -607,7 +603,7 @@ pub(crate) const HOST_VM_PACKAGES: [&str; 8] = [
 /// Where the guest reaches the shared directories.
 ///
 /// virtiofs auto-mounts them under `/Volumes/My Shared Files`, and GNU make
-/// cannot represent a path containing spaces at all — space is its separator
+/// cannot represent a path containing spaces at all - space is its separator
 /// between targets, with no escape. `xcrun` resolves symlinks before handing
 /// the toolchain path to cmake, cmake writes it into the generated Makefile,
 /// and make then reports `/Volumes/My: No such file or directory`. Only a real
@@ -621,21 +617,15 @@ pub(crate) const BOOT_ATTEMPTS: u32 = 40;
 pub(crate) const BOOT_POLL: Duration = Duration::from_secs(5);
 pub(crate) const WAIT_SECONDS: u32 = 7200;
 
-/// How many jobs a guest serves before it is thrown away. The build
-/// directory is kept between jobs, so it only ever grows, and the guest's
-/// own disk is what runs out first.
+/// Maximum jobs a guest serves before replacement. The kept build directory
+/// grows on each job until the guest disk fills.
 ///
-/// Measured over one nightly: the 90-gigabyte disk presents a 78-gibibyte
-/// container, macOS and its swap hold about 20 of it, and eleven macOS
-/// jobs left 44 gibibytes under `target` — 18 in `debug`, 9 in
-/// `test-release`, the rest spread over one directory per Apple triple.
-/// That reached 114 mebibytes free, and `apple:ios` stopped in `lipo` on
-/// "No space left on device" while writing the universal archive.
+/// Measured on one nightly: a 90 GB disk gives a 78 GiB container. macOS and
+/// swap take 20 GiB; eleven jobs left 44 GiB in `target`. That left 114 MiB
+/// free, failing `apple:ios` in `lipo` with no space.
 ///
-/// Six jobs keeps the peak near 30 gibibytes, which leaves room for the
-/// transient a universal link needs. It costs one extra cold build per
-/// nightly. Raising it again means giving the guest a larger disk, and
-/// that needs room on the CI volume the quota does not currently allow.
+/// Six jobs cap peak usage near 30 GiB, leaving room for universal links. It
+/// adds one cold build per nightly. Raising this needs more CI quota.
 pub(crate) const MAX_BUILDS: u32 = 6;
 
 pub(crate) const LAUNCHCTL: &str = "/bin/launchctl";
@@ -681,8 +671,8 @@ pub(crate) const APFS_LIST: &str = "\
 |       Capacity Quota:            300000002048 B (300.0 GB) (9.6% reached)\n\
 |       Sealed:                    No\n";
 
-/// Where `ci lane` tells the job's later steps the timing reports its build wrote are: the
-/// job's own temporary copy, told only when that build wrote one.
+/// Env var where `ci lane` tells later steps the timing-report path. Set only
+/// when the build wrote a report.
 pub(crate) const LANE_TIMINGS_ENV: &str = "KITHARA_LANE_TIMINGS";
 
 /// Where `ci lane` tells the job's later steps its copy of a lane's report
@@ -695,9 +685,8 @@ pub(crate) const CARGO_TIMINGS_DIR: &str = "cargo-timings";
 /// Cargo's latest timing report, alongside its timestamped copies.
 pub(crate) const CARGO_TIMING_FILE: &str = "cargo-timing.html";
 
-/// What a rebuild check adds to the step it repeats: build without running,
-/// have cargo say why it builds each unit, and say it in plain text, since a
-/// runner that forces colour wraps cargo's status words in escapes.
+/// Arguments a rebuild check adds to its repeated step. It builds without
+/// running, asks cargo why each unit builds, and disables colour escapes.
 pub(crate) const REBUILD_CHECK_ARGS: [&str; 4] =
     ["--no-run", "--cargo-verbose", "--color", "never"];
 
@@ -721,9 +710,8 @@ pub(crate) const UNIT_HASH_LEN: usize = 16;
 /// caches in. On the cache share it is a namespace cleanup keeps.
 pub(crate) const CARGO_HOME_DIR: &str = "cargo";
 
-/// Where a CI job's lanes take their build slots, when not in the root Cargo
-/// is told: runners that share their lanes' builds are told the directory they
-/// share.
+/// Env var naming where a CI job's lanes take build slots outside Cargo's
+/// root. Runners sharing lane builds get the shared directory.
 pub(crate) const BUILD_SLOTS_ENV: &str = "KITHARA_CI_BUILD_SLOTS";
 
 /// The link in a build root every build of the root's runner goes through,
@@ -758,9 +746,8 @@ pub(crate) const CARGO_LOCK: &str = ".cargo-lock";
 /// target triple or not.
 pub(crate) const CARGO_LOCK_DEPTH: usize = 2;
 
-/// How far below a build directory a job's lease and heartbeat sit: at its
-/// top, or one level down, where `production/main`'s executor slots lease the
-/// build inside them.
+/// Directory depth of a job's lease and heartbeat below a build directory.
+/// Depth 0 is the top; depth 1 matches `production/main` executor slots.
 pub(crate) const LEASE_DEPTH: usize = 1;
 
 /// The window build directory tests keep an unused unit for.
@@ -796,19 +783,18 @@ pub(crate) const SIMCTL_INVALID_DEVICE: &str = "Invalid device";
 
 pub(crate) const SIMCTL_INVALID_DEVICE_EXIT: i32 = 148;
 
-/// Lanes no pipeline schedules and no fleet claims. Each one is reached by
-/// name alone and says so with empty membership, which is a declaration
-/// rather than an oversight - and naming them here is what keeps a lane
-/// that merely forgot its membership from hiding among them.
+/// Lanes no pipeline schedules and no fleet claims. Empty membership declares
+/// that each lane runs only by name. Listing them here catches lanes that only
+/// forgot their membership.
 #[cfg(test)]
 pub(crate) const BY_NAME_ONLY: [&str; 1] = ["deep-ui"];
 
 /// Current default linker for Linux CI jobs, as target-scoped Cargo variables.
 ///
-/// Cargo timing establishes that the build dominates the test lane but does
-/// not split code generation from linking, so `lld` is a controlled candidate,
-/// not a root-cause conclusion. The image also carries `mold` for a separately
-/// measured target-scoped override. `sccache` cannot reuse final link outputs.
+/// Cargo timing shows builds dominate the test lane, without splitting codegen
+/// from linking. So `lld` is a controlled candidate, not a root-cause
+/// conclusion. The image also carries `mold` for a separately measured
+/// target-scoped override. `sccache` cannot reuse final link outputs.
 ///
 /// Scoped per target rather than through `RUSTFLAGS`, which would follow the
 /// wasm and Apple builds to hosts that have no `ld.lld`. Both Linux triples are
@@ -829,19 +815,18 @@ pub(crate) const LINUX_LINKER_RUSTFLAGS: &str = "-Clink-arg=-fuse-ld=lld";
 
 /// A runner owns one cache daemon for the life of its job or container.
 ///
-/// The daemon can be ready well before a lane reaches its first compiler
-/// process, so the default idle expiry would make an otherwise initialized
-/// cache disappear and force concurrent clients to race its restart.
+/// The daemon can be ready long before the first compiler call. Default idle
+/// expiry would drop the cache and force concurrent clients to race its
+/// restart.
 pub(crate) const SCCACHE_IDLE_TIMEOUT: &str = "0";
 
-/// How many `main` runs the journal keeps. One is not enough: a test that fails
-/// a quarter of the time would otherwise land in a branch's column whenever the
-/// single remembered run happened to be green, and block on its own noise.
+/// How many `main` runs the journal keeps. One is not enough: a 25% flaky test
+/// would block a branch whenever that single run was green.
 pub(crate) const REMEMBERED_RUNS: usize = 5;
 
 /// Where the verdict expects every lane to leave what it produced. Artifacts
-/// travel between runners at their own paths, so one directory is what makes a
-/// report from the simulator and a report from a container comparable.
+/// travel at their own paths, so one directory keeps simulator and container
+/// reports comparable.
 pub(crate) const REPORT_DIR: &str = ".ci-artifacts/junit";
 pub(crate) const IOS_ARTIFACTS_DIR: &str = ".ci-artifacts/ios";
 pub(crate) const IOS_BUILD_RETENTION_MARKER: &str = ".kithara-ios-build-retained";
@@ -859,10 +844,10 @@ pub(crate) const IOS_RUST_JUNIT: &str = "target/nextest/ios/junit.xml";
 pub(crate) const IOS_RUST_REPORT: &str = "apple-ios-test-rust";
 pub(crate) const XCBEAUTIFY_DOWNLOAD_TIMEOUT_SECS: &str = "120";
 
-/// The pipeline kinds a lane may name. Kept beside the cache groups, which the
-/// catalog already validates by name for the same reason: the executor's enum
-/// lives in `ci::run`, and a lane is refused at configuration load, before any
-/// executor is consulted. `lane_config.rs` pins the two lists together.
+/// The pipeline kinds a lane can name. Kept beside cache groups, which the
+/// catalog validates by name for the same reason. The executor enum lives in
+/// `ci::run`, and config load rejects unknown kinds early. `lane_config.rs`
+/// pins the two lists together.
 pub(crate) const PIPELINE_KINDS: [&str; 9] = [
     "bench",
     "branch",
@@ -876,7 +861,7 @@ pub(crate) const PIPELINE_KINDS: [&str; 9] = [
 ];
 
 /// Pairs of `(kinds_github, kinds_gitlab)` that fire together on the same PR
-/// event: a lane in both would verify one pull request twice. Standalone GitLab
+/// event: a lane in both would check one pull request twice. Standalone GitLab
 /// MRs (`kinds_gitlab = ["merge-request"]`) have no backing GitHub run, so
 /// `"merge-request"` is intentionally valid on both providers.
 pub(crate) const PAIRED_REVIEW_KINDS: [(&str, &str); 3] = [
@@ -895,10 +880,9 @@ pub(crate) const GITLAB_CATALOG_OUTPUT: &str = ".gitlab/ci/catalog.yml";
 pub(crate) const LANE_ROLES: [&str; 6] =
     ["gate", "platforms", "deep", "mutants", "quality", "release"];
 
-/// The lane's own executable. A Windows job runs the binary it started as
-/// rather than `cargo xtask`, which would rebuild it - and Windows refuses to
-/// replace a running image, so Cargo reported that as a failure to remove
-/// `xtask.exe`.
+/// The lane's own executable. Windows jobs run the started binary, not
+/// `cargo xtask`. Rebuilding it fails because Windows refuses to replace a
+/// running image.
 pub(crate) const SELF_PROGRAM: &str = "<xtask>";
 
 /// The checkout a lane resolves in. A compiler flag that has to name a file in
@@ -923,8 +907,8 @@ pub(crate) const ELEMENT_PATH: &str = "clock-components/title";
 /// differ by before the programme ends non-zero.
 pub(crate) const GALLERY_BUDGET: &str = "crates/kithara-ui-gallery/parity-budget.txt";
 
-/// The sets this programme writes, cleared before it starts so a set left
-/// by an earlier run cannot be compared as if this run had taken it.
+/// Sets this programme writes, cleared before start. Old sets cannot be
+/// compared as if this run took them.
 pub(crate) const SETS: [&str; 5] = ["iced", "masonry", "masks", "parts", "studio"];
 
 pub(crate) const STUDIO_BUDGET: &str = "crates/kithara-app/assets/ui/parity-budget.txt";
@@ -938,7 +922,7 @@ pub(crate) const STUDIO_CAPTURE: &str = "KITHARA_STUDIO_CAPTURE";
 pub(crate) const DEFAULT_USER_AGENT: &str = "xtask-publish";
 
 /// The directory under the workspace target where a publication dry run
-/// verifies its packaged crates.
+/// checks its packaged crates.
 pub(crate) const PUBLISH_VERIFICATION_DIR: &str = "publish-verify";
 
 /// Who every commit the release makes is recorded as. The commits land in a
@@ -957,8 +941,8 @@ pub(crate) const CHANGELOG: &str = "# Changelog\n\n\
     ## [0.0.1](https://github.com/zvuk/kithara/releases/tag/v0.0.1) - 2026-07-01\n\n\
     ### Fixed\n\n- Older fix\n";
 
-/// The section's own layout; the panel, tabs, and palette are the player
-/// page's, so the section reads as part of the page it is added to.
+/// The section's own layout. Panel, tabs, and palette come from the player
+/// page so the section matches it.
 pub(crate) const STYLE: &str = "
 .release{flex:1 1 460px;min-width:0}
 .release a{color:var(--accent-strong);text-decoration:none}
@@ -1070,22 +1054,21 @@ export function checkRuntime() {
 "#;
 
 /// How long to wait for the guest to start installing, in one-second
-/// attempts, answering the boot prompt until it does.
+/// tries, answering the boot prompt until it does.
 pub(crate) const GUEST_PROMPT_ATTEMPTS: u32 = 40;
 
 /// How long to wait for an enrolled guest to report for work, in ten-second
-/// attempts. A guest that has just been given its credentials signs in,
+/// tries. A guest that has just been given its credentials signs in,
 /// enrols, and starts the runner, which takes minutes.
 pub(crate) const GUEST_ENROLMENT_ATTEMPTS: u32 = 60;
 
 /// How long to watch for the power-off that ends the first install phase, in
-/// thirty-second attempts.
+/// thirty-second tries.
 pub(crate) const GUEST_FIRST_PHASE_ATTEMPTS: u32 = 60;
 
-/// How long to wait for a guest to provision itself, in thirty-second
-/// attempts. It installs the build tools and compiles its cargo tools from
-/// source, the larger part of the two hours a whole install takes; three hours
-/// tells slow from stuck.
+/// How long to wait for a guest to provision itself, in thirty-second tries.
+/// It installs build tools and compiles cargo tools during a two-hour install.
+/// Three hours separates slow from stuck.
 pub(crate) const GUEST_PROVISION_ATTEMPTS: u32 = 360;
 
 /// What starts every line a guest writes for the host on its first serial
@@ -1095,8 +1078,8 @@ pub(crate) const GUEST_CONSOLE_PREFIX: &str = "kithara-guest:";
 /// How many of a guest's own console lines a failure carries.
 pub(crate) const GUEST_CONSOLE_TAIL: usize = 20;
 
-/// With fewer whole days than this left on its evaluation licence, a guest is
-/// built again: a daily attempt gets a week of tries before it expires.
+/// With fewer whole days left on its evaluation licence, a guest is rebuilt.
+/// A daily try gets a week of retries before expiry.
 pub(crate) const GUEST_RENEWAL_DAYS: u64 = 7;
 
 /// A tracked file a Windows guest is built from, rather than anything pasted
@@ -1126,7 +1109,7 @@ pub(crate) const SERVICE_HEALTH_TIMER: &str = "kithara-ci-health.timer";
 /// Outside endpoints every lane reaches: the crate index and the forge.
 pub(crate) const EXTERNAL_ENDPOINTS: [&str; 2] = ["index.crates.io:443", "github.com:443"];
 
-/// How long one TCP connect to an outside endpoint may take before health
+/// How long one TCP connect to an outside endpoint can take before health
 /// reports it unreachable.
 pub(crate) const EXTERNAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -1160,9 +1143,9 @@ pub(crate) const MAC_MEASURE_RUNNER: &str = "macos-measured";
 pub(crate) const MAC_MEASURE_TAG: &str = "kithara-macos-measured";
 /// The measurement registration's GitLab and local name.
 pub(crate) const MAC_MEASURE_DESCRIPTION: &str = "kithara-mac-mini-measured";
-/// The `GitLab` token scope that may issue a runner registration.
+/// The `GitLab` token scope that can issue a runner registration.
 pub(crate) const CREATE_RUNNER_SCOPE: &str = "create_runner";
-/// Rustup components installed on the pinned stable toolchain and verified by
+/// Rustup components installed on the pinned stable toolchain and checked by
 /// Mac host preflight. Each entry pairs the `rustup component add` argument
 /// with the prefix `rustup component list --installed` reports.
 pub(crate) const MAC_STABLE_COMPONENTS: [(&str, &str); 4] = [
@@ -1171,7 +1154,7 @@ pub(crate) const MAC_STABLE_COMPONENTS: [(&str, &str); 4] = [
     ("rustfmt", "rustfmt"),
     ("rust-src", "rust-src"),
 ];
-/// How long one `GitLab` REST call made while provisioning may take.
+/// How long one `GitLab` REST call made while provisioning can take.
 pub(crate) const GITLAB_API_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Cgroup v2 `cpu.stat` keys captured in Linux host health telemetry.

@@ -155,9 +155,9 @@ pub(crate) struct CiLaneConfig {
     pub(crate) steps: Vec<CiLaneStep>,
     /// Packages selected by the lane's interpreter test command.
     pub(crate) test_packages: Vec<String>,
-    /// Pipeline kinds this lane refuses rather than runs. A lane that is not
-    /// scheduled in a pipeline never reaches this; one that is scheduled and
-    /// declines has to say so where the schedule can be read against it.
+    /// Pipeline kinds this lane refuses rather than runs. Unscheduled lanes
+    /// never reach this. A scheduled lane that declines states its refusal
+    /// where the schedule can be checked.
     pub(crate) kinds_refused: BTreeMap<String, String>,
     /// Which role workflow schedules this lane. Roles are a field rather than
     /// a workflow each, because five workflows differing by one string is the
@@ -175,7 +175,7 @@ pub(crate) struct CiLaneConfig {
     pub(crate) path_globs: Vec<String>,
     /// Whether the lane reads nothing under
     /// [`consts::CI_ORCHESTRATION_INPUTS`]. A lane that says so is left out of
-    /// a change confined to that source, which the lanes owning it verify. It
+    /// a change confined to that source, which the lanes owning it check. It
     /// only narrows the lane's default of running on any change, so a lane
     /// naming `path_globs` has nothing to narrow.
     pub(crate) reads_no_orchestration: bool,
@@ -306,11 +306,9 @@ pub(crate) fn orchestration_only<'a>(changed: impl IntoIterator<Item = &'a str>)
 pub(crate) struct CiLaneStep {
     pub(crate) args: Vec<String>,
     pub(crate) label: String,
-    /// What the step needs the executor to be, rather than to run: a build-job
-    /// cap the container cannot exceed, the browser a harness would otherwise
-    /// guess. A value may name the checkout with `{root}` and a pinned version
-    /// with `{pin.<key>}`. It may not name the build directory, which the
-    /// executor owns.
+    /// What the step needs from the executor, such as a job cap or browser
+    /// path. Values can use `{root}` and `{pin.<key>}`. They cannot name the
+    /// build directory, which the executor owns.
     pub(crate) env: BTreeMap<String, String>,
     /// The program for this step alone. A lane that installs a target before
     /// using it runs two, so the lane's own `program` is only the default.
@@ -319,9 +317,9 @@ pub(crate) struct CiLaneStep {
     /// and the default branch ask the same question of a gate; a quarantine
     /// run deliberately asks a narrower one.
     pub(crate) args_by_kind: BTreeMap<String, Vec<String>>,
-    /// Repeats the step building only and fails the lane on any unit cargo
-    /// would build again: the next job of this commit, in the same build
-    /// directory, would build it too. Only a `just test run` step can ask.
+    /// Repeats the step in build-only mode and fails on any unit cargo would
+    /// rebuild. The next job of this commit in the same build directory would
+    /// rebuild it too. Only a `just test run` step can ask.
     pub(crate) rebuild_check: bool,
 }
 
@@ -362,18 +360,17 @@ impl CiLaneStep {
     }
 }
 
-/// What a lane leaves for a human or a later lane to read: a `path` in the
-/// checkout, or a `report` the executor writes for this job alone.
+/// What a lane leaves for humans or later lanes. Either a `path` in the
+/// checkout, or a `report` written for this job alone.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CiLaneArtifact {
     pub(crate) name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) path: Option<String>,
-    /// The lane's executor captures this report in a fresh directory: in a
-    /// GitHub job under the job's `RUNNER_TEMP`, where the job's own copy is
-    /// made before the build the lane ran in is released; anywhere else in
-    /// that build.
+    /// The lane's executor captures this report in a fresh directory. GitHub
+    /// jobs store it under `RUNNER_TEMP` before releasing the build. Other
+    /// runners store it in that build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) report: Option<LaneReport>,
     #[serde(default)]
@@ -678,10 +675,9 @@ fn validate_artifact(name: &str, artifact: &CiLaneArtifact) -> Result<()> {
     }
 }
 
-/// A step spells only the substitutions the lane understands, and leaves the
-/// build directory to the executor: the compiler cache keys every compilation on each `CARGO_*`
-/// value, so a step that names its build directory splits every key it builds
-/// by checkout.
+/// A step uses only substitutions the lane understands and leaves the build
+/// directory to the executor. Compiler caches key on each `CARGO_*` value, so
+/// naming the build directory splits keys by checkout.
 fn validate_step(name: &str, lane: &CiLaneConfig, step: &CiLaneStep) -> Result<()> {
     for (key, value) in &step.env {
         validate_substitutions(name, key, value)?;
@@ -708,8 +704,8 @@ fn validate_step(name: &str, lane: &CiLaneConfig, step: &CiLaneStep) -> Result<(
 }
 
 /// `{root}` and `{pin.<key>}` are the whole substitution vocabulary. A typo
-/// that reached the runner would be passed through as a literal brace and fail
-/// as a missing header or an unknown toolchain rather than as a bad config.
+/// reaching the runner would stay a literal brace and fail as a missing header
+/// or unknown toolchain, not bad config.
 fn validate_substitutions(lane: &str, whose: &str, value: &str) -> Result<()> {
     let mut rest = value.replace(consts::ROOT_PLACEHOLDER, "");
     while let Some(start) = rest.find(consts::PIN_PREFIX) {
@@ -765,9 +761,8 @@ struct XtaskConfig {
 }
 
 /// The self-cache view of `.config/xtask.toml`: `ext.xtask.cache` and nothing
-/// else. A cached binary must stay able to report its own freshness across a
-/// schema change in a section it does not own, or the generation that predates
-/// the change can never be refreshed.
+/// else. A cached binary must report freshness across schema changes in
+/// unowned sections. Otherwise an older generation can never refresh.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct CacheDocument {
@@ -953,7 +948,7 @@ pub(crate) struct ReleaseConfig {
     /// Swift layer merged into the framework for manual drag-in consumers.
     /// Empty disables that channel.
     pub(crate) merged_asset: String,
-    /// Additional required CI-built artifacts published with the Apple
+    /// Other required CI-built artifacts published with the Apple
     /// frameworks, such as Android AARs.
     pub(crate) platform_assets: Vec<String>,
     /// Documentation channels, keyed by the platform that renders them. Each
@@ -1070,10 +1065,9 @@ pub(crate) enum AssetKey {
     Wasm,
 }
 
-/// What a packaging run collects. Whether the built framework has to match a
-/// version belongs to the pipeline rather than to the profile: one job builds
-/// the same assets for a release someone named a version for and for the
-/// rolling nightly, which names none.
+/// What a packaging run collects. The pipeline, not the profile, decides
+/// whether the built framework must match a version. One job builds assets
+/// for both versioned releases and unversioned rolling nightlies.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct PackageProfile {
@@ -1092,7 +1086,7 @@ pub(crate) enum PublishStep {
     Crates,
 }
 
-/// What a delivery channel requires before it runs and what it then performs.
+/// What a delivery channel requires before it runs and what it then does.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ChannelProfile {
@@ -1165,9 +1159,9 @@ pub(crate) struct DocgenConfig {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DocgenSymbol {
-    /// DocC symbol name in the facade module (e.g. `TrackStatus`).
+    /// DocC symbol name in the facade module (for example `TrackStatus`).
     pub(crate) docc: String,
-    /// Rust type name in the rustdoc JSON (e.g. `FfiTrackStatus`).
+    /// Rust type name in the rustdoc JSON (for example `FfiTrackStatus`).
     pub(crate) rust: String,
 }
 
@@ -1507,9 +1501,8 @@ publishes_sources = true
         }
     }
 
-    /// Every CI role renders its lanes through this validation before any lane
-    /// starts, so a shipped config it refuses fails the whole run with no lane
-    /// reporting a verdict.
+    /// Every CI role validates its lanes before any lane starts. A rejected
+    /// shipped config fails the whole run with no lane verdict.
     #[test]
     fn the_shipped_ci_config_validates() {
         let root = crate::testing::workspace::root();
@@ -1547,10 +1540,10 @@ timeout_minutes = 30
         assert!(ci.lanes["device"].os.iter().any(|os| os == "linux"));
     }
 
-    /// The compiler cache keys every compilation on each `CARGO_*` value, so a
-    /// step that names its build directory, even the checkout's own `target`,
-    /// splits every key it builds by checkout. The executor owns the build
-    /// directory: Cargo finds `<checkout>/target` by itself.
+    /// The compiler cache keys on each `CARGO_*` value. Naming a build
+    /// directory, even `<checkout>/target`, splits keys by checkout. The
+    /// executor owns the build directory: Cargo finds `<checkout>/target` by
+    /// itself.
     #[test]
     fn a_lane_step_may_not_name_the_build_directory() {
         for target in ["{root}/target", "/elsewhere"] {

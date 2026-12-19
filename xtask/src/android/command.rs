@@ -63,8 +63,8 @@ pub(crate) enum AndroidCommand {
     /// Boot an emulator (if needed), install the demo APK, and launch it.
     ///
     /// Pass `--debug` to start the activity with `am start -D`, which
-    /// suspends the process at launch — Zed (or any JDWP-aware
-    /// debugger) can then attach via `adb forward jdwp:<pid>`.
+    /// suspends the process at launch - Zed (or any JDWP-aware
+    /// debugger) can then attach through `adb forward jdwp:<pid>`.
     Run {
         /// Build profile for the underlying Rust JNI libs.
         #[arg(long, default_value_t = crate::BuildProfile::Debug)]
@@ -170,10 +170,9 @@ pub(crate) fn run(cmd: AndroidCommand, ctx: &Ctx) -> Result<()> {
     }
 }
 
-/// Whether the generator left any Kotlin under this root. It writes into the
-/// package path rather than the output directory itself — `kotlin/com/kithara/
-/// ffi/kithara_ffi.kt` — so a check that reads only the top level calls a
-/// successful run empty.
+/// Whether the generator left any Kotlin under this root. It writes into
+/// `kotlin/com/kithara/ffi/kithara_ffi.kt`, not the output root. Checking only
+/// the top level misses a successful run.
 fn has_kotlin_source(path: &Path) -> Result<bool> {
     let entries = fs::read_dir(path).with_context(|| format!("read_dir {}", path.display()))?;
     for entry in entries {
@@ -317,7 +316,7 @@ pub(crate) fn run_build(
         // `uniffi-bindgen --library` reads the interface out of the static
         // symbol table, and the release profile strips it. The dynamic table
         // survives, so the library still loads and still exports every entry
-        // point — the generator simply finds no components, writes no Kotlin,
+        // point - the generator simply finds no components, writes no Kotlin,
         // and exits successfully, leaving the Gradle compile to fail on every
         // import of the bindings. Keep the names through this build; Gradle
         // strips the library again on its way into the AAR.
@@ -772,8 +771,8 @@ fn host_port(url: &str) -> Result<u16> {
         })
 }
 
-/// The device is left running: an emulator that shuts down with the command
-/// that booted it takes the app off the screen it was launched to appear on.
+/// The device stays running. An emulator stopped with the boot command removes
+/// the app from the screen.
 fn run_app(
     profile: BuildProfile,
     avd: Option<&str>,
@@ -860,7 +859,7 @@ fn launch_app(
 /// `cargo ndk` writes the library it built and nothing else, and the stretch
 /// backend links the C++ standard library. On the device that showed up as
 /// `java.lang.UnsatisfiedLinkError: dlopen failed: library "libc++_shared.so"
-/// not found` — the connected suite installed, started, and could not load a
+/// not found` - the connected suite installed, started, and could not load a
 /// single test.
 fn copy_cxx_runtime(jni_dir: &Path, targets: &[(&str, &str)]) -> Result<()> {
     let sysroot = ndk_prebuilt()?.join("sysroot/usr/lib");
@@ -878,11 +877,9 @@ fn copy_cxx_runtime(jni_dir: &Path, targets: &[(&str, &str)]) -> Result<()> {
     Ok(())
 }
 
-/// The toolchain inside the NDK. An NDK is downloaded for one machine and
-/// carries one, under a name that describes that machine rather than the
-/// architecture it builds for — Apple silicon reads `darwin-x86_64` as Intel
-/// does. Reading the directory rather than naming it keeps the answer right on
-/// a machine nobody had in mind.
+/// The toolchain inside the NDK. Each NDK ships one toolchain named after the
+/// host machine, not the target. Apple silicon uses `darwin-x86_64` like Intel.
+/// Reading the directory avoids hard-coding host names.
 pub(super) fn ndk_prebuilt() -> Result<PathBuf> {
     let prebuilt = ndk_root()?.join("toolchains/llvm/prebuilt");
     let mut hosts = fs::read_dir(&prebuilt)

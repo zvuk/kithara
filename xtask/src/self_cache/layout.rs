@@ -73,11 +73,10 @@ pub(super) fn target_dir(root: &Path) -> PathBuf {
 /// Where the pointer to the active generation lives.
 ///
 /// Beside the generations it names, inside the Git directory, rather than in
-/// the working tree. A CI runner cleans the working tree before every job -
-/// the log reads `Removing xtask/.xtask-cache` - which left the generations
-/// intact and unreachable, so every job rebuilt `xtask` from source. The Git
-/// directory survives that clean, so the pointer now survives with the thing
-/// it points at.
+/// the working tree. CI runners clean the working tree before each job,
+/// logging `Removing xtask/.xtask-cache`. That left generations unreachable
+/// and forced rebuilds from source. The Git directory survives that clean, so
+/// the pointer survives with its target.
 ///
 /// # Errors
 ///
@@ -134,11 +133,10 @@ pub(super) fn current() -> Result<Option<Generation>> {
 
 /// Whether the worktree at `root` owns the self-cache generation `generation`.
 ///
-/// A worktree `git worktree add` created has a Git directory of its own and no
-/// self-cache inside it, and an executable can be a generation of another
-/// worktree's cache. Neither owns a lease here, so the command runs without one
-/// rather than refusing to start: only the worktree that built a generation
-/// may hold it.
+/// A worktree made by `git worktree add` has its own Git directory without a
+/// self-cache. An executable can belong to another worktree's cache. Neither
+/// owns a lease here, so the command runs without one. Only the worktree that
+/// built a generation can hold it.
 fn owns(root: &Path, generation: &Path) -> Result<bool> {
     let cache = cache_dir(root)?;
     if !cache.is_dir() {

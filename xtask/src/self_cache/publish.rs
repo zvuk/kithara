@@ -166,11 +166,11 @@ fn activate(root: &Path, generation: &Path, suffix: &str) -> Result<()> {
 
 /// Render a generation path the way the shell that reads the locator can use it.
 ///
-/// Every path here is canonical, and on Windows that means the extended-length
-/// form `\\?\C:\...`. The justfile transport reads this file with `sh`, which
-/// knows a leading slash and a drive letter and nothing else, so the prefix
-/// turns a healthy cache into "cached xtask transport is unavailable". Stripping
-/// it changes nothing for the reader that canonicalises the path again.
+/// Every path here is canonical; on Windows that is `\\?\C:\...`. The justfile
+/// transport reads this file with `sh`, which expects slashes or drive
+/// letters. The prefix breaks the cache with "cached xtask transport is
+/// unavailable". Stripping it changes nothing for readers that canonicalise
+/// again.
 fn shell_readable(generation: &Path) -> String {
     let rendered = generation.display().to_string();
     rendered
@@ -387,10 +387,9 @@ generation_grace_secs = 3600
     /// A CI runner cleans the working tree before every job.
     ///
     /// The generations live in the Git directory, which the clean spares. A
-    /// pointer kept in the working tree did not survive it, so the cached
-    /// binary was present and unreachable and every job rebuilt it - the
-    /// whole dependency fetch included. Here the working tree is emptied the
-    /// way the runner empties it, and the generation must still be found.
+    /// pointer in the working tree vanished, leaving the binary unreachable
+    /// and forcing rebuilds. Here the working tree is emptied like the runner
+    /// does, and the generation must still be found.
     #[test]
     fn the_active_generation_survives_a_working_tree_clean() -> Result<()> {
         let (_temp, root, manifest) = fixture()?;

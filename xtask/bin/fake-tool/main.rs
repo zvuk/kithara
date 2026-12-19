@@ -1,13 +1,11 @@
 //! Test double for the external programs `xtask` spawns.
 //!
-//! One binary, many roles: the role is the file name it was invoked under, so
-//! a test installs it at the path the code under test will reach — `<tmp>/bin/
-//! sccache`, `<brew_root>/bin/colima` — and nothing about the production path
-//! changes to accommodate the test.
+//! One binary, many roles named by invoked filename. Tests install it at
+//! `<tmp>/bin/sccache` or `<brew_root>/bin/colima` without altering
+//! production paths.
 //!
-//! It is a program rather than an ignored test because these call sites choose
-//! their own arguments: libtest would reject `--stop-server` before the double
-//! could answer it.
+//! It is a program, not an ignored test, so callers can pass arbitrary flags
+//! like `--stop-server` without libtest rejecting them.
 //!
 //! A double invoked by an absolute path with a `<path>.sh` file beside it runs
 //! that file with `/bin/sh` instead of a role.
@@ -101,9 +99,8 @@ fn main() -> ExitCode {
 
 /// The script installed beside the path this double was invoked by.
 ///
-/// Only an absolute invocation names a place: a double reached through `PATH`
-/// is invoked by its bare name, and that name beside the working directory is
-/// not where a test installed anything.
+/// Only an absolute path names a location. A `PATH`-resolved double runs
+/// under a bare name, which does not refer to the working directory.
 #[cfg(unix)]
 fn installed_script() -> Option<std::path::PathBuf> {
     let invoked = std::path::PathBuf::from(env::args_os().next()?);

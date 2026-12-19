@@ -384,8 +384,8 @@ fn write_cache_stats(session: &runner::Session, evidence: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A timed-out test writes its hang dump inside the session directory, which
-/// is removed with the session; the run's evidence is the only place it lasts.
+/// A timed-out test writes its hang dump inside the session directory. That
+/// directory is deleted with the session, so evidence keeps the only copy.
 fn pull_hang_dumps(session: &runner::Session, evidence: &Path) -> Result<()> {
     let listed = session.control(
         &[
