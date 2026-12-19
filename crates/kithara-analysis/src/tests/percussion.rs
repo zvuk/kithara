@@ -14,10 +14,13 @@ use kithara_test_utils::{
     kithara,
 };
 use num_traits::ToPrimitive;
+use rangemap::RangeSet;
 
 use crate::{
-    AnalysisDemand, BeatSnapshot, PercussionEvent, PercussionObservations, TrackAnalysis,
+    AnalysisDemand, AnalysisFingerprint, BeatArtifact, BeatSnapshot, BeatState, PercussionEvent,
+    PercussionObservations, TrackAnalysis,
     analyzer::Extent,
+    artifact::FitRegion,
     beat::{BeatDetector, GridParams, RawBeats},
 };
 
@@ -25,11 +28,17 @@ const SR: u32 = 48_000;
 const CH: usize = 2;
 const CHUNK_FRAMES: usize = 4_096;
 const PERIOD_NOMINAL: f64 = 0.5;
+const PERIOD_REFINED: f64 = 0.499;
+const PERIOD_LONG_TRUE: f64 = 0.4995;
+const BPM_NOMINAL: f64 = 120.0;
+const BPM_REFINED: f64 = 60.0 / PERIOD_REFINED;
+const BPM_LONG_TRUE: f64 = 60.0 / PERIOD_LONG_TRUE;
 const HIT_TOL_FRAMES: u64 = 1_440;
 const ACCENT_SHAPE: (f64, f64, f64, f64) = (0.22, 180.0, 12.0, 165.0);
 const UNIT_LR: (f64, f64) = (1.0, 1.0);
 
 type VoiceFn = fn(&PercussionEvent) -> f32;
+type Mark = (u64, Option<f32>);
 
 struct EmptyDetector;
 
@@ -512,4 +521,387 @@ fn unrelated_opposite_channel_tonal_and_noise_do_not_invent_snare() {
     });
     let obs = linear_obs(&pcm);
     assert!(obs.is_available() && obs.events().iter().all(|e| e.snare() == 0.0));
+}
+
+fn steady_nn_beats(
+    count: usize,
+    period: f64,
+    bias_sec: impl Fn(usize) -> f64,
+) -> (Vec<Mark>, Vec<Mark>) {
+    let beats: Vec<_> = (0..count)
+        .map(|i| {
+            let t = 0.5 + i.to_f64().unwrap_or(0.0) * period + bias_sec(i);
+            (u64_at(frame_at(SR, t)), Some(0.95_f32))
+        })
+        .collect();
+    let downbeats: Vec<_> = beats.iter().step_by(4).copied().collect();
+    (beats, downbeats)
+}
+
+fn kick_events(frames: impl IntoIterator<Item = u64>) -> Vec<PercussionEvent> {
+    let amp = PercussionEvent::encode_amp(0.8);
+    frames
+        .into_iter()
+        .map(|f| PercussionEvent::from_raw(f, [amp, 0, 0]))
+        .collect()
+}
+
+fn full_cov(extent: u64) -> RangeSet<u64> {
+    std::iter::once(0..extent).collect()
+}
+
+fn build_witness_doc(
+    beats: Vec<(u64, Option<f32>)>,
+    downbeats: Vec<(u64, Option<f32>)>,
+    events: Vec<PercussionEvent>,
+    extent: u64,
+    coverage: RangeSet<u64>,
+    regions: Vec<FitRegion>,
+) -> TrackAnalysis {
+    let artifact = if regions.is_empty() {
+        BeatArtifact::new(BPM_NOMINAL, beats, downbeats)
+    } else {
+        BeatArtifact::with_regions(BPM_NOMINAL, beats, downbeats, regions)
+    };
+    let mut snap = BeatSnapshot::new(artifact, BeatState::Final, Vec::new());
+    snap.set_observations(Some(PercussionObservations::new(events, extent, true)));
+    TrackAnalysis::builder()
+        .token("witness-fixture".into())
+        .revision(1)
+        .source_sample_rate(NonZeroU32::new(SR).expect("nonzero"))
+        .media_origin(Duration::ZERO)
+        .extent(extent)
+        .coverage(coverage)
+        .settled(true)
+        .fingerprint(AnalysisFingerprint::builder().beat("perc-test:v1").build())
+        .beat(snap)
+        .build()
+}
+
+fn central_anchor_beat(doc: &TrackAnalysis, count: usize) -> kithara_beat::GridBeat {
+    let grid = doc.grid().expect("grid");
+    let phase = grid
+        .as_raw()
+        .meter
+        .expect("meter")
+        .origin_beat_ordinal
+        .rem_euclid(4);
+    let measured: Vec<_> = grid
+        .as_raw()
+        .beats
+        .iter()
+        .copied()
+        .filter(|b| b.ordinal >= 0 && b.ordinal < i64::try_from(count).expect("count"))
+        .collect();
+    let mid_2x = measured.first().expect("first").at + measured.last().expect("last").at;
+    measured
+        .windows(16)
+        .filter(|w| w[0].ordinal.rem_euclid(4) == phase)
+        .min_by(|a, b| {
+            let da = (a[0].at + a[15].at - mid_2x).abs();
+            let db = (b[0].at + b[15].at - mid_2x).abs();
+            da.total_cmp(&db)
+                .then_with(|| a[0].ordinal.cmp(&b[0].ordinal))
+        })
+        .expect("central bar window")[0]
+}
+
+#[kithara::test(native)]
+fn period_witness_refines_steady_clock_within_one_percent_without_moving_central_anchor() {
+    let count = 64_usize;
+    let extent = u64_at(frame_at(SR, 36.0));
+    let (beats, downbeats) = steady_nn_beats(count, PERIOD_NOMINAL, |_| 0.0);
+    let events = kick_events((0..count).map(|i| {
+        u64_at(frame_at(
+            SR,
+            0.5 + i.to_f64().unwrap_or(0.0) * PERIOD_REFINED,
+        ))
+    }));
+    let base = build_witness_doc(
+        beats.clone(),
+        downbeats.clone(),
+        Vec::new(),
+        extent,
+        full_cov(extent),
+        Vec::new(),
+    );
+    let base_grid = base.grid().expect("base grid");
+    assert!((base_grid.as_raw().bpm - BPM_NOMINAL).abs() < 0.01);
+    let base_meter = base_grid.as_raw().meter.expect("base meter");
+    let base_anchor = central_anchor_beat(&base, count);
+
+    let doc = build_witness_doc(
+        beats,
+        downbeats,
+        events,
+        extent,
+        full_cov(extent),
+        Vec::new(),
+    );
+    let witness = doc
+        .beat()
+        .and_then(BeatSnapshot::period_witness)
+        .expect("witness confirmed");
+    assert!(f64::from(witness.coherence()) >= 0.80);
+    assert!(f64::from(witness.spread_seconds()) <= 0.010);
+    assert_eq!(witness.harmonic(), 1);
+    let grid = doc.grid().expect("refined grid");
+    assert!(
+        (grid.as_raw().bpm - BPM_REFINED).abs() < 0.02,
+        "got bpm {}",
+        grid.as_raw().bpm
+    );
+    assert_eq!(grid.as_raw().meter, Some(base_meter));
+    let refined_at = grid
+        .as_raw()
+        .beats
+        .iter()
+        .find(|b| b.ordinal == base_anchor.ordinal)
+        .expect("anchor beat")
+        .at;
+    assert_eq!(refined_at, base_anchor.at);
+}
+
+#[kithara::test(native)]
+fn strong_central_window_only_does_not_confirm_global_period() {
+    let count = 96_usize;
+    let extent = u64_at(frame_at(SR, 52.0));
+    let (beats, downbeats) = steady_nn_beats(count, PERIOD_NOMINAL, |_| 0.0);
+    let events = kick_events((0..count).map(|i| {
+        let off = if (32..64).contains(&i) {
+            0.0
+        } else if i % 2 == 0 {
+            0.11
+        } else {
+            -0.11
+        };
+        u64_at(frame_at(
+            SR,
+            0.5 + i.to_f64().unwrap_or(0.0) * PERIOD_NOMINAL + off,
+        ))
+    }));
+    let doc = build_witness_doc(
+        beats,
+        downbeats,
+        events,
+        extent,
+        full_cov(extent),
+        Vec::new(),
+    );
+    assert_eq!(doc.beat().and_then(BeatSnapshot::period_witness), None);
+}
+
+#[kithara::test(native)]
+fn drifting_tempo_does_not_confirm_global_period() {
+    let count = 96_usize;
+    let extent = u64_at(frame_at(SR, 54.0));
+    let (beats, downbeats) = steady_nn_beats(count, PERIOD_NOMINAL, |_| 0.0);
+    let mut t = 0.5_f64;
+    let kick_times: Vec<_> = (0..count)
+        .map(|i| {
+            let f = u64_at(frame_at(SR, t));
+            let frac = i.to_f64().unwrap_or(0.0) / count.to_f64().unwrap_or(1.0);
+            t += 60.0 / (118.0 + 4.0 * frac);
+            f
+        })
+        .collect();
+    let doc = build_witness_doc(
+        beats,
+        downbeats,
+        kick_events(kick_times),
+        extent,
+        full_cov(extent),
+        Vec::new(),
+    );
+    assert_eq!(doc.beat().and_then(BeatSnapshot::period_witness), None);
+}
+
+#[kithara::test(native)]
+fn multimodal_thirty_ms_dispersion_is_rejected_even_with_equal_window_means() {
+    let count = 96_usize;
+    let extent = u64_at(frame_at(SR, 52.0));
+    let (beats, downbeats) = steady_nn_beats(count, PERIOD_NOMINAL, |_| 0.0);
+    let events = kick_events((0..count).map(|i| {
+        let jitter = if i % 2 == 0 { 0.030 } else { -0.030 };
+        u64_at(frame_at(
+            SR,
+            0.5 + i.to_f64().unwrap_or(0.0) * PERIOD_NOMINAL + jitter,
+        ))
+    }));
+    let doc = build_witness_doc(
+        beats,
+        downbeats,
+        events,
+        extent,
+        full_cov(extent),
+        Vec::new(),
+    );
+    assert_eq!(doc.beat().and_then(BeatSnapshot::period_witness), None);
+}
+
+#[kithara::test(native)]
+fn triplet_and_swung_harmonics_refine_period_without_changing_octave_or_anchor() {
+    let count = 64_usize;
+    let extent = u64_at(frame_at(SR, 36.0));
+    let (beats, downbeats) = steady_nn_beats(count, PERIOD_NOMINAL, |_| 0.0);
+    let frames = (0..count).flat_map(|i| {
+        let base = 0.5 + i.to_f64().unwrap_or(0.0) * PERIOD_REFINED;
+        [
+            u64_at(frame_at(SR, base + PERIOD_REFINED / 3.0)),
+            u64_at(frame_at(SR, base + 2.0 * PERIOD_REFINED / 3.0)),
+        ]
+    });
+    let base = build_witness_doc(
+        beats.clone(),
+        downbeats.clone(),
+        Vec::new(),
+        extent,
+        full_cov(extent),
+        Vec::new(),
+    );
+    let base_grid = base.grid().expect("base grid");
+    assert!((base_grid.as_raw().bpm - BPM_NOMINAL).abs() < 0.01);
+    let base_meter = base_grid.as_raw().meter.expect("meter");
+    let base_anchor = central_anchor_beat(&base, count);
+
+    let doc = build_witness_doc(
+        beats,
+        downbeats,
+        kick_events(frames),
+        extent,
+        full_cov(extent),
+        Vec::new(),
+    );
+    let witness = doc
+        .beat()
+        .and_then(BeatSnapshot::period_witness)
+        .expect("triplet witness");
+    assert!(
+        matches!(witness.harmonic(), 3 | 6),
+        "got harmonic {}",
+        witness.harmonic()
+    );
+    assert!(
+        (witness.bpm() - BPM_REFINED).abs() < 0.05,
+        "got bpm {}",
+        witness.bpm()
+    );
+    let grid = doc.grid().expect("refined grid");
+    assert!(
+        (grid.as_raw().bpm - BPM_REFINED).abs() < 0.05,
+        "got bpm {}",
+        grid.as_raw().bpm
+    );
+    assert_eq!(grid.as_raw().meter, Some(base_meter));
+    let refined_at = grid
+        .as_raw()
+        .beats
+        .iter()
+        .find(|b| b.ordinal == base_anchor.ordinal)
+        .expect("anchor beat")
+        .at;
+    assert_eq!(refined_at, base_anchor.at);
+}
+
+#[kithara::test(native)]
+fn unknown_meter_confirms_quarter_period_without_inventing_bar_anchor() {
+    let count = 64_usize;
+    let extent = u64_at(frame_at(SR, 36.0));
+    let (beats, _) = steady_nn_beats(count, PERIOD_NOMINAL, |_| 0.0);
+    let events = kick_events((0..count).map(|i| {
+        u64_at(frame_at(
+            SR,
+            0.5 + i.to_f64().unwrap_or(0.0) * PERIOD_REFINED,
+        ))
+    }));
+    let doc = build_witness_doc(
+        beats,
+        Vec::new(),
+        events,
+        extent,
+        full_cov(extent),
+        Vec::new(),
+    );
+    let witness = doc
+        .beat()
+        .and_then(BeatSnapshot::period_witness)
+        .expect("witness without meter");
+    assert!((witness.bpm() - BPM_REFINED).abs() < 0.02);
+    assert_eq!(doc.grid().expect("grid").as_raw().meter, None);
+}
+
+#[kithara::test(native)]
+fn fit_region_split_and_coverage_gap_block_cross_boundary_confirmation() {
+    let count = 64_usize;
+    let extent = u64_at(frame_at(SR, 36.0));
+    let (beats, downbeats) = steady_nn_beats(count, PERIOD_REFINED, |_| 0.0);
+    let events = kick_events((0..count).map(|i| {
+        u64_at(frame_at(
+            SR,
+            0.5 + i.to_f64().unwrap_or(0.0) * PERIOD_REFINED,
+        ))
+    }));
+    let mid = u64_at(frame_at(SR, 0.5 + 32.0 * PERIOD_REFINED));
+    let mut gapped = RangeSet::new();
+    gapped.insert(0_u64..mid);
+    gapped.insert(mid + 100..extent);
+    let doc_gap = build_witness_doc(
+        beats.clone(),
+        downbeats.clone(),
+        events.clone(),
+        extent,
+        gapped,
+        Vec::new(),
+    );
+    assert_eq!(doc_gap.beat().and_then(BeatSnapshot::period_witness), None);
+
+    let regions = vec![
+        FitRegion::new(0, mid, 1.0),
+        FitRegion::new(mid, extent, 1.0),
+    ];
+    let doc_split = build_witness_doc(beats, downbeats, events, extent, full_cov(extent), regions);
+    assert_eq!(
+        doc_split.beat().and_then(BeatSnapshot::period_witness),
+        None
+    );
+}
+
+#[kithara::test(native)]
+fn long_span_high_harmonic_confirms_period_without_lobe_aliasing() {
+    let count = 360_usize;
+    let extent = u64_at(frame_at(SR, 185.0));
+    let (beats, downbeats) = steady_nn_beats(count, PERIOD_LONG_TRUE, |i| {
+        let frac = i.to_f64().unwrap_or(0.0) / (count - 1).to_f64().unwrap_or(1.0);
+        0.012 * (1.0 - 2.0 * frac)
+    });
+    let frames = (0..count).flat_map(|i| {
+        let base = 0.5 + i.to_f64().unwrap_or(0.0) * PERIOD_LONG_TRUE;
+        [
+            u64_at(frame_at(SR, base + PERIOD_LONG_TRUE / 3.0)),
+            u64_at(frame_at(SR, base + 2.0 * PERIOD_LONG_TRUE / 3.0)),
+        ]
+    });
+    let doc = build_witness_doc(
+        beats,
+        downbeats,
+        kick_events(frames),
+        extent,
+        full_cov(extent),
+        Vec::new(),
+    );
+    let witness = doc
+        .beat()
+        .and_then(BeatSnapshot::period_witness)
+        .expect("long-span triplet witness");
+    assert!(
+        matches!(witness.harmonic(), 3 | 6),
+        "got harmonic {}",
+        witness.harmonic()
+    );
+    let grid = doc.grid().expect("refined grid");
+    assert!(
+        (grid.as_raw().bpm - BPM_LONG_TRUE).abs() < 0.01,
+        "got bpm {} vs {BPM_LONG_TRUE}",
+        grid.as_raw().bpm
+    );
 }

@@ -24,10 +24,15 @@ pub(in crate::artifact) struct PlacedStretch {
 pub(super) struct Placement {
     pub(super) measured: Vec<(u64, GridBeat)>,
     pub(super) stretches: Vec<PlacedStretch>,
+    pub(super) dominant: Option<usize>,
     pub(super) bpm: f64,
 }
 
 impl TempoLine {
+    pub(super) const fn set_period(&mut self, period: f64) {
+        self.period = period;
+    }
+
     fn coordinate(self, at: f64) -> f64 {
         (at - self.intercept) / self.period
     }
@@ -241,12 +246,14 @@ pub(super) fn place(markers: &[(u64, GridBeat)], bpm: f64, duration: Option<f64>
     let mut measured: Vec<(u64, GridBeat)> = Vec::with_capacity(markers.len());
     let mut placed_stretches: Vec<PlacedStretch> = Vec::with_capacity(pieces.len());
     let mut longest = 0;
+    let mut dominant = None;
     let mut tempo = bpm;
     for (markers, line) in pieces {
         if let Some(stretch) = append(markers, line, duration, &mut measured) {
             let count = stretch.range.len();
             if count > longest {
                 longest = count;
+                dominant = Some(placed_stretches.len());
                 tempo = consts::SECONDS_PER_MINUTE / stretch.line.period();
             }
             placed_stretches.push(stretch);
@@ -255,6 +262,7 @@ pub(super) fn place(markers: &[(u64, GridBeat)], bpm: f64, duration: Option<f64>
     Placement {
         measured,
         stretches: placed_stretches,
+        dominant,
         bpm: tempo,
     }
 }

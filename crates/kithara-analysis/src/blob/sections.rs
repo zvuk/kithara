@@ -5,7 +5,8 @@ use kithara_key::{KeyEstimate, Mode, MusicalKey, PitchClass};
 use super::track::{read_ranges, write_ranges};
 use crate::{
     ActiveBounds, AnalysisFingerprint, BeatArtifact, BeatGridModel, BeatSnapshot, BeatState,
-    EnergyMap, LoudnessSummary, TrackAnalysis, Waveform, WeightedLoudness,
+    EnergyMap, LoudnessSummary, PercussionEvent, PercussionObservations, PeriodWitness,
+    TrackAnalysis, Waveform, WeightedLoudness,
     artifact::BeatEvidence,
     blob::{BlobError, Reader, Writer},
     consts,
@@ -37,7 +38,7 @@ impl Sections {
             mut bounds_tag,
             mut weighted_tag,
         ) = (None, None, None, None, None, None, None);
-        let mut beat_evidence: Option<BeatEvidence> = None;
+        let mut beat_evidence: Option<(BeatEvidence, Option<PercussionObservations>)> = None;
         let mut seen = 0u16;
         while reader.remaining() > 0 {
             let id = reader.read_u8()?;
@@ -75,8 +76,8 @@ impl Sections {
                 sections.read_payload(id, bytes, rate)?;
             }
         }
-        if let Some(evidence) = beat_evidence {
-            attach_beat_evidence(&mut sections, evidence)?;
+        if let Some((evidence, observations)) = beat_evidence {
+            attach_beat_evidence(&mut sections, evidence, observations)?;
         }
         sections.fingerprint = AnalysisFingerprint::builder()
             .maybe_beat(beat_tag)
@@ -195,14 +196,15 @@ impl Sections {
                 beat.artifact().write_to(out);
                 Ok(())
             })?;
-            if let Some(evidence) = beat.evidence().filter(|evidence| !evidence.is_empty()) {
+            let has_evidence = beat.evidence().is_some_and(|e| !e.is_empty());
+            if has_evidence || beat.observations().is_some() {
                 write_tagged(
                     out,
                     consts::BEAT_EVIDENCE_TLV,
                     tags.beat(),
-                    Some(evidence),
-                    |evidence, out| {
-                        write_beat_evidence(evidence, out);
+                    Some(beat),
+                    |beat, out| {
+                        write_beat_evidence(beat.evidence(), beat.observations(), out);
                         Ok(())
                     },
                 )?;
@@ -231,15 +233,26 @@ fn merge_beat_tag(
     Ok(())
 }
 
-fn attach_beat_evidence(sections: &mut Sections, evidence: BeatEvidence) -> Result<(), BlobError> {
+fn attach_beat_evidence(
+    sections: &mut Sections,
+    evidence: BeatEvidence,
+    observations: Option<PercussionObservations>,
+) -> Result<(), BlobError> {
     let Some(beat) = sections.beat.as_mut() else {
         return Err(BlobError::Corrupt);
     };
-    let Some(grid) = sections.grid.as_ref() else {
-        return Err(BlobError::Corrupt);
-    };
-    validate_extrapolated_edges(&grid.as_raw().beats, evidence.extrapolated())?;
-    beat.set_evidence(Some(evidence));
+    if !evidence.is_empty() {
+        let Some(grid) = sections.grid.as_ref() else {
+            return Err(BlobError::Corrupt);
+        };
+        if !evidence.extrapolated().is_empty() {
+            validate_extrapolated_edges(&grid.as_raw().beats, evidence.extrapolated())?;
+        }
+        beat.set_evidence(Some(evidence));
+    }
+    if observations.is_some() {
+        beat.set_observations(observations);
+    }
     Ok(())
 }
 
@@ -315,22 +328,105 @@ fn decode_zigzag_i64(encoded: u64) -> i64 {
     i64::from_le_bytes(raw.to_le_bytes())
 }
 
-fn write_beat_evidence(evidence: &BeatEvidence, out: &mut Vec<u8>) {
+fn write_beat_evidence(
+    evidence: Option<&BeatEvidence>,
+    observations: Option<&PercussionObservations>,
+    out: &mut Vec<u8>,
+) {
     let mut writer = Writer::new(out);
-    writer.write_varint(evidence.extrapolated().len() as u64);
-    for range in evidence.extrapolated() {
-        writer.write_varint(encode_zigzag_i64(range.start));
-        writer.write_varint(range.start.abs_diff(range.end));
+    let extrapolated = evidence.map_or(&[][..], BeatEvidence::extrapolated);
+    let witness = evidence.and_then(BeatEvidence::period_witness);
+    let flags = (u8::from(!extrapolated.is_empty()) * consts::BEAT_EVIDENCE_FLAG_EXTRAPOLATED)
+        | (u8::from(observations.is_some()) * consts::BEAT_EVIDENCE_FLAG_OBSERVATIONS)
+        | (u8::from(witness.is_some()) * consts::BEAT_EVIDENCE_FLAG_PERIOD_WITNESS);
+    writer.write_u8(consts::BEAT_EVIDENCE_VERSION_V2);
+    writer.write_u8(flags);
+    if !extrapolated.is_empty() {
+        writer.write_varint(extrapolated.len() as u64);
+        for range in extrapolated {
+            writer.write_varint(encode_zigzag_i64(range.start));
+            writer.write_varint(range.start.abs_diff(range.end));
+        }
+    }
+    if let Some(obs) = observations {
+        write_observations(&mut writer, obs);
+    }
+    if let Some(w) = witness {
+        writer.write_f64(w.period_seconds());
+        writer.write_f32(w.coherence());
+        writer.write_f32(w.spread_seconds());
+        writer.write_u8(w.harmonic());
     }
 }
 
-fn read_beat_evidence(bytes: &[u8]) -> Result<BeatEvidence, BlobError> {
-    if bytes.is_empty() {
+fn write_observations(writer: &mut Writer<'_>, obs: &PercussionObservations) {
+    const VOICE_BITS: [u8; PercussionEvent::VOICES] = [
+        consts::PERCUSSION_VOICE_KICK,
+        consts::PERCUSSION_VOICE_SNARE,
+        consts::PERCUSSION_VOICE_ACCENT,
+    ];
+    writer.write_bool(obs.is_available());
+    writer.write_varint(obs.observed_frames());
+    writer.write_varint(obs.events().len() as u64);
+    let mut prev_frame = 0_u64;
+    for ev in obs.events() {
+        writer.write_varint(ev.frame().wrapping_sub(prev_frame));
+        prev_frame = ev.frame();
+        let voices = ev.raw_voices();
+        let mask = voices
+            .iter()
+            .zip(VOICE_BITS)
+            .fold(0_u8, |acc, (&v, bit)| acc | if v > 0 { bit } else { 0 });
+        writer.write_u8(mask);
+        for v in voices {
+            if v > 0 {
+                writer.write_u16(v);
+            }
+        }
+    }
+}
+
+fn read_beat_evidence(
+    bytes: &[u8],
+) -> Result<(BeatEvidence, Option<PercussionObservations>), BlobError> {
+    let mut reader = Reader::new(bytes);
+    if reader.read_u8()? != consts::BEAT_EVIDENCE_VERSION_V2 {
         return Err(BlobError::Corrupt);
     }
-    let mut reader = Reader::new(bytes);
+    let flags = reader.read_u8()?;
+    if flags == 0 || (flags & !consts::BEAT_EVIDENCE_ALLOWED_FLAGS) != 0 {
+        return Err(BlobError::Corrupt);
+    }
+    let extrapolated = if flags & consts::BEAT_EVIDENCE_FLAG_EXTRAPOLATED != 0 {
+        read_extrapolated_ranges(&mut reader)?
+    } else {
+        Vec::new()
+    };
+    let observations = (flags & consts::BEAT_EVIDENCE_FLAG_OBSERVATIONS != 0)
+        .then(|| read_observations(&mut reader))
+        .transpose()?;
+    let witness = (flags & consts::BEAT_EVIDENCE_FLAG_PERIOD_WITNESS != 0)
+        .then(|| read_period_witness(&mut reader))
+        .transpose()?;
+    reader.finish()?;
+    Ok((BeatEvidence::new(extrapolated, witness), observations))
+}
+
+fn read_period_witness(reader: &mut Reader<'_>) -> Result<PeriodWitness, BlobError> {
+    let period = reader.read_f64()?;
+    let coherence = reader.read_f32()?;
+    let spread = reader.read_f32()?;
+    let harmonic = reader.read_u8()?;
+    PeriodWitness::try_new(period, coherence, spread, harmonic).ok_or(BlobError::Corrupt)
+}
+
+fn read_extrapolated_ranges(reader: &mut Reader<'_>) -> Result<Vec<Range<i64>>, BlobError> {
+    const MIN_EXTRAPOLATED_RANGE_BYTES: usize = 2;
     let count = usize::try_from(reader.read_varint()?).map_err(|_| BlobError::Corrupt)?;
-    if count == 0 || count > consts::EXTRAPOLATION_MAX_RANGES || count > reader.remaining() / 2 {
+    if count == 0
+        || count > consts::EXTRAPOLATION_MAX_RANGES
+        || count > reader.remaining() / MIN_EXTRAPOLATED_RANGE_BYTES
+    {
         return Err(BlobError::Corrupt);
     }
     let max_horizon = consts::EXTRAPOLATION_MAX_HORIZON_BEATS.unsigned_abs();
@@ -350,8 +446,61 @@ fn read_beat_evidence(bytes: &[u8]) -> Result<BeatEvidence, BlobError> {
         }
         extrapolated.push(start..end);
     }
-    reader.finish()?;
-    Ok(BeatEvidence::from_extrapolated(extrapolated))
+    Ok(extrapolated)
+}
+
+fn read_observations(reader: &mut Reader<'_>) -> Result<PercussionObservations, BlobError> {
+    const MIN_OBSERVATION_EVENT_BYTES: usize = 4;
+    let available = reader.read_bool()?;
+    let observed_frames = reader.read_varint()?;
+    let count = usize::try_from(reader.read_varint()?).map_err(|_| BlobError::Corrupt)?;
+    if count > consts::PERCUSSION_MAX_EVENTS
+        || count > reader.remaining() / MIN_OBSERVATION_EVENT_BYTES
+        || (!available && count > 0)
+    {
+        return Err(BlobError::Corrupt);
+    }
+    let mut events: Vec<PercussionEvent> = Vec::with_capacity(Reader::capacity_for(count));
+    let mut prev = 0_u64;
+    for index in 0..count {
+        let ev = read_observation_event(reader, prev, index, observed_frames)?;
+        prev = ev.frame();
+        events.push(ev);
+    }
+    Ok(PercussionObservations::new(
+        events,
+        observed_frames,
+        available,
+    ))
+}
+
+fn read_observation_event(
+    reader: &mut Reader<'_>,
+    prev: u64,
+    index: usize,
+    observed_frames: u64,
+) -> Result<PercussionEvent, BlobError> {
+    let delta = reader.read_varint()?;
+    let frame = prev.checked_add(delta).ok_or(BlobError::Corrupt)?;
+    if (index > 0 && delta == 0) || frame >= observed_frames {
+        return Err(BlobError::Corrupt);
+    }
+    let mask = reader.read_u8()?;
+    if mask == 0 || (mask & !consts::PERCUSSION_VOICE_MASK) != 0 {
+        return Err(BlobError::Corrupt);
+    }
+    let kick = read_voice_amp(reader, mask & consts::PERCUSSION_VOICE_KICK != 0)?;
+    let snare = read_voice_amp(reader, mask & consts::PERCUSSION_VOICE_SNARE != 0)?;
+    let accent = read_voice_amp(reader, mask & consts::PERCUSSION_VOICE_ACCENT != 0)?;
+    Ok(PercussionEvent::from_raw(frame, [kick, snare, accent]))
+}
+
+fn read_voice_amp(reader: &mut Reader<'_>, present: bool) -> Result<u16, BlobError> {
+    if !present {
+        return Ok(0);
+    }
+    let raw = reader.read_u16()?;
+    (raw != 0).then_some(raw).ok_or(BlobError::Corrupt)
 }
 
 fn read_beat(bytes: &[u8]) -> Result<BeatSnapshot, BlobError> {

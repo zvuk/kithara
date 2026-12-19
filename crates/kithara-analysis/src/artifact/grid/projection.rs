@@ -13,6 +13,7 @@ use super::{
     fit::{self, Placement},
 };
 use crate::artifact::{
+    PeriodWitness, PeriodWitnessInput, confirm_period,
     meter::{CentralBarInput, SpanBoundaries, central_four, voted_bar},
     snapshot::{BeatEvidence, BeatSnapshot, BeatState},
     track::TrackAnalysis,
@@ -76,9 +77,17 @@ pub(crate) fn project(analysis: &TrackAnalysis) -> Result<ProjectedBeat, BeatGri
         .transpose()?;
 
     let measured_markers = measured_markers(snapshot, rate, duration, origin);
-    let placement = fit::place(&measured_markers, bpm, duration);
+    let mut placement = fit::place(&measured_markers, bpm, duration);
     let boundaries = SpanBoundaries::new(snapshot.unanalysed(), snapshot.artifact().regions());
-    let meter = bars(analysis, snapshot, &placement, &boundaries, (origin, rate));
+    let (meter, central_anchor) = bars(analysis, snapshot, &placement, &boundaries, (origin, rate));
+    let period_witness = apply_period_witness(
+        analysis,
+        snapshot,
+        &mut placement,
+        central_anchor,
+        &boundaries,
+        (origin, rate, duration),
+    );
 
     let extrapolate_ctx = ExtrapolateCtx {
         measured_markers: &measured_markers,
@@ -91,8 +100,8 @@ pub(crate) fn project(analysis: &TrackAnalysis) -> Result<ProjectedBeat, BeatGri
         rate,
     };
     let (beats, extrapolated) = extrapolate_edges(&extrapolate_ctx);
-    let evidence =
-        (!extrapolated.is_empty()).then(|| BeatEvidence::from_extrapolated(extrapolated));
+    let evidence = (!extrapolated.is_empty() || period_witness.is_some())
+        .then(|| BeatEvidence::new(extrapolated, period_witness));
 
     let grid = BeatGridModel::try_from(RawBeatGrid {
         duration,
@@ -155,7 +164,7 @@ fn bars(
     placement: &Placement,
     boundaries: &SpanBoundaries,
     (origin, rate): (u64, f64),
-) -> Option<Meter> {
+) -> (Option<Meter>, Option<i64>) {
     let artifact = snapshot.artifact();
     let placed_downbeats: Vec<(i64, f32)> = artifact
         .downbeats()
@@ -172,8 +181,10 @@ fn bars(
         .collect();
 
     let ordinals = placed_downbeats.iter().map(|&(ord, _)| ord);
-    let (bar, phase) = voted_bar(ordinals)?;
-    if bar == 4 {
+    let Some((bar, phase)) = voted_bar(ordinals) else {
+        return (None, None);
+    };
+    let central_anchor = if bar == 4 {
         let input = CentralBarInput {
             measured: &placement.measured,
             stretches: &placement.stretches,
@@ -183,19 +194,123 @@ fn bars(
             origin,
             rate,
         };
-        central_four(&input, phase)?;
-    }
+        let Some(anchor) = central_four(&input, phase) else {
+            return (None, None);
+        };
+        Some(anchor)
+    } else {
+        None
+    };
 
-    let first = placement
+    let Some(first) = placement
         .measured
         .iter()
-        .find(|(_, beat)| beat.ordinal.rem_euclid(bar) == phase)?;
-    bar.to_u16()
+        .find(|(_, beat)| beat.ordinal.rem_euclid(bar) == phase)
+    else {
+        return (None, None);
+    };
+    let meter = bar
+        .to_u16()
         .and_then(NonZeroU16::new)
         .map(|beats_per_bar| Meter {
             beats_per_bar,
             origin_beat_ordinal: first.1.ordinal,
-        })
+        });
+    (meter, central_anchor)
+}
+
+fn retimed_at(ordinal: i64, pin_ord: i64, pin_at: f64, period: f64) -> Option<f64> {
+    let delta = ordinal.checked_sub(pin_ord)?.to_f64()?;
+    Some(fit::TempoLine::round_nanos(pin_at + delta * period))
+}
+
+fn validate_retime(
+    slice: &[(u64, GridBeat)],
+    (pin_ord, pin_at): (i64, f64),
+    new_period: f64,
+    (origin, rate, duration): (u64, f64, Option<f64>),
+) -> Option<(f64, f64)> {
+    const INLIER_KEEP_NUM: usize = 3;
+    const INLIER_KEEP_DEN: usize = 4;
+
+    let (mut old_inliers, mut new_inliers) = (0_usize, 0_usize);
+    let (mut first_at, mut prev_at): (Option<f64>, Option<f64>) = (None, None);
+    let max_drift = ORDINAL_TOLERANCE_BEATS * new_period;
+    for &(frame, beat) in slice {
+        let obs = frame.checked_sub(origin)?.to_f64()? / rate;
+        if (obs - beat.at).abs() <= crate::consts::STEADY_TOLERANCE_SECONDS {
+            old_inliers += 1;
+        }
+        let new_at = retimed_at(beat.ordinal, pin_ord, pin_at, new_period)?;
+        if !new_at.is_finite()
+            || new_at < 0.0
+            || duration.is_some_and(|d| new_at > d)
+            || (obs - new_at).abs() > max_drift
+            || prev_at.is_some_and(|prev| new_at <= prev)
+        {
+            return None;
+        }
+        if (obs - new_at).abs() <= crate::consts::STEADY_TOLERANCE_SECONDS {
+            new_inliers += 1;
+        }
+        first_at.get_or_insert(new_at);
+        prev_at = Some(new_at);
+    }
+    let keeps_inliers = new_inliers * INLIER_KEEP_DEN >= old_inliers * INLIER_KEEP_NUM;
+    if !keeps_inliers {
+        return None;
+    }
+    Some((first_at?, prev_at?))
+}
+
+fn apply_period_witness(
+    analysis: &TrackAnalysis,
+    snapshot: &BeatSnapshot,
+    placement: &mut Placement,
+    central_anchor: Option<i64>,
+    boundaries: &SpanBoundaries,
+    (origin, rate, duration): (u64, f64, Option<f64>),
+) -> Option<PeriodWitness> {
+    let observations = snapshot.observations()?;
+    let dom_idx = placement.dominant?;
+    let stretch = placement.stretches.get(dom_idx)?;
+    let (range, nominal_period) = (stretch.range.clone(), stretch.line.period());
+    let slice = &placement.measured[range.clone()];
+    let pin = match central_anchor {
+        Some(anchor) => slice.iter().find(|(_, b)| b.ordinal == anchor)?.1,
+        None => slice.get(slice.len() / 2)?.1,
+    };
+    let (pin_ord, pin_at) = (pin.ordinal, pin.at);
+    let witness = confirm_period(&PeriodWitnessInput {
+        observations,
+        stretch_beats: slice,
+        nominal_period,
+        origin,
+        rate,
+        coverage: analysis.coverage(),
+        boundaries,
+    })?;
+    let new_period = witness.period_seconds();
+    let (first_at, last_at) = validate_retime(
+        slice,
+        (pin_ord, pin_at),
+        new_period,
+        (origin, rate, duration),
+    )?;
+    if range.start > 0 && placement.measured[range.start - 1].1.at >= first_at {
+        return None;
+    }
+    if range.end < placement.measured.len() && last_at >= placement.measured[range.end].1.at {
+        return None;
+    }
+    for (_, beat) in &mut placement.measured[range] {
+        if let Some(new_at) = retimed_at(beat.ordinal, pin_ord, pin_at, new_period) {
+            beat.at = new_at;
+        }
+    }
+    placement.stretches[dom_idx].line.set_period(new_period);
+    placement.bpm = crate::consts::SECONDS_PER_MINUTE / new_period;
+    Some(witness)
 }
 
 /// A frame the timeline cannot represent becomes a position the contract

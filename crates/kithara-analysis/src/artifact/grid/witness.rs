@@ -1,0 +1,371 @@
+use std::{
+    collections::BTreeSet,
+    f64::consts::{PI, TAU},
+    ops::Range,
+};
+
+use kithara_beat::GridBeat;
+use num_traits::ToPrimitive;
+use rangemap::RangeSet;
+
+use crate::{
+    artifact::{PercussionEvent, PercussionObservations, meter::SpanBoundaries},
+    consts,
+};
+
+/// Verified physical clock-period witness derived from sparse percussion events.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PeriodWitness {
+    period_seconds: f64,
+    coherence: f32,
+    spread_seconds: f32,
+    harmonic: u8,
+}
+
+impl PeriodWitness {
+    /// Confirmed tempo in beats per minute (`60 / period_seconds`).
+    #[must_use]
+    pub fn bpm(&self) -> f64 {
+        consts::SECONDS_PER_MINUTE / self.period_seconds
+    }
+
+    /// Minimum mean resultant coherence across the full span and separated windows.
+    #[must_use]
+    pub const fn coherence(&self) -> f32 {
+        self.coherence
+    }
+
+    /// Lowest qualifying subdivision harmonic (`1`, `2`, `3`, `4`, or `6`).
+    #[must_use]
+    pub const fn harmonic(&self) -> u8 {
+        self.harmonic
+    }
+
+    /// Confirmed quarter-note period in media seconds.
+    #[must_use]
+    pub const fn period_seconds(&self) -> f64 {
+        self.period_seconds
+    }
+
+    /// Worst dispersion and phase spread across full span and separated windows, in seconds.
+    #[must_use]
+    pub const fn spread_seconds(&self) -> f32 {
+        self.spread_seconds
+    }
+
+    #[must_use]
+    pub(crate) fn try_new(
+        period_seconds: f64,
+        coherence: f32,
+        spread_seconds: f32,
+        harmonic: u8,
+    ) -> Option<Self> {
+        let valid_period = period_seconds.is_finite()
+            && (consts::PERIOD_WITNESS_MIN_PERIOD_SECONDS
+                ..=consts::PERIOD_WITNESS_MAX_PERIOD_SECONDS)
+                .contains(&period_seconds);
+        let valid_coherence = coherence.is_finite()
+            && f64::from(coherence) >= consts::PERIOD_WITNESS_MIN_COHERENCE
+            && coherence <= 1.0;
+        let valid_spread = spread_seconds.is_finite()
+            && spread_seconds >= 0.0
+            && f64::from(spread_seconds) <= consts::PERIOD_WITNESS_MAX_SPREAD_SECONDS;
+        let valid_harmonic = consts::PERIOD_WITNESS_HARMONICS.contains(&harmonic);
+        (valid_period && valid_coherence && valid_spread && valid_harmonic).then_some(Self {
+            period_seconds,
+            coherence,
+            spread_seconds,
+            harmonic,
+        })
+    }
+}
+
+pub(crate) struct PeriodWitnessInput<'a> {
+    pub(crate) observations: &'a PercussionObservations,
+    pub(crate) stretch_beats: &'a [(u64, GridBeat)],
+    pub(crate) nominal_period: f64,
+    pub(crate) origin: u64,
+    pub(crate) rate: f64,
+    pub(crate) coverage: &'a RangeSet<u64>,
+    pub(crate) boundaries: &'a SpanBoundaries,
+}
+
+struct WitnessWindow {
+    onsets: Vec<(f64, f64)>,
+    quarters: usize,
+}
+
+fn input_ready(ctx: &PeriodWitnessInput<'_>) -> bool {
+    const MIN_STRETCH_BEATS: usize = 2;
+    ctx.observations.is_available()
+        && !ctx.observations.is_empty()
+        && ctx.nominal_period.is_finite()
+        && ctx.nominal_period > 0.0
+        && ctx.stretch_beats.len() >= MIN_STRETCH_BEATS
+}
+
+fn collect_windows(
+    ctx: &PeriodWitnessInput<'_>,
+    slice: &[(u64, GridBeat)],
+    (first_ord, last_ord, span_beats): (i64, i64, usize),
+) -> Option<(
+    WitnessWindow,
+    [WitnessWindow; consts::PERIOD_WITNESS_WINDOWS],
+)> {
+    let win_beats =
+        (span_beats / consts::PERIOD_WITNESS_WINDOWS).min(consts::PERIOD_WITNESS_MAX_WINDOW_BEATS);
+    let win_i64 = i64::try_from(win_beats).ok()?;
+    let mid_start = first_ord + i64::try_from((span_beats - win_beats) / 2).ok()?;
+    let full = collect_window(ctx, slice, first_ord, last_ord + 1)?;
+    let windows = [
+        collect_window(ctx, slice, first_ord, first_ord + win_i64)?,
+        collect_window(ctx, slice, mid_start, mid_start + win_i64)?,
+        collect_window(ctx, slice, last_ord + 1 - win_i64, last_ord + 1)?,
+    ];
+    let min_quarters = (win_beats / consts::PERIOD_WITNESS_MIN_QUARTER_DIVISOR)
+        .max(consts::PERIOD_WITNESS_MIN_WINDOW_QUARTERS);
+    if windows.iter().any(|w| w.quarters < min_quarters) {
+        return None;
+    }
+    Some((full, windows))
+}
+
+pub(crate) fn confirm_period(ctx: &PeriodWitnessInput<'_>) -> Option<PeriodWitness> {
+    if !input_ready(ctx) {
+        return None;
+    }
+    let slice = longest_contiguous_stretch(ctx)?;
+    let (first_ord, last_ord) = (slice.first()?.1.ordinal, slice.last()?.1.ordinal);
+    let span_beats = usize::try_from(last_ord.checked_sub(first_ord)?.checked_add(1)?).ok()?;
+    let min_span = consts::PERIOD_WITNESS_WINDOWS * consts::PERIOD_WITNESS_MIN_WINDOW_BEATS;
+    if span_beats < min_span {
+        return None;
+    }
+    let (full, windows) = collect_windows(ctx, slice, (first_ord, last_ord, span_beats))?;
+    let bounds = (
+        ctx.nominal_period * (1.0 - consts::PERIOD_WITNESS_SEARCH_RATIO),
+        ctx.nominal_period * (1.0 + consts::PERIOD_WITNESS_SEARCH_RATIO),
+    );
+    consts::PERIOD_WITNESS_HARMONICS
+        .into_iter()
+        .find_map(|harmonic| {
+            let p_star =
+                search_harmonic_period(&full, &windows, bounds, span_beats, f64::from(harmonic))?;
+            evaluate_harmonic(&full, &windows, p_star, harmonic)
+        })
+}
+
+fn search_harmonic_period(
+    full: &WitnessWindow,
+    windows: &[WitnessWindow; consts::PERIOD_WITNESS_WINDOWS],
+    (p_lo, p_hi): (f64, f64),
+    span_beats: usize,
+    h: f64,
+) -> Option<f64> {
+    const STEPS_PER_LOBE: f64 = 8.0;
+    const MAX_COARSE_STEPS: usize = 16_384;
+    const BRACKET_RADIUS: usize = 2;
+    const TWO: f64 = 2.0;
+    const HALF: f64 = 0.5;
+    const PHI: f64 = 0.618_033_988_749_894_9;
+
+    let steps =
+        ((TWO * consts::PERIOD_WITNESS_SEARCH_RATIO) * STEPS_PER_LOBE * h * span_beats.to_f64()?)
+            .ceil()
+            .to_usize()?
+            .clamp(consts::PERIOD_WITNESS_COARSE_STEPS, MAX_COARSE_STEPS);
+    let step = (p_hi - p_lo) / steps.to_f64()?;
+    let (mut best_idx, mut best_score) = (0_usize, f64::NEG_INFINITY);
+    for i in 0..=steps {
+        let p = p_lo + i.to_f64()? * step;
+        let min_w = windows.iter().fold(f64::INFINITY, |acc, w| {
+            acc.min(circular_stats(&w.onsets, p, h).0)
+        });
+        if min_w > best_score {
+            let score = min_w.min(circular_stats(&full.onsets, p, h).0);
+            if score > best_score {
+                best_score = score;
+                best_idx = i;
+            }
+        }
+    }
+    let mut a = (p_lo + best_idx.saturating_sub(BRACKET_RADIUS).to_f64()? * step).max(p_lo);
+    let mut b = (p_lo + (best_idx + BRACKET_RADIUS).min(steps).to_f64()? * step).min(p_hi);
+    let score_p = |p: f64| {
+        let s_full = circular_stats(&full.onsets, p, h).0;
+        windows
+            .iter()
+            .fold(s_full, |acc, w| acc.min(circular_stats(&w.onsets, p, h).0))
+    };
+    let (mut c, mut d) = (b - PHI * (b - a), a + PHI * (b - a));
+    let (mut fc, mut fd) = (score_p(c), score_p(d));
+    for _ in 0..consts::PERIOD_WITNESS_REFINE_ITERS {
+        if fc < fd {
+            (a, c, fc) = (c, d, fd);
+            d = a + PHI * (b - a);
+            fd = score_p(d);
+        } else {
+            (b, d, fd) = (d, c, fc);
+            c = b - PHI * (b - a);
+            fc = score_p(c);
+        }
+    }
+    Some(HALF * (a + b))
+}
+
+fn evaluate_harmonic(
+    full: &WitnessWindow,
+    windows: &[WitnessWindow; consts::PERIOD_WITNESS_WINDOWS],
+    p_star: f64,
+    harmonic: u8,
+) -> Option<PeriodWitness> {
+    let h = f64::from(harmonic);
+    let sec_per_rad = p_star / (TAU * h);
+    let (r_full, theta_full) = circular_stats(&full.onsets, p_star, h);
+    let mut min_coh = r_full;
+    let mut max_spread = rms_dispersion(&full.onsets, p_star, h, theta_full);
+    let mut thetas = [0.0_f64; consts::PERIOD_WITNESS_WINDOWS];
+    for (w, theta_out) in windows.iter().zip(&mut thetas) {
+        let (r, theta) = circular_stats(&w.onsets, p_star, h);
+        min_coh = min_coh.min(r);
+        max_spread = max_spread
+            .max(rms_dispersion(&w.onsets, p_star, h, theta))
+            .max(wrap_angle(theta - theta_full).abs() * sec_per_rad);
+        *theta_out = theta;
+    }
+    for i in 0..consts::PERIOD_WITNESS_WINDOWS {
+        for j in (i + 1)..consts::PERIOD_WITNESS_WINDOWS {
+            max_spread = max_spread.max(wrap_angle(thetas[i] - thetas[j]).abs() * sec_per_rad);
+        }
+    }
+    if min_coh < consts::PERIOD_WITNESS_MIN_COHERENCE
+        || max_spread > consts::PERIOD_WITNESS_MAX_SPREAD_SECONDS
+    {
+        return None;
+    }
+    PeriodWitness::try_new(p_star, min_coh.to_f32()?, max_spread.to_f32()?, harmonic)
+}
+
+fn span_clean(ctx: &PeriodWitnessInput<'_>, span: &Range<u64>) -> bool {
+    ctx.boundaries.clean(ctx.coverage, span)
+}
+
+fn longest_contiguous_stretch<'a>(ctx: &PeriodWitnessInput<'a>) -> Option<&'a [(u64, GridBeat)]> {
+    const MIN_STRETCH_LEN: usize = 2;
+    let mut best: &'a [(u64, GridBeat)] = &[];
+    let mut start = 0_usize;
+    for i in 1..ctx.stretch_beats.len() {
+        let (prev, curr) = (ctx.stretch_beats[i - 1].0, ctx.stretch_beats[i].0);
+        let ok = curr
+            .checked_add(1)
+            .is_some_and(|end| span_clean(ctx, &(prev..end)));
+        if !ok {
+            if i - start > best.len() {
+                best = &ctx.stretch_beats[start..i];
+            }
+            start = i;
+        }
+    }
+    if ctx.stretch_beats.len() - start > best.len() {
+        best = &ctx.stretch_beats[start..];
+    }
+    (best.len() >= MIN_STRETCH_LEN).then_some(best)
+}
+
+fn collect_window(
+    ctx: &PeriodWitnessInput<'_>,
+    slice: &[(u64, GridBeat)],
+    lo_ord: i64,
+    hi_ord: i64,
+) -> Option<WitnessWindow> {
+    const HALF: f64 = 0.5;
+    const P75_NUM: usize = 3;
+    const P75_DEN: usize = 4;
+
+    let first = slice.iter().find(|(_, b)| b.ordinal >= lo_ord)?;
+    let last = slice.iter().rev().find(|(_, b)| b.ordinal < hi_ord)?;
+    if last.1.ordinal < first.1.ordinal {
+        return None;
+    }
+    let t_lo = first.1.at - HALF * ctx.nominal_period;
+    let t_hi = last.1.at + HALF * ctx.nominal_period;
+    let mut raw: Vec<(f64, f64)> = Vec::new();
+    for ev in ctx.observations.events() {
+        let Some(rel) = ev.frame().checked_sub(ctx.origin) else {
+            continue;
+        };
+        let t = rel.to_f64()? / ctx.rate;
+        if t < t_lo || t >= t_hi {
+            continue;
+        }
+        let edge_ok = if ev.frame() < first.0 {
+            span_clean(ctx, &(ev.frame()..first.0))
+        } else if ev.frame() > last.0 {
+            span_clean(ctx, &(last.0..ev.frame()))
+        } else {
+            true
+        };
+        if !edge_ok {
+            continue;
+        }
+        let [kick, snare, _] = ev.raw_voices();
+        let w = PercussionEvent::decode_amp(kick) + PercussionEvent::decode_amp(snare);
+        if w > 0.0 {
+            raw.push((t, w));
+        }
+    }
+    if raw.is_empty() {
+        return None;
+    }
+    let p75_idx = ((raw.len().saturating_mul(P75_NUM)) / P75_DEN).min(raw.len() - 1);
+    let floor = raw
+        .select_nth_unstable_by(p75_idx, |a, b| a.1.total_cmp(&b.1))
+        .1
+        .1
+        * consts::PERIOD_WITNESS_GHOST_RATIO;
+    raw.retain(|&(_, w)| w >= floor);
+    raw.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut seen = BTreeSet::new();
+    for &(t, _) in &raw {
+        seen.insert(((t - first.1.at) / ctx.nominal_period).round().to_i64()?);
+    }
+    Some(WitnessWindow {
+        quarters: seen.len(),
+        onsets: raw,
+    })
+}
+
+fn circular_stats(onsets: &[(f64, f64)], period: f64, harmonic: f64) -> (f64, f64) {
+    let (mut sin_sum, mut cos_sum, mut w_sum) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let scale = TAU * harmonic / period;
+    for &(t, w) in onsets {
+        let (s, c) = (t * scale).sin_cos();
+        sin_sum += w * s;
+        cos_sum += w * c;
+        w_sum += w;
+    }
+    if w_sum <= 0.0 {
+        return (0.0, 0.0);
+    }
+    (sin_sum.hypot(cos_sum) / w_sum, sin_sum.atan2(cos_sum))
+}
+
+fn rms_dispersion(onsets: &[(f64, f64)], period: f64, harmonic: f64, theta: f64) -> f64 {
+    let scale = TAU * harmonic / period;
+    let sec_per_rad = period / (TAU * harmonic);
+    let (mut err_sum, mut w_sum) = (0.0_f64, 0.0_f64);
+    for &(t, w) in onsets {
+        let r = wrap_angle(t * scale - theta) * sec_per_rad;
+        err_sum += w * r * r;
+        w_sum += w;
+    }
+    if w_sum <= 0.0 {
+        f64::INFINITY
+    } else {
+        (err_sum / w_sum).sqrt()
+    }
+}
+
+fn wrap_angle(angle: f64) -> f64 {
+    (angle + PI).rem_euclid(TAU) - PI
+}
