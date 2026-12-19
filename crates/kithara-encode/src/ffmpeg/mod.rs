@@ -4,6 +4,7 @@ pub(crate) mod aac;
 pub(crate) mod bytes;
 mod core;
 pub(crate) mod flac;
+pub(crate) mod mp3;
 pub(crate) mod pcm;
 pub(crate) mod stream;
 

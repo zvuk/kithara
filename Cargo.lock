@@ -6779,6 +6779,7 @@ dependencies = [
  "kithara-pcm-intake",
  "kithara-platform",
  "kithara-signal",
+ "kithara-stream",
  "kithara-test-fixtures",
  "kithara-test-utils",
  "kithara-worker",

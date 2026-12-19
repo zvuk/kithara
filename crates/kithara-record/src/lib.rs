@@ -10,7 +10,7 @@ mod error;
 mod live;
 mod sink;
 
-pub use core::RecordingCore;
+pub use core::{MixSidecarWriter, RecordingCore};
 
 pub use config::{LiveRecordingConfig, RecordingConfig};
 pub use error::{LiveRecordingError, RecordingError, RecordingResult};
