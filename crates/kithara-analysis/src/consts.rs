@@ -140,6 +140,8 @@ pub(crate) const DB_AMPLITUDE_DIVISOR: f64 = 20.0;
 
 /// Minimum beats required per musical bar.
 pub(crate) const MIN_BEATS_PER_BAR: i64 = 2;
+/// Search radius around nominal beat period during NN tempo-line fitting.
+pub(crate) const FIT_PERIOD_SEARCH_RATIO: f64 = 0.04;
 /// Search radius around nominal beat period for the percussion clock witness.
 pub(crate) const PERIOD_WITNESS_SEARCH_RATIO: f64 = 0.01;
 /// Harmonics evaluated by the percussion clock witness (quarter through sextuplet).
@@ -168,6 +170,14 @@ pub(crate) const PERIOD_WITNESS_GHOST_RATIO: f64 = 0.25;
 pub(crate) const PERIOD_WITNESS_MIN_QUARTER_DIVISOR: usize = 4;
 /// Minimum distinct supported quarters per clock-witness window.
 pub(crate) const PERIOD_WITNESS_MIN_WINDOW_QUARTERS: usize = 4;
+/// Maximum measured marker span (seconds) reprojected during archive witness validation.
+pub(crate) const ARCHIVE_WITNESS_MAX_SPAN_SECONDS: f64 = 7_200.0;
+/// Maximum measured markers reprojected during archive witness validation.
+pub(crate) const ARCHIVE_WITNESS_MAX_MARKERS: usize = 16_384;
+/// Maximum cumulative fitter marker evaluations allowed during archive witness validation.
+pub(crate) const ARCHIVE_WITNESS_MAX_FIT_EVALS: usize = 64_000_000;
+/// Maximum cumulative percussion onset evaluations allowed during archive witness validation.
+pub(crate) const ARCHIVE_WITNESS_MAX_WITNESS_EVALS: usize = 64_000_000;
 /// Four quarter beats in one 4/4 bar.
 pub(crate) const FOUR_BEAT_BAR: usize = 4;
 /// Minimum 16-beat measured window length used by central bar anchor selection.

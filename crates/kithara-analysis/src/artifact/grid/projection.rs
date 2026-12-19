@@ -13,11 +13,14 @@ use super::{
     fit::{self, Placement},
     witness::{PeriodWitnessInput, confirm_period},
 };
-use crate::artifact::{
-    PeriodWitness,
-    meter::{CentralBarInput, SpanBoundaries, central_four, voted_bar},
-    snapshot::{BeatEvidence, BeatSnapshot, BeatState},
-    track::TrackAnalysis,
+use crate::{
+    artifact::{
+        PeriodWitness,
+        meter::{CentralBarInput, SpanBoundaries, central_four, voted_bar},
+        snapshot::{BeatEvidence, BeatSnapshot, BeatState},
+        track::TrackAnalysis,
+    },
+    consts,
 };
 
 /// How far a marker may sit from a whole beat and still name that beat without
@@ -52,6 +55,17 @@ pub enum BeatGridUnavailable {
 }
 
 pub(crate) fn project(analysis: &TrackAnalysis) -> Result<ProjectedBeat, BeatGridUnavailable> {
+    project_inner(analysis, false)?.ok_or(BeatGridUnavailable::NoBeats)
+}
+
+pub(crate) fn project_bounded(analysis: &TrackAnalysis) -> Option<ProjectedBeat> {
+    project_inner(analysis, true).ok().flatten()
+}
+
+fn project_inner(
+    analysis: &TrackAnalysis,
+    bounded: bool,
+) -> Result<Option<ProjectedBeat>, BeatGridUnavailable> {
     let snapshot = analysis.beat().ok_or(BeatGridUnavailable::NoBeats)?;
     let bpm = snapshot.artifact().bpm();
     if !bpm.is_finite() || bpm <= 0.0 {
@@ -77,18 +91,31 @@ pub(crate) fn project(analysis: &TrackAnalysis) -> Result<ProjectedBeat, BeatGri
         })
         .transpose()?;
 
-    let measured_markers = measured_markers(snapshot, rate, duration, origin);
-    let mut placement = fit::place(&measured_markers, bpm, duration);
+    let max_markers = bounded.then_some(consts::ARCHIVE_WITNESS_MAX_MARKERS);
+    let Some(measured_markers) = measured_markers(snapshot, rate, duration, origin, max_markers)
+    else {
+        return Ok(None);
+    };
+    let fit_budget = bounded.then_some(consts::ARCHIVE_WITNESS_MAX_FIT_EVALS);
+    let Some(mut placement) = fit::place(&measured_markers, bpm, duration, fit_budget) else {
+        return Ok(None);
+    };
     let boundaries = SpanBoundaries::new(snapshot.unanalysed(), snapshot.artifact().regions());
     let (meter, central_anchor) = bars(analysis, snapshot, &placement, &boundaries, (origin, rate));
-    let period_witness = apply_period_witness(
-        analysis,
-        snapshot,
-        &mut placement,
-        central_anchor,
-        &boundaries,
-        (origin, rate, duration),
-    );
+    let witness_eligible = placement.archive_witness_eligible
+        && measured_markers.len() <= consts::ARCHIVE_WITNESS_MAX_MARKERS;
+    let period_witness = witness_eligible
+        .then(|| {
+            apply_period_witness(
+                analysis,
+                snapshot,
+                &mut placement,
+                central_anchor,
+                &boundaries,
+                (origin, rate, duration),
+            )
+        })
+        .flatten();
 
     let extrapolate_ctx = ExtrapolateCtx {
         measured_markers: &measured_markers,
@@ -118,7 +145,7 @@ pub(crate) fn project(analysis: &TrackAnalysis) -> Result<ProjectedBeat, BeatGri
         beats,
     })?;
 
-    Ok(ProjectedBeat { grid, evidence })
+    Ok(Some(ProjectedBeat { grid, evidence }))
 }
 
 /// Restates one published pass as the server-side grid contract.
@@ -139,7 +166,8 @@ fn measured_markers(
     rate: f64,
     duration: Option<f64>,
     origin: u64,
-) -> Vec<(u64, GridBeat)> {
+    max_markers: Option<usize>,
+) -> Option<Vec<(u64, GridBeat)>> {
     let artifact = snapshot.artifact();
     artifact
         .beats()
@@ -155,7 +183,13 @@ fn measured_markers(
             Some((frame, beat))
         })
         .filter(|(_, beat)| !duration.is_some_and(|duration| beat.at > duration))
-        .collect()
+        .try_fold(Vec::new(), |mut out, item| {
+            if max_markers.is_some_and(|limit| out.len() >= limit) {
+                return None;
+            }
+            out.push(item);
+            Some(out)
+        })
 }
 
 /// Resolves track meter from measured downbeats mapped onto measured placed beats.
@@ -261,8 +295,8 @@ fn validate_retime(
         if !in_retime_bounds((obs, new_at), duration, max_drift, prev_at) {
             return false;
         }
-        let was_inlier = (obs - beat.at).abs() <= crate::consts::STEADY_TOLERANCE_SECONDS;
-        let is_inlier = (obs - new_at).abs() <= crate::consts::STEADY_TOLERANCE_SECONDS;
+        let was_inlier = (obs - beat.at).abs() <= consts::STEADY_TOLERANCE_SECONDS;
+        let is_inlier = (obs - new_at).abs() <= consts::STEADY_TOLERANCE_SECONDS;
         old_inliers += usize::from(was_inlier);
         retained_inliers += usize::from(was_inlier && is_inlier);
         prev_at = Some(new_at);
@@ -297,6 +331,7 @@ fn apply_period_witness(
         rate,
         coverage: analysis.coverage(),
         boundaries,
+        search_budget: Some(consts::ARCHIVE_WITNESS_MAX_WITNESS_EVALS),
     })?;
     let new_period = witness.period_seconds();
     if !validate_retime(
@@ -315,7 +350,7 @@ fn apply_period_witness(
     if let Some(stretch) = placement.stretches.first_mut() {
         stretch.line.set_period(new_period);
     }
-    placement.bpm = crate::consts::SECONDS_PER_MINUTE / new_period;
+    placement.bpm = consts::SECONDS_PER_MINUTE / new_period;
     Some(witness)
 }
 

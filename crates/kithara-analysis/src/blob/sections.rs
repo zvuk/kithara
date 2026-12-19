@@ -268,16 +268,26 @@ impl TrackAnalysis {
     }
 
     fn validate_period_witness(&self) -> Result<(), BlobError> {
-        let Some(evidence) = self.beat().and_then(BeatSnapshot::evidence) else {
+        let Some(beat) = self.beat() else {
             return Ok(());
         };
-        if evidence.period_witness().is_none() {
+        let Some(evidence) = beat.evidence() else {
             return Ok(());
-        }
+        };
+        let Some(witness) = evidence.period_witness() else {
+            return Ok(());
+        };
         let Some(grid) = self.grid() else {
             return Err(BlobError::Corrupt);
         };
-        let projected = crate::artifact::project(self).map_err(|_| BlobError::Corrupt)?;
+        if !beat
+            .observations()
+            .is_some_and(|obs| obs.is_available() && !obs.is_empty())
+            || grid.as_raw().bpm != witness.bpm()
+        {
+            return Err(BlobError::Corrupt);
+        }
+        let projected = crate::artifact::project_bounded(self).ok_or(BlobError::Corrupt)?;
         if projected.evidence.as_ref() != Some(evidence) || projected.grid != *grid {
             return Err(BlobError::Corrupt);
         }

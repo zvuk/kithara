@@ -1471,6 +1471,88 @@ mod tests {
     }
 
     #[kithara::test]
+    fn evidence_tlv_rejects_excessive_sparse_span_without_unbounded_fit() {
+        use crate::{PercussionEvent, PercussionObservations, PeriodWitness};
+
+        let p = consts::PERIOD_44_1;
+        let extent = 20_032 * p;
+        let beats: Vec<_> = [16_u64, 47, 10_000, 10_031, 19_984, 20_015]
+            .into_iter()
+            .map(|ord| (ord * p, Some(0.95)))
+            .collect();
+        let events: Vec<_> = [16_u64..32, 10_000..10_016, 19_984..20_000]
+            .into_iter()
+            .flatten()
+            .map(|ord| PercussionEvent::from_raw(ord * p, [32_000, 0, 0]))
+            .collect();
+        let obs = PercussionObservations::new(events, extent, true);
+        let mut snap = BeatSnapshot::new(
+            BeatArtifact::new(consts::BPM, beats, Vec::new()),
+            BeatState::Final,
+            Vec::new(),
+        );
+        snap.set_observations(Some(obs.clone()));
+        let sparse_doc = TrackAnalysis::builder()
+            .token(consts::TRACK_TOKEN.into())
+            .revision(1)
+            .source_sample_rate(rate())
+            .media_origin(Duration::ZERO)
+            .extent(extent)
+            .coverage(std::iter::once(0..extent).collect())
+            .fingerprint(active())
+            .beat(snap)
+            .build();
+        assert!(
+            sparse_doc
+                .beat()
+                .and_then(BeatSnapshot::period_witness)
+                .is_none()
+        );
+        assert!(decode(&encode(&sparse_doc)).is_ok());
+
+        let witness = PeriodWitness::try_new(0.5, 1.0, 0.0, 1).expect("valid witness");
+        assert_corrupt_with_tlv(
+            &strip_tlv_9(&kad_body(&sparse_doc)),
+            9,
+            consts::BEAT_TAG,
+            &encode_witness_tlv(&[], Some(&obs), Some(&witness)),
+        );
+
+        let mut extreme_raw = sparse_doc.grid().expect("grid").as_raw().clone();
+        extreme_raw.bpm = witness.bpm();
+        extreme_raw.meter = None;
+        let extreme_grid = crate::BeatGridModel::try_from(extreme_raw).expect("valid extreme grid");
+        let extreme_snap = BeatSnapshot::new(
+            BeatArtifact::new(
+                consts::BPM,
+                vec![
+                    (0, Some(0.95)),
+                    (10_000_000_000 * u64::from(rate().get()), Some(0.95)),
+                ],
+                Vec::new(),
+            ),
+            BeatState::Final,
+            Vec::new(),
+        );
+        let extreme_doc = TrackAnalysis::builder()
+            .token(consts::TRACK_TOKEN.into())
+            .revision(1)
+            .source_sample_rate(rate())
+            .media_origin(Duration::ZERO)
+            .coverage(std::iter::once(0..extent).collect())
+            .fingerprint(active())
+            .grid(extreme_grid.clone())
+            .beat(extreme_snap)
+            .build();
+        assert_corrupt_with_tlv(
+            &kad_body(&extreme_doc),
+            9,
+            consts::BEAT_TAG,
+            &encode_witness_tlv(&[], Some(&obs), Some(&witness)),
+        );
+    }
+
+    #[kithara::test]
     fn builder_clears_stale_evidence_on_projection_failure_and_custom_grid() {
         let stale_beat = extrapolated_beat_doc().beat().expect("beat exists").clone();
         assert!(stale_beat.evidence().is_some());

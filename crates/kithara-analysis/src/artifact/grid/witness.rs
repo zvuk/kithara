@@ -90,6 +90,7 @@ pub(crate) struct PeriodWitnessInput<'a> {
     pub(crate) rate: f64,
     pub(crate) coverage: &'a RangeSet<u64>,
     pub(crate) boundaries: &'a SpanBoundaries,
+    pub(crate) search_budget: Option<usize>,
 }
 
 struct WitnessWindow {
@@ -162,21 +163,28 @@ pub(crate) fn confirm_period(ctx: &PeriodWitnessInput<'_>) -> Option<PeriodWitne
         ctx.nominal_period * (1.0 - consts::PERIOD_WITNESS_SEARCH_RATIO),
         ctx.nominal_period * (1.0 + consts::PERIOD_WITNESS_SEARCH_RATIO),
     );
+    let mut budget = ctx.search_budget;
     consts::PERIOD_WITNESS_HARMONICS
         .into_iter()
         .find_map(|harmonic| {
-            let p_star =
-                search_harmonic_period(&full, &windows, bounds, span_beats, f64::from(harmonic))?;
+            let p_star = search_harmonic_period(
+                (&full, &windows),
+                bounds,
+                (span_beats, f64::from(harmonic)),
+                &mut budget,
+            )?;
             evaluate_harmonic(&full, &windows, p_star, harmonic)
         })
 }
 
 fn search_harmonic_period(
-    full: &WitnessWindow,
-    windows: &[WitnessWindow; consts::PERIOD_WITNESS_WINDOWS],
+    (full, windows): (
+        &WitnessWindow,
+        &[WitnessWindow; consts::PERIOD_WITNESS_WINDOWS],
+    ),
     (p_lo, p_hi): (f64, f64),
-    span_beats: usize,
-    h: f64,
+    (span_beats, h): (usize, f64),
+    budget: &mut Option<usize>,
 ) -> Option<f64> {
     const STEPS_PER_LOBE: f64 = 8.0;
     const MAX_COARSE_STEPS: usize = 16_384;
@@ -190,6 +198,18 @@ fn search_harmonic_period(
             .ceil()
             .to_usize()?
             .clamp(consts::PERIOD_WITNESS_COARSE_STEPS, MAX_COARSE_STEPS);
+    if let Some(remaining) = budget.as_mut() {
+        let events = full.onsets.len() + windows.iter().map(|w| w.onsets.len()).sum::<usize>();
+        let cost = steps
+            .checked_add(1)
+            .and_then(|s| s.checked_add(consts::PERIOD_WITNESS_REFINE_ITERS))
+            .and_then(|s| s.checked_mul(events));
+        let Some(cost) = cost.filter(|&c| c <= *remaining) else {
+            *remaining = 0;
+            return None;
+        };
+        *remaining -= cost;
+    }
     let step = (p_hi - p_lo) / steps.to_f64()?;
     let (mut best_idx, mut best_score) = (0_usize, f64::NEG_INFINITY);
     for i in 0..=steps {
@@ -317,12 +337,9 @@ fn collect_window(ctx: &PeriodWitnessInput<'_>, lo_ord: i64, hi_ord: i64) -> Opt
         if t < t_lo || t >= t_hi {
             continue;
         }
-        if !event_edge_clean(ctx, ev.frame(), first.0, last.0) {
-            continue;
-        }
         let [kick, snare, _] = ev.raw_voices();
         let w = PercussionEvent::decode_amp(kick) + PercussionEvent::decode_amp(snare);
-        if w > 0.0 {
+        if w > 0.0 && event_edge_clean(ctx, ev.frame(), first.0, last.0) {
             raw.push((t, w));
         }
     }
@@ -389,36 +406,64 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test]
-    fn confirm_period_handles_maximal_ordinals_without_overflow() {
-        let rate = 44_100_u64;
-        let step = rate / 2;
+    fn test_beats_and_obs(
+        ord_start: i64,
+    ) -> (Vec<PlacedBeat>, PercussionObservations, RangeSet<u64>) {
+        let step = 22_050_u64;
         let extent = 64 * step;
-        let beats: Vec<PlacedBeat> = (0_u64..64)
+        let beats = (0_u64..64)
             .map(|i| {
-                let frame = i * step;
                 let beat = GridBeat {
-                    at: i.to_f64().expect("beat index") * 0.5,
-                    ordinal: (i64::MAX - 63) + i64::try_from(i).expect("ordinal offset"),
+                    at: i.to_f64().expect("i") * 0.5,
+                    ordinal: ord_start + i64::try_from(i).expect("ord"),
                 };
-                (frame, beat)
+                (i * step, beat)
             })
             .collect();
-        let events: Vec<PercussionEvent> = (0_u64..64)
+        let events = (0_u64..64)
             .map(|i| PercussionEvent::from_raw(i * step, [32_000, 0, 0]))
             .collect();
-        let observations = PercussionObservations::new(events, extent, true);
-        let coverage: RangeSet<u64> = std::iter::once(0..extent).collect();
+        (
+            beats,
+            PercussionObservations::new(events, extent, true),
+            std::iter::once(0..extent).collect(),
+        )
+    }
+
+    #[kithara::test]
+    fn confirm_period_handles_maximal_ordinals_without_overflow() {
+        let (beats, observations, coverage) = test_beats_and_obs(i64::MAX - 63);
+        let boundaries = SpanBoundaries::new(&[], &[]);
         let input = PeriodWitnessInput {
             observations: &observations,
             stretch_beats: &beats,
             nominal_period: 0.5,
             origin: 0,
-            rate: rate.to_f64().expect("sample rate"),
+            rate: 44_100.0,
             coverage: &coverage,
-            unanalysed: &[],
-            regions: &[],
+            boundaries: &boundaries,
+            search_budget: None,
         };
         assert_eq!(confirm_period(&input), None);
+    }
+
+    #[kithara::test]
+    fn confirm_period_respects_search_budget() {
+        let (beats, observations, coverage) = test_beats_and_obs(0);
+        let boundaries = SpanBoundaries::new(&[], &[]);
+        let make = |search_budget| PeriodWitnessInput {
+            observations: &observations,
+            stretch_beats: &beats,
+            nominal_period: 0.5,
+            origin: 0,
+            rate: 44_100.0,
+            coverage: &coverage,
+            boundaries: &boundaries,
+            search_budget,
+        };
+        assert_eq!(confirm_period(&make(Some(10))), None);
+        let ok = confirm_period(&make(Some(consts::ARCHIVE_WITNESS_MAX_WITNESS_EVALS)));
+        assert!(ok.is_some());
+        assert_eq!(ok, confirm_period(&make(None)));
     }
 }

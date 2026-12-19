@@ -25,6 +25,56 @@ pub(super) struct Placement {
     pub(super) measured: Vec<(u64, GridBeat)>,
     pub(super) stretches: Vec<PlacedStretch>,
     pub(super) bpm: f64,
+    pub(super) archive_witness_eligible: bool,
+}
+
+struct SearchBudget {
+    limit: Option<usize>,
+    used: usize,
+    exceeded: bool,
+}
+
+impl SearchBudget {
+    const fn new(limit: Option<usize>) -> Self {
+        Self {
+            limit,
+            used: 0,
+            exceeded: false,
+        }
+    }
+
+    fn charge(&mut self, cost: Option<usize>) -> bool {
+        let ceiling = self.limit.unwrap_or(consts::ARCHIVE_WITNESS_MAX_FIT_EVALS);
+        if let Some(n) = cost
+            .and_then(|c| self.used.checked_add(c))
+            .filter(|&n| n <= ceiling)
+        {
+            self.used = n;
+            true
+        } else {
+            self.exceeded = true;
+            self.limit.is_none()
+        }
+    }
+
+    fn charge_loop(&mut self, (span, seed, step): (f64, f64, f64), markers: usize) -> bool {
+        if !span.is_finite()
+            || span > consts::ARCHIVE_WITNESS_MAX_SPAN_SECONDS
+            || !step.is_finite()
+            || step <= 0.0
+        {
+            self.exceeded = true;
+            return self.limit.is_none();
+        }
+        let width = seed * (1.0 + consts::FIT_PERIOD_SEARCH_RATIO)
+            - seed * (1.0 - consts::FIT_PERIOD_SEARCH_RATIO);
+        let cost = (width / step)
+            .ceil()
+            .to_usize()
+            .and_then(|n| n.checked_add(1))
+            .and_then(|n| n.checked_mul(markers));
+        self.charge(cost)
+    }
 }
 
 impl TempoLine {
@@ -116,17 +166,22 @@ impl TempoLine {
     }
 }
 
-fn search(markers: &[(u64, GridBeat)], seed: f64) -> TempoLine {
-    const PERIOD_SEARCH_RATIO: f64 = 0.04;
+fn search(markers: &[(u64, GridBeat)], seed: f64, budget: &mut SearchBudget) -> Option<TempoLine> {
     const SEARCH_DRIFT_FRACTION: f64 = 0.25;
 
+    if !budget.charge(Some(markers.len())) {
+        return None;
+    }
     let mut best = TempoLine::phase(markers, seed);
     let mut score = best.score(markers);
     let span = markers[markers.len() - 1].1.at - markers[0].1.at;
     if span > 0.0 {
         let step = consts::STEADY_TOLERANCE_SECONDS * seed / span * SEARCH_DRIFT_FRACTION;
-        let mut period = seed * (1.0 - PERIOD_SEARCH_RATIO);
-        while period <= seed * (1.0 + PERIOD_SEARCH_RATIO) {
+        if !budget.charge_loop((span, seed, step), markers.len()) {
+            return None;
+        }
+        let mut period = seed * (1.0 - consts::FIT_PERIOD_SEARCH_RATIO);
+        while period <= seed * (1.0 + consts::FIT_PERIOD_SEARCH_RATIO) {
             let line = TempoLine::phase(markers, period);
             let candidate = line.score(markers);
             if candidate.0 > score.0 || (candidate.0 == score.0 && candidate.1 < score.1) {
@@ -140,7 +195,7 @@ fn search(markers: &[(u64, GridBeat)], seed: f64) -> TempoLine {
             period = next;
         }
     }
-    best.refine(markers)
+    Some(best.refine(markers))
 }
 
 fn departure(markers: &[(u64, GridBeat)], line: TempoLine) -> Option<Range<usize>> {
@@ -192,11 +247,18 @@ fn separate(markers: &[(u64, GridBeat)], parent: TempoLine, child: TempoLine) ->
     best
 }
 
-fn stretches<'a>(markers: &'a [(u64, GridBeat)], seed: f64, out: &mut Vec<Stretch<'a>>) {
+fn stretches<'a>(
+    markers: &'a [(u64, GridBeat)],
+    seed: f64,
+    budget: &mut SearchBudget,
+    out: &mut Vec<Stretch<'a>>,
+) -> bool {
     if markers.is_empty() {
-        return;
+        return true;
     }
-    let line = search(markers, seed);
+    let Some(line) = search(markers, seed, budget) else {
+        return false;
+    };
     if let Some(range) = departure(markers, line)
         && range.len() < markers.len()
     {
@@ -215,7 +277,9 @@ fn stretches<'a>(markers: &'a [(u64, GridBeat)], seed: f64, out: &mut Vec<Stretc
                 })
                 .collect();
             gaps.sort_by(f64::total_cmp);
-            let other = search(&departures, gaps[gaps.len() / 2]);
+            let Some(other) = search(&departures, gaps[gaps.len() / 2], budget) else {
+                return false;
+            };
             let support = other.score(changed).0;
             let bounds = separate(changed, line, other);
             let seam = other.intercept
@@ -225,23 +289,33 @@ fn stretches<'a>(markers: &'a [(u64, GridBeat)], seed: f64, out: &mut Vec<Stretc
                 && line.supports(seam)
             {
                 let range = range.start + bounds.start..range.start + bounds.end;
-                stretches(&markers[..range.start], line.period, out);
+                if !stretches(&markers[..range.start], line.period, budget, out) {
+                    return false;
+                }
                 out.push((
                     &markers[range.clone()],
                     other.refine(&markers[range.clone()]),
                 ));
-                stretches(&markers[range.end..], line.period, out);
-                return;
+                return stretches(&markers[range.end..], line.period, budget, out);
             }
         }
     }
     out.push((markers, line));
+    true
 }
 
-pub(super) fn place(markers: &[(u64, GridBeat)], bpm: f64, duration: Option<f64>) -> Placement {
+pub(super) fn place(
+    markers: &[(u64, GridBeat)],
+    bpm: f64,
+    duration: Option<f64>,
+    budget: Option<usize>,
+) -> Option<Placement> {
     let seed = consts::SECONDS_PER_MINUTE / bpm;
     let mut pieces = Vec::new();
-    stretches(markers, seed, &mut pieces);
+    let mut search_budget = SearchBudget::new(budget);
+    if !stretches(markers, seed, &mut search_budget, &mut pieces) {
+        return None;
+    }
     let mut measured: Vec<(u64, GridBeat)> = Vec::with_capacity(markers.len());
     let mut placed_stretches: Vec<PlacedStretch> = Vec::with_capacity(pieces.len());
     let mut longest = 0;
@@ -256,11 +330,12 @@ pub(super) fn place(markers: &[(u64, GridBeat)], bpm: f64, duration: Option<f64>
             placed_stretches.push(stretch);
         }
     }
-    Placement {
+    Some(Placement {
         measured,
         stretches: placed_stretches,
         bpm: tempo,
-    }
+        archive_witness_eligible: !search_budget.exceeded,
+    })
 }
 
 fn append(
@@ -302,4 +377,63 @@ fn append(
         line,
         range: start..end,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn place_aborts_before_search_when_budget_or_span_exceeded() {
+        let extreme = [
+            (
+                0,
+                GridBeat {
+                    at: 0.0,
+                    ordinal: 0,
+                },
+            ),
+            (
+                1,
+                GridBeat {
+                    at: 1e10,
+                    ordinal: 0,
+                },
+            ),
+        ];
+        assert!(
+            place(
+                &extreme,
+                120.0,
+                None,
+                Some(consts::ARCHIVE_WITNESS_MAX_FIT_EVALS)
+            )
+            .is_none()
+        );
+
+        let steady: Vec<_> = (0_u64..64)
+            .map(|i| {
+                (
+                    i * 22_050,
+                    GridBeat {
+                        at: i.to_f64().expect("i") * 0.5,
+                        ordinal: 0,
+                    },
+                )
+            })
+            .collect();
+        assert!(place(&steady, 120.0, None, Some(10)).is_none());
+        let bounded = place(
+            &steady,
+            120.0,
+            None,
+            Some(consts::ARCHIVE_WITNESS_MAX_FIT_EVALS),
+        )
+        .expect("steady fits budget");
+        let live = place(&steady, 120.0, None, None).expect("live fits");
+        assert!(bounded.archive_witness_eligible);
+        assert_eq!(bounded.measured, live.measured);
+    }
 }
