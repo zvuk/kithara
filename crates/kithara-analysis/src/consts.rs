@@ -50,6 +50,9 @@ pub(crate) const NANOS_PER_SECOND_U128: u128 = 1_000_000_000;
 /// two frames of the 50 fps detector.
 pub(crate) const STEADY_TOLERANCE_SECONDS: f64 = 0.04;
 
+/// Maximum accumulated drift over a measured 32-beat window, in seconds.
+pub(crate) const STEADY_WINDOW_DRIFT_SECONDS: f64 = 0.010;
+
 /// Spacing between measured phase-drift windows in beat intervals.
 pub(crate) const DRIFT_STEP_BEATS: usize = 16;
 

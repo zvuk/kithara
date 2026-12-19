@@ -1342,7 +1342,9 @@ fn quantized_127_14_markers_snap_to_one_lattice() {
             beats.iter().map(|frame| (*frame, Some(1.0))).collect(),
             Vec::new(),
         ),
-        beats.last().copied(),
+        beats
+            .last()
+            .map(|frame| *frame + u64::from(consts::RATE_48)),
         BeatState::Final,
     ));
     let kept = &model.as_raw().beats;
@@ -1432,4 +1434,35 @@ fn a_small_boundary_tempo_step_keeps_both_periods() {
         off_global_lattice(&model.as_raw().beats),
         "a boundary step above 10 ms cannot share one lattice"
     );
+}
+
+#[kithara::test(native)]
+fn a_small_tempo_island_cannot_hide_behind_agreeing_edge_windows() {
+    let mut frame = 0_u64;
+    let beats: Vec<u64> = (0..256)
+        .map(|ordinal| {
+            let current = frame;
+            frame += if (80..176).contains(&ordinal) {
+                24_048
+            } else {
+                24_000
+            };
+            current
+        })
+        .collect();
+    let model = grid(&analysis(
+        consts::RATE_48,
+        &beats,
+        &[],
+        None,
+        BeatState::Final,
+    ));
+    assert!(
+        off_global_lattice(&model.as_raw().beats),
+        "separated interior windows must retain the tempo island"
+    );
+    let local = tempos(&model);
+    assert!(local.iter().any(|bpm| (*bpm - 60.0 / 0.501).abs() < 0.1));
+    assert!((local[0] - 120.0).abs() < 0.1);
+    assert!((local.last().expect("closing tempo") - 120.0).abs() < 0.1);
 }

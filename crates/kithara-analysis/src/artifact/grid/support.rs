@@ -6,8 +6,8 @@ use num_traits::ToPrimitive;
 
 pub use super::support_lattice::GridSupportClass;
 use super::support_lattice::{
-    STEADY_WINDOW_DRIFT_SECONDS, classify, collect_window_drifts, continues_measured_run,
-    lattice_residual_seconds, median, selected_period_seconds, selected_phase_seconds,
+    classify, collect_window_drifts, continues_measured_run, lattice_residual_seconds, median,
+    selected_period_seconds, selected_phase_seconds,
 };
 use crate::{AnalysisFingerprint, AnalysisToken, TrackAnalysis, consts};
 
@@ -106,7 +106,7 @@ impl TrackAnalysis {
             supported_bounds: None,
             median_window_drift_seconds: None,
             max_window_drift_seconds: None,
-            steady_drift_tolerance_seconds: STEADY_WINDOW_DRIFT_SECONDS,
+            steady_drift_tolerance_seconds: consts::STEADY_WINDOW_DRIFT_SECONDS,
             classification: GridSupportClass::Insufficient,
         };
         let Some(snapshot) = self.beat() else {

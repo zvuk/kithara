@@ -4,7 +4,7 @@ use kithara_beat::GridBeat;
 use num_traits::ToPrimitive;
 
 use super::ORDINAL_TOLERANCE_BEATS;
-use crate::consts;
+use crate::consts::{self, STEADY_WINDOW_DRIFT_SECONDS};
 
 type Stretch<'a> = (&'a [(u64, GridBeat)], TempoLine);
 
@@ -162,9 +162,6 @@ impl TempoLine {
     }
 }
 
-/// Accumulated `32`-beat window drift that keeps a stretch from one lattice.
-const STEADY_WINDOW_DRIFT_SECONDS: f64 = 0.010;
-
 fn search(markers: &[(u64, GridBeat)], seed: f64, budget: &mut SearchBudget) -> Option<TempoLine> {
     const SEARCH_DRIFT_FRACTION: f64 = 0.25;
 
@@ -309,7 +306,7 @@ fn stretches<'a>(
     }
 }
 
-fn ols_period(times: impl IntoIterator<Item = f64>, window_beats: usize) -> Option<f64> {
+pub(super) fn ols_period(times: impl IntoIterator<Item = f64>, window_beats: usize) -> Option<f64> {
     if window_beats < 2 {
         return None;
     }
@@ -371,12 +368,14 @@ fn push_run_windows(run: &[(usize, f64)], window: usize, step: usize, out: &mut 
         return;
     }
     let times: Vec<f64> = run.iter().map(|(_, at)| *at).collect();
-    let mut start = 0;
-    while start + window < times.len() {
+    let last = times.len() - 1 - window;
+    for start in (0..=last)
+        .step_by(step)
+        .chain((last % step != 0).then_some(last))
+    {
         if let Some(period) = window_ols_period(&times[start..], window) {
             out.push((run[start].0, period));
         }
-        start += step;
     }
 }
 
@@ -394,10 +393,24 @@ fn max_window_drift(windows: &[(usize, f64)], period: f64) -> Option<f64> {
     max_drift
 }
 
-fn end_window_drift(windows: &[(usize, f64)]) -> Option<f64> {
-    let first = windows.first()?.1;
-    let last = windows.last()?.1;
-    window_drift_seconds(first, last)
+fn separated_window_change(windows: &[(usize, f64)]) -> bool {
+    let (Some(first), Some(last)) = (windows.first(), windows.last()) else {
+        return false;
+    };
+    let changed = |period| {
+        window_drift_seconds(first.1, period)
+            .is_some_and(|drift| drift > STEADY_WINDOW_DRIFT_SECONDS)
+    };
+    if changed(last.1) {
+        return true;
+    }
+    // One phase correction can move overlapping windows. A tempo island
+    // must also change two separated windows before it splits the lattice.
+    let mut departures = windows.iter().filter(|(_, period)| changed(*period));
+    let Some(&(start, _)) = departures.next() else {
+        return false;
+    };
+    departures.any(|(next, _)| next - start >= consts::DRIFT_WINDOW_BEATS)
 }
 
 fn period_change_split(markers: &[(u64, GridBeat)], windows: &[(usize, f64)]) -> Option<usize> {
@@ -430,13 +443,10 @@ fn split_window_drift<'a>(
     out: &mut Vec<Stretch<'a>>,
 ) -> Option<bool> {
     let windows = supported_windows(markers, line);
-    let (Some(drift), Some(end_drift)) = (
-        max_window_drift(&windows, line.period),
-        end_window_drift(&windows),
-    ) else {
+    let Some(drift) = max_window_drift(&windows, line.period) else {
         return Some(false);
     };
-    if drift <= STEADY_WINDOW_DRIFT_SECONDS || end_drift <= STEADY_WINDOW_DRIFT_SECONDS {
+    if drift <= STEADY_WINDOW_DRIFT_SECONDS || !separated_window_change(&windows) {
         return Some(false);
     }
     let Some(split) = period_change_split(markers, &windows) else {

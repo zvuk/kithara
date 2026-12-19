@@ -1,10 +1,8 @@
 use kithara_beat::GridBeat;
 use num_traits::ToPrimitive;
 
-use crate::consts;
-
-/// Maximum measured window drift admitted as a steady lattice, in seconds.
-pub(super) const STEADY_WINDOW_DRIFT_SECONDS: f64 = 0.010;
+use super::fit::ols_period;
+use crate::consts::{self, STEADY_WINDOW_DRIFT_SECONDS};
 
 /// Steady-fit class of one immutable publication.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,18 +45,7 @@ pub(super) fn measured_window_drift_seconds(
     if window_beats < 2 || times.len() <= window_beats || period_seconds <= 0.0 {
         return None;
     }
-    let mean = window_beats.to_f64()? / 2.0;
-    let (variance, covariance) = times[..=window_beats].iter().enumerate().try_fold(
-        (0.0, 0.0),
-        |(variance, covariance), (index, at)| {
-            let centered = index.to_f64()? - mean;
-            Some((
-                variance + centered * centered,
-                covariance + centered * (at - times[0]),
-            ))
-        },
-    )?;
-    let window_period = covariance / variance;
+    let window_period = ols_period(times[..=window_beats].iter().copied(), window_beats)?;
     let drift = window_beats.to_f64()? * (window_period - period_seconds).abs();
     drift.is_finite().then_some(drift)
 }
