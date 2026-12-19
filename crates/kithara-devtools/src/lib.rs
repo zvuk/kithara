@@ -1,5 +1,4 @@
 #![cfg(feature = "commands")]
-
 #[cfg(feature = "lint")]
 pub use kithara_devtools_arch as arch;
 pub use kithara_devtools_context::{

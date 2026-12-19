@@ -53,7 +53,13 @@ mod platform {
     /// Asks the owned group to stop, and kills it if its leader is still running
     /// once `grace` is up.
     pub fn terminate(child: &mut Child, grace: Duration) -> Result<ExitStatus> {
-        super::super::parent::terminate(child, Signal::SIGTERM, grace)
+        let pid = i32::try_from(child.id()).context("child process group id")?;
+        match killpg(Pid::from_raw(pid), Signal::SIGTERM) {
+            Ok(()) | Err(Errno::ESRCH) => {}
+            Err(error) => return Err(error).context("asking the owned group to stop"),
+        }
+        super::reap(child, grace, "terminated command")?
+            .map_or_else(|| super::stop(child, "terminated command"), Ok)
     }
 }
 
