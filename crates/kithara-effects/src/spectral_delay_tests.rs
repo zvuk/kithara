@@ -249,14 +249,16 @@ fn bits(samples: &[f32]) -> Vec<u32> {
 }
 
 fn tail_bound(latency: usize, longest_s: f64, feedback_v: f32) -> usize {
-    let delay = (longest_s * f64::from(RATE)).ceil();
-    let delay = delay.to_usize().expect("a delay in frames fits usize");
-    if feedback_v <= 0.0 {
-        return latency + delay + HOP;
-    }
-    let repeats = (f64::from(FLOOR).ln() / f64::from(feedback_v).ln()).ceil();
-    let repeats = repeats.to_usize().expect("a finite repeat count");
-    latency + delay.saturating_mul(repeats) + HOP
+    let repeats = if feedback_v <= 0.0 {
+        1.0
+    } else {
+        (f64::from(FLOOR).ln() / f64::from(feedback_v).ln()).ceil()
+    };
+    let body = (longest_s * f64::from(RATE) * repeats)
+        .ceil()
+        .to_usize()
+        .expect("a finite tail frame count");
+    latency + body
 }
 
 fn assert_near_time(actual: usize, expected: usize, what: &str) {
@@ -600,11 +602,15 @@ fn silent_input_reports_exhaustion_within_the_declared_tail_bound() {
 }
 
 #[kithara::test]
-fn hop_rounding_does_not_accumulate_past_the_tail_deadline() {
-    const DEADLINE: usize = 962_048;
-    let mut delay = effect(1.0, 2.0, TILT_FLAT, FEEDBACK_HALF);
+#[case(1.0, 962_048)]
+#[case(0.25, 242_048)]
+fn hop_rounding_does_not_accumulate_past_the_tail_deadline(
+    #[case] longest: f64,
+    #[case] deadline: usize,
+) {
+    let mut delay = effect(longest, 2.0, TILT_FLAT, FEEDBACK_HALF);
     let _ = process_stereo(&mut delay, &[1.0], &[-0.5]);
-    let silence = vec![0.0; DEADLINE - 1];
+    let silence = vec![0.0; deadline - 1];
     let _ = process_stereo(&mut delay, &silence, &silence);
     assert!(
         !delay.tail_exhausted(),
@@ -613,7 +619,7 @@ fn hop_rounding_does_not_accumulate_past_the_tail_deadline() {
     let _ = process_stereo(&mut delay, &[0.0], &[0.0]);
     assert!(
         delay.tail_exhausted(),
-        "one second at 48 kHz and feedback 0.5 drains by 962048 silent frames"
+        "{longest} seconds at 48 kHz and feedback 0.5 drains by {deadline} silent frames"
     );
 }
 

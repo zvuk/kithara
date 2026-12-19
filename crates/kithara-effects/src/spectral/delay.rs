@@ -320,7 +320,6 @@ impl SpectralDelay {
     fn declared_tail(&self) -> Result<u64, SpectralDelayError> {
         tail_frames(
             self.latency(),
-            hop_frames(self.fft_len),
             self.longest,
             self.sample_rate,
             self.feedback,
@@ -447,6 +446,7 @@ fn delay_plane(
     }
 }
 
+/// Keep rounded bin depths within the longest time and the prepared history.
 fn fill_depths(
     depth: &mut [f32],
     fft_len: FftLen,
@@ -464,6 +464,11 @@ fn fill_depths(
     let longest = f64::from(longest);
     let hop = hop.to_f64().ok_or(SpectralDelayError::Geometry(rate))?;
     let rate_hz = f64::from(rate.get());
+    let max_depth = (longest * rate_hz / hop)
+        .floor()
+        .to_usize()
+        .ok_or(SpectralDelayError::Geometry(rate))?
+        .min(max_hops);
     for (bin, slot) in depth.iter_mut().enumerate() {
         let mut axis = log_axis(bin, fft_len, rate_hz);
         if tilt < 0.0 {
@@ -471,7 +476,7 @@ fn fill_depths(
         }
         let time = longest * ((1.0 - mag) + mag * axis);
         let hops = (time * rate_hz / hop).round();
-        let hops = hops.to_usize().unwrap_or(0).min(max_hops);
+        let hops = hops.to_usize().unwrap_or(0).min(max_depth);
         *slot = hops.to_f32().unwrap_or(0.0);
     }
     Ok(())
@@ -528,11 +533,9 @@ fn history_hops(
     NonZeroUsize::new(hops).ok_or(SpectralDelayError::Geometry(geometry_rate))
 }
 
-/// Round the complete tail horizon to one hop, once. This keeps the first echo
-/// and prevents each repeat's rounding error from extending the deadline.
+/// Convert the complete decay horizon to sample frames without hop rounding.
 fn tail_frames(
     latency: usize,
-    hop: usize,
     longest: Longest,
     rate: NonZeroU32,
     feedback: Feedback,
@@ -541,8 +544,8 @@ fn tail_frames(
     let repeats = tail_repeats(feedback)
         .to_f64()
         .ok_or(SpectralDelayError::Geometry(rate))?;
-    let hop = hop.to_f64().ok_or(SpectralDelayError::Geometry(rate))?;
-    let body = ((f64::from(longest) * f64::from(rate.get()) * repeats / hop).ceil() * hop)
+    let body = (f64::from(longest) * f64::from(rate.get()) * repeats)
+        .ceil()
         .to_u64()
         .ok_or(SpectralDelayError::Geometry(rate))?;
     latency
