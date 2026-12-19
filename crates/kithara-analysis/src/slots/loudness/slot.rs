@@ -33,11 +33,11 @@ impl Slot {
     }
 
     pub(crate) fn local_snapshot(
-        &mut self,
+        &self,
         end: Option<u64>,
     ) -> Result<Option<crate::LocalPeakRms>, BlobError> {
         self.0
-            .as_mut()
+            .as_ref()
             .map_or(Ok(None), |meter| meter.local_snapshot(end))
     }
 

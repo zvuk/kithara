@@ -164,9 +164,7 @@ where
                 None => (self.loudness && demand.loudness()).then_some("active:rms48:segment:v1"),
             })
             .maybe_loudness((self.loudness && demand.loudness()).then_some(
-                if self.local_peak_rms && demand.local_peak_rms() {
-                    "loudness:bs1770-4:tp4:reflected:v4"
-                } else if self.weighted_loudness.is_some() {
+                if self.weighted_loudness.is_some() {
                     "loudness:bs1770-4:tp4:zero:v4"
                 } else {
                     "loudness:bs1770-4:tp4:v4"

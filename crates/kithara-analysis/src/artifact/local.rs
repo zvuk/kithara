@@ -327,8 +327,7 @@ fn power_exceeds_peak(peak: f64, power: f64) -> bool {
 mod tests {
     use std::num::NonZeroU32;
 
-    use kithara_platform::time::Duration;
-    use kithara_signal::{AudioSpec, ChannelLayout};
+    use kithara_signal::ChannelLayout;
     use kithara_test_utils::kithara;
 
     use super::{LocalPeakRms, LocalPeakRmsBlock, PROFILE};

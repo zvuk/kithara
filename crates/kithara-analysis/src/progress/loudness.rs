@@ -104,8 +104,7 @@ impl LoudnessResume {
                         .any(|power| !power.is_finite() || **power < 0.0)
             })
             || self.continuous.as_ref().is_some_and(|state| {
-                state.cursor > 0 && self.layout.is_none()
-                    || !state.sane(self.layout, self.local.is_some())
+                state.cursor > 0 && self.layout.is_none() || !state.sane(self.layout)
             })
         {
             return Err(BlobError::Corrupt);
@@ -212,7 +211,7 @@ pub(crate) struct ContinuousResume {
 }
 
 impl ContinuousResume {
-    fn sane(&self, layout: Option<ChannelLayout>, shared_peak: bool) -> bool {
+    fn sane(&self, layout: Option<ChannelLayout>) -> bool {
         let channels = layout.map_or(0, ChannelLayout::channels);
         let finite = |value: f64| value.is_finite() && value >= 0.0;
         (if self.cursor == 0 {
@@ -222,11 +221,7 @@ impl ContinuousResume {
         }) && self.delays.iter().flatten().all(|state| state.is_finite())
             && self.lead.iter().all(|sample| sample.is_finite())
             && self.lead.len()
-                == if shared_peak {
-                    0
-                } else {
-                    usize::try_from(self.cursor.min(63)).unwrap_or(0) * usize::from(channels)
-                }
+                == usize::try_from(self.cursor.min(63)).unwrap_or(0) * usize::from(channels)
             && self.bars.iter().all(|(_, sum)| finite(*sum))
             && self.samples.iter().all(|sample| finite(*sample))
             && self.windows.iter().all(|(_, power)| finite(*power))
@@ -507,8 +502,8 @@ mod tests {
             delays: vec![[0.0; 4]],
             lead: Box::new([]),
         };
-        assert!(!state.sane(Some(ChannelLayout::MONO), false));
+        assert!(!state.sane(Some(ChannelLayout::MONO)));
         state.delays.clear();
-        assert!(state.sane(Some(ChannelLayout::MONO), false));
+        assert!(state.sane(Some(ChannelLayout::MONO)));
     }
 }

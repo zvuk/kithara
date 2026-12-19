@@ -536,6 +536,72 @@ pub(crate) mod local_peak_rms {
     }
 
     #[kithara::test]
+    fn local_combined_loudness_keeps_loud_priming_with_silent_media() {
+        let pools = pools();
+        let frames = 529 + u64::from(RATE);
+        let mut pcm = vec![2.0; 529 * CHANNELS];
+        pcm.resize(usize::try_from(frames).expect("frames") * CHANNELS, 0.0);
+        let origin = AudioSpec::new(ChannelLayout::STEREO, rate())
+            .duration_for(529)
+            .expect("origin");
+        for prepared in [false, true] {
+            let baseline = AnalyzerBuilder::<RubatoBackend, _>::new(pools.clone()).with_loudness();
+            let baseline = if prepared {
+                baseline.with_weighted_loudness(
+                    crate::WeightedPreparation::new(1, std::iter::once(0..frames).collect())
+                        .expect("bar"),
+                )
+            } else {
+                baseline
+            };
+            let mut direct = baseline
+                .build(rate(), "raw-loudness".into(), 0, AnalysisDemand::LOUDNESS)
+                .expect("raw pass");
+            let mut audio = chunk(&pools, &pcm, 0);
+            audio.meta.media_origin = Some(origin);
+            direct
+                .push(&audio, &mut Extent::default(), None)
+                .expect("raw PCM");
+            let expected = finish(&mut direct, frames);
+            let built = baseline.with_local_peak_rms();
+            let mut pass = built
+                .build(rate(), "combined-priming".into(), 0, AnalysisDemand::ALL)
+                .expect("combined pass");
+            let mut priming = chunk(&pools, &pcm[..529 * CHANNELS], 0);
+            priming.meta.media_origin = Some(origin);
+            pass.push(&priming, &mut Extent::default(), None)
+                .expect("priming");
+            let checkpoint = pass
+                .progress(None, false, NonZeroU64::MIN, Some(frames))
+                .expect("priming checkpoint");
+            let mut pass = built
+                .restore(&checkpoint, NonZeroU64::MIN)
+                .expect("priming restore");
+            let mut media = chunk(&pools, &pcm[529 * CHANNELS..], 529);
+            media.meta.media_origin = Some(origin);
+            pass.push(&media, &mut Extent::default(), None)
+                .expect("silent media");
+            let analysis = finish(&mut pass, frames);
+            let summary = analysis.loudness().expect("combined summary");
+            assert_eq!(
+                analysis.fingerprint().loudness(),
+                expected.fingerprint().loudness()
+            );
+            let expected = expected.loudness().expect("raw summary");
+            assert_eq!(summary.true_peak_dbtp(), expected.true_peak_dbtp());
+            assert!((summary.integrated_lufs() - expected.integrated_lufs()).abs() <= 0.0001);
+            assert!(summary.true_peak_dbtp() >= 20.0 * 2.0_f32.log10());
+            assert_eq!(series(&analysis).blocks().len(), 2);
+            assert!(
+                series(&analysis)
+                    .blocks()
+                    .iter()
+                    .all(|block| block.peak() == 0.0 && block.power() == 0.0)
+            );
+        }
+    }
+
+    #[kithara::test]
     fn local_media_zero_skips_priming_and_survives_checkpoint_storage() {
         let content = stereo_tone(source_frames(5, 4), 0.5, false);
         let mut pcm = vec![2.0; 529 * CHANNELS];

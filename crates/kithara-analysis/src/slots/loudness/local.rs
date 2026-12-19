@@ -50,7 +50,7 @@ impl LocalStream {
         at: u64,
         layout: ChannelLayout,
         filter: &Oversampler,
-    ) -> Result<f64, BlobError> {
+    ) -> Result<(), BlobError> {
         let origin = self.state.origin.ok_or(BlobError::Corrupt)?;
         let channels = usize::from(layout.channels());
         if channels == 0
@@ -64,7 +64,6 @@ impl LocalStream {
         let pcm = pcm
             .get(skip.checked_mul(channels).ok_or(BlobError::TooLarge)?..)
             .ok_or(BlobError::Corrupt)?;
-        let mut peak: f64 = 0.0;
         for frame in pcm.chunks_exact(channels) {
             self.state.next = self.state.next.checked_add(1).ok_or(BlobError::TooLarge)?;
             if self.state.next > (1 << 51) {
@@ -77,9 +76,9 @@ impl LocalStream {
             while self.state.history.len() > TAPS * channels {
                 self.state.history.pop_front();
             }
-            peak = peak.max(self.drain(filter, channels, false)?);
+            self.drain(filter, channels, false)?;
         }
-        Ok(peak)
+        Ok(())
     }
 
     fn drain(
@@ -87,14 +86,13 @@ impl LocalStream {
         filter: &Oversampler,
         channels: usize,
         tail: bool,
-    ) -> Result<f64, BlobError> {
+    ) -> Result<(), BlobError> {
         let end = self
             .state
             .next
             .saturating_sub(self.state.origin.ok_or(BlobError::Corrupt)?)
             .checked_mul(4)
             .ok_or(BlobError::TooLarge)?;
-        let mut peak: f64 = 0.0;
         while self.state.output < end {
             let native = self.state.output / 4;
             if !tail
@@ -124,7 +122,6 @@ impl LocalStream {
             self.state.sum += power;
             self.state.frames += 1;
             self.state.output += 1;
-            peak = peak.max(frame_peak);
             let span = u64::from(self.rate.get()) * 2;
             if self.state.output.is_multiple_of(span) {
                 if self.state.frames == span {
@@ -133,7 +130,7 @@ impl LocalStream {
                 self.reset_block();
             }
         }
-        Ok(peak)
+        Ok(())
     }
 
     fn sample(&self, mut source: i128, channel: usize, channels: usize) -> Result<f64, BlobError> {
@@ -192,14 +189,13 @@ impl LocalStream {
         layout: ChannelLayout,
         end: Option<u64>,
         filter: &Oversampler,
-    ) -> Result<(LocalPeakRms, f64), BlobError> {
+    ) -> Result<LocalPeakRms, BlobError> {
         let mut stream = Self {
             rate: self.rate,
             state: self.state.clone(),
         };
-        let mut peak: f64 = 0.0;
         if end == Some(stream.state.next) && stream.state.next > 0 {
-            peak = stream.drain(filter, usize::from(layout.channels()), true)?;
+            stream.drain(filter, usize::from(layout.channels()), true)?;
             let span = u64::from(self.rate.get()) * 2;
             let partial = stream.state.output % span;
             if partial > 0 && stream.state.frames == partial {
@@ -207,16 +203,13 @@ impl LocalStream {
             }
         }
         let frames = self.state.next;
-        Ok((
-            LocalPeakRms::new(
-                self.rate,
-                layout,
-                self.state.origin.ok_or(BlobError::Corrupt)?,
-                frames,
-                stream.state.blocks,
-            )?,
-            peak,
-        ))
+        LocalPeakRms::new(
+            self.rate,
+            layout,
+            self.state.origin.ok_or(BlobError::Corrupt)?,
+            frames,
+            stream.state.blocks,
+        )
     }
 
     pub(super) fn capture(&self) -> &LocalResume {

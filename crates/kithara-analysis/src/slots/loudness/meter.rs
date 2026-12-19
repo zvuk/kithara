@@ -232,10 +232,8 @@ impl LoudnessAnalyzer {
             .map_err(BlobError::from)?;
         self.read(pools, channels, from..span.end, &mut samples)?;
         let mut planes: Vec<&mut [f32]> = samples.chunks_exact_mut(frames).collect();
-        if self.local.is_none() {
-            self.true_peak
-                .scan(pools, &planes, frame_index(span.start - from)?, from == 0)?;
-        }
+        self.true_peak
+            .scan(pools, &planes, frame_index(span.start - from)?, from == 0)?;
         self.accumulate(
             &planes,
             |_| 1.0,
@@ -320,8 +318,7 @@ impl LoudnessAnalyzer {
             return Ok(());
         };
         if let Some(local) = &mut self.local {
-            let peak = local.push(pcm, at, layout, &self.true_peak.filter)?;
-            self.true_peak.peak = self.true_peak.peak.max(peak);
+            local.push(pcm, at, layout, &self.true_peak.filter)?;
         }
         if !self.summary {
             return Ok(());
@@ -426,9 +423,7 @@ impl LoudnessAnalyzer {
         let pcm = pcm
             .get(frame_index(cursor - at)? * channels..frame_index(end - at)? * channels)
             .ok_or(BlobError::Corrupt)?;
-        if self.local.is_none() {
-            self.scan_prepared_peak(pools, channels, pcm)?;
-        }
+        self.scan_prepared_peak(pools, channels, pcm)?;
         let mut frame = cursor;
         for input in pcm.chunks_exact(channels) {
             self.observe_frame(layout, input, frame)?;
@@ -724,9 +719,6 @@ impl LoudnessAnalyzer {
     where
         S: HasPool<f32>,
     {
-        if self.local.is_some() {
-            return Ok(self.true_peak.peak);
-        }
         let Some(end) = finalized.filter(|end| *end > 0 && self.measured.covers(&(0..*end))) else {
             return Ok(self.true_peak.peak);
         };
@@ -850,7 +842,7 @@ impl LoudnessAnalyzer {
     }
 
     pub(super) fn local_snapshot(
-        &mut self,
+        &self,
         end: Option<u64>,
     ) -> Result<Option<crate::LocalPeakRms>, BlobError> {
         let Some((local, layout)) = self.local.as_ref().zip(self.layout) else {
@@ -859,9 +851,9 @@ impl LoudnessAnalyzer {
         if local.origin().is_none_or(|origin| local.cursor() < origin) {
             return Ok(None);
         }
-        let (series, peak) = local.snapshot(layout, end, &self.true_peak.filter)?;
-        self.true_peak.peak = self.true_peak.peak.max(peak);
-        Ok(Some(series))
+        local
+            .snapshot(layout, end, &self.true_peak.filter)
+            .map(Some)
     }
 }
 

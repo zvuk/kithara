@@ -87,7 +87,7 @@ impl Slot {
     }
 
     pub(crate) fn local_snapshot(
-        &mut self,
+        &self,
         _end: Option<u64>,
     ) -> Result<Option<crate::LocalPeakRms>, BlobError> {
         Ok(None)
