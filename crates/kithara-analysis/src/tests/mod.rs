@@ -20,6 +20,7 @@ mod percussion;
 #[cfg(all(feature = "beat-backend", feature = "analysis-waveform"))]
 mod probe;
 mod schedule;
+mod steady_lattice;
 #[cfg(any(
     all(feature = "analysis-beat", feature = "analysis-waveform"),
     feature = "beat-backend"

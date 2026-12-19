@@ -1,0 +1,474 @@
+//! Immutable analytical fixtures for the public steady-lattice contract.
+//! No detector, audio, or model runs. Provenance: token `steady-lattice-v1`,
+//! revision 11, fingerprint `steady-lattice-fixture:v1`, source axis 48 kHz
+//! raw frames, media zero at frame 0. Coverage is half-open over the stated
+//! extent. Observed markers are 50 fps quantized unless a test names another
+//! source. Held-out true onsets stay off the detector. Thresholds: 15 ms
+//! onset, lattice step 1 us, 10 ms drift over 32 beats, constant host 120 BPM.
+
+use std::num::{NonZeroU16, NonZeroU32};
+
+use kithara_beat::{BeatGridModel, GridBeat};
+use kithara_platform::time::Duration;
+use kithara_signal::SessionFrame;
+use kithara_sync::{
+    PhaseError, SessionBeat, SourceGrid, SpeedCurve, Tempo, TempoStep, TempoTrajectory,
+    phase_error, speed_curve,
+};
+use kithara_test_utils::kithara;
+use num_traits::ToPrimitive;
+
+use crate::{AnalysisFingerprint, BeatArtifact, BeatSnapshot, BeatState, TrackAnalysis};
+
+const RATE: u32 = 48_000;
+const DETECTOR_FPS: f64 = 50.0;
+const STEADY_BPM: f64 = 127.14;
+const HOST_BPM: f64 = 120.0;
+const BEAT_COUNT: u32 = 80;
+const ONSET_LIMIT_SECONDS: f64 = 0.015;
+const LATTICE_STEP_SECONDS: f64 = 1e-6;
+const LOCAL_BPM_LIMIT: f64 = 0.2;
+const PHASE_LIMIT_BEATS: f64 = 1e-3;
+const DETECTOR_GAP_SHORT: f64 = 0.46;
+const DETECTOR_GAP_LONG: f64 = 0.48;
+
+fn rate() -> NonZeroU32 {
+    NonZeroU32::new(RATE).expect("invariant: fixture rate is nonzero")
+}
+
+fn true_onset_seconds(ordinal: u32) -> f64 {
+    f64::from(ordinal) * 60.0 / STEADY_BPM
+}
+
+fn quantized_frame(ordinal: u32) -> u64 {
+    let quantized = (true_onset_seconds(ordinal) * DETECTOR_FPS).round() / DETECTOR_FPS;
+    (quantized * f64::from(RATE))
+        .round()
+        .to_u64()
+        .expect("invariant: quantized marker is a source frame")
+}
+
+fn quantized_marks(count: u32, confidence: Option<f32>) -> Vec<(u64, Option<f32>)> {
+    (0..count)
+        .map(|ordinal| (quantized_frame(ordinal), confidence))
+        .collect()
+}
+
+fn publication(
+    token: &str,
+    bpm: f64,
+    marks: Vec<(u64, Option<f32>)>,
+    extent: u64,
+) -> TrackAnalysis {
+    TrackAnalysis::builder()
+        .token(token.into())
+        .revision(11)
+        .source_sample_rate(rate())
+        .media_origin(Duration::ZERO)
+        .extent(extent)
+        .coverage(std::iter::once(0..extent).collect())
+        .settled(true)
+        .fingerprint(
+            AnalysisFingerprint::builder()
+                .beat("steady-lattice-fixture:v1")
+                .build(),
+        )
+        .beat(BeatSnapshot::new(
+            BeatArtifact::new(bpm, marks, Vec::new()),
+            BeatState::Final,
+            Vec::new(),
+        ))
+        .build()
+}
+
+fn quantized_extent(count: u32) -> u64 {
+    quantized_frame(count - 1) + 1
+}
+
+fn published_grid(analysis: &TrackAnalysis) -> &BeatGridModel {
+    analysis
+        .grid()
+        .expect("invariant: a measured tempo publishes a grid")
+}
+
+fn projected_grid(analysis: &TrackAnalysis) -> BeatGridModel {
+    BeatGridModel::try_from(analysis).expect("invariant: public projection states a grid")
+}
+
+fn local_bpms(beats: &[GridBeat]) -> Vec<f64> {
+    beats
+        .windows(2)
+        .map(|pair| {
+            let ordinals = (pair[1].ordinal - pair[0].ordinal)
+                .to_f64()
+                .expect("invariant: ordinal span fits f64");
+            60.0 * ordinals / (pair[1].at - pair[0].at)
+        })
+        .collect()
+}
+
+fn source_grid(model: &BeatGridModel) -> SourceGrid {
+    SourceGrid::new(model.geometry(), rate(), None, false).expect("served source geometry")
+}
+
+fn host() -> TempoTrajectory {
+    TempoTrajectory::new(
+        TempoStep {
+            frame: SessionFrame::new(0),
+            beat: SessionBeat::default(),
+            tempo: Tempo::new(HOST_BPM).expect("invariant: host tempo is valid"),
+        },
+        NonZeroU16::new(4).expect("invariant: fixture meter is nonzero"),
+        rate(),
+    )
+}
+
+fn media_duration(seconds: f64) -> Duration {
+    Duration::try_from_secs_f64(seconds).expect("invariant: media seconds are a duration")
+}
+
+fn wrapped_phase(error: PhaseError) -> f64 {
+    let phase = error.beats.rem_euclid(error.period);
+    if phase > error.period / 2.0 {
+        phase - error.period
+    } else {
+        phase
+    }
+}
+
+fn assert_preconditions(analysis: &TrackAnalysis) {
+    assert_eq!(analysis.token().as_str(), "steady-lattice-v1");
+    assert_eq!(analysis.revision(), 11);
+    assert_eq!(
+        analysis.fingerprint().beat(),
+        Some("steady-lattice-fixture:v1")
+    );
+    assert_eq!(analysis.source_sample_rate(), rate());
+    assert_eq!(analysis.media_origin(), Some(Duration::ZERO));
+    assert!(analysis.is_complete());
+    assert!(analysis.is_settled());
+    assert_eq!(
+        analysis.beat().expect("beat snapshot").state(),
+        BeatState::Final
+    );
+}
+
+#[kithara::test]
+fn quantized_127_14_markers_keep_detector_gaps_before_the_fit() {
+    let frames: Vec<u64> = (0..BEAT_COUNT).map(quantized_frame).collect();
+    let gaps: Vec<f64> = frames
+        .windows(2)
+        .map(|pair| {
+            (pair[1] - pair[0])
+                .to_f64()
+                .expect("invariant: frame gap fits f64")
+                / f64::from(RATE)
+        })
+        .collect();
+    assert!(
+        gaps.iter()
+            .any(|gap| (*gap - DETECTOR_GAP_LONG).abs() < 1e-9),
+        "fixture must keep the 0.48 s detector gap"
+    );
+    assert!(
+        gaps.iter()
+            .any(|gap| (*gap - DETECTOR_GAP_SHORT).abs() < 1e-9),
+        "fixture must keep the 0.46 s detector gap"
+    );
+    let max_onset_ms = (0..BEAT_COUNT)
+        .map(|ordinal| {
+            (quantized_frame(ordinal)
+                .to_f64()
+                .expect("invariant: marker frame fits f64")
+                / f64::from(RATE)
+                - true_onset_seconds(ordinal))
+            .abs()
+                * 1_000.0
+        })
+        .fold(0.0, f64::max);
+    assert!(
+        max_onset_ms > 5.0,
+        "quantization must move markers, got {max_onset_ms} ms"
+    );
+}
+
+#[kithara::test]
+fn quantized_127_14_fit_stays_on_one_lattice_with_held_out_onsets() {
+    let marks = quantized_marks(BEAT_COUNT, Some(1.0));
+    let analysis = publication(
+        "steady-lattice-v1",
+        STEADY_BPM,
+        marks,
+        quantized_extent(BEAT_COUNT),
+    );
+    assert_preconditions(&analysis);
+    let published = published_grid(&analysis);
+    let projected = projected_grid(&analysis);
+    assert_eq!(published.as_raw().beats, projected.as_raw().beats);
+    let beats = &published.as_raw().beats;
+    assert!(
+        beats.len() >= usize::try_from(BEAT_COUNT).expect("count"),
+        "the published grid keeps the observed span"
+    );
+
+    let first = beats[0];
+    let last = *beats.last().expect("fitted beats");
+    let span = (last.ordinal - first.ordinal)
+        .to_f64()
+        .expect("invariant: ordinal span fits f64");
+    let period = (last.at - first.at) / span;
+    for beat in beats {
+        let ordinal = (beat.ordinal - first.ordinal)
+            .to_f64()
+            .expect("invariant: ordinal fits f64");
+        let expected = first.at + ordinal * period;
+        assert!(
+            (beat.at - expected).abs() <= LATTICE_STEP_SECONDS,
+            "beat {beat:?} left the source-frame lattice"
+        );
+        let frame = beat.at * f64::from(RATE);
+        let expected_frame = (first.at + ordinal * period) * f64::from(RATE);
+        assert!(
+            (frame - expected_frame).abs() <= LATTICE_STEP_SECONDS * f64::from(RATE),
+            "beat {beat:?} left the source-frame lattice"
+        );
+    }
+
+    for tempo in local_bpms(beats) {
+        assert!(
+            (tempo - STEADY_BPM).abs() <= LOCAL_BPM_LIMIT,
+            "local rate {tempo} inherited detector-frame modulation"
+        );
+        assert!(
+            (tempo - 60.0 / DETECTOR_GAP_LONG).abs() > 1.0,
+            "local rate {tempo} latched to the 0.48 s detector gap"
+        );
+        assert!(
+            (tempo - 60.0 / DETECTOR_GAP_SHORT).abs() > 1.0,
+            "local rate {tempo} latched to the 0.46 s detector gap"
+        );
+    }
+
+    let mut held_out = 0_u32;
+    for ordinal in (1..BEAT_COUNT).step_by(2) {
+        let fitted = beats
+            .iter()
+            .find(|beat| beat.ordinal == i64::from(ordinal))
+            .unwrap_or_else(|| panic!("invariant: held-out ordinal {ordinal} is published"));
+        let error = (fitted.at - true_onset_seconds(ordinal)).abs();
+        assert!(
+            error <= ONSET_LIMIT_SECONDS,
+            "held-out onset {ordinal} missed by {error} s"
+        );
+        held_out += 1;
+    }
+    assert!(held_out >= 32, "held-out coverage needs a 32-beat window");
+
+    let confidences = analysis
+        .beat()
+        .expect("beat snapshot")
+        .artifact()
+        .beat_confidence();
+    assert!(
+        confidences.iter().all(Option::is_some),
+        "detector confidence stays on observations"
+    );
+}
+
+#[kithara::test]
+fn steady_lattice_uses_a_constant_source_law_over_the_full_span() {
+    let analysis = publication(
+        "steady-lattice-v1",
+        STEADY_BPM,
+        quantized_marks(BEAT_COUNT, Some(1.0)),
+        quantized_extent(BEAT_COUNT),
+    );
+    assert_preconditions(&analysis);
+    let model = published_grid(&analysis);
+    let beats = &model.as_raw().beats;
+    let first = beats[0];
+    let last = *beats.last().expect("fitted beats");
+    let source = source_grid(model);
+    let host = host();
+    let cue = media_duration(first.at);
+    let cue_phase = phase_error(&host, &source, cue, SessionFrame::new(0)).expect("cue phase");
+    assert!(
+        wrapped_phase(cue_phase).abs() <= PHASE_LIMIT_BEATS,
+        "cue phase drifted by {} beats",
+        wrapped_phase(cue_phase)
+    );
+
+    let cue_bpm = source
+        .bpm_at_frame(first.at * f64::from(RATE))
+        .expect("source tempo at the cue");
+    for beat in beats {
+        let bpm = source
+            .bpm_at_frame(beat.at * f64::from(RATE))
+            .expect("source tempo on a listed beat");
+        assert!(
+            (bpm - cue_bpm).abs() <= LOCAL_BPM_LIMIT,
+            "source advance changed at beat {}",
+            beat.ordinal
+        );
+    }
+
+    let span_beats = (last.ordinal - first.ordinal)
+        .to_f64()
+        .expect("invariant: ordinal span fits f64");
+    let output_seconds = span_beats / (HOST_BPM / 60.0);
+    let horizon = (output_seconds * f64::from(RATE))
+        .round()
+        .to_u64()
+        .expect("invariant: full-span horizon is a frame count");
+    let (curve, _) = speed_curve(&host, &source, cue, SessionFrame::new(0), None, horizon)
+        .expect("full-span speed curve");
+    let SpeedCurve::Constant(speed) = curve else {
+        panic!("steady lattice must use one constant source advance, got {curve:?}");
+    };
+    let expected = (HOST_BPM / 60.0) * (60.0 / cue_bpm);
+    assert!(
+        (f64::from(speed) - expected).abs() < 1e-4,
+        "constant speed {speed} missed host/source ratio {expected}"
+    );
+
+    let end_session = SessionFrame::new(i64::try_from(horizon).expect("horizon fits i64"));
+    let consumed = f64::from(speed) * output_seconds;
+    let end_position = media_duration(first.at + consumed);
+    let end_phase = phase_error(&host, &source, end_position, end_session).expect("end phase");
+    assert!(
+        wrapped_phase(end_phase).abs() <= PHASE_LIMIT_BEATS,
+        "full-span phase drifted by {} beats",
+        wrapped_phase(end_phase)
+    );
+    let landed = source
+        .frame_at_beat(
+            last.ordinal
+                .to_f64()
+                .expect("invariant: last ordinal fits f64"),
+        )
+        .expect("source frame at the last beat")
+        / f64::from(RATE);
+    assert!(
+        (landed - last.at).abs() <= ONSET_LIMIT_SECONDS,
+        "full-span landing {landed} missed last beat {}",
+        last.at
+    );
+}
+
+#[kithara::test]
+fn a_real_tempo_change_keeps_piecewise_geometry_and_source_law() {
+    const HALF: u32 = 48;
+    const SLOW_PERIOD: u64 = 24_000;
+    const FAST_PERIOD: u64 = 32_000;
+    let slow: Vec<(u64, Option<f32>)> = (0..HALF)
+        .map(|ordinal| (u64::from(ordinal) * SLOW_PERIOD, Some(1.0)))
+        .collect();
+    let change_at = u64::from(HALF - 1) * SLOW_PERIOD;
+    let fast: Vec<(u64, Option<f32>)> = (1..HALF)
+        .map(|ordinal| (change_at + u64::from(ordinal) * FAST_PERIOD, Some(1.0)))
+        .collect();
+    let marks: Vec<_> = slow.into_iter().chain(fast).collect();
+    let extent = marks.last().expect("marks").0 + 1;
+    let analysis = publication("steady-lattice-v1", 120.0, marks, extent);
+    assert_preconditions(&analysis);
+
+    let model = published_grid(&analysis);
+    let beats = &model.as_raw().beats;
+    let tempos = local_bpms(beats);
+    let opening = tempos[0];
+    let closing = *tempos.last().expect("closing tempo");
+    assert!((opening - 120.0).abs() < 0.5, "opens at {opening} BPM");
+    assert!((closing - 90.0).abs() < 0.5, "ends at {closing} BPM");
+    assert!(
+        (opening - closing).abs() > 10.0,
+        "a real tempo change must keep both rates"
+    );
+
+    let first = beats[0];
+    let last = *beats.last().expect("fitted beats");
+    let span = (last.ordinal - first.ordinal)
+        .to_f64()
+        .expect("invariant: ordinal span fits f64");
+    let period = (last.at - first.at) / span;
+    let off_lattice = beats.iter().any(|beat| {
+        let ordinal = (beat.ordinal - first.ordinal)
+            .to_f64()
+            .expect("invariant: ordinal fits f64");
+        (beat.at - (first.at + ordinal * period)).abs() > 0.010
+    });
+    assert!(
+        off_lattice,
+        "separated windows that exceed 10 ms over 32 beats cannot share one lattice"
+    );
+
+    let source = source_grid(model);
+    let host = host();
+    let cue = media_duration(first.at);
+    let span_beats = span;
+    let output_seconds = span_beats / (HOST_BPM / 60.0);
+    let horizon = (output_seconds * f64::from(RATE))
+        .round()
+        .to_u64()
+        .expect("invariant: full-span horizon is a frame count");
+    let (curve, _) = speed_curve(&host, &source, cue, SessionFrame::new(0), None, horizon)
+        .expect("piecewise speed curve");
+    assert!(
+        !matches!(curve, SpeedCurve::Constant(_)),
+        "variable tempo must keep a piecewise source law, got {curve:?}"
+    );
+}
+
+#[kithara::test]
+fn none_confidence_markers_do_not_confirm_or_shift_the_fitted_lattice() {
+    let observed = quantized_marks(BEAT_COUNT, Some(0.9));
+    let mut mixed = observed.clone();
+    mixed.extend((0..BEAT_COUNT).filter_map(|ordinal| {
+        let frame = quantized_frame(ordinal).saturating_add(1_440);
+        observed
+            .iter()
+            .all(|(observed_frame, _)| *observed_frame != frame)
+            .then_some((frame, None))
+    }));
+    mixed.sort_by_key(|(frame, _)| *frame);
+
+    let extent = quantized_extent(BEAT_COUNT) + 1_440;
+    let baseline = publication("steady-lattice-v1", STEADY_BPM, observed, extent);
+    let polluted = publication("steady-lattice-v1", STEADY_BPM, mixed, extent);
+    assert_preconditions(&baseline);
+
+    let baseline_beats = &published_grid(&baseline).as_raw().beats;
+    let polluted_beats = &published_grid(&polluted).as_raw().beats;
+    assert_eq!(
+        baseline_beats.len(),
+        polluted_beats.len(),
+        "None-confidence marks must not add measured beats"
+    );
+    for (want, got) in baseline_beats.iter().zip(polluted_beats.iter()) {
+        assert_eq!(want.ordinal, got.ordinal);
+        assert!(
+            (want.at - got.at).abs() <= LATTICE_STEP_SECONDS,
+            "None-confidence mark shifted ordinal {} from {} to {}",
+            want.ordinal,
+            want.at,
+            got.at
+        );
+    }
+    assert!(
+        (published_grid(&baseline).as_raw().bpm - published_grid(&polluted).as_raw().bpm).abs()
+            < 0.01,
+        "None-confidence marks must not confirm a second tempo"
+    );
+
+    let none_only = publication(
+        "steady-lattice-v1",
+        STEADY_BPM,
+        quantized_marks(BEAT_COUNT, None),
+        quantized_extent(BEAT_COUNT),
+    );
+    assert!(
+        none_only
+            .grid()
+            .is_none_or(|grid| grid.as_raw().beats.is_empty()),
+        "synthetic None-confidence marks cannot state a measured lattice"
+    );
+}
