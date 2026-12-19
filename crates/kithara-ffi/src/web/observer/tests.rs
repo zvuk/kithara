@@ -990,7 +990,7 @@ fn player_session_event_cases() -> Vec<(FfiPlayerEvent, &'static [&'static str])
             FfiPlayerEvent::SynchronizationChanged {
                 state: FfiSyncSnapshot {
                     requested: true,
-                    key_lock: Some(true),
+                    key_lock: Some(false),
                     tracks: vec![FfiTrackSync {
                         item: TrackId(MAX_SAFE_INTEGER),
                         status: FfiSyncStatus::WaitingForGrid,
