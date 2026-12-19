@@ -22,8 +22,9 @@ fn a_silent_curve_is_rebound_to_the_admitted_start(
     host.push(SessionFrame::new(23_990), Tempo::new(108.0).expect("tempo"))
         .expect("tempo change");
     let model = grid(24_000, 0, None, 480_000);
-    let (mut deck, control) = deck(host.clone());
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(23_990);
+    rig.planned = host.clone();
     rig.delivery = FrameCount::new(0);
     rig.run(|out| LinkedPlayer::sync(&mut deck, true, out))
         .expect("sync");
@@ -77,7 +78,7 @@ fn a_silent_curve_is_rebound_to_the_admitted_start(
             (replacement, Command::Seek(position(0))),
         ]
     );
-    assert_eq!(deck.entry(Bound::AtOrAfter(bound)), None);
+    assert_eq!(rig.run(|out| deck.entry(Bound::AtOrAfter(bound), out)), None);
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
     assert_eq!(
         control.commands(),
@@ -86,7 +87,7 @@ fn a_silent_curve_is_rebound_to_the_admitted_start(
     );
     rig.apply(&mut deck, initial, ready_at);
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(bound)),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(bound), out)),
         None,
         "an old cue receipt does not ready the replacement"
     );
@@ -105,8 +106,9 @@ fn owner_entry_preparation_waits_for_the_replacement_without_starting() {
     host.push(SessionFrame::new(23_990), Tempo::new(108.0).expect("tempo"))
         .expect("tempo change");
     let model = grid(24_000, 0, None, 480_000);
-    let (mut deck, control) = deck(host.clone());
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(23_990);
+    rig.planned = host.clone();
     rig.delivery = FrameCount::new(0);
     rig.run(|out| LinkedPlayer::sync(&mut deck, true, out))
         .expect("sync");
@@ -252,6 +254,7 @@ fn a_source_continuation_keeps_its_cue_and_rebinds_at_the_native_cut(#[case] app
     revised
         .push(actual, Tempo::new(126.0).expect("tempo"))
         .expect("accepted tempo");
+    rig.planned = revised.clone();
     rig.run(|out| LinkedPlayer::retime(&mut deck, &revised, &[actual], out));
     assert!(
         control.commands().is_empty(),
@@ -316,8 +319,8 @@ fn a_synchronized_replay_prepares_zero_with_the_actual_entry_law() {
         };
     });
     rig.now = SessionFrame::new(480_000);
-    let at = deck
-        .entry(Bound::AtOrAfter(rig.now + rig.delivery))
+    let at = rig
+        .run(|out| deck.entry(Bound::AtOrAfter(rig.now + rig.delivery), out))
         .expect("admissible replay entry");
     control.clear();
     assert_eq!(
@@ -368,6 +371,7 @@ fn a_silent_retime_waits_for_its_latest_native_cue() {
     host.push(frame, Tempo::new(108.0).expect("tempo"))
         .expect("retime");
     control.clear();
+    rig.planned = host.clone();
     rig.run(|out| LinkedPlayer::retime(&mut deck, &host, &[frame], out));
     let first = control.commands()[0].0;
     control.clear();
@@ -375,15 +379,15 @@ fn a_silent_retime_waits_for_its_latest_native_cue() {
     let latest = control.commands()[0].0;
     assert_ne!(first, latest);
     let bound = Bound::AtOrAfter(frame);
-    assert_eq!(deck.entry(bound), None);
+    assert_eq!(rig.run(|out| deck.entry(bound, out)), None);
     rig.apply(&mut deck, first, 0);
     assert_eq!(
-        deck.entry(bound),
+        rig.run(|out| deck.entry(bound, out)),
         None,
         "the replaced cue cannot ready the track"
     );
     rig.apply(&mut deck, latest, 0);
-    assert!(deck.entry(bound).is_some());
+    assert!(rig.run(|out| deck.entry(bound, out).is_some()));
 }
 
 #[kithara::test]
@@ -405,13 +409,14 @@ fn an_entry_replacement_waits_for_its_current_receipt(#[case] at: i64, #[case] e
         .expect("first target");
     host.push(callers[1], Tempo::new(150.0).expect("tempo"))
         .expect("second target");
+    rig.planned = host.clone();
     let mut previous = None;
     for caller in callers {
         control.clear();
         rig.run(|out| LinkedPlayer::retime(&mut deck, &host, &[caller], out));
         let seq = control.commands()[0].0;
         rig.apply(&mut deck, seq, 0);
-        assert!(deck.entry(Bound::AtOrAfter(caller)).is_some());
+        assert!(rig.run(|out| deck.entry(Bound::AtOrAfter(caller), out).is_some()));
         previous = Some(seq);
     }
     let previous = previous.expect("last retime receipt");
@@ -445,15 +450,15 @@ fn an_entry_replacement_waits_for_its_current_receipt(#[case] at: i64, #[case] e
     assert_ne!(current, previous);
     assert_eq!(commands[1].1, Command::Seek(position(0)));
     let bound = Bound::AtOrAfter(at);
-    assert_eq!(deck.entry(bound), None);
+    assert_eq!(rig.run(|out| deck.entry(bound, out)), None);
     rig.apply(&mut deck, previous, 0);
     assert_eq!(
-        deck.entry(bound),
+        rig.run(|out| deck.entry(bound, out)),
         None,
         "a discarded segment cannot ready its replacement"
     );
     rig.apply(&mut deck, current, 0);
-    assert!(deck.entry(bound).is_some());
+    assert!(rig.run(|out| deck.entry(bound, out).is_some()));
 }
 
 #[kithara::test]
@@ -482,6 +487,7 @@ fn a_silent_rebind_after_eof_prepares_zero_before_native_ready_and_play(#[case] 
         let mut host = trajectory(120.0, 4);
         host.push(caller, Tempo::new(108.0).expect("tempo"))
             .expect("target");
+        rig.planned = host.clone();
         rig.run(|out| LinkedPlayer::retime(&mut deck, &host, &[caller], out));
     } else {
         rig.run(|out| LinkedPlayer::sync(&mut deck, true, out))
@@ -496,8 +502,8 @@ fn a_silent_rebind_after_eof_prepares_zero_before_native_ready_and_play(#[case] 
     rig.apply(&mut deck, prepared, i64::from(caller));
     assert_eq!(deck.snapshot().as_ref().status, TrackStatus::Loaded);
     assert_eq!(deck.snapshot().as_ref().position, position(0));
-    let at = deck
-        .entry(Bound::AtOrAfter(rig.now + rig.delivery))
+    let at = rig
+        .run(|out| deck.entry(Bound::AtOrAfter(rig.now + rig.delivery), out))
         .expect("admissible replay entry");
     control.clear();
     let started = rig
@@ -515,7 +521,7 @@ fn a_silent_rebind_after_eof_prepares_zero_before_native_ready_and_play(#[case] 
 
 #[kithara::test]
 fn a_late_partial_grid_resumes_ended_sync_from_zero() {
-    let (mut deck, control) = deck(trajectory(120.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
     let loading = load(&mut deck, &mut rig, 0);
     rig.apply(&mut deck, loading, 0);
@@ -581,8 +587,9 @@ fn sync_load_snaps_to_the_first_strong_beat_and_waits_before_play(
     #[case] activation: i64,
     #[case] speed: f32,
 ) {
-    let (mut deck, control) = deck(trajectory(120.0, meter.map_or(4, |(count, _)| count)));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(now);
+    rig.planned = trajectory(120.0, meter.map_or(4, |(count, _)| count));
     rig.delivery = FrameCount::new(0);
     assert_eq!(
         rig.run(|out| LinkedPlayer::sync(&mut deck, true, out))
@@ -666,7 +673,7 @@ fn preparation_preserves_both_phase_error_directions(
     #[case] expected_source_distance: u32,
     #[case] expected_output_distance: i64,
 ) {
-    let (mut deck, control) = deck(trajectory(120.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(output_frontier);
     rig.delivery = FrameCount::new(0);
     rig.run(|out| LinkedPlayer::sync(&mut deck, true, out))
@@ -684,7 +691,7 @@ fn preparation_preserves_both_phase_error_directions(
         ]
     );
     rig.apply(&mut deck, seq, output_frontier);
-    let activation = deck.entry(Bound::AtOrAfter(rig.now)).expect("entry");
+    let activation = rig.run(|out| deck.entry(Bound::AtOrAfter(rig.now), out).expect("entry"));
     assert_eq!(deck.snapshot().as_ref().position, position(24_000));
     assert_eq!(activation, SessionFrame::new(24_000));
     assert_eq!(24_000 - source_frontier, expected_source_distance);
@@ -769,7 +776,7 @@ fn audible_alignment_seeks_ahead_of_the_live_source_at_the_next_host_downbeat() 
 #[kithara::test]
 fn host_seek_quantizes_between_beats_and_keeps_an_exact_beat() {
     for cue in [10_000, 24_000] {
-        let (mut deck, control) = deck(trajectory(120.0, 4));
+        let (mut deck, control) = deck();
         let mut rig = Rig::new(10_000);
         rig.run(|out| LinkedPlayer::sync(&mut deck, true, out))
             .expect("sync");
@@ -784,7 +791,7 @@ fn host_seek_quantizes_between_beats_and_keeps_an_exact_beat() {
         );
         rig.apply(&mut deck, seq, 10_000);
         assert_eq!(deck.snapshot().as_ref().position, position(24_000));
-        assert!(deck.entry(Bound::AtOrAfter(rig.now)).expect("entry") >= SessionFrame::new(10_000));
+        assert!(rig.run(|out| deck.entry(Bound::AtOrAfter(rig.now), out).expect("entry")) >= SessionFrame::new(10_000));
     }
 }
 
@@ -820,7 +827,7 @@ fn each_member_keeps_its_own_prepared_map() {
 
 #[kithara::test]
 fn a_track_without_geometry_waits_for_its_grid() {
-    let (mut deck, control) = deck(trajectory(120.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
     let load = load(&mut deck, &mut rig, 0);
     rig.apply(&mut deck, load, 0);
@@ -837,7 +844,7 @@ fn a_track_without_geometry_waits_for_its_grid() {
         }
     );
     assert!(control.commands().is_empty());
-    assert_eq!(deck.entry(Bound::AtOrAfter(SessionFrame::new(0))), None);
+    assert_eq!(rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)), None);
 }
 
 #[kithara::test]
@@ -846,11 +853,11 @@ fn the_launch_window_admits_its_last_frame_and_refuses_its_end() {
     control.edit(|script| script.snapshot.status = TrackStatus::Loaded);
     let before = deck.snapshot();
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(100_000))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(100_000)), out)),
         Some(SessionFrame::new(192_000))
     );
     assert_eq!(
-        deck.entry(Bound::AtOrBefore(SessionFrame::new(191_999))),
+        rig.run(|out| deck.entry(Bound::AtOrBefore(SessionFrame::new(191_999)), out)),
         Some(SessionFrame::new(96_000))
     );
     assert!(control.commands().is_empty());
@@ -860,7 +867,7 @@ fn the_launch_window_admits_its_last_frame_and_refuses_its_end() {
         before.as_ref().pending_lane
     );
     assert_eq!(
-        deck.entry(Bound::AtOrBefore(SessionFrame::new(192_000))),
+        rig.run(|out| deck.entry(Bound::AtOrBefore(SessionFrame::new(192_000)), out)),
         Some(SessionFrame::new(192_000))
     );
     let seq = rig
@@ -902,7 +909,7 @@ fn the_launch_window_starts_at_the_first_frame_the_caller_reaches() {
     rig.delivery = FrameCount::new(0);
     control.clear();
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(48_000))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(48_000)), out)),
         Some(SessionFrame::new(48_000))
     );
     let start = rig
@@ -921,7 +928,7 @@ fn the_launch_window_starts_at_the_first_frame_the_caller_reaches() {
         [(start, Command::Play(When::At(SessionFrame::new(48_000))))]
     );
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(48_001))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(48_001)), out)),
         Some(SessionFrame::new(72_000))
     );
     control.clear();
@@ -980,6 +987,7 @@ fn an_off_deck_prepares_no_member() {
 fn a_boundary_rounded_onto_the_first_window_frame_is_admitted() {
     let (mut deck, control, mut rig, _) = super::fixtures::loaded(grid(24_000, 0, None, 480_000));
     rig.delivery = FrameCount::new(0);
+    rig.planned = trajectory(123.0, 4);
     rig.run(|out| {
         LinkedPlayer::retime(
             &mut deck,
@@ -994,11 +1002,11 @@ fn a_boundary_rounded_onto_the_first_window_frame_is_admitted() {
         .expect("cue");
     rig.apply(&mut deck, seq, 0);
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(23_415))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(23_415)), out)),
         Some(SessionFrame::new(23_415))
     );
     assert_eq!(
-        deck.entry(Bound::AtOrBefore(SessionFrame::new(23_415))),
+        rig.run(|out| deck.entry(Bound::AtOrBefore(SessionFrame::new(23_415)), out)),
         Some(SessionFrame::new(23_415))
     );
     assert_eq!(
@@ -1027,8 +1035,8 @@ fn pickup(cue: u32) -> f64 {
         .expect("speed");
     rig.apply(&mut deck, seq, 0);
     control.edit(|script| script.snapshot.position = position(cue));
-    let entry = deck
-        .entry(Bound::AtOrAfter(SessionFrame::new(24_000)))
+    let entry = rig
+        .run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(24_000)), out))
         .expect("pickup entry");
     assert_eq!(deck.snapshot().as_ref().position, position(cue));
     f64::from(trajectory(120.0, 4).beat_at(entry))
@@ -1049,11 +1057,11 @@ fn a_window_too_short_for_a_downbeat_is_refused() {
     let (deck, control, _, _) = super::fixtures::sounding();
     let before = deck.snapshot();
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(194_000))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(194_000)), out)),
         Some(SessionFrame::new(288_000))
     );
     assert_eq!(
-        deck.entry(Bound::AtOrBefore(SessionFrame::new(199_999))),
+        rig.run(|out| deck.entry(Bound::AtOrBefore(SessionFrame::new(199_999)), out)),
         Some(SessionFrame::new(192_000))
     );
     assert!(control.commands().is_empty());
@@ -1078,7 +1086,7 @@ fn a_building_grid_that_proves_its_bar_is_prepared() {
     assert_eq!(control.commands()[1], (seq, Command::Seek(position(0))));
     rig.apply(&mut deck, seq, 0);
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(0))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
         Some(SessionFrame::new(0))
     );
 }
@@ -1103,7 +1111,7 @@ fn a_building_grid_that_cannot_prove_its_bar_waits_for_it() {
     rig.apply(&mut deck, seq, 0);
     assert_eq!(deck.snapshot().sync, SyncStatus::On);
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(0))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
         Some(SessionFrame::new(0))
     );
 }
@@ -1113,7 +1121,7 @@ fn a_building_track_grid_defers_until_it_covers_the_entry() {
     let mut raw = grid(24_000, 0, Some((4, 0)), 192_000).as_raw().clone();
     raw.state = kithara_beat::BeatGridState::Provisional;
     let initial = kithara_beat::BeatGridModel::try_from(raw).expect("grid");
-    let (mut deck, control) = deck(trajectory(120.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
     rig.delivery = FrameCount::new(0);
     rig.run(|out| LinkedPlayer::sync(&mut deck, true, out))
@@ -1130,7 +1138,7 @@ fn a_building_track_grid_defers_until_it_covers_the_entry() {
     rig.apply(&mut deck, covered, 0);
     assert_eq!(deck.snapshot().as_ref().position, position(96_000));
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(0))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
         Some(SessionFrame::new(0))
     );
     let loading = load(&mut deck, &mut rig, 200_000);
@@ -1151,7 +1159,7 @@ fn a_building_track_grid_defers_until_it_covers_the_entry() {
     rig.apply(&mut deck, commands[0].0, 0);
     assert_eq!(deck.snapshot().as_ref().position, position(288_000));
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(0))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
         Some(SessionFrame::new(0))
     );
     assert_eq!(deck.snapshot().sync, SyncStatus::On);
@@ -1160,7 +1168,7 @@ fn a_building_track_grid_defers_until_it_covers_the_entry() {
 #[kithara::test]
 fn sync_load_snaps_between_beats_but_keeps_an_exact_beat() {
     for cue in [10_000, 24_000] {
-        let (mut deck, control) = deck(trajectory(120.0, 4));
+        let (mut deck, control) = deck();
         let mut rig = Rig::new(10_000);
         rig.run(|out| LinkedPlayer::sync(&mut deck, true, out))
             .expect("sync");

@@ -103,7 +103,7 @@ fn render(input: &Path, output: &Path, seconds: u32) -> Result<(), CaptureError>
     )
     .map_err(|err| CaptureError::step("offline-host", err))?;
     let queue = FfiQueue::new(
-        QueueConfig::with_factory(factory(host.settings()))
+        QueueConfig::with_factory(factory())
             .prep(
                 ResourcePrep::builder()
                     .worker(worker)

@@ -86,7 +86,6 @@ impl Prepared {
             .sample_rate(rate)
             .tempo(Tempo::new(140.0).expect("host tempo"))
             .build();
-        let trajectory = settings.trajectory();
         let delay_config = FeedbackDelayConfig::builder()
             .capacity(NonZeroUsize::new(512).expect("delay capacity"))
             .time(DelayTime::checked(128.0).expect("delay frames"))
@@ -124,7 +123,6 @@ impl Prepared {
                 QueueConfig::with_factory(LinkedFactory::new(
                     LinkedConfig::builder()
                         .inner(ObservedFactory::new(observation.clone()))
-                        .trajectory(trajectory.clone())
                         .build(),
                 ))
                 .mixer(

@@ -52,8 +52,9 @@ fn exact() -> BeatGridModel {
 
 /// A silent deck on `model`, synced to the Host tempo of its grid.
 fn synced(model: BeatGridModel) -> (Deck, Control, Rig) {
-    let (mut deck, control) = deck(trajectory(model.as_raw().bpm, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
+    rig.planned = trajectory(model.as_raw().bpm, 4);
     let load = load(&mut deck, &mut rig, 0);
     rig.apply(&mut deck, load, 0);
     answer(&mut deck, &mut rig, model);

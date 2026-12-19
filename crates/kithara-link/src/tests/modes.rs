@@ -75,6 +75,7 @@ fn a_late_audible_alignment_replans_from_the_batch_receipt() {
 #[kithara::test]
 fn a_seek_completes_the_host_speed_of_a_grid_waiting_sync() {
     let (mut deck, control, mut rig, _) = loaded(grid(24_000, 24_000, None, 480_000));
+    rig.planned = trajectory(180.0, 4);
     rig.run(|out| deck.retime(&trajectory(180.0, 4), &[SessionFrame::new(0)], out));
     sound(&control, &mut rig, 0, 12_000);
     assert_eq!(
@@ -103,7 +104,10 @@ fn a_seek_completes_the_host_speed_of_a_grid_waiting_sync() {
         )
     );
     assert_eq!(commands[1].0, seq);
-    assert!(matches!(commands[1].1, Command::Jump(_, at) if at == SessionFrame::new(128)));
+    assert!(matches!(
+        commands[1].1,
+        Command::Jump(to, at) if to == position(60_000) && at == SessionFrame::new(8_000)
+    ));
     assert_eq!(deck.snapshot().sync, SyncStatus::On);
     rig.settle(&mut deck, seq, &Outcome::Rejected(Rejection::Late));
     rig.run(|out| deck.tick(SessionFrame::new(0), out));
@@ -194,7 +198,7 @@ fn refused_alignment_preserves_the_whole_deck_transaction() {
         script.reject = Some(PlayError::Full("lane"));
     });
     let before = deck.snapshot();
-    let entry = deck.entry(Bound::AtOrAfter(SessionFrame::new(10_000)));
+    let entry = rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(10_000)), out));
     assert!(matches!(
         rig.run(|out| LinkedPlayer::sync(&mut deck, true, out)),
         Err(PlayError::Full("lane"))
@@ -203,7 +207,7 @@ fn refused_alignment_preserves_the_whole_deck_transaction() {
     assert_eq!(deck.snapshot().as_ref().position, before.as_ref().position);
     assert_eq!(deck.snapshot().as_ref().speed, before.as_ref().speed);
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(10_000))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(10_000)), out)),
         entry
     );
     assert!(control.commands().is_empty());
@@ -211,8 +215,9 @@ fn refused_alignment_preserves_the_whole_deck_transaction() {
 
 #[kithara::test]
 fn sync_on_waits_for_track_geometry_then_inherits_the_host() {
-    let (mut deck, control) = deck(trajectory(90.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
+    rig.planned = trajectory(90.0, 4);
     let load = load(&mut deck, &mut rig, 0);
     rig.apply(&mut deck, load, 0);
     control.clear();
@@ -228,7 +233,7 @@ fn sync_on_waits_for_track_geometry_then_inherits_the_host() {
         }
     );
     assert!(LinkedPlayer::synced(&deck));
-    assert_eq!(deck.entry(Bound::AtOrAfter(SessionFrame::new(0))), None);
+    assert_eq!(rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)), None);
     answer(&mut deck, &mut rig, grid(24_000, 0, None, 480_000));
     assert_eq!(
         control.commands()[0].1,
@@ -240,7 +245,7 @@ fn sync_on_waits_for_track_geometry_then_inherits_the_host() {
 #[case::grid_first(true)]
 #[case::sync_first(false)]
 fn sync_on_over_a_stopped_track_before_the_first_beat_cues_that_beat(#[case] grid_first: bool) {
-    let (mut deck, control) = deck(trajectory(120.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
     let load = load(&mut deck, &mut rig, 0);
     rig.apply(&mut deck, load, 0);
@@ -273,7 +278,7 @@ fn sync_on_over_a_stopped_track_before_the_first_beat_cues_that_beat(#[case] gri
         1
     );
     assert_eq!(deck.snapshot().sync, SyncStatus::On);
-    assert!(deck.entry(Bound::AtOrAfter(SessionFrame::new(0))).is_some());
+    assert!(rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out).is_some()));
 }
 
 #[kithara::test]
@@ -302,7 +307,7 @@ fn a_grid_no_source_can_prepare_is_refused_at_intake() {
         beat.ordinal += (1_i64 << 53) + 1;
     }
     let model = BeatGridModel::try_from(raw).expect("consistent grid");
-    let (mut deck, control) = deck(trajectory(120.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
     let load = load(&mut deck, &mut rig, 0);
     rig.apply(&mut deck, load, 0);
@@ -317,7 +322,7 @@ fn a_grid_no_source_can_prepare_is_refused_at_intake() {
 #[kithara::test]
 fn a_cue_with_no_speed_law_refuses_sync_and_stays_refused() {
     for grid_known_at_the_press in [false, true] {
-        let (mut deck, control) = deck(trajectory(120.0, 4));
+        let (mut deck, control) = deck();
         let mut rig = Rig::new(0);
         let load = load(&mut deck, &mut rig, 0);
         rig.apply(&mut deck, load, 0);
@@ -340,7 +345,7 @@ fn a_cue_with_no_speed_law_refuses_sync_and_stays_refused() {
 
 #[kithara::test]
 fn a_seek_under_a_pending_sync_cue_snaps_to_the_beat() {
-    let (mut deck, control) = deck(trajectory(120.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
     let load = load(&mut deck, &mut rig, 0);
     rig.apply(&mut deck, load, 0);
@@ -374,7 +379,7 @@ fn a_seek_under_a_pending_sync_cue_snaps_to_the_beat() {
 
 #[kithara::test]
 fn a_new_deck_is_off_and_passes_ordinary_speed_settings() {
-    let (mut deck, control) = deck(trajectory(126.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
     assert_eq!(deck.snapshot().sync, SyncStatus::Off);
     assert!(!LinkedPlayer::synced(&deck));
@@ -446,7 +451,7 @@ fn sync_off_keeps_inherited_speed_and_stops_following_host_retimes() {
 
 #[kithara::test]
 fn sync_off_without_a_grid_does_not_manufacture_geometry() {
-    let (mut deck, control) = deck(trajectory(126.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
     rig.run(|out| LinkedPlayer::sync(&mut deck, false, out))
         .expect("off");
@@ -498,6 +503,7 @@ fn a_released_deck_reports_its_held_speed() {
 fn a_synced_deck_reports_the_speed_of_the_current_host_observation() {
     let (mut deck, control, mut rig, _) = sounding();
     assert_eq!(deck.snapshot().as_ref().speed * 120.0, 120.0);
+    rig.planned = trajectory(180.0, 4);
     rig.run(|out| {
         LinkedPlayer::retime(
             &mut deck,
@@ -520,12 +526,12 @@ fn a_synced_deck_reports_the_speed_of_the_current_host_observation() {
 
 #[kithara::test]
 fn no_grid_means_no_synchronized_entry_or_inferred_speed() {
-    let (mut deck, control) = deck(trajectory(120.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
     rig.run(|out| LinkedPlayer::sync(&mut deck, true, out))
         .expect("sync waits");
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(48_000))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(48_000)), out)),
         None
     );
     assert_eq!(
@@ -641,7 +647,7 @@ fn disable_from_host_sync_latches_a_local_tempo() {
 
 #[kithara::test]
 fn disable_without_any_grid_waits_for_one() {
-    let (mut deck, control) = deck(trajectory(126.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
     assert_eq!(
         rig.run(|out| LinkedPlayer::sync(&mut deck, false, out))
@@ -691,12 +697,13 @@ fn align_now_enters_host_sync() {
 
 #[kithara::test]
 fn enabling_without_a_parent_withdraws_local_geometry() {
-    let (mut deck, control) = deck(trajectory(90.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
+    rig.planned = trajectory(90.0, 4);
     let load = load(&mut deck, &mut rig, 0);
     rig.apply(&mut deck, load, 0);
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(0))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
         Some(SessionFrame::new(0))
     );
     control.clear();
@@ -711,7 +718,7 @@ fn enabling_without_a_parent_withdraws_local_geometry() {
             required: position(0)
         }
     );
-    assert_eq!(deck.entry(Bound::AtOrAfter(SessionFrame::new(0))), None);
+    assert_eq!(rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)), None);
     assert!(control.commands().is_empty());
     answer(&mut deck, &mut rig, grid(24_000, 0, None, 480_000));
     let seq = control.commands()[0].0;
@@ -725,7 +732,7 @@ fn enabling_without_a_parent_withdraws_local_geometry() {
     rig.apply(&mut deck, seq, 0);
     assert_eq!(deck.snapshot().sync, SyncStatus::On);
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(0))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
         Some(SessionFrame::new(0))
     );
 }
@@ -772,7 +779,7 @@ fn rejected_grid_change_preserves_the_whole_deck_transaction() {
         script.reject = Some(PlayError::Full("lane"));
     });
     let before = deck.snapshot();
-    let entry = deck.entry(Bound::AtOrAfter(SessionFrame::new(48_000)));
+    let entry = rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(48_000)), out));
     assert!(matches!(
         rig.run(|out| LinkedPlayer::sync(&mut deck, true, out)),
         Err(PlayError::Full("lane"))
@@ -786,7 +793,7 @@ fn rejected_grid_change_preserves_the_whole_deck_transaction() {
         before.as_ref().pending_lane
     );
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(48_000))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(48_000)), out)),
         entry
     );
     assert!(control.commands().is_empty());
@@ -863,7 +870,7 @@ fn free_withdraws_the_timeline_without_a_new_epoch() {
 
 #[kithara::test]
 fn a_new_deck_is_off_so_a_tempo_has_no_owner() {
-    let (mut deck, control) = deck(trajectory(120.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
     assert_eq!(deck.snapshot().sync, SyncStatus::Off);
     let seq = rig
@@ -908,14 +915,14 @@ fn a_deck_inheriting_its_tempo_reads_it_from_the_live_session_grid() {
 
 #[kithara::test]
 fn a_deck_without_a_grid_has_no_tempo() {
-    let (mut deck, control) = deck(trajectory(120.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
     assert_eq!(
         rig.run(|out| LinkedPlayer::sync(&mut deck, true, out))
             .expect("wait"),
         None
     );
-    assert_eq!(deck.entry(Bound::AtOrAfter(SessionFrame::new(0))), None);
+    assert_eq!(rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)), None);
     assert_eq!(
         deck.snapshot().sync,
         SyncStatus::WaitingForGrid {
@@ -923,4 +930,66 @@ fn a_deck_without_a_grid_has_no_tempo() {
         }
     );
     assert!(control.commands().is_empty());
+}
+
+#[kithara::test]
+fn a_synchronized_entry_without_a_timed_pass_is_unknown() {
+    let (mut deck, _, mut rig, _) = loaded(grid(24_000, 0, None, 480_000));
+    let seq = rig
+        .run(|out| LinkedPlayer::sync(&mut deck, true, out))
+        .expect("sync")
+        .expect("cue");
+    rig.apply(&mut deck, seq, 0);
+    assert_eq!(
+        rig.run_untimed(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
+        None
+    );
+    assert_eq!(
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
+        Some(SessionFrame::new(0))
+    );
+}
+
+#[kithara::test]
+fn the_next_track_uses_the_accepted_pass_after_a_tempo_edit() {
+    let (first, _, _, _) = sounding();
+    assert_eq!(first.snapshot().as_ref().speed, 1.0);
+
+    let (mut deck, control) = deck();
+    let mut rig = Rig::new(0);
+    rig.planned = trajectory(90.0, 4);
+    let load = load(&mut deck, &mut rig, 0);
+    rig.apply(&mut deck, load, 0);
+    control.clear();
+    answer(&mut deck, &mut rig, grid(24_000, 0, None, 480_000));
+    let seq = rig
+        .run(|out| LinkedPlayer::sync(&mut deck, true, out))
+        .expect("sync")
+        .expect("cue");
+    assert_eq!(
+        control.commands()[0].1,
+        Command::Speed(SpeedCurve::Constant(0.75), When::Next)
+    );
+    rig.apply(&mut deck, seq, 0);
+    assert_eq!(deck.snapshot().as_ref().speed, 0.75);
+    assert_eq!(first.snapshot().as_ref().speed, 1.0);
+}
+
+#[kithara::test]
+fn an_ordinary_off_deck_plays_without_a_grid() {
+    let (mut deck, control) = deck();
+    let mut rig = Rig::new(0);
+    let load = load(&mut deck, &mut rig, 0);
+    rig.apply(&mut deck, load, 0);
+    control.clear();
+    let seq = rig
+        .run(|out| deck.apply(TrackCommand::Play { at: When::Next }, out))
+        .expect("ordinary play")
+        .expect("play");
+    assert_eq!(deck.snapshot().sync, SyncStatus::Off);
+    assert_eq!(control.commands(), [(seq, Command::Play(When::Next))]);
+    assert!(
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out))
+            .is_some()
+    );
 }

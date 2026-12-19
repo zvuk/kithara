@@ -88,7 +88,7 @@ impl DeckRecord {
             .cancel(cancel.child())
             .build();
 
-        let mut queue_config = QueueConfig::with_factory(pools::factory(host.settings()))
+        let mut queue_config = QueueConfig::with_factory(pools::factory())
             .prep(prep)
             .store(config.store.clone())
             .cancel(cancel.clone())

@@ -20,7 +20,7 @@ where
     P: Track + HostedDeck<S>,
 {
     fn accept_tempo(&mut self, trajectory: &crate::TempoTrajectory) {
-        Track::accept_tempo(self, trajectory);
+        HostedDeck::accept_tempo(&mut self.inner, trajectory);
     }
 
     fn prepare_tempo(

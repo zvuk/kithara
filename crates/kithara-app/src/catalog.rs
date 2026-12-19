@@ -529,7 +529,7 @@ mod tests {
                         .cancel(cancel.child())
                         .build();
                     let queue_config =
-                        QueueConfig::with_factory(crate::pools::factory(host.settings()))
+                        QueueConfig::with_factory(crate::pools::factory())
                             .prep(prep)
                             .store(config.store.clone())
                             .cancel(cancel.child())

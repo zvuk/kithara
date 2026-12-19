@@ -32,7 +32,6 @@ where
     }
 
     fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>) {
-        self.factory_mut().set_trajectory(trajectory);
         for track in self.tracks_mut() {
             track.realign(trajectory, at, out);
         }
@@ -44,7 +43,6 @@ where
         frames: &[SessionFrame],
         out: &mut Outbox<'_>,
     ) {
-        self.factory_mut().set_trajectory(trajectory);
         for track in self.tracks_mut() {
             track.retime(trajectory, frames, out);
         }

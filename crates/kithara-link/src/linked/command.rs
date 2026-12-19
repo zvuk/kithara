@@ -6,7 +6,7 @@ use kithara_play::{
     TrackSettingsChange, TrackStatus,
 };
 use kithara_signal::{FrameCount, SessionFrame};
-use kithara_sync::SourceGrid;
+use kithara_sync::{SourceGrid, TempoTrajectory};
 use tracing::warn;
 
 use super::{
@@ -21,6 +21,7 @@ impl<P: Track> Linked<P> {
         &self,
         at: When<SessionFrame>,
         dir: FadeDir,
+        out: &Outbox<'_>,
     ) -> Result<(), PlayError> {
         if dir == FadeDir::In
             && !matches!(
@@ -31,13 +32,15 @@ impl<P: Track> Linked<P> {
             let When::At(frame) = at else {
                 return Err(PlayError::Untimed);
             };
+            let host = Self::plan(out)?;
             let grid = self.grid.as_ref().ok_or(PlayError::NotReady)?;
-            let source = self.source(grid)?;
-            if self.inner.entry(Bound::AtOrAfter(frame)).is_none()
+            let source = self.source(host, grid)?;
+            if self.inner.entry(Bound::AtOrAfter(frame), out).is_none()
                 || self.inner.prepared_speed()
                     != Some(
                         &self
                             .curve(
+                                host,
                                 &source,
                                 cue_position(self.inner.snapshot().as_ref()),
                                 frame,
@@ -75,7 +78,7 @@ impl<P: Track> Linked<P> {
                 return Err(PlayError::NotReady);
             }
         } else {
-            self.check_synced_fade(at, dir)?;
+            self.check_synced_fade(at, dir, out)?;
         }
         let sent = self
             .inner
@@ -94,6 +97,7 @@ impl<P: Track> Linked<P> {
     /// The in-phase position a deck paused in place resumes on, once ready after `bound`.
     fn in_place_target(
         &mut self,
+        host: &TempoTrajectory,
         source: &SourceGrid,
         required: Position,
         bound: SessionFrame,
@@ -106,7 +110,7 @@ impl<P: Track> Linked<P> {
         {
             return Ok(None);
         }
-        let target = jump_target(&self.host, source, required, self.prepared(bound)?);
+        let target = jump_target(host, source, required, self.prepared(host, bound)?);
         Ok(target.filter(|target| {
             self.grid
                 .as_ref()
@@ -114,9 +118,10 @@ impl<P: Track> Linked<P> {
         }))
     }
 
-    /// Jumps to the nearest in-phase position and replaces any phase correction.
+    /// Seeks to the requested source position at a phase-compatible frame.
     fn jump_to(
         &mut self,
+        host: &TempoTrajectory,
         source: &SourceGrid,
         to: Position,
         at: SessionFrame,
@@ -128,17 +133,16 @@ impl<P: Track> Linked<P> {
             .as_ref()
             .mark
             .ok_or(PlayError::NotReady)?;
-        let target = jump_target(&self.host, source, to, at).ok_or(PlayError::NotReady)?;
         let start = at - self.inner.snapshot().as_ref().declick;
-        let (position, _) = self.planned(start)?;
-        let (speed, coverage) = self.curve(source, position, start, Some((target, at)))?;
+        let (position, _) = self.planned(host, start)?;
+        let (speed, coverage) = self.curve(host, source, position, start, Some((to, at)))?;
         let snapshot = self.inner.snapshot();
         tracing::debug!(landing = ?at, ?start, ring_depth = ?snapshot.as_ref().ring_depth,
             engine_latency = ?snapshot.as_ref().engine_latency, declick = ?snapshot.as_ref().declick,
             "admitting a synchronized seek");
         let sent = self.inner.apply(
             TrackCommand::Align {
-                to: target,
+                to,
                 speed,
                 at,
             },
@@ -259,8 +263,9 @@ impl<P: Track> Linked<P> {
         }
 
         let bound = self.play_bound(at, out)?;
-        let source = self.source(grid)?;
-        self.start_synced(&source, required, bound, at, out)
+        let host = Self::plan(out)?;
+        let source = self.source(host, grid)?;
+        self.start_synced(host, &source, required, bound, at, out)
     }
 
     fn seek_playing(
@@ -272,24 +277,49 @@ impl<P: Track> Linked<P> {
             self.waiting = Some(Waiting::Seek { required: to });
             return Ok(None);
         };
-        let to = match place(grid, Cue::Covered(to), PastEnd::LastBeat) {
-            Placement::At(position) => position,
-            Placement::Wait => {
-                self.waiting = Some(Waiting::Seek { required: to });
-                return Ok(None);
-            }
-            Placement::Refused => {
-                warn!(?to, "the final grid holds no beat for this seek");
+        if !covers(grid.geometry(), to) {
+            if matches!(grid.as_raw().state, kithara_beat::BeatGridState::Final) {
+                warn!(?to, "the final grid does not cover this seek");
                 self.waiting = None;
-                self.refuse_sync(out);
-                return self.inner.seek(to, out);
+                return Err(PlayError::NotReady);
             }
-        };
-        let at = self.jump_frame(out)?;
-        let source = self.source(grid)?;
-        let sent = self.jump_to(&source, to, at, out)?;
+            self.waiting = Some(Waiting::Seek { required: to });
+            return Ok(None);
+        }
+        let host = Self::plan(out)?;
+        let source = self.source(host, grid)?;
+        let safe = self.jump_frame(out)?;
+        let at = entry(host, &source, to, Bound::AtOrAfter(safe)).ok_or(PlayError::NotReady)?;
+        let sent = self.jump_to(host, &source, to, at, out)?;
         self.waiting = None;
         Ok(sent.map(SeekBatch::Lane))
+    }
+
+    pub(super) fn jump_synced(
+        &mut self,
+        to: Position,
+        at: SessionFrame,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let status = self.inner.snapshot().as_ref().status;
+        if !matches!(status, TrackStatus::Playing { .. }) {
+            return self.inner.apply(TrackCommand::Jump { to, at }, out);
+        }
+        let Some(grid) = self.grid.as_ref() else {
+            return Err(PlayError::NotReady);
+        };
+        if !covers(grid.geometry(), to) {
+            return Err(PlayError::NotReady);
+        }
+        if at < self.jump_frame(out)? {
+            return Err(PlayError::Late);
+        }
+        let host = Self::plan(out)?;
+        let source = self.source(host, grid)?;
+        if entry(host, &source, to, Bound::AtOrAfter(at)) != Some(at) {
+            return Err(PlayError::NotReady);
+        }
+        self.jump_to(host, &source, to, at, out)
     }
 
     pub(super) fn seek_synced(
@@ -322,13 +352,14 @@ impl<P: Track> Linked<P> {
     /// first cues the in-phase position nearest its cue.
     fn start_synced(
         &mut self,
+        host: &TempoTrajectory,
         source: &SourceGrid,
         required: Position,
         bound: SessionFrame,
         at: When<SessionFrame>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
-        if let Some(target) = self.in_place_target(source, required, bound)? {
+        if let Some(target) = self.in_place_target(host, source, required, bound)? {
             self.cue = Some(Cue::Covered(target));
             self.waiting = Some(Waiting::Play {
                 required: target,
@@ -338,7 +369,7 @@ impl<P: Track> Linked<P> {
             return Ok(None);
         }
 
-        let frame = entry(&self.host, source, required, Bound::AtOrAfter(bound))
+        let frame = entry(host, source, required, Bound::AtOrAfter(bound))
             .ok_or(PlayError::NotReady)?;
         if !self.prepare_entry(frame, out)? {
             self.waiting = Some(Waiting::Play { required, at });

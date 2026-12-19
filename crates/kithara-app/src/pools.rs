@@ -7,7 +7,7 @@ use kithara::{
     queue::{Queue, QueueControl, TrackSource},
 };
 #[cfg(feature = "gui")]
-use kithara::{host::HostSettings, link::LinkedConfig};
+use kithara::link::LinkedConfig;
 use serde::Deserialize;
 
 mod consts {
@@ -64,15 +64,10 @@ pub fn host(config: HostConfig<AppPools>) -> Result<AppHost, PlayError> {
     })
 }
 
-/// The track factory of a deck queue on a host running `settings`.
+/// The track factory of a deck queue.
 #[cfg(feature = "gui")]
-pub(crate) fn factory(settings: HostSettings) -> LinkedFactory<PlayerFactory> {
-    LinkedFactory::new(
-        LinkedConfig::builder()
-            .inner(PlayerFactory)
-            .trajectory(settings.trajectory())
-            .build(),
-    )
+pub(crate) fn factory() -> LinkedFactory<PlayerFactory> {
+    LinkedFactory::new(LinkedConfig::builder().inner(PlayerFactory).build())
 }
 
 /// What a document can say about this application's buffer pools: the region's

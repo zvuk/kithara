@@ -492,7 +492,6 @@ async fn a_decorated_host_answers_registration_and_holds_both_deck_domains() {
     let region = pools();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(region.clone()).build());
     let settings = HostSettings::builder().sample_rate(sample_rate()).build();
-    let trajectory = settings.trajectory();
     let config = HostConfig::offline(region)
         .settings(settings)
         .max_block_frames(block_frames())
@@ -512,7 +511,7 @@ async fn a_decorated_host_answers_registration_and_holds_both_deck_domains() {
         )
         .response_budget_frames(NonZeroUsize::new(1).expect("invalid budget"))
         .build();
-    let invalid = linked_queue(invalid, trajectory.clone());
+    let invalid = linked_queue(invalid);
     assert!(matches!(
         host.with(move |host| host.insert(invalid)).await,
         Err(PlayError::Session(SessionError::BufferGeometry(
@@ -530,7 +529,7 @@ async fn a_decorated_host_answers_registration_and_holds_both_deck_domains() {
             .prep(ResourcePrep::builder().worker(worker.clone()).build())
             .build(),
     );
-    let linked = linked_queue(ResourcePrep::builder().worker(worker).build(), trajectory);
+    let linked = linked_queue(ResourcePrep::builder().worker(worker).build());
     let (ordinary, linked) = host
         .with(move |host| {
             let ordinary = host.insert(Unlinked::new(ordinary))?;
@@ -575,12 +574,10 @@ async fn a_decorated_host_answers_registration_and_holds_both_deck_domains() {
 
 fn linked_queue(
     prep: ResourcePrep<TestPools>,
-    trajectory: TempoTrajectory,
 ) -> Queue<TestPools, LinkedFactory<PlayerFactory>> {
     let factory = LinkedFactory::new(
         LinkedConfig::builder()
             .inner(PlayerFactory)
-            .trajectory(trajectory)
             .build(),
     );
     Queue::new(QueueConfig::with_factory(factory).prep(prep).build())

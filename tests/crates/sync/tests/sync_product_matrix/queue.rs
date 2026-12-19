@@ -2069,7 +2069,6 @@ impl QueueMusic {
             .tempo(initial)
             .metronome(metronome)
             .build();
-        let trajectory = settings.trajectory();
         let config = HostConfig::offline(pools)
             .max_block_frames(
                 NonZeroU32::new(BLOCK.try_into().expect("block frames fit u32")).expect("block"),
@@ -2129,7 +2128,6 @@ impl QueueMusic {
             QueueConfig::with_factory(LinkedFactory::new(
                 LinkedConfig::builder()
                     .inner(ObservedFactory::new(observation.clone()))
-                    .trajectory(trajectory)
                     .build(),
             ))
             .mixer(mixer)

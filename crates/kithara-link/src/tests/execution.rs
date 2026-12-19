@@ -86,7 +86,6 @@ async fn a_lane_dropped_before_its_turn_is_reported_only_by_its_cancellation() {
         LinkedConfig::builder()
             .inner(track)
             .settings(LinkConfig::default())
-            .trajectory(trajectory(120.0, 4))
             .build(),
     );
     let mut rig = DeckRig::new(DeckMixerConfig::default()).expect("deck scope");
@@ -358,7 +357,6 @@ async fn native_linked(
         LinkedConfig::builder()
             .inner(track)
             .settings(LinkConfig::builder().preparation(position(0)).build())
-            .trajectory(trajectory(120.0, 4))
             .build(),
     );
     let mut rig = DeckRig::new(DeckMixerConfig::default()).expect("scope");
@@ -511,6 +509,7 @@ fn native_marked_at<R>(
         media_end: Some(position(48_000)),
         ..AudioChunkInfo::default()
     });
+    let planned = trajectory(120.0, 4);
     let pass = DeckPass {
         mix: DeckMixSettings::default(),
         suspended: false,
@@ -519,7 +518,7 @@ fn native_marked_at<R>(
         deck_delivery: FrameCount::new(0),
         output: &output,
         deck: &snapshot,
-        planned_tempo: &mock::planned_tempo(),
+        planned_tempo: &planned,
     };
     let mut scope = rig.ring.scope(rig.scope).expect("scope");
     run(&mut Outbox::new(&mut scope, &mut rig.dispatcher).in_pass(pass))
@@ -607,7 +606,7 @@ async fn native_synced(
         native_settle(&mut deck, &mut rig, segment, receipt);
     }
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(0))),
+        native_marked(&mut rig, segment, |out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
         Some(SessionFrame::new(0))
     );
     (deck, rig, inbox, segment)
@@ -766,9 +765,10 @@ async fn a_seek_before_a_queued_start_keeps_the_latest_cue_without_another_play(
         );
         assert_eq!(deck.snapshot().as_ref().status, TrackStatus::Loaded);
     }
-    let entry = deck
-        .entry(Bound::AtOrAfter(now))
-        .expect("current cue entry");
+    let entry = native_marked_at(&mut rig, mark, |out| {
+        deck.entry(Bound::AtOrAfter(now), out)
+    })
+    .expect("current cue entry");
     assert!(entry > now);
     assert!(
         rig.block(entry - FrameCount::new(1), cue.as_secs_f64())
@@ -837,7 +837,7 @@ async fn paused_future_command(
         let command = if jump {
             TrackCommand::Jump {
                 to: position(24_000),
-                at: SessionFrame::new(100_000),
+                at: SessionFrame::new(120_000),
             }
         } else {
             TrackCommand::SetSpeed {
@@ -866,7 +866,7 @@ async fn paused_future_command(
     );
     assert!(deck.snapshot().as_ref().pending_lane);
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(0))),
+        native_marked(&mut rig, segment, |out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
         Some(SessionFrame::new(0))
     );
     (deck, rig, inbox, segment)
@@ -968,7 +968,12 @@ async fn an_old_native_ready_cannot_resume_the_waiting_linked_replacement(#[case
     native_marked(&mut rig, current, |out| {
         deck.tick(SessionFrame::new(0), out);
     });
-    assert_eq!(deck.entry(Bound::AtOrAfter(SessionFrame::new(0))), None);
+    assert_eq!(
+        native_marked(&mut rig, current, |out| {
+            deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)
+        }),
+        None
+    );
     for receipt in rig.block(SessionFrame::new(0), 0.0).expect("cue adoptions") {
         assert!(
             !receipt

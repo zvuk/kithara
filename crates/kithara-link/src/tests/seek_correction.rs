@@ -1,5 +1,5 @@
 use kithara_command::{Outcome, Rejection, Seq, When};
-use kithara_play::{HostedDeck, Player, Settled, Track, TrackCommand};
+use kithara_play::{Bound, HostedDeck, Player, Settled, Track, TrackCommand};
 use kithara_signal::{FrameCount, SessionFrame};
 use kithara_sync::SpeedCurve;
 use kithara_test_utils::kithara;
@@ -7,8 +7,9 @@ use num_traits::ToPrimitive;
 
 use super::fixtures::{
     Command, Control, Deck, Rig, answer, consume, grid, horizon, position, sound, sounding,
+    source_grid, trajectory,
 };
-use crate::{LinkedPlayer, SyncStatus};
+use crate::{LinkedPlayer, SyncStatus, entry};
 
 fn refinement(applied: bool) -> (Deck, Control, Rig, Seq) {
     let (mut deck, control, mut rig, _) = sounding();
@@ -46,19 +47,20 @@ fn refinement(applied: bool) -> (Deck, Control, Rig, Seq) {
 fn a_manual_seek_lands_in_phase_without_the_old_catchup(#[case] applied: bool) {
     let (mut deck, control, mut rig, _) = refinement(applied);
     let before = deck.snapshot();
-    let at = rig.now + rig.delivery;
-    let target = position(96_375 + u32::try_from(i64::from(at)).expect("seek frame"));
+    let safe = rig.now + rig.delivery;
+    let to = position(180_000);
+    let model = grid(24_000, 375, Some((4, 0)), 960_000);
+    let at = entry(
+        &trajectory(120.0, 4),
+        &source_grid(&model),
+        to,
+        Bound::AtOrAfter(safe),
+    )
+    .expect("compatible landing");
     let seek = rig
-        .run(|out| {
-            deck.apply(
-                TrackCommand::Seek {
-                    to: position(180_000),
-                },
-                out,
-            )
-        })
+        .run(|out| deck.apply(TrackCommand::Seek { to }, out))
         .expect("manual seek")
-        .expect("immediate phase landing");
+        .expect("phase-compatible landing");
     assert_eq!(
         control.commands(),
         [
@@ -66,9 +68,9 @@ fn a_manual_seek_lands_in_phase_without_the_old_catchup(#[case] applied: bool) {
                 seek,
                 Command::Speed(SpeedCurve::Constant(1.0), When::At(at))
             ),
-            (seek, Command::Jump(target, at)),
+            (seek, Command::Jump(to, at)),
         ],
-        "the nearest matching bar is before the requested position; its landing replaces catchup"
+        "ASAP seek keeps the requested source and lands on a compatible T"
     );
     assert_eq!(deck.snapshot().as_ref().position, before.as_ref().position);
     assert_eq!(deck.snapshot().as_ref().status, before.as_ref().status);
@@ -76,11 +78,11 @@ fn a_manual_seek_lands_in_phase_without_the_old_catchup(#[case] applied: bool) {
     control.edit(|script| {
         let mark = script.snapshot.mark.as_mut().expect("consumed seek");
         mark.session = at;
-        mark.position = target;
+        mark.position = to;
     });
     rig.now = at;
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
-    assert_eq!(deck.snapshot().as_ref().position, target);
+    assert_eq!(deck.snapshot().as_ref().position, to);
     assert_eq!(deck.snapshot().sync, SyncStatus::On);
 }
 
@@ -100,7 +102,14 @@ fn an_old_correction_receipt_cannot_realign_a_manual_seek(#[case] applied: bool)
         })
         .expect("manual seek")
         .expect("phase landing");
-    let at = rig.now + rig.delivery;
+    let at = control
+        .commands()
+        .iter()
+        .find_map(|(_, command)| match command {
+            Command::Jump(_, at) => Some(*at),
+            _ => None,
+        })
+        .expect("seek landing");
     rig.apply(&mut deck, seek, i64::from(at));
     control.edit(|script| {
         script
@@ -194,7 +203,6 @@ fn a_grid_revision_waits_for_an_admitted_position_change_to_land(#[case] manual_
     let (mut deck, control, mut rig, _) = refinement(true);
     control.edit(|script| script.snapshot.declick = FrameCount::new(512));
     let start = rig.now + rig.delivery;
-    let landing = start + FrameCount::new(512);
     let seek = if manual_seek {
         rig.run(|out| {
             deck.apply(
@@ -219,8 +227,23 @@ fn a_grid_revision_waits_for_an_admitted_position_change_to_land(#[case] manual_
     else {
         panic!("a seek replaces speed and position together: {commands:?}");
     };
+    let landing = if manual_seek {
+        let model = grid(24_000, 375, Some((4, 0)), 960_000);
+        entry(
+            &trajectory(120.0, 4),
+            &source_grid(&model),
+            position(180_000),
+            Bound::AtOrAfter(start + FrameCount::new(512)),
+        )
+        .expect("compatible landing")
+    } else {
+        start + FrameCount::new(512)
+    };
     assert_eq!(*at, landing);
     assert_eq!(*jump_at, landing);
+    if manual_seek {
+        assert_eq!(*target, position(180_000));
+    }
     let target = *target;
     control.clear();
     answer(
@@ -282,7 +305,8 @@ fn stale_seek_receipts_reissue_only_the_latest_requested_position() {
         panic!("first atomic seek: {first_commands:?}");
     };
     assert_eq!((*speed, *jump), (first, first));
-    assert_eq!(*first_at, SessionFrame::new(128));
+    assert_eq!(*first_target, position(180_000));
+    assert_eq!(*first_at, SessionFrame::new(84_000));
     assert_eq!(first_at, jump_at);
     let first_target = *first_target;
     sound(&control, &mut rig, 256, 256);
@@ -306,7 +330,8 @@ fn stale_seek_receipts_reissue_only_the_latest_requested_position() {
         panic!("latest atomic seek: {latest_commands:?}");
     };
     assert_eq!((*speed, *jump), (latest, latest));
-    assert_eq!(*latest_at, SessionFrame::new(384));
+    assert_eq!(*latest_target, position(360_000));
+    assert_eq!(*latest_at, SessionFrame::new(72_000));
     assert_eq!(latest_at, jump_at);
     assert_ne!(latest_at, first_at);
     assert_ne!(*latest_target, first_target);
@@ -339,7 +364,7 @@ fn stale_seek_receipts_reissue_only_the_latest_requested_position() {
     sound(
         &control,
         &mut rig,
-        384,
+        u32::try_from(i64::from(latest_at)).expect("latest landing"),
         (latest_target.as_secs_f64() * 48_000.0)
             .round()
             .to_u32()

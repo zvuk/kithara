@@ -159,7 +159,7 @@ pub(crate) fn queue() -> (AppHost, AppQueueControl) {
         pools::host(HostConfig::offline(worker.pools().clone()).build()).expect("test host");
     let prep = ResourcePrep::builder().worker(worker).build();
     let queue = AppQueue::new(
-        QueueConfig::with_factory(pools::factory(host.settings()))
+        QueueConfig::with_factory(pools::factory())
             .prep(prep)
             .build(),
     );

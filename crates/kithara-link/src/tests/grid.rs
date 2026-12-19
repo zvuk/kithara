@@ -38,14 +38,14 @@ fn served_grid() -> BeatGridModel {
 
 #[kithara::test]
 fn a_player_publishes_no_geometry_before_it_loads_anything() {
-    let (mut deck, _) = super::fixtures::deck(trajectory(120.0, 4));
+    let (mut deck, _) = super::fixtures::deck();
     let mut rig = super::fixtures::Rig::new(0);
     assert!(
         rig.run(|out| LinkedPlayer::sync(&mut deck, true, out))
             .expect("sync")
             .is_none()
     );
-    assert_eq!(deck.entry(Bound::AtOrAfter(SessionFrame::new(0))), None);
+    assert_eq!(rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)), None);
     assert_eq!(
         deck.snapshot().sync,
         SyncStatus::WaitingForGrid {
@@ -68,12 +68,12 @@ fn a_supplied_grid_reaches_the_decoded_axis_in_media_seconds() {
         .expect("prepared cue");
     rig.apply(&mut deck, seq, 0);
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(0))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
         Some(SessionFrame::new(0)),
         "beat zero sits at the start of the output axis"
     );
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(1))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(1)), out)),
         Some(SessionFrame::new(24_000)),
         "a beat at 0.5 media seconds is frame 24000 at unity speed and 48 kHz"
     );
@@ -91,7 +91,7 @@ fn a_rate_change_reprojects_the_model_it_already_holds() {
         .expect("sync")
         .expect("prepared cue");
     rig.apply(&mut deck, seq, 0);
-    let first = deck.entry(Bound::AtOrAfter(SessionFrame::new(1)));
+    let first = rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(1)), out));
     let doubled = crate::TempoTrajectory::new(
         crate::TempoStep {
             frame: SessionFrame::new(0),
@@ -102,10 +102,11 @@ fn a_rate_change_reprojects_the_model_it_already_holds() {
         super::fixtures::rate(96_000),
     );
     control.clear();
+    rig.planned = doubled.clone();
     rig.run(|out| LinkedPlayer::retime(&mut deck, &doubled, &[SessionFrame::new(0)], out));
     let replacement = control.commands()[0].0;
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(1))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(1)), out)),
         None,
         "a replacement requires its own readiness receipt"
     );
@@ -116,7 +117,7 @@ fn a_rate_change_reprojects_the_model_it_already_holds() {
         "48 kHz places the second beat at 24000"
     );
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(1))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(1)), out)),
         Some(SessionFrame::new(48_000)),
         "96 kHz places the very same beat at 48000"
     );
@@ -128,7 +129,7 @@ fn a_rate_change_reprojects_the_model_it_already_holds() {
 
 #[kithara::test]
 fn a_source_that_answers_late_reaches_the_track_of_its_item() {
-    let (mut deck, control) = super::fixtures::deck(trajectory(120.0, 4));
+    let (mut deck, control) = super::fixtures::deck();
     let mut rig = super::fixtures::Rig::new(0);
     let loading = load(&mut deck, &mut rig, 0);
     rig.apply(&mut deck, loading, 0);
@@ -136,7 +137,7 @@ fn a_source_that_answers_late_reaches_the_track_of_its_item() {
         .expect("sync");
     let pending = deck.snapshot();
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(1))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(1)), out)),
         None,
         "a load still reading its source publishes no geometry"
     );
@@ -144,14 +145,14 @@ fn a_source_that_answers_late_reaches_the_track_of_its_item() {
     answer(&mut deck, &mut rig, served_grid());
     let replacement = control.commands()[0].0;
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(1))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(1)), out)),
         None,
         "an answered grid requires the prepared segment receipt"
     );
     rig.apply(&mut deck, replacement, 0);
     let answered = deck.snapshot();
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(1))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(1)), out)),
         Some(SessionFrame::new(24_000)),
         "the answer takes effect on the next observation"
     );
@@ -174,12 +175,12 @@ fn an_unchanged_slot_does_not_move_the_revision() {
         .expect("sync")
         .expect("prepared cue");
     rig.apply(&mut deck, seq, 0);
-    let first = deck.entry(Bound::AtOrAfter(SessionFrame::new(1)));
+    let first = rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(1)), out));
     control.clear();
     answer(&mut deck, &mut rig, served_grid());
     assert_eq!(
         first,
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(1))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(1)), out)),
         "nothing changed, so nothing was republished"
     );
     assert!(
@@ -197,7 +198,7 @@ fn releasing_a_track_leaves_the_grid_unavailable() {
         .expect("prepared cue");
     rig.apply(&mut deck, seq, 0);
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(1))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(1)), out)),
         Some(SessionFrame::new(24_000))
     );
     let released = rig
@@ -210,7 +211,7 @@ fn releasing_a_track_leaves_the_grid_unavailable() {
         "letting go is a later command, never a rewind"
     );
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(1))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(1)), out)),
         None,
         "a player holding nothing states no geometry"
     );
@@ -227,7 +228,7 @@ fn releasing_a_track_leaves_the_grid_unavailable() {
 fn foreign_grid_answers_preserve_the_current_load() {
     let (mut deck, control, mut rig, _) = sounding();
     let before = deck.snapshot();
-    let entry = deck.entry(Bound::AtOrAfter(SessionFrame::new(1)));
+    let entry = rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(1)), out));
     rig.run(|out| {
         LinkedPlayer::grid(
             &mut deck,
@@ -241,7 +242,7 @@ fn foreign_grid_answers_preserve_the_current_load() {
     assert!(control.commands().is_empty());
     assert_eq!(deck.snapshot().sync, before.sync);
     assert_eq!(deck.snapshot().as_ref().position, before.as_ref().position);
-    assert_eq!(deck.entry(Bound::AtOrAfter(SessionFrame::new(1))), entry);
+    assert_eq!(rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(1)), out)), entry);
 }
 
 #[kithara::test]
@@ -250,7 +251,7 @@ fn a_reload_takes_the_item_grid_again() {
     let reload = load(&mut deck, &mut rig, 6_000);
     rig.apply(&mut deck, reload, 0);
     control.clear();
-    assert_eq!(deck.entry(Bound::AtOrAfter(SessionFrame::new(0))), None);
+    assert_eq!(rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)), None);
     answer(&mut deck, &mut rig, grid(30_000, 0, None, 480_000));
     assert_eq!(control.commands().len(), 2);
     assert_eq!(
@@ -349,7 +350,7 @@ fn newer_analysis_can_skip_unpublished_revisions() {
         .expect("speed");
     rig.apply(&mut deck, seq, 0);
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(0))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
         Some(SessionFrame::new(4_800))
     );
     let mut raw = grid(24_000, 0, None, 480_000).as_raw().clone();
@@ -360,7 +361,7 @@ fn newer_analysis_can_skip_unpublished_revisions() {
         BeatGridModel::try_from(raw).expect("final grid"),
     );
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(0))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
         Some(SessionFrame::new(6_000))
     );
     assert_eq!(deck.snapshot().sync, SyncStatus::On);
@@ -379,7 +380,7 @@ fn newer_analysis_can_skip_unpublished_revisions() {
 fn group_rejects_foreign_grid_identity() {
     let (mut deck, control, mut rig, _) = sounding();
     let before = deck.snapshot();
-    let entry = deck.entry(Bound::AtOrAfter(SessionFrame::new(96_000)));
+    let entry = rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(96_000)), out));
     rig.run(|out| {
         LinkedPlayer::grid(
             &mut deck,
@@ -399,7 +400,7 @@ fn group_rejects_foreign_grid_identity() {
     assert_eq!(after.as_ref().pending_lane, before.as_ref().pending_lane);
     assert_eq!(after.as_ref().mark, before.as_ref().mark);
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(96_000))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(96_000)), out)),
         entry
     );
     assert!(control.commands().is_empty());
@@ -416,7 +417,7 @@ fn group_takes_the_item_grid_and_its_refusal() {
     rig.apply(&mut deck, seq, 0);
     assert_eq!(deck.snapshot().sync, SyncStatus::On);
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(0))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(0)), out)),
         Some(SessionFrame::new(0))
     );
     control.clear();
@@ -444,7 +445,7 @@ fn group_treats_same_grid_stamp_as_idempotent_publication() {
     let model = grid(32_000, 0, Some((4, 0)), 960_000);
     answer(&mut deck, &mut rig, model.clone());
     let before = deck.snapshot();
-    let entry = deck.entry(Bound::AtOrAfter(SessionFrame::new(96_000)));
+    let entry = rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(96_000)), out));
     control.clear();
     answer(&mut deck, &mut rig, model);
     assert_eq!(deck.snapshot().sync, before.sync);
@@ -457,7 +458,7 @@ fn group_treats_same_grid_stamp_as_idempotent_publication() {
         before.as_ref().pending_lane
     );
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(96_000))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(96_000)), out)),
         entry
     );
     assert!(control.commands().is_empty());
@@ -479,7 +480,7 @@ fn group_accepts_latest_grid_after_unpublished_revisions() {
         BeatGridModel::try_from(raw).expect("latest grid"),
     );
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(24_001))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(24_001)), out)),
         Some(SessionFrame::new(48_000))
     );
     assert_eq!(deck.snapshot().sync, SyncStatus::On);

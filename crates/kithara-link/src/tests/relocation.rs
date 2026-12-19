@@ -1,8 +1,8 @@
 use kithara_beat::BeatGridModel;
 use kithara_command::{Rejection, Seq, When};
 use kithara_play::{
-    CrossfadeSettings, FadeDir, HostedDeck, PlayError, Player, Position, SeekBatch, Settled, Track,
-    TrackCommand, TrackStatus,
+    Bound, CrossfadeSettings, FadeDir, HostedDeck, PlayError, Player, Position, SeekBatch, Settled,
+    Track, TrackCommand, TrackStatus,
 };
 use kithara_signal::{ExponentialApproach, FrameCount, SessionFrame};
 use kithara_sync::SpeedCurve;
@@ -10,9 +10,9 @@ use kithara_test_utils::kithara;
 
 use super::fixtures::{
     Command, Control, Deck, Rig, answer, deck, grid, load, loaded, position, provisional, sound,
-    sounding, synced, trajectory,
+    sounding, source_grid, synced, trajectory,
 };
-use crate::{LinkedPlayer, SyncStatus};
+use crate::{LinkedPlayer, SyncStatus, entry};
 
 fn unity_alignment(seq: Seq, to: Position, at: SessionFrame) -> [(Seq, Command); 2] {
     [
@@ -77,6 +77,7 @@ fn aligned_seek_uses_the_committed_host_tempo_at_its_landing() {
         kithara_host::api::Tempo::new(130.0).expect("tempo"),
     )
     .expect("step");
+    rig.planned = host.clone();
     rig.run(|out| LinkedPlayer::retime(&mut deck, &host, &[SessionFrame::new(96_000)], out));
     control.clear();
     rig.now = SessionFrame::new(48_000);
@@ -85,40 +86,24 @@ fn aligned_seek_uses_the_committed_host_tempo_at_its_landing() {
         script.snapshot.position = position(48_000);
         script.snapshot.status = TrackStatus::Playing { since: rig.now };
     });
+    let to = position(240_000);
     let seq = rig
-        .run(|out| {
-            deck.apply(
-                TrackCommand::Seek {
-                    to: position(240_000),
-                },
-                out,
-            )
-        })
+        .run(|out| deck.apply(TrackCommand::Seek { to }, out))
         .expect("seek")
         .expect("alignment");
-    // The 5ms tempo approach contributes -1/1200 beat before this landing.
-    assert_eq!(
-        control.commands(),
-        [
-            (
-                seq,
-                Command::Speed(
-                    SpeedCurve::Approach(
-                        ExponentialApproach::new(13.0 / 12.0, 13.0 / 12.0, 0.0)
-                            .expect("exact settled rate")
-                    ),
-                    When::At(SessionFrame::new(400_000))
-                )
-            ),
-            (
-                seq,
-                Command::Jump(
-                    Position::from_nanos(4_860_694_444),
-                    SessionFrame::new(400_000)
-                )
-            )
-        ]
-    );
+    let model = grid(24_000, 0, Some((4, 0)), 960_000);
+    let at = entry(
+        &host,
+        &source_grid(&model),
+        to,
+        Bound::AtOrAfter(SessionFrame::new(400_000)),
+    )
+    .expect("compatible landing");
+    let commands = control.commands();
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[0].0, seq);
+    assert!(matches!(commands[0].1, Command::Speed(_, When::At(frame)) if frame == at));
+    assert_eq!(commands[1], (seq, Command::Jump(to, at)));
 }
 
 /// A playing deck whose host tempo makes a seek send an alignment, late.
@@ -130,6 +115,7 @@ fn late_aligned_seek() -> (Deck, Control, Rig, Seq) {
         kithara_host::api::Tempo::new(130.0).expect("tempo"),
     )
     .expect("step");
+    rig.planned = host.clone();
     rig.run(|out| LinkedPlayer::retime(&mut deck, &host, &[SessionFrame::new(96_000)], out));
     control.clear();
     rig.now = SessionFrame::new(48_000);
@@ -158,8 +144,8 @@ fn late_aligned_seek() -> (Deck, Control, Rig, Seq) {
     (deck, control, rig, seq)
 }
 
-/// What settles a late aligned seek: the next pass or a grid reissues it, and
-/// a pause drops it.
+/// What settles a late aligned seek: the next pass reissues it, a final grid
+/// that no longer covers it refuses it, and a pause drops it.
 enum Settles {
     Pass,
     Grid(fn() -> BeatGridModel),
@@ -167,16 +153,16 @@ enum Settles {
 }
 
 /// A late aligned seek answers its caller once: applied when its reissue
-/// applies, not applied when a pause drops the reissue.
+/// applies, not applied when a final grid or a pause drops it.
 #[kithara::test]
 #[case::reissued_on_the_next_pass(Settles::Pass, SyncStatus::On)]
-#[case::reissued_on_the_last_beat_of_a_final_grid(
+#[case::refused_on_the_last_beat_of_a_final_grid(
     Settles::Grid(|| grid(24_000, 0, Some((4, 0)), 192_000)),
     SyncStatus::On
 )]
-#[case::reissued_on_a_final_grid_without_beats(
+#[case::refused_on_a_final_grid_without_beats(
     Settles::Grid(final_grid_without_beats),
-    SyncStatus::Unsyncable
+    SyncStatus::On
 )]
 #[case::dropped_by_a_pause(Settles::Pause, SyncStatus::On)]
 fn a_late_aligned_seek_answers_its_caller_once(#[case] settles: Settles, #[case] sync: SyncStatus) {
@@ -190,7 +176,7 @@ fn a_late_aligned_seek_answers_its_caller_once(#[case] settles: Settles, #[case]
         }
         Settles::Grid(model) => {
             answer(&mut deck, &mut rig, model());
-            true
+            false
         }
         Settles::Pause => {
             rig.run(|out| deck.apply(TrackCommand::Pause { at: When::Next }, out))
@@ -199,14 +185,18 @@ fn a_late_aligned_seek_answers_its_caller_once(#[case] settles: Settles, #[case]
         }
     };
     if reissued {
-        let seq = control
-            .commands()
-            .first()
-            .expect("the seek goes out again")
-            .0;
+        let commands = control.commands();
+        let seq = commands.first().expect("the seek goes out again").0;
+        let landing = commands
+            .iter()
+            .find_map(|(_, command)| match command {
+                Command::Jump(_, at) => Some(*at),
+                _ => None,
+            })
+            .expect("reissued landing");
         assert_ne!(seq, caller);
         assert_eq!(deck.seek_applied(caller), None);
-        rig.apply(&mut deck, seq, 400_000);
+        rig.apply(&mut deck, seq, i64::from(landing));
     }
     assert_eq!(deck.snapshot().sync, sync);
     assert_eq!(deck.seek_applied(caller), Some(reissued));
@@ -237,26 +227,22 @@ fn aligned_seek_preserves_playback_until_its_receipt() {
         .expect("jump sequence");
     assert_eq!(
         control.commands(),
-        unity_alignment(seq, position(0), SessionFrame::new(96_000))
+        unity_alignment(seq, position(36_000), SessionFrame::new(132_000))
     );
     assert_eq!(deck.snapshot().as_ref().position, before.as_ref().position);
     assert_eq!(deck.snapshot().as_ref().status, before.as_ref().status);
     assert_eq!(deck.snapshot().sync, SyncStatus::On);
     assert!(
-        matches!(rig.apply(&mut deck, seq, 96_000), Settled::Applied { seq: applied, .. } if applied == seq)
+        matches!(rig.apply(&mut deck, seq, 132_000), Settled::Applied { seq: applied, .. } if applied == seq)
     );
-    assert_eq!(deck.snapshot().as_ref().position, position(0));
+    assert_eq!(deck.snapshot().as_ref().position, position(36_000));
     assert_eq!(deck.snapshot().as_ref().status, before.as_ref().status);
 }
 
 #[kithara::test]
-#[case::clock_current(96_000, 96_480, 480)]
-#[case::mixer_advanced(97_024, 97_504, 1_504)]
-fn an_untimed_seek_keeps_delivery_lead_after_the_mixer_advances(
-    #[case] published: i64,
-    #[case] landing: i64,
-    #[case] media: u32,
-) {
+#[case::clock_current(96_000)]
+#[case::mixer_advanced(97_024)]
+fn an_untimed_seek_keeps_delivery_lead_after_the_mixer_advances(#[case] published: i64) {
     let (mut deck, control, mut rig, _) = sounding();
     rig.now = SessionFrame::new(96_000);
     rig.observation.at = SessionFrame::new(published);
@@ -271,7 +257,7 @@ fn an_untimed_seek_keeps_delivery_lead_after_the_mixer_advances(
         .expect("pending seek");
     assert_eq!(
         control.commands(),
-        unity_alignment(seq, position(media), SessionFrame::new(landing))
+        unity_alignment(seq, position(0), SessionFrame::new(192_000))
     );
     assert_eq!(
         rig.now,
@@ -293,8 +279,8 @@ fn aligned_seek_respects_lane_lead_and_refusal_keeps_the_pending_jump() {
         .run(|out| deck.apply(TrackCommand::Seek { to: position(0) }, out))
         .expect("seek")
         .expect("pending jump");
-    let at = SessionFrame::new(96_480);
-    assert_eq!(control.commands(), unity_alignment(seq, position(480), at));
+    let at = SessionFrame::new(192_000);
+    assert_eq!(control.commands(), unity_alignment(seq, position(0), at));
     control.edit(|script| script.reject = Some(PlayError::Full("lane")));
     assert!(matches!(
         rig.run(|out| deck.apply(
@@ -306,8 +292,8 @@ fn aligned_seek_respects_lane_lead_and_refusal_keeps_the_pending_jump() {
         Err(PlayError::Full("lane"))
     ));
     assert_eq!(control.commands().len(), 2);
-    rig.apply(&mut deck, seq, 96_480);
-    assert_eq!(deck.snapshot().as_ref().position, position(480));
+    rig.apply(&mut deck, seq, 192_000);
+    assert_eq!(deck.snapshot().as_ref().position, position(0));
 }
 
 #[kithara::test]
@@ -361,7 +347,7 @@ fn aligned_seek_waits_for_a_grid_covering_its_cue() {
     assert_eq!(commands.len(), 2);
     assert_eq!(
         commands,
-        unity_alignment(commands[0].0, position(288_128), SessionFrame::new(128))
+        unity_alignment(commands[0].0, position(300_000), SessionFrame::new(12_000))
     );
     assert_eq!(deck.snapshot().sync, SyncStatus::On);
     assert_eq!(deck.snapshot().as_ref().position, position(0));
@@ -380,7 +366,7 @@ enum Relocation {
 fn relocated(relocation: Relocation, to: u32, model: BeatGridModel) -> (Deck, Control, Rig) {
     let (mut deck, control, mut rig) = match relocation {
         Relocation::Cue => {
-            let (mut deck, control) = deck(trajectory(120.0, 4));
+            let (mut deck, control) = deck();
             let mut rig = Rig::new(0);
             rig.run(|out| LinkedPlayer::sync(&mut deck, true, out))
                 .expect("sync waits");
@@ -414,32 +400,10 @@ fn relocated(relocation: Relocation, to: u32, model: BeatGridModel) -> (Deck, Co
     (deck, control, rig)
 }
 
-/// A synced relocation lands where its grid places it: the first beat
-/// before start, or the last beat past a final grid. A final grid without
-/// beats refuses SYNC once and moves as asked. A provisional grid ending
-/// before it parks it.
+/// A synced relocation lands where its grid places it. Cue and Play still
+/// snap to a covering beat. A final grid without beats refuses SYNC once.
+/// A provisional grid ending before it parks it.
 #[kithara::test]
-#[case::seek_before_the_first_beat(
-    Relocation::Seek,
-    6_000,
-    grid(24_000, 24_000, None, 480_000),
-    SyncStatus::On,
-    Some(Command::Jump(position(24_128), SessionFrame::new(128)))
-)]
-#[case::seek_past_a_final_grid(
-    Relocation::Seek,
-    300_000,
-    grid(24_000, 0, None, 192_000),
-    SyncStatus::On,
-    Some(Command::Jump(position(192_128), SessionFrame::new(128)))
-)]
-#[case::seek_on_a_final_grid_without_beats(
-    Relocation::Seek,
-    300_000,
-    final_grid_without_beats(),
-    SyncStatus::Unsyncable,
-    Some(Command::Seek(position(300_000)))
-)]
 #[case::cue_past_a_final_grid(
     Relocation::Cue,
     300_000,
@@ -505,6 +469,28 @@ fn a_synced_relocation_lands_where_its_grid_places_it(
 }
 
 #[kithara::test]
+#[case::before_the_first_beat(6_000, grid(24_000, 24_000, None, 480_000))]
+#[case::past_a_final_grid(300_000, grid(24_000, 0, None, 192_000))]
+#[case::final_grid_without_beats(300_000, final_grid_without_beats())]
+fn a_final_uncovered_seek_refuses_without_moving_the_source(
+    #[case] to: u32,
+    #[case] model: BeatGridModel,
+) {
+    let (mut deck, control, mut rig, _) = synced(provisional(&grid(24_000, 0, None, 192_000)));
+    sound(&control, &mut rig, 0, 0);
+    answer(&mut deck, &mut rig, model);
+    control.clear();
+    let before = deck.snapshot();
+    assert!(matches!(
+        rig.run(|out| deck.apply(TrackCommand::Seek { to: position(to) }, out)),
+        Err(PlayError::NotReady)
+    ));
+    assert!(control.commands().is_empty());
+    assert_eq!(deck.snapshot().as_ref().position, before.as_ref().position);
+    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+}
+
+#[kithara::test]
 fn a_refused_fade_out_keeps_a_parked_play() {
     let (mut deck, control, mut rig, _) = synced(provisional(&grid(24_000, 0, None, 192_000)));
     control.edit(|script| {
@@ -541,7 +527,7 @@ fn synchronized_transport_intercepts_seek_and_resume_but_admits_pause() {
         .expect("jump");
     assert_eq!(
         control.commands(),
-        unity_alignment(jump, position(128), SessionFrame::new(128))
+        unity_alignment(jump, position(0), SessionFrame::new(96_000))
     );
     let pause = rig
         .run(|out| deck.apply(TrackCommand::Pause { at: When::Next }, out))
@@ -745,6 +731,7 @@ fn retime_reports_the_withdrawn_start_and_owns_the_replacement_start() {
         .expect("play")
         .expect("start");
     control.clear();
+    rig.planned = trajectory(90.0, 4);
     rig.run(|out| {
         LinkedPlayer::retime(
             &mut deck,
@@ -810,17 +797,17 @@ fn a_relocation_starts_on_the_exact_cue_and_keeps_the_applied_map() {
     assert_ne!(relocation, loading);
     assert_eq!(
         control.commands(),
-        unity_alignment(relocation, position(0), SessionFrame::new(96_000))
+        unity_alignment(relocation, position(36_000), SessionFrame::new(132_000))
     );
     assert_eq!(deck.snapshot().as_ref().position, before.as_ref().position);
     assert_eq!(deck.snapshot().as_ref().status, before.as_ref().status);
     assert_eq!(deck.snapshot().as_ref().speed, before.as_ref().speed);
     assert_eq!(deck.snapshot().sync, before.sync);
     assert!(
-        matches!(rig.apply(&mut deck, relocation, 96_000), Settled::Applied { seq, at }
-        if seq == relocation && at == SessionFrame::new(96_000))
+        matches!(rig.apply(&mut deck, relocation, 132_000), Settled::Applied { seq, at }
+        if seq == relocation && at == SessionFrame::new(132_000))
     );
-    assert_eq!(deck.snapshot().as_ref().position, position(0));
+    assert_eq!(deck.snapshot().as_ref().position, position(36_000));
 }
 
 #[kithara::test]
@@ -841,7 +828,7 @@ fn a_relocation_starts_no_earlier_than_the_frame_after_its_frontier() {
         .expect("jump");
     assert_eq!(
         control.commands(),
-        unity_alignment(relocation, position(1), SessionFrame::new(96_001))
+        unity_alignment(relocation, position(0), SessionFrame::new(192_000))
     );
     control.edit(|script| script.reject = Some(PlayError::Late));
     assert!(matches!(
@@ -850,9 +837,9 @@ fn a_relocation_starts_no_earlier_than_the_frame_after_its_frontier() {
     ));
     assert_eq!(control.commands().len(), 2);
     assert!(
-        matches!(rig.apply(&mut deck, relocation, 96_001), Settled::Applied { seq, .. } if seq == relocation)
+        matches!(rig.apply(&mut deck, relocation, 192_000), Settled::Applied { seq, .. } if seq == relocation)
     );
-    assert_eq!(deck.snapshot().as_ref().position, position(1));
+    assert_eq!(deck.snapshot().as_ref().position, position(0));
 }
 
 #[kithara::test]
@@ -865,7 +852,7 @@ fn an_applied_member_refuses_a_destructive_transport() {
         .expect("jump");
     assert_eq!(
         control.commands(),
-        unity_alignment(relocation, position(128), SessionFrame::new(128))
+        unity_alignment(relocation, position(0), SessionFrame::new(96_000))
     );
     assert_eq!(deck.snapshot().as_ref().position, before.as_ref().position);
     assert_eq!(deck.snapshot().as_ref().status, before.as_ref().status);
@@ -918,7 +905,7 @@ fn a_tempo_commit_withdraws_the_relocation_and_retargets_under_a_new_operation()
         .expect("jump sequence");
     assert_eq!(
         control.commands(),
-        unity_alignment(relocation, position(208_000), SessionFrame::new(400_000))
+        unity_alignment(relocation, position(240_000), SessionFrame::new(432_000))
     );
     let mut host = trajectory(120.0, 4);
     host.push(
@@ -926,6 +913,7 @@ fn a_tempo_commit_withdraws_the_relocation_and_retargets_under_a_new_operation()
         kithara_host::api::Tempo::new(130.0).expect("tempo"),
     )
     .expect("step");
+    rig.planned = host.clone();
     rig.run(|out| LinkedPlayer::retime(&mut deck, &host, &[SessionFrame::new(96_000)], out));
     let commands = control.commands();
     assert_eq!(commands.len(), 3);
@@ -938,12 +926,12 @@ fn a_tempo_commit_withdraws_the_relocation_and_retargets_under_a_new_operation()
     rig.apply(&mut deck, commands[2].0, 96_000);
     assert_eq!(deck.snapshot().as_ref().position, before.as_ref().position);
     assert!(
-        matches!(rig.apply(&mut deck, relocation, 400_000), Settled::Applied { seq, .. } if seq == relocation)
+        matches!(rig.apply(&mut deck, relocation, 432_000), Settled::Applied { seq, .. } if seq == relocation)
     );
     let held = deck.snapshot();
     for outcome in [
         kithara_command::Outcome::Applied {
-            at: SessionFrame::new(400_000),
+            at: SessionFrame::new(432_000),
             data: (),
         },
         kithara_command::Outcome::Rejected(Rejection::Stale),
@@ -970,6 +958,7 @@ fn an_armed_preparation_refuses_a_relocation() {
         kithara_host::api::Tempo::new(130.0).expect("tempo"),
     )
     .expect("step");
+    rig.planned = host.clone();
     rig.run(|out| LinkedPlayer::retime(&mut deck, &host, &[SessionFrame::new(96_000)], out));
     let relocation = rig
         .run(|out| deck.apply(TrackCommand::Seek { to: position(0) }, out))
@@ -1003,4 +992,40 @@ fn an_armed_preparation_refuses_a_relocation() {
     assert_ne!(commands[0].0, relocation);
     assert_eq!(deck.snapshot().as_ref().position, before.as_ref().position);
     assert_eq!(deck.snapshot().as_ref().status, before.as_ref().status);
+}
+
+#[kithara::test]
+fn an_incompatible_fixed_jump_refuses_and_keeps_the_source() {
+    let (mut deck, control, mut rig, _) = sounding();
+    let before = deck.snapshot();
+    assert!(matches!(
+        rig.run(|out| {
+            deck.apply(
+                TrackCommand::Jump {
+                    to: position(0),
+                    at: SessionFrame::new(128),
+                },
+                out,
+            )
+        }),
+        Err(PlayError::NotReady)
+    ));
+    assert!(control.commands().is_empty());
+    assert_eq!(deck.snapshot().as_ref().position, before.as_ref().position);
+    let seq = rig
+        .run(|out| {
+            deck.apply(
+                TrackCommand::Jump {
+                    to: position(0),
+                    at: SessionFrame::new(96_000),
+                },
+                out,
+            )
+        })
+        .expect("compatible jump")
+        .expect("jump sequence");
+    assert_eq!(
+        control.commands(),
+        unity_alignment(seq, position(0), SessionFrame::new(96_000))
+    );
 }

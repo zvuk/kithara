@@ -14,7 +14,7 @@
 
 # kithara-link
 
-Track and Host decorators that synchronize decks to one Host tempo trajectory.
+Track and Host decorators that synchronize decks to the accepted Host tempo plan.
 Compose `LinkedFactory` with `Queue`, then register it with `LinkedHost`.
 Pure placement and tempo mathematics belong to `kithara-sync` and are re-exported
 from this crate; receipt-driven custody remains in the decorators.
@@ -22,19 +22,12 @@ from this crate; receipt-driven custody remains in the decorators.
 Compose `LinkedFactory` with `PlayerFactory` or `Queue`, then register synchronized or `Unlinked` decks with `LinkedHost`:
 
 ```rust
-use std::num::{NonZeroU16, NonZeroU32};
-
 use kithara_events::TrackId;
 use kithara_link::{LinkedConfig, LinkedFactory, LinkedPlayer, SyncStatus, Unlinked};
 use kithara_play::{Player, PlayerConfig, PlayerFactory, TrackFactory, TrackSettings};
-use kithara_signal::SessionFrame;
-use kithara_sync::{SessionBeat, Tempo, TempoStep, TempoTrajectory};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let rate = NonZeroU32::new(48_000).expect("non-zero rate");
-    let step = TempoStep { frame: SessionFrame::new(0), beat: SessionBeat::default(), tempo: Tempo::new(128.0)? };
-    let trajectory = TempoTrajectory::new(step, NonZeroU16::new(4).expect("4/4"), rate);
-    let mut factory = LinkedFactory::new(LinkedConfig::builder().inner(PlayerFactory).trajectory(trajectory).build());
+    let mut factory = LinkedFactory::new(LinkedConfig::builder().inner(PlayerFactory).build());
     factory.set_synced(true);
     let cfg = || PlayerConfig::builder().item(TrackId::allocate()).settings(TrackSettings::default()).build();
     let linked = factory.track(cfg())?;

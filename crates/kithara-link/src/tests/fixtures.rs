@@ -315,7 +315,7 @@ impl Player for ScriptedTrack {
         Ok(sent)
     }
 
-    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
+    fn entry(&self, bound: Bound, _out: &Outbox<'_>) -> Option<SessionFrame> {
         let track = self.snapshot();
         if track.pending_lane
             && matches!(
@@ -524,7 +524,7 @@ impl Track for ScriptedTrack {
         at: SessionFrame,
         _out: &mut Outbox<'_>,
     ) -> Result<bool, PlayError> {
-        Ok(self.entry(Bound::AtOrAfter(at)).is_some())
+        Ok(self.entry(Bound::AtOrAfter(at), _out).is_some())
     }
 
     fn prepared_speed(&self) -> Option<&SpeedCurve> {
@@ -650,7 +650,7 @@ impl Rig {
             now: SessionFrame::new(now),
             delivery: FrameCount::new(128),
             deck_delivery: None,
-            planned: kithara_play::mock::planned_tempo(),
+            planned: trajectory(120.0, 4),
             output: kithara_play::mock::output(None).get(),
             observation: DeckSnapshot::default(),
         }
@@ -669,6 +669,15 @@ impl Rig {
 
     pub(super) fn run<R>(&mut self, run: impl FnOnce(&mut Outbox<'_>) -> R) -> R {
         self.run_pass(|out, _pass| run(out))
+    }
+
+    pub(super) fn run_untimed<R>(&mut self, run: impl FnOnce(&Outbox<'_>) -> R) -> R {
+        let mut port = self
+            .queues
+            .ring
+            .scope(self.queues.scope)
+            .expect("live deck scope");
+        run(&Outbox::new(&mut port, &mut self.queues.dispatcher))
     }
 
     pub(super) fn run_pass<R>(
@@ -771,14 +780,13 @@ pub(super) fn ordinary() -> (ScriptedTrack, Control) {
     )
 }
 
-pub(super) fn deck(host: TempoTrajectory) -> (Deck, Control) {
+pub(super) fn deck() -> (Deck, Control) {
     let (track, control) = ordinary();
     (
         Linked::new(
             LinkedConfig::builder()
                 .inner(track)
                 .settings(LinkConfig::default())
-                .trajectory(host)
                 .build(),
         ),
         control,
@@ -814,7 +822,7 @@ pub(super) fn answer(deck: &mut Deck, rig: &mut Rig, model: BeatGridModel) {
 }
 
 pub(super) fn loaded(model: BeatGridModel) -> (Deck, Control, Rig, Seq) {
-    let (mut deck, control) = deck(trajectory(120.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
     let load = load(&mut deck, &mut rig, 0);
     rig.apply(&mut deck, load, 0);

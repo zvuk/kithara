@@ -557,7 +557,6 @@ fn linked_mixer() -> kithara::play::DeckMixerConfig {
 fn linked_queue(
     case: SyncCase,
     worker: &PlayWorker<TestPools>,
-    trajectory: &TempoTrajectory,
     observation: &Arc<Mutex<LinkObservation>>,
     block_frames: usize,
     track: Option<TrackSettings>,
@@ -567,7 +566,6 @@ fn linked_queue(
             LinkedConfig::builder()
                 .inner(ObservedFactory::new(observation.clone()))
                 .settings(LinkConfig::default())
-                .trajectory(trajectory.clone())
                 .build(),
         ))
         .mixer(linked_mixer())
@@ -698,7 +696,6 @@ impl ProductHarness {
         let queue = linked_queue(
             case,
             &self.worker,
-            &self.trajectory,
             &observation,
             self.block_frames,
             self.track,
@@ -810,7 +807,6 @@ impl ProductHarness {
             let queue = linked_queue(
                 case,
                 &worker,
-                &trajectory,
                 &observation,
                 block_frames,
                 track,

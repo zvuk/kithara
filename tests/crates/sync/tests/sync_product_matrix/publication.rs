@@ -214,7 +214,6 @@ impl Fixture {
         let settings = HostSettings::builder()
             .sample_rate(NonZeroU32::new(RATE).expect("sample rate"))
             .build();
-        let trajectory = settings.trajectory();
         let log = Arc::new(Mutex::new(PublicationLog::default()));
         let owner_log = Arc::clone(&log);
         let source_dir = TestTempDir::new();
@@ -264,7 +263,6 @@ impl Fixture {
                     LinkedConfig::builder()
                         .inner(ObservedFactory::new(observation.clone()))
                         .settings(LinkConfig::default())
-                        .trajectory(trajectory.clone())
                         .build(),
                 ))
                 .mixer(

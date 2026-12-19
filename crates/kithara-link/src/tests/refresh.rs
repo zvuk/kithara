@@ -19,7 +19,7 @@ use super::{
 use crate::{LinkedPlayer, SyncStatus};
 
 fn pending(beat_frames: u32, cue: u32, start: i64) -> (Deck, Control, Rig, Seq, Seq) {
-    let (mut deck, control) = deck(trajectory(120.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(30_000);
     rig.delivery = FrameCount::new(0);
     rig.run(|out| LinkedPlayer::sync(&mut deck, true, out))
@@ -54,6 +54,7 @@ fn a_tempo_commit_before_the_activation_moves_it_onto_the_live_beat() {
     host.push(SessionFrame::new(36_000), Tempo::new(150.0).expect("tempo"))
         .expect("step");
     rig.now = SessionFrame::new(36_000);
+    rig.planned = host.clone();
     rig.run(|out| LinkedPlayer::retime(&mut deck, &host, &[SessionFrame::new(36_000)], out));
     let commands = control.commands();
     assert_eq!(commands.len(), 2);
@@ -98,6 +99,7 @@ fn every_pending_member_moves_in_one_transaction_onto_its_own_map() {
         .expect("step");
     for (deck, control, rig, _, old) in &mut members {
         rig.now = SessionFrame::new(36_000);
+        rig.planned = host.clone();
         let source = deck.snapshot().as_ref().position;
         rig.run(|out| LinkedPlayer::retime(deck, &host, &[SessionFrame::new(36_000)], out));
         let commands = control.commands();
@@ -115,7 +117,7 @@ fn every_pending_member_moves_in_one_transaction_onto_its_own_map() {
         rig.apply(deck, commands[0].0, 36_000);
         assert_eq!(deck.snapshot().as_ref().position, source);
         assert_eq!(
-            deck.entry(Bound::AtOrAfter(SessionFrame::new(36_000))),
+            rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(36_000)), out)),
             Some(SessionFrame::new(45_648))
         );
     }
@@ -144,21 +146,22 @@ fn an_activation_pushed_past_its_window_is_withdrawn() {
     host.push(SessionFrame::new(36_000), Tempo::new(90.0).expect("tempo"))
         .expect("step");
     rig.now = SessionFrame::new(36_000);
+    rig.planned = host.clone();
     rig.run(|out| LinkedPlayer::retime(&mut deck, &host, &[SessionFrame::new(36_000)], out));
     let commands = control.commands();
     assert_eq!(commands.len(), 2);
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(36_000))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(36_000)), out)),
         None,
         "the replacement needs its own readiness receipt"
     );
     rig.apply(&mut deck, commands[0].0, 36_000);
     assert_eq!(
-        deck.entry(Bound::AtOrAfter(SessionFrame::new(36_000))),
+        rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(36_000)), out)),
         Some(SessionFrame::new(51_920))
     );
     assert_eq!(
-        deck.entry(Bound::AtOrBefore(SessionFrame::new(48_000))),
+        rig.run(|out| deck.entry(Bound::AtOrBefore(SessionFrame::new(48_000)), out)),
         Some(SessionFrame::new(24_000))
     );
     assert!(matches!(
@@ -241,7 +244,7 @@ fn a_root_tempo_reaches_the_pending_member_two_levels_down() {
 
 #[kithara::test]
 fn leaving_the_timeline_withdraws_every_preparation() {
-    let (mut deck, control) = deck(trajectory(120.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
     rig.run(|out| LinkedPlayer::sync(&mut deck, true, out))
         .expect("sync");
@@ -327,7 +330,7 @@ fn sync_sends_no_alignment_when_pcm_recovers(
 
 #[kithara::test]
 fn a_synced_track_keeps_session_time_and_a_free_one_media_time() {
-    let (mut deck, control) = deck(trajectory(120.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
     assert_eq!(control.edit(|script| script.clock), TrackClock::Media);
@@ -345,7 +348,7 @@ fn a_synced_track_keeps_session_time_and_a_free_one_media_time() {
 
 #[kithara::test]
 fn a_refused_clock_is_sent_on_the_next_pass() {
-    let (mut deck, control) = deck(trajectory(120.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
     rig.run(|out| LinkedPlayer::sync(&mut deck, true, out))
         .expect("sync");
@@ -359,7 +362,7 @@ fn a_refused_clock_is_sent_on_the_next_pass() {
 
 #[kithara::test]
 fn sync_owns_the_clock_of_a_linked_track() {
-    let (mut deck, control) = deck(trajectory(120.0, 4));
+    let (mut deck, control) = deck();
     let mut rig = Rig::new(0);
     assert!(matches!(
         rig.run(|out| deck.apply(TrackCommand::Clock(TrackClock::Session), out)),
@@ -412,7 +415,7 @@ fn underrun_ended(deck: &Deck, recovered: bool, same_item: bool, same_slot: bool
 
 #[kithara::test]
 fn output_demand_is_forwarded_through_link_decorators() {
-    let (linked, control) = deck(trajectory(120.0, 4));
+    let (linked, control) = deck();
     assert!(!Track::wants_output(&linked));
     assert!(!HostedDeck::wants_output(&linked));
     control.edit(|script| script.snapshot.status = TrackStatus::Loading);

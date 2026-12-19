@@ -105,7 +105,7 @@ impl NativeInner {
                 .cancel(cancel.child())
                 .block_on_underrun(host.is_offline())
                 .build();
-            let queue_config = QueueConfig::with_factory(factory(host.settings()))
+            let queue_config = QueueConfig::with_factory(factory())
                 .mixer(
                     DeckMixerConfig::builder()
                         .eq_bands(eq_band_count as usize)

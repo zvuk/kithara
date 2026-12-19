@@ -483,7 +483,7 @@ mod tests {
         crate::mock::offline();
         let owner = crate::native::session::insert_with(|worker, host| {
             FfiQueue::new(
-                QueueConfig::with_factory(native_pools::factory(host.settings()))
+                QueueConfig::with_factory(native_pools::factory())
                     .prep(ResourcePrep::builder().worker(worker).build())
                     .should_autoplay(false)
                     .build(),
@@ -1397,7 +1397,7 @@ mod tests {
             native_pools::host(HostConfig::offline(pools).build()).expect("offline FFI Host");
         let owner = host
             .insert(FfiQueue::new(
-                QueueConfig::with_factory(native_pools::factory(host.settings()))
+                QueueConfig::with_factory(native_pools::factory())
                     .prep(prep)
                     .build(),
             ))
@@ -1476,7 +1476,7 @@ mod tests {
             crate::native::session::insert_with(|worker, host| {
                 let prep = ResourcePrep::builder().worker(worker).build();
                 FfiQueue::new(
-                    QueueConfig::with_factory(native_pools::factory(host.settings()))
+                    QueueConfig::with_factory(native_pools::factory())
                         .prep(prep)
                         .store(queue_store)
                         .build(),
