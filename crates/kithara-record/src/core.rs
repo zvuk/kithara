@@ -6,6 +6,8 @@ use kithara_output::{RenderSink, RenderSinkError};
 
 use crate::{RecordingConfig, RecordingError, RecordingResult, RecordingSink};
 
+type FinishedOutput<O> = (O, CodecTiming, u64);
+
 /// Transactional writer for a projected mix sidecar (CUE or JSON chapters).
 ///
 /// Dropping an uncommitted writer automatically aborts its underlying sink.
@@ -147,16 +149,12 @@ impl<S: RecordingSink> RecordingCore<S> {
     }
 
     /// Flush, publish, and return the committed container length.
-    ///
-    /// # Errors
-    /// Returns a terminal frame-count, encode, sink, or commit failure. No
-    /// partial part is published.
     pub(crate) fn finish_with_len(self) -> RecordingResult<(S::Output, u64), S::Error> {
         let (output, _, final_len) = self.finish_inner()?;
         Ok((output, final_len))
     }
 
-    fn finish_inner(mut self) -> RecordingResult<(S::Output, CodecTiming, u64), S::Error> {
+    fn finish_inner(mut self) -> RecordingResult<FinishedOutput<S::Output>, S::Error> {
         if let Some(expected) = self.expected_frames
             && expected != self.frames
         {
