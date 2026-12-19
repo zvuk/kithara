@@ -40,8 +40,7 @@ fn playlist_marker_classification(#[case] bytes: &[u8], #[case] expected: bool) 
 
 /// A drive letter parses as a URL scheme.
 /// Reading a Windows path as a URL first made an unkeyable remote source.
-#[kithara::test]
-#[cfg(windows)]
+#[kithara::test(native, platform = windows)]
 fn a_drive_letter_path_is_a_local_file() {
     assert_eq!(
         ResourceSrc::parse(r"C:\Music\song.mp3").expect("absolute Windows path"),
