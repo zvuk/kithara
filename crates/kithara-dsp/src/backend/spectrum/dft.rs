@@ -1,8 +1,7 @@
 use kithara_bufpool::{HasPool, PoolError, PoolRegion, SampleBuffer};
+use num_complex::Complex;
 use num_traits::ToPrimitive;
-use realfft::{
-    ComplexToReal, ComplexToRealEven, RealToComplex, RealToComplexEven, num_complex::Complex,
-};
+use realfft::{ComplexToReal, ComplexToRealEven, RealToComplex, RealToComplexEven};
 use rustfft::FftPlanner;
 
 use crate::spectrum::{FftLen, SpectrumError};
@@ -21,8 +20,8 @@ pub(crate) struct Work {
     /// the frame the next `forward` transforms
     #[field(get_mut, deref = "[f32]")]
     input: SampleBuffer,
-    output: Box<[Complex<f32>]>,
-    scratch: Box<[Complex<f32>]>,
+    output: SampleBuffer,
+    scratch: SampleBuffer,
 }
 
 impl TryFrom<FftLen> for Dft {
@@ -53,6 +52,8 @@ impl Dft {
             output,
             scratch,
         } = work;
+        let output = complex_plane(output)?;
+        let scratch = complex_plane(scratch)?;
         self.forward
             .process_with_scratch(input, output, scratch)
             .map_err(|_| SpectrumError::Shape)?;
@@ -84,6 +85,8 @@ impl Dft {
             scratch,
             ..
         } = work;
+        let bins_out = complex_plane(bins_out)?;
+        let scratch = complex_plane(scratch)?;
         for ((bin, re), im) in bins_out.iter_mut().zip(re).zip(im) {
             *bin = Complex { re: *re, im: *im };
         }
@@ -103,8 +106,7 @@ impl Dft {
         Ok(())
     }
 
-    /// The frame plane comes from `pools`; the complex planes are realfft's
-    /// own.
+    /// Takes the frame and complex work planes from `pools`.
     pub(crate) fn work<S>(&self, pools: &PoolRegion<S>) -> Result<Work, PoolError>
     where
         S: HasPool<f32>,
@@ -113,12 +115,23 @@ impl Dft {
             .forward
             .get_scratch_len()
             .max(self.inverse.get_scratch_len());
-        let mut scratch = self.forward.make_scratch_vec();
-        scratch.resize(scratch_len, Complex::new(0.0, 0.0));
+        let output_len = complex_samples(self.forward.complex_len())?;
+        let scratch_len = complex_samples(scratch_len)?;
         Ok(Work {
             input: pools.get_with_len::<f32>(self.forward.len())?,
-            output: self.forward.make_output_vec().into_boxed_slice(),
-            scratch: scratch.into_boxed_slice(),
+            output: pools.get_with_len::<f32>(output_len)?,
+            scratch: pools.get_with_len::<f32>(scratch_len)?,
         })
     }
+}
+
+fn complex_samples(len: usize) -> Result<usize, PoolError> {
+    len.checked_mul(2).ok_or(PoolError::CapacityOverflow {
+        elements: len,
+        element_size: size_of::<Complex<f32>>(),
+    })
+}
+
+fn complex_plane(samples: &mut [f32]) -> Result<&mut [Complex<f32>], SpectrumError> {
+    bytemuck::try_cast_slice_mut(samples).map_err(|_| SpectrumError::Shape)
 }

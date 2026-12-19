@@ -20,7 +20,6 @@ use crate::{
 /// across threads.
 pub struct Fft {
     len: FftLen,
-    window: Box<[f32]>,
     dft: Dft,
 }
 
@@ -31,6 +30,7 @@ pub struct Spectrum {
     len: FftLen,
     re: SampleBuffer,
     im: SampleBuffer,
+    window: SampleBuffer,
     work: Work,
 }
 
@@ -40,7 +40,6 @@ impl Fft {
     pub fn new(len: FftLen) -> Result<Self, SpectrumError> {
         Ok(Self {
             len,
-            window: hann(len, Dft::WINDOW_SCALE),
             dft: Dft::try_from(len)?,
         })
     }
@@ -52,16 +51,23 @@ impl Fft {
     /// [`SpectrumError::Shape`] when `frame` is longer than the FFT or
     /// `spectrum` belongs to a transform of another length.
     pub fn forward(&self, frame: &[f32], spectrum: &mut Spectrum) -> Result<(), SpectrumError> {
-        self.forward_windowed(frame, spectrum, &self.window)
+        self.forward_windowed(frame, spectrum, None)
     }
 
     pub(crate) fn forward_windowed(
         &self,
         frame: &[f32],
         spectrum: &mut Spectrum,
-        window: &[f32],
+        window: Option<&[f32]>,
     ) -> Result<(), SpectrumError> {
-        let Spectrum { len, re, im, work } = spectrum;
+        let Spectrum {
+            len,
+            re,
+            im,
+            window: symmetric,
+            work,
+        } = spectrum;
+        let window = window.unwrap_or(symmetric);
         if *len != self.len || window.len() != self.len.get() {
             return Err(SpectrumError::Shape);
         }
@@ -88,7 +94,9 @@ impl Fft {
         spectrum: &mut Spectrum,
         output: &mut [f32],
     ) -> Result<(), SpectrumError> {
-        let Spectrum { len, re, im, work } = spectrum;
+        let Spectrum {
+            len, re, im, work, ..
+        } = spectrum;
         if *len != self.len || output.len() != self.len.get() {
             return Err(SpectrumError::Shape);
         }
@@ -110,10 +118,13 @@ impl Fft {
         S: HasPool<f32>,
     {
         let bins = self.len.bins();
+        let mut window = pools.get_with_len::<f32>(self.len.get())?;
+        fill_hann(&mut window, self.len, Dft::WINDOW_SCALE);
         Ok(Spectrum {
             len: self.len,
             re: pools.get_with_len::<f32>(bins)?,
             im: pools.get_with_len::<f32>(bins)?,
+            window,
             work: self.dft.work(pools)?,
         })
     }
@@ -146,12 +157,17 @@ impl Spectrum {
 
 /// `A0 − A0·cos(2πn / (N − 1))` times `scale`, the backend's gain
 /// correction.
-pub(crate) fn hann(len: FftLen, scale: f32) -> Box<[f32]> {
+pub(crate) fn fill_hann(window: &mut [f32], len: FftLen, scale: f32) {
     let step = TAU / len.get().saturating_sub(1).to_f32().unwrap_or(f32::NAN);
-    (0..len.get())
-        .map(|n| {
-            let phase = step * n.to_f32().unwrap_or(f32::NAN);
-            consts::HANN_A0.mul_add(-phase.cos(), consts::HANN_A0) * scale
-        })
-        .collect()
+    for (n, value) in window.iter_mut().enumerate() {
+        let phase = step * n.to_f32().unwrap_or(f32::NAN);
+        *value = consts::HANN_A0.mul_add(-phase.cos(), consts::HANN_A0) * scale;
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn hann(len: FftLen, scale: f32) -> Box<[f32]> {
+    let mut window = vec![0.0; len.get()].into_boxed_slice();
+    fill_hann(&mut window, len, scale);
+    window
 }

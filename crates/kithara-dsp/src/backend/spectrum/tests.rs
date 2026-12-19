@@ -1,11 +1,14 @@
 use fearless_simd::{Level, dispatch};
-use kithara_test_utils::{bufpool::pools, kithara};
+use kithara_test_utils::{
+    bufpool::{pools, pools_with_budget},
+    kithara,
+};
 use num_traits::ToPrimitive;
 
 use super::{Dft, Work, kernels};
 use crate::{
     backend::route::table,
-    spectrum::{FftLen, SpectrumError, hann, oracle},
+    spectrum::{Fft, FftLen, SpectrumError, hann, oracle},
 };
 
 const LENGTHS: [usize; 7] = [16, 48, 80, 240, 1024, 3072, 4096];
@@ -183,9 +186,9 @@ fn assert_round_trip(name: &str, case: &str, len: FftLen, signal: &[f32], recove
 #[kithara::test]
 #[case::portable(transforms)]
 #[case::accelerate(platform = apple, apple::transforms)]
-fn every_backend_inverse_recovers_the_unwindowed_frame(#[case] rows: fn() -> Vec<Transform>) {
+fn every_backend_round_trip_recovers_the_unwindowed_frame(#[case] rows: fn() -> Vec<Transform>) {
     let rows = rows();
-    for len in LENGTHS {
+    for len in (16..=4096).filter(|len| FftLen::new(*len).is_ok()) {
         let fft_len = FftLen::new(len).expect("the test lengths are FFT lengths");
         let dc = vec![0.75_f32; len];
         let nyquist: Vec<f32> = (0..len)
@@ -203,6 +206,55 @@ fn every_backend_inverse_recovers_the_unwindowed_frame(#[case] rows: fn() -> Vec
                 let recovered = recover(row, fft_len, signal);
                 assert_round_trip(row.name, case, fft_len, signal, &recovered);
             }
+        }
+    }
+}
+
+#[kithara::test]
+fn portable_work_pool_accounts_for_complex_planes() {
+    let len = FftLen::new(1024).expect("valid FFT length");
+    let dft = Dft::try_from(len).expect("FFT setup");
+    let input_bytes = len.get().saturating_mul(size_of::<f32>());
+    assert!(dft.work(&pools_with_budget(input_bytes)).is_err());
+    let region = pools();
+    let _work = dft.work(&region).expect("work fits");
+    let output_bytes = len.bins().saturating_mul(size_of::<[f32; 2]>());
+    assert!(region.stats().allocated_bytes >= input_bytes.saturating_add(output_bytes));
+}
+
+#[kithara::test]
+fn spectrum_pool_accounts_for_the_symmetric_window() {
+    let len = FftLen::new(1024).expect("valid FFT length");
+    let dft = table::fft_dft::Dft::try_from(len).expect("FFT setup");
+    let reference = pools();
+    let _work = dft.work(&reference).expect("work fits");
+    let window_and_bins = len.get().saturating_add(len.bins().saturating_mul(2));
+    let required = reference
+        .stats()
+        .allocated_bytes
+        .saturating_add(window_and_bins.saturating_mul(size_of::<f32>()));
+    let region = pools();
+    let fft = Fft::new(len).expect("FFT setup");
+    let _spectrum = fft.spectrum(&region).expect("spectrum fits");
+    assert!(region.stats().allocated_bytes >= required);
+}
+
+#[kithara::test]
+fn every_representable_fft_length_factor_and_exponent_is_admitted() {
+    for odd in [1_usize, 3, 5, 15] {
+        for exponent in 4..usize::BITS {
+            let Some(len) = 1_usize
+                .checked_shl(exponent)
+                .and_then(|power| odd.checked_mul(power))
+            else {
+                continue;
+            };
+            assert_eq!(
+                FftLen::new(len)
+                    .expect("admitted factor and exponent")
+                    .get(),
+                len
+            );
         }
     }
 }

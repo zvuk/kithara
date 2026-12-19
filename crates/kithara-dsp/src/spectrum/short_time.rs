@@ -129,7 +129,7 @@ impl ShortTime {
             *frame = *sample;
         }
         self.fft
-            .forward_windowed(&self.frame, &mut self.spectrum, &self.analysis)?;
+            .forward_windowed(&self.frame, &mut self.spectrum, Some(&self.analysis))?;
         edit(&mut self.spectrum);
         self.fft.inverse(&mut self.spectrum, &mut self.frame)?;
         let (head, tail) = self

@@ -30,10 +30,8 @@ pub enum DftError {
 /// Inverse takes that packing and writes even and odd samples. vDSP scales
 /// the inverse by `len` against the mathematical inverse of the packed bins.
 ///
-/// vDSP picks its algorithm by where the planes sit, and two algorithms
-/// round the same input differently. Every plane starts on [`Self::ALIGN`],
-/// where the placement no longer changes the pick, so the output is a
-/// function of the input alone.
+/// `vDSP` selects an algorithm from the plane alignment. All planes must
+/// start on [`Self::ALIGN`] boundaries for consistent rounding.
 pub struct RealDft {
     setup: NonNull<c_void>,
     inverse: NonNull<c_void>,
@@ -137,9 +135,9 @@ impl RealDft {
 
 impl Drop for RealDft {
     fn drop(&mut self) {
-        // SAFETY: inverse came from vDSP_DFT_zrop_CreateSetup and is destroyed exactly once.
+        // SAFETY: inverse came from `vDSP_DFT_zrop_CreateSetup` and is destroyed exactly once.
         unsafe { vDSP_DFT_DestroySetup(self.inverse.as_ptr()) };
-        // SAFETY: setup came from vDSP_DFT_zrop_CreateSetup and is destroyed exactly once.
+        // SAFETY: setup came from `vDSP_DFT_zrop_CreateSetup` and is destroyed exactly once.
         unsafe { vDSP_DFT_DestroySetup(self.setup.as_ptr()) };
     }
 }

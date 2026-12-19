@@ -21,6 +21,8 @@ pub use autocorrelation::Autocorrelation;
 pub use bins::prediction_difference;
 pub use error::SpectrumError;
 #[cfg(all(feature = "spectrum", any(test, feature = "routes")))]
+pub(crate) use fft::fill_hann;
+#[cfg(all(feature = "spectrum", test))]
 pub(crate) use fft::hann;
 #[cfg(feature = "spectrum")]
 pub use fft::{Fft, Spectrum};
