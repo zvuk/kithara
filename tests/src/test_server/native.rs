@@ -365,6 +365,13 @@ impl BehaviorHandle {
         self.state.behavior_hits(&self.token).unwrap_or(0)
     }
 
+    /// Received requests with no byte range or a range that starts at zero.
+    /// Counted before the response is built.
+    #[must_use]
+    pub fn start_request_count(&self) -> u64 {
+        self.state.behavior_start_hits(&self.token).unwrap_or(0)
+    }
+
     /// URL that dispatches to this behavior.
     #[must_use]
     pub fn url(&self) -> Url {

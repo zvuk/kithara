@@ -9,12 +9,8 @@ use std::{num::NonZeroUsize, sync::Arc};
 use kithara::{
     assets::AssetStore,
     download::Downloader,
-    events::{EventBus, TrackId},
-    file::FileEvent,
-    platform::{
-        time::{Duration, Instant, sleep},
-        tokio::sync::broadcast::error::TryRecvError,
-    },
+    events::TrackId,
+    platform::time::{Duration, Instant, sleep},
     play::{ResourceConfig, ResourceSrc},
     queue::{QueueControl, TrackSource, TrackStatus, Transition},
 };
@@ -134,8 +130,6 @@ async fn wait_for_status_matching(
 async fn select_pending_track_parked_behind_hung_load_promotes(tone_mp3: &'static [u8]) {
     let helper = TestServerHelper::new().await;
     let (hung, fast) = register_sources(&helper, tone_mp3);
-    let fast_events = EventBus::new(64);
-    let mut fast_files = fast_events.subscribe::<FileEvent>();
 
     let temp = temp_dir();
     let DiskQueue {
@@ -165,9 +159,8 @@ async fn select_pending_track_parked_behind_hung_load_promotes(tone_mp3: &'stati
     // Parked: the background lane is saturated by the hung load.
     let fast_id = queue
         .run({
-            let mut config = mk_cfg(&fast_url(&fast), &downloader, &store);
-            config.set_bus(fast_events);
-            let source = TrackSource::Config(Box::new(config));
+            let source =
+                TrackSource::Config(Box::new(mk_cfg(&fast_url(&fast), &downloader, &store)));
             move |q| q.append(source)
         })
         .await
@@ -192,20 +185,12 @@ async fn select_pending_track_parked_behind_hung_load_promotes(tone_mp3: &'stati
     tick_handle.stop().await;
     queue.close().await;
 
-    // A file session can fetch more than one HTTP range when its decoder seeks.
-    // Count the file owner's opens, including any abandoned promoted attempt.
-    let mut opens = 0;
-    loop {
-        match fast_files.try_recv() {
-            Ok(event) => opens += usize::from(matches!(event.event, FileEvent::Opened { .. })),
-            Err(TryRecvError::Empty | TryRecvError::Closed) => break,
-            Err(error) => panic!("selected track file events were lost: {error}"),
-        }
-    }
+    // Count requests before any response or body is delivered. A cancelled
+    // first attempt still counts; positive-offset ranges are continuations.
     assert_eq!(
-        opens,
+        fast.start_request_count(),
         1,
-        "promotion must open one file session; HTTP requests: {}",
+        "promotion must not restart the download; total HTTP requests: {}",
         fast.request_count()
     );
 }
