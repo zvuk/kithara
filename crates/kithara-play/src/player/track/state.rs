@@ -461,7 +461,9 @@ impl LaneCommands {
     /// `segment` at or before the consumed lane frame `through` supersedes.
     /// Every projection reads from a consumed mark onwards, and a constant
     /// law does not depend on the law it replaces, so the earlier speed
-    /// operations no longer change any answer.
+    /// operations no longer change any answer. The newest speed operation by
+    /// sequence stays, because the prepared start law reads it by sequence
+    /// rather than by frame.
     pub(super) fn fold_superseded_speeds(&mut self, segment: SegmentId, through: u64) {
         let key = |operation: &LaneOperation| {
             let speed = operation.applied
@@ -487,8 +489,19 @@ impl LaneCommands {
         else {
             return;
         };
+        let newest = self
+            .commands
+            .iter()
+            .filter(|operation| match operation.command {
+                LaneCommand::Segment { id, .. } => id == segment,
+                LaneCommand::SetSpeed(_) => operation.segment == segment,
+                _ => false,
+            })
+            .map(|operation| (operation.seq, operation.ordinal))
+            .max();
         self.retain(|operation| {
-            key(operation).is_none_or(|key| key >= anchor || operation.seq > anchor.1)
+            key(operation).is_none_or(|key| key >= anchor)
+                || Some((operation.seq, operation.ordinal)) == newest
         });
     }
 

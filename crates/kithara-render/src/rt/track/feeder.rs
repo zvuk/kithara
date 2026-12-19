@@ -482,11 +482,12 @@ fn copy_samples(
     presented: Option<&(SourceSpan, i64, i64, Option<TransportRevision>)>,
 ) {
     let channels = usize::from(chunk.spec().channels());
+    let samples = &chunk.samples[offset * channels..];
     for frame in 0..output.len() {
-        let input = (offset + frame) * channels;
+        let input = frame * channels;
         let output = output.start + frame;
-        left[output] = chunk.samples[input];
-        right[output] = chunk.samples[input + usize::from(channels > 1)];
+        left[output] = samples[input];
+        right[output] = samples[input + usize::from(channels > 1)];
     }
     if let Some(&(source, output_start, output_end, transport_revision)) = presented {
         kithara::probe_event!(
@@ -508,6 +509,8 @@ fn copy_samples(
         kithara::probe_event!(
             pcm_consumed_segment,
             segment = chunk.meta.segment.get(),
+            sample_start = samples.as_ptr().addr(),
+            sample_offset = offset * channels,
             layout_positioned = chunk.meta.spec.layout.speakers().is_some(),
             speakers_mask = chunk
                 .meta

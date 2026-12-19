@@ -101,9 +101,37 @@ fn drain_receipts(mixer: &mut mock::MixerRig) {
 /// credit, and the audio callback renders both voices without allocating or
 /// freeing.
 #[kithara::test]
-fn plan_replacement_keeps_the_peer_lane_and_the_callback_untouched() {
-    let _observer = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
+#[case::allocation(false)]
+#[case::read_boundary(true)]
+fn plan_replacement_keeps_the_peer_lane_and_the_callback_untouched(#[case] observe: bool) {
+    let _observer = (!observe)
+        .then(|| tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default()));
+    let trace = observe.then(kithara_test_utils::test::usdt::scope);
+    let here = std::thread::current().id();
+    let read_events = |trace: &kithara_test_utils::test::usdt::Scope| {
+        trace
+            .events_of("pcm_consumed_segment")
+            .into_iter()
+            .filter(|event| event.thread == here)
+            .collect::<Vec<_>>()
+    };
     let mut outputs = prepared_outputs();
+    let buffers = trace.as_ref().map(|trace| {
+        let events = read_events(trace);
+        let mut buffers: Vec<_> = events
+            .iter()
+            .rev()
+            .take(2)
+            .map(|event| {
+                event.field("sample_start").expect("read buffer")
+                    - event.field("sample_offset").expect("read offset") * 4
+            })
+            .collect();
+        buffers.sort_unstable();
+        assert_eq!(buffers.len(), 2);
+        assert_ne!(buffers[0], buffers[1]);
+        buffers
+    });
     let credits = outputs
         .tracks
         .each_ref()
@@ -181,11 +209,36 @@ fn plan_replacement_keeps_the_peer_lane_and_the_callback_untouched() {
             .publish()
             .expect("published before the checked block");
         let (mut left, mut right) = ([0.0; ROUND_FRAMES], [0.0; ROUND_FRAMES]);
-        assert_no_alloc::assert_no_alloc(|| {
+        let mut render = || {
             mixer
                 .block_frames(now, [&mut left, &mut right])
                 .expect("bounded real processing");
-        });
+        };
+        if let (Some(trace), Some(buffers)) = (&trace, &buffers) {
+            let before = read_events(trace).len();
+            render();
+            let events = read_events(trace);
+            let reads = &events[before..];
+            assert_eq!(reads.len(), 2, "one direct read per sounding voice");
+            let mut actual: Vec<_> = reads
+                .iter()
+                .map(|event| {
+                    assert_eq!(
+                        event.field("sample_offset"),
+                        Some(u64::try_from(2 * (1 + round * ROUND_FRAMES)).expect("sample offset"))
+                    );
+                    event.field("sample_start").expect("read buffer")
+                        - event.field("sample_offset").expect("read offset") * 4
+                })
+                .collect();
+            actual.sort_unstable();
+            assert_eq!(
+                &actual, buffers,
+                "replacement keeps the original read buffers"
+            );
+        } else {
+            assert_no_alloc::assert_no_alloc(render);
+        }
         assert_eq!(left, [0.25; ROUND_FRAMES]);
         assert_eq!(right, left);
         assert!(mixer.ring.receipt().is_none());
@@ -330,58 +383,157 @@ fn stale_reader_retirement_returns_every_packet_off_the_callback() {
     assert_eq!(consumed.len(), CHECKED_FRAMES / PACKET);
 }
 
+fn apply_history(track: &mut Track, history: Vec<(LaneFrame, SpeedCurve)>) -> Vec<Seq> {
+    let segment = track.segment.id;
+    history
+        .into_iter()
+        .map(|(at, speed)| {
+            let seq = track
+                .send_lane(LaneCommand::SetSpeed(speed), When::At(at))
+                .expect("admitted speed history");
+            assert_eq!(track.lane_commands.applied(seq, at, segment).count(), 1);
+            seq
+        })
+        .collect()
+}
+
+fn consume_through(track: &mut Track, frame: u64) {
+    let source = track.observed_source.expect("observed fixture source");
+    let position = source
+        .source_geometry()
+        .and_then(|span| span.position_at(frame - source.lane_frame))
+        .expect("consumed source position");
+    track.mark = Some(SlotMark {
+        session: SessionFrame::new(0),
+        lane: lane_at(track, frame),
+        position,
+    });
+}
+
+type Projection = (
+    [(Position, f64); 6],
+    [SpeedCurve; 6],
+    Option<SessionFrame>,
+    u32,
+    Option<SpeedCurve>,
+);
+
+fn project(track: &Track, rate: NonZeroU32) -> Projection {
+    let frames = [0, 1, 2, 5, 12, 20];
+    (
+        frames.map(|at| track.planned(frame(at), rate).expect("planned position")),
+        frames.map(|at| track.planned_law(frame(at)).expect("planned law")),
+        track.planned_end(rate).expect("planned end"),
+        track.consumed_speed().expect("consumed speed").to_bits(),
+        track.prepared_speed().cloned(),
+    )
+}
+
+fn approach(initial: f64, target: f64, time_constant: f64) -> SpeedCurve {
+    SpeedCurve::Approach(
+        kithara_signal::ExponentialApproach::new(initial, target, time_constant)
+            .expect("finite fixture approach"),
+    )
+}
+
 /// Folding applied speeds that a consumed constant speed supersedes changes
-/// no projection: position, rate and restated law at every queried frame
-/// and the consumed speed stay bit for bit, while the history shrinks to
-/// the superseding constant and the unconsumed future.
+/// no projection: position, rate and restated law at every queried frame,
+/// the planned end and the consumed speed stay bit for bit across steps,
+/// approach and ramp history, an approaching future and an operation timed
+/// on the next segment, while the history shrinks to the superseding
+/// constant, the unconsumed future and the next segment.
 #[kithara::test]
 fn folding_superseded_speeds_keeps_every_projection() {
+    let mut baseline = None;
+    for fold in [false, true] {
+        let (mut track, rate) = projecting_track();
+        let (sender, _inbox) = lane();
+        replace_lane_sender(&mut track.lane, sender);
+        let at = |frame| lane_at(&track, frame);
+        let next = LaneFrame {
+            segment: track.segment.id.next(),
+            frame: 1,
+        };
+        let history = vec![
+            (at(1), SpeedCurve::Steps([(0, 1.1), (1, 0.9)].into())),
+            (at(2), approach(0.9, 1.5, 2.0)),
+            (
+                at(3),
+                SpeedCurve::Ramp {
+                    to: 0.75,
+                    frames: NonZeroU64::new(2).expect("nonempty ramp"),
+                },
+            ),
+            (at(6), SpeedCurve::Constant(1.25)),
+            (at(10), approach(1.25, 2.0, 4.0)),
+            (next, SpeedCurve::Constant(0.8)),
+        ];
+        let sent = apply_history(&mut track, history);
+        consume_through(&mut track, 8);
+        if fold {
+            track
+                .lane_commands
+                .fold_superseded_speeds(track.segment.id, 8);
+            let mut kept: Vec<_> = track
+                .lane_commands
+                .operations()
+                .iter()
+                .map(|operation| operation.seq)
+                .collect();
+            kept.sort_unstable();
+            assert_eq!(kept, sent[3..]);
+        }
+        let current = project(&track, rate);
+        assert!(current.2.is_some(), "current segment has a projected end");
+        track.select_segment(Segment::issued(next.segment, Some(Duration::ZERO), 1.0));
+        let mut source = track.observed_source.expect("fixture source");
+        source.segment = next.segment;
+        track.observed_source = Some(source);
+        track.source_basis = Some(source);
+        consume_through(&mut track, 2);
+        let next = project(&track, rate);
+        assert!(next.2.is_some(), "next segment has a projected end");
+        let projections = (current, next);
+        if let Some(baseline) = &baseline {
+            assert_eq!(&projections, baseline);
+        } else {
+            baseline = Some(projections);
+        }
+    }
+}
+
+/// Constant speeds scheduled in descending frame order give every earlier
+/// frame a newer sequence. Once the consumed mark passes them all, only the
+/// chronological anchor and the newest operation by sequence remain, at any
+/// batch size, and no projection changes.
+#[kithara::test]
+#[case::five(5)]
+#[case::eight(8)]
+fn descending_constant_speeds_fold_to_two_operations(#[case] count: u64) {
     let (mut track, rate) = projecting_track();
     let (sender, _inbox) = lane();
     replace_lane_sender(&mut track.lane, sender);
-    let segment = track.segment.id;
-    let history = [
-        (2, SpeedCurve::Constant(1.5)),
-        (
-            3,
-            SpeedCurve::Ramp {
-                to: 0.75,
-                frames: NonZeroU64::new(4).expect("nonempty ramp"),
-            },
-        ),
-        (6, SpeedCurve::Constant(1.25)),
-        (10, SpeedCurve::Constant(2.0)),
-    ];
-    let mut sent = Vec::new();
-    for (at, speed) in history {
-        let at = LaneFrame { segment, frame: at };
-        let seq = track
-            .send_lane(LaneCommand::SetSpeed(speed), When::At(at))
-            .expect("admitted speed history");
-        assert_eq!(track.lane_commands.applied(seq, at, segment).count(), 1);
-        sent.push(seq);
-    }
-    track.mark = Some(SlotMark {
-        session: frame(0),
-        lane: lane_at(&track, 8),
-        position: Duration::from_millis(9),
-    });
-    let project = |track: &Track| {
-        let frames = [0, 1, 2, 5, 12, 20];
-        (
-            frames.map(|at| track.planned(frame(at), rate).expect("planned position")),
-            frames.map(|at| track.planned_law(frame(at)).expect("planned law")),
-            track.consumed_speed().expect("consumed speed").to_bits(),
-        )
-    };
-    let before = project(&track);
-    track.lane_commands.fold_superseded_speeds(segment, 8);
-    assert_eq!(project(&track), before);
+    let history = (0..count)
+        .map(|index| {
+            let speed = 1.0 + index.to_f32().expect("small index") / 64.0;
+            (
+                lane_at(&track, count - index - 1),
+                SpeedCurve::Constant(speed),
+            )
+        })
+        .collect();
+    let sent = apply_history(&mut track, history);
+    consume_through(&mut track, count + 1);
+    let before = project(&track, rate);
+    track
+        .lane_commands
+        .fold_superseded_speeds(track.segment.id, count + 1);
+    assert_eq!(project(&track, rate), before);
     let kept: Vec<_> = track
         .lane_commands
         .operations()
         .iter()
         .map(|operation| operation.seq)
         .collect();
-    assert_eq!(kept, sent[2..]);
+    assert_eq!(kept, [sent[sent.len() - 1], sent[0]]);
 }
