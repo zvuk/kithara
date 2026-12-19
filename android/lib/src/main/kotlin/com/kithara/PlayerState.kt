@@ -106,7 +106,7 @@ sealed interface KitharaItemEvent {
 }
 
 /**
- * One-shot player events delivered via [KitharaPlayer.events].
+ * One-shot player events delivered through [KitharaPlayer.events].
  *
  * Distinct from [PlayerState], which carries continuously-updated snapshot data.
  */
@@ -174,11 +174,11 @@ data class CrossfadeSettings(
  * Transition style for a track switch.
  *
  * Mirrors the Apple-idiomatic namespace-struct pattern:
- * - [None] — immediate cut. Matches AVQueuePlayer's user-initiated
+ * - [None] - immediate cut. Matches AVQueuePlayer's user-initiated
  *   selection idiom (tap on a track in a list).
- * - [Crossfade] — use the player's configured crossfade settings.
+ * - [Crossfade] - use the player's configured crossfade settings.
  *   Typical for Next/Prev buttons and auto-advance at track end.
- * - [CrossfadeWith] — explicit override.
+ * - [CrossfadeWith] - explicit override.
  */
 sealed interface Transition {
     /** Immediate cut. */

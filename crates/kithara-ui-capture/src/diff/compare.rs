@@ -46,9 +46,8 @@ struct Over {
     worst: f64,
 }
 
-/// What comparing two capture sets came out as: the pages, where the
-/// difference masks were written, and — when a budget was given — the pages
-/// that went over it.
+/// Comparison output for two capture sets: pages, difference mask paths,
+/// and any pages over budget.
 pub struct Report {
     masks: PathBuf,
     over: Vec<Over>,
@@ -231,9 +230,8 @@ fn over_budget(rows: &[Row], budget: &[(String, f64)]) -> Vec<Over> {
 
 /// The share of pixels each page is allowed to differ by, as whole percent.
 ///
-/// One line per page: the file name, then the allowance. A page with no line
-/// is allowed nothing, so a set that grows a page has to say what that page is
-/// worth before the gate will pass.
+/// One line per page: the file name, then the allowance. Unlisted pages get
+/// no allowance, so new pages need a budget line before the gate passes.
 fn read_budget(path: &Path) -> Result<Vec<(String, f64)>, String> {
     let text = read_to_string(path).map_err(|error| format!("read {}: {error}", path.display()))?;
     text.lines()
@@ -326,9 +324,8 @@ pub(super) fn difference(left: &Image, right: &Image) -> (f64, Vec<u8>) {
     (share, mask)
 }
 
-/// The page's background colour is not passed in anywhere the comparison can
-/// read; every page clears to one colour and draws only a minority of pixels
-/// over it, so the most common colour in a capture stands in for it.
+/// No background colour is passed in. Each page clears to one colour and
+/// draws little ink, so the most common capture colour serves as background.
 fn background_color(image: &Image) -> [u8; 4] {
     let mut counts: HashMap<[u8; 4], usize> = HashMap::new();
     for pixel in image.rgba.as_chunks::<4>().0 {
@@ -340,9 +337,8 @@ fn background_color(image: &Image) -> [u8; 4] {
         .map_or([0, 0, 0, 0], |(color, _)| color)
 }
 
-/// A pixel that differs from a background by more than the rasteriser-noise
-/// floor [`difference`] already uses, applied here between a host and its own
-/// background instead of between the two hosts.
+/// True when a pixel differs from background past the noise floor used by
+/// [`difference`]. Compares against the host background, not the other host.
 fn is_ink(pixel: [u8; 4], background: [u8; 4]) -> bool {
     pixel
         .iter()
@@ -354,12 +350,12 @@ fn is_ink(pixel: [u8; 4], background: [u8; 4]) -> bool {
         > consts::NOISE
 }
 
-/// The share of pixels that are ink — drawn over the background — in exactly
+/// The share of pixels that are ink - drawn over the background - in exactly
 /// one of the two sets.
 ///
-/// A missing control is thin ink on a wide page, so it barely moves
-/// [`difference`]'s pixel count; judging each host against its own background
-/// instead of against the other host's pixels catches the absence directly.
+/// A missing control is thin ink on a wide page, barely shifting
+/// [`difference`]. Judging each host against its own background catches the
+/// absence directly.
 pub(super) fn ink_disagreement(left: &Image, right: &Image) -> f64 {
     let left_bg = background_color(left);
     let right_bg = background_color(right);

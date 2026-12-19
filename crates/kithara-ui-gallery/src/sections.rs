@@ -65,9 +65,9 @@ struct Declared {
 
 /// The pages the screen offers, read off the screen itself.
 ///
-/// A screen compiles the page it stands at and no other, so opening it names
-/// every page while building only the first, and standing it at the modules
-/// page names that page's demos while building only the demo it opens on.
+/// A screen compiles only its active page. Opening it lists all pages while
+/// building the first. Standing at the modules page lists its demos while
+/// building the first demo.
 ///
 /// # Panics
 /// Panics when the shipped screen does not compile or offers no pages, which
@@ -117,8 +117,8 @@ fn standing<'a>(ui: &'a CompiledUi, state: &str) -> &'a PageStanding {
         .unwrap_or_else(|| panic!("the gallery screen turns a state {state}"))
 }
 
-/// The page list is read once and lives as long as the program, which is what
-/// lets a page stay the name every harness passes around by value.
+/// The page list is read once and lives for the program. Harnesses pass
+/// pages around by value.
 fn leak(page: String) -> Page {
     page.leak()
 }

@@ -23,24 +23,23 @@ use crate::{
 
 /// Every page draws inside the renderer's buffers, with headroom left.
 ///
-/// The memory budget beside this says what the buffers cost; this says whether
-/// they still fit the work, and the two have to be asked separately. Vello does
-/// not grow a buffer that runs out and does not redraw the frame that did: it
-/// reports the overflow and leaves the picture wrong. A size tightened too far
-/// therefore shows up as a page that renders incorrectly rather than as a test
-/// that fails, and nothing downstream of the picture can tell that apart from
-/// an ordinary drawing bug.
+/// The memory budget beside this reports buffer cost. This check confirms
+/// buffers still fit the work; both questions matter. Vello does not grow
+/// an exhausted buffer or redraw that frame. It reports overflow and
+/// leaves the picture wrong. Tightening a size too far renders a page
+/// wrong without failing a test. Nothing downstream can distinguish that
+/// from an ordinary drawing bug.
 ///
-/// So two things are held: Vello's own verdict, which is exact, and a pinned
-/// watermark per buffer, which fails while there is still room to spare.
+/// Two values are checked: Vello's exact verdict and a per-buffer
+/// watermark that fails with headroom left.
 #[kithara::test(timeout(Long))]
 fn every_page_leaves_the_renderer_room_to_spare() {
     /// Twice what the heaviest page was measured to take, per buffer, in the order
     /// the renderer reports them.
     ///
-    /// What the pages ask for, pinned apart from what the renderer lays on for
-    /// them: the sizes are derived from the frame's tile grid, and a check written
-    /// against that same arithmetic would pass for any arithmetic at all.
+    /// Pinned page demand, separate from renderer allocations. Sizes come from
+    /// the frame tile grid, so checking against that same math would pass any
+    /// formula.
     const WATERMARKS: [(&str, u32); 7] = [
         ("binning", 8_192),
         ("ptcl", 262_144),
@@ -164,8 +163,8 @@ fn every_page_leaves_the_renderer_room_to_spare() {
     );
 }
 
-/// The pixel geometry the pages are drawn at: the window's own size at one
-/// pixel to the point, so the buffers measured are the buffers a window fills.
+/// The pixel geometry used to draw pages: window size at one pixel per
+/// point. The measured buffers match what a window fills.
 fn physical() -> (u32, u32) {
     (
         num_traits::cast::AsPrimitive::as_(consts::WIDTH),

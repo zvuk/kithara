@@ -221,8 +221,8 @@ pub(super) struct OsMemoryObservation {
 }
 
 /// The single allocator selection a process declares. A second declaration
-/// anywhere in the same case record means the artifact registered more than one
-/// allocator identity, so its evidence cannot be attributed to either.
+/// means more than one allocator identity was registered, making attribution
+/// impossible.
 pub(super) fn allocator_identities(other: &BTreeMap<String, Value>) -> Vec<String> {
     other
         .iter()

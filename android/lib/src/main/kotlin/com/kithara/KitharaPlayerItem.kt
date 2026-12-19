@@ -158,9 +158,9 @@ class KitharaPlayerItem internal constructor(
 
     /**
      * Resolve a snapshot of the current load status. The result
-     * reflects cached state — `KitharaPlayer.insert` already starts
+     * reflects cached state - `KitharaPlayer.insert` already starts
      * background loading. Mirrors the iOS `func load() -> Observable<…>`
-     * via Kotlin coroutines.
+     * through Kotlin coroutines.
      */
     suspend fun load(): ItemLoadResult = suspendCoroutine { cont ->
         inner.load(object : ItemLoadCallback {

@@ -82,9 +82,9 @@ pub fn input(event: &Event) -> Option<Input<'_>> {
     }
 }
 
-/// Like [`input`], with the pointer's position filled in from `cursor` on the
-/// presses and releases iced reports without one, so a gesture that starts on a
-/// press knows where it began.
+/// Like [`input`], with the pointer position filled in from `cursor` on
+/// presses and releases that omit one. Gestures starting on a press then
+/// know their origin.
 #[must_use]
 pub fn input_at(event: &Event, cursor: Cursor) -> Option<Input<'_>> {
     Some(match input(event)? {

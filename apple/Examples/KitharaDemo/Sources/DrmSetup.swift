@@ -28,12 +28,9 @@ struct DrmProvider {
     let headers: [String: String]
 }
 
-/// Build the prod + stage providers from secrets baked into the
-/// binary by `scripts/bake-secrets.swift`. If a slot was empty at
-/// build time (missing `.env` entry / process env), the provider is
-/// omitted — the player will surface a key-fetch failure when an
-/// item from that domain loads, the same behaviour `kithara-app`
-/// (Rust binary) shows.
+/// Build the prod and stage providers from secrets baked into the binary by
+/// `scripts/bake-secrets.swift`. If a slot is empty at build time, omit the
+/// provider. The player then reports a key-fetch failure, matching `kithara-app`.
 func bundledDrmProviders() -> [DrmProvider] {
     var providers: [DrmProvider] = []
 

@@ -56,9 +56,8 @@ impl NativeInner {
         self.items.lock().get(&entry.id).cloned()
     }
 
-    /// Registers `item` before `add` puts it into the queue: a load that
-    /// fails at once reports its status while `add` is still returning, and
-    /// the event bridge drops a status for an item it cannot find.
+    /// Registers `item` before `add` queues it. Immediate load failures emit
+    /// status before `add` returns, and the bridge drops unknown items.
     fn enqueue(
         &self,
         item: &Arc<AudioPlayerItem>,

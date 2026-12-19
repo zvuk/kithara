@@ -53,8 +53,8 @@ impl<Page: Display> Film<Page> {
     }
 }
 
-/// Where a photograph of a page lands: the page's own name, and the number of
-/// the photograph when a film takes more than one of it.
+/// Output file name for a page photo: the page name, plus the photo number
+/// when a film captures more than one.
 ///
 /// A page photographed once keeps the page's own name, so a still set and a
 /// film of one are the same set of files.

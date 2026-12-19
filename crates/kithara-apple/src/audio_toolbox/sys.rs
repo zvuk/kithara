@@ -84,10 +84,10 @@ pub struct AudioStreamBasicDescription {
     pub reserved: UInt32,
 }
 
-/// `AudioBytePacketTranslation` — used with `kAudioFilePropertyPacketToByte`
-/// (and its inverse). The caller sets `packet` and reads back `byte`; `flags`
-/// carries `kBytePacketTranslationFlag_IsEstimate` when the file has no exact
-/// packet table and the offset is derived from the average packet size.
+/// `AudioBytePacketTranslation` - used with `kAudioFilePropertyPacketToByte`
+/// (and its inverse). The caller sets `packet` and reads `byte`. `flags` sets
+/// `kBytePacketTranslationFlag_IsEstimate` when no exact packet table exists
+/// and average packet size gives the offset.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AudioBytePacketTranslation {

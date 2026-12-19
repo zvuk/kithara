@@ -52,10 +52,9 @@ fn metric(case: &CanonicalCase, name: &str) -> Option<f64> {
     }
 }
 
-/// Read one retained run back from disk and reject anything that cannot carry a
-/// verdict: a changed digest, a missing, duplicated, retried or failed
-/// invocation, an arm whose allocator selection is not established, or a pair
-/// whose arms did not do the same work.
+/// Read one retained run from disk and reject invalid evidence. Rejects
+/// changed digests, missing, duplicate, retried, or failed calls. Also rejects
+/// missing allocator selection or unequal work across a pair.
 pub(super) fn read_run(root: &Path) -> Result<(Declaration, String, Vec<PairEvidence>)> {
     let receipt: Receipt = read_json(&root.join(RECEIPT))?;
     ensure!(

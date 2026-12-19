@@ -74,9 +74,8 @@ fn a_transformed_run_moves_what_it_draws() {
     );
 }
 
-/// An object inside an object is one matrix by the time a point is
-/// written down, which is what makes a nested scene exact rather than
-/// approximately placed by two toolkits in turn.
+/// Nested objects collapse into one matrix before writing points. That makes
+/// nested scenes exact instead of composed roughly by two toolkits.
 #[kithara::test]
 fn nested_runs_compose_into_one_transform() {
     let mut list = DrawListBuilder::default();
@@ -115,9 +114,8 @@ fn the_transform_is_put_back_when_the_run_ends() {
     );
 }
 
-/// A turned rectangle is not a rectangle, and the neutral list says so by
-/// carrying the outline rather than by handing a backend a rectangle and a
-/// matrix it may or may not honour.
+/// A turned rectangle is not a rectangle. The neutral list stores its outline
+/// instead of passing a matrix a backend can ignore.
 #[kithara::test]
 fn a_turned_rectangle_becomes_an_outline() {
     let mut list = DrawListBuilder::default();
@@ -205,12 +203,10 @@ fn a_zero_radius_rounded_fill_is_the_existing_rect_list() {
     assert_eq!(rounded.finish(), expected.finish());
 }
 
-/// A ramp's geometry is in the same pixels as the shape it fills, which is
-/// what lets every backend resolve the same colour at the same place. A
-/// transform that moves the shape has to move the ramp with it, or the
-/// shape lands one place and its colours another — which is what a Lottie
-/// artwork drew before this: a two-colour ramp painted flat, because the
-/// ramp stayed at the origin while its rectangle moved 150 across.
+/// Ramp geometry shares pixels with its shape, so backends match colours.
+/// Transforms must move ramps with shapes. Before this, a Lottie artwork
+/// painted flat because its ramp stayed at the origin while the shape moved
+/// 150.
 #[kithara::test]
 fn a_ramp_moves_with_the_shape_it_fills() {
     let mut list = DrawListBuilder::default();

@@ -50,8 +50,8 @@ fn refuse(error: &str) -> ! {
 /// Runs whichever harness the flags named, or says the gallery itself was
 /// asked for.
 ///
-/// A capture through a window is the one that answers `Gallery`: it walks the
-/// pages from inside the window it photographs, so the window has to open.
+/// Window capture answers `Gallery`. It walks pages inside the window it
+/// photographs, so the window must open.
 fn harness(args: &Args) -> Result<Asked, String> {
     if let Some(sets) = args.compare.as_deref() {
         return if compare::run(sets, args.budget.as_deref())? {
@@ -153,9 +153,8 @@ fn subscription(state: &Gallery) -> Subscription<Message> {
     }
 }
 
-/// The window paints no ground of its own: the document lays down the page in
-/// the shape the skin gives the window, and whatever the shape leaves out is
-/// the desktop behind it.
+/// The window paints no ground. The document fills the skin's window shape;
+/// anything outside shows the desktop behind it.
 fn window_style(theme: &Theme) -> theme::Style {
     theme::Style {
         background_color: Color::TRANSPARENT,

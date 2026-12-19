@@ -12,7 +12,7 @@ use crate::{
 /// Create a Rust-owned query-aware layout.
 ///
 /// Register the returned layout through the ordinary asset-layout registry
-/// for each playback protocol that should use it.
+/// for each playback protocol that must use it.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn query_identity_layout(rules: Vec<FfiCacheIdentityRule>) -> Arc<dyn FfiAssetLayout> {

@@ -17,7 +17,7 @@ pub const KEY_CHANNEL_MASK: &CStr = c"channel-mask";
 pub const KEY_CHANNEL_COUNT: &CStr = c"channel-count";
 pub const KEY_DURATION_US: &CStr = c"durationUs";
 pub const KEY_PCM_ENCODING: &CStr = c"pcm-encoding";
-/// Codec-specific data payload (`csd-0`) — `AudioSpecificConfig` for AAC,
+/// Codec-specific data payload (`csd-0`) - `AudioSpecificConfig` for AAC,
 /// `STREAMINFO` for FLAC. Required when configuring the codec without
 /// an `AMediaExtractor`-supplied format.
 pub const KEY_CSD_0: &CStr = c"csd-0";
@@ -27,7 +27,7 @@ pub const MIME_AAC: &CStr = c"audio/mp4a-latm";
 /// Android `MediaCodec` MIME type for FLAC.
 pub const MIME_FLAC: &CStr = c"audio/flac";
 /// Android `MediaCodec` MIME type for raw PCM. WAV passes through with no
-/// decoding work — the extractor's per-sample bytes are interleaved PCM.
+/// decoding work - the extractor's per-sample bytes are interleaved PCM.
 pub const MIME_RAW: &CStr = c"audio/raw";
 /// Android `MediaCodec` MIME type for MPEG-1/2 Layer 3 (MP3).
 pub const MIME_MP3: &CStr = c"audio/mpeg";
@@ -185,7 +185,7 @@ unsafe extern "C" {
         out: *mut i64,
     ) -> bool;
     pub fn AMediaFormat_setInt32(format: *mut AMediaFormat, name: *const c_char, value: i32);
-    /// `AMediaFormat_getBuffer` — fetch a byte-buffer property (e.g.
+    /// `AMediaFormat_getBuffer` - fetch a byte-buffer property (for example
     /// `csd-0`). Returns `false` when the key is absent; on success
     /// `*data` / `*size` borrow from the format's internal storage and
     /// are valid until the format is deleted.

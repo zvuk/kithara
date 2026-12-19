@@ -21,7 +21,7 @@ enum class LogLevel {
 /**
  * Entry point for the Kithara audio engine.
  *
- * Call [initialize] once before using any Kithara API — typically in
+ * Call [initialize] once before using any Kithara API - typically in
  * `Application.onCreate`. After that, create players and items directly:
  *
  * ```kotlin
@@ -62,12 +62,11 @@ object Kithara {
      * Initialize the native Kithara library.
      *
      * Must be called before creating any [KitharaPlayer] or [KitharaPlayerItem].
-     * The process keeps the transport of the first call: a later call with the
-     * same transport only refreshes the application context, and a later call
-     * with another transport throws.
+     * The process keeps the first transport. A later call with the same
+     * transport refreshes the application context; a different transport throws.
      *
      * @param context Any [Context]; the application context is used internally.
-     * @param transport The HTTP transport every request runs through; `kithara-okhttp` provides one.
+     * @param transport The HTTP transport every request runs through; `kithara-okhttp` gives one.
      * @param logLevel Minimum log level forwarded from Rust to logcat. Defaults to [LogLevel.Warn].
      * @throws IllegalStateException when an earlier call installed another transport.
      */
@@ -118,7 +117,7 @@ object Kithara {
          * Render `seconds` of audio from [inputPath] through the offline
          * firewheel backend and write an IEEE-float WAV to [outputPath].
          *
-         * Bypasses cpal / AAudio — used to localise Android-only audio
+         * Bypasses cpal / AAudio - used to localise Android-only audio
          * artefacts. A clean WAV implicates the output path; a distorted
          * WAV implicates the decoder / graph compiled for Android.
          *
@@ -135,10 +134,9 @@ object Kithara {
          * output config. Returns the default sample format code (see
          * [SampleFormat]) and throws when the device cannot be inspected.
          *
-         * Used to verify that the format the firewheel graph produces
-         * (interleaved f32 stereo) matches what cpal negotiates with the
-         * Android audio backend — a mismatch implies a lossy conversion
-         * happens inside cpal before samples reach AAudio.
+         * Checks that the firewheel graph format (interleaved f32 stereo)
+         * matches what cpal negotiates with Android. A mismatch means cpal
+         * converts samples before they reach AAudio.
          */
         fun probeAndroidAudio(): Long = nativeProbeAndroidAudio()
 

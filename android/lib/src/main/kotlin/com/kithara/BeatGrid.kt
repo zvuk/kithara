@@ -19,7 +19,7 @@ enum class BeatGridFormat {
 /**
  * A prepared grid, validated by the native owner within its declared variant.
  * Invalid documents report Unsyncable without preventing ordinary playback.
- * URL headers belong only to the grid request; inline JSON performs no I/O.
+ * URL headers belong only to the grid request; inline JSON does no I/O.
  */
 sealed interface BeatGridSource {
     data class File(val path: String, val format: BeatGridFormat) : BeatGridSource

@@ -1,4 +1,4 @@
-/// Chooses which font collections may answer a shaping request.
+/// Chooses which font collections can answer a shaping request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum FontPolicy {

@@ -233,8 +233,8 @@ fn drain_vello(device: &vello_wgpu::Device) {
         .unwrap_or_else(|error| panic!("the retained queue must drain: {error}"));
 }
 
-/// The page every run is laid out and rasterised at: the gallery's own window
-/// size at 1x, so a page measured here is the page the application shows.
+/// The page layout and raster size for every run. It matches the gallery
+/// window size at 1x, so runs measure what the app shows.
 pub(crate) fn width() -> u32 {
     WIDTH.as_()
 }

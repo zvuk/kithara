@@ -38,8 +38,8 @@ impl Locate for Card {
     }
 }
 
-/// A frame whose every pixel says which one it is, so a picture cut out of
-/// it can be read back as the place it was cut from.
+/// A frame where each pixel encodes its coordinates, so a cut region can be
+/// mapped back to its origin.
 fn card(rect: Rect) -> Card {
     Card {
         frame: Geometry {

@@ -6,16 +6,16 @@ use super::{
     DoubleClick, wheel,
 };
 
-/// How a pointer position becomes a value. A relative track counts travel from
-/// the press, so the press only arms it; an absolute track reads the position
-/// itself, so the press seeks straight there.
+/// How a pointer position becomes a value. A relative track counts travel
+/// from the press, so the press arms it. An absolute track reads the
+/// position directly and seeks there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Track {
     /// Vertical travel divided by `range` and added to `value`; up is positive.
     RelativeVertical { range: f32, value: f32 },
     /// Horizontal travel over the area's width, scaled and *subtracted* from
-    /// `value`: the content moves with the pointer under a fixed playhead, so
-    /// dragging right walks the position back.
+    /// `value`. Content follows the pointer under a fixed playhead, so dragging
+    /// right walks backward.
     RelativeHorizontal { scale: f32, value: f32 },
     /// Pixel travel scaled by `direction`, with width bounds.
     HorizontalPixels {
@@ -40,11 +40,10 @@ impl Track {
 
     /// The same track counting from a new value.
     ///
-    /// A relative track starts from the value it was built with, so a host that
-    /// keeps its widgets has to re-make it whenever the endpoint moves or the
-    /// next drag walks the control back to where it mounted. An absolute track
-    /// reads the position itself and has nothing to move; a pixel track's value
-    /// is a width rather than a fraction, and is not what an endpoint reports.
+    /// A relative track starts from its build value. A host that keeps widgets
+    /// must rebuild it when the endpoint moves, or the next drag resets the
+    /// control. An absolute track reads the position itself and has nothing to
+    /// move. A pixel track holds a width, not an endpoint fraction.
     #[must_use]
     pub const fn at(self, value: f32) -> Self {
         match self {

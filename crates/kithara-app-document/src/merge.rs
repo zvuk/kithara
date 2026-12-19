@@ -1,8 +1,8 @@
 use serde_yaml_ng::Value;
 
 /// Lay `over` on top of `base`. Mappings merge key by key so a document names
-/// only what it changes; every other value replaces what it covers, because a
-/// list of tracks or of compression algorithms is one setting, not an append.
+/// only changes. Other values replace what they cover, because lists (such as
+/// tracks or codecs) are one setting.
 pub fn merge(base: &mut Value, over: Value) {
     match (base, over) {
         (Value::Mapping(base), Value::Mapping(over)) => {

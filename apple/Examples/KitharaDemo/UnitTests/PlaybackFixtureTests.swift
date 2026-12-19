@@ -94,9 +94,8 @@ extension IntegrationRegressionsIOS {
         }
     }
 
-    /// Runs one fixture body and pins the teardown contract on every exit:
-    /// the player is already stopped while the cache still exists, and the
-    /// cache is gone once the body has exited however it exited.
+    /// Runs one fixture body and checks teardown on every exit. The player
+    /// stops while the cache exists. After exit, the cache is gone.
     private func withCheckedTeardownOrder(
         cacheName: String,
         body: (PlaybackFixture) async throws -> Void

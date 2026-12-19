@@ -55,9 +55,9 @@ fn hit_keeps_the_unclamped_point_separate_from_containment() {
     assert_eq!(hit.inside(), None);
 }
 
-/// A shortcut names its key by the typed character while that is one
-/// character below the Greek block, otherwise by the letter on the physical
-/// key, and takes the platform's command modifier without Alt.
+/// A shortcut names its key by typed character when that character lies
+/// below the Greek block, or otherwise by physical key letter. It adds the
+/// platform command modifier without Alt.
 #[kithara::test]
 fn a_shortcut_is_its_letter_under_the_command_modifier_alone() {
     let macos = cfg!(target_os = "macos");

@@ -27,9 +27,8 @@ impl Region {
     /// at this scale.
     ///
     /// # Errors
-    /// Refuses a rectangle that starts before the frame does, or that covers
-    /// nothing: rounding either one into the frame would photograph somewhere
-    /// else and report it as the control that was asked for.
+    /// Refuses rectangles starting before the frame or covering zero pixels.
+    /// Clamping them would photograph the wrong area under the control's name.
     pub fn of(rect: Rect, scale: f64) -> Result<Self, String> {
         if rect.x0 < 0.0 || rect.y0 < 0.0 {
             return Err(format!(
@@ -56,10 +55,8 @@ impl Region {
     /// Where each row of this region sits in the pixels of that frame.
     ///
     /// # Errors
-    /// Refuses a region that covers no pixel or that leaves the frame, and a
-    /// frame the pixels do not fill. A region is never clipped to fit: a
-    /// picture smaller than the control that was asked for is not a picture of
-    /// it, and a run that photographed one would report it as one that did.
+    /// Refuses empty, out-of-frame, or under-filled regions. Regions are never
+    /// clipped to fit: a cropped image is not a picture of the control.
     fn rows(
         self,
         frame: Geometry,
@@ -108,28 +105,24 @@ impl Region {
 
 /// What a stage answers when it knows where the controls it drew ended up.
 ///
-/// Only a host that keeps its tree between frames can say: an immediate host
-/// builds and forgets the tree inside one draw, and never named what it built.
-/// It is a trait of its own rather than a method on [`Stage`] for exactly that
-/// reason - a host with no answer should not compile against the question.
+/// Only retained hosts can answer. Immediate hosts forget their tree each
+/// draw and never name it. This stays separate from [`Stage`] so stateless
+/// hosts do not implement it.
 pub trait Locate {
-    /// Where the control at this document path was laid out, in the logical
-    /// points the host lays out in, or `None` when the open page draws no such
-    /// control.
+    /// Logical-point layout box for the control at this document path, or
+    /// `None` if the open page draws none.
     fn locate(&self, path: &str) -> Option<Rect>;
 }
 
 /// Photographs one control of one page into a directory, answering with the
 /// file written.
 ///
-/// One picture rather than a set: a set is photographed on one geometry for
-/// every page in it, and a control is laid out to a different rectangle on
-/// every page that draws it, so a set of controls has no frame to record.
+/// One picture, not a set. Sets share one geometry across pages, but a
+/// control moves per page, leaving no common frame to record.
 ///
 /// # Errors
-/// Fails when the directory cannot be made, when the stage cannot open or draw
-/// the page, when the page draws no control at that path, or when the region
-/// the control was laid out in cannot be cut out of the photograph.
+/// Fails if creating the directory fails, opening or drawing fails, the path
+/// is absent, or cutting the control region fails.
 pub fn shoot_part<S>(
     stage: &mut S,
     page: &S::Page,

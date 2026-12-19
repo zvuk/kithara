@@ -6,37 +6,25 @@ use syn::{Error, Ident, ItemFn, LitBool, parse_macro_input, parse_quote};
 /// Argument of `#[kithara::flash(..)]`: a dynamic-flash mode flip, or a
 /// real-I/O bracket.
 enum Mode {
-    /// `flash` / `flash(true)` / `flash(false)` — dynamic flash guard.
+    /// `flash` / `flash(true)` / `flash(false)` - dynamic flash guard.
     Dynamic(bool),
-    /// `flash(io)` — the fn body is ONE real I/O operation in flight
+    /// `flash(io)` - the fn body is ONE real I/O operation in flight
     /// ([`kithara_platform::flash::real_io`]).
     Io,
 }
 
-/// Expand `#[kithara::flash]` / `#[kithara::flash(true|false)]` /
-/// `#[kithara::flash(io)]`.
+/// Expand `#[kithara::flash]` (`true` default, `false`, or `io`).
 ///
-/// `true`/`false` wrap a PROD fn so its body propagates flash dynamically: a
-/// sync fn gets an RAII guard ([`kithara_platform::flash::enter_dynamic`]); an
-/// async fn gets a per-poll combinator
-/// ([`kithara_platform::flash::dynamic`]) that survives `.await` (the
-/// mode is a thread-local, so it must be re-asserted on every poll). `on`
-/// defaults to `true`; `#[kithara::flash(false)]` carves a REAL region inside
-/// an otherwise-flash callstack.
+/// `true`/`false` propagate flash dynamically with a thread-local state.
+/// Sync fns use [`kithara_platform::flash::enter_dynamic`]; async fns use
+/// [`kithara_platform::flash::dynamic`] across `.await`.
+/// `#[kithara::flash(false)]` marks a real region inside a flash callstack.
 ///
-/// `io` brackets the body as ONE real I/O operation
-/// ([`kithara_platform::flash::real_io`]): while it is in flight the virtual
-/// clock is paced to real time. Unlike the dynamic modes this is GLOBAL
-/// engine state, not a thread-local, so one plain RAII guard suffices for
-/// sync and async alike — in an async fn it lives in the future's state
-/// across `.await`s and drops on completion, cancellation, or unwind. Do NOT
-/// place it on a method rewritten by `#[async_trait]`: the rewrite turns the
-/// method into a sync constructor returning a boxed future, so the guard
-/// would drop before the I/O even starts — annotate the inherent async fn it
-/// delegates to instead.
-///
-/// Off the `flash` feature all three are no-ops, so the attribute
-/// compiles away to the bare body.
+/// `io` paces the virtual clock to real time with
+/// [`kithara_platform::flash::real_io`] as global engine state. One RAII guard
+/// covers sync and async fns until completion, cancellation, or unwind.
+/// Do NOT use on `#[async_trait]` methods; annotate the inner async fn.
+/// Off the `flash` feature, all three modes compile away as no-ops.
 pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
     expand_with_flash_path(attr, item, &quote!(::kithara_platform::flash))
 }

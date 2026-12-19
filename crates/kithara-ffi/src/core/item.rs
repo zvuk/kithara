@@ -335,12 +335,11 @@ mod wasm {
             }
         }
 
-        /// Wasm has no long-lived per-item bus bridge — the worker owns the
+        /// Wasm has no long-lived per-item bus bridge - the worker owns the
         /// queue and routes events through the main-thread router
-        /// ([`crate::web::observer::router`]). What restart still needs to do
-        /// is replay the item's cached [`ItemView`] to its observers, so they
-        /// see the same initial event (`StatusChanged`) the native path emits
-        /// when its bridge spawns.
+        /// ([`crate::web::observer::router`]). Restart replays the cached
+        /// [`ItemView`] to observers so they see the same initial
+        /// `StatusChanged` event as the native bridge.
         pub(crate) fn restart_bridge(&self) {
             self.prime(&self.observer());
         }
@@ -355,16 +354,16 @@ mod wasm {
 enum LoadingState {
     /// Not playable yet and not failed.
     Pending,
-    /// Metadata resolved (via `load()` or early stream open); awaiting queue `Loaded`.
+    /// Metadata resolved (through `load()` or early stream open); awaiting queue `Loaded`.
     MetadataReady { duration_sec: Option<f64> },
     /// Playable in queue; `duration_sec` is known once metadata answers.
     Ready { duration_sec: Option<f64> },
-    /// Terminal failure — sticky, carries no duration.
+    /// Terminal failure - sticky, carries no duration.
     Failed,
 }
 
 /// Cached subset of item state surfaced through synchronous getters
-/// (`duration_sec`, `is_live_stream`, …) and the `load()` resolver.
+/// (`duration_sec`, `is_live_stream`, ...) and the `load()` resolver.
 /// Updated by [`native::ItemEventBridge`] and metadata probes through the typed
 /// transition methods.
 #[derive(fieldwork::Fieldwork)]
@@ -462,7 +461,7 @@ impl ItemView {
     }
 
     /// Terminal failure transition from any state. Reports whether this call
-    /// performed it, so the second source of a terminal event sees `false` and
+    /// ran it, so the second source of a terminal event sees `false` and
     /// stays silent instead of repeating the status/error pair.
     #[must_use]
     pub(crate) fn mark_failed(&mut self, failure: FfiSourceFailure) -> bool {
@@ -476,7 +475,7 @@ impl ItemView {
 
     /// Playable transition when the queue reports a track loaded. Preserves any
     /// already-resolved duration and reports `true` even if metadata had
-    /// previously entered `MetadataReady`, so `StatusChanged(ReadyToPlay)` is
+    /// before entered `MetadataReady`, so `StatusChanged(ReadyToPlay)` is
     /// never suppressed.
     #[must_use]
     pub(crate) const fn mark_ready(&mut self) -> bool {
@@ -576,10 +575,9 @@ pub(crate) fn deliver_event(
 
 /// Terminal failure delivered once: whichever source settles the item
 /// first emits the status/error pair, and any later source finds it
-/// already failed and stays silent. A protocol failure reaches the item
-/// through the per-item bridge carrying the exact reason and usually
-/// arrives first; a queue failure with no protocol event behind it (a
-/// decode, DRM, or storage refusal) still lands here.
+/// already failed and stays silent. A protocol failure usually arrives first
+/// through the per-item bridge with the exact reason. Queue failures without
+/// a protocol event (decode, DRM, or storage) also settle here.
 pub(crate) fn settle_failed(
     state: &Mutex<ItemView>,
     observer: &dyn ItemObserver,
@@ -608,10 +606,10 @@ pub(crate) fn settle_failed(
 /// FFI-facing audio player item.
 ///
 /// Carries two identifiers, per iOS `AudioPlayerItemProtocol`:
-/// - [`Self::audio_id`] — caller-facing content id. When
+/// - [`Self::audio_id`] - caller-facing content id. When
 ///   [`FfiItemConfig::audio_id`] is absent it falls back to the
 ///   internally allocated queue id for standalone Kithara callers.
-/// - [`Self::uuid_i64`] — caller-facing queue-item id. When
+/// - [`Self::uuid_i64`] - caller-facing queue-item id. When
 ///   [`FfiItemConfig::uuid_i64`] is absent it falls back to the
 ///   legacy UUIDv5-derived handle.
 #[cfg_attr(
@@ -622,7 +620,7 @@ pub(crate) fn settle_failed(
 #[fieldwork(opt_in, get)]
 pub struct AudioPlayerItem {
     pub(crate) state: Arc<Mutex<ItemView>>,
-    /// Inserted-into-queue flag — flipped by `AudioPlayer::insert` so
+    /// Inserted-into-queue flag - flipped by `AudioPlayer::insert` so
     /// [`Self::load`] can tell "still detached" from "loaded enough to
     /// answer playable". Pre-insert / post-remove value is `false`.
     pub(crate) inserted: Mutex<bool>,
@@ -812,8 +810,8 @@ impl AudioPlayerItem {
         }
     }
 
-    /// Audio source string — either a network URL or an absolute local
-    /// path, as supplied via [`FfiItemConfig::url`]. The Swift wrapper
+    /// Audio source string - either a network URL or an absolute local
+    /// path, as supplied through [`FfiItemConfig::url`]. The Swift wrapper
     /// surfaces this as a `URL` (`file://…` for local paths) so the iOS
     /// `AudioPlayerItemProtocol.url` contract holds for both cases.
     pub fn url(&self) -> String {
@@ -1246,9 +1244,8 @@ mod tests {
         assert_eq!(view.duration_sec(), 0.0);
     }
 
-    /// Two independent sources settle a failed item — the protocol bridge and
-    /// the queue — and each asks the view whether the pair is still its to
-    /// emit. Only the transition itself may answer yes.
+    /// Both the protocol bridge and queue settle a failed item, asking the view
+    /// who emits the pair. Only the transition itself can answer yes.
     #[kithara::test]
     fn item_view_mark_failed_reports_only_the_first_transition() {
         let mut view = ItemView::new(false);

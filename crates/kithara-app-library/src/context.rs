@@ -9,7 +9,7 @@ use url::Url;
 
 use crate::{Registration, Secrets};
 
-/// The operating-system services a plugin may use.
+/// The operating-system services a plugin can use.
 #[derive(Clone)]
 pub struct Environment {
     runtime: Handle,

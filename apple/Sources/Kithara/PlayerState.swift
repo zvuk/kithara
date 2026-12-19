@@ -53,7 +53,7 @@ public enum SourceFailureKind: Sendable, Equatable, Hashable {
     case rateLimited(retryAfterSecs: UInt64?)
     /// The device has no usable network path.
     case offline
-    /// A network failure that may succeed on retry.
+    /// A network failure that can succeed on retry.
     case transientNetwork
     /// The source cannot satisfy a byte-range request.
     case unsupportedRange
@@ -147,7 +147,7 @@ public enum KitharaPlayerError: Error, Sendable {
         }
     }
 
-    /// The wrapped error — a ``PlayerError`` for `.playback`, a
+    /// The wrapped error - a ``PlayerError`` for `.playback`, a
     /// ``KitharaError`` for `.command`.
     public var underlying: Error {
         switch self {
@@ -164,7 +164,7 @@ public enum KitharaPlayerError: Error, Sendable {
 /// Error surfaced on the player / item error publishers
 /// (``KitharaPlayer/error`` and ``KitharaPlayerItem/error``).
 ///
-/// Distinct from ``KitharaError`` — that one is thrown synchronously
+/// Distinct from ``KitharaError`` - that one is thrown synchronously
 /// from imperative APIs (`insert`, `remove`, `selectItem`). `PlayerError`
 /// is what reactive Combine subscribers see when a problem is observed
 /// during playback or item loading.
@@ -190,7 +190,7 @@ public struct Variant: Identifiable, Sendable, Equatable {
     /// Human-readable name, if available.
     public let name: String?
 
-    /// Stable identity for `Identifiable` — the variant ``index``.
+    /// Stable identity for `Identifiable` - the variant ``index``.
     public var id: Int { index }
 
     init(ffi: FfiVariant) {
@@ -320,7 +320,7 @@ public enum DuckingMode: Sendable, Equatable {
 
 // MARK: - Public type aliases (avoid `import KitharaFFI` in consumer code)
 
-/// Item event from Rust — use with ``KitharaPlayerItem/eventPublisher``.
+/// Item event from Rust - use with ``KitharaPlayerItem/eventPublisher``.
 public typealias ItemEvent = FfiItemEvent
 
 /// Sanitized track tags resolved by the decoder.
@@ -368,12 +368,12 @@ public enum PlayerEvent: Sendable, Equatable {
 
 /// Transition style for a track switch.
 ///
-/// Mirrors Apple namespace-struct conventions (e.g. `UIBlurEffect.Style`):
+/// Mirrors Apple namespace-struct conventions (for example `UIBlurEffect.Style`):
 /// - ``cut`` - immediate cut. Matches AVQueuePlayer's user-initiated
 ///   selection idiom (tap an item in a list).
-/// - ``crossfade`` — use the player's configured crossfade duration.
+/// - ``crossfade`` - use the player's configured crossfade duration.
 ///   Typical for Next/Prev buttons and auto-advance at track end.
-/// - ``crossfade(settings:)`` — explicit profile override.
+/// - ``crossfade(settings:)`` - explicit profile override.
 public struct Transition: Sendable, Equatable {
     /// Immediate cut.
     public static let cut = Transition(ffi: .cut)
@@ -393,10 +393,10 @@ public struct Transition: Sendable, Equatable {
     }
 }
 
-/// Snapshot of the player state — use with ``KitharaPlayer/snapshot``.
+/// Snapshot of the player state - use with ``KitharaPlayer/snapshot``.
 public typealias PlayerSnapshot = FfiPlayerSnapshot
 
-/// Seek completion handler — use with
+/// Seek completion handler - use with
 /// ``KitharaPlayer/seek(to:tolerance:completionHandler:)``.
 public typealias SeekCompletionHandler = (Bool) -> Void
 

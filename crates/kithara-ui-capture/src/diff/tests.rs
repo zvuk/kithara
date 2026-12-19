@@ -26,7 +26,7 @@ fn identical_images_score_zero_on_both_numbers() {
 fn ink_present_on_one_side_only_scores_high_even_when_pixel_diff_is_low() {
     // 226 sits within noise of right's 205 background, so `difference` never
     // flags it, but it sits outside noise of left's own 200 background: ink
-    // on the left, plain background on the right — a control missing on one host.
+    // on the left, plain background on the right - a control missing on one host.
     let mut left = solid(10, 1, [200, 200, 200, 255]);
     left.rgba[0..4].copy_from_slice(&[226, 226, 226, 255]);
     let right = solid(10, 1, [205, 205, 205, 255]);

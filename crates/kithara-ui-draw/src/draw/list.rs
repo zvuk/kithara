@@ -42,10 +42,9 @@ impl DrawListBuilder {
 
     /// Adds a nested list scoped to a rectangular clip region.
     ///
-    /// A clip region is a rectangle in both toolkits and in the neutral
-    /// command, so under a transform that turns it the region becomes the
-    /// upright box it fits in — a turned object clips to more than its own
-    /// outline, and says so here rather than being discovered.
+    /// Both toolkits and the neutral command use rectangular clips. Under
+    /// rotation, the clip expands to its upright bounding box and clips more
+    /// than the outline.
     pub fn clip(&mut self, region: Rect, list: DrawList) {
         let region = if self.transform.is_identity() {
             region
@@ -95,9 +94,8 @@ impl DrawListBuilder {
 
     /// Adds a picture at its destination rectangle.
     ///
-    /// Whatever moved, resized or turned the drawing is read off the transform
-    /// in force and carried as a box and a turn, which is the pair both
-    /// rasterisers take for a picture.
+    /// Reads move, resize, and turn from the active transform. Carries them as
+    /// a box and turn, matching what both rasterisers accept.
     pub fn image(&mut self, image: Image, rect: Rect) {
         let (rect, turn) = if self.transform.is_identity() {
             (rect, 0.0)
@@ -125,11 +123,9 @@ impl DrawListBuilder {
     /// The paint a fill is drawn with once the transform in force is resolved
     /// into it.
     ///
-    /// A ramp's geometry is in the same pixels as the shape it fills — that is
-    /// what lets every backend resolve the same colour at the same place — so a
-    /// transform that moves the shape has to move the ramp with it. A radial's
-    /// radius scales the way a pen's width does, because there is one number
-    /// and nowhere to put a second.
+    /// Ramp geometry shares pixels with its shape, so transforms move both
+    /// together. This lets every backend match colours. A radial's radius scales
+    /// like pen width, since only one number exists.
     fn painted<P: Into<Paint>>(&self, paint: P) -> Paint {
         let by = self.transform;
         match paint.into() {
@@ -167,13 +163,12 @@ impl DrawListBuilder {
     /// The geometry a command carries once the transform in force is resolved
     /// into it.
     ///
-    /// A named shape is kept while it stays nameable: a rectangle while the
-    /// axes stay put, a corner radius and a circle while lengths scale
-    /// equally. Anything else becomes an outline, which is the one shape that
-    /// can hold the result.
+    /// Named shapes stay named while valid: rectangles without rotation, and
+    /// corner radii or circles under uniform scale. Anything else becomes an
+    /// outline.
     ///
-    /// An arc names the direction it sweeps in, so only a transform that leaves its angles
-    /// unchanged can keep it an arc; anything else becomes an outline.
+    /// Arcs record sweep direction. Only angle-preserving transforms keep an
+    /// arc; anything else becomes an outline.
     fn placed(&self, geom: Geom) -> Geom {
         let by = self.transform;
         if by.is_identity() {
@@ -306,12 +301,10 @@ impl DrawListBuilder {
     /// Draws under `by`, composed onto whatever transform is already in force.
     ///
     /// The offset is resolved here, into the points each command carries,
-    /// rather than handed to a toolkit. Neither host can be trusted with it:
-    /// iced's canvas frame exposes similarity transforms only, and the clip it
-    /// opens for every command run is a fresh frame whose transform stack
-    /// starts at the identity. Resolving it in the neutral list is also what
-    /// makes a nested object exact — two transforms compose into one matrix
-    /// before a single point is rasterised.
+    /// rather than handed to a toolkit. Neither host handles it: iced exposes
+    /// similarity transforms only and resets transforms per clip. Neutral
+    /// resolution composes nested transforms into one matrix before
+    /// rasterisation.
     pub fn transformed<R, Draw>(&mut self, by: Transform, draw: Draw) -> R
     where
         Draw: FnOnce(&mut Self) -> R,

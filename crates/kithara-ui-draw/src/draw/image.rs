@@ -2,9 +2,8 @@ use kithara_platform::sync::Arc;
 
 /// Stable identity of an image.
 ///
-/// Two draws of the same identity are the same picture, which is what lets a
-/// rasteriser keep one texture for it instead of uploading the pixels again
-/// every frame.
+/// Two draws sharing an identity name one picture. Rasterisers can reuse one
+/// texture instead of re-uploading pixels every frame.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ImageId(Arc<str>);
 
@@ -23,15 +22,14 @@ impl ImageId {
 
 /// One picture the list draws: an identity, a size, and where its pixels are.
 ///
-/// A picture drawn from pixels carries them along rather than being looked up,
-/// so nothing has to hand a registry to every backend on the way. They are
-/// shared, not copied — the clone a command carries is a reference count.
+/// Pixel images carry their data directly, avoiding registry lookups across
+/// backends. They are
+/// shared, not copied - the clone a command carries is a reference count.
 /// RGBA8 is the one layout both rasterisers take without conversion, so the
 /// seam names it rather than a format neither can use directly.
 ///
-/// A picture rendered on the device carries no pixels at all: the producer
-/// bound a texture to its identity, and the backend that owns that binding is
-/// the only one that can draw it.
+/// Device images carry no pixels. Their producer bound a texture to the
+/// identity, and only the owning backend can draw it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Image {
     id: ImageId,

@@ -38,7 +38,7 @@ internal data class QueueTrackSnapshot(
 )
 
 /**
- * Player operations a Media3 session may invoke.
+ * Player operations a Media3 session can invoke.
  *
  * Implementations own the queue and playback snapshot. The session reads them
  * and does not keep a second copy.

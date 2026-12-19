@@ -10,19 +10,17 @@ use kithara::{
 use crate::observer::FfiKeyProcessor;
 
 /// One key-decrypt request crossing from the engine Worker to the main
-/// thread. The worker fills `key` + `salt` and a one-shot `reply` sender,
-/// then blocks on the matching receiver until the main thread pump posts
-/// the decrypted bytes back.
+/// thread. The worker sends `key`, `salt`, and a one-shot `reply` sender.
+/// It blocks on the receiver until the main thread replies.
 struct KeyMsg {
     reply: mpsc::Sender<Vec<u8>>,
     salt: String,
     key: Vec<u8>,
 }
 
-/// Shared state for the cross-thread DRM key round-trip. Lives in a
-/// single process-wide static so the main thread (which installs the
-/// JS processor and drains requests) and the engine Worker (which posts
-/// requests from its `KeyProcessor` closure) reach the same channel.
+/// Shared state for the cross-thread DRM key round-trip. A process-wide static
+/// connects the main thread (installs processor, drains requests) and the
+/// Worker (posts requests).
 struct KeyBridge {
     /// JS key callback registered on the main thread by `setup_hls_aes`.
     /// Held behind a `SendWrapper` (inside the JS shim) so the `!Send` JS
@@ -31,7 +29,7 @@ struct KeyBridge {
     processor: Mutex<Option<Arc<dyn FfiKeyProcessor>>>,
     /// Receiver half, drained by [`pump`] on the main thread.
     request_rx: Mutex<Option<mpsc::Receiver<KeyMsg>>>,
-    /// Worker → main key-request channel sender; the worker clones it.
+    /// Worker -> main key-request channel sender; the worker clones it.
     request_tx: Mutex<Option<mpsc::Sender<KeyMsg>>>,
 }
 
@@ -42,10 +40,10 @@ static BRIDGE: KeyBridge = KeyBridge {
 };
 
 /// Register the main-thread JS key processor and (idempotently) create the
-/// worker → main key-request channel. Called from
+/// worker -> main key-request channel. Called from
 /// [`WasmInner::setup_hls_aes`](crate::web::inner::WasmInner) on the main
 /// thread. Replacing the processor (a later `setup_hls_aes`) keeps the same
-/// channel — only the callback target changes.
+/// channel - only the callback target changes.
 pub(crate) fn install_main_processor(processor: Arc<dyn FfiKeyProcessor>) {
     *BRIDGE.processor.lock() = Some(processor);
     let mut tx_guard = BRIDGE.request_tx.lock();
@@ -78,12 +76,9 @@ pub(crate) fn pump() {
     }
 }
 
-/// Build the worker-side [`KeyProcessor`] closure for `salt`. Invoked
-/// synchronously by `kithara-drm` on the Worker thread during segment
-/// decrypt: it posts the raw key + salt to the main thread and blocks
-/// (bounded by a wall-clock deadline) for the decrypted reply. The deadline
-/// guards against a stalled main thread — a timeout surfaces a typed
-/// [`DrmError`] so the decrypt fails loudly instead of hanging.
+/// Build the worker-side [`KeyProcessor`] closure for `salt`. Runs on the
+/// Worker during decrypt, posting raw key and salt and blocking with a
+/// deadline. Timeouts return [`DrmError`] instead of hanging.
 pub(crate) fn worker_key_processor(salt: String) -> KeyProcessor {
     /// Wall-clock deadline for one cross-thread key round-trip. Generous
     /// because the main thread only services key requests on its

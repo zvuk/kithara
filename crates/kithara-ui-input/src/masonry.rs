@@ -204,9 +204,8 @@ fn masonry_modifiers(modifiers: Modifiers) -> MasonryModifiers {
 
 /// Where a pointer event happened, in the window's own pixels.
 ///
-/// Enter, leave and cancel carry no position: a widget being told the pointer
-/// left says nothing about where it went, and answering with a stale point
-/// would put the gesture somewhere the hand is not.
+/// Enter, leave, and cancel carry no position. A leave event gives no new
+/// location, and a stale point would place the gesture at the wrong spot.
 #[must_use]
 pub const fn pointer_position(event: &PointerEvent) -> Option<PhysicalPosition<f64>> {
     match event {
@@ -220,8 +219,8 @@ pub const fn pointer_position(event: &PointerEvent) -> Option<PhysicalPosition<f
 
 /// One wheel delta in the neutral vocabulary, at the host's logical scale.
 ///
-/// A page delta has no neutral spelling — the recognizers count lines and
-/// pixels — so it is declined rather than guessed at.
+/// A page delta has no neutral spelling - the recognizers count lines and
+/// pixels - so it is declined rather than guessed at.
 #[must_use]
 pub fn portable_scroll(delta: ScrollDelta, scale: f64) -> Option<Scroll> {
     match delta {
@@ -277,9 +276,9 @@ pub fn masonry_pointer_id(id: PointerId) -> Option<MasonryPointerId> {
 
 /// Reads the number a masonry pointer id carries.
 ///
-/// ui-events 0.2 keeps that number private and offers no accessor, but the
-/// id's derived `Hash` writes exactly it, once, as a `u64`; this hasher keeps
-/// what it is handed instead of mixing it.
+/// ui-events 0.2 keeps that number private with no accessor, but its derived
+/// `Hash` writes it once as a `u64`. This hasher keeps that value instead
+/// of mixing it.
 struct PointerNumber(u64);
 
 impl Hasher for PointerNumber {

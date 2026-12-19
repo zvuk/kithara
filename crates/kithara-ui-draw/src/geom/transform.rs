@@ -22,7 +22,7 @@ impl Transform {
         dy: 0.0,
     };
 
-    /// How far from square a transform's axes may sit and still be treated as
+    /// How far from square a transform's axes can sit and still be treated as
     /// a similarity. Loose enough to survive `sin_cos` on a degree that has no
     /// exact float, tight enough that a deliberate squash is never mistaken
     /// for one.
@@ -64,9 +64,8 @@ impl Transform {
     /// How much this scales a length: the square root of how much it scales an
     /// area.
     ///
-    /// Equal to the single factor of a similarity, and the honest stand-in for
-    /// a pen width where the two axes disagree — a stroke has one width and
-    /// nowhere to put a second.
+    /// Matches the single similarity factor. For non-uniform scale, it stands
+    /// in as pen width because a stroke has only one width.
     #[must_use]
     pub fn length_scale(self) -> f32 {
         self.xx.mul_add(self.yy, -(self.xy * self.yx)).abs().sqrt()

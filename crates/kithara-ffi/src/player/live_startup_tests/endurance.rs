@@ -74,7 +74,7 @@ fn external_urls() -> Option<[String; 2]> {
     }
 }
 
-/// `LiveRadio::encoded` spawns ffmpeg; `WallInstant` verifies 1x playback.
+/// `LiveRadio::encoded` spawns ffmpeg; `WallInstant` checks 1x playback.
 /// The gate cases always use six seconds of controlled station playback.
 #[kithara::test(platform = apple, tokio, multi_thread, flash(false), timeout(Long))]
 #[case::mpeg_ts(ContainerFormat::MpegTs, AudioCodec::AacLc, true)]

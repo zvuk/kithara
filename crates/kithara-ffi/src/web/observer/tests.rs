@@ -801,9 +801,9 @@ fn source_failure(kind: FfiSourceFailureKind, detail: &str) -> FfiSourceFailure 
     }
 }
 
-/// Every failure-carrying event encodes `failure` as `{ kind, detail }`, with
-/// `retry_after_secs` as a lossless integer or `null` for a rate-limited
-/// kind, and decodes back to the failure it set out with.
+/// Failure events encode `failure` as `{ kind, detail }` and
+/// `retry_after_secs` as an integer or `null`. Decoding restores the original
+/// failure.
 fn assert_source_failure_round_trip(failure: &FfiSourceFailure) {
     let item_id = TrackId(11);
     let status = FfiTrackStatus::Failed {

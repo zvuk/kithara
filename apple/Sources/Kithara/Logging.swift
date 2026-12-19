@@ -19,7 +19,7 @@ public enum LogLevel: UInt8, Sendable {
 /// Initialize the Rust tracing subscriber so events from the kithara
 /// engine (network, decode, playback) are written to stderr. Idempotent.
 ///
-/// On Apple targets, Xcode console captures stderr — call this from app
+/// On Apple targets, Xcode console captures stderr - call this from app
 /// startup to surface engine logs alongside Swift `print()` output.
 public func initLogging(level: LogLevel = .info) {
     KitharaFFI.initLogging(level: level.rawValue)

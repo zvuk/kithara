@@ -11,9 +11,8 @@ use crate::{capture::Shot, demo, sections};
 /// page is about open.
 ///
 /// Every page lives in one screen, so a harness opens one by turning the
-/// screen's own state rather than by mounting another document. The surface is
-/// turned after the page, because the state naming it belongs to a module the
-/// page mounts and the screen names nothing of a page it is not showing.
+/// screen's own state rather than by mounting another document. Surface state
+/// belongs to a mounted page module, so it turns after the page.
 ///
 /// # Errors
 /// Returns whatever standing the screen at that page fails with.
@@ -44,8 +43,8 @@ impl App for Gallery {
         with(&self.reads)
     }
 
-    /// The page on screen is the screen's own to say, so the feed behind a
-    /// page starts and stops with the page rather than with a press.
+    /// Screen state names the active page. A page's feed starts and stops
+    /// with that page, not with a press.
     fn turned(&mut self, view: &ViewState) {
         if let Some(page) = view.page(sections::PAGE).and_then(sections::named) {
             self.reads.show(page);
@@ -93,8 +92,8 @@ mod tests {
         assert_eq!(gallery.skin().id(), "kithara-neon");
     }
 
-    /// The skin outlives the page it was chosen on, which is the whole point of
-    /// choosing one: every widget the gallery shows is looked at in it.
+    /// The skin outlives the page where it was chosen. Every widget in the
+    /// gallery renders in it.
     #[kithara::test]
     fn turning_the_page_keeps_the_skin_it_was_chosen_in() {
         let mut gallery = Gallery::default();
@@ -206,11 +205,9 @@ mod fills {
 
     /// The document must fill the surface it was handed, at any display scale.
     ///
-    /// This is the property a window bug hid behind twice: a headless capture
-    /// asks for the size it wants and is always satisfied, while a window that
-    /// mixes up logical and physical points quietly lays the document out in a
-    /// quarter of the glass. Rasterising and looking at the far corner is the
-    /// cheapest honest check that the two agree.
+    /// A window bug hid behind this twice. Headless captures always get their
+    /// size, but scale confusion shrinks windows to a quarter. Rasterising and
+    /// checking the far corner catches that.
     #[kithara::test(timeout(Long))]
     fn the_document_reaches_the_far_corner_at_any_scale() {
         for scale in [1.0, 2.0] {

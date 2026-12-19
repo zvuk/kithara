@@ -19,8 +19,8 @@ fn hit(y: f32) -> Hit {
     Hit::new(Some(Pt { y, x: 17.0 }), knob())
 }
 
-/// This recognizer normalizes against the area, so it reads the hit and not
-/// the event; the event carries the same point so the fixture reads true.
+/// This recognizer normalizes against the area, so it reads the hit instead
+/// of the event. The event carries the same point to keep the fixture clear.
 fn moved(y: f32) -> Input<'static> {
     Input::Pointer(mouse_input(PointerPhase::Move, Some(Pt { y, x: 17.0 })))
 }

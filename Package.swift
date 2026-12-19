@@ -7,8 +7,8 @@ import PackageDescription
 let version = "0.0.1-alpha4"
 let checksum = "5a023bf4ddd28cfce36bcb60ced451e25e34d9b827a93973b5df014cb64a77e3"
 
-// KITHARA_LOCAL_DEV       — use locally built xcframework (for development).
-// KITHARA_BINARY_BASE_URL — override binary download host (for GitLab mirror).
+// KITHARA_LOCAL_DEV - use locally built xcframework (for development).
+// KITHARA_BINARY_BASE_URL - override binary download host (for GitLab mirror).
 //
 // GitHub (default): https://github.com/zvuk/kithara/releases/download
 // GitLab:           https://gitlab.zvq.me/api/v4/projects/<id>/packages/generic/kithara

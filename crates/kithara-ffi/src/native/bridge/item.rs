@@ -214,7 +214,7 @@ pub(crate) struct ItemEventBridge {
 impl ItemEventBridge {
     /// Spawn a task that translates resource events into item callbacks
     /// and refreshes the shared [`ItemView`] cache backing the item's
-    /// synchronous getters (`duration_sec`, `is_live_stream`, …).
+    /// synchronous getters (`duration_sec`, `is_live_stream`, ...).
     pub(crate) fn spawn(
         rx: EventReceiver<ItemBusEvent>,
         mut tracker: ItemTracker,
@@ -334,9 +334,8 @@ mod tests {
         ));
     }
 
-    /// A file fetch the server refused reaches the FFI seam classified and
-    /// its `Retry-After` hint intact: the item reports the typed kind the
-    /// first time, and first settlement keeps it.
+    /// A refused file fetch reaches FFI classified with `Retry-After` intact.
+    /// The first settlement sets and keeps the typed kind.
     #[kithara::test]
     #[case::auth_expired(401, None, FfiSourceFailureKind::AuthExpired)]
     #[case::rate_limited(
@@ -373,15 +372,12 @@ mod tests {
         );
     }
 
-    /// A file fetch the hermetic server refuses with 401/429 settles the
-    /// item through the real fetch and bridge path: the first FFI failure
-    /// classifies from the typed network cause, the item state retains it,
-    /// and the `Retry-After` hint survives into the kind.
+    /// A 401/429 file refusal settles through the real fetch and bridge path.
+    /// Item state classifies from the typed cause and keeps `Retry-After`.
     ///
-    /// A decoy track takes the queue's automatic first-track attachment:
-    /// a wanted track refused on a cause a later ask can answer is
-    /// re-asked rather than settled, and a rate limit is exactly such a
-    /// cause, so only a track nobody waits for settles the failure.
+    /// A decoy track takes automatic first-track attachment. Rate-limited
+    /// wanted tracks retry instead of settling, so only an unwanted track
+    /// settles the failure.
     #[cfg(all(
         not(target_arch = "wasm32"),
         not(target_os = "ios"),
@@ -504,7 +500,7 @@ mod tests {
         let mut queue_events = queue.subscribe::<QueueEvent>();
         // The queue auto-attaches the first appended track, and a wanted
         // track refused on a cause a later ask can answer is re-asked
-        // instead of settled — a rate limit is exactly such a cause. A decoy
+        // instead of settled - a rate limit is exactly such a cause. A decoy
         // takes the attachment so the refused load settles the way the
         // queue's own background-open contract test pins it.
         let decoy = kithara_test_fixtures::assets::fixed_constant_wav_cd_half_4096()
@@ -836,9 +832,8 @@ mod tests {
             .collect()
     }
 
-    /// The item pump hands every envelope to the tracker in publication
-    /// order, so a member channel's sequence reaches the observer exactly as
-    /// the bus sent it.
+    /// The item pump forwards every envelope to the tracker in order.
+    /// Each member channel reaches the observer as sent.
     #[kithara::test]
     fn the_item_pump_dispatches_in_publication_order() {
         let bus = EventBus::new(8);
@@ -854,9 +849,8 @@ mod tests {
         drop(bridge);
     }
 
-    /// A burst that outruns the item bus drops its oldest envelopes; the pump
-    /// keeps going through the lag gap and delivers what the bus kept, still
-    /// in publication order.
+    /// A burst past item bus capacity drops oldest envelopes. The pump
+    /// continues past the lag gap and delivers kept envelopes in order.
     #[kithara::test]
     fn a_lagged_item_bus_still_reaches_the_retained_events() {
         const CAPACITY: usize = 2;

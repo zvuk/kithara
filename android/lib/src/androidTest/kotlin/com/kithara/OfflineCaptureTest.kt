@@ -18,7 +18,7 @@ import org.junit.BeforeClass
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Verifies PCM rendered by an independent offline Host. */
+/** Checks PCM rendered by an independent offline Host. */
 @RunWith(AndroidJUnit4::class)
 class OfflineCaptureTest {
 

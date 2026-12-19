@@ -5,7 +5,7 @@ use velato::Composition;
 
 fn read() -> Composition {
     /// One square, filled, under one group transform: the smallest artwork that
-    /// exercises the whole walk — layer, group, contour, draw.
+    /// exercises the whole walk - layer, group, contour, draw.
     const PROBE: &str = include_str!("probe.json");
 
     Composition::from_slice(PROBE.as_bytes())
@@ -25,9 +25,9 @@ fn every_layer_of_the_probe_is_drawn() {
     assert_eq!(drawn().len(), 3);
 }
 
-/// The rectangle and the disc share a transform with no draw between them,
-/// so they merge into one contour that a single fill claims — the merge
-/// rule is what decides how many shapes one draw covers.
+/// The rectangle and disc share a transform with no draw between them, so
+/// they merge into one contour for one fill. The merge rule sets shapes per
+/// draw.
 #[kithara::test]
 fn two_shapes_under_one_fill_become_one_contour() {
     assert_eq!(
@@ -53,11 +53,9 @@ fn a_contour_reaches_the_list_as_an_outline_rather_than_a_named_shape() {
     )));
 }
 
-/// The plate layer is drawn at four fifths, and its own fill at full, so
-/// the colour that reaches the list carries the layer's opacity — velato
-/// folds it into the brush rather than opening a layer for it. The plate is
-/// the artwork's last layer, and a Lottie is drawn back to front, so it is
-/// the first thing this list says.
+/// The plate layer draws at four fifths with full fill, so the list carries
+/// the layer opacity because velato folds it into the brush. Being the last
+/// Lottie layer, drawn back to front, it comes first.
 #[kithara::test]
 fn a_layers_opacity_is_folded_into_the_colour_it_paints_with() {
     let drawn = drawn();
@@ -84,9 +82,9 @@ fn a_ramp_the_artwork_names_reaches_the_list_as_a_ramp() {
 }
 
 /// The artwork the gallery shows. Three layers keyframed over two seconds:
-/// two turning opposite ways and one breathing. Nothing here reads a clock,
-/// so a frame drawn twice is drawn the same, and two frames apart are only
-/// the same if the artwork does not move — which is what this asks.
+/// two turning opposite ways and one breathing. Nothing reads a clock, so
+/// drawing a frame twice matches. Separate frames match only if the artwork
+/// stops moving.
 #[kithara::test]
 fn the_shipped_artwork_draws_a_different_picture_at_a_different_frame() {
     let artwork = builtin_artwork("pulse").expect("the toolkit ships the pulse artwork");

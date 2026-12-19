@@ -1,8 +1,8 @@
 /// A value kept beside the key it was built from.
 ///
-/// The guard belongs at the call site: the point of this cache is that nothing
-/// is prepared for a hit, so it holds no builder and offers no way to hand it
-/// one. A caller asks whether the key still holds, and only then builds.
+/// Keep the guard at the call site. Cache hits skip preparation, so this
+/// holds no builder and accepts none. A caller asks whether the key still
+/// holds, and only then builds.
 #[derive(fieldwork::Fieldwork)]
 #[derive_where::derive_where(Default)]
 #[fieldwork(opt_in, get)]
@@ -13,9 +13,9 @@ pub struct CachedValue<K: PartialEq + Default, V> {
 }
 
 impl<K: PartialEq + Default, V> CachedValue<K, V> {
-    /// Takes the new pair when the old one no longer answers. A key that still
-    /// holds keeps the value it was paired with, so a caller that re-derived
-    /// the same key cannot replace a good value with a stale one.
+    /// Takes the new pair when the old one no longer answers. A matching key
+    /// keeps its paired value, preventing a re-derived key from storing stale
+    /// data.
     pub fn update(&mut self, key: K, value: Option<V>) {
         if self.value.is_none() || self.key != key {
             self.key = key;

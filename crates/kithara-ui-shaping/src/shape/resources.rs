@@ -39,11 +39,10 @@ pub enum TextError {
 /// Maps a registered Fontique blob back to the face it was registered for.
 ///
 /// Registration is the one place a face and a blob meet, so identity is
-/// recorded there. Matching a shaped run on the `&'static [u8]` address
-/// instead looks equivalent and is not: `include_bytes!` is a promoted
-/// constant, and nothing obliges the compiler to give two evaluations of it
-/// the same address. It happened to hold in a single-crate build and not in a
-/// workspace one.
+/// recorded there. Matching a shaped run on `&'static [u8]` address is not
+/// equivalent. `include_bytes!` is a promoted constant whose address can
+/// differ across evaluations. It held in a single-crate build but failed in
+/// the workspace build.
 #[derive(Clone, Copy)]
 pub(super) struct FaceBlobs([u64; 10]);
 
@@ -100,7 +99,7 @@ impl TextResources {
     }
 
     /// Registers skin-owned font files in place of the named style families.
-    /// Each family may carry static faces or one variable font. The bytes stay
+    /// Each family can carry static faces or one variable font. The bytes stay
     /// with the collection and the shaped result; embedded defaults and Lucide
     /// remain independent of these private family aliases.
     ///
@@ -175,9 +174,9 @@ impl PartialEq for TextResources {
 fn register_fallbacks(collection: &mut Collection) -> Result<(), TextError> {
     /// Scripts the Display family does not cover, answered by an embedded face.
     ///
-    /// A fallback key carries a script and a locale rather than a family, so this
-    /// is a collection-wide safety net: Inter and `JetBrains` Mono carry these
-    /// scripts themselves and never reach it, and only Space Grotesk does.
+    /// A fallback key carries a script and locale, not a family, making this a
+    /// collection-wide safety net. Inter and `JetBrains` Mono cover these
+    /// scripts directly, so only Space Grotesk reaches it.
     const DISPLAY_SCRIPT_COVERAGE: [Script; 2] = [Script(*b"Cyrl"), Script(*b"Grek")];
 
     let font = FontId::InterRegular;

@@ -167,9 +167,8 @@ mod tests {
         Secrets::new(Ok(Store::new(path)))
     }
 
-    /// A value set through one store reads back through a new one until
-    /// deleted, beside the overlay's other keys; a file the store creates
-    /// only its owner may read.
+    /// Values set through one store read back through a new one until deleted,
+    /// beside other overlay keys. Only the owner can read created files.
     #[kithara::test]
     fn a_stored_value_round_trips_through_the_overlay_and_keeps_its_other_keys() {
         let dir = TempDir::new().expect("a temp dir");

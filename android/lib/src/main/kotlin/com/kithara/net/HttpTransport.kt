@@ -12,9 +12,9 @@ import java.nio.ByteBuffer
  * 3. Gets one [HttpCall.read] at a time and answers it with
  *    [HttpCallback.onRead] or [HttpCallback.onEnd], writing the buffer only
  *    until that answer.
- * 4. Ends each call with exactly one [HttpCallback.onEnd] or
- *    [HttpCallback.onFailed], a cancelled call included, and touches no
- *    buffer Kithara lent it afterwards.
+ * 4. Ends each call with one [HttpCallback.onEnd] or
+ *    [HttpCallback.onFailed], including cancelled calls, and touches no
+ *    borrowed buffer afterwards.
  * 5. Reports a failure through [HttpCallback.onFailed], marking it
  *    permanent when asking again cannot succeed; Kithara retries only the
  *    others.

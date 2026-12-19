@@ -29,7 +29,7 @@ impl ObserverSet {
             .retain(|(known, _)| *known != id);
     }
 
-    /// Observers are called outside the lock: one may unsubscribe from
+    /// Observers are called outside the lock: one can unsubscribe from
     /// inside its callback.
     fn snapshot(&self) -> Vec<Arc<dyn ItemObserver>> {
         self.registrations

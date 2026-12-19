@@ -42,18 +42,14 @@ pub struct FfiCacheIdentityRule {
     pub query_parameters: Vec<String>,
 }
 
-/// Pure, deterministic cache-layout callbacks, fast, non-blocking, non-throwing
-/// and safe on arbitrary background threads. Output must contain no query text,
-/// credentials or other secrets.
-/// `root` runs once per new store scope, `path` once per new resource key;
-/// operations on that key do not repeat either callback. Invalid output fails
-/// creation without rewriting it or falling back to the default layout.
-/// `root` is one non-empty component other than `_index`; `path` is a non-empty
-/// relative `/`-separated path with no component ending in `.tmp`.
-/// Components are ASCII, at most 96 bytes, never `.` or `..`, never end in dot
-/// or space, and contain no controls or `< > : " / \ | ? *`.
-/// Windows device names are refused; `_index`, `.tmp` and device-name checks
-/// are case-insensitive.
+/// Pure, deterministic, fast, non-blocking, non-throwing callbacks safe on
+/// arbitrary background threads. Output must hold no query text, credentials,
+/// or secrets. `root` runs once per store scope and `path` once per resource
+/// key without repeating. Invalid output fails creation without rewriting or
+/// falling back to the default layout. `root` is one non-empty component (not
+/// `_index`); `path` is relative, `/`-separated, without `.tmp` endings.
+/// Components are ASCII <= 96 bytes, ban `.`, `..`, trailing dot/space,
+/// controls, `< > : " / \ | ? *`, and Windows devices (case-insensitive).
 #[kithara::mock(api = FfiAssetLayoutMock)]
 #[cfg_attr(
     all(feature = "uniffi", not(target_arch = "wasm32")),

@@ -16,13 +16,12 @@ import org.junit.runner.RunWith
  * Probes cpal's default host / output device on Android and asserts the
  * default sample format matches what the firewheel graph produces.
  *
- * The graph output is interleaved stereo f32. If cpal negotiates a
- * different format (e.g. I16) with the Android backend, every frame is
- * converted inside cpal before it reaches AAudio — a likely source of
- * the on-device audio distortion we see in the app but not in
+ * The graph output is interleaved stereo f32. If cpal negotiates another
+ * format (for example I16) with Android, cpal converts every frame before
+ * AAudio. That conversion can cause distortion seen on device but not in
  * [OfflineCaptureTest]'s offline WAV.
  *
- * Read full supported-config list via `adb logcat -v brief | grep cpal`.
+ * Read full supported-config list through `adb logcat -v brief | grep cpal`.
  */
 @RunWith(AndroidJUnit4::class)
 class AudioFormatProbeTest {

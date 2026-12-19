@@ -2,8 +2,8 @@ use crate::draw::{Pt, Rgba};
 
 /// The most colour stops one ramp carries.
 ///
-/// Two is what an authored ramp needs; four leaves room without ever putting a
-/// gradient on the heap, so one crosses the whole stack by value.
+/// Authored ramps need two stops. Four stops leave headroom without heap
+/// allocation, so gradients pass by value.
 pub const MAX_STOPS: usize = 4;
 
 /// One colour at one position along a ramp.
@@ -28,9 +28,8 @@ pub enum StopsError {
 
 /// A checked colour ramp.
 ///
-/// Construction is the only way in, so a ramp in hand is one every backend can
-/// hand straight to its own gradient: two to [`MAX_STOPS`] stops, in order,
-/// inside `0..=1`.
+/// Construction enforces invariants: two to [`MAX_STOPS`] ordered stops in
+/// `0..=1`. Every backend can pass it straight to a native gradient.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stops {
     stops: [Stop; MAX_STOPS],
@@ -41,8 +40,8 @@ impl Stops {
     /// Checks and keeps a ramp.
     ///
     /// # Errors
-    /// Returns [`StopsError`] when there are too few or too many stops, or when
-    /// an offset is not a number in `0..=1` that follows the one before it.
+    /// Returns [`StopsError`] for too few or too many stops. Also fails if an
+    /// offset is non-numeric, outside `0..=1`, or out of order.
     pub fn new(stops: &[Stop]) -> Result<Self, StopsError> {
         let count = stops.len();
         let Some(&first) = stops.first().filter(|_| count >= 2) else {
@@ -79,9 +78,8 @@ impl Stops {
 
 /// What fills a shape.
 ///
-/// Gradient geometry is in the same pixels as the shape it fills, so every
-/// backend resolves the same colour at the same place without applying a
-/// transform of its own.
+/// Gradient geometry shares pixels with its filled shape. Every backend
+/// resolves identical colours without applying an extra transform.
 #[derive(Clone, Copy, Debug, PartialEq, derive_more::From)]
 pub enum Paint {
     /// One colour across the whole shape.

@@ -15,7 +15,7 @@ pub(crate) fn expand_event_entry(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Entry-point for `#[kithara::probe]` — forwarded from `lib.rs`.
+/// Entry-point for `#[kithara::probe]` - forwarded from `lib.rs`.
 pub(crate) fn expand_attr(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr2 = TokenStream2::from(attr);
     let filter = match parse_filter(attr2) {
@@ -28,7 +28,7 @@ pub(crate) fn expand_attr(attr: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Entry-point for `#[derive(kithara::Probe)]` — forwarded from `lib.rs`.
+/// Entry-point for `#[derive(kithara::Probe)]` - forwarded from `lib.rs`.
 pub(crate) fn expand_derive_entry(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     expand_derive(&input)
@@ -36,7 +36,7 @@ pub(crate) fn expand_derive_entry(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Entry-point for `#[derive(kithara::IntoProbeArg)]` — forwarded from `lib.rs`.
+/// Entry-point for `#[derive(kithara::IntoProbeArg)]` - forwarded from `lib.rs`.
 pub(crate) fn expand_derive_into_probe_arg_entry(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     expand_derive_into_probe_arg(&input)

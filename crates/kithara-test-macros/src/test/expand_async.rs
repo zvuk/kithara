@@ -18,7 +18,7 @@ use super::{
 ///
 /// Why: `#[tokio::test]` creates a runtime whose `Drop` waits indefinitely for
 /// `spawn_blocking` tasks.  If the test body spawns a blocking thread that
-/// outlives the timeout, the runtime shutdown hangs forever — even though
+/// outlives the timeout, the runtime shutdown hangs forever - even though
 /// `tokio::time::timeout` already fired and panicked.
 ///
 /// This function generates a **sync** `#[test]` fn that:
@@ -26,9 +26,9 @@ use super::{
 /// 2. Creates the runtime manually.
 /// 3. Runs the async body inside `block_on` under a wall deadline and a
 ///    scenario budget.
-/// 4. Catches panics via `catch_unwind` so we can call `shutdown_timeout`
+/// 4. Catches panics through `catch_unwind` so we can call `shutdown_timeout`
 ///    before re-raising.
-/// 5. Calls `runtime.shutdown_timeout(100ms)` — never blocks on zombies.
+/// 5. Calls `runtime.shutdown_timeout(100ms)` - never blocks on zombies.
 /// 6. The watchdog Drop guard fires **after** `shutdown_timeout`, so it only
 ///    aborts if even the forced shutdown is stuck.
 pub(crate) fn emit_async_timeout_test(
@@ -92,7 +92,7 @@ pub(crate) fn emit_async_timeout_test(
 
     // Installing the subscriber parses filter directives and allocates. The
     // real-time sanitizer checks every poll of the test future, and the first
-    // test to reach this — whichever it happens to be — was reported as an
+    // test to reach this - whichever it happens to be - was reported as an
     // unsafe `malloc` in a real-time context. Process-wide setup belongs
     // before the future exists.
     let test_setup = make_test_setup(args, remaining_attrs);
@@ -219,7 +219,7 @@ pub(crate) fn emit_browser_test(
     output.extend(make_dedicated_worker_config(remaining_attrs));
 
     // wasm emission: no per-poll `with_ambient`, the body-held scope is the
-    // sole ambient writer — KEEP it (same for the native sync branch below).
+    // sole ambient writer - KEEP it (same for the native sync branch below).
     let ambient = make_ambient_stmt(args);
     let scoped = preamble.scoped(false);
     let bindings = &preamble.body;

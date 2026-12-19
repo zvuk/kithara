@@ -2,16 +2,16 @@ use kithara_test_utils::kithara;
 use kithara_ui::render::gpu;
 use kithara_ui_gallery::{capture::Shot, fixture::consts};
 
-/// How much graphics memory a settled page may hold, per host.
+/// How much graphics memory a settled page can hold, per host.
 ///
-/// Both are the measured cost of the gallery's heaviest page plus room for
-/// driver jitter, and they are separate numbers on purpose: the two hosts
-/// drive different renderers, and one total would hide which of them moved.
+/// Both equal the heaviest gallery page cost plus driver jitter room. They
+/// are separate because the hosts use different renderers, so one total
+/// would hide changes.
 struct Budget;
 
 impl Budget {
     /// Frames drawn after the reading. Long enough that a per-frame cost shows
-    /// as a multiple of the slack rather than as noise.
+    /// well above the slack rather than as noise.
     const DRAWS: usize = 24;
     /// Everything the immediate host holds for a settled page. Measured at
     /// `28_064` `KiB`, and rounded up to leave room for a driver that rounds
@@ -20,15 +20,13 @@ impl Budget {
     /// The same for the retained host, whose bulk is the compute buffers Vello
     /// sizes for the target on its first frame. Measured at `14_720` `KiB`.
     ///
-    /// It used to be an order larger, because those buffers were fixed
-    /// constants covering a target far bigger than a window: a renderer paid
-    /// 165 `MiB` on its first frame whatever it drew, which on its own broke the
-    /// ceiling the application is allowed. They are derived from the frame's
-    /// tile grid now, and what the pages actually need of them is held down by
-    /// the `ui_buffers` binary beside this one.
+    /// Buffers used to be fixed constants far larger than a window, paying 165
+    /// `MiB` on frame one and breaking the app ceiling. Now they derive from
+    /// the tile grid. The `ui_buffers` binary beside this one constrains their
+    /// sizes.
     #[cfg(feature = "masonry")]
     const RETAINED_KIB: u64 = 16_384;
-    /// What the pool may drift by across [`Self::DRAWS`] unchanged frames.
+    /// What the pool can drift by across [`Self::DRAWS`] unchanged frames.
     /// Not zero: a driver is free to round and to keep its own scratch.
     const SLACK_KIB: usize = 512;
     /// Frames drawn before the pool is read, so the reading is of a settled
@@ -41,8 +39,8 @@ fn device_bytes() -> Option<u64> {
     gpu::allocated_bytes()
 }
 
-/// The pixel geometry the pages are drawn at: the window's own size at one
-/// pixel to the point, so the pool measured is the pool a window would build.
+/// The pixel geometry used to draw pages: window size at one pixel per
+/// point. The measured pool matches what a window builds.
 fn physical() -> (u32, u32) {
     (
         num_traits::cast::AsPrimitive::as_(consts::WIDTH),
@@ -71,11 +69,9 @@ struct Stages {
 impl Stages {
     /// What each step cost, and what the host is left holding.
     ///
-    /// Signed, because a step can also give memory back: a driver frees the
-    /// scratch a first frame asked for, and an unsigned difference would print
-    /// that release as `+0` and leave the reading looking like a step that
-    /// cost nothing. The held figure at the end is the one the budget is
-    /// written against.
+    /// Signed, because a step can also give memory back when a driver frees
+    /// first-frame scratch. An unsigned difference would print that release as
+    /// `+0`, hiding it. The final held figure is the one the budget checks.
     fn report(&self, host: &str) {
         let step = |from: u64, to: u64| (to as i64 - from as i64) / 1024;
         eprintln!(
@@ -102,9 +98,9 @@ fn heaviest() -> Shot {
 
 /// Both hosts, one after the other in one test.
 ///
-/// Not two tests: the device counts bytes per process, so two tests running at
-/// once would each be reading the other's allocations, and the run that passed
-/// would be the run whose threads happened to interleave kindly.
+/// One test covers both hosts because the device counts bytes per process.
+/// Running two tests concurrently would mix their allocations and depend on
+/// thread interleaving.
 #[kithara::test(timeout(Long))]
 fn a_settled_page_stays_inside_its_budget_on_every_host() {
     let page = heaviest();
@@ -184,9 +180,9 @@ mod immediate {
     /// Device bytes once the host has settled, and again after more unchanged
     /// frames.
     ///
-    /// The renderer and its cache live across every draw on purpose: that is
-    /// what a window does between two frames, and a fresh renderer each time
-    /// would answer a different, easier question.
+    /// The renderer and its cache live across every draw, matching window
+    /// behavior between frames. Creating a fresh renderer each time would
+    /// answer a different, easier question.
     pub(super) fn pool(page: Shot) -> Stages {
         let device = read();
         let mut gallery = kithara_ui_gallery::app::Gallery::mounted();

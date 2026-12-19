@@ -88,7 +88,7 @@ fn one_command_too_many_costs_the_whole_list() {
     assert_eq!(recorder.drawn, 0, "a refused list is not drawn in part");
 }
 
-/// The refusal reads what is actually drawn, so a need buried in a clip is
+/// The refusal reads what is drawn, so a need buried in a clip is
 /// still a need.
 #[kithara::test]
 fn a_need_inside_a_clip_is_refused_too() {

@@ -5,11 +5,9 @@ use kithara::{
 
 /// The one native receive policy every bridge event task runs.
 ///
-/// Pumps `rx` on the FFI runtime until `cancel` fires or the channel
-/// closes: every envelope reaches `dispatch` in the order its receiver
-/// yields it, a lag gap is pumped through, and a closed channel ends the
-/// task. Each bridge keeps its own receiver and dispatch state, so no
-/// ordering or state is shared between them.
+/// Pumps `rx` until `cancel` fires or the channel closes. Forwards envelopes
+/// to `dispatch` in order, continuing past lag gaps. Each bridge owns its
+/// receiver and state independently.
 pub(crate) fn spawn_event_pump<S: EventSet>(
     mut rx: EventReceiver<S>,
     cancel: CancelToken,

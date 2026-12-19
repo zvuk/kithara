@@ -2,7 +2,7 @@
 // Bake DRM secrets into `Sources/Generated/Secrets.swift` at build time.
 //
 // Sources (in order of precedence):
-//   1. Process env (`KITHARA_DRM_*`) — what Xcode passes down.
+//   1. Process env (`KITHARA_DRM_*`) - what Xcode passes down.
 //   2. `$SRCROOT/.env` (kithara-style KEY=value lines, gitignored).
 //
 // Each secret is XOR'd with a per-build random pad of equal length
@@ -10,7 +10,7 @@
 // plain bytes, so `strings KitharaDemo` does not yield the cipher key
 // or auth tokens. Runtime reveal lives in `Sources/Obfstr.swift`.
 //
-// The script is idempotent across builds — the pad is regenerated on
+// The script is idempotent across builds - the pad is regenerated on
 // every invocation, so the .o changes whenever the script runs, but
 // the resulting binary still resolves to the same secret at runtime.
 

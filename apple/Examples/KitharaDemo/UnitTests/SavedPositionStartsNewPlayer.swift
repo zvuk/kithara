@@ -61,10 +61,9 @@ extension IntegrationRegressionsIOS {
         return player.currentTime
     }
 
-    /// Replays the app's relaunch sequence: the queue is seeded, the stored
-    /// position is handed to the player before anything has played, and only
-    /// then does the user press play. `insert` announces the item as current
-    /// right away, which is the moment the app hands its stored position over.
+    /// Replays the app relaunch sequence: seed the queue, pass the stored
+    /// position before playback, then press play. `insert` announces the item
+    /// as current right away, which triggers restoring the stored position.
     private func playFromRestoredPosition(
         fixtureURL: String,
         cacheURL: URL,

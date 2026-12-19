@@ -17,10 +17,10 @@ pub enum Input<'a> {
     InputMethod(InputMethod<'a>),
     ModifiersChanged(Modifiers),
     /// `PointerInput::at` is where the host says the pointer went. It answers a
-    /// different question from [`Hit::at`] and the two are not interchangeable:
-    /// this one is reported independently of hit testing and is only comparable
-    /// against itself. A recognizer measuring travel reads it; one normalizing
-    /// against an area must read the hit, expressed in that area's space.
+    /// different question from [`Hit::at`]; the two are not interchangeable.
+    /// It is reported apart from hit testing and compares only against itself.
+    /// A recognizer measuring travel reads it; one normalizing against an area
+    /// must read the hit, expressed in that area's space.
     Pointer(PointerInput),
     Wheel(Scroll),
 }
@@ -136,7 +136,7 @@ impl Scroll {
 
 /// Pointer position paired with the component area used for hit testing.
 ///
-/// The point and area always share one coordinate space. A retained engine may
+/// The point and area always share one coordinate space. A retained engine can
 /// use host space, while a custom leaf receives its own local space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {

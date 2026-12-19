@@ -55,7 +55,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
             macro_rules! hang_tick {
                 () => { __hang_detector.tick_from(file!(), line!()); };
                 // `$ctx` is wrapped in a closure so the no-`hang` (release)
-                // detector drops it uncalled — the app-context collection is
+                // detector drops it uncalled - the app-context collection is
                 // provably never executed in release, not merely optimized away.
                 ($ctx:expr) => { __hang_detector.tick_with_from(|| $ctx, file!(), line!()); };
             }

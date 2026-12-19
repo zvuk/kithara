@@ -236,7 +236,7 @@ pub(super) async fn queue_completed(
 }
 
 /// Waits until the source's tasks released their clones of `log`, so the
-/// log is final and the mock verifies on the test thread.
+/// log is final and the mock checks on the test thread.
 async fn released<T>(log: &Arc<T>) {
     wait_until(
         Duration::from_secs(2),
@@ -248,7 +248,7 @@ async fn released<T>(log: &Arc<T>) {
 }
 
 /// Drops the source and waits until its tasks release the transport, so the
-/// event log is final and the mock verifies on the test thread.
+/// event log is final and the mock checks on the test thread.
 pub(super) async fn release(source: Box<dyn LibrarySource>, net: &DelayedNet) {
     drop(source);
     released(&net.events).await;

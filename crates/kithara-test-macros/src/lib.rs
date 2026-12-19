@@ -13,7 +13,7 @@ mod test;
 
 use proc_macro::TokenStream;
 
-/// `#[kithara::asset(ext = "…", content_type = "…")]` — registers one
+/// `#[kithara::asset(ext = "…", content_type = "…")]` - registers one
 /// build-time generated audio asset per `#[case::name(...)]`.
 ///
 /// The attribute is for `kithara-test-fixtures/src/defs/` only: the emitted
@@ -25,7 +25,7 @@ pub fn asset(attr: TokenStream, item: TokenStream) -> TokenStream {
     asset::expand(attr, item)
 }
 
-/// `#[kithara::test]` — unified sync/async/native/wasm test attribute.
+/// `#[kithara::test]` - unified sync/async/native/wasm test attribute.
 /// See [`test`] for argument syntax.
 #[cfg(feature = "test")]
 #[proc_macro_attribute]
@@ -33,21 +33,21 @@ pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {
     test::expand(attr, item)
 }
 
-/// `#[kithara::hang_watchdog]` — wraps a function with a `HangDetector`.
+/// `#[kithara::hang_watchdog]` - wraps a function with a `HangDetector`.
 /// Generated code refers to `::kithara_test_utils::hang::*`.
 #[proc_macro_attribute]
 pub fn hang_watchdog(attr: TokenStream, item: TokenStream) -> TokenStream {
     hang_watchdog::expand(attr, item)
 }
 
-/// `#[kithara::fixture]` — rstest-fixture replacement.
+/// `#[kithara::fixture]` - rstest-fixture replacement.
 #[cfg(feature = "test")]
 #[proc_macro_attribute]
 pub fn fixture(attr: TokenStream, item: TokenStream) -> TokenStream {
     fixture::expand(attr, item)
 }
 
-/// `#[kithara::flash]` / `#[kithara::flash(true|false)]` — PROD dynamic-flash
+/// `#[kithara::flash]` / `#[kithara::flash(true|false)]` - PROD dynamic-flash
 /// guard. Wraps a fn so its body propagates flash through the callstack and
 /// spawn (sync: RAII guard; async: per-poll combinator). No-op off `flash`.
 /// See [`flash`] for details.
@@ -63,7 +63,7 @@ pub fn test_utils_flash(attr: TokenStream, item: TokenStream) -> TokenStream {
     flash::expand_test_utils(attr, item)
 }
 
-/// `#[kithara::no_block]` / `#[kithara::no_block(budget_ms = N)]` — async
+/// `#[kithara::no_block]` / `#[kithara::no_block(budget_ms = N)]` - async
 /// poll blocking detector. Wraps an async fn body in a per-poll budget watch.
 /// See [`no_block`] for details.
 #[proc_macro_attribute]
@@ -71,7 +71,7 @@ pub fn no_block(attr: TokenStream, item: TokenStream) -> TokenStream {
     no_block::expand(attr, item)
 }
 
-/// `#[kithara::allow_block]` — sanctions a genuinely blocking function inside
+/// `#[kithara::allow_block]` - sanctions a genuinely blocking function inside
 /// a no-block context. Sync fns get an RAII permit; async fns get a per-poll
 /// permit combinator so no thread-local guard crosses `.await`.
 #[proc_macro_attribute]
@@ -79,28 +79,28 @@ pub fn allow_block(attr: TokenStream, item: TokenStream) -> TokenStream {
     no_block::expand_allow_block(attr, item)
 }
 
-/// `#[kithara::probe]` — USDT instrumentation gated by `feature = "usdt"`.
+/// `#[kithara::probe]` - USDT instrumentation gated by `feature = "usdt"`.
 #[proc_macro_attribute]
 pub fn probe(attr: TokenStream, item: TokenStream) -> TokenStream {
     probe::expand_attr(attr, item)
 }
 
-/// `kithara::probe_event!(name, field, wire_name = expression)` — emit a probe
+/// `kithara::probe_event!(name, field, wire_name = expression)` - emit a probe
 /// from inside the product operation that owns the observed transition.
 #[proc_macro]
 pub fn probe_event(input: TokenStream) -> TokenStream {
     probe::expand_event_entry(input)
 }
 
-/// `#[kithara::mock]` — workspace replacement for `#[unimock(...)]`.
-/// Gated by `cfg(any(test, feature = "mock"))` → the trait declaration
+/// `#[kithara::mock]` - workspace replacement for `#[unimock(...)]`.
+/// Gated by `cfg(any(test, feature = "mock"))` -> the trait declaration
 /// remains without a mock impl in production.
 #[proc_macro_attribute]
 pub fn mock(args: TokenStream, item: TokenStream) -> TokenStream {
     mock::expand(args, item)
 }
 
-/// `#[kithara::rtsan_forbid_blocking]` — forbid blocking in this function and
+/// `#[kithara::rtsan_forbid_blocking]` - forbid blocking in this function and
 /// its callees by marking it a `RealtimeSanitizer`-checked entry point. Expands
 /// to `#[cfg_attr(rtsan, sanitize(realtime = "nonblocking"))]`; off `rtsan` the
 /// function is byte-identical.
@@ -109,7 +109,7 @@ pub fn rtsan_forbid_blocking(_attr: TokenStream, item: TokenStream) -> TokenStre
     rtsan::expand_forbid_blocking(item)
 }
 
-/// `#[kithara::rtsan_allow_blocking]` — allow a genuinely-blocking function
+/// `#[kithara::rtsan_allow_blocking]` - allow a genuinely-blocking function
 /// inside a `forbid_blocking` context by wrapping its body in a reentrant
 /// `kithara_test_utils::rtsan::permit` guard (`__rtsan_disable`/`enable`).
 /// Off `rtsan` the guard is a zero-cost no-op.
@@ -118,19 +118,19 @@ pub fn rtsan_allow_blocking(_attr: TokenStream, item: TokenStream) -> TokenStrea
     rtsan::expand_allow_blocking(item)
 }
 
-/// `#[derive(kithara::Probe)]` — generates `record_probe()` for value-type probes.
+/// `#[derive(kithara::Probe)]` - generates `record_probe()` for value-type probes.
 /// Emission is gated by `feature = "usdt"`.
 #[proc_macro_derive(Probe, attributes(probe))]
 pub fn derive_probe(input: TokenStream) -> TokenStream {
     probe::expand_derive_entry(input)
 }
 
-/// `#[derive(kithara::IntoProbeArg)]` — generates round-trippable
+/// `#[derive(kithara::IntoProbeArg)]` - generates round-trippable
 /// `IntoProbeArg` impl for a `Copy` newtype struct (single field, named
 /// or tuple). Saves repeating the trivial `self.0 as u64` /
 /// `Self(packed as Inner)` boilerplate across every domain id type that
-/// participates in probes. Multi-field structs are rejected — they
-/// must provide an explicit packed impl with a documented layout.
+/// participates in probes. Multi-field structs are rejected - they
+/// must give an explicit packed impl with a documented layout.
 #[proc_macro_derive(IntoProbeArg, attributes(probe_arg))]
 pub fn derive_into_probe_arg(input: TokenStream) -> TokenStream {
     probe::expand_derive_into_probe_arg_entry(input)

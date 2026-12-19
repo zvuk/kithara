@@ -110,7 +110,7 @@ pub fn correlate_f32(signal: &[f32], kernel: &[f32], output: &mut [f32]) -> usiz
     if taps == 0 || lags == 0 {
         return 0;
     }
-    // SAFETY: signal holds lags + taps − 1 readable floats, kernel taps, output lags writable ones.
+    // SAFETY: signal holds lags + taps - 1 readable floats, kernel taps, output lags writable ones.
     // SAFETY: a positive kernel stride makes vDSP_conv correlate rather than convolve.
     // SAFETY: output is an exclusive borrow, so it overlaps neither input.
     unsafe {

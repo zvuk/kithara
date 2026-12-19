@@ -19,7 +19,7 @@ pub trait AudioFileCallbacks: Send + 'static {
     ///
     /// # Errors
     ///
-    /// Returns an `AudioToolbox` status when the backing reader cannot provide data.
+    /// Returns an `AudioToolbox` status when the backing reader cannot give data.
     fn read_at(&mut self, position: SInt64, buffer: &mut [u8]) -> Result<UInt32, OSStatus>;
 
     fn size(&self) -> SInt64;
@@ -111,10 +111,9 @@ where
 
     /// Reads a typed `AudioFile` property, seeding the query with `input`.
     ///
-    /// Translation properties (e.g. `kAudioFilePropertyPacketToByte`) read
-    /// input fields the caller sets (the packet index) and overwrite the rest
-    /// (the byte offset), so the initial value must carry the request rather
-    /// than being zeroed.
+    /// Translation properties (for example `kAudioFilePropertyPacketToByte`)
+    /// read caller-set inputs (packet index) and overwrite outputs (byte
+    /// offset). So the initial value must carry the request, not zeros.
     ///
     /// # Errors
     ///

@@ -1,6 +1,5 @@
-//! The contract between the application's library shell and the sources it
-//! mounts: a source's branch and rows, its page, and how the shell builds it
-//! from its configuration.
+//! Contract between the library shell and the sources it mounts. Covers each
+//! source's branch, rows, page, and configuration-based build.
 #![forbid(unsafe_code)]
 
 mod access;

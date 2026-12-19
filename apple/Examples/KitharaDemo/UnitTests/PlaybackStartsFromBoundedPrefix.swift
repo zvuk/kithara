@@ -5,8 +5,8 @@ import Testing
 extension IntegrationRegressionsIOS {
     @Test("Playback starts from a bounded prefix, not from the whole file")
     func playbackStartsFromBoundedPrefix() async throws {
-        // The server hands over 256 KiB — around sixteen seconds of this
-        // fixture — and then holds the connection open forever. Nothing else
+        // The server hands over 256 KiB - around sixteen seconds of this
+        // fixture - and then holds the connection open forever. Nothing else
         // ever arrives, so every decoded frame has to come out of that prefix.
         // That is what streaming means: the start costs a bounded prefix, and
         // the budget it costs does not grow with the file behind it.

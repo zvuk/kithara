@@ -106,9 +106,9 @@ fn verdict(outcomes: impl Iterator<Item = (bool, Outcome)>) -> (Verdict, String)
     }
 }
 
-/// Decide every declared case from the retained pairs. A case whose evidence is
-/// incomplete, whose metric is unavailable, or whose retained pair count cannot
-/// reach the declared confidence never grants the candidate a win.
+/// Decide every declared case from the retained pairs. A candidate never wins
+/// if evidence is incomplete, a metric is missing, or pair count lacks
+/// confidence.
 pub(super) fn decide(declaration: &Declaration, digest: &str, pairs: &[PairEvidence]) -> Decision {
     let complete = u32::try_from(pairs.len()).is_ok_and(|count| count == declaration.pairs)
         && pairs.iter().map(|pair| pair.pair).eq(1..=declaration.pairs);

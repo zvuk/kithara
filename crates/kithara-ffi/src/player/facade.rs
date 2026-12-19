@@ -34,12 +34,12 @@ impl AudioPlayer {
 
     /// Append an item to the tail of the queue. AVQueuePlayer-style
     /// counterpart of [`Self::insert`], which follows the iOS protocol
-    /// shape (`after == nil` ⇒ head).
+    /// shape (`after == nil` => head).
     ///
     /// # Errors
     ///
     /// Returns [`FfiError`] when the source URL cannot be resolved into
-    /// a queue-owned `kithara::play::Source` — same failure surface as
+    /// a queue-owned `kithara::play::Source` - same failure surface as
     /// [`Self::insert`].
     #[cfg_attr(
         all(),
@@ -56,7 +56,7 @@ impl AudioPlayer {
         self.inner.crossfade_settings()
     }
 
-    /// Currently playing item (if any). Resolves the queue's current
+    /// Playing item now (if any). Resolves the queue's current
     /// track id against the player's Swift-owned item registry so
     /// callers get back the same `AudioPlayerItem` instance they passed
     /// to [`Self::insert`].
@@ -194,7 +194,7 @@ impl AudioPlayer {
 
     /// Seek to a position in the current item.
     ///
-    /// `tolerance` is currently advisory — the underlying engine uses its
+    /// `tolerance` is advisory now - the underlying engine uses its
     /// own seek heuristics. Passing `Some` reserves the slot for future
     /// `seek_with_tolerance` wiring without forcing callers to migrate
     /// twice; `None` preserves legacy behaviour.
@@ -238,9 +238,8 @@ impl AudioPlayer {
 
     /// # Errors
     ///
-    /// Returns [`FfiError::InvalidArgument`] for a rate that is not a finite
-    /// number, and the player's refusal of the new rate; the playing rate
-    /// stays as it was then.
+    /// Returns [`FfiError::InvalidArgument`] for non-finite rates or player
+    /// refusals. The playing rate stays unchanged on error.
     pub fn set_playing_rate(&self, rate: f32) -> Result<(), FfiError> {
         self.inner
             .configure_track(super::rate::prepare_change(rate)?)
@@ -266,12 +265,11 @@ impl AudioPlayer {
 
     /// Register a runtime DRM key processor for every host (`"*"`).
     ///
-    /// Generates a fresh 16-character alphanumeric `salt`, mirrors it
-    /// into the player-wide `SALT_HEADER` (so it accompanies every
-    /// outgoing manifest/segment/key request), and forwards it to
-    /// `processor.process_key(key, salt)` on each decrypt.
+    /// Generates a 16-character alphanumeric `salt` for `SALT_HEADER` on
+    /// outgoing requests. Passes it to `processor.process_key(key, salt)` on
+    /// each decrypt.
     ///
-    /// Items already in the queue keep their original key registry —
+    /// Items already in the queue keep their original key registry -
     /// re-call this method *before* [`Self::insert`] for the new processor
     /// to apply.
     pub fn setup_hls_aes(&self, processor: Arc<dyn FfiKeyProcessor>) {
@@ -279,7 +277,7 @@ impl AudioPlayer {
     }
 
     /// Register a runtime DRM key processor with explicit rule control
-    /// (custom domains, headers, salt). The rule's salt — if any — is
+    /// (custom domains, headers, salt). The rule's salt - if any - is
     /// mirrored into the player-wide header map under `SALT_HEADER`.
     ///
     /// Items already in the queue keep their original key registry.
@@ -312,7 +310,7 @@ impl AudioPlayer {
     /// limits (bits/sec). Pass `0.0` for either argument to clear that
     /// limit; with both zero the ABR considers every variant again.
     ///
-    /// The effective cap is the tighter of the two non-zero limits —
+    /// The effective cap is the tighter of the two non-zero limits -
     /// without an explicit network-state signal this guarantees neither
     /// limit is exceeded on either link. Caller-side network monitoring
     /// can re-call this method on connectivity changes.

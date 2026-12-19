@@ -67,7 +67,7 @@ pub struct Catalog {
     pub pivot: &'static PivotCopy,
     /// The same tracks, played through enough times that the table overflows
     /// its viewport. Nothing else in the gallery makes a table scroll, and a
-    /// table that never scrolls hides what a file list actually costs.
+    /// table that never scrolls hides what a file list costs.
     pub long_rows: &'static [TableRow<'static>],
     pub rows: &'static [TableRow<'static>],
     pub tree: &'static [TreeRow<'static>],
@@ -82,8 +82,8 @@ pub struct Catalog {
 pub static CATALOG: LazyLock<Catalog> = LazyLock::new(load_catalog);
 
 fn load_catalog() -> Catalog {
-    /// How many rows the long table carries: a little over four screens at the
-    /// gallery's size, which is enough to scroll and short of the stress page.
+    /// Row count for the long table: over four screens at gallery size.
+    /// Enough to scroll, shorter than the stress page.
     const LONG_ROWS: usize = 120;
 
     let data: DemoData = ron::from_str(include_str!("../../assets/demo-data.ron"))

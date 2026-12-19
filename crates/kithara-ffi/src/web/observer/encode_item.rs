@@ -588,9 +588,8 @@ fn decode_error_class_str(class: FfiDecodeErrorClass) -> &'static str {
     }
 }
 
-/// Set `decode_kind` to the kind's wire name, plus the refused fetch's
-/// status and `Retry-After` hint as sibling fields so the payload survives
-/// the worker channel losslessly.
+/// Set `decode_kind` to the wire name plus status and `Retry-After` as
+/// sibling fields for lossless worker-channel transfer.
 fn set_decode_kind(obj: &Object, kind: FfiDecodeErrorKind) {
     set_str(obj, "decode_kind", decode_error_kind_str(kind));
     if let FfiDecodeErrorKind::Refused {

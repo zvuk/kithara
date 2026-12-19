@@ -8,8 +8,8 @@ import AVFoundation
 
 /// A queue-based audio player with Combine-driven observation.
 ///
-/// Thin wrapper over the Rust `AudioPlayer`. All state lives in Rust —
-/// Swift queries it on demand via ``snapshot`` or receives push
+/// Thin wrapper over the Rust `AudioPlayer`. All state lives in Rust -
+/// Swift queries it on demand through ``snapshot`` or receives push
 /// updates through ``eventPublisher``.
 ///
 /// ```swift
@@ -281,7 +281,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
 
     // MARK: - Volume & Mute
 
-    /// Playback volume (0.0–1.0, clamped). A refused change leaves the
+    /// Playback volume (0.0-1.0, clamped). A refused change leaves the
     /// value as it was and arrives as an `.error` event.
     public var volume: Float {
         get { _inner.volume() }
@@ -306,7 +306,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     /// Opens a reader of this player's output peaks, after its volume and mute.
     ///
     /// Metering is a capability of the concrete player, so
-    /// ``KitharaPlayerProtocol`` conformers need not provide it.
+    /// ``KitharaPlayerProtocol`` conformers need not give it.
     public func openOutputMeter() throws -> OutputMeter {
         do {
             return OutputMeter(try _inner.openOutputMeter())
@@ -350,11 +350,10 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
 
     // MARK: - Init
 
-    /// A single DRM rule: a key processor bound to one or more domain
-    /// patterns (exact `"example.com"`, wildcard subdomain
-    /// `"*.example.com"`, or match-any `"*"`), plus optional headers /
-    /// query params sent with matching key requests, and an optional
-    /// per-rule salt forwarded to ``KeyProcessor/processKey(_:salt:)``.
+    /// A DRM rule binding a key processor to domain patterns (exact
+    /// `"example.com"`, wildcard `"*.example.com"`, or `"*"`). It can also set
+    /// headers and query params for matching key requests, and a salt for
+    /// ``KeyProcessor/processKey(_:salt:)``.
     public struct KeyRule: Sendable {
         /// Cipher applied to the encrypted key bytes on every fetch.
         public let processor: KeyProcessor
@@ -370,7 +369,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
         public let salt: String?
 
         /// Construct a DRM rule. `processor` is required; everything
-        /// else may be left at default.
+        /// else can be left at default.
         public init(
             processor: KeyProcessor,
             domains: [String],
@@ -391,7 +390,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
         /// Number of EQ bands (log-spaced). Default: 10.
         public var eqBandCount: Int
         /// Domain-scoped DRM rules. Evaluated in order; first match wins.
-        /// Wildcard `"*"` rules must come last — they mask any rule
+        /// Wildcard `"*"` rules must come last - they mask any rule
         /// registered after them.
         public var keyRules: [KeyRule]
         /// Shared Rust-owned asset store used by this player.
@@ -578,10 +577,9 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     ///
     /// - Parameters:
     ///   - seconds: Target time in seconds.
-    ///   - tolerance: Optional landing-tolerance in seconds. Currently
-    ///     advisory — the engine uses its own seek heuristics; passing
-    ///     `nil` preserves legacy behaviour and reserves the slot for
-    ///     future precise-seek wiring.
+    ///   - tolerance: Optional landing-tolerance in seconds. Advisory - the
+    ///     engine uses its own seek heuristics; passing `nil` preserves legacy
+    ///     behaviour and reserves the slot for future precise-seek wiring.
     ///   - completionHandler: Invoked with `true` if the seek was
     ///     accepted, `false` otherwise.
     public func seek(
@@ -667,7 +665,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     /// Insert an item into the queue.
     ///
     /// - Parameters:
-    ///   - item: The item to insert. May be loaded or not yet loaded (auto-load).
+    ///   - item: The item to insert. Can be loaded or not yet loaded (auto-load).
     ///   - after: Insert after this item. If `nil`, the item is placed
     ///     at the **head** (position 0), per the iOS
     ///     the legacy iOS insert-at-head contract. Use
@@ -744,7 +742,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
         _inner.removeAllItems()
     }
 
-    /// Number of items currently in the queue.
+    /// Number of items in the queue.
     public var itemCount: Int { Int(_inner.itemCount()) }
 
     /// Replaces the occurrence selected by the native owner's index operation.
@@ -762,7 +760,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     /// - Parameters:
     ///   - index: Queue index (0-based).
     ///   - transition: How the switch plays - `.cut` for an immediate
-    ///     cut (AVQueuePlayer user-initiated-selection idiom — default),
+    ///     cut (AVQueuePlayer user-initiated-selection idiom - default),
     ///     `.crossfade` to use the player's configured duration.
     /// - Throws: ``KitharaError`` if the index is out of range or the item
     ///   is not yet inserted into the engine.
@@ -778,12 +776,12 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
 
     /// Select an item by identity (AVQueuePlayer-style).
     ///
-    /// Resolves the item's current index via ``items()`` and delegates to
+    /// Resolves the item's current index through ``items()`` and delegates to
     /// ``selectItem(at:transition:)``. Race-free against concurrent
     /// `insert`/`remove` that would shift indices.
     ///
     /// - Parameters:
-    ///   - item: The item to select. Must currently be in the queue.
+    ///   - item: The item to select. Must be in the queue.
     ///   - transition: `.cut` by default (immediate cut); pass
     ///     `.crossfade` for Next/Prev button UX.
     /// - Throws: ``KitharaError/invalidArgument(_:)`` if the item is not in
@@ -938,7 +936,7 @@ private final class ClosureSeekCallback: KitharaFFI.SeekCallback, @unchecked Sen
 
 /// Callback for processing (decrypting) HLS encryption keys.
 ///
-/// Implement this protocol to provide custom key decryption logic.
+/// Implement this protocol to give custom key decryption logic.
 /// The player calls ``processKey(_:salt:)`` for each key fetched from
 /// the server, passing the salt the player generated and attached to
 /// outgoing requests under `X-Encrypted-Key`.
@@ -950,7 +948,7 @@ public protocol KeyProcessor: Sendable {
     ///   - salt: Player-generated salt accompanying the key request
     ///     (the value mirrored into the `X-Encrypted-Key` HTTP
     ///     header). Implementations that derive the cipher per-session
-    ///     can rebuild it from this; static-cipher implementations may
+    ///     can rebuild it from this; static-cipher implementations can
     ///     ignore the argument.
     /// - Returns: Decrypted key bytes.
     func processKey(_ key: Data, salt: String) -> Data

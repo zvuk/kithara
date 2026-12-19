@@ -20,9 +20,8 @@ pub struct FfiCipher {
 impl FfiCipher {
     /// Create a new cipher from a key string.
     ///
-    /// Takes `&str` rather than `String` — modern `UniFFI` (≥0.28) marshals
-    /// `&str` across the FFI boundary by cloning on the bridge side, which
-    /// keeps Rust callers free of unnecessary allocations.
+    /// Takes `&str` instead of `String`. `UniFFI` (>=0.28) clones `&str` on
+    /// the bridge side, sparing Rust callers allocations.
     #[must_use]
     #[cfg_attr(feature = "uniffi", uniffi::constructor)]
     pub fn new(key: &str) -> Arc<Self> {

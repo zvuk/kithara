@@ -9,10 +9,9 @@ import java.io.FileNotFoundException
 /**
  * Read the cipher key for zvuk DRM from the bundled `.env` asset.
  *
- * The salt is supplied per-call by the configured key rule (see
- * `KitharaPlayer.KeyRule.wildcard`) — the demo no longer pre-generates a
- * seed; [ZvukKeyProcessor] builds the cipher on every decrypt from
- * `cipherKey + salt`.
+ * The configured key rule supplies the salt per call (see
+ * `KitharaPlayer.KeyRule.wildcard`). The demo does not pre-generate a seed.
+ * [ZvukKeyProcessor] builds the cipher from `cipherKey + salt` on each decrypt.
  */
 internal fun readZvukCipherKey(context: Context): String =
     context.assets.readEnvValue(key = "DRM_KEY") ?: "BinaryCipherKey"

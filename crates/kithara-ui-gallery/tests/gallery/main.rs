@@ -36,9 +36,8 @@ mod tests {
 
     use super::*;
 
-    /// The screen the gallery draws is the file on disk, so editing it and
-    /// opening the gallery again shows the edit rather than what this build
-    /// happened to embed.
+    /// The gallery draws the screen file from disk. Editing it and opening the
+    /// gallery again shows the edit, not what this build embedded.
     #[kithara::test]
     fn the_screen_is_read_from_the_folder_it_ships_in() {
         let entry = sections::entry();
@@ -83,9 +82,8 @@ mod tests {
         assert_ne!(gallery.compiled().min, dark);
     }
 
-    /// The specimen switch is the runtime half of the face override: pressing a
-    /// family lights its item and unfolds that family's block, and folds away
-    /// the block of the family it left.
+    /// The specimen switch is the runtime half of the face override. Pressing a
+    /// family selects its item, opens its block, and closes the old block.
     #[kithara::test]
     fn pressing_a_face_family_unfolds_that_specimen_and_folds_the_others() {
         let mut gallery = Gallery::mounted();
@@ -203,9 +201,8 @@ mod tests {
         }
     }
 
-    /// The gallery is what proves a control draws the same picture in both
-    /// hosts, so a control absent from every page is unproven no matter how
-    /// complete the mount registry looks.
+    /// The gallery proves a control draws the same picture in both hosts. A
+    /// control absent from every page is unproven regardless of the registry.
     #[kithara::test(timeout(Long))]
     fn every_control_appears_on_a_gallery_page() {
         let pages = sections::pages()
@@ -558,9 +555,8 @@ mod tests {
         each_control_site(ui, &mut |path, spec, _, write| visit(path, spec, write));
     }
 
-    /// The nav is what a reader presses to turn the screen, so every one of its
-    /// rows must write the screen's own page state, and between them they must
-    /// name every page that screen offers.
+    /// Readers press the nav to switch screens. Every nav row must write the
+    /// screen page state, and together they must name every screen page.
     #[kithara::test(timeout(Long))]
     fn every_nav_item_path_turns_the_screen_to_its_page() {
         let ui = page("atoms");
@@ -640,7 +636,7 @@ mod tests {
     }
 
     /// The page claims to show the whole icon vocabulary. An icon the toolkit
-    /// draws and the page never names is a face a document may write with
+    /// draws and the page never names is a face a document can write with
     /// nothing to look at first.
     #[kithara::test]
     fn the_assets_page_shows_every_icon_the_toolkit_draws() {
@@ -923,9 +919,8 @@ mod tests {
     }
 
     /// A capture never ticks, so both hosts are photographed at the phase the
-    /// demo starts from. At either end of a track the object sits on one of its
-    /// two written poses, and the picture would say nothing about the travel
-    /// between them.
+    /// demo starts from. At either end of a track, the object sits on a written
+    /// pose. That picture says nothing about the travel between poses.
     #[kithara::test]
     fn every_track_is_off_its_written_pose_when_captured() {
         let ui = objects_page();
@@ -945,9 +940,9 @@ mod tests {
         assert_eq!(still, [""; 0]);
     }
 
-    /// A motion is the other half of the page: an object whose document knows
-    /// how long it takes and which way it turns, rather than being told where
-    /// it is. Without one the page shows only the half that was already there.
+    /// A motion is the other half of the page. Its document knows the duration
+    /// and turn direction instead of a fixed position. Without one, the page
+    /// shows only the half that existed before.
     #[kithara::test]
     fn the_motion_page_declares_objects_that_move_off_a_clock() {
         let ui = motion_page();
@@ -960,8 +955,8 @@ mod tests {
         assert!(running >= 4, "{running} object(s) run off a clock");
     }
 
-    /// Clockwise and anticlockwise are one field with a sign, not two kinds of
-    /// motion, and the page has to carry both for that to be worth saying.
+    /// Clockwise and anticlockwise are one field with a sign, not two motion
+    /// kinds. The page must carry both to show that.
     #[kithara::test]
     fn the_motion_page_turns_one_object_each_way() {
         let ui = motion_page();
@@ -996,9 +991,8 @@ mod tests {
         found
     }
 
-    /// A page that names a picture the worn skin does not carry draws an empty
-    /// row, and the capture beside it would agree with itself about nothing at
-    /// all.
+    /// A page that names a picture missing from the worn skin draws an empty
+    /// row. Its capture would agree with itself about nothing.
     #[kithara::test]
     fn every_sprite_names_a_picture_the_skin_carries() {
         let ui = page("sprites");
@@ -1012,9 +1006,9 @@ mod tests {
         assert_eq!(missing, [""; 0]);
     }
 
-    /// The row exists to show the sheet frame by frame, so its readings have to
-    /// land on different frames: one second apart over a pass of eight, with
-    /// eight frames cut, is one frame apart each.
+    /// The row shows the sheet frame by frame, so its readings must hit
+    /// different frames. One second apart over an eight-second pass with eight
+    /// frames gives one frame each.
     #[kithara::test]
     fn the_sheet_row_reads_one_second_per_frame() {
         let ui = page("sprites");
@@ -1034,9 +1028,9 @@ mod tests {
         assert_eq!(seconds, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
     }
 
-    /// The played sprite reads the host's own clock, which no application
-    /// declares and this demo does not answer: if the host did not answer it
-    /// for itself, that sprite would hold its first frame for ever.
+    /// The played sprite reads the host clock, which no application declares
+    /// and this demo does not answer. If the host did not answer it, the sprite
+    /// would hold its first frame forever.
     #[kithara::test]
     fn the_played_sprite_reads_a_clock_the_application_does_not_own() {
         let ui = page("sprites");
@@ -1067,7 +1061,7 @@ mod tests {
     }
 
     /// A sprite is a control like any other, so an object turns one. The claim
-    /// is only worth making if the page actually poses one.
+    /// is only worth making if the page poses one.
     #[kithara::test]
     fn the_page_poses_a_sprite_inside_a_moving_object() {
         let ui = page("sprites");
@@ -1080,9 +1074,8 @@ mod tests {
         assert!(posed >= 2, "{posed} object(s) carry a sprite");
     }
 
-    /// Every artwork a page declares: the one it names, the one it switches to,
-    /// how long one pass through it takes, and the endpoint it reads its
-    /// seconds from.
+    /// Lists every artwork a page declares: the name, switch target, pass
+    /// duration, and seconds endpoint.
     fn artwork_sites(ui: &CompiledUi) -> Vec<ArtworkSite<'_>> {
         let mut found = Vec::new();
         each_control_read(ui, &mut |spec, read| {
@@ -1125,9 +1118,9 @@ mod tests {
         assert_eq!(missing, [""; 0]);
     }
 
-    /// The played artwork reads the host's own clock, which no application
-    /// declares and this demo does not answer: if the host did not answer it
-    /// for itself, that artwork would hold its first frame for ever.
+    /// The played artwork reads the host clock, which no application declares
+    /// and this demo does not answer. If the host did not answer it, the
+    /// artwork would hold its first frame forever.
     #[kithara::test]
     fn the_played_artwork_reads_a_clock_the_application_does_not_own() {
         let ui = page("lottie");
@@ -1158,7 +1151,7 @@ mod tests {
     }
 
     /// An artwork is a control like any other, so an object turns one. The claim
-    /// is only worth making if the page actually poses one.
+    /// is only worth making if the page poses one.
     #[kithara::test]
     fn the_page_poses_an_artwork_inside_a_moving_object() {
         let ui = page("lottie");
@@ -1171,9 +1164,8 @@ mod tests {
         assert!(posed >= 2, "{posed} object(s) carry an artwork");
     }
 
-    /// Every placement the scene page declares, in document order: the path it
-    /// publishes on, where it reads its point, where a drag publishes it, and
-    /// what its magnet names.
+    /// Lists every placement the scene page declares in document order: publish
+    /// path, read point, drag publish point, and magnet name.
     fn placements(ui: &CompiledUi) -> Vec<Placement<'_>> {
         fn walk<'a>(node: &'a ExpandedNode, ui: &'a CompiledUi, found: &mut Vec<Placement<'a>>) {
             match node {
@@ -1237,7 +1229,7 @@ mod tests {
         write: Option<&'a str>,
     }
 
-    /// A placement the pointer may carry has to read its point back, or the
+    /// A placement the pointer can carry has to read its point back, or the
     /// drag would publish somewhere the picture never follows.
     #[kithara::test]
     fn every_carried_placement_of_the_scene_reads_the_point_it_publishes() {
@@ -1376,9 +1368,9 @@ mod tests {
         }
     }
 
-    /// A document builds a control's path from the module instance it is
-    /// mounted under, so an application listening under another name hears
-    /// nothing and the fader is a control the page only claims to have.
+    /// A document builds a control path from its mounted module instance. An
+    /// application listening under another name hears nothing, leaving a control
+    /// the page only claims to have.
     #[kithara::test]
     #[case::artwork("lottie", "gallery.lottie.scrub")]
     #[case::sprite("sprites", "gallery.sprite.scrub")]
@@ -1431,9 +1423,9 @@ mod tests {
         assert_eq!(unmoved, [""; 0]);
     }
 
-    /// The three repeats exist to be told apart, and they only are because the
-    /// page runs them short enough that one and a half seconds lands each in a
-    /// different place. Equal durations would draw one picture three times.
+    /// The three repeats must be distinct. The page runs them short enough that
+    /// one and a half seconds lands each in a different place. Equal durations
+    /// would draw one picture three times.
     #[kithara::test]
     fn the_three_repeats_stand_in_three_different_places_when_captured() {
         let ui = motion_page();
@@ -1680,9 +1672,8 @@ mod tests {
 
     /// The endpoint one binding names, or nothing when it names state the page
     /// keeps for itself, which no application is asked to answer.
-    /// The endpoint this binding names, or nothing when it names none: state
-    /// the screen keeps for itself is answered by the screen rather than by the
-    /// application, on either side.
+    /// The endpoint this binding names, or nothing if none. The screen answers
+    /// its own state on either side, not the application.
     fn endpoint_key<'a>(ui: &'a CompiledUi, binding: &Binding) -> Option<&'a str> {
         (!matches!(
             binding.kind,
@@ -1810,9 +1801,8 @@ mod tests {
     }
 
     /// The gallery opens no smaller than the window it allows being dragged
-    /// to. A minimum above the opening size would have the window grow the
-    /// moment it appeared, and every still would be taken at a size the
-    /// gallery never opens at.
+    /// to. A minimum above the opening size would grow the window on launch.
+    /// Every still would then use a size the gallery never opens at.
     #[kithara::test]
     fn the_gallery_opens_no_smaller_than_the_window_it_allows() {
         assert!(

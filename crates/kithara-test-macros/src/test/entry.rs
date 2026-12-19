@@ -290,7 +290,7 @@ fn generate_wasm_only(ctx: &GenCtx<'_>) -> TokenStream2 {
     let preamble = &preamble.body;
     let test_setup = make_test_setup(ctx.args, ctx.remaining_attrs);
     // wasm emission: no per-poll `with_ambient`, the body-held scope is
-    // the sole ambient writer — KEEP it.
+    // the sole ambient writer - KEEP it.
     let ambient = make_ambient_stmt(ctx.args);
     let body_stmts = ctx.body_stmts;
     let full = quote! { { #test_setup #scoped #preamble #ambient #(#body_stmts)* } };
@@ -348,9 +348,9 @@ fn emitted_name(name: &Ident, args: &TestArgs) -> Ident {
 }
 
 /// browser: WASM with `tokio::ensure_thread_pool` init, optionally dual-platform.
-///   browser alone      → wasm-only + init
-///   native, browser    → sync native + browser wasm
-///   tokio, browser     → async native + browser wasm
+///   browser alone -> wasm-only + init
+///   native, browser -> sync native + browser wasm
+///   tokio, browser -> async native + browser wasm
 fn generate_browser(ctx: &GenCtx<'_>) -> TokenStream2 {
     let browser_only = !ctx.args.flags().contains(TestFlags::TOKIO)
         && !ctx.args.flags().contains(TestFlags::NATIVE_ONLY);

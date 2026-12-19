@@ -67,9 +67,8 @@ struct InterruptionPolicyDecides {
         #expect(action == InterruptionAction(rebuildOutput: true, armed: false))
     }
 
-    /// The output belongs to the framework, and the interruption took it away
-    /// whether or not anything resumes now — a later user `play()` needs a live
-    /// stream just as much as an automatic resume does.
+    /// The interruption took away the framework's output even without an
+    /// automatic resume. A later user `play()` needs a live stream too.
     @Test("An interruption that ends over a paused player still rebuilds the output")
     func endedWithoutPermissionHeldStillRebuilds() {
         let action = InterruptionPolicy.action(

@@ -22,8 +22,9 @@ use crate::{
     reading::Reading,
 };
 
-/// The retained host: the tree stays mounted, input walks it, and a frame is a
-/// refresh, a paint into a Vello scene, and the two native passes around it.
+/// The retained host keeps the tree mounted and walks input through it.
+/// Each frame refreshes, paints into a Vello scene, and runs both native
+/// passes around it.
 pub(crate) struct Retained {
     gpu: &'static Mutex<Gpu>,
     pointer_at: Pt,

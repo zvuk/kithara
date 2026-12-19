@@ -9,7 +9,7 @@ use thiserror::Error;
 /// Structured server diagnostics for a rejected `GraphQL` operation.
 #[derive(Debug, Deserialize)]
 pub(crate) struct GraphQlError {
-    /// Server-provided description of the failure.
+    /// Server-given description of the failure.
     pub(crate) message: String,
     #[serde(default)]
     pub(crate) path: Vec<Value>,

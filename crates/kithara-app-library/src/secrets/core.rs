@@ -63,10 +63,9 @@ impl Secrets {
         }
     }
 
-    /// The application's secret store: the [`SECTION`](Self::SECTION) of the
-    /// configuration overlay at `overlay`, or the operating system's store
-    /// under `keystore`; on a host without one every call returns
-    /// [`SecretError::Unsupported`].
+    /// Application secret store backed by [`SECTION`](Self::SECTION) in
+    /// `overlay` or the OS store under `keystore`. Without one, every call
+    /// returns [`SecretError::Unsupported`].
     #[must_use]
     pub fn native(overlay: Option<&Path>) -> Self {
         platform::open(overlay)

@@ -132,7 +132,7 @@ impl AudioPlayer {
         Ok(object)
     }
 
-    /// Track id (`f64`) of the currently playing item, or `-1.0` if none.
+    /// Track id (`f64`) of the playing item now, or `-1.0` if none.
     #[wasm_bindgen(js_name = currentItemId)]
     #[must_use]
     pub fn current_item_id_js(&self) -> f64 {
@@ -199,16 +199,10 @@ impl AudioPlayer {
         self.inner.item_count()
     }
 
-    /// Construct a player. The engine worker and the audio worklet boot
-    /// lazily on the first command (via the worker bridge), not here: both
-    /// grow the shared `SharedArrayBuffer` concurrently with the main
-    /// thread, and wasm-bindgen boxes this handle's `Rc` *after* the
-    /// constructor body runs. Booting eagerly would box the handle in the
-    /// middle of that concurrent-grow storm, landing it above the main
-    /// instance's visible memory bound and trapping every later
-    /// `__wbg_ptr` deref with "memory access out of bounds". Constructing
-    /// single-threaded keeps the handle in the main thread's own grown
-    /// region, always addressable.
+    /// Construct a player. Worker and worklet boot lazily on first command
+    /// because both grow `SharedArrayBuffer` concurrently. wasm-bindgen boxes
+    /// this `Rc` after construction, so eager boot traps `__wbg_ptr` out of
+    /// bounds. Single-threaded construction keeps the handle addressable.
     #[wasm_bindgen(constructor)]
     #[must_use]
     pub fn new_js() -> Self {
@@ -503,11 +497,9 @@ impl AudioPlayer {
     }
 
     /// Register a JS DRM key processor (`process_key(key: Uint8Array,
-    /// salt: string) -> Uint8Array`) and arm a wildcard AES key rule. This
-    /// is the FFI boundary site that adapts the JS `Function` into the
-    /// typed `Arc<dyn FfiKeyProcessor>` the facade expects; the worker then
-    /// routes every segment-key decrypt back to this callback over the
-    /// cross-thread key bridge.
+    /// salt: string) -> Uint8Array`) and arm a wildcard AES key rule. Adapts
+    /// the JS `Function` into `Arc<dyn FfiKeyProcessor>`. The worker routes
+    /// segment-key decrypts here over the key bridge.
     ///
     /// # Errors
     /// Returns a JS error if `obj` is not a callable function.
@@ -533,11 +525,9 @@ impl AudioPlayer {
         self.inner.stop();
     }
 
-    /// Drive the main-thread pumps once. Call from a
-    /// `requestAnimationFrame` loop: it polls the worker → main session
-    /// channel (audio-graph updates) and services pending DRM key requests
-    /// (invoking the registered JS key callback). Mirrors the legacy
-    /// `player_tick` for the unified facade.
+    /// Drive the main-thread pumps once from `requestAnimationFrame`.
+    /// Polls worker -> main graph updates and invokes the JS key callback for
+    /// pending DRM requests. Matches legacy `player_tick`.
     #[wasm_bindgen(js_name = tick)]
     pub fn tick_js(&self) {
         crate::web::bridge::tick_and_poll();

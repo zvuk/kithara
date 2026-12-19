@@ -12,20 +12,20 @@ public typealias AssetResource = FfiAssetResource
 /// Maps asset sources and resources to paths inside Kithara's cache.
 ///
 /// Implementations must be `Sendable`, pure, deterministic, fast,
-/// non-blocking, and non-throwing. Callbacks may run on background threads.
+/// non-blocking, and non-throwing. Callbacks can run on background threads.
 /// Returned paths must not contain query parameters, credentials, or secrets.
-/// `root` is called once whenever a store scope is created. `path` is called
-/// once whenever a resource key is minted. Cache reads and writes using that
-/// key do not invoke either callback again.
-/// A `.url` resource contains the full URL. Custom layouts must preserve any
-/// required query identity without returning raw query text.
-/// `root` returns exactly one non-empty component and cannot equal `_index`.
-/// `path` returns a non-empty relative path separated by `/`; no component may
-/// end in `.tmp`. Components are ASCII, at most 96 bytes, never `.` or `..`,
-/// do not end in a dot or space, are not Windows device names, and contain
-/// neither control bytes nor `< > : " / \ | ? *`. These reserved-name checks
-/// are case-insensitive. Invalid output fails scope or key creation rather than
-/// being rewritten or replaced with the default layout.
+///
+/// `root` runs once per new store scope. `path` runs once per new resource
+/// key. Cache reads and writes with that key do not call either callback
+/// again. A `.url` resource contains the full URL; custom layouts must keep
+/// required query identity without raw query text.
+///
+/// `root` returns one non-empty component other than `_index`. `path` returns
+/// a non-empty relative `/`-separated path with no component ending in `.tmp`.
+/// Components are ASCII, at most 96 bytes, and never `.` or `..`. They cannot
+/// end in a dot or space, use Windows device names, or contain control bytes
+/// or `< > : " / \ | ? *`. Reserved-name checks are case-insensitive. Invalid
+/// output fails scope or key creation without fallback or rewriting.
 public typealias AssetLayout = FfiAssetLayout
 
 /// Query parameters included in cache identity for exact, `*.domain`, or `*`
@@ -95,7 +95,7 @@ public final class AssetLayoutRegistry: @unchecked Sendable {
     }
 }
 
-/// Rust-owned asset store that can be shared by multiple players.
+/// Rust-owned asset store that can be shared by more than one player.
 public typealias AssetStore = FfiAssetStore
 
 extension FfiAssetStore {

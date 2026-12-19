@@ -294,7 +294,7 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
         )
 
         // `filesDir` rather than `cacheDir` because kithara runs its own
-        // eviction — the OS-managed `cacheDir` can be cleared under storage
+        // eviction - the OS-managed `cacheDir` can be cleared under storage
         // pressure, which would desync our bookkeeping.
         val cacheDir = File(application.filesDir, CACHE_DIR_NAME)
             .apply { mkdirs() }
@@ -371,7 +371,7 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
             setLocalError(e.reason())
             return
         }
-        // `status` is left as-is — the engine only emits StatusChanged on real
+        // `status` is left as-is - the engine only emits StatusChanged on real
         // transitions, so touching it here makes the header flicker to
         // "Not Ready" between tracks.
         _uiState.update {

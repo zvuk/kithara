@@ -185,11 +185,11 @@ pub fn run(args: &CallbackTailArgs, root: &Path) -> Result<()> {
     }
 }
 
-/// Execute the `audio-callback-tails` measurement profile and persist attempt artifacts.
+/// Run the `audio-callback-tails` measurement profile and persist run artifacts.
 ///
 /// # Errors
 ///
-/// Returns an error when output paths or attempt ledgers cannot be written.
+/// Returns an error when output paths or run ledgers cannot be written.
 pub fn run_lab_profile(
     workspace_root: &Path,
     output_dir: &Path,

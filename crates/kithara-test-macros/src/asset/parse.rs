@@ -10,7 +10,7 @@ use crate::test::case::Case;
 ///
 /// An unnamed case is numbered by position, so inserting a case ahead of it
 /// would silently rename the accessor and re-address the stored bytes. An asset
-/// case therefore has to be named.
+/// case so has to be named.
 pub(crate) fn case_names(fn_name: &Ident, cases: &[Case]) -> syn::Result<Vec<String>> {
     if cases.is_empty() {
         return Err(Error::new(

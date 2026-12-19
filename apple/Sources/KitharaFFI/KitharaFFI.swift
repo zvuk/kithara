@@ -701,12 +701,12 @@ public protocol AudioPlayerProtocol: AnyObject, Sendable {
     /**
      * Append an item to the tail of the queue. AVQueuePlayer-style
      * counterpart of [`Self::insert`], which follows the iOS protocol
-     * shape (`after == nil` ⇒ head).
+     * shape (`after == nil` => head).
      *
      * # Errors
      *
      * Returns [`FfiError`] when the source URL cannot be resolved into
-     * a queue-owned `kithara::play::Source` — same failure surface as
+     * a queue-owned `kithara::play::Source` - same failure surface as
      * [`Self::insert`].
      */
     func append(item: AudioPlayerItem) throws
@@ -714,7 +714,7 @@ public protocol AudioPlayerProtocol: AnyObject, Sendable {
     func crossfadeSettings()  -> FfiCrossfadeSettings
 
     /**
-     * Currently playing item (if any). Resolves the queue's current
+     * Playing item (if any). Resolves the queue's current
      * track id against the player's Swift-owned item registry so
      * callers get back the same `AudioPlayerItem` instance they passed
      * to [`Self::insert`].
@@ -815,7 +815,7 @@ public protocol AudioPlayerProtocol: AnyObject, Sendable {
     /**
      * Seek to a position in the current item.
      *
-     * `tolerance` is currently advisory — the underlying engine uses its
+     * `tolerance` is advisory - the underlying engine uses its
      * own seek heuristics. Passing `Some` reserves the slot for future
      * `seek_with_tolerance` wiring without forcing callers to migrate
      * twice; `None` preserves legacy behaviour.
@@ -848,9 +848,8 @@ public protocol AudioPlayerProtocol: AnyObject, Sendable {
     /**
      * # Errors
      *
-     * Returns [`FfiError::InvalidArgument`] for a rate that is not a finite
-     * number, and the player's refusal of the new rate; the playing rate
-     * stays as it was then.
+     * Returns [`FfiError::InvalidArgument`] if the rate is not finite, or the
+     * player's refusal of the new rate. The playing rate stays unchanged.
      */
     func setPlayingRate(rate: Float) throws
 
@@ -875,12 +874,11 @@ public protocol AudioPlayerProtocol: AnyObject, Sendable {
     /**
      * Register a runtime DRM key processor for every host (`"*"`).
      *
-     * Generates a fresh 16-character alphanumeric `salt`, mirrors it
-     * into the player-wide `SALT_HEADER` (so it accompanies every
-     * outgoing manifest/segment/key request), and forwards it to
+     * Generates a 16-character alphanumeric `salt` and mirrors it into
+     * `SALT_HEADER` for outgoing requests. Forwards `salt` to
      * `processor.process_key(key, salt)` on each decrypt.
      *
-     * Items already in the queue keep their original key registry —
+     * Items already in the queue keep their original key registry -
      * re-call this method *before* [`Self::insert`] for the new processor
      * to apply.
      */
@@ -888,7 +886,7 @@ public protocol AudioPlayerProtocol: AnyObject, Sendable {
 
     /**
      * Register a runtime DRM key processor with explicit rule control
-     * (custom domains, headers, salt). The rule's salt — if any — is
+     * (custom domains, headers, salt). The rule's salt - if any - is
      * mirrored into the player-wide header map under `SALT_HEADER`.
      *
      * Items already in the queue keep their original key registry.
@@ -920,7 +918,7 @@ public protocol AudioPlayerProtocol: AnyObject, Sendable {
      * limits (bits/sec). Pass `0.0` for either argument to clear that
      * limit; with both zero the ABR considers every variant again.
      *
-     * The effective cap is the tighter of the two non-zero limits —
+     * The effective cap is the tighter of the two non-zero limits -
      * without an explicit network-state signal this guarantees neither
      * limit is exceeded on either link. Caller-side network monitoring
      * can re-call this method on connectivity changes.
@@ -993,12 +991,10 @@ public protocol AudioPlayerProtocol: AnyObject, Sendable {
      * Notify the native player that the platform interrupted, or released,
      * the audio output.
      *
-     * An interruption stops the output below the engine: the audio callback
-     * is no longer invoked, so playback can neither observe the interruption
-     * nor report it, and every value the audio thread publishes freezes where
-     * it stood. Reporting it here is what keeps the observable playback state
-     * honest while nothing is audible. Getting the output back is a route
-     * change, `notify_audio_route_changed`.
+     * An interruption stops the output below the engine and silences the audio
+     * callback. Playback cannot observe or report it, so audio-thread values
+     * freeze. Reporting it here keeps playback state honest while muted.
+     * Getting the output back is a route change, `notify_audio_route_changed`.
      */
     func notifyInterruption(kind: FfiInterruptionKind)
 
@@ -1191,12 +1187,12 @@ open func actionAtItemEnd() -> FfiActionAtItemEnd  {
     /**
      * Append an item to the tail of the queue. AVQueuePlayer-style
      * counterpart of [`Self::insert`], which follows the iOS protocol
-     * shape (`after == nil` ⇒ head).
+     * shape (`after == nil` => head).
      *
      * # Errors
      *
      * Returns [`FfiError`] when the source URL cannot be resolved into
-     * a queue-owned `kithara::play::Source` — same failure surface as
+     * a queue-owned `kithara::play::Source` - same failure surface as
      * [`Self::insert`].
      */
 open func append(item: AudioPlayerItem)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
@@ -1216,7 +1212,7 @@ open func crossfadeSettings() -> FfiCrossfadeSettings  {
 }
 
     /**
-     * Currently playing item (if any). Resolves the queue's current
+     * Playing item (if any). Resolves the queue's current
      * track id against the player's Swift-owned item registry so
      * callers get back the same `AudioPlayerItem` instance they passed
      * to [`Self::insert`].
@@ -1437,7 +1433,7 @@ open func resetEq()throws   {try rustCallWithError(FfiConverterTypeFfiError_lift
     /**
      * Seek to a position in the current item.
      *
-     * `tolerance` is currently advisory — the underlying engine uses its
+     * `tolerance` is advisory - the underlying engine uses its
      * own seek heuristics. Passing `Some` reserves the slot for future
      * `seek_with_tolerance` wiring without forcing callers to migrate
      * twice; `None` preserves legacy behaviour.
@@ -1503,9 +1499,8 @@ open func setObserver(observer: PlayerObserver)  {try! rustCall() {
     /**
      * # Errors
      *
-     * Returns [`FfiError::InvalidArgument`] for a rate that is not a finite
-     * number, and the player's refusal of the new rate; the playing rate
-     * stays as it was then.
+     * Returns [`FfiError::InvalidArgument`] if the rate is not finite, or the
+     * player's refusal of the new rate. The playing rate stays unchanged.
      */
 open func setPlayingRate(rate: Float)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
     uniffi_kithara_ffi_fn_method_audioplayer_set_playing_rate(
@@ -1548,12 +1543,11 @@ open func setVolume(volume: Float)throws   {try rustCallWithError(FfiConverterTy
     /**
      * Register a runtime DRM key processor for every host (`"*"`).
      *
-     * Generates a fresh 16-character alphanumeric `salt`, mirrors it
-     * into the player-wide `SALT_HEADER` (so it accompanies every
-     * outgoing manifest/segment/key request), and forwards it to
+     * Generates a 16-character alphanumeric `salt` and mirrors it into
+     * `SALT_HEADER` for outgoing requests. Forwards `salt` to
      * `processor.process_key(key, salt)` on each decrypt.
      *
-     * Items already in the queue keep their original key registry —
+     * Items already in the queue keep their original key registry -
      * re-call this method *before* [`Self::insert`] for the new processor
      * to apply.
      */
@@ -1567,7 +1561,7 @@ open func setupHlsAes(processor: FfiKeyProcessor)  {try! rustCall() {
 
     /**
      * Register a runtime DRM key processor with explicit rule control
-     * (custom domains, headers, salt). The rule's salt — if any — is
+     * (custom domains, headers, salt). The rule's salt - if any - is
      * mirrored into the player-wide header map under `SALT_HEADER`.
      *
      * Items already in the queue keep their original key registry.
@@ -1622,7 +1616,7 @@ open func stop()  {try! rustCall() {
      * limits (bits/sec). Pass `0.0` for either argument to clear that
      * limit; with both zero the ABR considers every variant again.
      *
-     * The effective cap is the tighter of the two non-zero limits —
+     * The effective cap is the tighter of the two non-zero limits -
      * without an explicit network-state signal this guarantees neither
      * limit is exceeded on either link. Caller-side network monitoring
      * can re-call this method on connectivity changes.
@@ -1751,12 +1745,10 @@ open func select(item: AudioPlayerItem, transition: FfiTransition)throws   {try 
      * Notify the native player that the platform interrupted, or released,
      * the audio output.
      *
-     * An interruption stops the output below the engine: the audio callback
-     * is no longer invoked, so playback can neither observe the interruption
-     * nor report it, and every value the audio thread publishes freezes where
-     * it stood. Reporting it here is what keeps the observable playback state
-     * honest while nothing is audible. Getting the output back is a route
-     * change, `notify_audio_route_changed`.
+     * An interruption stops the output below the engine and silences the audio
+     * callback. Playback cannot observe or report it, so audio-thread values
+     * freeze. Reporting it here keeps playback state honest while muted.
+     * Getting the output back is a route change, `notify_audio_route_changed`.
      */
 open func notifyInterruption(kind: FfiInterruptionKind)  {try! rustCall() {
     uniffi_kithara_ffi_fn_method_audioplayer_notify_interruption(
@@ -1820,10 +1812,10 @@ public func FfiConverterTypeAudioPlayer_lower(_ value: AudioPlayer) -> UInt64 {
  * FFI-facing audio player item.
  *
  * Carries two identifiers, per iOS `AudioPlayerItemProtocol`:
- * - [`Self::audio_id`] — caller-facing content id. When
+ * - [`Self::audio_id`] - caller-facing content id. When
  * [`FfiItemConfig::audio_id`] is absent it falls back to the
  * internally allocated queue id for standalone Kithara callers.
- * - [`Self::uuid_i64`] — caller-facing queue-item id. When
+ * - [`Self::uuid_i64`] - caller-facing queue-item id. When
  * [`FfiItemConfig::uuid_i64`] is absent it falls back to the
  * legacy UUIDv5-derived handle.
  */
@@ -1889,8 +1881,8 @@ public protocol AudioPlayerItemProtocol: AnyObject, Sendable {
     func state()  -> FfiItemState
 
     /**
-     * Audio source string — either a network URL or an absolute local
-     * path, as supplied via [`FfiItemConfig::url`]. The Swift wrapper
+     * Audio source string - either a network URL or an absolute local
+     * path, as supplied through [`FfiItemConfig::url`]. The Swift wrapper
      * surfaces this as a `URL` (`file://…` for local paths) so the iOS
      * `AudioPlayerItemProtocol.url` contract holds for both cases.
      */
@@ -1907,10 +1899,10 @@ public protocol AudioPlayerItemProtocol: AnyObject, Sendable {
  * FFI-facing audio player item.
  *
  * Carries two identifiers, per iOS `AudioPlayerItemProtocol`:
- * - [`Self::audio_id`] — caller-facing content id. When
+ * - [`Self::audio_id`] - caller-facing content id. When
  * [`FfiItemConfig::audio_id`] is absent it falls back to the
  * internally allocated queue id for standalone Kithara callers.
- * - [`Self::uuid_i64`] — caller-facing queue-item id. When
+ * - [`Self::uuid_i64`] - caller-facing queue-item id. When
  * [`FfiItemConfig::uuid_i64`] is absent it falls back to the
  * legacy UUIDv5-derived handle.
  */
@@ -2112,8 +2104,8 @@ open func state() -> FfiItemState  {
 }
 
     /**
-     * Audio source string — either a network URL or an absolute local
-     * path, as supplied via [`FfiItemConfig::url`]. The Swift wrapper
+     * Audio source string - either a network URL or an absolute local
+     * path, as supplied through [`FfiItemConfig::url`]. The Swift wrapper
      * surfaces this as a `URL` (`file://…` for local paths) so the iOS
      * `AudioPlayerItemProtocol.url` contract holds for both cases.
      */
@@ -2194,6 +2186,7 @@ public func FfiConverterTypeAudioPlayerItem_lower(_ value: AudioPlayerItem) -> U
  * `root` runs once per new store scope, `path` once per new resource key;
  * operations on that key do not repeat either callback. Invalid output fails
  * creation without rewriting it or falling back to the default layout.
+ *
  * `root` is one non-empty component other than `_index`; `path` is a non-empty
  * relative `/`-separated path with no component ending in `.tmp`.
  * Components are ASCII, at most 96 bytes, never `.` or `..`, never end in dot
@@ -2215,6 +2208,7 @@ public protocol FfiAssetLayout: AnyObject, Sendable {
  * `root` runs once per new store scope, `path` once per new resource key;
  * operations on that key do not repeat either callback. Invalid output fails
  * creation without rewriting it or falling back to the default layout.
+ *
  * `root` is one non-empty component other than `_index`; `path` is a non-empty
  * relative `/`-separated path with no component ending in `.tmp`.
  * Components are ASCII, at most 96 bytes, never `.` or `..`, never end in dot
@@ -2783,9 +2777,8 @@ open class FfiCipher: FfiCipherProtocol, @unchecked Sendable {
     /**
      * Create a new cipher from a key string.
      *
-     * Takes `&str` rather than `String` — modern `UniFFI` (≥0.28) marshals
-     * `&str` across the FFI boundary by cloning on the bridge side, which
-     * keeps Rust callers free of unnecessary allocations.
+     * Takes `&str` rather than `String`. Modern `UniFFI` (>=0.28) clones
+     * `&str` across the FFI boundary, avoiding unnecessary Rust allocations.
      */
 public convenience init(key: String) {
     let handle =
@@ -2886,11 +2879,10 @@ public func FfiConverterTypeFfiCipher_lower(_ value: FfiCipher) -> UInt64 {
 /**
  * Callback for processing (decrypting) HLS encryption keys.
  *
- * Called for each key fetched from the server. `salt` carries the value
- * the player generated and attached to outgoing HTTP requests under
- * [`SALT_HEADER`] — implementations that derive a per-session cipher
- * from the salt should re-build it on every call. Implementations that
- * hold a pre-built cipher (legacy behaviour) can ignore the argument.
+ * Called for each key fetched from the server. `salt` is the generated value
+ * sent under [`SALT_HEADER`]. Implementations that derive a per-session cipher
+ * must rebuild it on each call. Static-cipher implementations can ignore
+ * `salt`.
  */
 public protocol FfiKeyProcessor: AnyObject, Sendable {
 
@@ -2900,11 +2892,10 @@ public protocol FfiKeyProcessor: AnyObject, Sendable {
 /**
  * Callback for processing (decrypting) HLS encryption keys.
  *
- * Called for each key fetched from the server. `salt` carries the value
- * the player generated and attached to outgoing HTTP requests under
- * [`SALT_HEADER`] — implementations that derive a per-session cipher
- * from the salt should re-build it on every call. Implementations that
- * hold a pre-built cipher (legacy behaviour) can ignore the argument.
+ * Called for each key fetched from the server. `salt` is the generated value
+ * sent under [`SALT_HEADER`]. Implementations that derive a per-session cipher
+ * must rebuild it on each call. Static-cipher implementations can ignore
+ * `salt`.
  */
 open class FfiKeyProcessorImpl: FfiKeyProcessor, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -4293,7 +4284,7 @@ public struct FfiItemConfig: Equatable, Hashable {
     /**
      * Audio source. Accepts a network URL (`https://example.com/song.mp3`,
      * `https://.../master.m3u8`) **or** an absolute local file path
-     * (`/Users/.../song.flac`). Parsed via
+     * (`/Users/.../song.flac`). Parsed through
      * [`kithara::play::ResourceSrc::parse`] at insert time, then passed
      * to [`kithara::play::ResourceConfig::for_src`].
      */
@@ -4331,7 +4322,7 @@ public struct FfiItemConfig: Equatable, Hashable {
         /**
          * Audio source. Accepts a network URL (`https://example.com/song.mp3`,
          * `https://.../master.m3u8`) **or** an absolute local file path
-         * (`/Users/.../song.flac`). Parsed via
+         * (`/Users/.../song.flac`). Parsed through
          * [`kithara::play::ResourceSrc::parse`] at insert time, then passed
          * to [`kithara::play::ResourceConfig::for_src`].
          */url: String,
@@ -4973,7 +4964,7 @@ public func FfiConverterTypeFfiPlayerConfig_lower(_ value: FfiPlayerConfig) -> R
 /**
  * Snapshot of the player's current state, returned by [`crate::player::AudioPlayer::snapshot`].
  *
- * Fields are `Option` when no current item is loaded - callers should
+ * Fields are `Option` when no current item is loaded - callers must
  * not assume defaults.
  */
 public struct FfiPlayerSnapshot: Equatable, Hashable {
@@ -7345,7 +7336,7 @@ public enum FfiInterruptionKind: Equatable, Hashable {
      */
     case began
     /**
-     * The system released the output, telling whether playback may resume.
+     * The system released the output, telling whether playback can resume.
      */
     case ended(shouldResume: Bool
     )
@@ -7434,12 +7425,12 @@ public enum FfiItemEvent: Equatable, Hashable {
     case variantsDiscovered(variants: [FfiVariant]
     )
     /**
-     * User selected a variant in the picker (may not be applied yet).
+     * User selected a variant in the picker (not necessarily applied yet).
      */
     case variantSelected(variant: FfiVariant
     )
     /**
-     * Stream actually switched to a new variant.
+     * Stream switched to a new variant.
      */
     case variantApplied(variant: FfiVariant
     )
@@ -7452,7 +7443,7 @@ public enum FfiItemEvent: Equatable, Hashable {
      * The item aborted mid-stream because the decoder / source
      * reported a non-recoverable error. Distinct from
      * [`Self::DidReachEnd`]: the item did NOT play to its
-     * natural end. UI clients should surface a failure marker
+     * natural end. UI clients must surface a failure marker
      * instead of treating this as completion.
      */
     case didFail
@@ -8394,7 +8385,7 @@ public func FfiConverterTypeFfiPlaybackResamplerKind_lower(_ value: FfiPlaybackR
  * Replaces raw integer status codes with typed enums. Swift receives
  * a single callback with a discriminated union instead of 7 separate methods.
  *
- * **Concurrency**: events may arrive from multiple threads concurrently
+ * **Concurrency**: events can arrive from more than one thread concurrently
  * (async broadcast task + OS polling thread). Swift must handle
  * thread-safe delivery internally.
  */
@@ -8430,7 +8421,7 @@ public enum FfiPlayerEvent: Equatable, Hashable {
      * A track aborted mid-stream because the decoder / source
      * reported a non-recoverable error. Distinct from
      * [`Self::ItemDidPlayToEnd`]: the track did NOT reach its
-     * natural end. UI clients should surface this as a track
+     * natural end. UI clients must surface this as a track
      * failure (skip-and-flag), not treat it as completion.
      */
     case itemDidFail(itemId: TrackId?, failure: FfiSourceFailure
@@ -9979,11 +9970,10 @@ public func FfiConverterTypeFfiTrackStatus_lower(_ value: FfiTrackStatus) -> Rus
 /**
  * Transition style for a track switch.
  *
- * Mirrors [`kithara::queue::Transition`]. Use [`FfiTransition::Cut`]
- * for immediate cuts (`AVQueuePlayer` user-initiated-selection idiom),
- * [`FfiTransition::Crossfade`] to use the player's configured
- * duration (typical for auto-advance and Next/Prev buttons), or
- * [`FfiTransition::CrossfadeWith`] to override per-call.
+ * Mirrors [`kithara::queue::Transition`]. Use [`FfiTransition::Cut`] for
+ * immediate cuts (`AVQueuePlayer` selection idiom). Use
+ * [`FfiTransition::Crossfade`] for the configured duration, or
+ * [`FfiTransition::CrossfadeWith`] for a per-call override.
  */
 
 public enum FfiTransition: Equatable, Hashable {
@@ -10740,7 +10730,7 @@ public func FfiConverterTypeTrackId_lower(_ value: TrackId) -> UInt64 {
  * Create a Rust-owned query-aware layout.
  *
  * Register the returned layout through the ordinary asset-layout registry
- * for each playback protocol that should use it.
+ * for each playback protocol that must use it.
  */
 public func queryIdentityLayout(rules: [FfiCacheIdentityRule]) -> FfiAssetLayout  {
     return try!  FfiConverterTypeFfiAssetLayout_lift(try! rustCall() {

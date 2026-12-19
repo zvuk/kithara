@@ -21,9 +21,9 @@ use crate::LottieError;
 
 /// Draws one frame of an artwork into a list, in the neutral vocabulary.
 ///
-/// Nothing reaches `into` unless the whole frame is drawable: an artwork that
-/// half draws is a picture nobody authored, which is the refusal the capability
-/// door already makes for a list a backend cannot draw whole.
+/// Nothing reaches `into` unless the whole frame is drawable. A half-drawn
+/// artwork is invalid, matching the capability door refusal for lists a
+/// backend cannot draw whole.
 ///
 /// # Errors
 /// Returns what the artwork asks for that this vocabulary has no word for.
@@ -61,9 +61,9 @@ pub fn emit(
 /// One thing the emitter decided to draw, held until the whole frame is known
 /// to be drawable.
 ///
-/// The contour stays in its own space with its transform beside it, so the list
-/// resolves both the points and the pen width the way it does for every other
-/// drawing rather than by arithmetic written a second time here.
+/// The contour stays in its own space beside its transform. The list
+/// resolves points and pen width through its standard path instead of
+/// duplicating that math here.
 struct Part {
     ink: Ink,
     transform: Transform,
@@ -177,8 +177,8 @@ fn layer_at(
     }
 }
 
-/// A layer's own transform under every parent's, guarded against a chain that
-/// points back at itself — an artwork is not checked for one when it is read.
+/// A layer's own transform under every parent transform. Guards against a
+/// self-referential chain because artworks are not checked when read.
 fn chained(layers: &[Layer], layer: &Layer, parent: Affine, frame: f64) -> Affine {
     let mut transform = layer.transform.evaluate(frame).into_owned();
     let mut next = layer.parent;
@@ -196,9 +196,8 @@ fn chained(layers: &[Layer], layer: &Layer, parent: Affine, frame: f64) -> Affin
 
 /// Contours collected top to bottom, and the draws that claim them.
 ///
-/// A draw claims every contour opened since its own group started, and the
-/// draws are painted in reverse — so the first fill an artwork writes ends up
-/// on top, which is what its author sees in the tool that wrote it.
+/// A draw claims every contour opened since its group started. Draws paint
+/// in reverse so the first fill ends up on top, matching the authoring tool.
 #[derive(Default)]
 struct Batch {
     contours: Vec<Contour>,
@@ -222,9 +221,8 @@ struct Claim {
 }
 
 impl Batch {
-    /// Merges into the run before it only when that run is not yet spoken for
-    /// and sits under the same transform, which is what decides how many
-    /// contours one draw fills.
+    /// Merges into the previous run when it is unclaimed and shares the same
+    /// transform. This decides how many contours one draw fills.
     fn contour(&mut self, geometry: &Geometry, transform: Affine, frame: f64) {
         let mergeable = self.claimed < self.contours.len()
             && self.contours.last().map(|last| last.transform) == Some(transform);
@@ -314,9 +312,8 @@ impl Batch {
 /// What one draw puts on the contours it claimed, with its own opacity folded
 /// into every colour.
 ///
-/// velato folds alpha into the brush rather than opening a layer for it — it
-/// passes a literal one to both of its own — so this list needs no word for a
-/// transparency group to draw the same picture.
+/// Velato folds alpha into the brush instead of opening a layer. It passes
+/// a literal one to both of its own, so no transparency group is needed.
 fn ink(draw: &Claim, layer: &str) -> Result<Ink, LottieError> {
     let Some(stroke) = draw.stroke.as_ref() else {
         return Ok(Ink::Fill(paint(&draw.brush, draw.alpha, layer)?));
@@ -332,9 +329,9 @@ fn ink(draw: &Claim, layer: &str) -> Result<Ink, LottieError> {
 
 /// A pen for one stroke.
 ///
-/// A dash pattern is not asked about because velato never reads one: the stroke
-/// it hands over is `kurbo::Stroke::new` with a cap and a join set on it, so
-/// this list's pen having no pattern is not a gap an artwork can fall into.
+/// Dash patterns are omitted because velato never reads one. It hands over
+/// `kurbo::Stroke::new` with cap and join set, so omitting patterns leaves
+/// no gap.
 fn pen(stroke: &fixed::Stroke, layer: &str) -> Result<Pen, LottieError> {
     /// What a miter join carries when an artwork does not say, which is the only
     /// limit this list's pen has a word for.

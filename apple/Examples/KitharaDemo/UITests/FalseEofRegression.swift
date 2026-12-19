@@ -1,10 +1,9 @@
 import XCTest
 
 private extension XCUIElement {
-    /// Platform-agnostic activation: `tap()` on iOS, `click()` on
-    /// macOS. The two APIs are not interchangeable — calling `tap()`
-    /// on macOS does nothing, and `click()` does not exist on iOS —
-    /// so this helper hides the conditional from each test body.
+    /// Platform-agnostic activation: `tap()` on iOS, `click()` on macOS.
+    /// The APIs differ: `tap()` does nothing on macOS, and `click()` is
+    /// absent on iOS. This helper hides that conditional from tests.
     func activate() {
         #if os(iOS)
         tap()
@@ -14,31 +13,26 @@ private extension XCUIElement {
     }
 }
 
-/// XCUITest reproducing the false-EOF auto-advance scenario captured
-/// in `kithara/app.log` at 06:39:13: a prod DRM track is selected,
-/// the slider is immediately scrubbed to ~45 % before any
-/// playback / buffering warm-up, the decoder fails with
-/// `SeekOutOfRange` → `isomp4: no atom pending read`, and the queue
-/// silently advances as if the track played to natural end.
+/// XCUITest reproducing the false-EOF auto-advance from `kithara/app.log`
+/// at 06:39:13. A prod DRM track is selected and scrubbed to ~45 % before
+/// warm-up. The decoder fails with `SeekOutOfRange` ->
+/// `isomp4: no atom pending read`, and the queue advances silently.
 ///
-/// This test is the **regression gate** the user trusts because it
-/// drives the demo through the OS-level UIKit accessibility tree
-/// — it is not authored to be pass-by-design like the Rust unit
-/// tests, which the user has explicitly noted "I cannot trust
-/// because the agent can craft them to be green".
+/// This test is the **regression gate** driving the demo through the
+/// OS-level UIKit accessibility tree. Unlike pass-by-design unit tests, it
+/// exercises the real UI the user trusts.
 ///
 /// # Contract under test
 ///
-/// After scrubbing to a position that is past the currently
-/// buffered range, ONE of the following must be observable in the
-/// UI within 8 s of the scrub:
+/// After scrubbing past the buffered range, ONE of the following must be
+/// visible in the UI within 8 s:
 ///   * the current track did NOT change, OR
 ///   * the current track changed AND the `errorMessage` element
 ///     is visible (graceful track-failed surface).
 ///
 /// What MUST NOT happen is a silent auto-advance: the row label
-/// of the now-playing item changing without an error surface
-/// — that is the false-EOF cascade the user keeps reproducing.
+/// of the now-playing item changing without an error surface. That is
+/// the false-EOF cascade the user keeps reproducing.
 @MainActor
 final class FalseEofRegression: XCTestCase {
     override func setUp() {
@@ -82,7 +76,7 @@ final class FalseEofRegression: XCTestCase {
         row.activate()
 
         // The now-playing label must reflect the selection AND
-        // point at the prod DRM track we just added — otherwise we
+        // point at the prod DRM track we just added - otherwise we
         // selected the wrong row (e.g. an MP3 from the default
         // playlist) and the rest of the test would scrub the wrong
         // codec path.
@@ -112,7 +106,7 @@ final class FalseEofRegression: XCTestCase {
             "currentTrackName label was empty after row tap"
         )
         // The visible name collapses to `master.m3u8` for every HLS
-        // playlist entry in the seed list — comparing by name alone
+        // playlist entry in the seed list - comparing by name alone
         // cannot distinguish "still on the prod-DRM track we picked"
         // from "queue auto-advanced to another HLS row whose name
         // is also master.m3u8". The URL is folded into the element's
@@ -127,8 +121,8 @@ final class FalseEofRegression: XCTestCase {
 
         // The seek slider stays disabled until duration is known.
         // For a prod HLS+DRM+AAC2 track this requires: master.m3u8
-        // → variant playlist → first segment fetch → DRM key
-        // resolve → demux init. On simulator with prod CDN this
+        // -> variant playlist -> first segment fetch -> DRM key
+        // resolve -> demux init. On simulator with prod CDN this
         // can take a few seconds; budget 20 s and FAIL HARD if it
         // never enables, because a disabled slider means scrub is
         // a no-op and the test cannot exercise the bug path.
@@ -162,17 +156,17 @@ final class FalseEofRegression: XCTestCase {
         )
         let preScrubTime = parseSeconds(currentTimeLabel.value as? String)
 
-        // No extra warm-up wait. Scrub immediately to ~45 % — this
+        // No extra warm-up wait. Scrub immediately to ~45 % - this
         // is the exact gesture from the user's app.log scenario.
         slider.adjust(toNormalizedSliderPosition: 0.45)
 
         // Observation window. Two failure modes must be detected:
-        //   1) Queue auto-advance to a different track — visible
+        // 1) Queue auto-advance to a different track - visible
         //      via the URL embedded in currentTrackName.value
         //      (the label is `master.m3u8` for every HLS row, so
         //      label equality is NOT a valid signal).
         //   2) Position frozen at zero or never moving past the
-        //      scrub target — the user's "track does not actually
+        // scrub target - the user's "track does not actually
         //      play after seek" symptom.
         // We give the engine 6 s wall-clock to settle after the
         // scrub: enough for the audio FSM to re-prime the decoder
@@ -196,7 +190,7 @@ final class FalseEofRegression: XCTestCase {
             }
             if errorLabel.exists {
                 errorSurfaceSeen = true
-                // Don't break — capture any silent advance that
+                // Don't break - capture any silent advance that
                 // might follow the surfaced error.
             }
             lastSeenTime = parseSeconds(currentTimeLabel.value as? String)
@@ -225,7 +219,7 @@ final class FalseEofRegression: XCTestCase {
             return
         }
 
-        // No advance — but did the track actually start playing
+        // No advance - but did the track actually start playing
         // from the new position? Re-read the time once more after
         // the budget elapsed; it should be strictly greater than
         // preScrubTime by *at least 1 s* (we set the scrub to 0.45
@@ -254,11 +248,9 @@ final class FalseEofRegression: XCTestCase {
         )
     }
 
-    /// Parse seconds from the accessibility value we set on the
-    /// time label. Returns 0 on empty / unparsable input — that
-    /// way a missing label degrades to a hard-fail through the
-    /// "no progress past preScrubTime" assertion above instead of
-    /// crashing the test runner.
+    /// Parse seconds from the time label's accessibility value.
+    /// Returns 0 on empty or unparsable input. That turns a missing label into
+    /// a failed progress assertion instead of a crash.
     private func parseSeconds(_ raw: String?) -> Double {
         guard let raw, let value = Double(raw) else { return 0 }
         return value
