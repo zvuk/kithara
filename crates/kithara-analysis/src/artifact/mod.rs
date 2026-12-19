@@ -1,3 +1,4 @@
+mod bass;
 mod beat;
 mod energy;
 mod fingerprint;

@@ -27,6 +27,9 @@ impl EnergyMap {
     /// [`Self::channels`] stay zero.
     pub const CHANNELS: usize = consts::ENERGY_CHANNELS;
 
+    /// Channel of the lowest measured band. Channel zero is broadband.
+    pub const LOW_BAND_CHANNEL: usize = 1;
+
     /// Validate frame geometry, finite increasing dB limits and measured source ranges.
     /// `layout` is the pass's source layout, unknown until a range was admitted.
     ///
