@@ -230,6 +230,18 @@ macro_rules! routes {
     (@platform) => { None };
 }
 
+/// `true` when `Level::new` selected a non-fallback SIMD backend.
+#[must_use]
+pub(crate) fn simd_native() -> bool {
+    !fearless_simd::Level::new().is_fallback()
+}
+
+/// SIMD target name for route metadata, or `none` on the fallback level.
+#[must_use]
+pub(crate) fn simd_target() -> &'static str {
+    if simd_native() { "native" } else { "none" }
+}
+
 pub(crate) use dispatch_simd;
 pub(crate) use route;
 pub(super) use routes;

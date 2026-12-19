@@ -29,6 +29,8 @@ mod layout;
 /// workspace path. A re-export can become a local type later without caller
 /// changes.
 pub mod param;
+/// Typed PCM gain, add, scale-add and downmix without float staging.
+pub mod pcm;
 /// Real FFT lengths supported by every backend. With `spectrum`, also adds
 /// Hann-windowed real FFT, complex spectral difference, and frame
 /// autocorrelation.
