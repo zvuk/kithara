@@ -29,3 +29,33 @@ assert_eq!(I24::from_le_bytes(I24::try_new(-1)?.to_le_bytes()).get(), -1);
 ```
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-sample).
+
+Exact default-policy PCM pairs use `From`. Lossy pairs need an explicit law.
+The destination policy checks the converted value without clipping.
+
+```rust
+use kithara_sample::{RoundNearest, Sample, Truncate};
+let code = Sample::<i16>::new(-123)?;
+let amplitude = Sample::<f32>::from(code);
+assert_eq!(amplitude.get(), -123.0 / 32768.0);
+let narrowed: Sample<i16> = Sample::<i32>::new(-1)?.try_convert(Truncate)?;
+assert_eq!(narrowed.get(), 0);
+let rounded: Sample<i16> = amplitude.try_convert(RoundNearest)?;
+assert_eq!(rounded.get(), -123);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+```compile_fail
+use kithara_sample::Sample;
+let _: Sample<f32> = Sample::<i32>::silence().unwrap().into();
+```
+
+Use caller-owned TPDF only for an intentional reduction to signed PCM16.
+Each output consumes two draws. Keep one state across block boundaries.
+
+```rust
+use kithara_sample::TpdfDither;
+let mut state = TpdfDither::new(0);
+let codes: Vec<_> = (0..8).map(|_| state.quantize(0.25 / 32768.0)).collect();
+assert_eq!(codes, [1, -1, 0, 0, 0, 0, 0, 0]);
+```

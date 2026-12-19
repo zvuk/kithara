@@ -1485,6 +1485,7 @@ fn source_frames(c: &mut Criterion) {
 
 fn criterion_benchmarks(c: &mut Criterion) {
     pcm16_conversion(c);
+    pcm_comparisons(c);
     last_loud(c);
     svf_fixed(c);
     routed_svf(c);
@@ -1516,6 +1517,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
 
 include!("support/kernels.rs");
 include!("support/pcm16.rs");
+include!("support/pcm_comparisons.rs");
 include!("support/layout.rs");
 
 metabench::main!(

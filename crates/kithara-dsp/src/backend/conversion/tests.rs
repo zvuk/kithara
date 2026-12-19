@@ -174,3 +174,43 @@ fn encode_short_shapes_keep_suffix() {
         }
     }
 }
+
+#[kithara::test]
+fn dither_partitions_short_outputs_and_exceptional_draws() {
+    let input: Vec<_> = [
+        0.25 / 32768.0,
+        0.0,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        -0.5,
+    ]
+    .into_iter()
+    .cycle()
+    .take(513)
+    .collect();
+    let mut reference = kithara_sample::TpdfDither::new(0);
+    let expected: Vec<_> = input.iter().map(|&x| reference.quantize(x)).collect();
+    for split in 0..=input.len() {
+        let mut state = kithara_sample::TpdfDither::new(0);
+        let mut output = vec![123; input.len() + 3];
+        assert_eq!(crate::f32_to_pcm16_dithered(&input, &mut [], &mut state), 0);
+        assert_eq!(state.state(), 0);
+        assert_eq!(
+            crate::f32_to_pcm16_dithered(&[], &mut output, &mut state),
+            0
+        );
+        assert_eq!(
+            crate::f32_to_pcm16_dithered(&input, &mut output[..split], &mut state),
+            split
+        );
+        assert_eq!(
+            crate::f32_to_pcm16_dithered(&input[split..], &mut output[split..], &mut state),
+            input.len() - split
+        );
+        assert_eq!(&output[..input.len()], expected);
+        assert_eq!(&output[input.len()..], &[123; 3]);
+        assert_eq!(state, reference);
+        assert_eq!(state.quantize(0.25), reference.clone().quantize(0.25));
+    }
+}
