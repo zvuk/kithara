@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, num::NonZeroUsize, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
+};
 
 use kithara_devtools_context::common::project::{TestCargoOptions, TestRunner};
 use serde_json::json;
@@ -317,11 +321,11 @@ pub(super) fn write_empty_captures(paths: &RunPaths, lane: &str) {
     .expect("empty captures");
 }
 
-fn isolated_capture(capture: PathBuf, name: &str, execution: &str) -> crate::profile::IsolatedRun {
+fn isolated_capture(capture: &Path, name: &str, execution: &str) -> crate::profile::IsolatedRun {
     crate::profile::IsolatedRun {
         exit_code: Some(0),
         profile_sha256: Some(
-            digest(&capture, MAX_MANIFEST_BYTES as u64, "profile capture").expect("digest"),
+            digest(capture, MAX_MANIFEST_BYTES as u64, "profile capture").expect("digest"),
         ),
         profile_path: crate::profile::relative_capture_path("demo::tests", name),
         name: name.to_owned(),
@@ -338,7 +342,7 @@ fn write_named_capture(paths: &RunPaths, name: &str) -> crate::profile::Isolated
     let capture = crate::profile::capture_path(&profiles, "demo::tests", name);
     fs::create_dir_all(capture.parent().expect("suite directory")).expect("suite directory");
     fs::write(&capture, sampled_profile(0)).expect("sampled capture");
-    isolated_capture(capture, name, &format!("ok {name}\n"))
+    isolated_capture(&capture, name, &format!("ok {name}\n"))
 }
 
 fn identity(name: &str) -> (String, String) {
@@ -368,7 +372,7 @@ pub(super) fn profiled_lane(profile: &str, execution: &str) -> (TempDir, RunPath
     fs::write(&capture, profile).expect("sampled capture");
     write_json(
         &profiles.join("isolated.json"),
-        &vec![isolated_capture(capture.clone(), "one", execution)],
+        &vec![isolated_capture(&capture, "one", execution)],
     )
     .expect("profile metadata");
     write_profile_selection(

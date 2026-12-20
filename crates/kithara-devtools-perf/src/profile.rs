@@ -178,7 +178,7 @@ impl ProfileOutput {
     fn publish(
         &self,
         mut staging: TempDir,
-        isolated: Vec<IsolatedRun>,
+        isolated: &[IsolatedRun],
         selection: &ProfileSelection,
         root: &Path,
     ) -> Result<()> {
@@ -187,11 +187,11 @@ impl ProfileOutput {
             staging.path().parent() == Some(self.directory.as_path()),
             "profile staging must share its output directory"
         );
-        validate_profiles(&isolated, &selection.selected, staging.path(), 0, "")?;
+        validate_profiles(isolated, &selection.selected, staging.path(), 0, "")?;
         ensure_source(root, &selection.commit)?;
         let destination = evidence_dir(&self.directory);
         let isolated_json =
-            serde_json::to_vec_pretty(&isolated).context("serialize isolated runs")?;
+            serde_json::to_vec_pretty(isolated).context("serialize isolated runs")?;
         let selection_json =
             serde_json::to_vec_pretty(selection).context("serialize profile selection")?;
         for (name, bytes) in [
@@ -613,7 +613,7 @@ pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig, root: &Path) 
         limit: params.limit,
         selected: expected,
     };
-    output.publish(staging, isolated, &selection, root)?;
+    output.publish(staging, &isolated, &selection, root)?;
     Ok(())
 }
 

@@ -14,7 +14,7 @@ fn final_source_failure_does_not_publish_profile_metadata() {
         let output = ProfileOutput::claim(profiles.path()).expect("output claim");
         let staging = output.begin().expect("private attempt");
         let capture = sampled_profile(staging.path(), "suite", "offender");
-        let runs = vec![isolated("suite", "offender", capture.clone())];
+        let runs = [isolated("suite", "offender", &capture)];
         let selection = ProfileSelection {
             threshold_ms: 1000.0,
             limit: None,
@@ -47,7 +47,7 @@ fn final_source_failure_does_not_publish_profile_metadata() {
         let source_error = ensure_source(source.path(), &selection.commit)
             .expect_err("source changed during capture");
         let error = output
-            .publish(staging, runs, &selection, source.path())
+            .publish(staging, &runs, &selection, source.path())
             .expect_err("final source check must block qualification");
         assert_eq!(error.to_string(), source_error.to_string());
         assert!(!evidence_dir(profiles.path()).exists());
@@ -64,7 +64,7 @@ fn empty_recollection_preserves_qualified_profile_evidence() {
     let output = ProfileOutput::claim(profiles.path()).expect("output claim");
     let staging = output.begin().expect("private attempt");
     let capture = sampled_profile(staging.path(), "suite", "offender");
-    let runs = vec![isolated("suite", "offender", capture)];
+    let runs = [isolated("suite", "offender", &capture)];
     let selection = ProfileSelection {
         limit: None,
         commit,
@@ -74,7 +74,7 @@ fn empty_recollection_preserves_qualified_profile_evidence() {
         threshold_ms: 1000.0,
     };
     output
-        .publish(staging, runs, &selection, source.path())
+        .publish(staging, &runs, &selection, source.path())
         .expect("qualified original evidence");
     let committed = evidence_dir(profiles.path());
     let paths = [
@@ -104,7 +104,7 @@ fn empty_capture_cannot_complete_collection() {
     let temp = tempfile::tempdir().expect("profile fixture");
     let output = sampled_profile(temp.path(), "suite", "offender");
     fs::write(&output, r#"{"meta":{"interval":1.0},"threads":[]}"#).expect("empty sampler output");
-    let run = isolated("suite", "offender", output);
+    let run = isolated("suite", "offender", &output);
     assert!(
         validate_profiles(&[run], &[identity("suite", "offender")], temp.path(), 0, "").is_err()
     );
@@ -114,7 +114,7 @@ fn empty_capture_cannot_complete_collection() {
 fn unsuccessful_profile_cannot_complete_collection() {
     let temp = tempfile::tempdir().expect("profile fixture");
     let output = sampled_profile(temp.path(), "suite", "offender");
-    let mut run = isolated("suite", "offender", output.clone());
+    let mut run = isolated("suite", "offender", &output);
     let expected = [identity("suite", "offender")];
     validate_profiles(std::slice::from_ref(&run), &expected, temp.path(), 0, "")
         .expect("complete profile");
@@ -132,10 +132,10 @@ pub(super) fn identity(suite: &str, name: &str) -> (String, String) {
     (suite.to_owned(), name.to_owned())
 }
 
-pub(super) fn isolated(suite: &str, name: &str, profile_path: PathBuf) -> IsolatedRun {
+pub(super) fn isolated(suite: &str, name: &str, profile_path: &Path) -> IsolatedRun {
     IsolatedRun {
         profile_sha256: Some(hex::encode(Sha256::digest(
-            fs::read(&profile_path).expect("capture bytes"),
+            fs::read(profile_path).expect("capture bytes"),
         ))),
         execution: format!("ok {name}\n"),
         exit_code: Some(0),
@@ -205,18 +205,18 @@ fn subset_duplicate_and_unexpected_captures_cannot_complete_collection() {
     let first = sampled_profile(temp.path(), "s", "slow_a");
     let second = sampled_profile(temp.path(), "s", "slow_b");
     let expected = [identity("s", "slow_a"), identity("s", "slow_b")];
-    let subset = [isolated("s", "slow_a", first.clone())];
+    let subset = [isolated("s", "slow_a", &first)];
     assert!(validate_profiles(&subset, &expected, temp.path(), 0, "").is_err());
 
     let duplicate = [
-        isolated("s", "slow_a", first.clone()),
-        isolated("s", "slow_a", second.clone()),
+        isolated("s", "slow_a", &first),
+        isolated("s", "slow_a", &second),
     ];
     assert!(validate_profiles(&duplicate, &[identity("s", "slow_a")], temp.path(), 0, "").is_err());
 
     let unexpected = [
-        isolated("s", "slow_a", first.clone()),
-        isolated("s", "other", second.clone()),
+        isolated("s", "slow_a", &first),
+        isolated("s", "other", &second),
     ];
     assert!(
         validate_profiles(&unexpected, &[identity("s", "slow_a")], temp.path(), 0, "").is_err()
@@ -229,8 +229,8 @@ fn distinct_identities_cannot_reuse_one_capture() {
     let capture = sampled_profile(temp.path(), "s", "slow_a");
     let expected = [identity("s", "slow_a"), identity("s", "slow_b")];
     let mut reused = [
-        isolated("s", "slow_a", capture.clone()),
-        isolated("s", "slow_b", capture.clone()),
+        isolated("s", "slow_a", &capture),
+        isolated("s", "slow_b", &capture),
     ];
     reused[1].profile_path = reused[0].profile_path.clone();
     assert!(validate_profiles(&reused, &expected, temp.path(), 0, "").is_err());
@@ -243,16 +243,16 @@ fn capture_paths_and_contents_must_belong_to_distinct_identities() {
     let second = sampled_profile(temp.path(), "s", "slow_b");
     let expected = [identity("s", "slow_a"), identity("s", "slow_b")];
     let mut swapped = [
-        isolated("s", "slow_a", second.clone()),
-        isolated("s", "slow_b", first.clone()),
+        isolated("s", "slow_a", &second),
+        isolated("s", "slow_b", &first),
     ];
     swapped[0].profile_path = relative_capture_path("s", "slow_b");
     swapped[1].profile_path = relative_capture_path("s", "slow_a");
     assert!(validate_profiles(&swapped, &expected, temp.path(), 0, "").is_err());
 
     let mut runs = [
-        isolated("s", "slow_a", first.clone()),
-        isolated("s", "slow_b", second.clone()),
+        isolated("s", "slow_a", &first),
+        isolated("s", "slow_b", &second),
     ];
     validate_profiles(&runs, &expected, temp.path(), 0, "").expect("distinct captures");
     fs::copy(&first, &second).expect("copy capture");
@@ -292,8 +292,8 @@ fn full_and_pilot_selections_match_lane_slow_identities() {
     let first = sampled_profile(temp.path(), "s", "slow_a");
     let second = sampled_profile(temp.path(), "s", "slow_b");
     let complete = [
-        isolated("s", "slow_a", first.clone()),
-        isolated("s", "slow_b", second.clone()),
+        isolated("s", "slow_a", &first),
+        isolated("s", "slow_b", &second),
     ];
     validate_profiles(&complete, &full, temp.path(), 0, "").expect("full capture");
 
