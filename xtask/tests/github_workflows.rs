@@ -5136,7 +5136,11 @@ fn dispatch_verifies_the_plan_before_any_caller_admission_flags_are_used() {
     let paths = mapping_field(mapping_field(retain, "with").as_mapping().unwrap(), "path")
         .as_str()
         .unwrap();
-    assert!(paths.lines().any(|path| path == ".ci-artifacts/plan/graph.md"));
+    assert!(
+        paths
+            .lines()
+            .any(|path| path == ".ci-artifacts/plan/graph.md")
+    );
     for job in workflow_job_names(jobs) {
         if job != "verify-plan" {
             let def = workflow_job(jobs, &job);

@@ -423,10 +423,9 @@ fn readable_graph_retains_delegation_dependencies_and_non_executing_definitions(
                     } else {
                         "delegated"
                     };
-                    assert!(row.contains(&format!(
-                        "{disposition}: {owner:?} / {}",
-                        admission.pool
-                    )));
+                    assert!(
+                        row.contains(&format!("{disposition}: {owner:?} / {}", admission.pool))
+                    );
                 }
             }
         }

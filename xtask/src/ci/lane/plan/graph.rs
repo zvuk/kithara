@@ -49,7 +49,14 @@ pub(super) fn render(catalog: &Catalog, plan: &Plan, frontend: Fleet) -> String 
         output.push_str(&format!(
             "| {} | {reason} | {} |\n",
             cell(id),
-            cell(&definition.needs.iter().cloned().collect::<Vec<_>>().join(", ")),
+            cell(
+                &definition
+                    .needs
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         ));
     }
     output.push_str("\n## Frozen pool availability\n\n| Pool | Provider | Platform | Admission |\n| --- | --- | --- | --- |\n");
