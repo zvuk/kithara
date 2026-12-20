@@ -8,10 +8,7 @@ use kithara::{
     analysis::TrackAnalysis,
     platform::{
         time::{Duration, timeout},
-        tokio::{
-            sync::{mpsc, watch},
-            task,
-        },
+        tokio::sync::{mpsc, watch},
     },
 };
 use kithara_test_fixtures::assets;
@@ -483,10 +480,34 @@ fn an_unknown_format_names_both_formats() {
     assert!(stderr.contains("binary"), "{stderr}");
 }
 
+#[cfg(unix)]
+struct InterruptChild(std::process::Child);
+
+#[cfg(unix)]
+impl Drop for InterruptChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(unix)]
+fn drain_pipe(
+    mut pipe: impl std::io::Read + Send + 'static,
+) -> std::thread::JoinHandle<std::io::Result<Vec<u8>>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })
+}
+
 /// Runs five tracks with `options`, holds the third at its source and
 /// interrupts the tool while it waits.
 #[cfg(unix)]
 async fn interrupted_at_the_third_of_five(options: &[&str]) -> Output {
+    use kithara::platform::time::sleep;
+
     let (entered, mut requests) = mpsc::channel(1);
     let (gate, blocked) = watch::channel(false);
     let router = Router::new().route(
@@ -512,14 +533,22 @@ async fn interrupted_at_the_third_of_five(options: &[&str]) -> Output {
         json!({"id":"fourth","src":path}),
         json!({"id":"fifth","src":path}),
     ]);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_kithara-analyze"))
-        .args(options)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("binary");
+    let mut child = InterruptChild(
+        Command::new(env!("CARGO_BIN_EXE_kithara-analyze"))
+            .args(options)
+            // A blocked pipe must not occupy the only runtime worker.
+            .env("TOKIO_WORKER_THREADS", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("binary"),
+    );
+    // Drain both pipes before the child can block on a full output buffer.
+    let stdout = drain_pipe(child.0.stdout.take().expect("stdout"));
+    let stderr = drain_pipe(child.0.stderr.take().expect("stderr"));
     child
+        .0
         .stdin
         .take()
         .expect("stdin")
@@ -527,26 +556,38 @@ async fn interrupted_at_the_third_of_five(options: &[&str]) -> Output {
         .expect("input");
     let opened = timeout(Duration::from_secs(10), requests.recv()).await;
     let signal = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
+        .args(["-INT", &child.0.id().to_string()])
         .status()
         .expect("SIGINT");
-    let mut wait = task::spawn_blocking(move || child.wait_with_output());
-    let finished = timeout(Duration::from_secs(10), &mut wait).await;
-    gate.send(true).expect("release source");
-    let output = match finished {
-        Ok(output) => output.expect("wait task").expect("output"),
-        Err(error) => {
-            wait.await.expect("cleanup task").expect("cleanup output");
-            panic!("SIGINT must terminate while the source remains blocked: {error:?}");
+    let finished = timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(status) = child.0.try_wait().expect("child status") {
+                break status;
+            }
+            sleep(Duration::from_millis(1)).await;
         }
-    };
+    })
+    .await;
+    // Reap the child before releasing its source, including on timeout.
+    drop(child);
+    gate.send(true).expect("release source");
+    let status = finished.expect("SIGINT must terminate while the source remains blocked");
     assert!(signal.success());
     assert!(opened.expect("third source opens").is_some());
-    output
+    Output {
+        status,
+        stdout: stdout
+            .join()
+            .expect("stdout reader")
+            .expect("stdout output"),
+        stderr: stderr
+            .join()
+            .expect("stderr reader")
+            .expect("stderr output"),
+    }
 }
 
-#[cfg(unix)]
-#[kithara::test(tokio, multi_thread, native, flash(false))]
+#[kithara::test(platform = not(windows), tokio, multi_thread, native, flash(false))]
 async fn an_interrupted_binary_batch_leaves_no_file_for_the_cancelled_track() {
     let directory = TestTempDir::new();
     let output = interrupted_at_the_third_of_five(&[
@@ -576,8 +617,7 @@ async fn an_interrupted_binary_batch_leaves_no_file_for_the_cancelled_track() {
     assert!(third.contains("cancelled"), "{third}");
 }
 
-#[cfg(unix)]
-#[kithara::test(tokio, multi_thread, native, flash(false))]
+#[kithara::test(platform = not(windows), tokio, multi_thread, native, flash(false))]
 async fn sigint_writes_the_inflight_cancellation_and_exits_one() {
     let output =
         interrupted_at_the_third_of_five(&["--jobs", "1", "--artifacts", "waveform", "-"]).await;
