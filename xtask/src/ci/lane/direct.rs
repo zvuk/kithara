@@ -275,7 +275,7 @@ mod tests {
     /// The weekly health report runs semver-checks only when it reads the
     /// weekly kind, and a GitHub job hands the kind to this process alone.
     #[test]
-    fn a_lane_tells_its_steps_the_kind_and_pinned_nightly() {
+    fn a_lane_tells_its_steps_the_kind_it_runs_in() {
         let process = Process::new(
             Path::new("/runner/_work/kithara/kithara"),
             executor_vars(
