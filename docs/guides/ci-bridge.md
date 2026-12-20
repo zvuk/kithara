@@ -17,6 +17,7 @@
 
 - Default branches fast-forward only, in whichever direction is behind. Never synthesize commits or force-push diverged branches.
 - For open PR heads, the bridge reads the PR source repo (no fork/host allowlist). Actions jobs, commit statuses, and check runs map under `GitHub /` (summary: `kithara/github-ci`). External CI must publish to that source repo and exact commit. Observed `ci.yml` still requires passing `CI required`.
+- Source commit statuses exclude `kithara/pr-size`, `kithara/github-ci`, `kithara/gitlab-verification`, `kithara/ci`, and the `GitHub /`, `GitLab /`, and `kithara/check/` namespaces, without case sensitivity. Native check runs keep their provider identity even when their names match those contexts.
 - GitLab verification parent and child jobs map under `GitLab /` with source links and diagnostic text. External CI must emit separate signals per job; private unpublished jobs stay invisible. Jobs keep actual results, including failures GitLab's verdict allows.
 - `kithara/gitlab-verification` is the merge verdict against its recorded base. Missing runs, active retries, and unreadable sources cannot reuse a previous green summary.
 
