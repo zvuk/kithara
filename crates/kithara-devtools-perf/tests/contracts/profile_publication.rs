@@ -154,28 +154,57 @@ fn abandoned_private_attempt_does_not_block_retry_or_get_deleted() {
     );
 }
 
-#[test]
-fn many_captures_release_descriptors_and_still_reject_file_aliases() {
-    let profiles = tempfile::tempdir().expect("profile fixture");
-    let mut runs = Vec::new();
-    let mut expected = Vec::new();
-    for index in 0..128 {
-        let name = format!("offender_{index}");
-        let capture = sampled_profile(profiles.path(), "suite", &name);
-        runs.push(isolated("suite", &name, &capture));
-        expected.push(identity("suite", &name));
+#[cfg(unix)]
+mod descriptor_budget {
+    use super::*;
+
+    #[test]
+    fn many_captures_release_descriptors_and_still_reject_file_aliases() {
+        const CHILD: &str = "KITHARA_PROFILE_FD_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let name = concat!(
+                module_path!(),
+                "::many_captures_release_descriptors_and_still_reject_file_aliases"
+            );
+            let name = name.split_once("::").expect("crate-qualified test").1;
+            let output = Command::new("sh")
+                .args(["-c", "ulimit -n 64 && exec \"$@\"", "profile-fd-child"])
+                .arg(std::env::current_exe().expect("test executable"))
+                .args([name, "--exact", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .expect("run descriptor-limited child");
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+        let limit = Command::new("sh")
+            .args(["-c", "ulimit -n"])
+            .output()
+            .expect("read child descriptor limit");
+        assert!(limit.status.success());
+        assert_eq!(String::from_utf8_lossy(&limit.stdout).trim(), "64");
+        let profiles = tempfile::tempdir().expect("profile fixture");
+        let mut runs = Vec::new();
+        let mut expected = Vec::new();
+        for index in 0..128 {
+            let name = format!("offender_{index}");
+            let capture = sampled_profile(profiles.path(), "suite", &name);
+            runs.push(isolated("suite", &name, &capture));
+            expected.push(identity("suite", &name));
+        }
+        let summaries = validate_profiles(&runs, &expected, profiles.path(), 0, "worker")
+            .expect("independent profiles fit a bounded descriptor budget");
+        assert_eq!(summaries.len(), 128);
+        let alias = capture_path(profiles.path(), "suite", "alias");
+        fs::hard_link(capture_path(profiles.path(), "suite", "offender_0"), &alias)
+            .expect("alias capture");
+        runs.push(isolated("suite", "alias", &alias));
+        expected.push(identity("suite", "alias"));
+        let error = validate_profiles(&runs, &expected, profiles.path(), 0, "worker")
+            .expect_err("bounded descriptor use must preserve alias checks");
+        assert_eq!(error.to_string(), "profile file reused for suite alias");
     }
-    let summaries = validate_profiles(&runs, &expected, profiles.path(), 0, "worker")
-        .expect("independent profiles fit a bounded descriptor budget");
-    assert_eq!(summaries.len(), 128);
-    let alias = capture_path(profiles.path(), "suite", "alias");
-    fs::hard_link(capture_path(profiles.path(), "suite", "offender_0"), &alias)
-        .expect("alias capture");
-    runs.push(isolated("suite", "alias", &alias));
-    expected.push(identity("suite", "alias"));
-    let error = validate_profiles(&runs, &expected, profiles.path(), 0, "worker")
-        .expect_err("bounded descriptor use must preserve alias checks");
-    assert_eq!(error.to_string(), "profile file reused for suite alias");
 }
 
 #[test]
@@ -200,13 +229,13 @@ fn real_samply_capture_round_trips_through_qualification() {
     let output = ProfileOutput::claim(profiles.path()).expect("output claim");
     let staging = output.begin().expect("private attempt");
     let suite = "kithara-devtools-perf";
-    let name = "profile::tests::final_source_failure_does_not_publish_profile_metadata";
+    let name = "profile::publication_tests::samply_cpu_workload";
     let capture = capture_path(staging.path(), suite, name);
     fs::create_dir_all(capture.parent().expect("suite directory")).expect("suite directory");
     let execution = NamedTempFile::new().expect("execution log");
     let binary = std::env::current_exe().expect("test executable");
     let mut command = samply_command("samply", &capture, &binary, name, execution.path());
-    command.current_dir(source);
+    command.arg("--ignored").current_dir(source);
     let started = Instant::now();
     let mut child = command.spawn().expect("start Samply");
     let (exit_code, timed_out) =
@@ -259,4 +288,21 @@ fn real_samply_capture_round_trips_through_qualification() {
                 .any(|wait| wait.attributed.contains("kithara")),
         "real capture must retain owner attribution"
     );
+}
+
+#[test]
+#[ignore = "CPU workload for the manual native Samply contract"]
+fn samply_cpu_workload() {
+    let profile = crate::contract_fixtures::gecko_samples(
+        serde_json::json!(vec![0; 4096]),
+        Some(serde_json::json!(vec![1_000_000; 4096])),
+        Some(4096),
+    )
+    .to_string();
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(1) {
+        let summary = gecko::summarize(std::hint::black_box(&profile), 20, "worker")
+            .expect("CPU workload profile");
+        assert_eq!(std::hint::black_box(summary).on_cpu_ms, 4096.0);
+    }
 }
