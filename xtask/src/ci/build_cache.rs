@@ -107,6 +107,11 @@ pub(crate) fn reclaim_at_least(target_dirs: &[PathBuf], bytes_needed: u64) -> Re
     Ok(())
 }
 
+enum Reclamation<'a> {
+    Search(&'a dyn Fn() -> Result<Vec<PathBuf>>),
+    Disabled,
+}
+
 /// Admit a job once `volume` has `required` bytes free. Refuse only when
 /// nothing remains to reclaim or wait for.
 ///
@@ -125,22 +130,38 @@ pub(crate) fn admit(
     required: u64,
     wait: Duration,
 ) -> Result<()> {
+    admit_with(volume, searched, Reclamation::Search(roots), required, wait)
+}
+
+fn admit_with(
+    volume: &Path,
+    searched: &[&Path],
+    reclamation: Reclamation<'_>,
+    required: u64,
+    wait: Duration,
+) -> Result<()> {
     if free_bytes(volume)? >= required {
         return Ok(());
     }
     let deadline = Instant::now() + wait;
     loop {
         let free = free_bytes(volume)?;
-        let reclaimed_from = reclaim_shortfall(&roots()?, searched, free, required)?;
+        let reclaimed_from = match &reclamation {
+            Reclamation::Search(roots) => {
+                Some(reclaim_shortfall(&roots()?, searched, free, required)?)
+            }
+            Reclamation::Disabled => None,
+        };
         let free = free_bytes(volume)?;
         if free >= required {
             return Ok(());
         }
         let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-            bail!(
-                "{}",
-                refusal(volume, free, required, searched, reclaimed_from)
-            );
+            let message = match reclaimed_from {
+                Some(count) => refusal(volume, free, required, searched, count),
+                None => disabled_refusal(volume, free, required, searched),
+            };
+            bail!("{message}");
         };
         warn!(
             free_bytes = free,
@@ -160,6 +181,11 @@ pub(crate) fn admit_for_job(
     roots: &dyn Fn() -> Result<Vec<PathBuf>>,
     var: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<()> {
+    let (required, wait) = job_room(var)?;
+    admit(volume, searched, roots, required, wait)
+}
+
+fn job_room(var: &dyn Fn(&str) -> Option<OsString>) -> Result<(u64, Duration)> {
     let told = |name: &str| {
         var(name)
             .and_then(|value| value.into_string().ok())
@@ -168,22 +194,30 @@ pub(crate) fn admit_for_job(
                 format!("a CI job told its build root must be told {name} as a whole number")
             })
     };
-    admit(
-        volume,
-        searched,
-        roots,
+    Ok((
         told(consts::JOB_ROOM_BYTES_ENV)?,
         Duration::from_secs(told(consts::JOB_ROOM_WAIT_ENV)?),
-    )
+    ))
 }
 
 /// Waits for room on a declared lane's slots volume before it takes a slot.
 /// Executor cleanup safety is not verified, so this path removes no caches.
 pub(crate) fn admit_lane(slots: &Path, var: &dyn Fn(&str) -> Option<OsString>) -> Result<()> {
+    let (required, wait) = job_room(var)?;
     fs::create_dir_all(slots)
         .with_context(|| format!("create CI lane slots {}", slots.display()))?;
-    admit_for_job(slots, &[slots], &|| Ok(Vec::new()), var)
-        .context("lane admission cannot reclaim caches without verified executor cleanup safety")
+    admit_with(slots, &[slots], Reclamation::Disabled, required, wait)
+}
+
+fn disabled_refusal(volume: &Path, free: u64, required: u64, allowed: &[&Path]) -> String {
+    let shortfall = required.saturating_sub(free);
+    format!(
+        "the volume holding {} has {free} bytes free and a job needs {required} bytes \
+         (shortfall {shortfall}); direct-lane cache reclamation is disabled; \
+         no cache search or deletion was attempted; allowed roots: {}",
+        volume.display(),
+        listed(allowed)
+    )
 }
 
 /// Admits a leased build selected outside the declared Linux lane adapter.
@@ -1072,6 +1106,46 @@ mod tests {
 
     use super::*;
     use crate::ci::build_dir::fixture::git_checkout;
+
+    #[test]
+    fn disabled_reclamation_refusal_reports_facts_without_inferring_occupancy() {
+        let volume = Path::new("/ci/slots");
+        assert_eq!(
+            disabled_refusal(volume, 10, 20, &[volume]),
+            "the volume holding /ci/slots has 10 bytes free and a job needs 20 bytes (shortfall 10); direct-lane cache reclamation is disabled; no cache search or deletion was attempted; allowed roots: /ci/slots"
+        );
+    }
+
+    #[test]
+    fn lane_admission_retains_missing_configuration_errors() {
+        let root = tempfile::tempdir().unwrap();
+        let slots = root.path().join("slots");
+        let error = admit_lane(&slots, &|_| None).unwrap_err();
+        let message = format!("{error:#}");
+
+        assert!(message.contains(consts::JOB_ROOM_BYTES_ENV));
+        assert!(!message.contains("reclamation is disabled"));
+        assert!(!message.contains("executor cleanup safety"));
+        assert!(!slots.exists());
+    }
+
+    #[test]
+    fn lane_admission_retains_the_filesystem_error() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("file");
+        fs::write(&file, "keep").unwrap();
+        let error = admit_lane(&file, &|name| match name {
+            consts::JOB_ROOM_BYTES_ENV | consts::JOB_ROOM_WAIT_ENV => Some("0".into()),
+            _ => None,
+        })
+        .unwrap_err();
+        let message = format!("{error:#}");
+
+        assert!(error.downcast_ref::<io::Error>().is_some());
+        assert!(message.contains(file.to_str().unwrap()));
+        assert!(!message.contains("reclamation is disabled"));
+        assert!(!message.contains("executor cleanup safety"));
+    }
 
     #[test]
     fn a_refusal_with_nothing_to_reclaim_does_not_claim_it_reclaimed() {

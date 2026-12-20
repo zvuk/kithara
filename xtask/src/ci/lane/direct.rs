@@ -2005,7 +2005,7 @@ cargo.packages = ["tools"]
         .collect();
         let required = u64::MAX.to_string();
 
-        run_in(
+        let error = run_in(
             &args,
             &ctx,
             &environment(&[
@@ -2016,6 +2016,24 @@ cargo.packages = ["tools"]
             ]),
         )
         .expect_err("no volume has u64::MAX bytes free");
+
+        let refusal = format!("{error:#}");
+        assert!(
+            refusal.contains(&builds.path().display().to_string()),
+            "the refusal names the admission volume: {error:#}"
+        );
+        assert!(
+            refusal.contains(&required),
+            "the refusal names the exact requested byte count: {error:#}"
+        );
+        assert!(
+            refusal.contains("direct-lane cache reclamation is disabled"),
+            "{error:#}"
+        );
+        assert!(
+            refusal.contains("no cache search or deletion was attempted"),
+            "{error:#}"
+        );
 
         for file in sentinels {
             assert_eq!(fs::read_to_string(file).unwrap(), "keep");

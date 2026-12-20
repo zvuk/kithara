@@ -299,6 +299,13 @@ mod tests {
 
             let message = format!("{error:#}");
             assert!(message.contains(slots.to_str().unwrap()));
+            assert!(message.contains(&format!("a job needs {required} bytes")));
+            assert!(message.contains("bytes free"));
+            assert!(message.contains("shortfall"));
+            assert!(message.contains("direct-lane cache reclamation is disabled"));
+            assert!(message.contains("no cache search or deletion was attempted"));
+            assert!(!message.contains("no reclaimable build cache"));
+            assert!(!message.contains("the space is held by live work"));
             assert!(!message.contains("private-neighbor"));
             assert_eq!(
                 fs::read_to_string(path.join("debug/artifact")).unwrap(),
