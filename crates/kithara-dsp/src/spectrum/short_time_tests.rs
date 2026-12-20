@@ -6,7 +6,7 @@ use super::{Fft, FftLen, ShortTime};
 fn edits_follow_completed_hops_across_empty_and_partial_blocks() {
     let fft = Fft::new(FftLen::new(16).expect("valid length")).expect("FFT setup");
     let mut kernel = ShortTime::new(fft, &pools()).expect("stream buffers fit");
-    let mut calls = 0;
+    let mut calls = 0_usize;
     let mut processed = 0_usize;
     for frames in [0, 1, 2, 1, 4, 3, 1, 0, 19] {
         kernel
