@@ -60,6 +60,7 @@ pub(crate) struct ProfileSelection {
     pub(crate) lane: String,
     pub(crate) run_id: String,
     pub(crate) selected: Vec<(String, String)>,
+    pub(crate) threshold_ms: f64,
 }
 
 pub(crate) fn lane_slow_identities(slow: &slow::SlowReport, lane: &str) -> Vec<(String, String)> {
@@ -80,6 +81,10 @@ pub(crate) fn expected_profile_identities(
     recorded: &ProfileSelection,
     commit: &str,
 ) -> Result<Vec<(String, String)>> {
+    ensure!(
+        recorded.threshold_ms.to_bits() == slow.threshold_ms.to_bits(),
+        "profile selection threshold mismatch"
+    );
     let full = lane_slow_identities(slow, lane);
     ensure!(
         recorded.run_id == slow.run_id,
@@ -532,6 +537,7 @@ pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig, root: &Path) 
         });
     }
     let selection = ProfileSelection {
+        threshold_ms: slow.threshold_ms,
         run_id: params.run_id.clone(),
         commit: plan.commit.clone(),
         lane: params.lane.clone(),
@@ -620,6 +626,7 @@ mod tests {
             let capture = sampled_profile(profiles.path(), "suite", "offender");
             let runs = [isolated("suite", "offender", capture.clone())];
             let selection = ProfileSelection {
+                threshold_ms: 1000.0,
                 limit: None,
                 commit,
                 lane: "flash-on-http".to_owned(),
@@ -848,6 +855,7 @@ mod tests {
                 &slow,
                 "flash-on-http",
                 &ProfileSelection {
+                    threshold_ms: 1000.0,
                     run_id: "run".to_owned(),
                     commit: "source".to_owned(),
                     lane: "flash-on-http".to_owned(),
@@ -870,6 +878,7 @@ mod tests {
         validate_profiles(&complete, &full, temp.path(), 0, "").expect("full capture");
 
         let recorded = ProfileSelection {
+            threshold_ms: 1000.0,
             run_id: "run".to_owned(),
             commit: "source".to_owned(),
             lane: "flash-on-http".to_owned(),
@@ -887,6 +896,7 @@ mod tests {
     fn recorded_selection_must_match_lane_limit_and_slow_prefix() {
         let slow = two_lane_slow_report();
         let wrong_lane = ProfileSelection {
+            threshold_ms: 1000.0,
             run_id: "run".to_owned(),
             commit: "source".to_owned(),
             lane: "flash-off-http".to_owned(),
@@ -898,6 +908,7 @@ mod tests {
         );
 
         let forged = ProfileSelection {
+            threshold_ms: 1000.0,
             run_id: "run".to_owned(),
             commit: "source".to_owned(),
             lane: "flash-on-http".to_owned(),

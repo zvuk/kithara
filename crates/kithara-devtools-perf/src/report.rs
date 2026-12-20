@@ -405,6 +405,7 @@ mod tests {
         fs::write(
             dir.join("selection.json"),
             serde_json::to_vec(&ProfileSelection {
+                threshold_ms: 1000.0,
                 run_id: "run".to_owned(),
                 commit: COMMIT.to_owned(),
                 lane: LANE.to_owned(),
@@ -493,6 +494,7 @@ mod tests {
         fs::write(
             profiles.join("selection.json"),
             serde_json::to_vec(&ProfileSelection {
+                threshold_ms: 1000.0,
                 run_id: "other-run".to_owned(),
                 commit: COMMIT.to_owned(),
                 lane: LANE.to_owned(),
@@ -507,6 +509,7 @@ mod tests {
         fs::write(
             profiles.join("selection.json"),
             serde_json::to_vec(&ProfileSelection {
+                threshold_ms: 1000.0,
                 run_id: "run".to_owned(),
                 commit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
                 lane: LANE.to_owned(),

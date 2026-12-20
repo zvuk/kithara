@@ -473,9 +473,11 @@ mod tests {
 
     fn write_profile_selection(paths: &RunPaths, lane: &str, selected: Vec<(String, String)>) {
         let (plan, _) = read_matrix(paths, "run").expect("matrix plan");
+        let slow = crate::slow::load_report(paths, "run").expect("slow selection settings");
         write_json(
             &paths.profiles_dir(lane).join("selection.json"),
             &crate::profile::ProfileSelection {
+                threshold_ms: slow.threshold_ms,
                 run_id: "run".to_owned(),
                 commit: plan.commit,
                 lane: lane.to_owned(),
@@ -583,6 +585,80 @@ mod tests {
     }
 
     #[test]
+    fn rerunning_slow_with_a_new_threshold_cannot_requalify_a_pilot() {
+        let (temp, paths) = fixture();
+        for repeat in 1..=3 {
+            let dir = paths.repeat_dir(LANE, repeat);
+            let inventory_path = dir.join("inventory.json");
+            let mut inventory: serde_json::Value = read_json(&inventory_path).expect("inventory");
+            let cases = &mut inventory["rust-suites"]["demo::tests"]["testcases"];
+            cases["two"] = cases["one"].clone();
+            write_json(&inventory_path, &inventory).expect("two measured tests");
+            change_report(&paths, repeat, |xml| {
+                let xml = xml
+                    .replace("time=\"0.1\"", "time=\"3\"")
+                    .replace("time=\"1.5\"", "time=\"3\"");
+                let start = xml.find("<testcase ").expect("first case");
+                let end = xml.find("</testcase>").expect("case end") + "</testcase>".len();
+                let second = xml[start..end]
+                    .replace("name=\"one\"", "name=\"two\"")
+                    .replace("demo::one", "demo::two")
+                    .replace("time=\"3\"", "time=\"2\"");
+                xml.replace("</testsuite>", &format!("{second}</testsuite>"))
+            });
+            let mut meta: RepeatMeta = read_json(&dir.join("meta.json")).expect("receipt");
+            meta.inventory_sha256 = digest(
+                &inventory_path,
+                kithara_devtools_context::consts::MAX_INVENTORY_BYTES,
+                "inventory",
+            )
+            .expect("inventory digest");
+            meta.finished_unix_ms = 5000;
+            meta.duration_secs = 4.1;
+            write_json(&dir.join("meta.json"), &meta).expect("receipt for both cases");
+        }
+        crate::slow::run(temp.path(), "run", 1000.0, false).expect("original slow threshold");
+        let profiles = paths.profiles_dir(LANE);
+        let capture = crate::profile::capture_path(&profiles, "demo::tests", "one");
+        fs::create_dir_all(capture.parent().expect("suite directory")).expect("suite directory");
+        fs::write(&capture, sampled_profile(0)).expect("pilot capture");
+        write_json(
+            &profiles.join("isolated.json"),
+            &[isolated_capture(capture, "ok one\n")],
+        )
+        .expect("pilot capture metadata");
+        write_profile_selection(
+            &paths,
+            LANE,
+            vec![("demo::tests".to_owned(), "one".to_owned())],
+        );
+        let selection_path = profiles.join("selection.json");
+        let mut selection: crate::profile::ProfileSelection =
+            read_json(&selection_path).expect("selection");
+        selection.limit = Some(1);
+        write_json(&selection_path, &selection).expect("pilot selection");
+        let project = report_project();
+        crate::report::run(&project, temp.path(), "run", LANE).expect("original pilot");
+        let pilot = fs::read_to_string(paths.report_md()).expect("pilot report");
+        assert!(pilot.contains("Pilot profile selection: 1 of 2"));
+
+        crate::slow::run(temp.path(), "run", 2500.0, false).expect("recomputed slow threshold");
+        fs::remove_file(paths.report_md()).expect("remove original report");
+        let error = crate::report::run(&project, temp.path(), "run", LANE)
+            .expect_err("new threshold cannot turn an old pilot into full coverage");
+        assert_eq!(error.to_string(), "profile selection threshold mismatch");
+        assert!(!paths.report_md().exists());
+
+        crate::slow::run(temp.path(), "run", 1000.0, false).expect("restore original threshold");
+        crate::report::run(&project, temp.path(), "run", LANE)
+            .expect("same threshold keeps pilot valid");
+        assert_eq!(
+            fs::read_to_string(paths.report_md()).expect("restored pilot"),
+            pilot
+        );
+    }
+
+    #[test]
     fn report_rejects_zero_execution_changed_digest_and_context_mismatch() {
         let (temp, paths, _) = profiled_lane(&sampled_profile(0), "");
         assert!(crate::report::run(&report_project(), temp.path(), "run", LANE).is_err());
@@ -597,6 +673,7 @@ mod tests {
         write_json(
             &paths.profiles_dir(LANE).join("selection.json"),
             &crate::profile::ProfileSelection {
+                threshold_ms: 1000.0,
                 run_id: "run".to_owned(),
                 commit: "b".repeat(40),
                 lane: LANE.to_owned(),
