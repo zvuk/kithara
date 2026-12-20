@@ -8,7 +8,7 @@ use js_sys::{Float32Array, Object, Uint8Array};
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 use kithara_platform::{
     sync::mpsc,
-    thread::{assert_not_main_thread, keep_worker_alive, spawn_named},
+    thread::{assert_not_main_thread, spawn_named},
     time::Duration,
     tokio::task::spawn as task_spawn,
 };
@@ -185,20 +185,28 @@ fn host_main<S>(cmd_rx: mpsc::Receiver<HostCmd>, pools: PoolRegion<S>)
 where
     S: HasPool<f32> + Send + Sync + 'static,
 {
+    task_spawn(run_host(cmd_rx, pools));
+}
+
+async fn run_host<S>(cmd_rx: mpsc::Receiver<HostCmd>, pools: PoolRegion<S>)
+where
+    S: HasPool<f32> + Send + Sync + 'static,
+{
     assert_not_main_thread(concat!(module_path!(), "::host_main"));
-    keep_worker_alive();
 
-    task_spawn(async move {
-        let mut decoders = HashMap::new();
+    let mut decoders = HashMap::new();
 
-        while let Ok(cmd) = cmd_rx.recv_async().await {
-            dispatch(cmd, &mut decoders, &pools).await;
+    while let Ok(cmd) = cmd_rx.recv_async().await {
+        #[cfg(test)]
+        if matches!(cmd, HostCmd::Shutdown) {
+            break;
         }
+        dispatch(cmd, &mut decoders, &pools).await;
+    }
 
-        for (decoder_id, state) in decoders {
-            close_decoder(decoder_id, state);
-        }
-    });
+    for (decoder_id, state) in decoders {
+        close_decoder(decoder_id, state);
+    }
 }
 
 async fn dispatch<S>(cmd: HostCmd, decoders: &mut HashMap<u64, DecoderState>, pools: &PoolRegion<S>)
@@ -206,6 +214,8 @@ where
     S: HasPool<f32> + Send + Sync + 'static,
 {
     match cmd {
+        #[cfg(test)]
+        HostCmd::Shutdown => unreachable!("host loop handles shutdown before dispatch"),
         HostCmd::Open { id, reply_tx } => on_open(id, reply_tx, decoders, pools),
         HostCmd::Configure {
             decoder_id,
@@ -682,23 +692,39 @@ mod tests {
     }
 
     #[wasm_bindgen(inline_js = "
+let hostSetTimeout;
+let hostTimeouts;
 export function disableHostTimers() {
-    globalThis.setTimeout = () => 0;
+    hostSetTimeout = globalThis.setTimeout;
+    hostTimeouts = [];
+    globalThis.setTimeout = (...args) => {
+        hostTimeouts.push(args);
+        return 0;
+    };
+}
+export function restoreHostTimers() {
+    globalThis.setTimeout = hostSetTimeout;
+    for (const args of hostTimeouts) globalThis.setTimeout(...args);
+    hostTimeouts = [];
 }
 ")]
     extern "C" {
         #[wasm_bindgen(js_name = disableHostTimers)]
         fn disable_host_timers();
+        #[wasm_bindgen(js_name = restoreHostTimers)]
+        fn restore_host_timers();
     }
 
     #[kithara::test(wasm, timeout(Long))]
     async fn host_receives_commands_without_browser_timers() {
         let (cmd, cmd_rx) = mpsc::channel();
         let worker = spawn_named("webcodecs-host-without-timers", move || {
-            disable_host_timers();
-            host_main(cmd_rx, pools());
+            task_spawn(async move {
+                disable_host_timers();
+                run_host(cmd_rx, pools()).await;
+                restore_host_timers();
+            });
         });
-        std::mem::forget(worker);
         let (reply_tx, out) = mpsc::channel();
         cmd.send(HostCmd::Open { reply_tx, id: 1 })
             .expect("open host");
@@ -723,6 +749,11 @@ export function disableHostTimers() {
                 .expect("host reply");
             assert!(matches!(output, HostOut::Flushed { generation: 0 }));
         }
+        cmd.send(HostCmd::Shutdown).expect("stop host");
+        time::timeout(Duration::from_secs(5), worker.join_async())
+            .await
+            .expect("host worker must terminate after shutdown")
+            .expect("host worker must exit successfully");
     }
 
     #[kithara::test(wasm, timeout(Long))]
