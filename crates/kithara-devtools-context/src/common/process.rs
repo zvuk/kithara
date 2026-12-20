@@ -170,31 +170,6 @@ mod tests {
         assert!(!outcome.timed_out);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_timeout_stops_descendants_before_they_write() {
-        let temp = tempdir().unwrap();
-        let marker = temp.path().join("survivor");
-        let args = owned_cmd_args(&[
-            "-c",
-            "(sleep 0.3; echo survived > \"$1\") & wait",
-            "sh",
-            marker.to_str().unwrap(),
-        ]);
-        let outcome = run_process(&ProcessRequest {
-            program: "sh",
-            args: &args,
-            cwd: temp.path(),
-            stdout_path: &temp.path().join("stdout"),
-            stderr_path: &temp.path().join("stderr"),
-            timeout: Duration::from_millis(50),
-        })
-        .unwrap();
-        assert!(outcome.timed_out);
-        thread::sleep(Duration::from_millis(500));
-        assert!(!marker.exists());
-    }
-
     #[test]
     fn terminates_timed_out_process() {
         let temp = tempdir().expect("tempdir");
@@ -246,5 +221,34 @@ mod tests {
             Ok(consts::CHILD_SLEEP)
         );
         thread::sleep(Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    mod native {
+        use super::*;
+
+        #[test]
+        fn a_timeout_stops_descendants_before_they_write() {
+            let temp = tempdir().unwrap();
+            let marker = temp.path().join("survivor");
+            let args = owned_cmd_args(&[
+                "-c",
+                "(sleep 0.3; echo survived > \"$1\") & wait",
+                "sh",
+                marker.to_str().unwrap(),
+            ]);
+            let outcome = run_process(&ProcessRequest {
+                program: "sh",
+                args: &args,
+                cwd: temp.path(),
+                stdout_path: &temp.path().join("stdout"),
+                stderr_path: &temp.path().join("stderr"),
+                timeout: Duration::from_millis(50),
+            })
+            .unwrap();
+            assert!(outcome.timed_out);
+            thread::sleep(Duration::from_millis(500));
+            assert!(!marker.exists());
+        }
     }
 }

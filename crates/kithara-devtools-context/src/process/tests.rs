@@ -6,19 +6,13 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-#[cfg(target_os = "macos")]
-use std::{io::Write as _, os::unix::process::CommandExt as _};
 
-#[cfg(target_os = "macos")]
-use nix::libc;
 use nix::sys::signal::Signal;
 use signal_hook::{
     consts::signal::{SIGINT, SIGTERM},
     low_level,
 };
 
-#[cfg(target_os = "macos")]
-use super::macos;
 use super::{consts, *};
 
 pub(super) fn signals() -> std::sync::MutexGuard<'static, ()> {
@@ -93,45 +87,6 @@ fn supervised_command_returns_its_exit_status() {
             .code(),
         Some(7)
     );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn a_zombie_group_member_does_not_replace_the_leaders_exit_status() {
-    let mut leader = spawn(
-        Command::new("sh")
-            .args(["-c", "read ready; exit 7"])
-            .stdin(Stdio::piped()),
-    )
-    .unwrap();
-    let group = i32::try_from(leader.id()).unwrap();
-    let mut zombie = Command::new("sh")
-        .args(["-c", "exit 0"])
-        .process_group(group)
-        .spawn()
-        .unwrap();
-    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
-    // SAFETY: info is writable siginfo_t storage; zombie is our unreaped child.
-    let waited = unsafe {
-        libc::waitid(
-            libc::P_PID,
-            zombie.id(),
-            info.as_mut_ptr(),
-            libc::WEXITED | libc::WNOWAIT,
-        )
-    };
-    assert_eq!(waited, 0);
-    let group_was_finished = macos::group_has_exited(group);
-    leader.stdin.take().unwrap().write_all(b"ready\n").unwrap();
-
-    let result = supervise(&mut leader, None, Some(Duration::from_secs(5)));
-
-    leader.wait().unwrap();
-    let group_is_finished = macos::group_has_exited(group);
-    zombie.wait().unwrap();
-    assert!(!group_was_finished.unwrap());
-    assert!(group_is_finished.unwrap());
-    assert_eq!(result.unwrap().code(), Some(7));
 }
 
 #[test]
@@ -230,4 +185,51 @@ fn cancellation_stops_the_child_group_and_preserves_an_unrelated_child() {
         .unwrap();
     assert!(unrelated.try_wait().unwrap().is_none());
     stop(&mut unrelated, "unrelated test process").unwrap();
+}
+
+#[cfg(target_os = "macos")]
+mod native {
+    use std::{io::Write as _, os::unix::process::CommandExt as _};
+
+    use nix::libc;
+
+    use super::{super::macos, *};
+
+    #[test]
+    fn a_zombie_group_member_does_not_replace_the_leaders_exit_status() {
+        let mut leader = spawn(
+            Command::new("sh")
+                .args(["-c", "read ready; exit 7"])
+                .stdin(Stdio::piped()),
+        )
+        .unwrap();
+        let group = i32::try_from(leader.id()).unwrap();
+        let mut zombie = Command::new("sh")
+            .args(["-c", "exit 0"])
+            .process_group(group)
+            .spawn()
+            .unwrap();
+        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+        // SAFETY: info is writable siginfo_t storage; zombie is our unreaped child.
+        let waited = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                zombie.id(),
+                info.as_mut_ptr(),
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        assert_eq!(waited, 0);
+        let group_was_finished = macos::group_has_exited(group);
+        leader.stdin.take().unwrap().write_all(b"ready\n").unwrap();
+
+        let result = supervise(&mut leader, None, Some(Duration::from_secs(5)));
+
+        leader.wait().unwrap();
+        let group_is_finished = macos::group_has_exited(group);
+        zombie.wait().unwrap();
+        assert!(!group_was_finished.unwrap());
+        assert!(group_is_finished.unwrap());
+        assert_eq!(result.unwrap().code(), Some(7));
+    }
 }

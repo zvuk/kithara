@@ -44,11 +44,34 @@ mod platform {
         let pid = i32::try_from(child.id()).context("child process group id")?;
         match killpg(Pid::from_raw(pid), Signal::SIGKILL) {
             Ok(()) | Err(Errno::ESRCH) => Ok(()),
-            #[cfg(target_os = "macos")]
-            Err(Errno::EPERM) if super::super::macos::group_has_exited(pid)? => Ok(()),
-            Err(error) => Err(error).context("stopping owned process group"),
+            Err(error) => kill_error(error, pid),
         }
     }
+
+    #[cfg(target_os = "macos")]
+    mod kill_result {
+        use anyhow::{Context, Result};
+        use nix::errno::Errno;
+
+        pub(super) fn kill_error(error: Errno, pid: i32) -> Result<()> {
+            if error == Errno::EPERM && super::super::super::macos::group_has_exited(pid)? {
+                return Ok(());
+            }
+            Err(error).context("stopping owned process group")
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    mod kill_result {
+        use anyhow::{Context, Result};
+        use nix::errno::Errno;
+
+        pub(super) fn kill_error(error: Errno, _pid: i32) -> Result<()> {
+            Err(error).context("stopping owned process group")
+        }
+    }
+
+    use kill_result::kill_error;
 
     /// Asks the owned group to stop, and kills it if its leader is still running
     /// once `grace` is up.

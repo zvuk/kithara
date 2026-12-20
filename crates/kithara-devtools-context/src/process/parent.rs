@@ -5,8 +5,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-#[cfg(not(target_os = "macos"))]
-use nix::sys::signal::kill;
 use nix::{
     errno::Errno,
     sys::signal::{Signal, killpg},
@@ -78,12 +76,23 @@ fn wait_for_group_exit(process: u32, grace: Duration) -> Result<()> {
     Ok(())
 }
 
-fn process_group_exists(process: u32) -> Result<bool> {
-    let process = i32::try_from(process).context("convert owned process group id")?;
-    #[cfg(target_os = "macos")]
-    return super::macos::group_has_exited(process).map(|exited| !exited);
-    #[cfg(not(target_os = "macos"))]
-    {
+#[cfg(target_os = "macos")]
+mod platform {
+    use anyhow::{Context, Result};
+
+    pub(super) fn process_group_exists(process: u32) -> Result<bool> {
+        let process = i32::try_from(process).context("convert owned process group id")?;
+        super::super::macos::group_has_exited(process).map(|exited| !exited)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod platform {
+    use anyhow::{Context, Result};
+    use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+
+    pub(super) fn process_group_exists(process: u32) -> Result<bool> {
+        let process = i32::try_from(process).context("convert owned process group id")?;
         let group = process
             .checked_neg()
             .context("negate owned process group id")?;
@@ -94,6 +103,8 @@ fn process_group_exists(process: u32) -> Result<bool> {
         }
     }
 }
+
+use platform::process_group_exists;
 
 fn signal_group(process: u32, signal: Signal) -> Result<()> {
     let process = i32::try_from(process).context("convert owned process id")?;

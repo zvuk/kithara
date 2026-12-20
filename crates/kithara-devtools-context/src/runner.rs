@@ -933,37 +933,6 @@ mod tests {
         );
     }
 
-    /// A step read from its output returns both streams in write order. A
-    /// failure keeps the tail explaining why, not the head.
-    #[cfg(unix)]
-    #[test]
-    fn a_transcript_holds_both_streams_and_a_failure_keeps_its_tail() {
-        let process = Process::new(FsPath::new("/"), BTreeMap::new());
-
-        let text = process
-            .transcript(
-                Command::new("sh").args(["-c", "echo out; echo err >&2"]),
-                "both",
-            )
-            .unwrap();
-        let error = process
-            .transcript(
-                Command::new("sh").args([
-                    "-c",
-                    "echo first; for _ in $(seq 40); do echo -; done; echo last >&2; exit 3",
-                ]),
-                "failing",
-            )
-            .unwrap_err();
-
-        assert_eq!(text, "out\nerr\n");
-        let failure = error
-            .downcast_ref::<ChildFailure>()
-            .expect("a child failure");
-        assert!(failure.to_string().contains("last"), "{failure}");
-        assert!(!failure.to_string().contains("first"), "{failure}");
-    }
-
     /// A text-required path keeps its spaces and stays one command argument.
     #[test]
     fn path_text_keeps_spaces_in_one_argument() {
@@ -980,18 +949,52 @@ mod tests {
         );
     }
 
-    /// The failure keeps the diagnostic that names the offending path.
     #[cfg(unix)]
-    #[test]
-    fn path_text_names_an_invalid_path() {
-        use std::os::unix::ffi::OsStrExt as _;
-        let path = FsPath::new(OsStr::from_bytes(b"/tmp/bridge state/\xff"));
+    mod native {
+        use super::*;
 
-        let error = path_text(path).unwrap_err();
+        /// A step read from its output returns both streams in write order. A
+        /// failure keeps the tail explaining why, not the head.
+        #[test]
+        fn a_transcript_holds_both_streams_and_a_failure_keeps_its_tail() {
+            let process = Process::new(FsPath::new("/"), BTreeMap::new());
 
-        assert_eq!(
-            error.to_string(),
-            format!("path is not UTF-8: {}", path.display())
-        );
+            let text = process
+                .transcript(
+                    Command::new("sh").args(["-c", "echo out; echo err >&2"]),
+                    "both",
+                )
+                .unwrap();
+            let error = process
+                .transcript(
+                    Command::new("sh").args([
+                        "-c",
+                        "echo first; for _ in $(seq 40); do echo -; done; echo last >&2; exit 3",
+                    ]),
+                    "failing",
+                )
+                .unwrap_err();
+
+            assert_eq!(text, "out\nerr\n");
+            let failure = error
+                .downcast_ref::<ChildFailure>()
+                .expect("a child failure");
+            assert!(failure.to_string().contains("last"), "{failure}");
+            assert!(!failure.to_string().contains("first"), "{failure}");
+        }
+
+        /// The failure keeps the diagnostic that names the offending path.
+        #[test]
+        fn path_text_names_an_invalid_path() {
+            use std::os::unix::ffi::OsStrExt as _;
+            let path = FsPath::new(OsStr::from_bytes(b"/tmp/bridge state/\xff"));
+
+            let error = path_text(path).unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                format!("path is not UTF-8: {}", path.display())
+            );
+        }
     }
 }

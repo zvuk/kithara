@@ -122,19 +122,6 @@ impl<'a> Protocol<'a> {
     }
 }
 
-#[cfg(test)]
-fn hold_within(directory: &Path, bound: Duration) -> io::Result<Lease> {
-    Protocol::default().hold_within(directory, bound)
-}
-
-/// Takes the shared lock on the open lease `file` at `path`.
-///
-/// A reclaim moves a directory away before releasing its lock. A waiter can
-/// get a lock on a file no longer at `path`. `None` tells the caller to reopen.
-#[cfg(test)]
-fn take(file: File, path: &Path, deadline: Instant) -> io::Result<Option<Lease>> {
-    take_named(file, path, deadline, HEARTBEAT.to_owned())
-}
 
 fn take_named(
     file: File,
@@ -298,7 +285,19 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{FILE, HEARTBEAT, Protocol, evict, fence, hold, hold_within, open, take};
+    use super::{FILE, HEARTBEAT, Protocol, evict, fence, hold, open};
+
+    fn hold_within(directory: &std::path::Path, bound: Duration) -> io::Result<super::Lease> {
+        Protocol::default().hold_within(directory, bound)
+    }
+
+    fn take(
+        file: std::fs::File,
+        path: &std::path::Path,
+        deadline: Instant,
+    ) -> io::Result<Option<super::Lease>> {
+        super::take_named(file, path, deadline, HEARTBEAT.to_owned())
+    }
 
     #[test]
     fn a_heartbeat_failure_stops_and_reaps_the_child() {
