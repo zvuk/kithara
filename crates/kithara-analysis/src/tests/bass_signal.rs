@@ -217,6 +217,40 @@ fn inphase_and_antiphase_low_kicks_keep_window_bass_evidence() {
 }
 
 #[kithara::test]
+fn native_window_bass_join_does_not_require_a_matching_bar() {
+    let bass = trace("bass_48");
+    let pools = pools();
+    let bars = vec![0..u64::from(RATE), u64::from(RATE)..bass.frames];
+    let preparation = WeightedPreparation::new(PREP_REVISION, bars).expect("prep");
+    let built = energy_builder(&pools, NonZeroU32::MIN.saturating_add(3))
+        .with_loudness()
+        .with_weighted_loudness(preparation);
+    let analysis = measure(
+        &built,
+        &pools,
+        "bass-native-window",
+        0,
+        ChannelLayout::MONO,
+        &sine_pcm(bass),
+        bass.frames,
+    );
+    let weighted = analysis.weighted_loudness().expect("K");
+    let window = &weighted.windows()[0];
+    let range = window.range();
+    assert_eq!(range, 0..bass.frames);
+    assert_eq!(weighted.bars().len(), 2);
+    assert!(weighted.bars().iter().all(|bar| bar.range() != range));
+    assert!(weighted.bar(range.clone(), PREP_REVISION).is_none());
+    let (occupancy, power) = analysis
+        .bass_weighted(range.clone(), PREP_REVISION, OCCUPANCY_DB)
+        .expect("native window join");
+    assert_eq!(power, window);
+    assert_power(power.power().expect("power"), bass.windows[0].power, "window");
+    assert_eq!(occupancy, analysis.bass_occupancy(range, OCCUPANCY_DB));
+    assert!(occupancy.expect("occupancy") > 0.5);
+}
+
+#[kithara::test]
 fn bass_rich_and_treble_keep_equal_rms_and_separate_weighted_evidence() {
     let bass = trace("bass_48");
     let treble = trace("treble_48");

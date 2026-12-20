@@ -6,6 +6,9 @@ use rangemap::RangeSet;
 
 use crate::{BeatSnapshot, EnergyMap, TrackAnalysis, WeightedPower};
 
+/// Source-frame bar and its bass occupancy. Incomplete coverage gives `None`.
+pub type BassBarOccupancy = (Range<u64>, Option<f64>);
+
 /// Low-band windows of one [`EnergyMap`], clipped to measured coverage.
 struct BassWindows<'a> {
     map: &'a EnergyMap,
@@ -76,7 +79,7 @@ impl TrackAnalysis {
     /// Only consecutive listed bar boundaries form a bar. No duration tail is added.
     /// Extrapolated endpoints do not form measured bars.
     #[must_use]
-    pub fn bass_per_bar(&self, threshold_db: f32) -> Option<(u64, Vec<(Range<u64>, Option<f64>)>)> {
+    pub fn bass_per_bar(&self, threshold_db: f32) -> Option<(u64, Vec<BassBarOccupancy>)> {
         if !threshold_db.is_finite() {
             return None;
         }

@@ -14,6 +14,7 @@ mod energy_tests;
 #[cfg(test)]
 mod metrics_tests;
 
+pub use bass::BassBarOccupancy;
 pub use beat::BeatArtifact;
 pub(crate) use beat::FitRegion;
 #[cfg(feature = "analysis-beat")]
