@@ -27,17 +27,19 @@ fn input(renderer: &WarpRenderer<TestPools>, source: u64, frames: usize) -> Audi
 
 #[kithara::test]
 #[kithara::hang_watchdog]
-#[cfg(feature = "stretch-signalsmith")]
-fn keylock_reprime_retains_projected_source_history() {
+#[case::default_block(8192; cfg(feature = "stretch-signalsmith"))]
+#[case::small_block(128; cfg(feature = "stretch-signalsmith"))]
+fn keylock_reprime_retains_projected_source_history(#[case] source_block: usize) {
     let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(StretchKind::Signalsmith)
         .speed(4.0)
+        .source_block_frames(NonZeroUsize::new(source_block).expect("source block"))
         .render_quantum_frames(NonZeroUsize::new(128).expect("quantum"))
         .build();
     let mut renderer = Warp::new((), &config).renderer(spec, pools());
     let mut source = 0;
-    for _ in 0..128 {
+    for _ in 0..512 {
         hang_tick!();
         quantum(&mut renderer, &mut source);
         hang_reset!();

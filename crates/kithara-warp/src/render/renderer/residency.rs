@@ -342,13 +342,18 @@ impl SourceResidency {
         latency: ElasticLatency,
         source: usize,
     ) -> Result<usize, ElasticError> {
+        // Mappings count output frames. At the maximum speed, each can span
+        // four source frames. Keep interpolation taps at both window edges.
+        let history = history
+            .checked_mul(4)
+            .ok_or(ElasticError::SampleCountOverflow)?;
         latency
             .first()
             .checked_add(latency.second())
             .and_then(|lead| lead.checked_mul(12))
             .and_then(|lead| lead.checked_add(history))
             .and_then(|frames| frames.checked_add(source))
-            .and_then(|frames| frames.checked_add(crate::consts::SOURCE_RADIUS))
+            .and_then(|frames| frames.checked_add(2 * crate::consts::SOURCE_RADIUS))
             .ok_or(ElasticError::SampleCountOverflow)
     }
 
