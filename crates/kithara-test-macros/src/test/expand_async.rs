@@ -172,8 +172,8 @@ pub(crate) fn emit_async_timeout_test(
         #[cfg(not(target_arch = "wasm32"))]
         #[test]
         #vis fn #fn_name() #ret_type {
-            #clock_metadata
             #resident
+            #clock_metadata
             #hang_budget
 
             let __timeout_dur: ::std::time::Duration = #dur;
@@ -348,7 +348,12 @@ mod tests {
                 .is_some_and(|segment| segment.ident == "make_binary_resident"),
             "{expanded}"
         );
-        for deadline in ["override_timeout", "spawn_excluded", "time :: timeout"] {
+        for deadline in [
+            "black_box",
+            "override_timeout",
+            "spawn_excluded",
+            "time :: timeout",
+        ] {
             let armed = expanded.find(deadline);
             assert!(
                 resident

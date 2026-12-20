@@ -18,7 +18,7 @@ use crate::input::{Args, Batch, Track};
 
 #[kithara::test(tokio, native, timeout(Long))]
 async fn full_selection_settles_at_the_decoded_native_rate() {
-    let path = assets::rhythm_wav_deck_a_120bpm_48k()
+    let path = assets::fused_seam_second_wav_default()
         .path()
         .expect("disk fixture");
     let args =
@@ -40,7 +40,7 @@ async fn full_selection_settles_at_the_decoded_native_rate() {
     };
     let analysis = progress.analysis();
     assert_eq!(analysis.source_sample_rate().get(), 48_000);
-    assert_eq!(analysis.extent(), Some(576_000));
+    assert_eq!(analysis.extent(), Some(48_000));
     assert!(analysis.waveform().is_some());
     assert!(analysis.beat().is_some());
     assert!(analysis.key().is_some());
@@ -94,7 +94,7 @@ async fn missing_source_does_not_stop_the_batch() {
 async fn four_jobs_admit_four_sources_and_match_one_job() {
     let (entered, mut requests) = mpsc::channel(8);
     let (gate, handler_gate) = watch::channel(false);
-    let wav = assets::sine_wav_a440_2s().bytes().to_vec();
+    let wav = assets::sine_wav_a440_10000_frames().bytes().to_vec();
     let router = Router::new().route(
         "/{name}",
         get(move || {
@@ -157,6 +157,9 @@ async fn four_jobs_admit_four_sources_and_match_one_job() {
         "four jobs must open independently before any finishes"
     );
     assert_eq!(parallel.len(), 4);
+    assert!(!parallel["t0"]["waveform"].is_null());
+    assert!(!parallel["t0"]["beat"].is_null());
+    assert!(!parallel["t0"]["key"].is_null());
     assert_eq!(parallel, serial);
 }
 
@@ -180,7 +183,7 @@ fn settled(result: Result<AnalysisOutcome, super::OpenError>) -> serde_json::Val
 
 #[kithara::test(tokio, native, timeout(Long))]
 async fn selection_and_fold_preserve_the_requested_density() {
-    let path = assets::rhythm_wav_deck_a_120bpm_48k()
+    let path = assets::fused_seam_second_wav_default()
         .path()
         .expect("fixture");
     let source = path.to_str().expect("path");

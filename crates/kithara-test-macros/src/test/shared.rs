@@ -617,8 +617,8 @@ pub(crate) fn sync_test_body(
         }
     });
     quote! {{
-        #clock_metadata
         #resident
+        #clock_metadata
         #unit_guard
         let __result = #body;
         #[cfg(not(target_arch = "wasm32"))]
@@ -709,6 +709,7 @@ mod tests {
         assert_eq!(expanded.matches("make_binary_resident").count(), 1);
         let resident = expanded.find("make_binary_resident");
         for operation in [
+            "black_box",
             "override_timeout",
             "ClockMeasurement :: start",
             "recv_timeout",
