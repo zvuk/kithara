@@ -160,7 +160,7 @@ pub(crate) const PERIOD_WITNESS_WINDOWS: usize = 3;
 pub(crate) const PERIOD_WITNESS_MIN_PERIOD_SECONDS: f64 = 0.1;
 /// Maximum valid beat period (seconds) accepted by `PeriodWitness`.
 pub(crate) const PERIOD_WITNESS_MAX_PERIOD_SECONDS: f64 = 5.0;
-/// Minimum coarse grid steps across the `±1%` period search interval.
+/// Minimum coarse grid steps across the `+/-1%` period search interval.
 pub(crate) const PERIOD_WITNESS_COARSE_STEPS: usize = 160;
 /// Golden-section refinement iterations around coarse peaks.
 pub(crate) const PERIOD_WITNESS_REFINE_ITERS: usize = 18;
