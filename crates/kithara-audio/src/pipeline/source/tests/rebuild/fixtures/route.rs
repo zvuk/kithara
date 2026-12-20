@@ -464,6 +464,25 @@ pub(in crate::pipeline::source) fn install_test_factory(
     );
 }
 
+/// Install a factory that panics on the rebuild worker, as a broken decoder
+/// backend does. The panic is the contract of the test, not evidence. The
+/// worker thread suppresses the panic dump before it unwinds. The dump
+/// synchronizes the disk before the worker reports the failure. That wait can
+/// outlast the wall budget of the test.
+pub(in crate::pipeline::source) fn install_panicking_factory(
+    source: &mut StreamAudioSource<TestStream>,
+) {
+    source.factory = DecoderFactory::new(
+        |_reader, _info, _rate| {
+            kithara_test_utils::hang::suppress_soft_fail_panic_dumps(&[
+                "decoder construction blew up",
+            ]);
+            panic!("decoder construction blew up");
+        },
+        None,
+    );
+}
+
 pub(in crate::pipeline::source) fn exact_incoming_plan() -> VariantReaderPlan {
     let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
     abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
