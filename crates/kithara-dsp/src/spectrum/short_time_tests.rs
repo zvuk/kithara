@@ -39,7 +39,7 @@ fn rebinding_edit_planes_preserves_the_spectrum_and_hop_clock() {
     for _ in 0..2 {
         kernel.reset();
         let mut output = [0.0; 32];
-        let mut calls = 0;
+        let mut calls = 0_usize;
         for (input, output) in input.chunks(7).zip(output.chunks_mut(7)) {
             kernel
                 .process(input, output, |mut planes: [&mut [f32]; 2]| {
@@ -49,7 +49,7 @@ fn rebinding_edit_planes_preserves_the_spectrum_and_hop_clock() {
                     planes[0] = &mut [];
                     planes[1] = &mut [];
                     assert!(planes.iter().all(|plane| plane.is_empty()));
-                    calls += 1;
+                    calls = calls.saturating_add(1);
                 })
                 .expect("rebinding cannot replace the owned spectrum");
         }
