@@ -11,7 +11,7 @@ use kithara_devtools_ratchet::{
     violation::Violation,
     walker::{relative_to, walk_rs_files},
 };
-use proc_macro2::{Group, Ident, TokenStream, TokenTree};
+use proc_macro2::{Group, Ident, Spacing, TokenStream, TokenTree};
 use syn::{
     File, Item, ItemExternCrate, ItemMod, ItemUse, Path as SynPath, UseTree, Visibility,
     parse::{ParseStream, Parser, discouraged::Speculative as _},
@@ -260,15 +260,6 @@ impl BypassVisitor<'_> {
     fn scan_macro_tokens(&mut self, stream: TokenStream) {
         let parser = |input: ParseStream<'_>| {
             while !input.is_empty() {
-                if input.peek(syn::Token![use]) {
-                    input.parse::<syn::Token![use]>()?;
-                    let mut tokens = TokenStream::new();
-                    while !input.is_empty() && !input.peek(syn::Token![;]) {
-                        tokens.extend([input.parse::<TokenTree>()?]);
-                    }
-                    self.scan_use_tokens(tokens, 0);
-                    continue;
-                }
                 if self.scan_macro_syntax(input) {
                     continue;
                 }
@@ -283,37 +274,17 @@ impl BypassVisitor<'_> {
             .expect("macro token scan consumes every token tree");
     }
 
-    fn scan_use_tokens(&mut self, stream: TokenStream, prefix_len: usize) -> usize {
-        let mut depth = prefix_len;
-        let mut metavariable = false;
-        for token in stream {
-            match token {
-                TokenTree::Ident(ident) => {
-                    if depth == 0 && !metavariable {
-                        self.flag(ident.span().start().line, ident.to_string());
-                    }
-                    depth += 1;
-                    metavariable = false;
-                }
-                TokenTree::Group(group) => {
-                    let nested_depth = self.scan_use_tokens(group.stream(), depth);
-                    depth = if metavariable { nested_depth } else { depth + 1 };
-                    metavariable = false;
-                }
-                TokenTree::Punct(punct) if punct.as_char() == ',' => {
-                    depth = prefix_len;
-                    metavariable = false;
-                }
-                TokenTree::Punct(punct) if punct.as_char() == '$' => metavariable = true,
-                _ => {}
-            }
-        }
-        depth
-    }
-
     /// Macro grammars mix Rust expressions, types, and token fragments.
     fn scan_macro_syntax(&mut self, input: ParseStream<'_>) -> bool {
         let fork = input.fork();
+        if input.peek(syn::Token![use]) {
+            let Ok(item) = fork.parse::<ItemUse>() else {
+                return false;
+            };
+            input.advance_to(&fork);
+            self.visit_item_use(&item);
+            return true;
+        }
         if input.peek(syn::Token![extern]) {
             let Ok(item) = fork.parse::<ItemExternCrate>() else {
                 return false;
@@ -418,32 +389,68 @@ impl<'ast> Visit<'ast> for BypassVisitor<'_> {
     }
 }
 
-/// Replace macro variables with neutral identifiers before Rust parsing.
+/// Keep one repetition and replace macro variables with neutral identifiers.
 fn literal_macro_tokens(stream: TokenStream) -> TokenStream {
-    let mut tokens = stream.into_iter().peekable();
+    let tokens: Vec<_> = stream.into_iter().collect();
     let mut literals = TokenStream::new();
-    while let Some(token) = tokens.next() {
-        match token {
-            TokenTree::Punct(punct)
-                if punct.as_char() == '$'
-                    && matches!(tokens.peek(), Some(TokenTree::Ident(_))) =>
-            {
-                if let Some(TokenTree::Ident(ident)) = tokens.next() {
+    let mut index = 0;
+    while index < tokens.len() {
+        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '$') {
+            match tokens.get(index + 1) {
+                Some(TokenTree::Ident(ident)) => {
                     literals.extend([TokenTree::Ident(Ident::new(
                         "__kithara_macro_variable",
                         ident.span(),
                     ))]);
+                    index += 2;
+                    continue;
                 }
+                Some(TokenTree::Group(group)) => {
+                    if let Some(suffix_len) = repetition_suffix_len(&tokens[index + 2..]) {
+                        literals.extend(literal_macro_tokens(group.stream()));
+                        index += 2 + suffix_len;
+                        continue;
+                    }
+                }
+                _ => {}
             }
+        }
+        match &tokens[index] {
             TokenTree::Group(group) => {
-                let mut literal = Group::new(group.delimiter(), literal_macro_tokens(group.stream()));
+                let mut literal =
+                    Group::new(group.delimiter(), literal_macro_tokens(group.stream()));
                 literal.set_span(group.span());
                 literals.extend([TokenTree::Group(literal)]);
             }
-            token => literals.extend([token]),
+            token => literals.extend([token.clone()]),
         }
+        index += 1;
     }
     literals
+}
+
+fn repetition_suffix_len(tokens: &[TokenTree]) -> Option<usize> {
+    let first = tokens.first()?;
+    if is_repetition_operator(first) {
+        return Some(1);
+    }
+    if matches!(first, TokenTree::Group(_)) {
+        return None;
+    }
+    let mut separator_len = 1;
+    while let Some(TokenTree::Punct(punct)) = tokens.get(separator_len - 1)
+        && punct.spacing() == Spacing::Joint
+        && tokens
+            .get(separator_len)
+            .is_some_and(|token| !is_repetition_operator(token))
+    {
+        separator_len += 1;
+    }
+    is_repetition_operator(tokens.get(separator_len)?).then_some(separator_len + 1)
+}
+
+fn is_repetition_operator(token: &TokenTree) -> bool {
+    matches!(token, TokenTree::Punct(punct) if matches!(punct.as_char(), '*' | '+' | '?'))
 }
 
 #[cfg(test)]

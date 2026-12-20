@@ -276,6 +276,34 @@ fn macro_path_roots_survive_dynamic_segments() {
     }
 }
 
+#[test]
+fn macro_path_roots_survive_repetitions() {
+    for path in [
+        "kithara_stream::$($seg)+",
+        "::kithara_stream::$($seg::)*MediaInfo",
+        "kithara_stream::$($seg)::+",
+        "kithara_stream::$($($seg)::+)+",
+        "other::<kithara_stream::$($seg)+>::load()",
+        "$(kithara_stream::LIMIT),*",
+    ] {
+        let source = format!("macro_rules! m {{ ($($seg:tt)+) => {{ {path} }}; }}");
+        assert_eq!(
+            hits(&source, &render_exports()),
+            [(1, "kithara_stream".into(), "kithara::stream".into())],
+            "{path}"
+        );
+    }
+    for path in [
+        "$($seg::)+kithara_stream::MediaInfo",
+        "$($seg)::+::kithara_stream::MediaInfo",
+        "other::$($seg::)*kithara_stream::MediaInfo",
+        "$($($seg)::+)::+::kithara_stream::MediaInfo",
+    ] {
+        let source = format!("macro_rules! m {{ ($($seg:tt)+) => {{ {path} }}; }}");
+        assert!(hits(&source, &render_exports()).is_empty(), "{path}");
+    }
+}
+
 fn write_pkg(root: &Path, rel: &str, name: &str, source_rel: &str, source: &str) {
     let dir = root.join(rel);
     fs::create_dir_all(dir.join(Path::new(source_rel).parent().unwrap_or(Path::new("."))))
