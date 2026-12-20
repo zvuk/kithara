@@ -5,7 +5,7 @@ use kithara_devtools_context::common::project::ProjectConfig;
 
 use crate::{
     evidence,
-    gecko::{ProfileSummary, summarize},
+    gecko::ProfileSummary,
     lanes::RunPaths,
     profile::{
         IsolatedRun, expected_profile_identities, lane_slow_identities, read_profile_selection,
@@ -127,23 +127,15 @@ pub(crate) fn run(
         plan.lanes.iter().any(|measured| measured.name == lane),
         "lane {lane} has no measured inventory"
     );
-    let (isolated, pilot) = load_qualified_profiles(&paths, &slow, lane)?;
-    let mut summaries = BTreeMap::new();
-    for run in &isolated {
-        let json = fs::read_to_string(&run.profile_path)
-            .with_context(|| format!("read profile {}", run.profile_path.display()))?;
-        let summary = summarize(&json, 20, frame_prefix)
-            .with_context(|| format!("summarize profile {}", run.profile_path.display()))?;
-        summaries.insert((run.suite.clone(), run.name.clone()), summary);
-    }
+    let qualified = load_qualified_profiles(&paths, &slow, lane, &plan.commit, frame_prefix)?;
     fs::write(
         paths.report_md(),
         render_report(
             &slow,
-            &isolated,
-            &summaries,
-            pilot.then_some((
-                isolated.len(),
+            &qualified.isolated,
+            &qualified.summaries,
+            qualified.pilot.then_some((
+                qualified.isolated.len(),
                 lane_slow_identities(&slow, lane).len(),
                 lane,
             )),
@@ -154,11 +146,19 @@ pub(crate) fn run(
     Ok(())
 }
 
+struct QualifiedProfiles {
+    summaries: BTreeMap<(String, String), ProfileSummary>,
+    isolated: Vec<IsolatedRun>,
+    pilot: bool,
+}
+
 fn load_qualified_profiles(
     paths: &RunPaths,
     slow: &SlowReport,
     lane: &str,
-) -> Result<(Vec<IsolatedRun>, bool)> {
+    commit: &str,
+    frame_prefix: &str,
+) -> Result<QualifiedProfiles> {
     let profiles = paths.profiles_dir(lane);
     let iso_path = profiles.join("isolated.json");
     let isolated: Vec<IsolatedRun> = serde_json::from_str(
@@ -166,15 +166,21 @@ fn load_qualified_profiles(
     )
     .context("parse isolated.json")?;
     let recorded = read_profile_selection(&profiles.join("selection.json"))?;
-    let expected = expected_profile_identities(slow, lane, recorded.as_ref())?;
-    validate_profiles(&isolated, &expected, &profiles)?;
+    let expected = expected_profile_identities(slow, lane, &recorded, commit)?;
+    let summaries = validate_profiles(&isolated, &expected, &profiles, 20, frame_prefix)?;
     let full = lane_slow_identities(slow, lane);
-    Ok((isolated, expected.len() < full.len()))
+    Ok(QualifiedProfiles {
+        isolated,
+        summaries,
+        pilot: expected.len() < full.len(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use std::{collections::BTreeMap, path::Path};
+
+    use sha2::{Digest, Sha256};
 
     use super::*;
     use crate::{
@@ -182,6 +188,9 @@ mod tests {
         profile::{IsolatedRun, ProfileSelection, capture_path},
         slow::{LaneStat, SlowReport, SlowTest},
     };
+
+    const COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const LANE: &str = "flash-on-http";
 
     #[test]
     fn cached_slow_report_requires_raw_matrix_before_rendering() {
@@ -238,6 +247,8 @@ mod tests {
             exit_code: Some(0),
             timed_out: false,
             profile_path: "/p".into(),
+            profile_sha256: None,
+            execution: "ok slow_t\n".to_owned(),
         }];
         let mut summaries = BTreeMap::new();
         summaries.insert(
@@ -294,6 +305,8 @@ mod tests {
             exit_code: Some(0),
             timed_out: false,
             profile_path: "/p".into(),
+            profile_sha256: None,
+            execution: "ok slow_t\n".to_owned(),
         }];
         let out = render_report(
             &slow,
@@ -321,7 +334,7 @@ mod tests {
 
     fn slow_test(name: &str, max_ms: f64) -> SlowTest {
         let mut lanes = BTreeMap::new();
-        lanes.insert("flash-on-http".to_owned(), lane_stat(max_ms));
+        lanes.insert(LANE.to_owned(), lane_stat(max_ms));
         SlowTest {
             suite: "s".to_owned(),
             name: name.to_owned(),
@@ -334,26 +347,43 @@ mod tests {
         SlowReport {
             run_id: "run".to_owned(),
             threshold_ms: 1000.0,
-            primary_lane: "flash-on-http".to_owned(),
+            primary_lane: LANE.to_owned(),
             tests: vec![slow_test("slow_a", 3000.0), slow_test("slow_b", 2000.0)],
         }
     }
 
-    fn write_capture(dir: &Path, name: &str) -> IsolatedRun {
-        let profile_path = capture_path(dir, "s", name);
-        fs::create_dir_all(profile_path.parent().expect("suite directory"))
-            .expect("suite directory");
-        let profile = serde_json::json!({
+    fn one_slow_report() -> SlowReport {
+        SlowReport {
+            run_id: "run".to_owned(),
+            threshold_ms: 1000.0,
+            primary_lane: LANE.to_owned(),
+            tests: vec![slow_test("slow_a", 3000.0)],
+        }
+    }
+
+    fn capture_digest(path: &Path) -> String {
+        let json = fs::read_to_string(path).expect("capture utf8");
+        hex::encode(Sha256::digest(json.as_bytes()))
+    }
+
+    fn sampled_profile(cpu_delta: i64) -> serde_json::Value {
+        serde_json::json!({
             "meta": {"interval": 1.0},
             "threads": [{
-                "name": name,
-                "samples": {"stack": [0], "threadCPUDelta": [0]},
+                "name": "worker",
+                "samples": {"stack": [0], "threadCPUDelta": [cpu_delta]},
                 "stackTable": {"frame": [0], "prefix": [null]},
                 "frameTable": {"func": [0]},
                 "funcTable": {"name": [0]},
                 "stringArray": ["worker"]
             }]
-        });
+        })
+    }
+
+    fn write_profile(dir: &Path, name: &str, profile: &serde_json::Value) -> IsolatedRun {
+        let profile_path = capture_path(dir, "s", name);
+        fs::create_dir_all(profile_path.parent().expect("suite directory"))
+            .expect("suite directory");
         fs::write(&profile_path, profile.to_string()).expect("sampled profile");
         IsolatedRun {
             suite: "s".to_owned(),
@@ -361,67 +391,340 @@ mod tests {
             secs: 2.1,
             exit_code: Some(0),
             timed_out: false,
+            profile_sha256: Some(capture_digest(&profile_path)),
+            execution: format!("ok {name}\n"),
             profile_path,
         }
     }
 
-    #[test]
-    fn report_qualification_rejects_empty_and_subset_without_pilot_provenance() {
+    fn write_capture(dir: &Path, name: &str) -> IsolatedRun {
+        write_profile(dir, name, &sampled_profile(0))
+    }
+
+    fn write_selection(dir: &Path, limit: Option<usize>, selected: Vec<(String, String)>) {
+        fs::write(
+            dir.join("selection.json"),
+            serde_json::to_vec(&ProfileSelection {
+                run_id: "run".to_owned(),
+                commit: COMMIT.to_owned(),
+                lane: LANE.to_owned(),
+                limit,
+                selected,
+            })
+            .expect("selection"),
+        )
+        .expect("write selection");
+    }
+
+    fn write_isolated(dir: &Path, runs: &[IsolatedRun]) {
+        fs::write(
+            dir.join("isolated.json"),
+            serde_json::to_vec(runs).expect("isolated"),
+        )
+        .expect("write isolated");
+    }
+
+    fn identity(name: &str) -> (String, String) {
+        ("s".to_owned(), name.to_owned())
+    }
+
+    fn qualify(paths: &RunPaths, slow: &SlowReport) -> Result<QualifiedProfiles> {
+        load_qualified_profiles(paths, slow, LANE, COMMIT, "worker")
+    }
+
+    fn profiles_fixture() -> (tempfile::TempDir, RunPaths, std::path::PathBuf) {
         let temp = tempfile::tempdir().expect("report fixture");
         let paths = RunPaths::new(temp.path(), "run");
-        let profiles = paths.profiles_dir("flash-on-http");
+        let profiles = paths.profiles_dir(LANE);
         fs::create_dir_all(&profiles).expect("profiles");
+        (temp, paths, profiles)
+    }
+
+    #[test]
+    fn report_qualification_rejects_empty_and_subset_without_pilot_provenance() {
+        let (_temp, paths, profiles) = profiles_fixture();
         let slow = two_slow_report();
-        fs::write(profiles.join("isolated.json"), "[]").expect("empty isolated");
-        assert!(load_qualified_profiles(&paths, &slow, "flash-on-http").is_err());
+        write_isolated(&profiles, &[]);
+        write_selection(
+            &profiles,
+            None,
+            vec![identity("slow_a"), identity("slow_b")],
+        );
+        assert!(qualify(&paths, &slow).is_err());
 
         let first = write_capture(&profiles, "slow_a");
-        fs::write(
-            profiles.join("isolated.json"),
-            serde_json::to_vec(&vec![first]).expect("subset isolated"),
-        )
-        .expect("write subset");
-        assert!(load_qualified_profiles(&paths, &slow, "flash-on-http").is_err());
+        write_isolated(&profiles, &[first]);
+        assert!(qualify(&paths, &slow).is_err());
     }
 
     #[test]
     fn report_qualification_accepts_full_and_explicit_pilot_selection() {
-        let temp = tempfile::tempdir().expect("report fixture");
-        let paths = RunPaths::new(temp.path(), "run");
-        let profiles = paths.profiles_dir("flash-on-http");
-        fs::create_dir_all(&profiles).expect("profiles");
+        let (_temp, paths, profiles) = profiles_fixture();
         let slow = two_slow_report();
         let first = write_capture(&profiles, "slow_a");
         let second = write_capture(&profiles, "slow_b");
-        fs::write(
-            profiles.join("isolated.json"),
-            serde_json::to_vec(&vec![first, second]).expect("full isolated"),
-        )
-        .expect("write full");
-        let (isolated, pilot) =
-            load_qualified_profiles(&paths, &slow, "flash-on-http").expect("full coverage");
-        assert_eq!(isolated.len(), 2);
-        assert!(!pilot);
+        write_isolated(&profiles, &[first, second]);
+        write_selection(
+            &profiles,
+            None,
+            vec![identity("slow_a"), identity("slow_b")],
+        );
+        let qualified = qualify(&paths, &slow).expect("full coverage");
+        assert_eq!(qualified.isolated.len(), 2);
+        assert_eq!(qualified.summaries.len(), 2);
+        assert!(!qualified.pilot);
 
         let first = write_capture(&profiles, "slow_a");
-        fs::write(
-            profiles.join("isolated.json"),
-            serde_json::to_vec(&vec![first]).expect("pilot isolated"),
-        )
-        .expect("write pilot isolated");
+        write_isolated(&profiles, &[first]);
+        write_selection(&profiles, Some(1), vec![identity("slow_a")]);
+        let qualified = qualify(&paths, &slow).expect("pilot coverage");
+        assert_eq!(qualified.isolated.len(), 1);
+        assert_eq!(qualified.summaries.len(), 1);
+        assert!(qualified.pilot);
+    }
+
+    #[test]
+    fn saved_selection_context_must_match_run_and_commit() {
+        let (_temp, paths, profiles) = profiles_fixture();
+        let slow = two_slow_report();
+        let first = write_capture(&profiles, "slow_a");
+        let second = write_capture(&profiles, "slow_b");
+        write_isolated(&profiles, &[first, second]);
         fs::write(
             profiles.join("selection.json"),
             serde_json::to_vec(&ProfileSelection {
-                lane: "flash-on-http".to_owned(),
-                limit: Some(1),
-                selected: vec![("s".to_owned(), "slow_a".to_owned())],
+                run_id: "other-run".to_owned(),
+                commit: COMMIT.to_owned(),
+                lane: LANE.to_owned(),
+                limit: None,
+                selected: vec![identity("slow_a"), identity("slow_b")],
             })
-            .expect("pilot selection"),
+            .expect("mismatched run"),
         )
-        .expect("write pilot selection");
-        let (isolated, pilot) =
-            load_qualified_profiles(&paths, &slow, "flash-on-http").expect("pilot coverage");
-        assert_eq!(isolated.len(), 1);
-        assert!(pilot);
+        .expect("write mismatched run");
+        assert!(qualify(&paths, &slow).is_err());
+
+        fs::write(
+            profiles.join("selection.json"),
+            serde_json::to_vec(&ProfileSelection {
+                run_id: "run".to_owned(),
+                commit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+                lane: LANE.to_owned(),
+                limit: None,
+                selected: vec![identity("slow_a"), identity("slow_b")],
+            })
+            .expect("mismatched commit"),
+        )
+        .expect("write mismatched commit");
+        assert!(qualify(&paths, &slow).is_err());
+    }
+
+    fn write_full_pair(profiles: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let first = write_capture(profiles, "slow_a");
+        let second = write_profile(profiles, "slow_b", &sampled_profile(900));
+        let paths = (first.profile_path.clone(), second.profile_path.clone());
+        write_isolated(profiles, &[first, second]);
+        write_selection(profiles, None, vec![identity("slow_a"), identity("slow_b")]);
+        paths
+    }
+
+    #[test]
+    fn swapped_capture_bytes_reject_saved_qualification() {
+        let (_temp, paths, profiles) = profiles_fixture();
+        let slow = two_slow_report();
+        let (first, second) = write_full_pair(&profiles);
+        qualify(&paths, &slow).expect("distinct saved captures");
+        let first_bytes = fs::read(&first).expect("first capture");
+        let second_bytes = fs::read(&second).expect("second capture");
+        assert_ne!(first_bytes, second_bytes);
+        fs::write(&first, second_bytes).expect("swap first");
+        fs::write(&second, first_bytes).expect("swap second");
+        assert!(qualify(&paths, &slow).is_err());
+    }
+
+    #[test]
+    fn copied_or_changed_capture_after_digest_rejects() {
+        let (_temp, paths, profiles) = profiles_fixture();
+        let (first, second) = write_full_pair(&profiles);
+        fs::copy(&first, &second).expect("copy after collection");
+        assert!(qualify(&paths, &two_slow_report()).is_err());
+        let slow = one_slow_report();
+        let first = write_capture(&profiles, "slow_a");
+        write_isolated(&profiles, std::slice::from_ref(&first));
+        write_selection(&profiles, None, vec![identity("slow_a")]);
+        qualify(&paths, &slow).expect("saved digest");
+        fs::write(&first.profile_path, sampled_profile(900).to_string()).expect("changed capture");
+        assert!(qualify(&paths, &slow).is_err());
+    }
+
+    #[test]
+    fn independent_files_with_identical_bytes_accept() {
+        let (_temp, paths, profiles) = profiles_fixture();
+        let slow = two_slow_report();
+        let profile = sampled_profile(0);
+        let first = write_profile(&profiles, "slow_a", &profile);
+        let second = write_profile(&profiles, "slow_b", &profile);
+        assert_eq!(first.profile_sha256, second.profile_sha256);
+        write_isolated(&profiles, &[first, second]);
+        write_selection(
+            &profiles,
+            None,
+            vec![identity("slow_a"), identity("slow_b")],
+        );
+        let qualified = qualify(&paths, &slow).expect("independent identical captures");
+        assert_eq!(qualified.summaries.len(), 2);
+    }
+
+    #[test]
+    fn same_path_and_hard_link_reject_even_when_digest_matches() {
+        let (_temp, paths, profiles) = profiles_fixture();
+        let slow = two_slow_report();
+        let first = write_capture(&profiles, "slow_a");
+        let first_path = first.profile_path.clone();
+        let first_digest = first.profile_sha256.clone();
+        let mut second = write_capture(&profiles, "slow_b");
+        second.profile_path = first_path;
+        second.profile_sha256 = first_digest.clone();
+        write_isolated(&profiles, &[first, second]);
+        write_selection(
+            &profiles,
+            None,
+            vec![identity("slow_a"), identity("slow_b")],
+        );
+        assert!(qualify(&paths, &slow).is_err());
+
+        let first = write_capture(&profiles, "slow_a");
+        let first_path = first.profile_path.clone();
+        let first_digest = first.profile_sha256.clone();
+        let second_path = capture_path(&profiles, "s", "slow_b");
+        fs::remove_file(&second_path).ok();
+        fs::hard_link(&first_path, &second_path).expect("alias capture");
+        let second = IsolatedRun {
+            suite: "s".to_owned(),
+            name: "slow_b".to_owned(),
+            secs: 2.1,
+            exit_code: Some(0),
+            timed_out: false,
+            profile_sha256: first_digest,
+            execution: "ok slow_b\n".to_owned(),
+            profile_path: second_path,
+        };
+        write_isolated(&profiles, &[first, second]);
+        assert!(qualify(&paths, &slow).is_err());
+    }
+
+    #[test]
+    fn sanitized_identity_path_collisions_reject_saved_qualification() {
+        let (_temp, paths, profiles) = profiles_fixture();
+        let slow = SlowReport {
+            run_id: "run".to_owned(),
+            threshold_ms: 1000.0,
+            primary_lane: LANE.to_owned(),
+            tests: vec![slow_test("one::two", 3000.0), slow_test("one__two", 2000.0)],
+        };
+        let first = write_capture(&profiles, "one::two");
+        let second = IsolatedRun {
+            suite: "s".to_owned(),
+            name: "one__two".to_owned(),
+            secs: 2.1,
+            exit_code: Some(0),
+            timed_out: false,
+            profile_sha256: first.profile_sha256.clone(),
+            execution: "ok one__two\n".to_owned(),
+            profile_path: capture_path(&profiles, "s", "one__two"),
+        };
+        write_isolated(&profiles, &[first, second]);
+        write_selection(
+            &profiles,
+            None,
+            vec![identity("one::two"), identity("one__two")],
+        );
+        assert!(qualify(&paths, &slow).is_err());
+    }
+
+    #[test]
+    fn zero_execution_with_success_exit_rejects() {
+        let (_temp, paths, profiles) = profiles_fixture();
+        let slow = one_slow_report();
+        let mut first = write_capture(&profiles, "slow_a");
+        first.execution = String::new();
+        write_isolated(&profiles, &[first]);
+        write_selection(&profiles, None, vec![identity("slow_a")]);
+        assert!(qualify(&paths, &slow).is_err());
+    }
+
+    fn samples_profile(
+        stack: serde_json::Value,
+        cpu: serde_json::Value,
+        length: Option<usize>,
+    ) -> serde_json::Value {
+        let mut samples = serde_json::json!({
+            "stack": stack,
+            "threadCPUDelta": cpu,
+        });
+        if let Some(length) = length {
+            samples["length"] = serde_json::json!(length);
+        }
+        serde_json::json!({
+            "meta": {"interval": 1.0},
+            "threads": [{
+                "samples": samples,
+                "stackTable": {"frame": [0], "prefix": [null]},
+                "frameTable": {"func": [0]},
+                "funcTable": {"name": [0]},
+                "stringArray": ["worker"]
+            }]
+        })
+    }
+
+    #[test]
+    fn malformed_gecko_sample_geometry_rejects_saved_qualification() {
+        let slow = one_slow_report();
+        for profile in [
+            samples_profile(serde_json::json!([0]), serde_json::json!([900, 0]), Some(2)),
+            samples_profile(serde_json::json!([0]), serde_json::json!([900, 0]), None),
+            samples_profile(serde_json::json!([0, 0]), serde_json::json!([900]), None),
+        ] {
+            let (_temp, paths, profiles) = profiles_fixture();
+            let run = write_profile(&profiles, "slow_a", &profile);
+            write_isolated(&profiles, &[run]);
+            write_selection(&profiles, None, vec![identity("slow_a")]);
+            assert!(qualify(&paths, &slow).is_err());
+        }
+    }
+
+    #[test]
+    fn coherent_zero_and_nonzero_cpu_and_absent_cpu_keep_existing_contracts() {
+        let slow = one_slow_report();
+        let (_temp, paths, profiles) = profiles_fixture();
+        let off = write_profile(&profiles, "slow_a", &sampled_profile(0));
+        write_isolated(&profiles, &[off]);
+        write_selection(&profiles, None, vec![identity("slow_a")]);
+        let qualified = qualify(&paths, &slow).expect("coherent zero CPU");
+        let summary = qualified
+            .summaries
+            .get(&identity("slow_a"))
+            .expect("zero summary");
+        assert!((summary.off_cpu_ms - 1.0).abs() < 1e-9);
+        assert!((summary.on_cpu_ms - 0.0).abs() < 1e-9);
+
+        let on = write_profile(&profiles, "slow_a", &sampled_profile(900));
+        write_isolated(&profiles, &[on]);
+        let qualified = qualify(&paths, &slow).expect("coherent nonzero CPU");
+        let summary = qualified
+            .summaries
+            .get(&identity("slow_a"))
+            .expect("nonzero summary");
+        assert!((summary.on_cpu_ms - 1.0).abs() < 1e-9);
+        assert!((summary.off_cpu_ms - 0.0).abs() < 1e-9);
+
+        let mut absent = sampled_profile(0);
+        absent["threads"][0]["samples"]
+            .as_object_mut()
+            .expect("samples")
+            .remove("threadCPUDelta");
+        let run = write_profile(&profiles, "slow_a", &absent);
+        write_isolated(&profiles, &[run]);
+        assert!(qualify(&paths, &slow).is_err());
     }
 }

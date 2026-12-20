@@ -5538,6 +5538,7 @@ dependencies = [
  "kithara-test-args",
  "num-traits",
  "rand 0.10.3",
+ "same-file",
  "serde",
  "serde_json",
  "sha2 0.11.1",

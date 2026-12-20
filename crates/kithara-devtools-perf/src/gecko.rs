@@ -29,6 +29,8 @@ struct Thread {
 
 #[derive(Debug, Deserialize)]
 struct Samples {
+    #[serde(default)]
+    length: Option<usize>,
     stack: Vec<Option<usize>>,
     #[serde(rename = "threadCPUDelta", default)]
     thread_cpu_delta: Vec<Option<f64>>,
@@ -137,6 +139,20 @@ fn owned_frame<'a>(
     Ok(owned)
 }
 
+fn validate_sample_columns(samples: &Samples) -> Result<()> {
+    ensure!(
+        samples.stack.len() == samples.thread_cpu_delta.len(),
+        "sample columns have mismatched lengths"
+    );
+    if let Some(length) = samples.length {
+        ensure!(
+            length == samples.stack.len(),
+            "sample length does not match columns"
+        );
+    }
+    Ok(())
+}
+
 fn sample_cpu_delta(samples: &Samples, sample_index: usize) -> Result<f64> {
     let delta = samples
         .thread_cpu_delta
@@ -168,6 +184,7 @@ pub(crate) fn summarize(
     let mut waits: BTreeMap<(String, String), f64> = BTreeMap::new();
     let mut cpu: BTreeMap<String, f64> = BTreeMap::new();
     for thread in &profile.threads {
+        validate_sample_columns(&thread.samples)?;
         for (i, stack) in thread.samples.stack.iter().enumerate() {
             let Some(stack_idx) = *stack else { continue };
             let cpu_delta = sample_cpu_delta(&thread.samples, i)?;
@@ -355,5 +372,67 @@ mod tests {
         assert!((on_cpu.off_cpu_ms - 0.0).abs() < 1e-9);
         assert!(on_cpu.waits.is_empty());
         assert_eq!(on_cpu.cpu[0].frame, "worker");
+    }
+
+    fn samples_profile(
+        stack: serde_json::Value,
+        cpu: serde_json::Value,
+        length: Option<usize>,
+    ) -> serde_json::Value {
+        let mut samples = serde_json::json!({
+            "stack": stack,
+            "threadCPUDelta": cpu,
+        });
+        if let Some(length) = length {
+            samples["length"] = serde_json::json!(length);
+        }
+        serde_json::json!({
+            "meta": {"interval": 1.0},
+            "threads": [{
+                "samples": samples,
+                "stackTable": {"frame": [0], "prefix": [null]},
+                "frameTable": {"func": [0]},
+                "funcTable": {"name": [0]},
+                "stringArray": ["worker"]
+            }]
+        })
+    }
+
+    #[test]
+    fn sample_columns_must_share_length_before_iteration() {
+        for profile in [
+            samples_profile(serde_json::json!([0]), serde_json::json!([900, 0]), Some(2)),
+            samples_profile(serde_json::json!([0]), serde_json::json!([900, 0]), None),
+            samples_profile(serde_json::json!([0, 0]), serde_json::json!([900]), None),
+            samples_profile(serde_json::json!([null]), serde_json::json!([900, 0]), None),
+            samples_profile(serde_json::json!([null, 0]), serde_json::json!([900]), None),
+            samples_profile(serde_json::json!([0]), serde_json::json!([900]), Some(2)),
+        ] {
+            assert!(summarize(&profile.to_string(), 10, "worker").is_err());
+        }
+
+        let compact_off = summarize(
+            &samples_profile(serde_json::json!([0, 0]), serde_json::json!([0, 0]), None)
+                .to_string(),
+            10,
+            "worker",
+        )
+        .expect("compact zero CPU columns");
+        assert!((compact_off.off_cpu_ms - 2.0).abs() < 1e-9);
+        assert!((compact_off.on_cpu_ms - 0.0).abs() < 1e-9);
+
+        let declared_mixed = summarize(
+            &samples_profile(
+                serde_json::json!([0, 0]),
+                serde_json::json!([0, 900]),
+                Some(2),
+            )
+            .to_string(),
+            10,
+            "worker",
+        )
+        .expect("declared length matches columns");
+        assert!((declared_mixed.off_cpu_ms - 1.0).abs() < 1e-9);
+        assert!((declared_mixed.on_cpu_ms - 1.0).abs() < 1e-9);
     }
 }

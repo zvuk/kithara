@@ -313,7 +313,7 @@ pub(super) fn read_matrix(paths: &RunPaths, run_id: &str) -> Result<(MatrixPlan,
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, path::PathBuf};
 
     use kithara_devtools_context::common::project::{TestCargoOptions, TestRunner};
     use serde_json::json;
@@ -471,36 +471,76 @@ mod tests {
         assert!(!paths.slow_json().exists());
     }
 
-    #[test]
-    fn report_rejects_an_empty_capture_instead_of_skipping_it() {
+    fn write_profile_selection(paths: &RunPaths, selected: Vec<(String, String)>) {
+        let (plan, _) = read_matrix(paths, "run").expect("matrix plan");
+        write_json(
+            &paths.profiles_dir(LANE).join("selection.json"),
+            &crate::profile::ProfileSelection {
+                run_id: "run".to_owned(),
+                commit: plan.commit,
+                lane: LANE.to_owned(),
+                limit: None,
+                selected,
+            },
+        )
+        .expect("profile selection");
+    }
+
+    fn isolated_capture(capture: PathBuf, execution: &str) -> crate::profile::IsolatedRun {
+        crate::profile::IsolatedRun {
+            exit_code: Some(0),
+            profile_sha256: Some(
+                digest(&capture, MAX_MANIFEST_BYTES as u64, "profile capture").expect("digest"),
+            ),
+            profile_path: capture,
+            name: "one".to_owned(),
+            suite: "demo::tests".to_owned(),
+            timed_out: false,
+            secs: 1.5,
+            execution: execution.to_owned(),
+        }
+    }
+
+    fn sampled_profile(cpu_delta: i64) -> String {
+        json!({
+            "meta": {"interval": 1.0},
+            "threads": [{
+                "samples": {"stack": [0], "threadCPUDelta": [cpu_delta]},
+                "stackTable": {"frame": [0], "prefix": [null]},
+                "frameTable": {"func": [0]},
+                "funcTable": {"name": [0]},
+                "stringArray": ["worker"]
+            }]
+        })
+        .to_string()
+    }
+
+    fn profiled_lane(profile: &str, execution: &str) -> (TempDir, RunPaths, PathBuf) {
         let (temp, paths) = fixture();
         crate::slow::run(temp.path(), "run", 1000.0, false).expect("clock evidence");
         let profiles = paths.profiles_dir(LANE);
         fs::create_dir_all(&profiles).expect("profiles");
         let capture = crate::profile::capture_path(&profiles, "demo::tests", "one");
         fs::create_dir_all(capture.parent().expect("suite directory")).expect("suite directory");
-        fs::write(&capture, r#"{"meta":{"interval":1.0},"threads":[]}"#).expect("empty capture");
+        fs::write(&capture, profile).expect("sampled capture");
         write_json(
             &profiles.join("isolated.json"),
-            &vec![crate::profile::IsolatedRun {
-                exit_code: Some(0),
-                profile_path: capture,
-                name: "one".to_owned(),
-                suite: "demo::tests".to_owned(),
-                timed_out: false,
-                secs: 1.5,
-            }],
+            &vec![isolated_capture(capture.clone(), execution)],
         )
         .expect("profile metadata");
-        assert!(
-            crate::report::run(
-                &kithara_devtools_context::common::project::ProjectConfig::default(),
-                temp.path(),
-                "run",
-                LANE,
-            )
-            .is_err()
-        );
+        write_profile_selection(&paths, vec![("demo::tests".to_owned(), "one".to_owned())]);
+        (temp, paths, capture)
+    }
+
+    fn report_project() -> kithara_devtools_context::common::project::ProjectConfig {
+        kithara_devtools_context::common::project::ProjectConfig::default()
+    }
+
+    #[test]
+    fn report_rejects_an_empty_capture_instead_of_skipping_it() {
+        let (temp, paths, _) =
+            profiled_lane(r#"{"meta":{"interval":1.0},"threads":[]}"#, "ok one\n");
+        assert!(crate::report::run(&report_project(), temp.path(), "run", LANE).is_err());
         assert!(!paths.report_md().exists());
     }
 
@@ -517,11 +557,108 @@ mod tests {
             )
             .expect("empty captures");
         }
-        let project = kithara_devtools_context::common::project::ProjectConfig::default();
+        write_profile_selection(&paths, Vec::new());
+        let project = report_project();
         assert!(crate::report::run(&project, temp.path(), "run", "unmeasured").is_err());
         assert!(!paths.report_md().exists());
         crate::report::run(&project, temp.path(), "run", LANE)
             .expect("measured lane without offenders needs no captures");
+    }
+
+    #[test]
+    fn report_accepts_a_qualified_saved_capture() {
+        let (temp, paths, _) = profiled_lane(&sampled_profile(0), "ok one\n");
+        crate::report::run(&report_project(), temp.path(), "run", LANE)
+            .expect("qualified saved capture");
+        assert!(paths.report_md().is_file());
+    }
+
+    #[test]
+    fn report_rejects_zero_execution_changed_digest_and_context_mismatch() {
+        let (temp, paths, _) = profiled_lane(&sampled_profile(0), "");
+        assert!(crate::report::run(&report_project(), temp.path(), "run", LANE).is_err());
+        assert!(!paths.report_md().exists());
+
+        let (temp, paths, capture) = profiled_lane(&sampled_profile(0), "ok one\n");
+        fs::write(&capture, sampled_profile(900)).expect("changed capture");
+        assert!(crate::report::run(&report_project(), temp.path(), "run", LANE).is_err());
+        assert!(!paths.report_md().exists());
+
+        let (temp, paths, _) = profiled_lane(&sampled_profile(0), "ok one\n");
+        write_json(
+            &paths.profiles_dir(LANE).join("selection.json"),
+            &crate::profile::ProfileSelection {
+                run_id: "run".to_owned(),
+                commit: "b".repeat(40),
+                lane: LANE.to_owned(),
+                limit: None,
+                selected: vec![("demo::tests".to_owned(), "one".to_owned())],
+            },
+        )
+        .expect("mismatched selection");
+        assert!(crate::report::run(&report_project(), temp.path(), "run", LANE).is_err());
+        assert!(!paths.report_md().exists());
+    }
+
+    #[test]
+    fn report_rejects_malformed_sample_geometry_and_absent_cpu() {
+        for profile in [
+            json!({
+                "meta": {"interval": 1.0},
+                "threads": [{
+                    "samples": {"length": 2, "stack": [0], "threadCPUDelta": [900, 0]},
+                    "stackTable": {"frame": [0], "prefix": [null]},
+                    "frameTable": {"func": [0]},
+                    "funcTable": {"name": [0]},
+                    "stringArray": ["worker"]
+                }]
+            })
+            .to_string(),
+            json!({
+                "meta": {"interval": 1.0},
+                "threads": [{
+                    "samples": {"stack": [0], "threadCPUDelta": [900, 0]},
+                    "stackTable": {"frame": [0], "prefix": [null]},
+                    "frameTable": {"func": [0]},
+                    "funcTable": {"name": [0]},
+                    "stringArray": ["worker"]
+                }]
+            })
+            .to_string(),
+            json!({
+                "meta": {"interval": 1.0},
+                "threads": [{
+                    "samples": {"stack": [0, 0], "threadCPUDelta": [900]},
+                    "stackTable": {"frame": [0], "prefix": [null]},
+                    "frameTable": {"func": [0]},
+                    "funcTable": {"name": [0]},
+                    "stringArray": ["worker"]
+                }]
+            })
+            .to_string(),
+            json!({
+                "meta": {"interval": 1.0},
+                "threads": [{
+                    "samples": {"stack": [0]},
+                    "stackTable": {"frame": [0], "prefix": [null]},
+                    "frameTable": {"func": [0]},
+                    "funcTable": {"name": [0]},
+                    "stringArray": ["worker"]
+                }]
+            })
+            .to_string(),
+        ] {
+            let (temp, paths, _) = profiled_lane(&profile, "ok one\n");
+            assert!(crate::report::run(&report_project(), temp.path(), "run", LANE).is_err());
+            assert!(!paths.report_md().exists());
+        }
+
+        for cpu in [0, 900] {
+            let (temp, paths, _) = profiled_lane(&sampled_profile(cpu), "ok one\n");
+            crate::report::run(&report_project(), temp.path(), "run", LANE)
+                .expect("coherent CPU columns");
+            assert!(paths.report_md().is_file());
+        }
     }
 
     #[test]
