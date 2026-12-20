@@ -16,6 +16,10 @@ foreach ($line in Get-Content 'E:\cache.env') {
 $cacheEnvironment['KACHE_HOST_CONFIG'] = "$cacheRoot\kache\host.toml"
 $cacheEnvironment['KITHARA_CI_COMPILER_CACHE_ROOT'] = $cacheRoot
 $cacheEnvironment['RUSTC_WRAPPER'] = 'kache'
+$sccacheVersion = & sccache --version
+if ($LASTEXITCODE -ne 0 -or $sccacheVersion.Trim() -ne "sccache $($settings.cargo_tools.sccache)") {
+    throw 'Windows provisioning requires the pinned sccache before activating C wrappers'
+}
 $cacheEnvironment['CC_x86_64_pc_windows_msvc'] = 'sccache cl'
 $cacheEnvironment['CXX_x86_64_pc_windows_msvc'] = 'sccache cl'
 $cacheEnvironment['CMAKE_C_COMPILER_LAUNCHER'] = 'sccache'

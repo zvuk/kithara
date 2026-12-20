@@ -4865,6 +4865,40 @@ fn windows_bootstrap_uses_sccache_for_msvc_compiles() {
 }
 
 #[test]
+fn windows_provision_installs_sccache_before_activating_c_wrappers() {
+    let root = workflows_dir().join("../..");
+    let provision = fs::read_to_string(root.join(".config/windows/provision.ps1")).unwrap();
+    let cache = fs::read_to_string(root.join(".config/windows/cache.ps1")).unwrap();
+    let install = provision
+        .find("cargo install --locked --version $settings.cargo_tools.sccache sccache")
+        .expect("install the pinned sccache");
+    let activate = provision
+        .find(". 'E:\\cache.ps1'")
+        .expect("activate the compiler cache");
+    assert!(install < activate);
+    assert!(provision[install..activate].contains("if ($LASTEXITCODE -ne 0) { throw "));
+    assert!(provision.contains("if ($tool.Name -eq 'sccache') { continue }"));
+    let verify = cache.find("$sccacheVersion = & sccache --version").unwrap();
+    let pinned = cache
+        .find("$sccacheVersion.Trim() -ne \"sccache $($settings.cargo_tools.sccache)\"")
+        .unwrap();
+    let publish = cache
+        .find("foreach ($entry in $cacheEnvironment.GetEnumerator())")
+        .unwrap();
+    for key in [
+        "CC_x86_64_pc_windows_msvc",
+        "CXX_x86_64_pc_windows_msvc",
+        "CMAKE_C_COMPILER_LAUNCHER",
+        "CMAKE_CXX_COMPILER_LAUNCHER",
+    ] {
+        let assign = cache
+            .find(&format!("$cacheEnvironment['{key}'] ="))
+            .unwrap();
+        assert!(verify < pinned && pinned < assign && assign < publish);
+    }
+}
+
+#[test]
 fn windows_diagnostics_preserve_old_evidence_before_a_scoped_probe() {
     let workflow = github_workflow("windows.yml");
     let diagnostic = workflow_job(workflow_jobs(&workflow), "diagnostics");
