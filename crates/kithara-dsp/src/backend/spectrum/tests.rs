@@ -1,17 +1,23 @@
 use fearless_simd::{Level, dispatch};
-use kithara_test_utils::{bufpool::pools, kithara};
+use kithara_test_utils::{
+    bufpool::{pools, pools_with_budget},
+    kithara,
+};
 use num_traits::ToPrimitive;
 
 use super::{Dft, Work, kernels};
 use crate::{
     backend::route::table,
-    spectrum::{FftLen, SpectrumError, hann, oracle},
+    spectrum::{Fft, FftLen, SpectrumError, hann, oracle},
 };
 
 const LENGTHS: [usize; 7] = [16, 48, 80, 240, 1024, 3072, 4096];
 const UNWRITTEN: f32 = -1.0;
 const TAPS: [usize; 5] = [1, 3, 7, 64, 257];
+/// Forward then inverse accumulates two transforms of rounding.
+const ROUND_TRIP_SNR_DB: f64 = 80.0;
 type Forward = fn(FftLen, &[f32]) -> Result<[Vec<f32>; 2], SpectrumError>;
+type Inverse = fn(FftLen, [&[f32]; 2]) -> Result<Vec<f32>, SpectrumError>;
 type Correlate = fn(&[f32], &[f32], &mut [f32]) -> usize;
 
 /// One backend's sliding dot product.
@@ -37,10 +43,19 @@ fn portable_forward(len: FftLen, signal: &[f32]) -> Result<[Vec<f32>; 2], Spectr
     Ok([re, im])
 }
 
+fn portable_inverse(len: FftLen, [re, im]: [&[f32]; 2]) -> Result<Vec<f32>, SpectrumError> {
+    let dft = Dft::try_from(len)?;
+    let mut work: Work = dft.work(&pools()).expect("the work fits the region");
+    let mut output = vec![UNWRITTEN; len.get()];
+    dft.inverse(&mut work, [re, im], &mut output)?;
+    Ok(output)
+}
+
 /// One backend's DFT and the window gain that undoes its scaling.
 struct Transform {
     name: &'static str,
     forward: Forward,
+    inverse: Inverse,
     scale: f32,
 }
 
@@ -48,6 +63,7 @@ fn transforms() -> Vec<Transform> {
     Vec::from([Transform {
         name: "portable",
         forward: portable_forward,
+        inverse: portable_inverse,
         scale: Dft::WINDOW_SCALE,
     }])
 }
@@ -72,9 +88,18 @@ mod apple {
         Ok([re, im])
     }
 
+    fn inverse(len: FftLen, [re, im]: [&[f32]; 2]) -> Result<Vec<f32>, SpectrumError> {
+        let dft = accelerate::Dft::try_from(len)?;
+        let mut work: accelerate::Work = dft.work(&pools()).expect("the work fits the region");
+        let mut output = vec![UNWRITTEN; len.get()];
+        dft.inverse(&mut work, [re, im], &mut output)?;
+        Ok(output)
+    }
+
     pub(super) fn transforms() -> Vec<Transform> {
         Vec::from([Transform {
             forward,
+            inverse,
             name: "accelerate",
             scale: accelerate::Dft::WINDOW_SCALE,
         }])
@@ -103,6 +128,103 @@ fn every_backend_dft_times_its_window_scale_tracks_a_direct_dft(
                 snr >= oracle::DFT_SNR_DB,
                 "{name} at {}: {snr} dB",
                 len.get()
+            );
+        }
+    }
+}
+
+fn recover(row: &Transform, len: FftLen, signal: &[f32]) -> Vec<f32> {
+    let [re, im] = (row.forward)(len, signal).expect("every FFT length builds");
+    let scaled = |plane: Vec<f32>| -> Vec<f32> {
+        plane.into_iter().map(|value| value * row.scale).collect()
+    };
+    (row.inverse)(len, [&scaled(re), &scaled(im)]).expect("the unscaled bins invert")
+}
+
+fn assert_round_trip(name: &str, case: &str, len: FftLen, signal: &[f32], recovered: &[f32]) {
+    assert_eq!(
+        recovered.len(),
+        signal.len(),
+        "{name} {case} at {}",
+        len.get()
+    );
+    let snr = oracle::time_snr(recovered, signal);
+    assert!(
+        snr >= ROUND_TRIP_SNR_DB,
+        "{name} {case} at {}: {snr} dB",
+        len.get()
+    );
+}
+
+#[kithara::test]
+#[case::portable(transforms)]
+#[case::accelerate(platform = apple, apple::transforms)]
+fn every_backend_round_trip_recovers_the_unwindowed_frame(#[case] rows: fn() -> Vec<Transform>) {
+    let rows = rows();
+    for len in (16..=4096).filter(|len| FftLen::new(*len).is_ok()) {
+        let fft_len = FftLen::new(len).expect("the test lengths are FFT lengths");
+        let dc = oracle::dc(len);
+        let nyquist = oracle::nyquist(len);
+        let mix = oracle::mix(len);
+        let noise = oracle::noise(len);
+        for row in &rows {
+            for (case, signal) in [
+                ("dc", dc.as_slice()),
+                ("nyquist", nyquist.as_slice()),
+                ("mix", mix.as_slice()),
+                ("noise", noise.as_slice()),
+            ] {
+                let recovered = recover(row, fft_len, signal);
+                assert_round_trip(row.name, case, fft_len, signal, &recovered);
+            }
+        }
+    }
+}
+
+#[kithara::test]
+fn portable_work_pool_accounts_for_complex_planes() {
+    let len = FftLen::new(1024).expect("valid FFT length");
+    let dft = Dft::try_from(len).expect("FFT setup");
+    let input_bytes = len.get().saturating_mul(size_of::<f32>());
+    assert!(dft.work(&pools_with_budget(input_bytes)).is_err());
+    let region = pools();
+    let _work = dft.work(&region).expect("work fits");
+    let output_bytes = len.bins().saturating_mul(size_of::<[f32; 2]>());
+    assert!(region.stats().allocated_bytes >= input_bytes.saturating_add(output_bytes));
+}
+
+#[kithara::test]
+fn spectrum_pool_accounts_for_the_symmetric_window() {
+    let len = FftLen::new(1024).expect("valid FFT length");
+    let dft = table::fft_dft::Dft::try_from(len).expect("FFT setup");
+    let reference = pools();
+    let _work = dft.work(&reference).expect("work fits");
+    let window_and_bins = len.get().saturating_add(len.bins().saturating_mul(2));
+    let required = reference
+        .stats()
+        .allocated_bytes
+        .saturating_add(window_and_bins.saturating_mul(size_of::<f32>()));
+    let region = pools();
+    let fft = Fft::new(len).expect("FFT setup");
+    let _spectrum = fft.spectrum(&region).expect("spectrum fits");
+    assert!(region.stats().allocated_bytes >= required);
+}
+
+#[kithara::test]
+fn every_representable_fft_length_factor_and_exponent_is_admitted() {
+    for odd in [1_usize, 3, 5, 15] {
+        for exponent in 4..usize::BITS {
+            let Some(len) = 1_usize
+                .checked_shl(exponent)
+                .and_then(|power| odd.checked_mul(power))
+            else {
+                continue;
+            };
+            assert_eq!(
+                FftLen::new(len)
+                    .expect("admitted factor and exponent")
+                    .get(),
+                len
             );
         }
     }

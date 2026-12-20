@@ -68,6 +68,18 @@ pub(crate) static MIX: [f32; 4_096] = pcm(include_bytes!(concat!(
     env!("OUT_DIR"),
     "/spectrum_mix.f32le"
 )));
+pub(crate) static SPECTRUM_DC: [f32; 4_096] = pcm(include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/spectrum_dc.f32le"
+)));
+pub(crate) static SPECTRUM_NYQUIST: [f32; 4_096] = pcm(include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/spectrum_nyquist.f32le"
+)));
+pub(crate) static SPECTRUM_NOISE: [f32; 4_096] = pcm(include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/spectrum_noise.f32le"
+)));
 pub(crate) static TWO_TONES: [f32; 4_096] = pcm(include_bytes!(concat!(
     env!("OUT_DIR"),
     "/glide_two_tones.f32le"

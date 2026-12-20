@@ -20,7 +20,7 @@ use kithara_dsp::{
         parameter_cubic, parameter_hold, parameter_linear, ramp, rate_ramp_positions, sanitize,
         sum_squares, svf_gains, svf_process,
     },
-    spectrum::{Autocorrelation, Fft, FftLen, prediction_difference},
+    spectrum::{Autocorrelation, Fft, FftLen, ShortTime, prediction_difference},
 };
 use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer};
 use kithara_test_utils::bufpool::pools;
@@ -967,6 +967,44 @@ fn spectrum(c: &mut Criterion) {
     group.finish();
 }
 
+fn short_time(c: &mut Criterion) {
+    let region = pools();
+    let mut group = c.benchmark_group("short_time");
+    for len in consts::FFT_LENS {
+        group.throughput(Throughput::Elements(
+            u64::try_from(len).expect("length fits u64"),
+        ));
+        let fft_len = FftLen::new(len).expect("bench lengths match supported FFT sizes");
+        let mut kernel = ShortTime::new(Fft::new(fft_len).expect("the FFT builds"), &region)
+            .expect("the kernel fits the region");
+        let input = tone(len);
+        let mut output = vec![0.0_f32; len];
+        kernel
+            .process(
+                std::hint::black_box(&input),
+                std::hint::black_box(&mut output),
+                |_| {},
+            )
+            .expect("prime");
+        group.bench_with_input(
+            BenchmarkId::new("case", canonical_id(format!("{}_{}", "process", len))),
+            &len,
+            |b, _| {
+                b.iter(|| {
+                    kernel
+                        .process(
+                            std::hint::black_box(&input),
+                            std::hint::black_box(&mut output),
+                            |_| {},
+                        )
+                        .is_ok()
+                });
+            },
+        );
+    }
+    group.finish();
+}
+
 fn prediction(c: &mut Criterion) {
     let mut group = c.benchmark_group("prediction_difference");
     group.sample_size(20);
@@ -1510,6 +1548,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
     rate_ramp_positions(c);
     source_frames(c);
     spectrum(c);
+    short_time(c);
     prediction(c);
     autocorrelation(c);
 }
@@ -1517,6 +1556,45 @@ fn criterion_benchmarks(c: &mut Criterion) {
 include!("support/kernels.rs");
 include!("support/pcm16.rs");
 include!("support/layout.rs");
+
+struct ShortTimePrepared {
+    kernel: ShortTime,
+    input: Vec<f32>,
+    output: Vec<f32>,
+}
+
+fn prepare_short_time(len: usize) -> ShortTimePrepared {
+    let region = pools();
+    let mut kernel = ShortTime::new(
+        Fft::new(FftLen::new(len).expect("FFT length")).expect("FFT"),
+        &region,
+    )
+    .expect("kernel");
+    let input = tone(len);
+    let mut output = vec![0.0_f32; len];
+    kernel.process(&input, &mut output, |_| {}).expect("prime");
+    ShortTimePrepared {
+        kernel,
+        input,
+        output,
+    }
+}
+
+#[metabench::benchmark(KERNEL_SHORT_TIME, "short_time", "case", gungraun_setup = prepare_short_time)]
+#[bench::case_process_1024(1024_usize)]
+#[bench::case_process_3072(3072_usize)]
+#[bench::case_process_4096(4096_usize)]
+fn native_short_time(mut prepared: ShortTimePrepared) -> ShortTimePrepared {
+    prepared
+        .kernel
+        .process(
+            std::hint::black_box(&prepared.input),
+            std::hint::black_box(&mut prepared.output),
+            |_| {},
+        )
+        .expect("process");
+    prepared
+}
 
 metabench::main!(
     criterion = criterion_benchmarks,
@@ -1548,6 +1626,7 @@ metabench::main!(
         KERNEL_RATE_RAMP_POSITIONS,
         KERNEL_SOURCE_FRAMES,
         KERNEL_SPECTRUM,
+        KERNEL_SHORT_TIME,
         KERNEL_PREDICTION,
         KERNEL_AUTOCORRELATION,
     ],

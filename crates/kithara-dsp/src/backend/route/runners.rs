@@ -84,7 +84,7 @@ mod fft {
     use crate::backend::spectrum::{Dft as TargetDft, Work as TargetWork};
     use crate::{
         backend::route::{route, table},
-        spectrum::{Fft, FftLen, Spectrum, SpectrumError, hann},
+        spectrum::{Fft, FftLen, Spectrum, SpectrumError, fill_hann},
     };
 
     macro_rules! define_fft_runner {
@@ -93,7 +93,7 @@ mod fft {
             $vis struct FftRunner {
                 dft: TargetDft,
                 work: TargetWork,
-                window: Box<[f32]>,
+                window: SampleBuffer,
                 entry_fft: Fft,
                 entry_spectrum: Spectrum,
                 bins: [SampleBuffer; 2],
@@ -114,7 +114,9 @@ mod fft {
                         .map_err(|_| SpectrumError::Setup)?;
                     let dft = TargetDft::try_from(len)?;
                     let work = dft.work(pools).map_err(|_| SpectrumError::Setup)?;
-                    let window = hann(len, TargetDft::WINDOW_SCALE);
+                    let mut window = pools.get_with_len::<f32>(len.get())
+                        .map_err(|_| SpectrumError::Setup)?;
+                    fill_hann(&mut window, len, TargetDft::WINDOW_SCALE);
                     let plane = || {
                         pools
                             .get_with_len::<f32>(len.bins())

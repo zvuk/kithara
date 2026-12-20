@@ -51,6 +51,25 @@ pub(super) fn generate(output: &Path) {
             sine.mul_add(0.5, saw) / 65_536.0
         }),
     );
+    write_pcm(output, "spectrum_dc", (0..4_096).map(|_| 0.75_f32));
+    write_pcm(
+        output,
+        "spectrum_nyquist",
+        (0..4_096_usize).map(|n| if n.is_multiple_of(2) { 1.0 } else { -1.0 }),
+    );
+    let mut noise_state = 0x9e37_79b9_7f4a_7c15_u64;
+    write_pcm(
+        output,
+        "spectrum_noise",
+        (0..4_096).map(|_| {
+            noise_state = noise_state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let bits = u16::try_from(noise_state >> 48).unwrap_or(0);
+            let unit = f32::from(bits) / f32::from(u16::MAX);
+            2.0 * unit - 1.0
+        }),
+    );
     let low = Wave::Sine {
         hz: 1_000.0,
         peak: i16::MAX / 2,

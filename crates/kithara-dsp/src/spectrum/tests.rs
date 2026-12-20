@@ -6,13 +6,19 @@ use kithara_test_utils::{
 };
 use num_traits::ToPrimitive;
 
-use super::{Autocorrelation, Fft, FftLen, Spectrum, SpectrumError, fft::hann, oracle};
+use super::{Autocorrelation, Fft, FftLen, ShortTime, Spectrum, SpectrumError, fft::hann, oracle};
 
 const LENGTHS: [usize; 7] = [16, 48, 80, 240, 1024, 3072, 4096];
 const FRAME: usize = 1024;
 const UNWRITTEN: f32 = -1.0;
 /// The periodicity window of beat's period stage.
 const LAGS: usize = 512;
+/// Identity and uniform-gain reconstruction stay this far above the error.
+const RESYNTH_SNR_DB: f64 = 80.0;
+const HALF: f32 = 0.5;
+const MIX: usize = 4096;
+const EVEN_BLOCK: usize = 512;
+const UNEVEN_BLOCKS: [usize; 8] = [1, 7, 3, 256, 1, 1024, 13, 64];
 
 fn fft(len: usize) -> Fft {
     Fft::new(FftLen::new(len).expect("the test lengths are FFT lengths"))
@@ -26,6 +32,78 @@ fn spectrum(fft: &Fft) -> Spectrum {
 
 fn bits(values: &[f32]) -> Vec<u32> {
     values.iter().map(|value| value.to_bits()).collect()
+}
+
+fn short_time(len: usize) -> ShortTime {
+    ShortTime::new(fft(len), &pools()).expect("the kernel fits the region")
+}
+
+fn mix() -> Vec<f32> {
+    let mut input = oracle::mix(MIX);
+    input.resize(MIX.saturating_add(FRAME), 0.0);
+    input
+}
+
+fn load_bins(spectrum: &mut Spectrum, bins: &[(f64, f64)]) {
+    for (slot, (re, _)) in spectrum.re_mut().iter_mut().zip(bins) {
+        *slot = re.to_f32().unwrap_or(f32::NAN);
+    }
+    for (slot, (_, im)) in spectrum.im_mut().iter_mut().zip(bins) {
+        *slot = im.to_f32().unwrap_or(f32::NAN);
+    }
+}
+
+fn scale_bins(planes: [&mut [f32]; 2], gain: f32) {
+    for slot in planes.into_iter().flatten() {
+        *slot *= gain;
+    }
+}
+
+fn process_all(
+    kernel: &mut ShortTime,
+    input: &[f32],
+    edit: impl FnMut([&mut [f32]; 2]),
+) -> Vec<f32> {
+    let mut output = vec![0.0; input.len()];
+    kernel
+        .process(input, &mut output, edit)
+        .expect("equal block lengths");
+    output
+}
+
+fn feed(
+    kernel: &mut ShortTime,
+    input: &[f32],
+    output: &mut [f32],
+    lengths: &[usize],
+    mut edit: impl FnMut([&mut [f32]; 2]),
+) {
+    let mut src = input;
+    let mut dst = output;
+    let mut blocks = lengths.iter().copied().cycle();
+    while let (false, Some(want)) = (src.is_empty(), blocks.next()) {
+        let take = want.min(src.len()).min(dst.len());
+        let Some((in_block, in_rest)) = src.split_at_checked(take) else {
+            break;
+        };
+        let Some((out_block, out_rest)) = dst.split_at_mut_checked(take) else {
+            break;
+        };
+        kernel
+            .process(in_block, out_block, &mut edit)
+            .expect("equal block lengths");
+        src = in_rest;
+        dst = out_rest;
+    }
+}
+
+fn delayed<'a>(input: &'a [f32], output: &'a [f32], latency: usize) -> (&'a [f32], &'a [f32]) {
+    (
+        output.get(latency..).unwrap_or(&[]),
+        input
+            .get(..input.len().saturating_sub(latency))
+            .unwrap_or(&[]),
+    )
 }
 
 fn windowed(frame: &[f32], len: FftLen) -> Vec<f32> {
@@ -265,4 +343,153 @@ fn an_autocorrelation_takes_its_padding_from_the_callers_region() {
         Autocorrelation::new(len, &pools_with_budget(padding / 2)).is_err(),
         "a region without room for the padding refuses the autocorrelation"
     );
+}
+
+#[kithara::test]
+fn the_inverse_undoes_the_unwindowed_dft() {
+    for len in LENGTHS {
+        let fft = fft(len);
+        let mut spectrum = spectrum(&fft);
+        let frame = oracle::mix(len);
+        load_bins(&mut spectrum, &oracle::dft(&frame));
+        assert_eq!(spectrum.re().len(), fft.size().bins(), "{len}: bin count");
+        assert_eq!(spectrum.im().len(), fft.size().bins(), "{len}: bin count");
+        let mut restored = vec![UNWRITTEN; len];
+        fft.inverse(&mut spectrum, &mut restored)
+            .expect("the frame fits");
+        let snr = oracle::time_snr(&restored, &frame);
+        assert!(snr >= oracle::DFT_SNR_DB, "{len}: {snr} dB");
+    }
+}
+
+#[kithara::test]
+fn an_identity_edit_delays_the_input_by_the_latency() {
+    for len in LENGTHS {
+        let mut input = oracle::mix(MIX);
+        input.resize(MIX.saturating_add(len), 0.0);
+        let mut kernel = short_time(len);
+        assert_eq!(kernel.latency(), len);
+        let output = process_all(&mut kernel, &input, |_| {});
+        assert!(
+            output.iter().take(len).all(|sample| *sample == 0.0),
+            "{len}: the first latency frames are silent"
+        );
+        let (got, want) = delayed(&input, &output, len);
+        let snr = oracle::time_snr(got, want);
+        assert!(snr >= RESYNTH_SNR_DB, "{len}: {snr} dB");
+    }
+}
+
+#[kithara::test]
+fn a_uniform_gain_scales_the_delayed_input() {
+    let input = mix();
+    let mut kernel = short_time(FRAME);
+    let output = process_all(&mut kernel, &input, |spectrum| scale_bins(spectrum, HALF));
+    let (got, delayed_input) = delayed(&input, &output, kernel.latency());
+    let want: Vec<f32> = delayed_input.iter().map(|sample| sample * HALF).collect();
+    let snr = oracle::time_snr(got, &want);
+    assert!(snr >= RESYNTH_SNR_DB, "{snr} dB");
+}
+
+#[kithara::test]
+fn output_is_bit_identical_across_block_partitions() {
+    let input = mix();
+    let mut even = vec![0.0; input.len()];
+    feed(
+        &mut short_time(FRAME),
+        &input,
+        &mut even,
+        &[EVEN_BLOCK],
+        |spectrum| scale_bins(spectrum, HALF),
+    );
+    let mut uneven = vec![0.0; input.len()];
+    feed(
+        &mut short_time(FRAME),
+        &input,
+        &mut uneven,
+        &UNEVEN_BLOCKS,
+        |spectrum| scale_bins(spectrum, HALF),
+    );
+    assert_eq!(bits(&even), bits(&uneven));
+}
+
+#[kithara::test]
+fn a_too_small_region_refuses_the_kernel() {
+    let transform = fft(FRAME);
+    let planes = FRAME
+        .saturating_add(transform.size().bins().saturating_mul(2))
+        .saturating_mul(size_of::<f32>());
+    let region = pools();
+    let before = region.stats().allocated_bytes;
+    let taken = ShortTime::new(fft(FRAME), &region).expect("the kernel fits the region");
+    assert!(
+        region.stats().allocated_bytes > before,
+        "the region accounts for the kernel buffers"
+    );
+    drop(taken);
+    assert!(
+        ShortTime::new(transform, &pools_with_budget(planes / 2)).is_err(),
+        "a region without room for the kernel buffers refuses the kernel"
+    );
+}
+
+#[kithara::test]
+fn reset_restores_the_kernel() {
+    let input = mix();
+    let mut kernel = short_time(FRAME);
+    let first = process_all(&mut kernel, &input, |_| {});
+    kernel.reset();
+    assert_eq!(kernel.latency(), FRAME);
+    let second = process_all(&mut kernel, &input, |_| {});
+    assert_eq!(bits(&first), bits(&second));
+    assert!(
+        second
+            .iter()
+            .take(kernel.latency())
+            .all(|sample| *sample == 0.0),
+        "reset restores the silent prefix"
+    );
+}
+
+#[kithara::test]
+fn mismatched_shapes_are_errors() {
+    let (fft, other) = (fft(FRAME), fft(16));
+    let mut own = spectrum(&fft);
+    let mut foreign = spectrum(&other);
+    let mut restored = vec![UNWRITTEN; FRAME];
+    load_bins(&mut own, &oracle::dft(&oracle::mix(FRAME)));
+    assert_eq!(
+        fft.inverse(&mut foreign, &mut restored),
+        Err(SpectrumError::Shape)
+    );
+    assert_eq!(
+        fft.inverse(
+            &mut own,
+            restored
+                .get_mut(..FRAME.saturating_sub(1))
+                .expect("short slice")
+        ),
+        Err(SpectrumError::Shape)
+    );
+    let mut longer = vec![UNWRITTEN; FRAME.saturating_add(1)];
+    assert_eq!(
+        fft.inverse(&mut own, &mut longer),
+        Err(SpectrumError::Shape)
+    );
+    assert_eq!(fft.inverse(&mut own, &mut restored), Ok(()));
+
+    let mut kernel = short_time(FRAME);
+    let mut short = [0.0; 7];
+    assert_eq!(
+        kernel.process(&[0.0; 8], &mut short, |_| {}),
+        Err(SpectrumError::Shape)
+    );
+    assert_eq!(kernel.process(&[], &mut [], |_| {}), Ok(()));
+}
+
+#[kithara::test]
+fn latency_is_the_fft_length() {
+    for len in LENGTHS {
+        assert_eq!(short_time(len).latency(), len, "{len}");
+    }
 }

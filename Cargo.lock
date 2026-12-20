@@ -5752,6 +5752,7 @@ version = "0.0.1-alpha5"
 dependencies = [
  "assert_no_alloc",
  "biquad",
+ "bytemuck",
  "criterion",
  "fast-interleave",
  "fearless_simd",
@@ -5765,6 +5766,7 @@ dependencies = [
  "kithara-test-utils",
  "kithara-workspace-hack",
  "metabench",
+ "num-complex",
  "num-traits",
  "realfft",
  "rustfft",

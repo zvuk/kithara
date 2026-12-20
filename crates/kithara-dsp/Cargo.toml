@@ -18,7 +18,7 @@ routes = []
 # The real FFT and autocorrelation of `spectrum`, their planes drawn from the
 # caller's `kithara-bufpool` region. `FftLen` and `SpectrumError` are
 # available without it.
-spectrum = ["dep:fieldwork", "dep:realfft", "dep:rustfft"]
+spectrum = ["dep:bytemuck", "dep:fieldwork", "dep:num-complex", "dep:realfft", "dep:rustfft"]
 
 [dependencies]
 kithara-bufpool = { workspace = true }
@@ -38,6 +38,8 @@ kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspac
 kithara-apple = { workspace = true, features = ["accelerate"] }
 
 [target.'cfg(not(any(target_os = "macos", target_os = "ios")))'.dependencies]
+bytemuck = { workspace = true, optional = true }
+num-complex = { workspace = true, optional = true }
 realfft = { workspace = true, optional = true }
 rustfft = { workspace = true, optional = true }
 
@@ -46,9 +48,11 @@ kithara-core-test-fixtures = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false }
 kithara-test-utils = { workspace = true, features = ["test", "subscriber"] }
 
+bytemuck = { workspace = true }
 fast-interleave = { workspace = true }
 
 fearless_simd = { workspace = true, features = ["force_support_fallback"] }
+num-complex = { workspace = true }
 realfft = { workspace = true }
 rustfft = { workspace = true }
 

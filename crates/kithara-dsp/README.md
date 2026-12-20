@@ -15,12 +15,13 @@
 # kithara-dsp
 
 SIMD kernels over planar `f32` audio: interleave, deinterleave, downmix,
-filters, envelopes, interpolation, delay lines, and real FFT. Apple builds use
-Accelerate; other targets use `fearless_simd`.
+filters, envelopes, interpolation, delay lines, real FFT, and short-time
+resynthesis. Apple builds use Accelerate; other targets use `fearless_simd`.
 
-No kernel panics. Only `Biquad::new`, `Fft::new`, and off-Apple `Fft::spectrum`
-allocate. Delay lines, autocorrelation, minimum windows, and FFT planes use
-`kithara-bufpool`. The `spectrum` feature gates the FFT.
+No kernel panics. `Biquad::new` and the opaque FFT plans in `Fft::new` allocate.
+Delay lines, autocorrelation, minimum windows, all FFT work planes, and
+short-time buffers use `kithara-bufpool`. The `spectrum` feature gates the FFT
+and short-time resynthesis.
 
 `filter::Crossover` prepares LR4 split and allpass state off the audio thread.
 
@@ -94,7 +95,9 @@ assert_eq!(samples, [0.0, 0.5]);
 
 <tr><td><code>spectrum::FftLen</code></td><td>FFT length <code>f * 2^n</code> with <code>f</code> in {1, 3, 5, 15} and <code>n &gt;= 4</code></td></tr>
 
-<tr><td><code>spectrum::Fft</code></td><td>Real FFT of a Hann-windowed frame into a <code>Spectrum</code> of <code>N/2 + 1</code> unscaled bins. Short frames zero-pad. <code>new</code> allocates; <code>spectrum</code> uses pool planes (allocating complex ones off Apple); <code>forward</code> allocates nothing.</td></tr>
+<tr><td><code>spectrum::Fft</code></td><td>Real FFT of a Hann-windowed frame into a <code>Spectrum</code> of <code>N/2 + 1</code> unscaled bins. Short frames zero-pad. <code>inverse</code> writes an unwindowed frame. <code>new</code> prepares opaque plans; <code>spectrum</code> takes the symmetric window and all work planes from the region; <code>forward</code> and <code>inverse</code> allocate nothing.</td></tr>
+
+<tr><td><code>spectrum::ShortTime</code></td><td>Mono spectral edits with periodic Hann windows and hop <code>N/4</code>. Latency is <code>N</code> frames. Stream buffers use pool memory; <code>process</code> and <code>reset</code> allocate nothing.</td></tr>
 
 <tr><td><code>spectrum::prediction_difference</code></td><td>Complex spectral difference from two previous spectra; no transcendentals or allocation</td></tr>
 

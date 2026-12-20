@@ -20,17 +20,23 @@ use crate::{
 /// across threads.
 pub struct Fft {
     len: FftLen,
-    window: Box<[f32]>,
     dft: Dft,
 }
 
 /// One frame's spectrum: bins `0..=N/2` as real and imaginary planes, and
 /// the scratch the transform writes through. Its sample planes belong to the
 /// region it was taken from and return there on drop.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in)]
 pub struct Spectrum {
     len: FftLen,
+    /// Mutable real parts of bins `0..=N/2`.
+    #[field(get_mut, deref = "[f32]")]
     re: SampleBuffer,
+    /// Mutable imaginary parts. The inverse ignores DC and Nyquist values.
+    #[field(get_mut, deref = "[f32]")]
     im: SampleBuffer,
+    window: SampleBuffer,
     work: Work,
 }
 
@@ -40,7 +46,6 @@ impl Fft {
     pub fn new(len: FftLen) -> Result<Self, SpectrumError> {
         Ok(Self {
             len,
-            window: hann(len, Dft::WINDOW_SCALE),
             dft: Dft::try_from(len)?,
         })
     }
@@ -52,18 +57,56 @@ impl Fft {
     /// [`SpectrumError::Shape`] when `frame` is longer than the FFT or
     /// `spectrum` belongs to a transform of another length.
     pub fn forward(&self, frame: &[f32], spectrum: &mut Spectrum) -> Result<(), SpectrumError> {
-        let Spectrum { len, re, im, work } = spectrum;
-        if *len != self.len {
+        self.forward_windowed(frame, spectrum, None)
+    }
+
+    pub(crate) fn forward_windowed(
+        &self,
+        frame: &[f32],
+        spectrum: &mut Spectrum,
+        window: Option<&[f32]>,
+    ) -> Result<(), SpectrumError> {
+        let Spectrum {
+            len,
+            re,
+            im,
+            window: symmetric,
+            work,
+        } = spectrum;
+        let window = window.unwrap_or(symmetric);
+        if *len != self.len || window.len() != self.len.get() {
             return Err(SpectrumError::Shape);
         }
         let (signal, padding) = work
             .input_mut()
             .split_at_mut_checked(frame.len())
             .ok_or(SpectrumError::Shape)?;
-        let _ = route!(table::multiply => (frame, &self.window, signal));
+        let _ = route!(table::multiply => (frame, window, signal));
         padding.fill(0.0);
         let (re, im): (&mut [f32], &mut [f32]) = (re, im);
         self.dft.forward(work, [re, im])
+    }
+
+    /// Writes the inverse of an unscaled real DFT into `output`.
+    ///
+    /// No window is applied. Imaginary DC and Nyquist values are ignored.
+    /// The spectrum planes stay unchanged; transform scratch is reused.
+    ///
+    /// # Errors
+    /// [`SpectrumError::Shape`] when `output` is not exactly one FFT frame
+    /// or `spectrum` belongs to another length.
+    pub fn inverse(
+        &self,
+        spectrum: &mut Spectrum,
+        output: &mut [f32],
+    ) -> Result<(), SpectrumError> {
+        let Spectrum {
+            len, re, im, work, ..
+        } = spectrum;
+        if *len != self.len || output.len() != self.len.get() {
+            return Err(SpectrumError::Shape);
+        }
+        self.dft.inverse(work, [re, im], output)
     }
 
     #[must_use]
@@ -81,18 +124,21 @@ impl Fft {
         S: HasPool<f32>,
     {
         let bins = self.len.bins();
+        let mut window = pools.get_with_len::<f32>(self.len.get())?;
+        fill_hann(&mut window, self.len, Dft::WINDOW_SCALE);
         Ok(Spectrum {
             len: self.len,
             re: pools.get_with_len::<f32>(bins)?,
             im: pools.get_with_len::<f32>(bins)?,
+            window,
             work: self.dft.work(pools)?,
         })
     }
 }
 
 impl Spectrum {
-    /// Imaginary parts of bins `0..=N/2`; bins `0` and `N/2` are exactly
-    /// zero.
+    /// Imaginary parts of bins `0..=N/2`. After `forward`, the DC and
+    /// Nyquist bins are zero.
     #[must_use]
     pub fn im(&self) -> &[f32] {
         &self.im
@@ -103,16 +149,25 @@ impl Spectrum {
     pub fn re(&self) -> &[f32] {
         &self.re
     }
+
+    pub(crate) fn planes_mut(&mut self) -> [&mut [f32]; 2] {
+        [&mut self.re, &mut self.im]
+    }
 }
 
 /// `A0 − A0·cos(2πn / (N − 1))` times `scale`, the backend's gain
 /// correction.
-pub(crate) fn hann(len: FftLen, scale: f32) -> Box<[f32]> {
+pub(crate) fn fill_hann(window: &mut [f32], len: FftLen, scale: f32) {
     let step = TAU / len.get().saturating_sub(1).to_f32().unwrap_or(f32::NAN);
-    (0..len.get())
-        .map(|n| {
-            let phase = step * n.to_f32().unwrap_or(f32::NAN);
-            consts::HANN_A0.mul_add(-phase.cos(), consts::HANN_A0) * scale
-        })
-        .collect()
+    for (n, value) in window.iter_mut().enumerate() {
+        let phase = step * n.to_f32().unwrap_or(f32::NAN);
+        *value = consts::HANN_A0.mul_add(-phase.cos(), consts::HANN_A0) * scale;
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn hann(len: FftLen, scale: f32) -> Box<[f32]> {
+    let mut window = vec![0.0; len.get()].into_boxed_slice();
+    fill_hann(&mut window, len, scale);
+    window
 }
