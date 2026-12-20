@@ -612,10 +612,10 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
     }
 
     fn pitch_layout(&self) -> PitchLayout {
-        let cascade = match self.engine.as_ref() {
-            Some(engine) => self.projection_cascade(engine.capabilities()).ok(),
-            None => self.projection_stages().ok().map(|stages| (stages, 0)),
-        };
+        let cascade = self.engine.as_ref().map_or_else(
+            || self.projection_stages().ok().map(|stages| (stages, 0)),
+            |engine| self.projection_cascade(engine.capabilities()).ok(),
+        );
         PitchLayout {
             cascade,
             native: self.engine.as_ref().is_some_and(|engine| {
