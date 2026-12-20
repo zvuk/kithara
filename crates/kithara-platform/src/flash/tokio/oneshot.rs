@@ -35,7 +35,7 @@ pub mod error {
         /// No value has been sent yet and the sender is still alive.
         #[display("oneshot channel empty")]
         Empty,
-        /// The sender half dropped without sending a value.
+        /// No value remains and the sender cannot send again.
         #[display("oneshot channel closed")]
         Closed,
     }
@@ -170,7 +170,7 @@ impl<T> Receiver<T> {
     ///
     /// # Errors
     /// Returns [`TryRecvError::Empty`] while the sender is still alive without
-    /// a value, or [`TryRecvError::Closed`] if the sender dropped first.
+    /// a value. Returns [`TryRecvError::Closed`] once no value or sender remains.
     pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
         let mut inner = self.shared.inner.lock();
         if let Some(value) = inner.value.take() {
