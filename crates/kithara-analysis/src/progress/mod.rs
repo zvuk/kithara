@@ -9,7 +9,9 @@ mod resume;
 
 pub use core::AnalysisProgress;
 
+pub(crate) use resume::{AnalysisResume, BeatResume, ResumeShape, ResumeState};
+#[cfg(feature = "analysis-beat")]
 pub(crate) use resume::{
-    AnalysisResume, BeatMarkResume, BeatResume, BeatRunResume, RawBeatsResume, ResumeShape,
-    ResumeState,
+    BeatMarkResume, BeatRunResume, PercussionResume, PercussionRunResume, PercussionWindowResume,
+    RawBeatsResume,
 };

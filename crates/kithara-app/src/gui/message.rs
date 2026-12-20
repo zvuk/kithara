@@ -1,6 +1,9 @@
 use kithara::{
     host::{DeckId, api::Tempo},
-    ui::render::{Published, WindowCommand, WriteValue},
+    ui::{
+        draw::Pt,
+        render::{OsFileEvent, Published, WindowCommand, WriteValue},
+    },
 };
 
 use crate::{deck::EqMode, engine::MixCmd};
@@ -64,6 +67,10 @@ pub(crate) enum Message {
     Window(WindowCommand),
     /// The window settled at a new size; the menu draws it.
     WindowResized(iced::Size),
+    /// An OS file drag over the window, or a file the OS asked the app to open.
+    OsFile(OsFileEvent),
+    /// The pointer moved to this window position.
+    PointerMoved(Pt),
     /// The window manager asked the window to close; exits the app.
     WindowCloseRequested,
 }

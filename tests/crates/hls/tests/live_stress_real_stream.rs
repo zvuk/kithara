@@ -579,7 +579,10 @@ async fn live_ephemeral_revisit_sequence_regression(
     serial,
     timeout(Heavy),
     hang_timeout_secs(3),
-    tracing("kithara_audio=info,kithara_hls=info,kithara_stream=info")
+    tracing("kithara_audio=info,kithara_hls=info,kithara_stream=info"),
+    // Repeated native decode work must use the real-clock budget.
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::hls_fixed("HLS", SeekRegression::FixedWindow, mixed_plain().await)]
 #[case::drm_fixed("DRM", SeekRegression::FixedWindow, mixed_encrypted().await)]

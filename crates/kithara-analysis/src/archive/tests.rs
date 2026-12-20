@@ -114,6 +114,7 @@ fn progress(analysis: TrackAnalysis, chunk_frames: NonZeroU64) -> AnalysisProgre
             for _ in 0..4 {
                 writer.write_len(0);
             }
+            writer.write_bool(false);
             out
         };
         let waveform = analysis.fingerprint().waveform().map(|_| section());

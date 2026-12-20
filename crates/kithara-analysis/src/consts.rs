@@ -82,6 +82,40 @@ pub(crate) const BEAT_EVIDENCE_TLV: u8 = 9;
 /// Bitmask of beat-related TLV sections sharing the beat fingerprint tag.
 pub(crate) const BEAT_TAG_MASK: u16 = (1 << 1) | (1 << 7) | (1 << BEAT_EVIDENCE_TLV);
 
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
+mod percussion {
+    pub(crate) const PERCUSSION_MIN_SAMPLE_RATE: u32 = 16_000;
+    pub(crate) const PERCUSSION_AMP_SLOTS: usize = 14;
+    pub(crate) const PERCUSSION_FLUX_SLOTS: usize = 7;
+    pub(crate) const PERCUSSION_FLUX_HALO: usize = 24;
+    pub(crate) const PERCUSSION_MAX_FLUX_LEN: usize = 2 * PERCUSSION_FLUX_HALO + 1;
+    pub(crate) const PERCUSSION_MAX_EVENTS: usize = 65_536;
+    pub(crate) const PERCUSSION_FFT_HOP_DIVISOR: usize = 8;
+
+    pub(crate) const fn percussion_fft_len(rate: u32) -> Option<usize> {
+        if rate < PERCUSSION_MIN_SAMPLE_RATE {
+            None
+        } else if rate <= 26_000 {
+            Some(1_024)
+        } else if rate <= 52_000 {
+            Some(2_048)
+        } else if rate <= 104_000 {
+            Some(4_096)
+        } else {
+            Some(8_192)
+        }
+    }
+}
+
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
+pub(crate) use percussion::*;
+
+/// Amplitude dB quantization mapping (`1..=u16::MAX` across `[-96 dB ..= +12 dB]`).
+pub(crate) const PERCUSSION_MIN_DB: f64 = -96.0;
+pub(crate) const PERCUSSION_DB_SPAN: f64 = 108.0;
+pub(crate) const PERCUSSION_RAW_MAX: f64 = 65_534.0;
+pub(crate) const DB_AMPLITUDE_DIVISOR: f64 = 20.0;
+
 /// Minimum beats required per musical bar.
 pub(crate) const MIN_BEATS_PER_BAR: i64 = 2;
 /// Four quarter beats in one 4/4 bar.

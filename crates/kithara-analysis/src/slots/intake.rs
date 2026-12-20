@@ -10,3 +10,9 @@ pub(crate) enum Opens {
     Run,
     Extends,
 }
+
+pub(crate) struct BeatSlotOutput {
+    pub(crate) artifact: crate::BeatArtifact,
+    pub(crate) observations: crate::PercussionObservations,
+    pub(crate) unanalysed: Vec<std::ops::Range<u64>>,
+}

@@ -33,7 +33,8 @@ mod worker;
 pub use artifact::{
     ActiveBounds, AnalysisFingerprint, AnalysisToken, BassBarOccupancy, BeatArtifact,
     BeatGridUnavailable, BeatSnapshot, BeatState, EnergyMap, GridSupport, LoudnessSummary,
-    ORDINAL_TOLERANCE_BEATS, TrackAnalysis, WeightedLoudness, WeightedPower, WeightedPreparation,
+    ORDINAL_TOLERANCE_BEATS, PercussionEvent, PercussionObservations, TrackAnalysis, WeightedLoudness,
+    WeightedPower, WeightedPreparation,
 };
 pub use kithara_blob::BlobError;
 /// The key result, re-exported from its owner so a consumer can name what

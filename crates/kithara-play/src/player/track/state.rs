@@ -457,6 +457,55 @@ impl LaneCommands {
         }
     }
 
+    /// Folds applied speed history that an applied constant speed of
+    /// `segment` at or before the consumed lane frame `through` supersedes.
+    /// Every projection reads from a consumed mark onwards, and a constant
+    /// law does not depend on the law it replaces, so the earlier speed
+    /// operations no longer change any answer. The newest applied speed
+    /// operation by sequence stays, because the prepared start law reads it
+    /// by sequence rather than by frame, even after a pending speed is refused.
+    pub(super) fn fold_superseded_speeds(&mut self, segment: SegmentId, through: u64) {
+        let key = |operation: &LaneOperation| {
+            let speed = operation.applied
+                && operation.segment == segment
+                && matches!(operation.command, LaneCommand::SetSpeed(_));
+            speed
+                .then(|| operation.frame_for(segment))
+                .flatten()
+                .map(|frame| (frame, operation.seq, operation.ordinal))
+        };
+        let Some(anchor) = self
+            .commands
+            .iter()
+            .filter(|operation| {
+                matches!(
+                    operation.command,
+                    LaneCommand::SetSpeed(SpeedCurve::Constant(_))
+                )
+            })
+            .filter_map(key)
+            .filter(|(frame, _, _)| *frame <= through)
+            .max()
+        else {
+            return;
+        };
+        let newest = self
+            .commands
+            .iter()
+            .filter(|operation| operation.applied)
+            .filter(|operation| match operation.command {
+                LaneCommand::Segment { id, .. } => id == segment,
+                LaneCommand::SetSpeed(_) => operation.segment == segment,
+                _ => false,
+            })
+            .map(|operation| (operation.seq, operation.ordinal))
+            .max();
+        self.retain(|operation| {
+            key(operation).is_none_or(|key| key >= anchor)
+                || Some((operation.seq, operation.ordinal)) == newest
+        });
+    }
+
     pub(super) fn applied(
         &mut self,
         seq: Seq,

@@ -361,6 +361,12 @@ impl PlayerImpl {
                 || matches!(operation.when, When::At(at) if live(at.segment))
                 || matches!(operation.command, LaneCommand::Segment { id, .. } | LaneCommand::SetHostRate { id, .. } if live(id))
         });
+        let marks = [self.mark, self.resume].into_iter().flatten();
+        if marks.clone().all(|mark| mark.lane.segment == current)
+            && let Some(through) = marks.map(|mark| mark.lane.frame).min()
+        {
+            self.lane_commands.fold_superseded_speeds(current, through);
+        }
         self.reserved_ready();
     }
 

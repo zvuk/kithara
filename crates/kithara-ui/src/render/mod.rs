@@ -13,7 +13,9 @@ mod zoom;
 
 pub use address::{Node, Scope, Walk};
 pub use document::{Clock, Ctx, PlacedMount, Snap};
-pub use event::{Carry, ControlAction, Published, UiEvent, WindowCommand, WindowEdge, WriteValue};
+pub use event::{
+    Carry, ControlAction, OsFileEvent, Published, UiEvent, WindowCommand, WindowEdge, WriteValue,
+};
 pub use geometry::{AreaKind, LayoutGeometry, PlacedArea};
 pub use model::{
     Badge, PortalMapView, PortalTarget, ReadValue, Reads, ScalarRange, StereoLevels, TableCell,

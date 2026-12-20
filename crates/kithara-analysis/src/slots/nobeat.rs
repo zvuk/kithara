@@ -1,11 +1,11 @@
-use std::{convert::Infallible, marker::PhantomData, num::NonZeroU32, ops::Range};
+use std::{convert::Infallible, marker::PhantomData, num::NonZeroU32};
 
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_resampler::ResamplerBackend;
 use rangemap::RangeSet;
 
-use super::{Intake, Opens};
-use crate::{BeatAnalysisConfig, BeatArtifact, BlobError, progress::BeatResume};
+use super::{BeatSlotOutput, Intake, Opens};
+use crate::{BeatAnalysisConfig, BlobError, progress::BeatResume};
 
 pub(crate) type Detector = ();
 
@@ -111,7 +111,7 @@ where
         _detector: Option<&mut Detector>,
         _ending: bool,
         _extent: Option<u64>,
-    ) -> Option<(BeatArtifact, Vec<Range<u64>>)>
+    ) -> Option<BeatSlotOutput>
     where
         S: HasPool<f32>,
     {

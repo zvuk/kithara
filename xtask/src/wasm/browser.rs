@@ -6,6 +6,7 @@ use kithara_devtools::{Ctx, util::nightly_toolchain, verdict::ChildFailure};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::command::ensure_wasm_toolchain;
 use crate::{ci::process::Process, consts};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
@@ -46,10 +47,6 @@ struct LibraryTests {
     #[serde(rename = "default-features")]
     default_features: bool,
     features: Vec<String>,
-}
-
-pub(super) fn run(args: &TestArgs, ctx: &Ctx) -> Result<()> {
-    execute(args, ctx, &Process::new(&ctx.root, BTreeMap::new()))
 }
 
 fn libraries<'a>(
@@ -120,7 +117,7 @@ fn fixture_binaries(messages: &str) -> Result<BTreeMap<OsString, OsString>> {
     Ok(binaries)
 }
 
-fn execute(args: &TestArgs, ctx: &Ctx, process: &Process) -> Result<()> {
+pub(super) fn execute(args: &TestArgs, ctx: &Ctx, process: &Process) -> Result<()> {
     if args.suite == Suite::WebCodecs && args.browser != Browser::Chrome {
         return Err(ChildFailure::inherited(
             "the WebCodecs suite requires chrome".to_owned(),
@@ -134,6 +131,8 @@ fn execute(args: &TestArgs, ctx: &Ctx, process: &Process) -> Result<()> {
             .into_iter()
             .map(|p| (p.name.as_str(), &p.metadata)),
     )?;
+    // Every suite below rebuilds `std` for the WASM target.
+    ensure_wasm_toolchain(process)?;
     let cargo = ctx.config.tools.program("cargo");
     process.run(
         cargo,
@@ -304,6 +303,55 @@ mod tests {
         assert!(fixture_binaries(&browser_only).is_err());
     }
 
+    /// What `rustup component list --installed` prints for a nightly that
+    /// rebuilds `std` for WASM.
+    const COMPLETE_NIGHTLY: &str = "rust-src\nrust-std-wasm32-unknown-unknown\n";
+
+    /// `rustup` auto-installs a nightly that a lane names first without the
+    /// parts that rebuild `std`. The suite completes the nightly before it
+    /// builds anything.
+    #[test]
+    fn a_bare_nightly_is_completed_before_any_build() {
+        let (_root, ctx) = workspace("");
+        let process = Process::recording(
+            &ctx.root,
+            Recording::default()
+                .with_reply(
+                    &["rustup", "component", "list", "--installed", "--toolchain"],
+                    "rustfmt-aarch64-apple-darwin\n",
+                )
+                .with_reply(&[ctx.config.tools.program("cargo")], FIXTURE_MESSAGES),
+        );
+        let args = TestArgs {
+            browser: Browser::Safari,
+            suite: Suite::All,
+            audio_route: AudioRoute::Include,
+        };
+
+        execute(&args, &ctx, &process).unwrap();
+        let nightly = nightly_toolchain();
+        let recording = process.recorded().unwrap();
+        let steps = recording.steps();
+        assert_eq!(steps[0].program, "rustup");
+        assert_eq!(values(&steps[0], "--toolchain"), [nightly.as_str()]);
+        assert_eq!(steps[1].program, "rustup");
+        assert_eq!(
+            steps[1].args,
+            [
+                "toolchain",
+                "install",
+                nightly.as_str(),
+                "--component",
+                "rust-src",
+                "--target",
+                "wasm32-unknown-unknown",
+                "--no-self-update",
+            ]
+        );
+        assert_eq!(steps[2].program, ctx.config.tools.program("cargo"));
+        assert_eq!(steps[2].args[..2], ["build", "-p"]);
+    }
+
     fn values<'a>(step: &'a Step, flag: &'a str) -> Vec<&'a str> {
         step.args
             .windows(2)
@@ -374,13 +422,19 @@ mod tests {
             let process = Process::recording(
                 &ctx.root,
                 Recording::default()
+                    .with_reply(
+                        &["rustup", "component", "list", "--installed", "--toolchain"],
+                        COMPLETE_NIGHTLY,
+                    )
                     .with_reply(&[ctx.config.tools.program("cargo")], FIXTURE_MESSAGES),
             );
             execute(&args, &ctx, &process).unwrap();
             let recording = process.recorded().unwrap();
             let steps = recording.steps();
-            prepares_the_runner(&steps[..4], &target);
-            let tests = &steps[4..];
+            assert_eq!(steps[0].program, "rustup");
+            assert_eq!(values(&steps[0], "--toolchain"), [nightly_toolchain()]);
+            prepares_the_runner(&steps[1..5], &target);
+            let tests = &steps[5..];
             for step in tests {
                 assert_eq!(
                     step.env["CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER"],

@@ -1,19 +1,26 @@
-use kithara::ui::render::{Node, ReadValue, Scope};
+use std::cell::OnceCell;
+
+use kithara::ui::render::{Node, ReadValue, Scope, TableCell, TableRow};
 
 use super::value::{Value, impl_child_node};
-use crate::gui::ui::{
-    cache::DeckLayout,
-    modules::{Modules, Visibility},
-    window::WindowState,
+use crate::gui::{
+    open_url::OpenUrlState,
+    ui::{
+        cache::DeckLayout,
+        modules::{Modules, Visibility},
+        window::WindowState,
+    },
 };
 
-#[derive(Clone, Copy)]
 pub(super) struct UiNode<'a> {
     states: [Visibility; 4],
     modules: &'a Modules,
     window: &'a WindowState,
     layout: DeckLayout,
     config_path: &'a str,
+    notice: Option<&'a str>,
+    open_url: &'a OpenUrlState,
+    recent: OnceCell<Vec<TableRow<'a>>>,
 }
 
 impl<'a> UiNode<'a> {
@@ -23,6 +30,8 @@ impl<'a> UiNode<'a> {
         window: &'a WindowState,
         config_path: &'a str,
         states: [Visibility; 4],
+        notice: Option<&'a str>,
+        open_url: &'a OpenUrlState,
     ) -> Self {
         Self {
             states,
@@ -30,35 +39,59 @@ impl<'a> UiNode<'a> {
             window,
             layout,
             config_path,
+            notice,
+            open_url,
+            recent: OnceCell::new(),
         }
     }
 }
 
-impl_child_node!(UiNode<'a>, |this, segment, _scope| {
-    let node: Box<dyn Node<'a> + 'a> = match segment {
-        "app" => Box::new(AppNode {
-            config_path: this.config_path,
-        }),
-        "layout" => Box::new(LayoutNode {
-            layout: this.layout,
-        }),
-        "layouts" => Box::new(LayoutsNode {
-            layout: this.layout,
-        }),
-        "window" => Box::new(WindowNode {
-            window: this.window,
-        }),
-        "module" => Box::new(ModulesNode {
-            states: this.states,
-            modules: this.modules,
-        }),
-        "modules" => Box::new(ModuleCountNode {
-            modules: this.modules,
-        }),
-        _ => return None,
-    };
-    Some(node)
-});
+impl<'a, 'b: 'a> Node<'a> for &'a UiNode<'b> {
+    fn child(&self, segment: &str, _scope: Scope<'_>) -> Option<Box<dyn Node<'a> + 'a>> {
+        let this = *self;
+        let node: Box<dyn Node<'a> + 'a> = match segment {
+            "app" => Box::new(AppNode {
+                config_path: this.config_path,
+            }),
+            "layout" => Box::new(LayoutNode {
+                layout: this.layout,
+            }),
+            "layouts" => Box::new(LayoutsNode {
+                layout: this.layout,
+            }),
+            "window" => Box::new(WindowNode {
+                window: this.window,
+            }),
+            "module" => Box::new(ModulesNode {
+                states: this.states,
+                modules: this.modules,
+            }),
+            "modules" => Box::new(ModuleCountNode {
+                modules: this.modules,
+            }),
+            "notice" => Box::new(NoticeNode {
+                notice: this.notice,
+            }),
+            "open_url" => Box::new(OpenUrlNode {
+                open_url: this.open_url,
+                recent: this
+                    .recent
+                    .get_or_init(|| {
+                        this.open_url
+                            .recent()
+                            .iter()
+                            .map(|url| {
+                                TableRow::new(vec![TableCell::text("url", url.as_str())], false)
+                            })
+                            .collect()
+                    })
+                    .as_slice(),
+            }),
+            _ => return None,
+        };
+        Some(node)
+    }
+}
 
 #[derive(Clone, Copy)]
 struct AppNode<'a> {
@@ -179,3 +212,41 @@ impl<'a> Node<'a> for ModuleCountNode<'a> {
         Some(Box::new(Value(value)))
     }
 }
+
+#[derive(Clone, Copy)]
+struct NoticeNode<'a> {
+    notice: Option<&'a str>,
+}
+
+impl_child_node!(NoticeNode<'a>, |this, segment, _scope| {
+    let notice = this.notice;
+    let value = match segment {
+        "hidden" => ReadValue::Bool(notice.is_none()),
+        "text" => ReadValue::Text(notice.unwrap_or("")),
+        _ => return None,
+    };
+    Some(Box::new(Value(value)))
+});
+
+#[derive(Clone, Copy)]
+struct OpenUrlNode<'a> {
+    open_url: &'a OpenUrlState,
+    recent: &'a [TableRow<'a>],
+}
+
+impl_child_node!(OpenUrlNode<'a>, |this, segment, _scope| {
+    let open_url = this.open_url;
+    let node: Box<dyn Node<'a> + 'a> = match segment {
+        "open" => Box::new(Value(ReadValue::Bool(open_url.open()))),
+        "input" => Box::new(Value(ReadValue::Text(open_url.input().as_str()))),
+        "error_hidden" => Box::new(Value(ReadValue::Bool(open_url.error().is_none()))),
+        "error" => Box::new(Value(ReadValue::Text(
+            open_url.error().as_deref().unwrap_or(""),
+        ))),
+        "deck_a" => Box::new(Value(ReadValue::Bool(open_url.target_deck() == "a"))),
+        "deck_b" => Box::new(Value(ReadValue::Bool(open_url.target_deck() == "b"))),
+        "recent" => Box::new(Value(ReadValue::Table(this.recent))),
+        _ => return None,
+    };
+    Some(node)
+});

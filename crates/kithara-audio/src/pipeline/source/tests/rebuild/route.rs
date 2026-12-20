@@ -739,10 +739,7 @@ async fn stale_rebuild_completion_retires_decoder_shell_side() {
 #[kithara::test(tokio, timeout(Long))]
 async fn rebuild_factory_panic_fails_track_without_hang(route_pcm: RoutePcm) {
     let RebuildFixture { mut source, .. } = test_source(1).await;
-    source.factory = DecoderFactory::new(
-        |_reader, _info, _rate| panic!("decoder construction blew up"),
-        None,
-    );
+    install_panicking_factory(&mut source);
     let wake = PreparationWake::install(&mut source);
     source.set_host_sample_rate(NonZeroU32::new(consts::ROUTE_SAMPLE_RATE).expect("host rate"));
     wait_for_source_change(&mut source, &wake).await;
@@ -777,6 +774,9 @@ async fn rebuild_factory_panic_fails_track_without_hang(route_pcm: RoutePcm) {
         fixture.source.factory = DecoderFactory::new(
             move |_, _, _| {
                 if panics {
+                    kithara_test_utils::hang::suppress_soft_fail_panic_dumps(&[
+                        "incoming factory failure witness",
+                    ]);
                     panic!("incoming factory failure witness");
                 }
                 Err(DecodeError::InvalidData {

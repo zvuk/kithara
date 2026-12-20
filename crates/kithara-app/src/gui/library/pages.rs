@@ -7,7 +7,7 @@ use kithara::ui::{
 };
 use kithara_app_library::{Document, LibrarySource, PAGES, Registration, SourcePage};
 
-use crate::gui::ui::endpoints::Registry;
+use crate::gui::ui::registry::Registry;
 
 pub(in crate::gui) struct SourceAdditions {
     pub(in crate::gui) fills: MemResolver,

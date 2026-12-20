@@ -2169,11 +2169,16 @@ async fn seek_refused_while_tempo_receipt_is_pending_can_retry_after_receipt() {
     let closing = {
         let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
         let tempo = fixture.axes.far_tempo;
-        let cursor = fixture.cursor();
+        fixture.decks[0].watch_tempo_vote();
         fixture
             .configure_tempo(60.0, tempo)
             .await
             .expect("shared tempo accepted");
+        // Admission alone leaves an unpublished proposal that a seek can withdraw.
+        fixture
+            .render_until_vote(0, PublicationState::Published)
+            .await;
+        let cursor = fixture.cursor();
         assert!(cursor < tempo, "the first seek precedes the tempo frontier");
         assert!(
             !fixture.lane_speed_applied(0, tempo),

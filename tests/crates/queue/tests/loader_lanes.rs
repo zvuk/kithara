@@ -182,14 +182,17 @@ async fn select_pending_track_parked_behind_hung_load_promotes(tone_mp3: &'stati
         .await
         .unwrap_or_else(|e| panic!("promoted selection must play: {e}"));
 
-    assert_eq!(
-        fast.request_count(),
-        1,
-        "promotion must not spawn a second download session for the same track"
-    );
-
     tick_handle.stop().await;
     queue.close().await;
+
+    // Count requests before any response or body is delivered. A cancelled
+    // first attempt still counts; positive-offset ranges are continuations.
+    assert_eq!(
+        fast.start_request_count(),
+        1,
+        "promotion must not restart the download; total HTTP requests: {}",
+        fast.request_count()
+    );
 }
 
 /// A follow-up selection is not blocked by a superseded hung one, and

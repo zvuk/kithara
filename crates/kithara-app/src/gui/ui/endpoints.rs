@@ -1,14 +1,9 @@
-use kithara::ui::{
-    ids::EndpointId,
-    registry::{EndpointCategory, EndpointDesc, EndpointRegistry, ValueKind},
-};
+use kithara::ui::registry::{EndpointCategory, EndpointDesc, ValueKind};
 
-use crate::document::preferences::{KEYS, Shape};
-
-struct Endpoint {
+pub(super) struct Endpoint {
     scopes: &'static [&'static str],
-    id: &'static str,
-    category: EndpointCategory,
+    pub(super) id: &'static str,
+    pub(super) category: EndpointCategory,
     value: ValueKind,
 }
 
@@ -23,6 +18,15 @@ impl Endpoint {
     const VARIANT: &[&str] = &["deck", "variant"];
     const WINDOW: &[&str] = &["window"];
 
+    const fn model(id: &'static str, value: ValueKind) -> Self {
+        Self {
+            id,
+            value,
+            scopes: Self::GLOBAL,
+            category: EndpointCategory::Model,
+        }
+    }
+
     const fn command(id: &'static str, value: ValueKind) -> Self {
         Self {
             id,
@@ -32,7 +36,16 @@ impl Endpoint {
         }
     }
 
-    fn desc(&self) -> EndpointDesc {
+    const fn deck_command(id: &'static str, value: ValueKind) -> Self {
+        Self {
+            id,
+            value,
+            scopes: Self::DECK,
+            category: EndpointCategory::Command,
+        }
+    }
+
+    pub(super) fn desc(&self) -> EndpointDesc {
         self.scopes
             .iter()
             .fold(EndpointDesc::new(self.value), |desc, scope| {
@@ -53,7 +66,7 @@ impl Endpoint {
 /// Endpoint table the app documents compile against. Categories follow the
 /// binding direction: `Command` for triggers, `Parameter` for read/write
 /// scalars, `Telemetry` for engine state, `Model` for host-owned UI state.
-static ENDPOINTS: &[Endpoint] = &[
+pub(super) static ENDPOINTS: &[Endpoint] = &[
     Endpoint {
         category: EndpointCategory::Model,
         id: "audio.rows",
@@ -702,6 +715,22 @@ static ENDPOINTS: &[Endpoint] = &[
         value: ValueKind::Trigger,
         scopes: Endpoint::GLOBAL,
     },
+    Endpoint::model("ui.notice.hidden", ValueKind::Bool),
+    Endpoint::model("ui.notice.text", ValueKind::Text),
+    Endpoint::command("ui.notice.dismiss", ValueKind::Trigger),
+    Endpoint::model("ui.open_url.open", ValueKind::Bool),
+    Endpoint::command("ui.open_url.show", ValueKind::Trigger),
+    Endpoint::command("ui.open_url.close", ValueKind::Trigger),
+    Endpoint::model("ui.open_url.input", ValueKind::Text),
+    Endpoint::command("ui.open_url.set_input", ValueKind::Text),
+    Endpoint::model("ui.open_url.error_hidden", ValueKind::Bool),
+    Endpoint::model("ui.open_url.error", ValueKind::Text),
+    Endpoint::model("ui.open_url.deck_a", ValueKind::Bool),
+    Endpoint::model("ui.open_url.deck_b", ValueKind::Bool),
+    Endpoint::deck_command("ui.open_url.select_deck", ValueKind::Trigger),
+    Endpoint::model("ui.open_url.recent", ValueKind::Table),
+    Endpoint::command("ui.open_url.select_recent", ValueKind::Index),
+    Endpoint::command("ui.open_url.submit", ValueKind::Trigger),
     Endpoint {
         category: EndpointCategory::Model,
         id: "ui.window.active",
@@ -857,125 +886,4 @@ pub(in crate::gui) fn readable_kind(id: &str) -> Option<ValueKind> {
         .iter()
         .find(|endpoint| endpoint.category != EndpointCategory::Command && endpoint.id == id)
         .map(|endpoint| endpoint.value)
-}
-
-struct Registration {
-    category: EndpointCategory,
-    id: EndpointId,
-    desc: EndpointDesc,
-}
-
-/// Registry over the static endpoint table; built once at compile time.
-pub(crate) struct Registry {
-    endpoints: Vec<Registration>,
-}
-
-impl Default for Registry {
-    fn default() -> Self {
-        let endpoints = ENDPOINTS
-            .iter()
-            .map(|endpoint| Registration {
-                category: endpoint.category,
-                id: EndpointId(endpoint.id.to_owned()),
-                desc: endpoint.desc(),
-            })
-            .chain(settings_endpoints())
-            .collect();
-        Self { endpoints }
-    }
-}
-
-/// What a row of this key's shape reads.
-const fn read_kind(shape: Shape) -> ValueKind {
-    match shape {
-        Shape::Switch => ValueKind::Bool,
-        Shape::Choice(_) | Shape::Integer => ValueKind::Scalar,
-    }
-}
-
-/// What a row of this key's shape writes.
-const fn write_kind(shape: Shape) -> ValueKind {
-    match shape {
-        Shape::Switch => ValueKind::Trigger,
-        Shape::Choice(_) => ValueKind::Index,
-        Shape::Integer => ValueKind::Scalar,
-    }
-}
-
-/// The keyed endpoints every settings row binds to. One pair per admitted
-/// document key, so a row bound to a key of another kind does not compile.
-fn settings_endpoints() -> Vec<Registration> {
-    let keyed = |category, id: String, value| Registration {
-        category,
-        id: EndpointId(id),
-        desc: EndpointDesc::new(value).with_scope("key"),
-    };
-    let mut endpoints = vec![
-        keyed(
-            EndpointCategory::Model,
-            "settings.refusal".to_owned(),
-            ValueKind::Text,
-        ),
-        keyed(
-            EndpointCategory::Model,
-            "settings.restart_pending_hidden".to_owned(),
-            ValueKind::Bool,
-        ),
-        keyed(
-            EndpointCategory::Model,
-            "settings.plugin_label_hidden".to_owned(),
-            ValueKind::Bool,
-        ),
-    ];
-    endpoints.push(Registration {
-        category: EndpointCategory::Model,
-        id: EndpointId("settings.reset_enabled".to_owned()),
-        desc: EndpointDesc::new(ValueKind::Bool),
-    });
-    endpoints.push(Registration {
-        category: EndpointCategory::Command,
-        id: EndpointId("settings.reset".to_owned()),
-        desc: EndpointDesc::new(ValueKind::Trigger),
-    });
-    for admitted in KEYS {
-        endpoints.push(keyed(
-            EndpointCategory::Model,
-            format!("settings.value.{}", admitted.key),
-            read_kind(admitted.shape),
-        ));
-        endpoints.push(keyed(
-            EndpointCategory::Telemetry,
-            format!("settings.text.{}", admitted.key),
-            ValueKind::Text,
-        ));
-        endpoints.push(keyed(
-            EndpointCategory::Command,
-            format!("settings.set.{}", admitted.key),
-            write_kind(admitted.shape),
-        ));
-    }
-    endpoints
-}
-
-impl Registry {
-    pub(in crate::gui) fn with_endpoints(
-        mut self,
-        endpoints: impl IntoIterator<Item = (EndpointCategory, EndpointId, EndpointDesc)>,
-    ) -> Self {
-        self.endpoints.extend(
-            endpoints
-                .into_iter()
-                .map(|(category, id, desc)| Registration { category, id, desc }),
-        );
-        self
-    }
-}
-
-impl EndpointRegistry for Registry {
-    fn endpoint(&self, category: EndpointCategory, id: &EndpointId) -> Option<&EndpointDesc> {
-        self.endpoints
-            .iter()
-            .find(|entry| entry.category == category && entry.id == *id)
-            .map(|entry| &entry.desc)
-    }
 }

@@ -326,7 +326,11 @@ where
         let beat = self
             .beat
             .snapshot(&self.pools, detector, ending, extent)
-            .map(|(grid, unanalysed)| BeatSnapshot::new(grid, state, unanalysed));
+            .map(|out| {
+                let mut beat = BeatSnapshot::new(out.artifact, state, out.unanalysed);
+                beat.set_observations(Some(out.observations));
+                beat
+            });
 
         Ok(TrackAnalysis::builder()
             .token(self.token.clone())
