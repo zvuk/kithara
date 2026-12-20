@@ -484,7 +484,7 @@ mod tests {
         }
     }
 
-    fn add_off_lane(paths: &RunPaths, seconds: f64) {
+    pub(super) fn add_off_lane(paths: &RunPaths, seconds: f64) {
         const OFF_LANE: &str = "flash-off-http";
         let mut plan: MatrixPlan = read_json(&paths.run_dir.join("matrix.json")).expect("plan");
         plan.lanes.push(PlannedLane {
@@ -594,7 +594,7 @@ mod tests {
         assert!(!paths.slow_json().exists());
     }
 
-    fn write_profile_selection(
+    pub(super) fn write_profile_selection(
         paths: &RunPaths,
         lane: &str,
         selected: Vec<(String, String)>,
@@ -603,7 +603,7 @@ mod tests {
         let (plan, _) = read_matrix(paths, "run").expect("matrix plan");
         let slow = crate::slow::load_report(paths, "run").expect("slow selection settings");
         write_json(
-            &paths.profiles_dir(lane).join("selection.json"),
+            &paths.profile_evidence_dir(lane).join("selection.json"),
             &crate::profile::ProfileSelection {
                 threshold_ms: slow.threshold_ms,
                 run_id: "run".to_owned(),
@@ -617,11 +617,15 @@ mod tests {
     }
 
     fn write_raw_selection(paths: &RunPaths, lane: &str, json: &str) {
-        fs::write(paths.profiles_dir(lane).join("selection.json"), json).expect("raw selection");
+        fs::write(
+            paths.profile_evidence_dir(lane).join("selection.json"),
+            json,
+        )
+        .expect("raw selection");
     }
 
-    fn write_empty_captures(paths: &RunPaths, lane: &str) {
-        let profiles = paths.profiles_dir(lane);
+    pub(super) fn write_empty_captures(paths: &RunPaths, lane: &str) {
+        let profiles = paths.profile_evidence_dir(lane);
         fs::create_dir_all(&profiles).expect("profiles");
         write_json(
             &profiles.join("isolated.json"),
@@ -650,7 +654,7 @@ mod tests {
     }
 
     fn write_named_capture(paths: &RunPaths, name: &str) -> crate::profile::IsolatedRun {
-        let profiles = paths.profiles_dir(LANE);
+        let profiles = paths.profile_evidence_dir(LANE);
         fs::create_dir_all(&profiles).expect("profiles");
         let capture = crate::profile::capture_path(&profiles, "demo::tests", name);
         fs::create_dir_all(capture.parent().expect("suite directory")).expect("suite directory");
@@ -671,7 +675,7 @@ mod tests {
         )
     }
 
-    fn sampled_profile(cpu_delta: i64) -> String {
+    pub(super) fn sampled_profile(cpu_delta: i64) -> String {
         json!({
             "meta": {"interval": 1.0},
             "threads": [{
@@ -685,10 +689,10 @@ mod tests {
         .to_string()
     }
 
-    fn profiled_lane(profile: &str, execution: &str) -> (TempDir, RunPaths, PathBuf) {
+    pub(super) fn profiled_lane(profile: &str, execution: &str) -> (TempDir, RunPaths, PathBuf) {
         let (temp, paths) = fixture();
         crate::slow::run(temp.path(), "run", 1000.0, false).expect("clock evidence");
-        let profiles = paths.profiles_dir(LANE);
+        let profiles = paths.profile_evidence_dir(LANE);
         fs::create_dir_all(&profiles).expect("profiles");
         let capture = crate::profile::capture_path(&profiles, "demo::tests", "one");
         fs::create_dir_all(capture.parent().expect("suite directory")).expect("suite directory");
@@ -707,7 +711,7 @@ mod tests {
         (temp, paths, capture)
     }
 
-    fn report_project() -> kithara_devtools_context::common::project::ProjectConfig {
+    pub(super) fn report_project() -> kithara_devtools_context::common::project::ProjectConfig {
         kithara_devtools_context::common::project::ProjectConfig::default()
     }
 
@@ -716,7 +720,7 @@ mod tests {
         let (temp, paths, _) =
             profiled_lane(r#"{"meta":{"interval":1.0},"threads":[]}"#, "ok one\n");
         assert!(crate::report::run(&report_project(), temp.path(), "run", LANE).is_err());
-        assert!(!paths.report_md().exists());
+        assert!(!paths.report_md(LANE).exists());
     }
 
     #[test]
@@ -724,7 +728,7 @@ mod tests {
         let (temp, paths) = fixture();
         crate::slow::run(temp.path(), "run", 2000.0, false).expect("clock evidence");
         for lane in ["unmeasured", LANE] {
-            let profiles = paths.profiles_dir(lane);
+            let profiles = paths.profile_evidence_dir(lane);
             fs::create_dir_all(&profiles).expect("profiles");
             write_json(
                 &profiles.join("isolated.json"),
@@ -740,7 +744,7 @@ mod tests {
             error.to_string(),
             "lane unmeasured has no measured inventory"
         );
-        assert!(!paths.report_md().exists());
+        assert!(!paths.report_md("unmeasured").exists());
         crate::report::run(&project, temp.path(), "run", LANE)
             .expect("measured lane without offenders needs no captures");
     }
@@ -750,7 +754,7 @@ mod tests {
         let (temp, paths, _) = profiled_lane(&sampled_profile(0), "ok one\n");
         crate::report::run(&report_project(), temp.path(), "run", LANE)
             .expect("qualified saved capture");
-        assert!(paths.report_md().is_file());
+        assert!(paths.report_md(LANE).is_file());
     }
 
     #[test]
@@ -761,14 +765,14 @@ mod tests {
         write_empty_captures(&paths, LANE);
         write_raw_selection(&paths, LANE, &raw_limit_zero_selection(&paths, "[]"));
         assert!(crate::report::run(&project, temp.path(), "run", LANE).is_err());
-        assert!(!paths.report_md().exists());
+        assert!(!paths.report_md(LANE).exists());
 
         let (temp, paths) = fixture();
         crate::slow::run(temp.path(), "run", 2000.0, false).expect("clean measured lane");
         write_empty_captures(&paths, LANE);
         write_raw_selection(&paths, LANE, &raw_limit_zero_selection(&paths, "[]"));
         assert!(crate::report::run(&project, temp.path(), "run", LANE).is_err());
-        assert!(!paths.report_md().exists());
+        assert!(!paths.report_md(LANE).exists());
     }
 
     #[test]
@@ -780,7 +784,7 @@ mod tests {
             write_empty_captures(&paths, LANE);
             write_profile_selection(&paths, LANE, vec![identity("one")], limit);
             assert!(crate::report::run(&project, temp.path(), "run", LANE).is_err());
-            assert!(!paths.report_md().exists());
+            assert!(!paths.report_md(LANE).exists());
         }
     }
 
@@ -794,7 +798,7 @@ mod tests {
             write_profile_selection(&paths, LANE, Vec::new(), limit);
             crate::report::run(&project, temp.path(), "run", LANE)
                 .expect("clean measured lane needs no captures");
-            let report = fs::read_to_string(paths.report_md()).expect("clean report");
+            let report = fs::read_to_string(paths.report_md(LANE)).expect("clean report");
             assert!(!report.contains("Pilot profile selection"));
 
             let (temp, paths) = fixture();
@@ -805,7 +809,7 @@ mod tests {
             write_profile_selection(&paths, LANE, Vec::new(), limit);
             crate::report::run(&project, temp.path(), "run", LANE)
                 .expect("other-lane offenders do not require this lane's captures");
-            let report = fs::read_to_string(paths.report_md()).expect("other-lane report");
+            let report = fs::read_to_string(paths.report_md(LANE)).expect("other-lane report");
             assert!(!report.contains("Pilot profile selection"));
         }
     }
@@ -817,27 +821,27 @@ mod tests {
         add_second_slow_test(&paths);
         crate::slow::run(temp.path(), "run", 1000.0, false).expect("two offenders");
         let first = write_named_capture(&paths, "one");
-        write_json(&paths.profiles_dir(LANE).join("isolated.json"), &[first])
-            .expect("pilot metadata");
+        write_json(
+            &paths.profile_evidence_dir(LANE).join("isolated.json"),
+            &[first],
+        )
+        .expect("pilot metadata");
         write_profile_selection(&paths, LANE, vec![identity("one")], NonZeroUsize::new(1));
         crate::report::run(&project, temp.path(), "run", LANE).expect("pilot 1 of 2");
-        let report = fs::read_to_string(paths.report_md()).expect("pilot report");
+        let report = fs::read_to_string(paths.report_md(LANE)).expect("pilot report");
         assert!(report.contains("Pilot profile selection: 1 of 2"));
 
         for limit in [NonZeroUsize::new(2), NonZeroUsize::new(3)] {
             let first = write_named_capture(&paths, "one");
             let second = write_named_capture(&paths, "two");
             write_json(
-                &paths.profiles_dir(LANE).join("isolated.json"),
+                &paths.profile_evidence_dir(LANE).join("isolated.json"),
                 &[first, second],
             )
             .expect("full metadata");
             write_profile_selection(&paths, LANE, vec![identity("one"), identity("two")], limit);
-            if paths.report_md().exists() {
-                fs::remove_file(paths.report_md()).expect("clear previous report");
-            }
             crate::report::run(&project, temp.path(), "run", LANE).expect("full coverage");
-            let report = fs::read_to_string(paths.report_md()).expect("full report");
+            let report = fs::read_to_string(paths.report_md(LANE)).expect("full report");
             assert!(!report.contains("Pilot profile selection"));
         }
     }
@@ -848,11 +852,14 @@ mod tests {
         add_second_slow_test(&paths);
         crate::slow::run(temp.path(), "run", 1000.0, false).expect("two offenders");
         let second = write_named_capture(&paths, "two");
-        write_json(&paths.profiles_dir(LANE).join("isolated.json"), &[second])
-            .expect("wrong prefix metadata");
+        write_json(
+            &paths.profile_evidence_dir(LANE).join("isolated.json"),
+            &[second],
+        )
+        .expect("wrong prefix metadata");
         write_profile_selection(&paths, LANE, vec![identity("two")], NonZeroUsize::new(1));
         assert!(crate::report::run(&report_project(), temp.path(), "run", LANE).is_err());
-        assert!(!paths.report_md().exists());
+        assert!(!paths.report_md(LANE).exists());
     }
 
     #[test]
@@ -864,14 +871,17 @@ mod tests {
         write_empty_captures(&paths, LANE);
         write_profile_selection(&paths, LANE, vec![identity("one")], None);
         assert!(crate::report::run(&report_project(), temp.path(), "run", LANE).is_err());
-        assert!(!paths.report_md().exists());
+        assert!(!paths.report_md(LANE).exists());
 
         let run = write_named_capture(&paths, "one");
-        write_json(&paths.profiles_dir(LANE).join("isolated.json"), &[run])
-            .expect("threshold capture");
+        write_json(
+            &paths.profile_evidence_dir(LANE).join("isolated.json"),
+            &[run],
+        )
+        .expect("threshold capture");
         crate::report::run(&report_project(), temp.path(), "run", LANE)
             .expect("max equal to threshold still requires and accepts a capture");
-        assert!(paths.report_md().is_file());
+        assert!(paths.report_md(LANE).is_file());
     }
 
     #[test]
@@ -879,8 +889,9 @@ mod tests {
         let (temp, paths, capture) = profiled_lane(&sampled_profile(0), "ok one\n");
         let project = report_project();
         crate::report::run(&project, temp.path(), "run", LANE).expect("qualified saved evidence");
-        let isolated_path = paths.profiles_dir(LANE).join("isolated.json");
-        let selection_path = paths.profiles_dir(LANE).join("selection.json");
+        let bundle = paths.profile_evidence_dir(LANE);
+        let isolated_path = bundle.join("isolated.json");
+        let selection_path = bundle.join("selection.json");
         let isolated_bytes = fs::read(&isolated_path).expect("isolated bytes");
         let selection_bytes = fs::read(&selection_path).expect("selection bytes");
         let capture_bytes = fs::read(&capture).expect("capture bytes");
@@ -899,10 +910,7 @@ mod tests {
             .expect_err("existing metadata must block empty recollection");
         assert_eq!(
             error.to_string(),
-            format!(
-                "profile metadata already exists: {}",
-                isolated_path.display()
-            )
+            format!("profile evidence already exists: {}", bundle.display())
         );
         assert_eq!(
             fs::read(&isolated_path).expect("preserved isolated"),
@@ -921,7 +929,7 @@ mod tests {
         crate::slow::run(temp.path(), "run", 1000.0, false).expect("restore original threshold");
         crate::report::run(&project, temp.path(), "run", LANE)
             .expect("restored threshold keeps saved evidence valid");
-        assert!(paths.report_md().is_file());
+        assert!(paths.report_md(LANE).is_file());
     }
 
     #[test]
@@ -929,27 +937,27 @@ mod tests {
         let (temp, paths) = fixture();
         add_second_slow_test(&paths);
         crate::slow::run(temp.path(), "run", 1000.0, false).expect("original slow threshold");
-        let profiles = paths.profiles_dir(LANE);
+        let profiles = paths.profile_evidence_dir(LANE);
         let first = write_named_capture(&paths, "one");
         write_json(&profiles.join("isolated.json"), &[first]).expect("pilot capture metadata");
         write_profile_selection(&paths, LANE, vec![identity("one")], NonZeroUsize::new(1));
         let project = report_project();
         crate::report::run(&project, temp.path(), "run", LANE).expect("original pilot");
-        let pilot = fs::read_to_string(paths.report_md()).expect("pilot report");
+        let pilot = fs::read_to_string(paths.report_md(LANE)).expect("pilot report");
         assert!(pilot.contains("Pilot profile selection: 1 of 2"));
 
         crate::slow::run(temp.path(), "run", 2500.0, false).expect("recomputed slow threshold");
-        fs::remove_file(paths.report_md()).expect("remove original report");
         let error = crate::report::run(&project, temp.path(), "run", LANE)
             .expect_err("new threshold cannot turn an old pilot into full coverage");
         assert_eq!(error.to_string(), "profile selection threshold mismatch");
-        assert!(!paths.report_md().exists());
+        let invalidated = fs::read_to_string(paths.report_md(LANE)).expect("prior owned report");
+        assert!(invalidated.contains("Status: INVALID"));
 
         crate::slow::run(temp.path(), "run", 1000.0, false).expect("restore original threshold");
         crate::report::run(&project, temp.path(), "run", LANE)
             .expect("same threshold keeps pilot valid");
         assert_eq!(
-            fs::read_to_string(paths.report_md()).expect("restored pilot"),
+            fs::read_to_string(paths.report_md(LANE)).expect("restored pilot"),
             pilot
         );
     }
@@ -958,16 +966,16 @@ mod tests {
     fn report_rejects_zero_execution_changed_digest_and_context_mismatch() {
         let (temp, paths, _) = profiled_lane(&sampled_profile(0), "");
         assert!(crate::report::run(&report_project(), temp.path(), "run", LANE).is_err());
-        assert!(!paths.report_md().exists());
+        assert!(!paths.report_md(LANE).exists());
 
         let (temp, paths, capture) = profiled_lane(&sampled_profile(0), "ok one\n");
         fs::write(&capture, sampled_profile(900)).expect("changed capture");
         assert!(crate::report::run(&report_project(), temp.path(), "run", LANE).is_err());
-        assert!(!paths.report_md().exists());
+        assert!(!paths.report_md(LANE).exists());
 
         let (temp, paths, _) = profiled_lane(&sampled_profile(0), "ok one\n");
         write_json(
-            &paths.profiles_dir(LANE).join("selection.json"),
+            &paths.profile_evidence_dir(LANE).join("selection.json"),
             &crate::profile::ProfileSelection {
                 threshold_ms: 1000.0,
                 run_id: "run".to_owned(),
@@ -979,7 +987,7 @@ mod tests {
         )
         .expect("mismatched selection");
         assert!(crate::report::run(&report_project(), temp.path(), "run", LANE).is_err());
-        assert!(!paths.report_md().exists());
+        assert!(!paths.report_md(LANE).exists());
     }
 
     #[test]
@@ -1032,14 +1040,14 @@ mod tests {
         ] {
             let (temp, paths, _) = profiled_lane(&profile, "ok one\n");
             assert!(crate::report::run(&report_project(), temp.path(), "run", LANE).is_err());
-            assert!(!paths.report_md().exists());
+            assert!(!paths.report_md(LANE).exists());
         }
 
         for cpu in [0, 900] {
             let (temp, paths, _) = profiled_lane(&sampled_profile(cpu), "ok one\n");
             crate::report::run(&report_project(), temp.path(), "run", LANE)
                 .expect("coherent CPU columns");
-            assert!(paths.report_md().is_file());
+            assert!(paths.report_md(LANE).is_file());
         }
     }
 
@@ -1254,3 +1262,7 @@ mod tests {
         assert!(crate::slow::load_report(&paths, "run").is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/contracts/report_lifecycle.rs"]
+mod report_lifecycle_tests;

@@ -9,18 +9,18 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use kithara_devtools_context::common::project::ProjectConfig;
+use kithara_devtools_context::{common::project::ProjectConfig, io, lock::FileLock};
 use kithara_devtools_test::{NextestAction, inventory_args};
 use same_file::Handle;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tempfile::NamedTempFile;
+use tempfile::{Builder, NamedTempFile, TempDir};
 
 use crate::{
     evidence,
     gecko::{self, ProfileSummary},
-    lanes::{RunPaths, sanitize},
+    lanes::{RunPaths, evidence_dir, sanitize},
     list::parse_list,
     matrix::ensure_source,
     slow,
@@ -134,40 +134,88 @@ fn validate_capture_paths(profiles: &Path, expected: &[(String, String)]) -> Res
     Ok(())
 }
 
-fn ensure_profile_output_unused(profiles: &Path) -> Result<()> {
-    for name in ["isolated.json", "selection.json"] {
-        let path = profiles.join(name);
-        match fs::symlink_metadata(&path) {
-            Ok(_) => bail!("profile metadata already exists: {}", path.display()),
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error).with_context(|| format!("inspect {}", path.display())),
-        }
-    }
-    Ok(())
+pub(crate) struct ProfileOutput {
+    _lock: FileLock,
+    directory: PathBuf,
 }
 
-fn write_profile_evidence(
-    out_root: &Path,
-    isolated: &[IsolatedRun],
-    selection: &ProfileSelection,
-    root: &Path,
-) -> Result<()> {
-    ensure_profile_output_unused(out_root)?;
-    validate_profiles(isolated, &selection.selected, out_root, 0, "")?;
-    ensure_source(root, &selection.commit)?;
-    fs::create_dir_all(out_root).with_context(|| format!("create {}", out_root.display()))?;
-    let isolated_json = serde_json::to_vec_pretty(isolated).context("serialize isolated runs")?;
-    File::create_new(out_root.join("isolated.json"))
-        .context("create isolated.json")?
-        .write_all(&isolated_json)
-        .context("write isolated.json")?;
-    let selection_json =
-        serde_json::to_vec_pretty(selection).context("serialize profile selection")?;
-    File::create_new(out_root.join("selection.json"))
-        .context("create selection.json")?
-        .write_all(&selection_json)
-        .context("write selection.json")?;
-    Ok(())
+impl ProfileOutput {
+    fn begin(&self) -> Result<TempDir> {
+        self.ensure_unused()?;
+        Builder::new()
+            .prefix(".profile-stage-")
+            .tempdir_in(&self.directory)
+            .context("create private profile attempt")
+    }
+
+    pub(crate) fn claim(directory: &Path) -> Result<Self> {
+        let directory =
+            std::path::absolute(directory).context("resolve profile output directory")?;
+        fs::create_dir_all(&directory)
+            .with_context(|| format!("create {}", directory.display()))?;
+        let lock = io::lock_publication(&directory, ".kithara-perf.lock", "perf lane output")?;
+        Ok(Self {
+            directory,
+            _lock: lock,
+        })
+    }
+
+    fn ensure_unused(&self) -> Result<()> {
+        for path in [
+            evidence_dir(&self.directory),
+            self.directory.join("isolated.json"),
+            self.directory.join("selection.json"),
+        ] {
+            match fs::symlink_metadata(&path) {
+                Ok(_) => bail!("profile evidence already exists: {}", path.display()),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error).with_context(|| format!("inspect {}", path.display()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn publish(
+        &self,
+        mut staging: TempDir,
+        mut isolated: Vec<IsolatedRun>,
+        selection: &ProfileSelection,
+        root: &Path,
+    ) -> Result<()> {
+        self.ensure_unused()?;
+        ensure!(
+            staging.path().parent() == Some(self.directory.as_path()),
+            "profile staging must share its output directory"
+        );
+        validate_profiles(&isolated, &selection.selected, staging.path(), 0, "")?;
+        ensure_source(root, &selection.commit)?;
+        let destination = evidence_dir(&self.directory);
+        for run in &mut isolated {
+            run.profile_path = capture_path(&destination, &run.suite, &run.name);
+        }
+        let isolated_json =
+            serde_json::to_vec_pretty(&isolated).context("serialize isolated runs")?;
+        let selection_json =
+            serde_json::to_vec_pretty(selection).context("serialize profile selection")?;
+        for (name, bytes) in [
+            ("isolated.json", isolated_json),
+            ("selection.json", selection_json),
+        ] {
+            let path = staging.path().join(name);
+            let mut file =
+                File::create_new(&path).with_context(|| format!("create staged {name}"))?;
+            file.write_all(&bytes)
+                .with_context(|| format!("write staged {name}"))?;
+            file.sync_all()
+                .with_context(|| format!("sync staged {name}"))?;
+        }
+        self.ensure_unused()?;
+        fs::rename(staging.path(), &destination).context("commit profile evidence bundle")?;
+        staging.disable_cleanup(true);
+        Ok(())
+    }
 }
 
 fn validate_profile_identities(runs: &[IsolatedRun], expected: &[(String, String)]) -> Result<()> {
@@ -479,7 +527,8 @@ pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig, root: &Path) 
         .find(|lane| lane.name == params.lane)
         .with_context(|| format!("lane {} has no measured inventory", params.lane))?;
     let out_root = paths.profiles_dir(&params.lane);
-    ensure_profile_output_unused(&out_root)?;
+    let output = ProfileOutput::claim(&out_root)?;
+    output.ensure_unused()?;
     ensure_source(root, &plan.commit)?;
     let expected = selected_profile_identities(&slow, &params.lane, params.limit);
     validate_capture_paths(&out_root, &expected)?;
@@ -497,6 +546,7 @@ pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig, root: &Path) 
         String::from_utf8_lossy(&listed.stderr)
     );
     let suites = parse_list(&String::from_utf8(listed.stdout).context("profile inventory UTF-8")?)?;
+    let staging = output.begin()?;
     let mut isolated = Vec::new();
     let program = project.tools.program("samply");
     for (suite_name, test_name) in &expected {
@@ -504,9 +554,9 @@ pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig, root: &Path) 
         let suite = suites.get(suite_name).with_context(|| {
             format!("measured suite {suite_name} is missing from profile inventory")
         })?;
-        let dir = out_root.join(sanitize(suite_name));
+        let dir = staging.path().join(sanitize(suite_name));
         fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-        let out = capture_path(&out_root, suite_name, test_name);
+        let out = capture_path(staging.path(), suite_name, test_name);
         ensure!(
             !out.exists(),
             "profile output already exists: {}",
@@ -568,7 +618,7 @@ pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig, root: &Path) 
         limit: params.limit,
         selected: expected,
     };
-    write_profile_evidence(&out_root, &isolated, &selection, root)?;
+    output.publish(staging, isolated, &selection, root)?;
     Ok(())
 }
 
@@ -580,12 +630,13 @@ pub(crate) fn validate_profiles(
     frame_prefix: &str,
 ) -> Result<BTreeMap<(String, String), ProfileSummary>> {
     validate_profile_identities(runs, expected)?;
-    validate_capture_paths(profiles, expected)?;
+    let profiles = std::path::absolute(profiles).context("resolve profile directory")?;
+    validate_capture_paths(&profiles, expected)?;
     let mut captures = HashSet::new();
     let mut summaries = BTreeMap::new();
     for run in runs {
         ensure!(
-            run.profile_path == capture_path(profiles, &run.suite, &run.name),
+            run.profile_path == capture_path(&profiles, &run.suite, &run.name),
             "profile path does not match identity {} {}",
             run.suite,
             run.name
@@ -647,8 +698,10 @@ mod tests {
             fs::write(source.path().join("source"), "initial").expect("source file");
             let commit = init_git_repo(source.path(), &["source"]);
             let profiles = tempfile::tempdir().expect("profile fixture");
-            let capture = sampled_profile(profiles.path(), "suite", "offender");
-            let runs = [isolated("suite", "offender", capture.clone())];
+            let output = ProfileOutput::claim(profiles.path()).expect("output claim");
+            let staging = output.begin().expect("private attempt");
+            let capture = sampled_profile(staging.path(), "suite", "offender");
+            let runs = vec![isolated("suite", "offender", capture.clone())];
             let selection = ProfileSelection {
                 threshold_ms: 1000.0,
                 limit: None,
@@ -657,7 +710,7 @@ mod tests {
                 run_id: "run".to_owned(),
                 selected: vec![identity("suite", "offender")],
             };
-            validate_profiles(&runs, &selection.selected, profiles.path(), 0, "")
+            validate_profiles(&runs, &selection.selected, staging.path(), 0, "")
                 .expect("complete capture before final source check");
             ensure_source(source.path(), &selection.commit).expect("initial source pin");
             if change_head {
@@ -680,12 +733,12 @@ mod tests {
             }
             let source_error = ensure_source(source.path(), &selection.commit)
                 .expect_err("source changed during capture");
-            let error = write_profile_evidence(profiles.path(), &runs, &selection, source.path())
+            let error = output
+                .publish(staging, runs, &selection, source.path())
                 .expect_err("final source check must block qualification");
             assert_eq!(error.to_string(), source_error.to_string());
-            assert!(!profiles.path().join("isolated.json").exists());
-            assert!(!profiles.path().join("selection.json").exists());
-            assert!(capture.is_file());
+            assert!(!evidence_dir(profiles.path()).exists());
+            assert!(!capture.exists());
         }
     }
 
@@ -695,9 +748,11 @@ mod tests {
         fs::write(source.path().join("source"), "initial").expect("source file");
         let commit = init_git_repo(source.path(), &["source"]);
         let profiles = tempfile::tempdir().expect("profile fixture");
-        let capture = sampled_profile(profiles.path(), "suite", "offender");
-        let runs = [isolated("suite", "offender", capture.clone())];
-        let mut selection = ProfileSelection {
+        let output = ProfileOutput::claim(profiles.path()).expect("output claim");
+        let staging = output.begin().expect("private attempt");
+        let capture = sampled_profile(staging.path(), "suite", "offender");
+        let runs = vec![isolated("suite", "offender", capture)];
+        let selection = ProfileSelection {
             limit: None,
             commit,
             lane: "flash-on-http".to_owned(),
@@ -705,25 +760,26 @@ mod tests {
             selected: vec![identity("suite", "offender")],
             threshold_ms: 1000.0,
         };
-        write_profile_evidence(profiles.path(), &runs, &selection, source.path())
+        output
+            .publish(staging, runs, &selection, source.path())
             .expect("qualified original evidence");
+        let committed = evidence_dir(profiles.path());
         let paths = [
-            profiles.path().join("isolated.json"),
-            profiles.path().join("selection.json"),
-            capture,
+            committed.join("isolated.json"),
+            committed.join("selection.json"),
+            capture_path(&committed, "suite", "offender"),
         ];
         let original: Vec<_> = paths
             .iter()
             .map(|path| fs::read(path).expect("original evidence"))
             .collect();
-        selection.threshold_ms = 2500.0;
-        selection.selected.clear();
-        validate_profiles(&[], &[], profiles.path(), 0, "").expect("empty clean-lane evidence");
-        let error = write_profile_evidence(profiles.path(), &[], &selection, source.path())
+        validate_profiles(&[], &[], &committed, 0, "").expect("empty clean-lane evidence");
+        let error = output
+            .begin()
             .expect_err("empty recollection cannot replace qualified evidence");
         assert_eq!(
             error.to_string(),
-            format!("profile metadata already exists: {}", paths[0].display())
+            format!("profile evidence already exists: {}", committed.display())
         );
         for (path, bytes) in paths.iter().zip(original) {
             assert_eq!(fs::read(path).expect("preserved evidence"), bytes);
@@ -765,11 +821,11 @@ mod tests {
         assert!(validate_profiles(&[run], &expected, temp.path(), 0, "").is_err());
     }
 
-    fn identity(suite: &str, name: &str) -> (String, String) {
+    pub(super) fn identity(suite: &str, name: &str) -> (String, String) {
         (suite.to_owned(), name.to_owned())
     }
 
-    fn isolated(suite: &str, name: &str, profile_path: PathBuf) -> IsolatedRun {
+    pub(super) fn isolated(suite: &str, name: &str, profile_path: PathBuf) -> IsolatedRun {
         IsolatedRun {
             profile_sha256: Some(hex::encode(Sha256::digest(
                 fs::read(&profile_path).expect("capture bytes"),
@@ -784,7 +840,7 @@ mod tests {
         }
     }
 
-    fn sampled_profile(profiles: &Path, suite: &str, name: &str) -> PathBuf {
+    pub(super) fn sampled_profile(profiles: &Path, suite: &str, name: &str) -> PathBuf {
         let output = capture_path(profiles, suite, name);
         fs::create_dir_all(output.parent().expect("suite directory"))
             .expect("create suite directory");
@@ -1177,3 +1233,7 @@ mod tests {
         assert_eq!(strings[0], "0x1234");
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/contracts/profile_publication.rs"]
+mod publication_tests;

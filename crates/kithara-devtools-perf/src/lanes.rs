@@ -60,6 +60,10 @@ impl RunPaths {
         self.run_dir.join("matrix")
     }
 
+    pub(crate) fn profile_evidence_dir(&self, lane: &str) -> PathBuf {
+        evidence_dir(&self.profiles_dir(lane))
+    }
+
     pub(crate) fn profiles_dir(&self, lane: &str) -> PathBuf {
         self.run_dir.join("profiles").join(lane)
     }
@@ -71,8 +75,8 @@ impl RunPaths {
             .join(format!("rep{repeat}"))
     }
 
-    pub(crate) fn report_md(&self) -> PathBuf {
-        self.run_dir.join("report.md")
+    pub(crate) fn report_md(&self, lane: &str) -> PathBuf {
+        self.profiles_dir(lane).join("report.md")
     }
 
     pub(crate) fn slow_json(&self) -> PathBuf {
@@ -82,6 +86,10 @@ impl RunPaths {
     pub(crate) fn slow_md(&self) -> PathBuf {
         self.run_dir.join("slow.md")
     }
+}
+
+pub(crate) fn evidence_dir(profiles: &Path) -> PathBuf {
+    profiles.join("evidence")
 }
 
 pub(crate) fn sanitize(name: &str) -> String {
@@ -146,7 +154,14 @@ mod tests {
             p.profiles_dir("flash-on-http"),
             PathBuf::from("/d/run-1/profiles/flash-on-http")
         );
-        assert_eq!(p.report_md(), PathBuf::from("/d/run-1/report.md"));
+        assert_eq!(
+            p.profile_evidence_dir("flash-on-http"),
+            PathBuf::from("/d/run-1/profiles/flash-on-http/evidence")
+        );
+        assert_eq!(
+            p.report_md("flash-on-http"),
+            PathBuf::from("/d/run-1/profiles/flash-on-http/report.md")
+        );
     }
 
     #[test]
