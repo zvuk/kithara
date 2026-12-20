@@ -165,6 +165,19 @@ impl DeckRecord {
         self.seek_seq = self.seek_seq.wrapping_add(1);
     }
 
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn seek_by(&mut self, delta: f64) {
+        if let Some(position) = self.queue().position_seconds() {
+            self.seek_seconds(position + delta);
+        }
+    }
+
+    pub(super) fn seek_position(&mut self, queue_rev: u64, track_index: usize, seconds: f64) {
+        if self.queue_rev == queue_rev && self.queue().current_index() == Some(track_index) {
+            self.seek_seconds(seconds);
+        }
+    }
+
     /// Absolute seek in seconds. A known duration clamps the target; otherwise a
     /// finite non-negative position is used.
     pub(super) fn seek_seconds(&mut self, seconds: f64) {

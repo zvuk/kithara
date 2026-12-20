@@ -72,20 +72,7 @@ pub fn run(
     let snapshots = Arc::new(ArcSwap::from_pointee(EngineSnapshot::unpublished()));
     let (commands, receiver) = mpsc::unbounded_channel();
     let shutdown = config.shutdown.clone();
-    #[cfg(all(not(target_os = "ios"), not(target_os = "android")))]
-    let (ui_wake, snap_tx, snap_rx, media_commands, media_wake, media_shutdown) = {
-        let ui_wake = crate::media_session::UiWake::new();
-        let (snap_tx, snap_rx) =
-            kithara::platform::tokio::sync::watch::channel(snapshots.load_full());
-        (
-            ui_wake.clone(),
-            snap_tx,
-            snap_rx,
-            commands.clone(),
-            ui_wake,
-            shutdown.child(),
-        )
-    };
+    let mut media = media::Session::new(snapshots.load_full(), commands.clone(), shutdown.child());
     let boot = Boot::builder()
         .maybe_package(config.ui_package.as_deref())
         .maybe_config_path(config_path)
@@ -106,46 +93,42 @@ pub fn run(
                 }),
         ))
         .build()?;
-    #[cfg(all(not(target_os = "ios"), not(target_os = "android")))]
-    let boot = {
-        let mut boot = boot;
-        boot.ui_wake = ui_wake;
-        boot
-    };
+    let boot = media.mount(boot);
+    let snapshot_tx = media.snapshot_tx();
     let driver = engine::spawn(
         runtime,
         move || {
             let mut eng = engine::build(config, audio, snapshots)?;
-            #[cfg(all(not(target_os = "ios"), not(target_os = "android")))]
-            eng.set_snapshot_tx(snap_tx);
+            media::attach(&mut eng, snapshot_tx);
             Ok(eng)
         },
         receiver,
         shutdown.child(),
     )?;
-    #[cfg(all(not(target_os = "ios"), not(target_os = "android")))]
-    let media_handle = {
-        let _guard = runtime.enter();
-        crate::media_session::spawn(snap_rx, media_commands, media_wake, media_shutdown.clone())
-    };
+    media.start(runtime);
     let result = match host {
         Host::Immediate => immediate(boot),
         #[cfg(feature = "masonry")]
         Host::Retained => retained(boot),
     };
 
-    #[cfg(all(not(target_os = "ios"), not(target_os = "android")))]
-    media_shutdown.cancel();
+    media.cancel();
     if result.is_err() {
         owner.shutdown.cancel();
     }
     let finished = driver.finish();
+    media.finish(runtime)?;
     result?;
     finished?;
-    #[cfg(all(not(target_os = "ios"), not(target_os = "android")))]
-    runtime.block_on(media_handle)?;
     Ok(())
 }
+
+#[cfg(all(not(target_os = "ios"), not(target_os = "android")))]
+#[path = "desktop_media.rs"]
+mod media;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+#[path = "mobile_media.rs"]
+mod media;
 
 #[cfg(test)]
 mod tests {

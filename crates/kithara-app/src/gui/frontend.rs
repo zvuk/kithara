@@ -82,12 +82,7 @@ pub(crate) struct Boot {
     pub(super) ui_config: UiConfig,
     pub(super) commands: UnboundedSender<Envelope>,
     pub(super) config_path: String,
-    #[cfg(all(
-        not(target_arch = "wasm32"),
-        not(target_os = "ios"),
-        not(target_os = "android")
-    ))]
-    pub(super) ui_wake: crate::media_session::UiWake,
+    pub(super) ui_wake: super::app::wake::UiWake,
 }
 
 #[bon::bon]
@@ -145,12 +140,7 @@ impl Boot {
             ui_config: ui_config.clone(),
             config_path: config_path
                 .map_or_else(Default::default, |path| path.display().to_string()),
-            #[cfg(all(
-                not(target_arch = "wasm32"),
-                not(target_os = "ios"),
-                not(target_os = "android")
-            ))]
-            ui_wake: crate::media_session::UiWake::new(),
+            ui_wake: super::app::wake::UiWake::default(),
         })
     }
 }
@@ -186,8 +176,7 @@ mod tests {
         Kithara::mounted(boot, Id::unique())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test]
+    #[kithara::test(native)]
     fn the_add_folder_row_shows_wherever_a_folder_picker_exists() {
         let (package, library) =
             test_fixture::mount(None, vec![StartupSource::registered(Vec::new())])

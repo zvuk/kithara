@@ -26,7 +26,9 @@ impl MediaSessionAdapter for NoopAdapter {
         Ok(())
     }
 
-    fn shutdown(&mut self) {}
+    fn shutdown(&mut self) -> Option<::kithara::platform::tokio::task::JoinHandle<()>> {
+        None
+    }
 }
 
 /// Starts the platform media-session bridge on the current Tokio runtime.

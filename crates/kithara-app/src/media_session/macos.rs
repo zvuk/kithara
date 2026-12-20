@@ -209,7 +209,7 @@ impl MediaSessionAdapter for MacOsMediaAdapter {
         Ok(())
     }
 
-    fn shutdown(&mut self) {
+    fn shutdown(&mut self) -> Option<::kithara::platform::tokio::task::JoinHandle<()>> {
         for target in self.targets.drain(..) {
             // SAFETY: `token` was returned by this command's `addTargetWithHandler:`.
             unsafe {
@@ -225,6 +225,7 @@ impl MediaSessionAdapter for MacOsMediaAdapter {
         }
         self.cached_artwork = None;
         self.last_artwork_key = None;
+        None
     }
 }
 
@@ -238,7 +239,7 @@ fn send_status(ok: bool) -> MPRemoteCommandHandlerStatus {
 
 impl Drop for MacOsMediaAdapter {
     fn drop(&mut self) {
-        self.shutdown();
+        let _ = self.shutdown();
     }
 }
 

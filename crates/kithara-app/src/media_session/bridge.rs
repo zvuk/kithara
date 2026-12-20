@@ -70,7 +70,7 @@ pub(crate) enum MediaRemoteEvent {
     PlayPause,
     Next,
     Previous,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", test))]
     SeekBy(f64),
     SetPosition {
         track_key: Option<TrackKey>,
@@ -96,7 +96,7 @@ impl std::fmt::Display for MediaAdapterError {
 
 pub(crate) trait MediaSessionAdapter: Send {
     fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError>;
-    fn shutdown(&mut self);
+    fn shutdown(&mut self) -> Option<tokio::task::JoinHandle<()>>;
 }
 
 #[derive(Clone, Default, fieldwork::Fieldwork)]
@@ -223,7 +223,11 @@ impl<A: MediaSessionAdapter> MediaSessionBridge<A> {
                 }
             }
         }
-        self.adapter.shutdown();
+        if let Some(task) = self.adapter.shutdown()
+            && let Err(error) = task.await
+        {
+            warn!(%error, "media session shutdown failed");
+        }
     }
 
     fn publish_latest(&mut self) {
@@ -311,15 +315,15 @@ fn playback_state(deck: &DeckSnapshot, track: Option<&TrackEntry>) -> (PlaybackS
     }
 }
 
-fn deck_cmd(deck: &DeckSnapshot, event: &MediaRemoteEvent) -> Option<DeckCmd> {
+pub(super) fn deck_cmd(deck: &DeckSnapshot, event: &MediaRemoteEvent) -> Option<DeckCmd> {
     match event {
         MediaRemoteEvent::Play => Some(DeckCmd::Play),
         MediaRemoteEvent::Pause => Some(DeckCmd::Pause),
         MediaRemoteEvent::PlayPause => Some(DeckCmd::TogglePlay),
         MediaRemoteEvent::Next => Some(DeckCmd::Next),
         MediaRemoteEvent::Previous => Some(DeckCmd::Prev),
-        #[cfg(target_os = "linux")]
-        MediaRemoteEvent::SeekBy(delta) => Some(DeckCmd::SeekSeconds(deck.position + *delta)),
+        #[cfg(any(target_os = "linux", test))]
+        MediaRemoteEvent::SeekBy(delta) => Some(DeckCmd::SeekBy(*delta)),
         MediaRemoteEvent::SetPosition {
             track_key,
             position_secs,
@@ -328,7 +332,11 @@ fn deck_cmd(deck: &DeckSnapshot, event: &MediaRemoteEvent) -> Option<DeckCmd> {
             if track_key.is_some() && *track_key != current {
                 None
             } else {
-                Some(DeckCmd::SeekSeconds(*position_secs))
+                Some(DeckCmd::SeekPosition {
+                    queue_rev: deck.queue_rev,
+                    track_index: deck.current_track_index?,
+                    seconds: *position_secs,
+                })
             }
         }
     }
@@ -339,7 +347,7 @@ impl MediaSessionAdapter for Box<dyn MediaSessionAdapter> {
         (**self).publish(state)
     }
 
-    fn shutdown(&mut self) {
-        (**self).shutdown();
+    fn shutdown(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        (**self).shutdown()
     }
 }

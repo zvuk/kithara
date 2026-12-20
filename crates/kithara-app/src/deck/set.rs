@@ -102,7 +102,13 @@ impl DeckSet {
                 }
             }
             DeckCmd::SeekFraction(fraction) => record.seek(fraction),
-            DeckCmd::SeekSeconds(seconds) => record.seek_seconds(seconds),
+            #[cfg(any(target_os = "linux", test))]
+            DeckCmd::SeekBy(delta) => record.seek_by(delta),
+            DeckCmd::SeekPosition {
+                queue_rev,
+                track_index,
+                seconds,
+            } => record.seek_position(queue_rev, track_index, seconds),
             DeckCmd::SetEqGain { layout, band, gain } if layout == eq_mode => {
                 record.set_eq_gain(band, gain);
             }

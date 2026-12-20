@@ -39,7 +39,13 @@ pub(crate) enum DeckCmd {
     Next,
     Prev,
     SeekFraction(f64),
-    SeekSeconds(f64),
+    #[cfg(any(target_os = "linux", test))]
+    SeekBy(f64),
+    SeekPosition {
+        queue_rev: u64,
+        track_index: usize,
+        seconds: f64,
+    },
     SetEqGain {
         layout: EqMode,
         band: usize,

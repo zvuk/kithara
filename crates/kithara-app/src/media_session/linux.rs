@@ -101,9 +101,10 @@ mod adapter {
                 res = builder.build() => res.map_err(backend_err)?,
             };
             let (commands, command_rx) = tokio_mpsc::unbounded_channel();
+            let task = task::spawn(run_bus(connection, cancel, command_rx));
             Ok(Self {
                 commands,
-                task: Some(task::spawn(run_bus(connection, cancel, command_rx))),
+                task: Some(task),
                 artwork_dir: None,
                 artwork: None,
             })
@@ -166,19 +167,17 @@ mod adapter {
                 .map_err(|_| backend_err("mpris task stopped"))
         }
 
-        fn shutdown(&mut self) {
+        fn shutdown(&mut self) -> Option<JoinHandle<()>> {
             let _ = self.commands.send(BusCmd::Stop);
-            if let Some(task) = self.task.take() {
-                task.abort();
-            }
             self.artwork = None;
             self.artwork_dir = None;
+            self.task.take()
         }
     }
 
     impl Drop for LinuxMprisAdapter {
         fn drop(&mut self) {
-            self.shutdown();
+            let _ = self.shutdown();
         }
     }
 
@@ -193,8 +192,14 @@ mod adapter {
                 () = cancel.cancelled() => break,
                 cmd = commands.recv() => match cmd {
                     Some(BusCmd::Publish(state, art_url)) => {
-                        if let Err(e) = apply_publish(&connection, *state, art_url).await {
-                            warn!(%e, "mpris publish failed");
+                        tokio::select! {
+                            biased;
+                            () = cancel.cancelled() => break,
+                            result = apply_publish(&connection, *state, art_url) => {
+                                if let Err(e) = result {
+                                    warn!(%e, "mpris publish failed");
+                                }
+                            }
                         }
                     }
                     Some(BusCmd::Stop) | None => break,

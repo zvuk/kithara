@@ -58,8 +58,9 @@ impl MediaSessionAdapter for MockMediaAdapter {
         Ok(())
     }
 
-    fn shutdown(&mut self) {
+    fn shutdown(&mut self) -> Option<::kithara::platform::tokio::task::JoinHandle<()>> {
         self.1.fetch_add(1, Ordering::SeqCst);
+        None
     }
 }
 
@@ -118,38 +119,8 @@ fn state_at(
 }
 
 #[cfg(feature = "mock")]
-#[kithara::test(native, tokio)]
-async fn laba_595_play_and_pause_commands_are_idempotent_unlike_toggle(tone_mp3: String) {
-    let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
-        .await
-        .expect("rig");
-    rig.call(move |rig| {
-        rig.queues[0].append(tone_mp3.as_str()).expect("tone");
-        let deck = rig.deck("a");
-        for (seq, cmd, playing) in [
-            (1, DeckCmd::Pause, false),
-            (2, DeckCmd::Pause, false),
-            (3, DeckCmd::Play, true),
-            (4, DeckCmd::Play, true),
-            (5, DeckCmd::TogglePlay, false),
-            (6, DeckCmd::TogglePlay, true),
-        ] {
-            rig.engine.apply(Envelope {
-                command: Command::Deck { deck, cmd },
-                seq,
-            });
-            rig.until(
-                "deck A settles into the commanded playback state",
-                Rig::DEADLINE,
-                |_| {},
-                |rig| rig.queues[0].is_playing() == playing,
-            );
-            assert_eq!(rig.queues[0].is_playing(), playing);
-        }
-    })
-    .await;
-    rig.close().await;
-}
+#[path = "seek_contracts.rs"]
+mod seek_contracts;
 
 #[kithara::test]
 fn should_publish_ignores_smooth_playback_and_fires_on_diffs_or_seeks() {

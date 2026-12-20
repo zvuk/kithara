@@ -243,7 +243,7 @@ mod smtc {
             publish_smtc(self, state)
         }
 
-        fn shutdown(&mut self) {
+        fn shutdown(&mut self) -> Option<::kithara::platform::tokio::task::JoinHandle<()>> {
             let _ = self
                 .button_token
                 .take()
@@ -259,12 +259,13 @@ mod smtc {
             let _ = self.controls.SetIsEnabled(false);
             self.thumbnail_stream = None;
             let _ = self._player.Close();
+            None
         }
     }
 
     impl Drop for WindowsSmtcAdapter {
         fn drop(&mut self) {
-            self.shutdown();
+            let _ = self.shutdown();
         }
     }
 
