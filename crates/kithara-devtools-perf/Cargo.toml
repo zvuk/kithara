@@ -16,6 +16,7 @@ kithara-devtools-test = { workspace = true }
 anyhow = { workspace = true }
 cargo_metadata = { workspace = true }
 clap = { workspace = true }
+delegate = { workspace = true }
 hex = { workspace = true }
 num-traits = { workspace = true }
 rand = { workspace = true }

@@ -5531,6 +5531,7 @@ dependencies = [
  "anyhow",
  "cargo_metadata 0.23.1",
  "clap",
+ "delegate",
  "hex",
  "kithara-devtools-context",
  "kithara-devtools-stress",

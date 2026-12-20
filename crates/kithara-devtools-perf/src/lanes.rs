@@ -60,8 +60,15 @@ impl RunPaths {
         self.run_dir.join("matrix")
     }
 
-    pub(crate) fn profile_evidence_dir(&self, lane: &str) -> PathBuf {
-        evidence_dir(&self.profiles_dir(lane))
+    delegate::delegate! {
+        to self {
+            #[expr(evidence_dir(&$))]
+            #[call(profiles_dir)]
+            pub(crate) fn profile_evidence_dir(&self, lane: &str) -> PathBuf;
+            #[expr($.join("report.md"))]
+            #[call(profiles_dir)]
+            pub(crate) fn report_md(&self, lane: &str) -> PathBuf;
+        }
     }
 
     pub(crate) fn profiles_dir(&self, lane: &str) -> PathBuf {
@@ -73,10 +80,6 @@ impl RunPaths {
             .join("matrix")
             .join(lane)
             .join(format!("rep{repeat}"))
-    }
-
-    pub(crate) fn report_md(&self, lane: &str) -> PathBuf {
-        self.profiles_dir(lane).join("report.md")
     }
 
     pub(crate) fn slow_json(&self) -> PathBuf {
