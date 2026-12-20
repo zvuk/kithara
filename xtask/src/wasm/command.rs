@@ -1,4 +1,4 @@
-use std::{env, fs, path::Path, process::Command, sync::LazyLock};
+use std::{collections::BTreeMap, env, fs, path::Path, process::Command, sync::LazyLock};
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::MetadataCommand;
@@ -10,7 +10,7 @@ use kithara_devtools::{
 use regex::Regex;
 
 use super::browser;
-use crate::{config::KitharaExt, consts};
+use crate::{ci::process::Process, config::KitharaExt, consts};
 
 #[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
 pub(crate) enum WebPackage {
@@ -81,13 +81,17 @@ pub(crate) enum WasmCommand {
 
 pub(crate) fn run(cmd: WasmCommand, ctx: &Ctx) -> Result<()> {
     let tools = &ctx.config.tools;
+    let process = Process::new(&ctx.root, BTreeMap::new());
     match cmd {
-        WasmCommand::Test(args) => browser::run(&args, ctx),
-        WasmCommand::Build { profile, package } => run_build(profile, package, tools),
-        WasmCommand::SizeCheck { profile } => run_size_check(profile, tools, &ctx.root),
+        WasmCommand::Test(args) => browser::execute(&args, ctx, &process),
+        WasmCommand::Build { profile, package } => run_build(profile, package, tools, &process),
+        WasmCommand::SizeCheck { profile } => run_size_check(profile, tools, &ctx.root, &process),
         WasmCommand::Doc => {
             let ext = KitharaExt::from_ctx(ctx)?;
-            render_docs(&ctx.root.join(&ext.release.docs_channel("web")?.archive))
+            render_docs(
+                &ctx.root.join(&ext.release.docs_channel("web")?.archive),
+                &process,
+            )
         }
         WasmCommand::Postbuild {
             staging_dir,
@@ -96,58 +100,65 @@ pub(crate) fn run(cmd: WasmCommand, ctx: &Ctx) -> Result<()> {
     }
 }
 
-/// Which nightly builds the wasm bundle. The repository pins one, and CI
-/// installs that exact name — asking for a toolchain called `nightly` there
-/// fails, and `rustup` reports it the same way it reports its own absence.
-fn check_rust_target_nightly(target: &str) -> Result<bool> {
-    let output = Command::new("rustup")
-        .args(["target", "list", "--installed", "--toolchain"])
-        .arg(nightly_toolchain())
-        .output()
-        .context("rustup target list")?;
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .any(|l| l == target))
-}
-
-fn check_rust_component_nightly(component: &str) -> Result<()> {
+/// Make the pinned nightly able to rebuild `std` for WASM.
+///
+/// A CI host gets its toolchains from its default branch, so a review ref that
+/// moves the pin cannot wait for `host:provision`. `rustup` auto-installs the
+/// new nightly bare, without these parts. `rustup` adds the missing parts
+/// here, so a complete nightly costs one read-only query.
+pub(super) fn ensure_wasm_toolchain(process: &Process) -> Result<()> {
     let toolchain = nightly_toolchain();
-    let output = Command::new("rustup")
-        .args(["component", "list", "--installed", "--toolchain"])
-        .arg(&toolchain)
-        .output()
-        .context("rustup component list")?;
-    let installed = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .any(|l| l.starts_with(component));
-    if !installed {
-        bail!(
-            "{component} not installed. Run: rustup component add {component} --toolchain {toolchain}"
-        );
+    // `rustup` refuses the query for a nightly it does not have, and that
+    // nightly is incomplete too. The installer reports any other failure.
+    let complete = process
+        .capture(
+            "rustup",
+            &[
+                "component",
+                "list",
+                "--installed",
+                "--toolchain",
+                &toolchain,
+            ],
+            "list installed Rust components",
+        )
+        .is_ok_and(|installed| {
+            consts::NIGHTLY_WASM_PARTS
+                .iter()
+                .all(|part| installed.lines().any(|line| line.starts_with(*part)))
+        });
+    if !complete {
+        process.run(
+            "rustup",
+            &[
+                "toolchain",
+                "install",
+                &toolchain,
+                "--component",
+                "rust-src",
+                "--target",
+                "wasm32-unknown-unknown",
+                "--no-self-update",
+            ],
+            "install the pinned nightly for WASM",
+        )?;
     }
     Ok(())
 }
 
-fn run_build(profile: crate::BuildProfile, package: WebPackage, tools: &ToolsConfig) -> Result<()> {
+fn run_build(
+    profile: crate::BuildProfile,
+    package: WebPackage,
+    tools: &ToolsConfig,
+    process: &Process,
+) -> Result<()> {
     let program = tools.program("trunk");
     check_tool(
         program,
         &["--version"],
         tools.install_hint("trunk", "cargo install trunk"),
     )?;
-    let toolchain = nightly_toolchain();
-    check_tool(
-        "rustup",
-        &["run", &toolchain, "rustc", "--version"],
-        "rustup toolchain install nightly",
-    )?;
-    if !check_rust_target_nightly("wasm32-unknown-unknown")? {
-        bail!(
-            "wasm32-unknown-unknown not installed. \
-             Run: rustup target add wasm32-unknown-unknown --toolchain nightly"
-        );
-    }
-    check_rust_component_nightly("rust-src")?;
+    ensure_wasm_toolchain(process)?;
 
     let metadata = MetadataCommand::new().exec().context("cargo metadata")?;
     let root = metadata.workspace_root.as_std_path();
@@ -165,7 +176,7 @@ fn run_build(profile: crate::BuildProfile, package: WebPackage, tools: &ToolsCon
     if matches!(package, WebPackage::KitharaApp) {
         cmd.env("CARGO_UNSTABLE_BUILD_STD", WebPackage::APP_BUILD_STD);
     }
-    cmd.env("RUSTUP_TOOLCHAIN", &toolchain);
+    cmd.env("RUSTUP_TOOLCHAIN", nightly_toolchain());
     cmd.current_dir(&wasm_dir);
 
     let status = cmd.status().context("failed to run trunk build")?;
@@ -180,8 +191,8 @@ fn run_build(profile: crate::BuildProfile, package: WebPackage, tools: &ToolsCon
 /// Render the rustdoc of `kithara-ffi` as the browser build compiles it, and
 /// put it at `archive`. Cargo runs from the package, as Trunk runs it, so the
 /// package's own configuration rebuilds the standard library the same way.
-pub(crate) fn render_docs(archive: &Path) -> Result<()> {
-    check_rust_component_nightly("rust-src")?;
+fn render_docs(archive: &Path, process: &Process) -> Result<()> {
+    ensure_wasm_toolchain(process)?;
     let metadata = MetadataCommand::new().exec().context("cargo metadata")?;
     let package = metadata
         .workspace_root
@@ -251,14 +262,19 @@ struct SlimConfig {
 /// and the crate declares it for every other one. Trunk already carries the
 /// right selection in `index.html`, so the check builds what ships and weighs
 /// that.
-fn run_size_check(profile: crate::BuildProfile, tools: &ToolsConfig, root: &Path) -> Result<()> {
+fn run_size_check(
+    profile: crate::BuildProfile,
+    tools: &ToolsConfig,
+    root: &Path,
+    process: &Process,
+) -> Result<()> {
     let report = root.join("target/wasm-slim-result.json");
     if let Err(error) = fs::remove_file(&report)
         && error.kind() != std::io::ErrorKind::NotFound
     {
         return Err(error).with_context(|| format!("removing previous {}", report.display()));
     }
-    run_build(profile, WebPackage::KitharaFfi, tools)?;
+    run_build(profile, WebPackage::KitharaFfi, tools, process)?;
 
     let wasm_dir = root.join("crates/kithara-ffi");
     let config_path = wasm_dir.join(".wasm-slim.toml");
@@ -417,6 +433,7 @@ fn run_postbuild(staging_dir: &str, package: WebPackage) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ci::process::Recording;
 
     #[test]
     fn a_failed_size_build_removes_the_previous_measurement() {
@@ -430,11 +447,82 @@ mod tests {
         }))
         .unwrap();
 
-        assert!(run_size_check(crate::BuildProfile::Release, &tools, root).is_err());
+        let process = Process::new(root, BTreeMap::new());
+        assert!(run_size_check(crate::BuildProfile::Release, &tools, root, &process).is_err());
         assert!(
             !report.exists(),
             "failed build retained an earlier size verdict"
         );
+    }
+
+    /// What `rustup component list --installed` prints for a nightly that
+    /// rebuilds `std` for WASM.
+    const COMPLETE_NIGHTLY: &str = "rust-src\nrust-std-wasm32-unknown-unknown\n";
+
+    fn nightly_query(reply: &str) -> Recording {
+        Recording::default().with_reply(
+            &["rustup", "component", "list", "--installed", "--toolchain"],
+            reply,
+        )
+    }
+
+    /// A provisioned host must not reach the installer: the query is read-only,
+    /// and the installer needs the network.
+    #[test]
+    fn a_complete_nightly_costs_one_read_only_query() {
+        let process = Process::recording(Path::new("checkout"), nightly_query(COMPLETE_NIGHTLY));
+
+        ensure_wasm_toolchain(&process).unwrap();
+
+        let recording = process.recorded().unwrap();
+        let steps = recording.steps();
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        assert_eq!(steps[0].program, "rustup");
+        assert_eq!(
+            steps[0].args,
+            [
+                "component",
+                "list",
+                "--installed",
+                "--toolchain",
+                nightly_toolchain().as_str(),
+            ]
+        );
+    }
+
+    /// A host meets a new pin with a bare nightly, or with none. The lane
+    /// completes the nightly itself: a host is provisioned from the default
+    /// branch, so a review ref cannot wait for that.
+    #[test]
+    fn a_nightly_without_the_wasm_parts_is_completed() {
+        for installed in [
+            "",
+            "rustc-aarch64-apple-darwin\nrust-src\n",
+            "rustc-aarch64-apple-darwin\nrust-std-wasm32-unknown-unknown\n",
+        ] {
+            let process = Process::recording(Path::new("checkout"), nightly_query(installed));
+
+            ensure_wasm_toolchain(&process).unwrap();
+
+            let recording = process.recorded().unwrap();
+            let steps = recording.steps();
+            assert_eq!(steps.len(), 2, "installed: {installed:?}");
+            assert_eq!(steps[0].program, "rustup");
+            assert_eq!(steps[1].program, "rustup");
+            assert_eq!(
+                steps[1].args,
+                [
+                    "toolchain",
+                    "install",
+                    nightly_toolchain().as_str(),
+                    "--component",
+                    "rust-src",
+                    "--target",
+                    "wasm32-unknown-unknown",
+                    "--no-self-update",
+                ]
+            );
+        }
     }
 
     #[test]

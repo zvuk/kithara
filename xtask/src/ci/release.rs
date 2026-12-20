@@ -12,7 +12,6 @@ use crate::{
     config::{KitharaExt, PublishStep},
     consts, publish,
     release::{self, sha256},
-    wasm,
 };
 
 /// The retained framework, the documentation archive, and the WASM bundle are
@@ -167,7 +166,11 @@ pub(crate) fn wasm(process: &Process, ctx: &Ctx, ext: &KitharaExt) -> Result<()>
         &ctx.root.join(&ext.release.wasm_asset),
     )?;
     write_checksum(&ctx.root.join(&ext.release.wasm_asset))?;
-    wasm::render_docs(&ctx.root.join(&ext.release.docs_channel("web")?.archive))?;
+    process.run(
+        ctx.config.tools.program("just"),
+        &["platform", "wasm", "doc"],
+        "release WASM documentation",
+    )?;
     package_docs(process, ctx, ext, "web")
 }
 
