@@ -37,9 +37,13 @@ $ErrorActionPreference = 'Stop'
 } | ConvertTo-Json -Depth 4
 "#;
 
-/// The parts of the pinned nightly that rebuild `std` for WASM: the sources,
-/// and the standard library of the WASM target.
-pub(crate) const NIGHTLY_WASM_PARTS: [&str; 2] = ["rust-src", "rust-std-wasm32-unknown-unknown"];
+/// The pinned nightly parts used by formatting, lint and WASM builds.
+pub(crate) const NIGHTLY_PARTS: [&str; 4] = [
+    "rustfmt",
+    "clippy",
+    "rust-src",
+    "rust-std-wasm32-unknown-unknown",
+];
 
 pub(crate) const WASM_TEST_ARGS: &[&str] = &[
     "test",

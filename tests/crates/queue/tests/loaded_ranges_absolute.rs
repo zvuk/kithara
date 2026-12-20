@@ -30,7 +30,7 @@ const LOOK_AHEAD_BYTES: u64 = 8 * 1024 * 1024;
 /// Wait for settled duration first. An early estimate makes `buffered ~=
 /// duration`, passing falsely under load.
 const MIN_SETTLED_DURATION_SECS: f64 = 100.0;
-const MIN_BUFFERED_FRACTION_PERCENT: u64 = 80;
+const MIN_BUFFERED_FRACTION: f64 = 0.8;
 
 /// MP3 duration starts as an estimate and settles after parsing enough bytes.
 /// Comparing against the estimate is meaningless.
@@ -119,7 +119,7 @@ async fn progressive_download_fills_the_buffer_bar(tone_mp3: &'static [u8], temp
     wait_for_loader_done_event(&mut rx, &queue, id, Duration::from_secs(30))
         .await
         .unwrap_or_else(|error| panic!("precondition: {error}"));
-    queue.run(move |q| q.play()).await;
+    queue.run(QueueControl::play).await;
 
     let mut transferred = 0;
     wait_for_event(
@@ -152,14 +152,14 @@ async fn progressive_download_fills_the_buffer_bar(tone_mp3: &'static [u8], temp
     let duration = view.duration.unwrap_or_default();
     let buffered = view.buffered.unwrap_or(0.0);
     assert!(
-        buffered >= duration * (MIN_BUFFERED_FRACTION_PERCENT as f64 / 100.0),
+        buffered >= duration * MIN_BUFFERED_FRACTION,
         "the whole {body_len}-byte body is cached, but the buffered window reports \
          only {buffered:.3}s of {duration:.3}s — there is no surface reporting what is \
          actually downloaded"
     );
 
     queue
-        .run(move |q| q.clear())
+        .run(QueueControl::clear)
         .await
         .expect("the queue clears");
     ticker.stop().await;

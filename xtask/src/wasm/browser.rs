@@ -6,7 +6,6 @@ use kithara_devtools::{Ctx, util::nightly_toolchain, verdict::ChildFailure};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::command::ensure_wasm_toolchain;
 use crate::{ci::process::Process, consts};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
@@ -132,7 +131,7 @@ pub(super) fn execute(args: &TestArgs, ctx: &Ctx, process: &Process) -> Result<(
             .map(|p| (p.name.as_str(), &p.metadata)),
     )?;
     // Every suite below rebuilds `std` for the WASM target.
-    ensure_wasm_toolchain(process)?;
+    crate::ci::ensure_nightly(process, &nightly_toolchain())?;
     let cargo = ctx.config.tools.program("cargo");
     process.run(
         cargo,

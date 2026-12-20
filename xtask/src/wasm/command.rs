@@ -100,52 +100,6 @@ pub(crate) fn run(cmd: WasmCommand, ctx: &Ctx) -> Result<()> {
     }
 }
 
-/// Make the pinned nightly able to rebuild `std` for WASM.
-///
-/// A CI host gets its toolchains from its default branch, so a review ref that
-/// moves the pin cannot wait for `host:provision`. `rustup` auto-installs the
-/// new nightly bare, without these parts. `rustup` adds the missing parts
-/// here, so a complete nightly costs one read-only query.
-pub(super) fn ensure_wasm_toolchain(process: &Process) -> Result<()> {
-    let toolchain = nightly_toolchain();
-    // `rustup` refuses the query for a nightly it does not have, and that
-    // nightly is incomplete too. The installer reports any other failure.
-    let complete = process
-        .capture(
-            "rustup",
-            &[
-                "component",
-                "list",
-                "--installed",
-                "--toolchain",
-                &toolchain,
-            ],
-            "list installed Rust components",
-        )
-        .is_ok_and(|installed| {
-            consts::NIGHTLY_WASM_PARTS
-                .iter()
-                .all(|part| installed.lines().any(|line| line.starts_with(*part)))
-        });
-    if !complete {
-        process.run(
-            "rustup",
-            &[
-                "toolchain",
-                "install",
-                &toolchain,
-                "--component",
-                "rust-src",
-                "--target",
-                "wasm32-unknown-unknown",
-                "--no-self-update",
-            ],
-            "install the pinned nightly for WASM",
-        )?;
-    }
-    Ok(())
-}
-
 fn run_build(
     profile: crate::BuildProfile,
     package: WebPackage,
@@ -158,7 +112,7 @@ fn run_build(
         &["--version"],
         tools.install_hint("trunk", "cargo install trunk"),
     )?;
-    ensure_wasm_toolchain(process)?;
+    crate::ci::ensure_nightly(process, &nightly_toolchain())?;
 
     let metadata = MetadataCommand::new().exec().context("cargo metadata")?;
     let root = metadata.workspace_root.as_std_path();
@@ -192,7 +146,7 @@ fn run_build(
 /// put it at `archive`. Cargo runs from the package, as Trunk runs it, so the
 /// package's own configuration rebuilds the standard library the same way.
 fn render_docs(archive: &Path, process: &Process) -> Result<()> {
-    ensure_wasm_toolchain(process)?;
+    crate::ci::ensure_nightly(process, &nightly_toolchain())?;
     let metadata = MetadataCommand::new().exec().context("cargo metadata")?;
     let package = metadata
         .workspace_root
@@ -433,7 +387,6 @@ fn run_postbuild(staging_dir: &str, package: WebPackage) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ci::process::Recording;
 
     #[test]
     fn a_failed_size_build_removes_the_previous_measurement() {
@@ -453,76 +406,6 @@ mod tests {
             !report.exists(),
             "failed build retained an earlier size verdict"
         );
-    }
-
-    /// What `rustup component list --installed` prints for a nightly that
-    /// rebuilds `std` for WASM.
-    const COMPLETE_NIGHTLY: &str = "rust-src\nrust-std-wasm32-unknown-unknown\n";
-
-    fn nightly_query(reply: &str) -> Recording {
-        Recording::default().with_reply(
-            &["rustup", "component", "list", "--installed", "--toolchain"],
-            reply,
-        )
-    }
-
-    /// A provisioned host must not reach the installer: the query is read-only,
-    /// and the installer needs the network.
-    #[test]
-    fn a_complete_nightly_costs_one_read_only_query() {
-        let process = Process::recording(Path::new("checkout"), nightly_query(COMPLETE_NIGHTLY));
-
-        ensure_wasm_toolchain(&process).unwrap();
-
-        let recording = process.recorded().unwrap();
-        let steps = recording.steps();
-        assert_eq!(steps.len(), 1, "{steps:?}");
-        assert_eq!(steps[0].program, "rustup");
-        assert_eq!(
-            steps[0].args,
-            [
-                "component",
-                "list",
-                "--installed",
-                "--toolchain",
-                nightly_toolchain().as_str(),
-            ]
-        );
-    }
-
-    /// A host meets a new pin with a bare nightly, or with none. The lane
-    /// completes the nightly itself: a host is provisioned from the default
-    /// branch, so a review ref cannot wait for that.
-    #[test]
-    fn a_nightly_without_the_wasm_parts_is_completed() {
-        for installed in [
-            "",
-            "rustc-aarch64-apple-darwin\nrust-src\n",
-            "rustc-aarch64-apple-darwin\nrust-std-wasm32-unknown-unknown\n",
-        ] {
-            let process = Process::recording(Path::new("checkout"), nightly_query(installed));
-
-            ensure_wasm_toolchain(&process).unwrap();
-
-            let recording = process.recorded().unwrap();
-            let steps = recording.steps();
-            assert_eq!(steps.len(), 2, "installed: {installed:?}");
-            assert_eq!(steps[0].program, "rustup");
-            assert_eq!(steps[1].program, "rustup");
-            assert_eq!(
-                steps[1].args,
-                [
-                    "toolchain",
-                    "install",
-                    nightly_toolchain().as_str(),
-                    "--component",
-                    "rust-src",
-                    "--target",
-                    "wasm32-unknown-unknown",
-                    "--no-self-update",
-                ]
-            );
-        }
     }
 
     #[test]
