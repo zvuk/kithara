@@ -5,14 +5,14 @@ use kithara_test_utils::kithara;
 #[kithara::test]
 fn raw_pcm16_laws_match_typed_without_dither() {
     for code in i16::MIN..=i16::MAX {
-        let typed = Sample::<f32>::from(Sample::<i16>::new(code).unwrap());
+        let typed = Sample::<f32>::from(Sample::<i16>::new(code).expect("PCM16 dither contract"));
         assert_eq!(typed.get().to_bits(), pcm16_to_f32(code).to_bits());
         for input in [typed.get(), (f32::from(code) + 0.5) / 32768.0] {
             for input in [input.next_down(), input, input.next_up()] {
                 let expected: Sample<i16> = Sample::<f32>::new(input)
-                    .unwrap()
+                    .expect("PCM16 dither contract")
                     .try_convert(RoundNearest)
-                    .unwrap();
+                    .expect("PCM16 dither contract");
                 assert_eq!(quantize_pcm16(input), expected.get());
             }
         }

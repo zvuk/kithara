@@ -22,7 +22,7 @@ impl TpdfDither {
     }
 
     /// Add TPDF in output LSB, round ties away from zero, then saturate.
-    /// NaN maps to zero. Infinities map to their respective rail.
+    /// `NaN` maps to zero. Infinities map to their respective rail.
     #[must_use]
     #[inline]
     pub fn quantize(&mut self, value: f32) -> i16 {

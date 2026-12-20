@@ -167,7 +167,7 @@ pub fn pcm16_to_f32(value: i16) -> f32 {
 }
 
 /// Convert raw f32 to PCM16 with half-away rounding and saturation.
-/// NaN maps to zero. Infinities map to their respective rail.
+/// `NaN` maps to zero. Infinities map to their respective rail.
 #[must_use]
 #[inline]
 pub fn quantize_pcm16(value: f32) -> i16 {
@@ -175,7 +175,7 @@ pub fn quantize_pcm16(value: f32) -> i16 {
 }
 
 /// Round PCM16 LSB units with half-away ties and saturation.
-/// NaN maps to zero. Infinities map to their respective rail.
+/// `NaN` maps to zero. Infinities map to their respective rail.
 #[must_use]
 #[inline]
 pub fn round_pcm16_scaled(scaled: f64) -> i16 {
