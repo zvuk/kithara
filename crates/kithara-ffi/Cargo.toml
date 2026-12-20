@@ -237,7 +237,7 @@ required-features = ["wasm"]
 
 [[test]]
 name = "web-observer"
-path = "src/web/observer/tests.rs"
+path = "tests/web_observer/main.rs"
 required-features = ["wasm"]
 
 [lints]

@@ -22,13 +22,26 @@ use kithara_test_utils::{test::OutputStartupProbe, wait_until};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::wasm_bindgen_test;
 
+#[path = "../../src/web/observer/decode/mod.rs"]
 mod decode;
+#[path = "../../src/web/observer/decode_item/mod.rs"]
 mod decode_item;
+#[path = "../../src/web/observer/decode_item_values.rs"]
 mod decode_item_values;
+#[path = "../../src/web/observer/encode.rs"]
 mod encode;
+#[path = "../../src/web/observer/encode_item.rs"]
 mod encode_item;
+#[path = "../../src/web/observer/enums.rs"]
 mod enums;
+#[path = "../../src/web/observer/marshal.rs"]
 mod marshal;
+
+mod assertions;
+mod item_assertions;
+mod item_cases;
+mod player_assertions;
+mod player_cases;
 
 mod types {
     pub(crate) use kithara_ffi::types::*;
@@ -610,6 +623,39 @@ fn stretch_backend_event_preserves_kind_and_backend() {
 
     assert_eq!(kind.as_deref(), Some("DjStretchBackendChanged"));
     assert_eq!(backend.as_deref(), Some("Bungee"));
+    assert!(matches!(
+        decode::decode(&encoded),
+        Some(FfiPlayerEvent::DjStretchBackendChanged {
+            kind: FfiStretchBackendKind::Bungee
+        })
+    ));
+
+    let tempo = encode::encode(&FfiPlayerEvent::SessionTempoChanged {
+        beats_per_minute: 128.5,
+    });
+    assert!(matches!(
+        decode::decode(&tempo),
+        Some(FfiPlayerEvent::SessionTempoChanged {
+            beats_per_minute
+        }) if (beats_per_minute - 128.5).abs() < f64::EPSILON
+    ));
+
+    let sync_state = types::FfiSyncSnapshot {
+        requested: true,
+        key_lock: Some(true),
+        tracks: vec![types::FfiTrackSync {
+            item: TrackId(MAX_SAFE_INTEGER),
+            status: types::FfiSyncStatus::WaitingForGrid,
+            reason: Some("loading".to_owned()),
+        }],
+    };
+    let encoded_sync = encode::encode(&FfiPlayerEvent::SynchronizationChanged {
+        state: sync_state.clone(),
+    });
+    assert!(matches!(
+        decode::decode(&encoded_sync),
+        Some(FfiPlayerEvent::SynchronizationChanged { state }) if state == sync_state
+    ));
 }
 
 #[wasm_bindgen_test]
@@ -630,6 +676,13 @@ fn track_status_schema_preserves_max_safe_item_id() {
     );
     assert_eq!(marshal::get_f64(&encoded, "status"), Some(3.0));
     assert!(!Reflect::has(&encoded, &JsValue::from_str("reason")).expect("reason presence"));
+    assert!(matches!(
+        decode::decode(&encoded),
+        Some(FfiPlayerEvent::TrackStatusChanged {
+            item_id: TrackId(MAX_SAFE_INTEGER),
+            status: FfiTrackStatus::Loaded
+        })
+    ));
 }
 
 #[wasm_bindgen_test]
@@ -656,6 +709,15 @@ fn drm_key_schema_omits_absent_optional_fields() {
     );
     assert!(!Reflect::has(&encoded, &JsValue::from_str("key_host")).expect("key host presence"));
     assert!(!Reflect::has(&encoded, &JsValue::from_str("latency_ms")).expect("latency presence"));
+    assert!(matches!(
+        decode_item::decode_item_event(&encoded),
+        Some(FfiItemEvent::DrmKeyAcquired {
+            key_host: None,
+            source: FfiKeySource::DiskCache,
+            bytes: MAX_SAFE_INTEGER,
+            latency_ms: None
+        })
+    ));
 }
 
 #[wasm_bindgen_test]
@@ -742,827 +804,34 @@ fn track_failure_preserves_kind_offset_and_epoch() {
         );
         assert_eq!(marshal::get_f64(&encoded, "offset"), offset);
         assert!(!Reflect::has(&encoded, &JsValue::from_str("epoch")).expect("epoch presence"));
+        assert!(matches!(
+            decode_item::decode_item_event(&encoded),
+            Some(FfiItemEvent::TrackFailed {
+                reason: decoded_reason,
+            }) if decoded_reason == reason
+        ));
     }
 }
 
-fn encoded_without(encoded: &JsValue, path: &str) -> JsValue {
-    let copy = if Array::is_array(encoded) {
-        Array::from(encoded).unchecked_into::<Object>()
-    } else {
-        Object::assign(&Object::new(), encoded.unchecked_ref::<Object>())
-    };
-    if let Some((key, rest)) = path.split_once('.') {
-        let key = JsValue::from_str(key);
-        let child = Reflect::get(encoded, &key).expect("nested wire value");
-        let child = encoded_without(&child, rest);
-        Reflect::set(&copy, &key, &child).expect("copy nested wire value");
-    } else {
-        assert!(
-            Reflect::delete_property(&copy, &JsValue::from_str(path)).expect("delete required key")
-        );
-    }
-    copy.into()
-}
-
-fn assert_player_event_round_trip(event: &FfiPlayerEvent, required: &[&str]) {
-    let encoded = encode::encode(event);
-    assert_eq!(
-        format!("{:?}", decode::decode(&encoded)),
-        format!("Some({event:?})")
-    );
-    for key in required {
-        assert_eq!(
-            format!("{:?}", decode::decode(&encoded_without(&encoded, key))),
-            "None",
-            "{event:?} without {key}"
-        );
-    }
-}
-
-fn assert_item_event_round_trip(event: &FfiItemEvent, required: &[&str]) {
-    let encoded = encode_item::encode_item_event(event);
-    assert_eq!(
-        format!("{:?}", decode_item::decode_item_event(&encoded)),
-        format!("Some({event:?})")
-    );
-    for key in required {
-        assert_eq!(
-            format!(
-                "{:?}",
-                decode_item::decode_item_event(&encoded_without(&encoded, key))
-            ),
-            "None",
-            "{event:?} without {key}"
-        );
-    }
-}
-
-fn distinct_failure() -> FfiSourceFailure {
-    source_failure(FfiSourceFailureKind::Forbidden, "blocked")
-}
-
-fn player_transport_event_cases() -> Vec<(FfiPlayerEvent, &'static [&'static str])> {
-    vec![
-        (
-            FfiPlayerEvent::TimeChanged { seconds: 12.5 },
-            &["kind", "seconds"],
-        ),
-        (
-            FfiPlayerEvent::DurationChanged { seconds: 240.25 },
-            &["kind", "seconds"],
-        ),
-        (
-            FfiPlayerEvent::BufferedDurationChanged { seconds: 30.5 },
-            &["kind", "seconds"],
-        ),
-        (
-            FfiPlayerEvent::RateChanged { rate: 1.25 },
-            &["kind", "rate"],
-        ),
-        (
-            FfiPlayerEvent::VolumeChanged { volume: 0.375 },
-            &["kind", "volume"],
-        ),
-        (
-            FfiPlayerEvent::MuteChanged { muted: true },
-            &["kind", "muted"],
-        ),
-        (
-            FfiPlayerEvent::CurrentItemChanged {
-                item_id: Some(TrackId(MAX_SAFE_INTEGER)),
-            },
-            &["kind"],
-        ),
-        (
-            FfiPlayerEvent::StatusChanged {
-                status: FfiPlayerStatus::Failed,
-            },
-            &["kind", "status"],
-        ),
-        (
-            FfiPlayerEvent::TimeControlStatusChanged {
-                status: FfiTimeControlStatus::Playing,
-            },
-            &["kind", "status"],
-        ),
-        (
-            FfiPlayerEvent::Error {
-                error: "disk full".to_owned(),
-            },
-            &["kind"],
-        ),
-        (
-            FfiPlayerEvent::MasterVolumeChanged { volume: 0.625 },
-            &["kind", "volume"],
-        ),
-        (
-            FfiPlayerEvent::AudioRouteChanged {
-                reason: FfiRouteChangeReason::NewDeviceAvailable,
-            },
-            &["kind"],
-        ),
-        (FfiPlayerEvent::ItemDidPlayToEnd, &["kind"]),
-        (
-            FfiPlayerEvent::ItemDidFail {
-                item_id: Some(TrackId(MAX_SAFE_INTEGER)),
-                failure: distinct_failure(),
-            },
-            &["kind", "failure", "failure.kind"],
-        ),
-        (
-            FfiPlayerEvent::TrackMetadataChanged {
-                item_id: TrackId(MAX_SAFE_INTEGER),
-            },
-            &["kind", "item_id"],
-        ),
-    ]
-}
-
-fn player_queue_event_cases() -> Vec<(FfiPlayerEvent, &'static [&'static str])> {
-    vec![
-        (
-            FfiPlayerEvent::TrackStatusChanged {
-                item_id: TrackId(MAX_SAFE_INTEGER),
-                status: FfiTrackStatus::Loaded,
-            },
-            &["kind", "item_id"],
-        ),
-        (FfiPlayerEvent::QueueEnded, &["kind"]),
-        (
-            FfiPlayerEvent::TrackRemoved {
-                item_id: TrackId(MAX_SAFE_INTEGER),
-            },
-            &["kind", "item_id"],
-        ),
-        (
-            FfiPlayerEvent::RepeatModeChanged {
-                mode: FfiRepeatMode::All,
-            },
-            &["kind"],
-        ),
-        (
-            FfiPlayerEvent::CurrentItemAdvanced {
-                item_id: Some(TrackId(MAX_SAFE_INTEGER)),
-                reason: FfiAdvanceReason::UserNext,
-            },
-            &["kind"],
-        ),
-        (
-            FfiPlayerEvent::PlaybackOrderChanged {
-                order: FfiPlaybackOrder::Shuffle,
-            },
-            &["kind"],
-        ),
-        (
-            FfiPlayerEvent::ActionAtItemEndChanged {
-                action: FfiActionAtItemEnd::Pause,
-            },
-            &["kind"],
-        ),
-        (
-            FfiPlayerEvent::TrackAdded {
-                item_id: TrackId(MAX_SAFE_INTEGER),
-                index: MAX_SAFE_INTEGER - 1,
-            },
-            &["kind", "item_id", "index"],
-        ),
-        (
-            FfiPlayerEvent::TrackLoadFailed {
-                item_id: TrackId(MAX_SAFE_INTEGER),
-                failure: distinct_failure(),
-                auto_skipped: true,
-            },
-            &["kind", "item_id", "failure", "failure.kind", "auto_skipped"],
-        ),
-        (
-            FfiPlayerEvent::NextTrackReady {
-                item_id: TrackId(MAX_SAFE_INTEGER),
-                index: MAX_SAFE_INTEGER - 2,
-            },
-            &["kind", "item_id", "index"],
-        ),
-        (FfiPlayerEvent::EngineStarted, &["kind"]),
-        (FfiPlayerEvent::EngineStopped, &["kind"]),
-        (
-            FfiPlayerEvent::CrossfadeStarted {
-                settings: FfiCrossfadeSettings {
-                    duration: FfiCrossfadeLength::Seconds(2.5),
-                    curve: FfiCrossfadeCurve::Linear,
-                    depth: 0.25,
-                    position: 0.75,
-                },
-            },
-            &[
-                "kind",
-                "duration",
-                "duration.unit",
-                "duration.value",
-                "depth",
-                "position",
-            ],
-        ),
-        (
-            FfiPlayerEvent::CrossfadeSettingsChanged {
-                settings: FfiCrossfadeSettings {
-                    duration: FfiCrossfadeLength::Bars(4),
-                    curve: FfiCrossfadeCurve::EqualPower,
-                    depth: 0.5,
-                    position: 0.125,
-                },
-            },
-            &[
-                "kind",
-                "duration",
-                "duration.unit",
-                "duration.value",
-                "depth",
-                "position",
-            ],
-        ),
-        (FfiPlayerEvent::CrossfadeCompleted, &["kind"]),
-        (FfiPlayerEvent::CrossfadeCancelled, &["kind"]),
-    ]
-}
-
-fn player_session_event_cases() -> Vec<(FfiPlayerEvent, &'static [&'static str])> {
-    vec![
-        (
-            FfiPlayerEvent::SynchronizationChanged {
-                state: FfiSyncSnapshot {
-                    requested: true,
-                    key_lock: Some(false),
-                    tracks: vec![FfiTrackSync {
-                        item: TrackId(MAX_SAFE_INTEGER),
-                        status: FfiSyncStatus::WaitingForGrid,
-                        reason: Some("loading".to_owned()),
-                    }],
-                },
-            },
-            &["kind", "tracks", "tracks.0.item", "requested"],
-        ),
-        (
-            FfiPlayerEvent::SessionTempoChanged {
-                beats_per_minute: 128.5,
-            },
-            &["kind", "beats_per_minute"],
-        ),
-        (
-            FfiPlayerEvent::DjBpmDetected {
-                slot: MAX_SAFE_INTEGER,
-                bpm: 96.5,
-                confidence: Some(0.875),
-                first_beat_offset_seconds: 0.25,
-            },
-            &["kind", "slot", "bpm", "first_beat_offset_seconds"],
-        ),
-        (
-            FfiPlayerEvent::DjKeylockChanged { on: true },
-            &["kind", "on"],
-        ),
-        (
-            FfiPlayerEvent::DjStretchBackendChanged {
-                kind: FfiStretchBackendKind::Bungee,
-            },
-            &["kind"],
-        ),
-        (
-            FfiPlayerEvent::AssetCommitted {
-                asset_root: "roots/live".to_owned(),
-                rel_path: "tracks/a.flac".to_owned(),
-                final_len: Some(MAX_SAFE_INTEGER),
-            },
-            &["kind"],
-        ),
-        (
-            FfiPlayerEvent::AssetFailed {
-                asset_root: "roots/cache".to_owned(),
-                rel_path: "tracks/b.mp3".to_owned(),
-                reason: "checksum".to_owned(),
-            },
-            &["kind"],
-        ),
-        (
-            FfiPlayerEvent::AssetEvicted {
-                asset_root: "roots/quota".to_owned(),
-                reason: FfiEvictReason::QuotaBytes,
-            },
-            &["kind"],
-        ),
-    ]
-}
 
 #[wasm_bindgen_test]
 fn every_player_event_round_trips() {
-    let mut cases = player_transport_event_cases();
-    cases.extend(player_queue_event_cases());
-    cases.extend(player_session_event_cases());
+    let mut cases = player_cases::player_transport_event_cases();
+    cases.extend(player_cases::player_queue_event_cases());
+    cases.extend(player_cases::player_session_event_cases());
     for (event, required) in cases {
-        assert_player_event_round_trip(&event, required);
+        assertions::player_round_trip(&event, required);
     }
-}
-
-fn distinct_track_metadata() -> FfiTrackMetadata {
-    FfiTrackMetadata::from(&kithara::decode::TrackMetadata {
-        album: Some("Album".into()),
-        album_artist: Some("Album artist".into()),
-        artist: Some("Artist".into()),
-        artwork: Some(Arc::new(vec![0x89, b'P', b'N', b'G'])),
-        artwork_mime: Some("image/png".into()),
-        bpm: Some(127.5),
-        initial_key: Some("Am".into()),
-        replaygain_album_gain_db: Some(-3.5),
-        replaygain_track_gain_db: Some(1.25),
-        title: Some("Title".into()),
-        track_number: Some(7),
-    })
-}
-
-fn item_timeline_event_cases() -> Vec<(FfiItemEvent, &'static [&'static str])> {
-    vec![
-        (
-            FfiItemEvent::TrackMetadataChanged {
-                metadata: distinct_track_metadata(),
-            },
-            &["kind", "metadata"],
-        ),
-        (
-            FfiItemEvent::DurationChanged { seconds: 321.5 },
-            &["kind", "seconds"],
-        ),
-        (
-            FfiItemEvent::LoadedRangesChanged {
-                ranges: vec![FfiTimeRange {
-                    start_seconds: 1.5,
-                    duration_seconds: 8.25,
-                }],
-            },
-            &[
-                "kind",
-                "ranges",
-                "ranges.0.start_seconds",
-                "ranges.0.duration_seconds",
-            ],
-        ),
-        (
-            FfiItemEvent::StatusChanged {
-                status: FfiItemStatus::ReadyToPlay,
-            },
-            &["kind", "status"],
-        ),
-        (
-            FfiItemEvent::VariantsDiscovered {
-                variants: vec![FfiVariant {
-                    name: Some("high".to_owned()),
-                    index: 2,
-                    bandwidth_bps: MAX_SAFE_INTEGER,
-                }],
-            },
-            &[
-                "kind",
-                "variants",
-                "variants.0.index",
-                "variants.0.bandwidth_bps",
-            ],
-        ),
-        (
-            FfiItemEvent::VariantSelected {
-                variant: FfiVariant {
-                    name: Some("mid".to_owned()),
-                    index: 1,
-                    bandwidth_bps: MAX_SAFE_INTEGER - 1,
-                },
-            },
-            &["kind", "variant", "variant.index", "variant.bandwidth_bps"],
-        ),
-        (
-            FfiItemEvent::VariantApplied {
-                variant: FfiVariant {
-                    name: Some("low".to_owned()),
-                    index: 3,
-                    bandwidth_bps: MAX_SAFE_INTEGER - 2,
-                },
-            },
-            &["kind", "variant", "variant.index", "variant.bandwidth_bps"],
-        ),
-        (FfiItemEvent::DidReachEnd, &["kind"]),
-        (FfiItemEvent::DidFail, &["kind"]),
-        (FfiItemEvent::DidStall, &["kind"]),
-        (
-            FfiItemEvent::Error {
-                failure: distinct_failure(),
-            },
-            &["kind", "failure", "failure.kind"],
-        ),
-        (
-            FfiItemEvent::SeekComplete {
-                position_seconds: 42.5,
-            },
-            &["kind", "position_seconds"],
-        ),
-        (
-            FfiItemEvent::SeekRejected {
-                target_seconds: 99.25,
-            },
-            &["kind", "target_seconds"],
-        ),
-        (
-            FfiItemEvent::HlsCacheComplete {
-                total_bytes: Some(MAX_SAFE_INTEGER),
-            },
-            &["kind"],
-        ),
-    ]
-}
-
-fn item_decoder_event_cases() -> Vec<(FfiItemEvent, &'static [&'static str])> {
-    vec![
-        (
-            FfiItemEvent::DecoderChanged {
-                backend: FfiDecoderBackend::Apple,
-                codec: Some(FfiAudioCodecKind::Flac),
-                container: Some(FfiContainerKind::Wav),
-                sample_rate: 48_000,
-                channels: 2,
-                bit_depth: Some(24),
-                bitrate: Some(1_411_200),
-                cause: FfiDecoderChangeCause::VariantSwitch,
-                variant: Some(3),
-                base_offset: MAX_SAFE_INTEGER,
-                duration_seconds: Some(183.5),
-                gapless_leading: MAX_SAFE_INTEGER - 1,
-                gapless_trailing: MAX_SAFE_INTEGER - 2,
-                has_gapless: true,
-            },
-            &[
-                "kind",
-                "sample_rate",
-                "channels",
-                "base_offset",
-                "gapless_leading",
-                "gapless_trailing",
-                "has_gapless",
-            ],
-        ),
-        (
-            FfiItemEvent::DecoderChanged {
-                backend: FfiDecoderBackend::Symphonia,
-                codec: None,
-                container: None,
-                sample_rate: 44_100,
-                channels: 1,
-                bit_depth: None,
-                bitrate: None,
-                cause: FfiDecoderChangeCause::Initial,
-                variant: None,
-                base_offset: MAX_SAFE_INTEGER,
-                duration_seconds: None,
-                gapless_leading: MAX_SAFE_INTEGER - 3,
-                gapless_trailing: MAX_SAFE_INTEGER - 4,
-                has_gapless: true,
-            },
-            &[
-                "kind",
-                "sample_rate",
-                "channels",
-                "base_offset",
-                "gapless_leading",
-                "gapless_trailing",
-                "has_gapless",
-            ],
-        ),
-        (
-            FfiItemEvent::DecodeError {
-                class: FfiDecodeErrorClass::VariantChange,
-                kind: FfiDecodeErrorKind::Refused {
-                    status: 429,
-                    retry_after_secs: Some(12),
-                },
-                codec: Some(FfiAudioCodecKind::Opus),
-                detail: "packet truncated".to_owned(),
-            },
-            &["kind", "decode_status"],
-        ),
-        (
-            FfiItemEvent::GaplessResolved {
-                leading_frames: MAX_SAFE_INTEGER,
-                trailing_frames: MAX_SAFE_INTEGER - 1,
-                domain: FfiFrameDomain::Output,
-                codec: Some(FfiAudioCodecKind::AacLc),
-                sample_rate: 44_100,
-            },
-            &["kind", "leading_frames", "trailing_frames", "sample_rate"],
-        ),
-        (
-            FfiItemEvent::DecoderReady {
-                base_offset: MAX_SAFE_INTEGER,
-                variant: Some(2),
-            },
-            &["kind", "base_offset"],
-        ),
-        (
-            FfiItemEvent::AudioFormatDetected {
-                channels: 6,
-                sample_rate: 96_000,
-            },
-            &["kind", "channels", "sample_rate"],
-        ),
-        (
-            FfiItemEvent::AudioFormatChanged {
-                old_channels: 2,
-                old_sample_rate: 44_100,
-                new_channels: 6,
-                new_sample_rate: 48_000,
-            },
-            &[
-                "kind",
-                "old_channels",
-                "old_sample_rate",
-                "new_channels",
-                "new_sample_rate",
-            ],
-        ),
-        (
-            FfiItemEvent::ResamplerConfigured {
-                backend: FfiResamplerKind::Glide,
-                input_rate: 44_100,
-                output_rate: 48_000,
-                channels: 2,
-                bypassed: true,
-            },
-            &["kind", "input_rate", "output_rate", "channels", "bypassed"],
-        ),
-        (
-            FfiItemEvent::PlaybackResamplerConfigured {
-                backend: FfiPlaybackResamplerKind::Rubato,
-                host_sample_rate: 48_000,
-                source_sample_rate: 44_100,
-                active: true,
-            },
-            &["kind", "host_sample_rate", "source_sample_rate", "active"],
-        ),
-    ]
-}
-
-fn item_health_download_event_cases() -> Vec<(FfiItemEvent, &'static [&'static str])> {
-    vec![
-        (
-            FfiItemEvent::UnderrunStarted {
-                position_ms: MAX_SAFE_INTEGER,
-            },
-            &["kind", "position_ms"],
-        ),
-        (
-            FfiItemEvent::UnderrunEnded {
-                position_ms: MAX_SAFE_INTEGER,
-            },
-            &["kind", "position_ms"],
-        ),
-        (
-            FfiItemEvent::BufferHealth {
-                buffered_ms: MAX_SAFE_INTEGER,
-                decoded_frontier_ms: MAX_SAFE_INTEGER - 1,
-            },
-            &["kind", "buffered_ms", "decoded_frontier_ms"],
-        ),
-        (
-            FfiItemEvent::EngineLoad {
-                load: 0.25,
-                ms_per_chunk: 1.5,
-                realtime_factor: 0.75,
-            },
-            &["kind", "load", "ms_per_chunk", "realtime_factor"],
-        ),
-        (
-            FfiItemEvent::DownloadStarted {
-                request_id: MAX_SAFE_INTEGER,
-                wait_in_queue_seconds: 0.125,
-            },
-            &["kind", "request_id", "wait_in_queue_seconds"],
-        ),
-        (
-            FfiItemEvent::DownloadSlow {
-                request_id: MAX_SAFE_INTEGER,
-                elapsed_seconds: 2.5,
-            },
-            &["kind", "request_id", "elapsed_seconds"],
-        ),
-        (
-            FfiItemEvent::DownloadFirstByte {
-                request_id: MAX_SAFE_INTEGER,
-                ttfb_seconds: 0.05,
-                status: 206,
-                partial: true,
-            },
-            &["kind", "request_id", "ttfb_seconds", "status", "partial"],
-        ),
-        (
-            FfiItemEvent::DownloadCompleted {
-                request_id: MAX_SAFE_INTEGER,
-                bytes_transferred: MAX_SAFE_INTEGER - 1,
-                duration_seconds: 3.25,
-                bandwidth_bps: MAX_SAFE_INTEGER - 2,
-            },
-            &[
-                "kind",
-                "request_id",
-                "bytes_transferred",
-                "duration_seconds",
-                "bandwidth_bps",
-            ],
-        ),
-        (
-            FfiItemEvent::DownloadBodyStalled {
-                request_id: MAX_SAFE_INTEGER,
-                consumed: MAX_SAFE_INTEGER - 1,
-                expected: Some(MAX_SAFE_INTEGER - 2),
-                stall_seconds: 4.5,
-            },
-            &["kind", "request_id", "consumed", "stall_seconds"],
-        ),
-        (
-            FfiItemEvent::DownloadBodyResumed {
-                request_id: MAX_SAFE_INTEGER,
-                resume_number: 3,
-                from_offset: MAX_SAFE_INTEGER - 1,
-                honoured_range: true,
-            },
-            &[
-                "kind",
-                "request_id",
-                "resume_number",
-                "from_offset",
-                "honoured_range",
-            ],
-        ),
-        (
-            FfiItemEvent::DownloadRetrying {
-                request_id: MAX_SAFE_INTEGER,
-                attempt: 2,
-                max_retries: 5,
-                error: "timeout".to_owned(),
-                backoff_seconds: 1.5,
-            },
-            &[
-                "kind",
-                "request_id",
-                "attempt",
-                "max_retries",
-                "backoff_seconds",
-            ],
-        ),
-        (
-            FfiItemEvent::DownloadRetryExhausted {
-                request_id: MAX_SAFE_INTEGER,
-                max_retries: 4,
-                consumed: MAX_SAFE_INTEGER - 1,
-                error: "gone".to_owned(),
-            },
-            &["kind", "request_id", "max_retries", "consumed"],
-        ),
-        (
-            FfiItemEvent::DownloadCancelled {
-                request_id: MAX_SAFE_INTEGER,
-                reason: FfiCancelReason::PeerCancel,
-                bytes_transferred: MAX_SAFE_INTEGER - 1,
-            },
-            &["kind", "request_id", "reason", "bytes_transferred"],
-        ),
-    ]
-}
-
-fn item_file_drm_event_cases() -> Vec<(FfiItemEvent, &'static [&'static str])> {
-    vec![
-        (
-            FfiItemEvent::FileOpened {
-                codec: Some(FfiAudioCodecKind::Mp3),
-                container: Some(FfiContainerKind::MpegAudio),
-                total_bytes: Some(MAX_SAFE_INTEGER),
-                cached: true,
-            },
-            &["kind", "cached"],
-        ),
-        (
-            FfiItemEvent::FileTotalBytesResolved {
-                total_bytes: MAX_SAFE_INTEGER,
-                source: FfiTotalBytesSource::ContentLength,
-            },
-            &["kind", "total_bytes"],
-        ),
-        (
-            FfiItemEvent::FileCacheComplete {
-                total_bytes: MAX_SAFE_INTEGER,
-            },
-            &["kind", "total_bytes"],
-        ),
-        (
-            FfiItemEvent::DrmKeyFetchFailed {
-                key_host: Some("keys.example".to_owned()),
-                stage: FfiKeyFailureStage::Processor,
-                detail: "denied".to_owned(),
-            },
-            &["kind"],
-        ),
-        (
-            FfiItemEvent::DrmKeyAcquired {
-                key_host: Some("keys.example".to_owned()),
-                source: FfiKeySource::Network,
-                bytes: MAX_SAFE_INTEGER,
-                latency_ms: Some(MAX_SAFE_INTEGER - 1),
-            },
-            &["kind", "bytes"],
-        ),
-        (
-            FfiItemEvent::DrmKeyAcquired {
-                key_host: None,
-                source: FfiKeySource::DiskCache,
-                bytes: MAX_SAFE_INTEGER,
-                latency_ms: None,
-            },
-            &["kind", "bytes"],
-        ),
-        (
-            FfiItemEvent::DrmSegmentDecryptFailed {
-                variant: 2,
-                segment_index: 17,
-                detail: "bad mac".to_owned(),
-            },
-            &["kind", "variant", "segment_index"],
-        ),
-        (
-            FfiItemEvent::TrackFailed {
-                reason: FfiTrackFailureKind::Decode {
-                    kind: FfiDecodeErrorKind::Io,
-                },
-            },
-            &["kind"],
-        ),
-        (
-            FfiItemEvent::TrackFailed {
-                reason: FfiTrackFailureKind::Decode {
-                    kind: FfiDecodeErrorKind::InvalidData,
-                },
-            },
-            &["kind"],
-        ),
-        (
-            FfiItemEvent::TrackFailed {
-                reason: FfiTrackFailureKind::RecreateFailed {
-                    offset: MAX_SAFE_INTEGER,
-                },
-            },
-            &["kind", "offset"],
-        ),
-        (
-            FfiItemEvent::TrackFailed {
-                reason: FfiTrackFailureKind::Decode {
-                    kind: FfiDecodeErrorKind::Refused {
-                        status: 401,
-                        retry_after_secs: None,
-                    },
-                },
-            },
-            &["kind", "decode_status"],
-        ),
-        (
-            FfiItemEvent::TrackFailed {
-                reason: FfiTrackFailureKind::Decode {
-                    kind: FfiDecodeErrorKind::Refused {
-                        status: 429,
-                        retry_after_secs: Some(u64::MAX),
-                    },
-                },
-            },
-            &["kind", "decode_status"],
-        ),
-        (
-            FfiItemEvent::TrackFailed {
-                reason: FfiTrackFailureKind::SourceCancelled,
-            },
-            &["kind"],
-        ),
-        (
-            FfiItemEvent::TrackFailed {
-                reason: FfiTrackFailureKind::ChannelClosed,
-            },
-            &["kind"],
-        ),
-        (
-            FfiItemEvent::TrackFailed {
-                reason: FfiTrackFailureKind::Render,
-            },
-            &["kind"],
-        ),
-    ]
 }
 
 #[wasm_bindgen_test]
 fn every_item_event_round_trips() {
-    let mut cases = item_timeline_event_cases();
-    cases.extend(item_decoder_event_cases());
-    cases.extend(item_health_download_event_cases());
-    cases.extend(item_file_drm_event_cases());
+    let mut cases = item_cases::item_timeline_event_cases();
+    cases.extend(item_cases::item_decoder_event_cases());
+    cases.extend(item_cases::item_health_download_event_cases());
+    cases.extend(item_cases::item_file_drm_event_cases());
     for (event, required) in cases {
-        assert_item_event_round_trip(&event, required);
+        assertions::item_round_trip(&event, required);
     }
 }
 
