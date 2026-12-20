@@ -7,9 +7,9 @@ use std::{
 use js_sys::{Float32Array, Object, Uint8Array};
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 use kithara_platform::{
-    sync::mpsc::{self, TryRecvError},
-    thread::{assert_not_main_thread, keep_worker_alive, spawn_named},
-    time::{self, Duration},
+    sync::mpsc,
+    thread::{assert_not_main_thread, spawn_named},
+    time::Duration,
     tokio::task::spawn as task_spawn,
 };
 use kithara_signal::{AudioSpec, ChannelLayout};
@@ -185,33 +185,28 @@ fn host_main<S>(cmd_rx: mpsc::Receiver<HostCmd>, pools: PoolRegion<S>)
 where
     S: HasPool<f32> + Send + Sync + 'static,
 {
+    task_spawn(run_host(cmd_rx, pools));
+}
+
+async fn run_host<S>(cmd_rx: mpsc::Receiver<HostCmd>, pools: PoolRegion<S>)
+where
+    S: HasPool<f32> + Send + Sync + 'static,
+{
     assert_not_main_thread(concat!(module_path!(), "::host_main"));
-    keep_worker_alive();
 
-    task_spawn(async move {
-        const POLL_IDLE: Duration = Duration::from_millis(4);
-        let mut decoders = HashMap::new();
+    let mut decoders = HashMap::new();
 
-        'outer: loop {
-            let mut worked = false;
-            loop {
-                match cmd_rx.try_recv() {
-                    Ok(cmd) => {
-                        worked = true;
-                        dispatch(cmd, &mut decoders, &pools).await;
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(_) => break 'outer,
-                }
-            }
-            let pause = if worked { Duration::ZERO } else { POLL_IDLE };
-            time::sleep(pause).await;
+    while let Ok(cmd) = cmd_rx.recv_async().await {
+        #[cfg(test)]
+        if matches!(cmd, HostCmd::Shutdown) {
+            break;
         }
+        dispatch(cmd, &mut decoders, &pools).await;
+    }
 
-        for (decoder_id, state) in decoders {
-            close_decoder(decoder_id, state);
-        }
-    });
+    for (decoder_id, state) in decoders {
+        close_decoder(decoder_id, state);
+    }
 }
 
 async fn dispatch<S>(cmd: HostCmd, decoders: &mut HashMap<u64, DecoderState>, pools: &PoolRegion<S>)
@@ -219,6 +214,8 @@ where
     S: HasPool<f32> + Send + Sync + 'static,
 {
     match cmd {
+        #[cfg(test)]
+        HostCmd::Shutdown => unreachable!("host loop handles shutdown before dispatch"),
         HostCmd::Open { id, reply_tx } => on_open(id, reply_tx, decoders, pools),
         HostCmd::Configure {
             decoder_id,
@@ -676,8 +673,9 @@ fn send_error(out_tx: &mpsc::Sender<HostOut>, err: &DecodeError, generation: u64
 
 #[cfg(test)]
 mod tests {
-    use kithara_platform::time::{Duration, Instant};
+    use kithara_platform::time::{self, Duration, Instant};
     use kithara_test_utils::kithara;
+    use wasm_bindgen::prelude::wasm_bindgen;
 
     use super::*;
     use crate::{
@@ -691,6 +689,71 @@ mod tests {
         cmd.send(HostCmd::Open { reply_tx, id: 1 })
             .expect("BUG: host cmd channel closed at spawn");
         (cmd, out)
+    }
+
+    #[wasm_bindgen(inline_js = "
+let hostSetTimeout;
+let hostTimeouts;
+export function disableHostTimers() {
+    hostSetTimeout = globalThis.setTimeout;
+    hostTimeouts = [];
+    globalThis.setTimeout = (...args) => {
+        hostTimeouts.push(args);
+        return 0;
+    };
+}
+export function restoreHostTimers() {
+    globalThis.setTimeout = hostSetTimeout;
+    for (const args of hostTimeouts) globalThis.setTimeout(...args);
+    hostTimeouts = [];
+}
+")]
+    extern "C" {
+        #[wasm_bindgen(js_name = disableHostTimers)]
+        fn disable_host_timers();
+        #[wasm_bindgen(js_name = restoreHostTimers)]
+        fn restore_host_timers();
+    }
+
+    #[kithara::test(wasm, timeout(Long))]
+    async fn host_receives_commands_without_browser_timers() {
+        let (cmd, cmd_rx) = mpsc::channel();
+        let worker = spawn_named("webcodecs-host-without-timers", move || {
+            task_spawn(async move {
+                disable_host_timers();
+                run_host(cmd_rx, pools()).await;
+                restore_host_timers();
+            });
+        });
+        let (reply_tx, out) = mpsc::channel();
+        cmd.send(HostCmd::Open { reply_tx, id: 1 })
+            .expect("open host");
+        cmd.send(HostCmd::Configure {
+            decoder_id: 1,
+            codec_string: "mp3".to_owned(),
+            description: None,
+            sample_rate: 44_100,
+            channels: 2,
+            generation: 0,
+        })
+        .expect("configure host");
+        for _ in 0..2 {
+            cmd.send(HostCmd::Flush {
+                decoder_id: 1,
+                generation: 0,
+            })
+            .expect("flush host");
+            let output = time::timeout(Duration::from_secs(5), out.recv_async())
+                .await
+                .expect("host must wake without a browser timer")
+                .expect("host reply");
+            assert!(matches!(output, HostOut::Flushed { generation: 0 }));
+        }
+        cmd.send(HostCmd::Shutdown).expect("stop host");
+        time::timeout(Duration::from_secs(5), worker.join_async())
+            .await
+            .expect("host worker must terminate after shutdown")
+            .expect("host worker must exit successfully");
     }
 
     #[kithara::test(wasm, timeout(Long))]

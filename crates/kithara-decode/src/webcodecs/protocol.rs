@@ -5,6 +5,8 @@ use kithara_platform::{
 };
 
 pub(crate) enum HostCmd {
+    #[cfg(test)]
+    Shutdown,
     Open {
         id: u64,
         reply_tx: mpsc::Sender<HostOut>,
