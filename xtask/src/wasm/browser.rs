@@ -304,7 +304,7 @@ mod tests {
 
     /// What `rustup component list --installed` prints for a nightly that
     /// rebuilds `std` for WASM.
-    const COMPLETE_NIGHTLY: &str = "rust-src\nrust-std-wasm32-unknown-unknown\n";
+    const COMPLETE_NIGHTLY: &str = "rustfmt-aarch64-apple-darwin\nclippy-aarch64-apple-darwin\nrust-src\nrust-std-wasm32-unknown-unknown\n";
 
     /// `rustup` auto-installs a nightly that a lane names first without the
     /// parts that rebuild `std`. The suite completes the nightly before it
@@ -340,6 +340,12 @@ mod tests {
                 "toolchain",
                 "install",
                 nightly.as_str(),
+                "--profile",
+                "minimal",
+                "--component",
+                "rustfmt",
+                "--component",
+                "clippy",
                 "--component",
                 "rust-src",
                 "--target",

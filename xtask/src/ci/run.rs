@@ -878,6 +878,7 @@ mod tests {
 
     #[test]
     fn android_baseline_builds_fresh_without_requiring_sdk_tools_on_path() {
+        let pins = fixture().pins;
         let (outcome, steps) = resolve("android-test", PipelineKind::Platforms);
         outcome.unwrap();
         assert_eq!(
@@ -906,6 +907,39 @@ mod tests {
                     .to_vec()
                 ),
                 (
+                    "rustup",
+                    [
+                        "component",
+                        "list",
+                        "--installed",
+                        "--toolchain",
+                        pins.nightly_toolchain.as_str()
+                    ]
+                    .map(str::to_owned)
+                    .to_vec()
+                ),
+                (
+                    "rustup",
+                    [
+                        "toolchain",
+                        "install",
+                        pins.nightly_toolchain.as_str(),
+                        "--profile",
+                        "minimal",
+                        "--component",
+                        "rustfmt",
+                        "--component",
+                        "clippy",
+                        "--component",
+                        "rust-src",
+                        "--target",
+                        "wasm32-unknown-unknown",
+                        "--no-self-update",
+                    ]
+                    .map(str::to_owned)
+                    .to_vec()
+                ),
+                (
                     "just",
                     ["platform", "android", "clippy"]
                         .map(str::to_owned)
@@ -918,7 +952,7 @@ mod tests {
                         "android".to_owned(),
                         "test".to_owned(),
                         "--avd".to_owned(),
-                        fixture().pins.android_avd
+                        pins.android_avd
                     ]
                 ),
             ]
@@ -1191,25 +1225,57 @@ mod tests {
             if step.program.starts_with("<require ") {
                 continue;
             }
-            has_command_step = true;
             let toolchain = step.env.get("RUSTUP_TOOLCHAIN");
-            let is_apple_prereq = name == "apple-msrv" && step.program == xcodebuild_program;
-            let is_just_check = step.program == just_program
-                && step.args.first().map(String::as_str) == Some("check");
-            let expected_toolchain = if is_msrv_lane && !is_apple_prereq {
-                if is_just_check {
-                    has_msrv_check_step = true;
-                }
-                &ci_config.pins.msrv_toolchain
+            let is_nightly_query = step.label == "list installed Rust components";
+            let is_nightly_install = step.label == "complete the pinned nightly toolchain";
+            if step.program == "rustup" && (is_nightly_query || is_nightly_install) {
+                assert_eq!(toolchain, Some(&ci_config.pins.stable_toolchain));
+                let pin = ci_config.pins.nightly_toolchain.as_str();
+                let expected = if is_nightly_query {
+                    vec!["component", "list", "--installed", "--toolchain", pin]
+                } else {
+                    vec![
+                        "toolchain",
+                        "install",
+                        pin,
+                        "--profile",
+                        "minimal",
+                        "--component",
+                        "rustfmt",
+                        "--component",
+                        "clippy",
+                        "--component",
+                        "rust-src",
+                        "--target",
+                        "wasm32-unknown-unknown",
+                        "--no-self-update",
+                    ]
+                };
+                assert_eq!(
+                    step.args.iter().map(String::as_str).collect::<Vec<_>>(),
+                    expected,
+                    "{name} / {kind_name}: nightly preparation must use the exact pinned command"
+                );
             } else {
-                &ci_config.pins.stable_toolchain
-            };
-            assert_eq!(
-                toolchain,
-                Some(expected_toolchain),
-                "{name} / {kind_name}: {} has unexpected toolchain pin",
-                step.label
-            );
+                has_command_step = true;
+                let is_apple_prereq = name == "apple-msrv" && step.program == xcodebuild_program;
+                let is_just_check = step.program == just_program
+                    && step.args.first().map(String::as_str) == Some("check");
+                let expected_toolchain = if is_msrv_lane && !is_apple_prereq {
+                    if is_just_check {
+                        has_msrv_check_step = true;
+                    }
+                    &ci_config.pins.msrv_toolchain
+                } else {
+                    &ci_config.pins.stable_toolchain
+                };
+                assert_eq!(
+                    toolchain,
+                    Some(expected_toolchain),
+                    "{name} / {kind_name}: {} has unexpected toolchain pin",
+                    step.label
+                );
+            }
             for arg in &step.args {
                 assert!(
                     !arg.contains(consts::ROOT_PLACEHOLDER) && !arg.contains(consts::PIN_PREFIX),

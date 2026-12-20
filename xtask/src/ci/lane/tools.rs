@@ -331,6 +331,16 @@ mod nightly_tests {
             let steps = recording.steps();
             assert_eq!(steps.len(), 2, "installed: {installed:?}");
             assert_eq!(steps[0].program, "rustup");
+            assert_eq!(
+                steps[0].args,
+                [
+                    "component",
+                    "list",
+                    "--installed",
+                    "--toolchain",
+                    "nightly-2026-09-30"
+                ]
+            );
             assert_eq!(steps[1].program, "rustup");
             assert_eq!(
                 steps[1].args,
