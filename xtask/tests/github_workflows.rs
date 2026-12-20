@@ -2911,7 +2911,11 @@ fn case_timeout_source_audit_validates_case_options() {
         .iter()
         .filter_map(|obs| named_budget_seconds(&obs.expression))
         .collect::<Vec<_>>();
-    assert_eq!(budgets, vec![1, 30, 90]);
+    assert_eq!(
+        budgets,
+        [TestBudget::Quick, TestBudget::Long, TestBudget::Heavy]
+            .map(|budget| budget.timeout(false).as_secs())
+    );
 
     let bad_source = "#[kithara::test]\n#[case::bad(1; timeout(Duration::from_secs(5)))]\nfn bad(#[case] v: u8) {}";
     let bad_parsed = syn::parse_file(bad_source).expect("bad case parses");

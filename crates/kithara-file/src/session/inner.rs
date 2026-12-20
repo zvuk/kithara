@@ -174,7 +174,7 @@ where
     /// once the retry budget is exhausted.
     pub(crate) fn allow_unknown_drop_continuation(&self) -> bool {
         self.unknown_drop_continuations
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < consts::MAX_UNKNOWN_DROP_CONTINUATIONS).then_some(count + 1)
             })
             .is_ok()

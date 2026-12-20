@@ -107,7 +107,7 @@ class HermeticPlaybackTest {
     ): OutputLevels {
         var levels = meter.poll()
         val matched = withTimeoutOrNull(20_000L) {
-            while (levels == null || !matches(levels)) {
+            while (levels?.let(matches) != true) {
                 delay(20)
                 levels = meter.poll()
             }
