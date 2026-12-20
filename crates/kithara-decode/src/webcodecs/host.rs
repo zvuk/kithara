@@ -197,10 +197,6 @@ where
     let mut decoders = HashMap::new();
 
     while let Ok(cmd) = cmd_rx.recv_async().await {
-        #[cfg(test)]
-        if matches!(cmd, HostCmd::Shutdown) {
-            break;
-        }
         dispatch(cmd, &mut decoders, &pools).await;
     }
 
@@ -214,8 +210,6 @@ where
     S: HasPool<f32> + Send + Sync + 'static,
 {
     match cmd {
-        #[cfg(test)]
-        HostCmd::Shutdown => unreachable!("host loop handles shutdown before dispatch"),
         HostCmd::Open { id, reply_tx } => on_open(id, reply_tx, decoders, pools),
         HostCmd::Configure {
             decoder_id,
@@ -749,10 +743,10 @@ export function restoreHostTimers() {
                 .expect("host reply");
             assert!(matches!(output, HostOut::Flushed { generation: 0 }));
         }
-        cmd.send(HostCmd::Shutdown).expect("stop host");
+        drop(cmd);
         time::timeout(Duration::from_secs(5), worker.join_async())
             .await
-            .expect("host worker must terminate after shutdown")
+            .expect("host worker must terminate after the command channel closes")
             .expect("host worker must exit successfully");
     }
 
