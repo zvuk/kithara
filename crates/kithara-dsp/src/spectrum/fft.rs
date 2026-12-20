@@ -26,9 +26,15 @@ pub struct Fft {
 /// One frame's spectrum: bins `0..=N/2` as real and imaginary planes, and
 /// the scratch the transform writes through. Its sample planes belong to the
 /// region it was taken from and return there on drop.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in)]
 pub struct Spectrum {
     len: FftLen,
+    /// Mutable real parts of bins `0..=N/2`.
+    #[field(get_mut, deref = "[f32]")]
     re: SampleBuffer,
+    /// Mutable imaginary parts. The inverse ignores DC and Nyquist values.
+    #[field(get_mut, deref = "[f32]")]
     im: SampleBuffer,
     window: SampleBuffer,
     work: Work,
@@ -142,16 +148,6 @@ impl Spectrum {
     #[must_use]
     pub fn re(&self) -> &[f32] {
         &self.re
-    }
-
-    /// Mutable imaginary parts. The inverse ignores DC and Nyquist values.
-    pub fn im_mut(&mut self) -> &mut [f32] {
-        &mut self.im
-    }
-
-    /// Mutable real parts of bins `0..=N/2`.
-    pub fn re_mut(&mut self) -> &mut [f32] {
-        &mut self.re
     }
 }
 
