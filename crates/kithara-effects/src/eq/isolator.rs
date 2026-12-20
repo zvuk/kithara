@@ -161,6 +161,13 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
         }
     }
 
+    fn is_settled_dry(&self) -> bool {
+        self.bypass.has_settled()
+            && self.silence.has_settled()
+            && self.silence.second_gain_target() >= 0.99999
+            && self.bypass.first_gain_target() >= 0.99999
+    }
+
     /// Runs the common prefix of the channel planes, at most one EQ block, and returns it.
     pub(super) fn process_block(&mut self, input: [&[f32]; CHANNELS]) -> [&mut [f32]; CHANNELS] {
         let frames = input
@@ -176,11 +183,14 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
             kithara_dsp::sanitize(dst);
         }
         self.gains.fill(&mut self.gain_blocks, frames);
+        let dry = self.is_settled_dry();
         match self.active_bands.min(self.gains.len()) {
             0 => {}
             1 => {
-                for output in &mut self.output {
-                    multiply_in_place(&mut output[..frames], &self.gain_blocks[0][..frames]);
+                if !dry {
+                    for output in &mut self.output {
+                        multiply_in_place(&mut output[..frames], &self.gain_blocks[0][..frames]);
+                    }
                 }
             }
             active => {
@@ -193,19 +203,23 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
                         .map(|plane| &mut plane[..band_len]);
                     self.filters.split(&input_planes, &mut band_planes);
                 }
-                for (output, band_plane) in self.output.iter_mut().zip(&self.band_blocks) {
-                    let output = &mut output[..frames];
-                    output.fill(0.0);
-                    for (band, gain) in band_plane[..band_len]
-                        .chunks_exact(frames)
-                        .zip(&self.gain_blocks)
-                    {
-                        mul_add(band, &gain[..frames], output);
+                if !dry {
+                    for (output, band_plane) in self.output.iter_mut().zip(&self.band_blocks) {
+                        let output = &mut output[..frames];
+                        output.fill(0.0);
+                        for (band, gain) in band_plane[..band_len]
+                            .chunks_exact(frames)
+                            .zip(&self.gain_blocks)
+                        {
+                            mul_add(band, &gain[..frames], output);
+                        }
                     }
                 }
             }
         }
-        self.apply_routing(&input, frames);
+        if !dry {
+            self.apply_routing(&input, frames);
+        }
         self.output.each_mut().map(|plane| &mut plane[..frames])
     }
 

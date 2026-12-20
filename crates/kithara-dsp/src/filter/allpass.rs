@@ -106,17 +106,23 @@ impl<const CHANNELS: usize, const STAGES: usize> AllPassCascade<CHANNELS, STAGES
         cutoffs: [&[f64]; CHANNELS],
         (rate, feedback): (NonZeroU32, f64),
     ) -> Result<(), FilterError> {
-        cascade.run(
-            planes,
-            range,
-            cutoffs,
-            (rate, feedback),
-            |samples, stages, memory, gains| {
-                cascade_pair(simd, samples, stages, memory, gains, feedback);
+        simd.vectorize(
+            #[inline(always)]
+            || {
+                cascade.run(
+                    planes,
+                    range,
+                    cutoffs,
+                    (rate, feedback),
+                    |samples, stages, memory, gains| {
+                        cascade_pair(simd, samples, stages, memory, gains, feedback);
+                    },
+                )
             },
         )
     }
 
+    #[inline(always)]
     fn run<P: DerefMut<Target = [f32]>>(
         &mut self,
         planes: &mut [P],

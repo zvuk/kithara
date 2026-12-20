@@ -1,10 +1,40 @@
 use fearless_simd::{f32x8, prelude::*};
 
-use super::Fir;
+use super::{
+    Fir,
+    batch::{FastPlan, PhaseBatch, fill_window},
+};
 use crate::{
-    backend::simd::{blocks, update, vector},
+    backend::{
+        all_finite,
+        simd::{blocks, update, vector},
+    },
+    consts,
     envelope::PeakHold,
 };
+
+#[inline(always)]
+fn sync_history_after_fast<const HISTORY: usize>(
+    history: &mut [f32; HISTORY],
+    current: &[f32],
+    frame: usize,
+) {
+    if frame <= 1 || HISTORY == 0 {
+        return;
+    }
+    let pushed = frame.saturating_sub(1);
+    if pushed >= HISTORY {
+        if let Some(samples) = current.get(frame.saturating_sub(HISTORY)..frame) {
+            history.copy_from_slice(samples);
+        }
+    } else {
+        let keep = HISTORY.saturating_sub(pushed);
+        history.copy_within(pushed.., 0);
+        if let (Some(dst), Some(src)) = (history.get_mut(keep..), current.get(1..frame)) {
+            dst.copy_from_slice(src);
+        }
+    }
+}
 
 impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTORY: usize>
     Fir<TAPS, PHASES, CHANNELS, HISTORY>
@@ -88,6 +118,149 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
         }
         len
     }
+}
+
+impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTORY: usize>
+    Fir<TAPS, PHASES, CHANNELS, HISTORY>
+{
+    #[inline(always)]
+    fn active_flags(
+        sample: f32,
+        held: f32,
+        (future, history): (&[f32], &[f32; HISTORY]),
+        valid: bool,
+    ) -> (bool, bool) {
+        if TAPS.min(PHASES) == 0 {
+            return (false, false);
+        }
+        let past = &history[HISTORY.min(1)..];
+        let zero = sample == 0.0 && held == 0.0 && future.iter().take(TAPS).all(|&s| s == 0.0);
+        let ahead = !(zero && past.iter().all(|&s| s == 0.0));
+        let behind = !valid && !(zero && history.iter().all(|&s| s == 0.0));
+        (ahead, behind)
+    }
+
+    #[inline(always)]
+    fn eval_overflow<S: Simd>(
+        simd: S,
+        taps: &[[f32; PHASES]; TAPS],
+        window: &(impl Iterator<Item = f32> + Clone),
+        flags: (f32, bool, bool),
+    ) -> (f32, f32) {
+        let lanes = f32x8::<S>::LEN;
+        let start = if TAPS > consts::MAX_PREPACKED_TAPS {
+            0
+        } else {
+            consts::PREPACKED_BATCHES.saturating_mul(lanes)
+        };
+        let (mut ahead, mut behind) = (0.0_f32, 0.0_f32);
+        for first_phase in (start..PHASES).step_by(lanes) {
+            let (a, b) = PhaseBatch::eval_streaming(simd, taps, first_phase, window.clone(), flags);
+            ahead = ahead.max(a);
+            behind = behind.max(b);
+        }
+        (ahead, behind)
+    }
+
+    #[inline(always)]
+    fn step_one<S: Simd>(
+        simd: S,
+        batches: &[Option<PhaseBatch<S>>; consts::PREPACKED_BATCHES],
+        taps: &[[f32; PHASES]; TAPS],
+        (sample, future, peak): (f32, &[f32], &mut f32),
+        (history, shared, valid): (&mut [f32; HISTORY], &mut f32, &mut bool),
+    ) {
+        *peak = sample.abs().max(0.0);
+        let held = future.last().copied().unwrap_or(sample);
+        let (ahead_on, behind_on) = Self::active_flags(sample, held, (future, history), *valid);
+        let mut ahead = 0.0_f32;
+        let mut behind = if *valid { *shared } else { 0.0 };
+        if ahead_on || behind_on {
+            let past = &history[HISTORY.min(1)..];
+            let window = fill_window::<TAPS>(past, sample, future, held);
+            let flags = (history.first().copied().unwrap_or(0.0), ahead_on, behind_on);
+            if TAPS <= consts::MAX_PREPACKED_TAPS {
+                let mut scratch = [0.0; consts::MAX_PREPACKED_TAPS];
+                for (slot, input) in scratch.iter_mut().zip(window.clone()) {
+                    *slot = input;
+                }
+                for batch in batches.iter().flatten() {
+                    let (a, b) = batch.eval(simd, scratch.iter().copied().take(TAPS), flags);
+                    ahead = ahead.max(a);
+                    behind = behind.max(b);
+                }
+            }
+            if TAPS > consts::MAX_PREPACKED_TAPS
+                || PHASES > consts::PREPACKED_BATCHES.saturating_mul(f32x8::<S>::LEN)
+            {
+                let (a, b) = Self::eval_overflow(simd, taps, &window, flags);
+                ahead = ahead.max(a);
+                behind = behind.max(b);
+            }
+        }
+        *shared = ahead;
+        *peak = peak.max(PeakHold::peak(&[ahead, behind]));
+        if !history.is_empty() {
+            history.copy_within(1.., 0);
+            if let Some(newest) = history.last_mut() {
+                *newest = sample;
+            }
+        }
+        *valid = true;
+    }
+
+    #[inline(always)]
+    fn try_fast_interior<S: Simd>(
+        simd: S,
+        taps: &[[f32; PHASES]; TAPS],
+        (raw, current, peaks): (&[f32], &[f32], &mut [f32]),
+        (history_after_0, shared): (&mut [f32; HISTORY], &mut f32),
+    ) -> usize {
+        let len = current.len();
+        let past_len = HISTORY.saturating_sub(1);
+        let fut_tail = TAPS.saturating_sub(past_len.saturating_add(1));
+        let interior_end = len.min(raw.len().saturating_sub(fut_tail));
+        let chunks = interior_end.saturating_sub(1) / consts::FAST_LANE_LEN;
+        if chunks == 0
+            || chunks > consts::MAX_FAST_CHUNKS
+            || len > consts::FAST_MAX_LEN
+            || past_len > consts::FAST_MAX_PAST
+        {
+            return 1;
+        }
+        let Some(plan) = FastPlan::build(taps) else {
+            return 1;
+        };
+        let raw_check = raw.get(..len.saturating_add(fut_tail)).unwrap_or(raw);
+        if !(all_finite(history_after_0) && all_finite(current) && all_finite(raw_check)) {
+            return 1;
+        }
+        let raw_after_0 = raw.get(1..).unwrap_or_default();
+        let mut past_stream = [0.0_f32; consts::PAST_STREAM_CAP];
+        if let (Some(dst), Some(src)) = (
+            past_stream.get_mut(..past_len),
+            history_after_0.get(HISTORY.min(1)..),
+        ) {
+            dst.copy_from_slice(src);
+        }
+        let past_end = past_len.saturating_add(len.saturating_sub(1));
+        if let (Some(dst), Some(src)) =
+            (past_stream.get_mut(past_len..past_end), current.get(1..len))
+        {
+            dst.copy_from_slice(src);
+        }
+        plan.eval_chunks(
+            simd,
+            taps,
+            (&past_stream, raw_after_0, current),
+            (chunks, past_len, shared, peaks),
+        );
+        let next_frame = chunks
+            .saturating_mul(consts::FAST_LANE_LEN)
+            .saturating_add(1);
+        sync_history_after_fast(history_after_0, current, next_frame);
+        next_frame
+    }
 
     #[inline(never)]
     pub(in crate::backend) fn process_kernel<S: Simd>(
@@ -109,88 +282,39 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
                     return 0;
                 };
                 let len = raw.len().min(current.len()).min(peaks.len());
-                let mut future = raw.iter();
-                for (peak, &sample) in peaks.iter_mut().take(raw.len()).zip(current) {
-                    let _ = future.next();
-                    *peak = sample.abs().max(0.0);
-                    let future = future.as_slice();
-                    let held = future.last().copied().unwrap_or(sample);
-                    let past = &history[HISTORY.min(1)..];
-                    let zero = sample == 0.0
-                        && held == 0.0
-                        && future.iter().take(TAPS).all(|&sample| sample == 0.0);
-                    let ahead_active =
-                        TAPS.min(PHASES) > 0 && !(zero && past.iter().all(|&sample| sample == 0.0));
-                    let behind_active = !*valid
-                        && TAPS.min(PHASES) > 0
-                        && !(zero && history.iter().all(|&sample| sample == 0.0));
-                    let mut ahead = 0.0_f32;
-                    let mut behind = if *valid { *shared } else { 0.0 };
-                    if ahead_active || behind_active {
-                        for first_phase in (0..PHASES).step_by(f32x8::<S>::LEN) {
-                            let phase_count =
-                                PHASES.saturating_sub(first_phase).min(f32x8::<S>::LEN);
-                            let zero = f32x8::splat(simd, 0.0);
-                            let active =
-                                f32x8::from_fn(
-                                    simd,
-                                    |lane| {
-                                        if lane < phase_count { 1.0 } else { 0.0 }
-                                    },
-                                )
-                                .simd_gt(zero);
-                            let mut ahead_sums = zero;
-                            let mut behind_sums = zero;
-                            let mut previous = history.first().copied().unwrap_or(0.0);
-                            for (tap, row) in detector.taps.iter().enumerate() {
-                                let input = if tap <= past.len() {
-                                    *past.get(tap).unwrap_or(&sample)
-                                } else {
-                                    future
-                                        .get(tap.saturating_sub(past.len()).saturating_sub(1))
-                                        .copied()
-                                        .unwrap_or(held)
-                                };
-                                let mut coefficients = zero;
-                                coefficients
-                                    .as_mut_slice()
-                                    .get_mut(..phase_count)
-                                    .unwrap_or_default()
-                                    .copy_from_slice(
-                                        row.get(
-                                            first_phase..first_phase.saturating_add(phase_count),
-                                        )
-                                        .unwrap_or_default(),
-                                    );
-                                if ahead_active {
-                                    let input = active.select(f32x8::splat(simd, input), zero);
-                                    ahead_sums = coefficients.mul_add_precise(input, ahead_sums);
-                                }
-                                if behind_active {
-                                    let input = active.select(f32x8::splat(simd, previous), zero);
-                                    behind_sums = coefficients.mul_add_precise(input, behind_sums);
-                                }
-                                previous = input;
-                            }
-                            for &sum in ahead_sums.as_slice().iter().take(phase_count) {
-                                ahead = ahead.max(sum.abs());
-                            }
-                            if behind_active {
-                                for &sum in behind_sums.as_slice().iter().take(phase_count) {
-                                    behind = behind.max(sum.abs());
-                                }
-                            }
-                        }
-                    }
-                    *shared = ahead;
-                    *peak = peak.max(PeakHold::peak(&[ahead, behind]));
-                    if !history.is_empty() {
-                        history.copy_within(1.., 0);
-                        if let Some(newest) = history.last_mut() {
-                            *newest = sample;
-                        }
-                    }
-                    *valid = true;
+                if len == 0 {
+                    return 0;
+                }
+                let (batches, _) = PhaseBatch::prepack(simd, &detector.taps);
+                let current = current.get(..len).unwrap_or_default();
+                let peaks = peaks.get_mut(..len).unwrap_or_default();
+                let (Some(&sample), Some(peak)) = (current.first(), peaks.first_mut()) else {
+                    return 0;
+                };
+                Self::step_one(
+                    simd,
+                    &batches,
+                    &detector.taps,
+                    (sample, raw.get(1..).unwrap_or_default(), peak),
+                    (history, shared, valid),
+                );
+                let next_frame = Self::try_fast_interior(
+                    simd,
+                    &detector.taps,
+                    (raw, current, peaks),
+                    (history, shared),
+                );
+                for (frame, (&sample, peak)) in
+                    current.iter().zip(peaks).enumerate().skip(next_frame)
+                {
+                    let future = raw.get(frame.saturating_add(1)..).unwrap_or_default();
+                    Self::step_one(
+                        simd,
+                        &batches,
+                        &detector.taps,
+                        (sample, future, peak),
+                        (history, shared, valid),
+                    );
                 }
                 len
             },

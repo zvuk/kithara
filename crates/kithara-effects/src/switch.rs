@@ -93,6 +93,9 @@ impl Switched {
 
     /// Feeds `inner` up to `frames` of silence while its tail lasts, discarding what it writes.
     fn drain(&mut self, mut frames: usize) {
+        if frames == 0 || self.inner.tail_exhausted() {
+            return;
+        }
         let silence = [0.0; consts::SWITCH_CHUNK_FRAMES];
         let mut discard = [[0.0; consts::SWITCH_CHUNK_FRAMES]; 2];
         while frames > 0 && !self.inner.tail_exhausted() {

@@ -1,7 +1,8 @@
+use fearless_simd::{Level, dispatch};
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
-use super::{Fir, bits, clean};
+use super::{super::batch::PhaseBatch, Fir, bits, clean};
 
 pub(super) fn indexed_interval<const TAPS: usize, const PHASES: usize, const HISTORY: usize>(
     taps: &[[f32; TAPS]; PHASES],
@@ -48,17 +49,11 @@ pub(super) fn indexed_interval<const TAPS: usize, const PHASES: usize, const HIS
 }
 
 fn shape<const TAPS: usize, const PHASES: usize, const HISTORY: usize>() {
-    let taps: [[f32; TAPS]; PHASES] = std::array::from_fn(|phase: usize| {
-        std::array::from_fn(|tap: usize| {
-            let position = phase.checked_add(tap).unwrap();
-            let sign = if position.is_multiple_of(2) {
-                1.0
-            } else {
-                -1.0
-            };
-            sign * position.checked_add(1).unwrap().to_f32().unwrap() * 0.03125
-        })
-    });
+    shape_chunks::<TAPS, PHASES, HISTORY>(3);
+}
+
+fn shape_chunks<const TAPS: usize, const PHASES: usize, const HISTORY: usize>(chunk_size: usize) {
+    let taps = coefficients::<TAPS, PHASES>();
     let mut actual = Fir::<TAPS, PHASES, 2, HISTORY>::new(taps);
     let mut reference = actual.clone();
     for (stage, frames) in [33_usize, 1, 0, 7, 2, 13, 1, 0, 4].into_iter().enumerate() {
@@ -78,67 +73,117 @@ fn shape<const TAPS: usize, const PHASES: usize, const HISTORY: usize>() {
                 })
                 .collect()
         });
-        actual.begin_block(&raw.each_mut().map(Vec::as_mut_slice), 0.98);
-        reference.begin_block(&raw.each_mut().map(Vec::as_mut_slice), 0.98);
-        for (channel, raw) in raw.iter().enumerate() {
-            let current: Vec<_> = raw.iter().take(frames).copied().map(clean).collect();
-            let mut expected = vec![f32::MIN; frames.checked_add(2).unwrap()];
-            for (frame, &sample) in current.iter().enumerate() {
-                let mut peak = sample.abs().max(0.0);
-                if reference.reconstruct {
-                    let history = reference.history.get(channel).unwrap();
-                    let ahead =
-                        indexed_interval(&taps, history, raw, sample, frame, frame as isize);
-                    let behind = if *reference.shared_valid.get(channel).unwrap() {
-                        *reference.shared_peak.get(channel).unwrap()
-                    } else {
-                        indexed_interval(
-                            &taps,
-                            history,
-                            raw,
-                            sample,
-                            frame,
-                            (frame as isize).checked_sub(1).unwrap(),
-                        )
-                    };
-                    *reference.shared_peak.get_mut(channel).unwrap() = ahead;
-                    peak = peak.max(0.0_f32.max(ahead).max(behind));
-                }
-                *expected.get_mut(frame).unwrap() = peak;
-                let history = reference.history.get_mut(channel).unwrap();
-                if HISTORY > 0 {
-                    history.copy_within(1.., 0);
-                    *history.last_mut().unwrap() = sample;
-                }
-                *reference.shared_valid.get_mut(channel).unwrap() = true;
-            }
-            let mut output = vec![f32::MIN; frames.checked_add(2).unwrap()];
-            for start in (0..frames).step_by(3) {
-                let end = frames.min(start.checked_add(3).unwrap());
-                assert_eq!(
-                    actual.process(
-                        channel,
-                        raw.get(start..).unwrap(),
-                        current.get(start..end).unwrap(),
-                        output.get_mut(start..end).unwrap(),
-                    ),
-                    end.checked_sub(start).unwrap()
-                );
-            }
-            assert_eq!(bits(output), bits(expected));
-        }
-        assert_eq!(
-            bits(actual.history.into_iter().flatten()),
-            bits(reference.history.into_iter().flatten())
-        );
-        assert_eq!(bits(actual.shared_peak), bits(reference.shared_peak));
-        assert_eq!(actual.shared_valid, reference.shared_valid);
-        assert_eq!(actual.reconstruct, reference.reconstruct);
+        check_block(&mut actual, &mut reference, &taps, &mut raw, chunk_size);
         if stage == 4 {
             actual.reset();
             reference.reset();
         }
     }
+}
+
+fn coefficients<const TAPS: usize, const PHASES: usize>() -> [[f32; TAPS]; PHASES] {
+    std::array::from_fn(|phase: usize| {
+        std::array::from_fn(|tap: usize| {
+            let position = phase.checked_add(tap).unwrap();
+            let sign = if position.is_multiple_of(2) {
+                1.0
+            } else {
+                -1.0
+            };
+            sign * position.checked_add(1).unwrap().to_f32().unwrap() * 0.03125
+        })
+    })
+}
+
+fn check_block<const TAPS: usize, const PHASES: usize, const HISTORY: usize>(
+    actual: &mut Fir<TAPS, PHASES, 2, HISTORY>,
+    reference: &mut Fir<TAPS, PHASES, 2, HISTORY>,
+    taps: &[[f32; TAPS]; PHASES],
+    raw: &mut [Vec<f32>; 2],
+    chunk_size: usize,
+) {
+    let frames = raw.iter().map(Vec::len).min().unwrap();
+    actual.begin_block(&raw.each_mut().map(Vec::as_mut_slice), 0.98);
+    reference.begin_block(&raw.each_mut().map(Vec::as_mut_slice), 0.98);
+    for (channel, raw) in raw.iter().enumerate() {
+        let current: Vec<_> = raw.iter().take(frames).copied().map(clean).collect();
+        let mut expected = vec![f32::MIN; frames.checked_add(2).unwrap()];
+        for (frame, &sample) in current.iter().enumerate() {
+            let mut peak = sample.abs().max(0.0);
+            if reference.reconstruct {
+                let history = reference.history.get(channel).unwrap();
+                let ahead = indexed_interval(taps, history, raw, sample, frame, frame as isize);
+                let behind = if *reference.shared_valid.get(channel).unwrap() {
+                    *reference.shared_peak.get(channel).unwrap()
+                } else {
+                    indexed_interval(
+                        taps,
+                        history,
+                        raw,
+                        sample,
+                        frame,
+                        (frame as isize).checked_sub(1).unwrap(),
+                    )
+                };
+                *reference.shared_peak.get_mut(channel).unwrap() = ahead;
+                peak = peak.max(0.0_f32.max(ahead).max(behind));
+            }
+            *expected.get_mut(frame).unwrap() = peak;
+            let history = reference.history.get_mut(channel).unwrap();
+            if HISTORY > 0 {
+                history.copy_within(1.., 0);
+                *history.last_mut().unwrap() = sample;
+            }
+            *reference.shared_valid.get_mut(channel).unwrap() = true;
+        }
+        let mut output = vec![f32::MIN; frames.checked_add(2).unwrap()];
+        for start in (0..frames).step_by(chunk_size) {
+            let end = frames.min(start.checked_add(chunk_size).unwrap());
+            assert_eq!(
+                actual.process(
+                    channel,
+                    raw.get(start..).unwrap(),
+                    current.get(start..end).unwrap(),
+                    output.get_mut(start..end).unwrap(),
+                ),
+                end.checked_sub(start).unwrap()
+            );
+        }
+        assert_eq!(bits(output), bits(expected));
+    }
+    assert_eq!(
+        bits(actual.history.into_iter().flatten()),
+        bits(reference.history.into_iter().flatten())
+    );
+    assert_eq!(bits(actual.shared_peak), bits(reference.shared_peak));
+    assert_eq!(actual.shared_valid, reference.shared_valid);
+    assert_eq!(actual.reconstruct, reference.reconstruct);
+}
+
+fn finite_full_blocks<const TAPS: usize, const PHASES: usize, const HISTORY: usize>() {
+    let taps = coefficients::<TAPS, PHASES>();
+    let mut actual = Fir::<TAPS, PHASES, 2, HISTORY>::new(taps);
+    let mut reference = actual.clone();
+    for offset in [0_usize, 3] {
+        let mut raw: [Vec<f32>; 2] = std::array::from_fn(|channel| {
+            [0.125, -0.25, 2.0, -2.0, 0.0, -0.0, 1.5]
+                .into_iter()
+                .cycle()
+                .skip(offset.checked_add(channel).unwrap())
+                .take(256)
+                .collect::<Vec<_>>()
+        });
+        assert!(raw.iter().all(|samples| samples.len() == 256));
+        assert!(raw.iter().flatten().all(|sample| sample.is_finite()));
+        check_block(&mut actual, &mut reference, &taps, &mut raw, 256);
+        assert!(actual.reconstruct);
+    }
+}
+
+#[kithara::test]
+fn finite_overloaded_full_blocks_keep_exact_peaks_and_state() {
+    finite_full_blocks::<25, 14, 17>();
+    finite_full_blocks::<33, 7, 9>();
 }
 
 #[kithara::test]
@@ -175,4 +220,20 @@ fn zero_padding_still_participates_in_the_fused_recurrence() {
         peaks.first().unwrap().to_bits(),
         1.0_f32.mul_add(0.5, 0.0).to_bits()
     );
+}
+
+#[kithara::test]
+fn prepacking_is_bounded_and_large_shapes_keep_exact_state() {
+    dispatch!(Level::fallback(), simd => {
+        let small = [[1.0; 7]; 32];
+        let large = [[1.0; 7]; 33];
+        assert_eq!(PhaseBatch::prepack(simd, &small).1, 1);
+        assert_eq!(PhaseBatch::prepack(simd, &large).1, 0);
+        assert!(PhaseBatch::pack(simd, &large, 0).is_none());
+    });
+    shape::<32, 7, 9>();
+    shape::<33, 7, 9>();
+    shape::<65, 25, 9>();
+    shape_chunks::<25, 14, 17>(256);
+    shape_chunks::<33, 7, 9>(256);
 }
