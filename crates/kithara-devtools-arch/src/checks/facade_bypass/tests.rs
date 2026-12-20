@@ -201,6 +201,51 @@ fn macro_generic_paths_keep_their_roots_and_scan_arguments() {
     }
 }
 
+#[test]
+fn macro_comparisons_keep_paths_on_both_sides_of_argument_separators() {
+    for arguments in [
+        "kithara_stream::LIMIT < value",
+        "kithara_stream::LIMIT < $value",
+        "a < b, c > ::kithara_stream::LIMIT",
+        "kithara_stream::LIMIT < a, b > c",
+        "kithara_stream::LIMIT << shift",
+    ] {
+        let source = format!("check!({arguments});");
+        assert_eq!(
+            hits(&source, &render_exports()),
+            [(1, "kithara_stream".into(), "kithara::stream".into())],
+            "{arguments}"
+        );
+    }
+}
+
+#[test]
+fn macro_import_roots_survive_metavariables_and_repetitions() {
+    for import in [
+        "use other::{$name, kithara_stream::MediaInfo};",
+        "use other::{$($name,)* kithara_stream::MediaInfo};",
+        "use $kithara_stream::MediaInfo;",
+        "use $($root)::+::kithara_stream::MediaInfo;",
+    ] {
+        let source = format!("macro_rules! m {{ ($name:ident) => {{ {import} }}; }}");
+        assert!(hits(&source, &render_exports()).is_empty(), "{import}");
+    }
+    for import in [
+        "use kithara_stream::{$name};",
+        "use {$name, kithara_stream::MediaInfo};",
+        "use {$($name,)* kithara_stream::MediaInfo};",
+        "use {$(kithara_stream::$name),*};",
+        "use kithara_stream::{$($name),*};",
+    ] {
+        let source = format!("macro_rules! m {{ ($name:ident) => {{ {import} }}; }}");
+        assert_eq!(
+            hits(&source, &render_exports()),
+            [(1, "kithara_stream".into(), "kithara::stream".into())],
+            "{import}"
+        );
+    }
+}
+
 fn write_pkg(root: &Path, rel: &str, name: &str, source_rel: &str, source: &str) {
     let dir = root.join(rel);
     fs::create_dir_all(dir.join(Path::new(source_rel).parent().unwrap_or(Path::new("."))))

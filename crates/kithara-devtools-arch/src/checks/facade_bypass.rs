@@ -260,32 +260,17 @@ impl BypassVisitor<'_> {
     fn scan_macro_tokens(&mut self, stream: TokenStream) {
         let parser = |input: ParseStream<'_>| {
             while !input.is_empty() {
-                let fork = input.fork();
                 if input.peek(syn::Token![use]) {
-                    if let Ok(item) = fork.parse::<ItemUse>() {
-                        input.advance_to(&fork);
-                        self.visit_item_use(&item);
-                        continue;
+                    input.parse::<syn::Token![use]>()?;
+                    let mut tokens = TokenStream::new();
+                    while !input.is_empty() && !input.peek(syn::Token![;]) {
+                        tokens.extend([input.parse::<TokenTree>()?]);
                     }
-                } else if input.peek(syn::Token![extern]) {
-                    if let Ok(item) = fork.parse::<ItemExternCrate>() {
-                        input.advance_to(&fork);
-                        self.visit_item_extern_crate(&item);
-                        continue;
-                    }
-                } else {
-                    let is_metavariable = fork.parse::<syn::Token![$]>().is_ok();
-                    if let Ok(path) = fork.parse::<syn::TypePath>() {
-                        input.advance_to(&fork);
-                        if !is_metavariable
-                            && (path.qself.is_some() || path.path.segments.len() > 1)
-                        {
-                            self.visit_type_path(&path);
-                        } else {
-                            visit::visit_path(self, &path.path);
-                        }
-                        continue;
-                    }
+                    self.scan_use_tokens(tokens, 0);
+                    continue;
+                }
+                if self.scan_macro_syntax(input) {
+                    continue;
                 }
                 if let TokenTree::Group(group) = input.parse::<TokenTree>()? {
                     self.scan_macro_tokens(group.stream());
@@ -296,6 +281,76 @@ impl BypassVisitor<'_> {
         parser
             .parse2(stream)
             .expect("macro token scan consumes every token tree");
+    }
+
+    fn scan_use_tokens(&mut self, stream: TokenStream, prefix_len: usize) -> usize {
+        let mut depth = prefix_len;
+        let mut metavariable = false;
+        for token in stream {
+            match token {
+                TokenTree::Ident(ident) => {
+                    if depth == 0 && !metavariable {
+                        self.flag(ident.span().start().line, ident.to_string());
+                    }
+                    depth += 1;
+                    metavariable = false;
+                }
+                TokenTree::Group(group) => {
+                    let nested_depth = self.scan_use_tokens(group.stream(), depth);
+                    depth = if metavariable { nested_depth } else { depth + 1 };
+                    metavariable = false;
+                }
+                TokenTree::Punct(punct) if punct.as_char() == ',' => {
+                    depth = prefix_len;
+                    metavariable = false;
+                }
+                TokenTree::Punct(punct) if punct.as_char() == '$' => metavariable = true,
+                _ => {}
+            }
+        }
+        depth
+    }
+
+    /// Macro grammars mix Rust expressions, types, and token fragments.
+    fn scan_macro_syntax(&mut self, input: ParseStream<'_>) -> bool {
+        let fork = input.fork();
+        if input.peek(syn::Token![$]) {
+            if fork.parse::<syn::Token![$]>().is_err() {
+                return false;
+            }
+            let Ok(path) = fork.parse::<syn::ExprPath>() else {
+                return false;
+            };
+            input.advance_to(&fork);
+            visit::visit_path(self, &path.path);
+            return true;
+        }
+        if input.peek(syn::Token![extern]) {
+            let Ok(item) = fork.parse::<ItemExternCrate>() else {
+                return false;
+            };
+            input.advance_to(&fork);
+            self.visit_item_extern_crate(&item);
+            return true;
+        }
+        if let Ok(expr) = fork.parse::<syn::Expr>() {
+            input.advance_to(&fork);
+            self.visit_expr(&expr);
+            return true;
+        }
+        let fork = input.fork();
+        if let Ok(path) = fork.parse::<syn::TypePath>() {
+            input.advance_to(&fork);
+            self.visit_type_path(&path);
+            return true;
+        }
+        let fork = input.fork();
+        let Ok(path) = fork.parse::<syn::ExprPath>() else {
+            return false;
+        };
+        input.advance_to(&fork);
+        self.visit_expr_path(&path);
+        true
     }
 
     fn flag(&mut self, line: usize, crate_ident: String) {
@@ -362,7 +417,9 @@ impl<'ast> Visit<'ast> for BypassVisitor<'_> {
     }
 
     fn visit_path(&mut self, path: &'ast SynPath) {
-        if let Some(first) = path.segments.first() {
+        if path.segments.len() > 1
+            && let Some(first) = path.segments.first()
+        {
             let ident = first.ident.to_string();
             if is_kithara_crate(&ident) {
                 self.flag(first.ident.span().start().line, ident);
