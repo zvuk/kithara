@@ -97,6 +97,8 @@ fn central_bar_anchor_breaks_equal_distance_ties_by_the_earlier_window() {
 #[case::beats_only(&[])]
 #[case::one_bar(&[24])]
 #[case::phase_tie(&[5, 9, 13, 17, 43, 47, 51, 55])]
+#[case::distinct_phase_tie(&[0, 4, 8, 12, 25, 29, 33, 37])]
+#[case::duplicate_phase_tie(&[0, 4, 8, 12, 25, 29, 33, 37, 37])]
 #[case::spacing_tie(&[0, 4, 8, 11, 14])]
 fn central_bar_anchor_keeps_unknown_evidence_unknown(#[case] downbeats: &[u32]) {
     let unknown = publication(48_000, downbeats, 11);
