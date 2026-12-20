@@ -61,6 +61,22 @@ pub(crate) struct BuildRoot {
     boundary: MountBoundary,
 }
 
+impl BuildRoot {
+    fn child(&self, name: &str, probe: &MountProbe<'_>) -> Result<Option<Self>> {
+        let path = self.path.join(name);
+        let Some(metadata) = still_there(fs::symlink_metadata(&path))? else {
+            return Ok(None);
+        };
+        if !metadata.file_type().is_dir() || !self.boundary.contains(&path, probe)? {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            path,
+            boundary: self.boundary.clone(),
+        }))
+    }
+}
+
 impl AsRef<Path> for BuildRoot {
     fn as_ref(&self) -> &Path {
         &self.path
@@ -622,44 +638,9 @@ fn evict_using(entry: &CacheEntry, probe: &MountProbe<'_>) -> Result<u64> {
         warn!(path = %entry.path.display(), "keeping a build cache that contains a mount boundary");
         return Ok(0);
     }
-    let slot = cargo_slot(&entry.path);
-    let _slot = match try_hold(&lock_beside(&slot))? {
-        Hold::Busy => {
-            info!(
-                path = %entry.path.display(),
-                "keeping the lane slot a job took after the scan"
-            );
-            return Ok(0);
-        }
-        Hold::Absent => None,
-        Hold::Taken(lock) => Some(lock),
-    };
-    regular_lease(&entry.path, true)?;
-    let Some(_eviction) = fence_entry(&entry.path)? else {
+    let Some(_idle) = fence_idle_build(&entry.path)? else {
         return Ok(0);
     };
-    if ios_build_is_retained(&slot)? {
-        info!(
-            path = %entry.path.display(),
-            "keeping the published iOS build for its consumer"
-        );
-        return Ok(0);
-    }
-    let Some(_cargo) = hold_cargo_locks(&entry.path)? else {
-        info!(
-            path = %entry.path.display(),
-            "keeping the build directory Cargo started building in after the scan"
-        );
-        return Ok(0);
-    };
-    if taken_below(&entry.path)? {
-        info!(
-            path = %entry.path.display(),
-            "keeping the build directory a job took after the scan"
-        );
-        return Ok(0);
-    }
-    regular_lease(&entry.path, false)?;
     if !entry.boundary.tree(&entry.path, probe)? {
         return Ok(0);
     }
@@ -674,6 +655,58 @@ fn evict_using(entry: &CacheEntry, probe: &MountProbe<'_>) -> Result<u64> {
     info!(path = %entry.path.display(), bytes = entry.size_bytes, "evicting build cache");
     remove_aside(&aside, &entry.boundary, probe)?;
     Ok(entry.size_bytes)
+}
+
+struct IdleBuild {
+    _cargo: Vec<FileLock>,
+    _lease: lease::Eviction,
+    _slot: Option<FileLock>,
+}
+
+fn fence_idle_build(path: &Path) -> Result<Option<IdleBuild>> {
+    let slot = cargo_slot(path);
+    let _slot = match try_hold(&lock_beside(&slot))? {
+        Hold::Busy => {
+            info!(
+                path = %path.display(),
+                "keeping the lane slot a job took after the scan"
+            );
+            return Ok(None);
+        }
+        Hold::Absent => None,
+        Hold::Taken(lock) => Some(lock),
+    };
+    regular_lease(path, true)?;
+    let Some(eviction) = fence_entry(path)? else {
+        return Ok(None);
+    };
+    if ios_build_is_retained(&slot)? {
+        info!(
+            path = %path.display(),
+            "keeping the published iOS build for its consumer"
+        );
+        return Ok(None);
+    }
+    let Some(cargo) = hold_cargo_locks(path)? else {
+        info!(
+            path = %path.display(),
+            "keeping the build directory Cargo started building in after the scan"
+        );
+        return Ok(None);
+    };
+    if taken_below(path)? {
+        info!(
+            path = %path.display(),
+            "keeping the build directory a job took after the scan"
+        );
+        return Ok(None);
+    }
+    regular_lease(path, false)?;
+    Ok(Some(IdleBuild {
+        _cargo: cargo,
+        _lease: eviction,
+        _slot,
+    }))
 }
 
 fn regular_lease(path: &Path, absent: bool) -> Result<()> {
@@ -696,9 +729,7 @@ pub(super) fn retire_alias(alias: &Path) -> Result<()> {
         boundary.tree(alias, &filesystem::mount_identity)?,
         "build alias crosses its authorized mount boundary"
     );
-    regular_lease(alias, true)?;
-    let _lease = lease::evict(alias)?.context("build alias is held by a live job")?;
-    regular_lease(alias, false)?;
+    let _idle = fence_idle_build(alias)?.context("build alias is not idle")?;
     ensure!(
         boundary.tree(alias, &filesystem::mount_identity)?,
         "build alias mount boundary changed"
@@ -1547,35 +1578,34 @@ fn previous_build_roots_using(cache: &Path, probe: &MountProbe<'_>) -> Result<Ve
     let Some(cache) = cache.to_path_buf().resolve(probe)? else {
         return Ok(Vec::new());
     };
-    let boundary = cache.boundary;
-    let slots = cache.path.join(consts::PREVIOUS_TARGET_SLOTS);
+    previous_build_roots_in(cache, probe)
+}
+
+pub(crate) fn previous_lane_build_roots(lanes: &Path) -> Result<Vec<BuildRoot>> {
+    previous_lane_build_roots_using(lanes, &filesystem::mount_identity)
+}
+
+fn previous_lane_build_roots_using(lanes: &Path, probe: &MountProbe<'_>) -> Result<Vec<BuildRoot>> {
+    let Some(lanes) = lanes.to_path_buf().resolve(probe)? else {
+        return Ok(Vec::new());
+    };
+    let Some(cache) = lanes.child(consts::PREVIOUS_CACHE_ROOT, probe)? else {
+        return Ok(Vec::new());
+    };
+    previous_build_roots_in(cache, probe)
+}
+
+fn previous_build_roots_in(cache: BuildRoot, probe: &MountProbe<'_>) -> Result<Vec<BuildRoot>> {
     let mut roots = Vec::new();
-    if fs::symlink_metadata(&slots).is_ok_and(|metadata| metadata.file_type().is_dir())
-        && boundary.contains(&slots, probe)?
-    {
-        roots.push(BuildRoot {
-            path: slots,
-            boundary: boundary.clone(),
-        });
+    if let Some(slots) = cache.child(consts::PREVIOUS_TARGET_SLOTS, probe)? {
+        roots.push(slots);
     }
-    let bootstrap = cache.path.join(consts::PREVIOUS_BOOTSTRAP);
-    if !fs::symlink_metadata(&bootstrap).is_ok_and(|metadata| metadata.file_type().is_dir())
-        || !boundary.contains(&bootstrap, probe)?
-    {
+    let Some(bootstrap) = cache.child(consts::PREVIOUS_BOOTSTRAP, probe)? else {
         return Ok(roots);
-    }
-    for entry in fs::read_dir(&bootstrap)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir()
-            && boundary.contains(&entry.path(), probe)?
-            && CacheTrust::ALL
-                .iter()
-                .any(|trust| entry.file_name() == trust.as_str())
-        {
-            roots.push(BuildRoot {
-                path: entry.path(),
-                boundary: boundary.clone(),
-            });
+    };
+    for trust in CacheTrust::ALL {
+        if let Some(root) = bootstrap.child(trust.as_str(), probe)? {
+            roots.push(root);
         }
     }
     Ok(roots)
@@ -3194,6 +3224,42 @@ mod tests {
         assert!(apple_derived_data_beside(root).is_none());
     }
 
+    #[test]
+    fn alias_retirement_keeps_cargo_heartbeats_and_descendant_leases() {
+        #[derive(Clone, Copy, Debug)]
+        enum Holder {
+            Cargo,
+            Heartbeat,
+            DescendantLease,
+        }
+        for holder in [Holder::Cargo, Holder::Heartbeat, Holder::DescendantLease] {
+            let root = tempfile::tempdir().unwrap();
+            let alias = build_dir(root.path(), consts::BUILD_ALIAS, 128);
+            let (_cargo, _descendant) = match holder {
+                Holder::Cargo => (
+                    Some(locked(&alias.join("debug").join(consts::CARGO_LOCK))),
+                    None,
+                ),
+                Holder::Heartbeat => {
+                    fs::write(alias.join(lease::HEARTBEAT), "").unwrap();
+                    (None, None)
+                }
+                Holder::DescendantLease => (None, Some(lease::hold(&alias.join("debug")).unwrap())),
+            };
+
+            assert!(retire_alias(&alias).is_err(), "{holder:?}");
+            assert_eq!(
+                fs::read(alias.join("debug/artifact")).unwrap(),
+                vec![0; 128]
+            );
+            assert!(
+                fs::read_dir(root.path())
+                    .unwrap()
+                    .all(|entry| !path_evicting(&entry.unwrap().path()))
+            );
+        }
+    }
+
     #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
     mod unsupported {
         use super::*;
@@ -3342,6 +3408,44 @@ mod tests {
         }
 
         #[test]
+        fn mount_contract_lane_cache_keeps_the_lanes_authority_across_a_bind() {
+            let mut fixture = Fixture::new();
+            let slot = fixture.target(&format!(
+                "{}/{}/lane",
+                consts::PREVIOUS_CACHE_ROOT,
+                consts::PREVIOUS_TARGET_SLOTS
+            ));
+            let bootstrap = fixture.target(&format!(
+                "{}/{}/review/lane",
+                consts::PREVIOUS_CACHE_ROOT,
+                consts::PREVIOUS_BOOTSTRAP
+            ));
+            let neighbor = fixture.target("neighbor");
+            let cache = fixture.root.path().join(consts::PREVIOUS_CACHE_ROOT);
+            assert!(filesystem::same_filesystem(fixture.root.path(), &cache).unwrap());
+            fixture.foreign.push(fs::canonicalize(&cache).unwrap());
+            let probe = |path: &Path| fixture.probe(path);
+
+            let mut roots = previous_lane_build_roots_using(fixture.root.path(), &probe).unwrap();
+            assert!(roots.is_empty());
+            roots.push(
+                fixture
+                    .root
+                    .path()
+                    .to_path_buf()
+                    .resolve(&probe)
+                    .unwrap()
+                    .unwrap(),
+            );
+            fixture.clean(&roots, &[]);
+
+            assert!(!neighbor.exists());
+            for path in [slot, bootstrap] {
+                assert_eq!(fs::read(path.join("debug/artifact")).unwrap(), vec![0; 128]);
+            }
+        }
+
+        #[test]
         fn mount_contract_boundary_change_blocks_rename_and_removal() {
             let mut fixture = Fixture::new();
             let target = fixture.target("parent/target");
@@ -3419,6 +3523,32 @@ mod tests {
         #[cfg(unix)]
         mod unix {
             use super::*;
+
+            #[test]
+            fn mount_contract_lane_cache_never_authorizes_a_symlink_destination() {
+                let fixture = Fixture::new();
+                let external = Fixture::new();
+                let slot = external.target(&format!("{}/lane", consts::PREVIOUS_TARGET_SLOTS));
+                let bootstrap =
+                    external.target(&format!("{}/review/lane", consts::PREVIOUS_BOOTSTRAP));
+                let cache = fixture.root.path().join(consts::PREVIOUS_CACHE_ROOT);
+                std::os::unix::fs::symlink(external.root.path(), &cache).unwrap();
+                let probe = |path: &Path| fixture.probe(path);
+
+                let roots = previous_lane_build_roots_using(fixture.root.path(), &probe).unwrap();
+                assert!(roots.is_empty());
+                fixture.clean(&roots, &[]);
+
+                assert!(
+                    fs::symlink_metadata(cache)
+                        .unwrap()
+                        .file_type()
+                        .is_symlink()
+                );
+                for path in [slot, bootstrap] {
+                    assert_eq!(fs::read(path.join("debug/artifact")).unwrap(), vec![0; 128]);
+                }
+            }
 
             #[test]
             fn mount_contract_a_substituted_leftover_lease_is_not_ownership() {
