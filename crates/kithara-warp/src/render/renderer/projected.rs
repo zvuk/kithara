@@ -664,8 +664,13 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         for (index, dst) in pending.chunks_exact_mut(channels).enumerate() {
             let (current, next) = if index < window.pre {
                 let before = u64::try_from(window.pre - index)
-                    .map_err(|_| ElasticError::SampleCountOverflow)?;
-                (resident.history_position(before).map(fraction), None)
+                    .map_err(|_| ElasticError::SampleCountOverflow)?
+                    .checked_mul(step_u64)
+                    .ok_or(ElasticError::SampleCountOverflow)?;
+                (
+                    resident.history_position(before).map(fraction),
+                    resident.history_position(before - step_u64).map(fraction),
+                )
             } else {
                 let current = position;
                 cursor.advance_by(span.start(), self.spec.sample_rate, step_u64)?;

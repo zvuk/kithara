@@ -169,6 +169,7 @@ impl SourceResidency {
         !self.replacement.is_empty() && self.replacement_offset == 0
     }
 
+    /// Source position `before` committed output frames behind the frontier.
     pub(in crate::render) fn history_position(
         &self,
         mut before: u64,
@@ -355,7 +356,7 @@ impl SourceResidency {
         let mut first = i64::try_from(source)
             .unwrap_or(i64::MAX)
             .saturating_sub(i64::try_from(self.history_frames).unwrap_or(i64::MAX));
-        let history = u64::try_from(self.history_frames / 4).unwrap_or(u64::MAX);
+        let history = u64::try_from(self.history_frames).unwrap_or(u64::MAX);
         let mapped = match self.history_position(history) {
             Some(position) => Some(position),
             None => self

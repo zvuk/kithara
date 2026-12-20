@@ -267,3 +267,48 @@ fn affine_speed_keeps_scalar_bits_at_full_width_boundaries() {
         );
     }
 }
+
+#[kithara::test]
+fn prime_source_history_uses_the_future_cascade_stride() {
+    let mut renderer = renderer();
+    renderer.trajectory = crate::render::trajectory::SourceTrajectory::new(1.0);
+    let span = SourceSpan::try_from((64, 1, NonZeroU128::MIN, renderer.spec.sample_rate, 32))
+        .expect("continuation of retained history");
+    let plan = StagePlan {
+        pre: 3,
+        post: 3,
+        ..StagePlan::default()
+    };
+    for stages in 1..=3 {
+        let step = 1_u64 << stages;
+        let mut expected = Vec::new();
+        for index in 0..6_u64 {
+            let source = 64 + index * step - 3 * step;
+            let mut frame = [0.0; 2];
+            sample_projected_frame(
+                renderer.residency.as_ref().expect("resident source"),
+                Some(Fraction {
+                    numerator: u128::from(source),
+                    denominator: NonZeroU128::MIN,
+                }),
+                Some(Fraction {
+                    numerator: u128::from(source + step),
+                    denominator: NonZeroU128::MIN,
+                }),
+                span,
+                None,
+                &mut frame,
+            )
+            .expect("scalar stride sample");
+            expected.extend(frame);
+        }
+        renderer
+            .prepare_prime_source(span, plan, stages)
+            .expect("cascade prime source");
+        assert_eq!(
+            renderer.pending_source.as_deref().expect("prime PCM"),
+            expected,
+            "history and future must share stride {step}"
+        );
+    }
+}
