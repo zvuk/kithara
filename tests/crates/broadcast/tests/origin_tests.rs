@@ -182,9 +182,7 @@ async fn a_live_origin_leaves_the_virtual_clock_free(origin_tone: Vec<f32>) {
     assert!(origin.handle.status().is_live);
 }
 
-// The native origin closes its socket on the OS clock. Virtual polling can
-// exhaust the scenario budget before that thread gets scheduled.
-#[kithara::test(tokio, flash(false), timeout(Long))]
+#[kithara::test(tokio)]
 async fn cancelling_the_parent_stops_the_origin_and_the_worker(origin_tone: Vec<f32>) {
     /// Non-progress watchdog: a cancelled token closes the socket at once.
     const TEARDOWN_DEADLINE: Duration = Duration::from_secs(10);
@@ -198,6 +196,7 @@ async fn cancelling_the_parent_stops_the_origin_and_the_worker(origin_tone: Vec<
         .trim_end_matches("/master.m3u8")
         .to_owned();
 
+    let _shutdown_io = kithara::platform::flash::real_io();
     origin.shutdown();
     let origin = spawn_blocking(move || {
         origin.handle.stop();

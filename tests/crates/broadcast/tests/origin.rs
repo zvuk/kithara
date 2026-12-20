@@ -191,6 +191,7 @@ pub(super) struct Origin {
 }
 
 impl Origin {
+    #[kithara::flash(io)]
     pub(super) async fn advance_to(&self, segments: u64) {
         /// Non-progress watchdog: the wait resolves as soon as the segment is reported.
         const PACKAGER_DEADLINE: Duration = Duration::from_secs(20);
