@@ -173,11 +173,19 @@ where
     /// Returns `true` while a continuation retry is still permitted, or `false`
     /// once the retry budget is exhausted.
     pub(crate) fn allow_unknown_drop_continuation(&self) -> bool {
-        self.unknown_drop_continuations
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < consts::MAX_UNKNOWN_DROP_CONTINUATIONS).then_some(count + 1)
-            })
-            .is_ok()
+        let mut count = self.unknown_drop_continuations.load(Ordering::Acquire);
+        while count < consts::MAX_UNKNOWN_DROP_CONTINUATIONS {
+            match self.unknown_drop_continuations.compare_exchange_weak(
+                count,
+                count + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return true,
+                Err(current) => count = current,
+            }
+        }
+        false
     }
 
     /// Declared resource length from either this source's coordinator or the
