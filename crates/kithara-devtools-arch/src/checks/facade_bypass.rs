@@ -11,6 +11,7 @@ use kithara_devtools_ratchet::{
     violation::Violation,
     walker::{relative_to, walk_rs_files},
 };
+use proc_macro2::{TokenStream, TokenTree};
 use syn::{
     File, Item, ItemExternCrate, ItemMod, ItemUse, Path as SynPath, UseTree, Visibility,
     visit::{self, Visit},
@@ -255,6 +256,28 @@ struct BypassVisitor<'a> {
 }
 
 impl BypassVisitor<'_> {
+    fn scan_macro_tokens(&mut self, stream: TokenStream) {
+        let tokens: Vec<_> = stream.into_iter().collect();
+        for (index, token) in tokens.iter().enumerate() {
+            if let TokenTree::Group(group) = token {
+                self.scan_macro_tokens(group.stream());
+            }
+            let TokenTree::Ident(ident) = token else {
+                continue;
+            };
+            let follows_separator = index >= 2 && token_separator_at(&tokens, index - 2);
+            let is_nested = follows_separator
+                && index >= 3
+                && (matches!(&tokens[index - 3], TokenTree::Ident(_))
+                    || matches!(&tokens[index - 3], TokenTree::Punct(punct) if punct.as_char() == '>'));
+            let is_metavariable = index > 0
+                && matches!(&tokens[index - 1], TokenTree::Punct(punct) if punct.as_char() == '$');
+            if !is_nested && !is_metavariable && token_separator_at(&tokens, index + 1) {
+                self.flag(ident.span().start().line, ident.to_string());
+            }
+        }
+    }
+
     fn flag(&mut self, line: usize, crate_ident: String) {
         let Some(module) = self.exports.get(&crate_ident) else {
             return;
@@ -302,6 +325,11 @@ impl BypassVisitor<'_> {
 }
 
 impl<'ast> Visit<'ast> for BypassVisitor<'_> {
+    fn visit_macro(&mut self, item: &'ast syn::Macro) {
+        visit::visit_macro(self, item);
+        self.scan_macro_tokens(item.tokens.clone());
+    }
+
     fn visit_item_use(&mut self, item: &'ast ItemUse) {
         self.scan_use(&item.tree, 0);
     }
@@ -322,6 +350,14 @@ impl<'ast> Visit<'ast> for BypassVisitor<'_> {
         }
         visit::visit_path(self, path);
     }
+}
+
+fn token_separator_at(tokens: &[TokenTree], index: usize) -> bool {
+    matches!(
+        tokens.get(index..index + 2),
+        Some([TokenTree::Punct(first), TokenTree::Punct(second)])
+            if first.as_char() == ':' && second.as_char() == ':'
+    )
 }
 
 #[cfg(test)]

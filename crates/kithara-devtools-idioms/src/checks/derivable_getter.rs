@@ -245,8 +245,10 @@ fn unreproducible_attr_reason(method: &ImplItemFn, kind: AccessorKind) -> Option
         .path()
         .segments
         .last()
-        .map(|segment| segment.ident.to_string())
-        .unwrap_or_else(|| attr.path().to_token_stream().to_string());
+        .map_or_else(
+            || attr.path().to_token_stream().to_string(),
+            |segment| segment.ident.to_string(),
+        );
     Some(format!(
         "fieldwork cannot reproduce the `{name}` method attribute"
     ))
@@ -481,14 +483,13 @@ fn complete_type<'a>(
             )
         } else {
             match conversion_reason(completion, strukt, &accessor, &claimed) {
-                Ok(plan) => {
-                    if let Some(reason) = const_accessor_reason(strukt, &accessor) {
-                        (None, Some(reason.to_owned()))
-                    } else {
+                Ok(plan) => const_accessor_reason(strukt, &accessor).map_or_else(
+                    || {
                         qualification_guard_reason(completion, strukt, &accessor, plan)
                             .map_or((Some(plan), None), |reason| (None, Some(reason)))
-                    }
-                }
+                    },
+                    |reason| (None, Some(reason.to_owned())),
+                ),
                 Err(reason) => (None, Some(reason.to_owned())),
             }
         };
@@ -567,9 +568,7 @@ fn const_accessor_reason(
     strukt: Option<&ItemStruct>,
     accessor: &RawAccessor<'_>,
 ) -> Option<&'static str> {
-    if accessor.method.sig.constness.is_none() {
-        return None;
-    }
+    accessor.method.sig.constness?;
     if !matches!(accessor.kind, AccessorKind::Get | AccessorKind::GetMut) {
         return Some("const accessor is outside this autofix");
     }
@@ -980,7 +979,7 @@ fn detect_with(method: &ImplItemFn) -> Option<DetectedAccessor<'_>> {
     else {
         return None;
     };
-    if !expr_is_ident(tail, "self") {
+    if !assign.attrs.is_empty() || !expr_is_ident(tail, "self") {
         return None;
     }
     let argument_name = argument.ident.to_string();
@@ -1036,7 +1035,7 @@ fn detect_set(method: &ImplItemFn) -> Option<DetectedAccessor<'_>> {
         ] if return_ty.is_some() && expr_is_ident(tail, "self") => assign,
         _ => return None,
     };
-    if !expr_is_ident(&assign.right, &argument.ident.to_string()) {
+    if !assign.attrs.is_empty() || !expr_is_ident(&assign.right, &argument.ident.to_string()) {
         return None;
     }
     Some(DetectedAccessor {
@@ -1056,12 +1055,13 @@ fn is_mut_self_reference(ty: &Type) -> bool {
 }
 
 fn expr_is_ident(expr: &Expr, ident: &str) -> bool {
-    matches!(expr, Expr::Path(path) if path.path.is_ident(ident))
+    matches!(expr, Expr::Path(path) if path.attrs.is_empty() && path.path.is_ident(ident))
 }
 
 fn is_some_of_ident(expr: &Expr, ident: &str) -> bool {
     let Expr::Call(call) = expr else { return false };
-    expr_is_ident(&call.func, "Some")
+    call.attrs.is_empty()
+        && expr_is_ident(&call.func, "Some")
         && call.args.len() == 1
         && call
             .args
@@ -1077,7 +1077,7 @@ fn direct_self_field(expr: &Expr) -> Option<String> {
     let Expr::Field(field) = expr else {
         return None;
     };
-    if !matches!(field.base.as_ref(), Expr::Path(path) if path.path.is_ident("self")) {
+    if !field.attrs.is_empty() || !expr_is_ident(&field.base, "self") {
         return None;
     }
     match &field.member {
@@ -1876,6 +1876,34 @@ mod tests {
 
         assert!(outcome.changes.is_empty());
         assert!(findings.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn setters_with_assignment_attributes_stay_manual() -> Result<()> {
+        for method in [
+            "pub fn set_value(&mut self, value: u8) { #[cfg(any())] self.value = value; }",
+            "pub fn set_value(&mut self, value: u8) -> &mut Self { #[cfg(any())] self.value = value; self }",
+            "pub fn with_value(mut self, value: u8) -> Self { #[cfg(any())] self.value = value; self }",
+            "pub fn with_value(mut self, value: u8) -> Self { #[cfg(any())] self.value = Some(value); self }",
+            "pub fn set_value(&mut self, value: u8) { self.value = #[cfg(any())] value; }",
+            "pub fn set_value(&mut self, value: u8) -> &mut Self { self.value = value; #[cfg(any())] self }",
+            "pub fn with_value(mut self, value: u8) -> Self { self.value = Some(#[cfg(any())] value); self }",
+            "pub fn with_value(mut self, value: u8) -> Self { self.value = #[cfg(any())] Some(value); self }",
+        ] {
+            let field_ty = if method.contains("Some(") {
+                "Option<u8>"
+            } else {
+                "u8"
+            };
+            let source = format!("struct S {{ value: {field_ty} }}\nimpl S {{ {method} }}\n");
+            let (fixed, outcome, findings) = fix(&source)?;
+
+            assert_eq!(fixed, source, "{method}");
+            assert!(outcome.changes.is_empty(), "{method}");
+            assert!(outcome.skipped.is_empty(), "{method}");
+            assert!(findings.is_empty(), "{method}");
+        }
         Ok(())
     }
 

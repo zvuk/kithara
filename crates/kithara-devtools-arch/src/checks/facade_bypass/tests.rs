@@ -90,6 +90,43 @@ use kithara_devtools_arch::ArchArgs;
     assert!(hits(source, &render_exports()).is_empty());
 }
 
+#[test]
+fn flags_exported_crate_paths_in_nested_macro_arguments() {
+    let source = "\
+fn load() {
+    assert_eq!(kithara_stream::MediaInfo::default(), value);
+    assert!(matches!(value, kithara_render::LaneStart { .. }));
+    check!([::kithara_stream::MediaInfo], { kithara_render::load!() });
+    check!(::kithara_stream::MediaInfo, ::kithara_stream::MediaInfo);
+}
+";
+    assert_eq!(
+        hits(source, &render_exports()),
+        [
+            (2, "kithara_stream".into(), "kithara::stream".into()),
+            (3, "kithara_render".into(), "kithara::render".into()),
+            (4, "kithara_stream".into(), "kithara::stream".into()),
+            (4, "kithara_render".into(), "kithara::render".into()),
+            (5, "kithara_stream".into(), "kithara::stream".into()),
+        ]
+    );
+}
+
+#[test]
+fn ignores_macro_literals_and_paths_under_other_roots() {
+    let source = r#"
+fn load() {
+    check!("kithara_stream::MediaInfo", 'k', b"kithara_render::load");
+    check!(kithara::stream::MediaInfo, ::kithara::render::LaneStart);
+    check!(crate::kithara_stream::MediaInfo, other::kithara_render::LaneStart);
+    check!(other::<T>::kithara_stream::MediaInfo);
+    check!(kithara_test_utils::bufpool::TestPools);
+}
+macro_rules! path { ($kithara_stream:ident) => { $kithara_stream::MediaInfo }; }
+"#;
+    assert!(hits(source, &render_exports()).is_empty());
+}
+
 fn write_pkg(root: &Path, rel: &str, name: &str, source_rel: &str, source: &str) {
     let dir = root.join(rel);
     fs::create_dir_all(dir.join(Path::new(source_rel).parent().unwrap_or(Path::new("."))))
