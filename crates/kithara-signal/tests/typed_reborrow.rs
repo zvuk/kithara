@@ -73,6 +73,7 @@ fn typed_reborrows_and_range_splits_neither_scan_nor_allocate() {
     )
     .expect("typed chunk");
     let replacement = Sample::<i64, Counted>::new(17).expect("replacement");
+    let updated = Sample::<i64, Counted>::new(19).expect("updated");
     CHECKS.with(|checks| checks.set(0));
     let (_, heap) = memory::measure(|| {
         let ranged = admitted.range(1..4).expect("offset range");
@@ -97,7 +98,7 @@ fn typed_reborrows_and_range_splits_neither_scan_nor_allocate() {
         )
         .expect("mutable borrow");
         let (mut first, second) = samples.split_at_mut(1).expect("disjoint split");
-        first.fill(Sample::<i64, Counted>::new(19).expect("updated"));
+        first.fill(updated);
         assert_eq!(second[0].get(), 17);
     });
     assert_eq!(CHECKS.with(Cell::get), 0);
