@@ -4651,7 +4651,7 @@ steps = [
     "release",
     "crates",
     "--dry-run",
-  ], label = "crates.io publication dry run", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "crates.io publication dry run" },
 ]
 role = "gate"
 # The lane reads nothing under `xtask/src/ci/`: a change confined to CI's own
@@ -5004,14 +5004,14 @@ steps = [
     "census",
     "wreq",
     "{root}/.ci-artifacts/flash-census",
-  ], label = "Workspace census", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Workspace census" },
   { args = [
     "perf",
     "census",
     "wreq",
     "{root}/.ci-artifacts/flash-census",
     "integration-regressions",
-  ], label = "Integration census", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Integration census" },
 ]
 role = "deep"
 kinds_gitlab = ["branch", "merge-request", "quarantine", "platforms", "nightly"]
@@ -5036,21 +5036,21 @@ steps = [
     "census",
     "apple",
     "{root}/.ci-artifacts/flash-census",
-  ], label = "Workspace census", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Workspace census" },
   { args = [
     "perf",
     "census",
     "wreq",
     "{root}/.ci-artifacts/flash-census",
     "apple",
-  ], label = "Apple feature selection census", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Apple feature selection census" },
   { args = [
     "perf",
     "census",
     "apple",
     "{root}/.ci-artifacts/flash-census",
     "integration-regressions",
-  ], label = "Integration census", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Integration census" },
 ]
 role = "deep"
 kinds_gitlab = ["branch", "merge-request", "quarantine", "platforms"]
@@ -5122,7 +5122,7 @@ steps = [
     "--",
     "--ignored",
     "--exact",
-  ], label = "Native graph and artifact parity", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/affected/hang" } },
+  ], label = "Native graph and artifact parity", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/affected/hang" } },
   { program = "python3", args = [
     "{root}/xtask/tests/fixtures/affected-replay.py",
     "--repository",
@@ -5502,11 +5502,11 @@ steps = [
     "--profile",
     "ci",
     "--timings",
-  ], label = "Linux flash and no-block gate", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", KITHARA_HANG_PREKILL_SECS = "110" } },
+  ], label = "Linux flash and no-block gate", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", KITHARA_HANG_PREKILL_SECS = "110" } },
   { args = [
     "test",
     "test-utils",
-  ], label = "Test utilities at checked-out revision", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Test utilities at checked-out revision" },
   # `required-features` hides these targets from `cargo check --workspace` and
   # `cargo clippy --all-targets`, and the lane that runs them is manual and
   # main-only, so before this step no pull request compiled them. Build them
@@ -5516,20 +5516,19 @@ steps = [
     "run",
     "--lane=network",
     "--no-run",
-  ], label = "Network test targets build", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Network test targets build" },
   { args = [
     "test",
     "run",
     "--lane=network-manual",
     "--no-run",
-  ], label = "Network-manual test targets build", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Network-manual test targets build" },
 ]
 role = "gate"
 reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
-# The real-clock lane's budget: a build directory the host budget evicted
-# rebuilds whole at two jobs, which took 58 minutes on the trusted runner.
+# The real-clock lane budget allows a full rebuild after host budget eviction.
 timeout_minutes = 120
 
 [ext.ci.lanes.linux-doc]
@@ -5546,12 +5545,12 @@ steps = [
     "test",
     "run",
     "--lane=doc",
-  ], label = "Linux doc lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Linux doc lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
   { args = [
     "test",
     "run",
     "--lane=binary-doc",
-  ], label = "Binary README examples", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Binary README examples", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
 ready_only = true
@@ -5573,7 +5572,7 @@ steps = [
     "test",
     "run",
     "--lane=loom",
-  ], label = "Linux loom lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Linux loom lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "deep"
 kinds_gitlab = []
@@ -5619,7 +5618,7 @@ steps = [
     "test",
     "run",
     "--lane=tooling",
-  ], label = "Native tooling lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Native tooling lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
 kinds_gitlab = [
@@ -5650,7 +5649,7 @@ steps = [
     "test",
     "run",
     "--lane=harness",
-  ], label = "Linux harness lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Linux harness lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
 reads_no_orchestration = true
@@ -5672,7 +5671,7 @@ steps = [
     "test",
     "run",
     "--lane=fixtures",
-  ], label = "Linux fixtures lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", RTEN_NUM_THREADS = "1" } },
+  ], label = "Linux fixtures lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", RTEN_NUM_THREADS = "1" } },
   { args = [
     "test",
     "run",
@@ -5683,7 +5682,7 @@ steps = [
     "kithara-sync-tests",
     "-E",
     "package(kithara-test-fixtures) | test(sync_fixture_census)",
-  ], label = "Remote fixture contracts and provider census", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", RTEN_NUM_THREADS = "1" } },
+  ], label = "Remote fixture contracts and provider census", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", RTEN_NUM_THREADS = "1" } },
 ]
 role = "gate"
 reads_no_orchestration = true
@@ -5705,7 +5704,7 @@ steps = [
     "test",
     "run",
     "--lane=broadcast",
-  ], label = "Linux broadcast lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Linux broadcast lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
 reads_no_orchestration = true
@@ -5729,7 +5728,7 @@ steps = [
     "test",
     "run",
     "--lane=net-host",
-  ], label = "Linux net-host lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Linux net-host lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
 reads_no_orchestration = true
@@ -5751,7 +5750,7 @@ steps = [
     "test",
     "run",
     "--lane=integration-regressions",
-  ], label = "Linux integration-regressions lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Linux integration-regressions lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "deep"
 kinds_gitlab = []
@@ -5775,7 +5774,7 @@ steps = [
     "test",
     "run",
     "--lane=selenium-firefox",
-  ], label = "Linux selenium-firefox lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Linux selenium-firefox lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "deep"
 kinds_gitlab = []
@@ -5945,7 +5944,7 @@ steps = [
     "--profile",
     "ci",
     "--timings",
-  ], label = "real-clock suite", rebuild_check = true, env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", KITHARA_HANG_PREKILL_SECS = "110" } },
+  ], label = "real-clock suite", rebuild_check = true, env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", KITHARA_HANG_PREKILL_SECS = "110" } },
 ]
 role = "gate"
 reads_no_orchestration = true
@@ -5969,35 +5968,35 @@ steps = [
     "--lane=usdt-warp",
     "--profile",
     "ci",
-  ], label = "USDT rate-response contract", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "USDT rate-response contract", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
   { args = [
     "test",
     "run",
     "--lane=usdt-render-scheduler",
     "--profile",
     "ci",
-  ], label = "USDT render scheduler contracts", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "USDT render scheduler contracts", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
   { args = [
     "test",
     "run",
     "--lane=usdt-hls",
     "--profile",
     "ci",
-  ], label = "USDT HLS contracts", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "USDT HLS contracts", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
   { args = [
     "test",
     "run",
     "--lane=usdt-hls-stress",
     "--profile",
     "ci",
-  ], label = "USDT HLS seek-stress contract", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "USDT HLS seek-stress contract", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
   { args = [
     "test",
     "run",
     "--lane=usdt-queue",
     "--profile",
     "ci",
-  ], label = "USDT queue contracts", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "USDT queue contracts", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
 reads_no_orchestration = true

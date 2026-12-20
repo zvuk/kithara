@@ -8,6 +8,40 @@ fn workspace_root() -> PathBuf {
 }
 
 #[test]
+fn lanes_leave_cargo_build_jobs_to_the_runner() {
+    let config = xtask_config();
+    for (name, lane) in config["ext"]["ci"]["lanes"].as_table().unwrap() {
+        assert!(
+            lane.get("env")
+                .and_then(|env| env.get("CARGO_BUILD_JOBS"))
+                .is_none(),
+            "{name}"
+        );
+        for step in lane
+            .get("steps")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            assert!(
+                step.get("env")
+                    .and_then(|env| env.get("CARGO_BUILD_JOBS"))
+                    .is_none(),
+                "{name}"
+            );
+        }
+    }
+    for (name, lane) in config["test"]["lanes"].as_table().unwrap() {
+        assert!(
+            lane.get("env")
+                .and_then(|env| env.get("CARGO_BUILD_JOBS"))
+                .is_none(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn linux_fixtures_keeps_full_suites_and_real_clock_contract_backstop() {
     let config = xtask_config();
     let lane = &config["ext"]["ci"]["lanes"]["linux-fixtures"];
