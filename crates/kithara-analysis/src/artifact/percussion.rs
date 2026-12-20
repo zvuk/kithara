@@ -138,7 +138,6 @@ impl PercussionObservations {
             available,
         }
     }
-
 }
 
 #[cfg(feature = "analysis-beat")]

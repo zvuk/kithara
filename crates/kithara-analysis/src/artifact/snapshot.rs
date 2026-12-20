@@ -25,11 +25,6 @@ pub(crate) struct BeatEvidence {
 }
 
 impl BeatEvidence {
-    #[cfg(test)]
-    pub(crate) const fn from_extrapolated(extrapolated: Vec<Range<i64>>) -> Self {
-        Self::new(extrapolated, None)
-    }
-
     pub(crate) fn is_empty(&self) -> bool {
         self.extrapolated.is_empty() && self.period_witness.is_none()
     }
@@ -52,6 +47,13 @@ impl BeatEvidence {
 
     pub(crate) const fn period_witness(&self) -> Option<&PeriodWitness> {
         self.period_witness.as_ref()
+    }
+}
+
+#[cfg(test)]
+impl BeatEvidence {
+    pub(crate) const fn from_extrapolated(extrapolated: Vec<Range<i64>>) -> Self {
+        Self::new(extrapolated, None)
     }
 }
 
