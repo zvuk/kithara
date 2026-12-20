@@ -163,16 +163,7 @@ fn point(alias: &Path, build: &Path) -> Result<()> {
         // Cargo made a build here for a job that named the alias as its
         // directory without entering one. The root's directories are the
         // build cache's, so it leaves the way an evicted build does.
-        Ok(_) => {
-            let aside = build_cache::aside(alias)?;
-            fs::rename(alias, &aside)
-                .with_context(|| format!("moving the build at {} aside", alias.display()))?;
-            warn!(
-                "{} was a build, not a link; moved aside to {} for the build cache to remove",
-                alias.display(),
-                aside.display()
-            );
-        }
+        Ok(_) => build_cache::retire_alias(alias)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => {
             return Err(error).with_context(|| format!("reading {}", alias.display()));
@@ -219,7 +210,7 @@ mod tests {
     use kithara_devtools::lease;
     use tempfile::TempDir;
 
-    use super::BuildDir;
+    use super::{BuildDir, point};
     use crate::{
         ci::{build_cache, build_dir::fixture::git_checkout},
         consts,
@@ -347,9 +338,37 @@ mod tests {
         let [moved] = moved.as_slice() else {
             panic!("the build at the alias is moved, not copied or lost: {moved:?}");
         };
+        assert!(
+            fs::symlink_metadata(moved.join(lease::FILE))
+                .unwrap()
+                .file_type()
+                .is_file(),
+            "the moved directory holds a regular lease"
+        );
         drop(build);
         build_cache::enforce_budget(&[root.path().to_path_buf()], u64::MAX).unwrap();
         assert!(!moved.exists(), "{} is left behind", moved.display());
+    }
+
+    /// A held alias lease blocks pointing and entering. The directory and its
+    /// files stay.
+    #[test]
+    fn a_held_alias_lease_blocks_point_and_enter_and_keeps_its_artifacts() {
+        let root = tempfile::tempdir().unwrap();
+        let alias = alias(root.path());
+        let artifact = alias.join("debug/artifact");
+        fs::create_dir_all(artifact.parent().unwrap()).unwrap();
+        fs::write(&artifact, b"kept").unwrap();
+        let held = lease::hold(&alias).unwrap();
+        let build = root.path().join("lint-0");
+        fs::create_dir_all(&build).unwrap();
+
+        assert!(point(&alias, &build).is_err());
+        assert!(enter(&alias, "lint").is_err());
+
+        assert!(fs::symlink_metadata(&alias).unwrap().file_type().is_dir());
+        assert_eq!(fs::read(&artifact).unwrap(), b"kept");
+        drop(held);
     }
 
     #[test]
@@ -393,21 +412,54 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn entering_a_slot_does_not_create_or_follow_symlinked_apple_derived_data() {
-        let root = tempfile::tempdir().unwrap();
-        let slot = root.path().join("lint-0");
-        let derived = build_cache::apple_derived_data_beside(&slot).unwrap();
+    mod unix {
+        use std::os::unix::fs::symlink;
 
-        let (build, _checkout) = enter(&alias(root.path()), "lint").unwrap();
-        assert!(!derived.exists());
-        drop(build);
+        use super::*;
 
-        let outside = root.path().join("external");
-        fs::create_dir_all(&outside).unwrap();
-        std::os::unix::fs::symlink(&outside, &derived).unwrap();
-        let (build, _checkout) = enter(&alias(root.path()), "lint").unwrap();
-        assert!(!outside.join(lease::FILE).exists());
-        drop(build);
+        #[test]
+        fn entering_a_slot_does_not_create_or_follow_symlinked_apple_derived_data() {
+            let root = tempfile::tempdir().unwrap();
+            let slot = root.path().join("lint-0");
+            let derived = build_cache::apple_derived_data_beside(&slot).unwrap();
+
+            let (build, _checkout) = enter(&alias(root.path()), "lint").unwrap();
+            assert!(!derived.exists());
+            drop(build);
+
+            let outside = root.path().join("external");
+            fs::create_dir_all(&outside).unwrap();
+            symlink(&outside, &derived).unwrap();
+            let (build, _checkout) = enter(&alias(root.path()), "lint").unwrap();
+            assert!(!outside.join(lease::FILE).exists());
+            drop(build);
+        }
+
+        /// A lease that is a symlink is rejected. The external sentinel stays.
+        #[test]
+        fn a_symlinked_alias_lease_is_rejected_and_keeps_the_external_sentinel() {
+            let root = tempfile::tempdir().unwrap();
+            let alias = alias(root.path());
+            let artifact = alias.join("debug/artifact");
+            fs::create_dir_all(artifact.parent().unwrap()).unwrap();
+            fs::write(&artifact, b"kept").unwrap();
+            let sentinel = root.path().join("sentinel");
+            fs::write(&sentinel, b"external").unwrap();
+            symlink(&sentinel, alias.join(lease::FILE)).unwrap();
+            let build = root.path().join("lint-0");
+            fs::create_dir_all(&build).unwrap();
+
+            assert!(point(&alias, &build).is_err());
+
+            assert_eq!(fs::read(&sentinel).unwrap(), b"external");
+            assert!(
+                fs::symlink_metadata(alias.join(lease::FILE))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert_eq!(fs::read(&artifact).unwrap(), b"kept");
+            assert!(fs::symlink_metadata(&alias).unwrap().file_type().is_dir());
+        }
     }
 }

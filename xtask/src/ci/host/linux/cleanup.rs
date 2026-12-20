@@ -635,9 +635,9 @@ fn orphaned_volumes<'a>(listed: &'a str, host: &LinuxHost) -> Vec<&'a str> {
 /// build roots (xtask bootstrap and job builds) and scope lane slots. Also
 /// includes `production/main` lane directories and bootstraps until replaced.
 /// One budget keeps both layouts inside one ceiling.
-fn target_dirs(host: &LinuxHost) -> Result<Vec<PathBuf>> {
+fn target_dirs(host: &LinuxHost) -> Result<Vec<build_cache::BuildRoot>> {
     let lanes = host.cache_root.join(consts::PREVIOUS_LANES);
-    let mut dirs: Vec<PathBuf> = host
+    let paths: Vec<PathBuf> = host
         .runners
         .iter()
         .flat_map(|runner| {
@@ -649,13 +649,14 @@ fn target_dirs(host: &LinuxHost) -> Result<Vec<PathBuf>> {
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
+    let mut dirs = build_cache::explicit_roots(&paths)?;
     dirs.extend(build_cache::previous_build_roots(
         &lanes.join(consts::PREVIOUS_CACHE_ROOT),
     )?);
     dirs.extend(build_cache::build_roots(
         &host.cache_root.join("workspaces"),
     )?);
-    dirs.push(lanes);
+    dirs.extend(build_cache::explicit_roots(&[lanes])?);
     Ok(dirs)
 }
 
@@ -1044,6 +1045,7 @@ mod tests {
         let budgeted: BTreeSet<PathBuf> = target_dirs(&host)
             .expect("the budget's directories are listed")
             .into_iter()
+            .map(|root| root.as_ref().to_path_buf())
             .collect();
         assert_eq!(budgeted, expected);
     }
