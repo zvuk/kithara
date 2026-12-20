@@ -50,14 +50,14 @@ fn prod_drm_spec(url: &str, ctx: &ProdCtx) -> TrackSource<AppPools> {
     )
 }
 
-struct ProdCtx {
-    config: AppConfig,
+pub(super) struct ProdCtx {
+    pub(super) config: AppConfig,
     _cache: TestTempDir,
 }
 
-fn build_prod_ctx() -> ProdCtx {
+pub(super) fn build_prod_ctx() -> ProdCtx {
     let pools = app_pools(&PoolsSection::default()).expect("build app pool region");
-    let net = NetOptions::builder().is_insecure(true).build();
+    let net = NetOptions::default();
     let client = HttpClient::new(net, pools.clone(), CancelToken::never());
     let downloader = Downloader::new(
         DownloaderConfig::for_client(client.clone())
@@ -95,7 +95,7 @@ fn build_prod_ctx() -> ProdCtx {
     }
 }
 
-async fn prod_queue(prod: &ProdCtx, pacing: Option<Duration>) -> OfflineQueue<AppPools> {
+pub(super) async fn prod_queue(prod: &ProdCtx, pacing: Option<Duration>) -> OfflineQueue<AppPools> {
     let session = HostConfig::offline(prod.config.worker.pools().clone()).build();
     let player = kithara::play::ResourcePrep::builder()
         .worker(prod.config.worker.clone())

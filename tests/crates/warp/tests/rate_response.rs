@@ -32,11 +32,11 @@ fn response_source() -> PathBuf {
 }
 
 use kithara_integration_tests::mock::RampedFactory;
-
-use super::response::{
-    cases::*,
-    signal::{first_target_onset, signal_rms, tone_is_dominant, unrendered_frames},
+use kithara_test_fixtures::signal::rate_response::{
+    first_target_onset, signal_rms, tone_is_dominant, unrendered_frames,
 };
+
+use super::response::cases::*;
 use crate::bufpool_ext::TestPools;
 
 fn frame_period(frames: usize) -> Duration {

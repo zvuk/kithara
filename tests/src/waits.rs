@@ -195,8 +195,9 @@ where
     })?
 }
 
-/// Wait for a matching event within `deadline`; lag is tolerated and a closed
-/// bus returns an error.
+/// Wait for a matching event within `deadline`; a lagged receiver or a closed
+/// bus returns an error, since a skipped event could be the one awaited or
+/// forbidden.
 #[kithara::flash(true)]
 pub async fn wait_for_event(
     rx: &mut EventReceiver<TestEvent>,
@@ -211,7 +212,10 @@ pub async fn wait_for_event(
                 Ok(ev) if pred(&ev.event) => {
                     return Ok(());
                 }
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Ok(_) => {}
+                Err(RecvError::Lagged(skipped)) => {
+                    return Err(format!("event receiver lagged by {skipped} before {what}"));
+                }
                 Err(RecvError::Closed) => return Err(format!("event bus closed before {what}")),
             }
         }
@@ -463,6 +467,27 @@ mod tests {
     use crate::{HlsFixtureBuilder, TestServerHelper, offline::OfflinePlayerOptions};
 
     const LOADED_SLICE: Duration = Duration::from_millis(50);
+
+    #[kithara::test(tokio)]
+    async fn matching_event_after_lag_is_not_accepted() {
+        let bus = EventBus::new(1);
+        let mut receiver = bus.subscribe::<TestEvent>();
+        let id = kithara::events::TrackId::allocate();
+        for status in [TrackStatus::Loading, TrackStatus::Loaded] {
+            bus.publish(QueueEvent::TrackStatusChanged { id, status });
+        }
+        let result = wait_for_event(
+            &mut receiver,
+            "loader status after lag",
+            |_| true,
+            Duration::from_secs(1),
+        )
+        .await;
+        assert_eq!(
+            result,
+            Err("event receiver lagged by 1 before loader status after lag".to_string())
+        );
+    }
 
     #[kithara::test(tokio)]
     async fn loaded_event_accepts_initial_loaded_snapshot() {

@@ -1,10 +1,16 @@
-use kithara_test_fixtures::signal::goertzel_magnitude;
+use super::goertzel_magnitude;
+use crate::consts;
 
-use super::cases::{
-    CHANNELS, MIN_SIGNAL_RMS, SAMPLE_RATE, TARGET_WINDOW_FRAMES, TONE_DOMINANCE_RATIO, TONES_HZ,
-};
+/// Output rate of the registered live-rate fixture.
+pub const SAMPLE_RATE: u32 = 44_100;
+/// Interleaved output channels used by the live-rate oracle.
+pub const CHANNELS: u16 = 2;
+/// Frames needed to distinguish the fixture tones.
+pub const TARGET_WINDOW_FRAMES: usize = 128;
 
-pub(crate) fn signal_rms(samples: &[f32]) -> f64 {
+/// RMS of the left channel of interleaved stereo output.
+#[must_use]
+pub fn signal_rms(samples: &[f32]) -> f64 {
     let mut energy = 0.0;
     let mut frames = 0_u32;
     for frame in samples.chunks_exact(usize::from(CHANNELS)) {
@@ -17,7 +23,9 @@ pub(crate) fn signal_rms(samples: &[f32]) -> f64 {
     (energy / f64::from(frames)).sqrt()
 }
 
-pub(crate) fn tone_is_dominant(samples: &[f32], target: usize) -> bool {
+/// Whether the registered output is dominated by the indexed tone.
+#[must_use]
+pub fn tone_is_dominant(samples: &[f32], target: usize) -> bool {
     let mut channel = [0.0; TARGET_WINDOW_FRAMES];
     let mut frames = 0;
     for (sample, frame) in channel
@@ -27,18 +35,18 @@ pub(crate) fn tone_is_dominant(samples: &[f32], target: usize) -> bool {
         *sample = frame[0];
         frames += 1;
     }
-    let magnitudes = TONES_HZ.map(|tone| goertzel_magnitude(&channel[..frames], tone, SAMPLE_RATE));
-    signal_rms(samples) >= MIN_SIGNAL_RMS
+    let magnitudes = consts::RATE_RESPONSE_TONES_HZ
+        .map(|tone| goertzel_magnitude(&channel[..frames], tone, SAMPLE_RATE));
+    signal_rms(samples) >= consts::RATE_RESPONSE_MIN_SIGNAL_RMS
         && magnitudes.iter().enumerate().all(|(index, magnitude)| {
-            index == target || magnitudes[target] > magnitude * TONE_DOMINANCE_RATIO
+            index == target
+                || magnitudes[target] > magnitude * consts::RATE_RESPONSE_TONE_DOMINANCE_RATIO
         })
 }
 
-pub(crate) fn first_target_onset(
-    samples: &[f32],
-    command_frame: usize,
-    target: usize,
-) -> Option<usize> {
+/// First dominant target window, relative to the command frame.
+#[must_use]
+pub fn first_target_onset(samples: &[f32], command_frame: usize, target: usize) -> Option<usize> {
     let channels = usize::from(CHANNELS);
     let frames = samples.len() / channels;
     (command_frame + TARGET_WINDOW_FRAMES..=frames).find_map(|end| {
@@ -49,7 +57,8 @@ pub(crate) fn first_target_onset(
 }
 
 /// Output frames in `[from, to)` that no span covers.
-pub(crate) fn unrendered_frames(spans: &[(u64, u64)], from: u64, to: u64) -> u64 {
+#[must_use]
+pub fn unrendered_frames(spans: &[(u64, u64)], from: u64, to: u64) -> u64 {
     let mut ordered = spans.to_vec();
     ordered.sort_unstable();
     let mut cursor = from;

@@ -1,4 +1,5 @@
 #[cfg(all(
+    feature = "all",
     not(target_arch = "wasm32"),
     not(target_os = "android"),
     not(target_os = "ios")
@@ -23,6 +24,7 @@ mod window;
 mod worker;
 
 #[cfg(all(
+    feature = "all",
     not(target_arch = "wasm32"),
     not(target_os = "android"),
     not(target_os = "ios")

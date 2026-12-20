@@ -30,3 +30,10 @@ const fn coefficients(bytes: &[u8]) -> [[f32; 65]; 16] {
     }
     phases
 }
+
+/// The source tone at rates 0.5, 1, 2 and 4.
+pub(crate) const RATE_RESPONSE_TONES_HZ: [f64; 4] = [440.0, 880.0, 1_760.0, 3_520.0];
+/// Required magnitude ratio over every other candidate tone.
+pub(crate) const RATE_RESPONSE_TONE_DOMINANCE_RATIO: f64 = 4.0;
+/// Minimum signal level that excludes silence from tone detection.
+pub(crate) const RATE_RESPONSE_MIN_SIGNAL_RMS: f64 = 0.003;

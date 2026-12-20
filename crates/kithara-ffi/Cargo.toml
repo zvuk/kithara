@@ -208,13 +208,13 @@ tracing-android = { workspace = true }
 kithara-apple = { workspace = true, features = ["foundation"] }
 
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "ios"), not(target_os = "android")))'.dev-dependencies]
-kithara-integration-tests = { workspace = true, default-features = false, features = ["audio"] }
+kithara-integration-tests = { workspace = true, default-features = false, features = ["offline"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 kithara = { workspace = true, features = ["test", "usdt", "audio", "decode", "download", "net", "offline", "signal"] }
 kithara-ffi = { path = ".", default-features = false, features = ["mock"] }
 kithara-platform = { workspace = true }
-kithara-test-fixtures = { workspace = true, default-features = false, features = ["wav"] }
+kithara-test-fixtures = { workspace = true, default-features = false, features = ["wav", "signal"] }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "mock", "hang", "http-server"] }
 
 axum = { workspace = true }

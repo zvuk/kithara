@@ -127,6 +127,10 @@ pub(crate) mod mock {
     }
 
     pub(crate) fn offline() {
+        offline_with_settings(kithara::host::HostSettings::default());
+    }
+
+    pub(crate) fn offline_with_settings(settings: kithara::host::HostSettings) {
         let mut slot = host()
             .try_lock()
             .expect("the process Host fixture is uncontended");
@@ -135,7 +139,9 @@ pub(crate) mod mock {
             "the fixture starts before a process Host exists"
         );
         let pools = crate::pools::build().expect("FFI pools");
-        let config = HostConfig::offline(pools.clone()).build();
+        let config = HostConfig::offline(pools.clone())
+            .settings(settings)
+            .build();
         slot.session = Some(SessionHost::new(config, pools).expect("offline FFI Host"));
         slot.started = true;
     }
@@ -144,7 +150,7 @@ pub(crate) mod mock {
         frames: std::ops::Range<u64>,
         cancel: &CancelToken,
     ) -> Result<(), OfflineRenderError> {
-        render_with(frames, cancel, &mut Discard)
+        render_into(frames, cancel, &mut Discard)
     }
 
     /// Same offline pull as `render`, keeping the interleaved PCM.
@@ -162,10 +168,10 @@ pub(crate) mod mock {
             }
         }
 
-        render_with(frames, cancel, &mut Collect(pcm))
+        render_into(frames, cancel, &mut Collect(pcm))
     }
 
-    fn render_with(
+    pub(crate) fn render_into(
         frames: std::ops::Range<u64>,
         cancel: &CancelToken,
         sink: &mut dyn RenderSink,

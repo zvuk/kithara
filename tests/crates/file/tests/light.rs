@@ -11,3 +11,5 @@ mod progressive_mp3_range_seek;
 mod resume_stall_budget;
 mod seek_issues_range_request;
 mod shared_download;
+
+mod cache_commit_grows;

@@ -1,13 +1,10 @@
 use std::num::NonZeroUsize;
 
 use kithara::stretch::{BungeeConfig, ElasticBackendConfig, SignalsmithConfig};
+pub(crate) use kithara_test_fixtures::signal::rate_response::{
+    CHANNELS, SAMPLE_RATE, TARGET_WINDOW_FRAMES,
+};
 
-pub(crate) const SAMPLE_RATE: u32 = 44_100;
-pub(crate) const CHANNELS: u16 = 2;
-pub(crate) const TARGET_WINDOW_FRAMES: usize = 128;
-pub(crate) const TONES_HZ: [f64; 4] = [440.0, 880.0, 1_760.0, 3_520.0];
-pub(crate) const TONE_DOMINANCE_RATIO: f64 = 4.0;
-pub(crate) const MIN_SIGNAL_RMS: f64 = 0.003;
 pub(crate) const WARMUP_BLOCK_BUDGET: usize = 200;
 
 pub(crate) fn response_backends() -> ElasticBackendConfig {

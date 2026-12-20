@@ -261,3 +261,33 @@ fn query_identity_layout_root_matches_known_on_disk_digest() {
     assert_eq!(plain, "1c2cc9b17742dc9d36792fe2920d91be");
     assert_eq!(with_discriminator, "1ba2efd3867da6af3799d54f2f4d955f");
 }
+
+#[kithara::test]
+#[case::unmatched("outside.test", None)]
+#[case::unmatched_named("outside.test", Some("quality-a"))]
+#[case::matched_without_identity("cdn.example.com", None)]
+fn signature_rotation_keeps_existing_default_roots(
+    #[case] host: &str,
+    #[case] discriminator: Option<&str>,
+) {
+    let layout = QueryIdentityLayout::new([QueryIdentityRule::new(["cdn.example.com"], ["id"])]);
+    let plain = source(&format!("https://{host}/track.mp3"), discriminator);
+    let expected = kithara_assets::DefaultLayout.root(&plain);
+    for query in ["", "?token=old&expires=100", "?token=new&expires=200"] {
+        let signed = source(&format!("https://{host}/track.mp3{query}"), discriminator);
+        assert_eq!(layout.root(&signed), expected);
+    }
+}
+
+#[kithara::test]
+fn signed_query_identity_keeps_the_existing_disk_digest() {
+    let layout =
+        QueryIdentityLayout::new([QueryIdentityRule::new(["cdn.example.com"], ["id", "fmt"])]);
+    for query in [
+        "id=42&fmt=flac&token=old",
+        "token=new&fmt=flac&id=42&expires=200",
+    ] {
+        let signed = source(&format!("https://cdn.example.com/track.m3u8?{query}"), None);
+        assert_eq!(layout.root(&signed), "1c2cc9b17742dc9d36792fe2920d91be");
+    }
+}
