@@ -1119,12 +1119,12 @@ async fn a_queue_plays_every_track_end_to_end(
 async fn offline_pcm_wait_keeps_modeled_producer_delay_virtual() {
     use std::num::NonZeroU32;
 
-    use ::kithara::signal::AudioSpec;
+    use ::kithara::{signal::AudioSpec, worker::Wake};
     use kithara_render::mock::{PacketRing, wait_for_packet};
 
     let spec = AudioSpec::stereo(NonZeroU32::new(SAMPLE_RATE).expect("sample rate"));
     let delay = Duration::from_millis(1_500);
-    let mut ring = PacketRing::with_wake(spec, delay, 1, 1, true, Default::default());
+    let mut ring = PacketRing::with_wake(spec, delay, 1, 1, true, Wake::default());
     let receiver = ring.receiver.take().expect("offline consumer");
     let started = time::Instant::now();
     let producer = task::spawn(async move {

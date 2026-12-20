@@ -9,6 +9,9 @@ use crate::{
     platform::{parse_feature, parse_platform},
 };
 
+/// Delimits immutable clock-test identities in compiled native test binaries.
+pub const CLOCK_TEST_MARKER: &str = "\0KITHARA_CLOCK_TEST\0";
+
 bitflags::bitflags! {
     /// Execution modes and explicit boolean settings of a test attribute.
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
