@@ -371,14 +371,18 @@ where
         timeout: Option<Duration>,
         reader_cancel: Option<&kithara_stream::ReaderControl>,
     ) -> StreamResult<WaitOutcome> {
-        match timeout {
-            Some(_) => self.probe_range(range, timeout),
-            None => self
-                .signal
-                .wait_range_blocking(&self.cancel, reader_cancel, || {
-                    self.probe_range(range.clone(), Some(Duration::ZERO))
-                }),
+        if timeout.is_some() {
+            return self.probe_range(range, timeout);
         }
+        let outcome = self
+            .signal
+            .wait_range_blocking(&self.cancel, reader_cancel, || {
+                self.probe_range(range.clone(), Some(Duration::ZERO))
+            })?;
+        if self.cancel.is_cancelled() {
+            return Err(StreamError::Source(crate::HlsError::Cancelled.into()));
+        }
+        Ok(outcome)
     }
 
     delegate! {
@@ -643,6 +647,38 @@ pub(super) mod tests {
 
     pub(crate) fn switch_coord() -> (Arc<TestHlsCoord>, EventBus, TestPlanCtx, Arc<AbrState>) {
         switch_coord_with_reason(AbrReason::ManualOverride)
+    }
+
+    #[kithara::test(tokio)]
+    #[case::probe(Some(Duration::ZERO))]
+    #[case::blocking(None)]
+    async fn cancelled_source_wait_is_terminal(#[case] budget: Option<Duration>) {
+        let (coord, _bus, _ctx, _abr_state) = switch_coord();
+        coord.cancel.cancel();
+        let runtime = Handle::try_current().expect("reader test runtime");
+        let result = spawn_blocking_on(&runtime, move || coord.wait_range(0..1, budget, None))
+            .await
+            .expect("cancelled source wait joins");
+        assert!(
+            matches!(result, Err(StreamError::Source(SourceError::Cancelled))),
+            "source cancellation must stop the read, not request a retry: {result:?}"
+        );
+    }
+
+    #[kithara::test(tokio)]
+    async fn reader_cancellation_keeps_source_wait_interrupted() {
+        let (coord, _bus, _ctx, _abr_state) = switch_coord();
+        let reader = ReaderControl::new(Some(coord.cancel.clone()));
+        reader.cancel();
+        let source_cancel = coord.cancel.clone();
+        let runtime = Handle::try_current().expect("reader test runtime");
+        let result = spawn_blocking_on(&runtime, move || {
+            coord.wait_range(0..1, None, Some(&reader))
+        })
+        .await
+        .expect("cancelled reader wait joins");
+        assert!(matches!(result, Ok(WaitOutcome::Interrupted)), "{result:?}");
+        assert!(!source_cancel.is_cancelled(), "the source remains live");
     }
 
     fn switch_coord_with_reason(

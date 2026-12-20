@@ -1,5 +1,4 @@
 use kithara_platform::{
-    flash,
     sync::{WaitGate, Weak},
     time::Duration,
 };
@@ -61,6 +60,7 @@ fn wait_until(receiver: &PcmReceiver, watchdog: &mut HangDetector, available: im
     });
 }
 
+/// External transports own I/O pacing; PCM readiness is an internal edge.
 pub(super) fn wait_until_with_context<C: HangDump>(
     receiver: &PcmReceiver,
     watchdog: &mut HangDetector<C>,
@@ -82,7 +82,6 @@ pub(super) fn wait_until_with_context<C: HangDump>(
             on_expired(watchdog, waited);
         }
         receiver.wake.wake();
-        let _real_io = flash::real_io();
         let slice = watchdog.remaining().min(consts::WAKE_WAIT_SLICE);
         kithara::probe_event!(pcm_wait_started);
         let edge_moved = ready.wait_timeout(since, slice);

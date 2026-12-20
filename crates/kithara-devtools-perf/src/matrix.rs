@@ -22,12 +22,16 @@ use kithara_devtools_test::{LaneChoice, LaneToggles, NextestAction, inventory_ar
 use toml::{Table, Value};
 
 use crate::{
-    evidence,
+    clock_inventory, evidence,
     evidence::{MatrixPlan, PlannedLane, RepeatMeta},
     lanes::{Lane, RunPaths, primary_lane_name, sanitize},
 };
 
 pub(crate) struct MatrixParams {
+    pub(crate) suite_lane: Option<String>,
+    pub(crate) profile: Option<String>,
+    pub(crate) no_block: bool,
+    pub(crate) features: Vec<String>,
     pub(crate) data_dir: PathBuf,
     pub(crate) target_root: PathBuf,
     pub(crate) run_id: String,
@@ -70,19 +74,32 @@ pub(crate) fn run(params: &MatrixParams, project: &ProjectConfig, root: &Path) -
     let config = read_bounded_utf8(&config_path, MAX_MANIFEST_BYTES as u64, "nextest config")?;
     let mut planned = Vec::new();
     for lane in lanes {
-        let runner = resolve(
+        let mut runner = resolve(
             &project.test,
             &LaneChoice {
                 backend: &lane.backend,
-                lane: &project.test.default_lane,
+                lane: params
+                    .suite_lane
+                    .as_deref()
+                    .unwrap_or(&project.test.default_lane),
                 toggles: LaneToggles {
                     flash: lane.flash,
-                    no_block: false,
+                    no_block: params.no_block,
                     load: false,
                 },
             },
         )?;
-        let mut arguments = vec!["--profile".to_owned(), project.perf.nextest_profile.clone()];
+        runner.features.extend(params.features.iter().cloned());
+        runner.features.sort();
+        runner.features.dedup();
+        let mut arguments = vec![
+            "--profile".to_owned(),
+            params
+                .profile
+                .as_ref()
+                .unwrap_or(&project.perf.nextest_profile)
+                .clone(),
+        ];
         arguments.extend(params.extra.iter().cloned());
         arguments.extend(["--stress-count=1".to_owned(), "--retries=0".to_owned()]);
         planned.push(PlannedLane {
@@ -164,7 +181,10 @@ fn run_repeat(
     isolated_config(
         &paths.run_dir.join("nextest.toml"),
         &config_path,
-        &project.perf.nextest_profile,
+        params
+            .profile
+            .as_deref()
+            .unwrap_or(&project.perf.nextest_profile),
         &junit_path,
     )?;
     let mut arguments = vec![
@@ -193,6 +213,8 @@ fn run_repeat(
     }
     let json = read_bounded_utf8(&inventory_path, MAX_INVENTORY_BYTES, "matrix inventory")?;
     validate_inventory(&json)?;
+    fs::write(&inventory_path, clock_inventory::annotate(&json)?)
+        .context("retain compiled clock declarations")?;
     let preparation_secs = prepared.elapsed().as_secs_f64();
     let mut command = lane.runner.command(NextestAction::Run, &arguments)?;
     command
@@ -416,7 +438,7 @@ fn git_head(root: &Path) -> Result<String> {
     command_text(root, "git", &["rev-parse", "HEAD"])
 }
 
-fn ensure_source(root: &Path, expected: &str) -> Result<()> {
+pub(super) fn ensure_source(root: &Path, expected: &str) -> Result<()> {
     ensure!(
         git_head(root)? == expected,
         "measurement source revision changed"
@@ -496,7 +518,8 @@ store-failure-output = true
         fs::write(
             temp.path().join("Cargo.toml"),
             "[package]\nname = \"matrix_subject\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\
-         [workspace]\n[lib]\npath = \"lib.rs\"\n",
+         [workspace]\n[lib]\npath = \"lib.rs\"\n\
+         [features]\nno-block = []\nselected-lane = []\n",
         )
         .expect("subject manifest");
         fs::write(
@@ -514,6 +537,12 @@ fn passes() {
         r#"KITHARA_TEST_CLOCK {{"test":"matrix_subject::passes","pid":{},"mode":"real","elapsed_ns":12}}"#,
         std::process::id(),
     );
+}
+
+#[cfg(feature = "selected-lane")]
+#[test]
+fn selected() {
+    assert!(cfg!(feature = "no-block"));
 }
 "##,
         )
@@ -572,6 +601,10 @@ fn passes() {
 
     fn params(output: &Path, run_id: &str) -> MatrixParams {
         MatrixParams {
+            suite_lane: None,
+            profile: None,
+            no_block: false,
+            features: Vec::new(),
             data_dir: output.join("data"),
             target_root: output.join("targets"),
             run_id: run_id.to_owned(),
@@ -579,6 +612,40 @@ fn passes() {
             lanes: vec![LANE.to_owned()],
             repeats: 1,
         }
+    }
+
+    #[test]
+    fn alternate_suite_keeps_its_inventory_features_and_requested_profile() {
+        let (subject, mut project) = fixture();
+        let output = tempfile::tempdir().expect("measurement output");
+        let mut lane = project.test.lanes["workspace"].clone();
+        let TestRunner::Nextest(runner) = &mut lane.runner else {
+            panic!("fixture uses nextest");
+        };
+        runner.filter = Some("test(=selected)".to_owned());
+        project.test.lanes.insert("alternate".to_owned(), lane);
+        project.test.no_block.items.push("no-block".to_owned());
+        let mut request = params(output.path(), "alternate");
+        request.suite_lane = Some("alternate".to_owned());
+        request.profile = Some("default".to_owned());
+        request.no_block = true;
+        request.features.push("selected-lane".to_owned());
+
+        run(&request, &project, subject.path()).expect("execute alternate selection");
+
+        let paths = RunPaths::new(&request.data_dir, &request.run_id);
+        let (plan, runs) = evidence::read_matrix(&paths, &request.run_id).expect("bound evidence");
+        assert_eq!(plan.lanes[0].runner.lane, "alternate");
+        assert!(
+            plan.lanes[0]
+                .runner
+                .features
+                .iter()
+                .any(|name| name == "selected-lane")
+        );
+        assert_eq!(&plan.lanes[0].arguments[..2], ["--profile", "default"]);
+        assert_eq!(runs[0].1.len(), 1);
+        assert_eq!(runs[0].1[0].name, "selected");
     }
 
     #[test]
@@ -810,7 +877,7 @@ fn passes() {
             git_head(subject.path()).expect("subject revision")
         );
         assert_eq!(runs.len(), 2);
-        for (lane, cases) in &runs {
+        for (lane, cases, _) in &runs {
             assert_eq!(lane, LANE);
             assert_eq!(cases.len(), 1);
             assert_eq!(cases[0].name, "passes");
@@ -890,6 +957,10 @@ mod tests {
     fn zero_repetitions_are_rejected_before_execution() {
         let temp = tempfile::tempdir().expect("matrix fixture");
         let params = MatrixParams {
+            suite_lane: None,
+            profile: None,
+            no_block: false,
+            features: Vec::new(),
             data_dir: temp.path().to_owned(),
             target_root: temp.path().join("targets"),
             run_id: "zero".to_owned(),

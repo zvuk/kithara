@@ -303,14 +303,19 @@ fn grid_spectrum(window: &[f32], fs: u32) -> Vec<f64> {
         folded[index % period] += weight * f64::from(*sample);
     }
     let period_f = period.to_f64().expect("small test count");
+    let twiddles: Vec<(f64, f64)> = (0..period)
+        .map(|step| {
+            let phase = TAU * step.to_f64().expect("small test count") / period_f;
+            (phase.cos(), phase.sin())
+        })
+        .collect();
     (0..=period / 2)
         .map(|bin| {
             let (mut re, mut im) = (0.0, 0.0);
             for (index, value) in folded.iter().enumerate() {
-                let phase =
-                    TAU * (bin * index % period).to_f64().expect("small test count") / period_f;
-                re += value * phase.cos();
-                im -= value * phase.sin();
+                let (cos, sin) = twiddles[bin * index % period];
+                re += value * cos;
+                im -= value * sin;
             }
             2.0 * re.hypot(im) / length
         })

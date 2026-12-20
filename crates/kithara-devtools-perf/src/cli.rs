@@ -1,4 +1,5 @@
 use std::{
+    num::NonZeroUsize,
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -8,8 +9,8 @@ use clap::{Args, Subcommand};
 use kithara_devtools_context::Ctx;
 
 use crate::{
-    lanes::RunPaths, matrix, matrix::MatrixParams, profile, profile::ProfileParams, report, slow,
-    trace, trace::TraceParams,
+    evidence, lanes::RunPaths, matrix, matrix::MatrixParams, profile, profile::ProfileParams,
+    report, slow, trace, trace::TraceParams,
 };
 
 #[derive(Debug, Args)]
@@ -38,6 +39,18 @@ enum PerfCommand {
 
 #[derive(Debug, Args)]
 struct MatrixCli {
+    /// Test lane whose complete selection is measured.
+    #[arg(long)]
+    suite_lane: Option<String>,
+    /// Nextest policy used for the measurement and its inventory.
+    #[arg(long)]
+    profile: Option<String>,
+    /// Enable the lane's blocking checks, as in the native CI gates.
+    #[arg(long)]
+    no_block: bool,
+    /// Additional Cargo features recorded in the measured runner.
+    #[arg(long, value_delimiter = ',')]
+    features: Vec<String>,
     /// Identifier for this measurement run; default: run-<unix-secs>.
     #[arg(long)]
     run_id: Option<String>,
@@ -79,7 +92,7 @@ struct ProfileCli {
     lane: Option<String>,
     /// Profile only the first N slow tests (pilot use).
     #[arg(long)]
-    limit: Option<usize>,
+    limit: Option<NonZeroUsize>,
     #[arg(long)]
     data_dir: PathBuf,
     #[arg(long)]
@@ -133,6 +146,10 @@ pub fn run(args: &PerfArgs, ctx: &Ctx) -> Result<()> {
                 None => default_run_id()?,
             };
             let params = MatrixParams {
+                suite_lane: cli.suite_lane.clone(),
+                profile: cli.profile.clone(),
+                no_block: cli.no_block,
+                features: cli.features.clone(),
                 run_id,
                 data_dir: cli.data_dir.clone(),
                 target_root: cli.target_root.clone(),
@@ -147,7 +164,7 @@ pub fn run(args: &PerfArgs, ctx: &Ctx) -> Result<()> {
             let lane = match &cli.lane {
                 Some(lane) => lane.clone(),
                 None => {
-                    slow::load_report(&RunPaths::new(&data_dir, &cli.run_id), &cli.run_id)?
+                    evidence::read_plan(&RunPaths::new(&data_dir, &cli.run_id), &cli.run_id)?
                         .primary_lane
                 }
             };
@@ -159,14 +176,15 @@ pub fn run(args: &PerfArgs, ctx: &Ctx) -> Result<()> {
                 timeout_secs: cli.timeout_secs,
                 limit: cli.limit,
             };
-            profile::run(&params, &ctx.config)
+            profile::run(&params, &ctx.config, &ctx.root)
         }
         PerfCommand::Report(cli) => {
             let data_dir = ctx.root.join(&cli.data_dir);
             let lane = match &cli.lane {
                 Some(lane) => lane.clone(),
                 None => {
-                    slow::load_report(&RunPaths::new(&data_dir, &cli.run_id), &cli.run_id)?
+                    evidence::read_plan(&RunPaths::new(&data_dir, &cli.run_id), &cli.run_id)
+                        .context("cannot resolve primary report lane; specify --lane to invalidate a known report")?
                         .primary_lane
                 }
             };
@@ -198,4 +216,58 @@ fn default_run_id() -> Result<String> {
         .context("clock before epoch")?
         .as_secs();
     Ok(format!("run-{secs}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+
+    use clap::Parser;
+
+    use super::*;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: PerfArgs,
+    }
+
+    fn parse_profile(limit: Option<&str>) -> clap::error::Result<ProfileCli> {
+        let mut args = vec![
+            "perf",
+            "profile",
+            "--data-dir",
+            "fixture-data",
+            "--target-root",
+            "fixture-target",
+            "--run-id",
+            "fixture-run",
+        ];
+        if let Some(limit) = limit {
+            args.push("--limit");
+            args.push(limit);
+        }
+        let PerfCommand::Profile(cli) = Cli::try_parse_from(args)?.args.command else {
+            panic!("profile argv selects the profile command");
+        };
+        Ok(cli)
+    }
+
+    #[test]
+    fn profile_limit_zero_rejects_before_run() {
+        let error = parse_profile(Some("0")).expect_err("zero profile limit");
+        assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn profile_limit_positive_accepts() {
+        let cli = parse_profile(Some("3")).expect("positive profile limit");
+        assert_eq!(cli.limit, NonZeroUsize::new(3));
+    }
+
+    #[test]
+    fn profile_limit_omitted_is_unlimited() {
+        let cli = parse_profile(None).expect("omitted profile limit");
+        assert_eq!(cli.limit, None);
+    }
 }

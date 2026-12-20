@@ -102,7 +102,6 @@ async fn abr_escapes_stalled_initial_variant(#[case] backend: DecoderBackend) {
         .as_ref()
         .and_then(kithara::abr::AbrHandle::current_variant_index);
     let flash = flash::ambient_snapshot();
-    let wall = proof_wall.elapsed();
 
     assert!(
         load_virtual >= consts::SOFT_TIMEOUT,
@@ -136,10 +135,20 @@ async fn abr_escapes_stalled_initial_variant(#[case] backend: DecoderBackend) {
          escaped_chunks={escaped_chunks}, drained={drained}, \
          final_variant={final_variant:?}. backend={backend:?}.",
     );
+    drop(abr);
+    spawn_blocking(move || {
+        worker
+            .shutdown_and_join()
+            .expect("stalled-ABR worker teardown");
+    })
+    .await
+    .expect("worker teardown join");
+    drop(helper);
+    let wall = proof_wall.elapsed();
     if flash {
         assert!(
             wall < consts::FLASH_WALL_BUDGET,
-            "modeled stalled-ABR open, escape and PCM drain must finish below one \
+            "modeled stalled-ABR setup, escape, PCM drain and teardown must finish below one \
              wall second under Flash: wall={wall:?}, load_virtual={load_virtual:?}, \
              frames={frames}. backend={backend:?}.",
         );

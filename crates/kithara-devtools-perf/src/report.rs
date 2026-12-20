@@ -1,33 +1,123 @@
-use std::{collections::BTreeMap, fmt::Write, fs, path::Path};
+use std::{collections::BTreeMap, fmt::Write, fs, io::ErrorKind, path::Path};
 
-use anyhow::{Context, Result};
-use kithara_devtools_context::common::project::ProjectConfig;
+use anyhow::{Context, Result, ensure};
+use kithara_devtools_context::{common::project::ProjectConfig, io};
+use sha2::{Digest, Sha256};
 
 use crate::{
-    gecko::{ProfileSummary, summarize},
+    evidence,
+    gecko::ProfileSummary,
     lanes::RunPaths,
-    profile::IsolatedRun,
+    profile::{
+        IsolatedRun, ProfileOutput, expected_profile_identities, lane_slow_identities,
+        validate_profiles,
+    },
     slow,
     slow::SlowReport,
 };
 
-pub(crate) fn render_report(
-    slow: &SlowReport,
-    isolated: &[IsolatedRun],
-    summaries: &BTreeMap<(String, String), ProfileSummary>,
-) -> String {
+struct CaptureProvenance {
+    bundle_sha256: String,
+    captures: Vec<(String, String, String)>,
+}
+
+struct ReportView<'a> {
+    summaries: &'a BTreeMap<(String, String), ProfileSummary>,
+    provenance: &'a CaptureProvenance,
+    slow: &'a SlowReport,
+    isolated: &'a [IsolatedRun],
+    commit: &'a str,
+    lane: &'a str,
+    pilot: Option<(usize, usize, &'a str)>,
+}
+
+struct QualifiedProfiles {
+    summaries: BTreeMap<(String, String), ProfileSummary>,
+    provenance: CaptureProvenance,
+    isolated: Vec<IsolatedRun>,
+    pilot: bool,
+}
+
+fn ownership_marker(run_id: &str, lane: &str) -> String {
+    let identity = serde_json::json!([run_id, lane]).to_string();
+    format!("<!-- kithara-perf-report:v1:{} -->", hex::encode(identity))
+}
+
+fn report_is_owned(bytes: &[u8], run_id: &str, lane: &str) -> bool {
+    bytes.starts_with(format!("{}\n", ownership_marker(run_id, lane)).as_bytes())
+}
+
+fn bundle_digest(isolated: &[u8], selection: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(isolated);
+    hasher.update(selection);
+    hex::encode(hasher.finalize())
+}
+
+fn capture_provenance(
+    isolated_bytes: &[u8],
+    selection_bytes: &[u8],
+    runs: &[IsolatedRun],
+) -> CaptureProvenance {
+    CaptureProvenance {
+        bundle_sha256: bundle_digest(isolated_bytes, selection_bytes),
+        captures: runs
+            .iter()
+            .map(|run| {
+                (
+                    run.suite.clone(),
+                    run.name.clone(),
+                    run.profile_sha256.clone().unwrap_or_default(),
+                )
+            })
+            .collect(),
+    }
+}
+
+fn write_stamp(out: &mut String, run_id: &str, lane: &str, threshold_ms: f64, commit: &str) {
+    let _ = writeln!(out, "Lane: {lane}");
+    let _ = writeln!(out, "Threshold: {threshold_ms}");
+    let _ = writeln!(out, "Run: {run_id}");
+    let _ = writeln!(out, "Commit: {commit}");
+}
+
+fn write_provenance(out: &mut String, provenance: &CaptureProvenance) {
+    out.push_str("\n## Capture provenance\n\n");
+    let _ = writeln!(out, "- bundle: {}", provenance.bundle_sha256);
+    for (suite, name, digest) in &provenance.captures {
+        let _ = writeln!(out, "- {suite} {name}: {digest}");
+    }
+}
+
+fn render_report(view: &ReportView<'_>) -> String {
     let mut out = String::new();
-    let _ = write!(out, "# Test-suite perf report - {}\n\n", slow.run_id);
+    let _ = writeln!(out, "{}", ownership_marker(&view.slow.run_id, view.lane));
+    let _ = write!(out, "# Test-suite perf report - {}\n\n", view.slow.run_id);
+    write_stamp(
+        &mut out,
+        &view.slow.run_id,
+        view.lane,
+        view.slow.threshold_ms,
+        view.commit,
+    );
+    out.push_str("Status: VALID\n");
+    write_provenance(&mut out, view.provenance);
+    if let Some((selected, full, lane)) = view.pilot {
+        let _ = write!(
+            out,
+            "\nPilot profile selection: {selected} of {full} slow tests in {lane}. This report does not qualify full coverage.\n"
+        );
+    }
     let mut class_totals: BTreeMap<&str, f64> = BTreeMap::new();
     let (mut total_on, mut total_off) = (0.0, 0.0);
-    for summary in summaries.values() {
+    for summary in view.summaries.values() {
         total_on += summary.on_cpu_ms;
         total_off += summary.off_cpu_ms;
         for wait in &summary.waits {
             *class_totals.entry(wait.class.as_str()).or_default() += wait.ms;
         }
     }
-    out.push_str("## Totals across profiled tests\n\n");
+    out.push_str("\n## Totals across profiled tests\n\n");
     let _ = write!(
         out,
         "- on-CPU: {:.0}ms, off-CPU (waiting): {:.0}ms\n\n",
@@ -39,12 +129,13 @@ pub(crate) fn render_report(
     for (class, ms) in classes {
         let _ = writeln!(out, "| {class} | {ms:.0} |");
     }
-    let iso: BTreeMap<(String, String), &IsolatedRun> = isolated
+    let iso: BTreeMap<(String, String), &IsolatedRun> = view
+        .isolated
         .iter()
         .map(|run| ((run.suite.clone(), run.name.clone()), run))
         .collect();
     out.push_str("\n## Top-20 cards\n");
-    for test in slow.tests.iter().take(20) {
+    for test in view.slow.tests.iter().take(20) {
         let key = (test.suite.clone(), test.name.clone());
         let _ = write!(out, "\n### {} {}\n\n", test.suite, test.name);
         for (lane, stat) in &test.lanes {
@@ -59,15 +150,16 @@ pub(crate) fn render_report(
             );
         }
         if let Some(run) = iso.get(&key) {
+            let digest = run.profile_sha256.as_deref().unwrap_or("missing");
             let _ = writeln!(
                 out,
-                "- isolated: {:.1}s exit={:?}{}",
+                "- isolated: {:.1}s exit={:?}{} digest={digest}",
                 run.secs,
                 run.exit_code,
                 if run.timed_out { " TIMED OUT" } else { "" }
             );
         }
-        if let Some(summary) = summaries.get(&key) {
+        if let Some(summary) = view.summaries.get(&key) {
             let _ = writeln!(
                 out,
                 "- on-CPU {:.0}ms / off-CPU {:.0}ms",
@@ -88,7 +180,7 @@ pub(crate) fn render_report(
         }
     }
     out.push_str("\n## Ranked candidates\n\n| rank score | test |\n|---|---|\n");
-    for test in &slow.tests {
+    for test in &view.slow.tests {
         let _ = writeln!(
             out,
             "| {:.0} | {} {} |",
@@ -98,144 +190,128 @@ pub(crate) fn render_report(
     out
 }
 
+fn render_invalid_report(run_id: &str, lane: &str, reason: &str) -> String {
+    format!(
+        "{}\n# Test-suite perf report - {run_id}\n\nStatus: INVALID\nLane: {lane}\nRun: {run_id}\nReason: {reason}\n",
+        ownership_marker(run_id, lane)
+    )
+}
+
+fn read_existing_report(path: &Path) -> Result<Option<Vec<u8>>> {
+    io::reject_symlink(path)?;
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("read {}", path.display())),
+    }
+}
+
+fn qualify_report(
+    project: &ProjectConfig,
+    paths: &RunPaths,
+    run_id: &str,
+    lane: &str,
+) -> Result<String> {
+    let frame_prefix = project
+        .perf
+        .frame_prefix
+        .as_deref()
+        .unwrap_or(&project.project.name);
+    let slow = slow::load_report(paths, run_id)?;
+    let (plan, _) = evidence::read_matrix(paths, run_id)?;
+    ensure!(
+        plan.lanes.iter().any(|measured| measured.name == lane),
+        "lane {lane} has no measured inventory"
+    );
+    let qualified = load_qualified_profiles(paths, &slow, lane, &plan.commit, frame_prefix)?;
+    Ok(render_report(&ReportView {
+        slow: &slow,
+        isolated: &qualified.isolated,
+        summaries: &qualified.summaries,
+        pilot: qualified.pilot.then_some((
+            qualified.isolated.len(),
+            lane_slow_identities(&slow, lane).len(),
+            lane,
+        )),
+        lane,
+        commit: &plan.commit,
+        provenance: &qualified.provenance,
+    }))
+}
+
 pub(crate) fn run(
     project: &ProjectConfig,
     data_dir: &Path,
     run_id: &str,
     lane: &str,
 ) -> Result<()> {
-    let frame_prefix = project
-        .perf
-        .frame_prefix
-        .as_deref()
-        .unwrap_or(&project.project.name);
+    evidence::component(run_id)?;
+    evidence::component(lane)?;
     let paths = RunPaths::new(data_dir, run_id);
-    let slow = slow::load_report(&paths, run_id)?;
-    let iso_path = paths.profiles_dir(lane).join("isolated.json");
-    let isolated: Vec<IsolatedRun> = serde_json::from_str(
-        &fs::read_to_string(&iso_path).with_context(|| format!("read {}", iso_path.display()))?,
-    )
-    .context("parse isolated.json")?;
-    let mut summaries = BTreeMap::new();
-    for run in &isolated {
-        if run.timed_out || !run.profile_path.is_file() {
-            continue;
+    let _claim = ProfileOutput::claim(&paths.profiles_dir(lane))?;
+    let report_path = paths.report_md(lane);
+    let existing = read_existing_report(&report_path)?;
+    if existing
+        .as_ref()
+        .is_some_and(|bytes| !report_is_owned(bytes, run_id, lane))
+    {
+        anyhow::bail!(
+            "refusing to overwrite unowned report {}",
+            report_path.display()
+        );
+    }
+    match qualify_report(project, &paths, run_id, lane) {
+        Ok(markdown) => {
+            io::atomic_write(&report_path, markdown.as_bytes())
+                .with_context(|| format!("write {}", report_path.display()))?;
+            println!("[perf report] wrote {}", report_path.display());
+            Ok(())
         }
-        let json = match fs::read_to_string(&run.profile_path) {
-            Ok(json) => json,
-            Err(err) => {
-                println!(
-                    "[perf report] skip profile {} ({err:#})",
-                    run.profile_path.display()
-                );
-                continue;
+        Err(error) => {
+            if existing.is_some() {
+                let invalid = render_invalid_report(run_id, lane, &format!("{error:#}"));
+                if let Err(invalidation) = io::atomic_write(&report_path, invalid.as_bytes()) {
+                    return Err(error.context(format!(
+                        "invalidate {} failed: {invalidation:#}",
+                        report_path.display()
+                    )));
+                }
             }
-        };
-        match summarize(&json, 20, frame_prefix) {
-            Ok(summary) => {
-                summaries.insert((run.suite.clone(), run.name.clone()), summary);
-            }
-            Err(err) => println!(
-                "[perf report] skip profile {} ({err:#})",
-                run.profile_path.display()
-            ),
+            Err(error)
         }
     }
-    fs::write(
-        paths.report_md(),
-        render_report(&slow, &isolated, &summaries),
-    )
-    .context("write report.md")?;
-    println!("[perf report] wrote {}", paths.report_md().display());
-    Ok(())
+}
+
+fn load_qualified_profiles(
+    paths: &RunPaths,
+    slow: &SlowReport,
+    lane: &str,
+    commit: &str,
+    frame_prefix: &str,
+) -> Result<QualifiedProfiles> {
+    let evidence_dir = paths.profile_evidence_dir(lane);
+    let iso_path = evidence_dir.join("isolated.json");
+    let isolated_bytes =
+        fs::read(&iso_path).with_context(|| format!("read {}", iso_path.display()))?;
+    let isolated: Vec<IsolatedRun> = serde_json::from_slice(&isolated_bytes)
+        .with_context(|| format!("parse {}", iso_path.display()))?;
+    let selection_path = evidence_dir.join("selection.json");
+    let selection_bytes =
+        fs::read(&selection_path).with_context(|| format!("read {}", selection_path.display()))?;
+    let recorded = serde_json::from_slice(&selection_bytes)
+        .with_context(|| format!("parse {}", selection_path.display()))?;
+    let expected = expected_profile_identities(slow, lane, &recorded, commit)?;
+    let summaries = validate_profiles(&isolated, &expected, &evidence_dir, 20, frame_prefix)?;
+    let provenance = capture_provenance(&isolated_bytes, &selection_bytes, &isolated);
+    let full = lane_slow_identities(slow, lane);
+    Ok(QualifiedProfiles {
+        isolated,
+        summaries,
+        provenance,
+        pilot: expected.len() < full.len(),
+    })
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use super::*;
-    use crate::{
-        gecko::{ProfileSummary, WaitBucket},
-        profile::IsolatedRun,
-        slow::{LaneStat, SlowReport, SlowTest},
-    };
-
-    #[test]
-    fn cached_slow_report_requires_raw_matrix_before_rendering() {
-        let temp = tempfile::tempdir().expect("report fixture");
-        let paths = RunPaths::new(temp.path(), "run");
-        fs::create_dir(&paths.run_dir).expect("run directory");
-        fs::write(
-            paths.slow_json(),
-            r#"{"run_id":"run","threshold_ms":1000,"primary_lane":"flash-on-http","tests":[]}"#,
-        )
-        .expect("cached slow report");
-
-        let error = run(
-            &ProjectConfig::default(),
-            temp.path(),
-            "run",
-            "flash-on-http",
-        )
-        .expect_err("cached statistics cannot replace raw matrix evidence");
-
-        assert!(format!("{error:#}").contains("matrix.json"));
-        assert!(!paths.report_md().exists());
-    }
-
-    #[test]
-    fn renders_cards_and_ranking() {
-        let mut lanes = BTreeMap::new();
-        lanes.insert(
-            "flash-on-http".to_owned(),
-            LaneStat {
-                median_ms: 2500.0,
-                min_ms: 2000.0,
-                max_ms: 3000.0,
-                repeats: 3,
-                failed: 0,
-                clocks: BTreeMap::new(),
-            },
-        );
-        let slow = SlowReport {
-            run_id: "run-1".to_owned(),
-            threshold_ms: 1000.0,
-            primary_lane: "flash-on-http".to_owned(),
-            tests: vec![SlowTest {
-                suite: "s".to_owned(),
-                name: "slow_t".to_owned(),
-                lanes,
-                rank_score: 2500.0,
-            }],
-        };
-        let isolated = vec![IsolatedRun {
-            suite: "s".to_owned(),
-            name: "slow_t".to_owned(),
-            secs: 2.1,
-            exit_code: Some(0),
-            timed_out: false,
-            profile_path: "/p".into(),
-        }];
-        let mut summaries = BTreeMap::new();
-        summaries.insert(
-            ("s".to_owned(), "slow_t".to_owned()),
-            ProfileSummary {
-                on_cpu_ms: 100.0,
-                off_cpu_ms: 2000.0,
-                waits: vec![WaitBucket {
-                    class: "condvar".to_owned(),
-                    attributed: "demo_x::y".to_owned(),
-                    ms: 1800.0,
-                }],
-                cpu: vec![],
-            },
-        );
-        let out = render_report(&slow, &isolated, &summaries);
-
-        assert!(out.contains("slow_t"));
-        assert!(out.contains("condvar"));
-        assert!(out.contains("demo_x::y"));
-        assert!(out.contains("## Ranked candidates"));
-    }
-}
+#[path = "../tests/contracts/report.rs"]
+mod tests;

@@ -111,6 +111,15 @@ pub(crate) fn make_clock_measurement_stmt(args: &TestArgs, fn_name: &Ident) -> T
     }
 }
 
+/// Declare clock instrumentation independently of runtime measurement output.
+pub(crate) fn make_clock_metadata_stmt(fn_name: &Ident) -> TokenStream2 {
+    let name = fn_name.unraw().to_string();
+    let marker = kithara_test_args::CLOCK_TEST_MARKER;
+    quote! {
+        ::core::hint::black_box(concat!(#marker, module_path!(), "::", #name, #marker));
+    }
+}
+
 /// Native synchronous statements own credit after their ambient scope is installed.
 pub(crate) fn wrap_with_sync_participation(body: &TokenStream2, args: &TestArgs) -> TokenStream2 {
     if args.flags().contains(TestFlags::LOOM) || args.flash() == Some(false) {
@@ -598,6 +607,7 @@ pub(crate) fn sync_test_body(
     remaining_attrs: &[&Attribute],
 ) -> TokenStream2 {
     let resident = make_binary_resident_stmt();
+    let clock_metadata = make_clock_metadata_stmt(fn_name);
     let timed = wrap_with_timeout(body, args, false, fn_name, ret_type);
     let body = finalize_body(&timed, args, fn_name, false, true);
     let unit_guard = expects_panic(remaining_attrs).then(|| {
@@ -608,6 +618,7 @@ pub(crate) fn sync_test_body(
     });
     quote! {{
         #resident
+        #clock_metadata
         #unit_guard
         let __result = #body;
         #[cfg(not(target_arch = "wasm32"))]
@@ -698,6 +709,7 @@ mod tests {
         assert_eq!(expanded.matches("make_binary_resident").count(), 1);
         let resident = expanded.find("make_binary_resident");
         for operation in [
+            "black_box",
             "override_timeout",
             "ClockMeasurement :: start",
             "recv_timeout",

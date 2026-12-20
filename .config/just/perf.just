@@ -43,6 +43,44 @@ native:
 suite *ARGS:
     just _xtask perf "$@"
 
+# Collect both clocks and profile each measured offender on a prepared runner.
+[positional-arguments]
+census BACKEND OUTPUT SUITE="workspace":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    backend="$1"
+    output="$2"
+    suite="$3"
+    if [[ "$output" != /* ]]; then
+      echo "census output must be an absolute path" >&2
+      exit 2
+    fi
+    export KITHARA_HANG_DUMP_DIR="$output/hang"
+    export KITHARA_HANG_PREKILL_SECS=110
+    target_root="${CARGO_TARGET_DIR:-$PWD/target}/perf-census"
+    selection=(--test-threads=3)
+    if [[ "$suite" == integration-regressions ]]; then
+      selection+=(--ignore-default-filter)
+    fi
+    for mode in on off; do
+      lane="flash-$mode-$backend"
+      run_id="run-$$-$mode"
+      checks=()
+      if [[ "$mode" == on ]]; then
+        checks+=(--no-block)
+        if [[ "$suite" == apple ]]; then
+          checks+=(--features kithara-app/system-log)
+        fi
+      fi
+      just perf suite matrix --data-dir "$output" --target-root "$target_root" \
+        --run-id "$run_id" --repeats 3 --suite-lane "$suite" --profile ci \
+        --lane "$lane" ${checks[@]+"${checks[@]}"} -- "${selection[@]}"
+      just perf suite slow --data-dir "$output" --run-id "$run_id"
+      just perf suite profile --data-dir "$output" --target-root "$target_root" \
+        --run-id "$run_id" --lane "$lane"
+      just perf suite report --data-dir "$output" --run-id "$run_id" --lane "$lane"
+    done
+
 [positional-arguments]
 compare *ARGS:
     just _xtask perf-compare "$@"

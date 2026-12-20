@@ -5,6 +5,26 @@ use super::{
 };
 
 #[test]
+fn census_jobs_require_an_explicit_request_and_block_on_failure() {
+    let config = GitlabConfig::load(&workspace_root());
+    for (job, lane) in [
+        ("deep:flash-census-linux", "flash-census-linux"),
+        ("deep:flash-census-apple", "flash-census-apple"),
+    ] {
+        let mut variables = BTreeMap::from([
+            ("KITHARA_PIPELINE_KIND", "platforms"),
+            ("KITHARA_ONLY", "all"),
+        ]);
+        assert!(effective_rule_decision(&config, job, &variables, None).is_none());
+        variables.insert("KITHARA_ONLY", lane);
+        let decision = effective_rule_decision(&config, job, &variables, None)
+            .expect("explicit census request");
+        assert_ne!(decision.when.as_deref(), Some("manual"));
+        assert_eq!(decision.allow_failure, Some(false));
+    }
+}
+
+#[test]
 fn manual_scope_runs_named_checks_and_does_not_inherit_draft_reuse() {
     let config = GitlabConfig::load(&workspace_root());
     let variables = BTreeMap::from([

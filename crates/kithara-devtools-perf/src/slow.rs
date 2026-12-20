@@ -46,7 +46,7 @@ struct ClockReceipt<'a> {
     elapsed_ns: u128,
 }
 
-fn clock_receipt(case: &CaseTiming) -> Option<ClockReceipt<'_>> {
+fn clock_receipt<'a>(case: &'a CaseTiming, expected: &str) -> Option<ClockReceipt<'a>> {
     if case.flaky || case.output_truncated {
         return None;
     }
@@ -56,8 +56,31 @@ fn clock_receipt(case: &CaseTiming) -> Option<ClockReceipt<'_>> {
         .filter_map(|line| line.strip_prefix("KITHARA_TEST_CLOCK "));
     let receipt: ClockReceipt<'_> = serde_json::from_str(receipts.next()?).ok()?;
     let (_, name) = receipt.test.split_once("::")?;
-    (name == case.name && receipt.mode != Clock::Unmeasured && receipts.next().is_none())
-        .then_some(receipt)
+    (receipt.test == expected
+        && name == case.name
+        && receipt.mode != Clock::Unmeasured
+        && receipts.next().is_none())
+    .then_some(receipt)
+}
+
+/// Require receipts for identities declared instrumented before test execution.
+fn validate_clock_receipts(runs: &[LaneCases]) -> Result<()> {
+    for (lane, cases, declarations) in runs {
+        for case in cases {
+            let expected = declarations
+                .get(&(case.suite.clone(), case.name.clone()))
+                .with_context(|| {
+                    format!("missing clock declaration for {} {}", case.suite, case.name)
+                })?;
+            ensure!(
+                !expected.instrumented || clock_receipt(case, &expected.identity).is_some(),
+                "missing or invalid clock receipt for {} {} in {lane}",
+                case.suite,
+                case.name
+            );
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -106,10 +129,14 @@ pub(crate) fn aggregate(
     primary_lane: &str,
 ) -> SlowReport {
     let mut by_test: TestSamples = BTreeMap::new();
-    for (lane, cases) in runs {
+    for (lane, cases, declarations) in runs {
         for case in cases {
+            let key = (case.suite.clone(), case.name.clone());
+            let receipt = declarations
+                .get(&key)
+                .and_then(|expected| clock_receipt(case, &expected.identity));
             let entry = by_test
-                .entry((case.suite.clone(), case.name.clone()))
+                .entry(key)
                 .or_default()
                 .entry(lane.clone())
                 .or_default();
@@ -117,7 +144,6 @@ pub(crate) fn aggregate(
             if case.failing() {
                 entry.failed += 1;
             }
-            let receipt = clock_receipt(case);
             let clock = receipt.as_ref().map_or(Clock::Unmeasured, |row| row.mode);
             let stat = entry.clocks.entry(clock).or_default();
             stat.samples += 1;
@@ -260,6 +286,7 @@ pub(crate) fn run(data_dir: &Path, run_id: &str, threshold_ms: f64, check: bool)
     validate_threshold(threshold_ms)?;
     let paths = RunPaths::new(data_dir, run_id);
     let (plan, runs) = evidence::read_matrix(&paths, run_id)?;
+    validate_clock_receipts(&runs)?;
     let report = aggregate(&runs, run_id, threshold_ms, &plan.primary_lane);
     fs::write(paths.slow_json(), serde_json::to_vec_pretty(&report)?).context("write slow.json")?;
     fs::write(paths.slow_md(), render_md(&report)).context("write slow.md")?;
@@ -313,6 +340,7 @@ pub(crate) fn load_report(paths: &RunPaths, run_id: &str) -> Result<SlowReport> 
     ensure!(cached.run_id == run_id, "slow report run identity mismatch");
     validate_threshold(cached.threshold_ms)?;
     let (plan, runs) = evidence::read_matrix(paths, run_id)?;
+    validate_clock_receipts(&runs)?;
     Ok(aggregate(
         &runs,
         run_id,
@@ -324,6 +352,7 @@ pub(crate) fn load_report(paths: &RunPaths, run_id: &str) -> Result<SlowReport> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock_inventory::ClockDeclaration;
 
     fn case(suite: &str, name: &str, secs: f64) -> CaseTiming {
         let mut timing = CaseTiming::default();
@@ -333,23 +362,94 @@ mod tests {
         timing
     }
 
+    fn run_cases(lane: &str, cases: Vec<CaseTiming>) -> LaneCases {
+        let declarations = cases
+            .iter()
+            .map(|case| {
+                (
+                    (case.suite.clone(), case.name.clone()),
+                    ClockDeclaration {
+                        identity: format!("{}::{}", case.suite.replace('-', "_"), case.name),
+                        instrumented: true,
+                    },
+                )
+            })
+            .collect();
+        (lane.to_owned(), cases, declarations)
+    }
+
+    #[test]
+    fn clock_receipts_cannot_cross_crate_namespaces() {
+        const WRONG: &str =
+            r#"KITHARA_TEST_CLOCK {"test":"wrong_crate::tests::foo","mode":"real","elapsed_ns":1}"#;
+        let mut actual = case("actual-crate", "tests::foo", 0.1);
+        actual.output = WRONG.to_owned();
+        let mut other = case("wrong-crate", "tests::foo", 0.1);
+        other.output = WRONG.to_owned();
+        let mut runs = vec![run_cases("lane", vec![actual, other])];
+        validate_clock_receipts(&runs).expect_err("another crate cannot supply the receipt");
+        runs[0].1[0].output = WRONG.replace("wrong_crate", "actual_crate");
+        validate_clock_receipts(&runs).expect("each receipt belongs to its own crate");
+    }
+
+    #[test]
+    fn clock_validation_accepts_mixed_instrumented_and_plain_cases() {
+        let mut measured = case("suite", "measured", 0.1);
+        measured.output =
+            r#"KITHARA_TEST_CLOCK {"test":"suite::measured","mode":"real","elapsed_ns":1}"#
+                .to_owned();
+        let runs: Vec<_> = (0..3)
+            .map(|_| {
+                let mut run = run_cases(
+                    "lane",
+                    vec![measured.clone(), case("suite", "property_test", 0.1)],
+                );
+                run.2
+                    .get_mut(&("suite".to_owned(), "property_test".to_owned()))
+                    .expect("declared plain case")
+                    .instrumented = false;
+                run
+            })
+            .collect();
+        validate_clock_receipts(&runs).expect("ordinary tests have no clock instrumentation");
+    }
+
+    #[test]
+    fn clock_validation_rejects_complete_receipt_loss_for_one_identity() {
+        let mut measured = case("suite", "measured", 0.1);
+        measured.output =
+            r#"KITHARA_TEST_CLOCK {"test":"suite::measured","mode":"real","elapsed_ns":1}"#
+                .to_owned();
+        let runs: Vec<_> = (0..3)
+            .map(|_| {
+                run_cases(
+                    "lane",
+                    vec![measured.clone(), case("suite", "missing", 0.1)],
+                )
+            })
+            .collect();
+        let error = validate_clock_receipts(&runs)
+            .expect_err("each inventory identity requires receipts in all three repeats");
+        assert!(error.to_string().contains("suite missing"), "{error:#}");
+    }
+
     #[test]
     fn aggregates_median_and_ranks() {
         let primary = "flash-on-http";
         let runs = vec![
-            (
-                primary.to_owned(),
+            run_cases(
+                primary,
                 vec![case("s", "slow_t", 2.0), case("s", "fast_t", 0.1)],
             ),
-            (
-                primary.to_owned(),
+            run_cases(
+                primary,
                 vec![case("s", "slow_t", 3.0), case("s", "fast_t", 0.1)],
             ),
-            (
-                primary.to_owned(),
+            run_cases(
+                primary,
                 vec![case("s", "slow_t", 2.5), case("s", "fast_t", 0.1)],
             ),
-            ("flash-off-http".to_owned(), vec![case("s", "slow_t", 4.0)]),
+            run_cases("flash-off-http", vec![case("s", "slow_t", 4.0)]),
         ];
         let report = aggregate(&runs, "run-1", 1000.0, primary);
 
@@ -373,7 +473,7 @@ mod tests {
     fn a_slow_repetition_is_retained_behind_a_fast_median() {
         let lane = "flash-on-http";
         let runs =
-            [0.1, 0.1, 1.5].map(|seconds| (lane.to_owned(), vec![case("s", "outlier", seconds)]));
+            [0.1, 0.1, 1.5].map(|seconds| run_cases(lane, vec![case("s", "outlier", seconds)]));
         let report = aggregate(&runs, "run-1", 1000.0, lane);
 
         assert_eq!(report.tests.len(), 1);
@@ -388,7 +488,7 @@ mod tests {
     fn an_exact_threshold_repetition_is_retained() {
         let lane = "flash-on-http";
         let runs =
-            [0.1, 0.1, 1.0].map(|seconds| (lane.to_owned(), vec![case("s", "boundary", seconds)]));
+            [0.1, 0.1, 1.0].map(|seconds| run_cases(lane, vec![case("s", "boundary", seconds)]));
         let report = aggregate(&runs, "run-1", 1000.0, lane);
 
         assert_eq!(report.tests.len(), 1);
@@ -400,7 +500,7 @@ mod tests {
         let lane = "flash-on-http";
         let mut retried = case("s", "retried", 2.0);
         retried.flaky = true;
-        let report = aggregate(&[(lane.to_owned(), vec![retried])], "run-1", 1000.0, lane);
+        let report = aggregate(&[run_cases(lane, vec![retried])], "run-1", 1000.0, lane);
 
         assert_eq!(report.tests[0].lanes[lane].failed, 1);
     }
@@ -413,7 +513,7 @@ mod tests {
         let mut real = case("suite", "tests::test", 1.25);
         real.output = r#"KITHARA_TEST_CLOCK {"test":"suite::tests::test","pid":2,"mode":"real","elapsed_ns":1100000000}"#.into();
         let unknown = case("suite", "tests::test", 1.1);
-        let runs = [flash, real, unknown].map(|case| (lane.to_owned(), vec![case]));
+        let runs = [flash, real, unknown].map(|case| run_cases(lane, vec![case]));
         let report = aggregate(&runs, "run-1", 1000.0, lane);
         let clocks = &report.tests[0].lanes[lane].clocks;
 
@@ -432,19 +532,19 @@ mod tests {
 
         let mut timing = case("suite", "tests::test_other", 1.0);
         timing.output = RECEIPT.into();
-        assert!(clock_receipt(&timing).is_none());
+        assert!(clock_receipt(&timing, "suite::tests::test").is_none());
 
         timing.name = "tests::test".into();
         timing.output = format!("{RECEIPT}\n{RECEIPT}");
-        assert!(clock_receipt(&timing).is_none());
+        assert!(clock_receipt(&timing, "suite::tests::test").is_none());
 
         timing.output = RECEIPT.into();
         timing.flaky = true;
-        assert!(clock_receipt(&timing).is_none());
+        assert!(clock_receipt(&timing, "suite::tests::test").is_none());
 
         timing.flaky = false;
         timing.output_truncated = true;
-        assert!(clock_receipt(&timing).is_none());
+        assert!(clock_receipt(&timing, "suite::tests::test").is_none());
     }
 
     #[test]

@@ -1,26 +1,38 @@
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
-    fs,
+    collections::{BTreeMap, BTreeSet, HashMap, btree_map::Entry, hash_map::DefaultHasher},
+    fs::{self, File},
+    hash::{Hash, Hasher},
+    io::{ErrorKind, Read, Write},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     process::{Child, Command},
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail};
-use kithara_devtools_context::common::project::ProjectConfig;
+use anyhow::{Context, Result, bail, ensure};
+use kithara_devtools_context::{common::project::ProjectConfig, io, lock::FileLock};
+use kithara_devtools_test::{NextestAction, inventory_args};
+use same_file::Handle;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tempfile::{Builder, NamedTempFile, TempDir};
 
 use crate::{
-    lanes::{Lane, RunPaths, sanitize},
-    list::nextest_list,
+    evidence,
+    gecko::{self, ProfileSummary},
+    lanes::{RunPaths, evidence_dir, sanitize},
+    list::parse_list,
+    matrix::ensure_source,
     slow,
 };
 
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct IsolatedRun {
     pub(crate) exit_code: Option<i32>,
+    pub(crate) profile_sha256: Option<String>,
     pub(crate) profile_path: PathBuf,
+    pub(crate) execution: String,
     pub(crate) name: String,
     pub(crate) suite: String,
     pub(crate) timed_out: bool,
@@ -28,7 +40,7 @@ pub(crate) struct IsolatedRun {
 }
 
 pub(crate) struct ProfileParams {
-    pub(crate) limit: Option<usize>,
+    pub(crate) limit: Option<NonZeroUsize>,
     pub(crate) data_dir: PathBuf,
     pub(crate) target_root: PathBuf,
     pub(crate) lane: String,
@@ -36,7 +48,200 @@ pub(crate) struct ProfileParams {
     pub(crate) timeout_secs: u64,
 }
 
-pub(crate) fn samply_command(program: &str, out: &Path, binary: &Path, test: &str) -> Command {
+pub(crate) fn capture_path(profiles: &Path, suite: &str, name: &str) -> PathBuf {
+    profiles.join(relative_capture_path(suite, name))
+}
+
+pub(crate) fn relative_capture_path(suite: &str, name: &str) -> PathBuf {
+    PathBuf::from(sanitize(suite)).join(format!("{}.profile.json", sanitize(name)))
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProfileSelection {
+    pub(crate) limit: Option<NonZeroUsize>,
+    pub(crate) commit: String,
+    pub(crate) lane: String,
+    pub(crate) run_id: String,
+    pub(crate) selected: Vec<(String, String)>,
+    pub(crate) threshold_ms: f64,
+}
+
+pub(crate) fn lane_slow_identities(slow: &slow::SlowReport, lane: &str) -> Vec<(String, String)> {
+    slow.tests
+        .iter()
+        .filter(|test| {
+            test.lanes
+                .get(lane)
+                .is_some_and(|stat| stat.max_ms >= slow.threshold_ms)
+        })
+        .map(|test| (test.suite.clone(), test.name.clone()))
+        .collect()
+}
+
+pub(crate) fn selected_profile_identities(
+    slow: &slow::SlowReport,
+    lane: &str,
+    limit: Option<NonZeroUsize>,
+) -> Vec<(String, String)> {
+    lane_slow_identities(slow, lane)
+        .into_iter()
+        .take(limit.map_or(usize::MAX, NonZeroUsize::get))
+        .collect()
+}
+
+pub(crate) fn expected_profile_identities(
+    slow: &slow::SlowReport,
+    lane: &str,
+    recorded: &ProfileSelection,
+    commit: &str,
+) -> Result<Vec<(String, String)>> {
+    ensure!(
+        recorded.threshold_ms.to_bits() == slow.threshold_ms.to_bits(),
+        "profile selection threshold mismatch"
+    );
+    ensure!(
+        recorded.run_id == slow.run_id,
+        "profile run identity mismatch"
+    );
+    ensure!(
+        recorded.commit == commit,
+        "profile source revision mismatch"
+    );
+    ensure!(
+        recorded.lane == lane,
+        "profile selection lane {} does not match {lane}",
+        recorded.lane
+    );
+    let expected = selected_profile_identities(slow, lane, recorded.limit);
+    ensure!(
+        recorded.selected == expected,
+        "profile selection does not match the slow report for {lane}"
+    );
+    Ok(expected)
+}
+
+fn validate_capture_paths(profiles: &Path, expected: &[(String, String)]) -> Result<()> {
+    let mut paths = BTreeSet::new();
+    for (suite, name) in expected {
+        ensure!(
+            paths.insert(capture_path(profiles, suite, name)),
+            "profile identities have colliding paths: {suite} {name}"
+        );
+    }
+    Ok(())
+}
+
+pub(crate) struct ProfileOutput {
+    _lock: FileLock,
+    directory: PathBuf,
+}
+
+impl ProfileOutput {
+    fn begin(&self) -> Result<TempDir> {
+        self.ensure_unused()?;
+        Builder::new()
+            .prefix(".profile-stage-")
+            .tempdir_in(&self.directory)
+            .context("create private profile attempt")
+    }
+
+    pub(crate) fn claim(directory: &Path) -> Result<Self> {
+        let directory =
+            std::path::absolute(directory).context("resolve profile output directory")?;
+        fs::create_dir_all(&directory)
+            .with_context(|| format!("create {}", directory.display()))?;
+        let lock = io::lock_publication(&directory, ".kithara-perf.lock", "perf lane output")?;
+        Ok(Self {
+            directory,
+            _lock: lock,
+        })
+    }
+
+    fn ensure_unused(&self) -> Result<()> {
+        for path in [
+            evidence_dir(&self.directory),
+            self.directory.join("isolated.json"),
+            self.directory.join("selection.json"),
+        ] {
+            match fs::symlink_metadata(&path) {
+                Ok(_) => bail!("profile evidence already exists: {}", path.display()),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error).with_context(|| format!("inspect {}", path.display()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn publish(
+        &self,
+        mut staging: TempDir,
+        isolated: &[IsolatedRun],
+        selection: &ProfileSelection,
+        root: &Path,
+    ) -> Result<()> {
+        self.ensure_unused()?;
+        ensure!(
+            staging.path().parent() == Some(self.directory.as_path()),
+            "profile staging must share its output directory"
+        );
+        validate_profiles(isolated, &selection.selected, staging.path(), 0, "")?;
+        ensure_source(root, &selection.commit)?;
+        let destination = evidence_dir(&self.directory);
+        let isolated_json =
+            serde_json::to_vec_pretty(isolated).context("serialize isolated runs")?;
+        let selection_json =
+            serde_json::to_vec_pretty(selection).context("serialize profile selection")?;
+        for (name, bytes) in [
+            ("isolated.json", isolated_json),
+            ("selection.json", selection_json),
+        ] {
+            let path = staging.path().join(name);
+            let mut file =
+                File::create_new(&path).with_context(|| format!("create staged {name}"))?;
+            file.write_all(&bytes)
+                .with_context(|| format!("write staged {name}"))?;
+            file.sync_all()
+                .with_context(|| format!("sync staged {name}"))?;
+        }
+        self.ensure_unused()?;
+        fs::rename(staging.path(), &destination).context("commit profile evidence bundle")?;
+        staging.disable_cleanup(true);
+        Ok(())
+    }
+}
+
+fn validate_profile_identities(runs: &[IsolatedRun], expected: &[(String, String)]) -> Result<()> {
+    let mut captured = BTreeSet::new();
+    for run in runs {
+        ensure!(
+            captured.insert((run.suite.clone(), run.name.clone())),
+            "duplicate profile capture for {} {}",
+            run.suite,
+            run.name
+        );
+    }
+    let expected_set: BTreeSet<_> = expected.iter().cloned().collect();
+    ensure!(
+        expected_set.len() == expected.len(),
+        "duplicate expected profile identity"
+    );
+    ensure!(
+        captured == expected_set,
+        "profile captures do not match the selected slow tests"
+    );
+    Ok(())
+}
+
+pub(crate) fn samply_command(
+    program: &str,
+    out: &Path,
+    binary: &Path,
+    test: &str,
+    execution: &Path,
+) -> Command {
     let mut cmd = Command::new(program);
     cmd.arg("record")
         .arg("--unstable-presymbolicate")
@@ -47,7 +252,9 @@ pub(crate) fn samply_command(program: &str, out: &Path, binary: &Path, test: &st
         .arg(binary)
         .arg(test)
         .arg("--exact")
-        .arg("--nocapture");
+        .arg("--nocapture")
+        .arg("--logfile")
+        .arg(execution);
     cmd
 }
 
@@ -305,35 +512,66 @@ fn wait_with_timeout(child: &mut Child, timeout: Duration) -> Result<(Option<i32
     }
 }
 
-pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig) -> Result<()> {
+pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig, root: &Path) -> Result<()> {
     let paths = RunPaths::new(&params.data_dir, &params.run_id);
     let slow = slow::load_report(&paths, &params.run_id)?;
-    let Some(lane) = Lane::by_name(&project.perf, &params.lane) else {
-        bail!("unknown lane `{}`", params.lane);
-    };
-    let target_dir = params.target_root.join(&params.lane);
-    let suites = nextest_list(project, lane.flash, &lane.backend, &target_dir)?;
+    let (plan, _) = evidence::read_matrix(&paths, &params.run_id)?;
+    let lane = plan
+        .lanes
+        .iter()
+        .find(|lane| lane.name == params.lane)
+        .with_context(|| format!("lane {} has no measured inventory", params.lane))?;
     let out_root = paths.profiles_dir(&params.lane);
+    let output = ProfileOutput::claim(&out_root)?;
+    output.ensure_unused()?;
+    ensure_source(root, &plan.commit)?;
+    let expected = selected_profile_identities(&slow, &params.lane, params.limit);
+    validate_capture_paths(&out_root, &expected)?;
+    let target_dir = params.target_root.join(&params.lane);
+    let listed = lane
+        .runner
+        .command(NextestAction::List, &inventory_args(&lane.arguments)?)?
+        .current_dir(root)
+        .env("CARGO_TARGET_DIR", target_dir)
+        .output()
+        .context("list measured profile selection")?;
+    ensure!(
+        listed.status.success(),
+        "profile inventory failed: {}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let suites = parse_list(&String::from_utf8(listed.stdout).context("profile inventory UTF-8")?)?;
+    let staging = output.begin()?;
     let mut isolated = Vec::new();
-    let selected = slow.tests.iter().take(params.limit.unwrap_or(usize::MAX));
     let program = project.tools.program("samply");
-    for test in selected {
-        let Some(suite) = suites.get(&test.suite) else {
-            println!(
-                "[perf profile] SKIP {} {} (suite not in list)",
-                test.suite, test.name
-            );
-            continue;
-        };
-        let dir = out_root.join(sanitize(&test.suite));
+    for (suite_name, test_name) in &expected {
+        ensure_source(root, &plan.commit)?;
+        let suite = suites.get(suite_name).with_context(|| {
+            format!("measured suite {suite_name} is missing from profile inventory")
+        })?;
+        let dir = staging.path().join(sanitize(suite_name));
         fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-        let out = dir.join(format!("{}.profile.json", sanitize(&test.name)));
-        let mut cmd = samply_command(program, &out, &suite.binary_path, &test.name);
-        cmd.current_dir(&suite.cwd);
+        let out = capture_path(staging.path(), suite_name, test_name);
+        ensure!(
+            !out.exists(),
+            "profile output already exists: {}",
+            out.display()
+        );
+        let execution_log = NamedTempFile::new().context("create test execution log")?;
+        let mut cmd = samply_command(
+            program,
+            &out,
+            &suite.binary_path,
+            test_name,
+            execution_log.path(),
+        );
+        cmd.current_dir(&suite.cwd)
+            .envs(&lane.runner.env)
+            .env("KITHARA_TEST_CLOCK_MEASUREMENT", "1");
         let clock = Instant::now();
         let mut child = match cmd.spawn() {
             Ok(child) => child,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Err(err) if err.kind() == ErrorKind::NotFound => {
                 bail!(
                     "{program} not found on PATH - install with `{}`",
                     project.tools.install_hint("samply", "cargo install samply")
@@ -344,181 +582,115 @@ pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig) -> Result<()>
         let (exit_code, timed_out) =
             wait_with_timeout(&mut child, Duration::from_secs(params.timeout_secs))?;
         let secs = clock.elapsed().as_secs_f64();
-        let symbolicated = if timed_out || !out.is_file() {
-            0
+        let (symbolicated, profile_sha256) = if timed_out || !out.is_file() {
+            (0, None)
         } else {
-            symbolicate_profile_file(&out)?
+            let symbolicated = symbolicate_profile_file(&out)?;
+            let bytes = fs::read(&out).context("read finalized capture")?;
+            (symbolicated, Some(hex::encode(Sha256::digest(&bytes))))
         };
         println!(
-            "[perf profile] {} {}: {secs:.1}s exit={exit_code:?} timed_out={timed_out} symbolicated={symbolicated}",
-            test.suite, test.name
+            "[perf profile] {suite_name} {test_name}: {secs:.1}s exit={exit_code:?} timed_out={timed_out} symbolicated={symbolicated}"
         );
+        let execution =
+            fs::read_to_string(execution_log.path()).context("read test execution log")?;
         isolated.push(IsolatedRun {
+            profile_sha256,
+            execution,
             secs,
             exit_code,
             timed_out,
-            suite: test.suite.clone(),
-            name: test.name.clone(),
-            profile_path: out,
+            suite: suite_name.clone(),
+            name: test_name.clone(),
+            profile_path: relative_capture_path(suite_name, test_name),
         });
     }
-    fs::create_dir_all(&out_root).with_context(|| format!("create {}", out_root.display()))?;
-    let json = serde_json::to_vec_pretty(&isolated).context("serialize isolated runs")?;
-    fs::write(out_root.join("isolated.json"), json).context("write isolated.json")?;
+    let selection = ProfileSelection {
+        threshold_ms: slow.threshold_ms,
+        run_id: params.run_id.clone(),
+        commit: plan.commit.clone(),
+        lane: params.lane.clone(),
+        limit: params.limit,
+        selected: expected,
+    };
+    output.publish(staging, &isolated, &selection, root)?;
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::*;
-
-    #[test]
-    fn cached_slow_report_requires_raw_matrix_before_listing() {
-        let temp = tempfile::tempdir().expect("profile fixture");
-        let paths = RunPaths::new(temp.path(), "run");
-        fs::create_dir(&paths.run_dir).expect("run directory");
-        fs::write(
-            paths.slow_json(),
-            r#"{"run_id":"run","threshold_ms":1000,"primary_lane":"flash-on-http","tests":[]}"#,
-        )
-        .expect("cached slow report");
-        let params = ProfileParams {
-            limit: None,
-            data_dir: temp.path().to_owned(),
-            target_root: temp.path().join("targets"),
-            lane: "flash-on-http".to_owned(),
-            run_id: "run".to_owned(),
-            timeout_secs: 1,
-        };
-
-        let error = run(&params, &ProjectConfig::default())
-            .expect_err("cached statistics cannot authorize profile execution");
-
-        assert!(format!("{error:#}").contains("matrix.json"));
-        assert!(!params.target_root.exists());
-        assert!(!paths.profiles_dir(&params.lane).exists());
-    }
-
-    #[test]
-    fn samply_command_shape() {
-        let cmd = samply_command(
-            "samply",
-            Path::new("/out/p.profile.json"),
-            Path::new("/bin/suite_light-abc"),
-            "offline::gapless",
+pub(crate) fn validate_profiles(
+    runs: &[IsolatedRun],
+    expected: &[(String, String)],
+    profiles: &Path,
+    top: usize,
+    frame_prefix: &str,
+) -> Result<BTreeMap<(String, String), ProfileSummary>> {
+    validate_profile_identities(runs, expected)?;
+    let profiles = std::path::absolute(profiles).context("resolve profile directory")?;
+    validate_capture_paths(&profiles, expected)?;
+    let mut captures: HashMap<u64, Vec<PathBuf>> = HashMap::new();
+    let mut summaries = BTreeMap::new();
+    for run in runs {
+        ensure!(
+            run.profile_path == relative_capture_path(&run.suite, &run.name),
+            "profile path does not match identity {} {}",
+            run.suite,
+            run.name
         );
-        let args: Vec<String> = cmd
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-
-        assert_eq!(cmd.get_program().to_string_lossy(), "samply");
-        assert_eq!(
-            args,
-            [
-                "record",
-                "--unstable-presymbolicate",
-                "--save-only",
-                "--output",
-                "/out/p.profile.json",
-                "--",
-                "/bin/suite_light-abc",
-                "offline::gapless",
-                "--exact",
-                "--nocapture"
-            ]
+        ensure!(
+            run.exit_code == Some(0) && !run.timed_out,
+            "incomplete profile for {} {}: exit={:?}, timed_out={}",
+            run.suite,
+            run.name,
+            run.exit_code,
+            run.timed_out,
         );
-    }
-
-    #[test]
-    fn samply_command_uses_the_configured_program() {
-        let cmd = samply_command(
-            "/opt/pinned/bin/samply",
-            Path::new("/tmp/out.json"),
-            Path::new("/tmp/suite"),
-            "case",
+        let expected_execution = format!("ok {}", run.name);
+        ensure!(
+            run.execution
+                .lines()
+                .eq(std::iter::once(expected_execution.as_str())),
+            "profile has no single successful test execution for {} {}",
+            run.suite,
+            run.name
         );
-
-        assert_eq!(
-            cmd.get_program(),
-            std::ffi::OsStr::new("/opt/pinned/bin/samply")
+        let path = profiles.join(&run.profile_path);
+        let capture = Handle::from_path(&path).context("open sampled profile")?;
+        let mut file = capture.as_file();
+        let mut json = String::new();
+        file.read_to_string(&mut json)
+            .context("read sampled profile")?;
+        let digest = hex::encode(Sha256::digest(json.as_bytes()));
+        ensure!(
+            run.profile_sha256.as_deref() == Some(digest.as_str()),
+            "profile digest mismatch for {} {}",
+            run.suite,
+            run.name
         );
+        let mut identity = DefaultHasher::new();
+        capture.hash(&mut identity);
+        let candidates = captures.entry(identity.finish()).or_default();
+        for previous in candidates.iter() {
+            let previous =
+                Handle::from_path(previous).context("compare sampled profile identity")?;
+            ensure!(
+                previous != capture,
+                "profile file reused for {} {}",
+                run.suite,
+                run.name
+            );
+        }
+        candidates.push(path);
+        let summary = gecko::summarize(&json, top, frame_prefix)
+            .with_context(|| format!("invalid capture for {} {}", run.suite, run.name))?;
+        summaries.insert((run.suite.clone(), run.name.clone()), summary);
     }
-
-    #[test]
-    fn symbolicates_function_names_from_samply_sidecar() {
-        let mut profile = serde_json::json!({
-            "libs": [
-                {
-                    "debugName": "demo_bin",
-                    "codeId": "ABCDEF"
-                },
-                {
-                    "debugName": "libsystem_kernel.dylib",
-                    "codeId": "123456"
-                }
-            ],
-            "threads": [{
-                "resourceTable": {
-                    "lib": [0, 1]
-                },
-                "frameTable": {
-                    "address": [4660, 4660],
-                    "func": [0, 1]
-                },
-                "funcTable": {
-                    "name": [0, 0],
-                    "resource": [0, 1]
-                },
-                "stringArray": [
-                    "0x1234",
-                    "demo_bin",
-                    "libsystem_kernel.dylib"
-                ]
-            }]
-        });
-        let symbols: SymbolSidecar = serde_json::from_value(serde_json::json!({
-            "string_table": [
-                "UNKNOWN",
-                "demo_mod::do_work",
-                "__psynch_cvwait"
-            ],
-            "data": [
-                {
-                    "debug_name": "demo_bin",
-                    "code_id": "abcdef",
-                    "symbol_table": [
-                        { "symbol": 1 }
-                    ],
-                    "known_addresses": [[4660, 0]]
-                },
-                {
-                    "debug_name": "libsystem_kernel.dylib",
-                    "code_id": "123456",
-                    "symbol_table": [
-                        { "symbol": 2 }
-                    ],
-                    "known_addresses": [[4660, 0]]
-                }
-            ]
-        }))
-        .expect("deserialize symbols");
-
-        let replaced =
-            symbolicate_profile_json_value(&mut profile, &symbols).expect("symbolicate profile");
-
-        assert_eq!(replaced, 2);
-        let thread = &profile["threads"][0];
-        let strings = thread["stringArray"].as_array().expect("strings");
-        let names = thread["funcTable"]["name"].as_array().expect("names");
-        let first_name =
-            usize::try_from(names[0].as_u64().expect("first name index")).expect("usize");
-        let second_name =
-            usize::try_from(names[1].as_u64().expect("second name index")).expect("usize");
-        assert_eq!(strings[first_name], "demo_mod::do_work");
-        assert_eq!(strings[second_name], "__psynch_cvwait");
-        assert_eq!(strings[0], "0x1234");
-    }
+    Ok(summaries)
 }
+
+#[cfg(test)]
+#[path = "../tests/contracts/profile.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "../tests/contracts/profile_publication.rs"]
+mod publication_tests;

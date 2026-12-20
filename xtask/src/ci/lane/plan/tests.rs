@@ -122,10 +122,10 @@ fn value(
 fn inventory_classifies_every_native_entrypoint_and_existing_lane_owner() {
     let ext = KitharaExt::load(&root()).unwrap();
     let catalog = Catalog::load(&root(), &ext.ci).unwrap();
-    assert_eq!(ext.ci.lanes.len(), 70);
+    assert_eq!(ext.ci.lanes.len(), 72);
     assert_eq!(ext.ci.planning.residuals.len(), 8);
-    assert_eq!(catalog.bindings.len(), 134);
-    assert_eq!(catalog.checks.len(), 98);
+    assert_eq!(catalog.bindings.len(), 136);
+    assert_eq!(catalog.checks.len(), 100);
     let qualification = &catalog.checks["deep-affected-parity"];
     assert!(qualification.kinds.is_empty());
     assert_eq!(

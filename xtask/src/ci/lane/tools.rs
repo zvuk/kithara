@@ -18,6 +18,7 @@ use crate::ci::{config::CiPins, environment::CacheTrust, process::Process};
 pub(super) enum Tool {
     Nextest,
     Critcmp,
+    Samply,
 }
 
 impl Tool {
@@ -25,6 +26,7 @@ impl Tool {
         match self {
             Self::Nextest => "nextest tool",
             Self::Critcmp => "critcmp tool",
+            Self::Samply => "samply tool",
         }
     }
 
@@ -32,13 +34,14 @@ impl Tool {
         match self {
             Self::Nextest => "cargo-nextest",
             Self::Critcmp => "critcmp",
+            Self::Samply => "samply",
         }
     }
 
     const fn version_args(self) -> &'static [&'static str] {
         match self {
             Self::Nextest => &["nextest", "--version"],
-            Self::Critcmp => &["--version"],
+            Self::Critcmp | Self::Samply => &["--version"],
         }
     }
 }
@@ -185,42 +188,45 @@ mod tests {
     };
 
     #[test]
-    fn bench_critcmp_reuses_the_versioned_job_tool_without_cargo_install() {
-        let temp = tempfile::tempdir().unwrap();
-        let cargo_home = temp.path().join("cargo");
-        let pins = fixture().pins;
-        let version = pins.cargo_tool_version("critcmp").unwrap();
-        let bin = cargo_home
-            .join("kithara-critcmp")
-            .join("review")
-            .join(format!("{}-{}", env::consts::OS, env::consts::ARCH))
-            .join(version)
-            .join("bin");
-        fs::create_dir_all(&bin).unwrap();
-        let fake = install_double(&temp.path().join("double"), "critcmp");
-        let installed = bin.join(format!("critcmp{}", env::consts::EXE_SUFFIX));
-        install_copy(&fake, &installed);
-        let trace = temp.path().join("trace");
-        let process = Process::new(
-            temp.path(),
-            BTreeMap::from([
-                ("CARGO_HOME".into(), cargo_home.into_os_string()),
-                ("KITHARA_CACHE_TRUST".into(), "review".into()),
-                (
-                    "KITHARA_TEST_STDOUT".into(),
-                    format!("critcmp {version}\n").into(),
-                ),
-                ("KITHARA_TEST_TRACE".into(), trace.clone().into_os_string()),
-            ]),
-        );
-        for _ in 0..2 {
-            assert_eq!(
-                prepare(&process, &pins, "missing-cargo", Tool::Critcmp).unwrap(),
-                Some(bin.clone())
+    fn pinned_job_tools_reuse_the_versioned_installation_without_cargo_install() {
+        for tool in [Tool::Critcmp, Tool::Samply] {
+            let name = tool.name();
+            let temp = tempfile::tempdir().unwrap();
+            let cargo_home = temp.path().join("cargo");
+            let pins = fixture().pins;
+            let version = pins.cargo_tool_version(name).unwrap();
+            let bin = cargo_home
+                .join(format!("kithara-{name}"))
+                .join("review")
+                .join(format!("{}-{}", env::consts::OS, env::consts::ARCH))
+                .join(version)
+                .join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            let fake = install_double(&temp.path().join("double"), name);
+            let installed = bin.join(format!("{name}{}", env::consts::EXE_SUFFIX));
+            install_copy(&fake, &installed);
+            let trace = temp.path().join("trace");
+            let process = Process::new(
+                temp.path(),
+                BTreeMap::from([
+                    ("CARGO_HOME".into(), cargo_home.into_os_string()),
+                    ("KITHARA_CACHE_TRUST".into(), "review".into()),
+                    (
+                        "KITHARA_TEST_STDOUT".into(),
+                        format!("{name} {version}\n").into(),
+                    ),
+                    ("KITHARA_TEST_TRACE".into(), trace.clone().into_os_string()),
+                ]),
             );
+            for _ in 0..2 {
+                assert_eq!(
+                    prepare(&process, &pins, "missing-cargo", tool).unwrap(),
+                    Some(bin.clone())
+                );
+            }
+            assert_eq!(fs::read_to_string(trace).unwrap(), "--version\n--version\n");
+            assert!(installed.is_file());
+            assert!(require_version(&format!("{name} 99"), name, version).is_err());
         }
-        assert_eq!(fs::read_to_string(trace).unwrap(), "--version\n--version\n");
-        assert!(installed.is_file());
-        assert!(require_version("critcmp 99", "critcmp", version).is_err());
     }
 }

@@ -4989,6 +4989,75 @@ kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 120
 
+[ext.ci.lanes.flash-census-linux]
+gitlab = { pool = ".linux-pool", offer_review = true, manual_only = true }
+semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
+] }
+cache_group = "linux"
+label = "Linux flash census"
+os = "linux"
+tools = ["cargo", "cargo-nextest", "just", "samply"]
+program = "just"
+steps = [
+  { args = [
+    "perf",
+    "census",
+    "wreq",
+    "{root}/.ci-artifacts/flash-census",
+  ], label = "Workspace census", env = { CARGO_BUILD_JOBS = "2" } },
+  { args = [
+    "perf",
+    "census",
+    "wreq",
+    "{root}/.ci-artifacts/flash-census",
+    "integration-regressions",
+  ], label = "Integration census", env = { CARGO_BUILD_JOBS = "2" } },
+]
+role = "deep"
+kinds_gitlab = ["branch", "merge-request", "quarantine", "platforms", "nightly"]
+kinds_github = ["nightly"]
+timeout_minutes = 180
+artifact = { name = "flash-census-linux", path = ".ci-artifacts/flash-census/", when = "always" }
+
+[ext.ci.lanes.flash-census-apple]
+gitlab = { offer_review = true, manual_only = true }
+semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
+], capabilities = [
+  "apple-sdk",
+] }
+cache_group = "macos"
+label = "Apple flash census"
+os = "macos"
+tools = ["cargo", "cargo-nextest", "just", "samply"]
+program = "just"
+steps = [
+  { args = [
+    "perf",
+    "census",
+    "apple",
+    "{root}/.ci-artifacts/flash-census",
+  ], label = "Workspace census", env = { CARGO_BUILD_JOBS = "2" } },
+  { args = [
+    "perf",
+    "census",
+    "wreq",
+    "{root}/.ci-artifacts/flash-census",
+    "apple",
+  ], label = "Apple feature selection census", env = { CARGO_BUILD_JOBS = "2" } },
+  { args = [
+    "perf",
+    "census",
+    "apple",
+    "{root}/.ci-artifacts/flash-census",
+    "integration-regressions",
+  ], label = "Integration census", env = { CARGO_BUILD_JOBS = "2" } },
+]
+role = "deep"
+kinds_gitlab = ["branch", "merge-request", "quarantine", "platforms"]
+kinds_github = []
+timeout_minutes = 180
+artifact = { name = "flash-census-apple", path = ".ci-artifacts/flash-census/", when = "always" }
+
 [ext.ci.lanes.deep-perf]
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
@@ -7801,6 +7870,8 @@ semantics = { kind = "diagnostic", acceptance = "native-exit" }
 ".gitlab/ci/deep.yml::deep:bench-macos" = ["deep-bench-macos"]
 ".gitlab/ci/deep.yml::deep:bench-unavailable" = ["deep-bench-unavailable"]
 ".gitlab/ci/deep.yml::deep:perf" = ["deep-perf"]
+".gitlab/ci/deep.yml::deep:flash-census-linux" = ["flash-census-linux"]
+".gitlab/ci/deep.yml::deep:flash-census-apple" = ["flash-census-apple"]
 ".gitlab/ci/deep.yml::deep:rtsan" = ["deep-rtsan"]
 ".gitlab/ci/deep.yml::deps:advisories" = ["deps-advisories"]
 ".gitlab/ci/deep.yml::deps:deny" = ["deps-deny"]

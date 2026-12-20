@@ -12,7 +12,7 @@ use ::kithara::{
     download::DownloaderEvent,
     events::{BusEvent, Envelope, EventReceiver, EventSet, TrackId},
     file::FileReaderEvent,
-    hls::DrmEvent,
+    hls::{DrmEvent, HlsEvent},
     host::Tap,
     platform::{
         time::{Duration, sleep, timeout},
@@ -459,7 +459,10 @@ impl SimHarness {
         drop(queue);
         queue_owner.close().await;
         drop(downloader);
-        drop(store);
+        let mut released = tokio::task::spawn_sync(move || store.close())
+            .await
+            .expect("cache close task");
+        assert!(released.changed().await.is_err(), "cache backend release");
         if let Some(mut capture) = capture.take() {
             capture.drain(0, cursor, metrics_end, true);
             let (probes, truncated) = usdt_trace::recorded();
@@ -1202,11 +1205,18 @@ where
     }
 }
 
-fn is_track_source_progress(event: &Envelope<TestEvent>, id: TrackId) -> bool {
+/// Whether attributed source work advances the awaited track's load.
+pub fn is_track_source_progress(event: &Envelope<TestEvent>, id: TrackId) -> bool {
     event.meta.track == Some(id)
         && matches!(
             &event.event,
-            TestEvent::Downloader(
+            TestEvent::Hls(
+                HlsEvent::PlaylistsLoaded { .. }
+                    | HlsEvent::SegmentReadComplete {
+                        bytes_read: 1..,
+                        ..
+                    }
+            ) | TestEvent::Downloader(
                 DownloaderEvent::RequestStarted { .. }
                     | DownloaderEvent::FirstByte {
                         status: 200..=299,

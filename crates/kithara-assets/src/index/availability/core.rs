@@ -268,13 +268,14 @@ impl AvailabilityIndex {
         self.inner.mark_dirty();
     }
 
+    /// Keep uncommitted ranges live; only committed changes dirty the manifest.
     pub(crate) fn record_write(&self, key: &ResourceKey, range: Range<u64>) {
         if range.start >= range.end {
             return;
         }
         let (root, path) = Self::resolve_refs(key);
         let entry = self.insert_or_get_entry(root, path);
-        if self.update(&entry, |next| next.insert(range.clone())) {
+        if self.update(&entry, |next| next.insert(range.clone()) && next.committed) {
             self.inner.mark_dirty();
         }
     }
@@ -674,11 +675,24 @@ mod tests {
     }
 
     #[kithara::test(timeout(Quick))]
+    fn uncommitted_writes_do_not_dirty_the_manifest() {
+        let idx = AvailabilityIndex::new();
+        let key = ResourceKey::relative("test_asset", "pending");
+        idx.record_write(&key, 0..10);
+        idx.record_write(&key, 10..20);
+        assert!(idx.contains_range(&key, 0..20));
+        assert!(!idx.inner.publication.dirty.load(Ordering::Acquire));
+        idx.record_commit(&key, 20);
+        assert!(idx.inner.publication.dirty.load(Ordering::Acquire));
+    }
+
+    #[kithara::test(timeout(Quick))]
     fn flush_source_does_not_clear_a_new_dirty_signal() {
         let idx = AvailabilityIndex::new();
         let k = ResourceKey::relative("test_asset", "file1");
 
         idx.record_write(&k, 0..10);
+        idx.record_commit(&k, 10);
         assert!(idx.inner.publication.dirty.swap(false, Ordering::AcqRel));
         idx.remove(&k);
         Flushable::flush(&*idx.inner).unwrap();
