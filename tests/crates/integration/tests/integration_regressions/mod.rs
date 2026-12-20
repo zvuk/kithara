@@ -1,3 +1,4 @@
+mod cache_commit_grows;
 mod commands_survive_switch_storm;
 mod first_sound_after_outage;
 mod lane_smoke;
