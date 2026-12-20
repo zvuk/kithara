@@ -57,7 +57,7 @@ impl Pitch {
 
 #[derive(Clone, Copy, PartialEq)]
 struct PitchLayout {
-    stages: Option<usize>,
+    cascade: Option<(usize, usize)>,
     native: bool,
     keylocked_unity: bool,
     passthrough: bool,
@@ -612,8 +612,12 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
     }
 
     fn pitch_layout(&self) -> PitchLayout {
+        let cascade = match self.engine.as_ref() {
+            Some(engine) => self.projection_cascade(engine.capabilities()).ok(),
+            None => self.projection_stages().ok().map(|stages| (stages, 0)),
+        };
         PitchLayout {
-            stages: self.projection_stages().ok(),
+            cascade,
             native: self.engine.as_ref().is_some_and(|engine| {
                 matches!(
                     self.native_projection_rates(

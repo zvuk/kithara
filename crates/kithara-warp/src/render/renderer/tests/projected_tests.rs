@@ -178,7 +178,7 @@ fn scalar_projected(
     let stages = renderer.projection_stages()?;
     let lookahead = (capabilities.latency().first() + capabilities.latency().second()) * stages;
     if !renderer.active {
-        renderer.prime_projected(span, stages)?;
+        renderer.prime_projected(span, stages, 0)?;
     }
     let frames = renderer.prepare_projected_output(span, lookahead, channels)?;
     for frame in 0..frames {

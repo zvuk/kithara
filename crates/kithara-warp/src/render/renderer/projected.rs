@@ -8,7 +8,7 @@ use kithara_stretch::{
 use super::{
     super::trajectory::Fraction,
     core::WarpRenderer,
-    mapping::{fraction, span_speed},
+    mapping::{correction_stages, fraction, span_speed},
 };
 
 #[cfg(all(test, feature = "stretch-signalsmith"))]
@@ -59,21 +59,49 @@ fn resize_buffer(buffer: &mut SampleBuffer, samples: usize) -> Result<(), Elasti
     Ok(())
 }
 
-fn stretch_stages_for(capabilities: ElasticCapabilities, stages: usize, fastest: f64) -> usize {
+pub(super) fn cascade_for(
+    capabilities: ElasticCapabilities,
+    correction: (f64, f64),
+    fastest: f64,
+) -> Result<(usize, usize), ElasticError> {
+    let (low, high) = correction;
+    let raw_stages = correction_stages(low, high)?;
     let latency = capabilities.latency();
-    if stages <= 1
+    if raw_stages <= 1
         || latency.first() == 0
         || latency.second() < 2
         || !capabilities.functions().contains(BackendCapabilities::RATE)
         || !capabilities.rate_envelope().contains_rate(0.5)
     {
-        return 0;
+        return Ok((raw_stages, 0));
     }
-    let mut count = 0;
-    while count < stages && fastest * f64::from(1_u32 << (count + 1)) <= 1.0 {
-        count += 1;
+    let max_lookahead = latency
+        .first()
+        .saturating_add(latency.second())
+        .saturating_mul(12)
+        .min(latency.first().saturating_mul(24));
+    let mut stages = raw_stages;
+    let mut stretch_stages = 0;
+    while stretch_stages < raw_stages && fastest * f64::from(1_u32 << (stretch_stages + 1)) <= 1.0 {
+        let next = stretch_stages + 1;
+        let packet = f64::from(1_u32 << next);
+        let Ok(next_stages) = correction_stages(low / packet, high / packet) else {
+            break;
+        };
+        let next_stages = next_stages.max(next);
+        let Some(lookahead) = stage_plans(latency, next_stages, next)[0]
+            .post
+            .checked_mul(1_usize << next)
+        else {
+            break;
+        };
+        if lookahead > max_lookahead {
+            break;
+        }
+        stages = next_stages;
+        stretch_stages = next;
     }
-    count
+    Ok((stages, stretch_stages))
 }
 
 fn stage_plans(latency: ElasticLatency, stages: usize, stretch_stages: usize) -> [StagePlan; 3] {
@@ -395,21 +423,12 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         &self,
         capabilities: ElasticCapabilities,
     ) -> Result<usize, ElasticError> {
-        let stages = self.projection_stages()?;
-        let stretch_stages = self.projection_stretch_stages(capabilities, stages);
+        let (stages, stretch_stages) = self.projection_cascade(capabilities)?;
         let plans = stage_plans(capabilities.latency(), stages, stretch_stages);
         plans[0]
             .post
             .checked_mul(1_usize << stretch_stages)
             .ok_or(ElasticError::SampleCountOverflow)
-    }
-
-    fn projection_stretch_stages(&self, capabilities: ElasticCapabilities, stages: usize) -> usize {
-        stretch_stages_for(
-            capabilities,
-            stages,
-            f64::from(self.trajectory.speed_bounds().1),
-        )
     }
 
     fn prepare_prime_source(
@@ -468,7 +487,12 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         resize_buffer(pending, count)
     }
 
-    fn prime_projected(&mut self, span: SourceSpan, stages: usize) -> Result<(), ElasticError> {
+    fn prime_projected(
+        &mut self,
+        span: SourceSpan,
+        stages: usize,
+        stretch_stages: usize,
+    ) -> Result<(), ElasticError> {
         let capabilities = self
             .engine
             .as_ref()
@@ -478,7 +502,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         if latency.first() == 0 || latency.second() == 0 {
             return Ok(());
         }
-        let stretch_stages = self.projection_stretch_stages(capabilities, stages);
         let plans = stage_plans(latency, stages, stretch_stages);
         self.prepare_prime_source(span, plans[0], stretch_stages)?;
         let speed = self.mapped_frame_speed(span.start(), self.spec.sample_rate, 0)?;
@@ -711,10 +734,9 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         {
             return self.render_native_projection(span, speed);
         }
-        let stages = self.projection_stages()?;
-        let stretch_stages = self.projection_stretch_stages(capabilities, stages);
+        let (stages, stretch_stages) = self.projection_cascade(capabilities)?;
         if !self.active {
-            self.prime_projected(span, stages)?;
+            self.prime_projected(span, stages, stretch_stages)?;
         }
         if stretch_stages > 0 {
             let plans = stage_plans(capabilities.latency(), stages, stretch_stages);
