@@ -298,17 +298,23 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
         range: Range<usize>,
         design: &SvfDesign,
     ) -> Result<(), FilterError> {
-        Self::process_fixed_loop(filter, planes, range, |filter, samples| {
-            filter.frame_samples(
-                simd,
-                samples,
-                || design.coefficients,
-                design.damping,
-                design.response,
-            );
-        })
+        simd.vectorize(
+            #[inline(always)]
+            || {
+                Self::process_fixed_loop(filter, planes, range, |filter, samples| {
+                    filter.frame_samples(
+                        simd,
+                        samples,
+                        || design.coefficients,
+                        design.damping,
+                        design.response,
+                    );
+                })
+            },
+        )
     }
 
+    #[inline(always)]
     fn process_fixed_loop<P, Frame>(
         filter: &mut Self,
         planes: &mut [P],
@@ -360,18 +366,23 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
         cutoffs: &[f64],
         (rate, q, response): (NonZeroU32, f64, Response),
     ) -> Result<(), FilterError> {
-        Self::process_variable_chunks(
-            planes,
-            (range, cutoffs),
-            (rate, q),
-            |samples, gain, damping| {
-                filter.frame_samples(
-                    simd,
-                    samples,
-                    || coefficients(gain, damping),
-                    damping,
-                    response,
-                );
+        simd.vectorize(
+            #[inline(always)]
+            || {
+                Self::process_variable_chunks(
+                    planes,
+                    (range, cutoffs),
+                    (rate, q),
+                    |samples, gain, damping| {
+                        filter.frame_samples(
+                            simd,
+                            samples,
+                            || coefficients(gain, damping),
+                            damping,
+                            response,
+                        );
+                    },
+                )
             },
         )
     }

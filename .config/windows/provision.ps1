@@ -286,6 +286,12 @@ foreach ($tool in $settings.cargo_tools.PSObject.Properties) {
     cargo install --locked --version $tool.Value $tool.Name
     if ($LASTEXITCODE -ne 0) { throw "cargo install $($tool.Name) failed" }
 }
+$sccacheVersion = & sccache --version
+if ($LASTEXITCODE -ne 0 -or $sccacheVersion.Trim() -ne "sccache $($settings.cargo_tools.sccache)") {
+    throw 'Windows provisioning requires the pinned sccache fallback'
+}
+[Environment]::SetEnvironmentVariable('KACHE_FALLBACK', 'sccache', 'Machine')
+[Environment]::SetEnvironmentVariable('KACHE_FALLBACK', 'sccache', 'Process')
 & kache daemon stop
 if ($LASTEXITCODE -ne 0) { throw 'could not drain compiler cache uploads' }
 

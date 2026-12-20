@@ -14,6 +14,46 @@ use kithara_devtools::lock::{FileLock, Wait};
 
 use crate::ci::{config::CiPins, environment::CacheTrust, process::Process};
 
+/// Complete a review pin before Cargo-backed CI commands use it.
+pub(crate) fn ensure_nightly(process: &Process, toolchain: &str) -> Result<()> {
+    // `rustup` refuses the query for a nightly it does not have, and that
+    // nightly is incomplete too. The installer reports any other failure.
+    let complete = process
+        .capture(
+            "rustup",
+            &["component", "list", "--installed", "--toolchain", toolchain],
+            "list installed Rust components",
+        )
+        .is_ok_and(|installed| {
+            crate::consts::NIGHTLY_PARTS
+                .iter()
+                .all(|part| installed.lines().any(|line| line.starts_with(*part)))
+        });
+    if !complete {
+        process.run(
+            "rustup",
+            &[
+                "toolchain",
+                "install",
+                toolchain,
+                "--profile",
+                "minimal",
+                "--component",
+                "rustfmt",
+                "--component",
+                "clippy",
+                "--component",
+                "rust-src",
+                "--target",
+                "wasm32-unknown-unknown",
+                "--no-self-update",
+            ],
+            "complete the pinned nightly toolchain",
+        )?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Tool {
     Nextest,
@@ -227,6 +267,100 @@ mod tests {
             assert_eq!(fs::read_to_string(trace).unwrap(), "--version\n--version\n");
             assert!(installed.is_file());
             assert!(require_version(&format!("{name} 99"), name, version).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod nightly_tests {
+    use super::*;
+    use crate::ci::process::Recording;
+
+    fn nightly_query(reply: &str) -> Recording {
+        Recording::default().with_reply(
+            &["rustup", "component", "list", "--installed", "--toolchain"],
+            reply,
+        )
+    }
+
+    /// A provisioned host must not reach the installer: the query is read-only,
+    /// and the installer needs the network.
+    #[test]
+    fn a_complete_nightly_costs_one_read_only_query() {
+        /// What `rustup component list --installed` prints for a nightly that
+        /// rebuilds `std` for WASM.
+        const COMPLETE_NIGHTLY: &str = "rustfmt-aarch64-apple-darwin\nclippy-aarch64-apple-darwin\nrust-src\nrust-std-wasm32-unknown-unknown\n";
+
+        let process = Process::recording(Path::new("checkout"), nightly_query(COMPLETE_NIGHTLY));
+
+        ensure_nightly(&process, "nightly-2026-09-30").unwrap();
+
+        let recording = process.recorded().unwrap();
+        let steps = recording.steps();
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        assert_eq!(steps[0].program, "rustup");
+        assert_eq!(
+            steps[0].args,
+            [
+                "component",
+                "list",
+                "--installed",
+                "--toolchain",
+                "nightly-2026-09-30",
+            ]
+        );
+    }
+
+    /// A host meets a new pin with a bare nightly, or with none. The lane
+    /// completes the nightly itself: a host is provisioned from the default
+    /// branch, so a review ref cannot wait for that.
+    #[test]
+    fn a_nightly_without_the_wasm_parts_is_completed() {
+        for installed in [
+            "",
+            "rustc-aarch64-apple-darwin\nrust-src\n",
+            "rustc-aarch64-apple-darwin\nrust-std-wasm32-unknown-unknown\n",
+            "rust-src\nrust-std-wasm32-unknown-unknown\n",
+            "rustfmt-aarch64-apple-darwin\nclippy-aarch64-apple-darwin\nrust-src\n",
+        ] {
+            let process = Process::recording(Path::new("checkout"), nightly_query(installed));
+
+            ensure_nightly(&process, "nightly-2026-09-30").unwrap();
+
+            let recording = process.recorded().unwrap();
+            let steps = recording.steps();
+            assert_eq!(steps.len(), 2, "installed: {installed:?}");
+            assert_eq!(steps[0].program, "rustup");
+            assert_eq!(
+                steps[0].args,
+                [
+                    "component",
+                    "list",
+                    "--installed",
+                    "--toolchain",
+                    "nightly-2026-09-30"
+                ]
+            );
+            assert_eq!(steps[1].program, "rustup");
+            assert_eq!(
+                steps[1].args,
+                [
+                    "toolchain",
+                    "install",
+                    "nightly-2026-09-30",
+                    "--profile",
+                    "minimal",
+                    "--component",
+                    "rustfmt",
+                    "--component",
+                    "clippy",
+                    "--component",
+                    "rust-src",
+                    "--target",
+                    "wasm32-unknown-unknown",
+                    "--no-self-update",
+                ]
+            );
         }
     }
 }

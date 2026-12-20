@@ -92,7 +92,7 @@ pub mod musical_binding;
     not(target_arch = "wasm32")
 ))]
 mod native;
-#[cfg(any(feature = "all", feature = "wasm"))]
+#[cfg(any(feature = "all", feature = "offline", feature = "wasm"))]
 pub mod offline;
 #[cfg(all(feature = "all", not(target_arch = "wasm32")))]
 pub mod output_continuity;
@@ -132,7 +132,7 @@ pub mod usdt_trace;
 /// production), so it lives here instead of beside one suite.
 #[cfg(all(feature = "all", not(target_arch = "wasm32")))]
 pub mod user_sim;
-#[cfg(any(feature = "all", feature = "wasm"))]
+#[cfg(any(feature = "all", feature = "offline", feature = "wasm"))]
 pub mod waits;
 
 #[cfg(feature = "all")]

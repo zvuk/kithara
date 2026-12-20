@@ -1055,16 +1055,28 @@ async fn a_crossfade_at_double_speed_starts_its_duration_before_the_outgoing_end
     let _ = append_loaded(&harness, &queue, &b).await;
     select_track(&harness, &queue, id_a).await;
 
-    let pcm = render_loop(&queue, &harness, MAX_BLOCKS).await;
-
-    let onset = first_onset_frame(&pcm, 0.005)
-        .expect("track A must produce non-silence within the render budget");
     let session_frames = |secs: f64| {
         num_traits::cast::<f64, usize>(f64::from(SAMPLE_RATE) * secs).unwrap_or(usize::MAX)
     };
-    let a_end = onset + session_frames(TRACK_SECS / f64::from(SPEED));
-    let fade_start = a_end - session_frames(f64::from(CROSSFADE_SECS));
+    let outgoing_frames = session_frames(TRACK_SECS / f64::from(SPEED));
     let channels = usize::from(CHANNELS);
+    let mut pcm = Vec::new();
+    let mut onset = None;
+    for _ in 0..MAX_BLOCKS {
+        pcm.extend(render_loop(&queue, &harness, 1).await);
+        onset = onset.or_else(|| first_onset_frame(&pcm, 0.005));
+        if onset.is_some_and(|start| pcm.len() / channels >= start + outgoing_frames + BLOCK_FRAMES)
+        {
+            break;
+        }
+    }
+    let onset = onset.expect("track A must produce non-silence within the render budget");
+    let a_end = onset + outgoing_frames;
+    assert!(
+        pcm.len() / channels >= a_end + BLOCK_FRAMES,
+        "the render budget must cover the full crossfade and a post-crossfade block"
+    );
+    let fade_start = a_end - session_frames(f64::from(CROSSFADE_SECS));
     let rise = pcm
         .chunks_exact(channels)
         .skip(onset)

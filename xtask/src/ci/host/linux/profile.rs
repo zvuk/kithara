@@ -155,6 +155,9 @@ pub(crate) struct LinuxRunner {
     pub(crate) cache_trust: CacheTrust,
     /// Isolates mutable cache files for runners sharing the same credentials and trust.
     pub(crate) cache_scope: String,
+    /// Optional slot volume for this runner. Slots retain their cache scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) build_slots_root: Option<PathBuf>,
     /// How many cores one job can use, given as a core set rather than a share.
     /// A CFS quota throttles silently, so `nproc` and Cargo still see all host
     /// cores. A core set makes the container view accurate.
@@ -427,6 +430,13 @@ impl WindowsGuest {
 
 impl LinuxRunner {
     fn validate(&self) -> Result<()> {
+        if self
+            .build_slots_root
+            .as_ref()
+            .is_some_and(|root| !root.is_absolute())
+        {
+            bail!("Linux CI runner build_slots_root must be an absolute path");
+        }
         scope_bucket(&self.cache_scope)
             .with_context(|| format!("Linux CI runner {} has an invalid cache scope", self.name))?;
         if !is_simple_token(&self.name) {
@@ -762,6 +772,27 @@ repository = "octocat/kithara"
                 .to_string()
                 .contains("compiler_cache_root must be an absolute path")
         );
+    }
+
+    #[test]
+    fn runner_slot_root_is_optional_and_absolute() {
+        let mut host = host_fixture();
+        assert!(
+            host.runners
+                .iter()
+                .all(|runner| runner.build_slots_root.is_none())
+        );
+        host.runners[0].build_slots_root = Some("relative-slots".into());
+        assert!(host.validate().is_err());
+        host.runners[0].build_slots_root = Some("/lane-slots".into());
+        host.validate().expect("absolute slot root");
+        let loaded: LinuxHost = toml::from_str(&toml::to_string(&host).unwrap()).unwrap();
+        loaded.validate().expect("slot root profile round trip");
+        assert_eq!(
+            loaded.runners[0].build_slots_root,
+            host.runners[0].build_slots_root
+        );
+        assert!(loaded.runners[1].build_slots_root.is_none());
     }
 
     /// A job told it needs no room would be admitted onto a full volume.

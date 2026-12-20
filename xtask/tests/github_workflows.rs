@@ -2911,7 +2911,11 @@ fn case_timeout_source_audit_validates_case_options() {
         .iter()
         .filter_map(|obs| named_budget_seconds(&obs.expression))
         .collect::<Vec<_>>();
-    assert_eq!(budgets, vec![1, 30, 90]);
+    assert_eq!(
+        budgets,
+        [TestBudget::Quick, TestBudget::Long, TestBudget::Heavy]
+            .map(|budget| budget.timeout(false).as_secs())
+    );
 
     let bad_source = "#[kithara::test]\n#[case::bad(1; timeout(Duration::from_secs(5)))]\nfn bad(#[case] v: u8) {}";
     let bad_parsed = syn::parse_file(bad_source).expect("bad case parses");
@@ -4847,6 +4851,92 @@ fn windows_jobs_explicitly_assign_review_trust_before_bootstrap() {
 }
 
 #[test]
+fn windows_compiler_cache_installs_paired_kache_binaries() {
+    let root = workflows_dir().join("../..");
+    let cache = fs::read_to_string(root.join(".config/windows/cache.ps1")).unwrap();
+    assert!(cache.contains("Expand-Archive -LiteralPath $archive -DestinationPath $extract"));
+    for binary in [
+        "kache.exe",
+        "kache-engine.exe",
+        "kache-cl.exe",
+        "kache-clang-cl.exe",
+    ] {
+        assert!(cache.contains(&format!("'{binary}'")));
+    }
+    assert!(cache.contains("Copy-Item -LiteralPath \"$extract\\$binary\""));
+    assert!(cache.contains("Test-Path -LiteralPath \"$bin\\$binary\" -PathType Leaf"));
+    let version = cache.find("& \"$bin\\kache.exe\" --version").unwrap();
+    let stats = cache.find("& \"$bin\\kache.exe\" stats --json").unwrap();
+    assert!(version < stats);
+    for key in [
+        "RUSTC_WRAPPER",
+        "CMAKE_C_COMPILER_LAUNCHER",
+        "CMAKE_CXX_COMPILER_LAUNCHER",
+    ] {
+        assert!(cache.contains(&format!("$cacheEnvironment['{key}'] = 'kache'")));
+    }
+    let workflow = github_workflow("windows.yml");
+    for key in [
+        "CC",
+        "CXX",
+        "CC_x86_64_pc_windows_msvc",
+        "CXX_x86_64_pc_windows_msvc",
+        "CMAKE_C_COMPILER_LAUNCHER",
+        "CMAKE_CXX_COMPILER_LAUNCHER",
+    ] {
+        assert!(workflow["env"][key].is_null());
+        assert!(!cache.contains(&format!("$cacheEnvironment['{key}'] = 'sccache")));
+    }
+}
+
+#[test]
+fn windows_provision_enables_fallback_after_installing_cargo_tools() {
+    let provision =
+        fs::read_to_string(workflows_dir().join("../../.config/windows/provision.ps1")).unwrap();
+    let tools = provision
+        .find("foreach ($tool in $settings.cargo_tools.PSObject.Properties)")
+        .unwrap();
+    let verify = provision
+        .find("}\n$sccacheVersion = & sccache --version")
+        .unwrap();
+    let machine = provision
+        .find("SetEnvironmentVariable('KACHE_FALLBACK', 'sccache', 'Machine')")
+        .unwrap();
+    let process = provision
+        .find("SetEnvironmentVariable('KACHE_FALLBACK', 'sccache', 'Process')")
+        .unwrap();
+    let stop = provision.find("& kache daemon stop").unwrap();
+    assert!(tools < verify && verify < machine && machine < process && process < stop);
+    assert!(
+        provision[verify..machine]
+            .contains("$sccacheVersion.Trim() -ne \"sccache $($settings.cargo_tools.sccache)\"")
+    );
+    assert!(provision[verify..machine].contains("$LASTEXITCODE -ne 0"));
+}
+
+#[test]
+fn windows_and_other_hosts_install_the_compiler_cache_binary_pair() {
+    let root = workflows_dir().join("../..");
+    let image = fs::read_to_string(root.join("docker/ci.Dockerfile")).unwrap();
+    let cache = fs::read_to_string(root.join("docker/ci-cache.Dockerfile")).unwrap();
+    let mac = fs::read_to_string(root.join("xtask/src/ci/host/mac/toolchain.rs")).unwrap();
+    let extract = image.find("tar -xzf /tmp/kache.tar.gz -C /usr/local/bin kache kache-engine kache-cl kache-clang-cl").unwrap();
+    let version = image.find("&& kache --version").unwrap();
+    assert!(extract < version);
+    assert!(cache.contains("COPY --from=tools /usr/local/bin/kache* /usr/local/bin/"));
+    let install = mac
+        .split("fn install_cargo_tools(&self)")
+        .nth(1)
+        .unwrap()
+        .split("fn install_android")
+        .next()
+        .unwrap();
+    for binary in ["kache", "kache-engine", "kache-cl", "kache-clang-cl"] {
+        assert!(install.contains(&format!("\"{binary}\"")));
+    }
+}
+
+#[test]
 fn windows_diagnostics_preserve_old_evidence_before_a_scoped_probe() {
     let workflow = github_workflow("windows.yml");
     let diagnostic = workflow_job(workflow_jobs(&workflow), "diagnostics");
@@ -5126,11 +5216,21 @@ fn dispatch_verifies_the_plan_before_any_caller_admission_flags_are_used() {
     let script = mapping_field(step, "run").as_str().unwrap();
     assert!(script.contains("--verify-projection .ci-artifacts/plan/supplied.json"));
     assert!(script.contains("--write-compact .ci-artifacts/plan/compact.json"));
+    assert!(script.contains("--write-graph .ci-artifacts/plan/graph.md"));
+    assert!(script.contains("cat .ci-artifacts/plan/graph.md >> \"$GITHUB_STEP_SUMMARY\""));
     assert!(script.contains(
         r#"if [ -z "$PLAN_REQUEST" ] || [ -z "$PLAN_POLICY" ] || [ -z "$PLAN_PROJECTION" ]; then"#
     ));
     let retain = named_step(verify, "Retain verified plan contract");
     assert_action_repository(retain, "actions/upload-artifact");
+    let paths = mapping_field(mapping_field(retain, "with").as_mapping().unwrap(), "path")
+        .as_str()
+        .unwrap();
+    assert!(
+        paths
+            .lines()
+            .any(|path| path == ".ci-artifacts/plan/graph.md")
+    );
     for job in workflow_job_names(jobs) {
         if job != "verify-plan" {
             let def = workflow_job(jobs, &job);

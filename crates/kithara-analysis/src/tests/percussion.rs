@@ -326,18 +326,26 @@ fn beat_only_demand_produces_percussion_without_energy_or_waveform() {
 }
 
 #[kithara::test(native)]
-fn chunk_size_and_arrival_order_preserve_bit_exact_percussion_observations() {
+#[case::sequential(false, false)]
+#[case::reverse(true, false)]
+#[case::duplicates(false, true)]
+fn chunk_size_and_arrival_order_preserve_bit_exact_percussion_observations(
+    #[case] reverse: bool,
+    #[case] duplicates: bool,
+) {
     let pcm = kick_snare_track(0.5, 8, 0x0f1e_2d3c_4b5a_6978_u64);
     let frames = pcm.len() / CH;
     let want = analyse_obs(&pcm, SR, CH, &[(0, frames)]);
-    let small = linear_chunks(frames, 1_537);
-    let (mut shuffled, mut dup) = (small.clone(), small.clone());
-    shuffled.reverse();
-    dup.extend(small.iter().take(6).copied());
-    assert!(!want.is_empty());
-    for c in [&small, &shuffled, &dup] {
-        assert_eq!(analyse_obs(&pcm, SR, CH, c), want);
+    let mut chunks = linear_chunks(frames, 1_537);
+    if reverse {
+        chunks.reverse();
     }
+    if duplicates {
+        chunks.extend_from_within(..6);
+    }
+    let got = analyse_obs(&pcm, SR, CH, &chunks);
+    assert!(!want.is_empty() && !got.is_empty());
+    assert_eq!(got, want);
 }
 
 #[kithara::test(native)]

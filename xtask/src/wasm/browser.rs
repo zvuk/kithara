@@ -6,7 +6,6 @@ use kithara_devtools::{Ctx, util::nightly_toolchain, verdict::ChildFailure};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::command::ensure_wasm_toolchain;
 use crate::{ci::process::Process, consts};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
@@ -132,7 +131,7 @@ pub(super) fn execute(args: &TestArgs, ctx: &Ctx, process: &Process) -> Result<(
             .map(|p| (p.name.as_str(), &p.metadata)),
     )?;
     // Every suite below rebuilds `std` for the WASM target.
-    ensure_wasm_toolchain(process)?;
+    crate::ci::ensure_nightly(process, &nightly_toolchain())?;
     let cargo = ctx.config.tools.program("cargo");
     process.run(
         cargo,
@@ -305,7 +304,7 @@ mod tests {
 
     /// What `rustup component list --installed` prints for a nightly that
     /// rebuilds `std` for WASM.
-    const COMPLETE_NIGHTLY: &str = "rust-src\nrust-std-wasm32-unknown-unknown\n";
+    const COMPLETE_NIGHTLY: &str = "rustfmt-aarch64-apple-darwin\nclippy-aarch64-apple-darwin\nrust-src\nrust-std-wasm32-unknown-unknown\n";
 
     /// `rustup` auto-installs a nightly that a lane names first without the
     /// parts that rebuild `std`. The suite completes the nightly before it
@@ -341,6 +340,12 @@ mod tests {
                 "toolchain",
                 "install",
                 nightly.as_str(),
+                "--profile",
+                "minimal",
+                "--component",
+                "rustfmt",
+                "--component",
+                "clippy",
                 "--component",
                 "rust-src",
                 "--target",

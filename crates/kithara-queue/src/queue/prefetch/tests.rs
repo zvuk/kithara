@@ -113,6 +113,9 @@ impl HttpTransport for Endpoint {
         if matches!(self.mode, EndpointMode::ChunkedFull) {
             response = response.header("transfer-encoding", "chunked");
         }
+        if matches!(self.mode, EndpointMode::Stalled) {
+            response = response.header("accept-ranges", "bytes");
+        }
         response = response.header("content-type", "audio/mpeg");
         if from > 0 && !matches!(self.mode, EndpointMode::ChunkedFull) {
             response = response.status(StatusCode::PARTIAL_CONTENT).header(

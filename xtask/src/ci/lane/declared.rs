@@ -53,6 +53,9 @@ pub(crate) fn run(
     if !required.is_empty() {
         process.require_tools(&required)?;
     }
+    if lane.tools.iter().any(|tool| tool == "cargo") {
+        super::ensure_nightly(process, &pins.nightly_toolchain)?;
+    }
     if !lane.left_behind.is_empty() {
         process.require_left_behind(&lane.left_behind, &lane.left_behind_by)?;
     }
@@ -539,6 +542,32 @@ mod tests {
             narrow,
         )?;
         Ok(process.recorded().unwrap().steps().to_vec())
+    }
+
+    #[test]
+    fn cargo_lanes_complete_the_review_pin_before_running_their_steps() {
+        let mut lane = suite_lane();
+        lane.tools.push("cargo".to_owned());
+        let steps = recorded(&lane);
+        let install = steps
+            .iter()
+            .position(|step| {
+                step.program == "rustup"
+                    && step
+                        .args
+                        .starts_with(&["toolchain".into(), "install".into()])
+            })
+            .expect("complete the nightly pin");
+        let suite = steps
+            .iter()
+            .position(|step| step.program == "just")
+            .unwrap();
+        assert!(install < suite);
+        let pin = fixture().pins.nightly_toolchain;
+        assert_eq!(steps[install].args[2], pin);
+        for part in ["rustfmt", "clippy", "rust-src", "wasm32-unknown-unknown"] {
+            assert!(steps[install].args.iter().any(|arg| arg == part));
+        }
     }
 
     /// A step that is not the suite, run beside it.

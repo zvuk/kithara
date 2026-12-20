@@ -30,7 +30,7 @@ use super::dispatcher::{LaneLoader, LaneOpen, ReleaseLane};
 
 /// Native-only fixture support: the resource opener that hands a mock track to
 /// the player, and the disk-backed PCM deck its fixtures are written to.
-#[cfg(all(feature = "all", not(target_arch = "wasm32")))]
+#[cfg(all(any(feature = "all", feature = "offline"), not(target_arch = "wasm32")))]
 mod native {
     use std::io::{Seek, SeekFrom, Write};
 
@@ -174,7 +174,7 @@ mod native {
     }
 }
 
-#[cfg(all(feature = "all", not(target_arch = "wasm32")))]
+#[cfg(all(any(feature = "all", feature = "offline"), not(target_arch = "wasm32")))]
 pub use native::{PcmDeck, open_resource};
 
 struct SourceWake<S>(PlayWorker<S>);

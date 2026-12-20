@@ -15,7 +15,6 @@ use super::{
 };
 use crate::{
     ci::{
-        build_cache,
         build_dir::{BuildDir, LaneTarget, Target},
         config::CiPins,
         environment::{CacheTrust, ci_in, job_owner, process_var, scratch_root},
@@ -70,8 +69,13 @@ fn executor_vars(
     target_dir: Option<&Path>,
     kind: PipelineKind,
     trust: CacheTrust,
+    pins: &CiPins,
 ) -> BTreeMap<OsString, OsString> {
     let mut vars = BTreeMap::from([
+        (
+            OsString::from("KITHARA_NIGHTLY_TOOLCHAIN"),
+            OsString::from(&pins.nightly_toolchain),
+        ),
         (
             OsString::from("KITHARA_PIPELINE_KIND"),
             OsString::from(kind.name()),
@@ -97,10 +101,11 @@ pub(crate) fn run(args: &LaneArgs, ctx: &Ctx) -> Result<()> {
 fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) -> Result<()> {
     let ext = KitharaExt::from_ctx(ctx)?;
     ext.ci.validate()?;
+    let pins = CiPins::load(&ctx.root.join(&ext.ci.pins))?;
     let trust = CacheTrust::read(var)?;
     if args.lane == "verdict" {
         crate::ci::verdict::clear(&ctx.root, &args.lane)?;
-        let process = Process::new(&ctx.root, executor_vars(None, args.kind, trust));
+        let process = Process::new(&ctx.root, executor_vars(None, args.kind, trust, &pins));
         let fallback_root = ctx.root.join("target");
         return crate::ci::run::journalled(&process, &args.lane, || {
             crate::ci::verdict::lane_in(
@@ -114,7 +119,6 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
         });
     }
     let lane = lookup(&ext.ci.lanes, &args.lane)?;
-    let pins = CiPins::load(&ctx.root.join(&ext.ci.pins))?;
     let narrow = args.narrow.as_deref();
     let pr_tests =
         var(kithara_devtools::test::PR_TESTS_ENV).and_then(|block| block.into_string().ok());
@@ -132,7 +136,7 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
         );
         return Ok(());
     }
-    let target = Target::enter(
+    let target = Target::enter_admitted(
         &ctx.root,
         LaneTarget {
             name: &args.lane,
@@ -140,9 +144,6 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
         },
         var,
     )?;
-    if let Target::Alias { alias, build } = &target {
-        ask_for_room(alias, build, var)?;
-    }
     let text = |name: &str| var(name).and_then(|value| value.into_string().ok());
     let wrapped = ci_in(var) || var("RUSTC_WRAPPER").is_some_and(|wrapper| !wrapper.is_empty());
     // The container names kache's host layer, its remote and store; the
@@ -157,7 +158,7 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
         None
     };
     let report = Capture::for_lane(lane, &target, &ctx.root, var)?;
-    let mut vars = executor_vars(target.cargo_dir(), args.kind, trust);
+    let mut vars = executor_vars(target.cargo_dir(), args.kind, trust, &pins);
     if let Some(kache) = &kache {
         vars.extend(
             kache
@@ -192,35 +193,6 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
         publish_timings(build, var);
     }
     result
-}
-
-/// Admits this job once its build volume has the room the executor names. It
-/// reclaims idle builds in the runner's build root and slots first. The build
-/// is entered before asking, so its lease protects this job's build from
-/// reclaim.
-///
-/// The executor that names the build root names the room too. A job told one
-/// without the other has no room to ask for, and asking for none would admit
-/// every job onto a full volume.
-fn ask_for_room(
-    alias: &Path,
-    build: &BuildDir,
-    var: &dyn Fn(&str) -> Option<OsString>,
-) -> Result<()> {
-    let mut searched: Vec<&Path> = Vec::new();
-    for directory in [alias.parent(), build.path().parent()]
-        .into_iter()
-        .flatten()
-    {
-        if !searched.contains(&directory) {
-            searched.push(directory);
-        }
-    }
-    let roots: Vec<PathBuf> = searched
-        .iter()
-        .map(|directory| directory.to_path_buf())
-        .collect();
-    build_cache::admit_for_job(build.path(), &searched, &|| Ok(roots.clone()), var)
 }
 
 /// Publishes while the slot is still held. The job owns `RUNNER_TEMP`, which
@@ -283,11 +255,17 @@ mod tests {
                 Some(Path::new("/cache/target")),
                 PipelineKind::Branch,
                 CacheTrust::Quarantine,
+                &fixture().pins,
             ),
         );
         let bare = Process::new(
             root,
-            executor_vars(None, PipelineKind::Branch, CacheTrust::Quarantine),
+            executor_vars(
+                None,
+                PipelineKind::Branch,
+                CacheTrust::Quarantine,
+                &fixture().pins,
+            ),
         );
 
         assert_eq!(handed.target_dir(), Path::new("/cache/target"));
@@ -300,10 +278,19 @@ mod tests {
     fn a_lane_tells_its_steps_the_kind_it_runs_in() {
         let process = Process::new(
             Path::new("/runner/_work/kithara/kithara"),
-            executor_vars(None, PipelineKind::Weekly, CacheTrust::Review),
+            executor_vars(
+                None,
+                PipelineKind::Weekly,
+                CacheTrust::Review,
+                &fixture().pins,
+            ),
         );
 
         let command = process.command("just");
+        let pins = fixture().pins;
+        assert!(command.get_envs().any(|(key, value)| {
+            key == "KITHARA_NIGHTLY_TOOLCHAIN" && value == Some(OsStr::new(&pins.nightly_toolchain))
+        }));
 
         assert!(
             command
@@ -1949,6 +1936,10 @@ cargo.packages = ["tools"]
             "the refusal names the volume the lane builds on: {error:#}"
         );
         assert!(!seen.exists(), "a refused lane runs none of its steps");
+        assert!(
+            fs::read_dir(builds.path()).unwrap().next().is_none(),
+            "a refused lane takes no slot lock and creates no alias"
+        );
     }
 
     /// The executor that names a job's build root names its room too. A job
@@ -1983,43 +1974,91 @@ cargo.packages = ["tools"]
         assert!(!seen.exists(), "a refused lane runs none of its steps");
     }
 
-    /// Short of room, a job first takes back the builds no job holds beside
-    /// its own. It enters its build before asking, so its own lease keeps
-    /// that one out of the reclaim.
     #[cfg(unix)]
+    mod admission {
+        use super::*;
+
+        #[test]
+        fn a_skipped_lane_never_requests_room_or_takes_a_slot() {
+            let temp = tempfile::tempdir().unwrap();
+            let builds = tempfile::tempdir().unwrap();
+            let (ctx, args, called) =
+                draft_lane(temp.path(), r#"args = ["test", "run", "--lane=tooling"]"#);
+            let required = u64::MAX.to_string();
+
+            run_in(
+                &args,
+                &ctx,
+                &environment(&[
+                    ("CI", "true"),
+                    ("CARGO_TARGET_DIR", builds.path().to_str().unwrap()),
+                    (consts::JOB_ROOM_BYTES_ENV, &required),
+                    (consts::JOB_ROOM_WAIT_ENV, "0"),
+                ]),
+            )
+            .expect("an unselected lane skips before admission can refuse it");
+
+            assert!(fs::read_dir(builds.path()).unwrap().next().is_none());
+            assert!(!called.exists());
+        }
+    }
+
     #[test]
-    fn a_ci_lane_short_of_room_reclaims_idle_builds_but_not_its_own() {
+    fn admission_without_cleanup_proof_keeps_unknown_build_trees() {
         let temp = tempfile::tempdir().expect("create fixture workspace");
         let builds = tempfile::tempdir().expect("create the runner's build root");
         let (ctx, args) = trivial_lane(temp.path());
-        let idle = builds.path().join("other-0");
-        fs::create_dir_all(idle.join("debug")).expect("create an idle build");
-        fs::write(idle.join("debug/artifact"), vec![0_u8; 400_000]).expect("fill the idle build");
+        let sentinels: Vec<_> = [
+            "trivial-0",
+            "other-0",
+            "build",
+            ".evicting-old",
+            "checkout/src",
+        ]
+        .into_iter()
+        .map(|name| {
+            let file = builds.path().join(name).join("sentinel");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, "keep").unwrap();
+            file
+        })
+        .collect();
         let required = u64::MAX.to_string();
 
-        run_in(
+        let error = run_in(
             &args,
             &ctx,
             &environment(&[
                 ("CI", "true"),
-                (
-                    "CARGO_TARGET_DIR",
-                    builds.path().to_str().expect("a UTF-8 build root"),
-                ),
+                ("CARGO_TARGET_DIR", builds.path().to_str().unwrap()),
                 (consts::JOB_ROOM_BYTES_ENV, &required),
                 (consts::JOB_ROOM_WAIT_ENV, "0"),
             ]),
         )
         .expect_err("no volume has u64::MAX bytes free");
 
+        let refusal = format!("{error:#}");
         assert!(
-            !idle.exists(),
-            "an idle build is reclaimed before a refusal"
+            refusal.contains(&builds.path().display().to_string()),
+            "the refusal names the admission volume: {error:#}"
         );
         assert!(
-            builds.path().join("trivial-0").is_dir(),
-            "the job's own build survives the reclaim its lease kept it out of"
+            refusal.contains(&required),
+            "the refusal names the exact requested byte count: {error:#}"
         );
+        assert!(
+            refusal.contains("direct-lane cache reclamation is disabled"),
+            "{error:#}"
+        );
+        assert!(
+            refusal.contains("no cache search or deletion was attempted"),
+            "{error:#}"
+        );
+
+        for file in sentinels {
+            assert_eq!(fs::read_to_string(file).unwrap(), "keep");
+        }
+        assert!(!builds.path().join("trivial-0.lock").exists());
     }
 
     /// Outside a CI job, an alias-named directory is still where Cargo was

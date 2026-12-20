@@ -684,7 +684,14 @@ mod apple {
         let deadline = WallInstant::now() + Duration::from_secs(20);
         loop {
             hang_tick!();
-            match resource.next_chunk().expect("drain Apple fused resource") {
+            let (next_resource, outcome) = kithara::platform::tokio::task::spawn_sync(move || {
+                let outcome = resource.next_chunk();
+                (resource, outcome)
+            })
+            .await
+            .expect("read Apple fused resource off the async worker");
+            resource = next_resource;
+            match outcome.expect("drain Apple fused resource") {
                 ChunkOutcome::Chunk(chunk) => {
                     hang_reset!();
                     pending = 0;

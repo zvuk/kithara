@@ -1736,6 +1736,7 @@ mod tests {
 
         item.deliver(FfiItemEvent::DurationChanged { seconds: 42.0 });
         assert_eq!(item.state().status, FfiItemStatus::Unknown);
+        assert_eq!(item.duration_sec(), 42.0);
         item.apply_track_status(&FfiTrackStatus::Loaded);
         item.apply_track_status(&FfiTrackStatus::Loaded);
 

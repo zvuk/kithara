@@ -1,6 +1,6 @@
 use core::{
     f32::consts::PI,
-    iter, mem,
+    mem,
     num::{NonZeroU32, NonZeroUsize},
     ops::Range,
 };
@@ -17,7 +17,6 @@ use kithara_dsp::{
     param::SmoothedParam64,
     sanitize,
 };
-use kithara_signal::sanitize_sample;
 use num_traits::ToPrimitive;
 
 use super::{Ceiling, CeilingGlide, LimiterControls, LookaheadMs, LowestGain, ReleaseMs};
@@ -320,25 +319,24 @@ impl PeakLimiter {
         for start in (0..frames).step_by(Self::CHUNK_FRAMES) {
             let end = frames.min(start + Self::CHUNK_FRAMES);
             let count = end - start;
-            let mut linked = ArrayVec::<f32, { Self::CHUNK_FRAMES }>::new();
-            linked.extend(iter::repeat_n(0.0, count));
-            let linked = &mut linked;
+            let mut linked_buf = [0.0_f32; Self::CHUNK_FRAMES];
+            let linked = &mut linked_buf[..count];
             if reconstruct {
                 let mut current = ArrayVec::<f32, { Self::CHUNK_FRAMES }>::new();
-                let mut peaks = ArrayVec::<f32, { Self::CHUNK_FRAMES }>::new();
-                peaks.extend(iter::repeat_n(0.0, count));
-                let [current, peaks] = [&mut current, &mut peaks];
+                let mut peaks_buf = [0.0_f32; Self::CHUNK_FRAMES];
+                let peaks = &mut peaks_buf[..count];
                 for (index, channel) in channels.iter_mut().enumerate() {
                     current.clear();
-                    current.extend(channel[start..end].iter().copied().map(sanitize_sample));
-                    let processed = self
-                        .detector
-                        .process(index, &channel[start..], current, peaks);
+                    let _ = current.try_extend_from_slice(&channel[start..end]);
+                    sanitize(&mut current);
+                    let processed =
+                        self.detector
+                            .process(index, &channel[start..], &current, peaks);
                     peaks[processed..].fill(0.0);
                     PeakHold::link(peaks, linked);
-                    channel[start..end].copy_from_slice(current);
+                    channel[start..end].copy_from_slice(&current);
                 }
-                for peak in linked.iter_mut() {
+                for peak in &mut *linked {
                     *peak = -*peak;
                 }
             } else {

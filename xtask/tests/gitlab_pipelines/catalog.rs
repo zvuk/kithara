@@ -96,6 +96,19 @@ fn frozen_plan_admission_precedes_ordinary_kind_rules() {
     let verify_script = dispatch["verify:plan"]["script"][0].as_str().unwrap();
     assert!(verify_script.contains("--verify-gitlab-env"));
     assert!(verify_script.contains("--write-gitlab-dotenv"));
+    assert!(verify_script.contains("--write-graph .ci-artifacts/plan/graph.md"));
+    let artifacts = &dispatch["verify:plan"]["artifacts"];
+    assert_eq!(
+        artifacts["expose_as"].as_str(),
+        Some("Complete validation graph")
+    );
+    assert!(
+        artifacts["paths"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|path| path.as_str() == Some(".ci-artifacts/plan/graph.md"))
+    );
     let dispatch_needs = dispatch[".dispatch"]["needs"].as_sequence().unwrap();
     assert!(
         dispatch_needs

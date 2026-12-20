@@ -3,9 +3,53 @@ use url::Url;
 
 use crate::{
     CreatedHls, HlsFixtureBuilder, TestServerHelper,
-    fixture_protocol::{DataMode, DelayRule, EncryptionRequest, InitMode},
+    fixture_protocol::{
+        DataMode, DelayRule, EncryptionRequest, GaplessEncoding, InitMode, PackagedAudioRequest,
+        PackagedAudioSource, PackagedAudioVariantOverride, PackagedSignal,
+    },
     hls_fixture::{aes128_iv, aes128_key_bytes, aes128_plaintext_segment, init_data},
 };
+
+/// HE-AAC v2, two AAC-LC qualities and FLAC at production bandwidths.
+/// The first two of eight segments are sufficient for cold Auto startup.
+#[must_use]
+pub fn startup_codec_ladder() -> HlsFixtureBuilder {
+    HlsFixtureBuilder::new()
+        .variant_count(4)
+        .segments_per_variant(8)
+        .segment_duration_secs(3.0)
+        .variant_bandwidths(vec![64_000, 129_000, 257_000, 1_660_000])
+        .packaged_audio(PackagedAudioRequest {
+            codec: AudioCodec::AacLc,
+            sample_rate: 44_100,
+            channels: 2,
+            timescale: Some(44_100),
+            bit_rate: Some(128_000),
+            source: PackagedAudioSource::Signal(PackagedSignal::Sawtooth),
+            variant_overrides: vec![
+                PackagedAudioVariantOverride {
+                    variant: 0,
+                    codec: Some(AudioCodec::AacHeV2),
+                    bit_rate: Some(64_000),
+                    ..Default::default()
+                },
+                PackagedAudioVariantOverride {
+                    variant: 2,
+                    bit_rate: Some(256_000),
+                    ..Default::default()
+                },
+                PackagedAudioVariantOverride {
+                    variant: 3,
+                    codec: Some(AudioCodec::Flac),
+                    ..Default::default()
+                },
+            ],
+            start_frame: None,
+            encoder_delay: None,
+            trailing_delay: None,
+            gapless_encoding: GaplessEncoding::default(),
+        })
+}
 
 /// Three variants of three 200 kB test-pattern segments. Each segment starts
 /// with `V{variant}-SEG-{segment}:TEST_SEGMENT_DATA` and is padded with

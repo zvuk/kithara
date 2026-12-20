@@ -33,3 +33,8 @@ mod track_switch_race;
 mod user_simulation;
 
 mod live_radio;
+
+mod loaded_ranges_absolute;
+
+mod terminal_cause;
+mod transient_failure_no_permanent_skip;

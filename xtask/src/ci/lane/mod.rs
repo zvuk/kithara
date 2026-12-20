@@ -8,3 +8,5 @@ pub(super) mod plan;
 pub(super) mod report;
 pub(super) mod select;
 mod tools;
+
+pub(crate) use tools::ensure_nightly;

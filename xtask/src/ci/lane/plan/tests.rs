@@ -378,6 +378,78 @@ fn manual_full_includes_dedicated_checks_but_never_publication_or_provisioning()
 }
 
 #[test]
+fn readable_graph_retains_delegation_dependencies_and_non_executing_definitions() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+    let mut request = plan_request(&[]);
+    request.full = true;
+    let mut placement = policy(&catalog, &request);
+    placement.pools.insert(
+        "disabled-apple".into(),
+        Pool {
+            provider: Fleet::Github,
+            platform: Platform {
+                os: "macos".into(),
+                arch: "aarch64".into(),
+            },
+            enabled: false,
+            capabilities: BTreeSet::new(),
+        },
+    );
+    let plan = resolve(&catalog, &ext.ci, request, &placement).unwrap();
+    let github = super::graph::render(&catalog, &plan, Fleet::Github);
+    let gitlab = super::graph::render(&catalog, &plan, Fleet::Gitlab);
+    for (provider, text) in [(Fleet::Github, github), (Fleet::Gitlab, gitlab)] {
+        assert!(text.contains(&plan.generation));
+        assert!(text.contains("not successful execution"));
+        assert!(text.contains(
+            "| disabled-apple | Github | macos / aarch64 | Disabled; no jobs admitted |"
+        ));
+        assert!(text.contains("local:"));
+        assert!(text.contains("delegated:"));
+        for (id, check) in &plan.checks {
+            let row = text
+                .lines()
+                .find(|line| line.starts_with(&format!("| {id} |")))
+                .unwrap();
+            assert!(row.contains(&check.expected_tree));
+            for need in &check.needs {
+                assert!(row.contains(need));
+            }
+            for (owner, admissions) in &plan.providers {
+                for admission in admissions.iter().filter(|admission| &admission.check == id) {
+                    let disposition = if provider == *owner {
+                        "local"
+                    } else {
+                        "delegated"
+                    };
+                    assert!(
+                        row.contains(&format!("{disposition}: {owner:?} / {}", admission.pool))
+                    );
+                }
+            }
+        }
+        for id in catalog.checks.keys() {
+            assert!(text.contains(id), "missing definition {id}");
+        }
+        assert!(text.contains(
+            "| release-publish | Separate execution authority; not validation admission |"
+        ));
+        assert!(text.contains(&format!(
+            "/blob/{}/.github/workflows/",
+            plan.request.identity.policy_revision
+        )));
+    }
+    let request = plan_request(&["linux-lint"]);
+    let placement = policy(&catalog, &request);
+    let plan = resolve(&catalog, &ext.ci, request, &placement).unwrap();
+    assert!(
+        super::graph::render(&catalog, &plan, Fleet::Github)
+            .contains("| apple-test | Not selected by this request |")
+    );
+}
+
+#[test]
 fn candidate_request_cannot_carry_placement_or_weaken_full_inventory() {
     let mut raw = serde_json::to_value(plan_request(&["linux-lint"])).unwrap();
     raw["assignments"] = json!({});

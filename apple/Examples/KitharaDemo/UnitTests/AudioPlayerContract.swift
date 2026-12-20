@@ -9,6 +9,52 @@ import Testing
 
 extension IntegrationRegressionsIOS {
     @MainActor
+    @Test("Item preparation observable matches the client AV load", arguments: DemoBackend.allCases, [false, true])
+    func itemPreparationObservableMatchesAVPlayer(backend: DemoBackend, failed: Bool) async throws {
+        let content: TestServerFixture.Content = failed
+            ? .status(code: 404)
+            : .signal(name: "signal_mp3_sine440_60s.mp3", shape: .tagged)
+        let fixture = try await TestServerFixture.registerBehavior(.init(content: content, delivery: .normal))
+        let url = fixture.childURL("metadata.mp3")
+        let loading = contractItem(backend, url: url, uuid: 590).load()
+        var events: [Event<AudioPlayer.ItemLoadResult>] = []
+        let observation = loading.materialize()
+            .observe(on: MainScheduler.instance)
+            .subscribe(onNext: { events.append($0) })
+        defer { observation.dispose() }
+        try #require(await contractFact { events.last?.isStopEvent == true })
+        if failed {
+            if backend == .avPlayer {
+                try #require(events.count == 1)
+                guard case .error(let error) = events[0] else {
+                    Issue.record("Metadata request failure must terminate load with an error")
+                    return
+                }
+                #expect((error as NSError).domain == NSURLErrorDomain)
+                #expect((error as NSError).code == NSURLErrorFileDoesNotExist)
+            } else {
+                try #require(events.count == 2)
+                guard case .next(let result) = events[0] else {
+                    Issue.record("Failed metadata probe must resolve with an unplayable result")
+                    return
+                }
+                #expect(!result.isPlayable)
+                #expect(!result.hasProtectedContent)
+                #expect(events[1].isCompleted)
+            }
+        } else {
+            try #require(events.count == 2)
+            guard case .next(let result) = events[0] else {
+                Issue.record("Successful metadata must produce a load result")
+                return
+            }
+            #expect(result.isPlayable)
+            #expect(!result.hasProtectedContent)
+            #expect(events[1].isCompleted)
+        }
+    }
+
+    @MainActor
     @Test("A successful seek clears the previous seek error", arguments: DemoBinding.allCases)
     func successfulSeekClearsPreviousError(binding: DemoBinding) async throws {
         let (model, _) = try makeModel(binding: binding)

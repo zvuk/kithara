@@ -243,7 +243,7 @@ mod tests {
             time::Duration,
         },
     };
-    use kithara_audio::{DecoderBackend, DecoderChangeCause, DecoderEvent};
+    use kithara_audio::{AudioEvent, DecoderBackend, DecoderChangeCause, DecoderEvent};
     use kithara_file::{FileError, FileEvent, FileIoError};
     use kithara_hls::{DrmEvent, HlsEvent, KeySource};
 
@@ -622,6 +622,39 @@ mod tests {
             observer_impl.take_events().is_empty(),
             "a settled item must report its terminal pair once"
         );
+    }
+
+    /// The synchronous `duration_sec` getter is what a client progress bar
+    /// reads; it must follow the duration that committed playback reports.
+    #[kithara::test]
+    fn playback_progress_total_settles_the_item_duration() {
+        let observer_impl = Arc::new(CollectingItemObserver::default());
+        let observer: Arc<dyn ItemObserver> = observer_impl.clone();
+        let item = AudioPlayerItem::new(FfiItemConfig {
+            beat_grid: None,
+            abr_mode: None,
+            audio_id: None,
+            headers: None,
+            uuid_i64: None,
+            url: "https://example.com/track.mp3".to_string(),
+            is_live_stream: false,
+            preferred_peak_bitrate: 0.0,
+            preferred_peak_bitrate_expensive: 0.0,
+        });
+        assert!(item.state.lock().mark_ready(), "the item becomes playable");
+        let mut tracker = ItemTracker::new(observer, Arc::clone(&item.state));
+
+        tracker.dispatch(&ItemBusEvent::Audio(AudioEvent::PlaybackProgress {
+            position_ms: 1_161,
+            total_ms: Some(102_817),
+            buffered_ms: Some(30_000),
+        }));
+
+        assert!((item.duration_sec() - 102.817).abs() < 1e-9);
+        assert!(observer_impl.take_events().iter().any(|event| matches!(
+            event,
+            FfiItemEvent::DurationChanged { seconds } if (seconds - 102.817).abs() < 1e-9
+        )));
     }
 
     #[kithara::test]

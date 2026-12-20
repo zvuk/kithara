@@ -217,6 +217,22 @@ impl Profile {
         }
     }
 
+    fn abr_storm_ladder() -> Self {
+        let mut ladder = Self::new(
+            &[
+                AudioCodec::AacHeV2,
+                AudioCodec::AacLc,
+                AudioCodec::AacLc,
+                AudioCodec::Flac,
+            ],
+            8,
+            3.0,
+        );
+        ladder.bit_rates = vec![64_000, 128_000, 256_000, 128_000];
+        ladder.gapless = GaplessEncoding::Edts;
+        ladder
+    }
+
     fn inputs(self) -> Vec<VariantInput> {
         let requested = (self.seconds * f64::from(self.sample_rate))
             .round()
@@ -290,6 +306,7 @@ fn inputs() -> Vec<VariantInput> {
     .into_iter()
     .map(|(segments, seconds)| Profile::new(&[AudioCodec::AacLc], segments, seconds))
     .collect::<Vec<_>>();
+    profiles.push(Profile::abr_storm_ladder());
     profiles.push(Profile::new(
         &[AudioCodec::AacLc, AudioCodec::Flac],
         37,
@@ -466,4 +483,24 @@ fn gapless_profiles() -> Vec<Profile> {
     padding.gapless = GaplessEncoding::Edts;
     profiles.push(padding);
     profiles
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::catalog_format;
+
+    #[kithara::test(native)]
+    fn encoded_abr_storm_ladder_is_registered_in_the_catalog_identity() {
+        let identity = String::from_utf8(catalog_format()).unwrap();
+        for key in [
+            "v2/aac-he-v2/44100/2/1179648/72/0/64000/44100/0/0/edts/saw",
+            "v2/aac-lc/44100/2/1179648/144/0/128000/44100/0/0/edts/saw",
+            "v2/aac-lc/44100/2/1179648/144/0/256000/44100/0/0/edts/saw",
+            "v2/flac/44100/2/1179648/32/0/128000/44100/0/0/edts/saw",
+        ] {
+            assert!(identity.lines().any(|line| line == key), "missing {key}");
+        }
+    }
 }

@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeMap,
-    mem,
     num::{NonZeroU32, NonZeroUsize},
     ops::Range,
 };
@@ -283,16 +282,22 @@ impl LoudnessAnalyzer {
         for gap in self.measured.gaps(&(first..end + context)) {
             keep.insert(gap.start.saturating_sub(context)..gap.end);
         }
-        for (start, block) in mem::take(&mut self.retained) {
+        if keep.covers(&(first..end)) {
+            return Ok(());
+        }
+        let mut trim: Vec<(u64, u64)> = Vec::new();
+        for (&start, block) in &self.retained {
             let stop = start + frame_count(block.len() / channels)?;
             let needed: u64 = keep
                 .overlapping(&(start..stop))
                 .map(|part| part.end.min(stop) - part.start.max(start))
                 .sum();
-            if 2 * needed >= stop - start {
-                self.retained.insert(start, block);
-                continue;
+            if 2 * needed < stop - start {
+                trim.push((start, stop));
             }
+        }
+        for (start, stop) in trim {
+            let block = self.retained.remove(&start).ok_or(BlobError::Corrupt)?;
             for part in keep.overlapping(&(start..stop)) {
                 let (from, to) = (part.start.max(start), part.end.min(stop));
                 let kept = block

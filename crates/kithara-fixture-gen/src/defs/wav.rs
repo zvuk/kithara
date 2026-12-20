@@ -108,6 +108,9 @@ fn marked_sine_wav(total_frames: usize, peak: i16, marker_peak: i16) -> Vec<u8> 
 #[kithara::asset(ext = "wav", content_type = "audio/wav")]
 #[case::deck_a_120bpm_48k(48_000, 2, 576_000, 120.0, 220.0, 0, RhythmControl::Aligned)]
 #[case::deck_b_120bpm_48k(48_000, 2, 576_000, 120.0, 880.0, 0, RhythmControl::Aligned)]
+#[case::deck_b_120bpm_44k1(44_100, 2, 529_200, 120.0, 880.0, 0, RhythmControl::Aligned)]
+#[case::mono_120bpm_44k1(44_100, 1, 529_200, 120.0, 880.0, 0, RhythmControl::Aligned)]
+#[case::mono_120bpm_48k(48_000, 1, 576_000, 120.0, 880.0, 0, RhythmControl::Aligned)]
 #[case::deck_c_120bpm_48k(48_000, 2, 576_000, 120.0, 1_760.0, 0, RhythmControl::Aligned)]
 #[case::deck_d_120bpm_48k(48_000, 2, 576_000, 120.0, 3_520.0, 0, RhythmControl::Aligned)]
 #[case::deck_b_one_frame_late_120bpm_48k(

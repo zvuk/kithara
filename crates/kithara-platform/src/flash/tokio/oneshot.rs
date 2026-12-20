@@ -28,9 +28,20 @@ pub mod error {
     #[derive(derive_more::Error)]
     #[error(ignore)]
     pub struct RecvError;
+
+    /// Error returned by [`super::Receiver::try_recv`].
+    #[derive(Debug, Clone, Copy, derive_more::Display, PartialEq, Eq, derive_more::Error)]
+    pub enum TryRecvError {
+        /// No value has been sent yet and the sender is still alive.
+        #[display("oneshot channel empty")]
+        Empty,
+        /// No value remains and the sender cannot send again.
+        #[display("oneshot channel closed")]
+        Closed,
+    }
 }
 
-pub use error::RecvError;
+pub use error::{RecvError, TryRecvError};
 
 struct Inner<T> {
     /// Real-wake slot for the single receiver (off the flash path). Stored
@@ -107,6 +118,7 @@ impl<T> Sender<T> {
             return Err(value);
         };
         let mut inner = shared.inner.lock();
+        inner.sender_alive = false;
         if !inner.receiver_alive {
             return Err(value);
         }
@@ -151,6 +163,24 @@ impl<T> Drop for Sender<T> {
 pub struct Receiver<T> {
     shared: Arc<Shared<T>>,
     pending: Option<Parked>,
+}
+
+impl<T> Receiver<T> {
+    /// Attempt to receive a value without waiting.
+    ///
+    /// # Errors
+    /// Returns [`TryRecvError::Empty`] while the sender is still alive without
+    /// a value. Returns [`TryRecvError::Closed`] once no value or sender remains.
+    pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
+        let mut inner = self.shared.inner.lock();
+        if let Some(value) = inner.value.take() {
+            return Ok(value);
+        }
+        if !inner.sender_alive {
+            return Err(TryRecvError::Closed);
+        }
+        Err(TryRecvError::Empty)
+    }
 }
 
 impl<T> Future for Receiver<T> {
@@ -213,11 +243,27 @@ mod tests {
     use futures::future::join_all;
     use kithara_test_utils::kithara;
 
-    use super::{RecvError, channel};
+    use super::{RecvError, TryRecvError, channel};
     use crate::{flash, tokio::task::spawn};
 
     mod consts {
         pub(super) const ROUNDS: usize = 256;
+    }
+
+    #[kithara::test]
+    fn try_recv_distinguishes_a_live_sender_from_a_dropped_sender() {
+        let (sender, mut receiver) = channel::<bool>();
+        assert_eq!(receiver.try_recv(), Err(TryRecvError::Empty));
+        drop(sender);
+        assert_eq!(receiver.try_recv(), Err(TryRecvError::Closed));
+    }
+
+    #[kithara::test]
+    fn try_recv_takes_the_value_once_before_reporting_closed() {
+        let (sender, mut receiver) = channel();
+        sender.send(true).expect("the receiver is alive");
+        assert_eq!(receiver.try_recv(), Ok(true));
+        assert_eq!(receiver.try_recv(), Err(TryRecvError::Closed));
     }
 
     /// The exact download-stack handoff: a spawned task does (here, trivial)

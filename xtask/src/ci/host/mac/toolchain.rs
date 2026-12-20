@@ -423,9 +423,9 @@ impl<'a> ToolchainInstaller<'a> {
             .arg(&archive)
             .arg("-C")
             .arg(home.join(".cargo/bin"))
-            .arg("kache");
+            .args(["kache", "kache-engine", "kache-cl", "kache-clang-cl"]);
         self.process
-            .run_command(&mut extract, "install the pinned compiler-cache binary")?;
+            .run_command(&mut extract, "install the pinned compiler-cache binaries")?;
         let environment = client_environment(
             self.config
                 .host

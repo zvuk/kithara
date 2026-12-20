@@ -688,6 +688,7 @@ async fn ride_over(source: Asset, frames: u64) -> Ride {
     // retargeted from that frame. Setting it on the block boundary just after
     // a click sounds keeps every beat out of that window, so each beat is
     // placed by the grid of the step it belongs to.
+    let block = u64::from(consts::BLOCK_FRAMES);
     let mut beats = Vec::new();
     for step in ride() {
         hang_tick!();
@@ -705,24 +706,23 @@ async fn ride_over(source: Asset, frames: u64) -> Ride {
                     waited < consts::GRID_WAIT_BLOCKS,
                     "the Host publishes the {step} BPM grid"
                 );
-                render_blocks(&harness, 1).await;
+                host.render_forward(block).await;
                 waited += 1;
                 hang_reset!();
             }
         }
         let (beat, downbeat) = beat_from(&host.session_grid().await, from);
-        while host.position() <= beat + consts::SILENT_FOOT {
-            hang_tick!();
-            let before = host.position();
-            render_blocks(&harness, 1).await;
-            if host.position() > before {
-                hang_reset!();
-            }
+        let target = beat + consts::SILENT_FOOT;
+        let position = host.position();
+        if position <= target {
+            let blocks = (target - position) / block + 1;
+            host.render_forward(blocks * block).await;
         }
         beats.push((beat, downbeat));
         hang_reset!();
     }
-    render_blocks(&harness, consts::CLICK_TAIL_BLOCKS).await;
+    let tail_blocks = u64::try_from(consts::CLICK_TAIL_BLOCKS).expect("tail blocks");
+    host.render_forward(tail_blocks * block).await;
     harness.close().await;
 
     assert_eq!(

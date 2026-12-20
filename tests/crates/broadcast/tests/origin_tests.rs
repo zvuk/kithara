@@ -196,6 +196,7 @@ async fn cancelling_the_parent_stops_the_origin_and_the_worker(origin_tone: Vec<
         .trim_end_matches("/master.m3u8")
         .to_owned();
 
+    let _shutdown_io = kithara::platform::flash::real_io();
     origin.shutdown();
     let origin = spawn_blocking(move || {
         origin.handle.stop();

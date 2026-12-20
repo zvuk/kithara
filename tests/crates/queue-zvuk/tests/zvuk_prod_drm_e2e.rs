@@ -3,9 +3,11 @@
 use kithara::{decode::DecoderBackend, hls::AbrMode, platform::time::Duration, queue::Transition};
 use kithara_integration_tests::{
     kithara,
-    offline::{LazyAppQueueFixture, app_track_source},
+    offline::{QueueTicker, RENDER_PACE, app_track_source},
     waits::{wait_for_loader_done_event, wait_for_position_at_least},
 };
+
+use super::prod_network::{build_prod_ctx, prod_queue};
 
 /// Production zvuk DRM track. Server: `cdn-hls-slicer.zvuk.com`,
 /// matched by the `zvuk-prod` provider in `app.yaml` (domains
@@ -17,8 +19,6 @@ use kithara_integration_tests::{
 /// `symphonia-adapter-fdk-aac` path for production-grade content
 /// (stage DRM tracks are HE-AAC v1).
 const PROD_TRACK: &str = "https://cdn-hls-slicer.zvuk.com/drm/track/180082552_1/master.m3u8";
-
-static CTX: LazyAppQueueFixture = LazyAppQueueFixture::const_new();
 
 /// Production zvuk DRM end-to-end: load -> select -> play, asserting
 /// that audio progresses. Pins the production code path the user
@@ -53,7 +53,9 @@ async fn zvuk_prod_drm_track_plays(#[case] backend: DecoderBackend) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend);
 
-    let ctx = CTX.get().await;
+    let ctx = build_prod_ctx();
+    let queue = prod_queue(&ctx, Some(RENDER_PACE)).await;
+    let mut ticker = QueueTicker::spawn(queue.control(), Duration::from_millis(50));
     let source = app_track_source(
         PROD_TRACK,
         &ctx.config,
@@ -62,40 +64,41 @@ async fn zvuk_prod_drm_track_plays(#[case] backend: DecoderBackend) {
         AbrMode::Auto(None),
         None,
     );
-    let mut rx = ctx.queue.subscribe();
-    let track_id = ctx
-        .queue
+    let mut rx = queue.subscribe();
+    let track_id = queue
         .run(move |q| q.append(source))
         .await
         .expect("append production DRM track");
 
-    wait_for_loader_done_event(&mut rx, &ctx.queue, track_id, Duration::from_secs(30))
+    wait_for_loader_done_event(&mut rx, &queue, track_id, Duration::from_secs(30))
         .await
         .unwrap_or_else(|e| panic!("prod DRM load fail [{PROD_TRACK}]: {e}"));
 
-    ctx.queue
+    queue
         .run(move |q| q.select(track_id, Transition::None))
         .await
         .expect("select");
-    wait_for_position_at_least(&ctx.queue, 0.5, Duration::from_secs(15))
+    wait_for_position_at_least(&queue, 0.5, Duration::from_secs(15))
         .await
         .unwrap_or_else(|e| panic!("prod DRM play fail [{PROD_TRACK}]: {e}"));
 
-    let before = ctx.queue.position_seconds().unwrap_or(0.0);
-    wait_for_position_at_least(&ctx.queue, before + 0.9, Duration::from_secs(5))
+    let before = queue.position_seconds().unwrap_or(0.0);
+    wait_for_position_at_least(&queue, before + 0.9, Duration::from_secs(5))
         .await
         .unwrap_or_else(|e| {
             panic!("prod DRM playback stalled [{PROD_TRACK}]: did not advance ≥0.9s from {before:.2}: {e}")
         });
-    let after = ctx.queue.position_seconds().unwrap_or(0.0);
+    let after = queue.position_seconds().unwrap_or(0.0);
     assert!(
         after - before >= 0.9,
         "prod DRM playback stalled [{PROD_TRACK}]: \
          {before:.2}→{after:.2} (advance below 0.9s)"
     );
 
-    ctx.queue
+    queue
         .run(move |q| q.remove(track_id))
         .await
         .expect("remove");
+    ticker.stop().await;
+    queue.close().await;
 }

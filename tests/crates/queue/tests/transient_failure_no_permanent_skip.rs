@@ -10,7 +10,7 @@ use kithara::{
     net::{HttpClient, NetOptions, RetryPolicy},
     platform::{CancelToken, sync::Arc, time::Duration},
     play::{ResourceConfig, ResourceSrc},
-    queue::{Queue, QueueConfig, QueueEvent, TrackSource, Transition},
+    queue::{Queue, QueueConfig, QueueControl, QueueEvent, TrackSource, Transition},
 };
 use kithara_integration_tests::{
     Content, Delivery, FixtureBehavior, HlsFixtureBuilder, PrivateTestServer,
@@ -32,8 +32,8 @@ fn hls_look_ahead(bytes: u64) -> HlsConfigPatch {
 }
 
 /// Narrow look-ahead keeps the scenario independent of extra caching.
-/// At 128 kbit/s each segment is ~48 KiB, so this holds about one segment
-/// (matching the captured 64 KiB window over ~50 KiB segments).
+/// At 128 kbit/s each segment is ~48 `KiB`, so this holds about one segment
+/// (matching the captured 64 `KiB` window over ~50 `KiB` segments).
 const LOOK_AHEAD_BYTES: u64 = 64 * 1024;
 
 struct NetworkRestore<'a>(&'a PrivateTestServer);
@@ -137,7 +137,7 @@ async fn transient_failure_does_not_kill_the_track(
     wait_for_loader_done_event(&mut rx, &queue, target, Duration::from_secs(30))
         .await
         .unwrap_or_else(|error| panic!("precondition: target load failed: {error}"));
-    queue.run(move |q| q.play()).await;
+    queue.run(QueueControl::play).await;
 
     let before_failure = wait_for_position_event(
         &mut rx,
@@ -203,7 +203,7 @@ async fn transient_failure_does_not_kill_the_track(
                 true
             }
             TestEvent::Audio(AudioEvent::PlaybackProgress { position_ms, .. }) => {
-                *position_ms as f64 / 1000.0 >= recovery_target
+                Duration::from_millis(*position_ms).as_secs_f64() >= recovery_target
             }
             _ => false,
         },
@@ -224,7 +224,7 @@ async fn transient_failure_does_not_kill_the_track(
     });
 
     queue
-        .run(move |q| q.clear())
+        .run(QueueControl::clear)
         .await
         .expect("the queue clears");
     ticker.stop().await;

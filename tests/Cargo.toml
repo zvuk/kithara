@@ -98,6 +98,9 @@ audio = [
     "kithara/tokio-rt-multi-thread",
     "kithara/warp",
 ]
+# Offline queue harness (`OfflineQueue`, `QueueTicker`) without the app,
+# analysis, encode, and record crates that `all` pulls in.
+offline = ["audio", "kithara/queue"]
 # Helpers used by `kithara-stream-tests`: the in-memory source only.
 stream = ["dep:kithara", "kithara/events", "kithara/platform", "kithara/storage", "kithara/stream"]
 # Static PCM synchronization oracle only, without pulling in the player facade.

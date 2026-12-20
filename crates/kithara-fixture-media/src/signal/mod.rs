@@ -4,6 +4,7 @@ mod metronome;
 mod pcm;
 pub mod phase;
 mod provenance;
+pub mod rate_response;
 mod riff;
 mod tone;
 mod wave;
