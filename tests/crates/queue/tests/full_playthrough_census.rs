@@ -1119,14 +1119,24 @@ async fn a_queue_plays_every_track_end_to_end(
 async fn offline_pcm_wait_keeps_modeled_producer_delay_virtual() {
     use std::num::NonZeroU32;
 
-    use ::kithara::{signal::AudioSpec, worker::Wake};
+    use ::kithara::{
+        platform::{flash, time::WallInstant},
+        signal::AudioSpec,
+        worker::Wake,
+    };
     use kithara_render::mock::{PacketRing, wait_for_packet};
 
+    assert_eq!(
+        flash::ambient_snapshot(),
+        flash::AVAILABLE,
+        "the test must participate in the available virtual clock"
+    );
     let spec = AudioSpec::stereo(NonZeroU32::new(SAMPLE_RATE).expect("sample rate"));
     let delay = Duration::from_millis(1_500);
     let mut ring = PacketRing::with_wake(spec, delay, 1, 1, true, Wake::default());
     let receiver = ring.receiver.take().expect("offline consumer");
     let started = time::Instant::now();
+    let wall_started = WallInstant::now();
     let producer = task::spawn(async move {
         time::sleep(delay).await;
         drop(ring);
@@ -1141,10 +1151,19 @@ async fn offline_pcm_wait_keeps_modeled_producer_delay_virtual() {
     .await
     .expect("offline wait");
     producer.await.expect("modeled producer");
+    let modeled_elapsed = started.elapsed();
+    let wall_elapsed = wall_started.elapsed();
     assert!(
-        started.elapsed() >= delay,
-        "the modeled wait must remain load-bearing"
+        modeled_elapsed >= delay,
+        "the modeled wait must remain load-bearing: modeled={modeled_elapsed:?}"
     );
+    if flash::ambient_snapshot() {
+        assert!(
+            wall_elapsed < Duration::from_secs(1),
+            "a modeled producer delay must collapse on the virtual clock: \
+             wall={wall_elapsed:?}, modeled={modeled_elapsed:?}"
+        );
+    }
 }
 
 /// The reported premature switch occurred where an HLS stream hands over to

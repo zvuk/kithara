@@ -6,7 +6,10 @@ use kithara_devtools_context::common::project::ProjectConfig;
 use crate::{
     gecko::{ProfileSummary, summarize},
     lanes::RunPaths,
-    profile::{IsolatedRun, validate_profiles},
+    profile::{
+        IsolatedRun, expected_profile_identities, lane_slow_identities, read_profile_selection,
+        validate_profiles,
+    },
     slow,
     slow::SlowReport,
 };
@@ -15,9 +18,16 @@ pub(crate) fn render_report(
     slow: &SlowReport,
     isolated: &[IsolatedRun],
     summaries: &BTreeMap<(String, String), ProfileSummary>,
+    pilot: Option<(usize, usize, &str)>,
 ) -> String {
     let mut out = String::new();
     let _ = write!(out, "# Test-suite perf report - {}\n\n", slow.run_id);
+    if let Some((selected, full, lane)) = pilot {
+        let _ = write!(
+            out,
+            "Pilot profile selection: {selected} of {full} slow tests in {lane}. This report does not qualify full coverage.\n\n"
+        );
+    }
     let mut class_totals: BTreeMap<&str, f64> = BTreeMap::new();
     let (mut total_on, mut total_off) = (0.0, 0.0);
     for summary in summaries.values() {
@@ -111,12 +121,7 @@ pub(crate) fn run(
         .unwrap_or(&project.project.name);
     let paths = RunPaths::new(data_dir, run_id);
     let slow = slow::load_report(&paths, run_id)?;
-    let iso_path = paths.profiles_dir(lane).join("isolated.json");
-    let isolated: Vec<IsolatedRun> = serde_json::from_str(
-        &fs::read_to_string(&iso_path).with_context(|| format!("read {}", iso_path.display()))?,
-    )
-    .context("parse isolated.json")?;
-    validate_profiles(&isolated)?;
+    let (isolated, pilot) = load_qualified_profiles(&paths, &slow, lane)?;
     let mut summaries = BTreeMap::new();
     for run in &isolated {
         let json = fs::read_to_string(&run.profile_path)
@@ -127,21 +132,44 @@ pub(crate) fn run(
     }
     fs::write(
         paths.report_md(),
-        render_report(&slow, &isolated, &summaries),
+        render_report(
+            &slow,
+            &isolated,
+            &summaries,
+            pilot.then_some((isolated.len(), lane_slow_identities(&slow, lane).len(), lane)),
+        ),
     )
     .context("write report.md")?;
     println!("[perf report] wrote {}", paths.report_md().display());
     Ok(())
 }
 
+fn load_qualified_profiles(
+    paths: &RunPaths,
+    slow: &SlowReport,
+    lane: &str,
+) -> Result<(Vec<IsolatedRun>, bool)> {
+    let profiles = paths.profiles_dir(lane);
+    let iso_path = profiles.join("isolated.json");
+    let isolated: Vec<IsolatedRun> = serde_json::from_str(
+        &fs::read_to_string(&iso_path).with_context(|| format!("read {}", iso_path.display()))?,
+    )
+    .context("parse isolated.json")?;
+    let recorded = read_profile_selection(&profiles.join("selection.json"))?;
+    let expected = expected_profile_identities(slow, lane, recorded.as_ref())?;
+    validate_profiles(&isolated, &expected)?;
+    let full = lane_slow_identities(slow, lane);
+    Ok((isolated, expected.len() < full.len()))
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, path::Path};
 
     use super::*;
     use crate::{
         gecko::{ProfileSummary, WaitBucket},
-        profile::IsolatedRun,
+        profile::{IsolatedRun, ProfileSelection},
         slow::{LaneStat, SlowReport, SlowTest},
     };
 
@@ -215,11 +243,170 @@ mod tests {
                 cpu: vec![],
             },
         );
-        let out = render_report(&slow, &isolated, &summaries);
+        let out = render_report(&slow, &isolated, &summaries, None);
 
         assert!(out.contains("slow_t"));
         assert!(out.contains("condvar"));
         assert!(out.contains("demo_x::y"));
         assert!(out.contains("## Ranked candidates"));
+        assert!(!out.contains("Pilot profile selection"));
+    }
+
+    #[test]
+    fn pilot_report_does_not_qualify_full_coverage() {
+        let mut lanes = BTreeMap::new();
+        lanes.insert(
+            "flash-on-http".to_owned(),
+            LaneStat {
+                median_ms: 2500.0,
+                min_ms: 2000.0,
+                max_ms: 3000.0,
+                repeats: 3,
+                failed: 0,
+                clocks: BTreeMap::new(),
+            },
+        );
+        let slow = SlowReport {
+            run_id: "run-1".to_owned(),
+            threshold_ms: 1000.0,
+            primary_lane: "flash-on-http".to_owned(),
+            tests: vec![SlowTest {
+                suite: "s".to_owned(),
+                name: "slow_t".to_owned(),
+                lanes,
+                rank_score: 2500.0,
+            }],
+        };
+        let isolated = vec![IsolatedRun {
+            suite: "s".to_owned(),
+            name: "slow_t".to_owned(),
+            secs: 2.1,
+            exit_code: Some(0),
+            timed_out: false,
+            profile_path: "/p".into(),
+        }];
+        let out = render_report(&slow, &isolated, &BTreeMap::new(), Some((1, 2, "flash-on-http")));
+
+        assert!(out.contains(
+            "Pilot profile selection: 1 of 2 slow tests in flash-on-http. This report does not qualify full coverage."
+        ));
+        assert!(out.contains("## Ranked candidates"));
+    }
+
+    fn lane_stat(max_ms: f64) -> LaneStat {
+        LaneStat {
+            median_ms: max_ms,
+            min_ms: max_ms,
+            max_ms,
+            repeats: 3,
+            failed: 0,
+            clocks: BTreeMap::new(),
+        }
+    }
+
+    fn slow_test(name: &str, max_ms: f64) -> SlowTest {
+        let mut lanes = BTreeMap::new();
+        lanes.insert("flash-on-http".to_owned(), lane_stat(max_ms));
+        SlowTest {
+            suite: "s".to_owned(),
+            name: name.to_owned(),
+            lanes,
+            rank_score: max_ms,
+        }
+    }
+
+    fn two_slow_report() -> SlowReport {
+        SlowReport {
+            run_id: "run".to_owned(),
+            threshold_ms: 1000.0,
+            primary_lane: "flash-on-http".to_owned(),
+            tests: vec![slow_test("slow_a", 3000.0), slow_test("slow_b", 2000.0)],
+        }
+    }
+
+    fn write_capture(dir: &Path, name: &str) -> IsolatedRun {
+        let profile_path = dir.join(format!("{name}.json"));
+        fs::write(
+            &profile_path,
+            r#"{
+            "meta":{"interval":1.0},
+            "threads":[{
+                "samples":{"stack":[0],"threadCPUDelta":[0]},
+                "stackTable":{"frame":[0],"prefix":[null]},
+                "frameTable":{"func":[0]},
+                "funcTable":{"name":[0]},
+                "stringArray":["worker"]
+            }]
+        }"#,
+        )
+        .expect("sampled profile");
+        IsolatedRun {
+            suite: "s".to_owned(),
+            name: name.to_owned(),
+            secs: 2.1,
+            exit_code: Some(0),
+            timed_out: false,
+            profile_path,
+        }
+    }
+
+    #[test]
+    fn report_qualification_rejects_empty_and_subset_without_pilot_provenance() {
+        let temp = tempfile::tempdir().expect("report fixture");
+        let paths = RunPaths::new(temp.path(), "run");
+        let profiles = paths.profiles_dir("flash-on-http");
+        fs::create_dir_all(&profiles).expect("profiles");
+        let slow = two_slow_report();
+        fs::write(profiles.join("isolated.json"), "[]").expect("empty isolated");
+        assert!(load_qualified_profiles(&paths, &slow, "flash-on-http").is_err());
+
+        let first = write_capture(&profiles, "slow_a");
+        fs::write(
+            profiles.join("isolated.json"),
+            serde_json::to_vec(&vec![first]).expect("subset isolated"),
+        )
+        .expect("write subset");
+        assert!(load_qualified_profiles(&paths, &slow, "flash-on-http").is_err());
+    }
+
+    #[test]
+    fn report_qualification_accepts_full_and_explicit_pilot_selection() {
+        let temp = tempfile::tempdir().expect("report fixture");
+        let paths = RunPaths::new(temp.path(), "run");
+        let profiles = paths.profiles_dir("flash-on-http");
+        fs::create_dir_all(&profiles).expect("profiles");
+        let slow = two_slow_report();
+        let first = write_capture(&profiles, "slow_a");
+        let second = write_capture(&profiles, "slow_b");
+        fs::write(
+            profiles.join("isolated.json"),
+            serde_json::to_vec(&vec![first, second]).expect("full isolated"),
+        )
+        .expect("write full");
+        let (isolated, pilot) =
+            load_qualified_profiles(&paths, &slow, "flash-on-http").expect("full coverage");
+        assert_eq!(isolated.len(), 2);
+        assert!(!pilot);
+
+        let first = write_capture(&profiles, "slow_a");
+        fs::write(
+            profiles.join("isolated.json"),
+            serde_json::to_vec(&vec![first]).expect("pilot isolated"),
+        )
+        .expect("write pilot isolated");
+        fs::write(
+            profiles.join("selection.json"),
+            serde_json::to_vec(&ProfileSelection {
+                lane: "flash-on-http".to_owned(),
+                limit: Some(1),
+                selected: vec![("s".to_owned(), "slow_a".to_owned())],
+            })
+            .expect("pilot selection"),
+        )
+        .expect("write pilot selection");
+        let (isolated, pilot) =
+            load_qualified_profiles(&paths, &slow, "flash-on-http").expect("pilot coverage");
+        assert_eq!(isolated.len(), 1);
+        assert!(pilot);
     }
 }

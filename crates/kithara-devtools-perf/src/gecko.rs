@@ -137,6 +137,20 @@ fn owned_frame<'a>(
     Ok(owned)
 }
 
+fn sample_cpu_delta(samples: &Samples, sample_index: usize) -> Result<f64> {
+    let delta = samples
+        .thread_cpu_delta
+        .get(sample_index)
+        .copied()
+        .flatten()
+        .context("usable sample missing CPU measurement")?;
+    ensure!(
+        delta.is_finite() && delta >= 0.0,
+        "invalid sample CPU measurement"
+    );
+    Ok(delta)
+}
+
 pub(crate) fn summarize(
     profile_json: &str,
     top: usize,
@@ -156,13 +170,7 @@ pub(crate) fn summarize(
     for thread in &profile.threads {
         for (i, stack) in thread.samples.stack.iter().enumerate() {
             let Some(stack_idx) = *stack else { continue };
-            let cpu_delta = thread
-                .samples
-                .thread_cpu_delta
-                .get(i)
-                .copied()
-                .flatten()
-                .unwrap_or(0.0);
+            let cpu_delta = sample_cpu_delta(&thread.samples, i)?;
             let leaf = func_name(thread, stack_idx)?;
             let attributed = owned_frame(thread, Some(stack_idx), frame_prefix)?
                 .unwrap_or("(no matching frame)")
@@ -230,7 +238,7 @@ mod tests {
         let valid = serde_json::json!({
             "meta": {"interval": 1.0},
             "threads": [{
-                "samples": {"stack": [0]},
+                "samples": {"stack": [0], "threadCPUDelta": [0]},
                 "stackTable": {"frame": [0], "prefix": [null]},
                 "frameTable": {"func": [0]},
                 "funcTable": {"name": [0]},
@@ -289,5 +297,63 @@ mod tests {
         );
         assert!((summary.waits[0].ms - 2.0).abs() < 1e-9);
         assert_eq!(summary.cpu[0].frame, "demo_hls::loading::fetch_segment");
+    }
+
+    fn one_stack_profile(cpu_delta: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "meta": {"interval": 1.0},
+            "threads": [{
+                "samples": {"stack": [0], "threadCPUDelta": cpu_delta},
+                "stackTable": {"frame": [0], "prefix": [null]},
+                "frameTable": {"func": [0]},
+                "funcTable": {"name": [0]},
+                "stringArray": ["worker"]
+            }]
+        })
+    }
+
+    #[test]
+    fn usable_stacks_require_complete_cpu_measurements() {
+        let mut omitted = one_stack_profile(serde_json::json!([0]));
+        omitted["threads"][0]["samples"]
+            .as_object_mut()
+            .expect("samples")
+            .remove("threadCPUDelta");
+        assert!(summarize(&omitted.to_string(), 10, "worker").is_err());
+
+        let truncated = one_stack_profile(serde_json::json!([]));
+        assert!(summarize(&truncated.to_string(), 10, "worker").is_err());
+
+        let null_delta = one_stack_profile(serde_json::json!([null]));
+        assert!(summarize(&null_delta.to_string(), 10, "worker").is_err());
+
+        for invalid in [serde_json::json!([-1]), serde_json::json!([-0.5])] {
+            assert!(summarize(&one_stack_profile(invalid).to_string(), 10, "worker").is_err());
+        }
+    }
+
+    #[test]
+    fn zero_cpu_delta_is_off_cpu_and_nonzero_is_on_cpu() {
+        let off_cpu = summarize(
+            &one_stack_profile(serde_json::json!([0])).to_string(),
+            10,
+            "worker",
+        )
+        .expect("zero CPU delta");
+        assert!((off_cpu.off_cpu_ms - 1.0).abs() < 1e-9);
+        assert!((off_cpu.on_cpu_ms - 0.0).abs() < 1e-9);
+        assert_eq!(off_cpu.waits.len(), 1);
+        assert!(off_cpu.cpu.is_empty());
+
+        let on_cpu = summarize(
+            &one_stack_profile(serde_json::json!([900])).to_string(),
+            10,
+            "worker",
+        )
+        .expect("nonzero CPU delta");
+        assert!((on_cpu.on_cpu_ms - 1.0).abs() < 1e-9);
+        assert!((on_cpu.off_cpu_ms - 0.0).abs() < 1e-9);
+        assert!(on_cpu.waits.is_empty());
+        assert_eq!(on_cpu.cpu[0].frame, "worker");
     }
 }
