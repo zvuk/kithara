@@ -4,8 +4,6 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
-#[cfg(feature = "spectrum")]
-use kithara_dsp::spectrum::{Autocorrelation, Fft, FftLen, ShortTime, prediction_difference};
 use kithara_dsp::{
     curve::CurveShape,
     fade::{self, FadeCurve},
@@ -67,8 +65,6 @@ const TWELVE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(11);
 const CHANNELS_TO_TWELVE: [NonZeroUsize; 4] = [NonZeroUsize::MIN, TWO, SIX, TWELVE];
 const PLANE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(FRAMES + 7);
 const WINDOW: NonZeroUsize = NonZeroUsize::MIN.saturating_add(299);
-#[cfg(feature = "spectrum")]
-const LAGS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(511);
 
 #[kithara::test(native)]
 fn source_frame_operations_never_allocate() {
@@ -324,72 +320,6 @@ fn parameter_curves_never_allocate() {
     });
 }
 
-#[cfg(feature = "spectrum")]
-#[kithara::test(native)]
-fn spectrum_never_allocates_after_construction() {
-    let fft =
-        Fft::new(FftLen::new(FRAMES).expect("1024 is an FFT length")).expect("the FFT builds");
-    let mut spectrum = fft.spectrum(&pools()).expect("the planes fit the region");
-    let frame = vec![0.25_f32; FRAMES];
-    let mut restored = vec![0.0_f32; FRAMES];
-    assert_no_alloc(|| {
-        fft.forward(&frame, &mut spectrum).expect("the frame fits");
-        fft.forward(&frame[..FRAMES / 2], &mut spectrum)
-            .expect("a short frame fits");
-        fft.inverse(&mut spectrum, &mut restored)
-            .expect("the frame fits");
-    });
-}
-
-#[cfg(feature = "spectrum")]
-#[kithara::test(native)]
-fn short_time_never_allocates_after_construction() {
-    let fft =
-        Fft::new(FftLen::new(FRAMES).expect("1024 is an FFT length")).expect("the FFT builds");
-    let mut kernel = ShortTime::new(fft, &pools()).expect("the kernel fits the region");
-    let input = vec![0.25_f32; FRAMES];
-    let mut output = vec![0.0_f32; FRAMES];
-    assert_no_alloc(|| {
-        kernel
-            .process(&input, &mut output, |_| {})
-            .expect("equal block lengths");
-        kernel
-            .process(
-                &input[..FRAMES / 2],
-                &mut output[..FRAMES / 2],
-                |spectrum| {
-                    for sample in spectrum.re_mut() {
-                        *sample *= 0.5;
-                    }
-                    for sample in spectrum.im_mut() {
-                        *sample *= 0.5;
-                    }
-                },
-            )
-            .expect("equal block lengths");
-        kernel
-            .process(&input[..1], &mut output[..1], |_| {})
-            .expect("equal block lengths");
-        kernel.reset();
-        kernel
-            .process(&input, &mut output, |_| {})
-            .expect("equal block lengths");
-    });
-    assert!(output.iter().all(|sample| sample.is_finite()));
-}
-
-#[cfg(feature = "spectrum")]
-#[kithara::test(native)]
-fn autocorrelation_never_allocates_after_construction() {
-    let mut acf = Autocorrelation::new(LAGS, &pools()).expect("the padding fits the region");
-    let frame = vec![0.25_f32; LAGS.get()];
-    let mut output = vec![0.0_f32; LAGS.get()];
-    assert_no_alloc(|| {
-        assert_eq!(acf.process(&frame, &mut output), LAGS.get());
-        assert_eq!(acf.process(&frame[..100], &mut output), LAGS.get());
-    });
-}
-
 #[kithara::test(native)]
 fn sum_squares_never_allocates() {
     let samples = vec![0.25_f32; FRAMES];
@@ -457,21 +387,6 @@ fn downmix_never_allocates_at_any_channel_count() {
                 kithara_dsp::downmix(&interleaved, channels, &mut mono),
                 FRAMES
             );
-        }
-    });
-}
-
-#[cfg(feature = "spectrum")]
-#[kithara::test(native)]
-fn spectral_prediction_never_allocates() {
-    let re = vec![0.25; FRAMES / 2 + 1];
-    let im = vec![-0.5; re.len()];
-    let mut history: [Vec<f32>; 4] = std::array::from_fn(|_| vec![0.0; re.len()]);
-    assert_no_alloc(|| {
-        for _ in 0..3 {
-            let total =
-                prediction_difference([&re, &im], history.each_mut().map(Vec::as_mut_slice));
-            assert!(total.is_finite());
         }
     });
 }
@@ -664,4 +579,90 @@ fn centred_window_operations_never_allocate() {
             }
         }
     });
+}
+
+#[cfg(feature = "spectrum")]
+mod spectrum {
+    use kithara_dsp::spectrum::{Autocorrelation, Fft, FftLen, ShortTime, prediction_difference};
+
+    use super::{FRAMES, NonZeroUsize, assert_no_alloc, kithara, pools};
+
+    const LAGS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(511);
+
+    #[kithara::test(native)]
+    fn spectrum_never_allocates_after_construction() {
+        let fft =
+            Fft::new(FftLen::new(FRAMES).expect("1024 is an FFT length")).expect("the FFT builds");
+        let mut spectrum = fft.spectrum(&pools()).expect("the planes fit the region");
+        let frame = vec![0.25_f32; FRAMES];
+        let mut restored = vec![0.0_f32; FRAMES];
+        assert_no_alloc(|| {
+            fft.forward(&frame, &mut spectrum).expect("the frame fits");
+            fft.forward(&frame[..FRAMES / 2], &mut spectrum)
+                .expect("a short frame fits");
+            fft.inverse(&mut spectrum, &mut restored)
+                .expect("the frame fits");
+        });
+    }
+
+    #[kithara::test(native)]
+    fn short_time_never_allocates_after_construction() {
+        let fft =
+            Fft::new(FftLen::new(FRAMES).expect("1024 is an FFT length")).expect("the FFT builds");
+        let mut kernel = ShortTime::new(fft, &pools()).expect("the kernel fits the region");
+        let input = vec![0.25_f32; FRAMES];
+        let mut output = vec![0.0_f32; FRAMES];
+        assert_no_alloc(|| {
+            kernel
+                .process(&input, &mut output, |_| {})
+                .expect("equal block lengths");
+            kernel
+                .process(
+                    &input[..FRAMES / 2],
+                    &mut output[..FRAMES / 2],
+                    |spectrum| {
+                        for sample in spectrum.re_mut() {
+                            *sample *= 0.5;
+                        }
+                        for sample in spectrum.im_mut() {
+                            *sample *= 0.5;
+                        }
+                    },
+                )
+                .expect("equal block lengths");
+            kernel
+                .process(&input[..1], &mut output[..1], |_| {})
+                .expect("equal block lengths");
+            kernel.reset();
+            kernel
+                .process(&input, &mut output, |_| {})
+                .expect("equal block lengths");
+        });
+        assert!(output.iter().all(|sample| sample.is_finite()));
+    }
+
+    #[kithara::test(native)]
+    fn autocorrelation_never_allocates_after_construction() {
+        let mut acf = Autocorrelation::new(LAGS, &pools()).expect("the padding fits the region");
+        let frame = vec![0.25_f32; LAGS.get()];
+        let mut output = vec![0.0_f32; LAGS.get()];
+        assert_no_alloc(|| {
+            assert_eq!(acf.process(&frame, &mut output), LAGS.get());
+            assert_eq!(acf.process(&frame[..100], &mut output), LAGS.get());
+        });
+    }
+
+    #[kithara::test(native)]
+    fn spectral_prediction_never_allocates() {
+        let re = vec![0.25; FRAMES / 2 + 1];
+        let im = vec![-0.5; re.len()];
+        let mut history: [Vec<f32>; 4] = std::array::from_fn(|_| vec![0.0; re.len()]);
+        assert_no_alloc(|| {
+            for _ in 0..3 {
+                let total =
+                    prediction_difference([&re, &im], history.each_mut().map(Vec::as_mut_slice));
+                assert!(total.is_finite());
+            }
+        });
+    }
 }
