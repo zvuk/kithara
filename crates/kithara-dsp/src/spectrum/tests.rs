@@ -476,7 +476,12 @@ fn mismatched_shapes_are_errors() {
         Err(SpectrumError::Shape)
     );
     assert_eq!(
-        fft.inverse(&mut own, &mut restored[..FRAME.saturating_sub(1)]),
+        fft.inverse(
+            &mut own,
+            restored
+                .get_mut(..FRAME.saturating_sub(1))
+                .expect("short slice")
+        ),
         Err(SpectrumError::Shape)
     );
     let mut longer = vec![UNWRITTEN; FRAME.saturating_add(1)];

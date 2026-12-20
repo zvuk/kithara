@@ -11,16 +11,16 @@ fn edits_follow_completed_hops_across_empty_and_partial_blocks() {
     for frames in [0, 1, 2, 1, 4, 3, 1, 0, 19] {
         kernel
             .process(&vec![0.25; frames], &mut vec![0.0; frames], |_| {
-                calls += 1;
+                calls = calls.saturating_add(1);
             })
             .expect("equal slices");
-        processed += frames;
+        processed = processed.saturating_add(frames);
         assert_eq!(calls, processed / 4);
     }
     kernel.reset();
     kernel
         .process(&[0.0; 3], &mut [1.0; 3], |_| {
-            calls += 1;
+            calls = calls.saturating_add(1);
         })
         .expect("equal slices");
     assert_eq!(calls, processed / 4);
