@@ -266,6 +266,9 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             projection.feed = None;
             projection.audible = None;
             projection.cached_span = None;
+            projection.buffers[0].clear();
+            projection.buffers[1].clear();
+            projection.offset = 0;
         }
         self.last_input_meta = None;
         self.output_start_meta = None;

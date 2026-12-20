@@ -165,9 +165,11 @@ where
         first_buffer
             .ensure_len(samples)
             .map_err(|_| ElasticError::PoolCapacity)?;
+        first_buffer.clear();
         second_buffer
             .ensure_len(samples)
             .map_err(|_| ElasticError::PoolCapacity)?;
+        second_buffer.clear();
         Ok(super::projected::Projection {
             engines: [first, second],
             buffers: [first_buffer, second_buffer],

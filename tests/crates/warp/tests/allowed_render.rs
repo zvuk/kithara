@@ -14,7 +14,10 @@ use ::kithara::{
     signal::{AudioChunk, AudioChunkInfo, AudioSpec},
     warp::{Pitch, StretchKind, Warp, WarpConfig, WarpControls, WarpRenderError, WarpRenderer},
 };
-use kithara_test_utils::bufpool::{TestPools, pools, sample_buffer};
+use kithara_test_utils::{
+    bufpool::{TestPools, pools, sample_buffer},
+    tracing::subscriber::{self, NoSubscriber},
+};
 
 use super::{assert_no_alloc, kithara, rate};
 
@@ -44,6 +47,7 @@ fn reset_prepared(renderer: &mut WarpRenderer<TestPools>) {
 #[case::glide(StretchKind::Glide)]
 #[case::bungee(StretchKind::Bungee; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
 fn admitted_render_reset_and_drain_use_prepared_memory(#[case] backend: StretchKind) {
+    let _detached = subscriber::set_default(NoSubscriber::default());
     let spec = AudioSpec::stereo(rate());
     for speed in [0.05, 0.8, 1.0, 1.25, 4.0] {
         for held in [false, true] {
