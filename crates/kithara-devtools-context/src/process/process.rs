@@ -231,13 +231,6 @@ pub(super) fn supervise_controlled(
                 Err(stop_error) => error.context(stop_error),
             });
         }
-        if timeout.is_some_and(|limit| started.elapsed() >= limit) {
-            return Ok(ProcessOutcome {
-                status: cleanup(child)?,
-                duration: started.elapsed(),
-                timed_out: true,
-            });
-        }
         match exit_probe::has_exited(child).context("waiting on owned command") {
             Ok(true) => {
                 platform::kill_owned(child)?;
@@ -247,7 +240,7 @@ pub(super) fn supervise_controlled(
                     timed_out: false,
                 });
             }
-            Ok(false) => thread::sleep(consts::CHILD_POLL),
+            Ok(false) => {}
             Err(error) => {
                 return Err(match cleanup(child) {
                     Ok(_) => error,
@@ -255,6 +248,14 @@ pub(super) fn supervise_controlled(
                 });
             }
         }
+        if timeout.is_some_and(|limit| started.elapsed() >= limit) {
+            return Ok(ProcessOutcome {
+                status: cleanup(child)?,
+                duration: started.elapsed(),
+                timed_out: true,
+            });
+        }
+        thread::sleep(consts::CHILD_POLL);
     }
 }
 
@@ -409,6 +410,24 @@ impl Drop for Cancel {
 mod tests {
     use super::*;
     use crate::process::tests::signals;
+
+    #[test]
+    fn wait_preserves_a_clean_exit_after_the_deadline() {
+        let mut child = spawn(Command::new("sh").args(["-c", "exit 0"])).unwrap();
+        let started = Instant::now();
+        while !exit_probe::has_exited(&mut child).unwrap() {
+            if started.elapsed() >= Duration::from_secs(5) {
+                stop(&mut child, "exit regression test").unwrap();
+                panic!("command did not exit");
+            }
+            thread::sleep(consts::CHILD_POLL);
+        }
+
+        let outcome = wait(&mut child, Duration::ZERO).unwrap();
+
+        assert!(outcome.status.success());
+        assert!(!outcome.timed_out);
+    }
 
     #[test]
     fn partial_registration_failure_rolls_back_and_drop_unregisters_signals() {
