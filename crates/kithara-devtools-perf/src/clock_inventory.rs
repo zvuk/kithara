@@ -5,8 +5,9 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use kithara_devtools_test::{TestId, parse_inventory};
-use kithara_test_args::CLOCK_TEST_MARKER;
 use serde_json::Value;
+
+use crate::consts::CLOCK_TEST_MARKER;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ClockDeclaration {
@@ -95,25 +96,33 @@ pub(crate) fn declared(json: &str) -> Result<BTreeMap<TestId, ClockDeclaration>>
 
 #[cfg(test)]
 mod tests {
-    use kithara_test_utils::kithara;
+    use std::hint::black_box;
 
     use super::*;
 
-    #[kithara::test(native, platform = all, flash(false))]
-    fn declared_sync() {}
-
-    #[kithara::test(tokio, native, platform = all, flash(false))]
-    async fn declared_async() {}
-
-    #[kithara::test(native, platform = all, flash(false))]
-    #[case::first(1)]
-    #[case::second(2)]
-    fn declared_case(#[case] value: u8) {
-        assert!(value == 1 || value == 2);
+    macro_rules! declared_clock_test {
+        ($name:ident) => {
+            #[test]
+            fn $name() {
+                black_box(concat!(
+                    "\0KITHARA_CLOCK_TEST\0",
+                    module_path!(),
+                    "::",
+                    stringify!($name),
+                    "\0KITHARA_CLOCK_TEST\0",
+                ));
+            }
+        };
     }
+
+    declared_clock_test!(platform_all_declared_sync);
+    declared_clock_test!(platform_all_declared_async);
+    declared_clock_test!(platform_all_declared_case_first);
+    declared_clock_test!(platform_all_declared_case_second);
 
     #[test]
     fn compiled_metadata_distinguishes_macro_and_plain_tests() {
+        assert_eq!(CLOCK_TEST_MARKER, kithara_test_args::CLOCK_TEST_MARKER);
         let binary = std::env::current_exe().expect("test binary");
         let mut cases = serde_json::Map::new();
         let sync = "clock_inventory::tests::platform_all_declared_sync";

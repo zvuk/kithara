@@ -34,6 +34,7 @@ pub(crate) const PERCENTILE_P50: (usize, usize) = (50, 100);
 pub(crate) const PERCENTILE_P95: (usize, usize) = (95, 100);
 pub(crate) const PERCENTILE_P99: (usize, usize) = (99, 100);
 pub(crate) const REPORT_SCHEMA_VERSION: u32 = 1;
+pub(crate) const CLOCK_TEST_MARKER: &str = "\0KITHARA_CLOCK_TEST\0";
 pub(crate) const DTRACE_PREFIX: &str = "KTH_CB";
 pub(crate) const DTRACE_FIELD_COUNT: usize = 7;
 pub(crate) const PROBE_PAYLOAD_ARGS: usize = 5;

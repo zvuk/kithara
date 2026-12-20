@@ -5536,7 +5536,6 @@ dependencies = [
  "kithara-devtools-stress",
  "kithara-devtools-test",
  "kithara-test-args",
- "kithara-test-utils",
  "num-traits",
  "rand 0.10.3",
  "serde",

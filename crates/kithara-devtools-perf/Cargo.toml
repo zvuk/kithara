@@ -12,7 +12,6 @@ description = "Benchmark suites, flamegraph profiling, and regression comparison
 kithara-devtools-context = { workspace = true }
 kithara-devtools-stress = { workspace = true }
 kithara-devtools-test = { workspace = true }
-kithara-test-args = { workspace = true }
 
 anyhow = { workspace = true }
 cargo_metadata = { workspace = true }
@@ -29,7 +28,7 @@ url = { workspace = true }
 
 [dev-dependencies]
 kithara-devtools-context = { workspace = true, features = ["test-support"] }
-kithara-test-utils = { workspace = true, features = ["hang", "test"] }
+kithara-test-args = { workspace = true }
 
 [lints]
 workspace = true
