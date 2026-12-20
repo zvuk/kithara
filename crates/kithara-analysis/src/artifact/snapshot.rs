@@ -64,6 +64,7 @@ impl BeatEvidence {
 pub struct BeatSnapshot {
     artifact: BeatArtifact,
     unanalysed: Vec<Range<u64>>,
+    #[field(set(chain = false), vis = "pub(crate)")]
     observations: Option<PercussionObservations>,
     #[field(set(chain = false), vis = "pub(crate)")]
     evidence: Option<BeatEvidence>,
@@ -115,9 +116,6 @@ impl BeatSnapshot {
             .and_then(BeatEvidence::period_witness)
     }
 
-    pub(crate) fn set_observations(&mut self, observations: Option<PercussionObservations>) {
-        self.observations = observations;
-    }
     #[must_use]
     pub const fn state(&self) -> BeatState {
         self.state

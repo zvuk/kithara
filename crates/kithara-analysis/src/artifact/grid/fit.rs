@@ -12,7 +12,7 @@ type Stretch<'a> = (&'a [(u64, GridBeat)], TempoLine);
 #[fieldwork(opt_in)]
 pub(super) struct TempoLine {
     intercept: f64,
-    #[field(get, copy, vis = "pub(super)")]
+    #[field(get, set(chain = false, const_fn = true), copy, vis = "pub(super)")]
     period: f64,
 }
 
@@ -78,10 +78,6 @@ impl SearchBudget {
 }
 
 impl TempoLine {
-    pub(super) const fn set_period(&mut self, period: f64) {
-        self.period = period;
-    }
-
     fn coordinate(self, at: f64) -> f64 {
         (at - self.intercept) / self.period
     }

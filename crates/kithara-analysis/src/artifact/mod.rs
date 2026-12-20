@@ -1,4 +1,3 @@
-mod bass;
 mod beat;
 mod energy;
 mod fingerprint;
@@ -15,12 +14,11 @@ mod energy_tests;
 #[cfg(test)]
 mod metrics_tests;
 
-pub use bass::BassBarOccupancy;
 pub use beat::BeatArtifact;
 pub(crate) use beat::FitRegion;
 #[cfg(feature = "analysis-beat")]
 pub(crate) use beat::MarkedBeat;
-pub use energy::EnergyMap;
+pub use energy::{BassBarOccupancy, EnergyMap};
 pub use fingerprint::AnalysisFingerprint;
 pub use grid::{BeatGridUnavailable, GridSupport, ORDINAL_TOLERANCE_BEATS, PeriodWitness};
 pub(crate) use grid::{project, project_bounded};
