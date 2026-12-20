@@ -1,21 +1,17 @@
 use fearless_simd::{f32x8, mask32x8, prelude::*};
 
-pub(super) const MAX_PREPACKED_TAPS: usize = 32;
-pub(super) const PREPACKED_BATCHES: usize = 3;
-pub(super) const MAX_FAST_PHASES: usize = 16;
-pub(super) const FAST_LANE_LEN: usize = 8;
-pub(super) const MAX_FAST_CHUNKS: usize = 64;
+use crate::consts;
 
 #[derive(Clone, Copy)]
 pub(super) struct PhaseBatch<S: Simd> {
-    pub(super) coeffs: [f32x8<S>; MAX_PREPACKED_TAPS],
+    pub(super) coeffs: [f32x8<S>; consts::MAX_PREPACKED_TAPS],
     pub(super) active: mask32x8<S>,
     pub(super) phase_count: usize,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct FastPlan {
-    phases: [usize; MAX_FAST_PHASES],
+    phases: [usize; consts::MAX_FAST_PHASES],
     phase_count: usize,
     tap_end: usize,
     tap_start: usize,
@@ -29,7 +25,7 @@ impl<S: Simd> PhaseBatch<S> {
         first_phase: usize,
     ) -> Option<Self> {
         let phase_count = PHASES.saturating_sub(first_phase).min(f32x8::<S>::LEN);
-        if phase_count == 0 || TAPS == 0 || TAPS > MAX_PREPACKED_TAPS {
+        if phase_count == 0 || TAPS == 0 || TAPS > consts::MAX_PREPACKED_TAPS {
             return None;
         }
         let _ = taps
@@ -61,10 +57,10 @@ impl<S: Simd> PhaseBatch<S> {
     pub(super) fn prepack<const TAPS: usize, const PHASES: usize>(
         simd: S,
         taps: &[[f32; PHASES]; TAPS],
-    ) -> ([Option<Self>; PREPACKED_BATCHES], usize) {
+    ) -> ([Option<Self>; consts::PREPACKED_BATCHES], usize) {
         let lanes = f32x8::<S>::LEN;
-        let limit = PHASES.min(PREPACKED_BATCHES.saturating_mul(lanes));
-        let mut batches = [None; PREPACKED_BATCHES];
+        let limit = PHASES.min(consts::PREPACKED_BATCHES.saturating_mul(lanes));
+        let mut batches = [None; consts::PREPACKED_BATCHES];
         let mut count = 0;
         for first_phase in (0..limit).step_by(lanes) {
             if let Some(batch) = Self::pack(simd, taps, first_phase)
@@ -188,10 +184,10 @@ impl FastPlan {
     pub(super) fn build<const TAPS: usize, const PHASES: usize>(
         taps: &[[f32; PHASES]; TAPS],
     ) -> Option<Self> {
-        if TAPS == 0 || PHASES == 0 || PHASES > MAX_FAST_PHASES {
+        if TAPS == 0 || PHASES == 0 || PHASES > consts::MAX_FAST_PHASES {
             return None;
         }
-        let mut phases = [0; MAX_FAST_PHASES];
+        let mut phases = [0; consts::MAX_FAST_PHASES];
         let mut phase_count = 0;
         let mut tap_start = TAPS;
         let mut tap_end = 0;
@@ -230,8 +226,8 @@ impl FastPlan {
         (chunks, past_len, shared, out_peaks): (usize, usize, &mut f32, &mut [f32]),
     ) {
         let zero = f32x8::splat(simd, 0.0);
-        let mut peak_vecs = [zero; MAX_FAST_CHUNKS];
-        let mut acc = [zero; MAX_FAST_CHUNKS];
+        let mut peak_vecs = [zero; consts::MAX_FAST_CHUNKS];
+        let mut acc = [zero; consts::MAX_FAST_CHUNKS];
         let split = self.tap_end.min(past_len.saturating_add(1));
         let fut_first = self.tap_start.max(past_len.saturating_add(1));
         let peak_vecs = peak_vecs.get_mut(..chunks).unwrap_or_default();
@@ -259,15 +255,15 @@ impl FastPlan {
                 *peak_v = peak_v.max(sum_v.abs());
             }
         }
-        let frames = chunks.saturating_mul(FAST_LANE_LEN);
-        let mut shifted = [0.0_f32; MAX_FAST_CHUNKS * FAST_LANE_LEN + 1];
+        let frames = chunks.saturating_mul(consts::FAST_LANE_LEN);
+        let mut shifted = [0.0_f32; consts::MAX_FAST_CHUNKS * consts::FAST_LANE_LEN + 1];
         if let Some(first) = shifted.first_mut() {
             *first = (*shared).max(0.0);
         }
         for (dst, peak_v) in shifted
             .get_mut(1..)
             .unwrap_or_default()
-            .as_chunks_mut::<FAST_LANE_LEN>()
+            .as_chunks_mut::<{ consts::FAST_LANE_LEN }>()
             .0
             .iter_mut()
             .zip(peak_vecs.iter())
@@ -281,16 +277,16 @@ impl FastPlan {
                 current
                     .get(1..)
                     .unwrap_or_default()
-                    .as_chunks::<FAST_LANE_LEN>()
+                    .as_chunks::<{ consts::FAST_LANE_LEN }>()
                     .0
                     .iter(),
             )
-            .zip(shifted.as_chunks::<FAST_LANE_LEN>().0.iter())
+            .zip(shifted.as_chunks::<{ consts::FAST_LANE_LEN }>().0.iter())
             .zip(
                 out_peaks
                     .get_mut(1..)
                     .unwrap_or_default()
-                    .as_chunks_mut::<FAST_LANE_LEN>()
+                    .as_chunks_mut::<{ consts::FAST_LANE_LEN }>()
                     .0
                     .iter_mut(),
             )
@@ -309,7 +305,7 @@ fn accumulate_tap<S: Simd>(simd: S, coeff_scalar: f32, stream: &[f32], acc: &mut
         return;
     }
     let coeff = f32x8::splat(simd, coeff_scalar);
-    let mut inputs = stream.as_chunks::<FAST_LANE_LEN>().0.iter();
+    let mut inputs = stream.as_chunks::<{ consts::FAST_LANE_LEN }>().0.iter();
     let (pairs, remainder) = acc.as_chunks_mut::<2>();
     for [first, second] in pairs {
         let (Some(x0), Some(x1)) = (inputs.next(), inputs.next()) else {

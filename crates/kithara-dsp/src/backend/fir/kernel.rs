@@ -2,22 +2,16 @@ use fearless_simd::{f32x8, prelude::*};
 
 use super::{
     Fir,
-    batch::{
-        FAST_LANE_LEN, FastPlan, MAX_FAST_CHUNKS, MAX_PREPACKED_TAPS, PREPACKED_BATCHES,
-        PhaseBatch, fill_window,
-    },
+    batch::{FastPlan, PhaseBatch, fill_window},
 };
 use crate::{
     backend::{
         all_finite,
         simd::{blocks, update, vector},
     },
+    consts,
     envelope::PeakHold,
 };
-
-const FAST_MAX_LEN: usize = MAX_FAST_CHUNKS * FAST_LANE_LEN;
-const FAST_MAX_PAST: usize = 32;
-const PAST_STREAM_CAP: usize = FAST_MAX_LEN + FAST_MAX_PAST;
 
 #[inline(always)]
 fn sync_history_after_fast<const HISTORY: usize>(
@@ -154,10 +148,10 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
         flags: (f32, bool, bool),
     ) -> (f32, f32) {
         let lanes = f32x8::<S>::LEN;
-        let start = if TAPS > MAX_PREPACKED_TAPS {
+        let start = if TAPS > consts::MAX_PREPACKED_TAPS {
             0
         } else {
-            PREPACKED_BATCHES.saturating_mul(lanes)
+            consts::PREPACKED_BATCHES.saturating_mul(lanes)
         };
         let (mut ahead, mut behind) = (0.0_f32, 0.0_f32);
         for first_phase in (start..PHASES).step_by(lanes) {
@@ -171,7 +165,7 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
     #[inline(always)]
     fn step_one<S: Simd>(
         simd: S,
-        batches: &[Option<PhaseBatch<S>>; PREPACKED_BATCHES],
+        batches: &[Option<PhaseBatch<S>>; consts::PREPACKED_BATCHES],
         taps: &[[f32; PHASES]; TAPS],
         (sample, future, peak): (f32, &[f32], &mut f32),
         (history, shared, valid): (&mut [f32; HISTORY], &mut f32, &mut bool),
@@ -185,8 +179,8 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
             let past = &history[HISTORY.min(1)..];
             let window = fill_window::<TAPS>(past, sample, future, held);
             let flags = (history.first().copied().unwrap_or(0.0), ahead_on, behind_on);
-            if TAPS <= MAX_PREPACKED_TAPS {
-                let mut scratch = [0.0; MAX_PREPACKED_TAPS];
+            if TAPS <= consts::MAX_PREPACKED_TAPS {
+                let mut scratch = [0.0; consts::MAX_PREPACKED_TAPS];
                 for (slot, input) in scratch.iter_mut().zip(window.clone()) {
                     *slot = input;
                 }
@@ -196,8 +190,8 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
                     behind = behind.max(b);
                 }
             }
-            if TAPS > MAX_PREPACKED_TAPS
-                || PHASES > PREPACKED_BATCHES.saturating_mul(f32x8::<S>::LEN)
+            if TAPS > consts::MAX_PREPACKED_TAPS
+                || PHASES > consts::PREPACKED_BATCHES.saturating_mul(f32x8::<S>::LEN)
             {
                 let (a, b) = Self::eval_overflow(simd, taps, &window, flags);
                 ahead = ahead.max(a);
@@ -226,8 +220,11 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
         let past_len = HISTORY.saturating_sub(1);
         let fut_tail = TAPS.saturating_sub(past_len.saturating_add(1));
         let interior_end = len.min(raw.len().saturating_sub(fut_tail));
-        let chunks = interior_end.saturating_sub(1) / FAST_LANE_LEN;
-        if chunks == 0 || chunks > MAX_FAST_CHUNKS || len > FAST_MAX_LEN || past_len > FAST_MAX_PAST
+        let chunks = interior_end.saturating_sub(1) / consts::FAST_LANE_LEN;
+        if chunks == 0
+            || chunks > consts::MAX_FAST_CHUNKS
+            || len > consts::FAST_MAX_LEN
+            || past_len > consts::FAST_MAX_PAST
         {
             return 1;
         }
@@ -239,7 +236,7 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
             return 1;
         }
         let raw_after_0 = raw.get(1..).unwrap_or_default();
-        let mut past_stream = [0.0_f32; PAST_STREAM_CAP];
+        let mut past_stream = [0.0_f32; consts::PAST_STREAM_CAP];
         if let (Some(dst), Some(src)) = (
             past_stream.get_mut(..past_len),
             history_after_0.get(HISTORY.min(1)..),
@@ -258,7 +255,7 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
             (&past_stream, raw_after_0, current),
             (chunks, past_len, shared, peaks),
         );
-        let next_frame = chunks.saturating_mul(FAST_LANE_LEN).saturating_add(1);
+        let next_frame = chunks.saturating_mul(consts::FAST_LANE_LEN).saturating_add(1);
         sync_history_after_fast(history_after_0, current, next_frame);
         next_frame
     }

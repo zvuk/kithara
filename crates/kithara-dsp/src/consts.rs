@@ -39,3 +39,20 @@ pub(crate) const WINDOW_FUSED_SECTIONS: usize = 4;
 /// Magnitude below which an attack pole snaps to zero, so a long decay never
 /// reaches subnormals.
 pub(crate) const ATTACK_POLES_FLUSH: f64 = 1.0e-12;
+
+/// Maximum FIR taps stored in each prepacked phase batch.
+pub(crate) const MAX_PREPACKED_TAPS: usize = 32;
+/// Maximum prepacked phase batches per FIR block.
+pub(crate) const PREPACKED_BATCHES: usize = 3;
+/// Maximum phases in the FIR fast plan.
+pub(crate) const MAX_FAST_PHASES: usize = 16;
+/// Frames per FIR fast SIMD chunk.
+pub(crate) const FAST_LANE_LEN: usize = 8;
+/// Maximum SIMD chunks in the FIR fast scratch buffers.
+pub(crate) const MAX_FAST_CHUNKS: usize = 64;
+/// Maximum frames in a FIR fast block.
+pub(crate) const FAST_MAX_LEN: usize = MAX_FAST_CHUNKS * FAST_LANE_LEN;
+/// Maximum past frames in a FIR fast block.
+pub(crate) const FAST_MAX_PAST: usize = 32;
+/// Capacity of the FIR fast input stream, including past frames.
+pub(crate) const PAST_STREAM_CAP: usize = FAST_MAX_LEN + FAST_MAX_PAST;
