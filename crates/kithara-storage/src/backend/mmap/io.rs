@@ -35,7 +35,7 @@ impl DriverIo for MmapDriver {
 
         if let Some(len) = final_len {
             if len > 0 {
-                platform::flush_rewrite(&mmap_guard, rewrite_temp.is_some())?;
+                platform::Platform::flush_rewrite(&mmap_guard, rewrite_temp.is_some())?;
 
                 self.prepare(&mut mmap_guard, Some(len))?;
 
@@ -54,7 +54,7 @@ impl DriverIo for MmapDriver {
         } else {
             let active = matches!(*mmap_guard, MmapState::Active(..) | MmapState::Pending(..));
             if active {
-                platform::flush_rewrite(&mmap_guard, rewrite_temp.is_some())?;
+                platform::Platform::flush_rewrite(&mmap_guard, rewrite_temp.is_some())?;
                 self.prepare(&mut mmap_guard, None)?;
                 displaced = self.publish(&mut mmap_guard)?;
             }
@@ -136,7 +136,7 @@ impl DriverIo for MmapDriver {
 
     fn release_backing(&self, final_len: Option<u64>) -> StorageResult<()> {
         let mut mmap_guard = self.mmap.lock();
-        platform::schedule_release_flush(&mmap_guard, final_len)?;
+        platform::Platform::schedule_release_flush(&mmap_guard, final_len)?;
         let displaced = self.committed.swap(None);
         *mmap_guard = MmapState::Empty;
         drop(mmap_guard);
@@ -219,7 +219,7 @@ impl MmapDriver {
         let generation = tempfile::tempdir_in(parent)?;
         let empty = generation.path().join("empty");
         File::create(&empty)?;
-        platform::unmap_for_replace(self, mmap)?;
+        platform::Platform::unmap_for_replace(self, mmap)?;
         platform::replace_file(self, || {
             fs::rename(&empty, &self.config.path).map_err(Into::into)
         })?;
@@ -267,20 +267,35 @@ impl MmapDriver {
     }
 }
 
+trait MmapPlatformOps {
+    fn flush_rewrite(state: &MmapState, rewriting: bool) -> StorageResult<()>;
+    fn unmap_for_replace(driver: &MmapDriver, state: &mut MmapState) -> StorageResult<()>;
+    fn schedule_release_flush(state: &MmapState, final_len: Option<u64>) -> StorageResult<()>;
+}
+
 /// A rename leaves a live mapping on the old file, and the page cache carries
 /// every write. A mapping needs no step around a replace or a drop.
 #[cfg(not(windows))]
 mod platform {
-    use super::{MmapDriver, MmapState, StorageResult};
+    use super::{MmapDriver, MmapPlatformOps, MmapState, StorageResult};
 
-    /// Does nothing. The page cache carries the writes of a re-download.
-    pub(super) fn flush_rewrite(_: &MmapState, _: bool) -> StorageResult<()> {
-        Ok(())
-    }
+    pub(super) struct Platform;
 
-    /// Does nothing. A mapped file can be replaced.
-    pub(super) fn unmap_for_replace(_: &MmapDriver, _: &mut MmapState) -> StorageResult<()> {
-        Ok(())
+    impl MmapPlatformOps for Platform {
+        /// Does nothing. The page cache carries the writes of a re-download.
+        fn flush_rewrite(_: &MmapState, _: bool) -> StorageResult<()> {
+            Ok(())
+        }
+
+        /// Does nothing. A mapped file can be replaced.
+        fn unmap_for_replace(_: &MmapDriver, _: &mut MmapState) -> StorageResult<()> {
+            Ok(())
+        }
+
+        /// Does nothing. The page cache carries the writes of the active view.
+        fn schedule_release_flush(_: &MmapState, _: Option<u64>) -> StorageResult<()> {
+            Ok(())
+        }
     }
 
     /// Replaces the canonical path. No mapping holds the path, so the driver
@@ -291,11 +306,6 @@ mod platform {
     ) -> StorageResult<()> {
         driver.retired.lock().collect();
         replace()
-    }
-
-    /// Does nothing. The page cache carries the writes of the active view.
-    pub(super) fn schedule_release_flush(_: &MmapState, _: Option<u64>) -> StorageResult<()> {
-        Ok(())
     }
 }
 
@@ -310,24 +320,38 @@ mod platform {
     use kithara_platform::sync::Arc;
     use mmap_io::{MemoryMappedFile, MmapMode::ReadOnly};
 
-    use super::{MmapDriver, MmapState, StorageResult};
+    use super::{MmapDriver, MmapPlatformOps, MmapState, StorageResult};
 
-    /// Writes the dirty pages of a re-download to its file before the driver
-    /// drops the map and renames the file onto the canonical path.
-    pub(super) fn flush_rewrite(state: &MmapState, rewriting: bool) -> StorageResult<()> {
-        if rewriting && let Some(map) = state.as_readable() {
-            map.flush()?;
+    pub(super) struct Platform;
+
+    impl MmapPlatformOps for Platform {
+        /// Writes the dirty pages of a re-download to its file before the driver
+        /// drops the map and renames the file onto the canonical path.
+        fn flush_rewrite(state: &MmapState, rewriting: bool) -> StorageResult<()> {
+            if rewriting && let Some(map) = state.as_readable() {
+                map.flush()?;
+            }
+            Ok(())
         }
-        Ok(())
-    }
 
-    /// Releases the active mapping before an empty file moves onto the
-    /// canonical path. Windows refuses the replace while the file is mapped.
-    pub(super) fn unmap_for_replace(
-        driver: &MmapDriver,
-        state: &mut MmapState,
-    ) -> StorageResult<()> {
-        driver.prepare(state, Some(0))
+        /// Releases the active mapping before an empty file moves onto the
+        /// canonical path. Windows refuses the replace while the file is mapped.
+        fn unmap_for_replace(driver: &MmapDriver, state: &mut MmapState) -> StorageResult<()> {
+            driver.prepare(state, Some(0))
+        }
+
+        /// Writes the dirty pages of the active view back before the driver drops
+        /// it. A final length shorter than the view limits the write to that
+        /// range.
+        fn schedule_release_flush(state: &MmapState, final_len: Option<u64>) -> StorageResult<()> {
+            if let MmapState::Active(map, _) = state {
+                match final_len.filter(|len| *len < map.len()) {
+                    Some(len) => map.schedule_flush_range(0, len)?,
+                    None => map.schedule_flush()?,
+                }
+            }
+            Ok(())
+        }
     }
 
     /// Replaces the canonical path. Windows refuses the replace while the
@@ -354,21 +378,5 @@ mod platform {
             driver.committed.store(previous);
         }
         result
-    }
-
-    /// Writes the dirty pages of the active view back before the driver drops
-    /// it. A final length shorter than the view limits the write to that
-    /// range.
-    pub(super) fn schedule_release_flush(
-        state: &MmapState,
-        final_len: Option<u64>,
-    ) -> StorageResult<()> {
-        if let MmapState::Active(map, _) = state {
-            match final_len.filter(|len| *len < map.len()) {
-                Some(len) => map.schedule_flush_range(0, len)?,
-                None => map.schedule_flush()?,
-            }
-        }
-        Ok(())
     }
 }
