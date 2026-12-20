@@ -130,13 +130,19 @@ pub(crate) fn admit(
     required: u64,
     wait: Duration,
 ) -> Result<()> {
-    admit_with(volume, searched, Reclamation::Search(roots), required, wait)
+    admit_with(
+        volume,
+        searched,
+        &Reclamation::Search(roots),
+        required,
+        wait,
+    )
 }
 
 fn admit_with(
     volume: &Path,
     searched: &[&Path],
-    reclamation: Reclamation<'_>,
+    reclamation: &Reclamation<'_>,
     required: u64,
     wait: Duration,
 ) -> Result<()> {
@@ -146,7 +152,7 @@ fn admit_with(
     let deadline = Instant::now() + wait;
     loop {
         let free = free_bytes(volume)?;
-        let reclaimed_from = match &reclamation {
+        let reclaimed_from = match reclamation {
             Reclamation::Search(roots) => {
                 Some(reclaim_shortfall(&roots()?, searched, free, required)?)
             }
@@ -157,10 +163,10 @@ fn admit_with(
             return Ok(());
         }
         let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-            let message = match reclaimed_from {
-                Some(count) => refusal(volume, free, required, searched, count),
-                None => disabled_refusal(volume, free, required, searched),
-            };
+            let message = reclaimed_from.map_or_else(
+                || disabled_refusal(volume, free, required, searched),
+                |count| refusal(volume, free, required, searched, count),
+            );
             bail!("{message}");
         };
         warn!(
@@ -206,7 +212,7 @@ pub(crate) fn admit_lane(slots: &Path, var: &dyn Fn(&str) -> Option<OsString>) -
     let (required, wait) = job_room(var)?;
     fs::create_dir_all(slots)
         .with_context(|| format!("create CI lane slots {}", slots.display()))?;
-    admit_with(slots, &[slots], Reclamation::Disabled, required, wait)
+    admit_with(slots, &[slots], &Reclamation::Disabled, required, wait)
 }
 
 fn disabled_refusal(volume: &Path, free: u64, required: u64, allowed: &[&Path]) -> String {
