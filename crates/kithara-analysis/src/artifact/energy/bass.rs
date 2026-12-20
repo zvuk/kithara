@@ -23,7 +23,6 @@ impl EnergyMap {
     ///
     /// Each item is a covered source-frame span and the stored low-band level.
     /// An empty or reversed range yields no windows.
-    #[must_use]
     pub fn bass_windows(&self, range: Range<u64>) -> impl Iterator<Item = (Range<u64>, f32)> + '_ {
         let step = u64::from(self.step_frames().get());
         let len = self.samples().len();
@@ -57,7 +56,6 @@ impl EnergyMap {
 
 impl TrackAnalysis {
     /// Low-band `dBFS` windows of this snapshot, clipped to snapshot coverage.
-    #[must_use]
     pub fn bass_windows(&self, range: Range<u64>) -> impl Iterator<Item = (Range<u64>, f32)> + '_ {
         self.source_energy()
             .into_iter()
