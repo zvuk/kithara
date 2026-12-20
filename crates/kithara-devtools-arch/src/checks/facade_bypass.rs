@@ -11,7 +11,7 @@ use kithara_devtools_ratchet::{
     violation::Violation,
     walker::{relative_to, walk_rs_files},
 };
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Group, Ident, TokenStream, TokenTree};
 use syn::{
     File, Item, ItemExternCrate, ItemMod, ItemUse, Path as SynPath, UseTree, Visibility,
     parse::{ParseStream, Parser, discouraged::Speculative as _},
@@ -279,7 +279,7 @@ impl BypassVisitor<'_> {
             Ok(())
         };
         parser
-            .parse2(stream)
+            .parse2(literal_macro_tokens(stream))
             .expect("macro token scan consumes every token tree");
     }
 
@@ -314,17 +314,6 @@ impl BypassVisitor<'_> {
     /// Macro grammars mix Rust expressions, types, and token fragments.
     fn scan_macro_syntax(&mut self, input: ParseStream<'_>) -> bool {
         let fork = input.fork();
-        if input.peek(syn::Token![$]) {
-            if fork.parse::<syn::Token![$]>().is_err() {
-                return false;
-            }
-            let Ok(path) = fork.parse::<syn::ExprPath>() else {
-                return false;
-            };
-            input.advance_to(&fork);
-            visit::visit_path(self, &path.path);
-            return true;
-        }
         if input.peek(syn::Token![extern]) {
             let Ok(item) = fork.parse::<ItemExternCrate>() else {
                 return false;
@@ -427,6 +416,34 @@ impl<'ast> Visit<'ast> for BypassVisitor<'_> {
         }
         visit::visit_path(self, path);
     }
+}
+
+/// Replace macro variables with neutral identifiers before Rust parsing.
+fn literal_macro_tokens(stream: TokenStream) -> TokenStream {
+    let mut tokens = stream.into_iter().peekable();
+    let mut literals = TokenStream::new();
+    while let Some(token) = tokens.next() {
+        match token {
+            TokenTree::Punct(punct)
+                if punct.as_char() == '$'
+                    && matches!(tokens.peek(), Some(TokenTree::Ident(_))) =>
+            {
+                if let Some(TokenTree::Ident(ident)) = tokens.next() {
+                    literals.extend([TokenTree::Ident(Ident::new(
+                        "__kithara_macro_variable",
+                        ident.span(),
+                    ))]);
+                }
+            }
+            TokenTree::Group(group) => {
+                let mut literal = Group::new(group.delimiter(), literal_macro_tokens(group.stream()));
+                literal.set_span(group.span());
+                literals.extend([TokenTree::Group(literal)]);
+            }
+            token => literals.extend([token]),
+        }
+    }
+    literals
 }
 
 #[cfg(test)]

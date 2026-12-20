@@ -226,6 +226,7 @@ fn macro_import_roots_survive_metavariables_and_repetitions() {
         "use other::{$($name,)* kithara_stream::MediaInfo};",
         "use $kithara_stream::MediaInfo;",
         "use $($root)::+::kithara_stream::MediaInfo;",
+        "extern crate $kithara_stream as stream;",
     ] {
         let source = format!("macro_rules! m {{ ($name:ident) => {{ {import} }}; }}");
         assert!(hits(&source, &render_exports()).is_empty(), "{import}");
@@ -236,6 +237,7 @@ fn macro_import_roots_survive_metavariables_and_repetitions() {
         "use {$($name,)* kithara_stream::MediaInfo};",
         "use {$(kithara_stream::$name),*};",
         "use kithara_stream::{$($name),*};",
+        "extern crate kithara_stream as $name;",
     ] {
         let source = format!("macro_rules! m {{ ($name:ident) => {{ {import} }}; }}");
         assert_eq!(
@@ -243,6 +245,34 @@ fn macro_import_roots_survive_metavariables_and_repetitions() {
             [(1, "kithara_stream".into(), "kithara::stream".into())],
             "{import}"
         );
+    }
+}
+
+#[test]
+fn macro_path_roots_survive_dynamic_segments() {
+    for path in [
+        "kithara_stream::$ty",
+        "::kithara_stream::$ty::$member",
+        "kithara_stream::<T>::$ty",
+        "other::<kithara_stream::$ty>::load()",
+        "kithara_stream::LIMIT < $value",
+    ] {
+        let source = format!("macro_rules! m {{ ($ty:ident) => {{ {path} }}; }}");
+        assert_eq!(
+            hits(&source, &render_exports()),
+            [(1, "kithara_stream".into(), "kithara::stream".into())],
+            "{path}"
+        );
+    }
+    for path in [
+        "other::kithara_stream::$ty",
+        "other::<T>::kithara_stream::$ty",
+        "other<T>::kithara_stream::$ty",
+        "$root::kithara_stream::$ty",
+        "$root<T>::kithara_stream::$ty",
+    ] {
+        let source = format!("macro_rules! m {{ ($ty:ident) => {{ {path} }}; }}");
+        assert!(hits(&source, &render_exports()).is_empty(), "{path}");
     }
 }
 
