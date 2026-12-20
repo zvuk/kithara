@@ -484,11 +484,52 @@ fn an_unknown_format_names_both_formats() {
 struct InterruptChild(std::process::Child);
 
 #[cfg(unix)]
+impl InterruptChild {
+    fn terminate(&mut self) -> std::io::Result<()> {
+        if self.0.try_wait()?.is_some() {
+            return Ok(());
+        }
+        if let Err(kill_error) = self.0.kill() {
+            return match self.0.try_wait() {
+                Ok(Some(_)) => Ok(()),
+                Ok(None) => Err(kill_error),
+                Err(reap_error) => Err(std::io::Error::other(format!(
+                    "child termination failed: {kill_error}; child reap failed: {reap_error}"
+                ))),
+            };
+        }
+        self.0.wait().map(|_| ())
+    }
+}
+
+#[cfg(unix)]
 impl Drop for InterruptChild {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        if let Err(error) = self.terminate() {
+            if std::thread::panicking() {
+                tracing::error!(%error, "CLI child cleanup failed during unwind");
+            } else {
+                panic!("CLI child cleanup failed: {error}");
+            }
+        }
     }
+}
+
+#[kithara::test(platform = not(windows), native, flash(false))]
+fn cleanup_terminates_and_reaps_a_live_cli_child() {
+    let mut child = InterruptChild(
+        Command::new(env!("CARGO_BIN_EXE_kithara-analyze"))
+            .arg("-")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("binary"),
+    );
+    assert!(child.0.try_wait().expect("live child status").is_none());
+    child.terminate().expect("terminate and reap child");
+    assert!(child.0.try_wait().expect("reaped child status").is_some());
+    child.terminate().expect("already reaped child cleanup");
 }
 
 #[cfg(unix)]
