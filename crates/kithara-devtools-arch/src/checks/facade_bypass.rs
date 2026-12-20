@@ -14,6 +14,7 @@ use kithara_devtools_ratchet::{
 use proc_macro2::{TokenStream, TokenTree};
 use syn::{
     File, Item, ItemExternCrate, ItemMod, ItemUse, Path as SynPath, UseTree, Visibility,
+    parse::{ParseStream, Parser, discouraged::Speculative as _},
     visit::{self, Visit},
 };
 
@@ -257,25 +258,44 @@ struct BypassVisitor<'a> {
 
 impl BypassVisitor<'_> {
     fn scan_macro_tokens(&mut self, stream: TokenStream) {
-        let tokens: Vec<_> = stream.into_iter().collect();
-        for (index, token) in tokens.iter().enumerate() {
-            if let TokenTree::Group(group) = token {
-                self.scan_macro_tokens(group.stream());
+        let parser = |input: ParseStream<'_>| {
+            while !input.is_empty() {
+                let fork = input.fork();
+                if input.peek(syn::Token![use]) {
+                    if let Ok(item) = fork.parse::<ItemUse>() {
+                        input.advance_to(&fork);
+                        self.visit_item_use(&item);
+                        continue;
+                    }
+                } else if input.peek(syn::Token![extern]) {
+                    if let Ok(item) = fork.parse::<ItemExternCrate>() {
+                        input.advance_to(&fork);
+                        self.visit_item_extern_crate(&item);
+                        continue;
+                    }
+                } else {
+                    let is_metavariable = fork.parse::<syn::Token![$]>().is_ok();
+                    if let Ok(path) = fork.parse::<syn::TypePath>() {
+                        input.advance_to(&fork);
+                        if !is_metavariable
+                            && (path.qself.is_some() || path.path.segments.len() > 1)
+                        {
+                            self.visit_type_path(&path);
+                        } else {
+                            visit::visit_path(self, &path.path);
+                        }
+                        continue;
+                    }
+                }
+                if let TokenTree::Group(group) = input.parse::<TokenTree>()? {
+                    self.scan_macro_tokens(group.stream());
+                }
             }
-            let TokenTree::Ident(ident) = token else {
-                continue;
-            };
-            let follows_separator = index >= 2 && token_separator_at(&tokens, index - 2);
-            let is_nested = follows_separator
-                && index >= 3
-                && (matches!(&tokens[index - 3], TokenTree::Ident(_))
-                    || matches!(&tokens[index - 3], TokenTree::Punct(punct) if punct.as_char() == '>'));
-            let is_metavariable = index > 0
-                && matches!(&tokens[index - 1], TokenTree::Punct(punct) if punct.as_char() == '$');
-            if !is_nested && !is_metavariable && token_separator_at(&tokens, index + 1) {
-                self.flag(ident.span().start().line, ident.to_string());
-            }
-        }
+            Ok(())
+        };
+        parser
+            .parse2(stream)
+            .expect("macro token scan consumes every token tree");
     }
 
     fn flag(&mut self, line: usize, crate_ident: String) {
@@ -350,14 +370,6 @@ impl<'ast> Visit<'ast> for BypassVisitor<'_> {
         }
         visit::visit_path(self, path);
     }
-}
-
-fn token_separator_at(tokens: &[TokenTree], index: usize) -> bool {
-    matches!(
-        tokens.get(index..index + 2),
-        Some([TokenTree::Punct(first), TokenTree::Punct(second)])
-            if first.as_char() == ':' && second.as_char() == ':'
-    )
 }
 
 #[cfg(test)]

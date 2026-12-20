@@ -127,6 +127,80 @@ macro_rules! path { ($kithara_stream:ident) => { $kithara_stream::MediaInfo }; }
     assert!(hits(source, &render_exports()).is_empty());
 }
 
+#[test]
+fn flags_absolute_macro_paths_after_arrows_and_comparisons() {
+    for expression in [
+        "match x { _ => ::kithara_stream::load() }",
+        "move || -> ::kithara_stream::MediaInfo { todo!() }",
+        "value > ::kithara_stream::LIMIT",
+        "value >= ::kithara_stream::LIMIT",
+        "value < ::kithara_stream::LIMIT",
+        "value >> ::kithara_stream::SHIFT",
+    ] {
+        let source = format!("fn load() {{ check!({expression}); }}");
+        assert_eq!(
+            hits(&source, &render_exports()),
+            [(1, "kithara_stream".into(), "kithara::stream".into())],
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn macro_imports_keep_their_enclosing_roots() {
+    for import in [
+        "use other::{kithara_stream::MediaInfo};",
+        "use other::{nested::{kithara_stream::MediaInfo}};",
+        "use ::other::{kithara_stream as stream, nested::{kithara_render::*}};",
+        "pub(crate) use kithara::{stream::{MediaInfo}, render::*};",
+    ] {
+        let source = format!("check!({{ {import} }});");
+        assert!(hits(&source, &render_exports()).is_empty(), "{import}");
+    }
+    for import in [
+        "use kithara_stream::{MediaInfo};",
+        "use {other::Thing, kithara_stream::{MediaInfo}};",
+        "use ::{kithara_stream as stream, other::Thing};",
+        "pub(crate) use kithara_stream as stream;",
+        "extern crate kithara_stream as stream;",
+    ] {
+        let source = format!("check!({{ {import} }});");
+        assert_eq!(
+            hits(&source, &render_exports()),
+            [(1, "kithara_stream".into(), "kithara::stream".into())],
+            "{import}"
+        );
+    }
+}
+
+#[test]
+fn macro_generic_paths_keep_their_roots_and_scan_arguments() {
+    for path in [
+        "other::<T>::kithara_stream::MediaInfo",
+        "other<T>::kithara_stream::MediaInfo",
+        "other::<Vec<T>>::kithara_stream::MediaInfo",
+        "<other::Type as other::Trait>::kithara_stream::MediaInfo",
+        "$kithara_stream::MediaInfo",
+        "kithara_stream",
+    ] {
+        let source = format!("check!({path});");
+        assert!(hits(&source, &render_exports()).is_empty(), "{path}");
+    }
+    for path in [
+        "other::<kithara_stream::MediaInfo>::load()",
+        "other<kithara_stream::MediaInfo>::load()",
+        "<kithara_stream::MediaInfo as other::Trait>::load()",
+        "$other::<kithara_stream::MediaInfo>::load()",
+    ] {
+        let source = format!("check!({path});");
+        assert_eq!(
+            hits(&source, &render_exports()),
+            [(1, "kithara_stream".into(), "kithara::stream".into())],
+            "{path}"
+        );
+    }
+}
+
 fn write_pkg(root: &Path, rel: &str, name: &str, source_rel: &str, source: &str) {
     let dir = root.join(rel);
     fs::create_dir_all(dir.join(Path::new(source_rel).parent().unwrap_or(Path::new("."))))
