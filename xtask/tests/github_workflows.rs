@@ -5178,11 +5178,21 @@ fn dispatch_verifies_the_plan_before_any_caller_admission_flags_are_used() {
     let script = mapping_field(step, "run").as_str().unwrap();
     assert!(script.contains("--verify-projection .ci-artifacts/plan/supplied.json"));
     assert!(script.contains("--write-compact .ci-artifacts/plan/compact.json"));
+    assert!(script.contains("--write-graph .ci-artifacts/plan/graph.md"));
+    assert!(script.contains("cat .ci-artifacts/plan/graph.md >> \"$GITHUB_STEP_SUMMARY\""));
     assert!(script.contains(
         r#"if [ -z "$PLAN_REQUEST" ] || [ -z "$PLAN_POLICY" ] || [ -z "$PLAN_PROJECTION" ]; then"#
     ));
     let retain = named_step(verify, "Retain verified plan contract");
     assert_action_repository(retain, "actions/upload-artifact");
+    let paths = mapping_field(mapping_field(retain, "with").as_mapping().unwrap(), "path")
+        .as_str()
+        .unwrap();
+    assert!(
+        paths
+            .lines()
+            .any(|path| path == ".ci-artifacts/plan/graph.md")
+    );
     for job in workflow_job_names(jobs) {
         if job != "verify-plan" {
             let def = workflow_job(jobs, &job);

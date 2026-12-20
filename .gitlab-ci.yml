@@ -47,6 +47,7 @@ verify:plan:
   script:
     - |
       set -euo pipefail
+      rm -f .ci-artifacts/plan/graph.md
       if [ -z "${KITHARA_PLAN_REQUEST:-}" ] || [ -z "${KITHARA_PLAN_POLICY:-}" ] || [ -z "${KITHARA_PLAN_GENERATION:-}" ]; then
         echo "frozen plan requires KITHARA_PLAN_REQUEST, KITHARA_PLAN_POLICY, and KITHARA_PLAN_GENERATION together" >&2
         exit 1
@@ -54,12 +55,14 @@ verify:plan:
       mkdir -p .ci-artifacts/plan
       printf '%s' "$KITHARA_PLAN_REQUEST" > .ci-artifacts/plan/request.json
       printf '%s' "$KITHARA_PLAN_POLICY" > .ci-artifacts/plan/policy.json
-      just ci plan --request .ci-artifacts/plan/request.json --policy .ci-artifacts/plan/policy.json --frontend gitlab --generation "$KITHARA_PLAN_GENERATION" --verify-gitlab-env --write-gitlab-dotenv .ci-artifacts/plan/verified.env > .ci-artifacts/plan/verified.json
+      just ci plan --request .ci-artifacts/plan/request.json --policy .ci-artifacts/plan/policy.json --frontend gitlab --generation "$KITHARA_PLAN_GENERATION" --verify-gitlab-env --write-gitlab-dotenv .ci-artifacts/plan/verified.env --write-graph .ci-artifacts/plan/graph.md > .ci-artifacts/plan/verified.json
   artifacts:
     when: always
+    expose_as: Complete validation graph
     reports:
       dotenv: .ci-artifacts/plan/verified.env
     paths:
+      - .ci-artifacts/plan/graph.md
       - .ci-artifacts/plan/verified.json
 
 .dispatch:

@@ -126,22 +126,26 @@ jobs:
             exit 1
           fi
           mkdir -p .ci-artifacts/plan
+          rm -f .ci-artifacts/plan/graph.md
           printf '%s' "$PLAN_REQUEST" > .ci-artifacts/plan/request.json
           printf '%s' "$PLAN_POLICY" > .ci-artifacts/plan/policy.json
           printf '%s' "$PLAN_PROJECTION" > .ci-artifacts/plan/supplied.json
-          cargo run --locked -p xtask --bin xtask -- ci plan --request .ci-artifacts/plan/request.json --policy .ci-artifacts/plan/policy.json --frontend github --verify-projection .ci-artifacts/plan/supplied.json --write-compact .ci-artifacts/plan/compact.json > .ci-artifacts/plan/verified.json
+          cargo run --locked -p xtask --bin xtask -- ci plan --request .ci-artifacts/plan/request.json --policy .ci-artifacts/plan/policy.json --frontend github --verify-projection .ci-artifacts/plan/supplied.json --write-compact .ci-artifacts/plan/compact.json --write-graph .ci-artifacts/plan/graph.md > .ci-artifacts/plan/verified.json
           {
             printf 'plan='
             tr -d '\n' < .ci-artifacts/plan/compact.json
             printf '\n'
           } >> "$GITHUB_OUTPUT"
+          cat .ci-artifacts/plan/graph.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Retain verified plan contract
         if: ${{ inputs.plan != '' || inputs.plan-request != '' || inputs.plan-policy != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plan-dispatch-verified
-          path: .ci-artifacts/plan/verified.json
+          path: |
+            .ci-artifacts/plan/verified.json
+            .ci-artifacts/plan/graph.md
           include-hidden-files: true
 
   # The gate lanes a night adds to the ones every push already runs: the

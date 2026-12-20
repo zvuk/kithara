@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::{
     catalog::{Catalog, CheckDefinition, canonical_digest, commands, normalize_kind},
-    request::{PlacementMode, PlanRequest, PlanningPolicy, Platform, Purpose},
+    request::{PlacementMode, PlanRequest, PlanningPolicy, Platform, Pool, Purpose},
 };
 use crate::{
     ci::lane::{declared, select::Fleet},
@@ -42,7 +42,7 @@ pub(super) struct Plan {
     pub(super) generation: String,
     pub(super) checks: BTreeMap<String, Check>,
     graph: Value,
-    availability: Value,
+    pub(super) availability: BTreeMap<String, Pool>,
     pub(super) providers: BTreeMap<Fleet, Vec<Admission>>,
 }
 
@@ -68,7 +68,7 @@ pub(super) fn resolve(
     );
     let contract_digest = canonical_digest(&json!({"request":request,"checks":checks}))?;
     let providers = admit_checks(catalog, &checks, policy)?;
-    let availability = serde_json::to_value(&policy.pools)?;
+    let availability = policy.pools.clone();
     let generation = canonical_digest(&json!({"contract":contract_digest,"policy":policy}))?;
     let graph = json!({"definitions":catalog.checks,"entrypoints":catalog.bindings,"non_validation":"comparison only; separate execution authority"});
     Ok(Plan {

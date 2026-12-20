@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::{
     catalog::Catalog,
-    frontend,
+    frontend, graph,
     request::{PlanRequest, PlanningPolicy},
     resolve::resolve,
 };
@@ -46,12 +46,16 @@ pub(crate) struct PlanArgs {
     /// Write checked GitLab admission flags as a dotenv file.
     #[arg(long, requires = "frontend")]
     write_gitlab_dotenv: Option<PathBuf>,
+    /// Write a readable graph of the verified plan without admitting more jobs.
+    #[arg(long, requires = "frontend")]
+    write_graph: Option<PathBuf>,
 }
 
 pub(crate) fn run(args: &PlanArgs, ctx: &Ctx) -> Result<()> {
     let ext = KitharaExt::from_ctx(ctx)?;
     ext.ci.validate()?;
     let catalog = Catalog::load(&ctx.root, &ext.ci)?;
+    let mut graph = None;
     let output = if args.catalog {
         json!({"catalog_digest":catalog.fingerprint()?,"catalog":catalog})
     } else {
@@ -66,6 +70,13 @@ pub(crate) fn run(args: &PlanArgs, ctx: &Ctx) -> Result<()> {
                 .is_none_or(|generation| generation == &plan.generation),
             "native admission belongs to another plan generation"
         );
+        if args.write_graph.is_some() {
+            graph = Some(graph::render(
+                &catalog,
+                &plan,
+                args.frontend.context("graph requires a frontend")?,
+            ));
+        }
         match args.frontend {
             Some(provider) => frontend::project(
                 &catalog,
@@ -88,6 +99,9 @@ pub(crate) fn run(args: &PlanArgs, ctx: &Ctx) -> Result<()> {
             "--verify-gitlab-env requires --frontend gitlab"
         );
         frontend::verify_gitlab_env(&output)?;
+    }
+    if let Some(path) = &args.write_graph {
+        fs::write(path, graph.context("graph requires a resolved plan")?)?;
     }
     if let Some(path) = &args.write_gitlab_dotenv {
         ensure!(
