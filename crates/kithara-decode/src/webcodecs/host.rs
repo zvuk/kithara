@@ -7,9 +7,9 @@ use std::{
 use js_sys::{Float32Array, Object, Uint8Array};
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 use kithara_platform::{
-    sync::mpsc::{self, TryRecvError},
+    sync::mpsc,
     thread::{assert_not_main_thread, keep_worker_alive, spawn_named},
-    time::{self, Duration},
+    time::Duration,
     tokio::task::spawn as task_spawn,
 };
 use kithara_signal::{AudioSpec, ChannelLayout};
@@ -189,23 +189,10 @@ where
     keep_worker_alive();
 
     task_spawn(async move {
-        const POLL_IDLE: Duration = Duration::from_millis(4);
         let mut decoders = HashMap::new();
 
-        'outer: loop {
-            let mut worked = false;
-            loop {
-                match cmd_rx.try_recv() {
-                    Ok(cmd) => {
-                        worked = true;
-                        dispatch(cmd, &mut decoders, &pools).await;
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(_) => break 'outer,
-                }
-            }
-            let pause = if worked { Duration::ZERO } else { POLL_IDLE };
-            time::sleep(pause).await;
+        while let Ok(cmd) = cmd_rx.recv_async().await {
+            dispatch(cmd, &mut decoders, &pools).await;
         }
 
         for (decoder_id, state) in decoders {
@@ -676,8 +663,9 @@ fn send_error(out_tx: &mpsc::Sender<HostOut>, err: &DecodeError, generation: u64
 
 #[cfg(test)]
 mod tests {
-    use kithara_platform::time::{Duration, Instant};
+    use kithara_platform::time::{self, Duration, Instant};
     use kithara_test_utils::kithara;
+    use wasm_bindgen::prelude::wasm_bindgen;
 
     use super::*;
     use crate::{
@@ -691,6 +679,50 @@ mod tests {
         cmd.send(HostCmd::Open { reply_tx, id: 1 })
             .expect("BUG: host cmd channel closed at spawn");
         (cmd, out)
+    }
+
+    #[wasm_bindgen(inline_js = "
+export function disableHostTimers() {
+    globalThis.setTimeout = () => 0;
+}
+")]
+    extern "C" {
+        #[wasm_bindgen(js_name = disableHostTimers)]
+        fn disable_host_timers();
+    }
+
+    #[kithara::test(wasm, timeout(Long))]
+    async fn host_receives_commands_without_browser_timers() {
+        let (cmd, cmd_rx) = mpsc::channel();
+        let worker = spawn_named("webcodecs-host-without-timers", move || {
+            disable_host_timers();
+            host_main(cmd_rx, pools());
+        });
+        std::mem::forget(worker);
+        let (reply_tx, out) = mpsc::channel();
+        cmd.send(HostCmd::Open { reply_tx, id: 1 })
+            .expect("open host");
+        cmd.send(HostCmd::Configure {
+            decoder_id: 1,
+            codec_string: "mp3".to_owned(),
+            description: None,
+            sample_rate: 44_100,
+            channels: 2,
+            generation: 0,
+        })
+        .expect("configure host");
+        for _ in 0..2 {
+            cmd.send(HostCmd::Flush {
+                decoder_id: 1,
+                generation: 0,
+            })
+            .expect("flush host");
+            let output = time::timeout(Duration::from_secs(5), out.recv_async())
+                .await
+                .expect("host must wake without a browser timer")
+                .expect("host reply");
+            assert!(matches!(output, HostOut::Flushed { generation: 0 }));
+        }
     }
 
     #[kithara::test(wasm, timeout(Long))]
