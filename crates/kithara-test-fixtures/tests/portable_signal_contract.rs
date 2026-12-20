@@ -80,6 +80,33 @@ fn prepared_spectrum_mix_preserves_every_host_sample_bit() {
 }
 
 #[kithara::test(native)]
+fn prepared_spectrum_dc_preserves_every_host_sample_bit() {
+    assert_bytes(
+        portable::spectrum_dc(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/spectrum_dc.f32le")),
+        4_096,
+    );
+}
+
+#[kithara::test(native)]
+fn prepared_spectrum_nyquist_preserves_every_host_sample_bit() {
+    assert_bytes(
+        portable::spectrum_nyquist(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/spectrum_nyquist.f32le")),
+        4_096,
+    );
+}
+
+#[kithara::test(native)]
+fn prepared_spectrum_noise_preserves_every_host_sample_bit() {
+    assert_bytes(
+        portable::spectrum_noise(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/spectrum_noise.f32le")),
+        4_096,
+    );
+}
+
+#[kithara::test(native)]
 fn prepared_glide_mixture_preserves_every_host_sample_bit() {
     assert_bytes(
         portable::glide_two_tones(),

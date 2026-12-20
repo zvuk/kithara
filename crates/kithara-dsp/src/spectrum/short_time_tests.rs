@@ -25,3 +25,35 @@ fn edits_follow_completed_hops_across_empty_and_partial_blocks() {
         .expect("equal slices");
     assert_eq!(calls, processed / 4);
 }
+
+#[kithara::test]
+fn rebinding_edit_planes_preserves_the_spectrum_and_hop_clock() {
+    let fft = Fft::new(FftLen::new(16).expect("valid length")).expect("FFT setup");
+    let mut kernel = ShortTime::new(fft, &pools()).expect("stream buffers fit");
+    let input = [0.25; 32];
+    let mut expected = [0.0; 32];
+    kernel
+        .process(&input, &mut expected, |_| {})
+        .expect("equal slices");
+
+    for _ in 0..2 {
+        kernel.reset();
+        let mut output = [0.0; 32];
+        let mut calls = 0;
+        for (input, output) in input.chunks(7).zip(output.chunks_mut(7)) {
+            kernel
+                .process(input, output, |mut planes: [&mut [f32]; 2]| {
+                    assert_eq!(planes[0].len(), 9);
+                    assert_eq!(planes[1].len(), 9);
+                    planes.swap(0, 1);
+                    planes[0] = &mut [];
+                    planes[1] = &mut [];
+                    assert!(planes.iter().all(|plane| plane.is_empty()));
+                    calls += 1;
+                })
+                .expect("rebinding cannot replace the owned spectrum");
+        }
+        assert_eq!(calls, 8);
+        assert_eq!(output, expected);
+    }
+}

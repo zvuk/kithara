@@ -11,6 +11,9 @@ pub(super) fn verify(output: &Path) {
     prepared_sine_and_harmonics_preserve_every_original_sample_bit(output);
     prepared_sawtooth_preserves_every_original_sample_bit(output);
     prepared_spectrum_mix_preserves_the_original_fused_sample_bits(output);
+    prepared_spectrum_dc_preserves_the_constant_amplitude(output);
+    prepared_spectrum_nyquist_preserves_the_alternating_pcm(output);
+    prepared_spectrum_noise_preserves_the_seeded_generator(output);
     prepared_glide_mixture_preserves_every_original_sample_bit(output);
 }
 
@@ -116,6 +119,38 @@ fn prepared_spectrum_mix_preserves_the_original_fused_sample_bits(output: &Path)
             let sine = f32::from(wave.sample(frame, 48_000));
             let saw = f32::from(Wave::Sawtooth.sample(frame, 48_000));
             sine.mul_add(0.5, saw) / 65_536.0
+        }),
+    );
+}
+
+fn prepared_spectrum_dc_preserves_the_constant_amplitude(output: &Path) {
+    let prepared = read(output, "spectrum_dc");
+    assert_eq!(prepared.len(), 4_096);
+    assert_bits(&prepared, (0..4_096).map(|_| 0.75_f32));
+}
+
+fn prepared_spectrum_nyquist_preserves_the_alternating_pcm(output: &Path) {
+    let prepared = read(output, "spectrum_nyquist");
+    assert_eq!(prepared.len(), 4_096);
+    assert_bits(
+        &prepared,
+        (0..4_096_usize).map(|n| if n.is_multiple_of(2) { 1.0 } else { -1.0 }),
+    );
+}
+
+fn prepared_spectrum_noise_preserves_the_seeded_generator(output: &Path) {
+    let prepared = read(output, "spectrum_noise");
+    assert_eq!(prepared.len(), 4_096);
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    assert_bits(
+        &prepared,
+        (0..4_096).map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let bits = u16::try_from(state >> 48).unwrap_or(0);
+            let unit = f32::from(bits) / f32::from(u16::MAX);
+            2.0 * unit - 1.0
         }),
     );
 }

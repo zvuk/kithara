@@ -45,6 +45,24 @@ pub fn spectrum_mix() -> &'static [f32] {
     &consts::MIX
 }
 
+/// A 4096-sample mono frame of constant 0.75.
+#[must_use]
+pub fn spectrum_dc() -> &'static [f32] {
+    &consts::SPECTRUM_DC
+}
+
+/// A 4096-sample mono Nyquist frame that alternates 1 and -1.
+#[must_use]
+pub fn spectrum_nyquist() -> &'static [f32] {
+    &consts::SPECTRUM_NYQUIST
+}
+
+/// A 4096-sample mono seeded-noise frame in the closed interval [-1, 1].
+#[must_use]
+pub fn spectrum_noise() -> &'static [f32] {
+    &consts::SPECTRUM_NOISE
+}
+
 /// A 4096-sample mono mixture of 1 kHz and 30 kHz at 96 kHz.
 #[must_use]
 pub fn glide_two_tones() -> &'static [f32] {

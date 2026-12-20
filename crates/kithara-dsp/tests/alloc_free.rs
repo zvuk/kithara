@@ -617,18 +617,11 @@ mod spectrum {
                 .process(&input, &mut output, |_| {})
                 .expect("equal block lengths");
             kernel
-                .process(
-                    &input[..FRAMES / 2],
-                    &mut output[..FRAMES / 2],
-                    |spectrum| {
-                        for sample in spectrum.re_mut() {
-                            *sample *= 0.5;
-                        }
-                        for sample in spectrum.im_mut() {
-                            *sample *= 0.5;
-                        }
-                    },
-                )
+                .process(&input[..FRAMES / 2], &mut output[..FRAMES / 2], |planes| {
+                    for sample in planes.into_iter().flatten() {
+                        *sample *= 0.5;
+                    }
+                })
                 .expect("equal block lengths");
             kernel
                 .process(&input[..1], &mut output[..1], |_| {})

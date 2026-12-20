@@ -133,39 +133,12 @@ fn every_backend_dft_times_its_window_scale_tracks_a_direct_dft(
     }
 }
 
-fn seeded_noise(len: usize) -> Vec<f32> {
-    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
-    (0..len)
-        .map(|_| {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1);
-            let bits = u16::try_from(state >> 48).unwrap_or(0);
-            let unit = f32::from(bits) / f32::from(u16::MAX);
-            2.0 * unit - 1.0
-        })
-        .collect()
-}
-
 fn recover(row: &Transform, len: FftLen, signal: &[f32]) -> Vec<f32> {
     let [re, im] = (row.forward)(len, signal).expect("every FFT length builds");
     let scaled = |plane: Vec<f32>| -> Vec<f32> {
         plane.into_iter().map(|value| value * row.scale).collect()
     };
     (row.inverse)(len, [&scaled(re), &scaled(im)]).expect("the unscaled bins invert")
-}
-
-fn time_snr(got: &[f32], want: &[f32]) -> f64 {
-    let (signal, error) =
-        got.iter()
-            .zip(want)
-            .fold((0.0_f64, 0.0_f64), |(signal, error), (got, want)| {
-                let got = f64::from(*got);
-                let want = f64::from(*want);
-                let delta = got - want;
-                (want.mul_add(want, signal), delta.mul_add(delta, error))
-            });
-    10.0 * (signal / error).log10()
 }
 
 fn assert_round_trip(name: &str, case: &str, len: FftLen, signal: &[f32], recovered: &[f32]) {
@@ -175,7 +148,7 @@ fn assert_round_trip(name: &str, case: &str, len: FftLen, signal: &[f32], recove
         "{name} {case} at {}",
         len.get()
     );
-    let snr = time_snr(recovered, signal);
+    let snr = oracle::time_snr(recovered, signal);
     assert!(
         snr >= ROUND_TRIP_SNR_DB,
         "{name} {case} at {}: {snr} dB",
@@ -190,12 +163,10 @@ fn every_backend_round_trip_recovers_the_unwindowed_frame(#[case] rows: fn() -> 
     let rows = rows();
     for len in (16..=4096).filter(|len| FftLen::new(*len).is_ok()) {
         let fft_len = FftLen::new(len).expect("the test lengths are FFT lengths");
-        let dc = vec![0.75_f32; len];
-        let nyquist: Vec<f32> = (0..len)
-            .map(|n| if n.is_multiple_of(2) { 1.0 } else { -1.0 })
-            .collect();
+        let dc = oracle::dc(len);
+        let nyquist = oracle::nyquist(len);
         let mix = oracle::mix(len);
-        let noise = seeded_noise(len);
+        let noise = oracle::noise(len);
         for row in &rows {
             for (case, signal) in [
                 ("dc", dc.as_slice()),

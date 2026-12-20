@@ -44,20 +44,6 @@ fn mix() -> Vec<f32> {
     input
 }
 
-/// Energy of `want` over the energy of `got - want`, in decibels.
-fn time_snr(got: &[f32], want: &[f32]) -> f64 {
-    let (signal, error) =
-        got.iter()
-            .zip(want)
-            .fold((0.0_f64, 0.0_f64), |(signal, error), (got, want)| {
-                let got = f64::from(*got);
-                let want = f64::from(*want);
-                let delta = got - want;
-                (want.mul_add(want, signal), delta.mul_add(delta, error))
-            });
-    10.0 * (signal / error).log10()
-}
-
 fn load_bins(spectrum: &mut Spectrum, bins: &[(f64, f64)]) {
     for (slot, (re, _)) in spectrum.re_mut().iter_mut().zip(bins) {
         *slot = re.to_f32().unwrap_or(f32::NAN);
@@ -67,16 +53,17 @@ fn load_bins(spectrum: &mut Spectrum, bins: &[(f64, f64)]) {
     }
 }
 
-fn scale_bins(spectrum: &mut Spectrum, gain: f32) {
-    for slot in spectrum.re_mut() {
-        *slot *= gain;
-    }
-    for slot in spectrum.im_mut() {
+fn scale_bins(planes: [&mut [f32]; 2], gain: f32) {
+    for slot in planes.into_iter().flatten() {
         *slot *= gain;
     }
 }
 
-fn process_all(kernel: &mut ShortTime, input: &[f32], edit: impl FnMut(&mut Spectrum)) -> Vec<f32> {
+fn process_all(
+    kernel: &mut ShortTime,
+    input: &[f32],
+    edit: impl FnMut([&mut [f32]; 2]),
+) -> Vec<f32> {
     let mut output = vec![0.0; input.len()];
     kernel
         .process(input, &mut output, edit)
@@ -89,7 +76,7 @@ fn feed(
     input: &[f32],
     output: &mut [f32],
     lengths: &[usize],
-    mut edit: impl FnMut(&mut Spectrum),
+    mut edit: impl FnMut([&mut [f32]; 2]),
 ) {
     let mut src = input;
     let mut dst = output;
@@ -370,7 +357,7 @@ fn the_inverse_undoes_the_unwindowed_dft() {
         let mut restored = vec![UNWRITTEN; len];
         fft.inverse(&mut spectrum, &mut restored)
             .expect("the frame fits");
-        let snr = time_snr(&restored, &frame);
+        let snr = oracle::time_snr(&restored, &frame);
         assert!(snr >= oracle::DFT_SNR_DB, "{len}: {snr} dB");
     }
 }
@@ -388,7 +375,7 @@ fn an_identity_edit_delays_the_input_by_the_latency() {
             "{len}: the first latency frames are silent"
         );
         let (got, want) = delayed(&input, &output, len);
-        let snr = time_snr(got, want);
+        let snr = oracle::time_snr(got, want);
         assert!(snr >= RESYNTH_SNR_DB, "{len}: {snr} dB");
     }
 }
@@ -400,7 +387,7 @@ fn a_uniform_gain_scales_the_delayed_input() {
     let output = process_all(&mut kernel, &input, |spectrum| scale_bins(spectrum, HALF));
     let (got, delayed_input) = delayed(&input, &output, kernel.latency());
     let want: Vec<f32> = delayed_input.iter().map(|sample| sample * HALF).collect();
-    let snr = time_snr(got, &want);
+    let snr = oracle::time_snr(got, &want);
     assert!(snr >= RESYNTH_SNR_DB, "{snr} dB");
 }
 

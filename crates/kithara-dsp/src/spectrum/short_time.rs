@@ -79,12 +79,13 @@ impl ShortTime {
     /// Processes equal-length mono slices without allocation.
     ///
     /// Calls `edit` once per completed hop, including zero-padded startup
-    /// windows. Block boundaries do not change the hop clock or output.
+    /// windows. The callback edits `[real, imaginary]` planes of fixed length.
+    /// Block boundaries do not change the hop clock or output.
     ///
     /// # Errors
     /// [`SpectrumError::Shape`] when the slice lengths differ. This error
     /// leaves stream state and output unchanged.
-    pub fn process<F: FnMut(&mut Spectrum)>(
+    pub fn process<F: FnMut([&mut [f32]; 2])>(
         &mut self,
         input: &[f32],
         output: &mut [f32],
@@ -120,7 +121,7 @@ impl ShortTime {
         Ok(())
     }
 
-    fn process_hop(&mut self, edit: &mut impl FnMut(&mut Spectrum)) -> Result<(), SpectrumError> {
+    fn process_hop(&mut self, edit: &mut impl FnMut([&mut [f32]; 2])) -> Result<(), SpectrumError> {
         let (head, tail) = self
             .input
             .split_at_checked(self.cursor)
@@ -130,7 +131,7 @@ impl ShortTime {
         }
         self.fft
             .forward_windowed(&self.frame, &mut self.spectrum, Some(&self.analysis))?;
-        edit(&mut self.spectrum);
+        edit(self.spectrum.planes_mut());
         self.fft.inverse(&mut self.spectrum, &mut self.frame)?;
         let (head, tail) = self
             .output
