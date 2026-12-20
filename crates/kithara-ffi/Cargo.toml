@@ -48,6 +48,9 @@ uniffi-bindgen-cli = [
     "tls-rustls",
 ]
 standard = ["stretch-signalsmith"]
+# Test-harness toggles the test lanes select (virtual time, blocking audit).
+flash = ["kithara/flash"]
+no-block = ["kithara/no-block"]
 # A device computes no analysis: neither `analysis-beat` nor
 # `analysis-waveform` is on, so no detector, analyzer or key estimator is
 # compiled there.
