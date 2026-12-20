@@ -84,11 +84,11 @@ impl ShortTime {
     /// # Errors
     /// [`SpectrumError::Shape`] when the slice lengths differ. This error
     /// leaves stream state and output unchanged.
-    pub fn process(
+    pub fn process<F: FnMut(&mut Spectrum)>(
         &mut self,
         input: &[f32],
         output: &mut [f32],
-        mut edit: impl FnMut(&mut Spectrum),
+        mut edit: F,
     ) -> Result<(), SpectrumError> {
         if input.len() != output.len() {
             return Err(SpectrumError::Shape);
