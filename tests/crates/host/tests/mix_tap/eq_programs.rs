@@ -38,8 +38,10 @@ async fn multiband_eq_cut_layout_swap_and_reset_reach_audible_output() {
     let second = usize::try_from(SAMPLE_RATE).expect("capture rate");
     let mut artifact = AudioArtifactTap::from_env(&artifact_label(), SAMPLE_RATE, 2)
         .expect("optional listening artifact");
-    let _ = render_effect_window(&harness, second).await;
-    let flat = render_effect_window(&harness, 2 * second).await;
+    // The offline owner waits for PCM and retains 64-frame graph callbacks.
+    // Capture each window without a timer and owner round-trip per callback.
+    let _ = harness.render(second).await;
+    let flat = harness.render(2 * second).await;
     if let Some(tap) = &mut artifact {
         tap.mark("flat three-band EQ");
         tap.push(&flat);
@@ -48,8 +50,8 @@ async fn multiband_eq_cut_layout_swap_and_reset_reach_audible_output() {
         .with_queue(|queue| queue.set_eq_gain(1, -24.0))
         .await
         .expect("middle-band cut");
-    let cut_transition = render_effect_window(&harness, second).await;
-    let cut = render_effect_window(&harness, 2 * second).await;
+    let cut_transition = harness.render(second).await;
+    let cut = harness.render(2 * second).await;
     let energy = |pcm: &[f32]| {
         pcm.iter()
             .map(|sample| f64::from(*sample).powi(2))
@@ -73,7 +75,7 @@ async fn multiband_eq_cut_layout_swap_and_reset_reach_audible_output() {
         })
         .await
         .expect("ten-band layout");
-    let transition = render_effect_window(&harness, 2 * second).await;
+    let transition = harness.render(2 * second).await;
     assert!(transition.iter().all(|sample| sample.is_finite()));
     assert_eq!(harness.deck_snapshot().eq.bands(), 10);
     let gain = GainDb::checked(-6.0).expect("ten-band layout gain");
@@ -88,8 +90,8 @@ async fn multiband_eq_cut_layout_swap_and_reset_reach_audible_output() {
         .with_queue(QueueControl::reset_eq)
         .await
         .expect("neutral EQ reset");
-    let reset_transition = render_effect_window(&harness, second).await;
-    let restored = render_effect_window(&harness, 2 * second).await;
+    let reset_transition = harness.render(second).await;
+    let restored = harness.render(2 * second).await;
     assert!((energy(&restored) / energy(&flat) - 1.0).abs() < 1e-4);
     if let Some(tap) = &mut artifact {
         tap.mark("neutral reset");
