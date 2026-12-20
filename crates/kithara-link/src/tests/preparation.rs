@@ -322,8 +322,9 @@ fn a_synchronized_replay_prepares_zero_with_the_actual_entry_law() {
         };
     });
     rig.now = SessionFrame::new(480_000);
+    let bound = rig.now + rig.delivery;
     let at = rig
-        .run(|out| deck.entry(Bound::AtOrAfter(rig.now + rig.delivery), out))
+        .run(|out| deck.entry(Bound::AtOrAfter(bound), out))
         .expect("admissible replay entry");
     control.clear();
     assert_eq!(
@@ -505,8 +506,9 @@ fn a_silent_rebind_after_eof_prepares_zero_before_native_ready_and_play(#[case] 
     rig.apply(&mut deck, prepared, i64::from(caller));
     assert_eq!(deck.snapshot().as_ref().status, TrackStatus::Loaded);
     assert_eq!(deck.snapshot().as_ref().position, position(0));
+    let bound = rig.now + rig.delivery;
     let at = rig
-        .run(|out| deck.entry(Bound::AtOrAfter(rig.now + rig.delivery), out))
+        .run(|out| deck.entry(Bound::AtOrAfter(bound), out))
         .expect("admissible replay entry");
     control.clear();
     let started = rig
@@ -694,7 +696,8 @@ fn preparation_preserves_both_phase_error_directions(
         ]
     );
     rig.apply(&mut deck, seq, output_frontier);
-    let activation = rig.run(|out| deck.entry(Bound::AtOrAfter(rig.now), out).expect("entry"));
+    let bound = rig.now;
+    let activation = rig.run(|out| deck.entry(Bound::AtOrAfter(bound), out).expect("entry"));
     assert_eq!(deck.snapshot().as_ref().position, position(24_000));
     assert_eq!(activation, SessionFrame::new(24_000));
     assert_eq!(24_000 - source_frontier, expected_source_distance);
@@ -794,8 +797,9 @@ fn host_seek_quantizes_between_beats_and_keeps_an_exact_beat() {
         );
         rig.apply(&mut deck, seq, 10_000);
         assert_eq!(deck.snapshot().as_ref().position, position(24_000));
+        let bound = rig.now;
         assert!(
-            rig.run(|out| deck.entry(Bound::AtOrAfter(rig.now), out).expect("entry"))
+            rig.run(|out| deck.entry(Bound::AtOrAfter(bound), out).expect("entry"))
                 >= SessionFrame::new(10_000)
         );
     }
@@ -1063,7 +1067,7 @@ fn pickup_track_start_preserves_fractional_beat_phase() {
 
 #[kithara::test]
 fn a_window_too_short_for_a_downbeat_is_refused() {
-    let (deck, control, _, _) = super::fixtures::sounding();
+    let (deck, control, mut rig, _) = super::fixtures::sounding();
     let before = deck.snapshot();
     assert_eq!(
         rig.run(|out| deck.entry(Bound::AtOrAfter(SessionFrame::new(194_000)), out)),

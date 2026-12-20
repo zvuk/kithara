@@ -172,7 +172,6 @@ pub(crate) struct ProductHarness {
     provider: Provider,
     grids: Vec<Arc<BeatGridModel>>,
     worker: PlayWorker<TestPools>,
-    trajectory: TempoTrajectory,
     operation_grid: Option<kithara::warp::BeatGridSnapshot>,
     capture_marks: Vec<(SessionFrame, TrackId, SlotSnapshot)>,
     host_grids: Vec<(SessionFrame, kithara::warp::BeatGridSnapshot)>,
@@ -762,7 +761,6 @@ impl ProductHarness {
                     .build(),
             )
             .build();
-        let trajectory = settings.trajectory();
         let session = HostConfig::offline(pools)
             .fx_rack(fx)
             .max_block_frames(render_block_frames)
@@ -856,7 +854,6 @@ impl ProductHarness {
             provider,
             grids: prepared.grids().to_vec(),
             worker,
-            trajectory,
             operation_grid: None,
             capture_marks: Vec::new(),
             host_grids: Vec::new(),

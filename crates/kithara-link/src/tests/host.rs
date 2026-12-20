@@ -11,7 +11,7 @@ use kithara_test_utils::kithara;
 use super::{
     fixtures::{
         A_THIRD_OF_A_BEAT_BEHIND, Command, NEAR_THE_COVERED_END, deck as new_deck, grid, jumps,
-        loaded, ordinary, position, provisional, sound, sounding, synced, trajectory,
+        loaded, ordinary, position, provisional, sound, sounding, synced,
     },
     host_fixture::{Host, Probe, finish, host, next_tempo, register, register_ordinary, tempo},
 };

@@ -449,19 +449,20 @@ async fn admission_refusal_keeps_the_previous_anchor_and_future_fade() {
 
 #[kithara::test]
 fn compaction_keeps_an_unfinished_ramp_beside_prepared_pcm() {
-    let (mut track, mut inbox) = playing_prepared(Duration::ZERO);
-    let mut rig = rig();
+    let (mut track, _inbox) = playing_prepared(Duration::ZERO);
     let frames = NonZeroU64::new(40).expect("ramp frames");
-    command_at_zero(
-        &mut track,
-        &mut rig,
-        TrackCommand::SetSpeed {
-            speed: SpeedCurve::Ramp { to: 2.0, frames },
-            at: When::Next,
-        },
-    )
-    .expect("accepted ramp");
-    apply_lane(&mut track, &mut inbox);
+    let segment = track.segment.id;
+    for (frame, speed) in [
+        (1, SpeedCurve::Constant(0.75)),
+        (6, SpeedCurve::Constant(1.0)),
+        (8, SpeedCurve::Ramp { to: 2.0, frames }),
+    ] {
+        let at = LaneFrame { segment, frame };
+        let seq = track
+            .send_lane(LaneCommand::SetSpeed(speed), When::At(at))
+            .expect("accepted speed history");
+        assert_eq!(track.lane_commands.applied(seq, at, segment).count(), 1);
+    }
     track.mark = Some(SlotMark {
         session: frame(10),
         lane: LaneFrame {
@@ -475,10 +476,21 @@ fn compaction_keeps_an_unfinished_ramp_beside_prepared_pcm() {
         .observed_source
         .expect("prepared PCM of the old section");
     let before = track.lane_commands.operations().len();
+    let projected = track
+        .planned(frame(20), mock::SAMPLE_RATE)
+        .expect("projection before compaction");
+    let remaining = track.continued_speed().expect("remaining accepted ramp");
     track
         .lane_commands
         .fold_superseded_speeds(track.segment.id, 10);
-    assert_eq!(track.lane_commands.operations().len(), before);
+    assert!(track.lane_commands.operations().len() < before);
+    assert_eq!(
+        track
+            .planned(frame(20), mock::SAMPLE_RATE)
+            .expect("compacted projection"),
+        projected
+    );
+    assert_eq!(track.continued_speed().expect("compacted law"), remaining);
     assert!(track.lane_commands.operations().iter().any(|operation| {
         matches!(
             operation.command,
@@ -489,6 +501,6 @@ fn compaction_keeps_an_unfinished_ramp_beside_prepared_pcm() {
     assert!(track.lane_receipt().is_none());
     assert!(matches!(
         track.continued_speed().expect("remaining ramp after fold"),
-        SpeedCurve::Ramp { to, frames } if to == 2.0 && frames.get() == 30
+        SpeedCurve::Ramp { to, frames } if to == 2.0 && frames.get() == 38
     ));
 }

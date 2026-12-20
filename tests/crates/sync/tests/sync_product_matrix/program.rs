@@ -1,7 +1,15 @@
-use kithara::{link::SyncStatus, sync::SpeedCurve};
+use kithara::{link::SyncStatus, play::TrackCommand, sync::SpeedCurve};
+use kithara_integration_tests::offline::linked::LinkProbeCommand;
 use num_traits::ToPrimitive;
 
 use super::{cases::*, harness::*, imports::*, rows::tunnel_sources};
+
+/// A synchronized seek with an unchanged 120 BPM Host law.
+const TUNNEL_SEEK_PROGRAM: SyncCase = SyncCase {
+    id: "tunnel-local-seek-program",
+    ride: TempoRide::Hold(120.0),
+    ..TUNNEL_STEADY_PROGRAM
+};
 
 #[kithara::test(
     native,
@@ -57,6 +65,22 @@ async fn tunnel_keeps_one_constant_program_and_full_quanta_for_twenty_seconds() 
             "the same geometry must keep the accepted law"
         );
     }
+    let mut stale = model.as_raw().clone();
+    for beat in &mut stale.beats {
+        beat.at *= 0.9;
+    }
+    harness
+        .host
+        .send(LinkedHostCommand::Grid {
+            deck: deck.id(),
+            answer: GridAnswer {
+                item,
+                model: Ok(BeatGridModel::try_from(stale).expect("stale source geometry")),
+            },
+        })
+        .await
+        .expect("deliver stale geometry");
+    harness.settle(case, 4).await;
     let first = usdt_trace::events_of("chunk_admitted").len();
     let frames = usize::try_from(case.sample_rate).expect("rate") * 20;
     let pcm = harness.capture_frames(case, frames, quantum).await;
@@ -81,6 +105,11 @@ async fn tunnel_keeps_one_constant_program_and_full_quanta_for_twenty_seconds() 
     );
     let failures = harness.grid_binding_failures(case).await;
     assert!(failures.is_empty(), "{failures:?}");
+    let wrong = prepared.provider().wrong_control_reference(0);
+    let wrong = kithara_integration_tests::pcm_oracle::prepared_native(&wrong)
+        .expect("independent wrong-source control");
+    let failures = harness.physical_failures(case, 0, &pcm, &wrong, None).await;
+    assert!(failures.is_empty(), "{failures:?}");
     drop(deck);
     harness.close().await;
 }
@@ -95,9 +124,6 @@ async fn tunnel_keeps_one_constant_program_and_full_quanta_for_twenty_seconds() 
     ignore(flash, "real-clock PCM proof")
 )]
 async fn a_local_synced_seek_keeps_host_identity_and_its_pcm_boundary_across_partitions() {
-    use kithara::play::TrackCommand;
-    use kithara_integration_tests::offline::linked::LinkProbeCommand;
-
     let prepared = tunnel_sources().await;
     let case = TUNNEL_SEEK_PROGRAM;
     let at = SessionFrame::new(1_152_000);

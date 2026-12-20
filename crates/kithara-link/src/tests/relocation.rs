@@ -356,7 +356,6 @@ fn aligned_seek_waits_for_a_grid_covering_its_cue() {
 /// What moves a synced deck to a track frame.
 #[derive(Clone, Copy)]
 enum Relocation {
-    Seek,
     Cue,
     Play,
 }
@@ -374,7 +373,7 @@ fn relocated(relocation: Relocation, to: u32, model: BeatGridModel) -> (Deck, Co
             rig.apply(&mut deck, loading, 0);
             (deck, control, rig)
         }
-        Relocation::Seek | Relocation::Play => {
+        Relocation::Play => {
             let (deck, control, rig, _) = synced(provisional(&grid(24_000, 0, None, 192_000)));
             (deck, control, rig)
         }
@@ -383,10 +382,6 @@ fn relocated(relocation: Relocation, to: u32, model: BeatGridModel) -> (Deck, Co
     answer(&mut deck, &mut rig, model);
     let command = match relocation {
         Relocation::Cue => return (deck, control, rig),
-        Relocation::Seek => {
-            sound(&control, &mut rig, 0, 0);
-            TrackCommand::Seek { to: position(to) }
-        }
         Relocation::Play => {
             control.edit(|script| {
                 script.snapshot.position = position(to);

@@ -1,5 +1,3 @@
-#[cfg(feature = "gui")]
-use kithara::link::LinkedConfig;
 use kithara::{
     assets::AssetStore,
     bufpool::{OverallBudget, Pool, PoolConfig, PoolConfigPatch, PoolError, PoolRegion, PoolSlot},
@@ -67,7 +65,11 @@ pub fn host(config: HostConfig<AppPools>) -> Result<AppHost, PlayError> {
 /// The track factory of a deck queue.
 #[cfg(feature = "gui")]
 pub(crate) fn factory() -> LinkedFactory<PlayerFactory> {
-    LinkedFactory::new(LinkedConfig::builder().inner(PlayerFactory).build())
+    LinkedFactory::new(
+        kithara::link::LinkedConfig::builder()
+            .inner(PlayerFactory)
+            .build(),
+    )
 }
 
 /// What a document can say about this application's buffer pools: the region's

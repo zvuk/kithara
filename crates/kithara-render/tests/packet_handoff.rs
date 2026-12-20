@@ -23,7 +23,7 @@ fn pool_prepare_is_distinct_from_packet_handoff() {
     let mut ring = PacketRing::new(spec, Duration::from_secs(1), 2);
     let prepared = chunk(spec, SegmentId::FIRST, 0, 0, &[0.25, -0.25, 0.5, -0.5]);
     let pointer = prepared.samples.as_ptr();
-    ring.push(PcmPacket::Chunk(prepared));
+    assert_no_alloc(|| ring.push(PcmPacket::Chunk(prepared)));
     let mut receiver = ring.receiver.take().expect("receiver");
     let packet = assert_no_alloc(|| receiver.pop().expect("prepared packet"));
     let PcmPacket::Chunk(held) = &packet else {
@@ -68,12 +68,12 @@ fn reused_packet_handoff_keeps_the_prepared_sample_buffer() {
     let mut ring = PacketRing::new(spec, Duration::from_secs(1), 2);
     let prepared = chunk(spec, SegmentId::FIRST, 0, 0, &[0.25, -0.25]);
     let pointer = prepared.samples.as_ptr();
-    ring.push(PcmPacket::Chunk(prepared));
+    assert_no_alloc(|| ring.push(PcmPacket::Chunk(prepared)));
     let mut receiver = ring.receiver.take().expect("receiver");
     let first = receiver.pop().expect("first handoff");
     receiver.recycle(first).expect("return");
     let returned = ring.returned().expect("reclaim");
-    ring.push(returned);
+    assert_no_alloc(|| ring.push(returned));
     let packet = assert_no_alloc(|| receiver.pop().expect("steady handoff"));
     let PcmPacket::Chunk(held) = packet else {
         panic!("PCM");

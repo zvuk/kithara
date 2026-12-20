@@ -486,14 +486,3 @@ pub(crate) const TUNNEL_STEADY_PROGRAM: SyncCase = SyncCase::running(
 )
 .gridded()
 .hold(124.0);
-
-/// A synchronized seek with an unchanged 120 BPM Host law.
-#[cfg(not(target_os = "android"))]
-pub(crate) const TUNNEL_SEEK_PROGRAM: SyncCase = SyncCase::running(
-    "tunnel-local-seek-program",
-    1,
-    48_000,
-    OperationOrder::PlaySyncSeek,
-)
-.gridded()
-.hold(120.0);
