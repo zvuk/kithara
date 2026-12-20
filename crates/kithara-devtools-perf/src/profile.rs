@@ -126,7 +126,10 @@ fn write_profile_evidence(
     out_root: &Path,
     isolated: &[IsolatedRun],
     selection: &ProfileSelection,
+    root: &Path,
 ) -> Result<()> {
+    validate_profiles(isolated, &selection.selected, out_root, 0, "")?;
+    ensure_source(root, &selection.commit)?;
     fs::create_dir_all(out_root).with_context(|| format!("create {}", out_root.display()))?;
     let isolated_json = serde_json::to_vec_pretty(isolated).context("serialize isolated runs")?;
     fs::write(out_root.join("isolated.json"), isolated_json).context("write isolated.json")?;
@@ -533,11 +536,9 @@ pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig, root: &Path) 
         commit: plan.commit.clone(),
         lane: params.lane.clone(),
         limit: params.limit,
-        selected: expected.clone(),
+        selected: expected,
     };
-    write_profile_evidence(&out_root, &isolated, &selection)?;
-    validate_profiles(&isolated, &expected, &out_root, 0, "")?;
-    ensure_source(root, &plan.commit)?;
+    write_profile_evidence(&out_root, &isolated, &selection, root)?;
     Ok(())
 }
 
@@ -605,7 +606,57 @@ pub(crate) fn validate_profiles(
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use kithara_devtools_context::common::init_git_repo;
+
     use super::*;
+
+    #[test]
+    fn final_source_failure_does_not_publish_profile_metadata() {
+        for change_head in [false, true] {
+            let source = tempfile::tempdir().expect("source fixture");
+            fs::write(source.path().join("source"), "initial").expect("source file");
+            let commit = init_git_repo(source.path(), &["source"]);
+            let profiles = tempfile::tempdir().expect("profile fixture");
+            let capture = sampled_profile(profiles.path(), "suite", "offender");
+            let runs = [isolated("suite", "offender", capture.clone())];
+            let selection = ProfileSelection {
+                limit: None,
+                commit,
+                lane: "flash-on-http".to_owned(),
+                run_id: "run".to_owned(),
+                selected: vec![identity("suite", "offender")],
+            };
+            validate_profiles(&runs, &selection.selected, profiles.path(), 0, "")
+                .expect("complete capture before final source check");
+            ensure_source(source.path(), &selection.commit).expect("initial source pin");
+            if change_head {
+                let status = Command::new("git")
+                    .args([
+                        "-c",
+                        "commit.gpgsign=false",
+                        "commit",
+                        "--allow-empty",
+                        "--no-verify",
+                        "-qm",
+                        "changed",
+                    ])
+                    .current_dir(source.path())
+                    .status()
+                    .expect("advance fixture source");
+                assert!(status.success());
+            } else {
+                fs::write(source.path().join("source"), "changed").expect("dirty source");
+            }
+            let source_error = ensure_source(source.path(), &selection.commit)
+                .expect_err("source changed during capture");
+            let error = write_profile_evidence(profiles.path(), &runs, &selection, source.path())
+                .expect_err("final source check must block qualification");
+            assert_eq!(error.to_string(), source_error.to_string());
+            assert!(!profiles.path().join("isolated.json").exists());
+            assert!(!profiles.path().join("selection.json").exists());
+            assert!(capture.is_file());
+        }
+    }
 
     #[test]
     fn empty_capture_cannot_complete_collection() {

@@ -471,14 +471,14 @@ mod tests {
         assert!(!paths.slow_json().exists());
     }
 
-    fn write_profile_selection(paths: &RunPaths, selected: Vec<(String, String)>) {
+    fn write_profile_selection(paths: &RunPaths, lane: &str, selected: Vec<(String, String)>) {
         let (plan, _) = read_matrix(paths, "run").expect("matrix plan");
         write_json(
-            &paths.profiles_dir(LANE).join("selection.json"),
+            &paths.profiles_dir(lane).join("selection.json"),
             &crate::profile::ProfileSelection {
                 run_id: "run".to_owned(),
                 commit: plan.commit,
-                lane: LANE.to_owned(),
+                lane: lane.to_owned(),
                 limit: None,
                 selected,
             },
@@ -528,7 +528,11 @@ mod tests {
             &vec![isolated_capture(capture.clone(), execution)],
         )
         .expect("profile metadata");
-        write_profile_selection(&paths, vec![("demo::tests".to_owned(), "one".to_owned())]);
+        write_profile_selection(
+            &paths,
+            LANE,
+            vec![("demo::tests".to_owned(), "one".to_owned())],
+        );
         (temp, paths, capture)
     }
 
@@ -556,10 +560,15 @@ mod tests {
                 &Vec::<crate::profile::IsolatedRun>::new(),
             )
             .expect("empty captures");
+            write_profile_selection(&paths, lane, Vec::new());
         }
-        write_profile_selection(&paths, Vec::new());
         let project = report_project();
-        assert!(crate::report::run(&project, temp.path(), "run", "unmeasured").is_err());
+        let error = crate::report::run(&project, temp.path(), "run", "unmeasured")
+            .expect_err("unmeasured lane must fail despite complete empty profile metadata");
+        assert_eq!(
+            error.to_string(),
+            "lane unmeasured has no measured inventory"
+        );
         assert!(!paths.report_md().exists());
         crate::report::run(&project, temp.path(), "run", LANE)
             .expect("measured lane without offenders needs no captures");
