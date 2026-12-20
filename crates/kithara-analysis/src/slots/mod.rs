@@ -16,7 +16,7 @@ mod resume;
 #[cfg(feature = "analysis-waveform")]
 pub(crate) mod waveform;
 
-pub(crate) use intake::{Intake, Opens};
+pub(crate) use intake::{BeatSlotOutput, Intake, Opens};
 #[cfg(not(feature = "analysis-beat"))]
 pub(crate) use nobeat as beat;
 #[cfg(not(feature = "analysis-loudness"))]

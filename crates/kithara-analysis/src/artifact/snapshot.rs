@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use num_traits::cast::ToPrimitive;
 
-use crate::BeatArtifact;
+use crate::{BeatArtifact, artifact::percussion::PercussionObservations};
 
 /// Whether a beat artifact can still change.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,6 +42,7 @@ impl BeatEvidence {
 pub struct BeatSnapshot {
     artifact: BeatArtifact,
     unanalysed: Vec<Range<u64>>,
+    observations: Option<PercussionObservations>,
     evidence: Option<BeatEvidence>,
     confidence: Option<f32>,
     state: BeatState,
@@ -54,6 +55,7 @@ impl BeatSnapshot {
             confidence: artifact_confidence(&artifact),
             artifact,
             unanalysed,
+            observations: None,
             evidence: None,
             state,
         }
@@ -76,6 +78,12 @@ impl BeatSnapshot {
         self.evidence.as_ref()
     }
 
+    /// Immutable sparse percussion observations extracted during the beat pass.
+    #[must_use]
+    pub const fn observations(&self) -> Option<&PercussionObservations> {
+        self.observations.as_ref()
+    }
+
     pub(crate) fn set_evidence(&mut self, evidence: Option<BeatEvidence>) {
         self.evidence = evidence;
     }
@@ -90,6 +98,13 @@ impl BeatSnapshot {
     #[must_use]
     pub fn unanalysed(&self) -> &[Range<u64>] {
         &self.unanalysed
+    }
+}
+
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
+impl BeatSnapshot {
+    pub(crate) fn set_observations(&mut self, observations: Option<PercussionObservations>) {
+        self.observations = observations;
     }
 }
 

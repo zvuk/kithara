@@ -11,7 +11,7 @@ use kithara_test_utils::{
 
 use super::{AnalysisFile, AnalysisFileSpec, AnalysisFileUpdate};
 use crate::{
-    AnalysisProgress, AnalyzerBuilder,
+    AnalysisProgress, AnalyzerBuilder, BeatAnalysisConfig,
     analyzer::{AnalysisDemand, Detector, Extent, Ingest, TrackAnalyzers},
     beat::GridParams,
     consts,
@@ -19,8 +19,13 @@ use crate::{
 };
 
 fn configured(pools: Pools) -> (AnalyzerBuilder<NoResamplerBackend, TestPools>, Detector) {
+    let config = BeatAnalysisConfig::builder()
+        .resampler_backend(NoResamplerBackend)
+        .target_rate(rate().get())
+        .build();
     let mut builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools)
         .with_waveform(NonZeroU32::MIN)
+        .with_beat_config(config)
         .with_beat_detector(beat_detector(), GridParams::default());
     let detector = builder
         .take_detector()
@@ -215,4 +220,121 @@ fn archived_partial_resumes_without_decoding_completed_chunks(archive_tone: Vec<
         resumed_snapshot.evidence(),
         uninterrupted_snapshot.evidence()
     );
+    assert_eq!(
+        resumed_snapshot.observations(),
+        uninterrupted_snapshot.observations()
+    );
+}
+
+fn obs_of(t: &crate::TrackAnalysis) -> &crate::PercussionObservations {
+    t.beat()
+        .and_then(crate::BeatSnapshot::observations)
+        .expect("obs")
+}
+
+#[kithara::test(native)]
+fn percussion_resume_matches_uninterrupted_at_48khz() {
+    use num_traits::ToPrimitive;
+    let c = 48_000_u64;
+    let sr = NonZeroU32::new(48_000).expect("rate");
+    let cf = NonZeroU64::new(c).expect("chunk");
+    let extent = 4 * c;
+    let mut pcm = vec![0.0_f32; usize::try_from(extent).expect("extent") * 2];
+    for beat in 0..7_usize {
+        for i in 0..4_800_usize {
+            let idx = (24_000 + beat * 24_000 + i) * 2;
+            let t = i.to_f64().unwrap_or(0.0) / 48_000.0;
+            let s = (0.7 * (std::f64::consts::TAU * 75.0 * t).sin() * (-t * 25.0).exp()
+                + 0.35 * (std::f64::consts::TAU * 2_200.0 * t).sin() * (-t * 280.0).exp())
+            .to_f32()
+            .unwrap_or(0.0);
+            (pcm[idx], pcm[idx + 1]) = (pcm[idx] + s, pcm[idx + 1] + s);
+        }
+    }
+    let pools = pools();
+    let spec = AudioSpec {
+        layout: ChannelLayout::STEREO,
+        sample_rate: sr,
+    };
+    let open = |file: Option<AnalysisFile>, offsets: &[u64]| {
+        let mut b =
+            AnalyzerBuilder::<kithara_resampler::rubato::RubatoBackend, _>::new(pools.clone())
+                .with_waveform(NonZeroU32::MIN)
+                .with_beat_detector(beat_detector(), GridParams::default());
+        let mut det = b.take_detector();
+        let mut pass = file.map_or_else(
+            || {
+                b.build(sr, "perc-resume".into(), 0, AnalysisDemand::ALL)
+                    .expect("build")
+            },
+            |f| b.restore(&f.into(), cf).expect("restore"),
+        );
+        for &at in offsets {
+            let (from, len) = (
+                usize::try_from(at).expect("at") * 2,
+                usize::try_from(c).expect("len") * 2,
+            );
+            let info = AudioChunkInfo {
+                spec,
+                frames: 48_000,
+                frame_offset: at,
+                media_origin: Some(Duration::ZERO),
+                visible_origin: Some(Duration::ZERO),
+                ..Default::default()
+            };
+            let ch = AudioChunk::new(info, sample_buffer(&pools, &pcm[from..from + len]));
+            pass.push(&ch, &mut Extent::default(), det.as_mut())
+                .expect("push");
+        }
+        (pass, det)
+    };
+    let (mut partial, mut det) = open(None, &[0, 2 * c]);
+    let prog = partial
+        .progress(det.as_mut(), false, cf, Some(extent))
+        .expect("progress");
+    let fp = prog.analysis().fingerprint().clone();
+    let fspec = AnalysisFileSpec::new(sr, extent, cf, fp.clone()).expect("spec");
+    let bytes = apply(&AnalysisFile::create(&fspec, &prog).expect("ck"));
+    let file = AnalysisFile::parse(&bytes, &fp).expect("parse");
+    let (mut resumed, mut rdet) = open(Some(file), &[c, 3 * c]);
+    let (mut full, mut fdet) = open(None, &[0, c, 2 * c, 3 * c]);
+    let got = resumed
+        .snapshot(rdet.as_mut(), true, Some(extent))
+        .expect("snap");
+    let want = full
+        .snapshot(fdet.as_mut(), true, Some(extent))
+        .expect("snap");
+    let (obs, wobs) = (obs_of(&got), obs_of(&want));
+    assert!(obs.is_available() && !obs.is_empty() && obs == wobs && got.grid() == want.grid());
+}
+
+#[kithara::test(native)]
+fn unsupported_rate_resume_preserves_observed_extent_across_earlier_gaps() {
+    let (pools, c, extent) = (
+        pools(),
+        consts::RESUME_TESTS_CHUNK_FRAMES,
+        consts::RESUME_TESTS_EXTENT,
+    );
+    let pcm = vec![0.0_f32; usize::try_from(extent).expect("extent") * 2];
+    let (builder, mut det) = configured(pools.clone());
+    let mut partial = builder
+        .build(rate(), "unsupported-ext".into(), 0, AnalysisDemand::ALL)
+        .expect("build");
+    for at in [0, 3 * c] {
+        fold(&pools, &mut partial, &mut det, at, &pcm);
+    }
+    let prog = partial
+        .progress(Some(&mut det), false, chunk_frames(), Some(extent))
+        .expect("progress");
+    let file = AnalysisFile::parse(&persist(&prog), prog.analysis().fingerprint()).expect("parse");
+    let (builder, mut det) = configured(pools.clone());
+    let mut resumed = builder
+        .restore(&file.into(), chunk_frames())
+        .expect("restore");
+    for at in [c, 2 * c] {
+        fold(&pools, &mut resumed, &mut det, at, &pcm);
+    }
+    let got = finish(&mut resumed, &mut det);
+    let obs = obs_of(&got);
+    assert!(!obs.is_available() && obs.observed_frames() == extent);
 }

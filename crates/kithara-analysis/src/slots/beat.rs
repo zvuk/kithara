@@ -1,4 +1,4 @@
-use std::{num::NonZeroU32, ops::Range};
+use std::num::NonZeroU32;
 
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::sync::Arc;
@@ -6,10 +6,10 @@ use kithara_resampler::ResamplerBackend;
 use rangemap::RangeSet;
 use tracing::warn;
 
-use super::{Intake, Opens};
+use super::{BeatSlotOutput, Intake, Opens};
 pub(crate) use crate::beat::{DetectOutput, DetectRequest};
 use crate::{
-    BeatArtifact, BlobError,
+    BlobError,
     beat::{BeatAnalyzer, BeatDetector, BeatPassConfig, GridParams},
     config::BeatAnalysisConfig,
     model::detector as default_beat_detector,
@@ -205,7 +205,7 @@ where
         detector: Option<&mut Detector>,
         ending: bool,
         extent: Option<u64>,
-    ) -> Option<(BeatArtifact, Vec<Range<u64>>)>
+    ) -> Option<BeatSlotOutput>
     where
         S: HasPool<f32>,
     {
@@ -215,7 +215,11 @@ where
             None => analyzer.snapshot_deferred(ending),
         };
         match grid {
-            Ok(grid) => Some((grid, analyzer.unanalysed(extent))),
+            Ok((artifact, observations)) => Some(BeatSlotOutput {
+                artifact,
+                observations,
+                unanalysed: analyzer.unanalysed(extent),
+            }),
             Err(error) => {
                 warn!(?error, "beat analysis failed; leaving the beat slot empty");
                 None
