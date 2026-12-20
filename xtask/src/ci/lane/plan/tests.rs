@@ -193,6 +193,26 @@ fn placement_and_pool_changes_do_not_rewrite_logical_contracts() {
 }
 
 #[test]
+fn runner_priority_does_not_change_the_logical_catalog() {
+    let mut ext = KitharaExt::load(&root()).unwrap();
+    let before = Catalog::load(&root(), &ext.ci)
+        .unwrap()
+        .fingerprint()
+        .unwrap();
+    let mut lane = serde_json::to_value(&ext.ci.lanes["linux-lint"]).unwrap();
+    lane["github_runner_priority"] = json!("kithara-priority");
+    ext.ci.lanes.insert(
+        "linux-lint".to_owned(),
+        serde_json::from_value(lane).unwrap(),
+    );
+    let after = Catalog::load(&root(), &ext.ci)
+        .unwrap()
+        .fingerprint()
+        .unwrap();
+    assert_eq!(before, after);
+}
+
+#[test]
 fn disabled_github_macos_does_not_queue_and_can_be_enabled_without_rewriting_definitions() {
     let ext = KitharaExt::load(&root()).unwrap();
     let catalog = Catalog::load(&root(), &ext.ci).unwrap();

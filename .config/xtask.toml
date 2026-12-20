@@ -4703,6 +4703,7 @@ kinds_github = []
 timeout_minutes = 60
 
 [ext.ci.lanes.deps-features-workspace]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -4731,6 +4732,7 @@ kinds_github = ["main", "nightly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.deps-features-invariants]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -4757,6 +4759,7 @@ kinds_github = ["main", "nightly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.deps-features-invariants-rest]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -4852,6 +4855,7 @@ kinds_github = ["nightly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.web-size]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "wasm-tools",
@@ -4921,6 +4925,7 @@ kinds_github = []
 timeout_minutes = 120
 
 [ext.ci.lanes.deep-rtsan-fast]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "rtsan",
@@ -4944,6 +4949,7 @@ kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 120
 
 [ext.ci.lanes.deep-rtsan-file]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "rtsan",
@@ -4967,6 +4973,7 @@ kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 120
 
 [ext.ci.lanes.deep-rtsan-hls]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "rtsan",
@@ -5059,6 +5066,7 @@ timeout_minutes = 180
 artifact = { name = "flash-census-apple", path = ".ci-artifacts/flash-census/", when = "always" }
 
 [ext.ci.lanes.deep-perf]
+github_runner = "kithara-priority"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
   "nightly",
@@ -5210,6 +5218,7 @@ timeout_minutes = 120
 # forbid `unsafe` themselves. The interpreter runs a program hundreds of times
 # slower than the machine does, so this stays weekly rather than nightly.
 [ext.ci.lanes.deep-miri]
+github_runner = "kithara-priority"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "miri",
@@ -5255,6 +5264,7 @@ artifact = { name = "miri-junit", path = "target/nextest/miri/junit.xml", when =
 # findings, the sealed invocation records, the outcomes and the envelopes that
 # describe them.
 [ext.ci.lanes.deep-fuzz]
+github_runner = "kithara-priority"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5409,6 +5419,7 @@ timeout_minutes = 360
 # behind the one checked out: a secret added and removed again is still in the
 # history that gets pushed.
 [ext.ci.lanes.linux-secrets]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5441,6 +5452,7 @@ kinds_github = ["main", "nightly"]
 timeout_minutes = 15
 
 [ext.ci.lanes.linux-check]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5456,6 +5468,7 @@ kinds_github = ["main", "nightly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.linux-wasm]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5484,6 +5497,7 @@ semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 github_runner = "kithara-test-simulated"
 github_runner_main = "kithara-trusted-snapshot"
+github_runner_priority = "kithara-priority"
 label = "Linux"
 os = "linux"
 tools = ["cargo", "cargo-nextest", "just", "sccache", "kache"]
@@ -5636,6 +5650,7 @@ kinds_github = ["main"]
 timeout_minutes = 180
 
 [ext.ci.lanes.linux-harness]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 artifact = { name = "hang-dumps-harness", path = ".ci-artifacts/hang", when = "failure" }
 semantics = { kind = "validation", acceptance = "native-exit" }
@@ -5715,6 +5730,7 @@ timeout_minutes = 180
 # `kithara-net`'s own tests run on the Linux host under its `client-host`
 # backend only here; Android runs the backend with a real transport.
 [ext.ci.lanes.linux-net-host]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 artifact = { name = "hang-dumps-net-host", path = ".ci-artifacts/hang", when = "failure" }
 semantics = { kind = "validation", acceptance = "native-exit" }
@@ -5799,6 +5815,7 @@ timeout_minutes = 180
 # binaries with no cap on the same pool - the cap bought nothing but seven
 # minutes of wall clock, so it left with its stale rationale.
 [ext.ci.lanes.linux-coverage]
+github_runner = "kithara-priority"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5869,6 +5886,7 @@ kinds_github = []
 timeout_minutes = 15
 
 [ext.ci.lanes.linux-arch]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5886,6 +5904,7 @@ timeout_minutes = 30
 # The image knows which toolchain is the minimum supported one, so the version
 # stays owned by the reviewed pins rather than repeated in a workflow.
 [ext.ci.lanes.linux-msrv]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5907,6 +5926,7 @@ timeout_minutes = 60
 # allocation regressions, a zero-allocation audio hot path, and the resident
 # size of an HLS playback.
 [ext.ci.lanes.linux-perf-memory]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -6016,6 +6036,7 @@ timeout_minutes = 60
 # the way `quality-coverage-risk` does, so this lane waits for the producer
 # even on the nights whose assessment has no coverage stage at all.
 [ext.ci.lanes.quality-assess]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -6044,6 +6065,7 @@ needs = ["linux-coverage"]
 timeout_minutes = 360
 
 [ext.ci.lanes.quality-similarity]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -6059,6 +6081,7 @@ kinds_github = ["nightly", "weekly"]
 timeout_minutes = 120
 
 [ext.ci.lanes.quality-architecture]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -6090,6 +6113,7 @@ timeout_minutes = 120
 # request, every GitLab job - the same recipe builds and reports, which is the
 # route the standalone entry point keeps.
 [ext.ci.lanes.quality-coverage-risk]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -6113,6 +6137,7 @@ timeout_minutes = 240
 # `just ci health` fetches the `main` baseline itself before semver compares
 # against it, so the checkout ahead of it only needs the tip.
 [ext.ci.lanes.quality-health]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -6132,6 +6157,7 @@ timeout_minutes = 120
 # where the dispatcher's own download step lands them, not this workflow's
 # `target/quality-artifacts`.
 [ext.ci.lanes.quality-report]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"

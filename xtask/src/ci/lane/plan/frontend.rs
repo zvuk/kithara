@@ -6,7 +6,10 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::{catalog::Catalog, resolve::Plan};
-use crate::{ci::lane::select::Fleet, config::CiProjectConfig};
+use crate::{
+    ci::lane::select::{Fleet, github_runner},
+    config::CiProjectConfig,
+};
 
 pub(crate) fn admission_variable(name: &str) -> String {
     format!(
@@ -338,13 +341,7 @@ fn github_waves(
             })
             .map(|artifact| artifact.name.clone())
             .collect::<Vec<_>>();
-        let runner = if plan.request.kind == crate::ci::PipelineKind::Main {
-            lane.github_runner_main
-                .as_ref()
-                .or(lane.github_runner.as_ref())
-        } else {
-            lane.github_runner.as_ref()
-        };
+        let runner = github_runner(lane, plan.request.kind, false);
         waves[level].push(json!({"lane":check.definition,"claim":id,"tree":check.expected_tree,"kind":plan.request.kind,"narrow":plan.request.narrow,"draft_tests":plan.request.draft_tests,"timeout":check.timeout_minutes,"history":lane.history,"artifact":lane.artifact,"runner":runner,"os":check.platform.os,"download":download,"needs":check.needs}));
     }
     Ok(waves)

@@ -626,6 +626,10 @@ fn a_ready_pull_request_is_a_merge_request_pipeline() {
         Some("${{ steps.kind.outputs.kind }}")
     );
     assert_eq!(
+        mapping_field(outputs, "priority").as_str(),
+        Some("${{ steps.kind.outputs.priority }}")
+    );
+    assert_eq!(
         mapping_field(outputs, "base-sha").as_str(),
         Some("${{ steps.kind.outputs.base-sha }}")
     );
@@ -651,6 +655,7 @@ fn a_ready_pull_request_is_a_merge_request_pipeline() {
             "the kind step never reads `{named}`"
         );
     }
+    assert!(script.contains("echo \"priority=false\" >> \"$GITHUB_OUTPUT\""));
 
     for name in ["lanes", "deep", "platforms", "quality"] {
         let with = mapping_field(workflow_job(jobs, name), "with")
@@ -660,6 +665,11 @@ fn a_ready_pull_request_is_a_merge_request_pipeline() {
             mapping_field(with, "kind").as_str(),
             Some("${{ needs.authorize.outputs.kind }}"),
             "role `{name}` decides the pipeline kind again"
+        );
+        assert_eq!(
+            mapping_field(with, "priority").as_str(),
+            Some("${{ needs.authorize.outputs.priority == 'true' }}"),
+            "{name}"
         );
     }
 
@@ -677,6 +687,30 @@ fn a_ready_pull_request_is_a_merge_request_pipeline() {
     assert!(base.contains("github.event.before"));
     assert!(base.contains("0000000000000000000000000000000000000000"));
     assert!(base.contains("github.event.repository.default_branch"));
+
+    let run = github_workflow("run.yml");
+    assert_eq!(
+        run["on"]["workflow_call"]["inputs"]["priority"]["type"].as_str(),
+        Some("boolean")
+    );
+    assert_eq!(
+        run["on"]["workflow_call"]["inputs"]["priority"]["default"].as_bool(),
+        Some(false)
+    );
+    let render = named_step(
+        workflow_job(workflow_jobs(&run), "select"),
+        "Render the jobs this role schedules",
+    );
+    assert_eq!(
+        mapping_field(render, "env")["PRIORITY"].as_str(),
+        Some("${{ inputs.priority }}")
+    );
+    assert!(
+        mapping_field(render, "run")
+            .as_str()
+            .unwrap()
+            .contains("if [ \"$PRIORITY\" = \"true\" ]; then\n  set -- \"$@\" --priority\nfi")
+    );
 }
 
 // One entry reacts to every push. Optional suites belong inside that run so a
@@ -4360,11 +4394,12 @@ fn failed_catalog_reads_publish_no_selection_outputs() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let outputs = temp.path().join("outputs");
     let calls = temp.path().join("calls");
+    let arguments = temp.path().join("arguments");
     let selection = serde_json::json!({
         "matrix": [{"lane": "matrix", "artifact": {"path": "target/a b\"c"}}],
         "dependent": [{"lane": "dependent", "needs": ["matrix"]}]
     });
-    for select_status in [0, 73] {
+    for (priority, select_status) in [("false", 0), ("true", 0), ("false", 73), ("true", 73)] {
         fs::write(&outputs, "")?;
         fs::write(&calls, "")?;
         let output = Command::new("bash")
@@ -4372,12 +4407,14 @@ fn failed_catalog_reads_publish_no_selection_outputs() -> anyhow::Result<()> {
             .arg(format!(
                 r#"just() {{
   printf 'call\n' >> "$CALLS"
+  printf '%s\n' "$@" > "$SELECT_ARGS"
   printf '%s\n' "$SELECTION"
   return "$SELECT_STATUS"
 }}
 {script}"#
             ))
             .env("MANUAL_SCOPE", "false")
+            .env("PRIORITY", priority)
             .env("PLAN_REQUEST", "")
             .env("PLAN_POLICY", "")
             .env("PLAN_GENERATION", "")
@@ -4387,9 +4424,16 @@ fn failed_catalog_reads_publish_no_selection_outputs() -> anyhow::Result<()> {
             .env("SELECT_STATUS", select_status.to_string())
             .env("SELECTION", selection.to_string())
             .env("CALLS", &calls)
+            .env("SELECT_ARGS", &arguments)
             .env("GITHUB_OUTPUT", &outputs)
             .output()?;
         assert_eq!(fs::read_to_string(&calls)?, "call\n");
+        assert_eq!(
+            fs::read_to_string(&arguments)?
+                .lines()
+                .any(|arg| arg == "--priority"),
+            priority == "true"
+        );
         if select_status == 0 {
             assert!(output.status.success(), "{output:?}");
             assert_eq!(

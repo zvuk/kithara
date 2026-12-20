@@ -179,11 +179,12 @@ pub(crate) struct CiLaneConfig {
     /// only narrows the lane's default of running on any change, so a lane
     /// naming `path_globs` has nothing to narrow.
     pub(crate) reads_no_orchestration: bool,
-    /// A stable GitHub runner label for lanes whose persistent build cache
-    /// must stay on one runner slot. Empty keeps the lane on the shared pool.
+    /// The GitHub runner label. An absent value uses the shared pool.
     pub(crate) github_runner: Option<String>,
     /// The protected GitHub runner label used by this lane on `main`.
     pub(crate) github_runner_main: Option<String>,
+    /// The GitHub runner label for a priority pull request outside `main`.
+    pub(crate) github_runner_priority: Option<String>,
     /// Immutable trusted Cargo target snapshot this lane restores before it
     /// builds. The key names a compatible Cargo invocation, not a revision.
     pub(crate) target_snapshot: Option<String>,
@@ -457,15 +458,17 @@ impl CiProjectConfig {
             {
                 bail!("ext.ci.lanes.{name}.os must be linux, macos or windows, got `{os}`");
             }
-            if lane.github_runner.as_deref().is_some_and(str::is_empty) {
-                bail!("ext.ci.lanes.{name}.github_runner must not be empty");
-            }
-            if lane
-                .github_runner_main
-                .as_deref()
-                .is_some_and(str::is_empty)
-            {
-                bail!("ext.ci.lanes.{name}.github_runner_main must not be empty");
+            for (field, label) in [
+                ("github_runner", &lane.github_runner),
+                ("github_runner_main", &lane.github_runner_main),
+                ("github_runner_priority", &lane.github_runner_priority),
+            ] {
+                if label
+                    .as_deref()
+                    .is_some_and(|label| label.trim().is_empty())
+                {
+                    bail!("ext.ci.lanes.{name}.{field} must not be empty");
+                }
             }
             if lane.target_snapshot.as_deref().is_some_and(str::is_empty) {
                 bail!("ext.ci.lanes.{name}.target_snapshot must not be empty");
@@ -1511,6 +1514,33 @@ publishes_sources = true
             .ci
             .validate()
             .unwrap_or_else(|error| panic!("the shipped [ext.ci] is refused: {error:#}"));
+    }
+
+    #[test]
+    fn github_runner_labels_reject_empty_and_non_string_values() {
+        for field in [
+            "github_runner",
+            "github_runner_main",
+            "github_runner_priority",
+        ] {
+            for value in [r#""""#, r#""   ""#] {
+                let ctx = lane_config(
+                    &format!("{field} = {value}"),
+                    r#"{ args = ["test"], label = "suite" }"#,
+                );
+                let error = KitharaExt::from_ctx(&ctx)
+                    .unwrap()
+                    .ci
+                    .validate()
+                    .unwrap_err();
+                assert!(error.to_string().contains(field), "{error}");
+            }
+            let ctx = lane_config(
+                &format!("{field} = 7"),
+                r#"{ args = ["test"], label = "suite" }"#,
+            );
+            assert!(KitharaExt::from_ctx(&ctx).is_err(), "{field}");
+        }
     }
 
     #[test]

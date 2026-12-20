@@ -65,6 +65,7 @@ impl Catalog {
                 "kinds_github",
                 "github_runner",
                 "github_runner_main",
+                "github_runner_priority",
             ] {
                 object.remove(field);
             }

@@ -47,6 +47,9 @@ pub(crate) struct LanesArgs {
     pub(crate) role: String,
     #[arg(long, value_enum)]
     pub(crate) kind: PipelineKind,
+    /// Use the lane's priority runner label outside `main`.
+    #[arg(long)]
+    pub(crate) priority: bool,
     /// Render only these named lanes, whatever their kinds say. This is how a
     /// single subtask is run on its own. `all` renders a full run: every lane
     /// some full kind schedules. A lane with no kinds belongs to a dedicated
@@ -237,7 +240,7 @@ pub(crate) fn render(
                 history: lane.history,
                 artifact: lane.artifact.clone(),
                 queue: lane.queue.clone(),
-                runner: github_runner(lane, args.kind),
+                runner: github_runner(lane, args.kind, args.priority),
                 os: os.to_owned(),
             });
         }
@@ -392,7 +395,7 @@ fn dependent_waves(
                     .map(|artifact| artifact.name.clone())
                     .collect(),
                 artifact: lane.artifact.clone(),
-                runner: github_runner(lane, args.kind),
+                runner: github_runner(lane, args.kind, args.priority),
                 os: os.to_owned(),
             };
             waves[wave - 1].push(dependent);
@@ -422,9 +425,17 @@ fn dependent_waves(
     Ok((dependent, dependent_final))
 }
 
-fn github_runner(lane: &CiLaneConfig, kind: PipelineKind) -> Option<String> {
+pub(super) fn github_runner(
+    lane: &CiLaneConfig,
+    kind: PipelineKind,
+    priority: bool,
+) -> Option<String> {
     if kind == PipelineKind::Main {
         lane.github_runner_main
+            .clone()
+            .or_else(|| lane.github_runner.clone())
+    } else if priority {
+        lane.github_runner_priority
             .clone()
             .or_else(|| lane.github_runner.clone())
     } else {
@@ -746,6 +757,7 @@ mod tests {
         LanesArgs {
             role: role.to_owned(),
             kind,
+            priority: false,
             only: only.iter().map(|name| (*name).to_owned()).collect(),
             fleet: Fleet::Github,
             profile: Profile::Split,
@@ -783,6 +795,70 @@ mod tests {
         assert_eq!(
             main.matrix[0].runner.as_deref(),
             Some("kithara-trusted-snapshot")
+        );
+    }
+
+    #[test]
+    fn priority_runner_routing_preserves_main_and_default_labels() {
+        use clap::FromArgMatches as _;
+
+        let configured: CiLaneConfig = toml::from_str(
+            r#"
+            role = "gate"
+            os = "linux"
+            kinds_github = ["branch", "main"]
+            github_runner = "kithara-review"
+            github_runner_main = "kithara-trusted-snapshot"
+            github_runner_priority = "kithara-priority"
+        "#,
+        )
+        .unwrap();
+        for (kind, priority, expected) in [
+            ("branch", false, "kithara-review"),
+            ("branch", true, "kithara-priority"),
+            ("main", false, "kithara-trusted-snapshot"),
+            ("main", true, "kithara-trusted-snapshot"),
+        ] {
+            let mut command = vec!["lanes", "--role", "gate", "--kind", kind, "--pool", "linux"];
+            if priority {
+                command.push("--priority");
+            }
+            let matches = LanesArgs::augment_args(clap::Command::new("lanes"))
+                .try_get_matches_from(command)
+                .unwrap();
+            let args = LanesArgs::from_arg_matches(&matches).unwrap();
+            let mut consumer = configured.clone();
+            consumer.needs = vec!["priority".to_owned()];
+            let lanes = BTreeMap::from([
+                ("consumer".to_owned(), consumer),
+                ("priority".to_owned(), configured.clone()),
+                ("default".to_owned(), lane("gate", &["branch", "main"], &[])),
+            ]);
+            let selection = render(&lanes, &args).unwrap();
+            assert_eq!(selection.matrix[1].runner.as_deref(), Some(expected));
+            assert_eq!(selection.matrix[0].runner, None);
+            assert_eq!(selection.dependent[0].runner.as_deref(), Some(expected));
+
+            let mut fallback = configured.clone();
+            fallback.github_runner_main = None;
+            let mut fallback: toml::Value = toml::Value::try_from(fallback).unwrap();
+            fallback
+                .as_table_mut()
+                .unwrap()
+                .remove("github_runner_priority");
+            let fallback = fallback.try_into().unwrap();
+            let selection =
+                render(&BTreeMap::from([("fallback".to_owned(), fallback)]), &args).unwrap();
+            assert_eq!(
+                selection.matrix[0].runner.as_deref(),
+                Some("kithara-review")
+            );
+        }
+        let mut no_main = configured;
+        no_main.github_runner_main = None;
+        assert_eq!(
+            github_runner(&no_main, PipelineKind::Main, true).as_deref(),
+            Some("kithara-review")
         );
     }
 

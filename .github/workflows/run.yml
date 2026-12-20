@@ -45,6 +45,10 @@ on:
           kinds that schedule it, so this is what selects them.
         required: true
         type: string
+      priority:
+        description: Use priority runner labels for pull requests.
+        type: boolean
+        default: false
       base-sha:
         description: >-
           Revision the reviewed change forked from. Empty means no path comparison.
@@ -148,6 +152,7 @@ jobs:
         id: render
         env:
           ROLE: ${{ inputs.role }}
+          PRIORITY: ${{ inputs.priority }}
           KIND: ${{ inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind }}
           PLAN_GENERATION: ${{ inputs.plan-generation }}
           PLAN_REQUEST: ${{ inputs.plan-request }}
@@ -166,6 +171,9 @@ jobs:
           fi
           if [ "$MANUAL_SCOPE" = "true" ] && [ -n "$ONLY" ]; then
             set -- "$@" --profile github-only
+          fi
+          if [ "$PRIORITY" = "true" ]; then
+            set -- "$@" --priority
           fi
           # Assignment preserves selector failure before publishing an output.
           if [ -n "$PLAN_REQUEST" ] || [ -n "$PLAN_POLICY" ] || [ -n "$PLAN_GENERATION" ]; then
