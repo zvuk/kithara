@@ -69,8 +69,13 @@ fn executor_vars(
     target_dir: Option<&Path>,
     kind: PipelineKind,
     trust: CacheTrust,
+    pins: &CiPins,
 ) -> BTreeMap<OsString, OsString> {
     let mut vars = BTreeMap::from([
+        (
+            OsString::from("KITHARA_NIGHTLY_TOOLCHAIN"),
+            OsString::from(&pins.nightly_toolchain),
+        ),
         (
             OsString::from("KITHARA_PIPELINE_KIND"),
             OsString::from(kind.name()),
@@ -96,10 +101,11 @@ pub(crate) fn run(args: &LaneArgs, ctx: &Ctx) -> Result<()> {
 fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) -> Result<()> {
     let ext = KitharaExt::from_ctx(ctx)?;
     ext.ci.validate()?;
+    let pins = CiPins::load(&ctx.root.join(&ext.ci.pins))?;
     let trust = CacheTrust::read(var)?;
     if args.lane == "verdict" {
         crate::ci::verdict::clear(&ctx.root, &args.lane)?;
-        let process = Process::new(&ctx.root, executor_vars(None, args.kind, trust));
+        let process = Process::new(&ctx.root, executor_vars(None, args.kind, trust, &pins));
         let fallback_root = ctx.root.join("target");
         return crate::ci::run::journalled(&process, &args.lane, || {
             crate::ci::verdict::lane_in(
@@ -113,7 +119,6 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
         });
     }
     let lane = lookup(&ext.ci.lanes, &args.lane)?;
-    let pins = CiPins::load(&ctx.root.join(&ext.ci.pins))?;
     let narrow = args.narrow.as_deref();
     let pr_tests =
         var(kithara_devtools::test::PR_TESTS_ENV).and_then(|block| block.into_string().ok());
@@ -153,7 +158,7 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
         None
     };
     let report = Capture::for_lane(lane, &target, &ctx.root, var)?;
-    let mut vars = executor_vars(target.cargo_dir(), args.kind, trust);
+    let mut vars = executor_vars(target.cargo_dir(), args.kind, trust, &pins);
     if let Some(kache) = &kache {
         vars.extend(
             kache
@@ -250,11 +255,17 @@ mod tests {
                 Some(Path::new("/cache/target")),
                 PipelineKind::Branch,
                 CacheTrust::Quarantine,
+                &fixture().pins,
             ),
         );
         let bare = Process::new(
             root,
-            executor_vars(None, PipelineKind::Branch, CacheTrust::Quarantine),
+            executor_vars(
+                None,
+                PipelineKind::Branch,
+                CacheTrust::Quarantine,
+                &fixture().pins,
+            ),
         );
 
         assert_eq!(handed.target_dir(), Path::new("/cache/target"));
@@ -264,13 +275,22 @@ mod tests {
     /// The weekly health report runs semver-checks only when it reads the
     /// weekly kind, and a GitHub job hands the kind to this process alone.
     #[test]
-    fn a_lane_tells_its_steps_the_kind_it_runs_in() {
+    fn a_lane_tells_its_steps_the_kind_and_pinned_nightly() {
         let process = Process::new(
             Path::new("/runner/_work/kithara/kithara"),
-            executor_vars(None, PipelineKind::Weekly, CacheTrust::Review),
+            executor_vars(
+                None,
+                PipelineKind::Weekly,
+                CacheTrust::Review,
+                &fixture().pins,
+            ),
         );
 
         let command = process.command("just");
+        let pins = fixture().pins;
+        assert!(command.get_envs().any(|(key, value)| {
+            key == "KITHARA_NIGHTLY_TOOLCHAIN" && value == Some(OsStr::new(&pins.nightly_toolchain))
+        }));
 
         assert!(
             command
