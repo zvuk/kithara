@@ -1,9 +1,10 @@
 use std::{collections::BTreeMap, fmt::Write, fs, path::Path};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use kithara_devtools_context::common::project::ProjectConfig;
 
 use crate::{
+    evidence,
     gecko::{ProfileSummary, summarize},
     lanes::RunPaths,
     profile::{
@@ -121,6 +122,11 @@ pub(crate) fn run(
         .unwrap_or(&project.project.name);
     let paths = RunPaths::new(data_dir, run_id);
     let slow = slow::load_report(&paths, run_id)?;
+    let (plan, _) = evidence::read_matrix(&paths, run_id)?;
+    ensure!(
+        plan.lanes.iter().any(|measured| measured.name == lane),
+        "lane {lane} has no measured inventory"
+    );
     let (isolated, pilot) = load_qualified_profiles(&paths, &slow, lane)?;
     let mut summaries = BTreeMap::new();
     for run in &isolated {
@@ -136,7 +142,11 @@ pub(crate) fn run(
             &slow,
             &isolated,
             &summaries,
-            pilot.then_some((isolated.len(), lane_slow_identities(&slow, lane).len(), lane)),
+            pilot.then_some((
+                isolated.len(),
+                lane_slow_identities(&slow, lane).len(),
+                lane,
+            )),
         ),
     )
     .context("write report.md")?;
@@ -157,7 +167,7 @@ fn load_qualified_profiles(
     .context("parse isolated.json")?;
     let recorded = read_profile_selection(&profiles.join("selection.json"))?;
     let expected = expected_profile_identities(slow, lane, recorded.as_ref())?;
-    validate_profiles(&isolated, &expected)?;
+    validate_profiles(&isolated, &expected, &profiles)?;
     let full = lane_slow_identities(slow, lane);
     Ok((isolated, expected.len() < full.len()))
 }
@@ -169,7 +179,7 @@ mod tests {
     use super::*;
     use crate::{
         gecko::{ProfileSummary, WaitBucket},
-        profile::{IsolatedRun, ProfileSelection},
+        profile::{IsolatedRun, ProfileSelection, capture_path},
         slow::{LaneStat, SlowReport, SlowTest},
     };
 
@@ -285,7 +295,12 @@ mod tests {
             timed_out: false,
             profile_path: "/p".into(),
         }];
-        let out = render_report(&slow, &isolated, &BTreeMap::new(), Some((1, 2, "flash-on-http")));
+        let out = render_report(
+            &slow,
+            &isolated,
+            &BTreeMap::new(),
+            Some((1, 2, "flash-on-http")),
+        );
 
         assert!(out.contains(
             "Pilot profile selection: 1 of 2 slow tests in flash-on-http. This report does not qualify full coverage."
@@ -325,21 +340,21 @@ mod tests {
     }
 
     fn write_capture(dir: &Path, name: &str) -> IsolatedRun {
-        let profile_path = dir.join(format!("{name}.json"));
-        fs::write(
-            &profile_path,
-            r#"{
-            "meta":{"interval":1.0},
-            "threads":[{
-                "samples":{"stack":[0],"threadCPUDelta":[0]},
-                "stackTable":{"frame":[0],"prefix":[null]},
-                "frameTable":{"func":[0]},
-                "funcTable":{"name":[0]},
-                "stringArray":["worker"]
+        let profile_path = capture_path(dir, "s", name);
+        fs::create_dir_all(profile_path.parent().expect("suite directory"))
+            .expect("suite directory");
+        let profile = serde_json::json!({
+            "meta": {"interval": 1.0},
+            "threads": [{
+                "name": name,
+                "samples": {"stack": [0], "threadCPUDelta": [0]},
+                "stackTable": {"frame": [0], "prefix": [null]},
+                "frameTable": {"func": [0]},
+                "funcTable": {"name": [0]},
+                "stringArray": ["worker"]
             }]
-        }"#,
-        )
-        .expect("sampled profile");
+        });
+        fs::write(&profile_path, profile.to_string()).expect("sampled profile");
         IsolatedRun {
             suite: "s".to_owned(),
             name: name.to_owned(),

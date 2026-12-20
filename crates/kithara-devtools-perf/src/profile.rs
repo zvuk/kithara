@@ -11,6 +11,7 @@ use kithara_devtools_context::common::project::ProjectConfig;
 use kithara_devtools_test::{NextestAction, inventory_args};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::{
     evidence,
@@ -37,6 +38,12 @@ pub(crate) struct ProfileParams {
     pub(crate) lane: String,
     pub(crate) run_id: String,
     pub(crate) timeout_secs: u64,
+}
+
+pub(crate) fn capture_path(profiles: &Path, suite: &str, name: &str) -> PathBuf {
+    profiles
+        .join(sanitize(suite))
+        .join(format!("{}.profile.json", sanitize(name)))
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -103,7 +110,8 @@ fn write_profile_evidence(
     fs::create_dir_all(out_root).with_context(|| format!("create {}", out_root.display()))?;
     let isolated_json = serde_json::to_vec_pretty(isolated).context("serialize isolated runs")?;
     fs::write(out_root.join("isolated.json"), isolated_json).context("write isolated.json")?;
-    let selection_json = serde_json::to_vec_pretty(selection).context("serialize profile selection")?;
+    let selection_json =
+        serde_json::to_vec_pretty(selection).context("serialize profile selection")?;
     fs::write(out_root.join("selection.json"), selection_json).context("write selection.json")?;
     Ok(())
 }
@@ -437,7 +445,7 @@ pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig, root: &Path) 
         })?;
         let dir = out_root.join(sanitize(suite_name));
         fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-        let out = dir.join(format!("{}.profile.json", sanitize(test_name)));
+        let out = capture_path(&out_root, suite_name, test_name);
         ensure!(
             !out.exists(),
             "profile output already exists: {}",
@@ -484,14 +492,25 @@ pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig, root: &Path) 
         selected: expected.clone(),
     };
     write_profile_evidence(&out_root, &isolated, &selection)?;
-    validate_profiles(&isolated, &expected)?;
+    validate_profiles(&isolated, &expected, &out_root)?;
     ensure_source(root, &plan.commit)?;
     Ok(())
 }
 
-pub(crate) fn validate_profiles(runs: &[IsolatedRun], expected: &[(String, String)]) -> Result<()> {
+pub(crate) fn validate_profiles(
+    runs: &[IsolatedRun],
+    expected: &[(String, String)],
+    profiles: &Path,
+) -> Result<()> {
     validate_profile_identities(runs, expected)?;
+    let mut captures = BTreeSet::new();
     for run in runs {
+        ensure!(
+            run.profile_path == capture_path(profiles, &run.suite, &run.name),
+            "profile path does not match identity {} {}",
+            run.suite,
+            run.name
+        );
         ensure!(
             run.exit_code == Some(0) && !run.timed_out && run.profile_path.is_file(),
             "incomplete profile for {} {}: exit={:?}, timed_out={}, path={}",
@@ -502,6 +521,12 @@ pub(crate) fn validate_profiles(runs: &[IsolatedRun], expected: &[(String, Strin
             run.profile_path.display()
         );
         let json = fs::read_to_string(&run.profile_path).context("read sampled profile")?;
+        ensure!(
+            captures.insert(Sha256::digest(json.as_bytes())),
+            "profile capture reused for {} {}",
+            run.suite,
+            run.name
+        );
         crate::gecko::summarize(&json, 0, "")
             .with_context(|| format!("invalid capture for {} {}", run.suite, run.name))?;
     }
@@ -516,55 +541,30 @@ mod tests {
 
     #[test]
     fn empty_capture_cannot_complete_collection() {
-        let output = tempfile::NamedTempFile::new().expect("profile output");
-        fs::write(output.path(), r#"{"meta":{"interval":1.0},"threads":[]}"#)
+        let temp = tempfile::tempdir().expect("profile fixture");
+        let output = sampled_profile(temp.path(), "suite", "offender");
+        fs::write(&output, r#"{"meta":{"interval":1.0},"threads":[]}"#)
             .expect("empty sampler output");
-        let run = IsolatedRun {
-            exit_code: Some(0),
-            profile_path: output.path().to_owned(),
-            name: "offender".to_owned(),
-            suite: "suite".to_owned(),
-            timed_out: false,
-            secs: 1.5,
-        };
-        assert!(validate_profiles(&[run], &[("suite".to_owned(), "offender".to_owned())]).is_err());
+        let run = isolated("suite", "offender", output);
+        assert!(validate_profiles(&[run], &[identity("suite", "offender")], temp.path()).is_err());
     }
 
     #[test]
     fn unsuccessful_profile_cannot_complete_collection() {
-        let output = tempfile::NamedTempFile::new().expect("profile output");
-        fs::write(
-            output.path(),
-            r#"{
-            "meta":{"interval":1.0},
-            "threads":[{
-                "samples":{"stack":[0],"threadCPUDelta":[0]},
-                "stackTable":{"frame":[0],"prefix":[null]},
-                "frameTable":{"func":[0]},
-                "funcTable":{"name":[0]},
-                "stringArray":["worker"]
-            }]
-        }"#,
-        )
-        .expect("sampled profile");
-        let mut run = IsolatedRun {
-            exit_code: Some(0),
-            profile_path: output.path().to_owned(),
-            name: "offender".to_owned(),
-            suite: "suite".to_owned(),
-            timed_out: false,
-            secs: 1.5,
-        };
-        let expected = [("suite".to_owned(), "offender".to_owned())];
-        validate_profiles(std::slice::from_ref(&run), &expected).expect("complete profile");
+        let temp = tempfile::tempdir().expect("profile fixture");
+        let output = sampled_profile(temp.path(), "suite", "offender");
+        let mut run = isolated("suite", "offender", output.clone());
+        let expected = [identity("suite", "offender")];
+        validate_profiles(std::slice::from_ref(&run), &expected, temp.path())
+            .expect("complete profile");
         run.exit_code = Some(1);
-        assert!(validate_profiles(std::slice::from_ref(&run), &expected).is_err());
+        assert!(validate_profiles(std::slice::from_ref(&run), &expected, temp.path()).is_err());
         run.exit_code = Some(0);
         run.timed_out = true;
-        assert!(validate_profiles(std::slice::from_ref(&run), &expected).is_err());
+        assert!(validate_profiles(std::slice::from_ref(&run), &expected, temp.path()).is_err());
         run.timed_out = false;
-        run.profile_path = output.path().with_extension("missing");
-        assert!(validate_profiles(&[run], &expected).is_err());
+        fs::remove_file(output).expect("remove capture");
+        assert!(validate_profiles(&[run], &expected, temp.path()).is_err());
     }
 
     fn identity(suite: &str, name: &str) -> (String, String) {
@@ -582,22 +582,21 @@ mod tests {
         }
     }
 
-    fn sampled_profile() -> tempfile::NamedTempFile {
-        let output = tempfile::NamedTempFile::new().expect("profile output");
-        fs::write(
-            output.path(),
-            r#"{
-            "meta":{"interval":1.0},
-            "threads":[{
-                "samples":{"stack":[0],"threadCPUDelta":[0]},
-                "stackTable":{"frame":[0],"prefix":[null]},
-                "frameTable":{"func":[0]},
-                "funcTable":{"name":[0]},
-                "stringArray":["worker"]
+    fn sampled_profile(profiles: &Path, suite: &str, name: &str) -> PathBuf {
+        let output = capture_path(profiles, suite, name);
+        fs::create_dir_all(output.parent().expect("suite directory"))
+            .expect("create suite directory");
+        let profile = serde_json::json!({
+            "meta": {"interval": 1.0},
+            "threads": [{
+                "samples": {"stack": [0], "threadCPUDelta": [0]},
+                "stackTable": {"frame": [0], "prefix": [null]},
+                "frameTable": {"func": [0]},
+                "funcTable": {"name": [0]},
+                "stringArray": [name]
             }]
-        }"#,
-        )
-        .expect("sampled profile");
+        });
+        fs::write(&output, profile.to_string()).expect("sampled profile");
         output
     }
 
@@ -638,30 +637,68 @@ mod tests {
 
     #[test]
     fn empty_isolated_runs_cannot_complete_collection() {
+        let temp = tempfile::tempdir().expect("profile fixture");
         let expected = [identity("s", "slow_a")];
-        assert!(validate_profiles(&[], &expected).is_err());
-        validate_profiles(&[], &[]).expect("no slow tests need no captures");
+        assert!(validate_profiles(&[], &expected, temp.path()).is_err());
+        validate_profiles(&[], &[], temp.path()).expect("no slow tests need no captures");
     }
 
     #[test]
     fn subset_duplicate_and_unexpected_captures_cannot_complete_collection() {
-        let first = sampled_profile();
-        let second = sampled_profile();
+        let temp = tempfile::tempdir().expect("profile fixture");
+        let first = sampled_profile(temp.path(), "s", "slow_a");
+        let second = sampled_profile(temp.path(), "s", "slow_b");
         let expected = [identity("s", "slow_a"), identity("s", "slow_b")];
-        let subset = [isolated("s", "slow_a", first.path().to_owned())];
-        assert!(validate_profiles(&subset, &expected).is_err());
+        let subset = [isolated("s", "slow_a", first.clone())];
+        assert!(validate_profiles(&subset, &expected, temp.path()).is_err());
 
         let duplicate = [
-            isolated("s", "slow_a", first.path().to_owned()),
-            isolated("s", "slow_a", second.path().to_owned()),
+            isolated("s", "slow_a", first.clone()),
+            isolated("s", "slow_a", second.clone()),
         ];
-        assert!(validate_profiles(&duplicate, &[identity("s", "slow_a")]).is_err());
+        assert!(validate_profiles(&duplicate, &[identity("s", "slow_a")], temp.path()).is_err());
 
         let unexpected = [
-            isolated("s", "slow_a", first.path().to_owned()),
-            isolated("s", "other", second.path().to_owned()),
+            isolated("s", "slow_a", first.clone()),
+            isolated("s", "other", second.clone()),
         ];
-        assert!(validate_profiles(&unexpected, &[identity("s", "slow_a")]).is_err());
+        assert!(validate_profiles(&unexpected, &[identity("s", "slow_a")], temp.path()).is_err());
+    }
+
+    #[test]
+    fn distinct_identities_cannot_reuse_one_capture() {
+        let temp = tempfile::tempdir().expect("profile fixture");
+        let capture = sampled_profile(temp.path(), "s", "slow_a");
+        let expected = [identity("s", "slow_a"), identity("s", "slow_b")];
+        let reused = [
+            isolated("s", "slow_a", capture.clone()),
+            isolated("s", "slow_b", capture.clone()),
+        ];
+        assert!(validate_profiles(&reused, &expected, temp.path()).is_err());
+    }
+
+    #[test]
+    fn capture_paths_and_contents_must_belong_to_distinct_identities() {
+        let temp = tempfile::tempdir().expect("profile fixture");
+        let first = sampled_profile(temp.path(), "s", "slow_a");
+        let second = sampled_profile(temp.path(), "s", "slow_b");
+        let expected = [identity("s", "slow_a"), identity("s", "slow_b")];
+        let swapped = [
+            isolated("s", "slow_a", second.clone()),
+            isolated("s", "slow_b", first.clone()),
+        ];
+        assert!(validate_profiles(&swapped, &expected, temp.path()).is_err());
+
+        let runs = [
+            isolated("s", "slow_a", first.clone()),
+            isolated("s", "slow_b", second.clone()),
+        ];
+        validate_profiles(&runs, &expected, temp.path()).expect("distinct captures");
+        fs::copy(&first, &second).expect("copy capture");
+        assert!(validate_profiles(&runs, &expected, temp.path()).is_err());
+        fs::remove_file(&second).expect("remove copied capture");
+        fs::hard_link(&first, &second).expect("alias capture");
+        assert!(validate_profiles(&runs, &expected, temp.path()).is_err());
     }
 
     #[test]
@@ -674,13 +711,14 @@ mod tests {
             full
         );
 
-        let first = sampled_profile();
-        let second = sampled_profile();
+        let temp = tempfile::tempdir().expect("profile fixture");
+        let first = sampled_profile(temp.path(), "s", "slow_a");
+        let second = sampled_profile(temp.path(), "s", "slow_b");
         let complete = [
-            isolated("s", "slow_a", first.path().to_owned()),
-            isolated("s", "slow_b", second.path().to_owned()),
+            isolated("s", "slow_a", first.clone()),
+            isolated("s", "slow_b", second.clone()),
         ];
-        validate_profiles(&complete, &full).expect("full capture");
+        validate_profiles(&complete, &full, temp.path()).expect("full capture");
 
         let recorded = ProfileSelection {
             lane: "flash-on-http".to_owned(),
@@ -690,8 +728,8 @@ mod tests {
         let pilot =
             expected_profile_identities(&slow, "flash-on-http", Some(&recorded)).expect("pilot");
         assert_eq!(pilot, [identity("s", "slow_a")]);
-        validate_profiles(&complete[..1], &pilot).expect("pilot capture");
-        assert!(validate_profiles(&complete[..1], &full).is_err());
+        validate_profiles(&complete[..1], &pilot, temp.path()).expect("pilot capture");
+        assert!(validate_profiles(&complete[..1], &full, temp.path()).is_err());
     }
 
     #[test]

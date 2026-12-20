@@ -477,7 +477,8 @@ mod tests {
         crate::slow::run(temp.path(), "run", 1000.0, false).expect("clock evidence");
         let profiles = paths.profiles_dir(LANE);
         fs::create_dir_all(&profiles).expect("profiles");
-        let capture = profiles.join("one.json");
+        let capture = crate::profile::capture_path(&profiles, "demo::tests", "one");
+        fs::create_dir_all(capture.parent().expect("suite directory")).expect("suite directory");
         fs::write(&capture, r#"{"meta":{"interval":1.0},"threads":[]}"#).expect("empty capture");
         write_json(
             &profiles.join("isolated.json"),
@@ -501,6 +502,26 @@ mod tests {
             .is_err()
         );
         assert!(!paths.report_md().exists());
+    }
+
+    #[test]
+    fn report_rejects_an_unmeasured_lane_with_no_captures() {
+        let (temp, paths) = fixture();
+        crate::slow::run(temp.path(), "run", 2000.0, false).expect("clock evidence");
+        for lane in ["unmeasured", LANE] {
+            let profiles = paths.profiles_dir(lane);
+            fs::create_dir_all(&profiles).expect("profiles");
+            write_json(
+                &profiles.join("isolated.json"),
+                &Vec::<crate::profile::IsolatedRun>::new(),
+            )
+            .expect("empty captures");
+        }
+        let project = kithara_devtools_context::common::project::ProjectConfig::default();
+        assert!(crate::report::run(&project, temp.path(), "run", "unmeasured").is_err());
+        assert!(!paths.report_md().exists());
+        crate::report::run(&project, temp.path(), "run", LANE)
+            .expect("measured lane without offenders needs no captures");
     }
 
     #[test]
