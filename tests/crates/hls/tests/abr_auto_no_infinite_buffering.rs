@@ -128,16 +128,15 @@ async fn read_with_deadline(
         let mut buffer = [0u8; 64 * 1024];
         stream.read(&mut buffer)
     });
-    match timeout(budget, &mut read).await {
-        Ok(bytes) => bytes.expect("read task panicked"),
-        Err(_) => {
-            cancel.cancel();
-            let _ = read.await.expect("cancelled read task panicked");
-            Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("the stream never yielded bytes within {budget:?} - loading is wedged"),
-            ))
-        }
+    if let Ok(bytes) = timeout(budget, &mut read).await {
+        bytes.expect("read task panicked")
+    } else {
+        cancel.cancel();
+        let _ = read.await.expect("cancelled read task panicked");
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("the stream never yielded bytes within {budget:?} - loading is wedged"),
+        ))
     }
 }
 
