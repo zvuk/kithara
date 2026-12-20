@@ -106,6 +106,7 @@ mod percussion {
         }
     }
 }
+
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 pub(crate) use percussion::*;
 
