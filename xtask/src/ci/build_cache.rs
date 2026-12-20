@@ -71,7 +71,7 @@ pub(crate) fn enforce_budget_preserving(
     budget_bytes: u64,
     preserved_roots: &[PathBuf],
 ) -> Result<Accounting> {
-    let (candidates, held) = collect(target_dirs, preserved_roots)?;
+    let (candidates, held) = collect(target_dirs, preserved_roots, None)?;
     let accounting = Accounting {
         configured_target_bytes: Some(budget_bytes),
         physical_bytes: Some(total_bytes(&candidates).saturating_add(total_bytes(&held))),
@@ -95,7 +95,12 @@ pub(crate) fn enforce_budget_preserving(
 /// expired. If reclaim cannot cover the shortfall, admission waits or fails
 /// without destroying that handoff.
 pub(crate) fn reclaim_at_least(target_dirs: &[PathBuf], bytes_needed: u64) -> Result<()> {
-    let (candidates, held) = collect(target_dirs, &[])?;
+    let (candidates, held) = collect(target_dirs, &[], None)?;
+    reclaim_entries(candidates, held, bytes_needed);
+    Ok(())
+}
+
+fn reclaim_entries(candidates: Vec<CacheEntry>, held: Vec<CacheEntry>, bytes_needed: u64) {
     let held_bytes = total_bytes(&held);
     let keep = total_bytes(&candidates).saturating_sub(bytes_needed);
     let freed = evict_to_budget(candidates, held_bytes, keep.saturating_add(held_bytes));
@@ -104,7 +109,6 @@ pub(crate) fn reclaim_at_least(target_dirs: &[PathBuf], bytes_needed: u64) -> Re
         let keep = held_bytes.saturating_sub(shortfall);
         evict_to_budget(held, 0, keep);
     }
-    Ok(())
 }
 
 /// Admit a job once `volume` has `required` bytes free. Refuse only when
@@ -131,7 +135,7 @@ pub(crate) fn admit(
     let deadline = Instant::now() + wait;
     loop {
         let free = free_bytes(volume)?;
-        let scanned_roots = reclaim_shortfall(&roots()?, searched, free, required)?;
+        let scanned_roots = reclaim_shortfall(volume, &roots()?, searched, free, required)?;
         let free = free_bytes(volume)?;
         if free >= required {
             return Ok(());
@@ -299,7 +303,7 @@ fn configured_reclaim_dirs(
 fn search_build_roots(directories: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut roots = Vec::new();
     for directory in directories {
-        let found = build_roots(directory)?;
+        let found = discover_build_roots(directory, false)?;
         if found.is_empty() {
             warn!(path = %directory.display(), "no recognized build caches in admission search directory");
         }
@@ -318,6 +322,7 @@ fn search_build_roots(directories: &[PathBuf]) -> Result<Vec<PathBuf>> {
 ///
 /// Failing to reclaim is not a refusal. The gate re-reads free space to decide.
 fn reclaim_shortfall(
+    volume: &Path,
     roots: &[PathBuf],
     searched: &[&Path],
     free: u64,
@@ -340,7 +345,8 @@ fn reclaim_shortfall(
         targets = roots.len(),
         "reclaiming build caches before refusing the job"
     );
-    reclaim_at_least(roots, shortfall)?;
+    let (candidates, held) = collect(roots, &[], Some(volume))?;
+    reclaim_entries(candidates, held, shortfall);
     Ok(roots.len())
 }
 
@@ -444,13 +450,14 @@ fn free_bytes(path: &Path) -> Result<u64> {
 fn collect(
     target_dirs: &[PathBuf],
     preserved_roots: &[PathBuf],
+    volume: Option<&Path>,
 ) -> Result<(Vec<CacheEntry>, Vec<CacheEntry>)> {
     let mut target_dirs = target_dirs.to_vec();
     target_dirs.sort();
     let mut candidates = Vec::new();
     let mut held = Vec::new();
     for target_dir in &target_dirs {
-        let contents = candidate_entries(target_dir, preserved_roots)?;
+        let contents = candidate_entries(target_dir, preserved_roots, volume)?;
         let held_bytes = total_bytes(&contents.held);
         if held_bytes > 0 {
             info!(
@@ -682,7 +689,11 @@ fn still_there<T>(found: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-fn candidate_entries(target_dir: &Path, preserved_roots: &[PathBuf]) -> Result<CacheContents> {
+fn candidate_entries(
+    target_dir: &Path,
+    preserved_roots: &[PathBuf],
+    volume: Option<&Path>,
+) -> Result<CacheContents> {
     if target_dir.parent().is_none() || !target_dir.is_absolute() {
         bail!(
             "refusing to inspect unsafe build cache path {}",
@@ -704,6 +715,11 @@ fn candidate_entries(target_dir: &Path, preserved_roots: &[PathBuf]) -> Result<C
             target_dir.display()
         );
     }
+    if let Some(volume) = volume
+        && !filesystem::same_filesystem(target_dir, volume)?
+    {
+        return Ok(contents);
+    }
     let preserves = |directory: &Path| {
         preserved_roots
             .iter()
@@ -720,6 +736,9 @@ fn candidate_entries(target_dir: &Path, preserved_roots: &[PathBuf]) -> Result<C
         });
     }
     if !preserves(target_dir) && is_leased_cargo_target(target_dir) {
+        if !tree_on_volume(target_dir, volume)? {
+            return Ok(contents);
+        }
         let (entry, held) = inspect_entry(target_dir.to_path_buf())?;
         return Ok(if held {
             CacheContents {
@@ -752,20 +771,24 @@ fn candidate_entries(target_dir: &Path, preserved_roots: &[PathBuf]) -> Result<C
             continue;
         }
         if preserves(&path) {
-            let nested = candidate_entries(&path, preserved_roots)?;
+            let nested = candidate_entries(&path, preserved_roots, volume)?;
             contents.entries.extend(nested.entries);
             contents.held.extend(nested.held);
             continue;
         }
-        if path_evicting(&path) {
+        let evicting = path_evicting(&path);
+        if is_hidden(&path) && !evicting {
+            continue;
+        }
+        if !tree_on_volume(&path, volume)? {
+            continue;
+        }
+        if evicting {
             // A leftover that cannot be removed is its own problem, as an
             // entry that cannot be evicted is.
             if let Err(error) = remove_leftover(&path) {
                 warn!(path = %path.display(), "{error:#}; it waits for a later pass");
             }
-            continue;
-        }
-        if is_hidden(&path) {
             continue;
         }
         let (entry, held) = inspect_entry(path)?;
@@ -776,6 +799,70 @@ fn candidate_entries(target_dir: &Path, preserved_roots: &[PathBuf]) -> Result<C
         }
     }
     Ok(contents)
+}
+
+/// Keep the whole candidate if a nested mount belongs to another volume.
+fn tree_on_volume(path: &Path, volume: Option<&Path>) -> Result<bool> {
+    let Some(volume) = volume else {
+        return Ok(true);
+    };
+    let mut pending = vec![path.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        let Some(metadata) = still_there(fs::symlink_metadata(&directory))? else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        if !still_there(filesystem::same_filesystem(&directory, volume))?.unwrap_or(false) {
+            return Ok(false);
+        }
+        if metadata.is_dir() {
+            let Some(entries) = still_there(fs::read_dir(&directory))? else {
+                continue;
+            };
+            for entry in entries {
+                pending.push(entry?.path());
+            }
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(unix)]
+mod filesystem {
+    use std::{fs, io, os::unix::fs::MetadataExt, path::Path};
+
+    pub(super) fn same_filesystem(left: &Path, right: &Path) -> io::Result<bool> {
+        Ok(fs::metadata(left)?.dev() == fs::metadata(right)?.dev())
+    }
+}
+
+#[cfg(windows)]
+mod filesystem {
+    use std::{io, os::windows::ffi::OsStrExt, path::Path};
+
+    use windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW;
+
+    pub(super) fn same_filesystem(left: &Path, right: &Path) -> io::Result<bool> {
+        Ok(volume_root(left)? == volume_root(right)?)
+    }
+
+    fn volume_root(path: &Path) -> io::Result<Vec<u16>> {
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut root = vec![0_u16; 32768];
+        // SAFETY: Both buffers are valid, the input is terminated, and the
+        // output size matches the allocation.
+        if unsafe { GetVolumePathNameW(path.as_ptr(), root.as_mut_ptr(), 32768) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        root.truncate(
+            root.iter()
+                .position(|unit| *unit == 0)
+                .unwrap_or(root.len()),
+        );
+        Ok(root)
+    }
 }
 
 fn inspect_entry(path: PathBuf) -> Result<(CacheEntry, bool)> {
@@ -1100,6 +1187,10 @@ fn collection_directory(target: &Path) -> Result<PathBuf> {
 /// stopping at each root. Active roots are listed too. Their leases keep them
 /// and charge their bytes against the ceiling, leaving idle builds payable.
 pub(crate) fn build_roots(root: &Path) -> Result<Vec<PathBuf>> {
+    discover_build_roots(root, true)
+}
+
+fn discover_build_roots(root: &Path, include_build_groups: bool) -> Result<Vec<PathBuf>> {
     let metadata = still_there(fs::symlink_metadata(root))
         .with_context(|| format!("reading CI workspace metadata for {}", root.display()))?;
     if !metadata.is_some_and(|metadata| metadata.file_type().is_dir()) {
@@ -1114,7 +1205,7 @@ pub(crate) fn build_roots(root: &Path) -> Result<Vec<PathBuf>> {
             continue;
         }
         let checkout = directory.join("Cargo.toml").is_file();
-        if !checkout && holds_a_build(&directory) {
+        if include_build_groups && !checkout && holds_a_build(&directory) {
             roots.push(directory);
             continue;
         }
@@ -1498,7 +1589,7 @@ mod tests {
     }
 
     fn occupied(root: &Path) -> u64 {
-        total_bytes(&candidate_entries(root, &[]).unwrap().entries)
+        total_bytes(&candidate_entries(root, &[], None).unwrap().entries)
     }
 
     #[test]
@@ -1587,7 +1678,7 @@ mod tests {
         let lease = lease::hold(&build).expect("claim the directory the lane builds into");
         std::os::unix::fs::symlink("lint", root.path().join(consts::BUILD_ALIAS)).unwrap();
 
-        let contents = candidate_entries(root.path(), &[]).unwrap();
+        let contents = candidate_entries(root.path(), &[], None).unwrap();
 
         let paths = |entries: &[CacheEntry]| -> Vec<PathBuf> {
             entries.iter().map(|entry| entry.path.clone()).collect()
@@ -1657,7 +1748,7 @@ mod tests {
         let slot = build_dir(root.path(), "apple-ios-test-0", 4096);
         let derived = apple_derived_data_beside(&slot).unwrap();
         fs::create_dir_all(&derived).unwrap();
-        let (candidates, _) = collect(&[root.path().to_path_buf()], &[]).unwrap();
+        let (candidates, _) = collect(&[root.path().to_path_buf()], &[], None).unwrap();
         fs::write(slot.join(".kithara-ios-build-retained"), b"").unwrap();
 
         for entry in candidates {
@@ -2045,7 +2136,7 @@ mod tests {
         let build = root.path().join("lint");
         drop(lease::hold(&build).expect("claim and release"));
 
-        let contents = candidate_entries(root.path(), &[]).unwrap();
+        let contents = candidate_entries(root.path(), &[], None).unwrap();
 
         assert!(
             contents.held.is_empty(),
@@ -2074,7 +2165,7 @@ mod tests {
 
         drop(lease::hold(&used).unwrap());
 
-        let contents = candidate_entries(root.path(), &[]).unwrap();
+        let contents = candidate_entries(root.path(), &[], None).unwrap();
         let date = |path: &Path| {
             contents
                 .entries
@@ -2118,7 +2209,7 @@ mod tests {
 
             drop(running);
 
-            let contents = candidate_entries(root.path(), &[]).unwrap();
+            let contents = candidate_entries(root.path(), &[], None).unwrap();
             assert!(contents.held.is_empty());
             assert_eq!(contents.entries.len(), 2);
             assert_eq!(
@@ -2150,7 +2241,7 @@ mod tests {
         fs::create_dir_all(&legacy).unwrap();
         fs::write(legacy.join("artifact"), b"built just now").unwrap();
 
-        let contents = candidate_entries(root.path(), &[]).unwrap();
+        let contents = candidate_entries(root.path(), &[], None).unwrap();
 
         let date = |path: &Path| {
             contents
@@ -2176,7 +2267,7 @@ mod tests {
         fs::create_dir_all(&lane).unwrap();
         fs::write(lane.join(lease::HEARTBEAT), b"").unwrap();
 
-        let contents = candidate_entries(root.path(), &[]).unwrap();
+        let contents = candidate_entries(root.path(), &[], None).unwrap();
 
         assert!(
             contents.held.iter().any(|entry| entry.path == lane),
@@ -2201,7 +2292,7 @@ mod tests {
             ))
             .unwrap();
 
-        let contents = candidate_entries(root.path(), &[]).unwrap();
+        let contents = candidate_entries(root.path(), &[], None).unwrap();
 
         assert!(contents.entries.iter().any(|entry| entry.path == lane));
     }
@@ -2325,8 +2416,8 @@ mod tests {
         let idle = build_dir(root.path(), "usdt", 400_000);
         let lane = lease::hold(&running).expect("the lane claims what it builds");
 
-        let budget =
-            occupied(root.path()) + total_bytes(&candidate_entries(root.path(), &[]).unwrap().held);
+        let budget = occupied(root.path())
+            + total_bytes(&candidate_entries(root.path(), &[], None).unwrap().held);
         enforce_budget(&[root.path().to_path_buf()], budget - 1).unwrap();
 
         assert!(
@@ -2346,7 +2437,7 @@ mod tests {
     fn an_entry_a_job_leases_after_the_scan_is_kept() {
         let root = tempfile::tempdir().unwrap();
         let lane = build_dir(root.path(), "lint", 1);
-        let scanned = candidate_entries(root.path(), &[]).unwrap().entries;
+        let scanned = candidate_entries(root.path(), &[], None).unwrap().entries;
 
         let job = lease::hold(&lane).unwrap();
 
@@ -2360,7 +2451,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let oldest = build_dir(root.path(), "a-oldest", 4096);
         let idle = build_dir(root.path(), "b-idle", 4096);
-        let (candidates, held) = collect(&[root.path().to_path_buf()], &[]).unwrap();
+        let (candidates, held) = collect(&[root.path().to_path_buf()], &[], None).unwrap();
         let held_bytes = total_bytes(&held);
         assert_eq!(held_bytes, 0);
         assert_eq!(candidates.len(), 2);
@@ -2390,7 +2481,7 @@ mod tests {
     fn an_evicted_entry_leaves_nothing_behind() {
         let root = tempfile::tempdir().unwrap();
         build_dir(root.path(), "lint", 1);
-        let scanned = candidate_entries(root.path(), &[]).unwrap().entries;
+        let scanned = candidate_entries(root.path(), &[], None).unwrap().entries;
 
         assert!(evict(&scanned[0]).unwrap() > 0);
 
@@ -2758,6 +2849,30 @@ mod tests {
         assert!(apple_derived_data_beside(root).is_none());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn admission_skips_builds_on_another_filesystem() {
+        let cache = tempfile::tempdir().unwrap();
+        let idle = build_dir(cache.path(), "idle", 4096);
+        let volume = Path::new("/dev");
+        assert_ne!(
+            fs::metadata(volume).unwrap().dev(),
+            fs::metadata(cache.path()).unwrap().dev(),
+            "the device filesystem must differ from the cache filesystem"
+        );
+
+        let result = admit(
+            volume,
+            &[cache.path()],
+            &|| Ok(vec![cache.path().to_path_buf()]),
+            u64::MAX,
+            Duration::ZERO,
+        );
+
+        assert!(result.is_err(), "no volume supplies u64::MAX bytes");
+        assert!(idle.join("debug/artifact").is_file());
+    }
+
     #[test]
     fn configured_reclaim_dirs_cover_lane_and_named_admission() {
         for lane in [false, true] {
@@ -2778,8 +2893,14 @@ mod tests {
             let active = build_dir(&extra, "active-0", 4096);
             fs::write(active.join(".rustc_info.json"), "{}").unwrap();
             let _held = lease::hold(&active).unwrap();
+            let recognized = build_dir(&extra, "build", 4096);
+            fs::write(recognized.join(".rustc_info.json"), "{}").unwrap();
+            drop(lease::hold(&recognized).unwrap());
+            let fixtures = extra.join("fixtures");
+            fs::create_dir(&fixtures).unwrap();
+            fs::write(fixtures.join("sample"), "fixture").unwrap();
             let source = extra.join("checkout");
-            fs::create_dir(&source).unwrap();
+            fs::create_dir_all(source.join("src")).unwrap();
             fs::write(source.join("Cargo.toml"), "[workspace]").unwrap();
             fs::write(source.join("source.rs"), "source").unwrap();
             let dirs = std::env::join_paths([&extra, &extra]).unwrap();
@@ -2805,6 +2926,12 @@ mod tests {
                 "configured idle output must be reclaimed (lane={lane})"
             );
             assert!(active.join("debug/artifact").is_file());
+            assert!(!recognized.exists(), "recognized build must be reclaimed");
+            assert_eq!(
+                fs::read_to_string(fixtures.join("sample")).unwrap(),
+                "fixture"
+            );
+            assert!(source.join("src").is_dir());
             assert_eq!(
                 fs::read_to_string(source.join("source.rs")).unwrap(),
                 "source"
