@@ -37,10 +37,13 @@ pub fn tone_is_dominant(samples: &[f32], target: usize) -> bool {
     }
     let magnitudes = consts::RATE_RESPONSE_TONES_HZ
         .map(|tone| goertzel_magnitude(&channel[..frames], tone, SAMPLE_RATE));
+    let Some(target_magnitude) = magnitudes.get(target) else {
+        return false;
+    };
     signal_rms(samples) >= consts::RATE_RESPONSE_MIN_SIGNAL_RMS
         && magnitudes.iter().enumerate().all(|(index, magnitude)| {
             index == target
-                || magnitudes[target] > magnitude * consts::RATE_RESPONSE_TONE_DOMINANCE_RATIO
+                || *target_magnitude > magnitude * consts::RATE_RESPONSE_TONE_DOMINANCE_RATIO
         })
 }
 
@@ -49,7 +52,8 @@ pub fn tone_is_dominant(samples: &[f32], target: usize) -> bool {
 pub fn first_target_onset(samples: &[f32], command_frame: usize, target: usize) -> Option<usize> {
     let channels = usize::from(CHANNELS);
     let frames = samples.len() / channels;
-    (command_frame + TARGET_WINDOW_FRAMES..=frames).find_map(|end| {
+    let first_end = command_frame.checked_add(TARGET_WINDOW_FRAMES)?;
+    (first_end..=frames).find_map(|end| {
         let start = end - TARGET_WINDOW_FRAMES;
         tone_is_dominant(&samples[start * channels..end * channels], target)
             .then_some(start - command_frame)
@@ -74,4 +78,35 @@ pub fn unrendered_frames(spans: &[(u64, u64)], from: u64, to: u64) -> u64 {
         cursor = end.min(to).max(cursor);
     }
     missing + to.saturating_sub(cursor)
+}
+
+#[cfg(all(test, feature = "native", not(target_arch = "wasm32")))]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::{CHANNELS, TARGET_WINDOW_FRAMES, first_target_onset, tone_is_dominant};
+    use crate::consts;
+
+    #[kithara::test(native)]
+    fn an_unknown_tone_index_is_not_dominant() {
+        let samples = vec![1.0; TARGET_WINDOW_FRAMES * usize::from(CHANNELS)];
+        for target in [consts::RATE_RESPONSE_TONES_HZ.len(), usize::MAX] {
+            assert!(!tone_is_dominant(&samples, target));
+            assert_eq!(first_target_onset(&samples, 0, target), None);
+        }
+    }
+
+    #[kithara::test(native)]
+    fn an_overflowing_command_window_has_no_onset() {
+        for command in [usize::MAX, usize::MAX - TARGET_WINDOW_FRAMES + 1] {
+            assert_eq!(first_target_onset(&[], command, 0), None);
+        }
+    }
+
+    #[kithara::test(native)]
+    fn an_incomplete_command_window_has_no_onset() {
+        let samples = vec![0.0; (TARGET_WINDOW_FRAMES - 1) * usize::from(CHANNELS)];
+        assert_eq!(first_target_onset(&samples, 0, 0), None);
+        assert_eq!(first_target_onset(&[], 0, 0), None);
+    }
 }
