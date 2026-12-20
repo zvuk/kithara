@@ -102,7 +102,10 @@ impl Driver for MmapDriver {
                     len = mmap.len();
                     (MmapState::Active(mmap, None), None)
                 } else {
-                    let arc = Arc::new(MemoryMappedFile::open_ro(&opts.path)?);
+                    let arc = Arc::new(super::io::map_committed(
+                        fs::File::open(&opts.path)?,
+                        &opts.path,
+                    )?);
                     len = arc.len();
                     (MmapState::Committed(Arc::clone(&arc)), Some(arc))
                 };
@@ -659,8 +662,7 @@ mod tests {
         let blocker = MemoryMappedFile::open_rw(staging).unwrap();
         assert!(driver.commit(final_len).is_err());
         assert!(driver.commit(final_len).is_err());
-        let expected = if cfg!(windows) { b"first" } else { b"fextt" };
-        assert_eq!(fs::read(&path).unwrap(), expected);
+        assert_eq!(fs::read(&path).unwrap(), b"first");
         drop(blocker);
         platform::release_snapshot_for_replace(&second);
         driver.commit(final_len).unwrap();
