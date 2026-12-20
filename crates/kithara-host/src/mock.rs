@@ -38,7 +38,7 @@ mod fixture {
         let rate = NonZeroU32::new(44_100).expect("fixture rate");
         let root = HostRoot::new(BeatGridId::allocate().expect("fixture grid id"), rate);
         let settings = HostSettings::builder().sample_rate(rate).build();
-        let root_view = RootView::new(&root, settings, None);
+        let root_view = RootView::new(&root, settings);
         SessionState::new(
             root,
             root_view,

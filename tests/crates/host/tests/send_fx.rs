@@ -13,14 +13,12 @@ use kithara::{
     command::When,
     effects::{
         DeckEffect, FxParamChange, FxParamDescriptor, Switch,
-        glue_compressor::GlueCompressorConfig,
-        graphic_eq::{BANDS, GraphicEqConfig},
-        saturator::SaturatorConfig,
-        sub_mono::SubMonoConfig,
+        glue_compressor::GlueCompressorConfig, graphic_eq::GraphicEqConfig,
+        saturator::SaturatorConfig, sub_mono::SubMonoConfig,
     },
     host::{
         DEFAULT_MAX_SAMPLE_RATE, FxRackSnapshot, FxSlotParamSnapshot, Host, HostConfig,
-        HostSettings, MasterEqMeter, MasterFx, RealtimeOutput, Tap, production_master_fx,
+        HostSettings, RealtimeOutput, Tap, production_master_fx,
     },
     output::{LiveOutput, OutputGroup},
     platform::time::{Duration, WallInstant},
@@ -166,7 +164,7 @@ async fn mastered_deck(
     ducking: SessionDuckingMode,
 ) -> OfflinePlayer {
     play_source(
-        session(rack, master.into(), ducking).await,
+        session(rack, master, ducking).await,
         asset_source(&assets::fixed_constant_wav_cd_fifth_1323000()).into(),
     )
     .await
@@ -175,7 +173,7 @@ async fn mastered_deck(
 /// A session blocking on underrun with `rack` and `master`, ducked by `ducking`.
 async fn session(
     rack: Vec<FxSlot>,
-    master: MasterFx<TestPools>,
+    master: Vec<FxSlot>,
     ducking: SessionDuckingMode,
 ) -> OfflinePlayer {
     let settings = HostSettings::builder()
@@ -262,17 +260,13 @@ const MASTERED_BLOCKS: usize = 32;
 /// Enabled production chain with full Glue runs Sub, Glue, Drive and EQ
 /// before hard ducking. Full Glue compresses the sine deck, constant deck, and
 /// return. One batch recalls the EQ curve and keeps it on; the session
-/// confirms it and reads ten band peaks. When off, master tap matches no
-/// chain bit for bit and reads no band levels.
+/// confirms it. When off, master tap matches no chain bit for bit.
 #[kithara::test(tokio, platform = all)]
 async fn the_master_chain_processes_the_mix_ahead_of_ducking() {
-    let absent = MasterFx::default();
-    let (absent, ..) = mastered_take(absent, SessionDuckingMode::Off, &[]).await;
-    let production = production_master_fx(MasterEqMeter::On);
-    let (off, _, levels) = mastered_take(production, SessionDuckingMode::Off, &[]).await;
+    let (absent, _) = mastered_take(Vec::new(), SessionDuckingMode::Off, &[]).await;
+    let (off, _) = mastered_take(production_master_fx(), SessionDuckingMode::Off, &[]).await;
     let bits = |take: &[f32]| take.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
     assert_eq!(bits(&absent), bits(&off));
-    assert_eq!(levels, None, "the EQ is off");
     assert!(absent.iter().all(|s| s.abs() < 0.98));
     let switches: Vec<_> = [(1, 0), (0, 1), (1, 1), (2, 1), (3, 11)]
         .map(|(slot, index)| FxSlotChange::new(Master(slot), index, 1.0))
@@ -283,13 +277,11 @@ async fn the_master_chain_processes_the_mix_ahead_of_ducking() {
         .map(|(index, gain)| FxSlotChange::new(Master(3), index, *gain))
         .collect();
     let hard = SessionDuckingMode::Hard;
-    let production = production_master_fx(MasterEqMeter::On);
     let batches = [switches.clone(), recall.clone()];
-    let (on, fx, levels) = mastered_take(production, hard, &batches).await;
+    let (on, fx) = mastered_take(production_master_fx(), hard, &batches).await;
     let eq = fx.slot(Master(3)).expect("the EQ slot").params();
     let confirmed: Vec<_> = eq.iter().map(FxSlotParamSnapshot::value).collect();
     assert_eq!(confirmed, [&curve[..], &[1.0]].concat(), "recalled and on");
-    assert!(levels.is_some_and(|peaks| peaks.iter().all(|peak| *peak > 0.0)));
     let edits = [switches, recall].concat();
     let rate = NonZeroU32::new(SAMPLE_RATE).expect("sample rate");
     let reference: [FxSlot; 4] = [
@@ -330,12 +322,12 @@ async fn the_master_chain_processes_the_mix_ahead_of_ducking() {
 
 /// Master tap of a sine deck and constant deck sending half to [`Late`].
 /// Runs through `master` before `ducking`, after each batch of `edits`.
-/// Also returns the confirmed FX values and the band levels of its master EQ.
+/// Also returns the confirmed FX values.
 async fn mastered_take(
-    master: MasterFx<TestPools>,
+    master: Vec<FxSlot>,
     ducking: SessionDuckingMode,
     edits: &[Vec<FxSlotChange>],
-) -> (Vec<f32>, FxRackSnapshot, Option<[f32; BANDS]>) {
+) -> (Vec<f32>, FxRackSnapshot) {
     let harness = load_source(
         session(vec![Late::slot(64)], master, ducking).await,
         asset_source(&assets::metronome_sine_wav_half()).into(),
@@ -357,10 +349,9 @@ async fn mastered_take(
     let take = tap.drain();
     assert_eq!(harness.metrics().underruns(), 0);
     let fx = harness.host().fx_snapshot().await;
-    let levels = harness.host().take_master_band_levels().await;
     drop(owned);
     harness.close().await;
-    (take, fx, levels)
+    (take, fx)
 }
 
 /// The frames a [`Late`] slot holds back.

@@ -6,14 +6,14 @@ use kithara_effects::{
     chorus::ChorusConfig,
     delay::{DelayTime, Feedback, FeedbackDelayConfig, FeedbackHighPass},
     glue_compressor::GlueCompressorConfig,
-    graphic_eq::{BANDS, BandLevelReader, GraphicEqConfig, band_levels},
+    graphic_eq::GraphicEqConfig,
     phaser::PhaserConfig,
     reverb::ReverbConfig,
     saturator::SaturatorConfig,
     sub_mono::SubMonoConfig,
 };
 use kithara_platform::sync::Arc;
-use kithara_play::{FxRackSnapshot, FxSlotAddress, FxSlotSnapshot};
+use kithara_play::{FxRackSnapshot, FxSlotSnapshot};
 use num_traits::AsPrimitive;
 
 use super::{LimiterNode, LimiterReduction, MetronomeNode, SessionLimiter};
@@ -21,44 +21,6 @@ use crate::{HostSettings, PlayError, consts};
 
 /// Session FX definitions: one per slot, in slot order.
 pub type FxRack<S> = Vec<Arc<dyn FxSlot<S>>>;
-
-/// Effects the mix passes through ahead of ducking, in slot order. Only the
-/// production chain can carry the reader of its graphic EQ band levels; a
-/// chain made from an [`FxRack`] carries none.
-#[derive_where::derive_where(Clone, Default)]
-#[derive(fieldwork::Fieldwork)]
-#[fieldwork(get, vis = "pub(crate)")]
-pub struct MasterFx<S> {
-    slots: FxRack<S>,
-    band_levels: Option<MasterBandLevels>,
-}
-
-impl<S> From<FxRack<S>> for MasterFx<S> {
-    fn from(slots: FxRack<S>) -> Self {
-        Self {
-            slots,
-            band_levels: None,
-        }
-    }
-}
-
-/// The band level reader of the graphic EQ in a master chain, with the
-/// address of the switched slot that holds the EQ.
-#[derive(Clone, Debug)]
-pub(crate) struct MasterBandLevels {
-    reader: BandLevelReader,
-    slot: FxSlotAddress,
-}
-
-impl MasterBandLevels {
-    /// The band peaks since the last read while `fx` confirms the EQ on. While
-    /// it is off, `None`, and the peaks stay. The switch declares Enabled last.
-    pub(crate) fn take(&self, fx: &FxRackSnapshot) -> Option<[f32; BANDS]> {
-        let enabled = fx.slot(self.slot).and_then(|slot| slot.params().last());
-        let on = enabled.is_some_and(|enabled| enabled.value() == 1.0);
-        on.then(|| self.reader.take())
-    }
-}
 
 struct ProductionDelaySlot {
     capacity: NonZeroUsize,
@@ -133,34 +95,16 @@ pub fn production_fx_rack<S: HasPool<f32> + 'static>(
     ]
 }
 
-/// Whether the graphic EQ of the production master chain measures its band
-/// levels for the session reader.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum MasterEqMeter {
-    /// No reader and no band-pass work.
-    #[default]
-    Off,
-    /// Ten band-pass filters measure the EQ output for the session reader.
-    On,
-}
-
 /// Builds the fixed production master chain: sub-mono, glue compressor,
 /// saturator and graphic EQ, each behind its own switch, all switched off.
-/// With `meter` on, the chain carries the reader of its EQ band levels.
 #[must_use]
-pub fn production_master_fx<S>(meter: MasterEqMeter) -> MasterFx<S> {
-    let (writer, reader) = (meter == MasterEqMeter::On).then(band_levels).unzip();
-    let mut slots: FxRack<S> = vec![
+pub fn production_master_fx<S>() -> FxRack<S> {
+    vec![
         Arc::new(Switch::new(SubMonoConfig::default())),
         Arc::new(Switch::new(GlueCompressorConfig::default())),
         Arc::new(Switch::new(SaturatorConfig::default())),
-    ];
-    let slot = FxSlotAddress::Master(slots.len());
-    let eq = GraphicEqConfig::builder().maybe_levels(writer).build();
-    slots.push(Arc::new(Switch::new(eq)));
-    let band_levels = reader.map(|reader| MasterBandLevels { reader, slot });
-    MasterFx { slots, band_levels }
+        Arc::new(Switch::new(GraphicEqConfig::default())),
+    ]
 }
 
 /// The session output chain. It holds the FX rack whose slots every deck

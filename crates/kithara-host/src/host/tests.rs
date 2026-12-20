@@ -64,7 +64,7 @@ fn host_root_owns_the_configured_sample_rate() {
     let config = HostConfig::builder(pools())
         .settings(HostSettings::builder().sample_rate(sample_rate).build())
         .build();
-    let root = Host::<TestPools>::session_root(config.settings(), None).expect("host root");
+    let root = Host::<TestPools>::session_root(config.settings()).expect("host root");
 
     assert_eq!(root.view.grid().axis().sample_rate(), sample_rate);
 }

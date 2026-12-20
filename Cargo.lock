@@ -5822,7 +5822,6 @@ dependencies = [
  "kithara-derive",
  "kithara-dsp",
  "kithara-fixture-media",
- "kithara-platform",
  "kithara-resampler",
  "kithara-signal",
  "kithara-test-fixtures",

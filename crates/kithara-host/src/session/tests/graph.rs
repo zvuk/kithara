@@ -227,7 +227,6 @@ pub(crate) fn empty_root(sample_rate: NonZeroU32) -> (HostRoot, RootView) {
     let view = RootView::new(
         &root,
         HostSettings::builder().sample_rate(sample_rate).build(),
-        None,
     );
     (root, view)
 }

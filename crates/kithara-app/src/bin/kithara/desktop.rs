@@ -1,8 +1,7 @@
 use clap::Parser;
 use kithara::{
     host::{
-        DEFAULT_MAX_SAMPLE_RATE, HostConfig, HostSettings, MasterEqMeter, production_fx_rack,
-        production_master_fx,
+        DEFAULT_MAX_SAMPLE_RATE, HostConfig, HostSettings, production_fx_rack, production_master_fx,
     },
     platform::{CancelToken, tokio},
 };
@@ -139,7 +138,7 @@ pub(super) fn main(shutdown: CancelToken) -> AppResult {
     let host = pools::host(
         HostConfig::builder(config.worker.pools().clone())
             .fx_rack(production_fx_rack(rate, DEFAULT_MAX_SAMPLE_RATE))
-            .master_fx(production_master_fx(MasterEqMeter::Off))
+            .master_fx(production_master_fx())
             .settings(
                 HostSettings::builder()
                     .maybe_sample_rate(config.sample_rate)

@@ -9,7 +9,6 @@ use firewheel::{
 use kithara_bufpool::HasPool;
 use kithara_command::{Live, ScopedConfig, ScopedSender, Seq, When};
 use kithara_config::ConfigOwner;
-use kithara_effects::graphic_eq::BANDS;
 use kithara_events::EventBus;
 use kithara_output::OutputGroup;
 use kithara_platform::{sync::Arc, time::Duration};
@@ -40,8 +39,8 @@ use crate::{
     DeckId,
     api::Tap,
     rt::{
-        LimiterNode, LimiterReduction, MasterBandLevels, MasterNode, MetronomeNode, SendNode,
-        SessionLimiter, SessionOutput,
+        LimiterNode, LimiterReduction, MasterNode, MetronomeNode, SendNode, SessionLimiter,
+        SessionOutput,
     },
     session::context::{FxActivationInit, SessionGraph},
     settings::HostSettings,
@@ -138,16 +137,10 @@ pub(crate) struct RootView {
     pub(crate) output: SessionOutputView,
     /// The deepest reduction of the session limiter since the last read.
     reduction: LimiterReduction,
-    /// The band level reader the master chain carries.
-    levels: Option<MasterBandLevels>,
 }
 
 impl RootView {
-    pub(crate) fn new(
-        root: &HostRoot,
-        settings: HostSettings,
-        levels: Option<MasterBandLevels>,
-    ) -> Self {
+    pub(crate) fn new(root: &HostRoot, settings: HostSettings) -> Self {
         Self {
             root: Arc::new(ArcSwap::from_pointee(RootSnapshot {
                 applied: None,
@@ -159,7 +152,6 @@ impl RootView {
             })),
             output: SessionOutputView::new(settings.sample_rate()),
             reduction: LimiterReduction::default(),
-            levels,
         }
     }
 
@@ -167,12 +159,6 @@ impl RootView {
     /// read, in positive decibels; zero when it applied none or is off.
     pub(crate) fn take_limiter_reduction(&self) -> f32 {
         self.reduction.take()
-    }
-
-    /// The band peaks of the master EQ since the last read; `None` while its
-    /// confirmed Enabled is 0 or the chain carries no reader.
-    pub(crate) fn take_master_band_levels(&self) -> Option<[f32; BANDS]> {
-        self.levels.as_ref()?.take(&self.root.load().fx)
     }
 
     pub(crate) fn output_device(&self) -> crate::OutputDeviceSnapshot {
@@ -984,7 +970,7 @@ mod tests {
         let id = BeatGridId::allocate().expect("grid identity");
         let mut root = HostRoot::new(id, rate);
         let settings = HostSettings::default();
-        let view = RootView::new(&root, settings, None);
+        let view = RootView::new(&root, settings);
         let output_rate = SessionSampleRate::new(None, rate.get());
         let output_device = OutputDeviceSnapshot::default();
         let original = view.root.load_full();

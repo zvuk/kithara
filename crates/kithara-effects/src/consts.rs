@@ -5,8 +5,6 @@ use kithara_dsp::{
     param::{DEFAULT_SMOOTH_SECONDS, MIN_SETTLE_RATIO, SmootherConfig},
 };
 
-use crate::graphic_eq::BANDS;
-
 pub(crate) const EQ_BLOCK_FRAMES: usize = 256;
 /// Highest cutoff of the deck filter knob map as a share of sample rate.
 /// Stays below Nyquist yet above every default cutoff from 44.1 kHz up.
@@ -89,9 +87,11 @@ pub(crate) const SWITCH_FADE_MS: u64 = 5;
 /// Frames of silence a switched-off processor hears per drain call.
 pub(crate) const SWITCH_CHUNK_FRAMES: usize = 256;
 
+/// Number of graphic EQ bands.
+pub(crate) const GRAPHIC_EQ_BANDS: usize = 10;
 /// Centres of the graphic EQ bands in ascending order, in hertz: a low shelf,
 /// eight peaks one octave apart and a high shelf.
-pub(crate) const GRAPHIC_EQ_CENTRES: [f32; BANDS] = [
+pub(crate) const GRAPHIC_EQ_CENTRES: [f32; GRAPHIC_EQ_BANDS] = [
     31.0, 62.0, 125.0, 250.0, 500.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0, 16_000.0,
 ];
 /// Largest cut or boost of the graphic EQ preamp and band gains, in dB.
@@ -105,8 +105,7 @@ pub(crate) const GRAPHIC_EQ_SMOOTHING: SmootherConfig = SmootherConfig {
 };
 /// Frames between two retunes of a gliding graphic EQ band.
 pub(crate) const GRAPHIC_EQ_RETUNE_FRAMES: usize = 16;
-/// Q of the octave-spaced graphic EQ peaks and of each band-pass filter
-/// that measures a band level: about one octave wide.
+/// Q of the octave-spaced graphic EQ peaks: about one octave wide.
 pub(crate) const GRAPHIC_EQ_PEAK_Q: f32 = core::f32::consts::SQRT_2;
 /// A biquad section that passes its input unchanged.
 pub(crate) const BIQUAD_IDENTITY: Coefficients<f64> = Coefficients {
@@ -116,14 +115,10 @@ pub(crate) const BIQUAD_IDENTITY: Coefficients<f64> = Coefficients {
     b1: 0.0,
     b2: 0.0,
 };
-/// A biquad section that gives silence.
-pub(crate) const BIQUAD_SILENT: Coefficients<f64> = Coefficients {
-    a1: 0.0,
-    a2: 0.0,
-    b0: 0.0,
-    b1: 0.0,
-    b2: 0.0,
-};
+/// Distance of an `f64` biquad design from the stability edge that rounding
+/// its coefficients to `f32` cannot cross: 2⁻²¹, more than the five times 2⁻²⁴
+/// that the rounded stability check can lose.
+pub(crate) const BIQUAD_ROUNDING_MARGIN: f64 = 1.0 / 2_097_152.0;
 
 /// Maximum frames per chorus processing span and stack LFO scratch size.
 pub(crate) const CHORUS_CHUNK_FRAMES: usize = 128;

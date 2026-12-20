@@ -3,7 +3,6 @@ use std::{num::NonZeroU32, ops::Deref};
 use kithara::{
     bufpool::{HasPool, PoolRegion},
     command::{Refused, When},
-    effects::graphic_eq::BANDS,
     host::{
         DeckControl, Host, HostConfig, HostCore, HostOwned, HostOwner as Owner,
         HostSettingsControl, Tap,
@@ -486,11 +485,6 @@ where
 
     pub async fn fx_snapshot(&self) -> FxRackSnapshot {
         self.call(|state| state.host.fx_snapshot()).await
-    }
-
-    pub async fn take_master_band_levels(&self) -> Option<[f32; BANDS]> {
-        self.call(|state| state.host.take_master_band_levels())
-            .await
     }
 
     pub async fn invalidate_audio_route(&self, reason: impl Into<String>) -> Result<(), PlayError> {

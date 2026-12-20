@@ -67,7 +67,7 @@ impl<S> HostConfig<S> {
         #[builder(default = crate::consts::DECK_CAPACITY)] deck_capacity: NonZeroUsize,
         #[builder(default = DeckMixerConfig::default().slots())] max_deck_slots: NonZeroUsize,
         #[builder(default)] fx_rack: crate::rt::FxRack<S>,
-        #[builder(default, into)] master_fx: crate::rt::MasterFx<S>,
+        #[builder(default)] master_fx: crate::rt::FxRack<S>,
         #[builder(default)] limiter: LimiterConfig,
         #[builder(default = crate::consts::DEFAULT_MAX_SAMPLE_RATE)] max_sample_rate: NonZeroU32,
         #[builder(default)] settings: HostSettings,
