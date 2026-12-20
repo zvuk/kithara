@@ -1440,7 +1440,8 @@ mod tests {
             snap,
         );
         let (live_w, ranges) = (*witness_of(&doc), evidence_ranges(&doc).unwrap_or(&[]));
-        let decoded = decode(&encode(&doc)).expect("valid doc with many gaps decodes");
+        let encoded = encode(&doc);
+        let decoded = decode(&encoded).expect("valid doc with many gaps decodes");
         assert_eq!(decoded.grid(), doc.grid());
         assert_eq!(witness_of(&decoded), &live_w);
         assert_eq!(decoded.beat().map(|b| b.unanalysed().len()), Some(50_000));
@@ -1449,7 +1450,7 @@ mod tests {
             .chain(kicks)
             .collect();
         assert_bad_ev(
-            &strip_tlv_9(&kad_body(&doc)),
+            &strip_tlv_9(&read_frame(&encoded, *b"KAD\0").expect("valid archive frame")),
             ranges,
             Some(&PercussionObservations::new(dense_events, extent, true)),
             Some(&live_w),

@@ -192,6 +192,8 @@ fn search_harmonic_period(
     const TWO: f64 = 2.0;
     const HALF: f64 = 0.5;
     const PHI: f64 = 0.618_033_988_749_894_9;
+    // One coarse endpoint, two refinement seeds, and final coherence and dispersion.
+    const FIXED_PASSES: usize = 5;
 
     let steps =
         ((TWO * consts::PERIOD_WITNESS_SEARCH_RATIO) * STEPS_PER_LOBE * h * span_beats.to_f64()?)
@@ -201,7 +203,7 @@ fn search_harmonic_period(
     if let Some(remaining) = budget.as_mut() {
         let events = full.onsets.len() + windows.iter().map(|w| w.onsets.len()).sum::<usize>();
         let cost = steps
-            .checked_add(1)
+            .checked_add(FIXED_PASSES)
             .and_then(|s| s.checked_add(consts::PERIOD_WITNESS_REFINE_ITERS))
             .and_then(|s| s.checked_mul(events));
         let Some(cost) = cost.filter(|&c| c <= *remaining) else {
@@ -449,6 +451,9 @@ mod tests {
 
     #[kithara::test]
     fn confirm_period_respects_search_budget() {
+        // 64 full-span onsets plus three 21-onset windows, each visited at most
+        // 161 coarse points, two seeds, 18 refinement points, and two final passes.
+        const REQUIRED: usize = 23_241;
         let (beats, observations, coverage) = test_beats_and_obs(0);
         let boundaries = SpanBoundaries::new(&[], &[]);
         let make = |search_budget| PeriodWitnessInput {
@@ -462,8 +467,11 @@ mod tests {
             search_budget,
         };
         assert_eq!(confirm_period(&make(Some(10))), None);
+        assert_eq!(confirm_period(&make(Some(REQUIRED - 1))), None);
+        let exact = confirm_period(&make(Some(REQUIRED))).expect("exact budget admits the witness");
+        assert_eq!(exact.harmonic(), 1);
         let ok = confirm_period(&make(Some(consts::ARCHIVE_WITNESS_MAX_WITNESS_EVALS)));
-        assert!(ok.is_some());
+        assert_eq!(ok, Some(exact));
         assert_eq!(ok, confirm_period(&make(None)));
     }
 }
