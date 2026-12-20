@@ -245,7 +245,11 @@ fn native_window_bass_join_does_not_require_a_matching_bar() {
         .bass_weighted(range.clone(), PREP_REVISION, OCCUPANCY_DB)
         .expect("native window join");
     assert_eq!(power, window);
-    assert_power(power.power().expect("power"), bass.windows[0].power, "window");
+    assert_power(
+        power.power().expect("power"),
+        bass.windows[0].power,
+        "window",
+    );
     assert_eq!(occupancy, analysis.bass_occupancy(range, OCCUPANCY_DB));
     assert!(occupancy.expect("occupancy") > 0.5);
 }

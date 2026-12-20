@@ -192,7 +192,7 @@ fn search_harmonic_period(
     const TWO: f64 = 2.0;
     const HALF: f64 = 0.5;
     const PHI: f64 = 0.618_033_988_749_894_9;
-    // One coarse endpoint, two refinement seeds, and final coherence and dispersion.
+    /// One coarse endpoint, two refinement seeds, and final coherence and dispersion.
     const FIXED_PASSES: usize = 5;
 
     let steps =
@@ -219,7 +219,9 @@ fn search_harmonic_period(
         let scores = windows
             .iter()
             .map(|w| circular_stats(&w.onsets, p, h).0)
-            .chain(std::iter::once_with(|| circular_stats(&full.onsets, p, h).0));
+            .chain(std::iter::once_with(|| {
+                circular_stats(&full.onsets, p, h).0
+            }));
         if let Some(score) = improving_coherence(scores, best_score) {
             best_score = score;
             best_idx = i;
@@ -424,7 +426,11 @@ mod tests {
             ([0.9, 0.85, 0.95, 0.875], 0.8, 4),
             ([f64::NAN, 0.9, 0.95, 1.0], 0.8, 4),
             ([1.0, f64::NAN, 0.9, 1.0], 0.8, 4),
-            ([f64::NEG_INFINITY, f64::NAN, 1.0, 1.0], f64::NEG_INFINITY, 1),
+            (
+                [f64::NEG_INFINITY, f64::NAN, 1.0, 1.0],
+                f64::NEG_INFINITY,
+                1,
+            ),
             ([f64::INFINITY; 4], f64::INFINITY, 1),
             ([f64::NAN; 4], f64::NEG_INFINITY, 4),
             ([-0.0, 1.0, 1.0, 1.0], 0.0, 1),
