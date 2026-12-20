@@ -472,7 +472,7 @@ mod tests {
     async fn matching_event_after_lag_is_not_accepted() {
         let bus = EventBus::new(1);
         let mut receiver = bus.subscribe::<TestEvent>();
-        let id = kithara::events::TrackId::allocate();
+        let id = TrackId::allocate();
         for status in [TrackStatus::Loading, TrackStatus::Loaded] {
             bus.publish(QueueEvent::TrackStatusChanged { id, status });
         }
