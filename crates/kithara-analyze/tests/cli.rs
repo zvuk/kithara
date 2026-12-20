@@ -517,6 +517,8 @@ impl Drop for InterruptChild {
 
 #[kithara::test(platform = not(windows), native, flash(false))]
 fn cleanup_terminates_and_reaps_a_live_cli_child() {
+    use std::os::unix::process::ExitStatusExt;
+
     let mut child = InterruptChild(
         Command::new(env!("CARGO_BIN_EXE_kithara-analyze"))
             .arg("-")
@@ -528,7 +530,12 @@ fn cleanup_terminates_and_reaps_a_live_cli_child() {
     );
     assert!(child.0.try_wait().expect("live child status").is_none());
     child.terminate().expect("terminate and reap child");
-    assert!(child.0.try_wait().expect("reaped child status").is_some());
+    let status = child
+        .0
+        .try_wait()
+        .expect("reaped child status")
+        .expect("child was reaped");
+    assert_eq!(status.signal(), Some(9), "cleanup must deliver SIGKILL");
     child.terminate().expect("already reaped child cleanup");
 }
 
