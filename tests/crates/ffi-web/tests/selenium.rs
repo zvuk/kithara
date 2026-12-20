@@ -1937,7 +1937,7 @@ enum Scenario {
 }
 
 impl Scenario {
-    const fn name(self) -> &'static str {
+    const fn name(&self) -> &'static str {
         match self {
             Self::Player(_) => "player_scenarios",
             Self::PlaybackRate => "playback_rate",
@@ -1960,8 +1960,9 @@ impl Scenario {
 
 async fn run_scenario(setup: (SeleniumHarness, WasmPlayerSelenium), scenario: Scenario) {
     let (_harness, session) = setup;
+    let name = scenario.name();
     let result = scenario.run(&session).await;
-    selenium_teardown(session, scenario.name(), result).await;
+    selenium_teardown(session, name, result).await;
 }
 
 #[kithara::test(selenium, flash(false), timeout(Heavy))]
