@@ -2,6 +2,73 @@ use super::types::{FfiItemEvent, FfiVariant};
 
 pub(super) fn item_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
     match expected {
+        FfiItemEvent::TrackMetadataChanged { .. }
+        | FfiItemEvent::DurationChanged { .. }
+        | FfiItemEvent::LoadedRangesChanged { .. }
+        | FfiItemEvent::StatusChanged { .. }
+        | FfiItemEvent::VariantsDiscovered { .. }
+        | FfiItemEvent::VariantSelected { .. }
+        | FfiItemEvent::VariantApplied { .. }
+        | FfiItemEvent::DidReachEnd
+        | FfiItemEvent::DidFail
+        | FfiItemEvent::DidStall
+        | FfiItemEvent::Error { .. }
+        | FfiItemEvent::SeekComplete { .. }
+        | FfiItemEvent::SeekRejected { .. }
+        | FfiItemEvent::HlsCacheComplete { .. } => {
+            timeline_equal(actual, expected);
+        }
+        FfiItemEvent::DecoderChanged { .. }
+        | FfiItemEvent::DecodeError { .. }
+        | FfiItemEvent::GaplessResolved { .. }
+        | FfiItemEvent::DecoderReady { .. } => {
+            decoder_equal(actual, expected);
+        }
+        FfiItemEvent::AudioFormatDetected { .. }
+        | FfiItemEvent::AudioFormatChanged { .. }
+        | FfiItemEvent::ResamplerConfigured { .. }
+        | FfiItemEvent::PlaybackResamplerConfigured { .. } => {
+            audio_format_equal(actual, expected);
+        }
+        FfiItemEvent::UnderrunStarted { .. }
+        | FfiItemEvent::UnderrunEnded { .. }
+        | FfiItemEvent::BufferHealth { .. }
+        | FfiItemEvent::EngineLoad { .. } => {
+            health_equal(actual, expected);
+        }
+        FfiItemEvent::DownloadStarted { .. }
+        | FfiItemEvent::DownloadSlow { .. }
+        | FfiItemEvent::DownloadFirstByte { .. }
+        | FfiItemEvent::DownloadCompleted { .. }
+        | FfiItemEvent::DownloadBodyStalled { .. }
+        | FfiItemEvent::DownloadBodyResumed { .. } => {
+            download_equal(actual, expected);
+        }
+        FfiItemEvent::DownloadRetrying { .. }
+        | FfiItemEvent::DownloadRetryExhausted { .. }
+        | FfiItemEvent::DownloadCancelled { .. } => {
+            download_retry_equal(actual, expected);
+        }
+        FfiItemEvent::FileOpened { .. }
+        | FfiItemEvent::FileTotalBytesResolved { .. }
+        | FfiItemEvent::FileCacheComplete { .. }
+        | FfiItemEvent::DrmKeyFetchFailed { .. }
+        | FfiItemEvent::DrmKeyAcquired { .. }
+        | FfiItemEvent::DrmSegmentDecryptFailed { .. }
+        | FfiItemEvent::TrackFailed { .. } => {
+            file_drm_equal(actual, expected);
+        }
+    }
+}
+
+fn timeline_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
+    match expected {
+        FfiItemEvent::TrackMetadataChanged { metadata } => {
+            let FfiItemEvent::TrackMetadataChanged { metadata: actual_metadata } = actual else {
+                panic!("expected TrackMetadataChanged, got {actual:?}");
+            };
+            assert_eq!(actual_metadata, metadata, "TrackMetadataChanged.metadata");
+        }
         FfiItemEvent::DurationChanged { seconds } => {
             let FfiItemEvent::DurationChanged { seconds: actual_seconds } = actual else {
                 panic!("expected DurationChanged, got {actual:?}");
@@ -50,6 +117,33 @@ pub(super) fn item_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
             };
             assert_eq!(actual_failure, failure, "Error.failure");
         }
+        FfiItemEvent::SeekComplete { position_seconds } => {
+            let FfiItemEvent::SeekComplete {
+                position_seconds: actual_position_seconds,
+            } = actual
+            else {
+                panic!("expected SeekComplete, got {actual:?}");
+            };
+            assert_eq!(actual_position_seconds, position_seconds, "SeekComplete.position_seconds");
+        }
+        FfiItemEvent::SeekRejected { target_seconds } => {
+            let FfiItemEvent::SeekRejected { target_seconds: actual_target_seconds } = actual else {
+                panic!("expected SeekRejected, got {actual:?}");
+            };
+            assert_eq!(actual_target_seconds, target_seconds, "SeekRejected.target_seconds");
+        }
+        FfiItemEvent::HlsCacheComplete { total_bytes } => {
+            let FfiItemEvent::HlsCacheComplete { total_bytes: actual_total_bytes } = actual else {
+                panic!("expected HlsCacheComplete, got {actual:?}");
+            };
+            assert_eq!(actual_total_bytes, total_bytes, "HlsCacheComplete.total_bytes");
+        }
+        _ => panic!("expected timeline event, got {expected:?}"),
+    }
+}
+
+fn decoder_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
+    match expected {
         FfiItemEvent::DecoderChanged {
             backend,
             codec,
@@ -146,29 +240,23 @@ pub(super) fn item_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
             assert_eq!(actual_codec, codec, "GaplessResolved.codec");
             assert_eq!(actual_sample_rate, sample_rate, "GaplessResolved.sample_rate");
         }
-        FfiItemEvent::ResamplerConfigured {
-            backend,
-            input_rate,
-            output_rate,
-            channels,
-            bypassed,
-        } => {
-            let FfiItemEvent::ResamplerConfigured {
-                backend: actual_backend,
-                input_rate: actual_input_rate,
-                output_rate: actual_output_rate,
-                channels: actual_channels,
-                bypassed: actual_bypassed,
+        FfiItemEvent::DecoderReady { base_offset, variant } => {
+            let FfiItemEvent::DecoderReady {
+                base_offset: actual_base_offset,
+                variant: actual_variant,
             } = actual
             else {
-                panic!("expected ResamplerConfigured, got {actual:?}");
+                panic!("expected DecoderReady, got {actual:?}");
             };
-            assert_eq!(actual_backend, backend, "ResamplerConfigured.backend");
-            assert_eq!(actual_input_rate, input_rate, "ResamplerConfigured.input_rate");
-            assert_eq!(actual_output_rate, output_rate, "ResamplerConfigured.output_rate");
-            assert_eq!(actual_channels, channels, "ResamplerConfigured.channels");
-            assert_eq!(actual_bypassed, bypassed, "ResamplerConfigured.bypassed");
+            assert_eq!(actual_base_offset, base_offset, "DecoderReady.base_offset");
+            assert_eq!(actual_variant, variant, "DecoderReady.variant");
         }
+        _ => panic!("expected decoder event, got {expected:?}"),
+    }
+}
+
+fn audio_format_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
+    match expected {
         FfiItemEvent::AudioFormatDetected { channels, sample_rate } => {
             let FfiItemEvent::AudioFormatDetected {
                 channels: actual_channels,
@@ -208,38 +296,63 @@ pub(super) fn item_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
                 "AudioFormatChanged.new_sample_rate",
             );
         }
-        FfiItemEvent::SeekComplete { position_seconds } => {
-            let FfiItemEvent::SeekComplete {
-                position_seconds: actual_position_seconds,
+        FfiItemEvent::ResamplerConfigured {
+            backend,
+            input_rate,
+            output_rate,
+            channels,
+            bypassed,
+        } => {
+            let FfiItemEvent::ResamplerConfigured {
+                backend: actual_backend,
+                input_rate: actual_input_rate,
+                output_rate: actual_output_rate,
+                channels: actual_channels,
+                bypassed: actual_bypassed,
             } = actual
             else {
-                panic!("expected SeekComplete, got {actual:?}");
+                panic!("expected ResamplerConfigured, got {actual:?}");
             };
-            assert_eq!(actual_position_seconds, position_seconds, "SeekComplete.position_seconds");
+            assert_eq!(actual_backend, backend, "ResamplerConfigured.backend");
+            assert_eq!(actual_input_rate, input_rate, "ResamplerConfigured.input_rate");
+            assert_eq!(actual_output_rate, output_rate, "ResamplerConfigured.output_rate");
+            assert_eq!(actual_channels, channels, "ResamplerConfigured.channels");
+            assert_eq!(actual_bypassed, bypassed, "ResamplerConfigured.bypassed");
         }
-        FfiItemEvent::SeekRejected { target_seconds } => {
-            let FfiItemEvent::SeekRejected { target_seconds: actual_target_seconds } = actual else {
-                panic!("expected SeekRejected, got {actual:?}");
-            };
-            assert_eq!(actual_target_seconds, target_seconds, "SeekRejected.target_seconds");
-        }
-        FfiItemEvent::DecoderReady { base_offset, variant } => {
-            let FfiItemEvent::DecoderReady {
-                base_offset: actual_base_offset,
-                variant: actual_variant,
+        FfiItemEvent::PlaybackResamplerConfigured {
+            backend,
+            host_sample_rate,
+            source_sample_rate,
+            active,
+        } => {
+            let FfiItemEvent::PlaybackResamplerConfigured {
+                backend: actual_backend,
+                host_sample_rate: actual_host_sample_rate,
+                source_sample_rate: actual_source_sample_rate,
+                active: actual_active,
             } = actual
             else {
-                panic!("expected DecoderReady, got {actual:?}");
+                panic!("expected PlaybackResamplerConfigured, got {actual:?}");
             };
-            assert_eq!(actual_base_offset, base_offset, "DecoderReady.base_offset");
-            assert_eq!(actual_variant, variant, "DecoderReady.variant");
+            assert_eq!(actual_backend, backend, "PlaybackResamplerConfigured.backend");
+            assert_eq!(
+                actual_host_sample_rate,
+                host_sample_rate,
+                "PlaybackResamplerConfigured.host_sample_rate",
+            );
+            assert_eq!(
+                actual_source_sample_rate,
+                source_sample_rate,
+                "PlaybackResamplerConfigured.source_sample_rate",
+            );
+            assert_eq!(actual_active, active, "PlaybackResamplerConfigured.active");
         }
-        FfiItemEvent::TrackFailed { reason } => {
-            let FfiItemEvent::TrackFailed { reason: actual_reason } = actual else {
-                panic!("expected TrackFailed, got {actual:?}");
-            };
-            assert_eq!(actual_reason, reason, "TrackFailed.reason");
-        }
+        _ => panic!("expected audio_format event, got {expected:?}"),
+    }
+}
+
+fn health_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
+    match expected {
         FfiItemEvent::UnderrunStarted { position_ms } => {
             let FfiItemEvent::UnderrunStarted { position_ms: actual_position_ms } = actual else {
                 panic!("expected UnderrunStarted, got {actual:?}");
@@ -280,40 +393,12 @@ pub(super) fn item_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
             assert_eq!(actual_ms_per_chunk, ms_per_chunk, "EngineLoad.ms_per_chunk");
             assert_eq!(actual_realtime_factor, realtime_factor, "EngineLoad.realtime_factor");
         }
-        FfiItemEvent::PlaybackResamplerConfigured {
-            backend,
-            host_sample_rate,
-            source_sample_rate,
-            active,
-        } => {
-            let FfiItemEvent::PlaybackResamplerConfigured {
-                backend: actual_backend,
-                host_sample_rate: actual_host_sample_rate,
-                source_sample_rate: actual_source_sample_rate,
-                active: actual_active,
-            } = actual
-            else {
-                panic!("expected PlaybackResamplerConfigured, got {actual:?}");
-            };
-            assert_eq!(actual_backend, backend, "PlaybackResamplerConfigured.backend");
-            assert_eq!(
-                actual_host_sample_rate,
-                host_sample_rate,
-                "PlaybackResamplerConfigured.host_sample_rate",
-            );
-            assert_eq!(
-                actual_source_sample_rate,
-                source_sample_rate,
-                "PlaybackResamplerConfigured.source_sample_rate",
-            );
-            assert_eq!(actual_active, active, "PlaybackResamplerConfigured.active");
-        }
-        FfiItemEvent::HlsCacheComplete { total_bytes } => {
-            let FfiItemEvent::HlsCacheComplete { total_bytes: actual_total_bytes } = actual else {
-                panic!("expected HlsCacheComplete, got {actual:?}");
-            };
-            assert_eq!(actual_total_bytes, total_bytes, "HlsCacheComplete.total_bytes");
-        }
+        _ => panic!("expected health event, got {expected:?}"),
+    }
+}
+
+fn download_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
+    match expected {
         FfiItemEvent::DownloadStarted { request_id, wait_in_queue_seconds } => {
             let FfiItemEvent::DownloadStarted {
                 request_id: actual_request_id,
@@ -339,6 +424,21 @@ pub(super) fn item_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
             };
             assert_eq!(actual_request_id, request_id, "DownloadSlow.request_id");
             assert_eq!(actual_elapsed_seconds, elapsed_seconds, "DownloadSlow.elapsed_seconds");
+        }
+        FfiItemEvent::DownloadFirstByte { request_id, ttfb_seconds, status, partial } => {
+            let FfiItemEvent::DownloadFirstByte {
+                request_id: actual_request_id,
+                ttfb_seconds: actual_ttfb_seconds,
+                status: actual_status,
+                partial: actual_partial,
+            } = actual
+            else {
+                panic!("expected DownloadFirstByte, got {actual:?}");
+            };
+            assert_eq!(actual_request_id, request_id, "DownloadFirstByte.request_id");
+            assert_eq!(actual_ttfb_seconds, ttfb_seconds, "DownloadFirstByte.ttfb_seconds");
+            assert_eq!(actual_status, status, "DownloadFirstByte.status");
+            assert_eq!(actual_partial, partial, "DownloadFirstByte.partial");
         }
         FfiItemEvent::DownloadCompleted {
             request_id,
@@ -367,29 +467,6 @@ pub(super) fn item_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
                 "DownloadCompleted.duration_seconds",
             );
             assert_eq!(actual_bandwidth_bps, bandwidth_bps, "DownloadCompleted.bandwidth_bps");
-        }
-        FfiItemEvent::DownloadRetrying {
-            request_id,
-            attempt,
-            max_retries,
-            error,
-            backoff_seconds,
-        } => {
-            let FfiItemEvent::DownloadRetrying {
-                request_id: actual_request_id,
-                attempt: actual_attempt,
-                max_retries: actual_max_retries,
-                error: actual_error,
-                backoff_seconds: actual_backoff_seconds,
-            } = actual
-            else {
-                panic!("expected DownloadRetrying, got {actual:?}");
-            };
-            assert_eq!(actual_request_id, request_id, "DownloadRetrying.request_id");
-            assert_eq!(actual_attempt, attempt, "DownloadRetrying.attempt");
-            assert_eq!(actual_max_retries, max_retries, "DownloadRetrying.max_retries");
-            assert_eq!(actual_error, error, "DownloadRetrying.error");
-            assert_eq!(actual_backoff_seconds, backoff_seconds, "DownloadRetrying.backoff_seconds");
         }
         FfiItemEvent::DownloadBodyStalled { request_id, consumed, expected, stall_seconds } => {
             let FfiItemEvent::DownloadBodyStalled {
@@ -426,6 +503,35 @@ pub(super) fn item_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
             assert_eq!(actual_from_offset, from_offset, "DownloadBodyResumed.from_offset");
             assert_eq!(actual_honoured_range, honoured_range, "DownloadBodyResumed.honoured_range");
         }
+        _ => panic!("expected download event, got {expected:?}"),
+    }
+}
+
+fn download_retry_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
+    match expected {
+        FfiItemEvent::DownloadRetrying {
+            request_id,
+            attempt,
+            max_retries,
+            error,
+            backoff_seconds,
+        } => {
+            let FfiItemEvent::DownloadRetrying {
+                request_id: actual_request_id,
+                attempt: actual_attempt,
+                max_retries: actual_max_retries,
+                error: actual_error,
+                backoff_seconds: actual_backoff_seconds,
+            } = actual
+            else {
+                panic!("expected DownloadRetrying, got {actual:?}");
+            };
+            assert_eq!(actual_request_id, request_id, "DownloadRetrying.request_id");
+            assert_eq!(actual_attempt, attempt, "DownloadRetrying.attempt");
+            assert_eq!(actual_max_retries, max_retries, "DownloadRetrying.max_retries");
+            assert_eq!(actual_error, error, "DownloadRetrying.error");
+            assert_eq!(actual_backoff_seconds, backoff_seconds, "DownloadRetrying.backoff_seconds");
+        }
         FfiItemEvent::DownloadRetryExhausted { request_id, max_retries, consumed, error } => {
             let FfiItemEvent::DownloadRetryExhausted {
                 request_id: actual_request_id,
@@ -440,21 +546,6 @@ pub(super) fn item_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
             assert_eq!(actual_max_retries, max_retries, "DownloadRetryExhausted.max_retries");
             assert_eq!(actual_consumed, consumed, "DownloadRetryExhausted.consumed");
             assert_eq!(actual_error, error, "DownloadRetryExhausted.error");
-        }
-        FfiItemEvent::DownloadFirstByte { request_id, ttfb_seconds, status, partial } => {
-            let FfiItemEvent::DownloadFirstByte {
-                request_id: actual_request_id,
-                ttfb_seconds: actual_ttfb_seconds,
-                status: actual_status,
-                partial: actual_partial,
-            } = actual
-            else {
-                panic!("expected DownloadFirstByte, got {actual:?}");
-            };
-            assert_eq!(actual_request_id, request_id, "DownloadFirstByte.request_id");
-            assert_eq!(actual_ttfb_seconds, ttfb_seconds, "DownloadFirstByte.ttfb_seconds");
-            assert_eq!(actual_status, status, "DownloadFirstByte.status");
-            assert_eq!(actual_partial, partial, "DownloadFirstByte.partial");
         }
         FfiItemEvent::DownloadCancelled { request_id, reason, bytes_transferred } => {
             let FfiItemEvent::DownloadCancelled {
@@ -473,6 +564,12 @@ pub(super) fn item_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
                 "DownloadCancelled.bytes_transferred",
             );
         }
+        _ => panic!("expected download_retry event, got {expected:?}"),
+    }
+}
+
+fn file_drm_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
+    match expected {
         FfiItemEvent::FileOpened { codec, container, total_bytes, cached } => {
             let FfiItemEvent::FileOpened {
                 codec: actual_codec,
@@ -550,14 +647,16 @@ pub(super) fn item_equal(actual: &FfiItemEvent, expected: &FfiItemEvent) {
             );
             assert_eq!(actual_detail, detail, "DrmSegmentDecryptFailed.detail");
         }
-        FfiItemEvent::TrackMetadataChanged { metadata } => {
-            let FfiItemEvent::TrackMetadataChanged { metadata: actual_metadata } = actual else {
-                panic!("expected TrackMetadataChanged, got {actual:?}");
+        FfiItemEvent::TrackFailed { reason } => {
+            let FfiItemEvent::TrackFailed { reason: actual_reason } = actual else {
+                panic!("expected TrackFailed, got {actual:?}");
             };
-            assert_eq!(actual_metadata, metadata, "TrackMetadataChanged.metadata");
+            assert_eq!(actual_reason, reason, "TrackFailed.reason");
         }
+        _ => panic!("expected file_drm event, got {expected:?}"),
     }
 }
+
 
 fn variant_equal(actual: &FfiVariant, expected: &FfiVariant) {
     assert_eq!(actual.name, expected.name);
