@@ -4991,7 +4991,8 @@ timeout_minutes = 120
 
 [ext.ci.lanes.flash-census-linux]
 gitlab = { pool = ".linux-pool", offer_review = true, manual_only = true }
-semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [] }
+semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
+] }
 cache_group = "linux"
 label = "Linux flash census"
 os = "linux"
@@ -5020,7 +5021,8 @@ artifact = { name = "flash-census-linux", path = ".ci-artifacts/flash-census/", 
 
 [ext.ci.lanes.flash-census-apple]
 gitlab = { offer_review = true, manual_only = true }
-semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [], capabilities = [
+semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
+], capabilities = [
   "apple-sdk",
 ] }
 cache_group = "macos"

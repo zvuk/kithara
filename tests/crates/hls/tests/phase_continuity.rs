@@ -1,3 +1,5 @@
+#![cfg(not(target_arch = "wasm32"))]
+
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara::{
@@ -230,7 +232,6 @@ async fn run_case_paced(
             .build()
     };
     let initial_mode = scenario.first().map_or_else(AbrMode::default, |&(m, _)| m);
-    #[cfg(not(target_arch = "wasm32"))]
     let store_for_close = store.clone();
     let hls_config = HlsConfig::for_url(created.master_url())
         .downloader(create_test_downloader())
@@ -317,7 +318,6 @@ async fn run_case_paced(
     );
     drop(abr_handle);
     drop(audio);
-    #[cfg(not(target_arch = "wasm32"))]
     {
         let mut released = kithara::platform::tokio::task::spawn_sync(move || {
             worker

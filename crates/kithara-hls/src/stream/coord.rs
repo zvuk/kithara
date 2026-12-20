@@ -371,20 +371,18 @@ where
         timeout: Option<Duration>,
         reader_cancel: Option<&kithara_stream::ReaderControl>,
     ) -> StreamResult<WaitOutcome> {
-        match timeout {
-            Some(_) => self.probe_range(range, timeout),
-            None => {
-                let outcome =
-                    self.signal
-                        .wait_range_blocking(&self.cancel, reader_cancel, || {
-                            self.probe_range(range.clone(), Some(Duration::ZERO))
-                        })?;
-                if self.cancel.is_cancelled() {
-                    return Err(StreamError::Source(crate::HlsError::Cancelled.into()));
-                }
-                Ok(outcome)
-            }
+        if timeout.is_some() {
+            return self.probe_range(range, timeout);
         }
+        let outcome = self
+            .signal
+            .wait_range_blocking(&self.cancel, reader_cancel, || {
+                self.probe_range(range.clone(), Some(Duration::ZERO))
+            })?;
+        if self.cancel.is_cancelled() {
+            return Err(StreamError::Source(crate::HlsError::Cancelled.into()));
+        }
+        Ok(outcome)
     }
 
     delegate! {
