@@ -255,7 +255,9 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
             (&past_stream, raw_after_0, current),
             (chunks, past_len, shared, peaks),
         );
-        let next_frame = chunks.saturating_mul(consts::FAST_LANE_LEN).saturating_add(1);
+        let next_frame = chunks
+            .saturating_mul(consts::FAST_LANE_LEN)
+            .saturating_add(1);
         sync_history_after_fast(history_after_0, current, next_frame);
         next_frame
     }

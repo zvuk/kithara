@@ -2,7 +2,7 @@ use fearless_simd::{Level, dispatch};
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
-use super::{Fir, bits, clean, super::batch::PhaseBatch};
+use super::{super::batch::PhaseBatch, Fir, bits, clean};
 
 pub(super) fn indexed_interval<const TAPS: usize, const PHASES: usize, const HISTORY: usize>(
     taps: &[[f32; TAPS]; PHASES],
