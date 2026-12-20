@@ -48,6 +48,10 @@ pub(super) fn indexed_interval<const TAPS: usize, const PHASES: usize, const HIS
 }
 
 fn shape<const TAPS: usize, const PHASES: usize, const HISTORY: usize>() {
+    shape_chunks::<TAPS, PHASES, HISTORY>(3);
+}
+
+fn shape_chunks<const TAPS: usize, const PHASES: usize, const HISTORY: usize>(chunk_size: usize) {
     let taps: [[f32; TAPS]; PHASES] = std::array::from_fn(|phase: usize| {
         std::array::from_fn(|tap: usize| {
             let position = phase.checked_add(tap).unwrap();
@@ -113,8 +117,8 @@ fn shape<const TAPS: usize, const PHASES: usize, const HISTORY: usize>() {
                 *reference.shared_valid.get_mut(channel).unwrap() = true;
             }
             let mut output = vec![f32::MIN; frames.checked_add(2).unwrap()];
-            for start in (0..frames).step_by(3) {
-                let end = frames.min(start.checked_add(3).unwrap());
+            for start in (0..frames).step_by(chunk_size) {
+                let end = frames.min(start.checked_add(chunk_size).unwrap());
                 assert_eq!(
                     actual.process(
                         channel,
@@ -175,4 +179,24 @@ fn zero_padding_still_participates_in_the_fused_recurrence() {
         peaks.first().unwrap().to_bits(),
         1.0_f32.mul_add(0.5, 0.0).to_bits()
     );
+}
+
+#[kithara::test]
+fn prepacking_is_bounded_and_large_shapes_keep_exact_state() {
+    use fearless_simd::{Level, dispatch};
+
+    use super::super::batch::PhaseBatch;
+
+    dispatch!(Level::fallback(), simd => {
+        let small = [[1.0; 7]; 32];
+        let large = [[1.0; 7]; 33];
+        assert_eq!(PhaseBatch::prepack(simd, &small).1, 1);
+        assert_eq!(PhaseBatch::prepack(simd, &large).1, 0);
+        assert!(PhaseBatch::pack(simd, &large, 0).is_none());
+    });
+    shape::<32, 7, 9>();
+    shape::<33, 7, 9>();
+    shape::<65, 25, 9>();
+    shape_chunks::<25, 14, 17>(256);
+    shape_chunks::<33, 7, 9>(256);
 }

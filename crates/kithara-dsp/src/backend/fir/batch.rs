@@ -1,13 +1,14 @@
 use fearless_simd::{f32x8, mask32x8, prelude::*};
 
+pub(super) const MAX_PREPACKED_TAPS: usize = 32;
 pub(super) const PREPACKED_BATCHES: usize = 3;
 pub(super) const MAX_FAST_PHASES: usize = 16;
 pub(super) const FAST_LANE_LEN: usize = 8;
 pub(super) const MAX_FAST_CHUNKS: usize = 64;
 
 #[derive(Clone, Copy)]
-pub(super) struct PhaseBatch<S: Simd, const TAPS: usize> {
-    pub(super) coeffs: [f32x8<S>; TAPS],
+pub(super) struct PhaseBatch<S: Simd> {
+    pub(super) coeffs: [f32x8<S>; MAX_PREPACKED_TAPS],
     pub(super) active: mask32x8<S>,
     pub(super) phase_count: usize,
 }
@@ -20,18 +21,20 @@ pub(super) struct FastPlan {
     tap_start: usize,
 }
 
-impl<S: Simd, const TAPS: usize> PhaseBatch<S, TAPS> {
+impl<S: Simd> PhaseBatch<S> {
     #[inline(always)]
-    pub(super) fn pack<const PHASES: usize>(
+    pub(super) fn pack<const TAPS: usize, const PHASES: usize>(
         simd: S,
         taps: &[[f32; PHASES]; TAPS],
         first_phase: usize,
     ) -> Option<Self> {
         let phase_count = PHASES.saturating_sub(first_phase).min(f32x8::<S>::LEN);
-        if phase_count == 0 || TAPS == 0 {
+        if phase_count == 0 || TAPS == 0 || TAPS > MAX_PREPACKED_TAPS {
             return None;
         }
-        let _ = (0..TAPS).find(|&t| !tap_is_pos_zero(&taps[t], first_phase, phase_count))?;
+        let _ = taps
+            .iter()
+            .find(|row| !tap_is_pos_zero(*row, first_phase, phase_count))?;
         let zero = f32x8::splat(simd, 0.0);
         let active =
             f32x8::from_fn(simd, |lane| if lane < phase_count { 1.0 } else { 0.0 }).simd_gt(zero);
@@ -55,7 +58,7 @@ impl<S: Simd, const TAPS: usize> PhaseBatch<S, TAPS> {
     }
 
     #[inline(always)]
-    pub(super) fn prepack<const PHASES: usize>(
+    pub(super) fn prepack<const TAPS: usize, const PHASES: usize>(
         simd: S,
         taps: &[[f32; PHASES]; TAPS],
     ) -> ([Option<Self>; PREPACKED_BATCHES], usize) {
@@ -68,10 +71,56 @@ impl<S: Simd, const TAPS: usize> PhaseBatch<S, TAPS> {
                 && let Some(slot) = batches.get_mut(count)
             {
                 *slot = Some(batch);
-                count += 1;
+                count = count.saturating_add(1);
             }
         }
         (batches, count)
+    }
+
+    #[inline(always)]
+    pub(super) fn eval_streaming<const TAPS: usize, const PHASES: usize>(
+        simd: S,
+        taps: &[[f32; PHASES]; TAPS],
+        first_phase: usize,
+        window: impl Iterator<Item = f32>,
+        (first_prev, ahead_on, behind_on): (f32, bool, bool),
+    ) -> (f32, f32) {
+        let phase_count = PHASES.saturating_sub(first_phase).min(f32x8::<S>::LEN);
+        if taps
+            .iter()
+            .all(|row| tap_is_pos_zero(row, first_phase, phase_count))
+        {
+            return (0.0, 0.0);
+        }
+        let zero = f32x8::splat(simd, 0.0);
+        let active =
+            f32x8::from_fn(simd, |lane| if lane < phase_count { 1.0 } else { 0.0 }).simd_gt(zero);
+        let (mut ahead, mut behind) = (zero, zero);
+        let mut previous = first_prev;
+        for (row, input) in taps.iter().zip(window) {
+            let coeffs = f32x8::from_fn(simd, |lane| {
+                if lane < phase_count {
+                    row.get(first_phase.saturating_add(lane))
+                        .copied()
+                        .unwrap_or_default()
+                } else {
+                    0.0
+                }
+            });
+            if ahead_on {
+                ahead =
+                    coeffs.mul_add_precise(active.select(f32x8::splat(simd, input), zero), ahead);
+            }
+            if behind_on {
+                behind = coeffs
+                    .mul_add_precise(active.select(f32x8::splat(simd, previous), zero), behind);
+            }
+            previous = input;
+        }
+        (
+            max_lane_abs(&ahead, phase_count),
+            max_lane_abs(&behind, phase_count),
+        )
     }
 
     #[inline(always)]
@@ -88,7 +137,7 @@ impl<S: Simd, const TAPS: usize> PhaseBatch<S, TAPS> {
     pub(super) fn eval(
         &self,
         simd: S,
-        window: &[f32; TAPS],
+        window: impl Iterator<Item = f32>,
         (first_prev, ahead_on, behind_on): (f32, bool, bool),
     ) -> (f32, f32) {
         if behind_on {
@@ -99,9 +148,9 @@ impl<S: Simd, const TAPS: usize> PhaseBatch<S, TAPS> {
     }
 
     #[inline(always)]
-    fn eval_ahead(&self, simd: S, window: &[f32; TAPS]) -> f32 {
+    fn eval_ahead(&self, simd: S, window: impl Iterator<Item = f32>) -> f32 {
         let mut sums = f32x8::splat(simd, 0.0);
-        for (&coeff, &input) in self.coeffs.iter().zip(window) {
+        for (&coeff, input) in self.coeffs.iter().zip(window) {
             sums = coeff.mul_add_precise(self.splat_input(simd, input), sums);
         }
         max_lane_abs(&sums, self.phase_count)
@@ -111,14 +160,14 @@ impl<S: Simd, const TAPS: usize> PhaseBatch<S, TAPS> {
     fn eval_both(
         &self,
         simd: S,
-        window: &[f32; TAPS],
+        window: impl Iterator<Item = f32>,
         first_prev: f32,
         ahead_on: bool,
     ) -> (f32, f32) {
         let zero = f32x8::splat(simd, 0.0);
         let (mut ahead_sums, mut behind_sums) = (zero, zero);
         let mut previous = first_prev;
-        for (&coeff, &input) in self.coeffs.iter().zip(window) {
+        for (&coeff, input) in self.coeffs.iter().zip(window) {
             if ahead_on {
                 ahead_sums = coeff.mul_add_precise(self.splat_input(simd, input), ahead_sums);
             }
@@ -149,19 +198,19 @@ impl FastPlan {
         for phase in 0..PHASES {
             let mut active = false;
             for (tap, row) in taps.iter().enumerate() {
-                let c = row[phase];
+                let c = *row.get(phase)?;
                 if !c.is_finite() {
                     return None;
                 }
                 if c.to_bits() != 0 {
                     active = true;
                     tap_start = tap_start.min(tap);
-                    tap_end = tap_end.max(tap + 1);
+                    tap_end = tap_end.max(tap.saturating_add(1));
                 }
             }
             if active {
-                phases[phase_count] = phase;
-                phase_count += 1;
+                *phases.get_mut(phase_count)? = phase;
+                phase_count = phase_count.saturating_add(1);
             }
         }
         Some(Self {
@@ -185,35 +234,71 @@ impl FastPlan {
         let mut acc = [zero; MAX_FAST_CHUNKS];
         let split = self.tap_end.min(past_len.saturating_add(1));
         let fut_first = self.tap_start.max(past_len.saturating_add(1));
-        for &phase in &self.phases[..self.phase_count] {
-            acc[..chunks].fill(zero);
+        let peak_vecs = peak_vecs.get_mut(..chunks).unwrap_or_default();
+        let acc = acc.get_mut(..chunks).unwrap_or_default();
+        for &phase in self.phases.iter().take(self.phase_count) {
+            acc.fill(zero);
             for (tap, row) in taps.iter().enumerate().take(split).skip(self.tap_start) {
-                accumulate_tap(simd, row[phase], &past_stream[tap..], &mut acc[..chunks]);
+                accumulate_tap(
+                    simd,
+                    row.get(phase).copied().unwrap_or_default(),
+                    past_stream.get(tap..).unwrap_or_default(),
+                    acc,
+                );
             }
             for (tap, row) in taps.iter().enumerate().take(self.tap_end).skip(fut_first) {
-                let base = tap - past_len;
-                accumulate_tap(simd, row[phase], &raw_after_0[base..], &mut acc[..chunks]);
+                let base = tap.saturating_sub(past_len);
+                accumulate_tap(
+                    simd,
+                    row.get(phase).copied().unwrap_or_default(),
+                    raw_after_0.get(base..).unwrap_or_default(),
+                    acc,
+                );
             }
-            for (peak_v, sum_v) in peak_vecs[..chunks].iter_mut().zip(&acc[..chunks]) {
+            for (peak_v, sum_v) in peak_vecs.iter_mut().zip(acc.iter()) {
                 *peak_v = peak_v.max(sum_v.abs());
             }
         }
-        let frames = chunks * FAST_LANE_LEN;
+        let frames = chunks.saturating_mul(FAST_LANE_LEN);
         let mut shifted = [0.0_f32; MAX_FAST_CHUNKS * FAST_LANE_LEN + 1];
-        shifted[0] = (*shared).max(0.0);
-        for (c, peak_v) in peak_vecs[..chunks].iter().enumerate() {
-            let dst = 1 + c * FAST_LANE_LEN;
-            shifted[dst..dst + FAST_LANE_LEN].copy_from_slice(peak_v.as_slice());
+        if let Some(first) = shifted.first_mut() {
+            *first = (*shared).max(0.0);
         }
-        *shared = shifted[frames];
-        for (c, peak_v) in peak_vecs[..chunks].iter().enumerate() {
-            let off = c * FAST_LANE_LEN;
-            let curr_v = f32x8::from_slice(simd, &current[1 + off..1 + off + FAST_LANE_LEN])
-                .abs()
-                .max(zero);
-            let behind_v = f32x8::from_slice(simd, &shifted[off..off + FAST_LANE_LEN]);
+        for (dst, peak_v) in shifted
+            .get_mut(1..)
+            .unwrap_or_default()
+            .as_chunks_mut::<FAST_LANE_LEN>()
+            .0
+            .iter_mut()
+            .zip(peak_vecs.iter())
+        {
+            dst.copy_from_slice(peak_v.as_slice());
+        }
+        *shared = shifted.get(frames).copied().unwrap_or_default();
+        for (((peak_v, current), behind), out) in peak_vecs
+            .iter()
+            .zip(
+                current
+                    .get(1..)
+                    .unwrap_or_default()
+                    .as_chunks::<FAST_LANE_LEN>()
+                    .0
+                    .iter(),
+            )
+            .zip(shifted.as_chunks::<FAST_LANE_LEN>().0.iter())
+            .zip(
+                out_peaks
+                    .get_mut(1..)
+                    .unwrap_or_default()
+                    .as_chunks_mut::<FAST_LANE_LEN>()
+                    .0
+                    .iter_mut(),
+            )
+        {
+            let curr_v = f32x8::from_slice(simd, current).abs().max(zero);
+            let behind_v = f32x8::from_slice(simd, behind);
             let out_v = curr_v.max(*peak_v).max(behind_v);
-            out_peaks[1 + off..1 + off + FAST_LANE_LEN].copy_from_slice(out_v.as_slice());
+            out.copy_from_slice(out_v.as_slice());
         }
     }
 }
@@ -224,20 +309,17 @@ fn accumulate_tap<S: Simd>(simd: S, coeff_scalar: f32, stream: &[f32], acc: &mut
         return;
     }
     let coeff = f32x8::splat(simd, coeff_scalar);
-    let mut c = 0;
-    while c + 2 <= acc.len() {
-        let o0 = c * FAST_LANE_LEN;
-        let o1 = o0 + FAST_LANE_LEN;
-        let x0 = f32x8::from_slice(simd, &stream[o0..o0 + FAST_LANE_LEN]);
-        let x1 = f32x8::from_slice(simd, &stream[o1..o1 + FAST_LANE_LEN]);
-        acc[c] = coeff.mul_add_precise(x0, acc[c]);
-        acc[c + 1] = coeff.mul_add_precise(x1, acc[c + 1]);
-        c += 2;
+    let mut inputs = stream.as_chunks::<FAST_LANE_LEN>().0.iter();
+    let (pairs, remainder) = acc.as_chunks_mut::<2>();
+    for [first, second] in pairs {
+        let (Some(x0), Some(x1)) = (inputs.next(), inputs.next()) else {
+            return;
+        };
+        *first = coeff.mul_add_precise(f32x8::from_slice(simd, x0), *first);
+        *second = coeff.mul_add_precise(f32x8::from_slice(simd, x1), *second);
     }
-    if c < acc.len() {
-        let o0 = c * FAST_LANE_LEN;
-        let x0 = f32x8::from_slice(simd, &stream[o0..o0 + FAST_LANE_LEN]);
-        acc[c] = coeff.mul_add_precise(x0, acc[c]);
+    if let (Some(last), Some(input)) = (remainder.first_mut(), inputs.next()) {
+        *last = coeff.mul_add_precise(f32x8::from_slice(simd, input), *last);
     }
 }
 
@@ -259,29 +341,16 @@ fn tap_is_pos_zero(row: &[f32], first_phase: usize, phase_count: usize) -> bool 
 }
 
 #[inline(always)]
-pub(super) fn fill_window<const TAPS: usize>(
-    past: &[f32],
+pub(super) fn fill_window<'a, const TAPS: usize>(
+    past: &'a [f32],
     sample: f32,
-    future: &[f32],
+    future: &'a [f32],
     held: f32,
-) -> [f32; TAPS] {
-    let mut window = [held; TAPS];
-    let past_copy = past.len().min(TAPS);
-    if let (Some(dst), Some(src)) = (window.get_mut(..past_copy), past.get(..past_copy)) {
-        dst.copy_from_slice(src);
-    }
-    if let Some(slot) = window.get_mut(past.len()) {
-        *slot = sample;
-    }
-    let fut_start = past.len().saturating_add(1);
-    if fut_start < TAPS {
-        let avail = TAPS.saturating_sub(fut_start).min(future.len());
-        if let (Some(dst), Some(src)) = (
-            window.get_mut(fut_start..fut_start.saturating_add(avail)),
-            future.get(..avail),
-        ) {
-            dst.copy_from_slice(src);
-        }
-    }
-    window
+) -> impl Iterator<Item = f32> + Clone + 'a {
+    past.iter()
+        .copied()
+        .chain(std::iter::once(sample))
+        .chain(future.iter().copied())
+        .chain(std::iter::repeat(held))
+        .take(TAPS)
 }
