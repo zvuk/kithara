@@ -225,6 +225,12 @@ pub enum SignalPathStage {
         lossless: Option<bool>,
         /// Source bitrate in kilobits per second when known.
         bitrate_kbps: Option<u32>,
+        /// Source significant bits. This is not container width.
+        source_bit_depth: Option<u16>,
+        /// Source `PCM` representation when known.
+        source_format: Option<PcmRepresentation>,
+        /// Source channel order when known.
+        source_layout: Option<ChannelLayout>,
         /// Stage evidence.
         evidence: StageEvidence,
     },
@@ -336,7 +342,7 @@ pub enum SignalPathVerdict {
 pub struct SignalPathSnapshot {
     /// Stages in fixed processing order.
     pub stages: Vec<SignalPathStage>,
-    /// Verdict, or `None` when exclusive evidence is incomplete.
+    /// Verdict, or `None` when exclusive evidence is incomplete or inconsistent.
     pub verdict: Option<SignalPathVerdict>,
 }
 
@@ -355,7 +361,7 @@ impl SignalPathSnapshot {
 ///
 /// Known alterations win. A transparent shared mixer stays [`SignalPathVerdict::Shared`].
 /// Exclusive [`SignalPathVerdict::BitPerfect`] needs affirmative preservation.
-/// Incomplete exclusive evidence returns `None`.
+/// Incomplete or inconsistent exclusive evidence returns `None`.
 #[must_use]
 pub fn verdict(inputs: &PathInputs) -> Option<SignalPathVerdict> {
     let reasons = alteration_reasons(inputs);
@@ -382,6 +388,9 @@ fn stages(inputs: &PathInputs) -> Vec<SignalPathStage> {
             channels: inputs.media.channels,
             lossless: inputs.media.codec.map(codec_is_lossless),
             bitrate_kbps: inputs.source_bitrate_kbps,
+            source_bit_depth: inputs.source_bit_depth,
+            source_format: inputs.source_format,
+            source_layout: inputs.source_layout,
             evidence: inputs.evidence.transport,
         },
         SignalPathStage::LoudnessTrim {
@@ -593,26 +602,35 @@ fn exclusive_bit_perfect(inputs: &PathInputs) -> bool {
 }
 
 fn exclusive_hops_exact(inputs: &PathInputs) -> bool {
-    stage_list(inputs).into_iter().all(|evidence| {
-        evidence.conversion == Some(ConversionPreservation::Exact)
-            && evidence.graph.is_some_and(|format| format.bit_depth > 0)
-            && evidence.significant_bits.is_some_and(|bits| bits > 0)
-            && evidence.dither == Some(AppliedDither::None)
-            && evidence.external_port.is_some() == evidence.return_format.is_some()
-            && [
-                evidence.graph,
-                evidence.cache,
-                evidence.external_port,
-                evidence.return_format,
-            ]
+    inputs.device.sample_format.is_some()
+        && stage_list(inputs)
             .into_iter()
-            .flatten()
-            .all(|format| representation_capacity(format).is_some_and(|capacity| capacity > 0))
-    }) && inputs
-        .device
-        .sample_format
-        .and_then(representation_capacity)
-        .is_some_and(|capacity| capacity > 0)
+            .enumerate()
+            .all(|(index, evidence)| {
+                let Some(bits) = evidence.significant_bits.filter(|bits| *bits > 0) else {
+                    return false;
+                };
+                evidence.conversion == Some(ConversionPreservation::Exact)
+                    && evidence.graph.is_some()
+                    && evidence.dither == Some(AppliedDither::None)
+                    && evidence.external_port.is_some() == evidence.return_format.is_some()
+                    && [
+                        evidence.graph,
+                        evidence.cache,
+                        evidence.external_port,
+                        evidence.return_format,
+                        if index == 6 {
+                            inputs.device.sample_format
+                        } else {
+                            None
+                        },
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .all(|format| {
+                        representation_capacity(format).is_some_and(|capacity| capacity >= bits)
+                    })
+            })
 }
 
 fn stage_list(inputs: &PathInputs) -> [StageEvidence; 7] {
@@ -944,6 +962,36 @@ mod tests {
     }
 
     #[kithara::test]
+    fn transport_snapshot_keeps_source_precision_and_layout() {
+        for (bits, format, layout) in [
+            (Some(16), Some(I24), Some(ChannelLayout::MONO)),
+            (Some(24), Some(F32), Some(ChannelLayout::STEREO)),
+            (None, None, None),
+        ] {
+            let mut inputs = exclusive_pcm16();
+            inputs.source_bit_depth = bits;
+            inputs.source_format = format;
+            inputs.source_layout = layout;
+            let snapshot = SignalPathSnapshot::from_inputs(&inputs);
+            match &snapshot.stages[0] {
+                SignalPathStage::TransportAndCodec {
+                    source_bit_depth,
+                    source_format,
+                    source_layout,
+                    evidence,
+                    ..
+                } => {
+                    assert_eq!(*source_bit_depth, inputs.source_bit_depth);
+                    assert_eq!(*source_format, inputs.source_format);
+                    assert_eq!(*source_layout, inputs.source_layout);
+                    assert_eq!(*evidence, inputs.evidence.transport);
+                }
+                other => panic!("unexpected transport stage: {other:?}"),
+            }
+        }
+    }
+
+    #[kithara::test]
     fn absent_transport_facts_stay_absent() {
         let mut inputs = exclusive_pcm16();
         inputs.media = MediaInfo::default();
@@ -983,6 +1031,44 @@ mod tests {
             verdict(&exclusive_pcm16()),
             Some(SignalPathVerdict::BitPerfect)
         );
+    }
+
+    #[kithara::test]
+    fn contradictory_stage_precision_withholds_bit_perfect() {
+        let graph = StageEvidence {
+            significant_bits: Some(32),
+            ..exact_evidence(F32, 16)
+        };
+        let cache = StageEvidence {
+            cache: Some(I16),
+            ..exact_evidence(F32, 24)
+        };
+        let external_port = StageEvidence {
+            external_port: Some(I16),
+            return_format: Some(F32),
+            ..exact_evidence(F32, 24)
+        };
+        let return_format = StageEvidence {
+            external_port: Some(F32),
+            return_format: Some(I16),
+            ..exact_evidence(F32, 24)
+        };
+        let verdicts = [graph, cache, external_port, return_format].map(|evidence| {
+            let mut inputs = exclusive_pcm16();
+            inputs.evidence.eq_fx = evidence;
+            let contradictory = verdict(&inputs);
+            inputs.evidence.eq_fx.significant_bits = Some(16);
+            assert_eq!(verdict(&inputs), Some(SignalPathVerdict::BitPerfect));
+            contradictory
+        });
+        assert_eq!(verdicts, [None, None, None, None]);
+    }
+
+    #[kithara::test]
+    fn contradictory_output_precision_withholds_bit_perfect() {
+        let mut inputs = exclusive_pcm16();
+        inputs.evidence.output.significant_bits = Some(24);
+        assert_eq!(verdict(&inputs), None);
     }
 
     #[kithara::test]
