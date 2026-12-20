@@ -57,17 +57,20 @@ impl RealDft {
         let setup = NonNull::new(setup).ok_or(DftError::Setup)?;
         // SAFETY: setup is live; vDSP shares its tables with the inverse of this length.
         let inverse = unsafe { vDSP_DFT_zrop_CreateSetup(setup.as_ptr(), len, consts::INVERSE) };
-        if let Some(inverse) = NonNull::new(inverse) {
-            Ok(Self {
-                setup,
-                inverse,
-                half,
-            })
-        } else {
-            // SAFETY: setup came from CreateSetup and is destroyed once on this path.
-            unsafe { vDSP_DFT_DestroySetup(setup.as_ptr()) };
-            Err(DftError::Setup)
-        }
+        NonNull::new(inverse).map_or_else(
+            || {
+                // SAFETY: setup came from CreateSetup and is destroyed once on this path.
+                unsafe { vDSP_DFT_DestroySetup(setup.as_ptr()) };
+                Err(DftError::Setup)
+            },
+            |inverse| {
+                Ok(Self {
+                    setup,
+                    inverse,
+                    half,
+                })
+            },
+        )
     }
 
     /// # Errors
