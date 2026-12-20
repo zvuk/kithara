@@ -277,22 +277,14 @@ impl BypassVisitor<'_> {
     /// Macro grammars mix Rust expressions, types, and token fragments.
     fn scan_macro_syntax(&mut self, input: ParseStream<'_>) -> bool {
         let fork = input.fork();
-        if input.peek(syn::Token![use]) {
-            let Ok(item) = fork.parse::<ItemUse>() else {
-                return false;
-            };
+        if let Ok(item) = fork.parse::<Item>()
+            && !matches!(&item, Item::Verbatim(_))
+        {
             input.advance_to(&fork);
-            self.visit_item_use(&item);
+            self.visit_item(&item);
             return true;
         }
-        if input.peek(syn::Token![extern]) {
-            let Ok(item) = fork.parse::<ItemExternCrate>() else {
-                return false;
-            };
-            input.advance_to(&fork);
-            self.visit_item_extern_crate(&item);
-            return true;
-        }
+        let fork = input.fork();
         if let Ok(expr) = fork.parse::<syn::Expr>() {
             input.advance_to(&fork);
             self.visit_expr(&expr);
@@ -311,6 +303,31 @@ impl BypassVisitor<'_> {
         input.advance_to(&fork);
         self.visit_expr_path(&path);
         true
+    }
+
+    fn scan_macro_rules(&mut self, stream: TokenStream) {
+        let tokens: Vec<_> = stream.into_iter().collect();
+        let mut tail = tokens.as_slice();
+        while let [
+            TokenTree::Group(_),
+            TokenTree::Punct(equal),
+            TokenTree::Punct(arrow),
+            TokenTree::Group(transcriber),
+            rest @ ..,
+        ] = tail
+        {
+            if equal.as_char() != '=' || arrow.as_char() != '>' {
+                break;
+            }
+            self.scan_macro_tokens(transcriber.stream());
+            if let [TokenTree::Punct(separator), rest @ ..] = rest
+                && separator.as_char() == ';'
+            {
+                tail = rest;
+            } else {
+                break;
+            }
+        }
     }
 
     fn flag(&mut self, line: usize, crate_ident: String) {
@@ -362,7 +379,11 @@ impl BypassVisitor<'_> {
 impl<'ast> Visit<'ast> for BypassVisitor<'_> {
     fn visit_macro(&mut self, item: &'ast syn::Macro) {
         visit::visit_macro(self, item);
-        self.scan_macro_tokens(item.tokens.clone());
+        if item.path.is_ident("macro_rules") {
+            self.scan_macro_rules(item.tokens.clone());
+        } else {
+            self.scan_macro_tokens(item.tokens.clone());
+        }
     }
 
     fn visit_item_use(&mut self, item: &'ast ItemUse) {

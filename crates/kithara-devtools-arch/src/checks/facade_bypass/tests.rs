@@ -304,6 +304,30 @@ fn macro_path_roots_survive_repetitions() {
     }
 }
 
+#[test]
+fn macro_rules_scan_transcribers_and_ignore_matchers() {
+    for definition in [
+        "macro_rules! m { (kithara_stream::MediaInfo) => { kithara::stream::MediaInfo }; }",
+        "wrap! { macro_rules! m { (kithara_stream::MediaInfo) => { kithara::stream::MediaInfo }; } }",
+        "macro_rules! m { (kithara_stream::MediaInfo) => [kithara::stream::MediaInfo]; [$ty:ty] => ($ty); }",
+        "macro_rules! outer { () => { macro_rules! inner { (kithara_stream::MediaInfo) => { kithara::stream::MediaInfo }; } }; }",
+    ] {
+        assert!(hits(definition, &render_exports()).is_empty(), "{definition}");
+    }
+    for definition in [
+        "macro_rules! m { (kithara::stream::MediaInfo) => { kithara_stream::MediaInfo }; }",
+        "wrap! { macro_rules! m { (kithara::stream::MediaInfo) => { kithara_stream::MediaInfo }; } }",
+        "macro_rules! m { (kithara::stream::MediaInfo) => [kithara::stream::MediaInfo]; [$ty:ty] => (kithara_stream::MediaInfo); }",
+        "macro_rules! outer { () => { macro_rules! inner { (kithara::stream::MediaInfo) => { kithara_stream::MediaInfo }; } }; }",
+    ] {
+        assert_eq!(
+            hits(definition, &render_exports()),
+            [(1, "kithara_stream".into(), "kithara::stream".into())],
+            "{definition}"
+        );
+    }
+}
+
 fn write_pkg(root: &Path, rel: &str, name: &str, source_rel: &str, source: &str) {
     let dir = root.join(rel);
     fs::create_dir_all(dir.join(Path::new(source_rel).parent().unwrap_or(Path::new("."))))
