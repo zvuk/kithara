@@ -16,3 +16,7 @@ mod slow;
 mod trace;
 
 pub use cli::{PerfArgs, run};
+
+#[cfg(test)]
+#[path = "../tests/contracts/fixtures.rs"]
+mod contract_fixtures;

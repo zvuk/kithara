@@ -9,8 +9,8 @@ use clap::{Args, Subcommand};
 use kithara_devtools_context::Ctx;
 
 use crate::{
-    lanes::RunPaths, matrix, matrix::MatrixParams, profile, profile::ProfileParams, report, slow,
-    trace, trace::TraceParams,
+    evidence, lanes::RunPaths, matrix, matrix::MatrixParams, profile, profile::ProfileParams,
+    report, slow, trace, trace::TraceParams,
 };
 
 #[derive(Debug, Args)]
@@ -164,7 +164,7 @@ pub fn run(args: &PerfArgs, ctx: &Ctx) -> Result<()> {
             let lane = match &cli.lane {
                 Some(lane) => lane.clone(),
                 None => {
-                    slow::load_report(&RunPaths::new(&data_dir, &cli.run_id), &cli.run_id)?
+                    evidence::read_plan(&RunPaths::new(&data_dir, &cli.run_id), &cli.run_id)?
                         .primary_lane
                 }
             };
@@ -183,7 +183,8 @@ pub fn run(args: &PerfArgs, ctx: &Ctx) -> Result<()> {
             let lane = match &cli.lane {
                 Some(lane) => lane.clone(),
                 None => {
-                    slow::load_report(&RunPaths::new(&data_dir, &cli.run_id), &cli.run_id)?
+                    evidence::read_plan(&RunPaths::new(&data_dir, &cli.run_id), &cli.run_id)
+                        .context("cannot resolve primary report lane; specify --lane to invalidate a known report")?
                         .primary_lane
                 }
             };

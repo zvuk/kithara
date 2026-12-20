@@ -317,16 +317,7 @@ mod tests {
     }
 
     fn one_stack_profile(cpu_delta: serde_json::Value) -> serde_json::Value {
-        serde_json::json!({
-            "meta": {"interval": 1.0},
-            "threads": [{
-                "samples": {"stack": [0], "threadCPUDelta": cpu_delta},
-                "stackTable": {"frame": [0], "prefix": [null]},
-                "frameTable": {"func": [0]},
-                "funcTable": {"name": [0]},
-                "stringArray": ["worker"]
-            }]
-        })
+        crate::contract_fixtures::gecko_samples(serde_json::json!([0]), Some(cpu_delta), None)
     }
 
     #[test]
@@ -379,23 +370,7 @@ mod tests {
         cpu: serde_json::Value,
         length: Option<usize>,
     ) -> serde_json::Value {
-        let mut samples = serde_json::json!({
-            "stack": stack,
-            "threadCPUDelta": cpu,
-        });
-        if let Some(length) = length {
-            samples["length"] = serde_json::json!(length);
-        }
-        serde_json::json!({
-            "meta": {"interval": 1.0},
-            "threads": [{
-                "samples": samples,
-                "stackTable": {"frame": [0], "prefix": [null]},
-                "frameTable": {"func": [0]},
-                "funcTable": {"name": [0]},
-                "stringArray": ["worker"]
-            }]
-        })
+        crate::contract_fixtures::gecko_samples(stack, Some(cpu), length)
     }
 
     #[test]

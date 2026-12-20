@@ -122,8 +122,10 @@ fn concurrent_collectors_publish_exactly_one_complete_bundle() {
     assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
     assert_eq!(results.iter().filter(|result| result.is_err()).count(), 1);
     let committed = evidence_dir(profiles.path());
-    let recorded =
-        read_profile_selection(&committed.join("selection.json")).expect("complete selection");
+    let recorded: ProfileSelection = serde_json::from_slice(
+        &fs::read(committed.join("selection.json")).expect("selection bytes"),
+    )
+    .expect("complete selection");
     assert_eq!(recorded.commit, selection.commit);
     assert_eq!(
         fs::read_to_string(committed.join("isolated.json")).expect("complete runs"),
@@ -150,4 +152,28 @@ fn abandoned_private_attempt_does_not_block_retry_or_get_deleted() {
             .join("selection.json")
             .is_file()
     );
+}
+
+#[test]
+fn many_captures_release_descriptors_and_still_reject_file_aliases() {
+    let profiles = tempfile::tempdir().expect("profile fixture");
+    let mut runs = Vec::new();
+    let mut expected = Vec::new();
+    for index in 0..128 {
+        let name = format!("offender_{index}");
+        let capture = sampled_profile(profiles.path(), "suite", &name);
+        runs.push(isolated("suite", &name, capture));
+        expected.push(identity("suite", &name));
+    }
+    let summaries = validate_profiles(&runs, &expected, profiles.path(), 0, "worker")
+        .expect("independent profiles fit a bounded descriptor budget");
+    assert_eq!(summaries.len(), 128);
+    let alias = capture_path(profiles.path(), "suite", "alias");
+    fs::hard_link(capture_path(profiles.path(), "suite", "offender_0"), &alias)
+        .expect("alias capture");
+    runs.push(isolated("suite", "alias", alias));
+    expected.push(identity("suite", "alias"));
+    let error = validate_profiles(&runs, &expected, profiles.path(), 0, "worker")
+        .expect_err("bounded descriptor use must preserve alias checks");
+    assert_eq!(error.to_string(), "profile file reused for suite alias");
 }

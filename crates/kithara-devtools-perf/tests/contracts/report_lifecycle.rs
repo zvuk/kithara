@@ -165,3 +165,27 @@ fn quoted_owned_report_does_not_authorize_replacement_of_an_unowned_document() {
         foreign
     );
 }
+
+#[test]
+fn profile_bundle_requalifies_after_relocation() {
+    let (temp, paths, _) = profiled_lane(&sampled_profile(0), "ok one\n");
+    let project = report_project();
+    crate::report::run(&project, temp.path(), "run", LANE).expect("original qualification");
+    let original = fs::read(paths.report_md(LANE)).expect("original report");
+    let records: Vec<crate::profile::IsolatedRun> = serde_json::from_slice(
+        &fs::read(paths.profile_evidence_dir(LANE).join("isolated.json"))
+            .expect("capture metadata"),
+    )
+    .expect("capture records");
+    assert!(records.iter().all(|run| run.profile_path.is_relative()));
+    let relocated = tempfile::tempdir().expect("extracted artifact root");
+    fs::rename(&paths.run_dir, relocated.path().join("run")).expect("relocate artifact tree");
+    assert!(!paths.run_dir.exists());
+    crate::report::run(&project, relocated.path(), "run", LANE)
+        .expect("relocated bundle requalification");
+    let relocated_paths = super::RunPaths::new(relocated.path(), "run");
+    assert_eq!(
+        fs::read(relocated_paths.report_md(LANE)).expect("relocated report"),
+        original
+    );
+}
