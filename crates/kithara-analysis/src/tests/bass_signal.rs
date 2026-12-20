@@ -135,7 +135,8 @@ fn energy_builder(pools: &Pools, windows: NonZeroU32) -> Built {
 }
 
 fn weighted_builder(pools: &Pools, revision: u64, frames: u64) -> Built {
-    let preparation = WeightedPreparation::new(revision, vec![0..frames]).expect("prep");
+    let preparation =
+        WeightedPreparation::new(revision, std::iter::once(0..frames).collect()).expect("prep");
     energy_builder(pools, NonZeroU32::MIN.saturating_add(3))
         .with_loudness()
         .with_weighted_loudness(preparation)

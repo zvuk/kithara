@@ -188,7 +188,7 @@ fn query_bounds_and_coverage_gaps_keep_measured_windows() {
     hole.remove(25..50);
     let sparse = map(&sparse_lows(), hole, ChannelLayout::STEREO);
     assert!(windows(&sparse, 10..10).is_empty());
-    assert!(windows(&sparse, 40..10).is_empty());
+    assert!(windows(&sparse, Range { start: 40, end: 10 }).is_empty());
     assert!(windows(&sparse, 500..600).is_empty());
     assert_eq!(sparse.bass_occupancy(500..600, THRESHOLD_DB), None);
     assert_eq!(sparse.bass_occupancy(0..200, f32::NAN), None);
