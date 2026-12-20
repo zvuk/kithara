@@ -100,10 +100,6 @@ pub(crate) fn run(cmd: WasmCommand, ctx: &Ctx) -> Result<()> {
     }
 }
 
-/// The parts of the pinned nightly that rebuild `std` for WASM: the sources,
-/// and the standard library of the WASM target.
-const NIGHTLY_WASM_PARTS: [&str; 2] = ["rust-src", "rust-std-wasm32-unknown-unknown"];
-
 /// Make the pinned nightly able to rebuild `std` for WASM.
 ///
 /// A CI host gets its toolchains from its default branch, so a review ref that
@@ -127,7 +123,7 @@ pub(super) fn ensure_wasm_toolchain(process: &Process) -> Result<()> {
             "list installed Rust components",
         )
         .is_ok_and(|installed| {
-            NIGHTLY_WASM_PARTS
+            consts::NIGHTLY_WASM_PARTS
                 .iter()
                 .all(|part| installed.lines().any(|line| line.starts_with(*part)))
         });
