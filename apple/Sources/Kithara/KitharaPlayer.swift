@@ -460,7 +460,8 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
         let bridge = PlayerObserverBridge(subject: _eventSubject)
         _inner.setObserver(observer: bridge)
         _eventCancellable = _eventSubject.sink { [weak self] event in
-            self?.syncCurrentItem(with: event)
+            guard case .currentItemChanged = event else { return }
+            self?.publishCurrentItem()
         }
         bindPlatformAudioSession()
     }
@@ -598,11 +599,6 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
 
     private let _knownItems = LockedValue(ItemRegistry())
     private let _currentItemDelivery = DispatchQueue(label: "com.kithara.current-item")
-
-    private func syncCurrentItem(with event: FfiPlayerEvent) {
-        guard case .currentItemChanged = event else { return }
-        publishCurrentItem()
-    }
 
     private func publishCurrentItem() {
         let revision = _knownItems.withLock { $0.settledRevision }
