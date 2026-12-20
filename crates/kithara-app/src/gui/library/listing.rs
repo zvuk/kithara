@@ -71,7 +71,7 @@ fn track(file: &Path) -> Option<Track> {
     Some(Track::new(title, file.to_str()?.to_owned()))
 }
 
-fn playable(path: &Path) -> bool {
+pub(in crate::gui) fn playable(path: &Path) -> bool {
     path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
         AudioCodec::parse_extension(ext).is_some()
             || ContainerFormat::parse_extension(ext).is_some()

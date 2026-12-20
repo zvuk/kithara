@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use crate::{draw::Pt, validate::Gesture};
 
@@ -111,6 +111,18 @@ impl Published {
     }
 }
 
+/// Operating system file drag-and-drop notification forwarded by a GUI host.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum OsFileEvent {
+    /// An external file or folder is hovering over the window at logical pointer `at`.
+    Hovered { path: PathBuf, at: Option<Pt> },
+    /// The external file drag left the window without dropping.
+    HoverLeft,
+    /// An external file or folder was dropped onto the window at logical pointer `at`.
+    Dropped { path: PathBuf, at: Option<Pt> },
+}
+
 /// What a host is handed once a document's publication settled.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -121,4 +133,49 @@ pub enum UiEvent {
         value: WriteValue,
     },
     Window(WindowCommand),
+    /// An external file drag the operating system reported for this window.
+    OsFile(OsFileEvent),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use kithara_test_utils::kithara;
+
+    use super::{OsFileEvent, UiEvent};
+    use crate::draw::Pt;
+
+    #[kithara::test]
+    fn os_file_events_keep_their_path_and_point() {
+        let path = PathBuf::from("/library/track.wav");
+        let at = Some(Pt { x: 12.0, y: 8.0 });
+        let hovered = OsFileEvent::Hovered {
+            path: path.clone(),
+            at,
+        };
+        let dropped = OsFileEvent::Dropped {
+            path: path.clone(),
+            at,
+        };
+
+        assert_eq!(
+            hovered,
+            OsFileEvent::Hovered {
+                path: path.clone(),
+                at,
+            }
+        );
+        assert_eq!(dropped, OsFileEvent::Dropped { path, at });
+        assert_ne!(hovered, dropped);
+        assert_ne!(hovered, OsFileEvent::HoverLeft);
+        assert_eq!(
+            UiEvent::OsFile(hovered.clone()),
+            UiEvent::OsFile(OsFileEvent::Hovered {
+                path: PathBuf::from("/library/track.wav"),
+                at,
+            })
+        );
+        assert_ne!(UiEvent::OsFile(dropped), UiEvent::OsFile(hovered));
+    }
 }

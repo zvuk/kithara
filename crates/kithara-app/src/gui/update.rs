@@ -137,6 +137,14 @@ pub(crate) fn update(state: &mut Kithara, message: Message) -> Task<Message> {
             state.ui.cache.window.set_size(size);
             Task::none()
         }
+        Message::PointerMoved(pt) => {
+            state.ui.cache.set_pointer(Some(pt));
+            Task::none()
+        }
+        Message::OsFile(event) => {
+            super::drop::handle_os_file(state, event);
+            Task::none()
+        }
         Message::Window(command) => window_task(state, command),
         Message::WindowCloseRequested => close(state),
     };

@@ -39,6 +39,7 @@ pub(super) struct ModuleHost<'a> {
     pub(super) chrome: ChromeStyle,
     pub(super) collapsed: bool,
     pub(super) drop: Option<Border>,
+    pub(super) os_hovered: bool,
 }
 
 pub(super) fn module_host<'a>(
@@ -49,6 +50,7 @@ pub(super) fn module_host<'a>(
         child,
         layout: HostedLayout::module(spec),
         outline: spec.drop.unwrap_or_default(),
+        os_hovered: spec.os_hovered,
     })
 }
 
@@ -61,6 +63,7 @@ pub(super) fn pressable<'a>(
         child,
         layout: HostedLayout::pressable(path, presses),
         outline: Border::default(),
+        os_hovered: false,
     })
 }
 
@@ -74,6 +77,7 @@ pub(super) fn host<'a>(
         child,
         layout: HostedLayout::new(root, ctx, skin),
         outline: Border::default(),
+        os_hovered: false,
     })
 }
 
@@ -81,6 +85,7 @@ struct Host<'a> {
     child: Element<'a, Published>,
     layout: HostedLayout,
     outline: Border,
+    os_hovered: bool,
 }
 
 struct State {
@@ -279,7 +284,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             cursor,
             viewport,
         );
-        if tree.state.downcast_ref::<State>().zone.hovered {
+        if tree.state.downcast_ref::<State>().zone.hovered || self.os_hovered {
             renderer.fill_quad(
                 Quad {
                     bounds: layout.bounds(),
@@ -1956,6 +1961,7 @@ mod tests {
             chrome: ChromeStyle::Plain,
             collapsed: false,
             drop: Some(Border::default()),
+            os_hovered: false,
         };
         let content = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
             .on_move(|_| Published::window(WindowCommand::Minimize))
@@ -2072,6 +2078,7 @@ mod tests {
             chrome: ChromeStyle::Full,
             collapsed: false,
             drop: Some(Border::default()),
+            os_hovered: false,
         };
         let content = Space::new().width(Length::Fill).height(Length::Fill).into();
         let child = chrome_child(content, instance, ChromeStyle::Full, false);
@@ -2133,6 +2140,7 @@ mod tests {
             child,
             layout: HostedLayout::Control(None),
             outline: Border::default(),
+            os_hovered: false,
         });
         let renderer = headless_renderer();
         let viewport = Size::new(100.0, 40.0);
@@ -2210,6 +2218,7 @@ mod tests {
             child,
             layout: HostedLayout::Control(None),
             outline: Border::default(),
+            os_hovered: false,
         });
         let renderer = headless_renderer();
         let viewport = Size::new(100.0, 40.0);
@@ -2526,6 +2535,7 @@ mod tests {
                 child,
                 layout,
                 outline: Border::default(),
+                os_hovered: false,
             });
             let (tree, node) = layout_tree(&mut element, &renderer, viewport);
 
@@ -4849,6 +4859,7 @@ mod tests {
             child,
             layout: HostedLayout::new(root, ctx(&ui, &reads), builtin::skin()),
             outline: Border::default(),
+            os_hovered: false,
         });
         let renderer = headless_renderer();
         let viewport = Size::new(100.0, 40.0);

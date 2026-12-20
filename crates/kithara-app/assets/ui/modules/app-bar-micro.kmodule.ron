@@ -53,7 +53,55 @@
                             ])),
                     ],
                 )),
+                Reveal(from: 420.0, child: Row(
+                    gap: 0.0,
+                    pad: 0.0,
+                    size: (w: Shrink, h: Fill),
+                    children: [
+                        Optional(
+                            id: "notice-block",
+                            hidden: Model(id: "ui.notice.hidden"),
+                            child: Row(
+                                id: "notice",
+                                gap: 8.0,
+                                pad_x: 8.0,
+                                size: (w: Shrink, h: Fill),
+                                children: [
+                                    Text(
+                                        id: "notice-text",
+                                        style: Note,
+                                        read: Model(id: "ui.notice.text"),
+                                        size: (w: Shrink, h: Fill),
+                                    ),
+                                    Pressable(
+                                        id: "notice-dismiss",
+                                        press: Command(id: "ui.notice.dismiss"),
+                                        child: Text(
+                                            id: "notice-dismiss-label",
+                                            style: MicroLabel,
+                                            label: "@notice.dismiss",
+                                        ),
+                                    ),
+                                ],
+                            ),
+                        ),
+                    ],
+                )),
+                Reveal(from: 420.0, child: Pressable(
+                    id: "open-url-open",
+                    press: Command(id: "ui.open_url.show"),
+                    child: Row(
+                        id: "open-url-cell",
+                        gap: 0.0,
+                        pad: 8.0,
+                        size: (w: Shrink, h: Fill),
+                        children: [
+                            Text(id: "open-url-label", style: MicroLabel, label: "@bar.open_url"),
+                        ],
+                    ),
+                )),
                 SettingsButton(id: "settings-open", write: View(id: "/settings", set: On)),
+                Include(id: "open-url", source: "app-open-url.kmodule.ron"),
                 Include(id: "settings", source: "app-settings.kmodule.ron"),
                 Optional(id: "window-block", hidden: Model(id: "ui.window.chrome_hidden", with: { "window": "1" }),
                     child: WindowControls(id: "window", style: Standard)),

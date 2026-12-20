@@ -622,7 +622,7 @@ where
         }
     }
 
-    fn light_zones(&mut self, hovered: Option<&str>) {
+    pub(crate) fn light_zones(&mut self, hovered: Option<&str>) {
         for watched in &self.watched {
             let Watched::Zone { id, path } = &watched.item else {
                 continue;

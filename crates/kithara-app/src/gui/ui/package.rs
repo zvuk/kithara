@@ -12,7 +12,7 @@ use kithara::ui::{
 };
 use kithara_app_library::SECTIONS;
 
-use super::{cache::DeckLayout, endpoints::Registry};
+use super::{cache::DeckLayout, registry::Registry};
 use crate::gui::{library::SourceAdditions, settings::SECTIONS as CORE_SECTIONS};
 
 include!(concat!(env!("OUT_DIR"), "/ui_documents.rs"));
