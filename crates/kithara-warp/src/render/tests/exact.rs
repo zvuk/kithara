@@ -729,7 +729,16 @@ fn native_pitch_cascade_reports_its_full_latency(#[case] backend: StretchKind) {
             .build(),
     );
     let latency = slow.prepare_engine_latency(spec()).expect("slow latency");
-    assert_eq!(latency.get(), baseline * 3);
+    let expected_stages = match backend {
+        StretchKind::Signalsmith => 3,
+        StretchKind::Bungee => 2,
+        other => panic!("unexpected backend {other:?}"),
+    };
+    assert_eq!(
+        slow.projection_stages().expect("cascade stages"),
+        expected_stages
+    );
+    assert_eq!(latency.get(), baseline * expected_stages);
     assert_eq!(slow.engine_latency(), latency);
 }
 
