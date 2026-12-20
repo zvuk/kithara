@@ -644,6 +644,7 @@ fn target_dirs(host: &LinuxHost) -> Result<Vec<PathBuf>> {
             [
                 Container::build_root(host, runner),
                 Container::build_slots(host, runner),
+                Container::default_build_slots(host, runner),
             ]
         })
         .collect::<BTreeSet<_>>()
@@ -667,6 +668,19 @@ mod tests {
 
     use super::*;
     use crate::ci::process::Recording;
+
+    #[test]
+    fn slot_volume_trial_keeps_old_roots_in_the_budget() {
+        let mut host = crate::ci::host::linux::profile::tests::host_fixture();
+        let cache = tempfile::tempdir().unwrap();
+        host.cache_root = cache.path().to_path_buf();
+        let before = target_dirs(&host).unwrap();
+        host.runners[3].build_slots_root = Some("/lane-slots".into());
+        let after = target_dirs(&host).unwrap();
+        assert!(before.iter().all(|root| after.contains(root)));
+        assert_eq!(after.len(), before.len() + 1);
+        assert!(after.contains(&Container::build_slots(&host, &host.runners[3])));
+    }
 
     fn keep(images: &[&str]) -> Vec<String> {
         images.iter().map(|image| (*image).to_owned()).collect()

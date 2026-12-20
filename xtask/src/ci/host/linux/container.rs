@@ -179,8 +179,16 @@ impl Container<'_> {
         host.cache_root.join("target").join(&runner.name)
     }
 
-    /// Where the runners of one cache scope take their lanes' build slots.
+    /// Where this runner takes slots, isolated by cache scope on either volume.
     pub(super) fn build_slots(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
+        runner.build_slots_root.as_ref().map_or_else(
+            || Self::default_build_slots(host, runner),
+            |root| root.join(&runner.cache_scope),
+        )
+    }
+
+    /// Existing slots stay in the cleanup budget during a volume trial.
+    pub(super) fn default_build_slots(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
         host.cache_root
             .join(consts::BUILD_SLOTS_DIR)
             .join(&runner.cache_scope)
@@ -370,6 +378,38 @@ pub(crate) mod tests {
             assert_eq!(
                 Container::build_root(&host, runner),
                 host.cache_root.join("target").join(&runner.name)
+            );
+        }
+    }
+
+    #[test]
+    fn runner_slot_volume_changes_only_its_slot_mount() {
+        let mut host = host_fixture();
+        let before: Vec<_> = host
+            .runners
+            .iter()
+            .map(|runner| Container::mounts(&host, runner))
+            .collect();
+        host.runners[0].build_slots_root = Some("/lane-slots".into());
+        host.validate().expect("canary profile");
+        for (index, runner) in host.runners.iter().enumerate() {
+            let mut expected = Container::mounts(&host, runner);
+            for mount in &mut expected {
+                if index == 0 && mount.target == consts::BUILD_SLOTS_MOUNT {
+                    assert_eq!(mount.source, format!("/lane-slots/{}", runner.cache_scope));
+                    mount.source = Container::default_build_slots(&host, runner)
+                        .to_string_lossy()
+                        .into_owned();
+                }
+            }
+            assert!(
+                expected == before[index],
+                "{} changes only its slot source",
+                runner.name
+            );
+            assert_eq!(
+                told(&host, runner, consts::BUILD_SLOTS_ENV),
+                Path::new(consts::BUILD_SLOTS_MOUNT)
             );
         }
     }
