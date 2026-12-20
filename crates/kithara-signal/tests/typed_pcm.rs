@@ -136,11 +136,8 @@ where
     write_planar(&mut planar, values);
     assert_eq!(planar.as_samples().len(), planar.stride().get() * 2);
     let ranged = planar.view().range(1..3).expect("planar range");
-    assert_eq!(ranged.channel_samples(0).expect("left")[0].get(), values[2]);
-    assert_eq!(
-        ranged.channel_samples(1).expect("right")[1].get(),
-        values[5]
-    );
+    assert_eq!(ranged.channel(0).expect("left")[0].get(), values[2]);
+    assert_eq!(ranged.channel(1).expect("right")[1].get(), values[5]);
     planar
         .resize_frames(FrameCount::new(6))
         .expect("stride growth");
@@ -565,10 +562,15 @@ fn invalid_shape_meta_range_and_policy_are_rejected() {
 fn disjoint_sample_mutation_keeps_validated_storage() {
     let spec = stereo();
     let pools = typed_pools::<i16, <i16 as SampleRepr>::DefaultPolicy, 8>(BUDGET);
-    let mut chunk =
-        Chunk::<i16>::new(info(spec, 2, 0), pooled(&pools, &[1, 2, 3, 4])).expect("chunk");
+    let mut raw = [
+        admitted::<i16>(1),
+        admitted::<i16>(2),
+        admitted::<i16>(3),
+        admitted::<i16>(4),
+    ];
     {
-        let mut samples = chunk.samples_mut().expect("mut");
+        let mut samples =
+            kithara_sample::SampleSliceMut::try_from_samples_mut(&mut raw).expect("mut");
         let (mut left, mut right) = samples.split_at_mut(2).expect("split");
         left.fill(admitted::<i16>(9));
         right.fill_silence().expect("silence");
@@ -576,14 +578,12 @@ fn disjoint_sample_mutation_keeps_validated_storage() {
         let src = SampleSlice::<i16>::try_from_raw(&src_raw).expect("src");
         right.copy_from(src).expect("copy");
     }
-    assert_eq!(raws(&chunk.samples().expect("samples")), [9, 9, 5, 6]);
+    assert_eq!(raws(&raw), [9, 9, 5, 6]);
     let mut planar = Planar::<i16>::new(&pools, spec, FrameCount::new(2)).expect("planar");
-    planar
-        .channel_samples_mut(0)
+    kithara_sample::SampleSliceMut::try_from_samples_mut(planar.channel_mut(0).expect("left"))
         .expect("left")
         .fill(admitted::<i16>(4));
-    planar
-        .channel_samples_mut(1)
+    kithara_sample::SampleSliceMut::try_from_samples_mut(planar.channel_mut(1).expect("right"))
         .expect("right")
         .fill_silence()
         .expect("silence");

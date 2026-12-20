@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use kithara_bufpool::{HasPool, PoolRegion, PooledVec, SampleBuffer, VecKey};
-use kithara_sample::{Sample, SamplePolicy, SampleRepr, SampleSlice, SampleSliceMut};
+use kithara_sample::{Sample, SamplePolicy, SampleRepr};
 
 use super::storage::PlaneStorage;
 use crate::{AudioSpec, FrameCount, SignalError};
@@ -43,7 +43,7 @@ impl PlanarBuffer {
         spec: AudioSpec,
         frames: FrameCount,
     ) -> Result<Self, SignalError> {
-        Self::from_storage(pools.get::<f32>(), spec, frames)
+        Self::with_storage(pools.get::<f32>(), spec, frames)
     }
 }
 
@@ -59,12 +59,12 @@ where
         spec: AudioSpec,
         frames: FrameCount,
     ) -> Result<Self, SignalError> {
-        Self::from_storage(pools.get::<VecKey<Sample<T, P>, N>>(), spec, frames)
+        Self::with_storage(pools.get::<VecKey<Sample<T, P>, N>>(), spec, frames)
     }
 }
 
 impl<B: PlaneStorage> PlanarStorage<B> {
-    fn from_storage(samples: B, spec: AudioSpec, frames: FrameCount) -> Result<Self, SignalError> {
+    fn with_storage(samples: B, spec: AudioSpec, frames: FrameCount) -> Result<Self, SignalError> {
         spec.sample_count(frames)?;
         B::silence()?;
         let mut buffer = Self {
@@ -363,35 +363,6 @@ impl<'a, E> PlanarView<'a, E> {
     #[must_use]
     pub const fn stride(&self) -> FrameCount {
         self.stride
-    }
-}
-
-impl<T: SampleRepr, P: SamplePolicy<T>, const N: usize> Planar<T, P, N> {
-    /// Borrow one admitted channel without scanning elements.
-    /// # Errors
-    /// Returns an error for an invalid channel or policy.
-    pub fn channel_samples(&self, channel: usize) -> Result<SampleSlice<'_, T, P>, SignalError> {
-        SampleSlice::try_from_samples(self.channel(channel)?).map_err(SignalError::Samples)
-    }
-
-    /// Mutably borrow one admitted channel without raw mutable access.
-    /// # Errors
-    /// Returns an error for an invalid channel or policy.
-    pub fn channel_samples_mut(
-        &mut self,
-        channel: usize,
-    ) -> Result<SampleSliceMut<'_, T, P>, SignalError> {
-        SampleSliceMut::try_from_samples_mut(self.channel_mut(channel)?)
-            .map_err(SignalError::Samples)
-    }
-}
-
-impl<'a, T: SampleRepr, P: SamplePolicy<T>> PlanarRef<'a, T, P> {
-    /// Borrow one admitted channel without scanning elements.
-    /// # Errors
-    /// Returns an error for an invalid channel or policy.
-    pub fn channel_samples(&self, channel: usize) -> Result<SampleSlice<'a, T, P>, SignalError> {
-        SampleSlice::try_from_samples(self.channel(channel)?).map_err(SignalError::Samples)
     }
 }
 

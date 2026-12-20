@@ -79,11 +79,8 @@ fn typed_reborrows_and_range_splits_neither_scan_nor_allocate() {
         let (left, right) = ranged.samples().split_at(2).expect("frame split");
         assert_eq!(left.len() + right.len(), 6);
         let view = planar.view().range(1..3).expect("planar offset");
-        assert_eq!(view.channel_samples(0).expect("left")[0].get(), i64::MAX);
-        planar
-            .channel_samples_mut(1)
-            .expect("right")
-            .fill(replacement);
+        assert_eq!(view.channel(0).expect("left")[0].get(), i64::MAX);
+        planar.channel_mut(1).expect("right").fill(replacement);
         chunk.trim_start(FrameCount::new(1)).expect("active trim");
         assert_eq!(
             chunk
@@ -95,12 +92,15 @@ fn typed_reborrows_and_range_splits_neither_scan_nor_allocate() {
                 .get(),
             3
         );
-        let mut samples = chunk.samples_mut().expect("mutable borrow");
-        let (mut first, second) = samples.split_at_mut(2).expect("disjoint split");
-        first.fill(replacement);
-        assert_eq!(second[0].get(), 3);
+        let mut samples = kithara_sample::SampleSliceMut::try_from_samples_mut(
+            planar.channel_mut(1).expect("right"),
+        )
+        .expect("mutable borrow");
+        let (mut first, second) = samples.split_at_mut(1).expect("disjoint split");
+        first.fill(Sample::<i64, Counted>::new(19).expect("updated"));
+        assert_eq!(second[0].get(), 17);
     });
     assert_eq!(CHECKS.with(Cell::get), 0);
     assert_eq!((heap.held, heap.peak), (0, 0));
-    assert_eq!(chunk.samples().expect("samples")[0].get(), 17);
+    assert_eq!(planar.channel(1).expect("right")[0].get(), 19);
 }

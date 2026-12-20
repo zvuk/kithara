@@ -1,18 +1,11 @@
 use std::ops::Range;
 
 use kithara_bufpool::PooledVec;
-use kithara_sample::{Sample, SamplePolicy, SampleRepr, SampleSlice, SampleSliceMut};
+use kithara_sample::{Sample, SamplePolicy, SampleRepr, SampleSlice};
 
 use crate::{AudioChunkInfo, AudioSpec, FrameCount, Interleaved, SignalError};
 
 /// Owned interleaved PCM with a fixed representation, policy, and active range.
-///
-/// ```compile_fail
-/// use kithara_signal::Chunk;
-/// fn escape(chunk: &mut Chunk<f32>) {
-///     let _ = chunk.samples_mut().unwrap().as_raw_mut();
-/// }
-/// ```
 #[derive(Debug)]
 pub struct Chunk<T: SampleRepr, P = <T as SampleRepr>::DefaultPolicy, const N: usize = 8> {
     meta: AudioChunkInfo,
@@ -99,14 +92,6 @@ impl<T: SampleRepr, P: SamplePolicy<T>, const N: usize> Chunk<T, P, N> {
             .map_err(SignalError::Samples)
     }
 
-    /// Mutably borrow active samples without raw mutable access.
-    /// # Errors
-    /// Returns an error for an invalid policy.
-    pub fn samples_mut(&mut self) -> Result<SampleSliceMut<'_, T, P>, SignalError> {
-        SampleSliceMut::try_from_samples_mut(&mut self.samples[self.active.clone()])
-            .map_err(SignalError::Samples)
-    }
-
     /// Borrow the active interleaved frame range.
     /// # Errors
     /// Returns an error for an invalid signal shape.
@@ -119,14 +104,14 @@ impl<T: SampleRepr, P: SamplePolicy<T>, const N: usize> Chunk<T, P, N> {
     /// Returns an error for an invalid range or overflowing timeline.
     pub fn trim_start(&mut self, frames: FrameCount) -> Result<(), SignalError> {
         let retained = self.frames().get();
-        let meta = self
-            .meta
-            .trimmed(retained, frames.get())
-            .ok_or(SignalError::FrameRange {
-                start: 0,
-                end: frames.get(),
-                frames: retained,
-            })?;
+        let meta =
+            self.meta
+                .trimmed(retained, frames.get())
+                .ok_or_else(|| SignalError::FrameRange {
+                    start: 0,
+                    end: frames.get(),
+                    frames: retained,
+                })?;
         let samples = self.meta.spec.sample_count(frames)?.get();
         self.active.start += samples;
         self.meta = meta;
