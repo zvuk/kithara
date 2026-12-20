@@ -123,9 +123,9 @@ pub(crate) mod host {
 
             for value in [None, Some(ReadValue::Text("A")), Some(ReadValue::Text("USB"))] {
                 let Some(data) = select.data(Reading {
-                    ctx: Ctx::new(&ui, &Silent, &view::EMPTY, skin.document(), Clock::default()),
-                    scope: "",
                     skin,
+                    scope: "",
+                    ctx: Ctx::new(&ui, &Silent, &view::EMPTY, skin.document(), Clock::default()),
                     value: value.as_ref(),
                 }) else {
                     panic!("a select must have data");
