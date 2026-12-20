@@ -1,7 +1,8 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet, btree_map::Entry},
-    fs,
-    io::Read,
+    fs::{self, File},
+    io::{ErrorKind, Read, Write},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     process::{Child, Command},
     time::{Duration, Instant},
@@ -38,7 +39,7 @@ pub(crate) struct IsolatedRun {
 }
 
 pub(crate) struct ProfileParams {
-    pub(crate) limit: Option<usize>,
+    pub(crate) limit: Option<NonZeroUsize>,
     pub(crate) data_dir: PathBuf,
     pub(crate) target_root: PathBuf,
     pub(crate) lane: String,
@@ -55,7 +56,7 @@ pub(crate) fn capture_path(profiles: &Path, suite: &str, name: &str) -> PathBuf 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProfileSelection {
-    pub(crate) limit: Option<usize>,
+    pub(crate) limit: Option<NonZeroUsize>,
     pub(crate) commit: String,
     pub(crate) lane: String,
     pub(crate) run_id: String,
@@ -75,6 +76,17 @@ pub(crate) fn lane_slow_identities(slow: &slow::SlowReport, lane: &str) -> Vec<(
         .collect()
 }
 
+pub(crate) fn selected_profile_identities(
+    slow: &slow::SlowReport,
+    lane: &str,
+    limit: Option<NonZeroUsize>,
+) -> Vec<(String, String)> {
+    lane_slow_identities(slow, lane)
+        .into_iter()
+        .take(limit.map_or(usize::MAX, NonZeroUsize::get))
+        .collect()
+}
+
 pub(crate) fn expected_profile_identities(
     slow: &slow::SlowReport,
     lane: &str,
@@ -85,7 +97,6 @@ pub(crate) fn expected_profile_identities(
         recorded.threshold_ms.to_bits() == slow.threshold_ms.to_bits(),
         "profile selection threshold mismatch"
     );
-    let full = lane_slow_identities(slow, lane);
     ensure!(
         recorded.run_id == slow.run_id,
         "profile run identity mismatch"
@@ -99,11 +110,7 @@ pub(crate) fn expected_profile_identities(
         "profile selection lane {} does not match {lane}",
         recorded.lane
     );
-    let expected: Vec<_> = full
-        .iter()
-        .take(recorded.limit.unwrap_or(usize::MAX))
-        .cloned()
-        .collect();
+    let expected = selected_profile_identities(slow, lane, recorded.limit);
     ensure!(
         recorded.selected == expected,
         "profile selection does not match the slow report for {lane}"
@@ -127,20 +134,39 @@ fn validate_capture_paths(profiles: &Path, expected: &[(String, String)]) -> Res
     Ok(())
 }
 
+fn ensure_profile_output_unused(profiles: &Path) -> Result<()> {
+    for name in ["isolated.json", "selection.json"] {
+        let path = profiles.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => bail!("profile metadata already exists: {}", path.display()),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error).with_context(|| format!("inspect {}", path.display())),
+        }
+    }
+    Ok(())
+}
+
 fn write_profile_evidence(
     out_root: &Path,
     isolated: &[IsolatedRun],
     selection: &ProfileSelection,
     root: &Path,
 ) -> Result<()> {
+    ensure_profile_output_unused(out_root)?;
     validate_profiles(isolated, &selection.selected, out_root, 0, "")?;
     ensure_source(root, &selection.commit)?;
     fs::create_dir_all(out_root).with_context(|| format!("create {}", out_root.display()))?;
     let isolated_json = serde_json::to_vec_pretty(isolated).context("serialize isolated runs")?;
-    fs::write(out_root.join("isolated.json"), isolated_json).context("write isolated.json")?;
+    File::create_new(out_root.join("isolated.json"))
+        .context("create isolated.json")?
+        .write_all(&isolated_json)
+        .context("write isolated.json")?;
     let selection_json =
         serde_json::to_vec_pretty(selection).context("serialize profile selection")?;
-    fs::write(out_root.join("selection.json"), selection_json).context("write selection.json")?;
+    File::create_new(out_root.join("selection.json"))
+        .context("create selection.json")?
+        .write_all(&selection_json)
+        .context("write selection.json")?;
     Ok(())
 }
 
@@ -447,17 +473,15 @@ pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig, root: &Path) 
     let paths = RunPaths::new(&params.data_dir, &params.run_id);
     let slow = slow::load_report(&paths, &params.run_id)?;
     let (plan, _) = evidence::read_matrix(&paths, &params.run_id)?;
-    ensure_source(root, &plan.commit)?;
     let lane = plan
         .lanes
         .iter()
         .find(|lane| lane.name == params.lane)
         .with_context(|| format!("lane {} has no measured inventory", params.lane))?;
     let out_root = paths.profiles_dir(&params.lane);
-    let expected: Vec<_> = lane_slow_identities(&slow, &params.lane)
-        .into_iter()
-        .take(params.limit.unwrap_or(usize::MAX))
-        .collect();
+    ensure_profile_output_unused(&out_root)?;
+    ensure_source(root, &plan.commit)?;
+    let expected = selected_profile_identities(&slow, &params.lane, params.limit);
     validate_capture_paths(&out_root, &expected)?;
     let target_dir = params.target_root.join(&params.lane);
     let listed = lane
@@ -502,7 +526,7 @@ pub(crate) fn run(params: &ProfileParams, project: &ProjectConfig, root: &Path) 
         let clock = Instant::now();
         let mut child = match cmd.spawn() {
             Ok(child) => child,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Err(err) if err.kind() == ErrorKind::NotFound => {
                 bail!(
                     "{program} not found on PATH - install with `{}`",
                     project.tools.install_hint("samply", "cargo install samply")
@@ -662,6 +686,47 @@ mod tests {
             assert!(!profiles.path().join("isolated.json").exists());
             assert!(!profiles.path().join("selection.json").exists());
             assert!(capture.is_file());
+        }
+    }
+
+    #[test]
+    fn empty_recollection_preserves_qualified_profile_evidence() {
+        let source = tempfile::tempdir().expect("source fixture");
+        fs::write(source.path().join("source"), "initial").expect("source file");
+        let commit = init_git_repo(source.path(), &["source"]);
+        let profiles = tempfile::tempdir().expect("profile fixture");
+        let capture = sampled_profile(profiles.path(), "suite", "offender");
+        let runs = [isolated("suite", "offender", capture.clone())];
+        let mut selection = ProfileSelection {
+            limit: None,
+            commit,
+            lane: "flash-on-http".to_owned(),
+            run_id: "run".to_owned(),
+            selected: vec![identity("suite", "offender")],
+            threshold_ms: 1000.0,
+        };
+        write_profile_evidence(profiles.path(), &runs, &selection, source.path())
+            .expect("qualified original evidence");
+        let paths = [
+            profiles.path().join("isolated.json"),
+            profiles.path().join("selection.json"),
+            capture,
+        ];
+        let original: Vec<_> = paths
+            .iter()
+            .map(|path| fs::read(path).expect("original evidence"))
+            .collect();
+        selection.threshold_ms = 2500.0;
+        selection.selected.clear();
+        validate_profiles(&[], &[], profiles.path(), 0, "").expect("empty clean-lane evidence");
+        let error = write_profile_evidence(profiles.path(), &[], &selection, source.path())
+            .expect_err("empty recollection cannot replace qualified evidence");
+        assert_eq!(
+            error.to_string(),
+            format!("profile metadata already exists: {}", paths[0].display())
+        );
+        for (path, bytes) in paths.iter().zip(original) {
+            assert_eq!(fs::read(path).expect("preserved evidence"), bytes);
         }
     }
 
@@ -882,7 +947,7 @@ mod tests {
             run_id: "run".to_owned(),
             commit: "source".to_owned(),
             lane: "flash-on-http".to_owned(),
-            limit: Some(1),
+            limit: NonZeroUsize::new(1),
             selected: vec![identity("s", "slow_a")],
         };
         let pilot = expected_profile_identities(&slow, "flash-on-http", &recorded, "source")
@@ -912,7 +977,7 @@ mod tests {
             run_id: "run".to_owned(),
             commit: "source".to_owned(),
             lane: "flash-on-http".to_owned(),
-            limit: Some(1),
+            limit: NonZeroUsize::new(1),
             selected: vec![identity("s", "slow_b")],
         };
         assert!(expected_profile_identities(&slow, "flash-on-http", &forged, "source").is_err());

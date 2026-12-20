@@ -1,4 +1,5 @@
 use std::{
+    num::NonZeroUsize,
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -91,7 +92,7 @@ struct ProfileCli {
     lane: Option<String>,
     /// Profile only the first N slow tests (pilot use).
     #[arg(long)]
-    limit: Option<usize>,
+    limit: Option<NonZeroUsize>,
     #[arg(long)]
     data_dir: PathBuf,
     #[arg(long)]
@@ -214,4 +215,58 @@ fn default_run_id() -> Result<String> {
         .context("clock before epoch")?
         .as_secs();
     Ok(format!("run-{secs}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+
+    use clap::Parser;
+
+    use super::*;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: PerfArgs,
+    }
+
+    fn parse_profile(limit: Option<&str>) -> clap::error::Result<ProfileCli> {
+        let mut args = vec![
+            "perf",
+            "profile",
+            "--data-dir",
+            "fixture-data",
+            "--target-root",
+            "fixture-target",
+            "--run-id",
+            "fixture-run",
+        ];
+        if let Some(limit) = limit {
+            args.push("--limit");
+            args.push(limit);
+        }
+        let PerfCommand::Profile(cli) = Cli::try_parse_from(args)?.args.command else {
+            panic!("profile argv selects the profile command");
+        };
+        Ok(cli)
+    }
+
+    #[test]
+    fn profile_limit_zero_rejects_before_run() {
+        let error = parse_profile(Some("0")).expect_err("zero profile limit");
+        assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn profile_limit_positive_accepts() {
+        let cli = parse_profile(Some("3")).expect("positive profile limit");
+        assert_eq!(cli.limit, NonZeroUsize::new(3));
+    }
+
+    #[test]
+    fn profile_limit_omitted_is_unlimited() {
+        let cli = parse_profile(None).expect("omitted profile limit");
+        assert_eq!(cli.limit, None);
+    }
 }

@@ -178,7 +178,7 @@ fn load_qualified_profiles(
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, path::Path};
+    use std::{collections::BTreeMap, num::NonZeroUsize, path::Path};
 
     use sha2::{Digest, Sha256};
 
@@ -401,7 +401,7 @@ mod tests {
         write_profile(dir, name, &sampled_profile(0))
     }
 
-    fn write_selection(dir: &Path, limit: Option<usize>, selected: Vec<(String, String)>) {
+    fn write_selection(dir: &Path, limit: Option<NonZeroUsize>, selected: Vec<(String, String)>) {
         fs::write(
             dir.join("selection.json"),
             serde_json::to_vec(&ProfileSelection {
@@ -477,7 +477,7 @@ mod tests {
 
         let first = write_capture(&profiles, "slow_a");
         write_isolated(&profiles, &[first]);
-        write_selection(&profiles, Some(1), vec![identity("slow_a")]);
+        write_selection(&profiles, NonZeroUsize::new(1), vec![identity("slow_a")]);
         let qualified = qualify(&paths, &slow).expect("pilot coverage");
         assert_eq!(qualified.isolated.len(), 1);
         assert_eq!(qualified.summaries.len(), 1);
