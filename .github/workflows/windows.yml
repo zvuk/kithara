@@ -57,6 +57,11 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   KITHARA_CACHE_TRUST: review
+  # The pinned kache does not accept MSVC compiler commands.
+  CC: sccache cl
+  CXX: sccache cl
+  CMAKE_C_COMPILER_LAUNCHER: sccache
+  CMAKE_CXX_COMPILER_LAUNCHER: sccache
   # What this run produces again rather than reads from the store; empty unless
   # the run was dispatched to refill it. The guest's store outlives every run,
   # so an entry it built wrong stays until a run names it here.

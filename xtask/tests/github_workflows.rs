@@ -4851,6 +4851,17 @@ fn windows_jobs_explicitly_assign_review_trust_before_bootstrap() {
 }
 
 #[test]
+fn windows_bootstrap_uses_sccache_for_msvc_compiles() {
+    let workflow = github_workflow("windows.yml");
+    for key in ["CC", "CXX"] {
+        assert_eq!(workflow["env"][key].as_str(), Some("sccache cl"));
+    }
+    for key in ["CMAKE_C_COMPILER_LAUNCHER", "CMAKE_CXX_COMPILER_LAUNCHER"] {
+        assert_eq!(workflow["env"][key].as_str(), Some("sccache"));
+    }
+}
+
+#[test]
 fn windows_diagnostics_preserve_old_evidence_before_a_scoped_probe() {
     let workflow = github_workflow("windows.yml");
     let diagnostic = workflow_job(workflow_jobs(&workflow), "diagnostics");

@@ -16,8 +16,10 @@ foreach ($line in Get-Content 'E:\cache.env') {
 $cacheEnvironment['KACHE_HOST_CONFIG'] = "$cacheRoot\kache\host.toml"
 $cacheEnvironment['KITHARA_CI_COMPILER_CACHE_ROOT'] = $cacheRoot
 $cacheEnvironment['RUSTC_WRAPPER'] = 'kache'
-$cacheEnvironment['CMAKE_C_COMPILER_LAUNCHER'] = 'kache'
-$cacheEnvironment['CMAKE_CXX_COMPILER_LAUNCHER'] = 'kache'
+$cacheEnvironment['CC'] = 'sccache cl'
+$cacheEnvironment['CXX'] = 'sccache cl'
+$cacheEnvironment['CMAKE_C_COMPILER_LAUNCHER'] = 'sccache'
+$cacheEnvironment['CMAKE_CXX_COMPILER_LAUNCHER'] = 'sccache'
 $cacheEnvironment['CARGO_INCREMENTAL'] = '0'
 foreach ($entry in $cacheEnvironment.GetEnumerator()) {
     [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, 'Machine')
