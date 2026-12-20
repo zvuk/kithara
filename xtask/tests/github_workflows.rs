@@ -4853,7 +4853,7 @@ fn windows_jobs_explicitly_assign_review_trust_before_bootstrap() {
 #[test]
 fn windows_bootstrap_uses_sccache_for_msvc_compiles() {
     let workflow = github_workflow("windows.yml");
-    for key in ["CC", "CXX"] {
+    for key in ["CC_x86_64_pc_windows_msvc", "CXX_x86_64_pc_windows_msvc"] {
         assert_eq!(workflow["env"][key].as_str(), Some("sccache cl"));
     }
     for key in ["CMAKE_C_COMPILER_LAUNCHER", "CMAKE_CXX_COMPILER_LAUNCHER"] {
