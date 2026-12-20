@@ -25,6 +25,7 @@ pub(super) struct FeedbackComb<const CHANNELS: usize> {
     filter: StateVariableFilter<CHANNELS>,
     design: SvfDesign,
     delay: Tap,
+    scratch: [[f32; consts::COMB_CHUNK]; CHANNELS],
     gain: f32,
     quiet: usize,
     window: usize,
@@ -55,6 +56,7 @@ impl<const CHANNELS: usize> FeedbackComb<CHANNELS> {
             cross_frames: cross,
             window: 0,
             quiet: usize::MAX,
+            scratch: [[0.0; consts::COMB_CHUNK]; CHANNELS],
         };
         comb.retune(design);
         comb
@@ -73,16 +75,16 @@ impl<const CHANNELS: usize> FeedbackComb<CHANNELS> {
         }
     }
 
-    fn listen(&mut self, written: &[&mut [f32]]) {
+    fn measure_quiet(previous: usize, written: &[&mut [f32]]) -> usize {
         let frames = written.first().map_or(0, |plane| plane.len());
-        self.quiet = written
+        written
             .iter()
             .filter_map(|plane| last_loud(plane, consts::COMB_FLOOR))
             .max()
             .map_or_else(
-                || self.quiet.saturating_add(frames),
+                || previous.saturating_add(frames),
                 |frame| frames.saturating_sub(frame).saturating_sub(1),
-            );
+            )
     }
 
     /// Validates every plane before advancing history or filter state.
@@ -124,34 +126,51 @@ impl<const CHANNELS: usize> FeedbackComb<CHANNELS> {
         I: Deref<Target = [f32]>,
         O: DerefMut<Target = [f32]>,
     {
+        let Self {
+            line,
+            cross_frames,
+            cross,
+            filter,
+            design,
+            delay,
+            gain,
+            quiet,
+            scratch,
+            ..
+        } = self;
         let frames = range.len();
-        let mut scratch = [[0.0; consts::COMB_CHUNK]; CHANNELS];
         let mut sends = scratch
             .each_mut()
             .map(|send| send.get_mut(..frames).unwrap_or_default());
         for (channel, (plane, send)) in output.iter_mut().zip(&mut sends).enumerate() {
             let read = plane.get_mut(range.clone()).unwrap_or_default();
-            self.line.read(channel, self.delay, read)?;
-            if let Some(cross) = self.cross {
-                self.line.read(channel, cross.from, send)?;
+            line.read(channel, *delay, read)?;
+            if let Some(cross) = *cross {
+                line.read(channel, cross.from, send)?;
                 crossfade_linear(
                     send,
                     read,
                     NonZeroUsize::MIN,
                     cross.done.saturating_add(1),
-                    self.cross_frames.get(),
+                    cross_frames.get(),
                 );
             }
             send.copy_from_slice(read);
         }
-        self.filter
-            .process_fixed(&mut sends, 0..frames, &self.design)?;
-        for (send, plane) in sends.iter_mut().zip(input) {
-            scale_in_place(send, self.gain);
-            add(plane.get(range.clone()).unwrap_or_default(), send);
+        filter.process_fixed(&mut sends, 0..frames, design)?;
+        if frames == 1 {
+            for (send, plane) in sends.iter_mut().zip(input) {
+                send[0] *= *gain;
+                send[0] += plane[range.start];
+            }
+        } else {
+            for (send, plane) in sends.iter_mut().zip(input) {
+                scale_in_place(send, *gain);
+                add(plane.get(range.clone()).unwrap_or_default(), send);
+            }
         }
-        self.line.write(&sends, 0..frames)?;
-        self.listen(&sends);
+        line.write(&sends, 0..frames)?;
+        *quiet = Self::measure_quiet(*quiet, &sends);
         Ok(())
     }
 

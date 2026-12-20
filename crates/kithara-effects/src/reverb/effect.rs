@@ -135,11 +135,12 @@ impl Geometry {
 
 #[derive(Debug)]
 struct Bank {
+    longest_comb: NonZeroUsize,
+    shortest: NonZeroUsize,
+    damping: OnePoleLowPass<{ consts::REVERB_COMBS }>,
     combs: Vec<Comb>,
     diffusers: Vec<DelayDiffuser<1>>,
-    damping: OnePoleLowPass<{ consts::REVERB_COMBS }>,
-    shortest: NonZeroUsize,
-    longest_comb: NonZeroUsize,
+    history: [[f32; consts::REVERB_SCRATCH]; consts::REVERB_COMBS],
     diffuser_tail: u64,
 }
 
@@ -173,29 +174,30 @@ impl Bank {
         let coefficient =
             damping_coefficient(config.damping()).ok_or(ReverbError::Geometry(rate))?;
         Ok(Self {
+            longest_comb: geometry.longest_comb,
+            shortest: geometry.shortest,
+            damping: OnePoleLowPass::new(coefficient)?,
             combs,
             diffusers,
-            damping: OnePoleLowPass::new(coefficient)?,
-            shortest: geometry.shortest,
-            longest_comb: geometry.longest_comb,
+            history: [[0.0_f32; consts::REVERB_SCRATCH]; consts::REVERB_COMBS],
             diffuser_tail: geometry.diffuser_tail,
         })
     }
 
     fn process_span(&mut self, input: &[f32], output: &mut [f32]) -> Result<(), ReverbError> {
         let len = input.len();
-        let mut history = [[0.0_f32; consts::REVERB_SCRATCH]; consts::REVERB_COMBS];
         output.fill(0.0);
-        for (comb, history) in self.combs.iter().zip(&mut history) {
+        for (comb, history) in self.combs.iter().zip(&mut self.history) {
             let history = history.get_mut(..len).ok_or(ReverbError::Shape)?;
             comb.line.read(0, comb.tap, history)?;
             add(history, output);
         }
-        let mut planes = history
+        let mut planes = self
+            .history
             .each_mut()
             .map(<[f32; consts::REVERB_SCRATCH]>::as_mut_slice);
         self.damping.process(&mut planes, 0..len)?;
-        for (comb, history) in self.combs.iter_mut().zip(&mut history) {
+        for (comb, history) in self.combs.iter_mut().zip(&mut self.history) {
             let history = history.get_mut(..len).ok_or(ReverbError::Shape)?;
             scale_in_place(history, comb.feedback);
             scale_add(input, comb.input_gain, history);

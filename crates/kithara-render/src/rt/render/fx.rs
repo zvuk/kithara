@@ -295,6 +295,13 @@ impl FxUnit {
         }
         input_left.copy_from_slice(left);
         input_right.copy_from_slice(right);
+        if frames == 1 {
+            let gate = self.gate.next();
+            input_left[0] *= gate;
+            input_right[0] *= gate;
+            self.effect.process([input_left, input_right], wet);
+            return;
+        }
         let mut gates = [0.0; FADE_CHUNK];
         for start in (0..frames).step_by(FADE_CHUNK) {
             let end = (start + FADE_CHUNK).min(frames);
@@ -341,6 +348,16 @@ impl FxUnit {
             return;
         }
         let frames = left.len().min(right.len());
+        if frames == 1 {
+            let mix = programmed.map_or_else(|| self.mix.next(), |values| values[0].as_());
+            let keep = 1.0 - mix;
+            let mixes = [mix];
+            for (dry, wet) in [(left, wet_left), (right, wet_right)] {
+                dry[0] *= keep;
+                kithara_dsp::mul_add(&wet[..1], &mixes, &mut dry[..1]);
+            }
+            return;
+        }
         let mut mixes = [0.0; FADE_CHUNK];
         let mut keeps = [0.0; FADE_CHUNK];
         for start in (0..frames).step_by(FADE_CHUNK) {
