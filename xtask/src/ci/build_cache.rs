@@ -519,6 +519,10 @@ fn evict_to_budget(candidates: Vec<CacheEntry>, held_bytes: u64, budget_bytes: u
 /// Eviction moves the entry aside under an exclusive lease before deletion. A
 /// job arriving meanwhile sees a free path and builds in a new directory.
 fn evict(entry: &CacheEntry) -> Result<u64> {
+    if !tree_without_mounts(&entry.path)? {
+        warn!(path = %entry.path.display(), "keeping a build cache that contains a mount boundary");
+        return Ok(0);
+    }
     let slot = cargo_slot(&entry.path);
     let _slot = match try_hold(&lock_beside(&slot))? {
         Hold::Busy => {
@@ -627,6 +631,11 @@ pub(crate) fn aside(entry: &Path) -> Result<PathBuf> {
 /// Removes a directory moved aside by eviction, deleting its lease last. A
 /// later pass sees either the held lease or an empty leftover directory.
 fn remove_aside(aside: &Path) -> Result<()> {
+    ensure!(
+        tree_without_mounts(aside)?,
+        "refusing to remove build cache with a mount boundary: {}",
+        aside.display()
+    );
     let listing =
         fs::read_dir(aside).with_context(|| format!("reading build cache {}", aside.display()))?;
     for child in listing {
@@ -659,7 +668,7 @@ fn remove_leftover(aside: &Path) -> Result<()> {
         // The lease goes last, so what is left is the empty directory, which
         // an eviction may be removing right now.
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            still_there(fs::remove_dir_all(aside))
+            still_there(fs::remove_dir(aside))
                 .with_context(|| format!("removing build cache {}", aside.display()))?;
             return Ok(());
         }
@@ -806,19 +815,31 @@ fn tree_on_volume(path: &Path, volume: Option<&Path>) -> Result<bool> {
     let Some(volume) = volume else {
         return Ok(true);
     };
+    tree_matches(path, &|entry| filesystem::same_filesystem(entry, volume))
+}
+
+fn tree_without_mounts(path: &Path) -> Result<bool> {
+    let parent = path.parent().context("build cache has no parent")?;
+    tree_matches(path, &|entry| filesystem::same_mount(entry, parent))
+}
+
+fn tree_matches(path: &Path, accepts: &dyn Fn(&Path) -> io::Result<bool>) -> Result<bool> {
     let mut pending = vec![path.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        let Some(metadata) = still_there(fs::symlink_metadata(&directory))? else {
+    while let Some(entry) = pending.pop() {
+        let Some(metadata) = still_there(fs::symlink_metadata(&entry))? else {
             continue;
         };
         if metadata.file_type().is_symlink() {
+            if entry == path {
+                return Ok(false);
+            }
             continue;
         }
-        if !still_there(filesystem::same_filesystem(&directory, volume))?.unwrap_or(false) {
+        if !still_there(accepts(&entry))?.unwrap_or(false) {
             return Ok(false);
         }
         if metadata.is_dir() {
-            let Some(entries) = still_there(fs::read_dir(&directory))? else {
+            let Some(entries) = still_there(fs::read_dir(&entry))? else {
                 continue;
             };
             for entry in entries {
@@ -836,12 +857,92 @@ mod filesystem {
     pub(super) fn same_filesystem(left: &Path, right: &Path) -> io::Result<bool> {
         Ok(fs::metadata(left)?.dev() == fs::metadata(right)?.dev())
     }
+
+    pub(super) fn same_mount(left: &Path, right: &Path) -> io::Result<bool> {
+        Ok(mount::identity(left)? == mount::identity(right)?)
+    }
+
+    #[cfg(target_os = "linux")]
+    mod mount {
+        use std::{ffi::CString, io, mem::MaybeUninit, os::unix::ffi::OsStrExt, path::Path};
+
+        use nix::libc::{self, AT_FDCWD, AT_NO_AUTOMOUNT, AT_SYMLINK_NOFOLLOW, STATX_MNT_ID};
+
+        pub(super) fn identity(path: &Path) -> io::Result<u64> {
+            let path = CString::new(path.as_os_str().as_bytes())?;
+            let mut metadata = MaybeUninit::<libc::statx>::uninit();
+            // SAFETY: The path is terminated and metadata points to writable
+            // storage for the result. No buffer is read before success.
+            let result = unsafe {
+                libc::statx(
+                    AT_FDCWD,
+                    path.as_ptr(),
+                    AT_NO_AUTOMOUNT | AT_SYMLINK_NOFOLLOW,
+                    STATX_MNT_ID,
+                    metadata.as_mut_ptr(),
+                )
+            };
+            if result != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: A successful statx call initialized the output.
+            let metadata = unsafe { metadata.assume_init() };
+            if metadata.stx_mask & STATX_MNT_ID == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "the kernel did not report a mount ID",
+                ));
+            }
+            Ok(metadata.stx_mnt_id)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    mod mount {
+        use std::{
+            ffi::{CStr, CString},
+            io,
+            mem::MaybeUninit,
+            os::unix::ffi::OsStrExt,
+            path::Path,
+        };
+
+        use nix::libc;
+
+        pub(super) fn identity(path: &Path) -> io::Result<Vec<u8>> {
+            let path = CString::new(path.as_os_str().as_bytes())?;
+            let mut metadata = MaybeUninit::<libc::statfs>::uninit();
+            // SAFETY: The path is terminated and metadata points to writable
+            // storage for the result. No buffer is read before success.
+            if unsafe { libc::statfs(path.as_ptr(), metadata.as_mut_ptr()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: A successful statfs call initialized the output.
+            let metadata = unsafe { metadata.assume_init() };
+            // SAFETY: statfs returns a terminated mount path in f_mntonname.
+            let mount = unsafe { CStr::from_ptr(metadata.f_mntonname.as_ptr()) };
+            Ok(mount.to_bytes().to_vec())
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    mod mount {
+        use std::{io, path::Path};
+
+        pub(super) fn identity(_path: &Path) -> io::Result<()> {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "mount identity is not available on this platform",
+            ))
+        }
+    }
 }
 
 #[cfg(windows)]
 mod filesystem {
     use std::{io, os::windows::ffi::OsStrExt, path::Path};
 
+    pub(super) use same_filesystem as same_mount;
     use windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW;
 
     pub(super) fn same_filesystem(left: &Path, right: &Path) -> io::Result<bool> {
@@ -2849,28 +2950,94 @@ mod tests {
         assert!(apple_derived_data_beside(root).is_none());
     }
 
-    #[cfg(unix)]
     #[test]
-    fn admission_skips_builds_on_another_filesystem() {
+    fn mount_safety_rejects_a_bind_boundary_on_the_same_device() {
         let cache = tempfile::tempdir().unwrap();
-        let idle = build_dir(cache.path(), "idle", 4096);
-        let volume = Path::new("/dev");
-        assert_ne!(
-            fs::metadata(volume).unwrap().dev(),
-            fs::metadata(cache.path()).unwrap().dev(),
-            "the device filesystem must differ from the cache filesystem"
-        );
+        let build = build_dir(cache.path(), "build", 128);
+        let mounted = build.join("debug/bind");
+        fs::create_dir(&mounted).unwrap();
+        let fixture = mounted.join("fixture");
+        fs::write(&fixture, "keep").unwrap();
+        assert!(filesystem::same_filesystem(&build, &mounted).unwrap());
 
-        let result = admit(
-            volume,
-            &[cache.path()],
-            &|| Ok(vec![cache.path().to_path_buf()]),
-            u64::MAX,
-            Duration::ZERO,
-        );
+        // The device is equal across a bind mount; the mount ID is not.
+        let parent = (7_u64, 41_u64);
+        let bind = (7_u64, 42_u64);
+        let identity = |entry: &Path| {
+            if entry.starts_with(&mounted) {
+                bind
+            } else {
+                parent
+            }
+        };
+        assert!(tree_matches(&build, &|entry| Ok(identity(entry).0 == parent.0)).unwrap());
+        assert!(!tree_matches(&build, &|entry| Ok(identity(entry) == parent)).unwrap());
+        assert_eq!(fs::read_to_string(fixture).unwrap(), "keep");
+    }
 
-        assert!(result.is_err(), "no volume supplies u64::MAX bytes");
-        assert!(idle.join("debug/artifact").is_file());
+    #[test]
+    fn mount_safety_rejects_missing_identity_without_removing_files() {
+        let cache = tempfile::tempdir().unwrap();
+        let build = build_dir(cache.path(), "build", 128);
+        let error = tree_matches(&build, &|_| {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "no mount ID"))
+        })
+        .unwrap_err();
+
+        assert!(
+            error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|error| { error.kind() == io::ErrorKind::Unsupported })
+        );
+        assert!(build.join("debug/artifact").is_file());
+    }
+
+    #[test]
+    fn mount_safety_does_not_recurse_into_a_leftover_without_a_lease() {
+        let cache = tempfile::tempdir().unwrap();
+        let leftover = build_dir(cache.path(), ".evicting-build-1", 128);
+
+        assert!(remove_leftover(&leftover).is_err());
+        assert!(leftover.join("debug/artifact").is_file());
+        assert!(!leftover.join(lease::FILE).exists());
+    }
+
+    #[cfg(unix)]
+    mod unix {
+        use super::*;
+
+        #[test]
+        fn mount_safety_checks_real_mount_identity_without_deletion() {
+            let cache = tempfile::tempdir().unwrap();
+            let build = build_dir(cache.path(), "build", 128);
+
+            assert!(tree_without_mounts(&build).unwrap());
+            assert!(!tree_without_mounts(Path::new("/dev")).unwrap());
+            assert!(build.join("debug/artifact").is_file());
+        }
+
+        #[test]
+        fn admission_skips_builds_on_another_filesystem() {
+            let cache = tempfile::tempdir().unwrap();
+            let idle = build_dir(cache.path(), "idle", 4096);
+            let volume = Path::new("/dev");
+            assert_ne!(
+                fs::metadata(volume).unwrap().dev(),
+                fs::metadata(cache.path()).unwrap().dev(),
+                "the device filesystem must differ from the cache filesystem"
+            );
+
+            let result = admit(
+                volume,
+                &[cache.path()],
+                &|| Ok(vec![cache.path().to_path_buf()]),
+                u64::MAX,
+                Duration::ZERO,
+            );
+
+            assert!(result.is_err(), "no volume supplies u64::MAX bytes");
+            assert!(idle.join("debug/artifact").is_file());
+        }
     }
 
     #[test]
