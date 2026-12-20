@@ -5483,12 +5483,6 @@ kinds_github = ["main", "branch", "merge-request"]
 kinds_gitlab = ["merge-request"]
 timeout_minutes = 60
 
-# Every Linux test lane caps Cargo at two build jobs. The container has five
-# CPUs and under eight gigabytes, so five compilations at once put the peak past
-# the cgroup limit: the kernel logged `Killed process (rustc) anon-rss:1727320kB`
-# twice in one second, and Cargo reported only "could not compile" with no
-# diagnostic, because the compiler never reached one.
-#
 # The two clock lanes run one recipe and differ in the clock they ask for and
 # the directory they build in.
 [ext.ci.lanes.linux-test-simulated-clock]

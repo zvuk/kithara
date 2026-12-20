@@ -24,6 +24,9 @@ pub(crate) struct PlanArgs {
     /// Project the resolved plan into native provider admission and fan-out.
     #[arg(long, value_enum, requires_all = ["request", "policy"])]
     frontend: Option<Fleet>,
+    /// Use priority runner labels in the GitHub projection outside `main`.
+    #[arg(long, requires = "frontend")]
+    priority: bool,
     /// Limit a native projection to one inventoried entrypoint.
     #[arg(long, requires = "frontend")]
     entrypoint: Option<String>,
@@ -85,6 +88,7 @@ pub(crate) fn run(args: &PlanArgs, ctx: &Ctx) -> Result<()> {
                 provider,
                 args.entrypoint.as_deref(),
                 args.role.as_deref(),
+                args.priority,
             )?,
             None => serde_json::to_value(plan)?,
         }

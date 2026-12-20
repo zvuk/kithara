@@ -572,7 +572,7 @@ label = "run"
             let (program, script) = if cfg!(windows) {
                 (
                     "cmd",
-                    r#"args = ["/C", "if defined CARGO_BUILD_JOBS (echo %CARGO_BUILD_JOBS%> received) else (echo unset> received)"]"#,
+                    r#"args = ["/C", "if defined CARGO_BUILD_JOBS (> received echo %CARGO_BUILD_JOBS%) else (> received echo unset)"]"#,
                 )
             } else {
                 (

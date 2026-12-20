@@ -705,12 +705,6 @@ fn a_ready_pull_request_is_a_merge_request_pipeline() {
         mapping_field(render, "env")["PRIORITY"].as_str(),
         Some("${{ inputs.priority }}")
     );
-    assert!(
-        mapping_field(render, "run")
-            .as_str()
-            .unwrap()
-            .contains("if [ \"$PRIORITY\" = \"true\" ]; then\n  set -- \"$@\" --priority\nfi")
-    );
 }
 
 // One entry reacts to every push. Optional suites belong inside that run so a
@@ -4399,10 +4393,20 @@ fn failed_catalog_reads_publish_no_selection_outputs() -> anyhow::Result<()> {
         "matrix": [{"lane": "matrix", "artifact": {"path": "target/a b\"c"}}],
         "dependent": [{"lane": "dependent", "needs": ["matrix"]}]
     });
-    for (priority, select_status) in [("false", 0), ("true", 0), ("false", 73), ("true", 73)] {
+    for (frozen, priority, select_status) in [
+        (false, "false", 0),
+        (false, "true", 0),
+        (false, "false", 73),
+        (false, "true", 73),
+        (true, "false", 0),
+        (true, "true", 0),
+        (true, "false", 73),
+        (true, "true", 73),
+    ] {
         fs::write(&outputs, "")?;
         fs::write(&calls, "")?;
         let output = Command::new("bash")
+            .current_dir(temp.path())
             .args(["-euo", "pipefail", "-c"])
             .arg(format!(
                 r#"just() {{
@@ -4413,11 +4417,12 @@ fn failed_catalog_reads_publish_no_selection_outputs() -> anyhow::Result<()> {
 }}
 {script}"#
             ))
-            .env("MANUAL_SCOPE", "false")
+            .env("MANUAL_SCOPE", "true")
             .env("PRIORITY", priority)
-            .env("PLAN_REQUEST", "")
-            .env("PLAN_POLICY", "")
-            .env("PLAN_GENERATION", "")
+            .env("PLAN_REQUEST", if frozen { "{}" } else { "" })
+            .env("PLAN_POLICY", if frozen { "{}" } else { "" })
+            .env("PLAN_GENERATION", if frozen { "generation" } else { "" })
+            .env("BASE_SHA", "base")
             .env("ROLE", "quality")
             .env("KIND", "branch")
             .env("ONLY", "all")
@@ -4428,12 +4433,16 @@ fn failed_catalog_reads_publish_no_selection_outputs() -> anyhow::Result<()> {
             .env("GITHUB_OUTPUT", &outputs)
             .output()?;
         assert_eq!(fs::read_to_string(&calls)?, "call\n");
+        let arguments = fs::read_to_string(&arguments)?;
+        let arguments: Vec<_> = arguments.lines().collect();
         assert_eq!(
-            fs::read_to_string(&arguments)?
-                .lines()
-                .any(|arg| arg == "--priority"),
-            priority == "true"
+            &arguments[..2],
+            ["ci", if frozen { "plan" } else { "lanes" }]
         );
+        assert_eq!(arguments.contains(&"--priority"), priority == "true");
+        for ordinary_flag in ["--base", "--profile"] {
+            assert_eq!(arguments.contains(&ordinary_flag), !frozen);
+        }
         if select_status == 0 {
             assert!(output.status.success(), "{output:?}");
             assert_eq!(

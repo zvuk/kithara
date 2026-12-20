@@ -954,11 +954,19 @@ fn frontend_projections_retain_the_plan_and_only_admit_assigned_checks() {
     let request = plan_request(&["linux-lint"]);
     let policy = policy(&catalog, &request);
     let plan = resolve(&catalog, &ext.ci, request, &policy).unwrap();
-    let github =
-        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Github, None, Some("gate"))
-            .unwrap();
+    let github = super::frontend::project(
+        &catalog,
+        &ext.ci,
+        &plan,
+        Fleet::Github,
+        None,
+        Some("gate"),
+        false,
+    )
+    .unwrap();
     let gitlab =
-        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None).unwrap();
+        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None, false)
+            .unwrap();
     assert_eq!(github["plan"], gitlab["plan"]);
     let mut forged = github.clone();
     for admitted in forged["admission"].as_object_mut().unwrap().values_mut() {
@@ -980,10 +988,59 @@ fn frontend_projections_retain_the_plan_and_only_admit_assigned_checks() {
             &plan,
             Fleet::Github,
             Some("not-an-entrypoint"),
-            None
+            None,
+            false
         )
         .is_err()
     );
+}
+
+#[test]
+fn frozen_plan_runner_priority_preserves_main_and_default_placement() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+    for kind in [PipelineKind::MergeRequest, PipelineKind::Main] {
+        let mut request = plan_request(&[
+            "linux-test-simulated-clock",
+            "linux-test-real-clock",
+            "linux-arch",
+            "linux-doc",
+        ]);
+        request.kind = kind;
+        let policy = policy(&catalog, &request);
+        let plan = resolve(&catalog, &ext.ci, request, &policy).unwrap();
+        for priority in [false, true] {
+            let projection = super::frontend::project(
+                &catalog,
+                &ext.ci,
+                &plan,
+                Fleet::Github,
+                None,
+                Some("gate"),
+                priority,
+            )
+            .unwrap();
+            let matrix = projection["matrix"].as_array().unwrap();
+            let runner =
+                |name| matrix.iter().find(|row| row["lane"] == name).unwrap()["runner"].clone();
+            let simulated = if kind == PipelineKind::Main {
+                "kithara-trusted-snapshot"
+            } else if priority {
+                "kithara-priority"
+            } else {
+                "kithara-test-simulated"
+            };
+            assert_eq!(
+                runner("linux-test-simulated-clock"),
+                simulated,
+                "priority={priority}"
+            );
+            assert_eq!(runner("linux-test-real-clock"), "kithara-test-real");
+            assert_eq!(runner("linux-arch"), "kithara-light");
+            assert!(runner("linux-doc").is_null());
+            assert_eq!(projection["plan"], serde_json::to_value(&plan).unwrap());
+        }
+    }
 }
 
 #[test]
@@ -1004,6 +1061,7 @@ fn dedicated_native_bindings_preserve_frozen_parameters_and_source_contracts() {
         Fleet::Github,
         Some(".github/workflows/stress.yml::execute"),
         None,
+        false,
     )
     .unwrap();
     assert_eq!(projection["execute"], true);
@@ -1032,13 +1090,22 @@ fn native_gitlab_projection_rejects_assigned_unavailable_checks() {
     let mut placement = policy(&catalog, &request);
     let plan = resolve(&catalog, &ext.ci, request.clone(), &placement).unwrap();
     assert!(ext.ci.lanes["windows-arm64"].gitlab.unavailable.is_some());
-    assert!(super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None).is_err());
+    assert!(
+        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None, false)
+            .is_err()
+    );
     for pool in placement.pools.values_mut() {
         pool.provider = Fleet::Github;
     }
     let plan = resolve(&catalog, &ext.ci, request, &placement).unwrap();
-    assert!(super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Github, None, None).is_ok());
-    assert!(super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None).is_ok());
+    assert!(
+        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Github, None, None, false)
+            .is_ok()
+    );
+    assert!(
+        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None, false)
+            .is_ok()
+    );
 }
 
 #[test]
@@ -1050,7 +1117,8 @@ fn compact_github_dispatch_projection_stays_well_under_workflow_dispatch_limit()
     let placement = policy(&catalog, &request);
     let plan = resolve(&catalog, &ext.ci, request.clone(), &placement).unwrap();
     let github =
-        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Github, None, None).unwrap();
+        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Github, None, None, false)
+            .unwrap();
     let compact = super::frontend::compact_projection(&github).unwrap();
 
     let compact_bytes = serde_json::to_string(&compact).unwrap().len();
@@ -1084,7 +1152,8 @@ fn gitlab_env_verification_rejects_forged_admission_flags_and_emits_verified_dot
     let placement = policy(&catalog, &request);
     let plan = resolve(&catalog, &ext.ci, request, &placement).unwrap();
     let gitlab =
-        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None).unwrap();
+        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None, false)
+            .unwrap();
 
     let matching: BTreeMap<String, String> = gitlab["variables"]
         .as_object()
@@ -1128,9 +1197,16 @@ fn gitlab_env_verification_rejects_forged_admission_flags_and_emits_verified_dot
     draft_request.draft_tests = Some(r#"filter = "all()""#.to_owned());
     let draft_policy = policy(&catalog, &draft_request);
     let draft_plan = resolve(&catalog, &ext.ci, draft_request, &draft_policy).unwrap();
-    let draft_gitlab =
-        super::frontend::project(&catalog, &ext.ci, &draft_plan, Fleet::Gitlab, None, None)
-            .unwrap();
+    let draft_gitlab = super::frontend::project(
+        &catalog,
+        &ext.ci,
+        &draft_plan,
+        Fleet::Gitlab,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
     let draft_matching: BTreeMap<String, String> = draft_gitlab["variables"]
         .as_object()
         .unwrap()
@@ -1166,6 +1242,7 @@ fn gitlab_env_verification_rejects_forged_admission_flags_and_emits_verified_dot
         Fleet::Gitlab,
         None,
         None,
+        false,
     )
     .unwrap();
     let multiline_matching: BTreeMap<String, String> = multiline_gitlab["variables"]
