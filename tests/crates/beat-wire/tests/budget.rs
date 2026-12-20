@@ -1,6 +1,6 @@
 use std::{fmt::Write as _, io::Cursor};
 
-use kithara::beat::{GridBeat, RawBeatGrid};
+use ::kithara::beat::{GridBeat, RawBeatGrid};
 use kithara_test_utils::{kithara, memory};
 
 #[global_allocator]

@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, num::NonZeroUsize};
 
 use ::kithara::{
     audio::AudioDecoderConfig,
+    command::When,
     decode::DecoderBackend,
     download::Downloader,
     events::{EventReceiver, TrackId},
@@ -24,7 +25,6 @@ use ::kithara::{
     stream::AudioCodec,
     warp::WarpConfig,
 };
-use kithara::command::When;
 use kithara_integration_tests::{
     Content, Delivery, FixtureBehavior, HlsFixtureBuilder, TestServerHelper,
     cochlea::CochleaReport,

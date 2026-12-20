@@ -1,4 +1,4 @@
-use kithara::beat::{BeatGridModel, BeatGridState, GridBeat, RawBeatGrid, SCHEMA_VERSION};
+use ::kithara::beat::{BeatGridModel, BeatGridState, GridBeat, RawBeatGrid, SCHEMA_VERSION};
 use kithara_test_utils::kithara;
 
 fn assert_number(text: &str, expected: u64) {

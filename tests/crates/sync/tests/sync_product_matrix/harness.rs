@@ -3076,7 +3076,7 @@ mod observation_evidence {
 
 #[cfg(test)]
 mod tests {
-    use kithara::command::When;
+    use ::kithara::command::When;
     use kithara_test_utils::kithara;
 
     use super::{super::consumed, CLEANUP_BUDGET, SpeedProjection, stable_capture_at};

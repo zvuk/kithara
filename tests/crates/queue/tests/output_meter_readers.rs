@@ -1,10 +1,10 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use ::kithara::{
+    command::When,
     play::{DeckMixSettingsChange, PlayError},
     queue::{OutputMeter, QueueControl, QueueError},
 };
-use kithara::command::When;
 use kithara_integration_tests::offline::{OfflinePlayer, offline_queue_fixture};
 use kithara_test_utils::kithara;
 

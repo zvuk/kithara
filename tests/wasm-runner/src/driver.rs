@@ -328,8 +328,8 @@ fn new_session(browser: Browser, mut capabilities: Map<String, Value>) -> Value 
 mod tests {
     use std::process::{Command, Stdio};
 
+    use ::kithara::platform::{time::sleep, tokio::sync::mpsc::unbounded_channel};
     use axum::{Router, routing::post};
-    use kithara::platform::{time::sleep, tokio::sync::mpsc::unbounded_channel};
     use kithara_test_utils::{TestHttpServer, kithara};
 
     use super::*;
