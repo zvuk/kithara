@@ -111,27 +111,7 @@ impl Dft {
         if re.len() != bins || im.len() != bins || output.len() != self.len {
             return Err(SpectrumError::Shape);
         }
-        let (Some((&nyquist, re_bins)), Some((_, im_bins))) = (re.split_last(), im.split_last())
-        else {
-            return Err(SpectrumError::Shape);
-        };
-        {
-            let packed_re = work.re.aligned()?;
-            let packed_im = work.im.aligned()?;
-            if packed_re.len() != re_bins.len() {
-                return Err(SpectrumError::Shape);
-            }
-            for (packed, bin) in packed_re.iter_mut().zip(re_bins) {
-                *packed = *bin;
-            }
-            let Some(slot) = packed_im.first_mut() else {
-                return Err(SpectrumError::Shape);
-            };
-            *slot = nyquist;
-            for (packed, bin) in packed_im.iter_mut().skip(1).zip(im_bins.iter().skip(1)) {
-                *packed = *bin;
-            }
-        }
+        Self::pack_inverse_bins(work, [re, im])?;
         let packed_re = work.re.aligned()?;
         let packed_im = work.im.aligned()?;
         let even = work.even.aligned()?;
@@ -139,6 +119,40 @@ impl Dft {
         self.dft
             .inverse([&*packed_re, &*packed_im], [even, odd])
             .map_err(dft_error)?;
+        self.interleave_scaled(even, odd, output)
+    }
+
+    /// Pack `re` and `im` bins into `work`'s aligned `re` and `im` planes.
+    fn pack_inverse_bins(work: &mut Work, [re, im]: [&[f32]; 2]) -> Result<(), SpectrumError> {
+        let (Some((&nyquist, re_bins)), Some((_, im_bins))) = (re.split_last(), im.split_last())
+        else {
+            return Err(SpectrumError::Shape);
+        };
+        let packed_re = work.re.aligned()?;
+        let packed_im = work.im.aligned()?;
+        if packed_re.len() != re_bins.len() {
+            return Err(SpectrumError::Shape);
+        }
+        for (packed, bin) in packed_re.iter_mut().zip(re_bins) {
+            *packed = *bin;
+        }
+        let Some(slot) = packed_im.first_mut() else {
+            return Err(SpectrumError::Shape);
+        };
+        *slot = nyquist;
+        for (packed, bin) in packed_im.iter_mut().skip(1).zip(im_bins.iter().skip(1)) {
+            *packed = *bin;
+        }
+        Ok(())
+    }
+
+    /// Interleave `even` and `odd` samples into `output` and divide by `N`.
+    fn interleave_scaled(
+        &self,
+        even: &[f32],
+        odd: &[f32],
+        output: &mut [f32],
+    ) -> Result<(), SpectrumError> {
         if interleave_pair(even, odd, output) != self.half {
             return Err(SpectrumError::Shape);
         }
