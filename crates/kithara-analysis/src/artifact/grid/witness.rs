@@ -216,15 +216,13 @@ fn search_harmonic_period(
     let (mut best_idx, mut best_score) = (0_usize, f64::NEG_INFINITY);
     for i in 0..=steps {
         let p = p_lo + i.to_f64()? * step;
-        let min_w = windows.iter().fold(f64::INFINITY, |acc, w| {
-            acc.min(circular_stats(&w.onsets, p, h).0)
-        });
-        if min_w > best_score {
-            let score = min_w.min(circular_stats(&full.onsets, p, h).0);
-            if score > best_score {
-                best_score = score;
-                best_idx = i;
-            }
+        let scores = windows
+            .iter()
+            .map(|w| circular_stats(&w.onsets, p, h).0)
+            .chain(std::iter::once_with(|| circular_stats(&full.onsets, p, h).0));
+        if let Some(score) = improving_coherence(scores, best_score) {
+            best_score = score;
+            best_idx = i;
         }
     }
     let mut a = (p_lo + best_idx.saturating_sub(BRACKET_RADIUS).to_f64()? * step).max(p_lo);
@@ -249,6 +247,13 @@ fn search_harmonic_period(
         }
     }
     Some(HALF * (a + b))
+}
+
+fn improving_coherence(mut scores: impl Iterator<Item = f64>, best_score: f64) -> Option<f64> {
+    scores.try_fold(f64::INFINITY, |minimum, score| {
+        let minimum = minimum.min(score);
+        (minimum > best_score).then_some(minimum)
+    })
 }
 
 fn evaluate_harmonic(
@@ -407,6 +412,40 @@ mod tests {
     use rangemap::RangeSet;
 
     use super::*;
+
+    #[kithara::test]
+    fn coarse_scoring_stops_at_ties_and_preserves_exhaustive_selection() {
+        for (scores, best, visited) in [
+            ([0.75, 1.0, 1.0, 1.0], 0.8, 1),
+            ([0.8, 1.0, 1.0, 1.0], 0.8, 1),
+            ([1.0, 0.8, 1.0, 1.0], 0.8, 2),
+            ([1.0, 1.0, 0.8, 1.0], 0.8, 3),
+            ([1.0, 1.0, 1.0, 0.8], 0.8, 4),
+            ([0.9, 0.85, 0.95, 0.875], 0.8, 4),
+            ([f64::NAN, 0.9, 0.95, 1.0], 0.8, 4),
+            ([1.0, f64::NAN, 0.9, 1.0], 0.8, 4),
+            ([f64::NEG_INFINITY, f64::NAN, 1.0, 1.0], f64::NEG_INFINITY, 1),
+            ([f64::INFINITY; 4], f64::INFINITY, 1),
+            ([f64::NAN; 4], f64::NEG_INFINITY, 4),
+            ([-0.0, 1.0, 1.0, 1.0], 0.0, 1),
+            ([0.0, 1.0, 1.0, 1.0], -0.0, 1),
+            ([-0.0, 0.0, 1.0, 1.0], -1.0, 4),
+            ([0.0, -0.0, 1.0, 1.0], -1.0, 4),
+            ([1.0; 4], f64::NAN, 1),
+        ] {
+            let min_window = scores[..3].iter().fold(f64::INFINITY, |m, &s| m.min(s));
+            let expected = if min_window > best {
+                let score = min_window.min(scores[3]);
+                (score > best).then_some(score)
+            } else {
+                None
+            };
+            let mut evaluated = 0;
+            let actual = improving_coherence(scores.into_iter().inspect(|_| evaluated += 1), best);
+            assert_eq!(actual, expected);
+            assert_eq!(evaluated, visited);
+        }
+    }
 
     fn test_beats_and_obs(
         ord_start: i64,
