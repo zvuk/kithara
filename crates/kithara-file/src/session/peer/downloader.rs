@@ -322,9 +322,10 @@ where
             return PeerAction::Pending;
         };
         let total = inner.declared_total_bytes();
+        let accepts_ranges = inner.accepts_ranges();
         let upper = total.map_or(writer.watermark, |total| total.min(writer.watermark));
         let gap = match total {
-            None if !inner.accepts_ranges() && upper > 0 => 0..upper,
+            None if !accepts_ranges && upper > 0 => 0..upper,
             _ => {
                 let cursor = steering_cursor(inner, total);
                 let Some(gap) = next_gap_from_cursor(&inner.asset.reader, cursor, upper) else {
@@ -341,7 +342,7 @@ where
             end_exclusive,
             cancel: writer.cancel,
             epoch: writer.epoch,
-            start: gap.start,
+            start: if accepts_ranges { gap.start } else { 0 },
         })
     }
 
@@ -1097,10 +1098,22 @@ mod tests {
         }
 
         #[kithara::test]
-        fn http_416_at_short_prefix_does_not_commit_when_lease_declared_len_is_known() {
+        #[case::range_origin(true, 6)]
+        #[case::unproven_origin(false, 0)]
+        fn http_416_at_short_prefix_does_not_commit_when_lease_declared_len_is_known(
+            #[case] serves_ranges: bool,
+            #[case] expected_start: u64,
+        ) {
             let (store, key, first, first_writer) = fresh_session(None);
             let first_epoch = first_writer.epoch();
             assert_eq!(first_epoch.declare_len(100).current(), Some(true));
+            if serves_ranges {
+                first
+                    .resource_lease
+                    .as_ref()
+                    .expect("remote lease")
+                    .note_serves_ranges();
+            }
             assert!(
                 first_epoch
                     .write_at(0, b"prefix", Some(100))
@@ -1119,9 +1132,9 @@ mod tests {
             let peer = make_peer(&successor, writer);
             let lease = successor.resource_lease.as_ref().expect("successor lease");
             let PeerAction::Fetch(plan) = peer.next_action(&successor, lease) else {
-                panic!("successor must plan bounded fetch from prefix offset");
+                panic!("successor must plan a bounded fetch");
             };
-            assert_eq!(plan.start, 6);
+            assert_eq!(plan.start, expected_start);
             assert_eq!(plan.end_exclusive, Some(100));
 
             let error = NetError::Status {
@@ -1132,7 +1145,7 @@ mod tests {
             };
             successor.complete_fetch(
                 &plan.epoch,
-                completion(6, 0, plan.end_exclusive, Some(&error)),
+                completion(plan.start, 0, plan.end_exclusive, Some(&error)),
             );
             assert!(!plan.epoch.is_current());
             assert_eq!(store.final_len(&key), None);
@@ -1211,14 +1224,20 @@ mod tests {
         /// that knowledge a range request could go unanswered, so the
         /// successor reads the body from zero.
         #[kithara::test]
-        #[case::range_origin(true, 6, Some(RangeSpec::new(6, None)))]
-        #[case::unproven_origin(false, 0, None)]
+        #[case::range_origin(None, true, 6, Some(RangeSpec::new(6, None)))]
+        #[case::unproven_origin(None, false, 0, None)]
+        #[case::known_range_origin(Some(12), true, 6, Some(RangeSpec::new(6, Some(11))))]
+        #[case::known_unproven_origin(Some(12), false, 0, Some(RangeSpec::new(0, Some(11))))]
         fn a_left_prefix_is_the_successor_peers_first_request_offset(
+            #[case] total: Option<u64>,
             #[case] serves_ranges: bool,
             #[case] expected_start: u64,
             #[case] expected_range: Option<RangeSpec>,
         ) {
             let (store, key, inner, writer) = fresh_session(None);
+            if let Some(total) = total {
+                assert_eq!(writer.epoch().declare_len(total).current(), Some(true));
+            }
             assert!(
                 writer
                     .epoch()
@@ -1238,13 +1257,38 @@ mod tests {
             let coord = make_coord();
             let (reader, lease, writer) = attach_pending(&store, &key, &coord, None);
             let inner = make_inner(reader, lease, coord, EventBus::default());
+            assert_eq!(inner.source.coord.total_bytes(), None);
+            assert!(!inner.source.coord.accepts_ranges());
+            assert_eq!(inner.declared_total_bytes(), total);
+            assert_eq!(inner.accepts_ranges(), serves_ranges);
             let peer = make_peer(&inner, writer);
             let lease = inner.resource_lease.as_ref().expect("remote lease");
             let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
                 panic!("successor must continue the prefix");
             };
             assert_eq!(plan.start, expected_start);
+            assert_eq!(plan.end_exclusive, total);
             assert_eq!(fetch_range(plan.start, plan.end_exclusive), expected_range);
+            if total.is_some() {
+                let mut fetch = peer.build_fetch_cmd(&inner, plan);
+                let mut headers = Headers::default();
+                let body: &[u8] = if serves_ranges {
+                    headers.insert("content-range", "bytes 6-11/12");
+                    headers.insert("content-length", "6");
+                    b"suffix"
+                } else {
+                    headers.insert("content-length", "12");
+                    b"prefixsuffix"
+                };
+                fetch.take_on_response().expect("response callback")(&headers);
+                fetch.take_writer().expect("writer callback")(body).expect("write body");
+                fetch.take_on_complete().expect("completion callback")(
+                    u64::try_from(body.len()).expect("test body length fits u64"),
+                    Some(&headers),
+                    None,
+                );
+                assert_ready_bytes(&store, &key, b"prefixsuffix");
+            }
         }
 
         #[kithara::test]
@@ -2405,9 +2449,17 @@ mod tests {
         }
 
         #[kithara::test]
-        fn a_cursor_without_range_support_fetches_from_the_first_gap() {
+        #[case::range_origin(true, 3072)]
+        #[case::unproven_origin(false, 0)]
+        fn a_cursor_uses_ranges_only_after_support_is_confirmed(
+            #[case] serves_ranges: bool,
+            #[case] expected_start: u64,
+        ) {
             let (_store, _key, inner, writer) = fresh_session(None);
             inner.source.coord.set_total_bytes(Some(4096));
+            if serves_ranges {
+                inner.source.coord.note_accepts_ranges();
+            }
             assert!(matches!(
                 writer.epoch().write_at(0, &[0u8; 512], None),
                 WriterOutcome::Current(Ok(()))
@@ -2422,7 +2474,8 @@ mod tests {
                 panic!("a resource missing bytes must fetch");
             };
 
-            assert_eq!(plan.start, 512);
+            assert_eq!(plan.start, expected_start);
+            assert_eq!(plan.end_exclusive, Some(4096));
         }
 
         /// The peer parks on its own waker while a fetch runs.
