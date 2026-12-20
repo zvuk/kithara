@@ -131,10 +131,9 @@ impl KacheJob {
     /// protected pushes, including fork branches. Scope credentials control
     /// where a job can write.
     pub(crate) fn environment(&self, tools: &ToolsConfig) -> [(&'static str, OsString); 8] {
-        let c_cache = tools.program(if cfg!(windows) { "sccache" } else { "kache" });
         [
-            ("CMAKE_CXX_COMPILER_LAUNCHER", c_cache.into()),
-            ("CMAKE_C_COMPILER_LAUNCHER", c_cache.into()),
+            ("CMAKE_CXX_COMPILER_LAUNCHER", tools.program("kache").into()),
+            ("CMAKE_C_COMPILER_LAUNCHER", tools.program("kache").into()),
             ("GITHUB_ACTIONS", OsString::new()),
             ("GITLAB_CI", OsString::new()),
             ("KACHE_CONFIG", self.config().into_os_string()),
@@ -839,11 +838,11 @@ mod tests {
             [
                 (
                     "CMAKE_CXX_COMPILER_LAUNCHER",
-                    OsString::from(tools.program(if cfg!(windows) { "sccache" } else { "kache" }))
+                    OsString::from(tools.program("kache"))
                 ),
                 (
                     "CMAKE_C_COMPILER_LAUNCHER",
-                    OsString::from(tools.program(if cfg!(windows) { "sccache" } else { "kache" }))
+                    OsString::from(tools.program("kache"))
                 ),
                 ("GITHUB_ACTIONS", OsString::new()),
                 ("GITLAB_CI", OsString::new()),

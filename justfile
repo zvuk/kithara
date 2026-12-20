@@ -19,8 +19,8 @@ export KACHE_BUILD_SCRIPT_HERMETIC := env_var_or_default("KACHE_BUILD_SCRIPT_HER
 # cc-rs puts kache in front of a build script's C compile on its own; a CMake
 # build takes it as its compiler launcher, so the compiler CMake records stays
 # the real one and a build directory configured without kache keeps its cache.
-export CMAKE_C_COMPILER_LAUNCHER := env_var_or_default("CMAKE_C_COMPILER_LAUNCHER", kache)
-export CMAKE_CXX_COMPILER_LAUNCHER := env_var_or_default("CMAKE_CXX_COMPILER_LAUNCHER", kache)
+export CMAKE_C_COMPILER_LAUNCHER := kache
+export CMAKE_CXX_COMPILER_LAUNCHER := kache
 
 # A C compile's cache key includes the absolute paths in its preprocessor
 # output, so the same C source built in two worktrees hashes twice and neither

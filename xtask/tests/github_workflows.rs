@@ -4851,50 +4851,88 @@ fn windows_jobs_explicitly_assign_review_trust_before_bootstrap() {
 }
 
 #[test]
-fn windows_bootstrap_uses_sccache_for_msvc_compiles() {
-    let workflow = github_workflow("windows.yml");
-    for key in ["CC", "CXX"] {
-        assert!(workflow["env"][key].is_null());
-    }
-    for key in ["CC_x86_64_pc_windows_msvc", "CXX_x86_64_pc_windows_msvc"] {
-        assert_eq!(workflow["env"][key].as_str(), Some("sccache cl"));
-    }
-    for key in ["CMAKE_C_COMPILER_LAUNCHER", "CMAKE_CXX_COMPILER_LAUNCHER"] {
-        assert_eq!(workflow["env"][key].as_str(), Some("sccache"));
-    }
-}
-
-#[test]
-fn windows_provision_installs_sccache_before_activating_c_wrappers() {
+fn windows_compiler_cache_installs_paired_kache_binaries() {
     let root = workflows_dir().join("../..");
-    let provision = fs::read_to_string(root.join(".config/windows/provision.ps1")).unwrap();
     let cache = fs::read_to_string(root.join(".config/windows/cache.ps1")).unwrap();
-    let install = provision
-        .find("cargo install --locked --version $settings.cargo_tools.sccache sccache")
-        .expect("install the pinned sccache");
-    let activate = provision
-        .find(". 'E:\\cache.ps1'")
-        .expect("activate the compiler cache");
-    assert!(install < activate);
-    assert!(provision[install..activate].contains("if ($LASTEXITCODE -ne 0) { throw "));
-    assert!(provision.contains("if ($tool.Name -eq 'sccache') { continue }"));
-    let verify = cache.find("$sccacheVersion = & sccache --version").unwrap();
-    let pinned = cache
-        .find("$sccacheVersion.Trim() -ne \"sccache $($settings.cargo_tools.sccache)\"")
-        .unwrap();
-    let publish = cache
-        .find("foreach ($entry in $cacheEnvironment.GetEnumerator())")
-        .unwrap();
+    assert!(cache.contains("Expand-Archive -LiteralPath $archive -DestinationPath $extract"));
+    for binary in [
+        "kache.exe",
+        "kache-engine.exe",
+        "kache-cl.exe",
+        "kache-clang-cl.exe",
+    ] {
+        assert!(cache.contains(&format!("'{binary}'")));
+    }
+    assert!(cache.contains("Copy-Item -LiteralPath \"$extract\\$binary\""));
+    assert!(cache.contains("Test-Path -LiteralPath \"$bin\\$binary\" -PathType Leaf"));
+    let version = cache.find("& \"$bin\\kache.exe\" --version").unwrap();
+    let stats = cache.find("& \"$bin\\kache.exe\" stats --json").unwrap();
+    assert!(version < stats);
     for key in [
+        "RUSTC_WRAPPER",
+        "CMAKE_C_COMPILER_LAUNCHER",
+        "CMAKE_CXX_COMPILER_LAUNCHER",
+    ] {
+        assert!(cache.contains(&format!("$cacheEnvironment['{key}'] = 'kache'")));
+    }
+    let workflow = github_workflow("windows.yml");
+    for key in [
+        "CC",
+        "CXX",
         "CC_x86_64_pc_windows_msvc",
         "CXX_x86_64_pc_windows_msvc",
         "CMAKE_C_COMPILER_LAUNCHER",
         "CMAKE_CXX_COMPILER_LAUNCHER",
     ] {
-        let assign = cache
-            .find(&format!("$cacheEnvironment['{key}'] ="))
-            .unwrap();
-        assert!(verify < pinned && pinned < assign && assign < publish);
+        assert!(workflow["env"][key].is_null());
+        assert!(!cache.contains(&format!("$cacheEnvironment['{key}'] = 'sccache")));
+    }
+}
+
+#[test]
+fn windows_provision_enables_fallback_after_installing_cargo_tools() {
+    let provision =
+        fs::read_to_string(workflows_dir().join("../../.config/windows/provision.ps1")).unwrap();
+    let tools = provision
+        .find("foreach ($tool in $settings.cargo_tools.PSObject.Properties)")
+        .unwrap();
+    let verify = provision
+        .find("}\n$sccacheVersion = & sccache --version")
+        .unwrap();
+    let machine = provision
+        .find("SetEnvironmentVariable('KACHE_FALLBACK', 'sccache', 'Machine')")
+        .unwrap();
+    let process = provision
+        .find("SetEnvironmentVariable('KACHE_FALLBACK', 'sccache', 'Process')")
+        .unwrap();
+    let stop = provision.find("& kache daemon stop").unwrap();
+    assert!(tools < verify && verify < machine && machine < process && process < stop);
+    assert!(
+        provision[verify..machine]
+            .contains("$sccacheVersion.Trim() -ne \"sccache $($settings.cargo_tools.sccache)\"")
+    );
+    assert!(provision[verify..machine].contains("$LASTEXITCODE -ne 0"));
+}
+
+#[test]
+fn windows_and_other_hosts_install_the_compiler_cache_binary_pair() {
+    let root = workflows_dir().join("../..");
+    let image = fs::read_to_string(root.join("docker/ci.Dockerfile")).unwrap();
+    let cache = fs::read_to_string(root.join("docker/ci-cache.Dockerfile")).unwrap();
+    let mac = fs::read_to_string(root.join("xtask/src/ci/host/mac/toolchain.rs")).unwrap();
+    let extract = image.find("tar -xzf /tmp/kache.tar.gz -C /usr/local/bin kache kache-engine kache-cl kache-clang-cl").unwrap();
+    let version = image.find("&& kache --version").unwrap();
+    assert!(extract < version);
+    assert!(cache.contains("COPY --from=tools /usr/local/bin/kache* /usr/local/bin/"));
+    let install = mac
+        .split("fn install_cargo_tools(&self)")
+        .nth(1)
+        .unwrap()
+        .split("fn install_android")
+        .next()
+        .unwrap();
+    for binary in ["kache", "kache-engine", "kache-cl", "kache-clang-cl"] {
+        assert!(install.contains(&format!("\"{binary}\"")));
     }
 }
 

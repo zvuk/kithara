@@ -7,7 +7,7 @@ FROM ${CACHE_SERVER_IMAGE} AS server
 FROM ${CACHE_CLIENT_IMAGE} AS client
 FROM ${CI_IMAGE} AS tools
 FROM rust:${RUST_VERSION}-bookworm@sha256:${RUST_BASE_DIGEST}
-COPY --from=tools /usr/local/bin/kache /usr/local/bin/kache
+COPY --from=tools /usr/local/bin/kache* /usr/local/bin/
 
 # Host tooling does not need the product audio stack's ALSA headers.
 RUN apt-get update && apt-get install -y --no-install-recommends \

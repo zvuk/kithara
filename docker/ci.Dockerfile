@@ -201,7 +201,8 @@ RUN arch=$(dpkg --print-architecture) \
  && case "$arch" in amd64) target=x86_64-unknown-linux-musl; sha="$KACHE_AMD64_SHA256" ;; arm64) target=aarch64-unknown-linux-musl; sha="$KACHE_ARM64_SHA256" ;; *) exit 1 ;; esac \
  && curl -fsSL "https://github.com/kunobi-ninja/kache/releases/download/v${KACHE_VERSION}/kache-${target}.tar.gz" -o /tmp/kache.tar.gz \
  && echo "$sha  /tmp/kache.tar.gz" | sha256sum -c - \
- && tar -xzf /tmp/kache.tar.gz -C /usr/local/bin kache \
+ && tar -xzf /tmp/kache.tar.gz -C /usr/local/bin kache kache-engine kache-cl kache-clang-cl \
+ && kache --version \
  && rm /tmp/kache.tar.gz
 
 FROM ci-base AS tool-builder

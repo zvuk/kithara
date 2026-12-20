@@ -742,7 +742,7 @@ fn guest_settings(pins: &CiPins) -> Result<GuestSettings<'_>> {
         git_url: pins.git_windows_url.clone(),
         kache_sha256: &pins.kache_windows_amd64_sha256,
         kache_url: format!(
-            "https://github.com/kunobi-ninja/kache/releases/download/v{}/kache-x86_64-pc-windows-msvc.exe",
+            "https://github.com/kunobi-ninja/kache/releases/download/v{}/kache-x86_64-pc-windows-msvc.zip",
             pins.cargo_tool_version("kache")?
         ),
         runner_sha256: &pins.actions_runner_windows_sha256,
@@ -811,6 +811,20 @@ mod tests {
         ] {
             assert!(json.contains(pinned), "{pinned}: {json}");
         }
+    }
+
+    #[test]
+    fn the_guest_installs_the_pinned_kache_archive() {
+        let pins = fixture().pins;
+        let settings = guest_settings(&pins).unwrap();
+        let version = pins.cargo_tool_version("kache").unwrap();
+        assert_eq!(
+            settings.kache_url,
+            format!(
+                "https://github.com/kunobi-ninja/kache/releases/download/v{version}/kache-x86_64-pc-windows-msvc.zip"
+            )
+        );
+        assert_eq!(settings.kache_sha256, pins.kache_windows_amd64_sha256);
     }
 
     /// Firmware writes to the serial port before Windows boots. The console

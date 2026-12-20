@@ -2,7 +2,26 @@ $ErrorActionPreference = 'Stop'
 $cacheRoot = 'C:\kithara-ci\cache'
 $bin = 'C:\kithara-ci\bin'
 New-Item -ItemType Directory -Force -Path $bin, "$cacheRoot\kache" | Out-Null
-Get-Verified -Url $settings.kache_url -Sha256 $settings.kache_sha256 -Path "$bin\kache.exe"
+$archive = "$cacheRoot\kache.zip"
+$extract = "$cacheRoot\kache-extract"
+Get-Verified -Url $settings.kache_url -Sha256 $settings.kache_sha256 -Path $archive
+if (Test-Path -LiteralPath $extract) {
+    Remove-Item -LiteralPath $extract -Recurse -Force
+}
+Expand-Archive -LiteralPath $archive -DestinationPath $extract
+$binaries = @('kache.exe', 'kache-engine.exe', 'kache-cl.exe', 'kache-clang-cl.exe')
+foreach ($binary in $binaries) {
+    Copy-Item -LiteralPath "$extract\$binary" -Destination "$bin\$binary" -Force
+}
+Remove-Item -LiteralPath $extract -Recurse -Force
+Remove-Item -LiteralPath $archive -Force
+foreach ($binary in $binaries) {
+    if (-not (Test-Path -LiteralPath "$bin\$binary" -PathType Leaf)) {
+        throw "compiler-cache binary missing: $binary"
+    }
+}
+& "$bin\kache.exe" --version
+if ($LASTEXITCODE -ne 0) { throw 'could not verify the compiler-cache binary pair' }
 Copy-Item 'E:\kache-host.toml' "$cacheRoot\kache\host.toml" -Force
 $cacheEnvironment = @{}
 foreach ($line in Get-Content 'E:\cache.env') {
@@ -16,14 +35,8 @@ foreach ($line in Get-Content 'E:\cache.env') {
 $cacheEnvironment['KACHE_HOST_CONFIG'] = "$cacheRoot\kache\host.toml"
 $cacheEnvironment['KITHARA_CI_COMPILER_CACHE_ROOT'] = $cacheRoot
 $cacheEnvironment['RUSTC_WRAPPER'] = 'kache'
-$sccacheVersion = & sccache --version
-if ($LASTEXITCODE -ne 0 -or $sccacheVersion.Trim() -ne "sccache $($settings.cargo_tools.sccache)") {
-    throw 'Windows provisioning requires the pinned sccache before activating C wrappers'
-}
-$cacheEnvironment['CC_x86_64_pc_windows_msvc'] = 'sccache cl'
-$cacheEnvironment['CXX_x86_64_pc_windows_msvc'] = 'sccache cl'
-$cacheEnvironment['CMAKE_C_COMPILER_LAUNCHER'] = 'sccache'
-$cacheEnvironment['CMAKE_CXX_COMPILER_LAUNCHER'] = 'sccache'
+$cacheEnvironment['CMAKE_C_COMPILER_LAUNCHER'] = 'kache'
+$cacheEnvironment['CMAKE_CXX_COMPILER_LAUNCHER'] = 'kache'
 $cacheEnvironment['CARGO_INCREMENTAL'] = '0'
 foreach ($entry in $cacheEnvironment.GetEnumerator()) {
     [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, 'Machine')
