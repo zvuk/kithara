@@ -50,9 +50,9 @@ kithara-test-utils = { workspace = true, features = ["test", "subscriber"] }
 
 bytemuck = { workspace = true }
 fast-interleave = { workspace = true }
-num-complex = { workspace = true }
 
 fearless_simd = { workspace = true, features = ["force_support_fallback"] }
+num-complex = { workspace = true }
 realfft = { workspace = true }
 rustfft = { workspace = true }
 
