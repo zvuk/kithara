@@ -40,12 +40,6 @@ pub struct Spectrum {
     work: Work,
 }
 
-impl Spectrum {
-    pub(crate) fn planes_mut(&mut self) -> [&mut [f32]; 2] {
-        [&mut self.re, &mut self.im]
-    }
-}
-
 impl Fft {
     /// # Errors
     /// [`SpectrumError::Setup`] when the backend cannot build the transform.
@@ -154,6 +148,10 @@ impl Spectrum {
     #[must_use]
     pub fn re(&self) -> &[f32] {
         &self.re
+    }
+
+    pub(crate) fn planes_mut(&mut self) -> [&mut [f32]; 2] {
+        [&mut self.re, &mut self.im]
     }
 }
 
