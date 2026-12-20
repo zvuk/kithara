@@ -195,6 +195,7 @@ pub(super) fn prepare(
 
 /// Collapse only geometry that follows the stated tempo to clock precision.
 /// Check every endpoint against one anchor so local rounding cannot accumulate.
+/// Allow nanosecond media rounding and native frame arithmetic error.
 fn coalesce_lattice(intervals: &mut Vec<Interval>, scale: f64, beat_frames: f64) {
     let (Some(first), Some(last)) = (intervals.first(), intervals.last()) else {
         return;
@@ -203,8 +204,6 @@ fn coalesce_lattice(intervals: &mut Vec<Interval>, scale: f64, beat_frames: f64)
     let beat = *first.beats.start();
     let follows = |at: f64, ordinal: f64| {
         let expected = beat_frames.mul_add(ordinal - beat, frame);
-        // Published media positions use nanoseconds. Include arithmetic error
-        // on the native frame axis, independent of the number of intervals.
         let tolerance = scale * 1e-9 + 8.0 * f64::EPSILON * expected.abs().max(at.abs());
         (at - expected).abs() <= tolerance
     };

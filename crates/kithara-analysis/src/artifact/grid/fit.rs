@@ -243,6 +243,8 @@ fn separate(markers: &[(u64, GridBeat)], parent: TempoLine, child: TempoLine) ->
     best
 }
 
+/// Measure adjacent observations around departures. Keep parent-line matches
+/// so they do not become missing-beat gaps.
 fn stretches<'a>(
     markers: &'a [(u64, GridBeat)],
     seed: f64,
@@ -265,8 +267,6 @@ fn stretches<'a>(
             .filter(|(_, beat)| !line.supports(beat.at))
             .collect();
         if departures.len() >= 2 {
-            // Measure adjacent observations around departures. Removing
-            // parent-line matches would turn these into missing-beat gaps.
             let mut gaps: Vec<_> = changed
                 .windows(2)
                 .filter(|pair| !line.supports(pair[0].1.at) || !line.supports(pair[1].1.at))
