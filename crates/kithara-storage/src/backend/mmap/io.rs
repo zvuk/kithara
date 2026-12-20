@@ -232,22 +232,28 @@ impl MmapDriver {
     }
 
     fn publish(&self, state: &mut MmapState) -> StorageResult<Option<Arc<MemoryMappedFile>>> {
-        let MmapState::Pending(file, temp) = state else {
-            unreachable!("commit unmapped the driver")
-        };
-        let file = file.try_clone()?;
-        if temp.is_some() {
-            platform::replace_file(self, || {
-                let path = temp.take().expect("staging path present");
+        let replacing = matches!(state, MmapState::Pending(_, Some(_)));
+        let mut publish = || {
+            let MmapState::Pending(file, temp) = state else {
+                unreachable!("commit unmapped the driver")
+            };
+            let file = file.try_clone()?;
+            if let Some(path) = temp.take() {
                 path.persist(&self.config.path).map_err(|error| {
                     *temp = Some(error.path);
-                    error.error.into()
-                })
-            })?;
+                    StorageError::from(error.error)
+                })?;
+            }
+            let arc =
+                MemoryMappedFile::from_file(file, ReadOnly, &self.config.path).map(Arc::new)?;
+            *state = MmapState::Committed(Arc::clone(&arc));
+            Ok(self.committed.swap(Some(arc)))
+        };
+        if replacing {
+            platform::replace_file(self, publish)
+        } else {
+            publish()
         }
-        let arc = MemoryMappedFile::from_file(file, ReadOnly, &self.config.path).map(Arc::new)?;
-        *state = MmapState::Committed(Arc::clone(&arc));
-        Ok(self.committed.swap(Some(arc)))
     }
 
     fn prepare(&self, state: &mut MmapState, len: Option<u64>) -> StorageResult<()> {
@@ -300,10 +306,10 @@ mod platform {
 
     /// Replaces the canonical path. No mapping holds the path, so the driver
     /// collects retired mappings and runs the replace.
-    pub(super) fn replace_file(
+    pub(super) fn replace_file<T>(
         driver: &MmapDriver,
-        replace: impl FnOnce() -> StorageResult<()>,
-    ) -> StorageResult<()> {
+        replace: impl FnOnce() -> StorageResult<T>,
+    ) -> StorageResult<T> {
         driver.retired.lock().collect();
         replace()
     }
@@ -356,11 +362,11 @@ mod platform {
 
     /// Replaces the canonical path. Windows refuses the replace while the
     /// committed mapping holds the path, so the snapshot waits on a private
-    /// copy and returns if the replace fails.
-    pub(super) fn replace_file(
+    /// copy until publication completes and returns if replacement or remapping fails.
+    pub(super) fn replace_file<T>(
         driver: &MmapDriver,
-        replace: impl FnOnce() -> StorageResult<()>,
-    ) -> StorageResult<()> {
+        replace: impl FnOnce() -> StorageResult<T>,
+    ) -> StorageResult<T> {
         let previous = if let Some(old) = &*driver.committed.load() {
             let mut copy = tempfile::tempfile()?;
             io::copy(&mut old.reader(), &mut copy)?;
@@ -378,5 +384,53 @@ mod platform {
             driver.committed.store(previous);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    mod kithara {
+        pub(crate) use kithara_test_macros::test;
+    }
+
+    use std::fs;
+
+    use crate::backend::{
+        mmap::driver::{MmapDriver, MmapOptions, MmapState},
+        traits::{Driver, DriverIo},
+    };
+
+    #[kithara::test]
+    fn failed_remap_after_persist_restores_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remap.dat");
+        let (driver, _) = MmapDriver::open(MmapOptions::for_path(path.clone()).build()).unwrap();
+        driver.write_at(0, b"first", false).unwrap();
+        driver.commit(Some(5)).unwrap();
+        driver.reactivate().unwrap();
+        driver.write_at(0, b"other", false).unwrap();
+        let mut state = driver.mmap.lock();
+        state.as_readable().unwrap().flush().unwrap();
+        driver.prepare(&mut state, Some(5)).unwrap();
+        let MmapState::Pending(file, Some(temp)) = &mut *state else {
+            panic!("rewrite must be pending");
+        };
+        // Persist can use this handle, but a read-only remap cannot.
+        *file = fs::OpenOptions::new().write(true).open(temp).unwrap();
+        drop(state);
+
+        assert!(driver.commit(Some(5)).is_err());
+
+        assert_eq!(fs::read(&path).unwrap(), b"other");
+        assert!(matches!(*driver.mmap.lock(), MmapState::Pending(_, None)));
+        let mut bytes = [0; 5];
+        assert_eq!(driver.committed_len(), Some(5));
+        assert_eq!(driver.read_committed(0, &mut bytes).unwrap(), Some(5));
+        assert_eq!(&bytes, b"first");
+
+        *driver.mmap.lock() = MmapState::Pending(fs::File::open(&path).unwrap(), None);
+        driver.commit(Some(5)).unwrap();
+        assert_eq!(driver.read_committed(0, &mut bytes).unwrap(), Some(5));
+        assert_eq!(&bytes, b"other");
     }
 }
