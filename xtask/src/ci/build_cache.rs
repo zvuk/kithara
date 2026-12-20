@@ -19,105 +19,10 @@ use super::{
 };
 use crate::consts;
 
-type MountProbe<'a> = dyn Fn(&Path) -> io::Result<Vec<u8>> + 'a;
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct MountBoundary {
-    root: PathBuf,
-    identity: Vec<u8>,
-}
-
-impl MountBoundary {
-    fn capture(root: &Path, probe: &MountProbe<'_>) -> Result<Self> {
-        let root = fs::canonicalize(root)?;
-        let identity = probe(&root)?;
-        Ok(Self { root, identity })
-    }
-
-    fn contains(&self, path: &Path, probe: &MountProbe<'_>) -> io::Result<bool> {
-        let Some(path_identity) = still_there(probe(path))? else {
-            return Ok(false);
-        };
-        let Some(root_identity) = still_there(probe(&self.root))? else {
-            return Ok(false);
-        };
-        let Some(path) = still_there(fs::canonicalize(path))? else {
-            return Ok(false);
-        };
-        Ok(path.starts_with(&self.root)
-            && root_identity == self.identity
-            && path_identity == self.identity)
-    }
-
-    fn tree(&self, path: &Path, probe: &MountProbe<'_>) -> Result<bool> {
-        tree_matches(path, &|entry| self.contains(entry, probe))
-    }
-}
-
-/// A discovered cache keeps the authorization of its original search root.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct BuildRoot {
-    path: PathBuf,
-    boundary: MountBoundary,
-}
-
-impl BuildRoot {
-    fn child(&self, name: &str, probe: &MountProbe<'_>) -> Result<Option<Self>> {
-        let path = self.path.join(name);
-        let Some(metadata) = still_there(fs::symlink_metadata(&path))? else {
-            return Ok(None);
-        };
-        if !metadata.file_type().is_dir() || !self.boundary.contains(&path, probe)? {
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            path,
-            boundary: self.boundary.clone(),
-        }))
-    }
-}
-
-impl AsRef<Path> for BuildRoot {
-    fn as_ref(&self) -> &Path {
-        &self.path
-    }
-}
-
-/// Configured paths authorize a root; discoveries retain its captured boundary.
-pub(crate) trait ReclaimRoot: AsRef<Path> {
-    fn resolve(&self, probe: &MountProbe<'_>) -> Result<Option<BuildRoot>>;
-}
-
-impl ReclaimRoot for PathBuf {
-    fn resolve(&self, probe: &MountProbe<'_>) -> Result<Option<BuildRoot>> {
-        if still_there(fs::symlink_metadata(self))?.is_none() {
-            return Ok(None);
-        }
-        Ok(Some(BuildRoot {
-            path: self.clone(),
-            boundary: MountBoundary::capture(self, probe)?,
-        }))
-    }
-}
-
-impl ReclaimRoot for BuildRoot {
-    fn resolve(&self, _probe: &MountProbe<'_>) -> Result<Option<BuildRoot>> {
-        Ok(Some(self.clone()))
-    }
-}
-
-pub(crate) fn explicit_roots(paths: &[PathBuf]) -> Result<Vec<BuildRoot>> {
-    paths
-        .iter()
-        .filter_map(|path| path.resolve(&filesystem::mount_identity).transpose())
-        .collect()
-}
-
 /// One build directory in a build root: a lane's, a stress run's, xtask's own.
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct CacheEntry {
     path: PathBuf,
-    boundary: MountBoundary,
     size_bytes: u64,
     /// Bytes files claim before holes and shared blocks `size_bytes` skips.
     /// They answer different questions. Reclaim frees allocated bytes, and
@@ -151,10 +56,7 @@ fn eviction_order(mut entries: Vec<CacheEntry>) -> Vec<CacheEntry> {
 /// Applied per directory, three checkouts under 25 GB skipped eviction while
 /// the shared volume hit `Aggressive`. Active directories cannot be evicted,
 /// but their room is charged against the ceiling instead of excused.
-pub(crate) fn enforce_budget(
-    target_dirs: &[impl ReclaimRoot],
-    budget_bytes: u64,
-) -> Result<Accounting> {
+pub(crate) fn enforce_budget(target_dirs: &[PathBuf], budget_bytes: u64) -> Result<Accounting> {
     enforce_budget_preserving(target_dirs, budget_bytes, &[])
 }
 
@@ -165,11 +67,11 @@ pub(crate) fn enforce_budget(
 /// logical bytes. Live-job bytes count against the ceiling as protected, not
 /// reclaimable, so readers never mistake active data for free room.
 pub(crate) fn enforce_budget_preserving(
-    target_dirs: &[impl ReclaimRoot],
+    target_dirs: &[PathBuf],
     budget_bytes: u64,
     preserved_roots: &[PathBuf],
 ) -> Result<Accounting> {
-    let (candidates, held) = collect(target_dirs, preserved_roots, None)?;
+    let (candidates, held) = collect(target_dirs, preserved_roots)?;
     let accounting = Accounting {
         configured_target_bytes: Some(budget_bytes),
         physical_bytes: Some(total_bytes(&candidates).saturating_add(total_bytes(&held))),
@@ -192,13 +94,8 @@ pub(crate) fn enforce_budget_preserving(
 /// Published iOS builds stay protected across the queue gap until released or
 /// expired. If reclaim cannot cover the shortfall, admission waits or fails
 /// without destroying that handoff.
-pub(crate) fn reclaim_at_least(target_dirs: &[impl ReclaimRoot], bytes_needed: u64) -> Result<()> {
-    let (candidates, held) = collect(target_dirs, &[], None)?;
-    reclaim_entries(candidates, held, bytes_needed);
-    Ok(())
-}
-
-fn reclaim_entries(candidates: Vec<CacheEntry>, held: Vec<CacheEntry>, bytes_needed: u64) {
+pub(crate) fn reclaim_at_least(target_dirs: &[PathBuf], bytes_needed: u64) -> Result<()> {
+    let (candidates, held) = collect(target_dirs, &[])?;
     let held_bytes = total_bytes(&held);
     let keep = total_bytes(&candidates).saturating_sub(bytes_needed);
     let freed = evict_to_budget(candidates, held_bytes, keep.saturating_add(held_bytes));
@@ -207,6 +104,7 @@ fn reclaim_entries(candidates: Vec<CacheEntry>, held: Vec<CacheEntry>, bytes_nee
         let keep = held_bytes.saturating_sub(shortfall);
         evict_to_budget(held, 0, keep);
     }
+    Ok(())
 }
 
 /// Admit a job once `volume` has `required` bytes free. Refuse only when
@@ -223,7 +121,7 @@ fn reclaim_entries(candidates: Vec<CacheEntry>, held: Vec<CacheEntry>, bytes_nee
 pub(crate) fn admit(
     volume: &Path,
     searched: &[&Path],
-    roots: &dyn Fn() -> Result<Vec<BuildRoot>>,
+    roots: &dyn Fn() -> Result<Vec<PathBuf>>,
     required: u64,
     wait: Duration,
 ) -> Result<()> {
@@ -233,7 +131,7 @@ pub(crate) fn admit(
     let deadline = Instant::now() + wait;
     loop {
         let free = free_bytes(volume)?;
-        let scanned_roots = reclaim_shortfall(volume, &roots()?, searched, free, required)?;
+        let reclaimed_from = reclaim_shortfall(&roots()?, searched, free, required)?;
         let free = free_bytes(volume)?;
         if free >= required {
             return Ok(());
@@ -241,7 +139,7 @@ pub(crate) fn admit(
         let Some(left) = deadline.checked_duration_since(Instant::now()) else {
             bail!(
                 "{}",
-                refusal(volume, free, required, searched, scanned_roots)
+                refusal(volume, free, required, searched, reclaimed_from)
             );
         };
         warn!(
@@ -259,7 +157,7 @@ pub(crate) fn admit(
 pub(crate) fn admit_for_job(
     volume: &Path,
     searched: &[&Path],
-    roots: &dyn Fn() -> Result<Vec<BuildRoot>>,
+    roots: &dyn Fn() -> Result<Vec<PathBuf>>,
     var: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<()> {
     let told = |name: &str| {
@@ -279,38 +177,13 @@ pub(crate) fn admit_for_job(
     )
 }
 
-/// Waits for room before a lane takes a slot. Taking the slot first pins its
-/// old artifacts while admission needs to reclaim them. Live jobs keep their
-/// locks; waiting jobs leave idle slots available to the shared budget.
-pub(crate) fn admit_lane(var: &dyn Fn(&str) -> Option<OsString>) -> Result<()> {
-    if !super::environment::ci_in(var) {
-        return Ok(());
-    }
-    let Some(root) = var("CARGO_TARGET_DIR").map(PathBuf::from) else {
-        return Ok(());
-    };
-    let slots = var(consts::BUILD_SLOTS_ENV).map_or_else(|| root.clone(), PathBuf::from);
-    let mut roots = vec![root, slots.clone()];
-    roots.sort();
-    roots.dedup();
-    for directory in &roots {
-        fs::create_dir_all(directory)
-            .with_context(|| format!("create CI build root {}", directory.display()))?;
-    }
-    let extra = configured_reclaim_dirs(var, &roots)?;
-    let mut directories = roots.clone();
-    directories.extend(extra.iter().cloned());
-    let searched: Vec<&Path> = directories.iter().map(PathBuf::as_path).collect();
-    admit_for_job(
-        &slots,
-        &searched,
-        &|| {
-            let mut targets = explicit_roots(&roots)?;
-            targets.extend(search_build_roots(&extra)?);
-            Ok(targets)
-        },
-        var,
-    )
+/// Waits for room on a declared lane's slots volume before it takes a slot.
+/// Executor cleanup safety is not verified, so this path removes no caches.
+pub(crate) fn admit_lane(slots: &Path, var: &dyn Fn(&str) -> Option<OsString>) -> Result<()> {
+    fs::create_dir_all(slots)
+        .with_context(|| format!("create CI lane slots {}", slots.display()))?;
+    admit_for_job(slots, &[slots], &|| Ok(Vec::new()), var)
+        .context("lane admission cannot reclaim caches without verified executor cleanup safety")
 }
 
 /// Admits a leased build selected outside the declared Linux lane adapter.
@@ -330,86 +203,23 @@ fn admit_named_build(build: &Path, var: &dyn Fn(&str) -> Option<OsString>) -> Re
         .filter_map(var)
         .map(PathBuf::from)
         .collect();
-    searched.extend(configured_reclaim_dirs(var, &searched)?);
     searched.sort();
     searched.dedup();
     let paths: Vec<&Path> = searched.iter().map(PathBuf::as_path).collect();
-    admit_for_job(build, &paths, &|| search_build_roots(&searched), var)
-}
-
-/// Reads other search directories in the platform's PATH format. Explicit
-/// directories must exist and stay separate from the executor's build roots.
-/// The build walker identifies outputs; this list gives no right to remove
-/// arbitrary files in these directories.
-fn configured_reclaim_dirs(
-    var: &dyn Fn(&str) -> Option<OsString>,
-    executor_roots: &[PathBuf],
-) -> Result<Vec<PathBuf>> {
-    let Some(value) = var(consts::RECLAIM_DIRS_ENV) else {
-        return Ok(Vec::new());
-    };
-    let mut directories = Vec::new();
-    for path in std::env::split_paths(&value) {
-        ensure!(
-            path.is_absolute()
-                && !path
-                    .components()
-                    .any(|part| matches!(part, std::path::Component::ParentDir)),
-            "{} requires absolute directories without parent traversal: {}",
-            consts::RECLAIM_DIRS_ENV,
-            path.display()
-        );
-        let path = fs::canonicalize(&path).with_context(|| {
-            format!(
-                "read {} directory {}",
-                consts::RECLAIM_DIRS_ENV,
-                path.display()
-            )
-        })?;
-        ensure!(
-            path.parent().is_some() && path.is_dir(),
-            "{} requires directories below a filesystem root: {}",
-            consts::RECLAIM_DIRS_ENV,
-            path.display()
-        );
-        directories.push(path);
-    }
-    directories.sort();
-    directories.dedup();
-    let executor_roots: Vec<PathBuf> = executor_roots
-        .iter()
-        .map(|path| {
-            Ok(still_there(fs::canonicalize(path))
-                .with_context(|| format!("read executor build root {}", path.display()))?
-                .unwrap_or_else(|| path.clone()))
-        })
-        .collect::<Result<_>>()?;
-    for (index, directory) in directories.iter().enumerate() {
-        for other in executor_roots.iter().chain(&directories[..index]) {
-            ensure!(
-                !directory.starts_with(other) && !other.starts_with(directory),
-                "{} search directories overlap: {} and {}",
-                consts::RECLAIM_DIRS_ENV,
-                directory.display(),
-                other.display()
-            );
-        }
-    }
-    Ok(directories)
-}
-
-fn search_build_roots(directories: &[PathBuf]) -> Result<Vec<BuildRoot>> {
-    let mut roots = Vec::new();
-    for directory in directories {
-        let found = discover_build_roots(directory, false)?;
-        if found.is_empty() {
-            warn!(path = %directory.display(), "no recognized build caches in admission search directory");
-        }
-        roots.extend(found);
-    }
-    roots.sort_by(|left, right| left.path.cmp(&right.path));
-    roots.dedup_by(|left, right| left.path == right.path && left.boundary == right.boundary);
-    Ok(roots)
+    admit_for_job(
+        build,
+        &paths,
+        &|| {
+            let mut roots = Vec::new();
+            for directory in &searched {
+                roots.extend(build_roots(directory)?);
+            }
+            roots.sort();
+            roots.dedup();
+            Ok(roots)
+        },
+        var,
+    )
 }
 
 /// Reclaim host space before deciding no room exists, and report the number of
@@ -420,8 +230,7 @@ fn search_build_roots(directories: &[PathBuf]) -> Result<Vec<BuildRoot>> {
 ///
 /// Failing to reclaim is not a refusal. The gate re-reads free space to decide.
 fn reclaim_shortfall(
-    volume: &Path,
-    roots: &[BuildRoot],
+    roots: &[PathBuf],
     searched: &[&Path],
     free: u64,
     required: u64,
@@ -443,8 +252,7 @@ fn reclaim_shortfall(
         targets = roots.len(),
         "reclaiming build caches before refusing the job"
     );
-    let (candidates, held) = collect(roots, &[], Some(volume))?;
-    reclaim_entries(candidates, held, shortfall);
+    reclaim_at_least(roots, shortfall)?;
     Ok(roots.len())
 }
 
@@ -458,74 +266,22 @@ fn refusal(
     free: u64,
     required: u64,
     searched: &[&Path],
-    scanned_roots: usize,
+    reclaimed_from: usize,
 ) -> String {
-    let message = if scanned_roots == 0 {
-        format!(
+    if reclaimed_from == 0 {
+        return format!(
             "the volume holding {} has {free} bytes free and a job needs {required}; no \
              reclaimable build cache sits under {}, so the space is held by live work or by \
              trees the build-cache budget does not own",
             volume.display(),
             listed(searched)
-        )
-    } else {
-        format!(
-            "the volume holding {} has {free} bytes free after scanning {scanned_roots} \
-             build root(s); a job needs {required} bytes; searched {}",
-            volume.display(),
-            listed(searched)
-        )
-    };
-    format!(
-        "{message}; top-level cache usage (allocated bytes): {}",
-        cache_usage(searched)
-    )
-}
-
-/// Measures siblings of build mounts such as `/cache/builds` and
-/// `/cache/target`. Other layouts report their declared roots. Symlinks are
-/// measured without following them, and read errors stay in the diagnosis.
-fn cache_usage(searched: &[&Path]) -> String {
-    let mut roots: Vec<&Path> = searched
-        .iter()
-        .map(|directory| {
-            directory
-                .parent()
-                .filter(|parent| {
-                    parent.parent().is_some()
-                        && searched
-                            .iter()
-                            .filter(|path| path.parent() == Some(*parent))
-                            .count()
-                            > 1
-                })
-                .unwrap_or(directory)
-        })
-        .collect();
-    roots.sort();
-    roots.dedup();
-    let mut usage = Vec::new();
-    for root in roots {
-        match fs::read_dir(root) {
-            Ok(entries) => {
-                for entry in entries {
-                    match entry {
-                        Ok(entry) => {
-                            let path = entry.path();
-                            match directory_sizes(&path) {
-                                Ok((bytes, _)) => usage.push(format!("{}={bytes}", path.display())),
-                                Err(error) => usage.push(format!("{}: {error:#}", path.display())),
-                            }
-                        }
-                        Err(error) => usage.push(format!("{}: {error}", root.display())),
-                    }
-                }
-            }
-            Err(error) => usage.push(format!("{}: {error}", root.display())),
-        }
+        );
     }
-    usage.sort();
-    usage.join(", ")
+    format!(
+        "the volume holding {} has {free} bytes free after reclaiming from {reclaimed_from} \
+         build cache(s); a job needs {required} bytes",
+        volume.display()
+    )
 }
 
 fn listed(paths: &[&Path]) -> String {
@@ -546,34 +302,23 @@ fn free_bytes(path: &Path) -> Result<u64> {
 }
 
 fn collect(
-    target_dirs: &[impl ReclaimRoot],
+    target_dirs: &[PathBuf],
     preserved_roots: &[PathBuf],
-    volume: Option<&Path>,
 ) -> Result<(Vec<CacheEntry>, Vec<CacheEntry>)> {
-    collect_using(
-        target_dirs,
-        preserved_roots,
-        volume,
-        &filesystem::mount_identity,
-    )
-}
-
-fn collect_using(
-    target_dirs: &[impl ReclaimRoot],
-    preserved_roots: &[PathBuf],
-    volume: Option<&Path>,
-    probe: &MountProbe<'_>,
-) -> Result<(Vec<CacheEntry>, Vec<CacheEntry>)> {
-    let mut roots = target_dirs.iter().collect::<Vec<_>>();
-    roots.sort_by(|left, right| left.as_ref().cmp(right.as_ref()));
+    let mut target_dirs = target_dirs.to_vec();
+    target_dirs.sort();
     let mut candidates = Vec::new();
     let mut held = Vec::new();
-    for root in roots {
-        let Some(root) = root.resolve(probe)? else {
-            continue;
-        };
-        let contents =
-            candidate_entries(&root.path, preserved_roots, volume, &root.boundary, probe)?;
+    for target_dir in &target_dirs {
+        let contents = candidate_entries(target_dir, preserved_roots)?;
+        let held_bytes = total_bytes(&contents.held);
+        if held_bytes > 0 {
+            info!(
+                path = %target_dir.display(),
+                held_bytes,
+                "keeping live or retained build directories"
+            );
+        }
         candidates.extend(contents.entries);
         held.extend(contents.held);
     }
@@ -627,21 +372,40 @@ fn evict_to_budget(candidates: Vec<CacheEntry>, held_bytes: u64, budget_bytes: u
 /// Eviction moves the entry aside under an exclusive lease before deletion. A
 /// job arriving meanwhile sees a free path and builds in a new directory.
 fn evict(entry: &CacheEntry) -> Result<u64> {
-    evict_using(entry, &filesystem::mount_identity)
-}
-
-fn evict_using(entry: &CacheEntry, probe: &MountProbe<'_>) -> Result<u64> {
-    if fs::canonicalize(&entry.path).is_ok_and(|path| path == entry.boundary.root) {
-        return Ok(0);
-    }
-    if !entry.boundary.tree(&entry.path, probe)? {
-        warn!(path = %entry.path.display(), "keeping a build cache that contains a mount boundary");
-        return Ok(0);
-    }
-    let Some(_idle) = fence_idle_build(&entry.path)? else {
+    let slot = cargo_slot(&entry.path);
+    let _slot = match try_hold(&lock_beside(&slot))? {
+        Hold::Busy => {
+            info!(
+                path = %entry.path.display(),
+                "keeping the lane slot a job took after the scan"
+            );
+            return Ok(0);
+        }
+        Hold::Absent => None,
+        Hold::Taken(lock) => Some(lock),
+    };
+    let Some(_eviction) = fence_entry(&entry.path)? else {
         return Ok(0);
     };
-    if !entry.boundary.tree(&entry.path, probe)? {
+    if ios_build_is_retained(&slot)? {
+        info!(
+            path = %entry.path.display(),
+            "keeping the published iOS build for its consumer"
+        );
+        return Ok(0);
+    }
+    let Some(_cargo) = hold_cargo_locks(&entry.path)? else {
+        info!(
+            path = %entry.path.display(),
+            "keeping the build directory Cargo started building in after the scan"
+        );
+        return Ok(0);
+    };
+    if taken_below(&entry.path)? {
+        info!(
+            path = %entry.path.display(),
+            "keeping the build directory a job took after the scan"
+        );
         return Ok(0);
     }
     let aside = aside(&entry.path)?;
@@ -653,89 +417,8 @@ fn evict_using(entry: &CacheEntry, probe: &MountProbe<'_>) -> Result<u64> {
         )
     })?;
     info!(path = %entry.path.display(), bytes = entry.size_bytes, "evicting build cache");
-    remove_aside(&aside, &entry.boundary, probe)?;
+    remove_aside(&aside)?;
     Ok(entry.size_bytes)
-}
-
-struct IdleBuild {
-    _cargo: Vec<FileLock>,
-    _lease: lease::Eviction,
-    _slot: Option<FileLock>,
-}
-
-fn fence_idle_build(path: &Path) -> Result<Option<IdleBuild>> {
-    let slot = cargo_slot(path);
-    let _slot = match try_hold(&lock_beside(&slot))? {
-        Hold::Busy => {
-            info!(
-                path = %path.display(),
-                "keeping the lane slot a job took after the scan"
-            );
-            return Ok(None);
-        }
-        Hold::Absent => None,
-        Hold::Taken(lock) => Some(lock),
-    };
-    regular_lease(path, true)?;
-    let Some(eviction) = fence_entry(path)? else {
-        return Ok(None);
-    };
-    if ios_build_is_retained(&slot)? {
-        info!(
-            path = %path.display(),
-            "keeping the published iOS build for its consumer"
-        );
-        return Ok(None);
-    }
-    let Some(cargo) = hold_cargo_locks(path)? else {
-        info!(
-            path = %path.display(),
-            "keeping the build directory Cargo started building in after the scan"
-        );
-        return Ok(None);
-    };
-    if taken_below(path)? {
-        info!(
-            path = %path.display(),
-            "keeping the build directory a job took after the scan"
-        );
-        return Ok(None);
-    }
-    regular_lease(path, false)?;
-    Ok(Some(IdleBuild {
-        _cargo: cargo,
-        _lease: eviction,
-        _slot,
-    }))
-}
-
-fn regular_lease(path: &Path, absent: bool) -> Result<()> {
-    let metadata = still_there(fs::symlink_metadata(path.join(lease::FILE)))?;
-    ensure!(
-        metadata
-            .as_ref()
-            .is_some_and(|metadata| metadata.file_type().is_file())
-            || (absent && metadata.is_none()),
-        "build cache lease is not a regular file: {}",
-        path.display()
-    );
-    Ok(())
-}
-
-pub(super) fn retire_alias(alias: &Path) -> Result<()> {
-    let parent = alias.parent().context("build alias has no parent")?;
-    let boundary = MountBoundary::capture(parent, &filesystem::mount_identity)?;
-    ensure!(
-        boundary.tree(alias, &filesystem::mount_identity)?,
-        "build alias crosses its authorized mount boundary"
-    );
-    let _idle = fence_idle_build(alias)?.context("build alias is not idle")?;
-    ensure!(
-        boundary.tree(alias, &filesystem::mount_identity)?,
-        "build alias mount boundary changed"
-    );
-    fs::rename(alias, aside(alias)?)
-        .with_context(|| format!("retiring build alias {}", alias.display()))
 }
 
 fn fence_entry(path: &Path) -> Result<Option<lease::Eviction>> {
@@ -796,13 +479,7 @@ pub(crate) fn aside(entry: &Path) -> Result<PathBuf> {
 
 /// Removes a directory moved aside by eviction, deleting its lease last. A
 /// later pass sees either the held lease or an empty leftover directory.
-fn remove_aside(aside: &Path, boundary: &MountBoundary, probe: &MountProbe<'_>) -> Result<()> {
-    ensure!(
-        boundary.tree(aside, probe)?,
-        "refusing to remove build cache with a mount boundary: {}",
-        aside.display()
-    );
-    regular_lease(aside, false)?;
+fn remove_aside(aside: &Path) -> Result<()> {
     let listing =
         fs::read_dir(aside).with_context(|| format!("reading build cache {}", aside.display()))?;
     for child in listing {
@@ -828,19 +505,14 @@ fn remove_aside(aside: &Path, boundary: &MountBoundary, probe: &MountProbe<'_>) 
 
 /// Removes what an eviction that died midway moved aside, unless the eviction
 /// is still running and holds its lease.
-fn remove_leftover(aside: &Path, boundary: &MountBoundary, probe: &MountProbe<'_>) -> Result<()> {
-    ensure!(
-        boundary.tree(aside, probe)?,
-        "leftover crosses its authorized mount boundary"
-    );
-    regular_lease(aside, true)?;
+fn remove_leftover(aside: &Path) -> Result<()> {
     let lease_file = aside.join(lease::FILE);
     let file = match OpenOptions::new().read(true).write(true).open(&lease_file) {
         Ok(file) => file,
         // The lease goes last, so what is left is the empty directory, which
         // an eviction may be removing right now.
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            still_there(fs::remove_dir(aside))
+            still_there(fs::remove_dir_all(aside))
                 .with_context(|| format!("removing build cache {}", aside.display()))?;
             return Ok(());
         }
@@ -849,7 +521,7 @@ fn remove_leftover(aside: &Path, boundary: &MountBoundary, probe: &MountProbe<'_
         }
     };
     match FileLock::try_exclusive(file) {
-        Ok(_eviction) => remove_aside(aside, boundary, probe),
+        Ok(_eviction) => remove_aside(aside),
         Err(TryLockError::WouldBlock) => Ok(()),
         Err(TryLockError::Error(error)) => {
             Err(error).with_context(|| format!("locking {}", lease_file.display()))
@@ -870,13 +542,7 @@ fn still_there<T>(found: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-fn candidate_entries(
-    target_dir: &Path,
-    preserved_roots: &[PathBuf],
-    volume: Option<&Path>,
-    boundary: &MountBoundary,
-    probe: &MountProbe<'_>,
-) -> Result<CacheContents> {
+fn candidate_entries(target_dir: &Path, preserved_roots: &[PathBuf]) -> Result<CacheContents> {
     if target_dir.parent().is_none() || !target_dir.is_absolute() {
         bail!(
             "refusing to inspect unsafe build cache path {}",
@@ -898,18 +564,7 @@ fn candidate_entries(
             target_dir.display()
         );
     }
-    if let Some(volume) = volume
-        && !filesystem::same_filesystem(target_dir, volume)?
-    {
-        return Ok(contents);
-    }
-    if !boundary.contains(target_dir, probe)? {
-        return Ok(contents);
-    }
     let preserves = |directory: &Path| {
-        if fs::canonicalize(directory).is_ok_and(|path| path == boundary.root) {
-            return true;
-        }
         preserved_roots
             .iter()
             .any(|root| root.starts_with(directory))
@@ -918,20 +573,14 @@ fn candidate_entries(
         && (lock_is_held(&target_dir.join(lease::FILE))
             || heartbeat_is_fresh(&target_dir.join(lease::HEARTBEAT)))
     {
-        if !boundary.tree(target_dir, probe)? {
-            return Ok(contents);
-        }
-        let (entry, _) = inspect_entry(target_dir.to_path_buf(), boundary)?;
+        let (entry, _) = inspect_entry(target_dir.to_path_buf())?;
         return Ok(CacheContents {
             entries: Vec::new(),
             held: vec![entry],
         });
     }
     if !preserves(target_dir) && is_leased_cargo_target(target_dir) {
-        if !boundary.tree(target_dir, probe)? || !tree_on_volume(target_dir, volume)? {
-            return Ok(contents);
-        }
-        let (entry, held) = inspect_entry(target_dir.to_path_buf(), boundary)?;
+        let (entry, held) = inspect_entry(target_dir.to_path_buf())?;
         return Ok(if held {
             CacheContents {
                 entries: Vec::new(),
@@ -962,31 +611,24 @@ fn candidate_entries(
         if !metadata.file_type().is_dir() {
             continue;
         }
-        if !boundary.contains(&path, probe)? {
-            continue;
-        }
         if preserves(&path) {
-            let nested = candidate_entries(&path, preserved_roots, volume, boundary, probe)?;
+            let nested = candidate_entries(&path, preserved_roots)?;
             contents.entries.extend(nested.entries);
             contents.held.extend(nested.held);
             continue;
         }
-        let evicting = path_evicting(&path);
-        if is_hidden(&path) && !evicting {
-            continue;
-        }
-        if !boundary.tree(&path, probe)? || !tree_on_volume(&path, volume)? {
-            continue;
-        }
-        if evicting {
+        if path_evicting(&path) {
             // A leftover that cannot be removed is its own problem, as an
             // entry that cannot be evicted is.
-            if let Err(error) = remove_leftover(&path, boundary, probe) {
+            if let Err(error) = remove_leftover(&path) {
                 warn!(path = %path.display(), "{error:#}; it waits for a later pass");
             }
             continue;
         }
-        let (entry, held) = inspect_entry(path, boundary)?;
+        if is_hidden(&path) {
+            continue;
+        }
+        let (entry, held) = inspect_entry(path)?;
         if held {
             contents.held.push(entry);
         } else {
@@ -996,164 +638,7 @@ fn candidate_entries(
     Ok(contents)
 }
 
-/// Keep the whole candidate if a nested mount belongs to another volume.
-fn tree_on_volume(path: &Path, volume: Option<&Path>) -> Result<bool> {
-    let Some(volume) = volume else {
-        return Ok(true);
-    };
-    tree_matches(path, &|entry| filesystem::same_filesystem(entry, volume))
-}
-
-fn tree_matches(path: &Path, accepts: &dyn Fn(&Path) -> io::Result<bool>) -> Result<bool> {
-    let mut pending = vec![path.to_path_buf()];
-    while let Some(entry) = pending.pop() {
-        let Some(metadata) = still_there(fs::symlink_metadata(&entry))? else {
-            continue;
-        };
-        if metadata.file_type().is_symlink() {
-            if entry == path {
-                return Ok(false);
-            }
-            continue;
-        }
-        if !still_there(accepts(&entry))?.unwrap_or(false) {
-            return Ok(false);
-        }
-        if metadata.is_dir() {
-            let Some(entries) = still_there(fs::read_dir(&entry))? else {
-                continue;
-            };
-            for entry in entries {
-                pending.push(entry?.path());
-            }
-        }
-    }
-    Ok(true)
-}
-
-#[cfg(unix)]
-mod filesystem {
-    use std::{fs, io, os::unix::fs::MetadataExt, path::Path};
-
-    pub(super) fn same_filesystem(left: &Path, right: &Path) -> io::Result<bool> {
-        Ok(fs::metadata(left)?.dev() == fs::metadata(right)?.dev())
-    }
-
-    pub(super) fn mount_identity(path: &Path) -> io::Result<Vec<u8>> {
-        mount::identity(path)
-    }
-
-    #[cfg(target_os = "linux")]
-    mod mount {
-        use std::{ffi::CString, io, mem::MaybeUninit, os::unix::ffi::OsStrExt, path::Path};
-
-        use nix::libc::{self, AT_FDCWD, AT_NO_AUTOMOUNT, AT_SYMLINK_NOFOLLOW, STATX_MNT_ID};
-
-        pub(super) fn identity(path: &Path) -> io::Result<Vec<u8>> {
-            let path = CString::new(path.as_os_str().as_bytes())?;
-            let mut metadata = MaybeUninit::<libc::statx>::uninit();
-            // SAFETY: The path is terminated and metadata points to writable
-            // storage for the result. No buffer is read before success.
-            let result = unsafe {
-                libc::statx(
-                    AT_FDCWD,
-                    path.as_ptr(),
-                    AT_NO_AUTOMOUNT | AT_SYMLINK_NOFOLLOW,
-                    STATX_MNT_ID,
-                    metadata.as_mut_ptr(),
-                )
-            };
-            if result != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: A successful statx call initialized the output.
-            let metadata = unsafe { metadata.assume_init() };
-            if metadata.stx_mask & STATX_MNT_ID == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "the kernel did not report a mount ID",
-                ));
-            }
-            Ok(metadata.stx_mnt_id.to_ne_bytes().to_vec())
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    mod mount {
-        use std::{
-            ffi::{CStr, CString},
-            io,
-            mem::MaybeUninit,
-            os::unix::ffi::OsStrExt,
-            path::Path,
-        };
-
-        use nix::libc;
-
-        pub(super) fn identity(path: &Path) -> io::Result<Vec<u8>> {
-            let path = CString::new(path.as_os_str().as_bytes())?;
-            let mut metadata = MaybeUninit::<libc::statfs>::uninit();
-            // SAFETY: The path is terminated and metadata points to writable
-            // storage for the result. No buffer is read before success.
-            if unsafe { libc::statfs(path.as_ptr(), metadata.as_mut_ptr()) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: A successful statfs call initialized the output.
-            let metadata = unsafe { metadata.assume_init() };
-            // SAFETY: statfs returns a terminated mount path in f_mntonname.
-            let mount = unsafe { CStr::from_ptr(metadata.f_mntonname.as_ptr()) };
-            Ok(mount.to_bytes().to_vec())
-        }
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    mod mount {
-        use std::{io, path::Path};
-
-        pub(super) fn identity(_path: &Path) -> io::Result<Vec<u8>> {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "mount identity is not available on this platform",
-            ))
-        }
-    }
-}
-
-#[cfg(windows)]
-mod filesystem {
-    use std::{io, os::windows::ffi::OsStrExt, path::Path};
-
-    use windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW;
-
-    pub(super) fn same_filesystem(left: &Path, right: &Path) -> io::Result<bool> {
-        Ok(volume_root(left)? == volume_root(right)?)
-    }
-
-    pub(super) fn mount_identity(path: &Path) -> io::Result<Vec<u8>> {
-        Ok(volume_root(path)?
-            .into_iter()
-            .flat_map(u16::to_ne_bytes)
-            .collect())
-    }
-
-    fn volume_root(path: &Path) -> io::Result<Vec<u16>> {
-        let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let mut root = vec![0_u16; 32768];
-        // SAFETY: Both buffers are valid, the input is terminated, and the
-        // output size matches the allocation.
-        if unsafe { GetVolumePathNameW(path.as_ptr(), root.as_mut_ptr(), 32768) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        root.truncate(
-            root.iter()
-                .position(|unit| *unit == 0)
-                .unwrap_or(root.len()),
-        );
-        Ok(root)
-    }
-}
-
-fn inspect_entry(path: PathBuf, boundary: &MountBoundary) -> Result<(CacheEntry, bool)> {
+fn inspect_entry(path: PathBuf) -> Result<(CacheEntry, bool)> {
     let mut used = SystemTime::UNIX_EPOCH;
     let slot = cargo_slot(&path);
     let retained = match ios_build_is_retained(&slot) {
@@ -1190,7 +675,6 @@ fn inspect_entry(path: PathBuf, boundary: &MountBoundary) -> Result<(CacheEntry,
     let (size_bytes, logical_bytes) = directory_sizes(&path)?;
     let entry = CacheEntry {
         path,
-        boundary: boundary.clone(),
         size_bytes,
         logical_bytes,
         used,
@@ -1475,45 +959,23 @@ fn collection_directory(target: &Path) -> Result<PathBuf> {
 /// The walk checks only direct checkout children for leased Cargo targets,
 /// stopping at each root. Active roots are listed too. Their leases keep them
 /// and charge their bytes against the ceiling, leaving idle builds payable.
-pub(crate) fn build_roots(root: &Path) -> Result<Vec<BuildRoot>> {
-    discover_build_roots(root, true)
-}
-
-fn discover_build_roots(root: &Path, include_build_groups: bool) -> Result<Vec<BuildRoot>> {
-    discover_build_roots_using(root, include_build_groups, &filesystem::mount_identity)
-}
-
-fn discover_build_roots_using(
-    root: &Path,
-    include_build_groups: bool,
-    probe: &MountProbe<'_>,
-) -> Result<Vec<BuildRoot>> {
+pub(crate) fn build_roots(root: &Path) -> Result<Vec<PathBuf>> {
     let metadata = still_there(fs::symlink_metadata(root))
         .with_context(|| format!("reading CI workspace metadata for {}", root.display()))?;
     if !metadata.is_some_and(|metadata| metadata.file_type().is_dir()) {
         return Ok(Vec::new());
     }
 
-    let boundary = MountBoundary::capture(root, probe)?;
     let mut pending = vec![root.to_path_buf()];
     let mut roots = Vec::new();
     while let Some(directory) = pending.pop() {
-        if !boundary.contains(&directory, probe)? {
-            continue;
-        }
         if is_leased_cargo_target(&directory) {
-            roots.push(BuildRoot {
-                path: directory,
-                boundary: boundary.clone(),
-            });
+            roots.push(directory);
             continue;
         }
         let checkout = directory.join("Cargo.toml").is_file();
-        if include_build_groups && !checkout && holds_a_build(&directory) {
-            roots.push(BuildRoot {
-                path: directory,
-                boundary: boundary.clone(),
-            });
+        if !checkout && holds_a_build(&directory) {
+            roots.push(directory);
             continue;
         }
         let entries = fs::read_dir(&directory)
@@ -1526,9 +988,6 @@ fn discover_build_roots_using(
                 )
             })?;
             let path = entry.path();
-            if !entry.file_type()?.is_dir() || !boundary.contains(&path, probe)? {
-                continue;
-            }
             if checkout && !is_leased_cargo_target(&path) {
                 continue;
             }
@@ -1544,7 +1003,7 @@ fn discover_build_roots_using(
             }
         }
     }
-    roots.sort_by(|left, right| left.path.cmp(&right.path));
+    roots.sort();
     Ok(roots)
 }
 
@@ -1562,7 +1021,7 @@ fn is_leased_cargo_target(directory: &Path) -> bool {
 /// Every build root a host's budget weighs: those beside the checkouts under
 /// `workspaces`, and those `production/main` keeps under `cache`, the root its
 /// jobs are told.
-pub(crate) fn budget_roots(workspaces: &Path, cache: &Path) -> Result<Vec<BuildRoot>> {
+pub(crate) fn budget_roots(workspaces: &Path, cache: &Path) -> Result<Vec<PathBuf>> {
     let mut roots = build_roots(workspaces)?;
     roots.extend(previous_build_roots(cache)?);
     Ok(roots)
@@ -1570,42 +1029,25 @@ pub(crate) fn budget_roots(workspaces: &Path, cache: &Path) -> Result<Vec<BuildR
 
 /// Build roots `production/main` keeps under its cache root while this host
 /// serves it. Includes lane slots and one directory per xtask bootstrap trust.
-pub(crate) fn previous_build_roots(cache: &Path) -> Result<Vec<BuildRoot>> {
-    previous_build_roots_using(cache, &filesystem::mount_identity)
-}
-
-fn previous_build_roots_using(cache: &Path, probe: &MountProbe<'_>) -> Result<Vec<BuildRoot>> {
-    let Some(cache) = cache.to_path_buf().resolve(probe)? else {
-        return Ok(Vec::new());
+pub(crate) fn previous_build_roots(cache: &Path) -> Result<Vec<PathBuf>> {
+    let slots = cache.join(consts::PREVIOUS_TARGET_SLOTS);
+    let mut roots: Vec<PathBuf> = slots.is_dir().then_some(slots).into_iter().collect();
+    let bootstrap = cache.join(consts::PREVIOUS_BOOTSTRAP);
+    let listing = match fs::read_dir(&bootstrap) {
+        Ok(listing) => listing,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(roots),
+        Err(error) => {
+            return Err(error).with_context(|| format!("reading {}", bootstrap.display()));
+        }
     };
-    previous_build_roots_in(cache, probe)
-}
-
-pub(crate) fn previous_lane_build_roots(lanes: &Path) -> Result<Vec<BuildRoot>> {
-    previous_lane_build_roots_using(lanes, &filesystem::mount_identity)
-}
-
-fn previous_lane_build_roots_using(lanes: &Path, probe: &MountProbe<'_>) -> Result<Vec<BuildRoot>> {
-    let Some(lanes) = lanes.to_path_buf().resolve(probe)? else {
-        return Ok(Vec::new());
-    };
-    let Some(cache) = lanes.child(consts::PREVIOUS_CACHE_ROOT, probe)? else {
-        return Ok(Vec::new());
-    };
-    previous_build_roots_in(cache, probe)
-}
-
-fn previous_build_roots_in(cache: BuildRoot, probe: &MountProbe<'_>) -> Result<Vec<BuildRoot>> {
-    let mut roots = Vec::new();
-    if let Some(slots) = cache.child(consts::PREVIOUS_TARGET_SLOTS, probe)? {
-        roots.push(slots);
-    }
-    let Some(bootstrap) = cache.child(consts::PREVIOUS_BOOTSTRAP, probe)? else {
-        return Ok(roots);
-    };
-    for trust in CacheTrust::ALL {
-        if let Some(root) = bootstrap.child(trust.as_str(), probe)? {
-            roots.push(root);
+    for entry in listing {
+        let entry = entry.with_context(|| format!("reading {}", bootstrap.display()))?;
+        if CacheTrust::ALL
+            .iter()
+            .any(|trust| entry.file_name() == trust.as_str())
+            && entry.file_type()?.is_dir()
+        {
+            roots.push(entry.path());
         }
     }
     Ok(roots)
@@ -1630,36 +1072,6 @@ mod tests {
 
     use super::*;
     use crate::ci::build_dir::fixture::git_checkout;
-
-    fn inspect_entry(path: PathBuf) -> Result<(CacheEntry, bool)> {
-        let boundary = MountBoundary::capture(path.parent().unwrap(), &filesystem::mount_identity)?;
-        super::inspect_entry(path, &boundary)
-    }
-
-    fn candidate_entries(
-        path: &Path,
-        preserved: &[PathBuf],
-        volume: Option<&Path>,
-    ) -> Result<CacheContents> {
-        let boundary = MountBoundary::capture(path, &filesystem::mount_identity)?;
-        super::candidate_entries(
-            path,
-            preserved,
-            volume,
-            &boundary,
-            &filesystem::mount_identity,
-        )
-    }
-
-    fn remove_leftover(path: &Path) -> Result<()> {
-        let boundary = MountBoundary::capture(path.parent().unwrap(), &filesystem::mount_identity)?;
-        super::remove_leftover(path, &boundary, &filesystem::mount_identity)
-    }
-
-    fn tree_without_mounts(path: &Path) -> Result<bool> {
-        MountBoundary::capture(path.parent().unwrap(), &filesystem::mount_identity)?
-            .tree(path, &filesystem::mount_identity)
-    }
 
     #[test]
     fn a_refusal_with_nothing_to_reclaim_does_not_claim_it_reclaimed() {
@@ -1698,7 +1110,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_that_scanned_says_how_many_roots_it_searched() {
+    fn a_refusal_that_reclaimed_says_how_much_it_had_to_work_with() {
         let message = refusal(
             Path::new("/ci/builds/kithara.target/lint"),
             10,
@@ -1708,57 +1120,14 @@ mod tests {
         );
 
         assert!(
-            message.contains("after scanning 3 build root(s)"),
-            "the refusal must say how many roots it scanned: {message}"
-        );
-    }
-
-    #[test]
-    fn build_cache_refusal_reports_top_level_cache_usage() {
-        let cache = tempfile::tempdir().unwrap();
-        let builds = cache.path().join("builds");
-        let target = cache.path().join("target");
-        for path in [&builds, &target] {
-            fs::create_dir(path).unwrap();
-        }
-        let kache = cache.path().join("kache");
-        fs::create_dir(&kache).unwrap();
-        fs::write(kache.join("blob"), [0_u8; 4096]).unwrap();
-        let (bytes, _) = directory_sizes(&kache).unwrap();
-
-        let message = refusal(&builds, 10, 20, &[&builds, &target], 2);
-
-        assert!(
-            message.contains("after scanning 2 build root(s)"),
-            "{message}"
-        );
-        assert!(
-            message.contains("top-level cache usage (allocated bytes)"),
-            "{message}"
-        );
-        for path in [&builds, &target] {
-            assert!(
-                message.contains(&format!("{}=", path.display())),
-                "{message}"
-            );
-        }
-        assert!(
-            message.contains(&format!("{}={bytes}", kache.display())),
-            "{message}"
+            message.contains("after reclaiming from 3 build cache(s)"),
+            "the refusal must say how many caches it emptied: {message}"
         );
     }
 
     fn entry(path: &str, size_bytes: u64, age: u64) -> CacheEntry {
         CacheEntry {
             path: PathBuf::from(path),
-            boundary: MountBoundary::capture(
-                Path::new(path)
-                    .parent()
-                    .filter(|path| path.is_absolute())
-                    .unwrap_or(&std::env::temp_dir()),
-                &filesystem::mount_identity,
-            )
-            .unwrap(),
             size_bytes,
             logical_bytes: size_bytes,
             used: UNIX_EPOCH + Duration::from_secs(age),
@@ -1919,10 +1288,7 @@ mod tests {
         let held = lease::hold(&build).unwrap();
 
         let roots = build_roots(workspace.path()).unwrap();
-        assert_eq!(
-            roots.iter().map(AsRef::as_ref).collect::<Vec<&Path>>(),
-            [build.as_path()]
-        );
+        assert_eq!(roots, std::slice::from_ref(&build));
         enforce_budget(&roots, 0).unwrap();
         assert!(build.join("debug/artifact").is_file());
         drop(held);
@@ -1957,7 +1323,7 @@ mod tests {
     }
 
     fn occupied(root: &Path) -> u64 {
-        total_bytes(&candidate_entries(root, &[], None).unwrap().entries)
+        total_bytes(&candidate_entries(root, &[]).unwrap().entries)
     }
 
     #[test]
@@ -2046,7 +1412,7 @@ mod tests {
         let lease = lease::hold(&build).expect("claim the directory the lane builds into");
         std::os::unix::fs::symlink("lint", root.path().join(consts::BUILD_ALIAS)).unwrap();
 
-        let contents = candidate_entries(root.path(), &[], None).unwrap();
+        let contents = candidate_entries(root.path(), &[]).unwrap();
 
         let paths = |entries: &[CacheEntry]| -> Vec<PathBuf> {
             entries.iter().map(|entry| entry.path.clone()).collect()
@@ -2116,7 +1482,7 @@ mod tests {
         let slot = build_dir(root.path(), "apple-ios-test-0", 4096);
         let derived = apple_derived_data_beside(&slot).unwrap();
         fs::create_dir_all(&derived).unwrap();
-        let (candidates, _) = collect(&[root.path().to_path_buf()], &[], None).unwrap();
+        let (candidates, _) = collect(&[root.path().to_path_buf()], &[]).unwrap();
         fs::write(slot.join(".kithara-ios-build-retained"), b"").unwrap();
 
         for entry in candidates {
@@ -2504,7 +1870,7 @@ mod tests {
         let build = root.path().join("lint");
         drop(lease::hold(&build).expect("claim and release"));
 
-        let contents = candidate_entries(root.path(), &[], None).unwrap();
+        let contents = candidate_entries(root.path(), &[]).unwrap();
 
         assert!(
             contents.held.is_empty(),
@@ -2533,7 +1899,7 @@ mod tests {
 
         drop(lease::hold(&used).unwrap());
 
-        let contents = candidate_entries(root.path(), &[], None).unwrap();
+        let contents = candidate_entries(root.path(), &[]).unwrap();
         let date = |path: &Path| {
             contents
                 .entries
@@ -2577,7 +1943,7 @@ mod tests {
 
             drop(running);
 
-            let contents = candidate_entries(root.path(), &[], None).unwrap();
+            let contents = candidate_entries(root.path(), &[]).unwrap();
             assert!(contents.held.is_empty());
             assert_eq!(contents.entries.len(), 2);
             assert_eq!(
@@ -2609,7 +1975,7 @@ mod tests {
         fs::create_dir_all(&legacy).unwrap();
         fs::write(legacy.join("artifact"), b"built just now").unwrap();
 
-        let contents = candidate_entries(root.path(), &[], None).unwrap();
+        let contents = candidate_entries(root.path(), &[]).unwrap();
 
         let date = |path: &Path| {
             contents
@@ -2635,7 +2001,7 @@ mod tests {
         fs::create_dir_all(&lane).unwrap();
         fs::write(lane.join(lease::HEARTBEAT), b"").unwrap();
 
-        let contents = candidate_entries(root.path(), &[], None).unwrap();
+        let contents = candidate_entries(root.path(), &[]).unwrap();
 
         assert!(
             contents.held.iter().any(|entry| entry.path == lane),
@@ -2660,7 +2026,7 @@ mod tests {
             ))
             .unwrap();
 
-        let contents = candidate_entries(root.path(), &[], None).unwrap();
+        let contents = candidate_entries(root.path(), &[]).unwrap();
 
         assert!(contents.entries.iter().any(|entry| entry.path == lane));
     }
@@ -2784,8 +2150,8 @@ mod tests {
         let idle = build_dir(root.path(), "usdt", 400_000);
         let lane = lease::hold(&running).expect("the lane claims what it builds");
 
-        let budget = occupied(root.path())
-            + total_bytes(&candidate_entries(root.path(), &[], None).unwrap().held);
+        let budget =
+            occupied(root.path()) + total_bytes(&candidate_entries(root.path(), &[]).unwrap().held);
         enforce_budget(&[root.path().to_path_buf()], budget - 1).unwrap();
 
         assert!(
@@ -2805,7 +2171,7 @@ mod tests {
     fn an_entry_a_job_leases_after_the_scan_is_kept() {
         let root = tempfile::tempdir().unwrap();
         let lane = build_dir(root.path(), "lint", 1);
-        let scanned = candidate_entries(root.path(), &[], None).unwrap().entries;
+        let scanned = candidate_entries(root.path(), &[]).unwrap().entries;
 
         let job = lease::hold(&lane).unwrap();
 
@@ -2819,7 +2185,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let oldest = build_dir(root.path(), "a-oldest", 4096);
         let idle = build_dir(root.path(), "b-idle", 4096);
-        let (candidates, held) = collect(&[root.path().to_path_buf()], &[], None).unwrap();
+        let (candidates, held) = collect(&[root.path().to_path_buf()], &[]).unwrap();
         let held_bytes = total_bytes(&held);
         assert_eq!(held_bytes, 0);
         assert_eq!(candidates.len(), 2);
@@ -2849,7 +2215,7 @@ mod tests {
     fn an_evicted_entry_leaves_nothing_behind() {
         let root = tempfile::tempdir().unwrap();
         build_dir(root.path(), "lint", 1);
-        let scanned = candidate_entries(root.path(), &[], None).unwrap().entries;
+        let scanned = candidate_entries(root.path(), &[]).unwrap().entries;
 
         assert!(evict(&scanned[0]).unwrap() > 0);
 
@@ -2938,14 +2304,7 @@ mod tests {
         build_dir(&expected[1], consts::XTASK_BUILD, 1);
         fs::create_dir_all(root.path().join("runner-c/0/disrupt/unrelated/debug")).unwrap();
 
-        assert_eq!(
-            build_roots(root.path())
-                .unwrap()
-                .iter()
-                .map(|root| root.path.clone())
-                .collect::<Vec<_>>(),
-            expected
-        );
+        assert_eq!(build_roots(root.path()).unwrap(), expected);
     }
 
     /// The hidden build root beside a GitLab checkout. Until this layout
@@ -3222,574 +2581,5 @@ mod tests {
             .last()
             .unwrap();
         assert!(apple_derived_data_beside(root).is_none());
-    }
-
-    #[test]
-    fn alias_retirement_keeps_cargo_heartbeats_and_descendant_leases() {
-        #[derive(Clone, Copy, Debug)]
-        enum Holder {
-            Cargo,
-            Heartbeat,
-            DescendantLease,
-        }
-        for holder in [Holder::Cargo, Holder::Heartbeat, Holder::DescendantLease] {
-            let root = tempfile::tempdir().unwrap();
-            let alias = build_dir(root.path(), consts::BUILD_ALIAS, 128);
-            let (_cargo, _descendant) = match holder {
-                Holder::Cargo => (
-                    Some(locked(&alias.join("debug").join(consts::CARGO_LOCK))),
-                    None,
-                ),
-                Holder::Heartbeat => {
-                    fs::write(alias.join(lease::HEARTBEAT), "").unwrap();
-                    (None, None)
-                }
-                Holder::DescendantLease => (None, Some(lease::hold(&alias.join("debug")).unwrap())),
-            };
-
-            assert!(retire_alias(&alias).is_err(), "{holder:?}");
-            assert_eq!(
-                fs::read(alias.join("debug/artifact")).unwrap(),
-                vec![0; 128]
-            );
-            assert!(
-                fs::read_dir(root.path())
-                    .unwrap()
-                    .all(|entry| !path_evicting(&entry.unwrap().path()))
-            );
-        }
-    }
-
-    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
-    mod unsupported {
-        use super::*;
-
-        #[test]
-        fn native_mount_identity_is_unsupported_without_creating_a_lease() {
-            let root = tempfile::tempdir().unwrap();
-            let error = filesystem::mount_identity(root.path()).unwrap_err();
-
-            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-            assert!(!root.path().join(lease::FILE).exists());
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    mod mount_contracts {
-        use super::*;
-
-        struct Fixture {
-            root: tempfile::TempDir,
-            identity: Vec<u8>,
-            foreign: Vec<PathBuf>,
-        }
-
-        impl Fixture {
-            fn new() -> Self {
-                let root = tempfile::tempdir().unwrap();
-                let identity = filesystem::mount_identity(root.path()).unwrap();
-                Self {
-                    root,
-                    identity,
-                    foreign: Vec::new(),
-                }
-            }
-
-            fn probe(&self, path: &Path) -> io::Result<Vec<u8>> {
-                let path = fs::canonicalize(path)?;
-                let mut identity = self.identity.clone();
-                if self.foreign.iter().any(|root| path.starts_with(root)) {
-                    identity.push(1);
-                }
-                Ok(identity)
-            }
-
-            fn target(&self, relative: &str) -> PathBuf {
-                let target = build_dir(self.root.path(), relative, 128);
-                fs::write(target.join(".rustc_info.json"), "{}").unwrap();
-                fs::write(target.join(lease::FILE), "").unwrap();
-                target
-            }
-
-            fn clean(&self, roots: &[BuildRoot], preserved: &[PathBuf]) {
-                let probe = |path: &Path| self.probe(path);
-                let (entries, _) = collect_using(roots, preserved, None, &probe).unwrap();
-                for entry in entries {
-                    evict_using(&entry, &probe).unwrap();
-                }
-            }
-        }
-
-        #[test]
-        fn mount_contract_discovery_keeps_the_original_boundary_in_both_modes() {
-            for grouped in [false, true] {
-                let mut fixture = Fixture::new();
-                let protected = fixture.target("bind/project/target");
-                let neighbor = fixture.target("neighbor-target");
-                fixture
-                    .foreign
-                    .push(fs::canonicalize(fixture.root.path().join("bind")).unwrap());
-                let probe = |path: &Path| fixture.probe(path);
-
-                let roots =
-                    discover_build_roots_using(fixture.root.path(), grouped, &probe).unwrap();
-                assert_eq!(roots.len(), 1);
-                assert_eq!(roots[0].path, neighbor);
-                fixture.clean(&roots, &[]);
-
-                assert!(!neighbor.exists());
-                assert_eq!(
-                    fs::read(protected.join("debug/artifact")).unwrap(),
-                    vec![0; 128]
-                );
-            }
-        }
-
-        #[test]
-        fn mount_contract_candidates_skip_builds_preserved_groups_and_leftovers() {
-            let mut fixture = Fixture::new();
-            let ordinary = fixture.target("bound-build");
-            let preserved = fixture.target("bound-preserved/target");
-            let leftover = fixture.target(".evicting-bound-1");
-            let neighbor = fixture.target("neighbor");
-            fixture.foreign = [
-                ordinary.as_path(),
-                preserved.parent().unwrap(),
-                leftover.as_path(),
-            ]
-            .into_iter()
-            .map(|path| fs::canonicalize(path).unwrap())
-            .collect();
-            let probe = |path: &Path| fixture.probe(path);
-            let roots = [fixture
-                .root
-                .path()
-                .to_path_buf()
-                .resolve(&probe)
-                .unwrap()
-                .unwrap()];
-
-            fixture.clean(&roots, &[preserved.clone()]);
-
-            assert!(!neighbor.exists());
-            for path in [ordinary, preserved, leftover] {
-                assert_eq!(fs::read(path.join("debug/artifact")).unwrap(), vec![0; 128]);
-            }
-        }
-
-        #[test]
-        fn mount_contract_legacy_roots_do_not_authorize_derived_mounts() {
-            for foreign in [
-                consts::PREVIOUS_TARGET_SLOTS.to_owned(),
-                format!("{}/lane", consts::PREVIOUS_TARGET_SLOTS),
-                consts::PREVIOUS_BOOTSTRAP.to_owned(),
-                format!("{}/review", consts::PREVIOUS_BOOTSTRAP),
-            ] {
-                let mut fixture = Fixture::new();
-                let slot = fixture.target(&format!("{}/lane", consts::PREVIOUS_TARGET_SLOTS));
-                let bootstrap =
-                    fixture.target(&format!("{}/review/lane", consts::PREVIOUS_BOOTSTRAP));
-                fixture
-                    .foreign
-                    .push(fs::canonicalize(fixture.root.path().join(&foreign)).unwrap());
-                let probe = |path: &Path| fixture.probe(path);
-
-                let roots = previous_build_roots_using(fixture.root.path(), &probe).unwrap();
-                fixture.clean(&roots, &[]);
-
-                if foreign.starts_with(consts::PREVIOUS_TARGET_SLOTS) {
-                    assert!(slot.join("debug/artifact").is_file());
-                    assert!(!bootstrap.exists());
-                } else {
-                    assert!(bootstrap.join("debug/artifact").is_file());
-                    assert!(!slot.exists());
-                }
-            }
-        }
-
-        #[test]
-        fn mount_contract_lane_cache_keeps_the_lanes_authority_across_a_bind() {
-            let mut fixture = Fixture::new();
-            let slot = fixture.target(&format!(
-                "{}/{}/lane",
-                consts::PREVIOUS_CACHE_ROOT,
-                consts::PREVIOUS_TARGET_SLOTS
-            ));
-            let bootstrap = fixture.target(&format!(
-                "{}/{}/review/lane",
-                consts::PREVIOUS_CACHE_ROOT,
-                consts::PREVIOUS_BOOTSTRAP
-            ));
-            let neighbor = fixture.target("neighbor");
-            let cache = fixture.root.path().join(consts::PREVIOUS_CACHE_ROOT);
-            assert!(filesystem::same_filesystem(fixture.root.path(), &cache).unwrap());
-            fixture.foreign.push(fs::canonicalize(&cache).unwrap());
-            let probe = |path: &Path| fixture.probe(path);
-
-            let mut roots = previous_lane_build_roots_using(fixture.root.path(), &probe).unwrap();
-            assert!(roots.is_empty());
-            roots.push(
-                fixture
-                    .root
-                    .path()
-                    .to_path_buf()
-                    .resolve(&probe)
-                    .unwrap()
-                    .unwrap(),
-            );
-            fixture.clean(&roots, &[]);
-
-            assert!(!neighbor.exists());
-            for path in [slot, bootstrap] {
-                assert_eq!(fs::read(path.join("debug/artifact")).unwrap(), vec![0; 128]);
-            }
-        }
-
-        #[test]
-        fn mount_contract_boundary_change_blocks_rename_and_removal() {
-            let mut fixture = Fixture::new();
-            let target = fixture.target("parent/target");
-            let probe = |path: &Path| fixture.probe(path);
-            let roots = discover_build_roots_using(fixture.root.path(), false, &probe).unwrap();
-            let (entries, _) = collect_using(&roots, &[], None, &probe).unwrap();
-            let [entry] = entries.as_slice() else {
-                panic!("one idle target")
-            };
-            fixture
-                .foreign
-                .push(fs::canonicalize(target.parent().unwrap()).unwrap());
-            let changed = |path: &Path| fixture.probe(path);
-
-            assert_eq!(evict_using(entry, &changed).unwrap(), 0);
-            assert!(target.join("debug/artifact").is_file());
-            let moved = aside(&target).unwrap();
-            fs::rename(&target, &moved).unwrap();
-            assert!(remove_aside(&moved, &entry.boundary, &changed).is_err());
-            assert_eq!(
-                fs::read(moved.join("debug/artifact")).unwrap(),
-                vec![0; 128]
-            );
-        }
-
-        #[test]
-        fn mount_contract_an_explicit_mount_root_keeps_its_identity_and_directory() {
-            let mut fixture = Fixture::new();
-            let target = fixture.target("target");
-            fixture
-                .foreign
-                .push(fs::canonicalize(fixture.root.path()).unwrap());
-            let probe = |path: &Path| fixture.probe(path);
-            let root = fixture
-                .root
-                .path()
-                .to_path_buf()
-                .resolve(&probe)
-                .unwrap()
-                .unwrap();
-            assert_ne!(
-                probe(fixture.root.path()).unwrap(),
-                probe(fixture.root.path().parent().unwrap()).unwrap()
-            );
-
-            fixture.clean(&[root], &[]);
-
-            assert!(!target.exists());
-            assert!(fixture.root.path().is_dir());
-        }
-
-        #[test]
-        fn mount_contract_unsupported_identity_never_authorizes_cleanup() {
-            let fixture = Fixture::new();
-            let target = fixture.target("target");
-            let probe = |path: &Path| fixture.probe(path);
-            let roots = discover_build_roots_using(fixture.root.path(), false, &probe).unwrap();
-            let (entries, _) = collect_using(&roots, &[], None, &probe).unwrap();
-            let unsupported =
-                |_: &Path| Err(io::Error::new(io::ErrorKind::Unsupported, "no mount ID"));
-            let error =
-                discover_build_roots_using(fixture.root.path(), false, &unsupported).unwrap_err();
-
-            assert!(
-                error
-                    .downcast_ref::<io::Error>()
-                    .is_some_and(|error| error.kind() == io::ErrorKind::Unsupported)
-            );
-            for entry in entries {
-                assert!(evict_using(&entry, &unsupported).is_err());
-            }
-            assert!(target.join("debug/artifact").is_file());
-        }
-
-        #[cfg(unix)]
-        mod unix {
-            use super::*;
-
-            #[test]
-            fn mount_contract_lane_cache_never_authorizes_a_symlink_destination() {
-                let fixture = Fixture::new();
-                let external = Fixture::new();
-                let slot = external.target(&format!("{}/lane", consts::PREVIOUS_TARGET_SLOTS));
-                let bootstrap =
-                    external.target(&format!("{}/review/lane", consts::PREVIOUS_BOOTSTRAP));
-                let cache = fixture.root.path().join(consts::PREVIOUS_CACHE_ROOT);
-                std::os::unix::fs::symlink(external.root.path(), &cache).unwrap();
-                let probe = |path: &Path| fixture.probe(path);
-
-                let roots = previous_lane_build_roots_using(fixture.root.path(), &probe).unwrap();
-                assert!(roots.is_empty());
-                fixture.clean(&roots, &[]);
-
-                assert!(
-                    fs::symlink_metadata(cache)
-                        .unwrap()
-                        .file_type()
-                        .is_symlink()
-                );
-                for path in [slot, bootstrap] {
-                    assert_eq!(fs::read(path.join("debug/artifact")).unwrap(), vec![0; 128]);
-                }
-            }
-
-            #[test]
-            fn mount_contract_a_substituted_leftover_lease_is_not_ownership() {
-                let fixture = Fixture::new();
-                let target = fixture.target(".evicting-spoof-1");
-                let sentinel = fixture.root.path().join("sentinel");
-                fs::write(&sentinel, "keep").unwrap();
-                fs::remove_file(target.join(lease::FILE)).unwrap();
-                std::os::unix::fs::symlink(&sentinel, target.join(lease::FILE)).unwrap();
-                let probe = |path: &Path| fixture.probe(path);
-                let boundary = MountBoundary::capture(fixture.root.path(), &probe).unwrap();
-
-                assert!(super::super::super::remove_leftover(&target, &boundary, &probe).is_err());
-                assert_eq!(fs::read_to_string(sentinel).unwrap(), "keep");
-                assert!(target.join("debug/artifact").is_file());
-            }
-        }
-    }
-
-    #[test]
-    fn mount_safety_rejects_a_bind_boundary_on_the_same_device() {
-        let cache = tempfile::tempdir().unwrap();
-        let build = build_dir(cache.path(), "build", 128);
-        let mounted = build.join("debug/bind");
-        fs::create_dir(&mounted).unwrap();
-        let fixture = mounted.join("fixture");
-        fs::write(&fixture, "keep").unwrap();
-        assert!(filesystem::same_filesystem(&build, &mounted).unwrap());
-
-        // The device is equal across a bind mount; the mount ID is not.
-        let parent = (7_u64, 41_u64);
-        let bind = (7_u64, 42_u64);
-        let identity = |entry: &Path| {
-            if entry.starts_with(&mounted) {
-                bind
-            } else {
-                parent
-            }
-        };
-        assert!(tree_matches(&build, &|entry| Ok(identity(entry).0 == parent.0)).unwrap());
-        assert!(!tree_matches(&build, &|entry| Ok(identity(entry) == parent)).unwrap());
-        assert_eq!(fs::read_to_string(fixture).unwrap(), "keep");
-    }
-
-    #[test]
-    fn mount_safety_rejects_missing_identity_without_removing_files() {
-        let cache = tempfile::tempdir().unwrap();
-        let build = build_dir(cache.path(), "build", 128);
-        let error = tree_matches(&build, &|_| {
-            Err(io::Error::new(io::ErrorKind::Unsupported, "no mount ID"))
-        })
-        .unwrap_err();
-
-        assert!(
-            error
-                .downcast_ref::<io::Error>()
-                .is_some_and(|error| { error.kind() == io::ErrorKind::Unsupported })
-        );
-        assert!(build.join("debug/artifact").is_file());
-    }
-
-    #[test]
-    fn mount_safety_does_not_recurse_into_a_leftover_without_a_lease() {
-        let cache = tempfile::tempdir().unwrap();
-        let leftover = build_dir(cache.path(), ".evicting-build-1", 128);
-
-        assert!(remove_leftover(&leftover).is_err());
-        assert!(leftover.join("debug/artifact").is_file());
-        assert!(!leftover.join(lease::FILE).exists());
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    mod unix {
-        use super::*;
-
-        #[test]
-        fn mount_safety_checks_real_mount_identity_without_deletion() {
-            let cache = tempfile::tempdir().unwrap();
-            let build = build_dir(cache.path(), "build", 128);
-
-            assert!(tree_without_mounts(&build).unwrap());
-            assert!(!tree_without_mounts(Path::new("/dev")).unwrap());
-            assert!(build.join("debug/artifact").is_file());
-        }
-
-        #[test]
-        fn admission_skips_builds_on_another_filesystem() {
-            let cache = tempfile::tempdir().unwrap();
-            let idle = build_dir(cache.path(), "idle", 4096);
-            let volume = Path::new("/dev");
-            assert_ne!(
-                fs::metadata(volume).unwrap().dev(),
-                fs::metadata(cache.path()).unwrap().dev(),
-                "the device filesystem must differ from the cache filesystem"
-            );
-
-            let result = admit(
-                volume,
-                &[cache.path()],
-                &|| explicit_roots(&[cache.path().to_path_buf()]),
-                u64::MAX,
-                Duration::ZERO,
-            );
-
-            assert!(result.is_err(), "no volume supplies u64::MAX bytes");
-            assert!(idle.join("debug/artifact").is_file());
-        }
-    }
-
-    #[test]
-    fn configured_reclaim_dirs_cover_lane_and_named_admission() {
-        for lane in [false, true] {
-            let cache = tempfile::tempdir().unwrap();
-            let target = cache.path().join("target");
-            let slots = cache.path().join("slots");
-            let extra_parent = tempfile::tempdir().unwrap();
-            let extra = extra_parent.path().join("extra builds");
-            let kache = cache.path().join("kache");
-            fs::create_dir(&kache).unwrap();
-            fs::write(kache.join("blob"), [0_u8; 4096]).unwrap();
-            for path in [&target, &slots, &extra] {
-                fs::create_dir(path).unwrap();
-            }
-            let idle = build_dir(&extra, "idle-0", 4096);
-            fs::write(idle.join(".rustc_info.json"), "{}").unwrap();
-            drop(lease::hold(&idle).unwrap());
-            let active = build_dir(&extra, "active-0", 4096);
-            fs::write(active.join(".rustc_info.json"), "{}").unwrap();
-            let _held = lease::hold(&active).unwrap();
-            let recognized = build_dir(&extra, "build", 4096);
-            fs::write(recognized.join(".rustc_info.json"), "{}").unwrap();
-            drop(lease::hold(&recognized).unwrap());
-            let fixtures = extra.join("fixtures");
-            fs::create_dir(&fixtures).unwrap();
-            fs::write(fixtures.join("sample"), "fixture").unwrap();
-            let source = extra.join("checkout");
-            fs::create_dir_all(source.join("src")).unwrap();
-            fs::write(source.join("Cargo.toml"), "[workspace]").unwrap();
-            fs::write(source.join("source.rs"), "source").unwrap();
-            let dirs = std::env::join_paths([&extra, &extra]).unwrap();
-            let var = |name: &str| match name {
-                "CI" => Some("true".into()),
-                "CARGO_TARGET_DIR" => Some(target.as_os_str().to_owned()),
-                consts::BUILD_SLOTS_ENV => Some(slots.as_os_str().to_owned()),
-                "KITHARA_CI_RECLAIM_DIRS" => Some(dirs.clone()),
-                consts::JOB_ROOM_BYTES_ENV => Some(u64::MAX.to_string().into()),
-                consts::JOB_ROOM_WAIT_ENV => Some("0".into()),
-                _ => None,
-            };
-
-            let result = if lane {
-                admit_lane(&var)
-            } else {
-                admit_named_build(&target, &var)
-            };
-            let error = result.expect_err("no volume supplies u64::MAX bytes");
-            assert!(format!("{error:#}").contains(&format!("{}=", kache.display())));
-            assert!(
-                !idle.exists(),
-                "configured idle output must be reclaimed (lane={lane})"
-            );
-            assert!(active.join("debug/artifact").is_file());
-            assert!(!recognized.exists(), "recognized build must be reclaimed");
-            assert_eq!(
-                fs::read_to_string(fixtures.join("sample")).unwrap(),
-                "fixture"
-            );
-            assert!(source.join("src").is_dir());
-            assert_eq!(
-                fs::read_to_string(source.join("source.rs")).unwrap(),
-                "source"
-            );
-        }
-    }
-
-    #[test]
-    fn configured_reclaim_dirs_reject_unsafe_or_unavailable_paths() {
-        let cache = tempfile::tempdir().unwrap();
-        let file = cache.path().join("file");
-        fs::write(&file, "keep").unwrap();
-        let missing = cache.path().join("missing");
-        let traversal = cache.path().join("child/..");
-        let filesystem_root = cache.path().ancestors().last().unwrap();
-        for path in [
-            Path::new(""),
-            Path::new("relative"),
-            &file,
-            &missing,
-            &traversal,
-            filesystem_root,
-        ] {
-            let error = configured_reclaim_dirs(
-                &|name| (name == consts::RECLAIM_DIRS_ENV).then(|| path.as_os_str().to_owned()),
-                &[],
-            )
-            .expect_err("unsafe search roots must fail before any reclaim");
-            assert!(format!("{error:#}").contains(consts::RECLAIM_DIRS_ENV));
-            assert_eq!(fs::read_to_string(&file).unwrap(), "keep");
-        }
-    }
-
-    #[test]
-    fn configured_reclaim_dirs_reject_overlapping_search_roots() {
-        let cache = tempfile::tempdir().unwrap();
-        let child = cache.path().join("child");
-        fs::create_dir(&child).unwrap();
-        for (paths, executor) in [
-            (vec![cache.path(), &child], Vec::new()),
-            (vec![cache.path()], vec![child.clone()]),
-            (vec![&child], vec![cache.path().to_path_buf()]),
-        ] {
-            let dirs = std::env::join_paths(paths).unwrap();
-            let error = configured_reclaim_dirs(
-                &|name| (name == consts::RECLAIM_DIRS_ENV).then(|| dirs.clone()),
-                &executor,
-            )
-            .expect_err("overlapping roots must not enter the eviction pass twice");
-            assert!(format!("{error:#}").contains("overlap"));
-        }
-    }
-
-    #[test]
-    fn lane_admission_measures_the_slot_volume() {
-        let cache = tempfile::tempdir().unwrap();
-        let root = cache.path().join("bootstrap");
-        let slots = cache.path().join("slots");
-        let error = admit_lane(&|name| match name {
-            "CI" => Some("true".into()),
-            "CARGO_TARGET_DIR" => Some(root.as_os_str().to_owned()),
-            consts::BUILD_SLOTS_ENV => Some(slots.as_os_str().to_owned()),
-            consts::JOB_ROOM_BYTES_ENV => Some(u64::MAX.to_string().into()),
-            consts::JOB_ROOM_WAIT_ENV => Some("0".into()),
-            _ => None,
-        })
-        .expect_err("no volume supplies u64::MAX bytes");
-
-        assert!(
-            error
-                .to_string()
-                .starts_with(&format!("the volume holding {} ", slots.display())),
-            "admission must measure the slots volume: {error:#}"
-        );
     }
 }

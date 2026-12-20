@@ -15,7 +15,6 @@ use super::{
 };
 use crate::{
     ci::{
-        build_cache,
         build_dir::{BuildDir, LaneTarget, Target},
         config::CiPins,
         environment::{CacheTrust, ci_in, job_owner, process_var, scratch_root},
@@ -132,8 +131,7 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
         );
         return Ok(());
     }
-    build_cache::admit_lane(var)?;
-    let target = Target::enter(
+    let target = Target::enter_admitted(
         &ctx.root,
         LaneTarget {
             name: &args.lane,
@@ -1918,6 +1916,10 @@ cargo.packages = ["tools"]
             "the refusal names the volume the lane builds on: {error:#}"
         );
         assert!(!seen.exists(), "a refused lane runs none of its steps");
+        assert!(
+            fs::read_dir(builds.path()).unwrap().next().is_none(),
+            "a refused lane takes no slot lock and creates no alias"
+        );
     }
 
     /// The executor that names a job's build root names its room too. A job
@@ -1952,23 +1954,55 @@ cargo.packages = ["tools"]
         assert!(!seen.exists(), "a refused lane runs none of its steps");
     }
 
-    /// A waiting job must not hold its old artifacts out of reclamation.
-    /// Other jobs keep their slots while admission reclaims idle builds.
     #[cfg(unix)]
+    mod admission {
+        use super::*;
+
+        #[test]
+        fn a_skipped_lane_never_requests_room_or_takes_a_slot() {
+            let temp = tempfile::tempdir().unwrap();
+            let builds = tempfile::tempdir().unwrap();
+            let (ctx, args, called) =
+                draft_lane(temp.path(), r#"args = ["test", "run", "--lane=tooling"]"#);
+            let required = u64::MAX.to_string();
+
+            run_in(
+                &args,
+                &ctx,
+                &environment(&[
+                    ("CI", "true"),
+                    ("CARGO_TARGET_DIR", builds.path().to_str().unwrap()),
+                    (consts::JOB_ROOM_BYTES_ENV, &required),
+                    (consts::JOB_ROOM_WAIT_ENV, "0"),
+                ]),
+            )
+            .expect("an unselected lane skips before admission can refuse it");
+
+            assert!(fs::read_dir(builds.path()).unwrap().next().is_none());
+            assert!(!called.exists());
+        }
+    }
+
     #[test]
-    fn build_cache_admission_reclaims_the_waiting_lanes_old_slot() {
+    fn admission_without_cleanup_proof_keeps_unknown_build_trees() {
         let temp = tempfile::tempdir().expect("create fixture workspace");
         let builds = tempfile::tempdir().expect("create the runner's build root");
         let (ctx, args) = trivial_lane(temp.path());
-        let own = builds.path().join("trivial-0");
-        fs::create_dir_all(own.join("debug")).unwrap();
-        fs::write(own.join("debug/artifact"), vec![0_u8; 400_000]).unwrap();
-        let active = builds.path().join("active-0");
-        let active_lease = lease::hold(&active).unwrap();
-        fs::write(active.join("artifact"), "live job").unwrap();
-        let idle = builds.path().join("other-0");
-        fs::create_dir_all(idle.join("debug")).expect("create an idle build");
-        fs::write(idle.join("debug/artifact"), vec![0_u8; 400_000]).expect("fill the idle build");
+        let sentinels: Vec<_> = [
+            "trivial-0",
+            "other-0",
+            "build",
+            ".evicting-old",
+            "checkout/src",
+        ]
+        .into_iter()
+        .map(|name| {
+            let file = builds.path().join(name).join("sentinel");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, "keep").unwrap();
+            file
+        })
+        .collect();
         let required = u64::MAX.to_string();
 
         run_in(
@@ -1976,29 +2010,17 @@ cargo.packages = ["tools"]
             &ctx,
             &environment(&[
                 ("CI", "true"),
-                (
-                    "CARGO_TARGET_DIR",
-                    builds.path().to_str().expect("a UTF-8 build root"),
-                ),
+                ("CARGO_TARGET_DIR", builds.path().to_str().unwrap()),
                 (consts::JOB_ROOM_BYTES_ENV, &required),
                 (consts::JOB_ROOM_WAIT_ENV, "0"),
             ]),
         )
         .expect_err("no volume has u64::MAX bytes free");
 
-        assert!(
-            !idle.exists(),
-            "an idle build is reclaimed before a refusal"
-        );
-        assert!(
-            !own.exists(),
-            "a waiting lane must leave its old slot reclaimable"
-        );
-        assert_eq!(
-            fs::read_to_string(active.join("artifact")).unwrap(),
-            "live job"
-        );
-        drop(active_lease);
+        for file in sentinels {
+            assert_eq!(fs::read_to_string(file).unwrap(), "keep");
+        }
+        assert!(!builds.path().join("trivial-0.lock").exists());
     }
 
     /// Outside a CI job, an alias-named directory is still where Cargo was

@@ -439,7 +439,7 @@ impl<'a> HostStorage<'a> {
         rotation
     }
 
-    fn prune_build_caches(&self) -> Result<(Vec<build_cache::BuildRoot>, Measured)> {
+    fn prune_build_caches(&self) -> Result<(Vec<PathBuf>, Measured)> {
         let stores = match kache::reclaim_local_stores(self.config, self.process) {
             Ok(stores) => stores,
             Err(error) => {

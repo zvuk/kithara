@@ -100,7 +100,6 @@ socket2 = { workspace = true }
 # kache names its Windows daemon pipe after a BLAKE3 hash of the socket path.
 [target.'cfg(windows)'.dependencies]
 blake3 = { workspace = true, features = ["pure"] }
-windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 kithara-test-utils = { workspace = true, features = ["test"] }

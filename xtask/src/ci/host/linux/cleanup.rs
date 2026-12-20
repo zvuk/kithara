@@ -635,9 +635,9 @@ fn orphaned_volumes<'a>(listed: &'a str, host: &LinuxHost) -> Vec<&'a str> {
 /// build roots (xtask bootstrap and job builds) and scope lane slots. Also
 /// includes `production/main` lane directories and bootstraps until replaced.
 /// One budget keeps both layouts inside one ceiling.
-fn target_dirs(host: &LinuxHost) -> Result<Vec<build_cache::BuildRoot>> {
+fn target_dirs(host: &LinuxHost) -> Result<Vec<PathBuf>> {
     let lanes = host.cache_root.join(consts::PREVIOUS_LANES);
-    let paths: Vec<PathBuf> = host
+    let mut dirs: Vec<PathBuf> = host
         .runners
         .iter()
         .flat_map(|runner| {
@@ -649,12 +649,13 @@ fn target_dirs(host: &LinuxHost) -> Result<Vec<build_cache::BuildRoot>> {
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let mut dirs = build_cache::explicit_roots(&paths)?;
-    dirs.extend(build_cache::previous_lane_build_roots(&lanes)?);
+    dirs.extend(build_cache::previous_build_roots(
+        &lanes.join(consts::PREVIOUS_CACHE_ROOT),
+    )?);
     dirs.extend(build_cache::build_roots(
         &host.cache_root.join("workspaces"),
     )?);
-    dirs.extend(build_cache::explicit_roots(&[lanes])?);
+    dirs.push(lanes);
     Ok(dirs)
 }
 
@@ -1025,6 +1026,7 @@ mod tests {
                 if let Ok(below) = layout.named.cache_root.strip_prefix(at) {
                     for trust in ["review", "trusted"] {
                         let bootstrap = source.join(below).join("bootstrap").join(trust);
+                        fs::create_dir_all(&bootstrap).expect("a bootstrap directory");
                         expected.insert(bootstrap);
                     }
                 }
@@ -1033,79 +1035,17 @@ mod tests {
 
         let checkout = host.cache_root.join("workspaces/stress/subject");
         let target = checkout.join("target-stress");
-        expected.insert(target.clone());
-
-        for directory in &expected {
-            assert!(
-                directory.starts_with(cache.path()),
-                "{} is outside the test cache root {}",
-                directory.display(),
-                cache.path().display()
-            );
-        }
-        for directory in &expected {
-            fs::create_dir_all(directory).expect("a budget fixture directory");
-        }
+        fs::create_dir_all(&target).unwrap();
         fs::write(checkout.join("Cargo.toml"), "[workspace]\n").unwrap();
         fs::write(target.join(".rustc_info.json"), "{}").unwrap();
         fs::write(target.join(kithara_devtools::lease::FILE), "").unwrap();
+        expected.insert(target);
 
         let budgeted: BTreeSet<PathBuf> = target_dirs(&host)
             .expect("the budget's directories are listed")
             .into_iter()
-            .map(|root| root.as_ref().to_path_buf())
             .collect();
         assert_eq!(budgeted, expected);
-    }
-
-    #[test]
-    fn absent_runner_roots_are_excluded_without_being_created() {
-        let mut host = crate::ci::host::linux::profile::tests::host_fixture();
-        let cache = tempfile::tempdir().expect("a cache root");
-        host.cache_root = cache.path().to_path_buf();
-        fs::create_dir_all(&host.cache_root).unwrap();
-
-        let configured: Vec<PathBuf> = host
-            .runners
-            .iter()
-            .flat_map(|runner| {
-                [
-                    Container::build_root(&host, runner),
-                    Container::build_slots(&host, runner),
-                ]
-            })
-            .collect();
-        for root in &configured {
-            assert!(
-                root.starts_with(cache.path()),
-                "{} is outside the test cache root {}",
-                root.display(),
-                cache.path().display()
-            );
-            assert!(
-                !root.exists(),
-                "{} is absent before discovery",
-                root.display()
-            );
-        }
-
-        let budgeted: BTreeSet<PathBuf> = target_dirs(&host)
-            .expect("absent runner roots do not fail discovery")
-            .into_iter()
-            .map(|root| root.as_ref().to_path_buf())
-            .collect();
-        for root in &configured {
-            assert!(
-                !budgeted.contains(root),
-                "{} stays out of the budget while it is absent",
-                root.display()
-            );
-            assert!(
-                !root.exists(),
-                "{} is not created by discovery",
-                root.display()
-            );
-        }
     }
 
     #[test]

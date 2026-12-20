@@ -714,10 +714,6 @@ pub(crate) const CARGO_HOME_DIR: &str = "cargo";
 /// root. Runners sharing lane builds get the shared directory.
 pub(crate) const BUILD_SLOTS_ENV: &str = "KITHARA_CI_BUILD_SLOTS";
 
-/// Other directories admission searches for build caches. Uses the platform's
-/// PATH separator. The build walker and live guards still control removal.
-pub(crate) const RECLAIM_DIRS_ENV: &str = "KITHARA_CI_RECLAIM_DIRS";
-
 /// The link in a build root every build of the root's runner goes through,
 /// pointed at the build directory of the job that runs.
 pub(crate) const BUILD_ALIAS: &str = "build";

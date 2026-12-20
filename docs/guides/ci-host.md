@@ -97,18 +97,6 @@ docker inspect kithara-ci-cache \
 
 ## Storage policy
 
-Job admission uses `CARGO_TARGET_DIR` and `KITHARA_CI_BUILD_SLOTS` from the executor.
-Set `KITHARA_CI_RECLAIM_DIRS` in the job environment to search more build directories.
-Use job-visible paths: `/cache/extra-builds:/cache/old-builds` on Unix, or `C:\cache\extra;C:\cache\old` on Windows.
-Each path must be absolute, exist, and name a directory below the filesystem root.
-Search directories must not overlap each other or the executor roots. Repeated paths count once.
-
-The build walker finds known Cargo outputs. Source checkouts, live leases, and retained iOS builds keep their guards.
-If a directory has no known build cache, admission logs its path.
-This list does not set cleanup policy for Cargo home, Rust toolchains, fixtures, or compiler stores.
-
-Host profiles name host paths; container jobs use their mounted paths. Jobs do not read host profiles for this list.
-
 | Key | Purpose |
 | --- | --- |
 | `sccache_size` | kache local target (host + job store); S3 fallback unreserved; imports can exceed |

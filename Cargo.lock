@@ -14333,7 +14333,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uniffi_bindgen",
- "windows-sys 0.61.2",
  "yaml_serde",
 ]
 

@@ -8,7 +8,10 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 use super::BuildDir;
-use crate::{ci::environment::ci_in, consts};
+use crate::{
+    ci::{build_cache, environment::ci_in},
+    consts,
+};
 
 /// A lane asking for a build directory of its own, and how long that
 /// directory keeps a build unit the lane stopped using.
@@ -45,11 +48,36 @@ impl Target {
         lane: LaneTarget<'_>,
         var: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self> {
+        Self::enter_with(checkout, lane, var, &|_| Ok(()))
+    }
+
+    /// Admits a declared lane on its slots volume before taking a slot.
+    ///
+    /// # Errors
+    ///
+    /// Fails if admission refuses the lane or its target cannot be entered.
+    pub(crate) fn enter_admitted(
+        checkout: &Path,
+        lane: LaneTarget<'_>,
+        var: &dyn Fn(&str) -> Option<OsString>,
+    ) -> Result<Self> {
+        Self::enter_with(checkout, lane, var, &|slots| {
+            build_cache::admit_lane(slots, var)
+        })
+    }
+
+    fn enter_with(
+        checkout: &Path,
+        lane: LaneTarget<'_>,
+        var: &dyn Fn(&str) -> Option<OsString>,
+        admit: &dyn Fn(&Path) -> Result<()>,
+    ) -> Result<Self> {
         match var("CARGO_TARGET_DIR") {
             Some(root) if ci_in(var) => {
                 let root = PathBuf::from(root);
                 let alias = root.join(consts::BUILD_ALIAS);
                 let slots = var(consts::BUILD_SLOTS_ENV).map_or(root, PathBuf::from);
+                admit(&slots)?;
                 let build = BuildDir::enter(checkout, &alias, &slots, lane.name, lane.window)?;
                 // Artifact paths name the checkout's `target`; Cargo is told
                 // the alias, the one path every lane's compilations share.
@@ -166,6 +194,127 @@ mod tests {
         LaneTarget {
             name: "lint",
             window: consts::DAY,
+        }
+    }
+
+    #[test]
+    fn lane_admission_receives_the_resolved_slots_before_entering() {
+        for separate_slots in [false, true] {
+            let checkout = git_checkout(&[]);
+            let root = tempfile::tempdir().unwrap();
+            let cargo = root.path().join("cargo");
+            let slots = root.path().join("slots");
+            let reads = std::cell::Cell::new(0);
+            let var = |name: &str| match name {
+                "CI" => Some("true".into()),
+                "CARGO_TARGET_DIR" => {
+                    reads.set(reads.get() + 1);
+                    Some(cargo.as_os_str().to_owned())
+                }
+                consts::BUILD_SLOTS_ENV if separate_slots => Some(slots.as_os_str().to_owned()),
+                _ => None,
+            };
+            let expected = if separate_slots { &slots } else { &cargo };
+            let asked = std::cell::Cell::new(false);
+            let admit = |volume: &Path| {
+                assert_eq!(volume, expected);
+                assert!(!cargo.exists());
+                assert!(!slots.exists());
+                asked.set(true);
+                Err(anyhow::anyhow!("refused before entering a slot"))
+            };
+
+            assert!(Target::enter_with(checkout.path(), lane(), &var, &admit).is_err());
+            assert!(asked.get());
+            assert_eq!(
+                reads.get(),
+                1,
+                "the target owner resolves the Cargo root once"
+            );
+            assert!(!cargo.exists());
+            assert!(!slots.exists());
+        }
+    }
+
+    #[test]
+    fn admitted_entry_keeps_named_targets_outside_ci() {
+        let checkout = git_checkout(&[]);
+        let root = tempfile::tempdir().unwrap();
+        let target = Target::enter_admitted(
+            checkout.path(),
+            lane(),
+            &environment(&[("CARGO_TARGET_DIR", root.path().to_str().unwrap())]),
+        )
+        .unwrap();
+
+        assert!(matches!(target, Target::Named(Some(path)) if path == root.path()));
+        assert!(fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+
+    #[cfg(unix)]
+    mod admission {
+        use super::*;
+
+        #[test]
+        fn an_entered_slot_stays_available_when_admission_has_no_cleanup_proof() {
+            let checkout = git_checkout(&[]);
+            let root = tempfile::tempdir().unwrap();
+            let cargo = root.path().join("cargo");
+            let slots = root.path().join("slots");
+            let private = root.path().join("private-neighbor");
+            fs::create_dir(&cargo).unwrap();
+            fs::create_dir(&private).unwrap();
+            fs::write(private.join("sentinel"), "private data").unwrap();
+            let initial = Target::enter(
+                checkout.path(),
+                lane(),
+                &environment(&[
+                    ("CI", "true"),
+                    ("CARGO_TARGET_DIR", cargo.to_str().unwrap()),
+                    (consts::BUILD_SLOTS_ENV, slots.to_str().unwrap()),
+                ]),
+            )
+            .unwrap();
+            let Target::Alias { build, .. } = &initial else {
+                panic!("a CI slot")
+            };
+            let path = build.path().clone();
+            fs::create_dir_all(path.join("debug")).unwrap();
+            fs::write(path.join("debug/artifact"), "reusable").unwrap();
+            drop(initial);
+            let required = u64::MAX.to_string();
+
+            let error = Target::enter_admitted(
+                checkout.path(),
+                lane(),
+                &environment(&[
+                    ("CI", "true"),
+                    ("CARGO_TARGET_DIR", cargo.to_str().unwrap()),
+                    (consts::BUILD_SLOTS_ENV, slots.to_str().unwrap()),
+                    (consts::JOB_ROOM_BYTES_ENV, &required),
+                    (consts::JOB_ROOM_WAIT_ENV, "0"),
+                ]),
+            )
+            .unwrap_err();
+
+            let message = format!("{error:#}");
+            assert!(message.contains(slots.to_str().unwrap()));
+            assert!(!message.contains("private-neighbor"));
+            assert_eq!(
+                fs::read_to_string(path.join("debug/artifact")).unwrap(),
+                "reusable"
+            );
+            assert_eq!(
+                fs::read_to_string(private.join("sentinel")).unwrap(),
+                "private data"
+            );
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(build_cache::lock_beside(&path))
+                .unwrap();
+            let _available = kithara_devtools::lock::FileLock::try_exclusive(lock).unwrap();
+            assert!(!slots.join("lint-1").exists());
         }
     }
 
