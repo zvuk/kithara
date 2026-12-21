@@ -30,9 +30,6 @@ ARG GITLEAKS_AMD64_SHA256
 ARG GITLEAKS_ARM64_SHA256
 ARG GITLEAKS_VERSION
 ARG JUST_VERSION
-ARG KACHE_VERSION
-ARG KACHE_AMD64_SHA256
-ARG KACHE_ARM64_SHA256
 ARG LIBDRM_VERSION
 ARG LOCKBUD_REV
 ARG LOCKBUD_TOOLCHAIN
@@ -198,28 +195,26 @@ RUN rustup component add clippy llvm-tools-preview rust-analyzer rust-src rustfm
  && ln -s "${RUSTUP_HOME}/toolchains/${NIGHTLY_TOOLCHAIN}-${host}" \
       "${RUSTUP_HOME}/toolchains/nightly-${host}"
 
-RUN arch=$(dpkg --print-architecture) \
- && case "$arch" in amd64) target=x86_64-unknown-linux-musl; sha="$KACHE_AMD64_SHA256" ;; arm64) target=aarch64-unknown-linux-musl; sha="$KACHE_ARM64_SHA256" ;; *) exit 1 ;; esac \
- && curl -fsSL "https://github.com/kunobi-ninja/kache/releases/download/v${KACHE_VERSION}/kache-${target}.tar.gz" -o /tmp/kache.tar.gz \
- && echo "$sha  /tmp/kache.tar.gz" | sha256sum -c - \
- && tar -xzf /tmp/kache.tar.gz -C /usr/local/bin kache kache-engine kache-cl kache-clang-cl \
- && kache --version \
- && rm /tmp/kache.tar.gz
-
 FROM ci-base AS tool-builder
 
 # Install CI-only Cargo executables away from Cargo's own home. The final
 # image copies only these binaries, leaving the registry and install target in
 # this disposable build stage.
 ENV CARGO_INSTALL_ROOT=/opt/kithara-ci-tools CARGO_BUILD_JOBS=2
+ENV PATH="/opt/kithara-ci-tools/bin:${PATH}"
+
+# Bootstrap the compiler cache independently of the fleet's kache release.
+# BuildKit retains this stage when only the final image's kache pin changes.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    cargo install --root "${CARGO_INSTALL_ROOT}" --locked --version "${SCCACHE_VERSION}" sccache
 
 RUN --mount=type=secret,id=cache_env,required=true \
-    --mount=type=secret,id=kache_host,required=true \
-    --mount=type=cache,target=/tmp/kithara-kache/store \
     --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    . /run/secrets/cache_env; trap 'kache daemon stop >&2' EXIT; \
-    kache stats --json | grep -Eq '"remote"[[:space:]]*:[[:space:]]*"s3://' && \
+    . /run/secrets/cache_env; export RUSTC_WRAPPER=sccache; \
+    trap 'sccache --stop-server >&2' EXIT; \
+    sccache --start-server && \
     cargo install --root "${CARGO_INSTALL_ROOT}" --locked --version "${AST_GREP_VERSION}" ast-grep \
  && cargo install --root "${CARGO_INSTALL_ROOT}" --locked --version "${CARGO_CRAP_VERSION}" cargo-crap \
  && cargo install --root "${CARGO_INSTALL_ROOT}" --locked --version "${CARGO_DENY_VERSION}" cargo-deny \
@@ -239,7 +234,6 @@ RUN --mount=type=secret,id=cache_env,required=true \
       cargo-workspace-unused-pub \
  && cargo install --root "${CARGO_INSTALL_ROOT}" --locked --version "${JUST_VERSION}" just \
  && cargo install --root "${CARGO_INSTALL_ROOT}" --locked --version "${MD_FORMATTER_VERSION}" md-formatter \
- && cargo install --root "${CARGO_INSTALL_ROOT}" --locked --version "${SCCACHE_VERSION}" sccache \
  && cargo install --root "${CARGO_INSTALL_ROOT}" --locked --version "${SIMILARITY_RS_VERSION}" similarity-rs \
  && cargo install --root "${CARGO_INSTALL_ROOT}" --locked --version "${TAPLO_CLI_VERSION}" taplo-cli \
  && cargo install --root "${CARGO_INSTALL_ROOT}" --locked --version "${TIDY_JSON_VERSION}" tidy-json \
@@ -254,12 +248,11 @@ RUN --mount=type=secret,id=cache_env,required=true \
 # against — the one `KITHARA_LOCKBUD_TOOLCHAIN` names. The repository holds test
 # fixtures that are packages too, which is why the package is named explicitly.
 RUN --mount=type=secret,id=cache_env,required=true \
-    --mount=type=secret,id=kache_host,required=true \
-    --mount=type=cache,target=/tmp/kithara-kache/store \
     --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    . /run/secrets/cache_env; trap 'kache daemon stop >&2' EXIT; \
-    kache stats --json | grep -Eq '"remote"[[:space:]]*:[[:space:]]*"s3://' && \
+    . /run/secrets/cache_env; export RUSTC_WRAPPER=sccache; \
+    trap 'sccache --stop-server >&2' EXIT; \
+    sccache --start-server && \
     cargo "+${LOCKBUD_TOOLCHAIN}" install --root "${CARGO_INSTALL_ROOT}" --locked \
       --git https://github.com/BurtonQin/lockbud --rev "${LOCKBUD_REV}" lockbud
 
@@ -384,6 +377,19 @@ RUN curl -fsSL -H 'Accept: application/octet-stream' \
  && rm -rf /tmp/monkeys-audio /tmp/monkeys-audio.zip
 
 ENV MONKEYS_AUDIO_DIR=/usr/local
+
+# Keep fleet compiler-cache releases after all compiled image tools.
+ARG KACHE_VERSION
+ARG KACHE_AMD64_SHA256
+ARG KACHE_ARM64_SHA256
+
+RUN arch=$(dpkg --print-architecture) \
+ && case "$arch" in amd64) target=x86_64-unknown-linux-musl; sha="$KACHE_AMD64_SHA256" ;; arm64) target=aarch64-unknown-linux-musl; sha="$KACHE_ARM64_SHA256" ;; *) exit 1 ;; esac \
+ && curl -fsSL "https://github.com/kunobi-ninja/kache/releases/download/v${KACHE_VERSION}/kache-${target}.tar.gz" -o /tmp/kache.tar.gz \
+ && echo "$sha  /tmp/kache.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/kache.tar.gz -C /usr/local/bin kache kache-engine kache-cl kache-clang-cl \
+ && kache --version \
+ && rm /tmp/kache.tar.gz
 
 # Cached CMake build scripts retain Cargo's compiler-launcher path.
 RUN ln -s /usr/local/bin/kache /usr/local/cargo/bin/kache
