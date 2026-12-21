@@ -3,7 +3,7 @@
 use std::{
     env, fs,
     io::{self, BufRead, BufReader, ErrorKind, Read, Write},
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt as _},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     sync::{Arc, Barrier, mpsc},
@@ -15,7 +15,7 @@ use anyhow::{Context, Result, anyhow};
 use kithara_devtools::lock::FileLock;
 use nix::{
     errno::Errno,
-    sys::signal::{Signal, kill},
+    sys::signal::{Signal, kill, killpg},
     unistd::Pid,
 };
 use tempfile::TempDir;
@@ -1428,7 +1428,15 @@ case "$1 $2" in
   'self-cache status')
     if [ -n "${SELF_CACHE_DELAY_READY-}" ]; then
       : > "$SELF_CACHE_DELAY_READY"
-      while [ ! -e "$SELF_CACHE_DELAY_RELEASE" ]; do sleep 0.01; done
+      waited=0
+      while [ ! -e "$SELF_CACHE_DELAY_RELEASE" ]; do
+        waited=$((waited + 1))
+        if [ "$waited" -gt 6000 ]; then
+          printf 'delayed stale status release wait expired\n' >&2
+          exit 1
+        fi
+        sleep 0.01
+      done
     fi
     printf 'stale\n'
     exit 0
@@ -1445,21 +1453,47 @@ exec "$SELF_CACHE_TEST_XTASK" "$@"
         &fixture.bootstrap_cargo,
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SELF_CACHE_CARGO_LOG\"\nprintf '%s\\n' \"$SELF_CACHE_BOOTSTRAP_ARTIFACT\"\n",
     )?;
-    let mut delayed = fixture
+    let child = fixture
         .just_command(&fixture.root, &["_xtask-ready"])?
         .env("SELF_CACHE_DELAY_READY", &ready)
         .env("SELF_CACHE_DELAY_RELEASE", &release)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .process_group(0)
         .spawn()?;
-    wait_for_file(&ready, &mut delayed)?;
+    let mut delayed = DelayedStatus {
+        child,
+        release: &release,
+        reaped: false,
+    };
+    wait_for_file(&ready, &mut delayed.child)?;
     assert_success(&fixture.just(&fixture.root, &["_xtask-ready"], None)?);
     let published = fixture.active_generation()?;
-    fs::write(release, [])?;
-    assert_success(&delayed.wait_with_output()?);
+    fs::write(&release, [])?;
+    let status = delayed.child.wait()?;
+    delayed.reaped = true;
+    assert!(status.success(), "delayed status command failed: {status}");
     assert_eq!(fixture.active_generation()?, published);
     assert_eq!(fs::read_to_string(&fixture.cargo_log)?.lines().count(), 1);
     Ok(())
+}
+
+struct DelayedStatus<'a> {
+    child: Child,
+    release: &'a Path,
+    reaped: bool,
+}
+
+impl Drop for DelayedStatus<'_> {
+    fn drop(&mut self) {
+        if self.reaped {
+            return;
+        }
+        let _ = fs::write(self.release, []);
+        if let Ok(pid) = i32::try_from(self.child.id()) {
+            let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 #[test]
