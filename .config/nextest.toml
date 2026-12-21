@@ -405,6 +405,13 @@ slow-timeout = { period = "90s", terminate-after = 1 }
 filter = 'binary_id(=kithara-file-tests::file) and test(=resume_stall_budget::zero_progress_resume_loop_fails_terminally)'
 slow-timeout = { period = "90s", terminate-after = 1 }
 
+# These finite streams use real clocks and a Heavy body deadline. The natural
+# end case must play the complete 12s source before it reports its terminal cause.
+[[profile.flash.overrides]]
+platform = 'cfg(windows)'
+filter = 'binary_id(=kithara-queue-tests::queue) and test(/^terminal_cause::finite_streams_publish_their_terminal_cause_/)'
+slow-timeout = { period = "90s", terminate-after = 1 }
+
 # Windows CI VMs carry ~150-300 ms per-process CreateProcess/NTFS overhead and
 # slower thread scheduling, so the 1s process cutoff kills healthy flash tests
 # during process startup or teardown. Placed after longer explicit overrides so
