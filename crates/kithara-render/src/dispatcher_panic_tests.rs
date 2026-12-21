@@ -45,13 +45,12 @@ impl AudioSource for Source {
     }
 
     fn prepare_deferred(&mut self) -> Option<AudioSpec> {
-        if self.panic_at == Some(PanicAt::Recycle) {
-            kithara_test_utils::hang::suppress_soft_fail_panic_dumps(&["test lane recycle panic"]);
+        if self.panic_at == Some(PanicAt::Recycle) && self.armed.load(Ordering::Acquire) {
+            kithara_test_utils::hang::with_expected_panic_dump_suppressed(
+                &["test lane recycle panic"],
+                || panic!("test lane recycle panic"),
+            );
         }
-        assert!(
-            !(self.panic_at == Some(PanicAt::Recycle) && self.armed.load(Ordering::Acquire)),
-            "test lane recycle panic"
-        );
         None
     }
 
@@ -65,13 +64,12 @@ impl AudioSource for Source {
     fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
 
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
-        if self.panic_at == Some(PanicAt::Tick) {
-            kithara_test_utils::hang::suppress_soft_fail_panic_dumps(&["test lane tick panic"]);
+        if self.panic_at == Some(PanicAt::Tick) && self.armed.load(Ordering::Acquire) {
+            kithara_test_utils::hang::with_expected_panic_dump_suppressed(
+                &["test lane tick panic"],
+                || panic!("test lane tick panic"),
+            );
         }
-        assert!(
-            !(self.panic_at == Some(PanicAt::Tick) && self.armed.load(Ordering::Acquire)),
-            "test lane tick panic"
-        );
         let mut data = crate::mock::pcm_fixture::chunk(SegmentId::FIRST, &[0.25; 4096]);
         let end = self.frame + u64::from(data.meta.frames);
         data.meta.frame_offset = self.frame;
@@ -91,13 +89,12 @@ impl AudioSource for Source {
     }
 
     fn warm_up(&mut self) {
-        if self.panic_at == Some(PanicAt::WarmUp) {
-            kithara_test_utils::hang::suppress_soft_fail_panic_dumps(&["test lane warm-up panic"]);
+        if self.panic_at == Some(PanicAt::WarmUp) && self.armed.load(Ordering::Acquire) {
+            kithara_test_utils::hang::with_expected_panic_dump_suppressed(
+                &["test lane warm-up panic"],
+                || panic!("test lane warm-up panic"),
+            );
         }
-        assert!(
-            !(self.panic_at == Some(PanicAt::WarmUp) && self.armed.load(Ordering::Acquire)),
-            "test lane warm-up panic"
-        );
     }
 }
 
@@ -105,9 +102,11 @@ impl Drop for Source {
     fn drop(&mut self) {
         self.dropped.fetch_add(1, Ordering::AcqRel);
         if self.panic_on_drop {
-            kithara_test_utils::hang::suppress_soft_fail_panic_dumps(&["test lane cleanup panic"]);
+            kithara_test_utils::hang::with_expected_panic_dump_suppressed(
+                &["test lane cleanup panic"],
+                || panic!("test lane cleanup panic"),
+            );
         }
-        assert!(!self.panic_on_drop, "test lane cleanup panic");
     }
 }
 
@@ -121,13 +120,12 @@ impl Open for Source {
         _start: LaneStart,
         _inbox: Inbox<LaneProtocol>,
     ) -> OpenResult<Self::Opened, Self::Lane> {
-        if self.panic_at == Some(PanicAt::Open) {
-            kithara_test_utils::hang::suppress_soft_fail_panic_dumps(&["test source open panic"]);
+        if self.panic_at == Some(PanicAt::Open) && self.armed.load(Ordering::Acquire) {
+            kithara_test_utils::hang::with_expected_panic_dump_suppressed(
+                &["test source open panic"],
+                || panic!("test source open panic"),
+            );
         }
-        assert!(
-            !(self.panic_at == Some(PanicAt::Open) && self.armed.load(Ordering::Acquire)),
-            "test source open panic"
-        );
         let spec = AudioSpec::mono(NonZeroU32::new(48_000).expect("rate"));
         let (lane, pcm, _commands) = crate::worker::terminal_node(self, spec, false);
         Ok((pcm, lane, FrameCount::new(0)))
