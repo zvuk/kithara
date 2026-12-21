@@ -45,6 +45,9 @@ impl AudioSource for Source {
     }
 
     fn prepare_deferred(&mut self) -> Option<AudioSpec> {
+        if self.panic_at == Some(PanicAt::Recycle) {
+            kithara_test_utils::hang::suppress_soft_fail_panic_dumps(&["test lane recycle panic"]);
+        }
         assert!(
             !(self.panic_at == Some(PanicAt::Recycle) && self.armed.load(Ordering::Acquire)),
             "test lane recycle panic"
@@ -62,6 +65,9 @@ impl AudioSource for Source {
     fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
 
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
+        if self.panic_at == Some(PanicAt::Tick) {
+            kithara_test_utils::hang::suppress_soft_fail_panic_dumps(&["test lane tick panic"]);
+        }
         assert!(
             !(self.panic_at == Some(PanicAt::Tick) && self.armed.load(Ordering::Acquire)),
             "test lane tick panic"
@@ -85,6 +91,9 @@ impl AudioSource for Source {
     }
 
     fn warm_up(&mut self) {
+        if self.panic_at == Some(PanicAt::WarmUp) {
+            kithara_test_utils::hang::suppress_soft_fail_panic_dumps(&["test lane warm-up panic"]);
+        }
         assert!(
             !(self.panic_at == Some(PanicAt::WarmUp) && self.armed.load(Ordering::Acquire)),
             "test lane warm-up panic"
@@ -95,6 +104,9 @@ impl AudioSource for Source {
 impl Drop for Source {
     fn drop(&mut self) {
         self.dropped.fetch_add(1, Ordering::AcqRel);
+        if self.panic_on_drop {
+            kithara_test_utils::hang::suppress_soft_fail_panic_dumps(&["test lane cleanup panic"]);
+        }
         assert!(!self.panic_on_drop, "test lane cleanup panic");
     }
 }
@@ -109,6 +121,9 @@ impl Open for Source {
         _start: LaneStart,
         _inbox: Inbox<LaneProtocol>,
     ) -> OpenResult<Self::Opened, Self::Lane> {
+        if self.panic_at == Some(PanicAt::Open) {
+            kithara_test_utils::hang::suppress_soft_fail_panic_dumps(&["test source open panic"]);
+        }
         assert!(
             !(self.panic_at == Some(PanicAt::Open) && self.armed.load(Ordering::Acquire)),
             "test source open panic"
