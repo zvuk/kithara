@@ -5,7 +5,7 @@ use std::{
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::{StreamExt, future, stream};
+use futures::{FutureExt, StreamExt, future, stream};
 use http::{Request, Response, StatusCode};
 use kithara_assets::{AcquisitionResult, AssetStore, StorageBackend};
 use kithara_download::{Downloader, DownloaderConfig};
@@ -681,4 +681,38 @@ async fn takeover_during_unlocked_probe_rejects_the_stale_generation() {
     );
     assert!(fixture.endpoint.requests.lock().is_empty());
     assert!(coordinator.worker.state.lock().active_job.is_none());
+}
+
+#[kithara::test(tokio)]
+async fn unchanged_prefetch_targets_do_not_notify_the_worker() {
+    let fixture = Fixture::new(EndpointMode::Complete);
+    let coordinator = PrefetchCoordinator::new(Some(fixture.cancel.child()), None);
+    coordinator.update(vec![fixture.target("quiet")]);
+    coordinator.worker.wake.notified().await;
+    coordinator.update(vec![fixture.target("quiet")]);
+    assert!(coordinator.worker.wake.notified().now_or_never().is_none());
+}
+
+#[kithara::test(tokio)]
+async fn releasing_a_taken_target_keeps_identical_updates_live() {
+    let fixture = Fixture::new(EndpointMode::Complete);
+    let coordinator = PrefetchCoordinator::new(Some(fixture.cancel.child()), None);
+    let key = fixture.target("released").key;
+    coordinator.update(vec![fixture.target("released")]);
+    coordinator.worker.wake.notified().await;
+    coordinator.take_over(&key);
+    coordinator.worker.wake.notified().await;
+    assert!(coordinator.worker.candidate().is_none());
+    coordinator.release(&[]);
+    coordinator.update(vec![fixture.target("released")]);
+    assert!(coordinator.worker.wake.notified().now_or_never().is_some());
+    assert_eq!(
+        coordinator
+            .worker
+            .candidate()
+            .expect("released candidate")
+            .target
+            .key,
+        key
+    );
 }

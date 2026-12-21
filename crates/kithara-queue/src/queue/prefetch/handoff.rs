@@ -119,7 +119,9 @@ where
             let worker = Arc::clone(&self.worker);
             drop(spawn_on(runtime, async move { worker.run().await }));
         }
-        self.worker.wake.notify_one();
+        if changed || start {
+            self.worker.wake.notify_one();
+        }
     }
 
     /// Cancel I/O immediately. The asset election holds playback behind the
@@ -154,6 +156,7 @@ where
 
     pub(crate) fn release(&self, keys: &[ResourceKey]) {
         let mut state = self.worker.state.lock();
+        let previous = state.taken_set.len();
         let mut released: Vec<ResourceLease<S>> = Vec::new();
         state.taken_set.retain_mut(|taken| {
             let keep = keys.contains(&taken.key);
@@ -162,8 +165,12 @@ where
             }
             keep
         });
+        let changed = state.taken_set.len() != previous;
         drop(state);
         drop(released);
+        if changed {
+            self.worker.wake.notify_one();
+        }
     }
 }
 
