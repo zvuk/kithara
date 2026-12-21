@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, num::NonZeroUsize};
 use ::kithara::{
     audio::AudioDecoderConfig,
     decode::DecoderBackend,
+    download::Downloader,
     events::{EventReceiver, TrackId},
     platform::{
         sync::{Arc, Mutex},
@@ -300,10 +301,11 @@ fn census_queue<F: TrackFactory>(
     harness: &OfflinePlayer,
     seam: Seam,
     factory: F,
+    downloader: Downloader,
 ) -> Queue<TestPools, F> {
     Queue::new(
         QueueConfig::with_factory(factory)
-            .downloader(create_test_downloader())
+            .downloader(downloader)
             .prep(harness.resource_prep().clone())
             .settings(
                 ::kithara::queue::QueueSettings::builder()
@@ -324,9 +326,10 @@ async fn build_queue(
     seam: Seam,
     backend: Option<DecoderBackend>,
 ) -> Option<Census> {
+    let downloader = create_test_downloader();
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
-            .downloader(create_test_downloader())
+            .downloader(downloader.clone())
             .crossfade_duration(seam.crossfade_seconds())
             .block_on_underrun(true)
             .warp(
@@ -352,6 +355,7 @@ async fn build_queue(
                 &harness,
                 seam,
                 ObservedFactory::new(observation.clone()),
+                downloader.clone(),
             ))
             .await
     } else {
@@ -379,7 +383,7 @@ async fn build_queue(
         let source = match backend {
             Some(backend) => {
                 let config = ResourceConfig::<TestPools>::for_src(source)
-                    .downloader(create_test_downloader())
+                    .downloader(downloader.clone())
                     .store(
                         explicit_store
                             .as_ref()
