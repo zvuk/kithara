@@ -309,51 +309,102 @@ mod tests {
     /// A probe of one grain hop measures the latency a probe of a whole
     /// quantum measures, at every rate, layout and grain size.
     #[kithara::test(timeout(Long))]
-    fn a_one_hop_latency_probe_measures_the_whole_quantum_latency() {
+    #[case::rate_8000_channels_1_hop_smaller(8_000, 1, -1)]
+    #[case::rate_8000_channels_1_hop_default(8_000, 1, 0)]
+    #[case::rate_8000_channels_1_hop_larger(8_000, 1, 1)]
+    #[case::rate_8000_channels_2_hop_smaller(8_000, 2, -1)]
+    #[case::rate_8000_channels_2_hop_default(8_000, 2, 0)]
+    #[case::rate_8000_channels_2_hop_larger(8_000, 2, 1)]
+    #[case::rate_8000_channels_6_hop_smaller(8_000, 6, -1)]
+    #[case::rate_8000_channels_6_hop_default(8_000, 6, 0)]
+    #[case::rate_8000_channels_6_hop_larger(8_000, 6, 1)]
+    #[case::rate_22050_channels_1_hop_smaller(22_050, 1, -1)]
+    #[case::rate_22050_channels_1_hop_default(22_050, 1, 0)]
+    #[case::rate_22050_channels_1_hop_larger(22_050, 1, 1)]
+    #[case::rate_22050_channels_2_hop_smaller(22_050, 2, -1)]
+    #[case::rate_22050_channels_2_hop_default(22_050, 2, 0)]
+    #[case::rate_22050_channels_2_hop_larger(22_050, 2, 1)]
+    #[case::rate_22050_channels_6_hop_smaller(22_050, 6, -1)]
+    #[case::rate_22050_channels_6_hop_default(22_050, 6, 0)]
+    #[case::rate_22050_channels_6_hop_larger(22_050, 6, 1)]
+    #[case::rate_44100_channels_1_hop_smaller(44_100, 1, -1)]
+    #[case::rate_44100_channels_1_hop_default(44_100, 1, 0)]
+    #[case::rate_44100_channels_1_hop_larger(44_100, 1, 1)]
+    #[case::rate_44100_channels_2_hop_smaller(44_100, 2, -1)]
+    #[case::rate_44100_channels_2_hop_default(44_100, 2, 0)]
+    #[case::rate_44100_channels_2_hop_larger(44_100, 2, 1)]
+    #[case::rate_44100_channels_6_hop_smaller(44_100, 6, -1)]
+    #[case::rate_44100_channels_6_hop_default(44_100, 6, 0)]
+    #[case::rate_44100_channels_6_hop_larger(44_100, 6, 1)]
+    #[case::rate_48000_channels_1_hop_smaller(48_000, 1, -1)]
+    #[case::rate_48000_channels_1_hop_default(48_000, 1, 0)]
+    #[case::rate_48000_channels_1_hop_larger(48_000, 1, 1)]
+    #[case::rate_48000_channels_2_hop_smaller(48_000, 2, -1)]
+    #[case::rate_48000_channels_2_hop_default(48_000, 2, 0)]
+    #[case::rate_48000_channels_2_hop_larger(48_000, 2, 1)]
+    #[case::rate_48000_channels_6_hop_smaller(48_000, 6, -1)]
+    #[case::rate_48000_channels_6_hop_default(48_000, 6, 0)]
+    #[case::rate_48000_channels_6_hop_larger(48_000, 6, 1)]
+    #[case::rate_96000_channels_1_hop_smaller(96_000, 1, -1)]
+    #[case::rate_96000_channels_1_hop_default(96_000, 1, 0)]
+    #[case::rate_96000_channels_1_hop_larger(96_000, 1, 1)]
+    #[case::rate_96000_channels_2_hop_smaller(96_000, 2, -1)]
+    #[case::rate_96000_channels_2_hop_default(96_000, 2, 0)]
+    #[case::rate_96000_channels_2_hop_larger(96_000, 2, 1)]
+    #[case::rate_96000_channels_6_hop_smaller(96_000, 6, -1)]
+    #[case::rate_96000_channels_6_hop_default(96_000, 6, 0)]
+    #[case::rate_96000_channels_6_hop_larger(96_000, 6, 1)]
+    #[case::rate_192000_channels_1_hop_smaller(192_000, 1, -1)]
+    #[case::rate_192000_channels_1_hop_default(192_000, 1, 0)]
+    #[case::rate_192000_channels_1_hop_larger(192_000, 1, 1)]
+    #[case::rate_192000_channels_2_hop_smaller(192_000, 2, -1)]
+    #[case::rate_192000_channels_2_hop_default(192_000, 2, 0)]
+    #[case::rate_192000_channels_2_hop_larger(192_000, 2, 1)]
+    #[case::rate_192000_channels_6_hop_smaller(192_000, 6, -1)]
+    #[case::rate_192000_channels_6_hop_default(192_000, 6, 0)]
+    #[case::rate_192000_channels_6_hop_larger(192_000, 6, 1)]
+    fn a_one_hop_latency_probe_measures_the_whole_quantum_latency(
+        #[case] rate: u32,
+        #[case] channels: usize,
+        #[case] adjust: i32,
+    ) {
         const QUANTUM: usize = 8192;
-        for rate in [8_000, 22_050, 44_100, 48_000, 96_000, 192_000] {
-            for channels in [1, 2, 6] {
-                for adjust in [-1, 0, 1] {
-                    let config = || {
-                        ElasticConfig::builder()
-                            .backends(
-                                ElasticBackendConfig::builder()
-                                    .bungee(
-                                        BungeeConfig::builder()
-                                            .log2_synthesis_hop_adjust(adjust)
-                                            .build(),
-                                    )
-                                    .build(),
-                            )
-                            .pools(pools())
-                            .sample_rate(rate)
-                            .channels(channels)
-                            .max_source_frames(QUANTUM)
-                            .max_output_frames(QUANTUM)
-                            .build()
-                            .expect("valid preparation")
-                    };
-                    let engine = BungeeElastic::prepare(config()).expect("prepared Bungee");
-                    let config = config();
-                    let mut core = StreamCore::new(&config, QUANTUM).expect("probe core");
-                    let request = ElasticRequest::new(QUANTUM, QUANTUM).expect("whole quantum");
-                    for _ in 0..StreamCore::PIPELINE_GRAINS {
-                        core.probe_silence(request).expect("the probe renders");
-                    }
-                    let source = core.source_latency_frames().expect("source latency");
-                    let total = (f64::from(core.source_end())
-                        - core.output_position().expect("timed output"))
-                    .ceil()
-                    .to_usize()
-                    .expect("total latency");
-                    assert_eq!(
-                        engine.capabilities().latency(),
-                        ElasticLatency::new(source, total - source),
-                        "rate {rate}, channels {channels}, hop adjust {adjust}"
-                    );
-                }
-            }
+        let config = || {
+            ElasticConfig::builder()
+                .backends(
+                    ElasticBackendConfig::builder()
+                        .bungee(
+                            BungeeConfig::builder()
+                                .log2_synthesis_hop_adjust(adjust)
+                                .build(),
+                        )
+                        .build(),
+                )
+                .pools(pools())
+                .sample_rate(rate)
+                .channels(channels)
+                .max_source_frames(QUANTUM)
+                .max_output_frames(QUANTUM)
+                .build()
+                .expect("valid preparation")
+        };
+        let engine = BungeeElastic::prepare(config()).expect("prepared Bungee");
+        let config = config();
+        let mut core = StreamCore::new(&config, QUANTUM).expect("probe core");
+        let request = ElasticRequest::new(QUANTUM, QUANTUM).expect("whole quantum");
+        for _ in 0..StreamCore::PIPELINE_GRAINS {
+            core.probe_silence(request).expect("the probe renders");
         }
+        let source = core.source_latency_frames().expect("source latency");
+        let total = (f64::from(core.source_end()) - core.output_position().expect("timed output"))
+            .ceil()
+            .to_usize()
+            .expect("total latency");
+        assert_eq!(
+            engine.capabilities().latency(),
+            ElasticLatency::new(source, total - source),
+            "rate {rate}, channels {channels}, hop adjust {adjust}"
+        );
     }
 
     #[kithara::test]
