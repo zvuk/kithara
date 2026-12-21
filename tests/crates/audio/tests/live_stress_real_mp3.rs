@@ -174,7 +174,20 @@ async fn transfer_stats_reject_observed_topic_overflow(#[case] file_topic: bool)
     use kithara::{download::RequestId, events::DEFAULT_EVENT_BUS_CAPACITY, file::FileError};
 
     let bus = EventBus::default();
-    let stats_task = spawn(observe_transfers(&bus));
+    let observing = observe_transfers(&bus);
+    let expected: &'static [&'static str] = if file_topic {
+        &["file stats receiver lost events: channel lagged"]
+    } else {
+        &["downloader stats receiver lost events: channel lagged"]
+    };
+    let stats_task = spawn(async move {
+        let mut observing = std::pin::pin!(observing);
+        std::future::poll_fn(|cx| {
+            kithara_test_utils::hang::suppress_soft_fail_panic_dumps(expected);
+            observing.as_mut().poll(cx)
+        })
+        .await
+    });
     for _ in 0..=DEFAULT_EVENT_BUS_CAPACITY {
         if file_topic {
             bus.publish(FileEvent::Error {
