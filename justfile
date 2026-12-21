@@ -129,19 +129,21 @@ _xtask-unleased *ARGS: _xtask-ready
     @exec just _xtask-cached strict "$@"
 
 [no-exit-message]
-_xtask-refresh:
-    @target=$(just _xtask-self-target) || exit $?; toolchain=$(just _xtask-nightly-pin) || exit $?; export CARGO_TARGET_DIR="$target" RUSTUP_TOOLCHAIN="$toolchain"; \
+[positional-arguments]
+_xtask-refresh MODE="force":
+    @case "$1" in force) set -- --force ;; stale) set -- ;; *) printf 'error: invalid xtask refresh mode\n' >&2; exit 2 ;; esac; \
+    target=$(just _xtask-self-target) || exit $?; toolchain=$(just _xtask-nightly-pin) || exit $?; export CARGO_TARGET_DIR="$target" RUSTUP_TOOLCHAIN="$toolchain"; \
     if just _xtask-cached strict self-cache probe </dev/null >/dev/null 2>&1; then \
-      if XTASK_SELF_CACHE_CARGO="${XTASK_SELF_CACHE_CARGO:-cargo}" just _xtask-cached strict self-cache refresh --force </dev/null; then exit 0; fi; \
+      if XTASK_SELF_CACHE_CARGO="${XTASK_SELF_CACHE_CARGO:-cargo}" just _xtask-cached strict self-cache refresh "$@" </dev/null; then exit 0; fi; \
       printf 'warning: cached xtask self-cache maintenance failed; rebuilding from source\n' >&2; \
-    fi; exec just _xtask-bootstrap --force </dev/null
+    fi; exec just _xtask-bootstrap "$@" </dev/null
 
 [no-exit-message]
 [private]
 _xtask-ready:
     @if ! just _xtask-cached strict self-cache probe </dev/null >/dev/null 2>&1; then exec just _xtask-bootstrap </dev/null >/dev/null; fi; \
     if state=$(just _xtask-cached strict self-cache status </dev/null); then \
-      case "$state" in current) exit 0 ;; stale) exec just _xtask-refresh </dev/null ;; *) printf 'error: invalid xtask cache status: %s\n' "$state" >&2; exit 1 ;; esac; \
+      case "$state" in current) exit 0 ;; stale) exec just _xtask-refresh stale </dev/null ;; *) printf 'error: invalid xtask cache status: %s\n' "$state" >&2; exit 1 ;; esac; \
     fi; \
     target=$(just _xtask-self-target) || exit $?; toolchain=$(just _xtask-nightly-pin) || exit $?; exec env RUSTUP_TOOLCHAIN="$toolchain" CARGO_TARGET_DIR="$target" XTASK_SELF_CACHE_CARGO="${XTASK_SELF_CACHE_CARGO:-cargo}" just _xtask-cached strict self-cache refresh </dev/null >/dev/null
 

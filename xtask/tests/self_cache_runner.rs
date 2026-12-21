@@ -1252,11 +1252,18 @@ case "$1 $2" in
 esac
 "#,
     )?;
+    fs::write(
+        fixture.root.join("xtask/src/main.rs"),
+        "fn main() { changed(); }\n",
+    )?;
     fixture.install_outer_bootstrap_cargo()?;
     let current = fs::read_to_string(&fixture.justfile)?;
     fs::write(
         &fixture.justfile,
-        current.replace("stale) exec just _xtask-refresh </dev/null ;;", "stale) ;;"),
+        current.replace(
+            "stale) exec just _xtask-refresh stale </dev/null ;;",
+            "stale) ;;",
+        ),
     )?;
     let before_fix = fixture.just(&fixture.root, &["_xtask-ready"], None)?;
     assert!(!before_fix.status.success());
@@ -1403,6 +1410,55 @@ printf '%s\n' "$SELF_CACHE_BOOTSTRAP_ARTIFACT"
     assert_eq!(fs::read_to_string(&fixture.cargo_log)?.lines().count(), 1);
     assert_eq!(fixture.generation_count()?, 2);
     assert!(!fixture.git_log.exists());
+    Ok(())
+}
+
+#[test]
+fn a_delayed_stale_observation_does_not_rebuild_a_current_generation() -> Result<()> {
+    let fixture = Fixture::new()?;
+    assert_success(&fixture.bootstrap()?);
+    let old_binary = fixture.active_binary()?;
+    let ready = fixture._temp.path().join("observed-stale");
+    let release = fixture._temp.path().join("release-stale");
+    write_executable(
+        &old_binary,
+        r#"#!/bin/sh
+case "$1 $2" in
+  'self-cache probe') exit 0 ;;
+  'self-cache status')
+    if [ -n "${SELF_CACHE_DELAY_READY-}" ]; then
+      : > "$SELF_CACHE_DELAY_READY"
+      while [ ! -e "$SELF_CACHE_DELAY_RELEASE" ]; do sleep 0.01; done
+    fi
+    printf 'stale\n'
+    exit 0
+    ;;
+esac
+exec "$SELF_CACHE_TEST_XTASK" "$@"
+"#,
+    )?;
+    fs::write(
+        fixture.root.join("xtask/src/main.rs"),
+        "fn main() { changed(); }\n",
+    )?;
+    write_executable(
+        &fixture.bootstrap_cargo,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SELF_CACHE_CARGO_LOG\"\nprintf '%s\\n' \"$SELF_CACHE_BOOTSTRAP_ARTIFACT\"\n",
+    )?;
+    let mut delayed = fixture
+        .just_command(&fixture.root, &["_xtask-ready"])?
+        .env("SELF_CACHE_DELAY_READY", &ready)
+        .env("SELF_CACHE_DELAY_RELEASE", &release)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    wait_for_file(&ready, &mut delayed)?;
+    assert_success(&fixture.just(&fixture.root, &["_xtask-ready"], None)?);
+    let published = fixture.active_generation()?;
+    fs::write(release, [])?;
+    assert_success(&delayed.wait_with_output()?);
+    assert_eq!(fixture.active_generation()?, published);
+    assert_eq!(fs::read_to_string(&fixture.cargo_log)?.lines().count(), 1);
     Ok(())
 }
 
@@ -1594,7 +1650,12 @@ fn a_stale_ci_self_cache_refreshes_where_the_bootstrap_builds() -> Result<()> {
     );
     assert_eq!(
         fs::read_to_string(&fixture.cargo_log)?,
-        cargo_build_log(&fs::canonicalize(&fixture.root)?, &xtask)
+        format!(
+            "{}run --locked --manifest-path {}/Cargo.toml -p xtask --bin xtask -- self-cache bootstrap\ntarget={}\n",
+            cargo_build_log(&fs::canonicalize(&fixture.root)?, &xtask),
+            fixture.root.display(),
+            xtask.display(),
+        )
     );
     assert!(xtask.join("sources.tsv").is_file());
     Ok(())
@@ -1640,7 +1701,12 @@ fn a_cached_ci_worker_refreshes_a_checkout_without_its_bootstrap_driver() -> Res
     assert!(!output.status.success(), "the fixture Cargo refuses builds");
     assert_eq!(
         fs::read_to_string(&fixture.cargo_log)?,
-        cargo_build_log(&fs::canonicalize(&fixture.root)?, &fixture.target)
+        format!(
+            "{}run --locked --manifest-path {}/Cargo.toml -p xtask --bin xtask -- self-cache bootstrap\ntarget={}\n",
+            cargo_build_log(&fs::canonicalize(&fixture.root)?, &fixture.target),
+            fixture.root.display(),
+            fixture.target.display(),
+        )
     );
     assert!(fixture.target.join("sources.tsv").is_file());
     Ok(())

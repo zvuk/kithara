@@ -23,7 +23,7 @@ use kithara_integration_tests::{
     audio_artifact::{AudioArtifactTap, artifact_label},
     offline::{
         OfflineHostRender,
-        linked::{LinkCapture, LinkReceiptOrigin, LinkVerdict},
+        linked::{LinkCapture, LinkOwnerInput, LinkOwnerInputKind, LinkReceiptOrigin, LinkVerdict},
     },
 };
 use kithara_render::bridge::{Fade, FadeDir, Slot, SlotSnapshot, SlotState};
@@ -3254,6 +3254,19 @@ fn assert_gains(o: &LinkObservation, mixer: DeckMixerConfig) {
     }
 }
 
+/// A published tempo input has the trajectory recorded by accept_tempo.
+fn published_retimes(o: &LinkObservation, issued: SessionFrame) -> Vec<(usize, &LinkOwnerInput)> {
+    o.owner_inputs
+        .iter()
+        .enumerate()
+        .filter(|(_, input)| {
+            matches!(input.kind, LinkOwnerInputKind::Retime)
+                && input.at.is_some_and(|at| at >= issued)
+                && input.trajectory.is_some()
+        })
+        .collect()
+}
+
 fn assert_retarget(o: &LinkObservation, data: &CapturedMusic) {
     let capture = o.capture.as_ref().expect("capture");
     let (issued, overlap_items) = data
@@ -3269,17 +3282,7 @@ fn assert_retarget(o: &LinkObservation, data: &CapturedMusic) {
         issued < end,
         "request itself occurs before the outgoing native Faded"
     );
-    let retimes: Vec<_> = o
-        .owner_inputs
-        .iter()
-        .enumerate()
-        .filter(|(_, input)| {
-            matches!(
-                input.kind,
-                kithara_integration_tests::offline::linked::LinkOwnerInputKind::Retime
-            ) && input.at.is_some_and(|at| at >= issued)
-        })
-        .collect();
+    let retimes = published_retimes(o, issued);
     assert_eq!(retimes.len(), 1, "one actual owned Host retarget input");
     let retime = retimes[0].1;
     let at = retime.at.expect("actual owned retarget frame");
@@ -3327,6 +3330,50 @@ fn assert_retarget(o: &LinkObservation, data: &CapturedMusic) {
             "both overlap voices actually apply the retarget before Faded"
         );
     }
+}
+
+#[kithara::test(native)]
+fn unpublished_tempo_proposals_are_not_committed_retarget_inputs() {
+    let issued = SessionFrame::new(100);
+    let trajectory = TempoTrajectory::new(
+        TempoStep {
+            frame: SessionFrame::new(0),
+            beat: SessionBeat::default(),
+            tempo: Tempo::new(100.0).expect("test tempo"),
+        },
+        std::num::NonZeroU16::new(4).expect("test meter"),
+        NonZeroU32::new(RATE).expect("test rate"),
+    );
+    let mut observation = LinkObservation {
+        owner_inputs: vec![
+            LinkOwnerInput {
+                item: None,
+                at: Some(issued),
+                trajectory: None,
+                kind: LinkOwnerInputKind::Retime,
+            },
+            LinkOwnerInput {
+                item: None,
+                at: Some(issued),
+                trajectory: Some(trajectory.clone()),
+                kind: LinkOwnerInputKind::Retime,
+            },
+        ],
+        ..LinkObservation::default()
+    };
+    let committed = published_retimes(&observation, issued);
+    assert_eq!(committed.len(), 1);
+    assert_eq!(
+        committed[0].0, 1,
+        "retain the published input's original index"
+    );
+    observation.owner_inputs.push(LinkOwnerInput {
+        item: None,
+        at: Some(issued),
+        trajectory: Some(trajectory),
+        kind: LinkOwnerInputKind::Retime,
+    });
+    assert_eq!(published_retimes(&observation, issued).len(), 2);
 }
 
 fn native_segments(o: &LinkObservation, voices: &[Voice]) -> Vec<NativeSegment> {

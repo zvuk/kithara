@@ -132,6 +132,12 @@ impl Drain {
             "warmup has no RSS sample after settling at {} reads",
             consts::SETTLE_READS,
         );
+        assert_eq!(
+            self.samples.last().map(|&(read, _)| read),
+            Some(self.reads),
+            "terminal RSS sample is missing after {} reads",
+            self.reads,
+        );
         &self.samples
     }
 }
@@ -483,6 +489,18 @@ fn terminal_rss_sample_does_not_extend_the_deadline() {
         reads: 1203,
         end: DrainEnd::Eof,
         elapsed: consts::DRAIN_LIMIT,
+    };
+    drain.complete_samples();
+}
+
+#[kithara::test(native)]
+#[should_panic(expected = "terminal RSS sample is missing")]
+fn a_failed_terminal_rss_scan_cannot_reuse_an_earlier_sample() {
+    let drain = Drain {
+        samples: vec![(288, 1), (1200, 1)],
+        reads: 1203,
+        end: DrainEnd::Eof,
+        elapsed: Duration::ZERO,
     };
     drain.complete_samples();
 }

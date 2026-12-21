@@ -23,10 +23,7 @@ pub(super) fn configure(
         vars.insert(name.into(), flags);
     }
     // __DATE__ and __TIME__ otherwise change native archives on each build.
-    vars.insert(
-        "SOURCE_DATE_EPOCH".into(),
-        var("SOURCE_DATE_EPOCH").unwrap_or_else(|| "0".into()),
-    );
+    vars.insert("SOURCE_DATE_EPOCH".into(), "0".into());
     Ok(())
 }
 
@@ -35,6 +32,19 @@ mod tests {
     use std::{fs, process::Command};
 
     use super::*;
+
+    #[test]
+    fn native_timestamp_ignores_an_inherited_epoch() {
+        let mut vars = BTreeMap::new();
+        configure(
+            &mut vars,
+            Path::new("/build/slot"),
+            Path::new("/build/alias"),
+            &|name| (name == "SOURCE_DATE_EPOCH").then(|| "1735689600".into()),
+        )
+        .unwrap();
+        assert_eq!(vars[&OsString::from("SOURCE_DATE_EPOCH")], "0");
+    }
 
     #[test]
     fn native_objects_do_not_embed_the_slot_or_compile_time() {
