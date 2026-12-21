@@ -46,10 +46,9 @@ fn github_runner_tiers_follow_lane_budgets() {
     let config = xtask_config();
     let lanes = config["ext"]["ci"]["lanes"].as_table().unwrap();
     for (runner, names) in [
-        ("kithara", "linux-wasm"),
         (
             "kithara-light",
-            "deep-rtsan-fast deep-rtsan-hls deep-rtsan-file linux-net-host web-size linux-harness linux-perf-memory linux-msrv linux-arch linux-secrets linux-check deps-features-invariants deps-features-invariants-rest deps-features-workspace quality-architecture quality-assess quality-coverage-risk quality-health quality-report quality-similarity",
+            "linux-wasm deep-rtsan-fast deep-rtsan-hls deep-rtsan-file linux-net-host web-size linux-harness linux-perf-memory linux-msrv linux-arch linux-secrets linux-check deps-features-invariants deps-features-invariants-rest deps-features-workspace quality-architecture quality-assess quality-coverage-risk quality-health quality-report quality-similarity",
         ),
         (
             "kithara-priority",

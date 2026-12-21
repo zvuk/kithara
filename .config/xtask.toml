@@ -5474,7 +5474,7 @@ timeout_minutes = 60
 
 # Compile product variants on the general build pool.
 [ext.ci.lanes.linux-wasm]
-github_runner = "kithara"
+github_runner = "kithara-light"
 target_snapshot = "linux-wasm"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }

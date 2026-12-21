@@ -1237,6 +1237,41 @@ fn public_status_errors_do_not_start_cargo() -> Result<()> {
 }
 
 #[test]
+fn a_stale_cache_with_an_incompatible_refresh_bootstraps_from_source() -> Result<()> {
+    let fixture = Fixture::new()?;
+    assert_success(&fixture.bootstrap()?);
+    let before = fixture.active_generation()?;
+    write_executable(
+        &fixture.active_binary()?,
+        r#"#!/bin/sh
+case "$1 $2" in
+  'self-cache probe') exit 0 ;;
+  'self-cache status') printf 'stale\n' ;;
+  'self-cache refresh') printf 'incompatible refresh config\n' >&2; exit 92 ;;
+  *) exit 2 ;;
+esac
+"#,
+    )?;
+    fixture.install_outer_bootstrap_cargo()?;
+    let current = fs::read_to_string(&fixture.justfile)?;
+    fs::write(
+        &fixture.justfile,
+        current.replace("stale) exec just _xtask-refresh </dev/null ;;", "stale) ;;"),
+    )?;
+    let before_fix = fixture.just(&fixture.root, &["_xtask-ready"], None)?;
+    assert!(!before_fix.status.success());
+    assert!(String::from_utf8_lossy(&before_fix.stderr).contains("incompatible refresh config"));
+    fs::write(&fixture.justfile, current)?;
+
+    let output = fixture.just(&fixture.root, &["_xtask-ready"], None)?;
+
+    assert_success(&output);
+    assert_ne!(fixture.active_generation()?, before);
+    assert_success(&fixture.cached(&["self-cache", "status"])?);
+    Ok(())
+}
+
+#[test]
 fn legacy_status_errors_are_rechecked_by_the_refresh_owner() -> Result<()> {
     for valid_config in [true, false] {
         let fixture = Fixture::new()?;

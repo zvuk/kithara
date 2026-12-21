@@ -141,7 +141,7 @@ _xtask-refresh:
 _xtask-ready:
     @if ! just _xtask-cached strict self-cache probe </dev/null >/dev/null 2>&1; then exec just _xtask-bootstrap </dev/null >/dev/null; fi; \
     if state=$(just _xtask-cached strict self-cache status </dev/null); then \
-      case "$state" in current) exit 0 ;; stale) ;; *) printf 'error: invalid xtask cache status: %s\n' "$state" >&2; exit 1 ;; esac; \
+      case "$state" in current) exit 0 ;; stale) exec just _xtask-refresh </dev/null ;; *) printf 'error: invalid xtask cache status: %s\n' "$state" >&2; exit 1 ;; esac; \
     fi; \
     target=$(just _xtask-self-target) || exit $?; toolchain=$(just _xtask-nightly-pin) || exit $?; exec env RUSTUP_TOOLCHAIN="$toolchain" CARGO_TARGET_DIR="$target" XTASK_SELF_CACHE_CARGO="${XTASK_SELF_CACHE_CARGO:-cargo}" just _xtask-cached strict self-cache refresh </dev/null >/dev/null
 
