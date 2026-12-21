@@ -590,14 +590,19 @@ fn zero_input_never_grows_under_per_frame_modulation(#[case] q: f64) {
 #[case(Response::LowPass, 10.0)]
 fn a_sixty_second_sweep_stays_bounded(#[case] response: Response, #[case] q: f64) {
     let frames = 60 * 48_000;
-    let ratio = 8_000.0_f64 / 200.0;
-    let cutoffs: Vec<_> = (0..frames)
-        .map(|frame| {
-            let progress = f64::from(u32::try_from(frame).expect("frame"))
-                / f64::from(u32::try_from(frames - 1).expect("frames"));
-            200.0 * ratio.powf(progress)
-        })
+    let intervals = f64::from(u32::try_from(frames - 1).expect("frames"));
+    let ratio = (8_000.0_f64 / 200.0).powf(intervals.recip());
+    let cutoffs: Vec<_> = std::iter::successors(Some(200.0_f64), |cutoff| Some(cutoff * ratio))
+        .take(frames)
         .collect();
+    assert!(
+        cutoffs
+            .iter()
+            .zip(cutoffs.iter().skip(1))
+            .all(|(left, right)| left < right)
+    );
+    let rounding = 2.0 * 8_000.0 * intervals * f64::EPSILON;
+    assert!((cutoffs.last().expect("a minute has frames") - 8_000.0).abs() <= rounding);
     let mut plane: Vec<f32> = sine_440().iter().copied().cycle().take(frames).collect();
     let mut filter = StateVariableFilter::<1>::new();
     filter
