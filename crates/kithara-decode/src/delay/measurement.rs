@@ -78,15 +78,7 @@ fn refine(
         let Some(window) = playing.get(start..start + reference.len()) else {
             continue;
         };
-        let (dot, energy) =
-            reference
-                .iter()
-                .zip(window)
-                .fold((0.0, 0.0), |(dot, energy), (a, v)| {
-                    let a = f64::from(*a);
-                    let v = f64::from(*v);
-                    (f64::mul_add(a, v, dot), f64::mul_add(v, v, energy))
-                });
+        let (dot, energy) = dot_energy(reference, window);
         let scale = (reference_energy * energy).sqrt();
         if scale == 0.0 || !scale.is_finite() {
             continue;
@@ -101,4 +93,45 @@ fn refine(
         return Err(DelayReason::Uncorrelated);
     }
     Ok(lag)
+}
+
+/// Finite f32 products are exact in f64, so ordered sums retain FMA precision.
+fn dot_energy(reference: &[f32], window: &[f32]) -> (f64, f64) {
+    let dot = reference
+        .iter()
+        .zip(window)
+        .map(|(a, v)| f64::from(*a) * f64::from(*v))
+        .sum();
+    let energy = window.iter().map(|v| f64::from(*v).powi(2)).sum();
+    (dot, energy)
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::dot_energy;
+
+    #[kithara::test]
+    fn widened_products_keep_fused_correlation_precision() {
+        let mut state = 1_u32;
+        let mut sample = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f32::from_bits(state & 0xff7f_ffff)
+        };
+        let reference: Vec<_> = (0..4_096).map(|_| sample()).collect();
+        let playing: Vec<_> = (0..4_104).map(|_| sample()).collect();
+        for window in playing.windows(reference.len()) {
+            let expected =
+                reference
+                    .iter()
+                    .zip(window)
+                    .fold((0.0, 0.0), |(dot, energy), (a, v)| {
+                        let a = f64::from(*a);
+                        let v = f64::from(*v);
+                        (f64::mul_add(a, v, dot), f64::mul_add(v, v, energy))
+                    });
+            assert_eq!(dot_energy(&reference, window), expected);
+        }
+    }
 }
