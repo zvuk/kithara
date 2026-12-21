@@ -254,7 +254,7 @@ impl<C: HangDump> HangDetector<C> {
                     ctx.dump_json()
                 )),
         );
-        if !super::panic_dump::is_expected_panic(&message) {
+        if !super::panic_dump::matches_expected_panic_patterns(&message) {
             self.fire_dump(&diagnostic);
         }
         panic!("{message}");

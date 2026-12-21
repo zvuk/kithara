@@ -51,9 +51,8 @@ where
     work()
 }
 
-pub(crate) fn is_expected_panic(message: &str) -> bool {
-    SUPPRESS_ALL.with(Cell::get)
-        || crate::hang::soft_fail_matches(SOFT_FAIL.with(Cell::get), message)
+pub(crate) fn matches_expected_panic_patterns(message: &str) -> bool {
+    crate::hang::soft_fail_matches(SOFT_FAIL.with(Cell::get), message)
 }
 
 /// Process-wide hook recording a `kithara.hang.v1` envelope for every
@@ -90,7 +89,7 @@ fn record_panic(info: &PanicHookInfo<'_>) {
     else {
         return;
     };
-    if is_expected_panic(&message) {
+    if matches_expected_panic_patterns(&message) {
         return;
     }
     let location = info.location().map_or_else(
@@ -105,6 +104,7 @@ fn record_panic(info: &PanicHookInfo<'_>) {
 mod tests {
     use std::panic::catch_unwind;
 
+    use kithara_platform::{thread::sleep, time::Duration};
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -117,23 +117,23 @@ mod tests {
             })
         });
         assert!(caught.is_err());
-        assert!(!is_expected_panic("scoped expected panic"));
-        assert!(!is_expected_panic("unexpected assertion"));
+        assert!(!matches_expected_panic_patterns("scoped expected panic"));
+        assert!(!matches_expected_panic_patterns("unexpected assertion"));
         let observed = with_expected_panic_dump_suppressed(&["outer scope"], || {
             let nested = with_expected_panic_dump_suppressed(&["inner scope"], || {
                 (
-                    is_expected_panic("inner scope"),
-                    is_expected_panic("outer scope"),
+                    matches_expected_panic_patterns("inner scope"),
+                    matches_expected_panic_patterns("outer scope"),
                 )
             });
             (
                 nested,
-                is_expected_panic("outer scope"),
-                is_expected_panic("inner scope"),
+                matches_expected_panic_patterns("outer scope"),
+                matches_expected_panic_patterns("inner scope"),
             )
         });
         assert_eq!(observed, ((true, false), true, false));
-        assert!(!is_expected_panic("outer scope"));
+        assert!(!matches_expected_panic_patterns("outer scope"));
     }
 
     #[kithara::test(native, flash(false))]
@@ -143,11 +143,11 @@ mod tests {
             catch_unwind(|| {
                 let mut detector = crate::hang::HangDetector::<NoContext>::new(
                     "expected-watchdog",
-                    kithara_platform::time::Duration::from_millis(1),
+                    Duration::from_millis(1),
                 )
                 .with_dump_dir(directory.path().to_path_buf());
                 detector.tick();
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                sleep(Duration::from_millis(10));
                 detector.tick();
             })
         });
@@ -158,6 +158,37 @@ mod tests {
                 .count(),
             0
         );
-        assert!(!is_expected_panic("no progress"));
+        assert!(!matches_expected_panic_patterns("no progress"));
+    }
+
+    #[kithara::test(native, flash(false), timeout(Long))]
+    fn should_panic_flag_keeps_unexpected_watchdog_dump() {
+        struct RestoreAll(bool);
+        impl Drop for RestoreAll {
+            fn drop(&mut self) {
+                SUPPRESS_ALL.with(|cell| cell.set(self.0));
+            }
+        }
+        let directory = tempfile::tempdir().expect("unexpected watchdog dump directory");
+        let caught = {
+            let _restore = RestoreAll(SUPPRESS_ALL.with(|cell| cell.replace(true)));
+            catch_unwind(|| {
+                let mut detector = crate::hang::HangDetector::<NoContext>::new(
+                    "unexpected-watchdog-under-should-panic",
+                    Duration::from_millis(1),
+                )
+                .with_dump_dir(directory.path().to_path_buf());
+                detector.tick();
+                sleep(Duration::from_millis(10));
+                detector.tick();
+            })
+        };
+        assert!(caught.is_err());
+        assert_eq!(
+            std::fs::read_dir(directory.path())
+                .expect("dump directory")
+                .count(),
+            1
+        );
     }
 }
