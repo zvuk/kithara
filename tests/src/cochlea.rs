@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use cochlea_features::{
     Audio, LoudnessReport, ProbeOpts, SegmentOpts, TempoOpts, TempoReport, analyze_clipping,
     analyze_loudness, analyze_silence, count_silent_segments, detect_onsets, estimate_tempo,
@@ -501,6 +503,8 @@ fn estimated_rhythm(
         return None;
     }
     let envelope = rms_envelope(samples, usize::from(channels), sample_rate);
+    let mean = envelope.iter().sum::<f64>() / envelope.len() as f64;
+    let mut periods = BTreeMap::new();
     let mut best = None;
     let mut best_score = 0.0;
     for (min_bpm, max_bpm) in TEMPO_BANDS {
@@ -529,7 +533,13 @@ fn estimated_rhythm(
             let Some(rough_bpm) = refined_tempo(&grid) else {
                 continue;
             };
-            let Some((bpm, correlation)) = refine_period(&envelope, sample_rate, rough_bpm) else {
+            let center =
+                (f64::from(sample_rate) * SECONDS_PER_MINUTE * 2.0 / rough_bpm).round() as usize;
+            // The rounded center fully defines refinement on this envelope.
+            let Some((bpm, correlation)) = *periods
+                .entry(center)
+                .or_insert_with(|| refine_period(&envelope, sample_rate, center, mean))
+            else {
                 continue;
             };
             let score = candidate.salience * coverage * coverage * correlation.max(0.0);
@@ -579,12 +589,15 @@ fn envelope_correlation(
     product / (left_power * right_power).sqrt()
 }
 
-fn refine_period(envelope: &[f64], sample_rate: u32, bpm: f64) -> Option<(f64, f64)> {
-    let center = (f64::from(sample_rate) * SECONDS_PER_MINUTE * 2.0 / bpm).round() as usize;
+fn refine_period(
+    envelope: &[f64],
+    sample_rate: u32,
+    center: usize,
+    mean: f64,
+) -> Option<(f64, f64)> {
     let radius = (center as f64 * PERIOD_SEARCH_FRACTION).ceil() as usize;
     let step = (sample_rate as usize / 1_000).max(1);
     let frames = envelope.len().checked_sub(center + radius + step + 1)?;
-    let mean = envelope.iter().sum::<f64>() / envelope.len() as f64;
     let score = |lag| envelope_correlation(envelope, lag, frames, step, mean);
     let mut best = center;
     let mut best_score = f64::NEG_INFINITY;
