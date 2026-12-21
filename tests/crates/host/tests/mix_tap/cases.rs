@@ -1326,6 +1326,14 @@ fn assert_callback_within_budget(
         "realtime callback deadline qualification applies up to DEFAULT_MAX_SAMPLE_RATE"
     );
     let (loaded_median, muted_median) = phase_medians;
+    tracing::info!(
+        rate_hz,
+        block_frames,
+        ?loaded_median,
+        ?muted_median,
+        ?budget,
+        "production rack callback phase medians"
+    );
     for (phase, median_callback) in [("loaded", loaded_median), ("muted", muted_median)] {
         assert!(
             cfg!(rtsan) || median_callback < budget,

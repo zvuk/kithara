@@ -742,6 +742,9 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.kithara-dsp]
 opt-level = 2
+# SIMD target kernels use the same codegen level as their DSP callers.
+[profile.dev.package.fearless_simd]
+opt-level = 2
 [profile.dev.package.kithara-render]
 opt-level = 2
 [profile.dev.package.kithara-resampler]
