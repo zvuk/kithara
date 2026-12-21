@@ -571,7 +571,7 @@ mod tests {
             0.98_f32.next_up(),
         ];
         for channel_count in [1, 2, 8] {
-            for frames in [0, 1, 7, 17, 127, 255, 256, 257, 600] {
+            for frames in [0, 1, 7, 17, 127, 255, 256, 257, 511, 512, 513, 600, 1024] {
                 let mut actual = PeakLimiter::new(
                     NonZeroU32::new(48_000).unwrap(),
                     NonZeroU32::new(48_000).unwrap(),
@@ -639,9 +639,11 @@ mod tests {
             let config = LimiterConfig::default();
             let mut actual = PeakLimiter::new(rate, rate, channels, config, &pools()).unwrap();
             let mut reference = scalar::ScalarLimiter::new(rate, channels, config).unwrap();
-            for (stage, frames) in [600_usize, 1, 0, 7, 257, 1, 256, 0, 255, 7, 600]
-                .into_iter()
-                .enumerate()
+            for (stage, frames) in [
+                600_usize, 1, 0, 7, 257, 1, 256, 0, 255, 7, 600, 511, 512, 513, 1024,
+            ]
+            .into_iter()
+            .enumerate()
             {
                 let mut input: Vec<Vec<f32>> = (0..channels.get())
                     .map(|channel| {
