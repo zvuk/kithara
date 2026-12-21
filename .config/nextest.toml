@@ -420,3 +420,22 @@ slow-timeout = { period = "90s", terminate-after = 1 }
 platform = 'cfg(windows)'
 filter = 'all()'
 slow-timeout = { period = "5s", terminate-after = 1 }
+
+# Run these Linux workloads alone to avoid sharing the Flash wall guard.
+[[profile.ci.overrides]]
+platform = 'cfg(target_os = "linux")'
+filter = """
+(binary_id(=kithara-app) and test(=analysis::tests::a_rejected_checkpoint_opens_a_fresh_pass))
+or (binary_id(=kithara-decode) and test(=fmp4::tests::symphonia_aac_warm_decode_keeps_pool_bytes_stable))
+or (binary_id(=kithara-dsp::crossover_domain) and test(=lr4_ap2_unity_sum_has_the_analytical_allpass_response_case_8))
+or (binary_id(=kithara-host-tests::host) and test(=mix_tap::eq_programs::platform_all_multiband_eq_cut_layout_swap_and_reset_reach_audible_output))
+or (binary_id(=kithara-host-tests::host) and test(=mixing::platform_all_ducking_lowers_and_restores_the_session_output))
+or (binary_id(=kithara-queue-tests::queue) and test(=full_playthrough_census::platform_not_android_symphonia_aac_uses_the_same_full_playthrough_oracles_crossfade))
+or (binary_id(=kithara-queue-tests::queue) and test(=full_playthrough_census::platform_not_android_symphonia_aac_uses_the_same_full_playthrough_oracles_gapless))
+or (binary_id(=kithara-queue-tests::queue) and test(=transient_failure_no_permanent_skip::transient_failure_does_not_kill_the_track))
+or (binary_id(=kithara-sync-oracle-tests::sync) and test(=sync_oracle::static_rhythmic_oracle_rejects_invalid_stems_for_the_expected_reason_bar_phase))
+or (binary_id(=kithara-sync-oracle-tests::sync) and test(=sync_oracle::static_rhythmic_oracle_rejects_invalid_stems_for_the_expected_reason_missing_beat))
+or (binary_id(=kithara-warp) and test(=render::renderer::tests::native_curves::native_tempo_gestures_keep_physical_kicks_and_pitch_on_the_accepted_curve_bungee_190))
+or (binary_id(=kithara-warp) and test(=render::tests::retirement::retirement_keeps_the_tone_continuous_bungee))
+"""
+threads-required = "num-test-threads"
