@@ -121,7 +121,15 @@ fn add_chord(
 
 fn analyse_pcm(pcm: &[f32], rate: u32, ch: usize, chunks: &[(usize, usize)]) -> TrackAnalysis {
     let (pools, sample_rate) = (pools(), NonZeroU32::new(rate).expect("rate"));
+    // The empty beat detector needs no rate conversion. Percussion observes
+    // the native source axis, independent of the detector's mono stream.
     let mut b = crate::AnalyzerBuilder::<RubatoBackend, _>::new(pools.clone())
+        .with_beat_config(
+            crate::BeatAnalysisConfig::builder()
+                .resampler_backend(RubatoBackend::default())
+                .target_rate(rate)
+                .build(),
+        )
         .with_beat_detector(Box::new(EmptyDetector), GridParams::default());
     let (mut det, layout) = (
         b.take_detector(),

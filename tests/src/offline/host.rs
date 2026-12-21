@@ -58,12 +58,12 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
     fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        *self.snapshot.lock() = pass.deck.clone();
+        self.snapshot.lock().clone_from(pass.deck);
         self.inner.drain(pass, out);
     }
 
     fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        *self.snapshot.lock() = pass.deck.clone();
+        self.snapshot.lock().clone_from(pass.deck);
         if let Some(underruns) = &self.underruns
             && let TrackReceipt::Event(event) = &receipt
             && matches!(
@@ -78,7 +78,7 @@ where
     }
 
     fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        *self.snapshot.lock() = pass.deck.clone();
+        self.snapshot.lock().clone_from(pass.deck);
         self.inner.tick(pass, out);
     }
 
@@ -154,7 +154,7 @@ where
     host: Host<S, RenderClock<O>>,
     position: Arc<AtomicU64>,
     progress: watch::Sender<RenderProgress>,
-    render_started: watch::Receiver<Option<RenderStamp>>,
+    render_started: watch::Sender<Option<RenderStamp>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -201,10 +201,10 @@ where
     /// Render one callback directly into `out`, returning the engine start timestamp.
     pub fn render_into(&mut self, frames: usize, out: &mut Vec<f32>) -> Instant {
         assert!(frames > 0 && frames <= self.max_block_frames.get() as usize);
+        let render_started = self.state.render_started.subscribe();
         let start = self.state.position.load(Ordering::Relaxed);
         render_into_on(self.state, frames, out);
-        let stamp = (*self.state.render_started.borrow())
-            .expect("the engine observed the rendered callback");
+        let stamp = (*render_started.borrow()).expect("the engine observed the rendered callback");
         assert_eq!(
             stamp.position, start,
             "timestamp belongs to the requested callback"
@@ -510,7 +510,8 @@ where
         let position = Arc::new(AtomicU64::new(0));
         let owned = Arc::clone(&position);
         let (progress_tx, progress_rx) = watch::channel(RenderProgress::INITIAL);
-        let (started, render_started) = watch::channel(None);
+        let (render_started, _) = watch::channel(None);
+        let started = render_started.clone();
         let start = move || {
             Host::layered(config, move |core| RenderClock::new(layer(core), started)).map(|host| {
                 HostState {
@@ -629,10 +630,11 @@ where
     {
         assert!(frames > 0 && frames <= self.max_block_frames.get() as usize);
         self.call(move |state| {
+            let render_started = state.render_started.subscribe();
             let start = state.position.load(Ordering::Relaxed);
             let samples = render_on(state, frames);
-            let stamp = (*state.render_started.borrow())
-                .expect("the engine observed the rendered callback");
+            let stamp =
+                (*render_started.borrow()).expect("the engine observed the rendered callback");
             assert_eq!(
                 stamp.position, start,
                 "timestamp belongs to the requested callback"
@@ -651,9 +653,10 @@ where
     pub async fn render_cpu_elapsed(&self, frames: usize) -> (Duration, Vec<f32>) {
         assert!(frames > 0 && frames <= self.max_block_frames.get() as usize);
         self.call(move |state| {
+            let render_started = state.render_started.subscribe();
             let start = state.position.load(Ordering::Relaxed);
             let samples = render_on(state, frames);
-            let stamp = (*state.render_started.borrow()).expect("rendered callback");
+            let stamp = (*render_started.borrow()).expect("rendered callback");
             assert_eq!(stamp.position, start);
             (stamp.cpu.unwrap_or(stamp.wall), samples)
         })

@@ -254,7 +254,12 @@ mod tests {
             .await
             .expect("owner initialization must succeed");
 
-        let (): () = owner.call(|_| panic!("the job's own panic")).await;
+        let (): () = owner
+            .call(|_| {
+                crate::hang::suppress_soft_fail_panic_dumps(&["the job's own panic"]);
+                panic!("the job's own panic");
+            })
+            .await;
     }
 
     /// A panicking tick has no caller and kills the owner between calls.
@@ -271,6 +276,7 @@ mod tests {
             move |_| {
                 let ticked = ticked.take().expect("the first tick panics");
                 let _ = ticked.send(());
+                crate::hang::suppress_soft_fail_panic_dumps(&["the tick's own panic"]);
                 panic!("the tick's own panic");
             },
         )

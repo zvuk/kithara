@@ -1,22 +1,27 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, num::NonZeroUsize};
 
 use ::kithara::{
     audio::AudioDecoderConfig,
     decode::DecoderBackend,
-    events::TrackId,
+    events::{EventReceiver, TrackId},
     platform::{
         sync::{Arc, Mutex},
+        thread,
         time::{self, Duration},
         tokio::task,
     },
     play::{
-        CrossfadeLength::Seconds, CrossfaderGain, DeckMixSettingsChange, PlayerFactory,
-        ResourceConfig, ResourceSrc, TrackFactory,
+        CrossfadeLength::Seconds, CrossfaderGain, DeckMixSettingsChange, ResourceConfig,
+        ResourceSrc, TrackFactory,
     },
-    queue::{AdvanceReason, Queue, QueueConfig, QueueControl, QueueEvent, TrackSource, Transition},
+    queue::{
+        AdvanceReason, Queue, QueueCommand, QueueConfig, QueueControl, QueueEvent, TrackSource,
+        Transition,
+    },
     stream::AudioCodec,
+    warp::WarpConfig,
 };
 use kithara_command::When;
 use kithara_integration_tests::{
@@ -26,7 +31,7 @@ use kithara_integration_tests::{
     fixture_protocol::PcmPattern,
     hls_fixture::create_test_downloader,
     offline::{
-        LOCAL_LOAD_DEADLINE, OfflinePlayer, OfflinePlayerOptions,
+        LOCAL_LOAD_DEADLINE, OfflinePlayer, OfflinePlayerOptions, OfflinePlayerRender,
         linked::{LinkObservation, ObservedFactory},
     },
     smoothing,
@@ -48,6 +53,8 @@ use crate::bufpool_ext::TestPools;
 const SAMPLE_RATE: u32 = 44_100;
 const CHANNELS: u16 = 2;
 const BLOCK_FRAMES: usize = 512;
+const PRODUCER_FRAMES: usize = 4_096;
+const PACING_BLOCKS: usize = 4;
 const SEGMENTS: usize = 3;
 const SEGMENT_SECS: f64 = 2.0;
 /// Length every fixture is built to, and the census's ruler.
@@ -319,8 +326,16 @@ async fn build_queue(
 ) -> Option<Census> {
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
+            .downloader(create_test_downloader())
             .crossfade_duration(seam.crossfade_seconds())
             .block_on_underrun(true)
+            .warp(
+                WarpConfig::builder()
+                    .render_quantum_frames(
+                        NonZeroUsize::new(PRODUCER_FRAMES).expect("producer quantum"),
+                    )
+                    .build(),
+            )
             .build(),
         SAMPLE_RATE,
     )
@@ -340,9 +355,7 @@ async fn build_queue(
             ))
             .await
     } else {
-        harness
-            .insert_control(census_queue(&harness, seam, PlayerFactory))
-            .await
+        harness.player().clone()
     };
     harness
         .run(&queue, |control| {
@@ -358,10 +371,11 @@ async fn build_queue(
         .expect("set the mix level");
 
     let mut tracks = Vec::with_capacity(sources.len());
+    let mut pending = Vec::with_capacity(sources.len());
     let mut rejected = 0;
     for (source, origin) in sources.into_iter().zip(origins) {
         hang_tick!(format!("loading census track from {origin:?}"));
-        let mut events = queue.subscribe();
+        let events = queue.subscribe();
         let source = match backend {
             Some(backend) => {
                 let config = ResourceConfig::<TestPools>::for_src(source)
@@ -382,6 +396,10 @@ async fn build_queue(
             .run(&queue, move |control| control.append(source))
             .await
             .expect("append census track through the production loader");
+        pending.push((id, origin, events));
+        tracks.push(id);
+    }
+    for (id, origin, mut events) in pending {
         let loaded = wait_for_loader_done_event(&mut events, &queue, id, LOCAL_LOAD_DEADLINE).await;
         hang_reset!();
         let rejection = match origin {
@@ -409,7 +427,6 @@ async fn build_queue(
             (_, Err(error)) => panic!("the census track must load: {error}"),
             (_, Ok(())) => {}
         }
-        tracks.push(id);
     }
     if rejected > 0 {
         assert_eq!(
@@ -449,23 +466,6 @@ async fn build_queue(
     })
 }
 
-/// Yield between blocks so the decode worker runs. Without the yield, the
-/// worker starves mid-track. On the virtual clock, the pause lasts one
-/// block to keep time with rendered audio. A real clock needs no pause.
-/// `block_on_underrun` already holds each render until decoded audio is
-/// ready, so sleeping only adds timer granularity.
-async fn pace_block() {
-    if cfg!(feature = "flash") {
-        let frames = u32::try_from(BLOCK_FRAMES).expect("render block size fits u32");
-        time::sleep(Duration::from_secs_f64(
-            f64::from(frames) / f64::from(SAMPLE_RATE),
-        ))
-        .await;
-    } else {
-        task::yield_runnable().await;
-    }
-}
-
 #[derive(Default)]
 struct QueueLog {
     advances: Vec<(Option<TrackId>, AdvanceReason)>,
@@ -477,37 +477,28 @@ struct QueueLog {
 
 #[kithara::flash(true)]
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
-async fn play_to_the_end(census: &Census) -> (Vec<f32>, QueueLog) {
-    let mut receiver = census.queue.subscribe();
+fn play_to_the_end(
+    mut render: OfflinePlayerRender<'_>,
+    queue: QueueControl<TestPools>,
+    mut receiver: EventReceiver<TestEvent>,
+) -> (Vec<f32>, QueueLog) {
     let mut log = QueueLog::default();
     let mut rendered = Vec::new();
     let mut observed = (None, None, 0, 0, false);
+    let frames = u32::try_from(BLOCK_FRAMES).expect("render block size fits u32");
+    let block_time = Duration::from_secs_f64(f64::from(frames) / f64::from(SAMPLE_RATE));
+    let mut pending_pace = Duration::ZERO;
 
-    for _ in 0..BLOCK_BUDGET {
-        // The tick before the block and the block itself belong to one owner
-        // turn. Posting them separately costs a second owner round trip per
-        // block, and the census's own cost is dominated by those handoffs
-        // rather than by the audio they carry. `OfflinePlayerRender::render`
-        // renders the block and publishes the queue's observations exactly as
-        // `OfflinePlayer::render` does, so the three queue ticks a block has
-        // always had - this one, the session's before the callback, and the
-        // publish after it - and the samples the oracles read are unchanged.
-        let block = census
-            .harness
-            .on_owner({
-                let control = census.queue.clone();
-                move |mut render| {
-                    let _ = control.tick();
-                    render.render(BLOCK_FRAMES)
-                }
-            })
-            .await;
+    for block_index in 1..=BLOCK_BUDGET {
+        let tick = queue.post(QueueCommand::Tick).expect("post census tick");
+        let block = render.render(BLOCK_FRAMES);
+        tick.wait_until(time::Instant::now())
+            .unwrap_or_else(|_| panic!("the render must settle its preceding tick"))
+            .expect("the queue accepts its preceding tick");
         rendered.extend(block);
 
-        if let (Some(index), Some(duration)) = (
-            census.queue.current_index(),
-            census.queue.duration_seconds(),
-        ) && duration > 0.0
+        if let (Some(index), Some(duration)) = (queue.current_index(), queue.duration_seconds())
+            && duration > 0.0
         {
             log.durations.insert(index, duration);
         }
@@ -523,8 +514,8 @@ async fn play_to_the_end(census: &Census) -> (Vec<f32>, QueueLog) {
             }
         }
         let progress = (
-            census.queue.current_index(),
-            census.queue.position_seconds(),
+            queue.current_index(),
+            queue.position_seconds(),
             log.advances.len(),
             log.crossfades,
             log.ended,
@@ -541,13 +532,21 @@ async fn play_to_the_end(census: &Census) -> (Vec<f32>, QueueLog) {
                 observed.2,
                 observed.3,
                 observed.4,
-                census.queue.is_playing(),
-                census.queue.status(),
+                queue.is_playing(),
+                queue.status(),
                 rendered.len() / 2,
             ));
         }
 
-        pace_block().await;
+        if cfg!(feature = "flash") {
+            pending_pace += block_time;
+            if block_index.is_multiple_of(PACING_BLOCKS) || log.ended {
+                thread::sleep(pending_pace);
+                pending_pace = Duration::ZERO;
+            }
+        } else {
+            thread::yield_runnable();
+        }
 
         if log.ended {
             break;
@@ -858,7 +857,12 @@ async fn census_provenance(
     } = prepared;
     let census = build_queue(sources, origins, seam, backend).await?;
     let trace = usdt_trace::scope();
-    let (rendered, log) = play_to_the_end(&census).await;
+    let receiver = census.queue.subscribe();
+    let queue = census.queue.clone();
+    let (rendered, log) = census
+        .harness
+        .on_owner(move |render| play_to_the_end(render, queue, receiver))
+        .await;
     let records = trace.events_of("render");
 
     assert!(

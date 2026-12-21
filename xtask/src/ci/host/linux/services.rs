@@ -195,15 +195,6 @@ fn flavor_images<'a>(host: &LinuxHost, pins: &'a CiPins) -> Vec<(&'a str, &'a st
     images
 }
 
-/// Which images this profile's runners start from, each named once. The units
-/// name the floating tag, so that is what has to be on the machine.
-fn required_images(host: &LinuxHost, pins: &CiPins) -> Result<Vec<String>> {
-    flavor_images(host, pins)
-        .into_iter()
-        .map(|(_, runner)| floating_tag(runner))
-        .collect()
-}
-
 /// Everything the installed fleet depends on, in the order cleanup is told it.
 /// Both spellings of each image are kept: the pin is what a rebuild compares
 /// against, and the floating tag is what the running containers hold.
@@ -244,13 +235,46 @@ fn require_pinned_images(
 ) -> Result<BTreeMap<String, String>> {
     let mut image_ids = BTreeMap::new();
     let mut missing = Vec::new();
-    for image in required_images(host, pins)? {
+    for (_, pinned) in flavor_images(host, pins) {
+        let image = floating_tag(pinned)?;
         match process.capture(
             "docker",
             &["image", "inspect", "--format", "{{.Id}}", image.as_str()],
             "look for a pinned runner image",
         ) {
             Ok(id) => {
+                let expected = process.capture(
+                    "docker",
+                    &["image", "inspect", "--format", "{{.Id}}", pinned],
+                    "look for the reviewed runner image",
+                )?;
+                if id != expected {
+                    bail!(
+                        "runner image {image} differs from reviewed pin {pinned}; \
+                         rebuild the toolchain and runner images before installing services"
+                    );
+                }
+                let version = process.capture(
+                    "docker",
+                    &[
+                        "run",
+                        "--rm",
+                        "--network",
+                        "none",
+                        "--entrypoint",
+                        "kache",
+                        pinned,
+                        "--version",
+                    ],
+                    "read the runner compiler cache version",
+                )?;
+                let expected_version = format!("kache {}", pins.cargo_tool_version("kache")?);
+                if version.trim() != expected_version {
+                    bail!(
+                        "runner image {pinned} has compiler cache {version:?}, expected {expected_version}; \
+                         rebuild the toolchain and runner images before installing services"
+                    );
+                }
                 image_ids.insert(image, id);
             }
             Err(_) => missing.push(image),
@@ -774,7 +798,10 @@ mod tests {
     fn the_profile_asks_for_every_image_its_runners_start_from() {
         let host = host_fixture();
         let pins = &fixture().pins;
-        let images = required_images(&host, pins).expect("the pins carry tags");
+        let images: Vec<String> = flavor_images(&host, pins)
+            .into_iter()
+            .map(|(_, runner)| floating_tag(runner).expect("the pins carry tags"))
+            .collect();
         for pin in [&pins.linux_runner_image, &pins.linux_android_runner_image] {
             let floating = floating_tag(pin).expect("the pin carries a tag");
             assert!(images.contains(&floating), "{floating}: {images:?}");
@@ -1280,6 +1307,72 @@ mod tests {
     }
 
     #[test]
+    fn service_installation_rejects_a_stale_floating_image() {
+        let host = host_fixture();
+        let pins = &fixture().pins;
+        let tag = floating_tag(&pins.linux_runner_image).expect("floating tag");
+        let recording = Recording::default()
+            .with_reply(
+                &["docker", "image", "inspect", "--format", "{{.Id}}", &tag],
+                "sha256:old",
+            )
+            .with_reply(
+                &[
+                    "docker",
+                    "image",
+                    "inspect",
+                    "--format",
+                    "{{.Id}}",
+                    &pins.linux_runner_image,
+                ],
+                "sha256:reviewed",
+            );
+        let process = Process::recording(Path::new("/"), recording);
+        let error = require_pinned_images(&process, &host, pins).expect_err("stale image");
+        assert!(error.to_string().contains("differs from reviewed pin"));
+    }
+
+    #[test]
+    fn service_installation_rejects_stale_kache_even_when_image_ids_match() {
+        let host = host_fixture();
+        let pins = &fixture().pins;
+        let tag = floating_tag(&pins.linux_runner_image).expect("floating tag");
+        let recording = Recording::default()
+            .with_reply(
+                &["docker", "image", "inspect", "--format", "{{.Id}}", &tag],
+                "sha256:same",
+            )
+            .with_reply(
+                &[
+                    "docker",
+                    "image",
+                    "inspect",
+                    "--format",
+                    "{{.Id}}",
+                    &pins.linux_runner_image,
+                ],
+                "sha256:same",
+            )
+            .with_reply(
+                &[
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--network",
+                    "none",
+                    "--entrypoint",
+                    "kache",
+                    &pins.linux_runner_image,
+                    "--version",
+                ],
+                "kache 1.2.1",
+            );
+        let process = Process::recording(Path::new("/"), recording);
+        let error = require_pinned_images(&process, &host, pins).expect_err("stale compiler cache");
+        assert!(error.to_string().contains("expected kache 2.5.1"));
+    }
+
+    #[test]
     fn activate_github_runners_restarts_only_containers_running_stale_images() {
         let host = host_fixture();
         let pins = &fixture().pins;
@@ -1296,7 +1389,29 @@ mod tests {
         let stale_plain_container = super::super::container::name(stale_plain);
         let stale_android_container = super::super::container::name(stale_android);
 
-        let recording = Recording::default()
+        let mut recording = Recording::default()
+            .with_reply(
+                &[
+                    "docker",
+                    "image",
+                    "inspect",
+                    "--format",
+                    "{{.Id}}",
+                    &pins.linux_runner_image,
+                ],
+                "sha256:new-plain",
+            )
+            .with_reply(
+                &[
+                    "docker",
+                    "image",
+                    "inspect",
+                    "--format",
+                    "{{.Id}}",
+                    &pins.linux_android_runner_image,
+                ],
+                "sha256:new-android",
+            )
             .with_reply(
                 &[
                     "docker", "image", "inspect", "--format", "{{.Id}}", &plain_tag,
@@ -1347,6 +1462,25 @@ mod tests {
                 ],
                 "sha256:old-android",
             );
+        for image in [&pins.linux_runner_image, &pins.linux_android_runner_image] {
+            recording = recording.with_reply(
+                &[
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--network",
+                    "none",
+                    "--entrypoint",
+                    "kache",
+                    image,
+                    "--version",
+                ],
+                &format!(
+                    "kache {}",
+                    pins.cargo_tool_version("kache").expect("kache pin")
+                ),
+            );
+        }
         let process = Process::recording(Path::new("/"), recording);
 
         let image_ids =

@@ -1222,7 +1222,6 @@ fn stress_execute_runs_the_portable_command_on_the_subject() {
             "Checkout subject".to_owned(),
             "Isolate stress subject".to_owned(),
             "Execute the stress run".to_owned(),
-            "Upload test audio".to_owned(),
             "Upload the raw stress evidence".to_owned(),
             "Upload execution compiler-cache evidence".to_owned(),
         ])
@@ -1244,11 +1243,6 @@ fn stress_execute_runs_the_portable_command_on_the_subject() {
     assert!(
         step_position(execute, "Checkout subject")
             < step_position(execute, "Execute the stress run")
-    );
-    assert!(
-        step_position(execute, "Upload the raw stress evidence")
-            < step_position(execute, "Upload test audio"),
-        "raw stress evidence uploads before test audio"
     );
 
     let run = named_step(execute, "Execute the stress run");
@@ -3602,6 +3596,61 @@ fn a_checkout_never_fetches_every_branch() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn dependent_lanes_reject_cancelled_producers_but_report_failed_producers() -> anyhow::Result<()> {
+    let workflow = github_workflow("run.yml");
+    let conditions: std::collections::BTreeMap<_, _> = ["dependent", "dependent-final"]
+        .into_iter()
+        .map(|job| {
+            let condition = workflow_job(workflow_jobs(&workflow), job)["if"]
+                .as_str()
+                .expect("dependent admission")
+                .trim_start_matches("${{ ")
+                .trim_end_matches(" }}");
+            (job, condition)
+        })
+        .collect();
+    let output = Command::new("python3")
+        .args([
+            "-c",
+            r#"import json
+import os
+
+conditions = json.loads(os.environ["CONDITIONS"])
+for selected, producer, dependent, matrix, admitted, final_admitted in [
+    ("success", "success", "success", "[{}]", True, True),
+    ("success", "failure", "failure", "[{}]", True, True),
+    ("success", "skipped", "skipped", "[{}]", True, True),
+    ("success", "cancelled", "success", "[{}]", False, False),
+    ("success", "success", "cancelled", "[{}]", True, False),
+    ("failure", "success", "success", "[{}]", False, False),
+    ("cancelled", "success", "success", "[{}]", False, False),
+    ("skipped", "success", "success", "[{}]", False, False),
+    ("success", "success", "success", "[]", False, False),
+]:
+    context = {
+        "needs.select.outputs.dependent_final": matrix,
+        "needs.select.outputs.dependent": matrix,
+        "needs.select.result": selected,
+        "needs.run.result": producer,
+        "needs.dependent.result": dependent,
+    }
+    for job, expected in [("dependent", admitted), ("dependent-final", final_admitted)]:
+        expression = conditions[job]
+        for name, value in context.items():
+            expression = expression.replace(name, repr(value))
+        expression = expression.replace("&&", " and ").replace("||", " or ")
+        actual = eval(expression, {"__builtins__": {}, "always": lambda: True})
+        assert bool(actual) == expected, (job, context, expected, actual)
+"#,
+        ])
+        .env("CONDITIONS", serde_json::to_string(&conditions)?)
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    Ok(())
+}
+
 #[test]
 fn dependent_lane_downloads_only_selected_report_artifacts() {
     let workflow = github_workflow("run.yml");
@@ -3626,7 +3675,7 @@ fn dependent_lane_downloads_only_selected_report_artifacts() {
         download["with"]["pattern"].as_str(),
         Some("${{ format('@({0})-{1}-{2}', inputs.download, github.run_id, github.run_attempt) }}")
     );
-    assert_ne!(download["with"]["merge-multiple"].as_bool(), Some(true));
+    assert_eq!(download["with"]["merge-multiple"].as_bool(), Some(true));
     // The consumer's command is told where its evidence landed whenever it
     // declared a download - not whenever one succeeded - so a producer that
     // left nothing fails the consumer instead of sending it back to build
@@ -3801,7 +3850,9 @@ fn a_report_lane_uploads_its_job_copy_and_fails_a_missing_one() -> anyhow::Resul
         .expect("the lane upload has inputs");
     assert_eq!(
         mapping_field(with, "if-no-files-found").as_str(),
-        Some("error")
+        Some(
+            "${{ inputs.artifact-report == '' && job.status == 'failure' && 'ignore' || 'error' }}"
+        )
     );
     assert!(
         step_position(job, "Run the lane") < step_position(job, "Check the lane's report")
@@ -3836,8 +3887,9 @@ fn a_report_lane_uploads_its_job_copy_and_fails_a_missing_one() -> anyhow::Resul
     ] {
         cases.push(serde_json::json!({
             "context": {
-                        "inputs.plan": "",
+                "inputs.plan": "",
                 "steps.lane.outcome": outcome,
+                "job.status": if failure { "failure" } else if outcome == "cancelled" { "cancelled" } else { "success" },
                 "steps.report.outcome": report,
                 "steps.report.outputs.path": if report == "success" { copy } else { "" },
                 // A short write left an ancestor ending as a report's name;
@@ -3850,18 +3902,25 @@ fn a_report_lane_uploads_its_job_copy_and_fails_a_missing_one() -> anyhow::Resul
             "failure": failure,
             "check": checked,
             "uploaded": uploaded,
+            "missing": "error",
         }));
     }
     // A path artifact keeps the job's failure as its signal.
-    for (outcome, when, failure, uploaded) in [
-        ("success", "failure", false, None),
-        ("failure", "failure", true, Some("target/log")),
-        ("success", "always", false, Some("target/log")),
+    let path = Some("target/log");
+    for (outcome, when, failure, status, uploaded, missing) in [
+        ("success", "failure", false, "success", None, "error"),
+        ("failure", "failure", true, "failure", path, "ignore"),
+        ("success", "always", false, "success", path, "error"),
+        ("failure", "always", true, "failure", path, "ignore"),
+        ("skipped", "always", true, "failure", path, "ignore"),
+        ("skipped", "always", false, "success", path, "error"),
+        ("cancelled", "always", false, "cancelled", path, "error"),
     ] {
         cases.push(serde_json::json!({
             "context": {
-                        "inputs.plan": "",
+                "inputs.plan": "",
                 "steps.lane.outcome": outcome,
+                "job.status": status,
                 "steps.report.outcome": "skipped",
                 "steps.report.outputs.path": "",
                 "inputs.artifact-when": when,
@@ -3871,6 +3930,7 @@ fn a_report_lane_uploads_its_job_copy_and_fails_a_missing_one() -> anyhow::Resul
             "failure": failure,
             "check": false,
             "uploaded": uploaded,
+            "missing": missing,
         }));
     }
     let expression = |step: &Mapping, key: &str| {
@@ -3900,6 +3960,7 @@ for case in json.loads(os.environ["CASES"]):
         return eval(expression, {"__builtins__": {}, **functions})
 
     assert bool(evaluate(os.environ["CHECK"])) == case["check"], case
+    assert evaluate(os.environ["MISSING_POLICY"]) == case["missing"], case
     uploads = bool(evaluate(os.environ["UPLOAD"]))
     assert uploads == (case["uploaded"] is not None), case
     if uploads:
@@ -3909,6 +3970,7 @@ for case in json.loads(os.environ["CASES"]):
         .env("CHECK", expression(check, "if"))
         .env("UPLOAD", expression(upload, "if"))
         .env("UPLOAD_PATH", expression(with, "path"))
+        .env("MISSING_POLICY", expression(with, "if-no-files-found"))
         .env("CASES", serde_json::to_string(&cases)?)
         .output()?;
     assert!(output.status.success(), "{output:?}");
@@ -4458,60 +4520,28 @@ fn failed_catalog_reads_publish_no_selection_outputs() -> anyhow::Result<()> {
 }
 
 #[test]
-fn mandatory_audio_captures_are_uploaded_even_when_tests_fail() {
-    for (workflow, job, path) in [
-        ("lane.yml", "run", "tests/crates/sync/.ci-artifacts/audio"),
-        (
-            "windows.yml",
-            "windows",
-            "tests/crates/sync/.ci-artifacts/audio",
-        ),
-        (
-            "windows.yml",
-            "diagnostics",
-            "${{ runner.temp }}/windows-diagnostics-controller/tests/crates/sync/.ci-artifacts/audio",
-        ),
-        (
-            "stress.yml",
-            "execute",
-            "${{ runner.temp }}/kithara-stress/subject/tests/crates/sync/.ci-artifacts/audio",
-        ),
-    ] {
-        let workflow = github_workflow(workflow);
-        let steps = workflow_job(workflow_jobs(&workflow), job)["steps"]
-            .as_sequence()
-            .unwrap();
-        let upload = steps
-            .iter()
-            .find(|step| step["name"].as_str() == Some("Upload test audio"))
-            .expect("mandatory recordings must leave the runner before checkout cleanup");
-        assert_eq!(upload["if"].as_str(), Some("always()"));
-        assert_eq!(upload["with"]["path"].as_str(), Some(path));
-        assert_eq!(upload["with"]["include-hidden-files"].as_bool(), Some(true));
-        assert_eq!(upload["with"]["retention-days"].as_u64(), Some(14));
-    }
-    for (file, job) in [
-        ("apple.yml", "apple:test"),
-        ("apple.yml", "apple:test-flash-off"),
-        ("windows.yml", ".windows-suite"),
-    ] {
-        let text = fs::read_to_string(workspace_root().join(".gitlab/ci").join(file)).unwrap();
-        let pipeline: Value = serde_yaml_ng::from_str(&text).unwrap();
-        let artifacts = &pipeline[job]["artifacts"];
-        assert_eq!(artifacts["when"].as_str(), Some("always"));
-        assert!(
-            artifacts["paths"]
-                .as_sequence()
-                .unwrap()
-                .iter()
-                .any(|path| path.as_str() == Some("tests/crates/sync/.ci-artifacts/audio/"))
-        );
+fn ci_workflows_do_not_capture_or_upload_listening_audio() {
+    for directory in [".github/workflows", ".gitlab/ci"] {
+        for entry in fs::read_dir(workspace_root().join(directory)).unwrap() {
+            let path = entry.unwrap().path();
+            if !matches!(
+                path.extension().and_then(|value| value.to_str()),
+                Some("yml" | "yaml")
+            ) {
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(!text.contains("Upload test audio"), "{}", path.display());
+            assert!(!text.contains(".ci-artifacts/audio"), "{}", path.display());
+            assert!(
+                !text.contains("KITHARA_AUDIO_ARTIFACT_DIR"),
+                "{}",
+                path.display()
+            );
+        }
     }
 }
 
-/// `wreq` is the Apple desktop backend and builds `BoringSSL` through cmake.
-/// The Windows guest lacks that toolchain and product, so the lane selects the
-/// platform backend. Without that, the suite fails in a build script.
 #[test]
 fn the_windows_lane_runs_the_backend_the_platform_ships() {
     let workflow = github_workflow("windows.yml");
@@ -5142,7 +5172,7 @@ fn the_host_can_build_the_toolchain_without_provisioning_services() {
     assert_eq!(operation["default"].as_str(), Some("provision"));
     assert_eq!(
         operation["options"],
-        serde_yaml_ng::from_str::<Value>("[provision, toolchain-image]").unwrap()
+        serde_yaml_ng::from_str::<Value>("[provision, toolchain-image, runner-image]").unwrap()
     );
     let job = workflow_job(workflow_jobs(&workflow), "provision");
     let steps = mapping_field(job, "steps").as_sequence().unwrap();
@@ -5154,6 +5184,10 @@ fn the_host_can_build_the_toolchain_without_provisioning_services() {
         (
             "cargo run --locked -p xtask --bin xtask -- ci host linux image toolchain",
             "${{ inputs.operation == 'toolchain-image' }}",
+        ),
+        (
+            "cargo run --locked -p xtask --bin xtask -- ci host linux image runner",
+            "${{ inputs.operation == 'runner-image' }}",
         ),
     ] {
         let step = steps

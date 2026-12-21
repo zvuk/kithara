@@ -89,6 +89,10 @@ pub(crate) fn run(
     if !process.is_recording() {
         restore_source_layer(process, tools);
     }
+    // Source publication does not depend on validation succeeding.
+    if !process.is_recording() && lane.publishes_sources {
+        publish_source_layer(process, tools, &kind)?;
+    }
     for step in &lane.steps {
         let role = step.program.as_deref().unwrap_or(&lane.program);
         let program = if role == consts::SELF_PROGRAM {
@@ -143,9 +147,6 @@ pub(crate) fn run(
                 nextest_bin.as_deref(),
             )?;
         }
-    }
-    if !process.is_recording() && lane.publishes_sources {
-        publish_source_layer(process, tools, &kind)?;
     }
     if let Some(fingerprint) = target_snapshot_to_publish.flatten() {
         let rc = process.resolve_program(tools.program("rc"))?;

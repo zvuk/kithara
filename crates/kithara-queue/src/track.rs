@@ -643,11 +643,12 @@ where
         id: TrackId,
         own: Option<Duration>,
     ) -> Option<Duration> {
-        let record = self.record_mut(id)?;
-        let previous = record.logical_duration;
+        let previous = self.find(id)?.logical_duration;
         let next = own.or(previous);
-        record.logical_duration = next;
-        self.change_duration(previous, next);
+        if next != previous {
+            self.record_mut(id)?.logical_duration = next;
+            self.change_duration(previous, next);
+        }
         next
     }
 
@@ -906,6 +907,20 @@ mod tests {
             tracks.rows()[0].entry.metadata().artwork.as_ref(),
             Some(&replacement)
         );
+    }
+
+    #[kithara::test]
+    #[case::unresolved(None)]
+    #[case::known(Some(Duration::from_secs(10)))]
+    fn unchanged_duration_preserves_row_revision(#[case] duration: Option<Duration>) {
+        let id = TrackId(1);
+        let mut tracks = tracks_with(id);
+        let expected = tracks.known_duration(id, duration);
+        let revision = tracks.revision();
+        assert_eq!(tracks.known_duration(id, duration), expected);
+        assert_eq!(tracks.revision(), revision);
+        assert_eq!(tracks.known_duration(id, None), expected);
+        assert_eq!(tracks.revision(), revision);
     }
 
     #[kithara::test]

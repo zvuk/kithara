@@ -405,6 +405,85 @@ mod tests {
         }
     }
 
+    /// Fleet cache pins must not invalidate compiled tools or their bootstrap cache.
+    #[test]
+    fn kache_releases_reuse_the_compiled_tool_layers() {
+        let recipe = fs::read_to_string(workspace_root().join("docker/ci.Dockerfile")).unwrap();
+        let (compiled, runtime) = recipe.split_once("\nFROM ci-base\n").unwrap();
+        for argument in ["KACHE_VERSION", "KACHE_AMD64_SHA256", "KACHE_ARM64_SHA256"] {
+            assert!(
+                !compiled.contains(argument),
+                "{argument} invalidates tool builds"
+            );
+            assert!(runtime.contains(&format!("ARG {argument}\n")));
+        }
+        assert!(!compiled.contains("kache --version"));
+        assert!(compiled.contains("export RUSTC_WRAPPER=sccache"));
+        assert!(compiled.contains("trap 'sccache --stop-server >&2' EXIT"));
+        let bootstrap = compiled.find("${SCCACHE_VERSION}\" sccache").unwrap();
+        for tool in [
+            "AST_GREP_VERSION",
+            "TRUNK_VERSION",
+            "TYPOS_CLI_VERSION",
+            "WASM_BINDGEN_CLI_VERSION",
+            "WASM_PACK_VERSION",
+            "WASM_SLIM_VERSION",
+            "LOCKBUD_REV",
+        ] {
+            assert!(bootstrap < compiled.rfind(&format!("${{{tool}}}")).unwrap());
+        }
+        let tools = runtime.find("COPY --from=tool-builder").unwrap();
+        let pin = runtime.find("ARG KACHE_VERSION\n").unwrap();
+        let download = runtime
+            .find("curl -fsSL \"https://github.com/kunobi-ninja/kache/")
+            .unwrap();
+        let checksum = runtime
+            .find("echo \"$sha  /tmp/kache.tar.gz\" | sha256sum -c -")
+            .unwrap();
+        let extract = runtime.find("tar -xzf /tmp/kache.tar.gz").unwrap();
+        let version = runtime.find("kache --version").unwrap();
+        assert!(
+            tools < pin
+                && pin < download
+                && download < checksum
+                && checksum < extract
+                && extract < version
+        );
+        assert!(runtime.find("cmake --build").unwrap() < pin);
+    }
+
+    #[test]
+    fn the_toolchain_image_installs_every_required_nightly_part() {
+        let recipe = fs::read_to_string(workspace_root().join("docker/ci.Dockerfile"))
+            .expect("the toolchain image recipe is readable");
+        let (_, nightly) = recipe
+            .split_once("rustup toolchain install \"${NIGHTLY_TOOLCHAIN}\"")
+            .expect("the image installs the pinned nightly toolchain");
+        let arguments: Vec<_> = nightly
+            .split("&&")
+            .next()
+            .expect("the nightly installation has arguments")
+            .split_whitespace()
+            .collect();
+        for part in consts::NIGHTLY_PARTS {
+            if let Some(target) = part.strip_prefix("rust-std-") {
+                assert!(
+                    recipe.contains(&format!(
+                        "rustup target add {target} --toolchain \"${{NIGHTLY_TOOLCHAIN}}\""
+                    )),
+                    "the image must install nightly target {target}"
+                );
+            } else {
+                assert!(
+                    arguments
+                        .windows(2)
+                        .any(|pair| pair == ["--component", part]),
+                    "the image must install nightly component {part}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_toolchain_image_preinstalls_the_pinned_wasm_optimizer() {
         let pins = &fixture().pins;

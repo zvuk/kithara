@@ -388,6 +388,23 @@ threads-required = "num-test-threads"
 filter = 'binary_id(=kithara-host-tests::host) and test(/^mix_tap::cases::.*production_group_fx_rack_/)'
 threads-required = "num-test-threads"
 
+# These Heavy tests use real clocks under the Flash profile.
+[[profile.flash.overrides]]
+filter = 'binary_id(=kithara-fixture-gen) and test(=defs::tones::tests::tones_hls_materializes_into_empty_store_without_network)'
+slow-timeout = { period = "90s", terminate-after = 1 }
+
+[[profile.flash.overrides]]
+filter = 'binary_id(=kithara-broadcast-tests::broadcast) and test(=vod_tail::the_production_client_plays_the_stopped_broadcast)'
+slow-timeout = { period = "90s", terminate-after = 1 }
+
+[[profile.flash.overrides]]
+filter = 'binary_id(=kithara-broadcast-tests::broadcast) and test(=vod_tail::the_production_client_plays_the_stopped_broadcast_while_tail_segments_fetch)'
+slow-timeout = { period = "90s", terminate-after = 1 }
+
+[[profile.flash.overrides]]
+filter = 'binary_id(=kithara-file-tests::file) and test(=resume_stall_budget::zero_progress_resume_loop_fails_terminally)'
+slow-timeout = { period = "90s", terminate-after = 1 }
+
 # Windows CI VMs carry ~150-300 ms per-process CreateProcess/NTFS overhead and
 # slower thread scheduling, so the 1s process cutoff kills healthy flash tests
 # during process startup or teardown. Placed after longer explicit overrides so

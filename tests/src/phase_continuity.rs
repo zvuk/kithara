@@ -777,9 +777,12 @@ mod tests {
             let wrong = SourceSpan::try_from((origin, 4, denominator, rate, 16))
                 .expect("shifted fractional window");
             assert!(
-                std::panic::catch_unwind(|| {
-                    check_source_continuity(&mut Some(first), wrong, 16, sine, "wrong join");
-                })
+                kithara_test_utils::hang::with_expected_panic_dump_suppressed(
+                    &["source clock is discontinuous"],
+                    || std::panic::catch_unwind(|| {
+                        check_source_continuity(&mut Some(first), wrong, 16, sine, "wrong join");
+                    }),
+                )
                 .is_err(),
                 "a source jump must fail even when PCM follows the same jump",
             );

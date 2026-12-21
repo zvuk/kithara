@@ -419,18 +419,24 @@ async fn primary_capture(
             Audible::Deck(deck),
             "pre-effect-input",
         );
-        saved.evidence("input_domain", serde_json::json!({"role":"actual installed DeckEffect input before gain and master", "deck":deck, "frames":frames, "rate":RATE}));
+        if let Some(saved) = &mut saved {
+            saved.evidence("input_domain", serde_json::json!({"role":"actual installed DeckEffect input before gain and master", "deck":deck, "frames":frames, "rate":RATE}));
+        }
         let (returned_events, returned_saved) = tokio::task::spawn_blocking(move || {
-            saved
-                .retain_native("primary-source", &events, overflowed)
-                .expect("retain primary source correspondence for pre-effect input");
+            if let Some(saved) = &mut saved {
+                saved
+                    .retain_native("primary-source", &events, overflowed)
+                    .expect("retain primary source correspondence for pre-effect input");
+            }
             (events, saved)
         })
         .await
         .expect("pre-effect native correspondence artifact joins");
         events = returned_events;
         let mut saved = returned_saved;
-        saved.push(&pcm);
+        if let Some(saved) = &mut saved {
+            saved.push(&pcm);
+        }
         if key_lock {
             let reference = rig
                 .keylock_reference(
@@ -440,17 +446,21 @@ async fn primary_capture(
                     track_settings(true).controls(),
                 )
                 .expect("complete key-lock replay snapshot");
-            saved.evidence("keylock_reference", reference.evidence());
-            saved.evidence(
-                "blind_tempo_diagnostic",
-                serde_json::json!(synchronization_failures(
-                    "post-keylock peak diagnostic",
-                    &[&pcm[RATE as usize * 2..]],
-                    2,
-                    RATE,
-                    HOST_TEMPO
-                )),
-            );
+            if let Some(saved) = &mut saved {
+                saved.evidence("keylock_reference", reference.evidence());
+            }
+            if let Some(saved) = &mut saved {
+                saved.evidence(
+                    "blind_tempo_diagnostic",
+                    serde_json::json!(synchronization_failures(
+                        "post-keylock peak diagnostic",
+                        &[&pcm[RATE as usize * 2..]],
+                        2,
+                        RATE,
+                        HOST_TEMPO
+                    )),
+                );
+            }
             references.push(reference);
         }
         if !key_lock {
@@ -467,22 +477,26 @@ async fn primary_capture(
             let physical = rig
                 .physical_reference(case, deck, &physical_pcm, &wrong_source, None)
                 .await;
-            saved.evidence(
-                "physical_reference",
-                serde_json::json!({"result":physical.as_ref().map(Vec::len)}),
-            );
+            if let Some(saved) = &mut saved {
+                saved.evidence(
+                    "physical_reference",
+                    serde_json::json!({"result":physical.as_ref().map(Vec::len)}),
+                );
+            }
             physical.expect("varispeed input matches the exact consumed source waveform");
         }
-        saved.evidence(
-            "peak_marker_diagnostic",
-            serde_json::json!(marked_synchronization_failures(
-                "authored score markers",
-                &[&pcm[RATE as usize * 2..]],
-                2,
-                RATE,
-                HOST_TEMPO,
-            )),
-        );
+        if let Some(saved) = &mut saved {
+            saved.evidence(
+                "peak_marker_diagnostic",
+                serde_json::json!(marked_synchronization_failures(
+                    "authored score markers",
+                    &[&pcm[RATE as usize * 2..]],
+                    2,
+                    RATE,
+                    HOST_TEMPO,
+                )),
+            );
+        }
         reports.push(Audio {
             samples: pcm,
             sample_rate: RATE,
@@ -491,6 +505,15 @@ async fn primary_capture(
     }
     let failures = rig.grid_binding_failures(case).await;
     assert!(failures.is_empty(), "{failures:#?}");
+    assert_dry_control_rejects_active_admission(&mut rig, case).await;
+    assert!(rig.failures.is_empty(), "{:?}", rig.failures);
+    ProductHarness::close(rig).await;
+    assert!(inputs.iter().all(|input| input.drops() == 0));
+    assert_eq!(reports.len(), case.decks, "one active insert per deck");
+    (primary, reports, references)
+}
+
+async fn assert_dry_control_rejects_active_admission(rig: &mut ProductHarness, case: SyncCase) {
     for deck in &rig.decks {
         let control = deck.control().clone();
         rig.host
@@ -526,11 +549,6 @@ async fn primary_capture(
             );
         });
     }
-    assert!(rig.failures.is_empty(), "{:?}", rig.failures);
-    ProductHarness::close(rig).await;
-    assert!(inputs.iter().all(|input| input.drops() == 0));
-    assert_eq!(reports.len(), case.decks, "one active insert per deck");
-    (primary, reports, references)
 }
 
 async fn check_pitch_capture(mut rig: ProductHarness, case: SyncCase, key_lock: bool) {

@@ -808,6 +808,19 @@ async fn a_completed_pass_releases_its_publication_after_the_last_subscriber_lea
 }
 
 #[kithara::hang_watchdog(ctx = String)]
+async fn resumable_checkpoint(owner: &mut Owner, target: &AnalysisTarget) -> AnalysisProgress {
+    loop {
+        hang_tick!(format!("analysis checkpoint for {:?}", target.key()));
+        drive_once(owner).await;
+        hang_reset!();
+        let held = owner.cache.get(target, axis());
+        if let Some(progress) = held.filter(AnalysisProgress::is_resumable) {
+            return progress;
+        }
+        assert!(owner.active.is_some(), "the pass published no checkpoint");
+    }
+}
+
 async fn resumable_progress(url: &str) -> AnalysisProgress {
     let cancel = CancelToken::root();
     let mut owner = owner(&cancel);
@@ -815,18 +828,10 @@ async fn resumable_progress(url: &str) -> AnalysisProgress {
     let (track_id, source) = track(&host, 1, url).await;
     let target = target_of(&owner, &source);
     let _rx = owner.subscribe(queue, track_id, source, axis());
-    loop {
-        hang_tick!(format!("analysis checkpoint for {track_id:?}"));
-        drive_once(&mut owner).await;
-        hang_reset!();
-        let held = owner.cache.get(&target, axis());
-        if let Some(progress) = held.filter(AnalysisProgress::is_resumable) {
-            cancel.cancel();
-            host.close().await;
-            return progress;
-        }
-        assert!(owner.active.is_some(), "the pass published no checkpoint");
-    }
+    let progress = resumable_checkpoint(&mut owner, &target).await;
+    cancel.cancel();
+    host.close().await;
+    progress
 }
 
 #[kithara::test(native, tokio)]
@@ -860,11 +865,33 @@ async fn a_close_on_an_unsettled_value_is_resumed_on_the_next_subscribe(long_wav
 #[kithara::test(native, tokio, timeout(Long))]
 async fn a_rejected_checkpoint_opens_a_fresh_pass(long_wav: String) {
     let url = long_wav;
-    let checkpoint = resumable_progress(&url).await;
     let cancel = CancelToken::root();
-    let store = memory_store();
     let pools = test_pools();
-    let mut config = app_config(&cancel, store.clone());
+    let mut config = app_config(&cancel, memory_store());
+    // One source second is enough to produce a real resumable checkpoint.
+    config.analysis_chunk_seconds = NonZeroU32::MIN;
+    let checkpoint_cancel = cancel.child();
+    let (service, _handle) = AnalysisService::new(
+        &config,
+        persistence(
+            &checkpoint_cancel,
+            pools.clone(),
+            config.analysis_chunk_seconds,
+        ),
+        checkpoint_cancel.child(),
+    );
+    let mut initial = service.owner;
+    let (host, queue) = queue_off().await;
+    let (track_id, source) = track(&host, 1, &url).await;
+    let target = target_of(&initial, &source);
+    let initial_rx = initial.subscribe(queue.clone(), track_id, source.clone(), axis());
+    let checkpoint = resumable_checkpoint(&mut initial, &target).await;
+    checkpoint_cancel.cancel();
+    drop(initial_rx);
+    drop(initial);
+
+    let store = memory_store();
+    config.store = store.clone();
     config.analysis_chunk_seconds = NonZeroU32::new(7).expect("fixture chunk is non-zero");
     let (service, _handle) = AnalysisService::new(
         &config,
@@ -872,8 +899,6 @@ async fn a_rejected_checkpoint_opens_a_fresh_pass(long_wav: String) {
         cancel.child(),
     );
     let mut owner = service.owner;
-    let (host, queue) = queue_off().await;
-    let (track_id, source) = track(&host, 1, &url).await;
     let target = target_of(&owner, &source);
     assert!(
         owner

@@ -340,7 +340,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, timeout(Long), flash(false))]
+    #[kithara::test(native, timeout(Heavy), flash(false))]
     fn tones_hls_materializes_into_empty_store_without_network() {
         let temp = tempfile::tempdir().expect("empty temporary store");
         let manifest_bytes = build_tones_bundle(&BuildContext::new(temp.path(), "tones_cold"))

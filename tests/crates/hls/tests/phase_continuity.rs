@@ -340,9 +340,7 @@ async fn run_case_paced(
     serial,
     timeout(Long),
     hang_timeout_secs(1),
-    tracing(
-        "info,kithara_render::lane=debug,render_refill=trace,kithara_hls=debug,kithara_decode=debug"
-    )
+    tracing("info,kithara_render::lane=debug,kithara_hls=debug,kithara_decode=debug")
 )]
 #[case::aac_he_v1_apple_eph_manual_multi(platform = apple, Fixture::Single(Codec::AacHe),
         DecoderBackend::Apple,

@@ -406,31 +406,32 @@ fn malformed_artwork_is_omitted_without_losing_text_tags() {
 }
 
 #[kithara::test]
-fn artwork_requires_complete_image_framing() {
-    for (bytes, mime) in [
-        (PNG, "image/png"),
-        (JPEG, "image/jpeg"),
-        (BMP, "image/bmp"),
-        (GIF, "image/gif"),
-        (WEBP, "image/webp"),
-    ] {
-        let mut tags = TrackMetadata::default();
-        tags.picture(bytes, "image/unknown");
-        assert_eq!(tags.artwork.as_deref().map(Vec::as_slice), Some(bytes));
-        assert_eq!(tags.artwork_mime.as_deref(), Some(mime));
-        for end in 0..bytes.len() {
-            let mut picture = b"\x03image/unknown\0\x03\0".to_vec();
-            picture.extend(&bytes[..end]);
-            let tags = extract(&mut Cursor::new(id3(&[
-                ("APIC", &picture),
-                ("TIT2", b"\x03Retained"),
-            ])))
-            .expect("extract");
-            assert!(tags.artwork.is_none(), "{mime} prefix {end}");
-            assert!(tags.artwork_mime.is_none());
-            assert_eq!(tags.title.as_deref(), Some("Retained"));
-        }
+#[case::png(PNG, "image/png")]
+#[case::jpeg(JPEG, "image/jpeg")]
+#[case::bmp(BMP, "image/bmp")]
+#[case::gif(GIF, "image/gif")]
+#[case::webp(WEBP, "image/webp")]
+fn artwork_requires_complete_image_framing(#[case] bytes: &[u8], #[case] mime: &str) {
+    let mut tags = TrackMetadata::default();
+    tags.picture(bytes, "image/unknown");
+    assert_eq!(tags.artwork.as_deref().map(Vec::as_slice), Some(bytes));
+    assert_eq!(tags.artwork_mime.as_deref(), Some(mime));
+    for end in 0..bytes.len() {
+        let mut picture = b"\x03image/unknown\0\x03\0".to_vec();
+        picture.extend(&bytes[..end]);
+        let tags = extract(&mut Cursor::new(id3(&[
+            ("APIC", &picture),
+            ("TIT2", b"\x03Retained"),
+        ])))
+        .expect("extract");
+        assert!(tags.artwork.is_none(), "{mime} prefix {end}");
+        assert!(tags.artwork_mime.is_none());
+        assert_eq!(tags.title.as_deref(), Some("Retained"));
     }
+}
+
+#[kithara::test]
+fn malformed_artwork_lengths_keep_text_tags() {
     let mut malformed_png = PNG.to_vec();
     malformed_png[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
     let mut malformed_jpeg = JPEG.to_vec();

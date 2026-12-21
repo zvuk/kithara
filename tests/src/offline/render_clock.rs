@@ -26,7 +26,7 @@ pub(super) struct RenderStamp {
 
 type Stamp = Option<RenderStamp>;
 
-/// Observes callback starts on the existing offline session owner.
+/// Observes requested callback timings on the existing offline session owner.
 #[non_exhaustive]
 pub struct RenderClock<O> {
     inner: O,
@@ -39,6 +39,9 @@ impl<O> RenderClock<O> {
     }
 
     fn measure<R>(s: &watch::Sender<Stamp>, position: u64, run: impl FnOnce() -> R) -> R {
+        if s.receiver_count() == 0 {
+            return run();
+        }
         let (started, wall) = (Instant::now(), WallInstant::now());
         #[cfg(not(target_arch = "wasm32"))]
         let cpu_start = ThreadTime::try_now().ok();
@@ -131,6 +134,14 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+
+    #[kithara_test_utils::kithara::test(native, flash(true))]
+    fn unobserved_callbacks_do_not_publish_timing() {
+        let (tx, rx) = watch::channel(None);
+        drop(rx);
+        assert_eq!(RenderClock::<()>::measure(&tx, 64, || 42), 42);
+        assert!(tx.borrow().is_none(), "timing needs an active observer");
+    }
 
     #[kithara_test_utils::kithara::test(native, flash(true))]
     fn callback_duration_advances_on_wall_clock_under_flash() {

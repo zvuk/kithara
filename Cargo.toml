@@ -742,6 +742,9 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.kithara-dsp]
 opt-level = 2
+# SIMD target kernels use the same codegen level as their DSP callers.
+[profile.dev.package.fearless_simd]
+opt-level = 2
 [profile.dev.package.kithara-render]
 opt-level = 2
 [profile.dev.package.kithara-resampler]
@@ -767,6 +770,10 @@ opt-level = 2
 # buffer); tests that segment a dozen renders burn their whole nextest
 # budget inside the analyzer instead of the pipeline under test.
 [profile.dev.package.cochlea-features]
+opt-level = 2
+# Per-packet flight recording must not dominate a debug PCM drain.
+# Keep all diagnostic layers enabled at the hot-path codegen level.
+[profile.dev.package.kithara-test-utils]
 opt-level = 2
 [profile.dev.package.rustfft]
 opt-level = 2

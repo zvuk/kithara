@@ -264,7 +264,7 @@ jobs:
   dependent:
     name: dependent lane
     needs: [select, run]
-    if: ${{ always() && needs.select.result == 'success' && needs.select.outputs.dependent != '[]' }}
+    if: ${{ always() && needs.select.result == 'success' && needs.run.result != 'cancelled' && needs.select.outputs.dependent != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -302,7 +302,7 @@ jobs:
   dependent-final:
     name: final dependent lane
     needs: [select, run, dependent]
-    if: ${{ always() && needs.select.result == 'success' && needs.select.outputs.dependent_final != '[]' }}
+    if: ${{ always() && needs.select.result == 'success' && needs.run.result != 'cancelled' && needs.dependent.result != 'cancelled' && needs.select.outputs.dependent_final != '[]' }}
     strategy:
       fail-fast: false
       matrix:

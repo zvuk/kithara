@@ -694,6 +694,19 @@ fn declared_law(
     .ok_or_else(|| "declared source/Host law is not finite and playable".to_owned())
 }
 
+fn ordinary_laws_match(actual: ExponentialApproach, declared: ExponentialApproach) -> bool {
+    actual.initial().is_finite()
+        && declared.initial().is_finite()
+        && actual
+            .initial()
+            .to_bits()
+            .abs_diff(declared.initial().to_bits())
+            <= 1
+        && actual.target() == declared.target()
+        && actual.time_constant() == declared.time_constant()
+        && actual.phase() == declared.phase()
+}
+
 fn slew_offsets(
     from: f64,
     base: f64,
@@ -1459,7 +1472,7 @@ impl AppliedCurve<'_> {
                 )?,
             }
         };
-        Ok((actual != original).then(|| format!("Applied {:?} frame {original_at}: analytic law {:?} differs from declared source/Host law {:?}", command.seq, actual, original)))
+        Ok((!ordinary_laws_match(actual, original)).then(|| format!("Applied {:?} frame {original_at}: analytic law {:?} differs from declared source/Host law {:?}", command.seq, actual, original)))
     }
 
     fn owner_host<'b>(
@@ -5349,4 +5362,39 @@ fn completed_host_history_checks_early_cells_and_prior_retimes() {
         published_host_history(&observation, &grids, rate, &mut failures),
         Err("law has no retained Host trajectory at SessionFrame(96000)".to_owned()),
     );
+}
+
+#[kithara::test]
+fn ordinary_law_comparison_accepts_only_one_initial_ulp() {
+    let target = 0.9344353656008493_f64;
+    let time_constant = 240.0_f64;
+    let expected = ExponentialApproach::new(0.9344381842533084, target, time_constant)
+        .expect("finite declared law");
+    let actual = ExponentialApproach::new(0.9344381842533083, target, time_constant)
+        .expect("finite observed law");
+    assert!(ordinary_laws_match(actual, expected));
+    assert!(ordinary_laws_match(expected, actual));
+    assert!(ordinary_laws_match(expected, expected));
+    for initial in [
+        expected.initial().next_up().next_up(),
+        expected.initial().next_down().next_down(),
+    ] {
+        let drifted =
+            ExponentialApproach::new(initial, target, time_constant).expect("finite drifted law");
+        assert!(!ordinary_laws_match(drifted, expected));
+    }
+    let wrong_target = ExponentialApproach::new(actual.initial(), target.next_up(), time_constant)
+        .expect("finite changed target");
+    assert!(!ordinary_laws_match(wrong_target, expected));
+    let wrong_constant =
+        ExponentialApproach::new(actual.initial(), target, time_constant.next_up())
+            .expect("finite changed time constant");
+    assert!(!ordinary_laws_match(wrong_constant, expected));
+    assert!(!ordinary_laws_match(
+        actual.resumed(1).expect("finite phase"),
+        expected
+    ));
+    for initial in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(ExponentialApproach::new(initial, target, time_constant).is_none());
+    }
 }

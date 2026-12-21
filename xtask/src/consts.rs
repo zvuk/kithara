@@ -261,6 +261,10 @@ pub(crate) const XCFRAMEWORK_SLICES: &[&str] =
     &["ios-arm64", IOS_SIMULATOR_SLICE, "macos-arm64_x86_64"];
 
 pub(crate) const IOS_SIMULATOR_SLICE: &str = "ios-arm64-simulator";
+
+pub(crate) const CORE_SIMULATOR_SIMCTL: &str =
+    "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl";
+
 pub(crate) const IOS_SIMULATOR_TARGET: &str = "aarch64-apple-ios-sim";
 
 pub(crate) const CHILD_POLL: Duration = Duration::from_millis(20);

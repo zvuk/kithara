@@ -49,15 +49,16 @@ fn units(kind: Effects) -> Vec<FxSlot> {
     }
 }
 
-#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5))]
 async fn render(player: &OfflinePlayer, frames: usize, block: usize) -> Vec<f32> {
-    let mut pcm = Vec::with_capacity(frames * 2);
-    for begin in (0..frames).step_by(block) {
-        hang_tick!();
-        pcm.extend(player.render(block.min(frames - begin)).await);
-        hang_reset!();
-    }
-    pcm
+    player
+        .on_owner(move |mut render| {
+            let mut pcm = Vec::with_capacity(frames * 2);
+            for begin in (0..frames).step_by(block) {
+                pcm.extend(render.render(block.min(frames - begin)));
+            }
+            pcm
+        })
+        .await
 }
 
 fn settle_blocks(rate: u32, block: usize) -> usize {
@@ -97,9 +98,13 @@ async fn take(rate: u32, block: usize, kind: Option<Effects>) -> Vec<f32> {
             .await
             .expect("open the deck's effects");
     }
-    for _ in 0..settle_blocks {
-        let _ = player.render(block).await;
-    }
+    player
+        .on_owner(move |mut render| {
+            for _ in 0..settle_blocks {
+                let _ = render.render(block);
+            }
+        })
+        .await;
     let snapshot = player.deck_snapshot();
     assert_eq!(snapshot.fx.len(), installed, "one unit per deck effect");
     assert!(
@@ -138,26 +143,27 @@ fn expected(mut pcm: Vec<f32>, kind: Effects, rate: u32, block: usize) -> Vec<f3
             .prepare(rate, rate, &pools())
             .expect("prepare reference effect");
         let mut wet = Vec::with_capacity(pcm.len());
+        let mut left = Vec::with_capacity(block);
+        let mut right = Vec::with_capacity(block);
+        let mut wet_left = vec![0.0; block];
+        let mut wet_right = vec![0.0; block];
         for input in pcm.chunks(block * 2) {
-            let left: Vec<f32> = input
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|frame| frame[0])
-                .collect();
-            let right: Vec<f32> = input
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|frame| frame[1])
-                .collect();
-            let mut wet_left = vec![0.0; left.len()];
-            let mut wet_right = vec![0.0; right.len()];
+            left.clear();
+            right.clear();
+            for frame in input.as_chunks::<2>().0 {
+                left.push(frame[0]);
+                right.push(frame[1]);
+            }
+            wet_left.resize(left.len(), 0.0);
+            wet_right.resize(right.len(), 0.0);
+            wet_left.fill(0.0);
+            wet_right.fill(0.0);
             effect.process([&left, &right], [&mut wet_left, &mut wet_right]);
             wet.extend(
                 wet_left
-                    .into_iter()
-                    .zip(wet_right)
+                    .iter()
+                    .copied()
+                    .zip(wet_right.iter().copied())
                     .flat_map(|(left, right)| [left, right]),
             );
         }

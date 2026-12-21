@@ -53,14 +53,36 @@ fn fixture(trust: Option<&str>, client: &str) -> Result<TempDir> {
         scripted_double(
             &rc,
             r#"set -eu
-printf '%s\n' "$*" >> "$KITHARA_SOURCE_PUBLICATION_TEST_ROOT/rc-calls"
+printf 'cache %s\n' "$*" >> "$KITHARA_SOURCE_PUBLICATION_TEST_ROOT/events"
 if [ "$1" = alias ]; then exit 0; fi
+printf '%s\n' listing >> "$KITHARA_SOURCE_PUBLICATION_TEST_ROOT/listings"
+# Restore lists first; the source publisher lists next and reuses this layer.
+if [ "$(wc -l < "$KITHARA_SOURCE_PUBLICATION_TEST_ROOT/listings")" -eq 2 ]; then
+    if [ "$KITHARA_SOURCE_PUBLICATION_CLIENT" = failing ]; then
+        printf '%s\n' publication-failed >> "$KITHARA_SOURCE_PUBLICATION_TEST_ROOT/events"
+    else
+        printf '%s\n' publication-complete >> "$KITHARA_SOURCE_PUBLICATION_TEST_ROOT/events"
+    fi
+fi
 if [ "$KITHARA_SOURCE_PUBLICATION_CLIENT" = failing ]; then exit 19; fi
 printf '%s\n' '{"items":[{"key":"existing.tar"}]}'
 "#,
         )?;
         rc
     };
+    let validator = root.join("bin/validate");
+    scripted_double(
+        &validator,
+        r#"set -eu
+printf '%s\n' validation-start >> "$KITHARA_SOURCE_PUBLICATION_TEST_ROOT/events"
+printf '%s\n' VALIDATION_STARTED
+if [ "$KITHARA_SOURCE_PUBLICATION_VALIDATION" = failing ]; then
+    printf '%s\n' validation-failed >> "$KITHARA_SOURCE_PUBLICATION_TEST_ROOT/events"
+    exit 23
+fi
+printf '%s\n' validation-passed >> "$KITHARA_SOURCE_PUBLICATION_TEST_ROOT/events"
+"#,
+    )?;
     fs::write(
         root.join(".config/xtask.toml"),
         format!(
@@ -73,15 +95,21 @@ pins = ".config/ci-pins.toml"
 cache_group = "host"
 label = "source-publication"
 os = "{os}"
-program = "rm"
+program = {validator}
 role = "gate"
 timeout_minutes = 1
 publishes_sources = true
 [[ext.ci.lanes.source-publication.steps]]
-label = "clear restore calls"
-args = ["-f", "rc-calls"]
+label = "validate after source publication"
+args = []
 "#,
             rc = toml::Value::String(rc.to_str().context("UTF-8 client path")?.to_owned()),
+            validator = toml::Value::String(
+                validator
+                    .to_str()
+                    .context("UTF-8 validator path")?
+                    .to_owned()
+            ),
             os = env::consts::OS,
         ),
     )?;
@@ -94,6 +122,7 @@ fn check_publication(
     trust: Option<&str>,
     client: &str,
     event: &str,
+    validation_fails: bool,
 ) -> Result<()> {
     let directory = fixture(trust, client)?;
     let root = directory.path();
@@ -103,6 +132,14 @@ fn check_publication(
         .current_dir(root)
         .env("KITHARA_SOURCE_PUBLICATION_TEST_ROOT", root)
         .env("KITHARA_SOURCE_PUBLICATION_CLIENT", client)
+        .env(
+            "KITHARA_SOURCE_PUBLICATION_VALIDATION",
+            if validation_fails {
+                "failing"
+            } else {
+                "passing"
+            },
+        )
         .env("CARGO_HOME", root.join("cargo"))
         .env("SCCACHE_BUCKET", "kithara-test-shared")
         .env("SCCACHE_ENDPOINT", "http://cache.invalid:9000")
@@ -127,14 +164,50 @@ fn check_publication(
     );
     assert_eq!(
         output.status.success(),
-        event != "publish failed",
+        event != "publish failed" && !validation_fails,
         "{diagnosis}"
     );
-    assert_eq!(
-        root.join("rc-calls").exists(),
-        matches!(event, "published" | "publish failed"),
-        "{diagnosis}"
-    );
+    let events = fs::read_to_string(root.join("events")).context("ordered lane events")?;
+    let events: Vec<&str> = events.lines().collect();
+    let validation = events.iter().position(|event| *event == "validation-start");
+    if event == "publish failed" {
+        assert!(validation.is_none(), "{diagnosis}\n{events:?}");
+        assert_eq!(events.last(), Some(&"publication-failed"), "{diagnosis}");
+    } else {
+        let validation = validation.context("validation must run after publication admission")?;
+        if event == "published" {
+            assert_eq!(
+                events[validation - 1],
+                "publication-complete",
+                "{diagnosis}"
+            );
+        } else {
+            assert!(
+                !events.iter().any(|event| event.starts_with("publication-")),
+                "{diagnosis}"
+            );
+        }
+        assert_eq!(
+            events[validation + 1..],
+            [if validation_fails {
+                "validation-failed"
+            } else {
+                "validation-passed"
+            }]
+        );
+    }
+    let listings = events
+        .iter()
+        .filter(|event| event.starts_with("cache --json object list "))
+        .count();
+    let expected_listings = if client == "missing" {
+        0
+    } else if matches!(event, "published" | "publish failed") {
+        2
+    } else {
+        1
+    };
+    assert_eq!(listings, expected_listings, "{diagnosis}\n{events:?}");
     let expected = format!("dependency sources {event} {context}");
     let publication = stdout
         .lines()
@@ -165,6 +238,7 @@ fn source_publication_obeys_resolved_trust_and_reports_outcomes() -> Result<()> 
             trust,
             client,
             event,
+            false,
         )?;
     }
     Ok(())
@@ -182,5 +256,18 @@ fn a_renamed_cli_publishes_sources_without_a_sibling_xtask() -> Result<()> {
         Some("review"),
         "available",
         "published",
+        false,
+    )
+}
+
+#[test]
+fn source_publication_completes_before_failing_validation() -> Result<()> {
+    check_publication(
+        Path::new(env!("CARGO_BIN_EXE_xtask")),
+        "main",
+        Some("review"),
+        "available",
+        "published",
+        true,
     )
 }

@@ -725,12 +725,23 @@ mod tests {
     }
 
     #[kithara::test]
-    fn scalar_simd_and_fallback_crossovers_keep_exact_state_across_partitions_and_retunes() {
-        for bands in [1, 3, 10] {
-            for channels in [1, 2, 3, 6] {
-                parity(channels, bands);
-            }
-        }
+    #[case::bands_1_channels_1(1, 1)]
+    #[case::bands_1_channels_2(2, 1)]
+    #[case::bands_1_channels_3(3, 1)]
+    #[case::bands_1_channels_6(6, 1)]
+    #[case::bands_3_channels_1(1, 3)]
+    #[case::bands_3_channels_2(2, 3)]
+    #[case::bands_3_channels_3(3, 3)]
+    #[case::bands_3_channels_6(6, 3)]
+    #[case::bands_10_channels_1(1, 10)]
+    #[case::bands_10_channels_2(2, 10)]
+    #[case::bands_10_channels_3(3, 10)]
+    #[case::bands_10_channels_6(6, 10)]
+    fn scalar_simd_and_fallback_crossovers_keep_exact_state_across_partitions_and_retunes(
+        #[case] channels: usize,
+        #[case] bands: usize,
+    ) {
+        parity(channels, bands);
     }
 
     /// Script block: `(frames, per-lane input, per-lane state cycle at entry)`.
