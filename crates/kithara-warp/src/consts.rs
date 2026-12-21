@@ -37,8 +37,6 @@ pub(crate) const EOF_FRAME: f64 = 48_000.0;
 pub(crate) const FRAME_COUNT: u64 = 48_000;
 
 #[cfg(feature = "render")]
-pub(crate) const NATIVE_PACKET_FRAMES: usize = 480;
-#[cfg(feature = "render")]
 pub(crate) const NATIVE_CONTROL_PACKET_FRAMES: usize = 64;
 
 #[cfg(feature = "render")]

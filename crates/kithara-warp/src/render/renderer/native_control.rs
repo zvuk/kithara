@@ -433,6 +433,11 @@ mod tests {
             ("close", 1.0, steps(&[(0, 1.1), (60, 1.105)])),
             ("ramp", 1.1, ramp),
             ("approach", 1.1, SpeedCurve::Approach(law)),
+            (
+                "rejoins_after_interior_drift",
+                0.8,
+                SpeedCurve::Approach(ExponentialApproach::new(0.8, 1.25, 40.0).expect("law")),
+            ),
             ("drifted", 1.0, steps(&[(0, 1.1), (10, 1.6)])),
         ];
         let c2 = [
@@ -474,5 +479,29 @@ mod tests {
                 assert_eq!(actual, expected, "{label}");
             }
         }
+    }
+
+    #[kithara::test]
+    fn native_cache_rejects_interior_drift_when_endpoints_agree() {
+        let sample_rate = NonZeroU32::new(8_000).expect("sample rate");
+        let cached = Trajectory::new(1.1);
+        let span = cached.span(1_000, sample_rate, 112).expect("cached span");
+        let mut candidate = Trajectory::new(0.8);
+        candidate
+            .replace(SpeedCurve::Approach(
+                ExponentialApproach::new(0.8, 1.25, 40.0).expect("law"),
+            ))
+            .expect("candidate law");
+        candidate
+            .reanchor(1_000, sample_rate, span.source_ratio_at(0).expect("origin"))
+            .expect("candidate origin");
+        let current = candidate
+            .span(1_000, sample_rate, 112)
+            .expect("candidate span");
+        assert!(
+            cache_frame_within_one(span, 0, 112, current.source_ratio_at(112).expect("end"))
+                .expect("endpoint comparison")
+        );
+        assert!(!cache_piece_matches(span, current, 0, 0, 112).expect("interior comparison"));
     }
 }
