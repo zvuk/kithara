@@ -162,7 +162,6 @@ apple:test:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
       - .ci-artifacts/junit/
       - .ci-artifacts/hang/
-      - "tests/crates/sync/.ci-artifacts/audio/"
 
 apple:lint:
   rules:
@@ -227,7 +226,6 @@ apple:test-flash-off:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
       - .ci-artifacts/junit/
       - .ci-artifacts/hang/
-      - "tests/crates/sync/.ci-artifacts/audio/"
 
 # Swift package tests use the debug framework from the producer.
 apple:swift-test:

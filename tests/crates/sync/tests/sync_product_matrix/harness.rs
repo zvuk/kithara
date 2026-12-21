@@ -185,9 +185,9 @@ pub(crate) struct ProductHarness {
     track: Option<TrackSettings>,
     /// Every rendered block as `graph_out` plays it, metronome included.
     #[cfg(not(target_os = "android"))]
-    tap: MetronomeTap,
+    tap: Option<MetronomeTap>,
     #[cfg(not(target_os = "android"))]
-    master_tap: kithara_integration_tests::audio_artifact::AudioArtifactTap,
+    master_tap: Option<kithara_integration_tests::audio_artifact::AudioArtifactTap>,
     /// Declared last so observers and artifact taps drop before recording ends.
     _trace: usdt_trace::Scope,
 }
@@ -620,7 +620,7 @@ impl Audible {
     }
 }
 
-/// Listening artifacts of each desktop harness run with the Host metronome.
+/// Opt-in listening artifacts of desktop harness runs with the Host metronome.
 /// They encode through the app's recording stack, which no device build carries.
 #[cfg(not(target_os = "android"))]
 pub(super) mod artifact {
@@ -635,14 +635,8 @@ pub(super) mod artifact {
         provider: Provider,
         audible: Audible,
         stream: &str,
-    ) -> AudioArtifactTap {
-        let default_root = std::env::current_dir()
-            .unwrap_or_else(|error| {
-                panic!("{}: locate the test working directory: {error}", case.id)
-            })
-            .join(".ci-artifacts/audio");
-        let mut tap = AudioArtifactTap::from_env_or(
-            &default_root,
+    ) -> Option<AudioArtifactTap> {
+        let mut tap = AudioArtifactTap::from_env(
             &format!(
                 "{}-{}-{}-{stream}",
                 artifact_label(),
@@ -653,10 +647,12 @@ pub(super) mod artifact {
             CHANNELS,
         )
         .unwrap_or_else(|error| panic!("{}: open the listening artifact: {error}", case.id));
-        tap.evidence(
-            "provider",
-            serde_json::Value::String(format!("{provider:?}")),
-        );
+        if let Some(tap) = &mut tap {
+            tap.evidence(
+                "provider",
+                serde_json::Value::String(format!("{provider:?}")),
+            );
+        }
         tap
     }
 }
@@ -879,10 +875,10 @@ impl ProductHarness {
                 .map(|deck| prepared.start_seconds(deck, start))
                 .collect(),
             #[cfg(not(target_os = "android"))]
-            tap: MetronomeTap {
-                tap: artifact::open_tap(case, provider, audible, "output"),
+            tap: artifact::open_tap(case, provider, audible, "output").map(|tap| MetronomeTap {
+                tap,
                 delta_peak: 0.0,
-            },
+            }),
             #[cfg(not(target_os = "android"))]
             master_tap: artifact::open_tap(case, provider, audible, "master"),
             _trace: trace,
@@ -1105,19 +1101,20 @@ impl ProductHarness {
         #[cfg(not(target_os = "android"))]
         {
             self.mark("capture end");
-            let (beats, downbeats) = kithara_integration_tests::cochlea::marked_rhythm_markers(
-                &pcm,
-                CHANNELS,
-                case.sample_rate,
-            );
-            self.master_tap.evidence_typed(
-                "capture_markers",
-                &observation_evidence::CaptureMarkers { beats, downbeats },
-            );
-            let observations_json =
-                observation_evidence::serialize(&self.decks, &self.capture_marks);
-            self.master_tap
-                .evidence_raw_json("observations", observations_json);
+            if let Some(tap) = &mut self.master_tap {
+                let (beats, downbeats) = kithara_integration_tests::cochlea::marked_rhythm_markers(
+                    &pcm,
+                    CHANNELS,
+                    case.sample_rate,
+                );
+                tap.evidence_typed(
+                    "capture_markers",
+                    &observation_evidence::CaptureMarkers { beats, downbeats },
+                );
+                let observations_json =
+                    observation_evidence::serialize(&self.decks, &self.capture_marks);
+                tap.evidence_raw_json("observations", observations_json);
+            }
         }
         pcm
     }
@@ -1164,9 +1161,10 @@ impl ProductHarness {
     ) -> Result<Vec<std::collections::BTreeMap<i64, super::consumed::Interval>>, String> {
         let (events, overflowed) = usdt_trace::recorded();
         #[cfg(not(target_os = "android"))]
-        self.master_tap
-            .retain_native("source-native", &events, overflowed)
-            .map_err(|error| error.to_string())?;
+        if let Some(tap) = &mut self.master_tap {
+            tap.retain_native("source-native", &events, overflowed)
+                .map_err(|error| error.to_string())?;
+        }
         if overflowed {
             return Err("source correspondence requires complete native observations".to_owned());
         }
@@ -1175,7 +1173,8 @@ impl ProductHarness {
             .checked_sub(i64::try_from(frames).map_err(|error| error.to_string())?)
             .ok_or_else(|| "capture source window underflows".to_owned())?;
         #[cfg(not(target_os = "android"))]
-        self.master_tap.evidence(
+        if let Some(tap) = &mut self.master_tap {
+            tap.evidence(
             "native_capture_origin",
             serde_json::json!({
                 "first_frame": start,
@@ -1184,6 +1183,7 @@ impl ProductHarness {
                 "coordinate_translation": "output_frame_minus_capture_origin; source mapping unchanged",
             }),
         );
+        }
         eprintln!("NATIVE_CAPTURE_ORIGIN first_frame={start} end_frame={end} frames={frames}");
         self.decks
             .iter()
@@ -1369,9 +1369,11 @@ impl ProductHarness {
             "the observation scope must remain armed through owned cleanup"
         );
         #[cfg(not(target_os = "android"))]
-        master_tap
-            .retain_native("cleanup-native", &events, overflowed)
-            .expect("retain actual cleanup tape");
+        if let Some(master_tap) = &mut master_tap {
+            master_tap
+                .retain_native("cleanup-native", &events, overflowed)
+                .expect("retain actual cleanup tape");
+        }
         drop((master, decoded));
         #[cfg(not(target_os = "android"))]
         drop((tap, master_tap));
@@ -1635,14 +1637,16 @@ impl ProductHarness {
             }
         }
         #[cfg(not(target_os = "android"))]
-        self.master_tap.evidence(
-            if required_placements.is_some() {
-                "grid_anchors_required_placements"
-            } else {
-                "grid_anchors"
-            },
-            serde_json::json!(evidence),
-        );
+        if let Some(tap) = &mut self.master_tap {
+            tap.evidence(
+                if required_placements.is_some() {
+                    "grid_anchors_required_placements"
+                } else {
+                    "grid_anchors"
+                },
+                serde_json::json!(evidence),
+            );
+        }
         failures
     }
 
@@ -1790,8 +1794,9 @@ impl ProductHarness {
             }
         }
         #[cfg(not(target_os = "android"))]
-        self.master_tap
-            .evidence("grid_bindings", serde_json::json!(evidence));
+        if let Some(tap) = &mut self.master_tap {
+            tap.evidence("grid_bindings", serde_json::json!(evidence));
+        }
         failures
     }
 
@@ -1848,8 +1853,12 @@ impl ProductHarness {
     /// Stamps a control marker on the listening artifact.
     #[cfg(not(target_os = "android"))]
     pub(crate) fn mark(&mut self, label: &str) {
-        self.tap.tap.mark(label);
-        self.master_tap.mark(label);
+        if let Some(tap) = &mut self.tap {
+            tap.tap.mark(label);
+        }
+        if let Some(tap) = &mut self.master_tap {
+            tap.mark(label);
+        }
     }
 
     pub(crate) async fn new_for_block(
@@ -1992,7 +2001,8 @@ impl ProductHarness {
         .await
         .expect("physical mix PCM reference analysis must join");
         #[cfg(not(target_os = "android"))]
-        self.master_tap.evidence(
+        if let Some(tap) = &mut self.master_tap {
+            tap.evidence(
             "physical_capture",
             serde_json::json!({
                 "boundary": "postdecoder/SRC PCM through actual Warp SourceSpan to Master (Audible::Mix)",
@@ -2004,6 +2014,7 @@ impl ProductHarness {
                 "failures": result.as_ref().err().into_iter().collect::<Vec<_>>(),
             }),
         );
+        }
         result.err().into_iter().collect()
     }
 
@@ -2055,16 +2066,18 @@ impl ProductHarness {
         .await
         .expect("physical PCM reference analysis must join");
         #[cfg(not(target_os = "android"))]
-        self.master_tap.evidence(
-            "physical_capture",
-            serde_json::json!({
-                "boundary": "postdecoder/SRC PCM through actual Warp SourceSpan to Master",
-                "source": self.source_uris[deck], "item": u64::from(item),
-                "mix_gain": super::control::CONTROL_GAIN,
-                "frames": frames, "ledger_points": ledger_points,
-                "failures": reference.as_ref().err().into_iter().collect::<Vec<_>>(),
-            }),
-        );
+        if let Some(tap) = &mut self.master_tap {
+            tap.evidence(
+                "physical_capture",
+                serde_json::json!({
+                    "boundary": "postdecoder/SRC PCM through actual Warp SourceSpan to Master",
+                    "source": self.source_uris[deck], "item": u64::from(item),
+                    "mix_gain": super::control::CONTROL_GAIN,
+                    "frames": frames, "ledger_points": ledger_points,
+                    "failures": reference.as_ref().err().into_iter().collect::<Vec<_>>(),
+                }),
+            );
+        }
         reference
     }
 
@@ -2163,13 +2176,15 @@ impl ProductHarness {
                 "current_segment_custody": custody.iter().map(|(_, proof)| proof).collect::<Vec<_>>(), "latest_deck_receipts": receipts,
             })
         })).collect();
-        self.master_tap.evidence(event, serde_json::json!({
+        if let Some(tap) = &mut self.master_tap {
+            tap.evidence(event, serde_json::json!({
             "output_frame": self.output_frames,
             "rejected_mark_pair": rejected_mark_pair.map(|(item, track, consumed)| serde_json::json!({
                 "item": u64::from(item), "track": format!("{track:?}"), "consumed": format!("{consumed:?}"),
             })),
             "decks": decks,
         }));
+        }
     }
 
     fn record_tempo_failure(&mut self, failure: String) {
@@ -2209,7 +2224,9 @@ impl ProductHarness {
         self.output_frames = end;
         self.tick_all(case).await;
         #[cfg(not(target_os = "android"))]
-        self.tap.tap.push(&samples);
+        if let Some(tap) = &mut self.tap {
+            tap.tap.push(&samples);
+        }
         let master = self.master.drain();
         assert_eq!(self.master.drops(), 0, "the master tap keeps every frame");
         assert_eq!(
@@ -2219,12 +2236,16 @@ impl ProductHarness {
         );
         #[cfg(not(target_os = "android"))]
         {
-            self.master_tap.push(&master);
-            self.tap.delta_peak = samples
-                .iter()
-                .zip(&master)
-                .map(|(output, master)| (output - master).abs())
-                .fold(self.tap.delta_peak, f32::max);
+            if let Some(tap) = &mut self.master_tap {
+                tap.push(&master);
+            }
+            if let Some(tap) = &mut self.tap {
+                tap.delta_peak = samples
+                    .iter()
+                    .zip(&master)
+                    .map(|(output, master)| (output - master).abs())
+                    .fold(tap.delta_peak, f32::max);
+            }
         }
         master
     }
@@ -2311,11 +2332,12 @@ impl ProductHarness {
             let seconds = stagger.mul_add(stagger_seconds, self.cues[index]);
             #[cfg(not(target_os = "android"))]
             {
-                self.tap
-                    .tap
-                    .mark(&format!("seek deck {index} to {seconds:.9}"));
-                self.master_tap
-                    .mark(&format!("seek deck {index} to {seconds:.9}"));
+                if let Some(tap) = &mut self.tap {
+                    tap.tap.mark(&format!("seek deck {index} to {seconds:.9}"));
+                }
+                if let Some(tap) = &mut self.master_tap {
+                    tap.mark(&format!("seek deck {index} to {seconds:.9}"));
+                }
             }
             let item = deck.current().expect("selected seek item").id;
             let before = deck
@@ -2573,7 +2595,9 @@ impl ProductHarness {
                 }
                 json.push(']');
                 #[cfg(not(target_os = "android"))]
-                self.master_tap.evidence_raw_json(event, json);
+                if let Some(tap) = &mut self.master_tap {
+                    tap.evidence_raw_json(event, json);
+                }
                 #[cfg(target_os = "android")]
                 eprintln!(
                     "SYNC_CAPTURE_READY case={} provider={:?} event={event} output_frame={} decks={json}",
@@ -3242,6 +3266,12 @@ mod tests {
                 Vec::new(),
             )
             .await;
+            #[cfg(not(target_os = "android"))]
+            {
+                let records_audio = std::env::var_os("KITHARA_AUDIO_ARTIFACT_DIR").is_some();
+                assert_eq!(harness.tap.is_some(), records_audio);
+                assert_eq!(harness.master_tap.is_some(), records_audio);
+            }
             harness.seek_staggered(super::ONE_DECK).await;
             let pcm = harness
                 .capture_frames(super::ONE_DECK, frames, super::BLOCK_FRAMES)

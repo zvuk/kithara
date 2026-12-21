@@ -11,9 +11,9 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Provision this host or build only its Linux CI toolchain image.
+        description: Provision this host or build one Linux CI image.
         type: choice
-        options: [provision, toolchain-image]
+        options: [provision, toolchain-image, runner-image]
         default: provision
 
 # The host serves one provisioning pass at a time. A second would rebuild the
@@ -46,3 +46,7 @@ jobs:
       - name: Build the Linux CI toolchain image
         if: ${{ inputs.operation == 'toolchain-image' }}
         run: cargo run --locked -p xtask --bin xtask -- ci host linux image toolchain
+
+      - name: Build the Linux CI runner image
+        if: ${{ inputs.operation == 'runner-image' }}
+        run: cargo run --locked -p xtask --bin xtask -- ci host linux image runner
