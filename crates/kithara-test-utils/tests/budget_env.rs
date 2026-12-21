@@ -32,15 +32,16 @@ fn wall_budgets_follow_the_process_environment() {
         .enumerate()
         {
             for flash in [false, true] {
-                let expected = override_secs
-                    .map(|secs| {
+                let expected = override_secs.map_or_else(
+                    || tier.timeout(flash).as_secs(),
+                    |secs| {
                         secs + if flash && !cfg!(any(coverage, rtsan, target_os = "android")) {
                             0
                         } else {
                             index as u64 + 1
                         }
-                    })
-                    .unwrap_or_else(|| tier.timeout(flash).as_secs());
+                    },
+                );
                 let timeout = assert_no_alloc(|| tier.wall_timeout(flash));
                 assert_eq!(timeout, Duration::from_secs(expected));
             }
@@ -60,8 +61,10 @@ fn wall_budgets_follow_the_process_environment() {
                         .parse::<u64>()
                         .ok()
                         .filter(|secs| *secs > 0)
-                        .map(|secs| (secs + index as u64).to_string())
-                        .unwrap_or_else(|| value.to_owned()),
+                        .map_or_else(
+                            || value.to_owned(),
+                            |secs| (secs + index as u64).to_string(),
+                        ),
                 );
             }
         }

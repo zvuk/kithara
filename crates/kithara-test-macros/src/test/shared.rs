@@ -476,11 +476,15 @@ pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
     quote! {
         #[cfg(not(miri))]
         {
+            // Allow shutdown and hang dumps after the wall budget, before abort.
+            const HARD_TIMEOUT_SHUTDOWN_GRACE_SECS: u64 = 3;
             let __done_w = __done.clone();
             let __fn = #fn_name;
             ::kithara_test_utils::memory::spawn_excluded("kithara-hard-timeout", move || {
                 ::std::thread::sleep(
-                    __wall_dur.saturating_add(::std::time::Duration::from_secs(3)),
+                    __wall_dur.saturating_add(::std::time::Duration::from_secs(
+                        HARD_TIMEOUT_SHUTDOWN_GRACE_SECS,
+                    )),
                 );
                 if !__done_w.load(::std::sync::atomic::Ordering::SeqCst) {
                     let __timeout_diagnostic = format!(

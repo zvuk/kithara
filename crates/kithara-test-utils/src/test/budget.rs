@@ -56,38 +56,47 @@ impl TestBudget {
         if cfg!(miri) {
             return self.timeout(flash);
         }
-        let index = if flash && !cfg!(any(coverage, rtsan, target_os = "android")) {
-            0
+        let budgets = wall_budgets();
+        let configured = if flash && !cfg!(any(coverage, rtsan, target_os = "android")) {
+            budgets.flash
         } else {
             match self {
-                Self::Quick => 1,
-                Self::Long => 2,
-                Self::Heavy => 3,
-                Self::Network => 4,
+                Self::Quick => budgets.quick,
+                Self::Long => budgets.long,
+                Self::Heavy => budgets.heavy,
+                Self::Network => budgets.network,
             }
         };
-        wall_budgets()[index].unwrap_or_else(|| self.timeout(flash))
+        configured.unwrap_or_else(|| self.timeout(flash))
     }
 }
 
+pub(super) struct WallBudgets {
+    flash: Option<Duration>,
+    quick: Option<Duration>,
+    long: Option<Duration>,
+    heavy: Option<Duration>,
+    network: Option<Duration>,
+}
+
 // Resolve all environment values before the test enters an allocation-free scope.
-pub(super) fn wall_budgets() -> &'static [Option<Duration>; 5] {
-    static CACHED: OnceLock<[Option<Duration>; 5]> = OnceLock::new();
+pub(super) fn wall_budgets() -> &'static WallBudgets {
+    static CACHED: OnceLock<WallBudgets> = OnceLock::new();
     CACHED.get_or_init(|| {
-        [
-            "KITHARA_TEST_FLASH_TIMEOUT_SECS",
-            "KITHARA_TEST_QUICK_TIMEOUT_SECS",
-            "KITHARA_TEST_LONG_TIMEOUT_SECS",
-            "KITHARA_TEST_HEAVY_TIMEOUT_SECS",
-            "KITHARA_TEST_NETWORK_TIMEOUT_SECS",
-        ]
-        .map(|name| {
+        let read = |name| {
             std::env::var(name)
                 .ok()
                 .and_then(|value| value.parse::<u64>().ok())
                 .filter(|secs| *secs > 0)
                 .map(Duration::from_secs)
-        })
+        };
+        WallBudgets {
+            flash: read("KITHARA_TEST_FLASH_TIMEOUT_SECS"),
+            quick: read("KITHARA_TEST_QUICK_TIMEOUT_SECS"),
+            long: read("KITHARA_TEST_LONG_TIMEOUT_SECS"),
+            heavy: read("KITHARA_TEST_HEAVY_TIMEOUT_SECS"),
+            network: read("KITHARA_TEST_NETWORK_TIMEOUT_SECS"),
+        }
     })
 }
 
