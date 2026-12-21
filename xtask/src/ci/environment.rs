@@ -20,6 +20,8 @@ use super::{
 };
 use crate::{consts, job::is_gitlab};
 
+mod native;
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum CacheTrust {
@@ -215,6 +217,11 @@ impl CiEnvironment {
         insert(&mut vars, "CARGO_INCREMENTAL", "0");
         if let Some(dir) = target.cargo_dir() {
             insert(&mut vars, "CARGO_TARGET_DIR", dir);
+        }
+        if cfg!(target_os = "linux")
+            && let Target::Alias { alias, build } = &target
+        {
+            native::configure(&mut vars, build.path(), alias, &process_var)?;
         }
         // Same reasoning as the justfile's: the system git fetches a large
         // git history far faster, but it fetches with the machine's
