@@ -415,6 +415,14 @@ fn ios_rust_from_archive(
     )
 }
 
+fn ios_sim_runner(xcrun: &str, uuid: &str, core_simctl: &Path, is_recording: bool) -> String {
+    if !is_recording && xcrun == "xcrun" && core_simctl.is_file() {
+        format!("{} spawn {uuid}", core_simctl.display())
+    } else {
+        format!("{xcrun} simctl spawn {uuid}")
+    }
+}
+
 /// Shared Simulator SDK lookup, bindgen/env setup, and `JUnit` verdict for
 /// iOS Rust tests. Removes `SDKROOT` because Cargo builds host dependencies
 /// beside the simulator target.
@@ -437,7 +445,12 @@ fn run_ios_rust_command(
     command
         .env(
             "CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER",
-            format!("{} simctl spawn {}", simulator.xcrun, simulator.uuid),
+            ios_sim_runner(
+                simulator.xcrun,
+                &simulator.uuid,
+                Path::new(consts::CORE_SIMULATOR_SIMCTL),
+                process.is_recording(),
+            ),
         )
         .env(
             "IPHONEOS_DEPLOYMENT_TARGET",
@@ -845,7 +858,7 @@ mod tests {
     use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
 
     use self::consts::{SERVER_READY_TIMEOUT, UUID};
-    use super::{Simulator, ios_test, run_on_simulator};
+    use super::{Simulator, ios_sim_runner, ios_test, run_on_simulator};
     use crate::{
         child::Cancel,
         ci::{
@@ -1417,6 +1430,43 @@ deployment-target = "17.3"
             root.join(".config/nextest.toml"),
         )?;
         Ok(directory)
+    }
+
+    #[test]
+    fn ios_rust_runner_bypasses_only_the_default_xcrun_on_real_hosts() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let core = directory.path().join("simctl");
+        let missing = directory.path().join("missing-simctl");
+        fs::write(&core, "fixture")?;
+        for (xcrun, recording, path, expected) in [
+            (
+                "xcrun",
+                false,
+                core.as_path(),
+                format!("{} spawn {UUID}", core.display()),
+            ),
+            (
+                "/fixture/xcrun",
+                false,
+                core.as_path(),
+                format!("/fixture/xcrun simctl spawn {UUID}"),
+            ),
+            (
+                "xcrun",
+                true,
+                core.as_path(),
+                format!("xcrun simctl spawn {UUID}"),
+            ),
+            (
+                "xcrun",
+                false,
+                missing.as_path(),
+                format!("xcrun simctl spawn {UUID}"),
+            ),
+        ] {
+            assert_eq!(ios_sim_runner(xcrun, UUID, path, recording), expected);
+        }
+        Ok(())
     }
 
     #[test]
