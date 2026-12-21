@@ -27,8 +27,12 @@ where
     target: PrefetchTarget<S>,
 }
 
-struct ActiveJob {
+struct ActiveJob<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
     key: ResourceKey,
+    store: AssetStore<S>,
     cancel: CancelToken,
     generation: u64,
 }
@@ -39,6 +43,9 @@ where
 {
     key: ResourceKey,
     lease: Option<ResourceLease<S>>,
+    generation: Option<u64>,
+    /// An unwritten transfer held for playback until completion or release.
+    cancel: Option<CancelToken>,
 }
 
 struct State<S>
@@ -48,7 +55,7 @@ where
     wanted_queue: Vec<PrefetchTarget<S>>,
     tried_set: HashSet<ResourceKey>,
     taken_set: VecDeque<Taken<S>>,
-    active_job: Option<ActiveJob>,
+    active_job: Option<ActiveJob<S>>,
     generation: u64,
     started: bool,
 }
@@ -117,19 +124,23 @@ where
         drop(state);
         if start && let Some(runtime) = &self.runtime {
             let worker = Arc::clone(&self.worker);
-            drop(spawn_on(runtime, async move { worker.run().await }));
+            let task_runtime = runtime.clone();
+            drop(spawn_on(
+                runtime,
+                async move { worker.run(task_runtime).await },
+            ));
         }
         if changed || start {
             self.worker.wake.notify_one();
         }
     }
 
-    /// Cancel I/O immediately. The asset election holds playback behind the
-    /// current chunk until File leaves its prefix; the control thread never waits.
+    /// Transfer an unwritten request to playback without restarting it.
+    /// A written prefix can release its writer for playback to resume.
     pub(crate) fn take_over(&self, key: &ResourceKey) {
         let mut state = self.worker.state.lock();
         state.generation += 1;
-        let taken = state
+        let mut taken = state
             .taken_set
             .iter()
             .position(|taken| &taken.key == key)
@@ -137,7 +148,15 @@ where
             .unwrap_or_else(|| Taken {
                 key: key.clone(),
                 lease: None,
+                generation: None,
+                cancel: None,
             });
+        if let Some(job) = state.active_job.as_ref().filter(|job| &job.key == key) {
+            taken.generation = Some(job.generation);
+            if !job.store.contains_range(key, 0..1) {
+                taken.cancel = state.active_job.take().map(|job| job.cancel);
+            }
+        }
         state.taken_set.push_back(taken);
         let released = if state.taken_set.len() > 16 {
             state.taken_set.pop_front()
@@ -150,7 +169,11 @@ where
             job.cancel.cancel();
         }
         drop(state);
-        drop(released);
+        if let Some(taken) = released
+            && let Some(cancel) = &taken.cancel
+        {
+            cancel.cancel();
+        }
         self.worker.wake.notify_one();
     }
 
@@ -160,8 +183,13 @@ where
         let mut released: Vec<ResourceLease<S>> = Vec::new();
         state.taken_set.retain_mut(|taken| {
             let keep = keys.contains(&taken.key);
-            if !keep && let Some(lease) = taken.lease.take() {
-                released.push(lease);
+            if !keep {
+                if let Some(cancel) = &taken.cancel {
+                    cancel.cancel();
+                }
+                if let Some(lease) = taken.lease.take() {
+                    released.push(lease);
+                }
             }
             keep
         });
@@ -187,7 +215,7 @@ impl<S> Worker<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    async fn run(&self) {
+    async fn run(self: Arc<Self>, runtime: Handle) {
         loop {
             let wake = self.wake.notified();
             if self.cancel.is_cancelled() {
@@ -204,29 +232,13 @@ where
                     store.resource_state(&key),
                     Ok(AssetResourceState::Committed { .. } | AssetResourceState::Active)
                 );
-                let Some(cancel) = self.claim(&key, generation, ready) else {
+                let Some(cancel) = self.claim(&key, generation, ready, &store) else {
                     continue;
                 };
-                let mut lease = match config.prefetch(cancel).await {
-                    Ok(lease) => lease,
-                    Err(error) => {
-                        warn!(%error, "queue prefetch ended before completion");
-                        None
-                    }
-                };
-                let mut state = self.state.lock();
-                if let Some(taken) = state.taken_set.iter_mut().find(|taken| taken.key == key) {
-                    std::mem::swap(&mut taken.lease, &mut lease);
-                }
-                if state
-                    .active_job
-                    .as_ref()
-                    .is_some_and(|job| job.generation == generation && job.key == key)
-                {
-                    state.active_job = None;
-                }
-                drop(state);
-                drop(lease);
+                let worker = Arc::clone(&self);
+                drop(spawn_on(&runtime, async move {
+                    worker.prefetch(key, generation, config, cancel).await;
+                }));
                 continue;
             }
             tokio::select! {
@@ -236,7 +248,47 @@ where
         }
     }
 
-    fn claim(&self, key: &ResourceKey, generation: u64, ready: bool) -> Option<CancelToken> {
+    async fn prefetch(
+        &self,
+        key: ResourceKey,
+        generation: u64,
+        config: ResourceConfig<S>,
+        cancel: CancelToken,
+    ) {
+        let mut lease = match config.prefetch(cancel).await {
+            Ok(lease) => lease,
+            Err(error) => {
+                warn!(%error, "queue prefetch ended before completion");
+                None
+            }
+        };
+        let mut state = self.state.lock();
+        if let Some(taken) = state
+            .taken_set
+            .iter_mut()
+            .find(|taken| taken.key == key && taken.generation == Some(generation))
+        {
+            std::mem::swap(&mut taken.lease, &mut lease);
+        }
+        if state
+            .active_job
+            .as_ref()
+            .is_some_and(|job| job.generation == generation && job.key == key)
+        {
+            state.active_job = None;
+        }
+        drop(state);
+        drop(lease);
+        self.wake.notify_one();
+    }
+
+    fn claim(
+        &self,
+        key: &ResourceKey,
+        generation: u64,
+        ready: bool,
+        store: &AssetStore<S>,
+    ) -> Option<CancelToken> {
         let mut state = self.state.lock();
         if self.cancel.is_cancelled()
             || state.generation != generation
@@ -252,6 +304,7 @@ where
         let cancel = self.cancel.child();
         state.active_job = Some(ActiveJob {
             key: key.clone(),
+            store: store.clone(),
             cancel: cancel.clone(),
             generation,
         });
@@ -261,6 +314,9 @@ where
 
     fn candidate(&self) -> Option<Candidate<S>> {
         let state = self.state.lock();
+        if state.active_job.is_some() {
+            return None;
+        }
         let candidate = state
             .wanted_queue
             .iter()
