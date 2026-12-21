@@ -29,6 +29,8 @@ mod consts {
     pub(super) const MB: usize = 1024 * 1024;
     pub(super) const BUDGET_RUNS: usize = 3;
     pub(super) const READ_FRAMES: usize = 4096;
+    /// Linux RSS scans walk process page tables. Keep them out of most PCM reads.
+    pub(super) const RSS_READ_INTERVAL: usize = 16;
     /// Upper bound on one drain. Nothing paces the reader, so healthy drains
     /// end fast. This fails stalled streams instead of hanging.
     pub(super) const DRAIN_LIMIT: Duration = Duration::from_secs(20);
@@ -87,7 +89,8 @@ enum DrainEnd {
 
 /// RSS along one read of a stream to its end, and how that read finished.
 struct Drain {
-    samples: Vec<usize>,
+    samples: Vec<(usize, usize)>,
+    reads: usize,
     end: DrainEnd,
     elapsed: Duration,
 }
@@ -97,30 +100,36 @@ impl Drain {
     ///
     /// Panics on any other ending. An early stop still produces numbers that
     /// pass every budget, leaving the assertions below unable to fail.
-    fn complete_samples(&self) -> &[usize] {
+    fn complete_samples(&self) -> &[(usize, usize)] {
         match &self.end {
-            DrainEnd::Eof => {}
+            DrainEnd::Eof if self.elapsed < consts::DRAIN_LIMIT => {}
             DrainEnd::Failed(error) => panic!(
                 "drain failed after {:?} and {} reads: {error}",
-                self.elapsed,
-                self.samples.len(),
+                self.elapsed, self.reads,
             ),
             DrainEnd::Unready { reason, position } => panic!(
                 "drain requires blocking PCM reads: {reason:?} at {position:?} after {} reads",
-                self.samples.len(),
+                self.reads,
             ),
-            DrainEnd::Deadline => panic!(
+            DrainEnd::Eof | DrainEnd::Deadline => panic!(
                 "drain reached its deadline after {:?} and {} reads",
-                self.elapsed,
-                self.samples.len(),
+                self.elapsed, self.reads,
             ),
         }
         assert!(
-            self.samples.len() / consts::WARMUP_SHARE > consts::SETTLE_READS,
+            self.reads / consts::WARMUP_SHARE > consts::SETTLE_READS,
             "drain produced {} reads, so its warmup share is {} and RSS needs {} \
              to settle - warmup would be read off the ramp",
-            self.samples.len(),
-            self.samples.len() / consts::WARMUP_SHARE,
+            self.reads,
+            self.reads / consts::WARMUP_SHARE,
+            consts::SETTLE_READS,
+        );
+        let warmup_reads = self.reads / consts::WARMUP_SHARE;
+        assert!(
+            self.samples
+                .iter()
+                .any(|&(read, _)| read > consts::SETTLE_READS && read <= warmup_reads),
+            "warmup has no RSS sample after settling at {} reads",
             consts::SETTLE_READS,
         );
         &self.samples
@@ -136,16 +145,18 @@ fn ladder_url(server: &TestServerHelper) -> Url {
     server.asset("hls-rss/master.m3u8")
 }
 
-/// Reads `audio` to the end of the stream, sampling RSS after every read that
-/// delivered frames.
+/// Read through natural EOF and sample RSS at a fixed read interval.
 ///
-/// The fixture must wait for producer PCM rather than return `Pending`: polling
-/// an empty worker-backed reader competes with the producer and measures the
-/// polling/diagnostic workload. Sample every successful read through natural EOF;
-/// keep the existing total deadline and reject a nonblocking fixture immediately.
-fn drain_sampling_rss<A: AudioRead>(audio: &mut A) -> Drain {
+/// Include the first read and final partial interval. Keep warmup in read units.
+/// Reject nonblocking fixtures: polling competes with the producer and measures
+/// the diagnostic workload instead of playback. The total deadline stays fixed.
+fn drain_sampling_rss<A: AudioRead>(
+    audio: &mut A,
+    mut physical_memory: impl FnMut() -> Option<usize>,
+) -> Drain {
     let mut buf = vec![0f32; consts::READ_FRAMES];
     let mut samples = Vec::new();
+    let mut reads = 0usize;
     let start = Instant::now();
 
     let end = loop {
@@ -153,20 +164,32 @@ fn drain_sampling_rss<A: AudioRead>(audio: &mut A) -> Drain {
             break DrainEnd::Deadline;
         }
         match audio.read(&mut buf) {
-            Ok(ReadOutcome::Eof { .. }) => break DrainEnd::Eof,
+            Ok(ReadOutcome::Eof { .. }) => {
+                if reads > 0
+                    && samples.last().is_none_or(|&(read, _)| read != reads)
+                    && let Some(rss) = physical_memory()
+                {
+                    samples.push((reads, rss));
+                }
+                break DrainEnd::Eof;
+            }
             Ok(ReadOutcome::Frames { .. }) => {}
             Ok(ReadOutcome::Pending { reason, position }) => {
                 break DrainEnd::Unready { reason, position };
             }
             Err(error) => break DrainEnd::Failed(error),
         }
-        if let Some(rss) = platform::physical_memory() {
-            samples.push(rss);
+        reads += 1;
+        if (reads == 1 || reads.is_multiple_of(consts::RSS_READ_INTERVAL))
+            && let Some(rss) = physical_memory()
+        {
+            samples.push((reads, rss));
         }
     };
 
     Drain {
         samples,
+        reads,
         end,
         elapsed: start.elapsed(),
     }
@@ -205,24 +228,26 @@ async fn test_hls_playback_rss_within_budget(
                 .expect("audio creation");
         let mut audio = kithara_integration_tests::mock::with_blocking_reads(audio);
 
-        let drain = spawn_blocking(move || drain_sampling_rss(&mut audio))
-            .await
-            .expect("spawn_blocking");
+        let drain =
+            spawn_blocking(move || drain_sampling_rss(&mut audio, platform::physical_memory))
+                .await
+                .expect("spawn_blocking");
 
         let samples = drain.complete_samples();
         let peak_rss = samples
             .iter()
-            .copied()
+            .map(|&(_, rss)| rss)
             .max()
             .expect("a complete drain has samples");
         let delta = peak_rss.saturating_sub(baseline_rss);
         run_deltas.push(delta);
 
         info!(
-            "Run {run}: baseline={:.1}MB peak={:.1}MB delta={:.1}MB reads={} elapsed={:?}",
+            "Run {run}: baseline={:.1}MB peak={:.1}MB delta={:.1}MB reads={} scans={} elapsed={:?}",
             baseline_rss as f64 / consts::MB as f64,
             peak_rss as f64 / consts::MB as f64,
             delta as f64 / consts::MB as f64,
+            drain.reads,
             samples.len(),
             drain.elapsed,
         );
@@ -280,23 +305,24 @@ async fn test_hls_playback_no_rss_leak(
             .expect("audio creation");
     let mut audio = kithara_integration_tests::mock::with_blocking_reads(audio);
 
-    let drain = spawn_blocking(move || drain_sampling_rss(&mut audio))
+    let drain = spawn_blocking(move || drain_sampling_rss(&mut audio, platform::physical_memory))
         .await
         .expect("spawn_blocking");
 
     let samples = drain.complete_samples();
-    let warmup_reads = samples.len() / consts::WARMUP_SHARE;
-    let warmup_rss = samples[..warmup_reads]
+    let warmup_reads = drain.reads / consts::WARMUP_SHARE;
+    let warmup_rss = samples
         .iter()
-        .copied()
+        .filter(|&&(read, _)| read <= warmup_reads)
+        .map(|&(_, rss)| rss)
         .max()
         .expect("a complete drain has a warmup share");
-    let final_rss = *samples.last().expect("a complete drain has samples");
+    let final_rss = samples.last().expect("a complete drain has samples").1;
     let growth = final_rss.saturating_sub(warmup_rss);
 
     info!(
         "Leak test (os={} arch={} source={}): warmup={:.1}MB final={:.1}MB growth={:.1}MB tolerance={}MB \
-         reads={} warmup_reads={warmup_reads}",
+         reads={} scans={} warmup_reads={warmup_reads}",
         std::env::consts::OS,
         std::env::consts::ARCH,
         platform::RSS_SOURCE,
@@ -304,6 +330,7 @@ async fn test_hls_playback_no_rss_leak(
         final_rss as f64 / consts::MB as f64,
         growth as f64 / consts::MB as f64,
         consts::LEAK_TOLERANCE_MB,
+        drain.reads,
         samples.len(),
     );
 
@@ -361,7 +388,7 @@ fn pending_pcm_is_not_polled_as_rss_playback() {
     }
 
     let mut audio = PendingReader { reads: 0 };
-    let drain = drain_sampling_rss(&mut audio);
+    let drain = drain_sampling_rss(&mut audio, platform::physical_memory);
     assert!(matches!(
         drain.end,
         DrainEnd::Unready {
@@ -374,4 +401,88 @@ fn pending_pcm_is_not_polled_as_rss_playback() {
         drain.samples.is_empty(),
         "pending reads are not RSS samples"
     );
+}
+
+/// RSS scans have a fixed read cadence and include the final partial interval.
+#[kithara::test(native)]
+fn rss_sampling_does_not_scan_each_pcm_read() {
+    use std::num::{NonZeroU32, NonZeroUsize};
+
+    use kithara::signal::AudioSpec;
+
+    struct FramesReader {
+        remaining: usize,
+    }
+
+    impl AudioRead for FramesReader {
+        fn position(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        fn read(&mut self, _output: &mut [f32]) -> Result<ReadOutcome, AudioReadError> {
+            if self.remaining == 0 {
+                return Ok(ReadOutcome::Eof {
+                    position: self.position(),
+                });
+            }
+            self.remaining -= 1;
+            Ok(ReadOutcome::Frames {
+                count: NonZeroUsize::new(1).expect("one sample"),
+                position: self.position(),
+                source_span: None,
+            })
+        }
+
+        fn read_planar<'a>(
+            &mut self,
+            _output: &'a mut [&'a mut [f32]],
+        ) -> Result<ReadOutcome, AudioReadError> {
+            self.read(&mut [])
+        }
+
+        fn spec(&self) -> AudioSpec {
+            AudioSpec::stereo(NonZeroU32::new(48_000).expect("test sample rate is nonzero"))
+        }
+    }
+
+    let mut audio = FramesReader { remaining: 1203 };
+    let mut scans = 0;
+    let drain = drain_sampling_rss(&mut audio, || {
+        scans += 1;
+        Some(scans)
+    });
+    assert!(matches!(drain.end, DrainEnd::Eof));
+    assert_eq!(audio.remaining, 0, "sampling preserves natural EOF");
+    assert_eq!(scans, 77, "sample the first read, each 16th read, and EOF");
+    let samples = drain.complete_samples();
+    assert_eq!(drain.reads, 1203, "warmup counts PCM reads, not scans");
+    assert_eq!(samples[0], (1, 1));
+    assert_eq!(samples[1], (16, 2));
+    assert_eq!(samples.last(), Some(&(1203, 77)));
+}
+
+/// A read count alone cannot show that a sparse warmup clears the RSS ramp.
+#[kithara::test(native)]
+#[should_panic(expected = "warmup has no RSS sample after settling")]
+fn sparse_warmup_must_contain_a_settled_rss_sample() {
+    let drain = Drain {
+        samples: vec![(1, 0), (256, 0), (1032, 1)],
+        reads: 1032,
+        end: DrainEnd::Eof,
+        elapsed: Duration::ZERO,
+    };
+    drain.complete_samples();
+}
+
+/// The terminal RSS scan stays inside the same drain deadline.
+#[kithara::test(native)]
+#[should_panic(expected = "drain reached its deadline")]
+fn terminal_rss_sample_does_not_extend_the_deadline() {
+    let drain = Drain {
+        samples: vec![(288, 1), (1203, 1)],
+        reads: 1203,
+        end: DrainEnd::Eof,
+        elapsed: consts::DRAIN_LIMIT,
+    };
+    drain.complete_samples();
 }

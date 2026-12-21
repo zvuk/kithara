@@ -140,36 +140,7 @@ fn execute(command: AppleCommand, process: &Process, tools: &ToolsConfig) -> Res
             skip_framework,
         } => integration_regressions(name.as_deref(), skip_framework, process, tools),
         AppleCommand::Doc { hosting_base } => {
-            process.run(
-                tools.program("just"),
-                &["_xtask", "apple", "docgen"],
-                "generate Apple documentation extensions",
-            )?;
-            fs::create_dir_all(process.root().join("docs-build"))?;
-            let mut command = process.command(tools.program("swift"));
-            command
-                .args([
-                    "package",
-                    "--allow-writing-to-directory",
-                    "./docs-build",
-                    "generate-documentation",
-                    "--target",
-                    "Kithara",
-                    "--target",
-                    "KitharaRx",
-                    "--enable-experimental-combined-documentation",
-                    "--output-path",
-                    "./docs-build/Kithara.doccarchive",
-                ])
-                .env("KITHARA_LOCAL_DEV", "1");
-            if let Some(base) = hosting_base {
-                command.args([
-                    "--transform-for-static-hosting",
-                    "--hosting-base-path",
-                    &base,
-                ]);
-            }
-            process.run_command(&mut command, "build Swift documentation")
+            super::docs::build(hosting_base.as_deref(), process, tools)
         }
         _ => bail!("Apple build commands must use their build owner"),
     }
@@ -958,45 +929,6 @@ mod tests {
                 .to_string()
                 .contains("unknown integration regression test")
         );
-    }
-
-    #[test]
-    fn documentation_keeps_both_targets_and_optional_static_hosting() {
-        let root = tempfile::tempdir().unwrap();
-        for hosting_base in [None, Some("kithara/apple".to_owned())] {
-            let process = Process::recording(root.path(), Recording::default());
-            execute(
-                AppleCommand::Doc {
-                    hosting_base: hosting_base.clone(),
-                },
-                &process,
-                &ToolsConfig::default(),
-            )
-            .unwrap();
-            let recording = process.recorded().unwrap();
-            assert_eq!(recording.steps().len(), 2);
-            assert_eq!(recording.steps()[0].args, ["_xtask", "apple", "docgen"]);
-            let step = &recording.steps()[1];
-            assert_eq!(step.program, "swift");
-            assert_eq!(step.env["KITHARA_LOCAL_DEV"], "1");
-            assert!(
-                step.args
-                    .windows(4)
-                    .any(|args| args == ["--target", "Kithara", "--target", "KitharaRx"])
-            );
-            assert_eq!(
-                step.args
-                    .iter()
-                    .any(|arg| arg == "--transform-for-static-hosting"),
-                hosting_base.is_some()
-            );
-            if let Some(base) = hosting_base {
-                assert!(
-                    step.args
-                        .ends_with(&["--hosting-base-path".to_owned(), base])
-                );
-            }
-        }
     }
 
     #[cfg(unix)]
