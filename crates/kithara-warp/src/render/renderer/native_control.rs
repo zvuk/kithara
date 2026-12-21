@@ -398,7 +398,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
 
 #[cfg(all(test, feature = "stretch-signalsmith"))]
 mod tests {
-    use std::num::{NonZeroU32, NonZeroU64};
+    use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 
     use kithara_signal::{AudioSpec, ExponentialApproach};
     use kithara_stretch::StretchKind;
@@ -503,5 +503,34 @@ mod tests {
                 .expect("endpoint comparison")
         );
         assert!(!cache_piece_matches(span, current, 0, 0, 112).expect("interior comparison"));
+    }
+
+    #[kithara::test]
+    fn native_cache_packet_ceiling_respects_prepared_storage() {
+        let spec = AudioSpec::stereo(NonZeroU32::new(8_000).expect("sample rate"));
+        let config = WarpConfig::builder()
+            .backend(StretchKind::Signalsmith)
+            .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+            .source_block_frames(NonZeroUsize::new(65_536).expect("source limit"))
+            .build();
+        let renderer = Warp::new((), &config).renderer(spec, pools());
+        let capabilities = renderer
+            .engine
+            .as_ref()
+            .expect("prepared engine")
+            .capabilities();
+        let frames = renderer
+            .native_projection_packet(0.625, capabilities)
+            .expect("packet bound");
+        let capacity = renderer
+            .projection
+            .as_ref()
+            .expect("native projection")
+            .buffers[0]
+            .capacity()
+            / usize::from(spec.channels());
+        assert!(frames <= capacity);
+        assert!(frames <= capabilities.max_output_frames());
+        assert!(frames > 480, "prepared storage admits a control bridge");
     }
 }

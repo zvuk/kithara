@@ -91,7 +91,15 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             .source_block_frames
             .get()
             .min(capabilities.max_source_frames());
-        let output = capabilities.max_output_frames();
+        let output = self
+            .projection
+            .as_ref()
+            .ok_or(ElasticError::PoolCapacity)?
+            .buffers[0]
+            .capacity()
+            .checked_div(usize::from(self.spec.channels()))
+            .ok_or(ElasticError::SampleCountOverflow)?
+            .min(capabilities.max_output_frames());
         if let Some(boundary) = [
             envelope.min_source_frames_per_output(),
             envelope.max_source_frames_per_output(),
