@@ -28,8 +28,10 @@ use crate::{
 struct Snapshot;
 
 impl Snapshot {
-    const SCHEMA: &str = "kithara-target-snapshot-v5";
+    const SCHEMA: &str = "kithara-target-snapshot-v6";
     const PREFIX: &str = "target-snapshots";
+    /// Local provenance, established only by restore or successful publication.
+    const MARKER: &str = ".kithara-target-snapshot";
 
     fn object(fingerprint: &str, checksum: &str) -> String {
         format!("{}/{fingerprint}/{checksum}.tar", Self::PREFIX)
@@ -144,7 +146,18 @@ pub(crate) fn restore_for_lane(
     if target.is_dir() {
         require_target(target, false)?;
         if !target_is_empty(target)? {
-            info!(path = %target.display(), "retained warm target directory");
+            if read_marker(target, Snapshot::MARKER)?.as_deref() != Some(fingerprint.as_str()) {
+                match fs::remove_file(target.join(Snapshot::MARKER)) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error).context("invalidate retained target provenance");
+                    }
+                }
+                info!(path = %target.display(), "retained target has no matching provenance; snapshot publication disabled");
+                return Ok(None);
+            }
+            info!(path = %target.display(), "retained target matches snapshot identity");
             let published = Client::load(rc)?
                 .latest(Snapshot::PREFIX, &fingerprint)?
                 .is_some();
@@ -160,7 +173,8 @@ fn snapshot_to_publish(fingerprint: String, restored: bool) -> Option<String> {
 }
 
 pub(crate) fn publish_for_lane(target: &Path, fingerprint: &str, rc: &Path) -> Result<()> {
-    publish(target, fingerprint, rc)
+    publish(target, fingerprint, rc)?;
+    write_marker(target, Snapshot::MARKER, fingerprint)
 }
 
 /// What a restore found. Three outcomes used to share one warning, making a
@@ -188,7 +202,7 @@ pub(crate) fn restore_sources(
     fs::create_dir_all(cargo_home)?;
     {
         let _sources = lock_sources(cargo_home, None)?;
-        if read_marker(cargo_home)?.as_deref() == Some(fingerprint.as_str()) {
+        if read_marker(cargo_home, Sources::MARKER)?.as_deref() == Some(fingerprint.as_str()) {
             return Ok(Restored::AlreadyPresent);
         }
     }
@@ -203,7 +217,7 @@ pub(crate) fn restore_sources(
         file_sha256(archive.path())? == expected,
         "source snapshot checksum mismatch"
     );
-    verify_archive(archive.path())?;
+    verify_archive(archive.path(), ArchiveKind::Sources)?;
     fs::create_dir_all(cargo_home)
         .with_context(|| format!("create cargo home {}", cargo_home.display()))?;
     let _sources = lock_sources(cargo_home, None)?;
@@ -215,7 +229,7 @@ pub(crate) fn restore_sources(
             .arg(cargo_home),
         "restore source snapshot",
     )?;
-    write_marker(cargo_home, &fingerprint)?;
+    write_marker(cargo_home, Sources::MARKER, &fingerprint)?;
     info!(%fingerprint, object, "restored dependency sources");
     Ok(Restored::Layer(object))
 }
@@ -382,8 +396,8 @@ fn sources_fingerprint(root: &Path) -> Result<String> {
     Ok(hex::encode(hash.finalize()))
 }
 
-fn read_marker(cargo_home: &Path) -> Result<Option<String>> {
-    let marker = cargo_home.join(Sources::MARKER);
+fn read_marker(directory: &Path, name: &str) -> Result<Option<String>> {
+    let marker = directory.join(name);
     if !marker.is_file() {
         return Ok(None);
     }
@@ -394,8 +408,8 @@ fn read_marker(cargo_home: &Path) -> Result<Option<String>> {
     Ok(Some(value))
 }
 
-fn write_marker(cargo_home: &Path, fingerprint: &str) -> Result<()> {
-    let marker = cargo_home.join(Sources::MARKER);
+fn write_marker(directory: &Path, name: &str, fingerprint: &str) -> Result<()> {
+    let marker = directory.join(name);
     fs::write(&marker, fingerprint).with_context(|| format!("write {}", marker.display()))
 }
 
@@ -514,7 +528,7 @@ fn build_pins(pins: BTreeMap<String, toml::Value>) -> Result<BTreeMap<String, to
                     .filter(|name| {
                         matches!(
                             name.split('@').next(),
-                            Some("cmake" | "ffmpeg" | "pkg-config" | "node" | "openjdk")
+                            Some("cmake" | "ffmpeg" | "mac" | "pkg-config" | "node" | "openjdk")
                         )
                     })
                     .collect();
@@ -603,6 +617,8 @@ fn publish(target: &Path, fingerprint: &str, rc: &Path) -> Result<()> {
             ))
             .arg(format!("--exclude={}", consts::SOURCES_RECORD))
             .arg(format!("--exclude={}", consts::IOS_BUILD_RETENTION_MARKER))
+            .arg(format!("--exclude={}", consts::CARGO_TIMINGS_DIR))
+            .arg(format!("--exclude={}", Snapshot::MARKER))
             .arg("--directory")
             .arg(target)
             .arg("."),
@@ -635,7 +651,7 @@ fn restore(target: &Path, fingerprint: &str, rc: &Path) -> Result<bool> {
         file_sha256(archive.path())? == expected,
         "target snapshot checksum mismatch"
     );
-    verify_archive(archive.path())?;
+    verify_archive(archive.path(), ArchiveKind::Target)?;
     run_command(
         Command::new("tar")
             .args(["--extract", "--zstd", "--file"])
@@ -644,6 +660,7 @@ fn restore(target: &Path, fingerprint: &str, rc: &Path) -> Result<bool> {
             .arg(target),
         "restore target snapshot",
     )?;
+    write_marker(target, Snapshot::MARKER, fingerprint)?;
     info!(%fingerprint, object, "restored immutable target snapshot");
     Ok(true)
 }
@@ -715,7 +732,13 @@ fn validate_component(value: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
-fn verify_archive(archive: &Path) -> Result<()> {
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ArchiveKind {
+    Sources,
+    Target,
+}
+
+fn verify_archive(archive: &Path, kind: ArchiveKind) -> Result<()> {
     let output = Command::new("tar")
         .args(["--list", "--zstd", "--file"])
         .arg(archive)
@@ -744,11 +767,19 @@ fn verify_archive(archive: &Path) -> Result<()> {
                 lease::FILE,
                 lease::HEARTBEAT,
                 consts::SOURCES_RECORD,
-                consts::IOS_BUILD_RETENTION_MARKER
+                consts::IOS_BUILD_RETENTION_MARKER,
+                Snapshot::MARKER,
             ]
             .iter()
             .any(|name| relative == Path::new(name)),
             "snapshot archive contains live build ownership metadata"
+        );
+        ensure!(
+            kind != ArchiveKind::Target
+                || !relative
+                    .components()
+                    .any(|part| part.as_os_str() == consts::CARGO_TIMINGS_DIR),
+            "target snapshot archive contains job timing evidence"
         );
     }
     Ok(())
@@ -921,6 +952,53 @@ mod tests {
     }
 
     #[test]
+    fn monkeys_audio_homebrew_pin_changes_invalidate_target_keys() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join(".config")).unwrap();
+        fs::write(root.path().join("Cargo.lock"), "lock").unwrap();
+        let pins = root.path().join(".config/ci-pins.toml");
+        fs::write(&pins, "brew_formulae = ['mac']\n").unwrap();
+        let before = fingerprint("apple-test", "cargo", "host", root.path(), root.path()).unwrap();
+        fs::write(&pins, "brew_formulae = ['mac@14']\n").unwrap();
+        assert_ne!(
+            before,
+            fingerprint("apple-test", "cargo", "host", root.path(), root.path()).unwrap()
+        );
+    }
+
+    #[test]
+    fn snapshots_reject_job_timing_evidence_at_every_target_depth() {
+        let root = tempfile::tempdir().unwrap();
+        for path in [
+            "cargo-timings/old.html",
+            "wasm32-unknown-unknown/cargo-timings/old.html",
+        ] {
+            let report = root.path().join(path);
+            fs::create_dir_all(report.parent().unwrap()).unwrap();
+            fs::write(&report, "another job").unwrap();
+            let archive = root.path().join("snapshot.tar");
+            run_command(
+                Command::new("tar")
+                    .args(["--create", "--zstd", "--file"])
+                    .arg(&archive)
+                    .arg("-C")
+                    .arg(root.path())
+                    .arg(path),
+                "archive foreign timing evidence",
+            )
+            .unwrap();
+            assert!(
+                verify_archive(&archive, ArchiveKind::Target).is_err(),
+                "{path}"
+            );
+            assert!(
+                verify_archive(&archive, ArchiveKind::Sources).is_ok(),
+                "source paths are not job evidence"
+            );
+        }
+    }
+
+    #[test]
     fn mixed_install_lists_keep_native_abi_and_build_tools_only() {
         let select = |text: &str| build_pins(toml::from_str(text).unwrap()).unwrap();
         let original = select(
@@ -1021,10 +1099,13 @@ mod tests {
     fn a_source_layer_is_recognised_by_its_marker() {
         let home = tempfile::tempdir().expect("a temporary cargo home");
 
-        assert_eq!(read_marker(home.path()).expect("a marker read"), None);
-        write_marker(home.path(), "fingerprint").expect("a marker write");
         assert_eq!(
-            read_marker(home.path()).expect("a marker read"),
+            read_marker(home.path(), Sources::MARKER).expect("a marker read"),
+            None
+        );
+        write_marker(home.path(), Sources::MARKER, "fingerprint").expect("a marker write");
+        assert_eq!(
+            read_marker(home.path(), Sources::MARKER).expect("a marker read"),
             Some("fingerprint".to_owned())
         );
     }
@@ -1231,6 +1312,7 @@ mod tests {
             lease::HEARTBEAT,
             consts::SOURCES_RECORD,
             consts::IOS_BUILD_RETENTION_MARKER,
+            Snapshot::MARKER,
         ] {
             fs::write(directory.path().join(name), "foreign owner").unwrap();
             let archive = directory.path().join("snapshot.tar");
@@ -1243,7 +1325,10 @@ mod tests {
                 .status()
                 .unwrap();
             assert!(status.success());
-            assert!(verify_archive(&archive).is_err(), "{name}");
+            assert!(
+                verify_archive(&archive, ArchiveKind::Target).is_err(),
+                "{name}"
+            );
         }
     }
 
@@ -1807,7 +1892,19 @@ exec '{tar}' "$@"
         fs::create_dir_all(&target).unwrap();
         let home = directory.join("cargo");
         fs::write(target.join(consts::SOURCES_RECORD), "initial claim").unwrap();
-        fs::write(target.join("retained-output"), "previous successful build").unwrap();
+        let partial = target.join("partial-output");
+        fs::write(&partial, "unrelated partial build").unwrap();
+        assert_eq!(
+            restore_for_lane("lint", &target, &root, &home, &rc).unwrap(),
+            None
+        );
+        fs::write(target.join(Snapshot::MARKER), "a".repeat(64)).unwrap();
+        assert_eq!(
+            restore_for_lane("lint", &target, &root, &home, &rc).unwrap(),
+            None
+        );
+        assert!(!target.join(Snapshot::MARKER).exists());
+        fs::remove_file(partial).unwrap();
         let fingerprint = restore_for_lane("lint", &target, &root, &home, &rc)
             .unwrap()
             .expect("an empty store needs a publisher");
@@ -1827,7 +1924,19 @@ exec '{tar}' "$@"
             "old custody",
         )
         .unwrap();
+        for prefix in ["", "wasm32-unknown-unknown"] {
+            let report = target
+                .join(prefix)
+                .join(consts::CARGO_TIMINGS_DIR)
+                .join(consts::CARGO_TIMING_FILE);
+            fs::create_dir_all(report.parent().unwrap()).unwrap();
+            fs::write(report, "another job's timing evidence").unwrap();
+        }
         publish_for_lane(&target, &fingerprint, &rc).unwrap();
+        assert_eq!(
+            fs::read_to_string(target.join(Snapshot::MARKER)).unwrap(),
+            fingerprint
+        );
 
         fs::remove_dir_all(&target).unwrap();
         fs::create_dir_all(&target).unwrap();
@@ -1840,6 +1949,24 @@ exec '{tar}' "$@"
         );
         assert_staged_in_scratch(&directory, &target, 2);
         assert!(!target.join(consts::IOS_BUILD_RETENTION_MARKER).exists());
+        assert!(!Command::new("false").status().unwrap().success());
+        for prefix in ["", "wasm32-unknown-unknown"] {
+            assert!(
+                !target.join(prefix).join(consts::CARGO_TIMINGS_DIR).exists(),
+                "failed jobs must not collect restored timing evidence"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(target.join(Snapshot::MARKER)).unwrap(),
+            fingerprint
+        );
+        let stored = directory.join("store/snapshot/kithara-review/target-snapshots");
+        fs::remove_dir_all(stored).unwrap();
+        assert_eq!(
+            restore_for_lane("lint", &target, &root, &home, &rc).unwrap(),
+            Some(fingerprint)
+        );
+
         assert_eq!(
             fs::read_to_string(&output).unwrap(),
             "pub const VALUE: u8 = 7;"
