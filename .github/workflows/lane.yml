@@ -314,4 +314,4 @@ jobs:
         with:
           name: ${{ inputs.artifact-name }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ inputs.artifact-report != '' && steps.report.outputs.path || inputs.artifact-path }}
-          if-no-files-found: ${{ (inputs.artifact-report != '' || steps.lane.outcome == 'success') && 'error' || 'ignore' }}
+          if-no-files-found: ${{ inputs.artifact-report == '' && job.status == 'failure' && 'ignore' || 'error' }}

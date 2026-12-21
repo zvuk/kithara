@@ -3851,7 +3851,7 @@ fn a_report_lane_uploads_its_job_copy_and_fails_a_missing_one() -> anyhow::Resul
     assert_eq!(
         mapping_field(with, "if-no-files-found").as_str(),
         Some(
-            "${{ (inputs.artifact-report != '' || steps.lane.outcome == 'success') && 'error' || 'ignore' }}"
+            "${{ inputs.artifact-report == '' && job.status == 'failure' && 'ignore' || 'error' }}"
         )
     );
     assert!(
@@ -3887,8 +3887,9 @@ fn a_report_lane_uploads_its_job_copy_and_fails_a_missing_one() -> anyhow::Resul
     ] {
         cases.push(serde_json::json!({
             "context": {
-                        "inputs.plan": "",
+                "inputs.plan": "",
                 "steps.lane.outcome": outcome,
+                "job.status": if failure { "failure" } else if outcome == "cancelled" { "cancelled" } else { "success" },
                 "steps.report.outcome": report,
                 "steps.report.outputs.path": if report == "success" { copy } else { "" },
                 // A short write left an ancestor ending as a report's name;
@@ -3905,18 +3906,21 @@ fn a_report_lane_uploads_its_job_copy_and_fails_a_missing_one() -> anyhow::Resul
         }));
     }
     // A path artifact keeps the job's failure as its signal.
-    for (outcome, when, failure, uploaded, missing) in [
-        ("success", "failure", false, None, "error"),
-        ("failure", "failure", true, Some("target/log"), "ignore"),
-        ("success", "always", false, Some("target/log"), "error"),
-        ("failure", "always", true, Some("target/log"), "ignore"),
-        ("skipped", "always", false, Some("target/log"), "ignore"),
-        ("cancelled", "always", false, Some("target/log"), "ignore"),
+    let path = Some("target/log");
+    for (outcome, when, failure, status, uploaded, missing) in [
+        ("success", "failure", false, "success", None, "error"),
+        ("failure", "failure", true, "failure", path, "ignore"),
+        ("success", "always", false, "success", path, "error"),
+        ("failure", "always", true, "failure", path, "ignore"),
+        ("skipped", "always", true, "failure", path, "ignore"),
+        ("skipped", "always", false, "success", path, "error"),
+        ("cancelled", "always", false, "cancelled", path, "error"),
     ] {
         cases.push(serde_json::json!({
             "context": {
-                        "inputs.plan": "",
+                "inputs.plan": "",
                 "steps.lane.outcome": outcome,
+                "job.status": status,
                 "steps.report.outcome": "skipped",
                 "steps.report.outputs.path": "",
                 "inputs.artifact-when": when,
