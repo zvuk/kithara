@@ -58,12 +58,12 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
     fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        *self.snapshot.lock() = pass.deck.clone();
+        self.snapshot.lock().clone_from(pass.deck);
         self.inner.drain(pass, out);
     }
 
     fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        *self.snapshot.lock() = pass.deck.clone();
+        self.snapshot.lock().clone_from(pass.deck);
         if let Some(underruns) = &self.underruns
             && let TrackReceipt::Event(event) = &receipt
             && matches!(
@@ -78,7 +78,7 @@ where
     }
 
     fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        *self.snapshot.lock() = pass.deck.clone();
+        self.snapshot.lock().clone_from(pass.deck);
         self.inner.tick(pass, out);
     }
 
