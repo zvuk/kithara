@@ -1,8 +1,8 @@
-use std::{collections::BTreeSet, process::Command};
+use std::{collections::BTreeSet, path::Path, process::Command};
 
 use anyhow::{Context, Result, ensure};
 use clap::Args;
-use kithara_devtools::{Ctx, verdict::ChildFailure};
+use kithara_devtools::{Ctx, util::nightly_toolchain, verdict::ChildFailure};
 use tracing::info;
 
 use super::selection;
@@ -58,20 +58,13 @@ pub(crate) fn run(args: &MiriArgs, ctx: &Ctx) -> Result<()> {
         );
         return check(ctx);
     }
-    let mut command = Command::new(ctx.config.tools.program("cargo"));
-    command
-        .current_dir(&ctx.root)
-        .env("MIRIFLAGS", "-Zmiri-disable-isolation")
-        .args([
-            "+nightly", "miri", "nextest", "run", "--profile", "miri", "--lib",
-            "--no-default-features", "--features", "kithara-platform/tokio-rt-multi-thread",
-            "--features",
-            "kithara-queue/symphonia,kithara-queue/stretch-glide,kithara-queue/client-reqwest,kithara-queue/tls-rustls",
-        ]);
-    for package in packages(ctx)? {
-        command.args(["-p", &package]);
-    }
-    command.args(&args.args);
+    let mut command = build_command(
+        ctx.config.tools.program("cargo"),
+        &ctx.root,
+        &nightly_toolchain(),
+        &packages(ctx)?,
+        &args.args,
+    );
     info!(?command, "running the declared Miri selection");
     let status = command.status().context("run Miri nextest")?;
     if !status.success() {
@@ -81,4 +74,52 @@ pub(crate) fn run(args: &MiriArgs, ctx: &Ctx) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+fn build_command(
+    program: &str,
+    root: &Path,
+    toolchain: &str,
+    packages: &[String],
+    args: &[String],
+) -> Command {
+    let mut command = Command::new(program);
+    command
+        .current_dir(root)
+        .env("MIRIFLAGS", "-Zmiri-disable-isolation")
+        .arg(format!("+{toolchain}"))
+        .args([
+            "miri", "nextest", "run", "--profile", "miri", "--lib",
+            "--no-default-features", "--features", "kithara-platform/tokio-rt-multi-thread",
+            "--features",
+            "kithara-queue/symphonia,kithara-queue/stretch-glide,kithara-queue/client-reqwest,kithara-queue/tls-rustls",
+        ]);
+    for package in packages {
+        command.args(["-p", package]);
+    }
+    command.args(args);
+    command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runner_honors_the_selected_nightly_and_preserves_selection() {
+        let command = build_command(
+            "cargo",
+            Path::new("/repo"),
+            "reviewed-nightly",
+            &["kithara-stream".to_owned()],
+            &["--retries=0".to_owned()],
+        );
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args[0], "+reviewed-nightly");
+        assert!(args.windows(2).any(|pair| pair == ["-p", "kithara-stream"]));
+        assert_eq!(args.last().map(String::as_str), Some("--retries=0"));
+    }
 }
