@@ -230,13 +230,40 @@ fn assert_continuous(tone: &[f32], scenario: &Scenario, twins: &mut SteadyTwins)
 /// keylock toggles, press-release inside a fade, keylock off during a
 /// speed fade, and keylocked unity entry or exit.
 #[kithara::test(timeout(Long))]
-#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
-#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
-fn retirement_keeps_the_tone_continuous(#[case] backend: StretchKind, warp_sine: Vec<f32>) {
+#[case::signalsmith_00(StretchKind::Signalsmith, 0; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_01(StretchKind::Signalsmith, 1; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_02(StretchKind::Signalsmith, 2; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_03(StretchKind::Signalsmith, 3; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_04(StretchKind::Signalsmith, 4; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_05(StretchKind::Signalsmith, 5; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_06(StretchKind::Signalsmith, 6; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_07(StretchKind::Signalsmith, 7; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_08(StretchKind::Signalsmith, 8; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_09(StretchKind::Signalsmith, 9; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_10(StretchKind::Signalsmith, 10; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_11(StretchKind::Signalsmith, 11; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee_00(StretchKind::Bungee, 0; cfg(feature = "stretch-bungee"))]
+#[case::bungee_01(StretchKind::Bungee, 1; cfg(feature = "stretch-bungee"))]
+#[case::bungee_02(StretchKind::Bungee, 2; cfg(feature = "stretch-bungee"))]
+#[case::bungee_03(StretchKind::Bungee, 3; cfg(feature = "stretch-bungee"))]
+#[case::bungee_04(StretchKind::Bungee, 4; cfg(feature = "stretch-bungee"))]
+#[case::bungee_05(StretchKind::Bungee, 5; cfg(feature = "stretch-bungee"))]
+#[case::bungee_06(StretchKind::Bungee, 6; cfg(feature = "stretch-bungee"))]
+#[case::bungee_07(StretchKind::Bungee, 7; cfg(feature = "stretch-bungee"))]
+#[case::bungee_08(StretchKind::Bungee, 8; cfg(feature = "stretch-bungee"))]
+#[case::bungee_09(StretchKind::Bungee, 9; cfg(feature = "stretch-bungee"))]
+#[case::bungee_10(StretchKind::Bungee, 10; cfg(feature = "stretch-bungee"))]
+#[case::bungee_11(StretchKind::Bungee, 11; cfg(feature = "stretch-bungee"))]
+fn retirement_keeps_the_tone_continuous(
+    #[case] backend: StretchKind,
+    #[case] script: usize,
+    warp_sine: Vec<f32>,
+) {
+    let scenarios = retirement_scripts(backend);
+    assert_eq!(scenarios.len(), 12, "every retirement script has a case");
+    let scenario = &scenarios[script];
     let mut twins = SteadyTwins::new();
-    for scenario in retirement_scripts(backend) {
-        assert_continuous(&warp_sine, &scenario, &mut twins);
-    }
+    assert_continuous(&warp_sine, scenario, &mut twins);
 }
 
 #[kithara::test(timeout(Long))]
