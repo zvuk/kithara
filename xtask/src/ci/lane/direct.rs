@@ -562,6 +562,69 @@ label = "run"
         );
     }
 
+    #[test]
+    fn lane_commands_preserve_runner_cargo_build_jobs() {
+        const ROOT: &str = "KITHARA_TEST_BUILD_JOBS_ROOT";
+        const TEST: &str =
+            "ci::lane::direct::tests::lane_commands_preserve_runner_cargo_build_jobs";
+        if let Some(root) = env::var_os(ROOT) {
+            let root = PathBuf::from(root);
+            let (program, script) = if cfg!(windows) {
+                (
+                    "cmd",
+                    r#"args = ["/C", "if defined CARGO_BUILD_JOBS (> received echo %CARGO_BUILD_JOBS%) else (> received echo unset)"]"#,
+                )
+            } else {
+                (
+                    "sh",
+                    r#"args = ["-c", "printenv CARGO_BUILD_JOBS > received || printf unset > received"]"#,
+                )
+            };
+            let config =
+                fs::read_to_string(crate::testing::workspace::root().join(".config/xtask.toml"))
+                    .unwrap();
+            let config: toml::Value = toml::from_str(&config).unwrap();
+            let vars = config["ext"]["ci"]["lanes"]["crates-publish"]["steps"][0]
+                .get("env")
+                .cloned()
+                .unwrap_or_else(|| toml::Value::Table(toml::Table::new()));
+            let step = format!(
+                "{script}\n[ext.ci.lanes.trivial.steps.env]\n{}",
+                toml::to_string(&vars).unwrap()
+            );
+            let (ctx, args) = lane_running(&root, program, &step);
+            run_in(&args, &ctx, &environment(&[])).unwrap();
+            return;
+        }
+        for jobs in [Some("7"), None] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut command = std::process::Command::new(env::current_exe().unwrap());
+            command
+                .args(["--exact", TEST, "--nocapture"])
+                .env(ROOT, directory.path())
+                .env_remove("CARGO_TARGET_DIR")
+                .env_remove("RUSTC_WRAPPER");
+            if let Some(jobs) = jobs {
+                command.env("CARGO_BUILD_JOBS", jobs);
+            } else {
+                command.env_remove("CARGO_BUILD_JOBS");
+            }
+            let output = command.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                fs::read_to_string(directory.path().join("received"))
+                    .unwrap()
+                    .trim(),
+                jobs.unwrap_or("unset")
+            );
+        }
+    }
+
     /// In a CI job, a lane builds in its own directory beside the executor's
     /// alias. Cargo is told the alias, so every lane compiles at one path and
     /// compiler-cache keys match across lanes and runners.

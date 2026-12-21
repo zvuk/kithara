@@ -6,7 +6,10 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::{catalog::Catalog, resolve::Plan};
-use crate::{ci::lane::select::Fleet, config::CiProjectConfig};
+use crate::{
+    ci::lane::select::{Fleet, github_runner},
+    config::CiProjectConfig,
+};
 
 pub(crate) fn admission_variable(name: &str) -> String {
     format!(
@@ -150,6 +153,7 @@ pub(super) fn project(
     provider: Fleet,
     entrypoint: Option<&str>,
     role: Option<&str>,
+    priority: bool,
 ) -> Result<Value> {
     ensure!(
         role.is_none_or(|role| crate::consts::LANE_ROLES.contains(&role)),
@@ -174,7 +178,7 @@ pub(super) fn project(
     let jobs = native_bindings(catalog, config, plan, &admitted, prefix);
     let variables = native_variables(catalog, config, plan, &admitted, provider)?;
     let waves = if provider == Fleet::Github {
-        github_waves(config, plan, &admitted, &jobs, entrypoint, role)?
+        github_waves(config, plan, &admitted, &jobs, entrypoint, role, priority)?
     } else {
         Default::default()
     };
@@ -300,6 +304,7 @@ fn github_waves(
     jobs: &BTreeMap<String, Vec<Value>>,
     entrypoint: Option<&str>,
     role: Option<&str>,
+    priority: bool,
 ) -> Result<[Vec<Value>; 3]> {
     let mut waves: [Vec<Value>; 3] = Default::default();
     let levels = dependency_levels(plan);
@@ -338,13 +343,7 @@ fn github_waves(
             })
             .map(|artifact| artifact.name.clone())
             .collect::<Vec<_>>();
-        let runner = if plan.request.kind == crate::ci::PipelineKind::Main {
-            lane.github_runner_main
-                .as_ref()
-                .or(lane.github_runner.as_ref())
-        } else {
-            lane.github_runner.as_ref()
-        };
+        let runner = github_runner(lane, plan.request.kind, priority);
         waves[level].push(json!({"lane":check.definition,"claim":id,"tree":check.expected_tree,"kind":plan.request.kind,"narrow":plan.request.narrow,"draft_tests":plan.request.draft_tests,"timeout":check.timeout_minutes,"history":lane.history,"artifact":lane.artifact,"runner":runner,"os":check.platform.os,"download":download,"needs":check.needs}));
     }
     Ok(waves)

@@ -107,6 +107,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       kind: ${{ steps.kind.outputs.kind }}
+      priority: ${{ steps.kind.outputs.priority }}
       base-sha: ${{ steps.kind.outputs.base-sha }}
       base-repository: ${{ steps.kind.outputs.base-repository }}
       pr-tests: ${{ steps.kind.outputs.pr-tests }}
@@ -185,6 +186,7 @@ jobs:
         run: |
           if [ "$REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
             echo "kind=main" >> "$GITHUB_OUTPUT"
+            echo "priority=false" >> "$GITHUB_OUTPUT"
           else
             upstream=$(gh api "repos/$REPOSITORY" --jq '.parent.full_name // .full_name')
             export BASE_REPOSITORY="$upstream"
@@ -219,6 +221,7 @@ jobs:
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.required_lanes != '' }}
       role: gate
       kind: ${{ needs.authorize.outputs.kind }}
+      priority: ${{ needs.authorize.outputs.priority == 'true' }}
       base-sha: ${{ needs.authorize.outputs.base-sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || github.event.repository.default_branch }}
       base-repository: ${{ needs.authorize.outputs.base-repository }}
       pr-tests: ${{ needs.authorize.outputs.pr-tests }}
@@ -242,6 +245,7 @@ jobs:
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.required_lanes != '' }}
       role: deep
       kind: ${{ needs.authorize.outputs.kind }}
+      priority: ${{ needs.authorize.outputs.priority == 'true' }}
       pr-tests: ${{ needs.authorize.outputs.pr-tests }}
       only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
@@ -267,6 +271,7 @@ jobs:
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.required_lanes != '' }}
       role: platforms
       kind: ${{ needs.authorize.outputs.kind }}
+      priority: ${{ needs.authorize.outputs.priority == 'true' }}
       pr-tests: ${{ needs.authorize.outputs.pr-tests }}
       only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
@@ -288,6 +293,7 @@ jobs:
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.required_lanes != '' }}
       role: quality
       kind: ${{ needs.authorize.outputs.kind }}
+      priority: ${{ needs.authorize.outputs.priority == 'true' }}
       pr-tests: ${{ needs.authorize.outputs.pr-tests }}
       only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes }}
       fixture-refresh: ${{ inputs.fixture-refresh }}

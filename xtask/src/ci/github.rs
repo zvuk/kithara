@@ -229,9 +229,7 @@ type PullSelection = (&'static str, Option<String>, Option<String>);
 /// Computes the pipeline kind from open `pulls` (GitHub API JSON), draft test
 /// block, and base revision. A ready pull request is `merge-request`; a draft
 /// or none is `branch`.
-fn pull_kind(pulls: &str) -> io::Result<PullSelection> {
-    let pulls: Vec<Value> =
-        serde_json::from_str(pulls).map_err(|error| io::Error::other(format!("PULLS: {error}")))?;
+fn pull_kind(pulls: &[Value]) -> io::Result<PullSelection> {
     if let Some(ready) = pulls
         .iter()
         .find(|pull| pull["draft"] == Value::Bool(false))
@@ -240,7 +238,7 @@ fn pull_kind(pulls: &str) -> io::Result<PullSelection> {
     }
     let base = pulls.first().map(pull_base_sha).transpose()?;
     let mut block = None;
-    for pull in &pulls {
+    for pull in pulls {
         let body = pull["body"].as_str().unwrap_or_default();
         if let Some(found) = pr_tests_block(body)? {
             if block.is_some() {
@@ -262,9 +260,16 @@ fn pull_base_sha(pull: &Value) -> io::Result<String> {
         .ok_or_else(|| io::Error::other("open pull request has no base SHA"))
 }
 
-/// Writes the kind, the draft's test block and the comparison base as step outputs.
+/// Writes the kind, priority, draft test block, and comparison base as step outputs.
 fn publish_kind(pulls: &str, upstream: &str, output: &str) -> io::Result<()> {
-    let (kind, block, base) = pull_kind(pulls)?;
+    let pulls: Vec<Value> =
+        serde_json::from_str(pulls).map_err(|error| io::Error::other(format!("PULLS: {error}")))?;
+    let (kind, block, base) = pull_kind(&pulls)?;
+    let priority = pulls.iter().any(|pull| {
+        pull["labels"]
+            .as_array()
+            .is_some_and(|labels| labels.iter().any(|label| label["name"] == "ci-priority"))
+    });
     let block = block.unwrap_or_default();
     let base_repository = base
         .as_ref()
@@ -275,7 +280,7 @@ fn publish_kind(pulls: &str, upstream: &str, output: &str) -> io::Result<()> {
     let mut file = OpenOptions::new().append(true).open(output)?;
     write!(
         file,
-        "kind={kind}\nbase-sha={base}\n{base_repository}pr-tests<<{delimiter}\n{block}\n{delimiter}\n"
+        "kind={kind}\npriority={priority}\nbase-sha={base}\n{base_repository}pr-tests<<{delimiter}\n{block}\n{delimiter}\n"
     )
 }
 
@@ -363,7 +368,7 @@ mod tests {
         let pulls = r#"[{"draft": false, "body": "```kithara-tests\nfilter = 1\n```", "base": {"sha": "base"}}]"#;
 
         assert_eq!(
-            pull_kind(pulls).unwrap(),
+            pull_kind(&serde_json::from_str::<Vec<Value>>(pulls).unwrap()).unwrap(),
             ("merge-request", None, Some("base".to_owned()))
         );
     }
@@ -373,7 +378,7 @@ mod tests {
         let pulls = r#"[{"draft": true, "body": "```kithara-tests\npackages = [\"a\"]\n```", "base": {"sha": "base"}}]"#;
 
         assert_eq!(
-            pull_kind(pulls).unwrap(),
+            pull_kind(&serde_json::from_str::<Vec<Value>>(pulls).unwrap()).unwrap(),
             (
                 "branch",
                 Some("packages = [\"a\"]".to_owned()),
@@ -384,13 +389,19 @@ mod tests {
 
     #[test]
     fn a_branch_without_a_pull_request_is_a_draft_with_no_block() {
-        assert_eq!(pull_kind("[]").unwrap(), ("branch", None, None));
+        assert_eq!(pull_kind(&[]).unwrap(), ("branch", None, None));
     }
 
     #[test]
     fn a_draft_without_a_description_has_no_block() {
         assert_eq!(
-            pull_kind(r#"[{"draft": true, "body": null, "base": {"sha": "base"}}]"#).unwrap(),
+            pull_kind(
+                &serde_json::from_str::<Vec<Value>>(
+                    r#"[{"draft": true, "body": null, "base": {"sha": "base"}}]"#
+                )
+                .unwrap()
+            )
+            .unwrap(),
             ("branch", None, Some("base".to_owned()))
         );
     }
@@ -415,6 +426,43 @@ mod tests {
             assert_eq!(
                 text.contains("base-repository=zvuk/kithara"),
                 upstream_is_published,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn pull_request_priority_is_published_from_labels() {
+        for (pulls, priority) in [
+            (
+                r#"[{"draft":false,"base":{"sha":"base"},"labels":[{"name":"ci-priority"}]}]"#,
+                true,
+            ),
+            (
+                r#"[{"draft":true,"base":{"sha":"base"},"labels":[{"name":"ci-priority"}]}]"#,
+                true,
+            ),
+            (
+                r#"[{"draft":false,"base":{"sha":"base"},"labels":[]}]"#,
+                false,
+            ),
+            (
+                r#"[{"draft":false,"base":{"sha":"base"},"labels":[{"name":"other"}]}]"#,
+                false,
+            ),
+            (r#"[{"draft":false,"base":{"sha":"base"}}]"#, false),
+            (
+                r#"[{"draft":false,"base":{"sha":"base"}},{"draft":true,"base":{"sha":"base"},"labels":[{"name":"ci-priority"}]}]"#,
+                true,
+            ),
+            ("[]", false),
+        ] {
+            let output = tempfile::NamedTempFile::new().unwrap();
+            publish_kind(pulls, "zvuk/kithara", output.path().to_str().unwrap()).unwrap();
+            let text = std::fs::read_to_string(output.path()).unwrap();
+            assert!(
+                text.lines()
+                    .any(|line| line == format!("priority={priority}")),
                 "{text}"
             );
         }

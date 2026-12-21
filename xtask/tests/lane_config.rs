@@ -8,6 +8,94 @@ fn workspace_root() -> PathBuf {
 }
 
 #[test]
+fn lanes_leave_cargo_build_jobs_to_the_runner() {
+    let config = xtask_config();
+    for (name, lane) in config["ext"]["ci"]["lanes"].as_table().unwrap() {
+        assert!(
+            lane.get("env")
+                .and_then(|env| env.get("CARGO_BUILD_JOBS"))
+                .is_none(),
+            "{name}"
+        );
+        for step in lane
+            .get("steps")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            assert!(
+                step.get("env")
+                    .and_then(|env| env.get("CARGO_BUILD_JOBS"))
+                    .is_none(),
+                "{name}"
+            );
+        }
+    }
+    for (name, lane) in config["test"]["lanes"].as_table().unwrap() {
+        assert!(
+            lane.get("env")
+                .and_then(|env| env.get("CARGO_BUILD_JOBS"))
+                .is_none(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn github_runner_tiers_follow_lane_budgets() {
+    let config = xtask_config();
+    let lanes = config["ext"]["ci"]["lanes"].as_table().unwrap();
+    for (runner, names) in [
+        (
+            "kithara-light",
+            "deep-rtsan-fast deep-rtsan-hls deep-rtsan-file linux-wasm linux-net-host web-size linux-harness linux-perf-memory linux-msrv linux-arch linux-secrets linux-check deps-features-invariants deps-features-invariants-rest deps-features-workspace quality-architecture quality-assess quality-coverage-risk quality-health quality-report quality-similarity",
+        ),
+        (
+            "kithara-priority",
+            "linux-coverage deep-miri deep-fuzz deep-perf",
+        ),
+    ] {
+        for name in names.split_whitespace() {
+            let lane = &lanes[name];
+            assert_eq!(lane["os"].as_str(), Some("linux"), "{name}");
+            assert_eq!(
+                lane.get("github_runner").and_then(toml::Value::as_str),
+                Some(runner),
+                "{name}"
+            );
+        }
+    }
+    let simulated = &lanes["linux-test-simulated-clock"];
+    for (field, runner) in [
+        ("github_runner", "kithara-test-simulated"),
+        ("github_runner_main", "kithara-trusted-snapshot"),
+        ("github_runner_priority", "kithara-priority"),
+    ] {
+        assert_eq!(
+            simulated.get(field).and_then(toml::Value::as_str),
+            Some(runner)
+        );
+    }
+    assert_eq!(
+        lanes["linux-test-real-clock"]["github_runner"].as_str(),
+        Some("kithara-test-real")
+    );
+    for name in "crates-publish linux-usdt linux-doc linux-fixtures linux-broadcast web-chromium linux-lint linux-loom linux-integration-regressions web-firefox".split_whitespace().chain(lanes.keys().filter(|name| name.starts_with("deep-mutants-")).map(String::as_str)) {
+        assert!(lanes[name].get("github_runner").is_none(), "{name}");
+    }
+    for (name, lane) in lanes {
+        for (field, value) in lane.as_table().unwrap() {
+            if field.starts_with("github_runner") {
+                assert!(
+                    value.as_str().is_some_and(|value| !value.trim().is_empty()),
+                    "{name}.{field}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn linux_fixtures_keeps_full_suites_and_real_clock_contract_backstop() {
     let config = xtask_config();
     let lane = &config["ext"]["ci"]["lanes"]["linux-fixtures"];

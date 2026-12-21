@@ -4651,7 +4651,7 @@ steps = [
     "release",
     "crates",
     "--dry-run",
-  ], label = "crates.io publication dry run", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "crates.io publication dry run" },
 ]
 role = "gate"
 # The lane reads nothing under `xtask/src/ci/`: a change confined to CI's own
@@ -4703,6 +4703,7 @@ kinds_github = []
 timeout_minutes = 60
 
 [ext.ci.lanes.deps-features-workspace]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -4731,6 +4732,7 @@ kinds_github = ["main", "nightly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.deps-features-invariants]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -4757,6 +4759,7 @@ kinds_github = ["main", "nightly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.deps-features-invariants-rest]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -4852,6 +4855,7 @@ kinds_github = ["nightly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.web-size]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "wasm-tools",
@@ -4921,6 +4925,7 @@ kinds_github = []
 timeout_minutes = 120
 
 [ext.ci.lanes.deep-rtsan-fast]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "rtsan",
@@ -4944,6 +4949,7 @@ kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 120
 
 [ext.ci.lanes.deep-rtsan-file]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "rtsan",
@@ -4967,6 +4973,7 @@ kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 120
 
 [ext.ci.lanes.deep-rtsan-hls]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "rtsan",
@@ -5004,14 +5011,14 @@ steps = [
     "census",
     "wreq",
     "{root}/.ci-artifacts/flash-census",
-  ], label = "Workspace census", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Workspace census" },
   { args = [
     "perf",
     "census",
     "wreq",
     "{root}/.ci-artifacts/flash-census",
     "integration-regressions",
-  ], label = "Integration census", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Integration census" },
 ]
 role = "deep"
 kinds_gitlab = ["branch", "merge-request", "quarantine", "platforms", "nightly"]
@@ -5036,21 +5043,21 @@ steps = [
     "census",
     "apple",
     "{root}/.ci-artifacts/flash-census",
-  ], label = "Workspace census", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Workspace census" },
   { args = [
     "perf",
     "census",
     "wreq",
     "{root}/.ci-artifacts/flash-census",
     "apple",
-  ], label = "Apple feature selection census", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Apple feature selection census" },
   { args = [
     "perf",
     "census",
     "apple",
     "{root}/.ci-artifacts/flash-census",
     "integration-regressions",
-  ], label = "Integration census", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Integration census" },
 ]
 role = "deep"
 kinds_gitlab = ["branch", "merge-request", "quarantine", "platforms"]
@@ -5059,6 +5066,7 @@ timeout_minutes = 180
 artifact = { name = "flash-census-apple", path = ".ci-artifacts/flash-census/", when = "always" }
 
 [ext.ci.lanes.deep-perf]
+github_runner = "kithara-priority"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
   "nightly",
@@ -5122,7 +5130,7 @@ steps = [
     "--",
     "--ignored",
     "--exact",
-  ], label = "Native graph and artifact parity", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/affected/hang" } },
+  ], label = "Native graph and artifact parity", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/affected/hang" } },
   { program = "python3", args = [
     "{root}/xtask/tests/fixtures/affected-replay.py",
     "--repository",
@@ -5210,6 +5218,7 @@ timeout_minutes = 120
 # forbid `unsafe` themselves. The interpreter runs a program hundreds of times
 # slower than the machine does, so this stays weekly rather than nightly.
 [ext.ci.lanes.deep-miri]
+github_runner = "kithara-priority"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "miri",
@@ -5255,6 +5264,7 @@ artifact = { name = "miri-junit", path = "target/nextest/miri/junit.xml", when =
 # findings, the sealed invocation records, the outcomes and the envelopes that
 # describe them.
 [ext.ci.lanes.deep-fuzz]
+github_runner = "kithara-priority"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5409,6 +5419,7 @@ timeout_minutes = 360
 # behind the one checked out: a secret added and removed again is still in the
 # history that gets pushed.
 [ext.ci.lanes.linux-secrets]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5441,6 +5452,7 @@ kinds_github = ["main", "nightly"]
 timeout_minutes = 15
 
 [ext.ci.lanes.linux-check]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5456,6 +5468,7 @@ kinds_github = ["main", "nightly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.linux-wasm]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5470,12 +5483,6 @@ kinds_github = ["main", "branch", "merge-request"]
 kinds_gitlab = ["merge-request"]
 timeout_minutes = 60
 
-# Every Linux test lane caps Cargo at two build jobs. The container has five
-# CPUs and under eight gigabytes, so five compilations at once put the peak past
-# the cgroup limit: the kernel logged `Killed process (rustc) anon-rss:1727320kB`
-# twice in one second, and Cargo reported only "could not compile" with no
-# diagnostic, because the compiler never reached one.
-#
 # The two clock lanes run one recipe and differ in the clock they ask for and
 # the directory they build in.
 [ext.ci.lanes.linux-test-simulated-clock]
@@ -5484,6 +5491,7 @@ semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 github_runner = "kithara-test-simulated"
 github_runner_main = "kithara-trusted-snapshot"
+github_runner_priority = "kithara-priority"
 label = "Linux"
 os = "linux"
 tools = ["cargo", "cargo-nextest", "just", "sccache", "kache"]
@@ -5502,11 +5510,11 @@ steps = [
     "--profile",
     "ci",
     "--timings",
-  ], label = "Linux flash and no-block gate", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", KITHARA_HANG_PREKILL_SECS = "110" } },
+  ], label = "Linux flash and no-block gate", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", KITHARA_HANG_PREKILL_SECS = "110" } },
   { args = [
     "test",
     "test-utils",
-  ], label = "Test utilities at checked-out revision", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Test utilities at checked-out revision" },
   # `required-features` hides these targets from `cargo check --workspace` and
   # `cargo clippy --all-targets`, and the lane that runs them is manual and
   # main-only, so before this step no pull request compiled them. Build them
@@ -5516,20 +5524,19 @@ steps = [
     "run",
     "--lane=network",
     "--no-run",
-  ], label = "Network test targets build", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Network test targets build" },
   { args = [
     "test",
     "run",
     "--lane=network-manual",
     "--no-run",
-  ], label = "Network-manual test targets build", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Network-manual test targets build" },
 ]
 role = "gate"
 reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
-# The real-clock lane's budget: a build directory the host budget evicted
-# rebuilds whole at two jobs, which took 58 minutes on the trusted runner.
+# The real-clock lane budget allows a full rebuild after host budget eviction.
 timeout_minutes = 120
 
 [ext.ci.lanes.linux-doc]
@@ -5546,12 +5553,12 @@ steps = [
     "test",
     "run",
     "--lane=doc",
-  ], label = "Linux doc lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Linux doc lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
   { args = [
     "test",
     "run",
     "--lane=binary-doc",
-  ], label = "Binary README examples", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Binary README examples", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
 ready_only = true
@@ -5573,7 +5580,7 @@ steps = [
     "test",
     "run",
     "--lane=loom",
-  ], label = "Linux loom lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Linux loom lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "deep"
 kinds_gitlab = []
@@ -5619,7 +5626,7 @@ steps = [
     "test",
     "run",
     "--lane=tooling",
-  ], label = "Native tooling lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Native tooling lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
 kinds_gitlab = [
@@ -5637,6 +5644,7 @@ kinds_github = ["main"]
 timeout_minutes = 180
 
 [ext.ci.lanes.linux-harness]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 artifact = { name = "hang-dumps-harness", path = ".ci-artifacts/hang", when = "failure" }
 semantics = { kind = "validation", acceptance = "native-exit" }
@@ -5650,7 +5658,7 @@ steps = [
     "test",
     "run",
     "--lane=harness",
-  ], label = "Linux harness lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Linux harness lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
 reads_no_orchestration = true
@@ -5672,7 +5680,7 @@ steps = [
     "test",
     "run",
     "--lane=fixtures",
-  ], label = "Linux fixtures lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", RTEN_NUM_THREADS = "1" } },
+  ], label = "Linux fixtures lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", RTEN_NUM_THREADS = "1" } },
   { args = [
     "test",
     "run",
@@ -5683,7 +5691,7 @@ steps = [
     "kithara-sync-tests",
     "-E",
     "package(kithara-test-fixtures) | test(sync_fixture_census)",
-  ], label = "Remote fixture contracts and provider census", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", RTEN_NUM_THREADS = "1" } },
+  ], label = "Remote fixture contracts and provider census", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", RTEN_NUM_THREADS = "1" } },
 ]
 role = "gate"
 reads_no_orchestration = true
@@ -5705,7 +5713,7 @@ steps = [
     "test",
     "run",
     "--lane=broadcast",
-  ], label = "Linux broadcast lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Linux broadcast lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
 reads_no_orchestration = true
@@ -5716,6 +5724,7 @@ timeout_minutes = 180
 # `kithara-net`'s own tests run on the Linux host under its `client-host`
 # backend only here; Android runs the backend with a real transport.
 [ext.ci.lanes.linux-net-host]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 artifact = { name = "hang-dumps-net-host", path = ".ci-artifacts/hang", when = "failure" }
 semantics = { kind = "validation", acceptance = "native-exit" }
@@ -5729,7 +5738,7 @@ steps = [
     "test",
     "run",
     "--lane=net-host",
-  ], label = "Linux net-host lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Linux net-host lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
 reads_no_orchestration = true
@@ -5751,7 +5760,7 @@ steps = [
     "test",
     "run",
     "--lane=integration-regressions",
-  ], label = "Linux integration-regressions lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Linux integration-regressions lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "deep"
 kinds_gitlab = []
@@ -5775,7 +5784,7 @@ steps = [
     "test",
     "run",
     "--lane=selenium-firefox",
-  ], label = "Linux selenium-firefox lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "Linux selenium-firefox lane", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "deep"
 kinds_gitlab = []
@@ -5800,6 +5809,7 @@ timeout_minutes = 180
 # binaries with no cap on the same pool - the cap bought nothing but seven
 # minutes of wall clock, so it left with its stale rationale.
 [ext.ci.lanes.linux-coverage]
+github_runner = "kithara-priority"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5870,6 +5880,7 @@ kinds_github = []
 timeout_minutes = 15
 
 [ext.ci.lanes.linux-arch]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5887,6 +5898,7 @@ timeout_minutes = 30
 # The image knows which toolchain is the minimum supported one, so the version
 # stays owned by the reviewed pins rather than repeated in a workflow.
 [ext.ci.lanes.linux-msrv]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5908,6 +5920,7 @@ timeout_minutes = 60
 # allocation regressions, a zero-allocation audio hot path, and the resident
 # size of an HLS playback.
 [ext.ci.lanes.linux-perf-memory]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5945,7 +5958,7 @@ steps = [
     "--profile",
     "ci",
     "--timings",
-  ], label = "real-clock suite", rebuild_check = true, env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", KITHARA_HANG_PREKILL_SECS = "110" } },
+  ], label = "real-clock suite", rebuild_check = true, env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", KITHARA_HANG_PREKILL_SECS = "110" } },
 ]
 role = "gate"
 reads_no_orchestration = true
@@ -5969,35 +5982,35 @@ steps = [
     "--lane=usdt-warp",
     "--profile",
     "ci",
-  ], label = "USDT rate-response contract", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "USDT rate-response contract", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
   { args = [
     "test",
     "run",
     "--lane=usdt-render-scheduler",
     "--profile",
     "ci",
-  ], label = "USDT render scheduler contracts", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "USDT render scheduler contracts", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
   { args = [
     "test",
     "run",
     "--lane=usdt-hls",
     "--profile",
     "ci",
-  ], label = "USDT HLS contracts", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "USDT HLS contracts", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
   { args = [
     "test",
     "run",
     "--lane=usdt-hls-stress",
     "--profile",
     "ci",
-  ], label = "USDT HLS seek-stress contract", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "USDT HLS seek-stress contract", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
   { args = [
     "test",
     "run",
     "--lane=usdt-queue",
     "--profile",
     "ci",
-  ], label = "USDT queue contracts", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  ], label = "USDT queue contracts", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
 reads_no_orchestration = true
@@ -6017,6 +6030,7 @@ timeout_minutes = 60
 # the way `quality-coverage-risk` does, so this lane waits for the producer
 # even on the nights whose assessment has no coverage stage at all.
 [ext.ci.lanes.quality-assess]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -6045,6 +6059,7 @@ needs = ["linux-coverage"]
 timeout_minutes = 360
 
 [ext.ci.lanes.quality-similarity]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -6060,6 +6075,7 @@ kinds_github = ["nightly", "weekly"]
 timeout_minutes = 120
 
 [ext.ci.lanes.quality-architecture]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -6091,6 +6107,7 @@ timeout_minutes = 120
 # request, every GitLab job - the same recipe builds and reports, which is the
 # route the standalone entry point keeps.
 [ext.ci.lanes.quality-coverage-risk]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -6114,6 +6131,7 @@ timeout_minutes = 240
 # `just ci health` fetches the `main` baseline itself before semver compares
 # against it, so the checkout ahead of it only needs the tip.
 [ext.ci.lanes.quality-health]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -6133,6 +6151,7 @@ timeout_minutes = 120
 # where the dispatcher's own download step lands them, not this workflow's
 # `target/quality-artifacts`.
 [ext.ci.lanes.quality-report]
+github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"

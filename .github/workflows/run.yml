@@ -45,6 +45,10 @@ on:
           kinds that schedule it, so this is what selects them.
         required: true
         type: string
+      priority:
+        description: Use priority runner labels for pull requests.
+        type: boolean
+        default: false
       base-sha:
         description: >-
           Revision the reviewed change forked from. Empty means no path comparison.
@@ -148,6 +152,7 @@ jobs:
         id: render
         env:
           ROLE: ${{ inputs.role }}
+          PRIORITY: ${{ inputs.priority }}
           KIND: ${{ inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind }}
           PLAN_GENERATION: ${{ inputs.plan-generation }}
           PLAN_REQUEST: ${{ inputs.plan-request }}
@@ -167,6 +172,10 @@ jobs:
           if [ "$MANUAL_SCOPE" = "true" ] && [ -n "$ONLY" ]; then
             set -- "$@" --profile github-only
           fi
+          priority_flag=
+          if [ "$PRIORITY" = "true" ]; then
+            priority_flag=--priority
+          fi
           # Assignment preserves selector failure before publishing an output.
           if [ -n "$PLAN_REQUEST" ] || [ -n "$PLAN_POLICY" ] || [ -n "$PLAN_GENERATION" ]; then
             if [ -z "$PLAN_REQUEST" ] || [ -z "$PLAN_POLICY" ] || [ -z "$PLAN_GENERATION" ]; then
@@ -176,10 +185,10 @@ jobs:
             mkdir -p .ci-artifacts/plan
             printf '%s' "$PLAN_REQUEST" > .ci-artifacts/plan/request.json
             printf '%s' "$PLAN_POLICY" > .ci-artifacts/plan/policy.json
-            selection=$(just ci plan --request .ci-artifacts/plan/request.json --policy .ci-artifacts/plan/policy.json --frontend github --role "$ROLE" --generation "$PLAN_GENERATION")
+            selection=$(just ci plan --request .ci-artifacts/plan/request.json --policy .ci-artifacts/plan/policy.json --frontend github --role "$ROLE" --generation "$PLAN_GENERATION" ${priority_flag:+"$priority_flag"})
             printf '%s' "$selection" > .ci-artifacts/plan/frontend.json
           else
-            selection=$(just ci lanes --role "$ROLE" --kind "$KIND" --pool "${LINUX_POOL:-},${MACOS_POOL:-}" ${ONLY:+--only "$ONLY"} "$@")
+            selection=$(just ci lanes --role "$ROLE" --kind "$KIND" --pool "${LINUX_POOL:-},${MACOS_POOL:-}" ${ONLY:+--only "$ONLY"} "$@" ${priority_flag:+"$priority_flag"})
           fi
           echo "selection=$selection" >> "$GITHUB_OUTPUT"
 
