@@ -481,10 +481,11 @@ fn kick_onset(samples: &[f32], expected: f64) -> f64 {
     let frame = expected.round().to_usize().expect("kick frame");
     let start = frame.saturating_sub(ONSET_WINDOW);
     let window = &samples[start..frame + ONSET_WINDOW];
-    let mut envelope = window.windows(ENVELOPE_FRAMES).map(mean_abs);
-    let peak = envelope.clone().fold(0.0_f32, f32::max);
+    let envelope: Vec<_> = window.windows(ENVELOPE_FRAMES).map(mean_abs).collect();
+    let peak = envelope.iter().copied().fold(0.0_f32, f32::max);
     assert!(peak > 0.1, "the physical kick must survive rendering");
     let onset = envelope
+        .into_iter()
         .position(|level| level >= peak * 0.5)
         .expect("kick onset");
     (start + onset).to_f64().expect("detected onset")
