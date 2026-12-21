@@ -585,6 +585,7 @@ async fn flac_abr() -> (TestServerHelper, CreatedHls) {
     native,
     tokio,
     serial,
+    flash(false),
     timeout(Long),
     hang_timeout_secs(3),
     tracing("kithara_abr=debug,kithara_audio=debug,kithara_hls=debug,kithara_stream=debug")
