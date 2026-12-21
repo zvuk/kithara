@@ -1156,58 +1156,68 @@ mod tests {
     }
 
     #[kithara::test(native)]
-    #[case::cd_rate(44_100)]
-    #[case::render_rate(48_000)]
-    fn synchronization_rejects_missing_irregular_and_accumulating_pulses(#[case] sample_rate: u32) {
+    #[case::cd_missing(44_100, 0)]
+    #[case::cd_irregular(44_100, 1)]
+    #[case::cd_accumulating(44_100, 2)]
+    #[case::render_missing(48_000, 0)]
+    #[case::render_irregular(48_000, 1)]
+    #[case::render_accumulating(48_000, 2)]
+    fn synchronization_rejects_missing_irregular_and_accumulating_pulses(
+        #[case] sample_rate: u32,
+        #[case] perturbation: usize,
+    ) {
         let complete = pulse_train(sample_rate, 127.0);
         let period = f64::from(sample_rate) * SECONDS_PER_MINUTE / 127.0;
         let lead = sample_rate as usize / 4;
         let width = sample_rate as usize / 50;
-        for perturbation in 0..3 {
-            let mut changed = vec![0.0; complete.len()];
-            for beat in 0..6 {
-                let start = lead + (beat as f64 * period).round() as usize;
-                if perturbation == 0 && beat == 3 {
-                    continue;
-                }
-                let offset = match perturbation {
-                    1 if beat == 3 => sample_rate as usize / 500,
-                    2 => beat * beat * sample_rate as usize / 2_000,
-                    _ => 0,
-                };
-                changed[start + offset..start + offset + width]
-                    .copy_from_slice(&complete[start..start + width]);
+        let mut changed = vec![0.0; complete.len()];
+        for beat in 0..6 {
+            let start = lead + (beat as f64 * period).round() as usize;
+            if perturbation == 0 && beat == 3 {
+                continue;
             }
-            let failures = synchronization_failures(
-                "irregular control",
-                &[&complete, &changed],
-                1,
-                sample_rate,
-                127.0,
-            );
-            assert!(
-                !failures.is_empty(),
-                "perturbation {perturbation} at {sample_rate} was accepted"
-            );
+            let offset = match perturbation {
+                1 if beat == 3 => sample_rate as usize / 500,
+                2 => beat * beat * sample_rate as usize / 2_000,
+                _ => 0,
+            };
+            changed[start + offset..start + offset + width]
+                .copy_from_slice(&complete[start..start + width]);
         }
+        let failures = synchronization_failures(
+            "irregular control",
+            &[&complete, &changed],
+            1,
+            sample_rate,
+            127.0,
+        );
+        assert!(
+            !failures.is_empty(),
+            "perturbation {perturbation} at {sample_rate} was accepted"
+        );
     }
 
     #[kithara::test(native)]
-    fn phase_oracle_uses_a_common_frame_despite_different_retained_markers() {
+    #[case::retained(false)]
+    #[case::shifted(true)]
+    fn phase_oracle_uses_a_common_frame_despite_different_retained_markers(#[case] shifted: bool) {
         let sample_rate = 44_100;
         let complete = pulse_train(sample_rate, 127.0);
         let mut retained = complete.clone();
         retained[..sample_rate as usize / 2].fill(0.0);
-        assert!(
-            synchronization_failures(
-                "retained markers",
-                &[&complete, &retained],
-                1,
-                sample_rate,
-                127.0
-            )
-            .is_empty()
-        );
+        if !shifted {
+            assert!(
+                synchronization_failures(
+                    "retained markers",
+                    &[&complete, &retained],
+                    1,
+                    sample_rate,
+                    127.0
+                )
+                .is_empty()
+            );
+            return;
+        }
         let shifted = [vec![0.0], retained].concat();
         assert_eq!(
             synchronization_failures(
