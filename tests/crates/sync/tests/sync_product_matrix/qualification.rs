@@ -505,6 +505,15 @@ async fn primary_capture(
     }
     let failures = rig.grid_binding_failures(case).await;
     assert!(failures.is_empty(), "{failures:#?}");
+    assert_dry_control_rejects_active_admission(&mut rig, case).await;
+    assert!(rig.failures.is_empty(), "{:?}", rig.failures);
+    ProductHarness::close(rig).await;
+    assert!(inputs.iter().all(|input| input.drops() == 0));
+    assert_eq!(reports.len(), case.decks, "one active insert per deck");
+    (primary, reports, references)
+}
+
+async fn assert_dry_control_rejects_active_admission(rig: &mut ProductHarness, case: SyncCase) {
     for deck in &rig.decks {
         let control = deck.control().clone();
         rig.host
@@ -540,11 +549,6 @@ async fn primary_capture(
             );
         });
     }
-    assert!(rig.failures.is_empty(), "{:?}", rig.failures);
-    ProductHarness::close(rig).await;
-    assert!(inputs.iter().all(|input| input.drops() == 0));
-    assert_eq!(reports.len(), case.decks, "one active insert per deck");
-    (primary, reports, references)
 }
 
 async fn check_pitch_capture(mut rig: ProductHarness, case: SyncCase, key_lock: bool) {
