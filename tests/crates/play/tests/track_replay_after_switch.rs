@@ -7,6 +7,7 @@ use kithara::{
     platform::{
         time,
         time::{Duration, sleep},
+        tokio::sync::broadcast::error::RecvError,
     },
     play::{ResourceConfig, ResourceSrc},
     queue::{QueueControl, QueueEvent, TrackSource, TrackStatus, Transition},
@@ -16,7 +17,7 @@ use kithara_integration_tests::{
     hls_server::aes128_encryption, kithara, offline::DiskQueue,
 };
 use kithara_test_fixtures::SignalAsset;
-use kithara_test_utils::temp_dir;
+use kithara_test_utils::{temp_dir, wait::POLL_TICK};
 use url::Url;
 
 use crate::bufpool_ext::TestPools;
@@ -75,6 +76,7 @@ async fn wait_for_loader_done(
 ) -> Result<TrackStatus, String> {
     // WHY: The load depends on disk decoding outside Flash's counted tasks.
     let _real_io = kithara::platform::flash::real_io();
+    let mut updates = queue.subscribe::<TestEvent>();
     let start = time::Instant::now();
     loop {
         hang_tick!(format!("replay loader {track_id:?} awaits its source"));
@@ -96,7 +98,16 @@ async fn wait_for_loader_done(
                 queue.track(track_id).map(|e| e.status)
             ));
         }
-        sleep(Duration::from_millis(50).min(__hang_detector.remaining())).await;
+        let remaining = deadline
+            .saturating_sub(start.elapsed())
+            .min(__hang_detector.remaining());
+        match time::timeout(remaining.min(POLL_TICK), updates.recv()).await {
+            Ok(Ok(_)) | Ok(Err(RecvError::Lagged(_))) => {}
+            Ok(Err(RecvError::Closed)) => return Err("queue event stream closed".to_owned()),
+            Err(_) => {
+                hang_tick!(format!("replay loader {track_id:?} awaits its source"));
+            }
+        }
     }
 }
 
