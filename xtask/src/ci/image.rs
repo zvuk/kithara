@@ -406,6 +406,38 @@ mod tests {
     }
 
     #[test]
+    fn the_toolchain_image_installs_every_required_nightly_part() {
+        let recipe = fs::read_to_string(workspace_root().join("docker/ci.Dockerfile"))
+            .expect("the toolchain image recipe is readable");
+        let (_, nightly) = recipe
+            .split_once("rustup toolchain install \"${NIGHTLY_TOOLCHAIN}\"")
+            .expect("the image installs the pinned nightly toolchain");
+        let arguments: Vec<_> = nightly
+            .split("&&")
+            .next()
+            .expect("the nightly installation has arguments")
+            .split_whitespace()
+            .collect();
+        for part in consts::NIGHTLY_PARTS {
+            if let Some(target) = part.strip_prefix("rust-std-") {
+                assert!(
+                    recipe.contains(&format!(
+                        "rustup target add {target} --toolchain \"${{NIGHTLY_TOOLCHAIN}}\""
+                    )),
+                    "the image must install nightly target {target}"
+                );
+            } else {
+                assert!(
+                    arguments
+                        .windows(2)
+                        .any(|pair| pair == ["--component", part]),
+                    "the image must install nightly component {part}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_toolchain_image_preinstalls_the_pinned_wasm_optimizer() {
         let pins = &fixture().pins;
         let arguments: BTreeMap<_, _> = linux_build_args(pins).unwrap().into_iter().collect();

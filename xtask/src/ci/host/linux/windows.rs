@@ -1196,8 +1196,8 @@ mod tests {
         );
 
         let install_nightly = script
-            .find("& rustup toolchain install $settings.nightly_toolchain")
-            .expect("provision script must install nightly_toolchain");
+            .find("& rustup toolchain install $settings.nightly_toolchain --profile minimal --component clippy")
+            .expect("provision script must install nightly_toolchain with clippy");
         let after_install = &script[install_nightly..];
         let verify_start = after_install
             .find("& rustup toolchain list")

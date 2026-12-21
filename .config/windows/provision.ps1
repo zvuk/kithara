@@ -270,7 +270,7 @@ $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
     'PATH',
     "$env:USERPROFILE\.cargo\bin;" + [Environment]::GetEnvironmentVariable('PATH', 'Machine'),
     'Machine')
-& rustup toolchain install $settings.nightly_toolchain --profile minimal
+& rustup toolchain install $settings.nightly_toolchain --profile minimal --component clippy
 if ($LASTEXITCODE -ne 0) { throw "could not install the nightly Rust toolchain" }
 $installedToolchains = & rustup toolchain list
 if ($LASTEXITCODE -ne 0) { throw "could not list installed Rust toolchains" }

@@ -181,6 +181,7 @@ ENV KITHARA_RTSAN_LIB_DIR=/opt/rtsan
 RUN rustup component add clippy llvm-tools-preview rust-analyzer rust-src rustfmt \
  && rustup toolchain install "${NIGHTLY_TOOLCHAIN}" \
       --profile minimal \
+      --component clippy \
       --component llvm-tools-preview \
       --component miri \
       --component rust-src \
