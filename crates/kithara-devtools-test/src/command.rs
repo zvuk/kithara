@@ -255,6 +255,7 @@ pub(super) fn execute(
     command: &mut Command,
 ) -> Result<()> {
     command.current_dir(root);
+    let _timeout_config = crate::flash_timeout::apply(root, &test.nextest_config, command)?;
     let evidence = Evidence::of(root, test, command)?;
     evidence.clear();
     let status = command.status().with_context(|| {

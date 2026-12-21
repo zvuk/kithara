@@ -27,11 +27,15 @@ pub fn setup_tracing() {
 /// the probe recorder is installed; formatted and flight logging stay disabled.
 #[cfg(rtsan)]
 pub fn setup_tracing_with_filter(_directives: &str) {
+    let _ = super::budget::wall_budgets();
+    let _ = crate::hang::default_timeout();
     init_rtsan_tracing();
 }
 
 #[cfg(not(rtsan))]
 pub fn setup_tracing_with_filter(directives: &str) {
+    let _ = super::budget::wall_budgets();
+    let _ = crate::hang::default_timeout();
     platform::install_panic_dump();
     let env = std::env::var(EnvFilter::DEFAULT_ENV).ok();
     init_tracing(EnvFilter::new(merged_directives(
