@@ -42,6 +42,7 @@ where
     F: FnOnce() -> R,
 {
     struct Restore(&'static [&'static str]);
+
     impl Drop for Restore {
         fn drop(&mut self) {
             SOFT_FAIL.with(|cell| cell.set(self.0));
@@ -164,6 +165,7 @@ mod tests {
     #[kithara::test(native, flash(false), timeout(Long))]
     fn should_panic_flag_keeps_unexpected_watchdog_dump() {
         struct RestoreAll(bool);
+
         impl Drop for RestoreAll {
             fn drop(&mut self) {
                 SUPPRESS_ALL.with(|cell| cell.set(self.0));
