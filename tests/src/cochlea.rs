@@ -320,18 +320,25 @@ fn synchronization_failures_with(
     let mut beat_period = f64::from(sample_rate) * SECONDS_PER_MINUTE / target_bpm;
     let mut phases = Vec::with_capacity(tracks.len());
     let mut bar_offsets = Vec::with_capacity(tracks.len());
-    for (index, &samples) in tracks.iter().enumerate() {
+    for (index, samples) in tracks.iter().enumerate() {
         assert!(
             samples.len().is_multiple_of(channel_count),
             "track {index} must contain complete frames"
         );
-
+    }
+    let mut estimates = if estimate {
+        estimated_rhythms(tracks, channels, sample_rate)
+    } else {
+        Vec::new()
+    }
+    .into_iter();
+    for (index, &samples) in tracks.iter().enumerate() {
         let (mut markers, mut downbeats) = marked_rhythm_markers(samples, channels, sample_rate);
         let marker_debug = markers.iter().take(8).copied().collect::<Vec<_>>();
         let marker_period = markers.windows(2).map(|pair| pair[1] - pair[0]).min();
         let mut exact_lattice = !estimate;
         if estimate {
-            let Some((mut actual, tempo)) = estimated_rhythm(samples, channels, sample_rate) else {
+            let Some((mut actual, tempo)) = estimates.next().flatten() else {
                 failures.push(format!("{label}: track {index} has no exact beat markers"));
                 continue;
             };
@@ -487,6 +494,36 @@ fn onset_audio(samples: &[f32], channels: u16, sample_rate: u32) -> Audio {
         channels,
         sample_rate,
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn estimated_rhythms(
+    tracks: &[&[f32]],
+    channels: u16,
+    sample_rate: u32,
+) -> Vec<Option<(f64, TempoReport)>> {
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = tracks
+            .iter()
+            .map(|&samples| scope.spawn(move || estimated_rhythm(samples, channels, sample_rate)))
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().expect("rhythm estimator completes"))
+            .collect()
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn estimated_rhythms(
+    tracks: &[&[f32]],
+    channels: u16,
+    sample_rate: u32,
+) -> Vec<Option<(f64, TempoReport)>> {
+    tracks
+        .iter()
+        .map(|samples| estimated_rhythm(samples, channels, sample_rate))
+        .collect()
 }
 
 fn estimated_rhythm(

@@ -174,10 +174,7 @@ fn response(frequencies: &[f64], rate: u32, tone: u32) {
 #[case::rate_768000_tone_1000(768_000, 1_000)]
 #[case::rate_768000_tone_18000(768_000, 18_000)]
 #[case::rate_768000_tone_20000(768_000, 20_000)]
-fn lr4_ap2_unity_sum_has_the_analytical_allpass_response(
-    #[case] rate: u32,
-    #[case] tone: u32,
-) {
+fn lr4_ap2_unity_sum_has_the_analytical_allpass_response(#[case] rate: u32, #[case] tone: u32) {
     for cutoff in [
         20.0, 40.0, 100.0, 250.0, 1_000.0, 4_325.0, 10_000.0, 20_000.0,
     ] {
