@@ -40,7 +40,10 @@ mod tests {
     fn native_objects_do_not_embed_the_slot_or_compile_time() {
         let root = tempfile::tempdir().unwrap();
         for (name, text) in [
-            ("source.c", "const char stamp[] = __DATE__ \" \" __TIME__;\n"),
+            (
+                "source.c",
+                "const char stamp[] = __DATE__ \" \" __TIME__;\n",
+            ),
             ("source.S", ".text\n.globl proof\nproof:\nret\n"),
         ] {
             let source = root.path().join(name);
