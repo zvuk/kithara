@@ -51,7 +51,7 @@ impl Drop for NetworkRestore<'_> {
     }
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Heavy))]
+#[kithara::test(tokio, multi_thread, flash(false), timeout(Heavy))]
 async fn playback_resumes_after_network_returns(
     temp_dir: TestTempDir,
     #[future(awt)] offline_source: (PrivateTestServer, String),
@@ -76,7 +76,7 @@ async fn playback_resumes_after_network_returns(
 /// [`playback_resumes_after_network_returns`] returns HTTP `503`. Airplane
 /// mode has no server, so fetches fail with `NetError::Network` or `Timeout`.
 /// Both errors are transient, so playback must resume either way.
-#[kithara::test(tokio, multi_thread, timeout(Heavy))]
+#[kithara::test(tokio, multi_thread, flash(false), timeout(Heavy))]
 async fn playback_resumes_after_transport_failure(
     temp_dir: TestTempDir,
     #[future(awt)] offline_source: (PrivateTestServer, String),
@@ -100,7 +100,7 @@ async fn playback_resumes_after_transport_failure(
 /// one fetch in flight that retries after recovery. Wider device windows leave
 /// partial bodies open during outages, which permanently stranded playback on
 /// iOS.
-#[kithara::test(tokio, multi_thread, timeout(Heavy))]
+#[kithara::test(tokio, multi_thread, flash(false), timeout(Heavy))]
 async fn playback_resumes_after_network_returns_with_paced_segments(
     temp_dir: TestTempDir,
     #[future(awt)] paced_source: (PrivateTestServer, String, Vec<BehaviorHandle>),
@@ -123,7 +123,7 @@ async fn playback_resumes_after_network_returns_with_paced_segments(
 /// Models dragging the playhead past the buffered window while offline. Every
 /// needed segment fails immediately. When connectivity returns, playback must
 /// resume without another seek or track switch.
-#[kithara::test(tokio, multi_thread, timeout(Heavy))]
+#[kithara::test(tokio, multi_thread, flash(false), timeout(Heavy))]
 async fn playback_resumes_after_seek_during_outage(
     temp_dir: TestTempDir,
     #[future(awt)] paced_source: (PrivateTestServer, String, Vec<BehaviorHandle>),
