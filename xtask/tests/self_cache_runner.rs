@@ -1464,7 +1464,9 @@ exec "$SELF_CACHE_TEST_XTASK" "$@"
         release: &release,
         reaped: false,
     };
-    wait_for_file(&ready, &mut delayed.child)?;
+    let readiness = wait_for_file(&ready, &mut delayed.child);
+    delayed.reaped = delayed.child.try_wait()?.is_some();
+    readiness?;
     assert_success(&fixture.just(&fixture.root, &["_xtask-ready"], None)?);
     let published = fixture.active_generation()?;
     fs::write(&release, [])?;
