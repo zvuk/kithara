@@ -137,7 +137,7 @@ mod tests {
         pcm.bungee[offset * consts::CHANNELS..(offset + frames) * consts::CHANNELS].to_vec()
     }
 
-    fn anchored_core(stretch_pcm: &StretchPcm) -> StreamCore {
+    fn prepared_core() -> StreamCore {
         let config = ElasticConfig::builder()
             .pools(pools())
             .sample_rate(consts::SAMPLE_RATE)
@@ -150,6 +150,16 @@ mod tests {
             .expect("the anchored fixture core prepares");
         core.prepare_input_capacity(consts::CONTEXT_FRAMES * 4)
             .expect("the fixture reserves its complete prime context");
+        core
+    }
+
+    fn anchored_core(stretch_pcm: &StretchPcm) -> StreamCore {
+        let mut core = prepared_core();
+        let _ = prime_fixture(&mut core, stretch_pcm);
+        core
+    }
+
+    fn prime_fixture(core: &mut StreamCore, stretch_pcm: &StretchPcm) -> Vec<f32> {
         let history = signal(stretch_pcm, consts::CONTEXT_FRAMES, 0);
         let lookahead = signal(stretch_pcm, consts::CONTEXT_FRAMES, consts::CONTEXT_FRAMES);
         let warm_source = signal(
@@ -168,7 +178,50 @@ mod tests {
             &mut discarded,
         )
         .expect("the fixture primes at the cue");
-        core
+        discarded
+    }
+
+    #[kithara::test]
+    #[case::buffered_output(false)]
+    #[case::pending_request(true)]
+    fn reprime_replaces_old_custody_with_exact_fresh_pcm(
+        #[case] pending: bool,
+        stretch_pcm: &'static StretchPcm,
+    ) {
+        let mut reference = prepared_core();
+        let mut reused = anchored_core(stretch_pcm);
+        reused.schedule_anchored(true).expect("old cue grain");
+        if pending {
+            reused.native.next(&mut reused.request);
+            reused
+                .input
+                .set_requested(reused.native.specify(&reused.request));
+            reused.request_pending = true;
+        }
+        let expected = prime_fixture(&mut reference, stretch_pcm);
+        let actual = prime_fixture(&mut reused, stretch_pcm);
+        assert_eq!(actual.len(), expected.len(), "discarded sample count");
+        assert_eq!(
+            actual.iter().zip(&expected).position(|(a, b)| a != b),
+            None,
+            "reprime replaces discarded PCM exactly",
+        );
+        let source = signal(stretch_pcm, 385, consts::CONTEXT_FRAMES * 3);
+        let request = ElasticRequest::new(385, 257).expect("post-prime request");
+        let mut expected = vec![0.0; 257 * consts::CHANNELS];
+        let mut actual = vec![0.0; expected.len()];
+        reference
+            .render(Some(&source), request, 1.25, Some(&mut expected))
+            .expect("fresh output");
+        reused
+            .render(Some(&source), request, 1.25, Some(&mut actual))
+            .expect("reprimed output");
+        assert_eq!(actual.len(), expected.len(), "audible sample count");
+        assert_eq!(
+            actual.iter().zip(&expected).position(|(a, b)| a != b),
+            None,
+            "reprime replaces audible PCM exactly",
+        );
     }
 
     fn terminal_pcm(core: &mut StreamCore, capacity: usize) -> Vec<f32> {
