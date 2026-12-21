@@ -183,8 +183,9 @@ async fn transfer_stats_reject_observed_topic_overflow(#[case] file_topic: bool)
     let stats_task = spawn(async move {
         let mut observing = std::pin::pin!(observing);
         std::future::poll_fn(|cx| {
-            kithara_test_utils::hang::suppress_soft_fail_panic_dumps(expected);
-            observing.as_mut().poll(cx)
+            kithara_test_utils::hang::with_expected_panic_dump_suppressed(expected, || {
+                observing.as_mut().poll(cx)
+            })
         })
         .await
     });
