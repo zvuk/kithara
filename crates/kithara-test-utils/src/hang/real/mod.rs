@@ -32,7 +32,10 @@ pub use detector_wasm::HangDetector;
 #[cfg(not(target_arch = "wasm32"))]
 pub use panic_dump::{
     install_panic_dump, suppress_expected_panic_dumps, suppress_soft_fail_panic_dumps,
+    with_expected_panic_dump_suppressed,
 };
+#[cfg(target_arch = "wasm32")]
+pub use platform::with_expected_panic_dump_suppressed;
 #[doc(hidden)]
 pub use platform::{PreKillGuard, record_test_hang};
 #[cfg(all(test, not(target_arch = "wasm32")))]

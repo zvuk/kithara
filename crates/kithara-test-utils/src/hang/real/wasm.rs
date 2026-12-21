@@ -48,3 +48,11 @@ pub fn record_test_hang(label: &str, diagnostic: &str) {
 pub(crate) fn env_timeout() -> Option<Duration> {
     None
 }
+
+/// Run synchronous work without native panic-dump machinery.
+pub fn with_expected_panic_dump_suppressed<R, F>(_patterns: &'static [&'static str], work: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    work()
+}

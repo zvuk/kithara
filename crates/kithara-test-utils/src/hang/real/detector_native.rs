@@ -241,8 +241,7 @@ impl<C: HangDump> HangDetector<C> {
             .timeout
             .saturating_add(observed.saturating_duration_since(deadline));
         let diagnostic = format!("{} | elapsed_ns={}", self.diagnostic(), elapsed.as_nanos());
-        self.fire_dump(&diagnostic);
-        panic!(
+        let message = format!(
             "[HangDetector] `{label}` no progress for {timeout:?} — {diag}{ctx}",
             label = self.label,
             timeout = self.timeout,
@@ -255,6 +254,10 @@ impl<C: HangDump> HangDetector<C> {
                     ctx.dump_json()
                 )),
         );
+        if !super::panic_dump::is_expected_panic(&message) {
+            self.fire_dump(&diagnostic);
+        }
+        panic!("{message}");
     }
 
     /// Progress check that refreshes the stored context from a closure. The

@@ -382,11 +382,14 @@ mod tests {
         // watchdog fires, so the script never reaches EOF.
         let _budget = kithara_test_utils::hang::override_timeout(Duration::from_millis(50));
         let started = Instant::now();
-        let panicked = catch_unwind(AssertUnwindSafe(|| {
-            let mut audio = ScriptedReader::new([Step::Pending(usize::MAX)]);
-            let mut buf = [0.0f32; 16];
-            read_to_eof_into(&mut audio, &mut buf)
-        }));
+        let panicked =
+            kithara_test_utils::hang::with_expected_panic_dump_suppressed(&["no progress"], || {
+                catch_unwind(AssertUnwindSafe(|| {
+                    let mut audio = ScriptedReader::new([Step::Pending(usize::MAX)]);
+                    let mut buf = [0.0f32; 16];
+                    read_to_eof_into(&mut audio, &mut buf)
+                }))
+            });
         let elapsed = started.elapsed();
 
         let payload = panicked.expect_err("a stalled producer must not return a sample total");
@@ -404,11 +407,16 @@ mod tests {
     /// A terminal decode error fails the workload at the offset already read.
     #[kithara::test]
     fn read_error_fails_the_workload() {
-        let panicked = catch_unwind(AssertUnwindSafe(|| {
-            let mut audio = ScriptedReader::new([Step::Frames(4), Step::Error]);
-            let mut buf = [0.0f32; 16];
-            read_to_eof_into(&mut audio, &mut buf)
-        }));
+        let panicked = kithara_test_utils::hang::with_expected_panic_dump_suppressed(
+            &["decode error at offset"],
+            || {
+                catch_unwind(AssertUnwindSafe(|| {
+                    let mut audio = ScriptedReader::new([Step::Frames(4), Step::Error]);
+                    let mut buf = [0.0f32; 16];
+                    read_to_eof_into(&mut audio, &mut buf)
+                }))
+            },
+        );
 
         let payload = panicked.expect_err("a decode error must fail the workload");
         let message = unwind_message(payload.as_ref());
