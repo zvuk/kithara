@@ -587,6 +587,9 @@ fn unit(
         tmpfs = Container::tmpfs(),
         env_file = job.env_file,
     )?;
+    if let Some(quota) = job.cpu_quota {
+        write!(unit, " --cpus {quota}")?;
+    }
     for entry in Container::environment(host, runner) {
         write!(unit, " --env {entry}")?;
     }
@@ -722,6 +725,24 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+
+    #[test]
+    fn broadened_affinity_has_a_quota_in_the_generated_unit() {
+        let mut host = host_fixture();
+        host.runners[0].cpus = 4;
+        host.runners[0].cpu_affinity = (8..32).collect();
+        let text = unit(
+            &host,
+            &host.runners[0],
+            "8-31",
+            &fixture().pins,
+            &deployment_fixture(),
+        )
+        .unwrap();
+        assert!(text.contains("--cpuset-cpus 8-31"));
+        assert!(text.contains("--cpus 4"));
+        assert!(text.contains("--env CARGO_BUILD_JOBS=4"));
+    }
 
     #[test]
     fn native_workers_have_independent_aggregate_pid_slices() {

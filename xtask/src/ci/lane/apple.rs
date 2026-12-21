@@ -112,7 +112,17 @@ pub(crate) fn ios_test(
     tools: &ToolsConfig,
     device_name: &str,
 ) -> Result<()> {
-    match ios_phase(process)? {
+    let phase = ios_phase(process)?;
+    let layer = if process.is_recording() {
+        None
+    } else {
+        phase
+            .target_snapshot_key()
+            .map(|key| super::declared::restore_target_layer(process, tools, key))
+            .transpose()?
+            .flatten()
+    };
+    match phase {
         IosPhase::Whole => ios_simulator_tests(
             process,
             config,
@@ -124,7 +134,11 @@ pub(crate) fn ios_test(
         ),
         IosPhase::Produce => ios_produce(process, config, tools),
         IosPhase::Consume => ios_consume(process, config, tools, device_name),
+    }?;
+    if let Some(fingerprint) = layer {
+        super::declared::publish_target_layer(process, tools, &fingerprint)?;
     }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -296,6 +310,15 @@ enum IosPhase {
     Whole,
     Produce,
     Consume,
+}
+
+impl IosPhase {
+    fn target_snapshot_key(self) -> Option<&'static str> {
+        match self {
+            Self::Produce => Some("apple-ios-test-build"),
+            Self::Whole | Self::Consume => None,
+        }
+    }
 }
 
 fn ios_phase(process: &Process) -> Result<IosPhase> {
@@ -884,6 +907,16 @@ bundle-id = "test.fixture"
 short-version = "1.0"
 deployment-target = "17.3"
 "#;
+
+    #[test]
+    fn only_the_ios_producer_restores_and_publishes_a_target_layer() {
+        assert_eq!(
+            super::IosPhase::Produce.target_snapshot_key(),
+            Some("apple-ios-test-build")
+        );
+        assert_eq!(super::IosPhase::Consume.target_snapshot_key(), None);
+        assert_eq!(super::IosPhase::Whole.target_snapshot_key(), None);
+    }
 
     #[test]
     fn an_initialized_xcode_is_not_rejected_for_its_version() {

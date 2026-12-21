@@ -4800,6 +4800,7 @@ history = true
 # go through the repository's wasm recipe rather than `wasm-pack`, because the
 # target rebuilds std for shared memory and only the pinned nightly honours it.
 [ext.ci.lanes.web-chromium]
+target_snapshot = "web-chromium"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "browser-chromium",
@@ -4925,6 +4926,7 @@ kinds_github = []
 timeout_minutes = 120
 
 [ext.ci.lanes.deep-rtsan-fast]
+target_snapshot = "deep-rtsan-fast"
 github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
@@ -4949,6 +4951,7 @@ kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 120
 
 [ext.ci.lanes.deep-rtsan-file]
+target_snapshot = "deep-rtsan-file"
 github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
@@ -4973,6 +4976,7 @@ kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 120
 
 [ext.ci.lanes.deep-rtsan-hls]
+target_snapshot = "deep-rtsan-hls"
 github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
@@ -5197,6 +5201,7 @@ timeout_minutes = 180
 # `KITHARA_GPU_RUNNER_LABELS` and skips when that variable is empty, and the
 # catalog has no field yet for naming a runner pool.
 [ext.ci.lanes.deep-ui]
+target_snapshot = "deep-ui"
 gitlab = { pool = ".linux-pool", requires = "$KITHARA_GPU_POOL != \"on\"", unavailable = "GitLab GPU pool is not qualified", request_if = "$KITHARA_PIPELINE_KIND == \"merge-request\"", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "ui-renderer",
@@ -5467,8 +5472,10 @@ kinds_gitlab = []
 kinds_github = ["main", "nightly"]
 timeout_minutes = 60
 
+# Compile product variants on the general build pool.
 [ext.ci.lanes.linux-wasm]
-github_runner = "kithara-light"
+github_runner = "kithara"
+target_snapshot = "linux-wasm"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5486,6 +5493,7 @@ timeout_minutes = 60
 # The two clock lanes run one recipe and differ in the clock they ask for and
 # the directory they build in.
 [ext.ci.lanes.linux-test-simulated-clock]
+target_snapshot = "linux-test-simulated-clock"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5593,6 +5601,7 @@ timeout_minutes = 180
 # configuration: whole on a ready pull request, `main` and every night, and
 # the draft scope's part they hold on any other branch push.
 [ext.ci.lanes.linux-tooling]
+target_snapshot = "linux-tooling"
 gitlab = { pool = ".linux-pool", offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit" }
 artifact = { name = "hang-dumps-tooling", path = ".ci-artifacts/hang", when = "failure" }
@@ -5667,6 +5676,7 @@ kinds_github = ["main", "nightly", "branch", "merge-request"]
 timeout_minutes = 180
 
 [ext.ci.lanes.linux-fixtures]
+target_snapshot = "linux-fixtures"
 gitlab = { pool = ".linux-pool", offer_review = true }
 artifact = { name = "hang-dumps-fixtures", path = ".ci-artifacts/hang", when = "failure" }
 semantics = { kind = "validation", acceptance = "native-exit" }
@@ -5941,6 +5951,7 @@ timeout_minutes = 60
 # The rebuild check then asks cargo what the next job of this commit would build.
 # Its recipe is the simulated-clock lane's; see the note there.
 [ext.ci.lanes.linux-test-real-clock]
+target_snapshot = "linux-test-real-clock"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5967,6 +5978,7 @@ kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 120
 
 [ext.ci.lanes.linux-usdt]
+target_snapshot = "linux-usdt"
 gitlab = { pool = ".linux-pool", offer_review = true }
 artifact = { name = "hang-dumps-usdt", path = ".ci-artifacts/hang", when = "failure" }
 semantics = { kind = "validation", acceptance = "native-exit" }
@@ -6646,6 +6658,7 @@ timeout_minutes = 60
 # A review ref asks the same question the default branch asks: what a reviewer
 # would have to fix anyway is cheaper to learn before merge.
 [ext.ci.lanes.apple-test]
+target_snapshot = "apple-test"
 gitlab = { skip_draft = true, offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "apple-sdk",

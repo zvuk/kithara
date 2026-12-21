@@ -66,21 +66,14 @@ impl<'a> RunnerManager<'a> {
         "CONFIG_FILE",
     ];
 
-    /// Cargo workers one admitted job can occupy.
-    ///
-    /// Derived from admission count and core count so they cannot drift.
-    /// Before, three jobs ran four workers each on ten cores, starving the
-    /// runner, sccache, and linkers. One core stays reserved.
+    /// Cargo workers per general job. Reserve one worker for the device
+    /// consumer's fixture build and one core for host work and cache processes.
     fn cargo_build_jobs(&self) -> usize {
         self.config
             .host
             .cores
-            .saturating_sub(1)
-            .div_euclid(self.config.host.job_concurrency)
-    }
-
-    fn cargo_build_jobs_env(&self) -> String {
-        format!("CARGO_BUILD_JOBS={}", self.cargo_build_jobs())
+            .saturating_sub(2)
+            .div_euclid(self.config.host.job_concurrency - 1)
     }
 
     pub(super) const fn new(config: &'a CiConfig, process: &'a Process) -> Self {
@@ -450,11 +443,16 @@ impl<'a> RunnerManager<'a> {
                     false,
                 ),
             ]);
-        self.shell_config(self.config.host.job_concurrency - 1, registrations)
+        self.shell_config(
+            self.config.host.job_concurrency - 1,
+            self.cargo_build_jobs(),
+            registrations,
+        )
     }
 
     fn device_config(&self, token: &str) -> Result<String> {
         self.shell_config(
+            1,
             1,
             [(consts::MAC_DEVICE_DESCRIPTION.to_owned(), token, 1, true)],
         )
@@ -463,6 +461,7 @@ impl<'a> RunnerManager<'a> {
     fn measurement_config(&self, token: &str) -> Result<String> {
         self.shell_config(
             1,
+            self.cargo_build_jobs(),
             [(consts::MAC_MEASURE_DESCRIPTION.to_owned(), token, 1, false)],
         )
     }
@@ -470,9 +469,10 @@ impl<'a> RunnerManager<'a> {
     fn shell_config<'b>(
         &self,
         concurrency: usize,
+        workers: usize,
         registrations: impl IntoIterator<Item = (String, &'b str, usize, bool)>,
     ) -> Result<String> {
-        let cargo_build_jobs = self.cargo_build_jobs_env();
+        let cargo_build_jobs = format!("CARGO_BUILD_JOBS={workers}");
         let root = self.config.host.host_root.display();
         let preflight = toml::Value::String(
             [
@@ -520,10 +520,7 @@ impl<'a> RunnerManager<'a> {
                     "RUSTUP_TOOLCHAIN".to_owned(),
                     self.config.pins.stable_toolchain.clone(),
                 ),
-                (
-                    "NEXTEST_TEST_THREADS".to_owned(),
-                    self.cargo_build_jobs().to_string(),
-                ),
+                ("NEXTEST_TEST_THREADS".to_owned(), workers.to_string()),
                 (
                     "SCCACHE_CACHE_SIZE".to_owned(),
                     self.config.host.sccache_size.clone(),
@@ -1082,7 +1079,11 @@ mod tests {
                     .all(|runner| runner["token"].as_str() != Some(tokens.device.as_str()))
             );
             for runner in build_registrations(&manager, &tokens) {
-                let expected = manager.cargo_build_jobs();
+                let expected = if runner["name"].as_str() == Some(consts::MAC_DEVICE_DESCRIPTION) {
+                    1
+                } else {
+                    manager.cargo_build_jobs()
+                };
                 let environment = runner["environment"].as_array().unwrap();
                 for name in ["CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS"] {
                     let value = format!("{name}={expected}");
@@ -1142,25 +1143,42 @@ mod tests {
         }
     }
 
-    /// The budget must reserve one core. Deriving it prevents drift: once
-    /// admission rose to three jobs with budget four, starving the runner,
-    /// sccache, and linkers on ten cores. Dividing `cores - 1` keeps the spare
-    /// core instead of assigning all cores.
-    ///
-    /// That every rendered block carries the budget is
-    /// `rendered_runner_configs_are_valid_toml_and_yaml`'s claim.
+    /// General compilers leave a core for the device and a core for the host.
+    #[test]
+    fn four_general_jobs_on_ten_cores_build_with_two_workers() {
+        let root = crate::testing::workspace::root();
+        let mut config = fixture();
+        config.host.cores = 10;
+        config.host.job_concurrency = 5;
+        let process = Process::new(&root, BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+        let rendered: toml::Value =
+            toml::from_str(&manager.runner_config(&tokens(&config)).unwrap()).unwrap();
+        assert_eq!(rendered["concurrent"].as_integer(), Some(4));
+        assert_eq!(manager.cargo_build_jobs(), 2);
+        for runner in rendered["runners"].as_array().unwrap() {
+            assert!(
+                runner["environment"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry.as_str() == Some("CARGO_BUILD_JOBS=2"))
+            );
+        }
+    }
+
     #[test]
     fn the_cargo_budget_leaves_the_host_a_spare_core() {
         let root = crate::testing::workspace::root();
         let mut config = fixture();
         let process = Process::new(&root, BTreeMap::new());
-        for (admitted, expected_workers) in [(2, 4), (3, 3), (4, 2), (5, 1)] {
+        for (admitted, expected_workers) in [(2, 8), (3, 4), (4, 2), (5, 2)] {
             config.host.cores = 10;
             config.host.job_concurrency = admitted;
             let manager = RunnerManager::new(&config, &process);
             let workers = manager.cargo_build_jobs();
             assert_eq!(workers, expected_workers);
-            assert!(admitted * workers < config.host.cores);
+            assert!((admitted - 1) * workers <= config.host.cores - 2);
         }
     }
 
@@ -1675,18 +1693,22 @@ mod tests {
                     );
                 }
             }
+            let workers = if runner["name"].as_str() == Some(consts::MAC_DEVICE_DESCRIPTION) {
+                1
+            } else {
+                manager.cargo_build_jobs()
+            };
+            let cargo_budget = format!("CARGO_BUILD_JOBS={workers}");
             assert!(
                 runner["environment"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|value| {
-                        value.as_str() == Some(manager.cargo_build_jobs_env().as_str())
-                    }),
+                    .any(|value| value.as_str() == Some(cargo_budget.as_str())),
                 "{} has no per-job Cargo CPU budget",
                 runner["name"]
             );
-            let test_budget = format!("NEXTEST_TEST_THREADS={}", manager.cargo_build_jobs());
+            let test_budget = format!("NEXTEST_TEST_THREADS={workers}");
             assert!(
                 environment
                     .iter()

@@ -173,18 +173,42 @@ pub(super) fn execute(args: &TestArgs, ctx: &Ctx, process: &Process) -> Result<(
         .envs(&vars)
         .envs(fixture_binaries(&built)?);
     process.run_command(&mut protocol, "wasm runner protocol")?;
-    let run = |label: &str, selection: &[&str]| {
-        let mut command = process.command(cargo);
-        command
-            .arg(&toolchain)
-            .args(consts::WASM_TEST_ARGS)
-            .args(selection)
-            .args(["--", "--nocapture"])
-            .envs(&vars);
-        process.run_command(&mut command, label)
+    run_suites(args, &selected, process, cargo, &toolchain, &vars)
+}
+
+/// Cargo executes all selected binaries after one build of each exact package
+/// and feature variant. Do not unify features across different packages.
+fn run_suites(
+    args: &TestArgs,
+    selected: &[(String, LibraryTests)],
+    process: &Process,
+    cargo: &str,
+    toolchain: &str,
+    vars: &BTreeMap<OsString, OsString>,
+) -> Result<()> {
+    let mut suites: Vec<(String, Vec<String>)> = Vec::new();
+    let mut run = |label: &str, selection: &[&str]| {
+        let selection: Vec<String> = selection.iter().map(|arg| (*arg).to_owned()).collect();
+        let identity = build_identity(&selection);
+        if let Some((_, existing)) = suites
+            .iter_mut()
+            .find(|(_, existing)| build_identity(existing) == identity)
+        {
+            for (index, arg) in selection.iter().enumerate() {
+                if arg == "--lib" {
+                    existing.push(arg.clone());
+                }
+                if arg == "--test" {
+                    existing.extend([arg.clone(), selection[index + 1].clone()]);
+                }
+            }
+        } else {
+            suites.push((label.to_owned(), selection));
+        }
+        Ok::<(), anyhow::Error>(())
     };
     run("wasm encoder session", consts::WASM_ENCODER_TEST)?;
-    for (package, settings) in &selected {
+    for (package, settings) in selected {
         let mut selection = vec!["-p", package.as_str(), "--lib"];
         if !settings.default_features {
             selection.push("--no-default-features");
@@ -215,7 +239,43 @@ pub(super) fn execute(args: &TestArgs, ctx: &Ctx, process: &Process) -> Result<(
     if args.browser == Browser::Chrome {
         run("wasm WebCodecs", consts::WASM_WEBCODECS_TEST)?;
     }
+    for (label, selection) in suites {
+        let mut command = process.command(cargo);
+        command
+            .arg(toolchain)
+            .args(consts::WASM_TEST_ARGS)
+            .args(selection)
+            .args(["--", "--nocapture"])
+            .envs(vars);
+        process.run_command(&mut command, &label)?;
+    }
     Ok(())
+}
+
+/// Target selectors do not alter the feature graph. Keep all other arguments
+/// in the identity, with feature order normalized for declarative metadata.
+fn build_identity(selection: &[String]) -> Vec<String> {
+    let mut identity = Vec::new();
+    let mut args = selection.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--lib" => {}
+            "--test" => {
+                args.next();
+            }
+            "--features" => {
+                let mut features: Vec<_> = args
+                    .next()
+                    .into_iter()
+                    .flat_map(|value| value.split(','))
+                    .collect();
+                features.sort_unstable();
+                identity.extend([arg.clone(), features.join(",")]);
+            }
+            _ => identity.push(arg.clone()),
+        }
+    }
+    identity
 }
 
 #[cfg(test)]
@@ -232,6 +292,117 @@ mod tests {
     struct TestCli {
         #[command(flatten)]
         args: TestArgs,
+    }
+
+    #[test]
+    fn one_cargo_invocation_per_library_feature_variant() {
+        let (_root, ctx) = workspace("");
+        let metadata = serde_json::json!({"kithara": {"wasm-lib-tests": {"default-features": false, "features": ["wasm"]}}});
+        let selected = libraries(std::iter::once(("kithara-ffi", &metadata))).unwrap();
+        let args = TestArgs {
+            browser: Browser::Chrome,
+            suite: Suite::WebCodecs,
+            audio_route: AudioRoute::Include,
+        };
+        let process = Process::recording(&ctx.root, Recording::default());
+        run_suites(
+            &args,
+            &selected,
+            &process,
+            "cargo",
+            "+nightly",
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let recording = process.recorded().unwrap();
+        let ffi: Vec<_> = recording
+            .steps()
+            .iter()
+            .filter(|step| values(step, "-p") == ["kithara-ffi"])
+            .collect();
+        assert_eq!(ffi.len(), 1);
+        assert!(ffi[0].args.contains(&"--lib".to_owned()));
+        assert_eq!(values(ffi[0], "--test"), ["web-observer", "web-bootstrap"]);
+    }
+
+    #[test]
+    fn matching_library_and_integration_targets_share_all_four_browser_builds() {
+        let (_root, ctx) = workspace("");
+        let metadata: Vec<_> = [
+            ("kithara-platform", true, vec![]),
+            ("kithara-dsp", true, vec!["spectrum"]),
+            ("kithara-decode", false, vec!["client-reqwest", "symphonia", "tls-rustls", "webcodecs"]),
+            ("kithara-ffi", false, vec!["wasm"]),
+        ].into_iter().map(|(name, defaults, features)| (name, serde_json::json!({"kithara": {"wasm-lib-tests": {"default-features": defaults, "features": features}}}))).collect();
+        let selected =
+            libraries(metadata.iter().map(|(name, settings)| (*name, settings))).unwrap();
+        let args = TestArgs {
+            browser: Browser::Chrome,
+            suite: Suite::WebCodecs,
+            audio_route: AudioRoute::Include,
+        };
+        let process = Process::recording(&ctx.root, Recording::default());
+        run_suites(
+            &args,
+            &selected,
+            &process,
+            "cargo",
+            "+nightly",
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let recording = process.recorded().unwrap();
+        for (package, targets) in [
+            ("kithara-platform", vec!["wasm_main_thread"]),
+            ("kithara-dsp", vec!["layout"]),
+            ("kithara-decode", vec!["webcodecs_browser"]),
+            ("kithara-ffi", vec!["web-observer", "web-bootstrap"]),
+        ] {
+            let builds: Vec<_> = recording
+                .steps()
+                .iter()
+                .filter(|step| values(step, "-p") == [package])
+                .collect();
+            assert_eq!(builds.len(), 1, "{package}");
+            assert!(builds[0].args.contains(&"--lib".to_owned()), "{package}");
+            assert_eq!(values(builds[0], "--test"), targets, "{package}");
+        }
+    }
+
+    #[test]
+    fn different_default_feature_policies_keep_separate_browser_builds() {
+        let (_root, ctx) = workspace("");
+        let selected = vec![(
+            "kithara-ffi".to_owned(),
+            LibraryTests {
+                default_features: true,
+                features: vec!["wasm".to_owned()],
+            },
+        )];
+        let args = TestArgs {
+            browser: Browser::Chrome,
+            suite: Suite::WebCodecs,
+            audio_route: AudioRoute::Include,
+        };
+        let process = Process::recording(&ctx.root, Recording::default());
+        run_suites(
+            &args,
+            &selected,
+            &process,
+            "cargo",
+            "+nightly",
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let recording = process.recorded().unwrap();
+        assert_eq!(
+            recording
+                .steps()
+                .iter()
+                .filter(|step| values(step, "-p") == ["kithara-ffi"])
+                .count(),
+            2
+        );
     }
 
     #[test]

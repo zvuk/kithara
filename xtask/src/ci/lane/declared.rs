@@ -149,21 +149,7 @@ pub(crate) fn run(
         }
     }
     if let Some(fingerprint) = target_snapshot_to_publish.flatten() {
-        let rc = process.resolve_program(tools.program("rc"))?;
-        let started = Instant::now();
-        let published = snapshot::publish_for_lane(&process.target_dir(), &fingerprint, &rc);
-        let took = format!("{:.1} s", started.elapsed().as_secs_f64());
-        match published {
-            Ok(()) => process.note_cache(
-                "target snapshot",
-                "published",
-                format!("{fingerprint} in {took}"),
-            ),
-            Err(error) => {
-                process.note_cache("target snapshot", "publish failed", format!("{error}"));
-                warn!(%error, %fingerprint, "could not publish optional target snapshot");
-            }
-        }
+        publish_target_layer(process, tools, &fingerprint)?;
     }
     Ok(())
 }
@@ -287,7 +273,7 @@ fn rebuilt(transcript: &str) -> Vec<&str> {
 ///
 /// A fingerprint comes back when nothing was restored: that is the lane which
 /// has to publish its own artifacts once the steps pass.
-fn restore_target_layer(
+pub(super) fn restore_target_layer(
     process: &Process,
     tools: &ToolsConfig,
     key: &str,
@@ -322,6 +308,30 @@ fn restore_target_layer(
         }
     }
     outcome
+}
+
+/// Publish the outputs of a successful lane in its own credential scope.
+pub(super) fn publish_target_layer(
+    process: &Process,
+    tools: &ToolsConfig,
+    fingerprint: &str,
+) -> Result<()> {
+    let rc = process.resolve_program(tools.program("rc"))?;
+    let started = Instant::now();
+    let published = snapshot::publish_for_lane(&process.target_dir(), fingerprint, &rc);
+    let took = format!("{:.1} s", started.elapsed().as_secs_f64());
+    match published {
+        Ok(()) => process.note_cache(
+            "target snapshot",
+            "published",
+            format!("{fingerprint} in {took}"),
+        ),
+        Err(error) => {
+            process.note_cache("target snapshot", "publish failed", format!("{error}"));
+            warn!(%error, %fingerprint, "could not publish optional target snapshot");
+        }
+    }
+    Ok(())
 }
 
 fn kind_name(kind: PipelineKind) -> String {

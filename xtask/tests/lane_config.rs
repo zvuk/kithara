@@ -46,9 +46,10 @@ fn github_runner_tiers_follow_lane_budgets() {
     let config = xtask_config();
     let lanes = config["ext"]["ci"]["lanes"].as_table().unwrap();
     for (runner, names) in [
+        ("kithara", "linux-wasm"),
         (
             "kithara-light",
-            "deep-rtsan-fast deep-rtsan-hls deep-rtsan-file linux-wasm linux-net-host web-size linux-harness linux-perf-memory linux-msrv linux-arch linux-secrets linux-check deps-features-invariants deps-features-invariants-rest deps-features-workspace quality-architecture quality-assess quality-coverage-risk quality-health quality-report quality-similarity",
+            "deep-rtsan-fast deep-rtsan-hls deep-rtsan-file linux-net-host web-size linux-harness linux-perf-memory linux-msrv linux-arch linux-secrets linux-check deps-features-invariants deps-features-invariants-rest deps-features-workspace quality-architecture quality-assess quality-coverage-risk quality-health quality-report quality-similarity",
         ),
         (
             "kithara-priority",
@@ -682,9 +683,24 @@ fn xtask_config() -> toml::Value {
 }
 
 #[test]
-fn both_hosts_restore_lint_builds_after_local_eviction() {
+fn heavy_lanes_restore_builds_after_local_eviction() {
     let config = xtask_config();
-    for name in ["apple-lint", "linux-lint"] {
+    for name in [
+        "apple-lint",
+        "linux-lint",
+        "deep-ui",
+        "deep-rtsan-fast",
+        "deep-rtsan-hls",
+        "deep-rtsan-file",
+        "linux-test-real-clock",
+        "linux-test-simulated-clock",
+        "linux-fixtures",
+        "linux-usdt",
+        "web-chromium",
+        "linux-wasm",
+        "apple-test",
+        "linux-tooling",
+    ] {
         assert_eq!(
             ci_lanes(&config)[name]
                 .get("target_snapshot")

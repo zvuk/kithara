@@ -28,7 +28,7 @@ use crate::{
 struct Snapshot;
 
 impl Snapshot {
-    const SCHEMA: &str = "kithara-target-snapshot-v4";
+    const SCHEMA: &str = "kithara-target-snapshot-v5";
     const PREFIX: &str = "target-snapshots";
 
     fn object(fingerprint: &str, checksum: &str) -> String {
@@ -140,14 +140,17 @@ pub(crate) fn restore_for_lane(
     cargo_home: &Path,
     rc: &Path,
 ) -> Result<Option<String>> {
+    let fingerprint = fingerprint(key, "cargo", "host", root, cargo_home)?;
     if target.is_dir() {
         require_target(target, false)?;
         if !target_is_empty(target)? {
             info!(path = %target.display(), "retained warm target directory");
-            return Ok(None);
+            let published = Client::load(rc)?
+                .latest(Snapshot::PREFIX, &fingerprint)?
+                .is_some();
+            return Ok(snapshot_to_publish(fingerprint, published));
         }
     }
-    let fingerprint = fingerprint(key, "cargo", "host", root, cargo_home)?;
     let restored = restore(target, &fingerprint, rc)?;
     Ok(snapshot_to_publish(fingerprint, restored))
 }
@@ -423,6 +426,25 @@ fn fingerprint(
     let rustflags = env::var("RUSTFLAGS").unwrap_or_default();
     let encoded_rustflags = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
     let mut hash = Sha256::new();
+    for key in [
+        "CC",
+        "CXX",
+        "AR",
+        "CFLAGS",
+        "CXXFLAGS",
+        "CPPFLAGS",
+        "LDFLAGS",
+        "SDKROOT",
+        "MACOSX_DEPLOYMENT_TARGET",
+        "IPHONEOS_DEPLOYMENT_TARGET",
+        "CARGO_BUILD_TARGET",
+    ] {
+        let value = env::var_os(key).unwrap_or_default();
+        hash.update((key.len() as u64).to_le_bytes());
+        hash.update(key.as_bytes());
+        hash.update((value.len() as u64).to_le_bytes());
+        hash.update(value.as_encoded_bytes());
+    }
     #[cfg(target_os = "macos")]
     for (program, args, label) in [
         (
@@ -434,6 +456,11 @@ fn fingerprint(
             "xcrun",
             ["--sdk", "macosx", "--show-sdk-build-version"].as_slice(),
             "read Apple SDK build identity",
+        ),
+        (
+            "xcrun",
+            ["--sdk", "iphonesimulator", "--show-sdk-build-version"].as_slice(),
+            "read iOS Simulator SDK build identity",
         ),
     ] {
         let output = Command::new(program).args(args).output().context(label)?;
@@ -456,15 +483,99 @@ fn fingerprint(
         hash.update((value.len() as u64).to_le_bytes());
         hash.update(value);
     }
-    for path in ["Cargo.lock", ".config/ci-pins.toml"] {
-        let bytes =
-            fs::read(root.join(path)).with_context(|| format!("read snapshot input {path}"))?;
-        hash.update((path.len() as u64).to_le_bytes());
-        hash.update(path.as_bytes());
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(bytes);
-    }
+    let pins = fs::read_to_string(root.join(".config/ci-pins.toml"))
+        .context("read snapshot build pins")?;
+    let pins: BTreeMap<String, toml::Value> =
+        toml::from_str(&pins).context("parse snapshot build pins")?;
+    let build_pins = build_pins(pins)?;
+    let bytes = toml::to_string(&build_pins).context("encode snapshot build pins")?;
+    hash.update((bytes.len() as u64).to_le_bytes());
+    hash.update(bytes.as_bytes());
+    let path = "Cargo.lock";
+    let bytes = fs::read(root.join(path)).with_context(|| format!("read snapshot input {path}"))?;
+    hash.update((path.len() as u64).to_le_bytes());
+    hash.update(path.as_bytes());
+    hash.update((bytes.len() as u64).to_le_bytes());
+    hash.update(bytes);
+
     Ok(hex::encode(hash.finalize()))
+}
+
+/// Select build inputs within mixed host and tool installation lists.
+fn build_pins(pins: BTreeMap<String, toml::Value>) -> Result<BTreeMap<String, toml::Value>> {
+    let mut selected = BTreeMap::new();
+    for (key, mut value) in pins {
+        let keep = match key.as_str() {
+            "brew_formulae" => {
+                let names: Vec<String> =
+                    value.try_into().context("read snapshot build formulae")?;
+                let names: Vec<_> = names
+                    .into_iter()
+                    .filter(|name| {
+                        matches!(
+                            name.split('@').next(),
+                            Some("cmake" | "ffmpeg" | "pkg-config" | "node" | "openjdk")
+                        )
+                    })
+                    .collect();
+                if names.is_empty() {
+                    continue;
+                }
+                value = toml::Value::try_from(names)?;
+                true
+            }
+            "cargo_tools" => {
+                let tools = value.as_table_mut().context("read snapshot build tools")?;
+                tools.retain(|name, _| {
+                    matches!(
+                        name,
+                        "cargo-ndk"
+                            | "cargo-fuzz"
+                            | "cargo-hack"
+                            | "cargo-llvm-cov"
+                            | "trunk"
+                            | "wasm-bindgen-cli"
+                            | "wasm-pack"
+                            | "wasm-slim"
+                    )
+                });
+                !tools.is_empty()
+            }
+            _ => build_pin(&key),
+        };
+        if keep {
+            selected.insert(key, value);
+        }
+    }
+    Ok(selected)
+}
+
+/// Keep compiler, native dependency, and target SDK identities. Cache clients,
+/// runner services, and source scanners cannot change a Cargo build artifact.
+fn build_pin(key: &str) -> bool {
+    matches!(
+        key,
+        "nightly_toolchain"
+            | "stable_toolchain"
+            | "msrv_toolchain"
+            | "linux_base_digest"
+            | "macos_guest_build"
+            | "libdrm_version"
+            | "mesa_vulkan_drivers_version"
+            | "android_build_tools_version"
+            | "android_ndk_version"
+            | "android_platform_version"
+            | "windows_eval_iso_sha256"
+    ) || [
+        "llvm_",
+        "cmake_",
+        "rtsan_",
+        "monkeys_audio_",
+        "ffmpeg_",
+        "binaryen_",
+    ]
+    .iter()
+    .any(|prefix| key.starts_with(prefix))
 }
 
 fn publish(target: &Path, fingerprint: &str, rc: &Path) -> Result<()> {
@@ -491,6 +602,7 @@ fn publish(target: &Path, fingerprint: &str, rc: &Path) -> Result<()> {
                 heartbeat = lease::HEARTBEAT
             ))
             .arg(format!("--exclude={}", consts::SOURCES_RECORD))
+            .arg(format!("--exclude={}", consts::IOS_BUILD_RETENTION_MARKER))
             .arg("--directory")
             .arg(target)
             .arg("."),
@@ -628,9 +740,14 @@ fn verify_archive(archive: &Path) -> Result<()> {
             .filter(|part| *part != Component::CurDir)
             .collect();
         ensure!(
-            ![lease::FILE, lease::HEARTBEAT, consts::SOURCES_RECORD]
-                .iter()
-                .any(|name| relative == Path::new(name)),
+            ![
+                lease::FILE,
+                lease::HEARTBEAT,
+                consts::SOURCES_RECORD,
+                consts::IOS_BUILD_RETENTION_MARKER
+            ]
+            .iter()
+            .any(|name| relative == Path::new(name)),
             "snapshot archive contains live build ownership metadata"
         );
     }
@@ -780,6 +897,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn non_build_pins_do_not_invalidate_target_layers() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join(".config")).unwrap();
+        fs::write(root.path().join("Cargo.lock"), "lock").unwrap();
+        let pins = root.path().join(".config/ci-pins.toml");
+        let key = || {
+            fingerprint(
+                "linux-lint",
+                "cargo",
+                "host",
+                root.path(),
+                &root.path().join("cargo"),
+            )
+            .unwrap()
+        };
+        fs::write(&pins, "llvm_version = '23'\n[cargo_tools]\nkache = '2'\n").unwrap();
+        let before = key();
+        fs::write(&pins, "llvm_version = '23'\nactionlint = '9'\nkache_linux_amd64_sha256 = 'new'\n[cargo_tools]\nkache = '3'\n").unwrap();
+        assert_eq!(before, key());
+        fs::write(&pins, "llvm_version = '24'\n[cargo_tools]\nkache = '3'\n").unwrap();
+        assert_ne!(before, key());
+    }
+
+    #[test]
+    fn mixed_install_lists_keep_native_abi_and_build_tools_only() {
+        let select = |text: &str| build_pins(toml::from_str(text).unwrap()).unwrap();
+        let original = select(
+            "brew_formulae = ['ffmpeg@8', 'gh']\n[cargo_tools]\nkache = '2'\nwasm-bindgen-cli = '1'\n",
+        );
+        assert_eq!(
+            original,
+            select(
+                "brew_formulae = ['ffmpeg@8', 'rustfs/tap/rc', 'ripgrep']\n[cargo_tools]\nkache = '3'\ntypos-cli = '7'\nwasm-bindgen-cli = '1'\n"
+            )
+        );
+        assert_ne!(
+            original,
+            select("brew_formulae = ['ffmpeg@9']\n[cargo_tools]\nwasm-bindgen-cli = '1'\n")
+        );
+        assert_ne!(
+            original,
+            select("brew_formulae = ['ffmpeg@8']\n[cargo_tools]\nwasm-bindgen-cli = '2'\n")
+        );
+        assert!(select("brew_formulae = ['gh']\n[cargo_tools]\nkache = '3'\n").is_empty());
+    }
+
+    #[test]
     fn target_snapshot_names_are_unambiguous_and_safe() {
         assert_eq!(
             Snapshot::object(&"a".repeat(64), &"b".repeat(64)),
@@ -916,7 +1080,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir_all(root.path().join(".config")).unwrap();
         fs::write(root.path().join("Cargo.lock"), "lock").unwrap();
-        fs::write(root.path().join(".config/ci-pins.toml"), "pins").unwrap();
+        fs::write(
+            root.path().join(".config/ci-pins.toml"),
+            "llvm_version = '23'",
+        )
+        .unwrap();
         let bin = root.path().join("bin");
         crate::testing::install_double(&bin, "xcodebuild");
         let path = env::join_paths(
@@ -957,7 +1125,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir_all(root.path().join(".config")).unwrap();
         fs::write(root.path().join("Cargo.lock"), "first").unwrap();
-        fs::write(root.path().join(".config/ci-pins.toml"), "pins").unwrap();
+        fs::write(
+            root.path().join(".config/ci-pins.toml"),
+            "llvm_version = '23'",
+        )
+        .unwrap();
         let cargo_home = root.path().join("cargo");
         let first = fingerprint("audio", "test-release", "host", root.path(), &cargo_home).unwrap();
         fs::write(root.path().join("Cargo.lock"), "second").unwrap();
@@ -973,7 +1145,11 @@ mod tests {
         for root in [&first_root, &second_root] {
             fs::create_dir_all(root.path().join(".config")).unwrap();
             fs::write(root.path().join("Cargo.lock"), "lock").unwrap();
-            fs::write(root.path().join(".config/ci-pins.toml"), "pins").unwrap();
+            fs::write(
+                root.path().join(".config/ci-pins.toml"),
+                "llvm_version = '23'",
+            )
+            .unwrap();
         }
 
         let first = fingerprint(
@@ -1027,13 +1203,13 @@ mod tests {
     }
 
     #[test]
-    fn a_warm_lane_keeps_its_build_without_contacting_the_store() {
+    fn retained_outputs_do_not_prove_a_snapshot_identity() {
         let directory = tempfile::tempdir().unwrap();
         let target = directory.path().join("target");
         fs::create_dir_all(&target).unwrap();
         fs::write(target.join("artifact"), "warm").unwrap();
 
-        assert_eq!(
+        assert!(
             restore_for_lane(
                 "lint",
                 &target,
@@ -1041,8 +1217,8 @@ mod tests {
                 directory.path(),
                 Path::new("no-client")
             )
-            .expect("a warm build needs no remote restore"),
-            None
+            .is_err(),
+            "retained artifacts cannot bypass build identity validation"
         );
         assert_eq!(fs::read(target.join("artifact")).unwrap(), b"warm");
     }
@@ -1050,7 +1226,12 @@ mod tests {
     #[test]
     fn an_archive_cannot_replace_live_build_ownership() {
         let directory = tempfile::tempdir().unwrap();
-        for name in [lease::FILE, lease::HEARTBEAT, consts::SOURCES_RECORD] {
+        for name in [
+            lease::FILE,
+            lease::HEARTBEAT,
+            consts::SOURCES_RECORD,
+            consts::IOS_BUILD_RETENTION_MARKER,
+        ] {
             fs::write(directory.path().join(name), "foreign owner").unwrap();
             let archive = directory.path().join("snapshot.tar");
             let status = Command::new("tar")
@@ -1621,11 +1802,12 @@ exec '{tar}' "$@"
         let root = directory.join("checkout");
         fs::create_dir_all(root.join(".config")).unwrap();
         fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
-        fs::write(root.join(".config/ci-pins.toml"), "pins").unwrap();
+        fs::write(root.join(".config/ci-pins.toml"), "llvm_version = '23'").unwrap();
         let target = directory.join("target");
         fs::create_dir_all(&target).unwrap();
         let home = directory.join("cargo");
         fs::write(target.join(consts::SOURCES_RECORD), "initial claim").unwrap();
+        fs::write(target.join("retained-output"), "previous successful build").unwrap();
         let fingerprint = restore_for_lane("lint", &target, &root, &home, &rc)
             .unwrap()
             .expect("an empty store needs a publisher");
@@ -1640,6 +1822,11 @@ exec '{tar}' "$@"
         let modified = fs::metadata(&output).unwrap().modified().unwrap();
         fs::write(target.join(lease::FILE), "old lease").unwrap();
         fs::write(target.join(lease::HEARTBEAT), "old heartbeat").unwrap();
+        fs::write(
+            target.join(consts::IOS_BUILD_RETENTION_MARKER),
+            "old custody",
+        )
+        .unwrap();
         publish_for_lane(&target, &fingerprint, &rc).unwrap();
 
         fs::remove_dir_all(&target).unwrap();
@@ -1652,6 +1839,7 @@ exec '{tar}' "$@"
             None
         );
         assert_staged_in_scratch(&directory, &target, 2);
+        assert!(!target.join(consts::IOS_BUILD_RETENTION_MARKER).exists());
         assert_eq!(
             fs::read_to_string(&output).unwrap(),
             "pub const VALUE: u8 = 7;"
