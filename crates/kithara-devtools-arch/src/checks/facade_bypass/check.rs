@@ -14,6 +14,7 @@ use kithara_devtools_ratchet::{
 use proc_macro2::{Group, Ident, Spacing, TokenStream, TokenTree};
 use syn::{
     File, Item, ItemExternCrate, ItemMod, ItemUse, Path as SynPath, UseTree, Visibility,
+    ext::IdentExt as _,
     parse::{ParseStream, Parser, discouraged::Speculative as _},
     visit::{self, Visit},
 };
@@ -199,9 +200,9 @@ fn record_globs(items: &[Item], facade_mod: &str, exports: &mut BTreeMap<String,
 
 fn glob_crates(tree: &UseTree) -> Vec<String> {
     match tree {
-        UseTree::Path(path) if is_kithara_crate(&path.ident.to_string()) => {
+        UseTree::Path(path) if is_kithara_crate(&path.ident.unraw().to_string()) => {
             matches!(path.tree.as_ref(), UseTree::Glob(_))
-                .then(|| path.ident.to_string())
+                .then(|| path.ident.unraw().to_string())
                 .into_iter()
                 .collect()
         }
@@ -331,7 +332,7 @@ impl BypassVisitor<'_> {
     fn scan_use(&mut self, tree: &UseTree, prefix_len: usize) {
         match tree {
             UseTree::Path(path) => {
-                let ident = path.ident.to_string();
+                let ident = path.ident.unraw().to_string();
                 if prefix_len == 0 && is_kithara_crate(&ident) {
                     self.flag(path.ident.span().start().line, ident);
                 } else {
@@ -339,13 +340,13 @@ impl BypassVisitor<'_> {
                 }
             }
             UseTree::Name(name) => {
-                let ident = name.ident.to_string();
+                let ident = name.ident.unraw().to_string();
                 if prefix_len == 0 && is_kithara_crate(&ident) {
                     self.flag(name.ident.span().start().line, ident);
                 }
             }
             UseTree::Rename(rename) => {
-                let ident = rename.ident.to_string();
+                let ident = rename.ident.unraw().to_string();
                 if prefix_len == 0 && is_kithara_crate(&ident) {
                     self.flag(rename.ident.span().start().line, ident);
                 }
@@ -364,7 +365,7 @@ impl BypassVisitor<'_> {
         if qself.position > 1
             && let Some(first) = path.segments.first()
         {
-            let ident = first.ident.to_string();
+            let ident = first.ident.unraw().to_string();
             if is_kithara_crate(&ident) {
                 self.flag(first.ident.span().start().line, ident);
             }
@@ -388,13 +389,19 @@ impl<'ast> Visit<'ast> for BypassVisitor<'_> {
     }
 
     fn visit_item_extern_crate(&mut self, item: &'ast ItemExternCrate) {
-        let ident = item.ident.to_string();
+        for attr in &item.attrs {
+            self.visit_attribute(attr);
+        }
+        let ident = item.ident.unraw().to_string();
         if is_kithara_crate(&ident) {
             self.flag(item.ident.span().start().line, ident);
         }
     }
 
     fn visit_item_use(&mut self, item: &'ast ItemUse) {
+        for attr in &item.attrs {
+            self.visit_attribute(attr);
+        }
         self.scan_use(&item.tree, 0);
     }
 
@@ -407,11 +414,16 @@ impl<'ast> Visit<'ast> for BypassVisitor<'_> {
         }
     }
 
+    fn visit_meta_list(&mut self, node: &'ast syn::MetaList) {
+        visit::visit_meta_list(self, node);
+        self.scan_macro_tokens(node.tokens.clone());
+    }
+
     fn visit_path(&mut self, path: &'ast SynPath) {
         if path.segments.len() > 1
             && let Some(first) = path.segments.first()
         {
-            let ident = first.ident.to_string();
+            let ident = first.ident.unraw().to_string();
             if is_kithara_crate(&ident) {
                 self.flag(first.ident.span().start().line, ident);
             }

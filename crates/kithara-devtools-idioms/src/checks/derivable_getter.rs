@@ -882,6 +882,12 @@ fn detect(method: &ImplItemFn) -> Option<DetectedAccessor<'_>> {
     {
         return None;
     }
+    if signature.inputs.iter().any(|input| match input {
+        FnArg::Receiver(receiver) => !receiver.attrs.is_empty(),
+        FnArg::Typed(argument) => !argument.attrs.is_empty(),
+    }) {
+        return None;
+    }
     if signature.ident.to_string().starts_with("with_") {
         return detect_with(method);
     }
@@ -911,7 +917,9 @@ fn detect(method: &ImplItemFn) -> Option<DetectedAccessor<'_>> {
         let Expr::Reference(reference) = body else {
             return None;
         };
-        reference.mutability?;
+        if !reference.attrs.is_empty() || reference.mutability.is_none() {
+            return None;
+        }
         let field = direct_self_field(&reference.expr)?;
         return Some(DetectedAccessor {
             field,
@@ -923,13 +931,17 @@ fn detect(method: &ImplItemFn) -> Option<DetectedAccessor<'_>> {
     }
 
     match body {
-        Expr::Reference(reference) if reference.mutability.is_none() => Some(DetectedAccessor {
-            return_ty: Some(return_ty),
-            body: BodyKind::Borrow,
-            field: direct_self_field(&reference.expr)?,
-            kind: AccessorKind::Get,
-            value_ty: None,
-        }),
+        Expr::Reference(reference)
+            if reference.attrs.is_empty() && reference.mutability.is_none() =>
+        {
+            Some(DetectedAccessor {
+                return_ty: Some(return_ty),
+                body: BodyKind::Borrow,
+                field: direct_self_field(&reference.expr)?,
+                kind: AccessorKind::Get,
+                value_ty: None,
+            })
+        }
         Expr::Field(_) => Some(DetectedAccessor {
             return_ty: Some(return_ty),
             body: BodyKind::Move,
@@ -1872,6 +1884,98 @@ mod tests {
 
         assert!(outcome.changes.is_empty());
         assert!(findings.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn setters_and_builders_with_parameter_attributes_stay_manual() -> Result<()> {
+        for (field_ty, method) in [
+            (
+                "fn()",
+                "pub fn set_value(&mut self, #[cfg(any())] value: fn()) { self.value = value; }",
+            ),
+            (
+                "fn()",
+                "pub fn set_value(&mut self, #[cfg(any())] value: fn()) -> &mut Self { self.value = value; self }",
+            ),
+            (
+                "fn()",
+                "pub fn with_value(mut self, #[cfg(any())] value: fn()) -> Self { self.value = value; self }",
+            ),
+            (
+                "Option<fn()>",
+                "pub fn with_value(mut self, #[cfg(any())] value: fn()) -> Self { self.value = Some(value); self }",
+            ),
+        ] {
+            let source = format!("struct S {{ value: {field_ty} }}\nimpl S {{ {method} }}\n");
+            let (fixed, outcome, findings) = fix(&source)?;
+
+            assert_eq!(fixed, source, "{method}");
+            assert!(outcome.changes.is_empty(), "{method}");
+            assert!(outcome.skipped.is_empty(), "{method}");
+            assert!(findings.is_empty(), "{method}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn accessors_with_receiver_attributes_stay_manual() -> Result<()> {
+        for (field_ty, method) in [
+            (
+                "u8",
+                "pub fn value(#[cfg(any())] &self) -> u8 { self.value }",
+            ),
+            (
+                "u8",
+                "pub fn value(#[cfg(any())] &self) -> &u8 { &self.value }",
+            ),
+            (
+                "u8",
+                "pub fn value_mut(#[cfg(any())] &mut self) -> &mut u8 { &mut self.value }",
+            ),
+            (
+                "u8",
+                "pub fn set_value(#[cfg(any())] &mut self, value: u8) { self.value = value; }",
+            ),
+            (
+                "u8",
+                "pub fn set_value(#[cfg(any())] &mut self, value: u8) -> &mut Self { self.value = value; self }",
+            ),
+            (
+                "u8",
+                "pub fn with_value(#[cfg(any())] mut self, value: u8) -> Self { self.value = value; self }",
+            ),
+            (
+                "Option<u8>",
+                "pub fn with_value(#[cfg(any())] mut self, value: u8) -> Self { self.value = Some(value); self }",
+            ),
+        ] {
+            let source = format!("struct S {{ value: {field_ty} }}\nimpl S {{ {method} }}\n");
+            let (fixed, outcome, findings) = fix(&source)?;
+
+            assert_eq!(fixed, source, "{method}");
+            assert!(outcome.changes.is_empty(), "{method}");
+            assert!(outcome.skipped.is_empty(), "{method}");
+            assert!(findings.is_empty(), "{method}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn borrowed_getters_with_reference_attributes_stay_manual() -> Result<()> {
+        for qualifier in ["", "const "] {
+            for (method_name, mutability) in [("value", ""), ("value_mut", "mut ")] {
+                let source = format!(
+                    "struct S {{ value: u8 }}\nimpl S {{ pub {qualifier}fn {method_name}(&{mutability}self) -> &{mutability}u8 {{ #[cfg(any())] &{mutability}self.value }} }}\n"
+                );
+                let (fixed, outcome, findings) = fix(&source)?;
+
+                assert_eq!(fixed, source, "{qualifier}{method_name}");
+                assert!(outcome.changes.is_empty(), "{qualifier}{method_name}");
+                assert!(outcome.skipped.is_empty(), "{qualifier}{method_name}");
+                assert!(findings.is_empty(), "{qualifier}{method_name}");
+            }
+        }
         Ok(())
     }
 
