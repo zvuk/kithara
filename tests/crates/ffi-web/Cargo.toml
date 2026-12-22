@@ -19,7 +19,7 @@ tls-native = ["kithara/tls-native"]
 flash = ["kithara/flash", "kithara-integration-tests/flash"]
 load = ["kithara-integration-tests/load"]
 no-block = ["kithara/no-block", "kithara-integration-tests/no-block"]
-selenium = []
+selenium = ["dep:axum", "dep:tower-http", "kithara-test-utils/http-server"]
 
 [dependencies]
 kithara = { workspace = true, features = ["test", "usdt", "full", "symphonia", "resample-rubato"] }
@@ -35,7 +35,10 @@ url = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 kithara-integration-tests = { workspace = true, default-features = false, features = ["all"] }
+
+axum = { workspace = true, optional = true }
 thirtyfour = { workspace = true }
+tower-http = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 kithara-integration-tests = { workspace = true, default-features = false, features = ["wasm"] }

@@ -330,6 +330,40 @@ fn the_instrumented_coverage_lane_keeps_its_own_queue_deadline() {
     );
 }
 
+/// The Draft admission qualification starts real Cargo and Nextest processes.
+/// On the instrumented lane they outgrow the backstop the other lanes keep.
+#[test]
+fn the_instrumented_coverage_lane_bounds_the_draft_admission_case() {
+    let shipped: toml::Value =
+        toml::from_str(&fs::read_to_string(root().join(".config/nextest.toml")).unwrap()).unwrap();
+    let admission_filter = "package(=kithara-devtools-test) and test(=package_build_workspace_tests::an_admitted_lane_compares_only_its_draft_selection)";
+    let rule = shipped["profile"]
+        .get("coverage")
+        .and_then(|coverage| coverage.get("overrides"))
+        .and_then(toml::Value::as_array)
+        .and_then(|rules| {
+            rules
+                .iter()
+                .find(|rule| rule["filter"].as_str() == Some(admission_filter))
+        })
+        .unwrap_or_else(|| panic!("the instrumented lane must bound the Draft admission case"));
+    assert_eq!(rule["slow-timeout"]["period"].as_str(), Some("300s"));
+    assert_eq!(
+        rule["slow-timeout"]["terminate-after"].as_integer(),
+        Some(1)
+    );
+    for profile in ["default", "ci", "fast"] {
+        let relaxed = shipped["profile"][profile]["overrides"]
+            .as_array()
+            .and_then(|rules| {
+                rules
+                    .iter()
+                    .find(|rule| rule["filter"].as_str() == Some(admission_filter))
+            });
+        assert!(relaxed.is_none(), "{profile} keeps the 120 s backstop");
+    }
+}
+
 fn deadline_fixture() -> TempDir {
     let temp = TempDir::new().expect("isolated timeout fixture");
     fs::write(

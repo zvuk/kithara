@@ -1184,3 +1184,10 @@ pub(crate) const IOS_TEST_CONSUMER_JOB: &str = "apple:ios-test";
 pub(crate) const IOS_TEST_SUITE_DIR: &str = "apple-ios-test";
 pub(crate) const PIPELINE_RETIRING_PREFIX: &str = ".retiring-";
 pub(crate) const PIPELINE_LSOF_OUTPUT_LIMIT: usize = 1024 * 1024;
+pub(crate) const IOS_TIMEOUT_ENV_VARS: [&str; 5] = [
+    "KITHARA_TEST_FLASH_TIMEOUT_SECS",
+    "KITHARA_TEST_QUICK_TIMEOUT_SECS",
+    "KITHARA_TEST_LONG_TIMEOUT_SECS",
+    "KITHARA_TEST_HEAVY_TIMEOUT_SECS",
+    "KITHARA_TEST_NETWORK_TIMEOUT_SECS",
+];

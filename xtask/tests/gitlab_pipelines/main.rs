@@ -1492,7 +1492,12 @@ fn dispatch_does_not_reserve_the_host_while_children_run() {
         );
     }
     let config = GitlabConfig::load(&workspace_root());
-    for job in ["apple:test-flash-off", "apple:safari"] {
+    for job in [
+        "apple:test",
+        "apple:test-flash-off",
+        "apple:ios-test",
+        "apple:safari",
+    ] {
         assert_eq!(
             config
                 .effective_value(job, "resource_group")
@@ -1506,9 +1511,7 @@ fn dispatch_does_not_reserve_the_host_while_children_run() {
         "apple:xcframework",
         "apple:lint",
         "apple:msrv",
-        "apple:test",
         "apple:net-units",
-        "apple:ios-test",
         "apple:ios-test-build",
     ] {
         assert!(
@@ -1563,16 +1566,19 @@ fn general_apple_suites_run_without_a_project_wide_lease() {
     }
     assert_eq!(
         host,
-        BTreeSet::from(["apple:safari", "apple:test-flash-off"])
+        BTreeSet::from([
+            "apple:ios-test",
+            "apple:safari",
+            "apple:test",
+            "apple:test-flash-off",
+        ])
     );
     assert_eq!(
         open,
         BTreeSet::from([
             "apple:ios",
-            "apple:ios-test",
             "apple:ios-test-build",
             "apple:net-units",
-            "apple:test",
             "apple:lint",
             "apple:msrv",
             "apple:swift-test",
@@ -1801,10 +1807,12 @@ fn lane_of<'a>(jobs: &'a [(String, String)], job: &str) -> Option<&'a str> {
 }
 
 fn mac_lease(job: &str, lane: Option<&str>, catalog: &toml::Table) -> MacLease {
-    if job == "apple:test-flash-off"
-        || lane
-            .and_then(|name| catalog.get(name))
-            .is_some_and(|declared| capabilities(declared).contains("browser-safari"))
+    if matches!(
+        job,
+        "apple:test" | "apple:test-flash-off" | "apple:ios-test"
+    ) || lane
+        .and_then(|name| catalog.get(name))
+        .is_some_and(|declared| capabilities(declared).contains("browser-safari"))
     {
         MacLease::Host
     } else {

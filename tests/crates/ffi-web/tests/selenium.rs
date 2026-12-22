@@ -4,15 +4,20 @@ use std::{
     net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        OnceLock,
+        mpsc::{self, Receiver, TryRecvError},
+    },
     thread,
 };
 
+use axum::Router;
 use kithara::platform::{
     time::{self, Duration, Instant},
     tokio,
 };
 use kithara_test_fixtures::SignalAsset;
+use kithara_test_utils::http_server::TestHttpServer;
 use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,6 +26,7 @@ use thirtyfour::{
     common::capabilities::{chromium::ChromiumLikeCapabilities, firefox::FirefoxPreferences},
     prelude::*,
 };
+use tower_http::services::ServeDir;
 use tracing::warn;
 
 // Browser playback, worker cleanup and child processes cannot use Rust's virtual clock.
@@ -143,7 +149,10 @@ impl SeleniumConfig {
                 .unwrap_or_else(|_| "chromedriver".to_string()),
             geckodriver_path: env::var("GECKODRIVER").unwrap_or_else(|_| "geckodriver".to_string()),
             headless: env_bool("KITHARA_SELENIUM_HEADLESS", true),
-            page_url_override: env::var("KITHARA_SELENIUM_PAGE_URL").ok(),
+            page_url_override: env::var("KITHARA_SELENIUM_PAGE_URL")
+                .ok()
+                .map(|url| url.trim().to_string())
+                .filter(|url| !url.is_empty()),
             startup_timeout: Duration::from_secs(env_u64(
                 "KITHARA_SELENIUM_STARTUP_TIMEOUT_SECS",
                 consts::DEFAULT_STARTUP_TIMEOUT.as_secs(),
@@ -321,12 +330,11 @@ fn forward_test_server_stdout(
     Ok(())
 }
 
-#[derive(Debug)]
 struct SeleniumHarness {
     config: SeleniumConfig,
     endpoints: Endpoints,
     _test_server: ChildGuard,
-    trunk_server: Option<ChildGuard>,
+    _page_server: Option<TestHttpServer>,
     webdriver_server: Option<ChildGuard>,
 }
 
@@ -337,38 +345,10 @@ impl SeleniumHarness {
             None => None,
         };
         let requested_port = config.test_server_port.unwrap_or(0);
-        println!("[selenium] building test server");
-        let mut build = Command::new("cargo");
-        build.current_dir(repo_root()).args([
-            "build",
-            "-p",
-            "kithara-integration-tests",
-            "--no-default-features",
-            "--features",
-            "audio",
-            "--bin",
-            "test_server",
-        ]);
-        let status = tokio::task::spawn_blocking(move || build.status())
-            .await
-            .map_err(|err| format!("test server build task failed: {err}"))?
-            .map_err(|err| format!("failed to build test server: {err}"))?;
-        if !status.success() {
-            return Err(format!("test server build failed: {status}"));
-        }
+        let binary = shared_build(&TEST_SERVER_BIN, build_test_server).await?;
         println!("[selenium] starting test server on port {requested_port}");
-        let mut cmd = Command::new("cargo");
+        let mut cmd = Command::new(binary);
         cmd.current_dir(repo_root())
-            .args([
-                "run",
-                "-p",
-                "kithara-integration-tests",
-                "--no-default-features",
-                "--features",
-                "audio",
-                "--bin",
-                "test_server",
-            ])
             .env("TEST_SERVER_PORT", requested_port.to_string());
 
         if let Some(lease) = port_lease.as_mut() {
@@ -392,73 +372,30 @@ impl SeleniumHarness {
         Ok((guard, port))
     }
 
-    async fn ensure_trunk_server(
-        &mut self,
-        port_lease: Option<&mut PortLease>,
-    ) -> Result<(), String> {
-        let page_url = self.endpoints.page_url().to_string();
-
-        if self.config.page_url_override.is_some() {
-            println!("[selenium] using external wasm page: {page_url}");
-            return wait_url_ready(&page_url, self.config.startup_timeout, "wasm page").await;
+    /// Serve the trunk dist this process shares, without a trunk rebuild.
+    ///
+    /// `trunk serve` rebuilds the whole wasm bundle on start, so every test paid
+    /// for a second bindgen, opt and post-build pass on an unchanged dist. The
+    /// dist is built once per process and served from disk instead.
+    async fn ensure_page_server(
+        config: &SeleniumConfig,
+    ) -> Result<(Option<TestHttpServer>, String), String> {
+        if let Some(url) = config.page_url_override.as_ref() {
+            println!("[selenium] using external wasm page: {url}");
+            wait_url_ready(url, config.startup_timeout, "wasm page").await?;
+            return Ok((None, url.clone()));
         }
 
-        let port_lease = port_lease.ok_or_else(|| "trunk port lease is missing".to_string())?;
-        let trunk_port = port_lease.port();
-        println!("[selenium] starting trunk serve on port {trunk_port}");
-        let dist_dir = selenium_dist_dir(trunk_port);
-        fs::create_dir_all(&dist_dir).map_err(|err| {
-            format!(
-                "failed to create trunk dist directory {}: {err}",
-                dist_dir.display()
-            )
-        })?;
-        let trunk_port = trunk_port.to_string();
-        let toolchain =
-            env::var("KITHARA_SELENIUM_TOOLCHAIN").unwrap_or_else(|_| "nightly".to_string());
-        let trunk = |subcommand: &str| {
-            let mut cmd = Command::new("trunk");
-            cmd.current_dir(repo_root().join("crates/kithara-ffi"))
-                .env("RUSTUP_TOOLCHAIN", &toolchain)
-                .env_remove("NO_COLOR")
-                .arg(subcommand)
-                .arg("--dist")
-                .arg(&dist_dir);
-            // Realtime playback assertions (assert_motion, realtime seek) require
-            // an optimised wasm build: our own crates intentionally stay at debug
-            // opt-level, so the opt-0 audio pipeline (rubato sinc monomorphised in
-            // kithara-audio) cannot sustain realtime in a debug build. Build
-            // release by default; opt into debug only for fast non-realtime checks.
-            if env::var("KITHARA_SELENIUM_DEBUG").is_err() {
-                cmd.arg("--release");
-            }
-            cmd
+        let dist_dir = shared_build(&TRUNK_DIST, build_trunk_dist).await?;
+        let router = Router::new().fallback_service(ServeDir::new(&dist_dir));
+        let server = match config.trunk_port {
+            Some(port) => TestHttpServer::bind(&format!("127.0.0.1:{port}"), router).await,
+            None => TestHttpServer::new(router).await,
         };
-
-        // The cold wasm compile takes minutes; finishing it before serving
-        // keeps the page readiness wait about the server, not the compiler.
-        println!("[selenium] building wasm with trunk");
-        let mut build = trunk("build");
-        let status = tokio::task::spawn_blocking(move || build.status())
-            .await
-            .map_err(|err| format!("trunk build task failed: {err}"))?
-            .map_err(|err| format!("failed to run trunk build: {err}"))?;
-        if !status.success() {
-            return Err(format!("trunk build failed: {status}"));
-        }
-
-        let mut cmd = trunk("serve");
-        cmd.args([
-            "--address",
-            "127.0.0.1",
-            "--port",
-            &trunk_port,
-            "--no-autoreload",
-        ]);
-
-        port_lease.release();
-        self.trunk_server = Some(ChildGuard::spawn("trunk", cmd)?);
-        wait_url_ready(&page_url, self.config.startup_timeout, "wasm page").await
+        let page_url = server.url("/").to_string();
+        println!("[selenium] serving {} at {page_url}", dist_dir.display());
+        wait_url_ready(&page_url, config.startup_timeout, "wasm page").await?;
+        Ok((Some(server), page_url))
     }
 
     async fn ensure_webdriver_server(
@@ -501,8 +438,8 @@ impl SeleniumHarness {
         wait_url_ready(&status_url, self.config.startup_timeout, "webdriver").await
     }
 
-    async fn new_session(&self) -> Result<WasmPlayerSelenium, String> {
-        let driver = build_webdriver(&self.config, &self.endpoints).await?;
+    async fn new_session(&self, bidi: bool) -> Result<WasmPlayerSelenium, String> {
+        let driver = build_webdriver(&self.config, &self.endpoints, bidi).await?;
         let session = WasmPlayerSelenium {
             driver,
             config: self.config.clone(),
@@ -518,13 +455,6 @@ impl SeleniumHarness {
     }
 
     async fn start(config: SeleniumConfig) -> Result<Self, String> {
-        let (mut trunk_lease, page_url) = if let Some(url) = config.page_url_override.as_ref() {
-            (None, url.clone())
-        } else {
-            let lease = PortLease::reserve(config.trunk_port, "trunk")?;
-            let page_url = format!("http://127.0.0.1:{}/", lease.port());
-            (Some(lease), page_url)
-        };
         let (mut webdriver_lease, webdriver_url) =
             if let Some(url) = config.webdriver_url_override.as_ref() {
                 (None, url.clone())
@@ -534,6 +464,7 @@ impl SeleniumHarness {
                 (Some(lease), webdriver_url)
             };
         let (test_server, test_server_port) = Self::ensure_test_server(&config).await?;
+        let (page_server, page_url) = Self::ensure_page_server(&config).await?;
         let endpoints = Endpoints {
             test_server_port,
             page_url,
@@ -543,11 +474,10 @@ impl SeleniumHarness {
             config,
             endpoints,
             _test_server: test_server,
-            trunk_server: None,
+            _page_server: page_server,
             webdriver_server: None,
         };
 
-        harness.ensure_trunk_server(trunk_lease.as_mut()).await?;
         harness
             .ensure_webdriver_server(webdriver_lease.as_mut())
             .await?;
@@ -1677,6 +1607,7 @@ impl WasmPlayerSelenium {
 async fn build_webdriver(
     config: &SeleniumConfig,
     endpoints: &Endpoints,
+    bidi: bool,
 ) -> Result<WebDriver, String> {
     let driver_url = endpoints.webdriver_url();
 
@@ -1702,8 +1633,10 @@ async fn build_webdriver(
             }
             // The worker census reads BiDi realms, and the driver only serves
             // them when the session asked for a socket at New Session.
-            caps.enable_bidi()
-                .map_err(|err| format!("failed to ask chrome for bidi: {err}"))?;
+            if bidi {
+                caps.enable_bidi()
+                    .map_err(|err| format!("failed to ask chrome for bidi: {err}"))?;
+            }
             WebDriver::new(driver_url, caps)
                 .await
                 .map_err(|err| format!("failed to create chrome session: {err}"))?
@@ -1735,8 +1668,15 @@ async fn build_webdriver(
                 .map_err(|err| format!("failed to set firefox proxy pref: {err}"))?;
             caps.set_preferences(prefs)
                 .map_err(|err| format!("failed to set firefox prefs: {err}"))?;
-            caps.enable_bidi()
-                .map_err(|err| format!("failed to ask firefox for bidi: {err}"))?;
+            // geckodriver launches Firefox with a fixed `--remote-debugging-port`
+            // for a BiDi session. A test that leaves that browser behind, for
+            // example when the wall budget drops it mid-session, keeps the port,
+            // and the next session then loses its browser mid-run. Ask for a
+            // socket only where the worker census reads realms.
+            if bidi {
+                caps.enable_bidi()
+                    .map_err(|err| format!("failed to ask firefox for bidi: {err}"))?;
+            }
 
             WebDriver::new(driver_url, caps)
                 .await
@@ -1789,17 +1729,130 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn selenium_dist_dir(trunk_port: u16) -> PathBuf {
+fn selenium_target_dir() -> PathBuf {
     let target_dir =
         env::var("CARGO_TARGET_DIR").map_or_else(|_| repo_root().join("target"), PathBuf::from);
-    let target_dir = if target_dir.is_absolute() {
+    if target_dir.is_absolute() {
         target_dir
     } else {
         repo_root().join(target_dir)
-    };
-    target_dir
+    }
+}
+
+/// Trunk dist shared by every test in this process.
+///
+/// The directory is keyed by process id so two test binaries that run at once
+/// do not rebuild each other's dist.
+fn selenium_dist_dir() -> PathBuf {
+    selenium_target_dir()
         .join("selenium-dist")
-        .join(trunk_port.to_string())
+        .join(std::process::id().to_string())
+}
+
+/// Build outputs every test in this process shares.
+///
+/// The `test_server` binary and the trunk dist do not change between tests.
+/// Building them per test took longer than the `Heavy` wall budget allows, and
+/// a test that budget dropped left its build running behind the next test.
+static TEST_SERVER_BIN: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+static TRUNK_DIST: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+
+/// Run `build` once per process, in a blocking task that owns the cell.
+///
+/// The blocking task keeps the init alive when the awaiting test is dropped by
+/// the wall budget: the next test waits for the same build instead of starting
+/// a second one that competes for the cargo lock.
+async fn shared_build(
+    cell: &'static OnceLock<Result<PathBuf, String>>,
+    build: fn() -> Result<PathBuf, String>,
+) -> Result<PathBuf, String> {
+    if let Some(done) = cell.get() {
+        return done.clone();
+    }
+
+    tokio::task::spawn_blocking(move || cell.get_or_init(build).clone())
+        .await
+        .map_err(|err| format!("shared build task failed: {err}"))?
+}
+
+fn build_test_server() -> Result<PathBuf, String> {
+    if let Some(prebuilt) = env::var_os("KITHARA_SELENIUM_TEST_SERVER") {
+        let path = PathBuf::from(prebuilt);
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    let target_dir = selenium_target_dir();
+    println!("[selenium] building test server");
+    let mut build = Command::new("cargo");
+    build
+        .current_dir(repo_root())
+        .args([
+            "build",
+            "-p",
+            "kithara-integration-tests",
+            "--no-default-features",
+            "--features",
+            "audio",
+            "--bin",
+            "test_server",
+            "--target-dir",
+        ])
+        .arg(&target_dir);
+    let status = build
+        .status()
+        .map_err(|err| format!("failed to build test server: {err}"))?;
+    if !status.success() {
+        return Err(format!("test server build failed: {status}"));
+    }
+
+    Ok(target_dir
+        .join("debug")
+        .join(format!("test_server{}", env::consts::EXE_SUFFIX)))
+}
+
+fn build_trunk_dist() -> Result<PathBuf, String> {
+    if let Some(prebuilt) = env::var_os("KITHARA_SELENIUM_DIST") {
+        let path = PathBuf::from(prebuilt);
+        if path.is_dir() {
+            return Ok(path);
+        }
+    }
+    let dist_dir = selenium_dist_dir();
+    fs::create_dir_all(&dist_dir).map_err(|err| {
+        format!(
+            "failed to create trunk dist directory {}: {err}",
+            dist_dir.display()
+        )
+    })?;
+    let toolchain =
+        env::var("KITHARA_SELENIUM_TOOLCHAIN").unwrap_or_else(|_| "nightly".to_string());
+    let mut build = Command::new("trunk");
+    build
+        .current_dir(repo_root().join("crates/kithara-ffi"))
+        .env("RUSTUP_TOOLCHAIN", toolchain)
+        .env_remove("NO_COLOR")
+        .arg("build")
+        .arg("--dist")
+        .arg(&dist_dir);
+    // Realtime playback assertions (assert_motion, realtime seek) require
+    // an optimised wasm build: our own crates intentionally stay at debug
+    // opt-level, so the opt-0 audio pipeline (rubato sinc monomorphised in
+    // kithara-audio) cannot sustain realtime in a debug build. Build
+    // release by default; opt into debug only for fast non-realtime checks.
+    if env::var("KITHARA_SELENIUM_DEBUG").is_err() {
+        build.arg("--release");
+    }
+
+    println!("[selenium] building wasm with trunk");
+    let status = build
+        .status()
+        .map_err(|err| format!("failed to run trunk build: {err}"))?;
+    if !status.success() {
+        return Err(format!("trunk build failed: {status}"));
+    }
+
+    Ok(dist_dir)
 }
 
 async fn http_ok(url: &str) -> bool {
@@ -1852,19 +1905,29 @@ async fn wait_test_server_port(receiver: Receiver<u16>, timeout: Duration) -> Re
 
 /// Create a [`WasmPlayerSelenium`] session with its owning harness.
 ///
-/// Returns both the harness (which keeps trunk/webdriver/test-server
-/// processes alive through [`ChildGuard`]) and the `WebDriver` session.
-/// The caller must keep the harness alive for the session's lifetime
-/// and drop it **after** the session is closed.
+/// Returns both the harness (which keeps the webdriver and test-server
+/// processes alive through [`ChildGuard`], and the page server alive by owning
+/// it) and the `WebDriver` session. The caller must keep the harness alive for
+/// the session's lifetime and drop it **after** the session is closed.
 #[kithara::fixture]
 async fn selenium_setup() -> (SeleniumHarness, WasmPlayerSelenium) {
+    start_selenium_session(false).await
+}
+
+/// Same as [`selenium_setup`], with a `BiDi` socket for the worker census.
+#[kithara::fixture]
+async fn selenium_setup_bidi() -> (SeleniumHarness, WasmPlayerSelenium) {
+    start_selenium_session(true).await
+}
+
+async fn start_selenium_session(bidi: bool) -> (SeleniumHarness, WasmPlayerSelenium) {
     let config = SeleniumConfig::from_env();
     let harness = SeleniumHarness::start(config)
         .await
         .unwrap_or_else(|err| panic!("failed to start selenium harness: {err}"));
 
     let session = harness
-        .new_session()
+        .new_session(bidi)
         .await
         .unwrap_or_else(|err| panic!("failed to create webdriver session: {err}"));
 
@@ -2015,7 +2078,7 @@ async fn selenium_hls_log_scenario(
 /// - Ephemeral `spawn_blocking` workers (probe/decoder) cleaned up
 #[kithara::test(selenium, flash(false), timeout(Heavy))]
 async fn selenium_worker_count(
-    #[future(awt)] selenium_setup: (SeleniumHarness, WasmPlayerSelenium),
+    #[future(awt)] selenium_setup_bidi: (SeleniumHarness, WasmPlayerSelenium),
 ) {
-    run_scenario(selenium_setup, Scenario::WorkerCount).await;
+    run_scenario(selenium_setup_bidi, Scenario::WorkerCount).await;
 }
