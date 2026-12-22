@@ -312,7 +312,10 @@ fn macro_rules_scan_transcribers_and_ignore_matchers() {
         "macro_rules! m { (kithara_stream::MediaInfo) => [kithara::stream::MediaInfo]; [$ty:ty] => ($ty); }",
         "macro_rules! outer { () => { macro_rules! inner { (kithara_stream::MediaInfo) => { kithara::stream::MediaInfo }; } }; }",
     ] {
-        assert!(hits(definition, &render_exports()).is_empty(), "{definition}");
+        assert!(
+            hits(definition, &render_exports()).is_empty(),
+            "{definition}"
+        );
     }
     for definition in [
         "macro_rules! m { (kithara::stream::MediaInfo) => { kithara_stream::MediaInfo }; }",
@@ -330,8 +333,14 @@ fn macro_rules_scan_transcribers_and_ignore_matchers() {
 
 fn write_pkg(root: &Path, rel: &str, name: &str, source_rel: &str, source: &str) {
     let dir = root.join(rel);
-    fs::create_dir_all(dir.join(Path::new(source_rel).parent().unwrap_or(Path::new("."))))
-        .expect("package directory");
+    fs::create_dir_all(
+        dir.join(
+            Path::new(source_rel)
+                .parent()
+                .unwrap_or_else(|| Path::new(".")),
+        ),
+    )
+    .expect("package directory");
     fs::write(
         dir.join("Cargo.toml"),
         format!("[package]\nname = {name:?}\nversion = \"0.0.0\"\nedition = \"2024\"\n"),

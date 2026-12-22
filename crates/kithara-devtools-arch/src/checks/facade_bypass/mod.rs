@@ -94,9 +94,9 @@ impl Check<crate::config::ArchConfig> for FacadeBypass {
 }
 
 struct BypassHit {
-    line: usize,
     crate_ident: String,
     facade_path: String,
+    line: usize,
 }
 
 fn is_infra_crate(name: &str) -> bool {
@@ -252,26 +252,48 @@ fn bypass_hits(file: &File, exports: &BTreeMap<String, String>) -> Vec<BypassHit
 
 struct BypassVisitor<'a> {
     exports: &'a BTreeMap<String, String>,
-    hits: Vec<BypassHit>,
     seen: BTreeSet<(usize, String)>,
+    hits: Vec<BypassHit>,
 }
 
 impl BypassVisitor<'_> {
-    fn scan_macro_tokens(&mut self, stream: TokenStream) {
-        let parser = |input: ParseStream<'_>| {
-            while !input.is_empty() {
-                if self.scan_macro_syntax(input) {
-                    continue;
-                }
-                if let TokenTree::Group(group) = input.parse::<TokenTree>()? {
-                    self.scan_macro_tokens(group.stream());
-                }
-            }
-            Ok(())
+    fn flag(&mut self, line: usize, crate_ident: String) {
+        let Some(module) = self.exports.get(&crate_ident) else {
+            return;
         };
-        parser
-            .parse2(literal_macro_tokens(stream))
-            .expect("macro token scan consumes every token tree");
+        if !self.seen.insert((line, crate_ident.clone())) {
+            return;
+        }
+        self.hits.push(BypassHit {
+            crate_ident,
+            facade_path: format!("kithara::{module}"),
+            line,
+        });
+    }
+
+    fn scan_macro_rules(&mut self, stream: TokenStream) {
+        let tokens: Vec<_> = stream.into_iter().collect();
+        let mut tail = tokens.as_slice();
+        while let [
+            TokenTree::Group(_),
+            TokenTree::Punct(equal),
+            TokenTree::Punct(arrow),
+            TokenTree::Group(transcriber),
+            rest @ ..,
+        ] = tail
+        {
+            if equal.as_char() != '=' || arrow.as_char() != '>' {
+                break;
+            }
+            self.scan_macro_tokens(transcriber.stream());
+            if let [TokenTree::Punct(separator), rest @ ..] = rest
+                && separator.as_char() == ';'
+            {
+                tail = rest;
+            } else {
+                break;
+            }
+        }
     }
 
     /// Macro grammars mix Rust expressions, types, and token fragments.
@@ -305,43 +327,21 @@ impl BypassVisitor<'_> {
         true
     }
 
-    fn scan_macro_rules(&mut self, stream: TokenStream) {
-        let tokens: Vec<_> = stream.into_iter().collect();
-        let mut tail = tokens.as_slice();
-        while let [
-            TokenTree::Group(_),
-            TokenTree::Punct(equal),
-            TokenTree::Punct(arrow),
-            TokenTree::Group(transcriber),
-            rest @ ..,
-        ] = tail
-        {
-            if equal.as_char() != '=' || arrow.as_char() != '>' {
-                break;
+    fn scan_macro_tokens(&mut self, stream: TokenStream) {
+        let parser = |input: ParseStream<'_>| {
+            while !input.is_empty() {
+                if self.scan_macro_syntax(input) {
+                    continue;
+                }
+                if let TokenTree::Group(group) = input.parse::<TokenTree>()? {
+                    self.scan_macro_tokens(group.stream());
+                }
             }
-            self.scan_macro_tokens(transcriber.stream());
-            if let [TokenTree::Punct(separator), rest @ ..] = rest
-                && separator.as_char() == ';'
-            {
-                tail = rest;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn flag(&mut self, line: usize, crate_ident: String) {
-        let Some(module) = self.exports.get(&crate_ident) else {
-            return;
+            Ok(())
         };
-        if !self.seen.insert((line, crate_ident.clone())) {
-            return;
-        }
-        self.hits.push(BypassHit {
-            line,
-            facade_path: format!("kithara::{module}"),
-            crate_ident,
-        });
+        parser
+            .parse2(literal_macro_tokens(stream))
+            .expect("macro token scan consumes every token tree");
     }
 
     fn scan_use(&mut self, tree: &UseTree, prefix_len: usize) {
@@ -377,12 +377,10 @@ impl BypassVisitor<'_> {
 }
 
 impl<'ast> Visit<'ast> for BypassVisitor<'_> {
-    fn visit_macro(&mut self, item: &'ast syn::Macro) {
-        visit::visit_macro(self, item);
-        if item.path.is_ident("macro_rules") {
-            self.scan_macro_rules(item.tokens.clone());
-        } else {
-            self.scan_macro_tokens(item.tokens.clone());
+    fn visit_item_extern_crate(&mut self, item: &'ast ItemExternCrate) {
+        let ident = item.ident.to_string();
+        if is_kithara_crate(&ident) {
+            self.flag(item.ident.span().start().line, ident);
         }
     }
 
@@ -390,10 +388,12 @@ impl<'ast> Visit<'ast> for BypassVisitor<'_> {
         self.scan_use(&item.tree, 0);
     }
 
-    fn visit_item_extern_crate(&mut self, item: &'ast ItemExternCrate) {
-        let ident = item.ident.to_string();
-        if is_kithara_crate(&ident) {
-            self.flag(item.ident.span().start().line, ident);
+    fn visit_macro(&mut self, item: &'ast syn::Macro) {
+        visit::visit_macro(self, item);
+        if item.path.is_ident("macro_rules") {
+            self.scan_macro_rules(item.tokens.clone());
+        } else {
+            self.scan_macro_tokens(item.tokens.clone());
         }
     }
 

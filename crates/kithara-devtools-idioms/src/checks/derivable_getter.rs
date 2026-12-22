@@ -241,14 +241,10 @@ fn unreproducible_attr_reason(method: &ImplItemFn, kind: AccessorKind) -> Option
         .attrs
         .iter()
         .find(|attr| !method_attr_is_reproducible(attr, kind))?;
-    let name = attr
-        .path()
-        .segments
-        .last()
-        .map_or_else(
-            || attr.path().to_token_stream().to_string(),
-            |segment| segment.ident.to_string(),
-        );
+    let name = attr.path().segments.last().map_or_else(
+        || attr.path().to_token_stream().to_string(),
+        |segment| segment.ident.to_string(),
+    );
     Some(format!(
         "fieldwork cannot reproduce the `{name}` method attribute"
     ))
@@ -280,9 +276,9 @@ struct MethodPlan {
 }
 
 struct DetectedAccessor<'a> {
-    return_ty: Option<&'a Type>,
     kind: AccessorKind,
     body: BodyKind,
+    return_ty: Option<&'a Type>,
     value_ty: Option<&'a Type>,
     field: String,
 }
@@ -291,11 +287,11 @@ struct DetectedAccessor<'a> {
 struct RawAccessor<'a> {
     method: &'a ImplItemFn,
     impl_block: &'a ItemImpl,
-    return_ty: Option<&'a Type>,
     kind: AccessorKind,
     body: BodyKind,
     block: Option<Range<usize>>,
     block_error: Option<String>,
+    return_ty: Option<&'a Type>,
     value_ty: Option<&'a Type>,
     field: String,
     type_name: String,
@@ -312,8 +308,8 @@ struct Finding {
     field: String,
     method: String,
     type_name: String,
-    line: usize,
     lint: bool,
+    line: usize,
 }
 
 struct Edit {
