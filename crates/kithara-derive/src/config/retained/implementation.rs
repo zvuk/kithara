@@ -885,7 +885,7 @@ mod tests {
         for (field, message) in [
             (
                 quote!(#[config(value, sdk(max = 0))] capacity: usize),
-                "expected sdk(max = positive integer)",
+                "unexpected end of input, expected sdk(max = positive integer)",
             ),
             (
                 quote!(#[config(value, sdk(max = 64), sdk(max = 128))] capacity: usize),
