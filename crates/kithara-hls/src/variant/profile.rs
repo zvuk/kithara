@@ -211,7 +211,7 @@ where
                     self.phase_at(header)
                 }
             }
-            ReaderInput::Incremental | _ => SourcePhase::Ready,
+            _ => SourcePhase::Ready,
         }
     }
 }

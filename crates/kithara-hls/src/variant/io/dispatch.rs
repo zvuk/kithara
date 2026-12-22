@@ -439,11 +439,12 @@ mod tests {
 
     #[kithara::test(tokio)]
     async fn dispatch_claim_keeps_demand_owned_through_queue_removal() {
+        use kithara_stream::SourcePhase;
+
         use crate::variant::{
             PlaylistTail, VariantParts,
             tests::{make_seg, test_ctx},
         };
-        use kithara_stream::SourcePhase;
 
         let ctx = test_ctx(1);
         let variant = VariantParts {
