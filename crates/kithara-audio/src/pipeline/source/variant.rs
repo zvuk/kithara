@@ -223,8 +223,6 @@ impl<T: StreamType> StreamAudioSource<T> {
         control: &dyn VariantControl,
         transition: VariantTransition,
     ) {
-        // Observe demand before readiness. A fetch that completes after a
-        // Preparing result must retain its earlier demand proof for this pass.
         let unbacked_at_eof = self.decode.active().is_source_exhausted()
             && !control.transition_demand_in_flight(transition);
         match control.take_prepared_variant_reader(transition) {
