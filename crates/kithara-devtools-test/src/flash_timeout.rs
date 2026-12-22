@@ -54,11 +54,22 @@ fn configure(
         &fs::read_to_string(&source)
             .with_context(|| format!("read nextest config {}", source.display()))?,
     )?;
-    let period = doc
-        .get_mut("profile")
-        .and_then(|profile| profile.get_mut("flash"))
-        .and_then(|flash| flash.get_mut("slow-timeout"))
-        .context("Flash profile requires slow-timeout")?;
+    let profiles = doc.get_mut("profile").context("nextest profiles")?;
+    let inherited = profiles
+        .get("default")
+        .and_then(|profile| profile.get("slow-timeout"))
+        .cloned()
+        .unwrap_or_else(|| {
+            toml::Value::Table(toml::Table::from_iter([(
+                "terminate-after".to_owned(),
+                toml::Value::Integer(1),
+            )]))
+        });
+    let flash = profiles
+        .get_mut("flash")
+        .and_then(toml::Value::as_table_mut)
+        .context("Flash profile requires a table")?;
+    let period = flash.entry("slow-timeout").or_insert(inherited);
     if let Some(table) = period.as_table_mut() {
         table.insert("period".to_owned(), toml::Value::String(format!("{secs}s")));
     } else {
@@ -134,6 +145,42 @@ mod tests {
                     before
                 );
             }
+        }
+    }
+
+    #[test]
+    fn explicit_flash_config_keeps_inherited_timeout_fields() {
+        let root = tempfile::tempdir().unwrap();
+        let explicit = root.path().join("explicit.toml");
+        for (defaults, terminate, grace) in [
+            (
+                "slow-timeout = { period = '120s', terminate-after = 4, grace-period = '2s' }",
+                4,
+                Some("2s"),
+            ),
+            ("", 1, None),
+        ] {
+            let source = format!("[profile.default]\n{defaults}\n[profile.flash]\n");
+            fs::write(&explicit, &source).unwrap();
+            let original: toml::Value = toml::from_str(&source).unwrap();
+            let mut command = Command::new("cargo-nextest");
+            command
+                .args(["nextest", "run", "--config-file"])
+                .arg(&explicit)
+                .env("NEXTEST_PROFILE", "flash");
+            let config = configure(root.path(), "unused.toml", &mut command, Some("3"))
+                .unwrap()
+                .unwrap();
+            let actual: toml::Value =
+                toml::from_str(&fs::read_to_string(config.path()).unwrap()).unwrap();
+            let timeout = &actual["profile"]["flash"]["slow-timeout"];
+            assert_eq!(timeout["period"].as_str(), Some("3s"));
+            assert_eq!(timeout["terminate-after"].as_integer(), Some(terminate));
+            assert_eq!(
+                timeout.get("grace-period").and_then(toml::Value::as_str),
+                grace
+            );
+            assert_eq!(actual["profile"]["default"], original["profile"]["default"]);
         }
     }
 }
