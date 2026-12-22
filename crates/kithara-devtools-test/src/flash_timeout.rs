@@ -54,7 +54,13 @@ fn configure(
         &fs::read_to_string(&source)
             .with_context(|| format!("read nextest config {}", source.display()))?,
     )?;
-    let profiles = doc.get_mut("profile").context("nextest profiles")?;
+    let profiles = doc
+        .as_table_mut()
+        .context("nextest config requires a table")?
+        .entry("profile")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+        .context("nextest profiles require a table")?;
     let inherited = profiles
         .get("default")
         .and_then(|profile| profile.get("slow-timeout"))
@@ -66,8 +72,9 @@ fn configure(
             )]))
         });
     let flash = profiles
-        .get_mut("flash")
-        .and_then(toml::Value::as_table_mut)
+        .entry("flash")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
         .context("Flash profile requires a table")?;
     let period = flash.entry("slow-timeout").or_insert(inherited);
     if let Some(table) = period.as_table_mut() {
@@ -181,6 +188,54 @@ mod tests {
                 grace
             );
             assert_eq!(actual["profile"]["default"], original["profile"]["default"]);
+        }
+    }
+
+    #[test]
+    fn missing_profile_tables_receive_the_flash_timeout() {
+        let root = tempfile::tempdir().unwrap();
+        for source in [
+            "[profile.default]\nslow-timeout = { period = '120s', terminate-after = 4, grace-period = '2s' }\n",
+            "",
+        ] {
+            fs::write(root.path().join("nextest.toml"), source).unwrap();
+            let original: toml::Value = toml::from_str(source).unwrap();
+            let mut command = Command::new("cargo-nextest");
+            command
+                .args(["nextest", "run"])
+                .env("NEXTEST_PROFILE", "flash");
+            let config = configure(root.path(), "nextest.toml", &mut command, Some("3"))
+                .unwrap()
+                .unwrap();
+            let actual: toml::Value =
+                toml::from_str(&fs::read_to_string(config.path()).unwrap()).unwrap();
+            let timeout = &actual["profile"]["flash"]["slow-timeout"];
+            assert_eq!(timeout["period"].as_str(), Some("3s"));
+            if source.is_empty() {
+                assert_eq!(timeout["terminate-after"].as_integer(), Some(1));
+            } else {
+                assert_eq!(timeout["terminate-after"].as_integer(), Some(4));
+                assert_eq!(timeout["grace-period"].as_str(), Some("2s"));
+                assert_eq!(actual["profile"]["default"], original["profile"]["default"]);
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_profile_tables_are_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        for (source, expected) in [
+            ("profile = 'bad'", "nextest profiles require a table"),
+            ("[profile]\nflash = 'bad'", "Flash profile requires a table"),
+        ] {
+            fs::write(root.path().join("nextest.toml"), source).unwrap();
+            let mut command = Command::new("cargo-nextest");
+            command
+                .args(["nextest", "run"])
+                .env("NEXTEST_PROFILE", "flash");
+            let error =
+                configure(root.path(), "nextest.toml", &mut command, Some("3")).unwrap_err();
+            assert_eq!(error.to_string(), expected);
         }
     }
 }
