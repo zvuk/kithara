@@ -603,6 +603,14 @@ pub(crate) const API_VERSION: &str = "X-GitHub-Api-Version";
 /// machine's, so it is written beside the code that mounts into that image.
 pub(crate) const JOB_USER: u32 = 1000;
 
+pub(crate) const LINUX_WRITEBACK_PATH: &str = "/etc/sysctl.d/92-kithara-ci-writeback.conf";
+pub(crate) const LINUX_WRITEBACK_SETTINGS: &str = "vm.dirty_ratio = 0\n\
+vm.dirty_background_ratio = 0\n\
+vm.dirty_background_bytes = 536870912\n\
+vm.dirty_bytes = 2147483648\n\
+vm.dirty_expire_centisecs = 3000\n\
+vm.dirty_writeback_centisecs = 500\n";
+
 /// Kernel switch routing bridge-local `IPv4` through the host filter.
 pub(crate) const HOST_BRIDGE_IPV4_FILTER: &str = "net.bridge.bridge-nf-call-iptables";
 

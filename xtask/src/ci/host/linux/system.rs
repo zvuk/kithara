@@ -18,7 +18,7 @@ pub(super) fn bootstrap(process: &Process, host: &LinuxHost) -> Result<()> {
     super::archives::require_trusted_seed(host)?;
     require_devices(host)?;
     process.require_tools(&["docker"])?;
-    prepare_bridge_filtering(process)?;
+    prepare_sysctls(process, host)?;
 
     std::fs::create_dir_all(&host.cache_root)
         .with_context(|| format!("creating {}", host.cache_root.display()))?;
@@ -54,6 +54,29 @@ pub(super) fn bootstrap(process: &Process, host: &LinuxHost) -> Result<()> {
     }
     info!(network = host.network, "runner machine prepared");
     Ok(())
+}
+
+fn prepare_sysctls(process: &Process, host: &LinuxHost) -> Result<()> {
+    prepare_bridge_filtering(process)?;
+    if host.bounded_writeback {
+        prepare_writeback(process)?;
+    }
+    Ok(())
+}
+
+fn prepare_writeback(process: &Process) -> Result<()> {
+    // Ratios precede bytes: each interface clears its paired counterpart.
+    process.require_tools(&["install", "sysctl"])?;
+    install_configuration(
+        process,
+        Path::new(consts::LINUX_WRITEBACK_PATH),
+        consts::LINUX_WRITEBACK_SETTINGS,
+    )?;
+    process.run(
+        "sysctl",
+        &["--load", consts::LINUX_WRITEBACK_PATH],
+        "load bounded CI writeback",
+    )
 }
 
 fn prepare_bridge_filtering(process: &Process) -> Result<()> {
@@ -241,6 +264,68 @@ mod tests {
         config::fixture,
         host::linux::{container, profile::tests::host_fixture},
     };
+
+    #[test]
+    fn bootstrap_sysctls_only_install_writeback_when_enabled() {
+        use crate::ci::process::Recording;
+
+        for enabled in [false, true] {
+            let mut host = host_fixture();
+            host.bounded_writeback = enabled;
+            let process = Process::recording(
+                Path::new("."),
+                Recording::default()
+                    .with_reply(&["sysctl", "-n", "net.bridge.bridge-nf-call-iptables"], "1"),
+            );
+            prepare_sysctls(&process, &host).unwrap();
+            let recorded = process.recorded().unwrap();
+            let steps: Vec<_> = recorded
+                .steps()
+                .iter()
+                .filter(|step| {
+                    step.args
+                        .iter()
+                        .any(|arg| arg == consts::LINUX_WRITEBACK_PATH)
+                })
+                .collect();
+            assert_eq!(steps.len(), if enabled { 2 } else { 0 });
+            if enabled {
+                assert_eq!(steps[0].program, "install");
+                assert_eq!(&steps[0].args[..3], ["-D", "-m", "0644"]);
+                assert_eq!(steps[1].program, "sysctl");
+                assert_eq!(steps[1].args, ["--load", consts::LINUX_WRITEBACK_PATH]);
+            }
+        }
+    }
+
+    #[test]
+    fn writeback_ratios_precede_byte_limits() {
+        let settings: Vec<_> = consts::LINUX_WRITEBACK_SETTINGS.lines().collect();
+        assert_eq!(
+            settings,
+            [
+                "vm.dirty_ratio = 0",
+                "vm.dirty_background_ratio = 0",
+                "vm.dirty_background_bytes = 536870912",
+                "vm.dirty_bytes = 2147483648",
+                "vm.dirty_expire_centisecs = 3000",
+                "vm.dirty_writeback_centisecs = 500",
+            ]
+        );
+        // Model the paired kernel interfaces: ratio writes clear byte limits.
+        let mut bytes = [0_u64; 2];
+        for line in settings {
+            let (key, value) = line.split_once(" = ").unwrap();
+            match key {
+                "vm.dirty_ratio" => bytes[0] = 0,
+                "vm.dirty_background_ratio" => bytes[1] = 0,
+                "vm.dirty_bytes" => bytes[0] = value.parse().unwrap(),
+                "vm.dirty_background_bytes" => bytes[1] = value.parse().unwrap(),
+                _ => {}
+            }
+        }
+        assert_eq!(bytes, [2_147_483_648, 536_870_912]);
+    }
 
     #[test]
     fn ordinary_gitlab_checks_need_no_virtual_machine_or_gpu_packages() {
