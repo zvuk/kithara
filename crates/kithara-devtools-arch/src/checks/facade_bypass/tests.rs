@@ -4,7 +4,7 @@ use cargo_metadata::MetadataCommand;
 use kithara_devtools_context::common::scope::Scope;
 use kithara_devtools_ratchet::{SharedIndexes, scan::Scan, violation::Violation};
 
-use super::*;
+use super::{FacadeBypass, check::*, consts};
 use crate::config::ArchConfig;
 
 fn parse_exports(source: &str) -> BTreeMap<String, String> {

@@ -331,15 +331,7 @@ beat-dsp = ["analysis", "beat", "kithara-analysis/beat-dsp"]
 ui-capture = ["ui", "kithara-ui/capture"]
 ui-iced = ["ui", "kithara-ui/iced"]
 ui-masonry = ["ui", "kithara-ui/masonry"]
-test = [
-    "blob",
-    "command",
-    "config",
-    "key",
-    "ring",
-    "kithara-test-macros/test",
-    "kithara-test-utils/test",
-]
+test = ["kithara-test-macros/test", "kithara-test-utils/test"]
 flash = [
     "platform",
     "dep:kithara-test-utils",

@@ -1129,10 +1129,10 @@ async fn offline_pcm_wait_keeps_modeled_producer_delay_virtual() {
 
     use ::kithara::{
         platform::{flash, time::WallInstant},
+        render::mock::{PacketRing, wait_for_packet},
         signal::AudioSpec,
         worker::Wake,
     };
-    use kithara_render::mock::{PacketRing, wait_for_packet};
 
     assert_eq!(
         flash::ambient_snapshot(),

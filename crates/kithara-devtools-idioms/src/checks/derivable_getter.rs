@@ -997,7 +997,7 @@ fn detect_with(method: &ImplItemFn) -> Option<DetectedAccessor<'_>> {
 
 fn detect_set(method: &ImplItemFn) -> Option<DetectedAccessor<'_>> {
     let signature = &method.sig;
-    if signature.inputs.len() != 2 {
+    if signature.ident == "set_" || signature.inputs.len() != 2 {
         return None;
     }
     let FnArg::Receiver(receiver) = signature.inputs.first()? else {
