@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeSet,
-    fs,
+    env, fs,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -244,7 +244,78 @@ pub(super) fn run_lane(
         return readme::run(test, root, &lane);
     }
     let mut command = lane.command(NextestAction::Run, &request.passthrough)?;
+    if lane_name == "selenium-firefox" {
+        prebuild_selenium_firefox(root, &mut command)?;
+    }
     execute(test, root, lane_name, &mut command)
+}
+
+/// Pre-builds `test_server` and the wasm bundle before `cargo test` starts its
+/// per-test wall timers.
+fn prebuild_selenium_firefox(root: &Path, command: &mut Command) -> Result<()> {
+    let target_dir = env::var_os("CARGO_TARGET_DIR").map_or_else(
+        || root.join("target"),
+        |dir| {
+            let path = PathBuf::from(dir);
+            if path.is_absolute() {
+                path
+            } else {
+                root.join(path)
+            }
+        },
+    );
+    let test_server_status = Command::new("cargo")
+        .current_dir(root)
+        .args([
+            "build",
+            "-p",
+            "kithara-integration-tests",
+            "--no-default-features",
+            "--features",
+            "audio",
+            "--bin",
+            "test_server",
+            "--target-dir",
+        ])
+        .arg(&target_dir)
+        .status()
+        .context("failed to prebuild selenium test_server")?;
+    if !test_server_status.success() {
+        bail!("selenium test_server prebuild failed: {test_server_status}");
+    }
+    let test_server_bin = target_dir
+        .join("debug")
+        .join(format!("test_server{}", env::consts::EXE_SUFFIX));
+
+    let dist_dir = target_dir.join("selenium-dist").join("prebuilt");
+    fs::create_dir_all(&dist_dir).with_context(|| {
+        format!(
+            "failed to create selenium prebuilt dist directory {}",
+            dist_dir.display()
+        )
+    })?;
+    let toolchain =
+        env::var("KITHARA_SELENIUM_TOOLCHAIN").unwrap_or_else(|_| "nightly".to_string());
+    let mut trunk = Command::new("trunk");
+    trunk
+        .current_dir(root.join("crates/kithara-ffi"))
+        .env("RUSTUP_TOOLCHAIN", &toolchain)
+        .env_remove("NO_COLOR")
+        .arg("build")
+        .arg("--dist")
+        .arg(&dist_dir);
+    if env::var_os("KITHARA_SELENIUM_DEBUG").is_none() {
+        trunk.arg("--release");
+    }
+    let trunk_status = trunk.status().context("failed to prebuild selenium wasm")?;
+    if !trunk_status.success() {
+        bail!("selenium wasm prebuild failed: {trunk_status}");
+    }
+
+    command
+        .env("KITHARA_SELENIUM_TEST_SERVER", &test_server_bin)
+        .env("KITHARA_SELENIUM_DIST", &dist_dir);
+    Ok(())
 }
 
 /// Runs a lane's command and judges it by its report and its status.

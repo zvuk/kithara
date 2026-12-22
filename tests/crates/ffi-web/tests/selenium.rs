@@ -1773,6 +1773,12 @@ async fn shared_build(
 }
 
 fn build_test_server() -> Result<PathBuf, String> {
+    if let Some(prebuilt) = env::var_os("KITHARA_SELENIUM_TEST_SERVER") {
+        let path = PathBuf::from(prebuilt);
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
     let target_dir = selenium_target_dir();
     println!("[selenium] building test server");
     let mut build = Command::new("cargo");
@@ -1803,6 +1809,12 @@ fn build_test_server() -> Result<PathBuf, String> {
 }
 
 fn build_trunk_dist() -> Result<PathBuf, String> {
+    if let Some(prebuilt) = env::var_os("KITHARA_SELENIUM_DIST") {
+        let path = PathBuf::from(prebuilt);
+        if path.is_dir() {
+            return Ok(path);
+        }
+    }
     let dist_dir = selenium_dist_dir();
     fs::create_dir_all(&dist_dir).map_err(|err| {
         format!(
