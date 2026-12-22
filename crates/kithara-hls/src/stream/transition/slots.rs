@@ -127,7 +127,10 @@ where
             .as_ref()
             .is_some_and(|session| {
                 session.transition() == Some(transition)
-                    && session.wait_phase() == SourcePhase::WaitingDemand
+                    && matches!(
+                        session.wait_phase(),
+                        SourcePhase::WaitingDemand | SourcePhase::Ready
+                    )
             })
     }
 }

@@ -465,6 +465,7 @@ mod tests {
         assert_eq!(popped, Some(SizeDemand::Segment(0)));
         let second = variant.pop_next_active_size_demand();
         assert_eq!(second, Some(SizeDemand::Segment(1)));
+        variant.enqueue_size_demand(SizeDemand::Segment(1));
         assert!(
             variant.pop_next_active_size_demand().is_none(),
             "active replacement seek key must remain inflight without duplicate dispatch"

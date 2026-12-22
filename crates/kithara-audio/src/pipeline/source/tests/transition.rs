@@ -1920,31 +1920,34 @@ async fn retained_preparing_with_outgoing_eof_and_active_demand_is_not_aborted(
 async fn retained_preparing_with_outgoing_eof_recovers_when_reader_becomes_ready_before_abort_check(
     route_pcm: RoutePcm,
 ) {
-    struct ReadyDuringDemandCheckControl(Arc<crate::pipeline::source::tests::rebuild::TestControl>);
+    struct ReadyAfterPreparingPollControl {
+        inner: Arc<crate::pipeline::source::tests::rebuild::TestControl>,
+        ready_after_poll: std::sync::atomic::AtomicBool,
+    }
 
-    impl kithara_stream::VariantControl for ReadyDuringDemandCheckControl {
+    impl kithara_stream::VariantControl for ReadyAfterPreparingPollControl {
         fn abort_variant(&self, transition: VariantTransition) -> bool {
-            self.0.abort_variant(transition)
+            self.inner.abort_variant(transition)
         }
 
         fn bind_active_reader(
             &self,
             reader: kithara_stream::OpenedReader,
         ) -> kithara_stream::OpenedReader {
-            self.0.bind_active_reader(reader)
+            self.inner.bind_active_reader(reader)
         }
 
         fn format_change_segment_range(
             &self,
         ) -> kithara_stream::StreamResult<std::ops::Range<u64>> {
-            self.0.format_change_segment_range()
+            self.inner.format_change_segment_range()
         }
 
         fn plan_variant_reader(
             &self,
             landing: Option<Duration>,
         ) -> kithara_stream::StreamResult<Option<VariantReaderPlan>> {
-            self.0.plan_variant_reader(landing)
+            self.inner.plan_variant_reader(landing)
         }
 
         fn prepare_variant_reader(
@@ -1952,23 +1955,24 @@ async fn retained_preparing_with_outgoing_eof_recovers_when_reader_becomes_ready
             plan: VariantReaderPlan,
             profile: kithara_stream::ReaderProfile,
         ) -> kithara_stream::StreamResult<Option<VariantTransition>> {
-            self.0.prepare_variant_reader(plan, profile)
+            self.inner.prepare_variant_reader(plan, profile)
         }
 
         fn promote_variant(&self, transition: VariantTransition) -> VariantPromotion {
-            self.0.promote_variant(transition)
+            self.inner.promote_variant(transition)
         }
 
         fn take_prepared_variant_reader(
             &self,
             transition: VariantTransition,
         ) -> kithara_stream::StreamResult<kithara_stream::VariantReaderTake> {
-            self.0.take_prepared_variant_reader(transition)
+            self.inner.take_prepared_variant_reader(transition)
         }
 
-        fn transition_demand_in_flight(&self, transition: VariantTransition) -> bool {
-            self.0.set_exact_reader_ready();
-            self.0.transition_demand_in_flight(transition)
+        fn transition_demand_in_flight(&self, _transition: VariantTransition) -> bool {
+            self.ready_after_poll
+                .store(true, std::sync::atomic::Ordering::Release);
+            true
         }
     }
 
@@ -1982,18 +1986,29 @@ async fn retained_preparing_with_outgoing_eof_recovers_when_reader_becomes_ready
     let transition = plan.transition();
     fixture.control.set_exact_plan(plan);
     fixture.control.set_promotion(VariantPromotion::Promoted);
-    fixture.source.variant_control = Some(Arc::new(ReadyDuringDemandCheckControl(Arc::clone(
-        &fixture.control,
-    ))));
+    let control = Arc::new(ReadyAfterPreparingPollControl {
+        inner: Arc::clone(&fixture.control),
+        ready_after_poll: std::sync::atomic::AtomicBool::new(false),
+    });
+    fixture.source.variant_control = Some(control.clone());
     fixture.source.decode.mark_source_exhausted();
 
     fixture.source.prepare_deferred();
     fixture.source.finish_deferred();
+    assert!(
+        control
+            .ready_after_poll
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
     assert_eq!(fixture.control.aborted_transition(), None);
     assert_eq!(
         fixture.source.decode.incoming_transition(),
         Some(transition)
     );
+
+    fixture.control.set_exact_reader_ready();
+    fixture.source.prepare_deferred();
+    fixture.source.finish_deferred();
     assert!(!fixture.source.decode.incoming_is_preparing(transition));
 
     wait_for_promotion_attempt(&mut fixture, &preparation_wake, transition, 1).await;

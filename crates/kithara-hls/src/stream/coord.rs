@@ -1521,6 +1521,13 @@ pub(super) mod tests {
             VariantControl::transition_demand_in_flight(coord.as_ref(), transition),
             "partially loaded InitOnly header must still report demand in flight"
         );
+
+        writer(&[2; 93]).expect("remaining header bytes");
+        command.take_on_complete().expect("completion handler")(100, None, None);
+        assert!(
+            VariantControl::transition_demand_in_flight(coord.as_ref(), transition),
+            "completed InitOnly header must not look unbacked before handover"
+        );
     }
 
     #[kithara::test(tokio)]
