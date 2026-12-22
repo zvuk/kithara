@@ -13,6 +13,8 @@ use kithara::{
 };
 use num_traits::cast::AsPrimitive;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use self::media::DeckMediaSeq;
 use crate::{
     analysis::{TrackArtifacts, TrackFacts},
     broadcast::{BroadcastBindMode, Broadcaster, qr},
@@ -138,8 +140,6 @@ pub(crate) struct DeckSnapshot {
     pub(crate) media: DeckMediaSeq,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-use media::DeckMediaSeq;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod media {
     #[derive(Clone, Copy, Default)]
