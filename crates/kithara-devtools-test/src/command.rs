@@ -298,7 +298,13 @@ fn resolve_existing_override(
     root: &Path,
     is_valid: impl Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
-    let candidate = PathBuf::from(raw?);
+    let raw_os = raw?;
+    let raw_lossy = raw_os.to_string_lossy();
+    let trimmed = raw_lossy.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = PathBuf::from(trimmed);
     let resolved = if candidate.is_absolute() {
         candidate
     } else {
@@ -387,8 +393,7 @@ fn prebuild_selenium_firefox_with(
     }
 
     let has_page_url = env_var("KITHARA_SELENIUM_PAGE_URL")
-        .map(|url| !url.to_string_lossy().trim().is_empty())
-        .unwrap_or(false);
+        .is_some_and(|url| !url.to_string_lossy().trim().is_empty());
     if has_page_url {
         return Ok(None);
     }
@@ -1087,5 +1092,28 @@ mod selection_tests {
         .unwrap();
         assert!(ran_page_url.is_empty());
         assert!(guard_page_url.is_none());
+
+        for blank_dist in ["", "   "] {
+            let mut cmd_blank_dist = Command::new("cargo");
+            let mut ran_blank_dist = Vec::new();
+            let guard_blank_dist = prebuild_selenium_firefox_with(
+                root.path(),
+                &mut cmd_blank_dist,
+                |key| match key {
+                    "KITHARA_SELENIUM_TEST_SERVER" => {
+                        Some(existing_server.as_os_str().to_os_string())
+                    }
+                    "KITHARA_SELENIUM_DIST" => Some(OsString::from(blank_dist)),
+                    _ => None,
+                },
+                |cmd| {
+                    ran_blank_dist.push(cmd.get_program().to_string_lossy().into_owned());
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(ran_blank_dist, vec!["trunk"]);
+            assert!(guard_blank_dist.is_some());
+        }
     }
 }
