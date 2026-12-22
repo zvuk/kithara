@@ -17,6 +17,7 @@ use crate::{
     traits::{Decoder, DecoderChunkOutcome, DecoderSeekOutcome},
 };
 
+#[derive(Clone, Copy)]
 enum Step<'frame> {
     Frame(Frame<'frame>, PacketMetadata),
     Drain(Frame<'frame>, PacketMetadata),
