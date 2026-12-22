@@ -1,4 +1,5 @@
 use kithara::{
+    events::TrackId,
     host::{DeckId, HostOwned},
     link::LinkedHostCommand,
     platform::CancelToken,
@@ -122,14 +123,7 @@ impl DeckSet {
                     "EQ gain for a replaced band layout rejected"
                 );
             }
-            DeckCmd::RemoveTrack(track) => {
-                if let Err(e) = record.queue().remove(track) {
-                    error!(?track, error = %e, "remove failed");
-                } else {
-                    record.catalogue.remove(track);
-                    record.bump_queue_rev();
-                }
-            }
+            DeckCmd::RemoveTrack(track) => Self::remove_track(record, track),
             DeckCmd::SetTempo(tempo) => record.set_tempo(tempo),
             DeckCmd::SetQuality {
                 track,
@@ -138,6 +132,15 @@ impl DeckSet {
             } => record.set_quality(track, variant, resolved, config),
             DeckCmd::ToggleSync => Self::toggle_sync(&self.host, record),
             DeckCmd::Pitch(step) => record.step_pitch(step),
+        }
+    }
+
+    fn remove_track(record: &mut DeckRecord, track: TrackId) {
+        if let Err(e) = record.queue().remove(track) {
+            error!(?track, error = %e, "remove failed");
+        } else {
+            record.catalogue.remove(track);
+            record.bump_queue_rev();
         }
     }
 

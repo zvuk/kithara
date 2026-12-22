@@ -34,13 +34,13 @@ pub struct DeckRecord {
     tempo: TempoPercent,
     synced: bool,
     pub(super) catalogue: Catalog,
-    #[cfg(not(target_arch = "wasm32"))]
-    queue_rev: u64,
-    #[cfg(not(target_arch = "wasm32"))]
-    seek_seq: u64,
+    media_seq: media_seq::MediaSeq,
 }
 
 impl DeckRecord {
+    pub(crate) fn bump_queue_rev(&mut self) {
+        media_seq::bump_queue_rev(&mut self.media_seq);
+    }
     /// `None` when the gains do not fit `current`.
     pub(super) fn eq_mode_change(&self, current: EqMode, next: EqMode) -> Option<EqModeChange> {
         let Some(gains) = current.remap(next, &self.eq_bands) else {
@@ -139,10 +139,7 @@ impl DeckRecord {
             tempo: TempoPercent::DEFAULT,
             synced: false,
             catalogue: Catalog::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            queue_rev: 0,
-            #[cfg(not(target_arch = "wasm32"))]
-            seek_seq: 0,
+            media_seq: media_seq::MediaSeq::default(),
         })
     }
 
@@ -162,7 +159,7 @@ impl DeckRecord {
         if let Err(e) = self.queue().seek(target) {
             error!("seek failed: {e:?}");
         }
-        self.bump_seek_seq();
+        media_seq::bump_seek_seq(&mut self.media_seq);
     }
 
     pub(super) fn set_eq_gain(&mut self, band: usize, gain: GainDb) {
@@ -260,7 +257,7 @@ impl DeckRecord {
                         .and_then(|track| self.catalogue.get(track.id)),
                 )
                 .build();
-            self.attach_media_seq(&mut snap);
+            media_seq::attach(&self.media_seq, &mut snap);
             snap
         })
     }
@@ -298,19 +295,6 @@ impl Drop for DeckRecord {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl DeckRecord {
-    fn attach_media_seq(&self, snap: &mut DeckSnapshot) {
-        snap.queue_rev = self.queue_rev;
-        snap.seek_seq = self.seek_seq;
-    }
-
-    pub(crate) fn bump_queue_rev(&mut self) {
-        self.queue_rev = self.queue_rev.wrapping_add(1);
-    }
-
-    fn bump_seek_seq(&mut self) {
-        self.seek_seq = self.seek_seq.wrapping_add(1);
-    }
-
     pub(super) fn seek_by(&mut self, delta: f64) {
         if let Some(position) = self.queue().position_seconds() {
             self.seek_seconds(position + delta);
@@ -318,7 +302,9 @@ impl DeckRecord {
     }
 
     pub(super) fn seek_position(&mut self, queue_rev: u64, track_index: usize, seconds: f64) {
-        if self.queue_rev == queue_rev && self.queue().current_index() == Some(track_index) {
+        if self.media_seq.queue_rev == queue_rev
+            && self.queue().current_index() == Some(track_index)
+        {
             self.seek_seconds(seconds);
         }
     }
@@ -337,17 +323,46 @@ impl DeckRecord {
         if let Err(e) = self.queue().seek(target) {
             error!("seek failed: {e:?}");
         }
-        self.bump_seek_seq();
+        media_seq::bump_seek_seq(&mut self.media_seq);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod media_seq {
+    use super::DeckSnapshot;
+
+    #[derive(Default)]
+    pub(super) struct MediaSeq {
+        pub(super) queue_rev: u64,
+        pub(super) seek_seq: u64,
+    }
+
+    pub(super) fn attach(seq: &MediaSeq, snap: &mut DeckSnapshot) {
+        snap.queue_rev = seq.queue_rev;
+        snap.seek_seq = seq.seek_seq;
+    }
+
+    pub(super) fn bump_queue_rev(seq: &mut MediaSeq) {
+        seq.queue_rev = seq.queue_rev.wrapping_add(1);
+    }
+
+    pub(super) fn bump_seek_seq(seq: &mut MediaSeq) {
+        seq.seek_seq = seq.seek_seq.wrapping_add(1);
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-impl DeckRecord {
-    fn attach_media_seq(&self, _: &mut DeckSnapshot) {}
+mod media_seq {
+    use super::DeckSnapshot;
 
-    pub(crate) fn bump_queue_rev(&mut self) {}
+    #[derive(Default)]
+    pub(super) struct MediaSeq;
 
-    fn bump_seek_seq(&mut self) {}
+    pub(super) fn attach(_: &MediaSeq, _: &mut DeckSnapshot) {}
+
+    pub(super) fn bump_queue_rev(_: &mut MediaSeq) {}
+
+    pub(super) fn bump_seek_seq(_: &mut MediaSeq) {}
 }
 
 pub(super) struct EqModeChange {

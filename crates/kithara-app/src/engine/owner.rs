@@ -24,7 +24,7 @@ use tracing::{error, info};
 use url::Url;
 
 use super::{
-    command::{AppCmd, Command, DeckCmd, Envelope, MixCmd},
+    command::{AppCmd, Command, Envelope, MixCmd},
     snapshot::{BroadcastPhase, EngineSnapshot, OfflinePinView},
 };
 use crate::{
@@ -57,6 +57,7 @@ pub(crate) struct Engine {
     drain: Option<UnboundedReceiver<Option<Duration>>>,
     recording_drain: Option<UnboundedReceiver<RecordingStopOutcome>>,
     applied_seq: u64,
+    #[cfg(not(target_arch = "wasm32"))]
     remote_seq: u64,
     accepted_tempo: Tempo,
 }
@@ -71,38 +72,36 @@ impl Engine {
         probe_output_devices: fn() -> Vec<kithara::host::OutputDeviceInfo>,
     ) -> Self {
         let accepted_tempo = session.host().tempo();
-        let offline = OfflineDownloadManager::new(
-            config.store.clone(),
-            config.downloader.clone(),
-            config.store.config().event_bus.clone().unwrap_or_default(),
-            &config.shutdown,
-        );
-        let eq_mode = EqMode::from(config.eq_bands);
-        let recording = RecordingController::new(
-            config.worker.pools().clone(),
-            config
-                .base_worker
-                .clone()
-                .unwrap_or_else(|| Worker::new(WorkerConfig::new())),
-        );
         let engine = Self {
             accepted_tempo,
             output_devices: probe_output_devices(),
             probe_output_devices,
             broadcast,
             master_outputs: MasterOutputsHandle::default(),
-            recording,
+            recording: RecordingController::new(
+                config.worker.pools().clone(),
+                config
+                    .base_worker
+                    .clone()
+                    .unwrap_or_else(|| Worker::new(WorkerConfig::new())),
+            ),
             analysis,
+            offline: OfflineDownloadManager::new(
+                config.store.clone(),
+                config.downloader.clone(),
+                config.store.config().event_bus.clone().unwrap_or_default(),
+                &config.shutdown,
+            ),
+            eq_mode: EqMode::from(config.eq_bands),
             config,
-            offline,
             session,
             snapshot_tx: watch::channel(snapshots.load_full()).0,
             snapshots,
-            eq_mode,
             has_shut_down: false,
             drain: None,
             recording_drain: None,
             applied_seq: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             remote_seq: 0,
         };
 
@@ -123,16 +122,13 @@ impl Engine {
             } => self.load(deck, &track, resolved),
             Command::App(cmd) => self.apply_app(cmd),
         }
-        match envelope.seq {
-            0 => self.remote_seq = self.remote_seq.wrapping_add(1),
-            seq => self.applied_seq = seq,
-        }
+        self.record_seq(envelope.seq);
     }
 
     fn apply_app(&mut self, cmd: AppCmd) {
         match cmd {
-            AppCmd::SetOutputDevice(selection) => {
-                if let Err(error) = self.session.host().set_output_device(selection) {
+            AppCmd::SetOutputDevice(s) => {
+                if let Err(error) = self.session.host().set_output_device(s) {
                     tracing::warn!(%error, "audio output selection failed");
                 }
             }
@@ -143,10 +139,15 @@ impl Engine {
             AppCmd::StepTempo(steps) => self.step_tempo(steps),
             AppCmd::BroadcastToggle => self.change_broadcast(None),
             AppCmd::SetBroadcastBindMode(mode) => self.change_broadcast(Some(mode)),
-            AppCmd::StartRecording => self
-                .recording
-                .start(self.session.host(), &mut self.master_outputs),
-            AppCmd::StopRecording => self.stop_recording(),
+            AppCmd::StartRecording => {
+                self.recording
+                    .start(self.session.host(), &mut self.master_outputs);
+            }
+            AppCmd::StopRecording => {
+                if let Some(stop) = self.recording.stop(&mut self.master_outputs) {
+                    self.recording_drain = Some(spawn_stop(stop.run()));
+                }
+            }
             AppCmd::CutRecording => self.recording.cut(),
             AppCmd::SetRecordingGain(gain) => self.recording.set_pre_gain(gain),
             AppCmd::ClearRecordingClip => self.recording.clear_clip(),
@@ -199,12 +200,6 @@ impl Engine {
                 elapsed_ms = elapsed.as_secs_f64() * 1_000.0,
                 "broadcast stopped"
             );
-        }
-    }
-
-    fn finish_drain(&mut self) {
-        if let Some(elapsed) = poll_drain(&mut self.drain) {
-            self.complete_stop(elapsed.flatten());
         }
     }
 
@@ -284,21 +279,19 @@ impl Engine {
             eq_mode: self.eq_mode,
             mix: *self.session.mix(),
             tempo: self.session.host().tempo(),
-            offline: self.offline_projection(),
+            offline: self
+                .offline
+                .list()
+                .into_iter()
+                .map(|entry| OfflinePinView {
+                    status: self.offline.status(&entry.key),
+                    entry,
+                })
+                .collect(),
             applied_seq: self.applied_seq,
+            #[cfg(not(target_arch = "wasm32"))]
             remote_seq: self.remote_seq,
         }
-    }
-
-    fn offline_projection(&self) -> Vec<OfflinePinView> {
-        self.offline
-            .list()
-            .into_iter()
-            .map(|entry| OfflinePinView {
-                status: self.offline.status(&entry.key),
-                entry,
-            })
-            .collect()
     }
 
     fn step_tempo(&mut self, steps: f32) {
@@ -306,12 +299,6 @@ impl Engine {
         let bpm = f64::from(steps).mul_add(STEP_BPM, f64::from(self.accepted_tempo));
         if let Ok(tempo) = Tempo::new(bpm) {
             self.set_tempo(tempo);
-        }
-    }
-
-    fn stop_recording(&mut self) {
-        if let Some(stop) = self.recording.stop(&mut self.master_outputs) {
-            self.recording_drain = Some(spawn_stop(stop.run()));
         }
     }
 
@@ -326,19 +313,19 @@ impl Engine {
         self.master_outputs.drain_retired();
         self.broadcast
             .poll(self.session.host(), &mut self.master_outputs);
-        self.finish_drain();
+        if let Some(elapsed) = poll_drain(&mut self.drain) {
+            self.complete_stop(elapsed.flatten());
+        }
         self.recording.poll(&mut self.master_outputs);
         self.finish_recording_drain();
-        for record in self.session.records() {
-            record.refresh();
-        }
+        self.session.records().iter().for_each(DeckRecord::refresh);
     }
 
     fn change_broadcast(&mut self, mode: Option<crate::broadcast::BroadcastBindMode>) {
-        let stop = mode.map_or_else(
-            || self.broadcast.toggle(&mut self.master_outputs),
-            |m| self.broadcast.set_bind_mode(&mut self.master_outputs, m),
-        );
+        let stop = match mode {
+            Some(m) => self.broadcast.set_bind_mode(&mut self.master_outputs, m),
+            None => self.broadcast.toggle(&mut self.master_outputs),
+        };
         if let Some(stop) = stop {
             self.drain = Some(spawn_stop(stop.run()));
         }
@@ -378,22 +365,36 @@ impl Engine {
         let Some(preferences) = &self.config.preferences else {
             return;
         };
-        let val = serde_yaml_ng::Value::from(mode.bands().len());
-        match preferences.set("app.eq_bands", val) {
+        match preferences.set(
+            "app.eq_bands",
+            serde_yaml_ng::Value::from(mode.bands().len()),
+        ) {
             Ok(result) => drop(task::spawn(async move {
-                match result.await {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => error!(%error, "EQ preference write failed"),
-                    Err(error) => error!(%error, "EQ preference writer stopped"),
+                if let Err(error) = result.await {
+                    error!(%error, "EQ preference writer stopped");
                 }
             })),
             Err(error) => error!(%error, "EQ preference write refused"),
         }
     }
 
+    fn record_seq(&mut self, seq: u64) {
+        match seq {
+            0 => self.remote_seq = self.remote_seq.wrapping_add(1),
+            seq => self.applied_seq = seq,
+        }
+    }
+
     pub(crate) fn set_snapshot_tx(&mut self, tx: watch::Sender<Arc<EngineSnapshot>>) {
         let _ = tx.send(self.snapshots.load_full());
         self.snapshot_tx = tx;
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Engine {
+    fn record_seq(&mut self, seq: u64) {
+        self.applied_seq = seq;
     }
 }
 

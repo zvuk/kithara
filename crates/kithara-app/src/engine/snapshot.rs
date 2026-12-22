@@ -43,7 +43,8 @@ pub struct EngineSnapshot {
     /// Durable offline entries and their currently projected status.
     pub offline: Vec<OfflinePinView>,
     pub(crate) applied_seq: u64,
-    pub remote_seq: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) remote_seq: u64,
 }
 
 impl EngineSnapshot {
@@ -68,6 +69,7 @@ impl EngineSnapshot {
             track_facts: Arc::new(BTreeMap::new()),
             offline: Vec::new(),
             applied_seq: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             remote_seq: 0,
         }
     }
@@ -133,10 +135,8 @@ pub(crate) struct DeckSnapshot {
     pub(crate) position: f64,
     pub(crate) catalogue: Option<kithara_app_library::Playable>,
     #[cfg(not(target_arch = "wasm32"))]
-    #[builder(default)]
     pub(crate) queue_rev: u64,
     #[cfg(not(target_arch = "wasm32"))]
-    #[builder(default)]
     pub(crate) seek_seq: u64,
 }
 
@@ -177,8 +177,6 @@ impl DeckSnapshot {
         #[builder(default)] warp_controls_available: bool,
         state: &UiState,
         catalogue: Option<&kithara_app_library::Playable>,
-        #[builder(default)] queue_rev: u64,
-        #[builder(default)] seek_seq: u64,
     ) -> Self {
         Self {
             id,
@@ -200,8 +198,10 @@ impl DeckSnapshot {
             position: state.position,
             playing: state.playing,
             catalogue: catalogue.cloned(),
-            queue_rev,
-            seek_seq,
+            #[cfg(not(target_arch = "wasm32"))]
+            queue_rev: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            seek_seq: 0,
         }
     }
 }
