@@ -1251,12 +1251,16 @@ fn stress_execute_runs_the_portable_command_on_the_subject() {
         .as_mapping()
         .expect("run environment is a mapping");
     for (key, value) in stress_env {
-        if let Some(text) = value.as_str() {
-            assert!(
-                !text.contains("secrets."),
-                "stress env {key:?} must not reference secrets"
-            );
-        }
+        let name = key
+            .as_str()
+            .unwrap_or_else(|| panic!("stress env key must be a string, got {key:?}"));
+        let text = value.as_str().unwrap_or_else(|| {
+            panic!("stress env {name} must be a string expression, got {value:?}")
+        });
+        assert!(
+            !text.to_ascii_lowercase().contains("secrets"),
+            "stress env {name} must not reference secrets: {text}"
+        );
     }
     for (name, expected) in [
         ("CONTROLLER_SHA", "${{ job.workflow_sha }}"),
