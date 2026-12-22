@@ -22,7 +22,7 @@ fn entry(segment: SegmentId, lane_frame: u64, source_frame: u64, revision: u64) 
 
 fn admit(node: &mut DecoderNode<ScriptedSource, TestPools>, packet: AudioChunk) {
     node.pending = Some(PendingPacket {
-        packet: PcmPacket::Chunk(Box::new(packet)),
+        packet: PcmPacket::Chunk(packet),
         source_end: None,
     });
     assert_eq!(node.tick(), TickResult::Progress);
@@ -42,7 +42,7 @@ async fn a_chunk_from_another_decode_epoch_proves_nothing() {
     let stale = SegmentId::FIRST;
     let positioned = stale.next();
     node.pending = Some(PendingPacket {
-        packet: PcmPacket::Chunk(Box::new(entry(stale, 0, 0, 0))),
+        packet: PcmPacket::Chunk(entry(stale, 0, 0, 0)),
         source_end: None,
     });
     let seq = lane
@@ -60,7 +60,7 @@ async fn a_chunk_from_another_decode_epoch_proves_nothing() {
         .expect("positioned segment");
     node.synchronize().expect("synchronous positioning");
     node.pending = Some(PendingPacket {
-        packet: PcmPacket::Chunk(Box::new(entry(stale, 0, 0, 0))),
+        packet: PcmPacket::Chunk(entry(stale, 0, 0, 0)),
         source_end: None,
     });
     node.synchronize().expect("retire stale decode output");
@@ -81,7 +81,7 @@ async fn a_chunk_from_another_decode_epoch_proves_nothing() {
             source_frame
         );
         node.pending = Some(PendingPacket {
-            packet: PcmPacket::Chunk(Box::new(data)),
+            packet: PcmPacket::Chunk(data),
             source_end,
         });
         assert_eq!(node.tick(), TickResult::Progress);
@@ -200,7 +200,7 @@ async fn readiness_needs_the_exact_origin_and_revision_of_the_activation(
     )
     .map(|span| span.with_render_revision(wrong_revision));
     node.pending = Some(PendingPacket {
-        packet: PcmPacket::Chunk(Box::new(data)),
+        packet: PcmPacket::Chunk(data),
         source_end,
     });
     assert_eq!(node.tick(), TickResult::Progress);
@@ -305,7 +305,7 @@ async fn entry_under_backpressure(control_before_output: bool) {
     assert_eq!(data.meta.lane_frame, 0);
     assert_eq!(node.source.cursor().frame, 1_024);
     node.pending = Some(PendingPacket {
-        packet: PcmPacket::Chunk(Box::new(data)),
+        packet: PcmPacket::Chunk(data),
         source_end,
     });
     assert_eq!(node.tick(), TickResult::Backpressured);
@@ -346,7 +346,7 @@ async fn entry_under_backpressure(control_before_output: bool) {
     assert_eq!(data.meta.render_revision, changed.get());
     assert_eq!(data.meta.lane_frame, 1_024);
     node.pending = Some(PendingPacket {
-        packet: PcmPacket::Chunk(Box::new(data)),
+        packet: PcmPacket::Chunk(data),
         source_end,
     });
     assert_eq!(node.tick(), TickResult::Progress);
@@ -391,7 +391,7 @@ fn assert_host_rate_entry(
         assert_eq!(data.meta.segment, next);
         assert_eq!(data.meta.render_revision, changed.get());
         node.pending = Some(PendingPacket {
-            packet: PcmPacket::Chunk(Box::new(data)),
+            packet: PcmPacket::Chunk(data),
             source_end,
         });
         assert_eq!(node.tick(), TickResult::Progress);
@@ -546,7 +546,7 @@ async fn fractional_segment_entry() {
             assert_eq!(data.meta.segment, positioned);
             assert_eq!(data.meta.lane_frame, 0);
             node.pending = Some(PendingPacket {
-                packet: PcmPacket::Chunk(Box::new(data)),
+                packet: PcmPacket::Chunk(data),
                 source_end,
             });
             assert_eq!(node.tick(), TickResult::Progress);
@@ -654,7 +654,7 @@ async fn post_trim_entry(
         expected_source_frame = span.end();
         assert_eq!(data.meta.render_revision, seq.get());
         node.pending = Some(PendingPacket {
-            packet: PcmPacket::Chunk(Box::new(data)),
+            packet: PcmPacket::Chunk(data),
             source_end,
         });
         assert_eq!(node.tick(), TickResult::Progress);

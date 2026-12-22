@@ -141,21 +141,43 @@ impl SourceGrid {
             .map(|_| index)
     }
 
+    fn native_beat_frames(interval: &Interval) -> Option<i64> {
+        let frames = *interval.frames.end() - *interval.frames.start();
+        let beats = *interval.beats.end() - *interval.beats.start();
+        let per_beat = frames / beats;
+        per_beat
+            .is_finite()
+            .then_some(per_beat.round())
+            .and_then(|rounded| rounded.to_i64())
+            .filter(|frames| *frames > 0)
+    }
+
+    fn section_slope(start: &Interval, end: &Interval, rate: NonZeroU32) -> Option<f64> {
+        let frames = *end.frames.end() - *start.frames.start();
+        let beats = *end.beats.end() - *start.beats.start();
+        let bpm = beats * f64::from(rate.get()) * 60.0 / frames;
+        (bpm.is_finite() && bpm > 0.0).then_some(60.0 / bpm)
+    }
+
     fn interval_at(&self, beat: f64) -> Option<(f64, Option<f64>)> {
         let mut intervals = self.intervals.get(self.beat_index(beat)?..)?.iter();
-        let mut interval = intervals.next()?;
-        let slope = 60.0 / interval.bpm(self.rate)?;
+        let start = intervals.next()?;
+        let mut end = start;
+        let tempo = Self::native_beat_frames(start)?;
         loop {
             let Some(next) = intervals
                 .next()
-                .filter(|next| next.frames.start() == interval.frames.end())
+                .filter(|next| next.frames.start() == end.frames.end())
             else {
-                return Some((slope, None));
+                return Some((Self::section_slope(start, end, self.rate)?, None));
             };
-            if 60.0 / next.bpm(self.rate)? != slope {
-                return Some((slope, Some(next.beat_at(*interval.frames.end())?)));
+            if Self::native_beat_frames(next)? != tempo {
+                return Some((
+                    Self::section_slope(start, end, self.rate)?,
+                    Some(next.beat_at(*end.frames.end())?),
+                ));
             }
-            interval = next;
+            end = next;
         }
     }
 

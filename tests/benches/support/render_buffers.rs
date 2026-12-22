@@ -129,13 +129,13 @@ impl DeckFixture {
     fn pcm(&mut self, shapes: &[(SegmentId, usize, f32)]) -> Box<PcmReceiver> {
         let mut ring = PacketRing::new(spec(), Duration::from_secs(1), 8);
         for &(segment, frames, value) in shapes {
-            ring.push(PcmPacket::Chunk(Box::new(chunk(
+            ring.push(PcmPacket::Chunk(chunk(
                 spec(),
                 segment,
                 0,
                 0,
                 &vec![value; frames * 2],
-            ))));
+            )));
         }
         let receiver = Box::new(ring.receiver.take().expect("receiver"));
         self._packets.push(ring);
@@ -396,7 +396,7 @@ impl JumpFixture {
             let _ = self.lane.tick();
             while let Some(packet) = self.receiver.pop() {
                 match packet {
-                    PcmPacket::Chunk(chunk) => output.push(*chunk),
+                    PcmPacket::Chunk(chunk) => output.push(chunk),
                     PcmPacket::Failed { .. } => panic!("Jump source failure"),
                 }
             }

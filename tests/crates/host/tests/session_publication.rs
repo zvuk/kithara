@@ -113,7 +113,6 @@ impl PublicationHarness {
             QueueConfig::with_factory(LinkedFactory::new(
                 LinkedConfig::builder()
                     .inner(ObservedFactory::new(observation))
-                    .trajectory(self.trajectory.clone())
                     .build(),
             ))
             .settings(

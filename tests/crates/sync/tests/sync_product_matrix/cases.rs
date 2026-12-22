@@ -476,3 +476,13 @@ pub(crate) const ZVUK_176114086: &[&str] = &["library_flac_48k_zvuk_176114086"];
 pub(crate) const ZVUK_176114086_PHRASE: Start = Start::Beat(64);
 /// The Tunnel's fifth bar: a cue well inside the track, on its kick.
 pub(crate) const TUNNEL_CUE: Start = Start::bar(4);
+
+/// One steady Tunnel program at the accepted Host tempo.
+pub(crate) const TUNNEL_STEADY_PROGRAM: SyncCase = SyncCase::running(
+    "tunnel-steady-track-program",
+    1,
+    48_000,
+    OperationOrder::PlaySyncSeek,
+)
+.gridded()
+.hold(124.0);

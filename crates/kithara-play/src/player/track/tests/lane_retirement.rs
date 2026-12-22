@@ -271,7 +271,10 @@ async fn lane_retirement_survives_a_full_dispatcher(#[case] drive: RetirementDri
     let mut replies = rig.block(frame(0), 0.0);
     settle(&mut track, &mut rig, &mut replies);
     assert_eq!(track.status(), TrackStatus::Loaded);
-    assert_eq!(track.entry(Bound::AtOrAfter(frame(0))), Some(frame(0)));
+    assert_eq!(
+        track_entry(&track, &mut rig, Bound::AtOrAfter(frame(0))),
+        Some(frame(0))
+    );
 }
 
 #[kithara::test]
@@ -426,13 +429,13 @@ fn cached_source_progress_does_not_need_a_render_turn() {
     let seq = load(&mut track, &mut rig, Position::from_secs(10));
     let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("source rate"));
     let mut packets = PacketRing::with_duration(spec, None, 1);
-    packets.push(PcmPacket::Chunk(Box::new(chunk(
+    packets.push(PcmPacket::Chunk(chunk(
         spec,
         SegmentId::FIRST,
         0,
         0,
         &[0.5; 8],
-    ))));
+    )));
     let source = packets.playhead();
     let opened = OpenedTrack {
         src: Arc::from("paused"),

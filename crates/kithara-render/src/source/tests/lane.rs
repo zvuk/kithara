@@ -728,3 +728,92 @@ fn identity_source_preserves_buffers_despite_initial_and_live_controls(quarter: 
     }
     assert!(ended, "Identity reaches EOF");
 }
+
+fn next_chunk<T>(source: &mut WarpSource<T, TestPools>) -> AudioChunk
+where
+    T: AudioSource<Chunk = AudioChunk>,
+{
+    for _ in 0..64 {
+        match source.step_track() {
+            TrackStep::Produced(Fetch::Data { data, .. }) => return data,
+            TrackStep::StateChanged | TrackStep::Blocked(_) => flush_deferred(source),
+            _ => panic!("lane produced no PCM"),
+        }
+    }
+    panic!("lane stalled before PCM");
+}
+
+#[kithara::test]
+fn accepted_law_keeps_source_segment_render_and_mapping_identities(quarter: Vec<f32>) {
+    let pools = pools();
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test sample rate"));
+    let mapping = std::num::NonZeroU64::new(11);
+    let mut chunk = chunk_with_frames(&pools, spec, 0, 128, &quarter[..256]);
+    chunk.meta.source_revision = 7;
+    chunk.meta.mapping_revision = mapping;
+    chunk.meta.source_span = SourceSpan::new(0, 128, spec.sample_rate, 128)
+        .map(|span| span.with_mapping_revision(mapping));
+    let raw = RawSource {
+        chunks: VecDeque::from([chunk]),
+        head: Arc::new(AtomicU64::new(0)),
+    };
+    let mut source = source_stage(&pools, raw, spec);
+    flush_deferred(&mut source);
+    let data = next_chunk(&mut source);
+    assert_eq!(data.meta.segment, SegmentId::FIRST);
+    assert_eq!(data.meta.source_revision, 7);
+    assert_eq!(data.meta.mapping_revision, mapping);
+    let span = data.meta.source_span.expect("rendered source mapping");
+    assert_eq!(span.mapping_revision(), mapping);
+    assert_eq!(span.render_revision(), data.meta.render_revision);
+}
+
+#[kithara::test]
+fn a_program_boundary_keeps_each_side_identity(quarter: Vec<f32>) {
+    const AT: u64 = 1_000;
+    let pools = pools();
+    let (mut source, mut lane) = speed_lane(&pools, &quarter);
+    let seq = lane
+        .send(
+            When::At(LaneFrame {
+                segment: SegmentId::FIRST,
+                frame: AT,
+            }),
+            speed_batch(1.25),
+        )
+        .expect("the lane has room for one batch");
+    let mut before = None;
+    let mut after = None;
+    for _ in 0..64 {
+        match source.step_track() {
+            TrackStep::Produced(Fetch::Data { data, .. }) => {
+                if data.meta.lane_frame < AT {
+                    before = Some(data.meta);
+                } else if data.meta.lane_frame == AT {
+                    after = Some(data.meta);
+                    break;
+                }
+            }
+            TrackStep::StateChanged | TrackStep::Blocked(_) => {}
+            _ => panic!("lane failed at the program boundary"),
+        }
+        flush_deferred(&mut source);
+    }
+    let before = before.expect("PCM before the program boundary");
+    let after = after.expect("PCM on the program boundary");
+    assert_eq!(before.segment, SegmentId::FIRST);
+    assert_eq!(after.segment, SegmentId::FIRST);
+    assert_eq!(before.render_revision, 0);
+    assert_eq!(after.render_revision, seq.get());
+    assert_eq!(
+        before
+            .source_span
+            .expect("before mapping")
+            .render_revision(),
+        0
+    );
+    assert_eq!(
+        after.source_span.expect("after mapping").render_revision(),
+        seq.get()
+    );
+}

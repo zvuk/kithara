@@ -35,10 +35,10 @@ impl Task for ProducerTask {
         let samples = vec![f32::from(u16::try_from(self.next).expect("packet index")); 480];
         if self
             .producer
-            .push(PcmPacket::Chunk(Box::new(chunk(
+            .push(PcmPacket::Chunk(chunk(
                 kithara_signal::SegmentId::FIRST,
                 &samples,
-            ))))
+            )))
             .is_err()
         {
             return TickResult::Backpressured;
@@ -205,10 +205,10 @@ async fn a_delayed_registration_wake_does_not_release_the_parked_producer_withou
         observer.park_until_demand();
         let samples = vec![0.0_f32; 480];
         producer
-            .push(PcmPacket::Chunk(Box::new(chunk(
+            .push(PcmPacket::Chunk(chunk(
                 kithara_signal::SegmentId::FIRST,
                 &samples,
-            ))))
+            )))
             .expect("first packet fits");
         producer.signal();
         producer.flush();
@@ -285,10 +285,10 @@ async fn wait_for_packet_rewakes_producer_when_first_wake_is_missed(
         if seen >= baseline + 2 {
             let samples = vec![0.0_f32; 480];
             producer
-                .push(PcmPacket::Chunk(Box::new(chunk(
+                .push(PcmPacket::Chunk(chunk(
                     kithara_signal::SegmentId::FIRST,
                     &samples,
-                ))))
+                )))
                 .expect("packet fits after retry wake");
             producer.signal();
             producer.flush();

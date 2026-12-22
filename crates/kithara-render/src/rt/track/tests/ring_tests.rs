@@ -29,7 +29,7 @@ impl RingFixture {
         let mut terminal = chunk(segment, &[]);
         terminal.meta.end_of_track = true;
         self.transport
-            .push(PcmPacket::Chunk(Box::new(terminal)))
+            .push(PcmPacket::Chunk(terminal))
             .expect("EOF ring");
     }
 
@@ -46,7 +46,7 @@ impl RingFixture {
 
     fn push(&mut self, segment: SegmentId, samples: &[f32]) {
         self.transport
-            .push(PcmPacket::Chunk(Box::new(chunk(segment, samples))))
+            .push(PcmPacket::Chunk(chunk(segment, samples)))
             .expect("PCM ring");
     }
 

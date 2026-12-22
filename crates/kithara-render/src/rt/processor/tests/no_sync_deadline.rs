@@ -111,13 +111,13 @@ fn render_block(processor: &mut DeadlineMixer, out_l: &mut [f32], out_r: &mut [f
             .take(frames * 2)
             .map(|bytes| f32::from_le_bytes(*bytes))
             .collect();
-        packets.push(PcmPacket::Chunk(Box::new(chunk(
+        packets.push(PcmPacket::Chunk(chunk(
             spec(),
             SegmentId::FIRST,
             processor.frame,
             processor.frame,
             &samples,
-        ))));
+        )));
     }
     out_l.fill(0.0);
     out_r.fill(0.0);

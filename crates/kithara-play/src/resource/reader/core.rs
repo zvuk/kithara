@@ -569,9 +569,9 @@ mod tests {
     fn pcm_payload_does_not_retain_its_opening_source_label() {
         let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("source rate"));
         let mut packets = kithara_render::mock::PacketRing::new(spec, Duration::from_secs(1), 2);
-        packets.push(kithara_render::PcmPacket::Chunk(Box::new(
+        packets.push(kithara_render::PcmPacket::Chunk(
             kithara_render::mock::chunk(spec, SegmentId::FIRST, 0, 0, &[0.25; 16]),
-        )));
+        ));
         let src: Arc<str> = Arc::from("opening-source");
         let released = Arc::downgrade(&src);
         let pcm = OpenedTrack::new(

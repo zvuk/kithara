@@ -13,7 +13,7 @@ use tracing::warn;
 
 use super::{
     Linked, LinkedPlayer, LinkedSnapshot, SyncMode, SyncStatus, Waiting,
-    geometry::{PastEnd, Placement, cue_position, place},
+    geometry::{PastEnd, Placement, cue_position, is_final, place},
     state::{Cause, ContinuationAdmission, Cue, Reissued, Relocation},
 };
 use crate::{GridAnswer, GridRefusal, TempoTrajectory, covers, entry};
@@ -22,10 +22,11 @@ use crate::{GridAnswer, GridRefusal, TempoTrajectory, covers, entry};
 /// refused by it, and a Load or Sync needs its position covered.
 fn resolves(waiting: Waiting, grid: &BeatGridModel, required: Position) -> bool {
     match waiting {
-        Waiting::Play { .. } | Waiting::Seek { .. } => !matches!(
+        Waiting::Play { .. } => !matches!(
             place(grid, Cue::Covered(required), PastEnd::LastBeat),
             Placement::Wait
         ),
+        Waiting::Seek { .. } => covers(grid.geometry(), required),
         Waiting::Load { .. } | Waiting::Sync { .. } | Waiting::Align { .. } => {
             covers(grid.geometry(), required)
         }
@@ -57,7 +58,7 @@ impl<P: Track> Linked<P> {
                     TrackStatus::Playing { .. }
                 ) {
                     let at = self.earliest(out)?;
-                    self.correct(at, Cause::Drift, out)
+                    self.correct(Self::plan(out)?, at, Cause::Drift, out)
                 } else {
                     self.enter_sync(out)
                 }
@@ -95,16 +96,17 @@ impl<P: Track> Linked<P> {
         let Some(pass) = out.pass() else {
             return Ok(None);
         };
-        let source = self.source(grid)?;
+        let host = pass.planned_tempo;
+        let source = self.source(host, grid)?;
         let Some(at) = entry(
-            &self.host,
+            host,
             &source,
             position,
             Bound::AtOrAfter(pass.deck_earliest()),
         ) else {
             return Ok(None);
         };
-        let (value, coverage) = self.curve(&source, position, at, None)?;
+        let (value, coverage) = self.curve(host, &source, position, at, None)?;
         tracing::debug!(
             item = u64::from(self.inner.snapshot().as_ref().item),
             ?position,
@@ -194,7 +196,7 @@ impl<P: Track> Linked<P> {
         ) && self.start.is_none()
             && out.pass().is_some_and(|pass| {
                 self.inner
-                    .entry(Bound::AtOrAfter(pass.earliest()))
+                    .entry(Bound::AtOrAfter(pass.earliest()), out)
                     .is_some()
             })
     }
@@ -220,6 +222,18 @@ impl<P: Track> Linked<P> {
                 .as_ref()
                 .is_none_or(|grid| !resolves(waiting, grid, required))
         {
+            if let Waiting::Seek { .. } = waiting
+                && self
+                    .grid
+                    .as_ref()
+                    .is_some_and(|grid| is_final(grid) && !covers(grid.geometry(), required))
+            {
+                self.waiting = None;
+                if let Some(relocation) = &mut self.relocation {
+                    relocation.sent = None;
+                }
+                return;
+            }
             if let Waiting::Sync { .. } = waiting {
                 self.waiting = Some(Waiting::Sync { required });
             } else if let Waiting::Align { .. } = waiting {
@@ -317,6 +331,7 @@ impl<P: Track> Player for Linked<P> {
             TrackCommand::Seek { to } => {
                 Track::seek(self, to, out).map(|sent| sent.map(SeekBatch::seq))
             }
+            TrackCommand::Jump { to, at } if self.synced() => self.jump_synced(to, at, out),
             TrackCommand::Pause { at } => {
                 self.paused_in_place |= matches!(
                     self.inner.snapshot().as_ref().status,
@@ -341,11 +356,12 @@ impl<P: Track> Player for Linked<P> {
         }
     }
 
-    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
+    fn entry(&self, bound: Bound, out: &Outbox<'_>) -> Option<SessionFrame> {
         if !self.synced() {
-            return self.inner.entry(bound);
+            return self.inner.entry(bound, out);
         }
-        self.inner.entry(bound)?;
+        let host = out.pass()?.planned_tempo;
+        self.inner.entry(bound, out)?;
         let track = self.inner.snapshot();
         if matches!(
             track.as_ref().status,
@@ -355,7 +371,7 @@ impl<P: Track> Player for Linked<P> {
         }
         self.grid.as_ref().and_then(|grid| {
             let position = cue_position(track.as_ref());
-            entry(&self.host, &self.source(grid).ok()?, position, bound)
+            entry(host, &self.source(host, grid).ok()?, position, bound)
         })
     }
 
@@ -447,7 +463,7 @@ impl<P: Track> Player for Linked<P> {
 
 impl<P: Track> Track for Linked<P> {
     fn accept_tempo(&mut self, trajectory: &TempoTrajectory) {
-        self.host.clone_from(trajectory);
+        self.inner.accept_tempo(trajectory);
     }
 
     fn admit(
@@ -518,8 +534,9 @@ impl<P: Track> Track for Linked<P> {
         else {
             return Ok(false);
         };
-        let source = self.source(grid)?;
-        let (curve, coverage) = self.curve(&source, position, at, None)?;
+        let host = Self::plan(out)?;
+        let source = self.source(host, grid)?;
+        let (curve, coverage) = self.curve(host, &source, position, at, None)?;
         if !ended && self.inner.prepared_speed() == Some(&curve) {
             return Ok(true);
         }
@@ -623,14 +640,30 @@ impl<P: Track> LinkedPlayer for Linked<P> {
         if self.inner.snapshot().as_ref().item != answer.item {
             return;
         }
+        if let (Some(current), Ok(model)) = (&self.grid, &answer.model)
+            && current.as_raw().model_id == model.as_raw().model_id
+            && model.as_raw().revision < current.as_raw().revision
+        {
+            return;
+        }
         let validated = answer.model.and_then(|model| {
-            self.source(&model).map_err(|error| GridRefusal {
+            let host = Self::plan(out).map_err(|error| GridRefusal {
+                reason: error.to_string(),
+            })?;
+            self.source(host, &model).map_err(|error| GridRefusal {
                 reason: error.to_string(),
             })?;
             Ok(model)
         });
         match validated {
-            Ok(model) if self.grid.as_ref() == Some(&model) => {}
+            Ok(model)
+                if self.grid.as_ref().is_some_and(|current| {
+                    current.geometry() == model.geometry()
+                        && current.as_raw().state == model.as_raw().state
+                }) =>
+            {
+                self.grid = Some(model);
+            }
             Ok(model) => self.take_grid(model, out),
             Err(refusal) => {
                 warn!(item = ?answer.item, %refusal, "track grid unavailable");
@@ -677,9 +710,8 @@ impl<P: Track> LinkedPlayer for Linked<P> {
             self.retime(trajectory, &[at], out);
             return;
         }
-        self.host = trajectory.clone();
         if self.synced()
-            && let Err(error) = self.correct(at, Cause::Drift, out)
+            && let Err(error) = self.correct(trajectory, at, Cause::Drift, out)
         {
             self.alignment = Some(Cause::Drift);
             warn!(?at, %error, "tempo phase correction awaits a lane");
@@ -692,7 +724,6 @@ impl<P: Track> LinkedPlayer for Linked<P> {
         frames: &[SessionFrame],
         out: &mut Outbox<'_>,
     ) {
-        self.host = trajectory.clone();
         if !self.synced() || self.grid.is_none() {
             return;
         }
@@ -700,12 +731,12 @@ impl<P: Track> LinkedPlayer for Linked<P> {
             self.inner.snapshot().as_ref().status,
             TrackStatus::Playing { .. }
         ) {
-            self.retime_sounding(frames, out);
+            self.retime_sounding(trajectory, frames, out);
             return;
         }
         for &at in frames {
             if self.synced() {
-                self.retime_silent(at, out);
+                self.retime_silent(trajectory, at, out);
             }
         }
     }

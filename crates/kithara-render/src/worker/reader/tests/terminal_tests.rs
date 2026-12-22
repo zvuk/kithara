@@ -9,13 +9,13 @@ fn pcm_endpoint_does_not_retain_source_observation() {
     let spec = AudioSpec::stereo(std::num::NonZeroU32::new(48_000).expect("rate"));
     let mut source = PacketRing::new(spec, Duration::from_secs(1), 4);
     let playhead = Arc::downgrade(&source.playhead);
-    source.push(PcmPacket::Chunk(Box::new(chunk(
+    source.push(PcmPacket::Chunk(chunk(
         spec,
         SegmentId::FIRST,
         0,
         0,
         &[0.25; 16],
-    ))));
+    )));
     let mut pcm = source.receiver.take().expect("prepared PCM");
     assert!(pcm.next_chunk_info().is_some());
     drop(source);
@@ -35,13 +35,13 @@ fn producer_drop_releases_the_offline_notification_while_pcm_remains_live() {
     let (mut receiver, mut producer) = packet_fixture(true, spec);
     let released = Arc::downgrade(producer.ready.0.as_ref().expect("producer readiness"));
     producer
-        .push(PcmPacket::Chunk(Box::new(chunk(
+        .push(PcmPacket::Chunk(chunk(
             spec,
             SegmentId::FIRST,
             0,
             0,
             &[0.25; 16],
-        ))))
+        )))
         .expect("fixture packet space");
     producer.signal();
     drop(producer);

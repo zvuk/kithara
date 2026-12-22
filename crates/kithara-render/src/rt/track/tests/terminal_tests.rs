@@ -72,7 +72,7 @@ fn committed_pcm_is_drained_before_an_unmarked_producer_closure(#[case] blocking
         },
         sample_buffer(&pools(), &[0.25, 0.5]),
     );
-    assert!(producer(PcmPacket::Chunk(Box::new(chunk))).is_ok());
+    assert!(producer(PcmPacket::Chunk(chunk)).is_ok());
     drop(producer);
     let mut reader = resource(receiver);
     assert_eq!(observe(&mut reader), None);
@@ -98,7 +98,7 @@ fn process_fetch_must_distinguish_failure_from_natural_eof() {
     let mut prefix = crate::mock::chunk(spec(), SegmentId::FIRST, 0, 5, &[0.25, 0.5]);
     prefix.meta.source_revision = 1;
     prefix.meta.media_end = Some(Duration::from_secs(10));
-    assert!(producer(PcmPacket::Chunk(Box::new(prefix))).is_ok());
+    assert!(producer(PcmPacket::Chunk(prefix)).is_ok());
     let eof = AudioChunk::new(
         AudioChunkInfo {
             spec: spec(),
@@ -109,7 +109,7 @@ fn process_fetch_must_distinguish_failure_from_natural_eof() {
         },
         sample_buffer(&pools(), &[]),
     );
-    assert!(producer(PcmPacket::Chunk(Box::new(eof))).is_ok());
+    assert!(producer(PcmPacket::Chunk(eof)).is_ok());
     let mut natural = resource(receiver);
     let mut left = [0.0];
     let mut right = [0.0];
@@ -142,7 +142,7 @@ fn process_fetch_must_distinguish_failure_from_natural_eof() {
             .expect("mapped prefix")
             .position_at(1)
             .expect("prefix endpoint");
-        assert!(producer(PcmPacket::Chunk(Box::new(prefix))).is_ok());
+        assert!(producer(PcmPacket::Chunk(prefix)).is_ok());
         let terminal = AudioChunk::new(
             AudioChunkInfo {
                 segment,
@@ -157,7 +157,7 @@ fn process_fetch_must_distinguish_failure_from_natural_eof() {
             },
             sample_buffer(&pools(), &[]),
         );
-        assert!(producer(PcmPacket::Chunk(Box::new(terminal))).is_ok());
+        assert!(producer(PcmPacket::Chunk(terminal)).is_ok());
         let mut reader = resource(receiver);
         let prepared = reader.source_info().expect("admitted initial source");
         assert_eq!(prepared.source_span, observed.source_span);

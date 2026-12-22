@@ -11,7 +11,7 @@ use kithara_test_utils::kithara;
 use super::{
     fixtures::{
         A_THIRD_OF_A_BEAT_BEHIND, Command, NEAR_THE_COVERED_END, deck as new_deck, grid, jumps,
-        loaded, ordinary, position, provisional, sound, sounding, synced, trajectory,
+        loaded, ordinary, position, provisional, sound, sounding, synced,
     },
     host_fixture::{Host, Probe, finish, host, next_tempo, register, register_ordinary, tempo},
 };
@@ -278,7 +278,7 @@ fn a_later_grid_recovers_sync_at_the_tempo_changed_while_the_grid_was_unsupporte
 #[kithara::test]
 fn route_axis_reanchors_at_the_observed_stop_beat() {
     let (mut host, clock) = host();
-    let (deck, control) = new_deck(trajectory(120.0, 4));
+    let (deck, control) = new_deck();
     let (_, probe) = register(&mut host, deck, &control);
     clock.axis(1, 48_000, 2.0, 120.0, 48_000);
     host.begin_pass();
@@ -378,7 +378,7 @@ fn refused_tempo_preserves_committed_mode_and_trajectory() {
     ));
     assert!(control.commands().is_empty());
     probe.read(|observation| assert!(observation.trajectories.is_empty()));
-    let (observer, observer_control) = new_deck(trajectory(120.0, 4));
+    let (observer, observer_control) = new_deck();
     let (_, observed) = register(&mut host, observer, &observer_control);
     assert_eq!(beats(&observed, 96_000), before);
     assert_eq!(bpm(&observed, 96_000), 90.0);
@@ -402,14 +402,14 @@ fn an_observation_cannot_replace_geometry_without_a_new_route_axis() {
     let (mut host, clock) = host();
     clock.axis(1, 0, 0.0, 120.0, 48_000);
     host.begin_pass();
-    let (deck, control) = new_deck(trajectory(120.0, 4));
+    let (deck, control) = new_deck();
     let (_, probe) = register(&mut host, deck, &control);
     probe.clear();
     clock.axis(1, 0, 0.0, 120.0, 44_100);
     host.begin_pass();
     probe.read(|observation| assert!(observation.trajectories.is_empty()));
     assert!(control.commands().is_empty());
-    let (observer, observer_control) = new_deck(trajectory(120.0, 4));
+    let (observer, observer_control) = new_deck();
     let (_, observed) = register(&mut host, observer, &observer_control);
     assert_eq!(observed.trajectory().sample_rate().get(), 48_000);
     assert_eq!(beats(&observed, 48_000), 2.0);
@@ -485,7 +485,7 @@ fn host_tempo_commit_keeps_the_beat_continuous() {
     );
     clock.answer(seq, 90.0, Ok(SessionFrame::new(48_000)));
     finish(&mut host);
-    let (observer, observer_control) = new_deck(trajectory(120.0, 4));
+    let (observer, observer_control) = new_deck();
     let (_, committed) = register(&mut host, observer, &observer_control);
     assert_eq!(beats(&committed, 96_000), 3.5 + (2.0 - 1.5) * 0.005);
 }
@@ -495,7 +495,7 @@ fn an_initial_host_axis_already_has_its_configured_tempo() {
     let (mut host, clock) = host();
     clock.axis(1, 48_000, 0.0, 120.0, 48_000);
     host.begin_pass();
-    let (deck, control) = new_deck(trajectory(90.0, 4));
+    let (deck, control) = new_deck();
     let (_, probe) = register(&mut host, deck, &control);
     assert_eq!(beats(&probe, 48_000), 0.0);
     assert_eq!(beats(&probe, 96_000), 2.0);
@@ -515,7 +515,7 @@ fn initial_host_tempo_is_delivered_when_the_deck_registers() {
         .into(),
     )
     .expect("initial tempo");
-    let (deck, control) = new_deck(trajectory(120.0, 4));
+    let (deck, control) = new_deck();
     let (_, probe) = register(&mut host, deck, &control);
     assert_eq!(bpm(&probe, 0), 128.0);
     assert_eq!(beats(&probe, 0), 0.0);
@@ -561,7 +561,7 @@ fn every_block_host_tempo_lands_at_its_requested_frame() {
         let target = if step % 2 == 0 { 124.0 } else { 116.0 };
         tempo(&mut host, target, step * 128).expect("block tempo");
     }
-    let (deck, control) = new_deck(trajectory(120.0, 4));
+    let (deck, control) = new_deck();
     let (_, probe) = register(&mut host, deck, &control);
     let mut beat = 0.0;
     let mut reached = 124.0 / 60.0;
@@ -699,7 +699,7 @@ fn one_full_deck_refuses_the_whole_host_tempo_party() {
         assert!(control.commands().is_empty());
         probe.read(|observation| assert!(observation.trajectories.is_empty()));
     }
-    let (observer, control) = new_deck(trajectory(120.0, 4));
+    let (observer, control) = new_deck();
     let (_, probe) = register(&mut host, observer, &control);
     assert_eq!(bpm(&probe, 48_000), 120.0);
     assert_eq!(beats(&probe, 96_000), 4.0);
@@ -734,7 +734,7 @@ fn a_joining_deck_adopts_the_current_axis_after_missed_epochs() {
     host.begin_pass();
     clock.axis(2, 0, 2.0, 120.0, 44_100);
     host.begin_pass();
-    let (deck, control) = new_deck(trajectory(120.0, 4));
+    let (deck, control) = new_deck();
     let (_, probe) = register(&mut host, deck, &control);
     assert_eq!(probe.trajectory().sample_rate().get(), 44_100);
     assert_eq!(beats(&probe, 0), 2.0);
@@ -853,7 +853,7 @@ fn a_newer_next_tempo_supersedes_a_rejected_older_one() {
         matches!(finish(&mut host).as_slice(), [HostSettled::Settings { seq, outcome: Err(_), .. }] if *seq == older)
     );
     assert_eq!(clock.edit(|script| script.sent.len()), 2);
-    let (deck, control) = new_deck(trajectory(120.0, 4));
+    let (deck, control) = new_deck();
     let (_, probe) = register(&mut host, deck, &control);
     assert_eq!(bpm(&probe, 128), 120.0);
     assert_eq!(bpm(&probe, 256), 120.0);

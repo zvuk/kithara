@@ -55,10 +55,7 @@ fn offline_preparation_waits_for_the_lane_instead_of_underrunning() {
         .expect("observe the actual wait before delaying its producer");
         wall_sleep(Duration::from_millis(20));
         fixture
-            .push(PcmPacket::Chunk(Box::new(chunk(
-                SegmentId::FIRST,
-                &[0.7, 0.8],
-            ))))
+            .push(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[0.7, 0.8])))
             .expect("publish after the reader parks");
         fixture
     });
@@ -171,7 +168,7 @@ async fn underrun_edges_emit_once_per_starvation_window() {
     recovery.meta.media_origin = Some(Duration::from_secs(1));
     recovery.meta.source_span = kithara_signal::SourceSpan::new(96_000, 96_002, rate, 2);
     fixture
-        .push(PcmPacket::Chunk(Box::new(recovery)))
+        .push(PcmPacket::Chunk(recovery))
         .expect("recovery PCM");
     let mut sink = RtSink::new(&mut events, &metrics, Slot::new(0), start);
     assert!(matches!(
@@ -220,9 +217,7 @@ async fn underrun_edges_emit_once_per_starvation_window() {
     end.meta.media_origin = Some(Duration::from_secs(1));
     end.meta.source_span = kithara_signal::SourceSpan::new(96_002, 96_002, rate, 0);
     end.meta.end_of_track = true;
-    fixture
-        .push(PcmPacket::Chunk(Box::new(end)))
-        .expect("terminal PCM");
+    fixture.push(PcmPacket::Chunk(end)).expect("terminal PCM");
     assert!(track.poll_end(0, &mut 16, &mut sink));
     assert!(matches!(
         receiver.try_pop(),

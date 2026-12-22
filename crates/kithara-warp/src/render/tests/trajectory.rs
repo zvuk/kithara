@@ -3,8 +3,10 @@ use std::num::{NonZeroU32, NonZeroU64, NonZeroU128};
 use kithara_signal::ExponentialApproach;
 use kithara_sync::SpeedCurve;
 use kithara_test_utils::{Xorshift64, kithara};
+use num_traits::ToPrimitive;
 
 use super::super::trajectory::{Fraction, Trajectory};
+use crate::SourceTrajectory;
 
 fn interrupted_ramps() -> Vec<(u128, NonZeroU128)> {
     let mut trajectory = Trajectory::new(1.0);
@@ -587,5 +589,311 @@ fn binary_fraction_reduction_matches_rational_identities() {
     for (num, den, expected) in cases {
         let fraction = Fraction::new(num, den).expect("valid");
         assert_eq!((fraction.numerator, fraction.denominator.get()), expected);
+    }
+}
+
+fn reduced_ratio(numerator: u128, denominator: u128) -> (u128, NonZeroU128) {
+    scalar_reduced_fraction(numerator, denominator).expect("reduced independent ratio")
+}
+
+fn constant_source(
+    start: u64,
+    speed_num: u128,
+    speed_den: u128,
+    offset: u64,
+) -> (u128, NonZeroU128) {
+    reduced_ratio(
+        u128::from(start) * speed_den + speed_num * u128::from(offset),
+        speed_den,
+    )
+}
+
+fn ramp_source(start: u64, origin: f64, to: f64, duration: u64, frames: u64) -> f64 {
+    let ramp = frames.min(duration).to_f64().expect("ramp frames");
+    let span = duration.to_f64().expect("ramp duration");
+    let held = frames
+        .saturating_sub(duration)
+        .to_f64()
+        .expect("held frames");
+    start.to_f64().expect("start")
+        + origin * ramp
+        + (to - origin) * ramp * ramp / (2.0 * span)
+        + held * to
+}
+
+fn ratio_f64(position: (u128, NonZeroU128)) -> f64 {
+    position.0.to_f64().expect("numerator") / position.1.get().to_f64().expect("denominator")
+}
+
+fn assert_q32_source(actual: (u128, NonZeroU128), expected: f64) {
+    let delta = (ratio_f64(actual) - expected).abs();
+    assert!(
+        delta * 2.0_f64.powi(33) <= 1.0,
+        "approach source stays within half a Q32 unit of the independent advance"
+    );
+}
+
+fn partitioned_queries(
+    trajectory: &SourceTrajectory,
+    start: u64,
+    rate: NonZeroU32,
+    frames: u64,
+    quantum: u64,
+) -> ((u128, NonZeroU128), f64) {
+    let mut cursor = trajectory.clone();
+    let mut advanced = 0;
+    while advanced < frames {
+        let step = quantum.min(frames - advanced);
+        cursor.advance_by(start, rate, step).expect("partition");
+        advanced += step;
+    }
+    (
+        cursor
+            .at_offset(start, rate, 0)
+            .expect("partition position"),
+        cursor.rate_at_offset(0).expect("partition rate"),
+    )
+}
+
+#[kithara::test]
+fn public_at_offset_matches_independent_constant_ramp_and_step_positions() {
+    let rate = NonZeroU32::new(44_100).expect("sample rate");
+    let other = NonZeroU32::new(48_000).expect("other sample rate");
+    let start = 500;
+    let mut trajectory = SourceTrajectory::new(1.0);
+    trajectory
+        .replace(SpeedCurve::Constant(1.25))
+        .expect("constant");
+    for offset in [0, 1, 3, 8] {
+        let expected = constant_source(start, 5, 4, offset);
+        assert_eq!(
+            trajectory.at_offset(start, rate, offset).expect("constant"),
+            expected
+        );
+        assert_eq!(
+            trajectory
+                .at_offset(start, other, offset)
+                .expect("other rate"),
+            expected
+        );
+    }
+    assert_eq!(
+        trajectory
+            .first_at_or_after(
+                start,
+                rate,
+                (u128::from(start) + 10, NonZeroU128::MIN),
+                None
+            )
+            .expect("constant endpoint"),
+        Some(8)
+    );
+
+    trajectory
+        .replace(SpeedCurve::Ramp {
+            to: 2.0,
+            frames: NonZeroU64::new(8).expect("ramp"),
+        })
+        .expect("ramp");
+    for offset in [0, 4, 8, 10] {
+        assert_eq!(
+            ratio_f64(trajectory.at_offset(start, rate, offset).expect("ramp")).to_bits(),
+            ramp_source(start, 1.25, 2.0, 8, offset).to_bits()
+        );
+    }
+
+    trajectory
+        .replace(SpeedCurve::Steps(vec![(0, 0.75), (4, 1.25)].into()))
+        .expect("steps");
+    assert_eq!(
+        trajectory.at_offset(start, rate, 3).expect("first step"),
+        reduced_ratio(u128::from(start) * 4 + 9, 4)
+    );
+    assert_eq!(
+        trajectory.at_offset(start, rate, 4).expect("step boundary"),
+        (u128::from(start) + 3, NonZeroU128::MIN)
+    );
+    assert_eq!(
+        trajectory.at_offset(start, rate, 6).expect("second step"),
+        reduced_ratio(u128::from(start) * 2 + 11, 2)
+    );
+}
+
+#[kithara::test]
+fn public_queries_keep_fractional_phase_across_block_partitions() {
+    let rate = NonZeroU32::new(44_100).expect("sample rate");
+    let start = 1_234;
+    let frames = 97;
+    let curve = ExponentialApproach::new(1.0, 0.9, 220.5).expect("approach");
+    let mut trajectory = SourceTrajectory::new(1.0);
+    trajectory
+        .replace(SpeedCurve::Approach(curve))
+        .expect("accepted approach");
+    let whole = trajectory
+        .at_offset(start, rate, frames)
+        .expect("whole approach");
+    assert_q32_source(
+        whole,
+        start.to_f64().expect("start")
+            + curve
+                .advance(frames.to_f64().expect("frames"))
+                .expect("advance"),
+    );
+    let whole_rate = trajectory
+        .rate_at_offset(frames)
+        .expect("whole approach rate");
+    assert_eq!(
+        whole_rate.to_bits(),
+        curve
+            .rate_at(frames.to_f64().expect("frames"))
+            .expect("owned rate")
+            .to_bits()
+    );
+    for quantum in [1, 3, 7, 32] {
+        let (position, speed) = partitioned_queries(&trajectory, start, rate, frames, quantum);
+        assert_eq!(position, whole);
+        assert_eq!(speed.to_bits(), whole_rate.to_bits());
+    }
+    assert_eq!(
+        trajectory.at_offset(start, rate, 0).expect("unread origin"),
+        (u128::from(start), NonZeroU128::MIN)
+    );
+
+    let mut fractional = SourceTrajectory::new(1.0);
+    fractional
+        .replace(SpeedCurve::Constant(0.75))
+        .expect("fractional constant");
+    assert_eq!(
+        fractional
+            .at_offset(start, rate, 1)
+            .expect("one fractional frame"),
+        constant_source(start, 3, 4, 1)
+    );
+    for quantum in [1, 3, 7] {
+        let (position, speed) = partitioned_queries(&fractional, start, rate, 8, quantum);
+        assert_eq!(position, constant_source(start, 3, 4, 8));
+        assert_eq!(speed.to_bits(), f64::from(0.75f32).to_bits());
+    }
+}
+
+#[kithara::test]
+fn rate_at_offset_keeps_approach_f64_precision_including_late_elapsed() {
+    let rate = NonZeroU32::new(44_100).expect("sample rate");
+    let precise = 1.0 + 2.0_f64.powi(-26);
+    let held = ExponentialApproach::new(precise, precise, 220.5).expect("held analytic rate");
+    let mut trajectory = SourceTrajectory::new(1.0);
+    trajectory
+        .replace(SpeedCurve::Approach(held))
+        .expect("precise approach");
+    let observed = trajectory.rate_at_offset(64).expect("precise rate");
+    assert_eq!(observed.to_bits(), precise.to_bits());
+    assert_eq!(precise.to_f32().expect("published f32"), 1.0);
+    assert_ne!(observed.to_bits(), 1.0f64.to_bits());
+
+    let rising = ExponentialApproach::new(1.0, 2.0, 220.5).expect("rising approach");
+    trajectory
+        .replace(SpeedCurve::Approach(rising))
+        .expect("rising");
+    assert_eq!(
+        trajectory
+            .rate_at_offset(97)
+            .expect("owned analytic rate")
+            .to_bits(),
+        rising.rate_at(97.0).expect("independent rate").to_bits()
+    );
+
+    let late = 1_u64 << 20;
+    trajectory
+        .advance_by(0, rate, late)
+        .expect("late approach elapsed");
+    assert_eq!(
+        trajectory.rate_at_offset(0).expect("late rate").to_bits(),
+        rising
+            .rate_at(late.to_f64().expect("late elapsed"))
+            .expect("independent late rate")
+            .to_bits()
+    );
+    assert_q32_source(
+        trajectory.at_offset(0, rate, 0).expect("late position"),
+        rising
+            .advance(late.to_f64().expect("late elapsed"))
+            .expect("independent late advance"),
+    );
+    assert_eq!(
+        trajectory
+            .rate_at_offset(1)
+            .expect("next late rate")
+            .to_bits(),
+        rising
+            .rate_at((late + 1).to_f64().expect("next elapsed"))
+            .expect("independent next rate")
+            .to_bits()
+    );
+}
+
+#[kithara::test]
+fn rate_at_offset_follows_ramp_step_and_approach_step_boundaries() {
+    let mut trajectory = SourceTrajectory::new(1.0);
+    trajectory
+        .replace(SpeedCurve::Ramp {
+            to: 2.0,
+            frames: NonZeroU64::new(8).expect("ramp"),
+        })
+        .expect("ramp");
+    assert_eq!(
+        trajectory.rate_at_offset(0).expect("ramp origin").to_bits(),
+        1.0f64.to_bits()
+    );
+    assert_eq!(
+        trajectory
+            .rate_at_offset(4)
+            .expect("ramp midpoint")
+            .to_bits(),
+        1.5f64.to_bits()
+    );
+    assert_eq!(
+        trajectory.rate_at_offset(8).expect("ramp end").to_bits(),
+        2.0f64.to_bits()
+    );
+    assert_eq!(
+        trajectory.rate_at_offset(11).expect("ramp hold").to_bits(),
+        2.0f64.to_bits()
+    );
+
+    trajectory
+        .replace(SpeedCurve::Steps(vec![(0, 0.75), (64, 1.25)].into()))
+        .expect("steps");
+    assert_eq!(
+        trajectory
+            .rate_at_offset(63)
+            .expect("before step")
+            .to_bits(),
+        f64::from(0.75f32).to_bits()
+    );
+    assert_eq!(
+        trajectory.rate_at_offset(64).expect("on step").to_bits(),
+        f64::from(1.25f32).to_bits()
+    );
+
+    let first = ExponentialApproach::new(1.0, 2.0, 220.5).expect("first law");
+    let second = ExponentialApproach::new(first.rate_at(97.0).expect("reached rate"), 0.9, 220.5)
+        .expect("second law");
+    trajectory
+        .replace(SpeedCurve::ApproachSteps(
+            vec![(0, first), (97, second)].into(),
+        ))
+        .expect("approach steps");
+    for (offset, expected) in [
+        (96, first.rate_at(96.0)),
+        (97, second.rate_at(0.0)),
+        (98, second.rate_at(1.0)),
+    ] {
+        assert_eq!(
+            trajectory
+                .rate_at_offset(offset)
+                .expect("segment rate")
+                .to_bits(),
+            expected.expect("independent segment rate").to_bits()
+        );
     }
 }

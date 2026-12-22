@@ -71,13 +71,13 @@ fn seek_targets_reject_unrepresentable_durations() {
         .sample_rate(spec.sample_rate)
         .build(resource);
     assert_eq!(track.mark(SessionFrame::new(0)), None);
-    ring.push(PcmPacket::Chunk(Box::new(chunk(
+    ring.push(PcmPacket::Chunk(chunk(
         spec,
         SegmentId::FIRST,
         0,
         0,
         &[1.0; 2],
-    ))));
+    )));
     track.recycle_obsolete(&mut 1);
     let seq = stop_seq();
     track.stop(seq, Fade::Declick, SessionFrame::new(0));

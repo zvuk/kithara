@@ -722,8 +722,8 @@ impl Player for ObservedTrack {
         Ok(seq)
     }
 
-    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
-        let result = self.inner.entry(bound);
+    fn entry(&self, bound: Bound, out: &Outbox<'_>) -> Option<SessionFrame> {
+        let result = self.inner.entry(bound, out);
         let snapshot = self.inner.snapshot();
         self.observation.lock().timeline.push(serde_json::json!({
             "event": "entry",
@@ -1664,8 +1664,8 @@ where
         Ok(seq)
     }
 
-    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
-        Player::entry(&self.inner, bound)
+    fn entry(&self, bound: Bound, out: &Outbox<'_>) -> Option<SessionFrame> {
+        Player::entry(&self.inner, bound, out)
     }
 
     fn settle(&mut self, receipt: TrackReceipt<'_>, out: &mut Outbox<'_>) -> Settled {

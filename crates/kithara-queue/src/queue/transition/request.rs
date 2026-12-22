@@ -155,7 +155,7 @@ where
             return Ok(None);
         };
         if let When::At(frame) = at {
-            self.check_next_at(id, frame)?;
+            self.check_next_at(id, frame, out)?;
         }
         self.request_transition(
             TransitionRequest {
@@ -200,7 +200,12 @@ where
         self.same_frame_pending_manual(id, frame).then_some(id)
     }
 
-    fn check_next_at(&self, id: TrackId, frame: SessionFrame) -> Result<(), PlayError> {
+    fn check_next_at(
+        &self,
+        id: TrackId,
+        frame: SessionFrame,
+        out: &Outbox<'_>,
+    ) -> Result<(), PlayError> {
         if self.pending_handover.is_some()
             && self.target.is_some_and(|target| !target.auto)
             && !self.same_frame_pending_manual(id, frame)
@@ -220,7 +225,7 @@ where
                     .filter(|parked| parked.item == id)
                     .map(|parked| &parked.track),
             )
-            .any(|track| track.entry(Bound::AtOrAfter(frame)) == Some(frame));
+            .any(|track| track.entry(Bound::AtOrAfter(frame), out) == Some(frame));
         if !prepared {
             return Err(PlayError::NotReady);
         }
@@ -709,7 +714,7 @@ where
                     Some(PlayError::Late)
                 } else {
                     let track = &self.active.get(index).ok_or(PlayError::NoActiveSlot)?.track;
-                    (track.entry(Bound::AtOrAfter(frame)) != Some(frame))
+                    (track.entry(Bound::AtOrAfter(frame), out) != Some(frame))
                         .then_some(PlayError::NotReady)
                 };
                 if let Some(error) = rejection {
@@ -725,11 +730,11 @@ where
         {
             return Ok(Some(frame.max(earliest)));
         }
-        let Some(frame) = active.track.entry(bound) else {
+        let Some(frame) = active.track.entry(bound, out) else {
             return Ok(None);
         };
         Ok(if frame < earliest {
-            active.track.entry(Bound::AtOrAfter(earliest))
+            active.track.entry(Bound::AtOrAfter(earliest), out)
         } else {
             Some(frame)
         })

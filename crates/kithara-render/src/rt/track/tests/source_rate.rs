@@ -20,7 +20,7 @@ fn pcm_consumption_preserves_the_lanes_source_rate() {
         for (lane, from, until) in [(0, 0, first), (4, first, first + second)] {
             let mut packet = chunk(spec, SegmentId::FIRST, lane, from, &[0.5; 8]);
             packet.meta.source_span = SourceSpan::new(from, until, spec.sample_rate, 4);
-            ring.push(PcmPacket::Chunk(Box::new(packet)));
+            ring.push(PcmPacket::Chunk(packet));
         }
         let mut resource = PlayerResource::new(Box::new(ring.receiver.take().expect("receiver")));
         let mut left = [0.0; 4];

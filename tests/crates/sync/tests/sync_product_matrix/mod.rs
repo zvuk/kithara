@@ -9,6 +9,8 @@ mod control;
 mod harness;
 mod imports;
 mod launch;
+#[cfg(not(target_os = "android"))]
+mod program;
 mod providers;
 #[cfg(not(target_os = "android"))]
 mod publication;

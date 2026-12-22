@@ -31,18 +31,20 @@ impl<P: Track> Linked<P> {
             self.waiting = Some(Waiting::Sync { required });
             return Ok(None);
         };
-        let source = self.source(grid)?;
+        let host = Self::plan(out)?;
+        let source = self.source(host, grid)?;
         let at = self.jump_frame(out)?;
-        let (position, _speed) = self.planned(at)?;
+        let (position, _speed) = self.planned(host, at)?;
         if !covers(grid.geometry(), position) {
             self.waiting = Some(Waiting::Align { required: position });
             return Ok(None);
         }
-        self.align_playing(&source, position, at, out)
+        self.align_playing(host, &source, position, at, out)
     }
 
     fn align_playing(
         &mut self,
+        host: &crate::TempoTrajectory,
         source: &kithara_sync::SourceGrid,
         position: Position,
         at: SessionFrame,
@@ -60,10 +62,10 @@ impl<P: Track> Linked<P> {
             .as_ref()
             .mark
             .ok_or(PlayError::NotReady)?;
-        let to = jump_target(&self.host, source, position, at).ok_or(PlayError::NotReady)?;
+        let to = jump_target(host, source, position, at).ok_or(PlayError::NotReady)?;
         let start = at - self.inner.snapshot().as_ref().declick;
-        let (before, _) = self.planned(start)?;
-        let (speed, coverage) = self.curve(source, before, start, Some((to, at)))?;
+        let (before, _) = self.planned(host, start)?;
+        let (speed, coverage) = self.curve(host, source, before, start, Some((to, at)))?;
         let sent = self
             .inner
             .apply(TrackCommand::Align { to, speed, at }, out)?;
@@ -134,11 +136,12 @@ impl<P: Track> Linked<P> {
 
     pub(super) fn correct(
         &mut self,
+        trajectory: &crate::TempoTrajectory,
         at: SessionFrame,
         cause: Cause,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
-        let (planned, mark) = self.plan_slew(&self.host, at, cause)?;
+        let (planned, mark) = self.plan_slew(trajectory, at, cause)?;
         self.close_phase(planned, cause, at, mark, out)
     }
 
@@ -216,7 +219,7 @@ impl<P: Track> Linked<P> {
         }) {
             return Err(PlayError::NotReady);
         }
-        let (position, from) = self.planned(at)?;
+        let (position, from) = self.planned(trajectory, at)?;
         if !covers(grid.geometry(), position) {
             return Err(PlayError::NotReady);
         }
@@ -224,7 +227,7 @@ impl<P: Track> Linked<P> {
             return Err(PlayError::Full("lane"));
         }
 
-        let source = self.source(grid)?;
+        let source = self.source(trajectory, grid)?;
         let law = match cause {
             Cause::Commanded => SlewCause::Commanded { from },
             Cause::Drift => SlewCause::Drift { from },
@@ -236,7 +239,7 @@ impl<P: Track> Linked<P> {
             at,
             self.config.epsilon(),
             law,
-            self.horizon(),
+            self.horizon(trajectory),
         );
         Ok((planned, mark))
     }
@@ -251,9 +254,10 @@ impl<P: Track> Linked<P> {
         ) {
             return;
         }
-        let result = self
-            .earliest(out)
-            .and_then(|at| self.correct(at, cause, out));
+        let result = Self::plan(out).and_then(|host| {
+            self.earliest(out)
+                .and_then(|at| self.correct(host, at, cause, out))
+        });
         match result {
             Ok(_) => self.alignment = None,
             Err(error) => {
@@ -279,7 +283,10 @@ impl<P: Track> Linked<P> {
         {
             return;
         }
-        let Ok(half) = usize::try_from(self.horizon() / 2) else {
+        let Ok(host) = Self::plan(out) else {
+            return;
+        };
+        let Ok(half) = usize::try_from(self.horizon(host) / 2) else {
             return;
         };
         if self
@@ -290,7 +297,12 @@ impl<P: Track> Linked<P> {
         }
     }
 
-    pub(super) fn retime_silent(&mut self, at: SessionFrame, out: &mut Outbox<'_>) {
+    pub(super) fn retime_silent(
+        &mut self,
+        host: &crate::TempoTrajectory,
+        at: SessionFrame,
+        out: &mut Outbox<'_>,
+    ) {
         if self.continuation.is_some() {
             return;
         }
@@ -299,17 +311,17 @@ impl<P: Track> Linked<P> {
         };
         let snapshot = self.inner.snapshot();
         let required = cue_position(snapshot.as_ref());
-        let Ok(source) = self.source(grid) else {
+        let Ok(source) = self.source(host, grid) else {
             return;
         };
-        let Some(entry_frame) = entry(&self.host, &source, required, Bound::AtOrAfter(at)) else {
+        let Some(entry_frame) = entry(host, &source, required, Bound::AtOrAfter(at)) else {
             return;
         };
-        let sent =
-            self.curve(&source, required, entry_frame, None)
-                .and_then(|(curve, coverage)| {
-                    self.send_cue(required, curve, Some((entry_frame, coverage)), out)
-                });
+        let sent = self
+            .curve(host, &source, required, entry_frame, None)
+            .and_then(|(curve, coverage)| {
+                self.send_cue(required, curve, Some((entry_frame, coverage)), out)
+            });
         match sent {
             Ok(Some(_)) => {
                 self.withdraw_start(required);
@@ -322,9 +334,14 @@ impl<P: Track> Linked<P> {
     }
 
     /// A sounding deck follows each commanded frame without changing its position.
-    pub(super) fn retime_sounding(&mut self, frames: &[SessionFrame], out: &mut Outbox<'_>) {
+    pub(super) fn retime_sounding(
+        &mut self,
+        host: &crate::TempoTrajectory,
+        frames: &[SessionFrame],
+        out: &mut Outbox<'_>,
+    ) {
         for &at in frames {
-            match self.correct(at, Cause::Commanded, out) {
+            match self.correct(host, at, Cause::Commanded, out) {
                 Ok(_) => {}
                 Err(error) => {
                     if let Refusal::Retry = self.triage(&error, out) {

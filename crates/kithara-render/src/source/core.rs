@@ -13,6 +13,7 @@ use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, FrameCount};
 use kithara_warp::WarpRenderError;
 
+use super::range::resolve_held_source_range;
 use crate::{
     LaneFrame, LaneSetup,
     lane::{Lane, LaneChange},
@@ -324,6 +325,27 @@ where
         Some(meta)
     }
 
+    fn held_pending_frames(
+        pending: &PendingInput,
+        frames: usize,
+    ) -> Option<super::range::HeldFrames> {
+        if frames == 0 {
+            return Some(super::range::HeldFrames {
+                offset: pending.consumed_frames,
+                count: 0,
+            });
+        }
+        let start = u64::try_from(pending.consumed_frames).ok()?;
+        let end = start.checked_add(u64::try_from(frames).ok()?)?;
+        let geometry = pending.chunk.meta.source_geometry()?;
+        resolve_held_source_range(
+            &pending.chunk,
+            pending.chunk.meta.segment,
+            pending.chunk.meta.source_revision,
+            geometry.source_ratio_at(start)?..geometry.source_ratio_at(end)?,
+        )
+    }
+
     fn span_meta(original: AudioChunkInfo, offset: usize, frames: usize) -> Option<AudioChunkInfo> {
         let offset = u64::try_from(offset).ok()?;
         let frames = u32::try_from(frames).ok()?;
@@ -384,24 +406,40 @@ where
             return false;
         }
 
-        let remaining_frames = pending
-            .chunk
-            .frames()
-            .saturating_sub(pending.consumed_frames);
-        let free_frames = capacity.saturating_sub(staged) / channels;
-        let frames = remaining_frames.min(free_frames);
-        let source_start = pending.consumed_frames.saturating_mul(channels);
-        let samples = frames.saturating_mul(channels);
-        let source_end = source_start.saturating_add(samples);
+        let remaining_frames = pending.chunk.frames().checked_sub(pending.consumed_frames);
+        let Some(remaining_frames) = remaining_frames else {
+            self.quantum_failed = true;
+            return false;
+        };
+        let Some(free_samples) = capacity.checked_sub(staged) else {
+            self.quantum_failed = true;
+            return false;
+        };
+        let frames = remaining_frames.min(free_samples / channels);
+        let Some(held) = Self::held_pending_frames(pending, frames) else {
+            self.quantum_failed = true;
+            return false;
+        };
+        let Some(source_start) = held.offset.checked_mul(channels) else {
+            self.quantum_failed = true;
+            return false;
+        };
+        let Some(samples) = held.count.checked_mul(channels) else {
+            self.quantum_failed = true;
+            return false;
+        };
+        let Some(source_end) = source_start.checked_add(samples) else {
+            self.quantum_failed = true;
+            return false;
+        };
         let Some(source) = pending.chunk.samples.get(source_start..source_end) else {
             self.quantum_failed = true;
             return false;
         };
         if staged == 0 {
-            self.staged_meta = Self::span_meta(pending.chunk.meta, pending.consumed_frames, frames);
+            self.staged_meta = Self::span_meta(pending.chunk.meta, held.offset, held.count);
         } else if let Some(meta) = self.staged_meta.as_mut() {
-            let Some(next) = Self::span_meta(pending.chunk.meta, pending.consumed_frames, frames)
-            else {
+            let Some(next) = Self::span_meta(pending.chunk.meta, held.offset, held.count) else {
                 self.quantum_failed = true;
                 return false;
             };
@@ -416,7 +454,11 @@ where
             }
             meta.end_timestamp = next.end_timestamp;
             meta.visible_origin = next.visible_origin;
-            let Ok(total) = u32::try_from(staged_frames.saturating_add(frames)) else {
+            let Some(total_frames) = staged_frames.checked_add(held.count) else {
+                self.quantum_failed = true;
+                return false;
+            };
+            let Ok(total) = u32::try_from(total_frames) else {
                 self.quantum_failed = true;
                 return false;
             };
@@ -427,12 +469,19 @@ where
             self.quantum_failed = true;
             return false;
         };
-        let end = staged.saturating_add(samples);
+        let Some(end) = staged.checked_add(samples) else {
+            self.quantum_failed = true;
+            return false;
+        };
         if end > input.capacity() || input.try_extend_from_slice(source).is_err() {
             self.quantum_failed = true;
             return false;
         }
-        pending.consumed_frames = pending.consumed_frames.saturating_add(frames);
+        let Some(consumed_frames) = pending.consumed_frames.checked_add(held.count) else {
+            self.quantum_failed = true;
+            return false;
+        };
+        pending.consumed_frames = consumed_frames;
         let consumed = pending.consumed_frames == pending.chunk.frames();
         if consumed {
             self.retire_pending_input();
@@ -1303,5 +1352,37 @@ mod tests {
         assert_eq!(sliced.timestamp, Duration::from_millis(1010));
         assert_eq!(sliced.end_timestamp, Duration::from_millis(1020));
         assert_eq!(sliced.source_span.expect("source mapping").start(), 44_541);
+    }
+
+    #[kithara::test]
+    fn metadata_slice_keeps_the_held_sample_pointer() {
+        let pools = pools();
+        let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("rate"));
+        let samples = kithara_test_utils::bufpool::sample_buffer(&pools, &[0.25; 16]);
+        let pointer = samples.as_ptr();
+        let chunk = AudioChunk::new(
+            AudioChunkInfo {
+                spec,
+                frames: 8,
+                source_span: SourceSpan::new(0, 8, spec.sample_rate, 8),
+                source_revision: 3,
+                ..AudioChunkInfo::default()
+            },
+            samples,
+        );
+        let held = resolve_held_source_range(
+            &chunk,
+            chunk.meta.segment,
+            chunk.meta.source_revision,
+            (2, std::num::NonZeroU128::MIN)..(6, std::num::NonZeroU128::MIN),
+        )
+        .expect("ordinary source range");
+        let sliced =
+            WarpSource::<Unimock, TestPools>::span_meta(chunk.meta, held.offset, held.count)
+                .expect("metadata slice");
+        assert_eq!((held.offset, held.count), (2, 4));
+        assert_eq!(sliced.frames, 4);
+        assert_eq!(chunk.samples.as_ptr(), pointer);
+        assert_eq!(&chunk.samples[..], &[0.25; 16]);
     }
 }

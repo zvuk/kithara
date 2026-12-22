@@ -20,11 +20,11 @@ fn terminal_source_endpoint_publishes_visible_duration_before_ring_admission() {
     ring.playhead.set_duration(None);
     let data = chunk(spec, SegmentId::FIRST, 0, origin, &samples);
     let span = data.meta.source_span;
-    ring.push(PcmPacket::Chunk(Box::new(data)));
+    ring.push(PcmPacket::Chunk(data));
     assert_eq!(ring.playhead.duration(), None);
     let mut terminal = chunk(spec, SegmentId::FIRST, frames, origin + frames, &[]);
     terminal.meta.end_of_track = true;
-    ring.push(PcmPacket::Chunk(Box::new(terminal)));
+    ring.push(PcmPacket::Chunk(terminal));
     assert!(!ring.playing());
     let receiver = ring.receiver.as_mut().expect("receiver");
     assert!(receiver.forward.is_full());

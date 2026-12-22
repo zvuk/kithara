@@ -116,13 +116,13 @@ mod tests {
             for requested in [0, 1, 5, 7, 256, 513] {
                 let mut ring = PacketRing::new(spec, Duration::from_secs(1), 2);
                 if available > 0 {
-                    ring.push(PcmPacket::Chunk(Box::new(chunk(
+                    ring.push(PcmPacket::Chunk(chunk(
                         spec,
                         SegmentId::FIRST,
                         0,
                         0,
                         &vec![0.5; available * 2],
-                    ))));
+                    )));
                 }
                 let resource = Box::new(ring.receiver.take().expect("receiver"));
                 let mut track = PlayerTrack::builder()

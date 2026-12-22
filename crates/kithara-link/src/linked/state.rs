@@ -170,7 +170,6 @@ pub struct Linked<P> {
     pub(super) inner: P,
     pub(super) config: LinkConfig,
     pub(super) grid: Option<BeatGridModel>,
-    pub(super) host: TempoTrajectory,
     pub(crate) mode: SyncMode,
     /// The dropout clock the inner track last accepted.
     pub(super) clock: TrackClock,
@@ -282,13 +281,11 @@ impl<P> Linked<P> {
         let LinkedConfig {
             inner,
             settings: config,
-            trajectory: host,
         } = config;
         Self {
             inner,
             config,
             grid: None,
-            host,
             mode: SyncMode::Off,
             clock: TrackClock::Media,
             waiting: None,

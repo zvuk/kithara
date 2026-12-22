@@ -286,7 +286,7 @@ mod tests {
         let mut packet = chunk(spec, SegmentId::FIRST, 0, incoming_start, &[0.25; 2 * 130]);
         packet.meta.source_span = Some(incoming);
         packet.meta.media_origin = Some(spec.duration_for(1_024).expect("origin"));
-        let packet = PcmPacket::Chunk(Box::new(packet));
+        let packet = PcmPacket::Chunk(packet);
 
         let plan = scan_cut(
             [(&packet, 0)].into_iter(),

@@ -102,7 +102,7 @@ impl Player for SnapshotTrack {
         Ok(None)
     }
 
-    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
+    fn entry(&self, bound: Bound, _out: &Outbox<'_>) -> Option<SessionFrame> {
         Some(match bound {
             Bound::AtOrAfter(at) | Bound::AtOrBefore(at) => at,
         })
@@ -205,7 +205,7 @@ impl Track for SnapshotTrack {
         at: SessionFrame,
         _out: &mut Outbox<'_>,
     ) -> Result<bool, PlayError> {
-        Ok(!self.0.pending_lane && self.entry(Bound::AtOrAfter(at)).is_some())
+        Ok(!self.0.pending_lane && self.entry(Bound::AtOrAfter(at), _out).is_some())
     }
 
     fn prepared_speed(&self) -> Option<&kithara_sync::SpeedCurve> {

@@ -1423,3 +1423,28 @@ fn changed_source_basis_invalidates_proposals_without_reversing_acceptance(#[cas
     ));
     assert_eq!(fixture.renderer.render_revision(), revision);
 }
+
+#[kithara::test]
+fn stale_segment_pcm_cannot_admit_the_current_program() {
+    let mut fixture = LaneFixture::new();
+    let segment = SegmentId::FIRST.next();
+    fixture.begin(segment);
+    let mut live = fixture.entry;
+    live.segment = segment;
+    fixture
+        .lane
+        .observe_input(&mut fixture.renderer, live, live.visible_origin)
+        .expect("current program basis");
+    let mut stale = live;
+    stale.segment = SegmentId::FIRST;
+    assert_eq!(
+        fixture.lane.check_admission(&stale),
+        Err(TrackFailureKind::Render)
+    );
+    fixture
+        .lane
+        .check_admission(&live)
+        .expect("current program PCM");
+    fixture.admit_preload();
+    assert!(fixture.lane.is_preloaded());
+}

@@ -224,7 +224,7 @@ pub struct LaneAudio<T, S> {
     ready: Option<SegmentId>,
     #[field(get, copy)]
     committed_segment: Option<SegmentId>,
-    chunk: Option<Box<AudioChunk>>,
+    chunk: Option<AudioChunk>,
     offset: usize,
     failure: Option<TrackFailureKind>,
     eof: bool,
@@ -436,7 +436,7 @@ impl<T, S> LaneAudio<T, S> {
                             position: self.pcm.position(),
                         });
                     }
-                    return Ok(ChunkOutcome::Chunk(chunk));
+                    return Ok(ChunkOutcome::Chunk(Box::new(chunk)));
                 }
                 PcmPacket::Failed { segment, failure } if segment == self.segment => {
                     self.failure = Some(failure);
@@ -577,7 +577,7 @@ impl<T, S> AudioRead for LaneAudio<T, S> {
                                 .expect("packet duration")
                     }),
             );
-            return Ok(ChunkOutcome::Chunk(chunk));
+            return Ok(ChunkOutcome::Chunk(Box::new(chunk)));
         }
         let outcome = self.pull()?;
         if let ChunkOutcome::Chunk(chunk) = &outcome {
@@ -604,7 +604,7 @@ impl<T, S> AudioRead for LaneAudio<T, S> {
         if self.chunk.is_none() {
             match self.pull()? {
                 ChunkOutcome::Chunk(chunk) => {
-                    self.chunk = Some(chunk);
+                    self.chunk = Some(*chunk);
                     self.offset = 0;
                 }
                 ChunkOutcome::Pending { reason, position } => {

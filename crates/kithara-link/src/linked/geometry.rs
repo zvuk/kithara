@@ -1,7 +1,7 @@
 use kithara_beat::BeatGridModel;
 use kithara_play::{Outbox, PlayError, Position, Track, TrackSnapshot, TrackStatus};
 use kithara_signal::{FrameCount, SessionFrame};
-use kithara_sync::{Coverage, SourceGrid, SpeedCurve, boundary, speed_curve};
+use kithara_sync::{Coverage, SourceGrid, SpeedCurve, TempoTrajectory, boundary, speed_curve};
 use num_traits::ToPrimitive;
 
 use super::{Linked, LinkedPlayer, state::Cue};
@@ -61,7 +61,7 @@ pub(super) fn place(grid: &BeatGridModel, cue: Cue, past_end: PastEnd) -> Placem
 }
 
 /// A final grid is the last answer for its track, so what it leaves out stays out.
-fn is_final(grid: &BeatGridModel) -> bool {
+pub(super) fn is_final(grid: &BeatGridModel) -> bool {
     matches!(grid.as_raw().state, kithara_beat::BeatGridState::Final)
 }
 
@@ -77,33 +77,42 @@ impl<P: Track> Linked<P> {
         Ok(self.earliest(out)? + self.inner.snapshot().as_ref().declick)
     }
 
-    pub(super) fn planned(&self, at: SessionFrame) -> Result<(Position, f64), PlayError> {
-        self.inner.planned(at, self.host.sample_rate())
+    pub(super) fn planned(
+        &self,
+        host: &TempoTrajectory,
+        at: SessionFrame,
+    ) -> Result<(Position, f64), PlayError> {
+        self.inner.planned(at, host.sample_rate())
+    }
+
+    pub(super) fn plan<'a>(out: &Outbox<'a>) -> Result<&'a TempoTrajectory, PlayError> {
+        Ok(out.pass().ok_or(PlayError::Untimed)?.planned_tempo)
     }
 }
 
 impl<P> Linked<P> {
     pub(super) fn curve(
         &self,
+        host: &TempoTrajectory,
         grid: &SourceGrid,
         position: Position,
         at: SessionFrame,
         landing: Option<(Position, SessionFrame)>,
     ) -> Result<(SpeedCurve, Coverage), PlayError> {
-        speed_curve(&self.host, grid, position, at, landing, self.horizon()).ok_or_else(|| {
-            let rate = f64::from(self.host.sample_rate().get());
+        speed_curve(host, grid, position, at, landing, self.horizon(host)).ok_or_else(|| {
+            let rate = f64::from(host.sample_rate().get());
             let track = grid.bpm_at_frame(position.as_secs_f64() * rate);
-            let host = self.host.anchor_at(at).tempo_at(at) * 60.0;
+            let tempo = host.anchor_at(at).tempo_at(at) * 60.0;
             PlayError::Internal(format!(
-                "no host speed law: track at {track:?} BPM, host at {host} BPM, position {position:?}"
+                "no host speed law: track at {track:?} BPM, host at {tempo} BPM, position {position:?}"
             ))
         })
     }
 
     /// The configured plan horizon in Host frames, saturating at the largest
     /// frame count.
-    pub(super) fn horizon(&self) -> u64 {
-        let frames = (self.config.horizon().as_nanos() * u128::from(self.host.sample_rate().get()))
+    pub(super) fn horizon(&self, host: &TempoTrajectory) -> u64 {
+        let frames = (self.config.horizon().as_nanos() * u128::from(host.sample_rate().get()))
             .div_ceil(1_000_000_000);
         u64::try_from(frames).unwrap_or(u64::MAX)
     }
@@ -119,8 +128,12 @@ impl<P> Linked<P> {
     }
 
     /// The frame a segment cued for `bound` is ready to start on.
-    pub(super) fn prepared(&self, bound: SessionFrame) -> Result<SessionFrame, PlayError> {
-        let rate = f64::from(self.host.sample_rate().get());
+    pub(super) fn prepared(
+        &self,
+        host: &TempoTrajectory,
+        bound: SessionFrame,
+    ) -> Result<SessionFrame, PlayError> {
+        let rate = f64::from(host.sample_rate().get());
         let frames = (self.config.preparation().as_secs_f64() * rate)
             .ceil()
             .to_usize()
@@ -128,8 +141,12 @@ impl<P> Linked<P> {
         Ok(bound + FrameCount::new(frames))
     }
 
-    pub(super) fn source(&self, grid: &BeatGridModel) -> Result<SourceGrid, PlayError> {
-        let rate = self.host.sample_rate();
+    pub(super) fn source(
+        &self,
+        host: &TempoTrajectory,
+        grid: &BeatGridModel,
+    ) -> Result<SourceGrid, PlayError> {
+        let rate = host.sample_rate();
         let extent = grid
             .geometry()
             .duration()
@@ -162,18 +179,18 @@ mod tests {
 
     #[kithara::test]
     fn a_positive_subframe_horizon_plans_one_output_frame() {
+        let host = TempoTrajectory::new(
+            TempoStep {
+                frame: SessionFrame::new(0),
+                beat: kithara_sync::SessionBeat::default(),
+                tempo: kithara_sync::Tempo::DEFAULT,
+            },
+            NonZeroU16::new(4).expect("meter"),
+            NonZeroU32::new(48_000).expect("sample rate"),
+        );
         let deck = Linked::new(
             LinkedConfig::builder()
                 .inner(())
-                .trajectory(TempoTrajectory::new(
-                    TempoStep {
-                        frame: SessionFrame::new(0),
-                        beat: kithara_sync::SessionBeat::default(),
-                        tempo: kithara_sync::Tempo::DEFAULT,
-                    },
-                    NonZeroU16::new(4).expect("meter"),
-                    NonZeroU32::new(48_000).expect("sample rate"),
-                ))
                 .settings(
                     LinkConfig::builder()
                         .horizon(Duration::from_nanos(1))
@@ -181,6 +198,6 @@ mod tests {
                 )
                 .build(),
         );
-        assert_eq!(deck.horizon(), 1);
+        assert_eq!(deck.horizon(&host), 1);
     }
 }

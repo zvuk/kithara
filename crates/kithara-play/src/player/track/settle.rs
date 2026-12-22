@@ -28,12 +28,7 @@ impl PlayerImpl {
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
         let load_entry = self.segment.load_entry;
-        let sent = self.segment_with(
-            from,
-            rate,
-            SpeedCurve::Constant(self.projected_settings().speed()),
-            out,
-        );
+        let sent = self.segment_with(from, rate, self.continued_speed()?, out);
         if rate.is_some() {
             self.segment.load_entry = load_entry;
         }

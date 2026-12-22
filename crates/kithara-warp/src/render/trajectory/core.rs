@@ -358,31 +358,60 @@ impl Trajectory {
         self.speed_at()?.value()
     }
 
+    /// Projects the executable speed at an output offset from the current law.
+    ///
+    /// `Approach` keeps its owned `f64` rate. Other laws keep the rational speed
+    /// of the running curve. The query does not round through `f32`.
+    ///
+    /// # Errors
+    /// Returns an error if the offset or speed is unrepresentable.
+    pub fn rate_at_offset(&self, offset: u64) -> Result<f64, ElasticError> {
+        let elapsed = self
+            .elapsed
+            .checked_add(offset)
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        match &self.curve {
+            SpeedCurve::Approach(_) | SpeedCurve::ApproachSteps(_) => self.approach_rate(elapsed),
+            _ => self
+                .law_speed(elapsed)?
+                .as_f64()
+                .ok_or(ElasticError::SampleCountOverflow),
+        }
+    }
+
+    fn approach_rate(&self, elapsed: u64) -> Result<f64, ElasticError> {
+        let (curve, start) = self
+            .approach_at(elapsed)
+            .ok_or(ElasticError::EnginePreparation(
+                "analytic speed has no current segment",
+            ))?;
+        elapsed
+            .checked_sub(start)
+            .and_then(|local| local.to_f64())
+            .and_then(|local| curve.rate_at(local))
+            .ok_or(ElasticError::SampleCountOverflow)
+    }
+
     pub(super) fn speed_at(&self) -> Result<Fraction, ElasticError> {
+        self.law_speed(self.elapsed)
+    }
+
+    fn law_speed(&self, elapsed: u64) -> Result<Fraction, ElasticError> {
         match &self.curve {
             SpeedCurve::Constant(speed) => Fraction::speed(*speed),
             SpeedCurve::Approach(_) | SpeedCurve::ApproachSteps(_) => {
-                let (curve, start) =
-                    self.approach_at(self.elapsed)
-                        .ok_or(ElasticError::EnginePreparation(
-                            "analytic speed has no current segment",
-                        ))?;
-                (self.elapsed - start)
-                    .to_f64()
-                    .and_then(|elapsed| curve.rate_at(elapsed))
-                    .ok_or(ElasticError::SampleCountOverflow)
-                    .and_then(Fraction::precise_speed)
+                Fraction::precise_speed(self.approach_rate(elapsed)?)
             }
             SpeedCurve::Steps(steps) => steps
-                [..steps.partition_point(|(frame, _)| *frame <= self.elapsed)]
+                [..steps.partition_point(|(frame, _)| *frame <= elapsed)]
                 .last()
                 .map_or(Ok(self.origin_speed), |(_, speed)| Fraction::speed(*speed)),
             SpeedCurve::Ramp { to, frames } => {
                 let target = Fraction::speed(*to)?;
-                if self.elapsed >= frames.get() {
+                if elapsed >= frames.get() {
                     return Ok(target);
                 }
-                let elapsed = self.elapsed.min(frames.get());
+                let elapsed = elapsed.min(frames.get());
                 let denominator = self
                     .origin_speed
                     .common(target)

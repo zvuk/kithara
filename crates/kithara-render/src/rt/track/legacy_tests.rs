@@ -62,7 +62,7 @@ fn packet(input: &'static [u8], frames: usize, source: u64, segment: SegmentId) 
         .map(|bytes| f32::from_le_bytes(*bytes))
         .collect();
     let pcm = chunk(spec(), segment, 0, source, &samples);
-    PcmPacket::Chunk(Box::new(pcm))
+    PcmPacket::Chunk(pcm)
 }
 
 fn make_track_with(input: &'static [u8], seconds: f64, _slot: Slot) -> Fixture {
@@ -78,7 +78,7 @@ fn make_track_with(input: &'static [u8], seconds: f64, _slot: Slot) -> Fixture {
     ));
     let mut terminal = chunk(spec(), SegmentId::FIRST, frames, frames, &[]);
     terminal.meta.end_of_track = true;
-    packets.push(PcmPacket::Chunk(Box::new(terminal)));
+    packets.push(PcmPacket::Chunk(terminal));
     let resource = Box::new(packets.receiver.take().expect("receiver"));
     Fixture {
         track: PlayerTrack::builder()
@@ -359,7 +359,7 @@ async fn observing_the_seek_epoch_releases_the_held_end(constant_half: &'static 
     track.packets.push(packet(constant_half, 441, 0, segment));
     let mut end = chunk(spec(), segment, 441, 441, &[]);
     end.meta.end_of_track = true;
-    track.packets.push(PcmPacket::Chunk(Box::new(end)));
+    track.packets.push(PcmPacket::Chunk(end));
     read_past_the_end(&mut track, &mut notification_tx);
 
     assert_eq!(
@@ -445,13 +445,13 @@ fn decoded_frontier_reads_live_resource_not_stale_render_cache() {
             .get(),
     )
     .expect("source clock");
-    packets.push(PcmPacket::Chunk(Box::new(chunk(
+    packets.push(PcmPacket::Chunk(chunk(
         spec(),
         SegmentId::FIRST,
         0,
         source,
         &[],
-    ))));
+    )));
     let live = track.decoded_frontier();
     assert!(
         (live - 81.0).abs() < 1e-6,
@@ -528,7 +528,7 @@ async fn a_buffered_eof_corrects_an_overestimated_duration(constant_half: &'stat
     packets.push(packet(constant_half, 900, 0, SegmentId::FIRST));
     let mut terminal = chunk(spec(), SegmentId::FIRST, 900, 900, &[]);
     terminal.meta.end_of_track = true;
-    packets.push(PcmPacket::Chunk(Box::new(terminal)));
+    packets.push(PcmPacket::Chunk(terminal));
     let resource = Box::new(packets.receiver.take().expect("receiver"));
     let mut track = PlayerTrack::builder()
         .item_id(kithara_events::TrackId::allocate())

@@ -37,13 +37,13 @@ fn resource(seconds: f64, samples: &[f32], ended: bool) -> (PlayerResource, Pack
     if !samples.is_empty() {
         let mut packet = chunk(spec(), SegmentId::FIRST, 0, 0, samples);
         packet.meta.end_of_track = ended;
-        packets.push(PcmPacket::Chunk(Box::new(packet)));
+        packets.push(PcmPacket::Chunk(packet));
     }
     if ended {
         let frames = u64::try_from(samples.len() / 2).expect("frames");
         let mut end = chunk(spec(), SegmentId::FIRST, frames, frames, &[]);
         end.meta.end_of_track = true;
-        packets.push(PcmPacket::Chunk(Box::new(end)));
+        packets.push(PcmPacket::Chunk(end));
     }
     let resource = PlayerResource::new(Box::new(packets.receiver.take().expect("receiver")));
     (resource, packets)
@@ -183,13 +183,7 @@ async fn reset_for_seek_drops_buffered_samples() {
 
     let segment = SegmentId::FIRST.next();
     let samples = kithara_test_fixtures::unit_fixtures::render_seek_after();
-    packets.push(PcmPacket::Chunk(Box::new(chunk(
-        spec(),
-        segment,
-        0,
-        1024,
-        &samples,
-    ))));
+    packets.push(PcmPacket::Chunk(chunk(spec(), segment, 0, 1024, &samples)));
     pr.select_segment(segment);
 
     let mut left2 = vec![0.0f32; 128];

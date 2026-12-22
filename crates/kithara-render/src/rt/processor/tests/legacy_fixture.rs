@@ -65,12 +65,12 @@ pub(in crate::rt) fn resource(input: &'static [u8], seconds: f64, spec: AudioSpe
     let packet = chunk(spec, SegmentId::FIRST, 0, 0, &samples);
     let ended = f64::from(u32::try_from(frames).expect("fixture cap fits u32"))
         >= seconds * f64::from(spec.sample_rate.get()) - 1.0;
-    packets.push(PcmPacket::Chunk(Box::new(packet)));
+    packets.push(PcmPacket::Chunk(packet));
     if ended {
         let frame = u64::try_from(frames).expect("fixture frame count");
         let mut terminal = chunk(spec, SegmentId::FIRST, frame, frame, &[]);
         terminal.meta.end_of_track = true;
-        packets.push(PcmPacket::Chunk(Box::new(terminal)));
+        packets.push(PcmPacket::Chunk(terminal));
     }
     from_packets(packets)
 }

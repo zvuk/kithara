@@ -36,8 +36,9 @@ where
         self.apply_with_output(command, output.as_ref(), out)
     }
 
-    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
-        self.current_track().and_then(|track| track.entry(bound))
+    fn entry(&self, bound: Bound, out: &Outbox<'_>) -> Option<SessionFrame> {
+        self.current_track()
+            .and_then(|track| track.entry(bound, out))
     }
 
     fn settle(&mut self, receipt: TrackReceipt<'_>, out: &mut Outbox<'_>) -> Settled {

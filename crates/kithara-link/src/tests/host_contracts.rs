@@ -96,7 +96,7 @@ fn a_host_is_a_session_root_and_refuses_every_parent_fact() {
         probe.read(|observation| assert!(observation.trajectories.is_empty()));
         assert!(clock.edit(|script| script.sent.is_empty()));
         assert!(control.commands().is_empty());
-        let (observer, observer_control) = new_deck(trajectory(90.0, 3));
+        let (observer, observer_control) = new_deck();
         let (_, observed) = register(&mut host, observer, &observer_control);
         assert_eq!(format!("{:?}", observed.trajectory()), canonical);
         assert_eq!(observed.trajectory().sample_rate().get(), 48_000);
@@ -246,7 +246,7 @@ fn a_local_tempo_is_approached_from_the_tempo_already_playing() {
 #[kithara::test]
 fn rejected_parent_anchor_preserves_the_committed_grid_and_anchor() {
     let (mut host, clock) = host();
-    let (deck, control) = new_deck(trajectory(120.0, 4));
+    let (deck, control) = new_deck();
     let (_, probe) = register(&mut host, deck, &control);
     clock.axis(1, 0, 0.0, 120.0, 48_000);
     host.begin_pass();
@@ -255,7 +255,7 @@ fn rejected_parent_anchor_preserves_the_committed_grid_and_anchor() {
     clock.axis(1, 0, 0.0, 120.0, 44_100);
     host.begin_pass();
     probe.read(|observation| assert!(observation.trajectories.is_empty()));
-    let (observer, observer_control) = new_deck(trajectory(90.0, 4));
+    let (observer, observer_control) = new_deck();
     let (_, current) = register(&mut host, observer, &observer_control);
     assert_eq!(current.trajectory().sample_rate(), before.sample_rate());
     for frame in [0, 48_000, 96_000] {
@@ -392,7 +392,7 @@ fn a_child_refusing_the_segment_leaves_the_whole_tree_unchanged() {
             assert_eq!(observation.snapshot.sync, before.sync);
         });
     }
-    let (observer, control) = new_deck(trajectory(90.0, 4));
+    let (observer, control) = new_deck();
     let (_, probe) = register(&mut host, observer, &control);
     assert_eq!(
         probe
@@ -507,7 +507,7 @@ fn a_group_joins_its_parent_on_the_parent_axis_after_epochs_it_never_saw() {
 #[kithara::test]
 fn group_requires_each_unavailable_route_boundary() {
     let (mut host, clock) = host();
-    let (deck, control) = new_deck(trajectory(120.0, 4));
+    let (deck, control) = new_deck();
     let (_, probe) = register(&mut host, deck, &control);
     clock.axis(0, 0, 0.0, 120.0, 48_000);
     host.begin_pass();

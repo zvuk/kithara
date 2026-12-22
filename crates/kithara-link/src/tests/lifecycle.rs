@@ -87,6 +87,7 @@ fn a_parent_fact_commits_the_member_observation_it_was_staged_on() {
     )
     .expect("future parent tempo");
     assert_eq!(host.beat_at(at), beat);
+    rig.planned = host.clone();
     rig.run(|out| {
         LinkedPlayer::retime(&mut deck, &host, &[at], out);
     });
@@ -178,6 +179,7 @@ fn a_receipt_under_other_facts_or_an_older_operation_commits_nothing() {
         })
         .expect("entry")
         .expect("start");
+    rig.planned = trajectory(150.0, 4);
     rig.run(|out| {
         LinkedPlayer::retime(
             &mut deck,
@@ -325,6 +327,7 @@ fn a_tempo_retarget_continues_the_audible_source_without_a_new_beat() {
 fn a_rejected_retarget_returns_the_member_to_its_applied_map() {
     let (mut deck, control, mut rig, _) = sounding();
     let before = deck.snapshot();
+    rig.planned = trajectory(150.0, 4);
     rig.run(|out| {
         LinkedPlayer::retime(
             &mut deck,
@@ -378,6 +381,7 @@ fn a_tempo_commit_retargets_only_the_member_holding_no_prepared_map() {
     for (index, (deck, control, rig)) in members.iter_mut().enumerate() {
         control.clear();
         let before = deck.snapshot();
+        rig.planned = trajectory(150.0, 4);
         rig.run(|out| {
             LinkedPlayer::retime(
                 deck,
@@ -417,6 +421,7 @@ fn a_tempo_commit_retargets_only_the_member_holding_no_prepared_map() {
 #[kithara::test]
 fn a_presented_retarget_locks_the_member_on_its_new_map() {
     let (mut deck, control, mut rig, _) = sounding();
+    rig.planned = trajectory(150.0, 4);
     rig.run(|out| {
         LinkedPlayer::retime(
             &mut deck,
@@ -860,6 +865,7 @@ fn an_armed_preparation_survives_a_tempo_commit_and_then_converges() {
         .expect("entry")
         .expect("start");
     control.clear();
+    rig.planned = trajectory(150.0, 4);
     rig.run(|out| {
         LinkedPlayer::retime(
             &mut deck,
@@ -958,6 +964,7 @@ fn stale_host_seek_owner_grid_stamp_commits_nothing_without_topology_change() {
         .expect("start");
     let item = deck.snapshot().as_ref().item;
     control.clear();
+    rig.planned = trajectory(150.0, 4);
     rig.run(|out| {
         LinkedPlayer::retime(
             &mut deck,
@@ -995,6 +1002,7 @@ fn an_armed_member_keeps_its_arm_across_a_grid_replacement() {
     )
     .expect("future parent tempo");
     assert_eq!(host.beat_at(at), beat);
+    rig.planned = host.clone();
     rig.run(|out| {
         LinkedPlayer::retime(&mut deck, &host, &[at], out);
     });

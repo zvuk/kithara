@@ -60,7 +60,7 @@ fn real_revisions(shifts: &[f64]) -> Vec<BeatGridModel> {
 
 #[kithara::test]
 fn the_first_analysis_answer_corrects_a_waiting_sounding_deck_without_a_jump() {
-    let (mut deck, control) = super::fixtures::deck(trajectory(120.0, 4));
+    let (mut deck, control) = super::fixtures::deck();
     let mut rig = Rig::new(0);
     let loading = super::fixtures::load(&mut deck, &mut rig, 0);
     rig.apply(&mut deck, loading, 0);
@@ -160,8 +160,7 @@ fn a_correction_leaves_a_parked_seek_to_land(#[case] underrun: bool) {
     answer(&mut deck, &mut rig, bars(consts::BEAT, 0));
     assert_eq!(deck.snapshot().sync, SyncStatus::On);
     let (landing, _) = *jumps(&control).first().expect("the parked seek lands");
-    let off = landing.as_secs_f64() - parked.as_secs_f64();
-    assert!(off.abs() <= 1.0, "{landing:?}");
+    assert_eq!(landing, parked);
 }
 
 /// Conditions asking a synced deck for an unreachable speed: a revision
@@ -202,6 +201,7 @@ fn a_speed_no_law_reaches_refuses_sync_once(#[case] asks: Unreachable, #[case] s
         Unreachable::Retime => {
             let at = [SessionFrame::new(96_000), SessionFrame::new(144_000)];
             let host = trajectory(600.0, 4);
+            rig.planned = host.clone();
             rig.run(|out| LinkedPlayer::retime(&mut deck, &host, &at, out));
         }
     }
@@ -227,7 +227,9 @@ fn a_revision_corrects_a_silent_entry_only_once_it_sounds(
         consts::COVERED - 24_000,
     ));
     if fades_in_before {
-        let at = Player::entry(&deck, Bound::AtOrAfter(SessionFrame::new(0))).expect("entry");
+        let at = rig
+            .run(|out| Player::entry(&deck, Bound::AtOrAfter(SessionFrame::new(0)), out))
+            .expect("entry");
         let settings = CrossfadeSettings::default();
         let fade = TrackCommand::Fade {
             at: When::At(at),

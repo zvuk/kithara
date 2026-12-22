@@ -49,7 +49,7 @@ async fn callback_consumption_defers_every_wake_even_when_offline_blocking_is_en
     let mut output = chunk(SegmentId::FIRST, if end_of_track { &[] } else { &[1.0] });
     output.meta.end_of_track = end_of_track;
     fixture
-        .push(PcmPacket::Chunk(Box::new(output)))
+        .push(PcmPacket::Chunk(output))
         .expect("forward packet fits");
     let packet = fixture
         .receiver
@@ -151,7 +151,7 @@ mod native_park {
         let mut fixture = runtime.block_on(PcmFixture::with_wake(4, true, wake.clone()));
         let baseline = kithara_worker::mock::wake_state(&wake).0;
         let mut producer = fixture.producer.take().expect("producer");
-        let packet = PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[1.0])));
+        let packet = PcmPacket::Chunk(chunk(SegmentId::FIRST, &[1.0]));
         // Keep the producer alive without notifying, so only the park deadline wakes the reader.
         let publish = kithara_platform::thread::spawn(move || {
             super::super::progress_tests::wait_for_demand(&wake, baseline);
@@ -278,7 +278,7 @@ async fn block_on_underrun_forces_immediate_off_rt_wakes() {
         .receiver
         .as_mut()
         .expect("receiver")
-        .recycle(PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[1.0]))))
+        .recycle(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[1.0])))
         .expect("return fits");
     assert_eq!(kithara_worker::mock::wake_state(&wake), (1, true));
     wake.wake();
@@ -309,8 +309,8 @@ async fn recycling_pcm_never_wakes_the_producer_inside_the_render_pass(#[case] b
     assert_eq!(receiver.ready.is_some(), blocking);
     assert_eq!(kithara_worker::mock::wake_state(&wake), (0, false));
     let packets = [
-        PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[1.0]))),
-        PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[2.0]))),
+        PcmPacket::Chunk(chunk(SegmentId::FIRST, &[1.0])),
+        PcmPacket::Chunk(chunk(SegmentId::FIRST, &[2.0])),
     ];
     recycle_in_pass(receiver, &wake, packets);
     assert_eq!(receiver.reverse.occupied_len(), 2);
@@ -349,7 +349,7 @@ async fn an_adopted_mode_still_yields_to_blocking_reads() {
         .receiver
         .as_mut()
         .expect("receiver")
-        .recycle(PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[1.0]))))
+        .recycle(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[1.0])))
         .expect("return fits");
     assert_eq!(kithara_worker::mock::wake_state(&deferred), (0, true));
 }
@@ -360,7 +360,7 @@ async fn every_in_flight_packet_fits_the_reverse_ring_without_recycling() {
     let mut fixture = PcmFixture::new(capacity, true).await;
     for _ in 0..capacity {
         fixture
-            .push(PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[1.0]))))
+            .push(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[1.0])))
             .expect("fill forward ring");
     }
     let held = fixture
@@ -370,7 +370,7 @@ async fn every_in_flight_packet_fits_the_reverse_ring_without_recycling() {
         .pop()
         .expect("held packet");
     fixture
-        .push(PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[2.0]))))
+        .push(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[2.0])))
         .expect("worker fills freed slot before recycling");
     fixture
         .receiver
@@ -421,10 +421,7 @@ async fn a_preloaded_read_still_parks_when_underruns_block() {
         let mut receiver = fixture.receiver.take().expect("receiver");
         let writer = kithara_platform::thread::spawn_named("pcm-writer", move || {
             fixture
-                .push(PcmPacket::Chunk(Box::new(chunk(
-                    SegmentId::FIRST,
-                    &[0.7, 0.8],
-                ))))
+                .push(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[0.7, 0.8])))
                 .expect("wake blocked reader");
             fixture
         });
@@ -478,7 +475,7 @@ async fn wake_signal() {
     let since = ready.current();
     assert_eq!(ready.current(), since);
     fixture
-        .push(PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[42.0]))))
+        .push(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[42.0])))
         .expect("ring push");
     assert_ne!(ready.current(), since);
 }
@@ -497,11 +494,11 @@ async fn wake_skipped_when_parking_in_overflow() {
         .expect("producer signal");
     let since = ready.current();
     fixture
-        .push(PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[1.0]))))
+        .push(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[1.0])))
         .expect("ring push");
     assert_eq!(ready.current(), since + 1);
     let packet = fixture
-        .push(PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[2.0]))))
+        .push(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[2.0])))
         .expect_err("full ring retains packet at owner");
     assert_eq!(ready.current(), since + 1);
     assert!(
@@ -525,11 +522,11 @@ async fn wake_fires_every_ring_push() {
         .expect("producer signal");
     let since = ready.current();
     fixture
-        .push(PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[1.0]))))
+        .push(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[1.0])))
         .expect("first push");
     assert_eq!(ready.current(), since + 1);
     fixture
-        .push(PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[2.0]))))
+        .push(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[2.0])))
         .expect("second push");
     assert_eq!(ready.current(), since + 2);
     assert!(
@@ -539,7 +536,7 @@ async fn wake_fires_every_ring_push() {
         matches!(fixture.receiver.as_mut().expect("receiver").pop(), Some(PcmPacket::Chunk(chunk)) if chunk.samples[0] == 2.0)
     );
     fixture
-        .push(PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[3.0]))))
+        .push(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[3.0])))
         .expect("third push");
     assert_eq!(ready.current(), since + 3);
 }
@@ -584,7 +581,7 @@ async fn output_available_event_is_coalesced_per_producer_pass(#[case] blocking:
     let mut fixture = PcmFixture::new(2, blocking).await;
     let mut events = fixture.events::<kithara_audio::AudioEvent>();
     fixture
-        .push(PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[0.1]))))
+        .push(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[0.1])))
         .expect("first push");
     assert!(events.try_recv().is_err());
     fixture.flush();
@@ -593,7 +590,7 @@ async fn output_available_event_is_coalesced_per_producer_pass(#[case] blocking:
         Ok(kithara_audio::AudioEvent::OutputAvailable)
     ));
     fixture
-        .push(PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[0.2]))))
+        .push(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[0.2])))
         .expect("second push");
     assert!(events.try_recv().is_err());
     fixture.flush();
@@ -613,10 +610,10 @@ async fn output_available_event_is_coalesced_per_producer_pass(#[case] blocking:
         "available PCM never underruns a nonblocking consumer"
     );
     fixture
-        .push(PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[0.3]))))
+        .push(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[0.3])))
         .expect("third push");
     fixture
-        .push(PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[0.4]))))
+        .push(PcmPacket::Chunk(chunk(SegmentId::FIRST, &[0.4])))
         .expect("fourth push");
     fixture.flush();
     assert!(matches!(

@@ -154,13 +154,13 @@ fn repeated_pcm_starvation_recovers_without_reloading_or_playing_again() {
         );
 
         let frame = cycle * u64::from(BLOCK_FRAMES);
-        control.packets[0].push(PcmPacket::Chunk(Box::new(chunk(
+        control.packets[0].push(PcmPacket::Chunk(chunk(
             spec,
             SegmentId::FIRST,
             frame,
             frame,
             &samples,
-        ))));
+        )));
         assert!(peak(&super::render_frames(&mut processor, session, block_len())) > 0.0);
         session += block_len();
         assert_eq!(

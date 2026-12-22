@@ -320,7 +320,7 @@ mod tests {
         let receiver = packets.receiver.take().expect("PCM receiver");
         let spec = receiver.spec();
         packets
-            .push(crate::worker::PcmPacket::Chunk(Box::new(
+            .push(crate::worker::PcmPacket::Chunk(
                 crate::worker::packet_tests::chunk(
                     spec,
                     SegmentId::FIRST,
@@ -328,7 +328,7 @@ mod tests {
                     0,
                     &[0.25, -0.25, 0.5, -0.5],
                 ),
-            )))
+            ))
             .expect("first packet");
         let resource = Box::new(receiver);
         let mut track = PlayerTrack::builder()
@@ -348,7 +348,7 @@ mod tests {
             })
             .expect("observe the actual packet wait");
             packets
-                .push(crate::worker::PcmPacket::Chunk(Box::new(
+                .push(crate::worker::PcmPacket::Chunk(
                     crate::worker::packet_tests::chunk(
                         spec,
                         SegmentId::FIRST,
@@ -356,7 +356,7 @@ mod tests {
                         2,
                         &[0.75, -0.75, 1.0, -1.0],
                     ),
-                )))
+                ))
                 .expect("delayed packet");
             packets
         });
@@ -403,7 +403,7 @@ mod tests {
         let receiver = packets.receiver.take().expect("PCM receiver");
         let spec = receiver.spec();
         packets
-            .push(crate::worker::PcmPacket::Chunk(Box::new(
+            .push(crate::worker::PcmPacket::Chunk(
                 crate::worker::packet_tests::chunk(
                     spec,
                     SegmentId::FIRST,
@@ -411,7 +411,7 @@ mod tests {
                     0,
                     &[0.25, -0.25, 0.5, -0.5],
                 ),
-            )))
+            ))
             .expect("physical packet");
         let mut reader = PlayerResource::new(Box::new(receiver));
         let trace = usdt::scope();
@@ -429,7 +429,7 @@ mod tests {
                 let mut terminal =
                     crate::worker::packet_tests::chunk(spec, SegmentId::FIRST, 2, 2, &[]);
                 terminal.meta.end_of_track = true;
-                crate::worker::PcmPacket::Chunk(Box::new(terminal))
+                crate::worker::PcmPacket::Chunk(terminal)
             };
             packets.push(terminal).expect("delayed terminal");
             packets
@@ -479,9 +479,9 @@ mod tests {
         let receiver = packets.receiver.take().expect("PCM receiver");
         let spec = receiver.spec();
         packets
-            .push(crate::worker::PcmPacket::Chunk(Box::new(
+            .push(crate::worker::PcmPacket::Chunk(
                 crate::worker::packet_tests::chunk(spec, SegmentId::FIRST, 0, 0, &[0.25, -0.25]),
-            )))
+            ))
             .expect("physical packet");
         let segment = if future {
             SegmentId::FIRST.next()
@@ -490,9 +490,9 @@ mod tests {
         };
         let samples: &[f32] = if future { &[0.75, -0.75] } else { &[] };
         packets
-            .push(crate::worker::PcmPacket::Chunk(Box::new(
+            .push(crate::worker::PcmPacket::Chunk(
                 crate::worker::packet_tests::chunk(spec, segment, 1, 1, samples),
-            )))
+            ))
             .expect("unreadable packet");
         let mut reader = PlayerResource::new(Box::new(receiver));
         let mut left = [99.0; 2];

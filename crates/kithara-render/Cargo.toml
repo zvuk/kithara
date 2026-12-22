@@ -81,6 +81,7 @@ unimock = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["signal"] }
+assert_no_alloc = { workspace = true }
 serde_yaml_ng = { workspace = true }
 
 [lints]

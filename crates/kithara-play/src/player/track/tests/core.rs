@@ -25,7 +25,7 @@ pub(super) use crate::{
 pub(super) const A: Slot = Slot::new(0);
 pub(super) const B: Slot = Slot::new(1);
 
-fn retain_projection_source(track: &mut Track, rate: NonZeroU32) {
+pub(super) fn retain_projection_source(track: &mut Track, rate: NonZeroU32) {
     let mark = track.mark.expect("observed fixture mark");
     let spec = AudioSpec::stereo(rate);
     let source = AudioChunkInfo {
@@ -330,6 +330,14 @@ pub(super) fn lane_applied(
         ready,
         engine_latency: FrameCount::new(0),
     }
+}
+
+pub(super) fn track_entry(
+    track: &Track,
+    rig: &mut Rig,
+    bound: crate::Bound,
+) -> Option<SessionFrame> {
+    in_pass(rig, frame(0), |out| track.entry(bound, out))
 }
 
 pub(super) fn in_pass<R>(
@@ -1503,6 +1511,7 @@ fn worker_handoff_geometry_derives_source_output_and_beat_together() {
         position: Position::ZERO,
     });
     let rate = NonZeroU32::new(48_000).expect("sample rate");
+    retain_projection_source(&mut track, rate);
     let mut geometry = Vec::new();
     for (at, source, beat) in [(96_000, 96_000, 4.0), (120_000, 120_000, 5.0)] {
         let (position, speed) = track
@@ -3937,7 +3946,10 @@ async fn a_loaded_track_sends_each_change_to_its_lane() {
     let segment = track.segment.id;
     assert_ne!(segment, SegmentId::FIRST);
     assert!(!track.segment.ready);
-    assert_eq!(track.entry(crate::Bound::AtOrAfter(frame(128))), None);
+    assert_eq!(
+        track_entry(&track, &mut rig, crate::Bound::AtOrAfter(frame(128))),
+        None
+    );
     inbox.drain();
     let due = inbox
         .next_due(LaneFrame { segment, frame: 0 }, 1)
@@ -4126,7 +4138,10 @@ async fn an_unchanged_speed_target_still_cancels_a_ramp() {
                 if *id == segment && from.is_zero() && *speed == curve)
             );
             assert!(!track.segment.ready);
-            assert_eq!(track.entry(crate::Bound::AtOrAfter(frame(128))), None);
+            assert_eq!(
+                track_entry(&track, &mut rig, crate::Bound::AtOrAfter(frame(128))),
+                None
+            );
         }
         assert_eq!(track.snapshot().speed, 1.0);
         due.apply(lane_applied(None, (!sounding).then_some(segment)));
@@ -4329,7 +4344,7 @@ async fn an_unconsumed_pending_speed_load_keeps_its_exact_content_entry() {
     pcm.meta.end_timestamp = raw + spec.duration_for(512).expect("PCM interval");
     pcm.meta.media_origin = Some(origin);
     pcm.meta.visible_origin = Some(position + origin);
-    packets.push(kithara_render::PcmPacket::Chunk(Box::new(pcm)));
+    packets.push(kithara_render::PcmPacket::Chunk(pcm));
     let mut opened = opened_fixture(&mut rig, "pending-speed-entry").await;
     opened.opened.pcm = Box::new(packets.receiver.take().expect("initial PCM receiver"));
     opened.opened.playhead = packets.playhead();

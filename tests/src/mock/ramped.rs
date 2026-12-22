@@ -102,7 +102,7 @@ impl Player for RampedTrack {
 
     delegate::delegate! {
         to self.inner {
-            fn entry(&self, bound: Bound) -> Option<SessionFrame>;
+            fn entry(&self, bound: Bound, out: &Outbox<'_>) -> Option<SessionFrame>;
             fn settle(&mut self, receipt: TrackReceipt<'_>, out: &mut Outbox<'_>) -> Settled;
             fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>);
             fn snapshot(&self) -> Self::Snapshot;

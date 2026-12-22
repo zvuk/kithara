@@ -310,16 +310,16 @@ async fn a_deck_attaches_fades_and_retires_without_allocating(#[case] programs: 
     let mut packets = PacketRing::new(spec, Duration::from_secs(1), 1);
     let mut receiver = Box::new(packets.receiver.take().expect("receiver"));
     receiver
-        .recycle(PcmPacket::Chunk(Box::new(chunk(
+        .recycle(PcmPacket::Chunk(chunk(
             spec,
             SegmentId::FIRST,
             0,
             0,
             &[0.25, -0.25],
-        ))))
+        )))
         .expect("fill the reverse ring");
-    let packet = Box::new(chunk(spec, SegmentId::FIRST, 0, 0, &vec![0.5; frames * 2]));
-    let packet_ptr = std::ptr::from_ref(packet.as_ref());
+    let packet = chunk(spec, SegmentId::FIRST, 0, 0, &vec![0.5; frames * 2]);
+    let packet_ptr = packet.samples.as_ptr();
     let receiver_ptr = std::ptr::from_ref(receiver.as_ref());
     packets.push(PcmPacket::Chunk(packet));
     for (index, commands) in [
@@ -380,7 +380,7 @@ async fn a_deck_attaches_fades_and_retires_without_allocating(#[case] programs: 
                 };
                 assert_eq!(*slot, held);
                 assert!(std::ptr::eq(pcm.as_ref(), receiver_ptr));
-                assert!(std::ptr::eq(packet.as_ref(), packet_ptr));
+                assert_eq!(packet.samples.as_ptr(), packet_ptr);
                 returned = true;
             }
         }

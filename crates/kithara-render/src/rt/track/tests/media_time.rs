@@ -33,8 +33,8 @@ fn musical_origin_follows_consumed_pcm_instead_of_the_next_producer_packet(
     let mut ring = PacketRing::new(spec, Duration::from_secs(2), 4);
     let old = origin_chunk(spec, 0, old_origin, &[0.25; 8]);
     let next = origin_chunk(spec, 4, next_origin, &[0.75; 8]);
-    ring.push(PcmPacket::Chunk(Box::new(old)));
-    ring.push(PcmPacket::Chunk(Box::new(next)));
+    ring.push(PcmPacket::Chunk(old));
+    ring.push(PcmPacket::Chunk(next));
     let mut resource = PlayerResource::new(Box::new(ring.receiver.take().expect("receiver")));
     let prepared = resource.next_chunk_info().expect("admitted preload packet");
     assert_eq!(

@@ -93,7 +93,7 @@ impl Rig {
         let mut packet = chunk(segment, samples);
         packet.meta.lane_frame = lane_frame;
         self.fixture
-            .push(PcmPacket::Chunk(Box::new(packet)))
+            .push(PcmPacket::Chunk(packet))
             .expect("lane room");
     }
 

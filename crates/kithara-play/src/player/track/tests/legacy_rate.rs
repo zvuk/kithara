@@ -301,11 +301,11 @@ fn consumed_speed_matches_the_full_piecewise_schedule() {
             let mut origin = f64::from(track.segment.speed);
             let mut start = 0;
             for (at, _, next) in schedule.iter().filter(|(at, _, _)| *at <= consumed) {
-                origin = curve_speed(curve, origin, at - start).expect("prior curve boundary");
+                origin = law_rate(curve, origin, at - start).expect("prior curve boundary");
                 curve = next;
                 start = *at;
             }
-            let expected = curve_speed(curve, origin, consumed - start)
+            let expected = law_rate(curve, origin, consumed - start)
                 .expect("full schedule rate")
                 .to_f32()
                 .expect("finite f32 rate");

@@ -1,5 +1,5 @@
 use kithara::{
-    host::{Host, HostConfig, HostCore, HostSettings},
+    host::{Host, HostConfig, HostCore},
     link::{LinkedConfig, LinkedFactory, LinkedHost, LinkedHostConfig, LinkedHostDeck},
     play::{PlayError, PlayerFactory},
     queue::Queue,
@@ -17,11 +17,6 @@ pub(crate) fn host(config: HostConfig<FfiPools>) -> Result<FfiHost, PlayError> {
     })
 }
 
-pub(crate) fn factory(settings: HostSettings) -> LinkedFactory<PlayerFactory> {
-    LinkedFactory::new(
-        LinkedConfig::builder()
-            .inner(PlayerFactory)
-            .trajectory(settings.trajectory())
-            .build(),
-    )
+pub(crate) fn factory() -> LinkedFactory<PlayerFactory> {
+    LinkedFactory::new(LinkedConfig::builder().inner(PlayerFactory).build())
 }

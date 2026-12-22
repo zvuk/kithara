@@ -414,12 +414,12 @@ async fn a_prepared_delayed_final_packet_stitches_its_successor_inside_the_same_
     if final_frames > 0 {
         let mut final_packet = chunk(spec, SegmentId::FIRST, 0, 0, &vec![0.5; final_frames * 2]);
         final_packet.meta.end_of_track = true;
-        leading_packets.push(PcmPacket::Chunk(Box::new(final_packet)));
+        leading_packets.push(PcmPacket::Chunk(final_packet));
     }
     let end = u64::try_from(final_frames).expect("final packet frame count");
     let mut terminal = chunk(spec, SegmentId::FIRST, end, end, &[]);
     terminal.meta.end_of_track = true;
-    leading_packets.push(PcmPacket::Chunk(Box::new(terminal)));
+    leading_packets.push(PcmPacket::Chunk(terminal));
     let mut processor = prepared.await.expect("offline preparation completes");
     let trace = kithara_test_utils::test::usdt::scope();
     let (sounded, left, right) = render(&mut processor, MAX_BLOCK_FRAMES as usize);

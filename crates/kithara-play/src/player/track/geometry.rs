@@ -1,6 +1,9 @@
+use std::num::NonZeroU64;
+
 use kithara_platform::sync::Arc;
 use kithara_signal::ExponentialApproach;
 use kithara_sync::SpeedCurve;
+use kithara_warp::SourceTrajectory;
 use num_traits::ToPrimitive;
 
 use super::super::settings::check_speed;
@@ -53,113 +56,52 @@ fn check_approach(approach: ExponentialApproach) -> Result<f32, PlayError> {
     check_speed(approach.target().to_f32().ok_or(PlayError::Untimed)?)
 }
 
-pub(super) fn curve_area(
+fn warp_error(error: impl ToString) -> PlayError {
+    PlayError::Internal(error.to_string())
+}
+
+fn origin_speed(origin: f64) -> Result<f32, PlayError> {
+    origin.to_f32().ok_or(PlayError::Untimed)
+}
+
+/// Builds the canonical Warp law entered from `origin`.
+pub(super) fn law_trajectory(
     curve: &SpeedCurve,
     origin: f64,
-    start: u64,
-    end: u64,
-) -> Result<f64, PlayError> {
+) -> Result<SourceTrajectory, PlayError> {
+    let mut trajectory = SourceTrajectory::new(origin_speed(origin)?);
+    trajectory.replace(curve.clone()).map_err(warp_error)?;
+    Ok(trajectory)
+}
+
+/// Instantaneous speed of `curve` at `frame` after it starts from `origin`.
+pub(super) fn law_rate(curve: &SpeedCurve, origin: f64, frame: u64) -> Result<f64, PlayError> {
+    law_trajectory(curve, origin)?
+        .rate_at_offset(frame)
+        .map_err(warp_error)
+}
+
+/// Remaining accepted law after `elapsed` output frames of `curve`.
+pub(super) fn remaining_law(
+    curve: &SpeedCurve,
+    origin: f64,
+    elapsed: u64,
+) -> Result<SpeedCurve, PlayError> {
     match curve {
-        SpeedCurve::Constant(speed) => Ok(frames_f64(end - start)? * f64::from(*speed)),
+        SpeedCurve::Constant(speed) => Ok(SpeedCurve::Constant(*speed)),
         SpeedCurve::Ramp { to, frames } => {
-            let duration = frames_f64(frames.get())?;
-            let area = |frame: u64| -> Result<f64, PlayError> {
-                let ramp = frames_f64(frame.min(frames.get()))?;
-                Ok(origin * ramp
-                    + (f64::from(*to) - origin) * ramp * ramp / (2.0 * duration)
-                    + frames_f64(frame.saturating_sub(frames.get()))? * f64::from(*to))
-            };
-            Ok(area(end)? - area(start)?)
+            let left = frames.get().saturating_sub(elapsed);
+            match NonZeroU64::new(left) {
+                Some(frames) => Ok(SpeedCurve::Ramp { to: *to, frames }),
+                None => Ok(SpeedCurve::Constant(*to)),
+            }
         }
-        SpeedCurve::Steps(steps) => steps_area(steps, origin, start, end),
-        SpeedCurve::Approach(approach) => approach
-            .advance_over(
-                frames_f64(start)?,
-                end.checked_sub(start)
-                    .ok_or(PlayError::Untimed)
-                    .and_then(frames_f64)?,
-            )
-            .ok_or(PlayError::Untimed),
-        SpeedCurve::ApproachSteps(steps) => approaches_area(steps, start, end),
-    }
-}
-
-pub(super) fn curve_speed(curve: &SpeedCurve, origin: f64, frame: u64) -> Result<f64, PlayError> {
-    match curve {
-        SpeedCurve::Constant(speed) => Ok(f64::from(*speed)),
-        SpeedCurve::Ramp { to, frames } => (origin
-            + (f64::from(*to) - origin)
-                * (frames_f64(frame.min(frames.get()))? / frames_f64(frames.get())?))
-        .to_f32()
-        .map(f64::from)
-        .ok_or(PlayError::Untimed),
-        SpeedCurve::Steps(steps) => step_at(steps, frame)
-            .map(|(_, speed)| f64::from(*speed))
-            .or_else(|| origin.to_f32().map(f64::from))
-            .ok_or(PlayError::Untimed),
-        SpeedCurve::Approach(approach) => approach
-            .rate_at(frames_f64(frame)?)
-            .ok_or(PlayError::Untimed),
-        SpeedCurve::ApproachSteps(steps) => {
-            let &(start, approach) = step_at(steps, frame).ok_or(PlayError::Untimed)?;
-            approach
-                .rate_at(frames_f64(frame - start)?)
-                .ok_or(PlayError::Untimed)
+        SpeedCurve::Approach(_) | SpeedCurve::ApproachSteps(_) | SpeedCurve::Steps(_) => {
+            let mut law = RestatedLaw::default();
+            law.restate(curve, origin, elapsed, 0)?;
+            law.finish()
         }
     }
-}
-
-fn approaches_area(
-    steps: &[(u64, ExponentialApproach)],
-    start: u64,
-    end: u64,
-) -> Result<f64, PlayError> {
-    let mut area = 0.0;
-    let mut cursor = start;
-    for (index, &(at, approach)) in steps.iter().enumerate() {
-        let boundary = steps.get(index + 1).map_or(end, |(next, _)| end.min(*next));
-        if boundary <= cursor {
-            continue;
-        }
-        let elapsed = cursor.checked_sub(at).ok_or(PlayError::Untimed)?;
-        let frames = boundary.checked_sub(cursor).ok_or(PlayError::Untimed)?;
-        area += approach
-            .advance_over(frames_f64(elapsed)?, frames_f64(frames)?)
-            .ok_or(PlayError::Untimed)?;
-        cursor = boundary;
-        if cursor == end {
-            break;
-        }
-    }
-    (cursor == end && area.is_finite())
-        .then_some(area)
-        .ok_or(PlayError::Untimed)
-}
-
-fn frames_f64(frames: u64) -> Result<f64, PlayError> {
-    let value = frames.to_f64();
-    value.ok_or(PlayError::Untimed)
-}
-
-fn step_at<T>(steps: &[(u64, T)], frame: u64) -> Option<&(u64, T)> {
-    steps[..steps.partition_point(|(at, _)| *at <= frame)].last()
-}
-
-fn steps_area(steps: &[(u64, f32)], origin: f64, start: u64, end: u64) -> Result<f64, PlayError> {
-    let mut area = 0.0;
-    let mut cursor = start;
-    let mut speed = origin;
-    for &(frame, next) in steps {
-        if frame > end {
-            break;
-        }
-        if frame > cursor {
-            area += frames_f64(frame - cursor)? * speed;
-            cursor = frame;
-        }
-        speed = f64::from(next);
-    }
-    Ok(area + frames_f64(end - cursor)? * speed)
 }
 
 /// The accepted speed law restated from one output frame on, in output frames
@@ -224,7 +166,7 @@ impl RestatedLaw {
             SpeedCurve::Steps(steps) => {
                 self.constant = None;
                 self.steps
-                    .push((offset, level(curve_speed(curve, origin, elapsed)?)?));
+                    .push((offset, level(law_rate(curve, origin, elapsed)?)?));
                 for &(at, speed) in steps.iter().filter(|(at, _)| *at > elapsed) {
                     self.steps
                         .push((offset + (at - elapsed), level(f64::from(speed))?));
@@ -253,14 +195,39 @@ fn resumed(approach: ExponentialApproach, elapsed: u64) -> Result<ExponentialApp
 
 #[cfg(test)]
 mod tests {
+    use std::num::{NonZeroU32, NonZeroU128};
+
     use kithara_platform::sync::Arc;
     use kithara_signal::ExponentialApproach;
     use kithara_sync::SpeedCurve;
     use kithara_test_utils::kithara;
+    use kithara_warp::SourceTrajectory;
     use num_traits::ToPrimitive;
 
-    use super::{RestatedLaw, check_curve, curve_area, curve_speed};
+    use super::{RestatedLaw, check_curve, law_rate, law_trajectory, remaining_law};
     use crate::PlayError;
+
+    const RATE: NonZeroU32 = NonZeroU32::MIN;
+
+    fn source_frames(position: (u128, NonZeroU128)) -> Result<f64, PlayError> {
+        let numerator = position.0.to_f64().ok_or(PlayError::Untimed)?;
+        let denominator = position.1.get().to_f64().ok_or(PlayError::Untimed)?;
+        Ok(numerator / denominator)
+    }
+
+    fn law_area(curve: &SpeedCurve, origin: f64, start: u64, end: u64) -> Result<f64, PlayError> {
+        let mut trajectory = law_trajectory(curve, origin).map_err(|_| PlayError::Untimed)?;
+        trajectory
+            .advance_by(0, RATE, start)
+            .map_err(|_| PlayError::Untimed)?;
+        trajectory.reset();
+        let count = end.checked_sub(start).ok_or(PlayError::Untimed)?;
+        source_frames(
+            trajectory
+                .at_offset(0, RATE, count)
+                .map_err(|_| PlayError::Untimed)?,
+        )
+    }
 
     fn curve_end(
         curve: &SpeedCurve,
@@ -269,23 +236,18 @@ mod tests {
         remaining: f64,
         limit: Option<u64>,
     ) -> Result<Option<u64>, PlayError> {
-        use std::num::{NonZeroU32, NonZeroU128};
-
-        use kithara_warp::SourceTrajectory;
-
         if !remaining.is_finite() || remaining < 0.0 {
             return Err(PlayError::Untimed);
         }
         if start == u64::MAX || limit.is_some_and(|end| end <= start) {
             return Ok(None);
         }
-        let rate = NonZeroU32::MIN;
         let mut trajectory = SourceTrajectory::new(origin.to_f32().ok_or(PlayError::Untimed)?);
         trajectory
             .replace(curve.clone())
             .map_err(|_| PlayError::Untimed)?;
         trajectory
-            .advance_by(0, rate, start)
+            .advance_by(0, RATE, start)
             .map_err(|_| PlayError::Untimed)?;
         trajectory.reset();
         let bits = remaining.to_bits();
@@ -314,7 +276,7 @@ mod tests {
         trajectory
             .first_at_or_after(
                 0,
-                rate,
+                RATE,
                 (numerator, denominator),
                 limit.map(|end| end - start),
             )
@@ -334,7 +296,7 @@ mod tests {
         let approach = ExponentialApproach::new(initial, target, 220.5).expect("valid approach");
         let curve = SpeedCurve::Approach(approach);
         assert_eq!(
-            curve_speed(&curve, 0.125, 97)
+            law_rate(&curve, 0.125, 97)
                 .expect("observed speed")
                 .to_f32()
                 .expect("published speed")
@@ -342,7 +304,7 @@ mod tests {
             expected_bits
         );
         assert_eq!(
-            curve_speed(&curve, 0.125, 97).expect("analytic projection"),
+            law_rate(&curve, 0.125, 97).expect("analytic projection"),
             approach.rate_at(97.0).expect("owned analytic rate")
         );
     }
@@ -357,8 +319,8 @@ mod tests {
         );
         for end in [1, 32, 97, 220, 441, 1_024] {
             assert_eq!(
-                curve_area(&rising, 1.0, 0, end).expect("rising area")
-                    + curve_area(&falling, 2.0, 0, end).expect("falling area"),
+                law_area(&rising, 1.0, 0, end).expect("rising area")
+                    + law_area(&falling, 2.0, 0, end).expect("falling area"),
                 3.0 * end.to_f64().expect("frame count")
             );
         }
@@ -390,8 +352,8 @@ mod tests {
             curve_end(&curve, 0.125, start, 1_500.0, Some(expected)).expect("bounded EOF"),
             Some(expected)
         );
-        assert!(curve_area(&curve, 0.125, start, expected - 1).expect("prior area") < 1_500.0);
-        assert!(curve_area(&curve, 0.125, start, expected).expect("terminal area") >= 1_500.0);
+        assert!(law_area(&curve, 0.125, start, expected - 1).expect("prior area") < 1_500.0);
+        assert!(law_area(&curve, 0.125, start, expected).expect("terminal area") >= 1_500.0);
     }
 
     #[kithara::test]
@@ -416,7 +378,7 @@ mod tests {
                 {
                     break end;
                 }
-                consumed += curve_area(&curve, 0.125, cursor, boundary).expect("partition area");
+                consumed += law_area(&curve, 0.125, cursor, boundary).expect("partition area");
                 cursor = boundary;
                 assert!(cursor < expected);
             };
@@ -432,13 +394,13 @@ mod tests {
         let replacement = SpeedCurve::Approach(
             ExponentialApproach::new(reached, 0.9, 220.5).expect("replacement approach"),
         );
-        let carried = curve_area(&first_curve, 1.0, 0, 97).expect("carried area");
+        let carried = law_area(&first_curve, 1.0, 0, 97).expect("carried area");
         assert_eq!(
             curve_end(&replacement, 0.125, 0, 400.0 - carried, None).expect("replacement EOF"),
             Some(242)
         );
-        assert!(carried + curve_area(&replacement, 0.125, 0, 241).expect("prior area") < 400.0);
-        assert!(carried + curve_area(&replacement, 0.125, 0, 242).expect("terminal area") >= 400.0);
+        assert!(carried + law_area(&replacement, 0.125, 0, 241).expect("prior area") < 400.0);
+        assert!(carried + law_area(&replacement, 0.125, 0, 242).expect("terminal area") >= 400.0);
     }
 
     #[kithara::test]
@@ -449,15 +411,9 @@ mod tests {
             ExponentialApproach::new(rate, rate, 220.5).expect("constant approach"),
         );
         let area = frames.to_f64().expect("frame count") + 1.0;
-        assert_eq!(
-            curve_speed(&curve, 0.125, frames).expect("projection"),
-            rate
-        );
+        assert_eq!(law_rate(&curve, 0.125, frames).expect("projection"), rate);
         assert_eq!(rate.to_f32().expect("published target"), 1.0);
-        assert_eq!(
-            curve_area(&curve, 0.125, 0, frames).expect("f64 area"),
-            area
-        );
+        assert_eq!(law_area(&curve, 0.125, 0, frames).expect("f64 area"), area);
         assert_eq!(
             curve_end(&curve, 0.125, 0, area, None).expect("f64 EOF"),
             Some(frames)
@@ -471,7 +427,7 @@ mod tests {
         );
         let start = 1_u64 << 40;
         assert_eq!(
-            curve_area(&curve, 0.125, start, start + 1).expect("late area"),
+            law_area(&curve, 0.125, start, start + 1).expect("late area"),
             1.75
         );
         assert_eq!(
@@ -485,11 +441,8 @@ mod tests {
         let curve = SpeedCurve::Approach(
             ExponentialApproach::new(0.75, 1.5, 0.0).expect("instant approach"),
         );
-        assert_eq!(curve_speed(&curve, 0.125, 0).expect("instant speed"), 1.5);
-        assert_eq!(
-            curve_area(&curve, 0.125, 0, 64).expect("instant area"),
-            96.0
-        );
+        assert_eq!(law_rate(&curve, 0.125, 0).expect("instant speed"), 1.5);
+        assert_eq!(law_area(&curve, 0.125, 0, 64).expect("instant area"), 96.0);
         assert_eq!(
             curve_end(&curve, 0.125, 0, 96.0, Some(64)).expect("exact EOF"),
             Some(64)
@@ -502,8 +455,8 @@ mod tests {
             ExponentialApproach::new(f64::MAX, f64::MAX, 0.0).expect("finite rates"),
         );
         assert!(matches!(
-            curve_area(&curve, 1.0, 0, 2),
-            Err(PlayError::Untimed)
+            law_area(&curve, 1.0, 0, 2),
+            Err(PlayError::Untimed | PlayError::Internal(_))
         ));
         for remaining in [f64::NAN, f64::INFINITY] {
             assert!(matches!(
@@ -524,7 +477,7 @@ mod tests {
         );
         let start = (1_u64 << 53) + 3;
         assert_eq!(
-            curve_area(&curve, 0.125, start, start + 1).expect("one-frame area"),
+            law_area(&curve, 0.125, start, start + 1).expect("one-frame area"),
             1.75
         );
         assert_eq!(
@@ -579,7 +532,7 @@ mod tests {
                 _ => unreachable!("constructed ordered curve"),
             };
             assert_eq!(
-                curve_speed(&curve, origin, frame)
+                law_rate(&curve, origin, frame)
                     .expect("ordered projection")
                     .to_bits(),
                 expected.to_bits(),
@@ -593,15 +546,12 @@ mod tests {
         let first = ExponentialApproach::new(0.75, 1.0, 0.0).expect("first law");
         let second = ExponentialApproach::new(0.75, 2.0, 0.0).expect("second law");
         let curve = SpeedCurve::ApproachSteps(Arc::from([(0, first), (64, second)]));
-        assert_eq!(curve_speed(&curve, 0.125, 63).expect("first speed"), 1.0);
-        assert_eq!(curve_speed(&curve, 0.125, 64).expect("boundary speed"), 2.0);
-        assert_eq!(curve_speed(&curve, 0.125, 1_024).expect("tail speed"), 2.0);
-        assert_eq!(curve_area(&curve, 0.125, 0, 96).expect("whole area"), 128.0);
-        assert_eq!(
-            curve_area(&curve, 0.125, 63, 65).expect("boundary area"),
-            3.0
-        );
-        assert_eq!(curve_area(&curve, 0.125, 65, 97).expect("tail area"), 64.0);
+        assert_eq!(law_rate(&curve, 0.125, 63).expect("first speed"), 1.0);
+        assert_eq!(law_rate(&curve, 0.125, 64).expect("boundary speed"), 2.0);
+        assert_eq!(law_rate(&curve, 0.125, 1_024).expect("tail speed"), 2.0);
+        assert_eq!(law_area(&curve, 0.125, 0, 96).expect("whole area"), 128.0);
+        assert_eq!(law_area(&curve, 0.125, 63, 65).expect("boundary area"), 3.0);
+        assert_eq!(law_area(&curve, 0.125, 65, 97).expect("tail area"), 64.0);
         assert_eq!(
             curve_end(&curve, 0.125, 0, 128.0, Some(95)).expect("before EOF"),
             None
@@ -624,7 +574,7 @@ mod tests {
                 .expect("second law");
         let curve = SpeedCurve::ApproachSteps(Arc::from([(0, first), (97, second)]));
         assert_eq!(
-            curve_speed(&curve, 0.125, 96)
+            law_rate(&curve, 0.125, 96)
                 .expect("pre-boundary speed")
                 .to_f32()
                 .expect("published speed")
@@ -632,7 +582,7 @@ mod tests {
             1_068_314_206
         );
         assert_eq!(
-            curve_speed(&curve, 0.125, 97)
+            law_rate(&curve, 0.125, 97)
                 .expect("boundary speed")
                 .to_f32()
                 .expect("published speed")
@@ -640,7 +590,7 @@ mod tests {
             1_068_338_765
         );
         assert_eq!(
-            curve_speed(&curve, 0.125, 98)
+            law_rate(&curve, 0.125, 98)
                 .expect("local-law speed")
                 .to_f32()
                 .expect("published speed")
@@ -653,12 +603,12 @@ mod tests {
             (98, second.rate_at(1.0)),
         ] {
             assert_eq!(
-                curve_speed(&curve, 0.125, frame).expect("precise projected speed"),
+                law_rate(&curve, 0.125, frame).expect("precise projected speed"),
                 expected.expect("owned rate")
             );
         }
-        assert!(curve_area(&curve, 0.125, 0, 338).expect("prior area") < 400.0);
-        assert!(curve_area(&curve, 0.125, 0, 339).expect("terminal area") >= 400.0);
+        assert!(law_area(&curve, 0.125, 0, 338).expect("prior area") < 400.0);
+        assert!(law_area(&curve, 0.125, 0, 339).expect("terminal area") >= 400.0);
         assert_eq!(
             curve_end(&curve, 0.125, 0, 400.0, None).expect("composite EOF"),
             Some(339)
@@ -674,7 +624,7 @@ mod tests {
                 {
                     break end;
                 }
-                consumed += curve_area(&curve, 0.125, cursor, boundary).expect("partition area");
+                consumed += law_area(&curve, 0.125, cursor, boundary).expect("partition area");
                 cursor = boundary;
                 assert!(cursor < 339);
             };
@@ -689,7 +639,7 @@ mod tests {
         let curve = SpeedCurve::ApproachSteps(Arc::from([(0, first), (97, second)]));
         let start = (1_u64 << 53) + 101;
         assert_eq!(
-            curve_area(&curve, 0.125, start, start + 1).expect("one-frame tail area"),
+            law_area(&curve, 0.125, start, start + 1).expect("one-frame tail area"),
             1.75
         );
         assert_eq!(
@@ -718,12 +668,12 @@ mod tests {
         check_curve(&mut restated).expect("an ordered law");
         for frame in [0, 1, 99, 100, 101, 149, 150, 151, 399, 400] {
             let expected = if frame < command {
-                curve_speed(&accepted, 1.0, 150 + frame).expect("accepted rate")
+                law_rate(&accepted, 1.0, 150 + frame).expect("accepted rate")
             } else {
                 1.25
             };
             assert_eq!(
-                curve_speed(&restated, 1.0, frame).expect("restated rate"),
+                law_rate(&restated, 1.0, frame).expect("restated rate"),
                 expected,
                 "frame {frame}"
             );
@@ -753,5 +703,21 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[kithara::test]
+    fn a_remaining_ramp_keeps_its_unfinished_phase() {
+        let curve = SpeedCurve::Ramp {
+            to: 2.0,
+            frames: std::num::NonZeroU64::new(40).expect("ramp frames"),
+        };
+        assert!(matches!(
+            remaining_law(&curve, 1.0, 10).expect("remaining ramp"),
+            SpeedCurve::Ramp { to, frames } if to == 2.0 && frames.get() == 30
+        ));
+        assert!(matches!(
+            remaining_law(&curve, 1.0, 40).expect("finished ramp"),
+            SpeedCurve::Constant(speed) if speed == 2.0
+        ));
     }
 }

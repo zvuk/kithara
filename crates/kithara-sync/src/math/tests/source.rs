@@ -56,19 +56,41 @@ fn reference_maximum(grid: &SourceGrid) -> Option<f64> {
     }
 }
 
+fn reference_native_beat_frames(interval: &Interval) -> Option<i64> {
+    let frames = *interval.frames.end() - *interval.frames.start();
+    let beats = *interval.beats.end() - *interval.beats.start();
+    let per_beat = frames / beats;
+    per_beat
+        .is_finite()
+        .then_some(per_beat.round())
+        .and_then(|rounded| rounded.to_i64())
+        .filter(|frames| *frames > 0)
+}
+
+fn reference_section_slope(start: &Interval, end: &Interval, rate: NonZeroU32) -> Option<f64> {
+    let frames = *end.frames.end() - *start.frames.start();
+    let beats = *end.beats.end() - *start.beats.start();
+    let bpm = beats * f64::from(rate.get()) * 60.0 / frames;
+    (bpm.is_finite() && bpm > 0.0).then_some(60.0 / bpm)
+}
+
 fn reference_interval(grid: &SourceGrid, beat: f64) -> Option<(f64, Option<f64>)> {
-    let mut interval = reference_by_beat(grid, beat)?;
-    let slope = 60.0 / interval.bpm(grid.rate)?;
+    let start = reference_by_beat(grid, beat)?;
+    let mut end = start;
+    let tempo = reference_native_beat_frames(start)?;
     loop {
-        let end = *interval.frames.end();
-        let next = reference_by_frame(grid, end)?;
-        if *next.frames.end() == end {
-            return Some((slope, None));
+        let frame = *end.frames.end();
+        let next = reference_by_frame(grid, frame)?;
+        if *next.frames.end() == frame {
+            return Some((reference_section_slope(start, end, grid.rate)?, None));
         }
-        if 60.0 / next.bpm(grid.rate)? != slope {
-            return Some((slope, Some(reference_by_frame(grid, end)?.beat_at(end)?)));
+        if reference_native_beat_frames(next)? != tempo {
+            return Some((
+                reference_section_slope(start, end, grid.rate)?,
+                Some(reference_by_frame(grid, frame)?.beat_at(frame)?),
+            ));
         }
-        interval = next;
+        end = next;
     }
 }
 
@@ -459,4 +481,94 @@ fn a_renewal_from_the_planned_position_continues_the_unbounded_plan() {
             "media frames {offset} past the seam: {renewed} vs {whole}"
         );
     }
+}
+
+fn interval_slope(grid: &SourceGrid, index: usize) -> f64 {
+    60.0 / grid.intervals[index]
+        .bpm(grid.rate)
+        .expect("interval tempo")
+}
+
+fn regular_grid(beats: i64, noise: impl Fn(i64, f64) -> f64) -> SourceGrid {
+    let beats = (0..beats)
+        .map(|ordinal| {
+            let at = ordinal.to_f64().expect("ordinal") * 0.5;
+            TrackBeat {
+                at: noise(ordinal, at),
+                ordinal,
+            }
+        })
+        .collect();
+    let model = TrackGrid::new(beats, Vec::new(), None, 120.0, None).expect("regular grid");
+    SourceGrid::new(&model, NonZeroU32::new(RATE).expect("rate"), None, false)
+        .expect("source geometry")
+}
+
+fn planned_law(source: &SourceGrid, media: f64) -> SpeedCurve {
+    curve(
+        &steady_host(),
+        source,
+        media,
+        Span {
+            start: SessionFrame::new(0),
+            landing: None,
+            horizon: u64::MAX,
+        },
+        &[(0, 0.0)],
+        None,
+    )
+    .expect("planned source curve")
+    .0
+}
+
+#[kithara::test]
+fn a_steady_regular_grid_keeps_one_constant_law() {
+    let source = regular_grid(17, |_, at| at);
+    assert_eq!(interval_slope(&source, 0), interval_slope(&source, 1));
+    assert_eq!(planned_law(&source, 0.0), SpeedCurve::Constant(1.0));
+}
+
+#[kithara::test]
+fn f64_beat_noise_does_not_split_a_regular_grid_law() {
+    let source = regular_grid(
+        17,
+        |ordinal, at| {
+            if ordinal % 2 == 1 { at.next_up() } else { at }
+        },
+    );
+    assert_ne!(
+        interval_slope(&source, 0).to_bits(),
+        interval_slope(&source, 1).to_bits(),
+        "neighboring interval slopes must differ by f64 noise before the section law"
+    );
+    assert_eq!(planned_law(&source, 0.0), SpeedCurve::Constant(1.0));
+    assert_eq!(planned_law(&source, 0.25), SpeedCurve::Constant(1.0));
+}
+
+#[kithara::test]
+fn analysis_rounding_does_not_split_a_regular_grid_law() {
+    let source = regular_grid(
+        17,
+        |ordinal, at| {
+            if ordinal % 2 == 1 { at + 1e-7 } else { at }
+        },
+    );
+    assert_ne!(
+        interval_slope(&source, 0).to_bits(),
+        interval_slope(&source, 1).to_bits(),
+        "neighboring interval slopes must differ by analysis rounding before the section law"
+    );
+    assert_eq!(planned_law(&source, 0.0), SpeedCurve::Constant(1.0));
+}
+
+#[kithara::test]
+fn a_variable_tempo_grid_still_steps_at_each_tempo_change() {
+    let source = jittered(8);
+    let curve = planned_law(&source, 0.0);
+    let stepped = laws(&curve);
+    assert!(
+        stepped.len() > 1,
+        "a variable-tempo grid keeps a law change at each tempo section"
+    );
+    assert_ne!(curve, SpeedCurve::Constant(1.0));
 }

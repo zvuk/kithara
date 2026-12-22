@@ -6,20 +6,20 @@ use super::*;
 fn snapshot_frontier_never_trails_position() {
     let spec = AudioSpec::stereo(NonZeroU32::new(1_000).expect("millisecond rate"));
     let mut packets = PacketRing::new(spec, Duration::from_secs(1), 4);
-    packets.push(PcmPacket::Chunk(Box::new(chunk(
+    packets.push(PcmPacket::Chunk(chunk(
         spec,
         SegmentId::FIRST,
         0,
         917,
         &[0.5; 2],
-    ))));
-    packets.push(PcmPacket::Chunk(Box::new(chunk(
+    )));
+    packets.push(PcmPacket::Chunk(chunk(
         spec,
         SegmentId::FIRST,
         1,
         656,
         &[0.5; 2],
-    ))));
+    )));
     let pcm = Box::new(packets.receiver.take().expect("receiver"));
     let (mut mixer, mut ends) = mixer();
     send(
@@ -110,7 +110,7 @@ fn snapshot_carries_the_owner_origin_without_rewriting_raw_pcm_position() {
         Duration::from_millis(717),
     );
     let data = chunk(spec, SegmentId::FIRST, 0, 1_500, &[0.5; 338]);
-    packets.push(PcmPacket::Chunk(Box::new(data)));
+    packets.push(PcmPacket::Chunk(data));
     let pcm = Box::new(packets.receiver.take().expect("receiver"));
     let (mut mixer, mut ends) = mixer();
     send(

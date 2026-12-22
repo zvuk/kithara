@@ -172,7 +172,6 @@ pub(crate) struct ProductHarness {
     provider: Provider,
     grids: Vec<Arc<BeatGridModel>>,
     worker: PlayWorker<TestPools>,
-    trajectory: TempoTrajectory,
     operation_grid: Option<kithara::warp::BeatGridSnapshot>,
     capture_marks: Vec<(SessionFrame, TrackId, SlotSnapshot)>,
     host_grids: Vec<(SessionFrame, kithara::warp::BeatGridSnapshot)>,
@@ -557,7 +556,6 @@ fn linked_mixer() -> kithara::play::DeckMixerConfig {
 fn linked_queue(
     case: SyncCase,
     worker: &PlayWorker<TestPools>,
-    trajectory: &TempoTrajectory,
     observation: &Arc<Mutex<LinkObservation>>,
     block_frames: usize,
     track: Option<TrackSettings>,
@@ -567,7 +565,6 @@ fn linked_queue(
             LinkedConfig::builder()
                 .inner(ObservedFactory::new(observation.clone()))
                 .settings(LinkConfig::default())
-                .trajectory(trajectory.clone())
                 .build(),
         ))
         .mixer(linked_mixer())
@@ -694,7 +691,6 @@ impl ProductHarness {
         let queue = linked_queue(
             case,
             &self.worker,
-            &self.trajectory,
             &observation,
             self.block_frames,
             self.track,
@@ -761,7 +757,6 @@ impl ProductHarness {
                     .build(),
             )
             .build();
-        let trajectory = settings.trajectory();
         let session = HostConfig::offline(pools)
             .fx_rack(fx)
             .max_block_frames(render_block_frames)
@@ -803,14 +798,7 @@ impl ProductHarness {
                 capture: Some(LinkCapture::default()),
                 ..LinkObservation::default()
             }));
-            let queue = linked_queue(
-                case,
-                &worker,
-                &trajectory,
-                &observation,
-                block_frames,
-                track,
-            );
+            let queue = linked_queue(case, &worker, &observation, block_frames, track);
             let deck = host
                 .insert_linked(queue, observation)
                 .await
@@ -862,7 +850,6 @@ impl ProductHarness {
             provider,
             grids: prepared.grids().to_vec(),
             worker,
-            trajectory,
             operation_grid: None,
             capture_marks: Vec::new(),
             host_grids: Vec::new(),
@@ -1667,13 +1654,18 @@ impl ProductHarness {
                 snapshot.track.status,
                 OwnerTrackStatus::Playing { .. }
             ));
-            assert!(
-                matches!(
-                    snapshot.sync,
-                    kithara::link::SyncStatus::On | kithara::link::SyncStatus::Correcting { .. }
-                ),
-                "a playing synchronized track must expose its steady binding or finite correction"
-            );
+            if case.id == TUNNEL_STEADY_PROGRAM.id {
+                assert_eq!(snapshot.sync, kithara::link::SyncStatus::On);
+            } else {
+                assert!(
+                    matches!(
+                        snapshot.sync,
+                        kithara::link::SyncStatus::On
+                            | kithara::link::SyncStatus::Correcting { .. }
+                    ),
+                    "a playing synchronized track must expose its steady binding or finite correction"
+                );
+            }
             let evaluation_rate = deck
                 .observe(|observation| observation.consumed_rate)
                 .expect("real DeckPass grid evaluation axis");

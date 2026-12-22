@@ -1336,7 +1336,7 @@ mod tests {
             );
             let mut host = native_pools::host(HostConfig::offline(pools).build()).expect("Host");
             let queue = FfiQueue::new(
-                QueueConfig::with_factory(native_pools::factory(host.settings()))
+                QueueConfig::with_factory(native_pools::factory())
                     .prep(ResourcePrep::builder().worker(worker).build())
                     .runtime(crate::FFI_RUNTIME.clone())
                     .build(),

@@ -131,13 +131,13 @@ pub fn mixer_with_shape(
 pub fn pcm_samples(seconds: f64, samples: &[f32], ended: bool) -> Box<PcmReceiver> {
     let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate"));
     let mut ring = PacketRing::new(spec, Duration::from_secs_f64(seconds), 2);
-    ring.push(PcmPacket::Chunk(Box::new(chunk(
+    ring.push(PcmPacket::Chunk(chunk(
         spec,
         SegmentId::FIRST,
         0,
         0,
         samples,
-    ))));
+    )));
     if ended {
         let mut end = chunk(
             spec,
@@ -147,7 +147,7 @@ pub fn pcm_samples(seconds: f64, samples: &[f32], ended: bool) -> Box<PcmReceive
             &[],
         );
         end.meta.end_of_track = true;
-        ring.push(PcmPacket::Chunk(Box::new(end)));
+        ring.push(PcmPacket::Chunk(end));
     }
     Box::new(ring.receiver.take().expect("receiver"))
 }

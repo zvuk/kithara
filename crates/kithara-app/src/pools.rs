@@ -6,8 +6,6 @@ use kithara::{
     play::{PlayError, PlayWorker, PlaybackResamplerBackend, PlayerFactory, ResourceConfig},
     queue::{Queue, QueueControl, TrackSource},
 };
-#[cfg(feature = "gui")]
-use kithara::{host::HostSettings, link::LinkedConfig};
 use serde::Deserialize;
 
 mod consts {
@@ -64,13 +62,12 @@ pub fn host(config: HostConfig<AppPools>) -> Result<AppHost, PlayError> {
     })
 }
 
-/// The track factory of a deck queue on a host running `settings`.
+/// The track factory of a deck queue.
 #[cfg(feature = "gui")]
-pub(crate) fn factory(settings: HostSettings) -> LinkedFactory<PlayerFactory> {
+pub(crate) fn factory() -> LinkedFactory<PlayerFactory> {
     LinkedFactory::new(
-        LinkedConfig::builder()
+        kithara::link::LinkedConfig::builder()
             .inner(PlayerFactory)
-            .trajectory(settings.trajectory())
             .build(),
     )
 }

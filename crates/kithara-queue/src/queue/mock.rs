@@ -293,10 +293,10 @@ pub(crate) fn synthetic_loaded(
     let samples = vec![0.5; frames * usize::from(source.spec.channels())];
     let region = pools();
     let mut packets = PacketRing::with_duration(source.spec, source.media_end, 2);
-    packets.push(PcmPacket::Chunk(Box::new(AudioChunk::new(
+    packets.push(PcmPacket::Chunk(AudioChunk::new(
         source,
         sample_buffer(&region, &samples),
-    ))));
+    )));
     let receiver = packets.receiver.take().expect("fixture receiver");
     let pcm = Box::new(receiver);
     let opened = kithara_play::OpenedTrack {

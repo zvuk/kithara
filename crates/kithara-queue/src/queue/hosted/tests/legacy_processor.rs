@@ -365,7 +365,7 @@ impl ThresholdRig {
                     .media_end,
                 declared
             );
-            packets.push(PcmPacket::Chunk(Box::new(AudioChunk::new(
+            packets.push(PcmPacket::Chunk(AudioChunk::new(
                 AudioChunkInfo {
                     frames: 0,
                     lane_frame: source.lane_frame + u64::from(source.frames),
@@ -376,7 +376,7 @@ impl ThresholdRig {
                     ..source
                 },
                 kithara_test_utils::bufpool::sample_buffer(&pools(), &[]),
-            ))));
+            )));
             loaded.opened = opened;
             rig.source_packets = Some(packets);
         }
