@@ -1250,7 +1250,14 @@ fn stress_execute_runs_the_portable_command_on_the_subject() {
     let stress_env = mapping_field(run, "env")
         .as_mapping()
         .expect("run environment is a mapping");
-    assert_eq!(stress_env.len(), 10);
+    for (key, value) in stress_env {
+        if let Some(text) = value.as_str() {
+            assert!(
+                !text.contains("secrets."),
+                "stress env {key:?} must not reference secrets"
+            );
+        }
+    }
     for (name, expected) in [
         ("CONTROLLER_SHA", "${{ job.workflow_sha }}"),
         ("COUNT", "${{ inputs.count || vars.KITHARA_STRESS_COUNT }}"),
@@ -1268,6 +1275,7 @@ fn stress_execute_runs_the_portable_command_on_the_subject() {
     ] {
         assert_eq!(mapping_field(stress_env, name).as_str(), Some(expected));
     }
+    assert_timeout_override_vars(stress_env, "stress.yml::execute::Execute the stress run");
     let execute_script = mapping_field(run, "run")
         .as_str()
         .expect("run command is a script")
@@ -5341,4 +5349,67 @@ fn dispatch_verifies_the_plan_before_any_caller_admission_flags_are_used() {
         r#"if [ -z "$PLAN_REQUEST" ] || [ -z "$PLAN_POLICY" ] || [ -z "$PLAN_GENERATION" ]; then"#
     ));
     assert!(render_script.contains(r#"--generation "$PLAN_GENERATION""#));
+}
+
+fn assert_timeout_override_vars(env: &Mapping, context: &str) {
+    for (name, expected) in [
+        (
+            "KITHARA_TEST_FLASH_TIMEOUT_SECS",
+            "${{ vars.KITHARA_TEST_FLASH_TIMEOUT_SECS }}",
+        ),
+        (
+            "KITHARA_TEST_QUICK_TIMEOUT_SECS",
+            "${{ vars.KITHARA_TEST_QUICK_TIMEOUT_SECS }}",
+        ),
+        (
+            "KITHARA_TEST_LONG_TIMEOUT_SECS",
+            "${{ vars.KITHARA_TEST_LONG_TIMEOUT_SECS }}",
+        ),
+        (
+            "KITHARA_TEST_HEAVY_TIMEOUT_SECS",
+            "${{ vars.KITHARA_TEST_HEAVY_TIMEOUT_SECS }}",
+        ),
+        (
+            "KITHARA_TEST_NETWORK_TIMEOUT_SECS",
+            "${{ vars.KITHARA_TEST_NETWORK_TIMEOUT_SECS }}",
+        ),
+    ] {
+        assert_eq!(
+            mapping_field(env, name).as_str(),
+            Some(expected),
+            "{context} missing {name}"
+        );
+    }
+}
+
+#[test]
+fn test_workflows_forward_timeout_override_vars() {
+    for (workflow_name, job_name, step_name) in [
+        ("lane.yml", "run", "Run the lane"),
+        (
+            "ui.yml",
+            "test",
+            "Run every UI test and photograph both hosts",
+        ),
+        ("windows.yml", "windows", "Run tests"),
+        (
+            "windows.yml",
+            "diagnostics",
+            "Run diagnostic test selection",
+        ),
+        (
+            "android.yml",
+            "android",
+            "Run instrumentation and Rust tests",
+        ),
+        ("stress.yml", "execute", "Execute the stress run"),
+    ] {
+        let workflow = github_workflow(workflow_name);
+        let job = workflow_job(workflow_jobs(&workflow), job_name);
+        let step = named_step(job, step_name);
+        let env = mapping_field(step, "env")
+            .as_mapping()
+            .expect("step env is a mapping");
+        assert_timeout_override_vars(env, &format!("{workflow_name}::{job_name}::{step_name}"));
+    }
 }
