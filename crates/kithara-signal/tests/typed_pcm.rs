@@ -1,4 +1,8 @@
-use std::{fmt::Debug, mem::size_of, num::NonZeroU32};
+use std::{
+    fmt::Debug,
+    mem::size_of,
+    num::{NonZeroU32, NonZeroU64},
+};
 
 use kithara_bufpool::{
     HasPool, OverallBudget, PoolConfig, PoolRegion, PoolSlot, PooledVec, VecKey,
@@ -589,6 +593,41 @@ fn disjoint_sample_mutation_keeps_validated_storage() {
         .expect("silence");
     assert_eq!(raws(planar.channel(0).expect("left")), [4, 4]);
     assert_eq!(raws(planar.channel(1).expect("right")), [0, 0]);
+}
+
+#[kithara::test]
+#[case::render_revision(8, NonZeroU64::new(13))]
+#[case::mapping_revision(7, NonZeroU64::new(14))]
+#[case::missing_mapping_revision(7, None)]
+fn mapped_chunks_reject_revision_mismatches(
+    #[case] render_revision: u64,
+    #[case] mapping_revision: Option<NonZeroU64>,
+) {
+    let spec = stereo();
+    let pools = typed_pools::<i16, <i16 as SampleRepr>::DefaultPolicy, 8>(BUDGET);
+    let values = [1_i16, 2, 3, 4];
+    let span = SourceSpan::new(0, 2, spec.sample_rate, 2)
+        .expect("span")
+        .with_render_revision(7)
+        .with_mapping_revision(NonZeroU64::new(13));
+    let meta = AudioChunkInfo {
+        source_span: Some(span),
+        render_revision: span.render_revision(),
+        mapping_revision: span.mapping_revision(),
+        ..info(spec, 2, 0)
+    };
+    assert!(Chunk::<i16>::new(meta, pooled(&pools, &values)).is_ok());
+    assert!(matches!(
+        Chunk::<i16>::new(
+            AudioChunkInfo {
+                render_revision,
+                mapping_revision,
+                ..meta
+            },
+            pooled(&pools, &values)
+        ),
+        Err(SignalError::ChunkMetadata)
+    ));
 }
 
 #[kithara::test]

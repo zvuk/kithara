@@ -47,6 +47,8 @@ impl<T: SampleRepr, P: SamplePolicy<T>, const N: usize> Chunk<T, P, N> {
         }
         if let Some(span) = meta.source_span {
             if span.output_frames() != u64::from(meta.frames)
+                || span.render_revision() != meta.render_revision
+                || span.mapping_revision() != meta.mapping_revision
                 || span.position_at(0) != Some(meta.timestamp)
                 || span.position_at(span.output_frames()) != Some(meta.end_timestamp)
             {
