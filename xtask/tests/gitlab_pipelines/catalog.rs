@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 
-use serde_yaml::Value;
-
 use super::{
-    GitlabConfig, effective_rule_decision, flatten_job_rules, lane_catalog, workspace_root,
+    GitlabConfig, Value, effective_rule_decision, flatten_job_rules, lane_catalog, workspace_root,
 };
 
 #[test]

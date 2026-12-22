@@ -149,7 +149,10 @@ impl SeleniumConfig {
                 .unwrap_or_else(|_| "chromedriver".to_string()),
             geckodriver_path: env::var("GECKODRIVER").unwrap_or_else(|_| "geckodriver".to_string()),
             headless: env_bool("KITHARA_SELENIUM_HEADLESS", true),
-            page_url_override: env::var("KITHARA_SELENIUM_PAGE_URL").ok(),
+            page_url_override: env::var("KITHARA_SELENIUM_PAGE_URL")
+                .ok()
+                .map(|url| url.trim().to_string())
+                .filter(|url| !url.is_empty()),
             startup_timeout: Duration::from_secs(env_u64(
                 "KITHARA_SELENIUM_STARTUP_TIMEOUT_SECS",
                 consts::DEFAULT_STARTUP_TIMEOUT.as_secs(),
