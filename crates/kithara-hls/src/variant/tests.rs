@@ -1228,6 +1228,46 @@ async fn an_unsized_init_keeps_its_own_reader_demand() {
 }
 
 #[kithara::test(tokio)]
+async fn reader_wait_phase_reports_unsized_ext_x_map_init_downloading() {
+    let ctx = test_ctx(3);
+    let v = VariantParts {
+        init: Some(make_placeholder_init(0, &ctx.scope)),
+        segments: vec![make_seg(0, 64, &ctx.scope)],
+        codec: None,
+        container: None,
+    }
+    .into_variant(0, &ctx, PlaylistTail::Complete);
+    let profile = ReaderProfile::new(
+        ReaderInput::InitOnly,
+        ReaderWarmup::None,
+        NonZeroU64::new(32).expect("read-ahead bytes"),
+    );
+    let preparation = v
+        .prepare_reader(profile, Duration::ZERO)
+        .expect("prepare reader");
+    assert!(!v.reader_is_ready(&preparation).expect("readiness check"));
+    v.flow.queue.lock().clear();
+    assert_eq!(v.reader_wait_phase(&preparation), SourcePhase::Waiting);
+
+    let init = v.init().expect("declared init");
+    let _claim = init
+        .state()
+        .try_claim(
+            PlannedFetch::Init,
+            v.flow.queue.revision(),
+            Arc::downgrade(&v),
+            ctx.signal.clone(),
+        )
+        .expect("init claim");
+
+    assert_eq!(
+        v.reader_wait_phase(&preparation),
+        SourcePhase::WaitingDemand,
+        "unsized EXT-X-MAP init downloading must report WaitingDemand"
+    );
+}
+
+#[kithara::test(tokio)]
 async fn seek_point_at_time_returns_bounds_and_clamps() {
     let ctx = test_ctx(3);
     let v = make_var(0, 0, &[100, 100, 100], &ctx);

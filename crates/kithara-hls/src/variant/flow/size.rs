@@ -441,4 +441,33 @@ mod tests {
             "waiting segment 1 body fetch must not be starved by stale placeholder probes"
         );
     }
+
+    #[kithara::test(tokio)]
+    async fn pruning_stale_size_demand_never_drops_replacement_seek_inflight_key() {
+        use kithara_stream::{AudioCodec, ContainerFormat};
+
+        let ctx = test_ctx(4);
+        let variant = VariantParts {
+            init: None,
+            segments: (0..10)
+                .map(|index| make_placeholder_seg(index, 256, &ctx.scope))
+                .collect(),
+            codec: Some(AudioCodec::Pcm),
+            container: Some(ContainerFormat::Wav),
+        }
+        .into_variant(0, &ctx, crate::variant::PlaylistTail::Complete);
+
+        variant.enqueue_size_demand(SizeDemand::Segment(1));
+        assert!(variant.pop_next_active_size_demand().is_none());
+
+        variant.set_exact_byte_seek_demand(512);
+        let popped = variant.pop_next_active_size_demand();
+        assert_eq!(popped, Some(SizeDemand::Segment(0)));
+        let second = variant.pop_next_active_size_demand();
+        assert_eq!(second, Some(SizeDemand::Segment(1)));
+        assert!(
+            variant.pop_next_active_size_demand().is_none(),
+            "active replacement seek key must remain inflight without duplicate dispatch"
+        );
+    }
 }

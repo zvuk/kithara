@@ -202,7 +202,11 @@ where
                     return SourcePhase::Waiting;
                 };
                 if header.is_empty() {
-                    SourcePhase::Waiting
+                    if self.has_init() {
+                        self.phase_at(0..1)
+                    } else {
+                        SourcePhase::Waiting
+                    }
                 } else {
                     self.phase_at(header)
                 }

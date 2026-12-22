@@ -162,8 +162,14 @@ impl<T: StreamType> StreamAudioSource<T> {
         control: &dyn VariantControl,
         transition: VariantTransition,
     ) {
-        if self.decode.active().is_source_exhausted()
-            && self.decode.incoming_is_preparing(transition)
+        if !self.decode.active().is_source_exhausted()
+            || !self.decode.incoming_is_preparing(transition)
+            || control.transition_demand_in_flight(transition)
+        {
+            return;
+        }
+        self.take_prepared_incoming(control, transition);
+        if self.decode.incoming_is_preparing(transition)
             && !control.transition_demand_in_flight(transition)
         {
             debug!(

@@ -1917,6 +1917,91 @@ async fn retained_preparing_with_outgoing_eof_and_active_demand_is_not_aborted(
 }
 
 #[kithara::test(tokio)]
+async fn retained_preparing_with_outgoing_eof_recovers_when_reader_becomes_ready_before_abort_check(
+    route_pcm: RoutePcm,
+) {
+    struct ReadyDuringDemandCheckControl(Arc<crate::pipeline::source::tests::rebuild::TestControl>);
+
+    impl kithara_stream::VariantControl for ReadyDuringDemandCheckControl {
+        fn abort_variant(&self, transition: VariantTransition) -> bool {
+            self.0.abort_variant(transition)
+        }
+
+        fn bind_active_reader(
+            &self,
+            reader: kithara_stream::OpenedReader,
+        ) -> kithara_stream::OpenedReader {
+            self.0.bind_active_reader(reader)
+        }
+
+        fn format_change_segment_range(
+            &self,
+        ) -> kithara_stream::StreamResult<std::ops::Range<u64>> {
+            self.0.format_change_segment_range()
+        }
+
+        fn plan_variant_reader(
+            &self,
+            landing: Option<Duration>,
+        ) -> kithara_stream::StreamResult<Option<VariantReaderPlan>> {
+            self.0.plan_variant_reader(landing)
+        }
+
+        fn prepare_variant_reader(
+            &self,
+            plan: VariantReaderPlan,
+            profile: kithara_stream::ReaderProfile,
+        ) -> kithara_stream::StreamResult<Option<VariantTransition>> {
+            self.0.prepare_variant_reader(plan, profile)
+        }
+
+        fn promote_variant(&self, transition: VariantTransition) -> VariantPromotion {
+            self.0.promote_variant(transition)
+        }
+
+        fn take_prepared_variant_reader(
+            &self,
+            transition: VariantTransition,
+        ) -> kithara_stream::StreamResult<kithara_stream::VariantReaderTake> {
+            self.0.take_prepared_variant_reader(transition)
+        }
+
+        fn transition_demand_in_flight(&self, transition: VariantTransition) -> bool {
+            self.0.set_exact_reader_ready();
+            self.0.transition_demand_in_flight(transition)
+        }
+    }
+
+    let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
+    let preparation_wake = PreparationWake::install(&mut fixture.source);
+    assert!(matches!(
+        fixture.source.step_track(),
+        TrackStep::Produced(_)
+    ));
+    let plan = incoming_plan();
+    let transition = plan.transition();
+    fixture.control.set_exact_plan(plan);
+    fixture.control.set_promotion(VariantPromotion::Promoted);
+    fixture.source.variant_control = Some(Arc::new(ReadyDuringDemandCheckControl(Arc::clone(
+        &fixture.control,
+    ))));
+    fixture.source.decode.mark_source_exhausted();
+
+    fixture.source.prepare_deferred();
+    fixture.source.finish_deferred();
+    assert_eq!(fixture.control.aborted_transition(), None);
+    assert_eq!(
+        fixture.source.decode.incoming_transition(),
+        Some(transition)
+    );
+    assert!(!fixture.source.decode.incoming_is_preparing(transition));
+
+    wait_for_promotion_attempt(&mut fixture, &preparation_wake, transition, 1).await;
+    assert_eq!(fixture.source.decode.incoming_transition(), None);
+    assert_eq!(fixture.control.promote_calls(), 1);
+}
+
+#[kithara::test(tokio)]
 async fn retained_building_with_outgoing_eof_completes_when_build_delivers(route_pcm: RoutePcm) {
     let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
     let preparation_wake = PreparationWake::install(&mut fixture.source);
