@@ -1,10 +1,11 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 use anyhow::{Context, Result, bail};
+use cargo_metadata::Message;
 use clap::Args;
 use kithara_devtools::{Ctx, common::project::TestCommandConfig};
 use tracing::info;
@@ -33,9 +34,10 @@ pub(crate) fn run(args: &ParityArgs, ctx: &Ctx) -> Result<()> {
         }
     }
 
+    let executable = build_gallery(&ctx.root, profile)?;
     let gallery = Gallery {
         root: &ctx.root,
-        profile,
+        executable: &executable,
     };
     gallery.shoot("the gallery through iced", &dir.join("iced"), &[])?;
     gallery.shoot(
@@ -73,28 +75,54 @@ fn ui_profile(test: &TestCommandConfig) -> Result<&str> {
         .context("UI parity requires the UI test lane's Cargo profile")
 }
 
+fn gallery_build_command(root: &Path, profile: &str) -> Command {
+    let mut command = Command::new("cargo");
+    command.current_dir(root).args([
+        "build",
+        "--profile",
+        profile,
+        "-p",
+        "kithara-ui-gallery",
+        "--bin",
+        "gallery",
+        "--features",
+        "masonry",
+        "--message-format=json-render-diagnostics",
+    ]);
+    command
+}
+
+fn build_gallery(root: &Path, profile: &str) -> Result<PathBuf> {
+    let output = gallery_build_command(root, profile)
+        .stderr(Stdio::inherit())
+        .output()
+        .context("build the gallery with both hosts")?;
+    if !output.status.success() {
+        bail!("gallery build failed with {}", output.status);
+    }
+    for message in Message::parse_stream(output.stdout.as_slice()) {
+        if let Message::CompilerArtifact(artifact) =
+            message.context("read gallery build artifacts")?
+            && artifact.target.name == "gallery"
+            && let Some(executable) = artifact.executable
+        {
+            return Ok(executable.into_std_path_buf());
+        }
+    }
+    bail!("Cargo did not report the gallery executable")
+}
+
 /// The gallery program built with both hosts in it, which is what photographs
 /// a set through either one and what compares two sets.
 struct Gallery<'root> {
     root: &'root Path,
-    profile: &'root str,
+    executable: &'root Path,
 }
 
 impl Gallery<'_> {
     fn command(&self) -> Command {
-        let mut command = Command::new("cargo");
-        command.current_dir(self.root).args([
-            "run",
-            "--profile",
-            self.profile,
-            "-p",
-            "kithara-ui-gallery",
-            "--bin",
-            "gallery",
-            "--features",
-            "masonry",
-            "--",
-        ]);
+        let mut command = Command::new(self.executable);
+        command.current_dir(self.root);
         command
     }
 
@@ -173,7 +201,7 @@ mod tests {
 
     use kithara_devtools::common::project::{TestCommandConfig, TestLaneConfig};
 
-    use super::{Gallery, studio_command, ui_profile};
+    use super::{Gallery, gallery_build_command, studio_command, ui_profile};
 
     #[test]
     fn parity_requires_a_configured_ui_cargo_profile() {
@@ -213,17 +241,30 @@ mod tests {
     fn every_step_runs_the_gallery_built_with_both_hosts() {
         let command = Gallery {
             root: Path::new("/work"),
-            profile: "configured-ui-profile",
+            executable: Path::new("/build/gallery"),
         }
         .command();
-        let args: Vec<_> = command.get_args().map(OsStr::to_string_lossy).collect();
+        assert_ne!(
+            command.get_program(),
+            OsStr::new("cargo"),
+            "captures must execute the already built gallery"
+        );
+        assert_eq!(command.get_program(), OsStr::new("/build/gallery"));
+        assert_eq!(command.get_args().count(), 0);
+        let build = gallery_build_command(Path::new("/work"), "configured-ui-profile");
+        let args: Vec<_> = build.get_args().map(OsStr::to_string_lossy).collect();
+        assert_eq!(args[0], "build");
+        assert!(
+            args.iter()
+                .any(|arg| arg == "--message-format=json-render-diagnostics")
+        );
         let features = args
             .iter()
             .position(|arg| arg == "--features")
             .and_then(|at| args.get(at + 1));
         assert_eq!(features.map(AsRef::as_ref), Some("masonry"));
         for command in [
-            command,
+            build,
             studio_command(
                 Path::new("/work"),
                 Path::new("/work/studio"),

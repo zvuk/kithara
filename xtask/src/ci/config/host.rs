@@ -458,9 +458,9 @@ const fn default_cores() -> usize {
     10
 }
 
-/// Two admitted jobs: what the disk budget and the core count agree on. Two
-/// keep the required parallelism while leaving four Cargo workers to each on
-/// this ten-core host; three measured slower and evicted a third test tree.
+/// One general build and one device consumer. More general admissions need
+/// room for another checkout and build tree, so larger hosts set this value
+/// in their installed profile.
 const fn default_job_concurrency() -> usize {
     2
 }

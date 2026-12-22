@@ -415,6 +415,9 @@ fn render_configuration(
                 "ulimit":{"nice":format!("{limit}:{limit}",limit=Container::NICE_LIMIT)}
             }
         });
+        if let Some(quota) = job.cpu_quota {
+            config["docker"]["cpus"] = json!(quota.to_string());
+        }
         if let Some(ca_file) = ca_file {
             config["tls-ca-file"] = json!(ca_file);
         }
@@ -499,6 +502,34 @@ mod tests {
     use crate::ci::{
         config::fixture, host::linux::profile::tests::gitlab_fixture, process::Recording,
     };
+
+    #[test]
+    fn broadened_affinity_has_a_quota_in_native_job_containers() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut host = setup(directory.path());
+        host.runners[0].cpus = 4;
+        host.runners[0].cpu_affinity = (8..32).collect();
+        let cpusets = super::super::cpu::assignments(&host, 32).unwrap();
+        let config: toml::Value =
+            toml::from_str(&configuration(&host, &fixture().pins, &cpusets).unwrap()).unwrap();
+        let runner = &config["runners"][0];
+        assert_eq!(runner["docker"]["cpus"].as_str(), Some("4"));
+        assert_eq!(
+            runner["docker"]["cpuset_cpus"]
+                .as_str()
+                .unwrap()
+                .split(',')
+                .count(),
+            24
+        );
+        assert!(
+            runner["environment"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry.as_str() == Some("CARGO_BUILD_JOBS=4"))
+        );
+    }
 
     fn configuration(host: &LinuxHost, pins: &CiPins, cpusets: &[String]) -> Result<String> {
         let original = read_config(&host.gitlab.as_ref().unwrap().config_file)?;

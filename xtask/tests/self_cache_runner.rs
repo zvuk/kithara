@@ -3,7 +3,7 @@
 use std::{
     env, fs,
     io::{self, BufRead, BufReader, ErrorKind, Read, Write},
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt as _},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     sync::{Arc, Barrier, mpsc},
@@ -15,7 +15,7 @@ use anyhow::{Context, Result, anyhow};
 use kithara_devtools::lock::FileLock;
 use nix::{
     errno::Errno,
-    sys::signal::{Signal, kill},
+    sys::signal::{Signal, kill, killpg},
     unistd::Pid,
 };
 use tempfile::TempDir;
@@ -1237,6 +1237,48 @@ fn public_status_errors_do_not_start_cargo() -> Result<()> {
 }
 
 #[test]
+fn a_stale_cache_with_an_incompatible_refresh_bootstraps_from_source() -> Result<()> {
+    let fixture = Fixture::new()?;
+    assert_success(&fixture.bootstrap()?);
+    let before = fixture.active_generation()?;
+    write_executable(
+        &fixture.active_binary()?,
+        r#"#!/bin/sh
+case "$1 $2" in
+  'self-cache probe') exit 0 ;;
+  'self-cache status') printf 'stale\n' ;;
+  'self-cache refresh') printf 'incompatible refresh config\n' >&2; exit 92 ;;
+  *) exit 2 ;;
+esac
+"#,
+    )?;
+    fs::write(
+        fixture.root.join("xtask/src/main.rs"),
+        "fn main() { changed(); }\n",
+    )?;
+    fixture.install_outer_bootstrap_cargo()?;
+    let current = fs::read_to_string(&fixture.justfile)?;
+    fs::write(
+        &fixture.justfile,
+        current.replace(
+            "stale) exec just _xtask-refresh stale </dev/null ;;",
+            "stale) ;;",
+        ),
+    )?;
+    let before_fix = fixture.just(&fixture.root, &["_xtask-ready"], None)?;
+    assert!(!before_fix.status.success());
+    assert!(String::from_utf8_lossy(&before_fix.stderr).contains("incompatible refresh config"));
+    fs::write(&fixture.justfile, current)?;
+
+    let output = fixture.just(&fixture.root, &["_xtask-ready"], None)?;
+
+    assert_success(&output);
+    assert_ne!(fixture.active_generation()?, before);
+    assert_success(&fixture.cached(&["self-cache", "status"])?);
+    Ok(())
+}
+
+#[test]
 fn legacy_status_errors_are_rechecked_by_the_refresh_owner() -> Result<()> {
     for valid_config in [true, false] {
         let fixture = Fixture::new()?;
@@ -1369,6 +1411,91 @@ printf '%s\n' "$SELF_CACHE_BOOTSTRAP_ARTIFACT"
     assert_eq!(fixture.generation_count()?, 2);
     assert!(!fixture.git_log.exists());
     Ok(())
+}
+
+#[test]
+fn a_delayed_stale_observation_does_not_rebuild_a_current_generation() -> Result<()> {
+    let fixture = Fixture::new()?;
+    assert_success(&fixture.bootstrap()?);
+    let old_binary = fixture.active_binary()?;
+    let ready = fixture._temp.path().join("observed-stale");
+    let release = fixture._temp.path().join("release-stale");
+    write_executable(
+        &old_binary,
+        r#"#!/bin/sh
+case "$1 $2" in
+  'self-cache probe') exit 0 ;;
+  'self-cache status')
+    if [ -n "${SELF_CACHE_DELAY_READY-}" ]; then
+      : > "$SELF_CACHE_DELAY_READY"
+      waited=0
+      while [ ! -e "$SELF_CACHE_DELAY_RELEASE" ]; do
+        waited=$((waited + 1))
+        if [ "$waited" -gt 6000 ]; then
+          printf 'delayed stale status release wait expired\n' >&2
+          exit 1
+        fi
+        sleep 0.01
+      done
+    fi
+    printf 'stale\n'
+    exit 0
+    ;;
+esac
+exec "$SELF_CACHE_TEST_XTASK" "$@"
+"#,
+    )?;
+    fs::write(
+        fixture.root.join("xtask/src/main.rs"),
+        "fn main() { changed(); }\n",
+    )?;
+    write_executable(
+        &fixture.bootstrap_cargo,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SELF_CACHE_CARGO_LOG\"\nprintf '%s\\n' \"$SELF_CACHE_BOOTSTRAP_ARTIFACT\"\n",
+    )?;
+    let child = fixture
+        .just_command(&fixture.root, &["_xtask-ready"])?
+        .env("SELF_CACHE_DELAY_READY", &ready)
+        .env("SELF_CACHE_DELAY_RELEASE", &release)
+        .process_group(0)
+        .spawn()?;
+    let mut delayed = DelayedStatus {
+        child,
+        release: &release,
+        reaped: false,
+    };
+    let readiness = wait_for_file(&ready, &mut delayed.child);
+    delayed.reaped = delayed.child.try_wait()?.is_some();
+    readiness?;
+    assert_success(&fixture.just(&fixture.root, &["_xtask-ready"], None)?);
+    let published = fixture.active_generation()?;
+    fs::write(&release, [])?;
+    let status = delayed.child.wait()?;
+    delayed.reaped = true;
+    assert!(status.success(), "delayed status command failed: {status}");
+    assert_eq!(fixture.active_generation()?, published);
+    assert_eq!(fs::read_to_string(&fixture.cargo_log)?.lines().count(), 1);
+    Ok(())
+}
+
+struct DelayedStatus<'a> {
+    child: Child,
+    release: &'a Path,
+    reaped: bool,
+}
+
+impl Drop for DelayedStatus<'_> {
+    fn drop(&mut self) {
+        if self.reaped {
+            return;
+        }
+        let _ = fs::write(self.release, []);
+        if let Ok(pid) = i32::try_from(self.child.id()) {
+            let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 #[test]
@@ -1559,7 +1686,12 @@ fn a_stale_ci_self_cache_refreshes_where_the_bootstrap_builds() -> Result<()> {
     );
     assert_eq!(
         fs::read_to_string(&fixture.cargo_log)?,
-        cargo_build_log(&fs::canonicalize(&fixture.root)?, &xtask)
+        format!(
+            "{}run --locked --manifest-path {}/Cargo.toml -p xtask --bin xtask -- self-cache bootstrap\ntarget={}\n",
+            cargo_build_log(&fs::canonicalize(&fixture.root)?, &xtask),
+            fixture.root.display(),
+            xtask.display(),
+        )
     );
     assert!(xtask.join("sources.tsv").is_file());
     Ok(())
@@ -1605,7 +1737,12 @@ fn a_cached_ci_worker_refreshes_a_checkout_without_its_bootstrap_driver() -> Res
     assert!(!output.status.success(), "the fixture Cargo refuses builds");
     assert_eq!(
         fs::read_to_string(&fixture.cargo_log)?,
-        cargo_build_log(&fs::canonicalize(&fixture.root)?, &fixture.target)
+        format!(
+            "{}run --locked --manifest-path {}/Cargo.toml -p xtask --bin xtask -- self-cache bootstrap\ntarget={}\n",
+            cargo_build_log(&fs::canonicalize(&fixture.root)?, &fixture.target),
+            fixture.root.display(),
+            fixture.target.display(),
+        )
     );
     assert!(fixture.target.join("sources.tsv").is_file());
     Ok(())

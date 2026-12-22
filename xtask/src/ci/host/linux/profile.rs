@@ -158,10 +158,15 @@ pub(crate) struct LinuxRunner {
     /// Optional slot volume for this runner. Slots retain their cache scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) build_slots_root: Option<PathBuf>,
-    /// How many cores one job can use, given as a core set rather than a share.
-    /// A CFS quota throttles silently, so `nproc` and Cargo still see all host
-    /// cores. A core set makes the container view accurate.
+    /// CPU budget for one job. Without an affinity override, the allocator
+    /// assigns this many logical CPUs and Cargo sees that set.
     pub(crate) cpus: u32,
+    /// Optional scheduler affinity for an ordinary runner. With an explicit
+    /// set, `cpus` also sets the
+    /// container CPU quota and Cargo worker count. Other runners keep their
+    /// assigned CPU sets and no CFS quota.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) cpu_affinity: Vec<usize>,
     pub(crate) memory: String,
     /// Labels a workflow selects this runner by.
     pub(crate) labels: Vec<String>,

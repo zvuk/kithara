@@ -23,7 +23,10 @@ use kithara_integration_tests::{
     audio_artifact::{AudioArtifactTap, artifact_label},
     offline::{
         OfflineHostRender,
-        linked::{LinkCapture, LinkReceiptOrigin, LinkVerdict},
+        linked::{
+            LinkCapture, LinkOwnerInput, LinkOwnerInputKind, LinkReceiptOrigin, LinkSpeed,
+            LinkVerdict,
+        },
     },
 };
 use kithara_render::bridge::{Fade, FadeDir, Slot, SlotSnapshot, SlotState};
@@ -3254,6 +3257,19 @@ fn assert_gains(o: &LinkObservation, mixer: DeckMixerConfig) {
     }
 }
 
+/// Select retime inputs with a recorded trajectory.
+fn published_retimes(o: &LinkObservation, issued: SessionFrame) -> Vec<(usize, &LinkOwnerInput)> {
+    o.owner_inputs
+        .iter()
+        .enumerate()
+        .filter(|(_, input)| {
+            matches!(input.kind, LinkOwnerInputKind::Retime)
+                && input.at.is_some_and(|at| at >= issued)
+                && input.trajectory.is_some()
+        })
+        .collect()
+}
+
 fn assert_retarget(o: &LinkObservation, data: &CapturedMusic) {
     let capture = o.capture.as_ref().expect("capture");
     let (issued, overlap_items) = data
@@ -3269,17 +3285,7 @@ fn assert_retarget(o: &LinkObservation, data: &CapturedMusic) {
         issued < end,
         "request itself occurs before the outgoing native Faded"
     );
-    let retimes: Vec<_> = o
-        .owner_inputs
-        .iter()
-        .enumerate()
-        .filter(|(_, input)| {
-            matches!(
-                input.kind,
-                kithara_integration_tests::offline::linked::LinkOwnerInputKind::Retime
-            ) && input.at.is_some_and(|at| at >= issued)
-        })
-        .collect();
+    let retimes = published_retimes(o, issued);
     assert_eq!(retimes.len(), 1, "one actual owned Host retarget input");
     let retime = retimes[0].1;
     let at = retime.at.expect("actual owned retarget frame");
@@ -3327,6 +3333,199 @@ fn assert_retarget(o: &LinkObservation, data: &CapturedMusic) {
             "both overlap voices actually apply the retarget before Faded"
         );
     }
+    assert_eq!(
+        applied_speed_from_unpublished_tempo(o, issued),
+        None,
+        "an unpublished tempo proposal never applies a lane speed"
+    );
+}
+
+#[kithara::test(native)]
+fn unpublished_tempo_proposals_are_not_committed_retarget_inputs() {
+    let issued = SessionFrame::new(100);
+    let mut observation = LinkObservation {
+        owner_inputs: tempo_inputs_with_one_unpublished_attempt(issued),
+        ..LinkObservation::default()
+    };
+    let committed = published_retimes(&observation, issued);
+    assert_eq!(committed.len(), 1);
+    assert_eq!(
+        committed[0].0, 1,
+        "retain the published input's original index"
+    );
+    observation.owner_inputs.push(LinkOwnerInput {
+        item: None,
+        at: Some(issued),
+        trajectory: observation.owner_inputs[1].trajectory.clone(),
+        kind: LinkOwnerInputKind::Retime,
+    });
+    assert_eq!(published_retimes(&observation, issued).len(), 2);
+}
+
+/// A lane speed the deck applied for a Retime attempt the Host never adopted.
+fn applied_speed_from_unpublished_tempo(
+    o: &LinkObservation,
+    issued: SessionFrame,
+) -> Option<(u64, u64, usize)> {
+    o.speeds.iter().find_map(|speed| {
+        let index = speed.host_input?;
+        let input = o.owner_inputs.get(index)?;
+        if !matches!(input.kind, LinkOwnerInputKind::Retime)
+            || input.trajectory.is_some()
+            || input.at.is_none_or(|at| at < issued)
+        {
+            return None;
+        }
+        let applied = o.placement_receipts.iter().any(|(owner, origin, receipt)| {
+            *owner == speed.item
+                && *origin == LinkReceiptOrigin::Lane
+                && matches!(
+                    receipt,
+                    kithara::play::Settled::Applied { seq, .. } if *seq == speed.seq
+                )
+        });
+        applied.then_some((u64::from(speed.item), speed.seq.get(), index))
+    })
+}
+
+/// One Retime attempt without a trajectory, then one the Host adopted.
+fn tempo_inputs_with_one_unpublished_attempt(issued: SessionFrame) -> Vec<LinkOwnerInput> {
+    let trajectory = TempoTrajectory::new(
+        TempoStep {
+            frame: SessionFrame::new(0),
+            beat: SessionBeat::default(),
+            tempo: Tempo::new(100.0).expect("test tempo"),
+        },
+        std::num::NonZeroU16::new(4).expect("test meter"),
+        NonZeroU32::new(RATE).expect("test rate"),
+    );
+    vec![
+        LinkOwnerInput {
+            item: None,
+            at: Some(issued),
+            trajectory: None,
+            kind: LinkOwnerInputKind::Retime,
+        },
+        LinkOwnerInput {
+            item: None,
+            at: Some(issued),
+            trajectory: Some(trajectory),
+            kind: LinkOwnerInputKind::Retime,
+        },
+    ]
+}
+
+/// One observed lane speed attributed to the owner input at `host_input`.
+fn observed_speed(item: TrackId, seq: Seq, host_input: usize) -> LinkSpeed {
+    use kithara::signal::FrameCount;
+    LinkSpeed {
+        item,
+        seq,
+        curve: kithara::sync::SpeedCurve::Constant(1.0),
+        at: When::At(SessionFrame::new(0)),
+        landing: None,
+        before: TrackSnapshot {
+            controls: WarpControls::default(),
+            output: kithara::play::SlotOutputSnapshot::default(),
+            item,
+            slot: Some(Slot::new(0)),
+            status: kithara::play::TrackStatus::Loaded,
+            speed: 1.0,
+            position: Duration::ZERO,
+            cached: Duration::ZERO,
+            duration: Some(Duration::from_secs(12)),
+            abr: None,
+            metadata: kithara::decode::TrackMetadata::default(),
+            mark: None,
+            engine_latency: FrameCount::new(0),
+            ring_depth: FrameCount::new(0),
+            lane_room: 0,
+            pending_lane: false,
+            pending_playing: None,
+            attached: true,
+            declick: FrameCount::new(0),
+        },
+        consumed: None,
+        sample_rate: None,
+        input: None,
+        host_input: Some(host_input),
+        planned: None,
+    }
+}
+
+#[kithara::test(native)]
+fn an_aborted_tempo_proposal_never_applies_a_lane_speed() {
+    let issued = SessionFrame::new(100);
+    let item = TrackId::allocate();
+    let (posts, _mailbox) = mailbox::<(), ()>();
+    let proposal = posts.post(()).expect("proposal speed").seq();
+    let adopted = posts.post(()).expect("adopted speed").seq();
+    let mut observation = LinkObservation {
+        owner_inputs: tempo_inputs_with_one_unpublished_attempt(issued),
+        speeds: vec![
+            observed_speed(item, proposal, 0),
+            observed_speed(item, adopted, 1),
+        ],
+        ..LinkObservation::default()
+    };
+    observation.placement_receipts.push((
+        item,
+        LinkReceiptOrigin::Lane,
+        kithara::play::Settled::Pending,
+    ));
+    observation.placement_receipts.push((
+        item,
+        LinkReceiptOrigin::Deck,
+        kithara::play::Settled::Applied {
+            seq: proposal,
+            at: issued,
+        },
+    ));
+    observation.placement_receipts.push((
+        item,
+        LinkReceiptOrigin::Lane,
+        kithara::play::Settled::Applied {
+            seq: adopted,
+            at: issued,
+        },
+    ));
+    assert_eq!(published_retimes(&observation, issued).len(), 1);
+    assert_eq!(
+        applied_speed_from_unpublished_tempo(&observation, issued),
+        None,
+        "only an adopted retime input may carry an applied lane speed"
+    );
+}
+
+#[kithara::test(native)]
+fn an_applied_speed_from_an_unpublished_tempo_proposal_is_retained() {
+    let issued = SessionFrame::new(100);
+    let item = TrackId::allocate();
+    let (posts, _mailbox) = mailbox::<(), ()>();
+    let proposal = posts.post(()).expect("proposal speed").seq();
+    let adopted = posts.post(()).expect("adopted speed").seq();
+    let mut observation = LinkObservation {
+        owner_inputs: tempo_inputs_with_one_unpublished_attempt(issued),
+        speeds: vec![
+            observed_speed(item, proposal, 0),
+            observed_speed(item, adopted, 1),
+        ],
+        ..LinkObservation::default()
+    };
+    observation.placement_receipts.push((
+        item,
+        LinkReceiptOrigin::Lane,
+        kithara::play::Settled::Applied {
+            seq: proposal,
+            at: issued,
+        },
+    ));
+    assert_eq!(published_retimes(&observation, issued).len(), 1);
+    assert_eq!(
+        applied_speed_from_unpublished_tempo(&observation, issued),
+        Some((u64::from(item), proposal.get(), 0)),
+        "an unpublished proposal that applied a lane speed fails the guard"
+    );
 }
 
 fn native_segments(o: &LinkObservation, voices: &[Voice]) -> Vec<NativeSegment> {

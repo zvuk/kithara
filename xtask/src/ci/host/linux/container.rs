@@ -23,6 +23,7 @@ pub(super) struct Container<'a> {
     /// Which cores its jobs can use, as a set rather than a share. See
     /// [`super::cpu::assignments`].
     pub(super) cpuset: String,
+    pub(super) cpu_quota: Option<u32>,
     pub(super) memory: &'a str,
     /// The resource slice below the fleet budget. Native workers each have
     /// an aggregate PID limit shared by their build, helper and services.
@@ -265,6 +266,9 @@ impl Container<'_> {
             // compilers can race to start it.
             format!("SCCACHE_SERVER_UDS=/tmp/{}.sock", runner.name),
         ]);
+        if !runner.cpu_affinity.is_empty() {
+            environment.push(format!("CARGO_BUILD_JOBS={}", runner.cpus));
+        }
         environment.extend(
             consts::LINUX_LINKER_ENV
                 .iter()
@@ -327,6 +331,7 @@ pub(super) fn container<'a>(
         image: image(runner, pins)?,
         network: &host.network,
         cpuset,
+        cpu_quota: (!runner.cpu_affinity.is_empty()).then_some(runner.cpus),
         memory: &runner.memory,
         cgroup_parent: Container::cgroup_parent(runner),
         devices: &runner.devices,
@@ -351,6 +356,21 @@ pub(crate) mod tests {
         },
         testing::workspace::root as workspace_root,
     };
+
+    #[test]
+    fn an_affinity_override_bounds_cpu_time_and_cargo_workers() {
+        let mut host = host_fixture();
+        let pins = crate::ci::config::fixture().pins;
+        host.runners[0].cpus = 4;
+        host.runners[0].cpu_affinity = (8..32).collect();
+        let runner = &host.runners[0];
+        let job = container(&host, runner, "8-31".to_owned(), &pins).unwrap();
+        assert_eq!(job.cpu_quota, Some(4));
+        assert!(Container::environment(&host, runner).contains(&"CARGO_BUILD_JOBS=4".to_owned()));
+        host.runners[0].cpu_affinity.clear();
+        let job = container(&host, &host.runners[0], "8-11".to_owned(), &pins).unwrap();
+        assert_eq!(job.cpu_quota, None);
+    }
 
     #[test]
     fn configured_compiler_store_keeps_scope_and_mount_ownership() {

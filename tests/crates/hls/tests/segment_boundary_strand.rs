@@ -82,9 +82,11 @@ async fn gated_audio(
     (hls, gate)
 }
 
+// Real loopback HTTP, disk cache, and spawn_blocking need the real clock.
 #[kithara::test(
     tokio,
     native,
+    flash(false),
     timeout(Long),
     tracing("kithara_decode=debug,kithara_hls=debug,kithara_stream=debug"),
     platform = all,

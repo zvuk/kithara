@@ -142,15 +142,39 @@ fn response(frequencies: &[f64], rate: u32, tone: u32) {
 }
 
 #[kithara::test(timeout(Long))]
-#[case(44_100)]
-#[case(48_000)]
-#[case(96_000)]
-#[case(192_000)]
-#[case(352_800)]
-#[case(384_000)]
-#[case(705_600)]
-#[case(768_000)]
-fn lr4_ap2_unity_sum_has_the_analytical_allpass_response(#[case] rate: u32) {
+#[case::rate_44100_tone_20(44_100, 20)]
+#[case::rate_44100_tone_1000(44_100, 1_000)]
+#[case::rate_44100_tone_18000(44_100, 18_000)]
+#[case::rate_44100_tone_20000(44_100, 20_000)]
+#[case::rate_48000_tone_20(48_000, 20)]
+#[case::rate_48000_tone_1000(48_000, 1_000)]
+#[case::rate_48000_tone_18000(48_000, 18_000)]
+#[case::rate_48000_tone_20000(48_000, 20_000)]
+#[case::rate_96000_tone_20(96_000, 20)]
+#[case::rate_96000_tone_1000(96_000, 1_000)]
+#[case::rate_96000_tone_18000(96_000, 18_000)]
+#[case::rate_96000_tone_20000(96_000, 20_000)]
+#[case::rate_192000_tone_20(192_000, 20)]
+#[case::rate_192000_tone_1000(192_000, 1_000)]
+#[case::rate_192000_tone_18000(192_000, 18_000)]
+#[case::rate_192000_tone_20000(192_000, 20_000)]
+#[case::rate_352800_tone_20(352_800, 20)]
+#[case::rate_352800_tone_1000(352_800, 1_000)]
+#[case::rate_352800_tone_18000(352_800, 18_000)]
+#[case::rate_352800_tone_20000(352_800, 20_000)]
+#[case::rate_384000_tone_20(384_000, 20)]
+#[case::rate_384000_tone_1000(384_000, 1_000)]
+#[case::rate_384000_tone_18000(384_000, 18_000)]
+#[case::rate_384000_tone_20000(384_000, 20_000)]
+#[case::rate_705600_tone_20(705_600, 20)]
+#[case::rate_705600_tone_1000(705_600, 1_000)]
+#[case::rate_705600_tone_18000(705_600, 18_000)]
+#[case::rate_705600_tone_20000(705_600, 20_000)]
+#[case::rate_768000_tone_20(768_000, 20)]
+#[case::rate_768000_tone_1000(768_000, 1_000)]
+#[case::rate_768000_tone_18000(768_000, 18_000)]
+#[case::rate_768000_tone_20000(768_000, 20_000)]
+fn lr4_ap2_unity_sum_has_the_analytical_allpass_response(#[case] rate: u32, #[case] tone: u32) {
     for cutoff in [
         20.0, 40.0, 100.0, 250.0, 1_000.0, 4_325.0, 10_000.0, 20_000.0,
     ] {
@@ -159,9 +183,7 @@ fn lr4_ap2_unity_sum_has_the_analytical_allpass_response(#[case] rate: u32) {
         } else {
             vec![20.0, cutoff]
         };
-        for tone in [20, 1_000, 18_000, 20_000] {
-            response(&frequencies, rate, tone);
-        }
+        response(&frequencies, rate, tone);
     }
     for frequencies in [
         &[
@@ -180,11 +202,9 @@ fn lr4_ap2_unity_sum_has_the_analytical_allpass_response(#[case] rate: u32) {
             f64::from(f32::from_bits(1179442756)),
         ][..],
     ] {
-        for tone in [20, 1_000, 18_000, 20_000] {
-            response(frequencies, rate, tone);
-        }
+        response(frequencies, rate, tone);
     }
-    println!("LR4_AP2_RESPONSE,rate={rate},layouts=10,tones=4,magnitude_phase_tolerance=1e-5");
+    println!("LR4_AP2_RESPONSE,rate={rate},layouts=10,tone={tone},magnitude_phase_tolerance=1e-5");
 }
 
 struct LegacyDf1Section(DirectForm1<f32>);

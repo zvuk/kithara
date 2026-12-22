@@ -248,6 +248,35 @@ fn shipped_flash_deadline_exceptions_are_explicit() {
     }
 }
 
+#[test]
+fn windows_real_clock_terminal_cases_keep_their_heavy_deadline() {
+    let shipped: toml::Value =
+        toml::from_str(&fs::read_to_string(root().join(".config/nextest.toml")).unwrap()).unwrap();
+    let rules = shipped["profile"]["flash"]["overrides"].as_array().unwrap();
+    let index = rules
+        .iter()
+        .position(|rule| {
+            rule["filter"].as_str()
+                == Some("binary_id(=kithara-queue-tests::queue) and test(/^terminal_cause::finite_streams_publish_their_terminal_cause_/)")
+        })
+        .expect("real-clock terminal cases need an explicit deadline");
+    let rule = &rules[index];
+    assert_eq!(rule["platform"].as_str(), Some("cfg(windows)"));
+    assert_eq!(rule["slow-timeout"]["period"].as_str(), Some("90s"));
+    assert_eq!(
+        rule["slow-timeout"]["terminate-after"].as_integer(),
+        Some(1)
+    );
+    let blanket = rules
+        .iter()
+        .position(|rule| {
+            rule.get("platform").and_then(toml::Value::as_str) == Some("cfg(windows)")
+                && rule["filter"].as_str() == Some("all()")
+        })
+        .expect("Windows process-start allowance remains bounded");
+    assert!(index < blanket, "the explicit deadline must match first");
+}
+
 /// The coverage lane runs the whole suite through llvm-cov instrumentation, so
 /// the queue matrix outgrows the deadline the uninstrumented lanes keep.
 #[test]

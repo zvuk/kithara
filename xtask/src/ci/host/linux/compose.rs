@@ -117,6 +117,9 @@ fn project(host: &LinuxHost, pins: &CiPins, cores: usize) -> Result<String> {
             tmpfs = Container::tmpfs(),
             env_file = unit.env_file,
         )?;
+        if let Some(quota) = unit.cpu_quota {
+            writeln!(yaml, "    cpus: {quota}")?;
+        }
         writeln!(yaml, "    environment:")?;
         for entry in Container::environment(host, runner) {
             writeln!(yaml, "      - {entry}")?;
@@ -148,6 +151,25 @@ fn project(host: &LinuxHost, pins: &CiPins, cores: usize) -> Result<String> {
 mod tests {
     use super::*;
     use crate::ci::{config::fixture, host::linux::profile::tests::host_fixture};
+
+    #[test]
+    fn broadened_affinity_has_a_quota_in_compose() {
+        let mut host = host_fixture();
+        host.runners[0].cpus = 4;
+        host.runners[0].cpu_affinity = (8..32).collect();
+        let yaml: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&project(&host, &fixture().pins, 32).unwrap()).unwrap();
+        let runner = &yaml["services"][&host.runners[0].name];
+        assert_eq!(runner["cpus"].as_u64(), Some(4));
+        assert_eq!(runner["cpuset"].as_str().unwrap().split(',').count(), 24);
+        assert!(
+            runner["environment"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .any(|entry| entry.as_str() == Some("CARGO_BUILD_JOBS=4"))
+        );
+    }
 
     #[test]
     fn stress_cpus_are_disjoint_from_ordinary_runners() {

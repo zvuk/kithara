@@ -13,7 +13,7 @@ use kithara_file::{File, FileConfig, FileSrc};
 use kithara_net::{HttpBody, HttpClient, HttpTransport, NetError, NetOptions};
 use kithara_platform::{
     time::{Duration, sleep, timeout},
-    tokio::runtime::Handle,
+    tokio::{runtime::Handle, sync::watch},
 };
 use kithara_stream::StreamType;
 use kithara_test_utils::{
@@ -35,12 +35,15 @@ enum EndpointMode {
     UnknownClean,
     Complete,
     ChunkedFull,
+    Gated,
 }
 
 #[derive(Clone)]
 struct Endpoint {
     mode: EndpointMode,
     requests: Arc<Mutex<Vec<(String, u64)>>>,
+    received: Arc<Notify>,
+    headers: watch::Sender<bool>,
 }
 
 #[async_trait]
@@ -56,6 +59,14 @@ impl HttpTransport for Endpoint {
         self.requests
             .lock()
             .push((request.uri().path().to_owned(), from));
+        if matches!(self.mode, EndpointMode::Gated) && request.uri().path() == "/gated.mp3" {
+            self.received.notify_one();
+            self.headers
+                .subscribe()
+                .wait_for(|released| *released)
+                .await
+                .expect("the endpoint holds the header gate");
+        }
         if request.uri().path() == "/stalled.mp3" {
             return future::pending().await;
         }
@@ -84,7 +95,7 @@ impl HttpTransport for Endpoint {
                 Ok(Bytes::from_static(PREFIX)),
                 Ok(Bytes::from_static(TAIL)),
             ]))
-        } else if matches!(self.mode, EndpointMode::Complete) {
+        } else if matches!(self.mode, EndpointMode::Complete | EndpointMode::Gated) {
             Box::pin(stream::once(async { Ok(Bytes::from_static(PREFIX)) }))
         } else if from == 0 && matches!(self.mode, EndpointMode::Unknown) {
             Box::pin(
@@ -103,7 +114,7 @@ impl HttpTransport for Endpoint {
                 | EndpointMode::UnknownClean
                 | EndpointMode::ChunkedFull
         ) {
-            let length = if matches!(self.mode, EndpointMode::Complete) {
+            let length = if matches!(self.mode, EndpointMode::Complete | EndpointMode::Gated) {
                 prefix_len
             } else {
                 total - from
@@ -153,6 +164,8 @@ impl Fixture {
         let endpoint = Endpoint {
             mode,
             requests: Arc::new(Mutex::new(Vec::new())),
+            received: Arc::new(Notify::default()),
+            headers: watch::channel(false).0,
         };
         let client =
             HttpClient::new_with_transport(NetOptions::default(), endpoint.clone(), cancel.child());
@@ -631,8 +644,8 @@ async fn parent_shutdown_settles_a_stalled_job_and_empty_targets_never_spawn() {
     .expect("parent cancellation releases the stalled job");
 }
 
-/// The coordinator runs one prefetch at a time.
-/// A stalled probe must end on cancellation so a takeover frees the worker.
+/// The worker starts one speculative prefetch at a time.
+/// A takeover moves a stalled probe out of the worker until release.
 #[kithara::test(tokio)]
 #[kithara::hang_watchdog]
 async fn a_stalled_probe_does_not_hold_the_prefetch_worker() {
@@ -647,7 +660,17 @@ async fn a_stalled_probe_does_not_hold_the_prefetch_worker() {
     })
     .await
     .expect("the stalled target is probed");
+    let cancel = coordinator
+        .worker
+        .state
+        .lock()
+        .active_job
+        .as_ref()
+        .expect("the unanswered probe is active")
+        .cancel
+        .clone();
     coordinator.take_over(&fixture.target("stalled").key);
+    assert!(!cancel.is_cancelled(), "the transferred probe stays live");
     timeout(Duration::from_secs(1), async {
         while coordinator.worker.state.lock().active_job.is_some() {
             hang_tick!();
@@ -655,11 +678,16 @@ async fn a_stalled_probe_does_not_hold_the_prefetch_worker() {
         }
     })
     .await
-    .expect("cancelling a stalled probe releases the worker");
+    .expect("transferring a stalled probe releases the worker");
     let complete = fixture.target("complete");
     let key = complete.key.clone();
     coordinator.update(vec![complete]);
     fixture.complete(&key).await;
+    coordinator.release(&[]);
+    assert!(
+        cancel.is_cancelled(),
+        "release cancels the transferred probe"
+    );
 }
 
 #[kithara::test(tokio)]
@@ -676,7 +704,7 @@ async fn takeover_during_unlocked_probe_rejects_the_stale_generation() {
     assert!(
         coordinator
             .worker
-            .claim(&key, candidate.generation, false)
+            .claim(&key, candidate.generation, false, &fixture.store)
             .is_none()
     );
     assert!(fixture.endpoint.requests.lock().is_empty());
@@ -715,4 +743,58 @@ async fn releasing_a_taken_target_keeps_identical_updates_live() {
             .key,
         key
     );
+}
+
+/// Selection after the request reaches the server must keep the unanswered
+/// probe alive. Playback joins that request instead of issuing another GET.
+#[kithara::test(tokio)]
+async fn takeover_before_headers_preserves_the_initial_request() {
+    let fixture = Fixture::new(EndpointMode::Gated);
+    let coordinator = fixture.coordinator();
+    let target = fixture.target("gated");
+    let key = target.key.clone();
+    coordinator.update(vec![target]);
+    fixture.endpoint.received.notified().await;
+    coordinator.take_over(&key);
+    fixture.endpoint.headers.send_replace(true);
+    let lease = fixture
+        .resource("gated")
+        .prefetch(fixture.cancel.child())
+        .await
+        .expect("playback joins the in-flight probe");
+    assert_eq!(
+        *fixture.endpoint.requests.lock(),
+        vec![("/gated.mp3".into(), 0)]
+    );
+    drop(lease);
+}
+
+/// A released transfer can finish after a later handoff of the same key.
+/// Its empty result must not discard the later handoff's retained lease.
+#[kithara::test(tokio)]
+async fn a_retired_transfer_cannot_replace_a_later_handoff_lease() {
+    let fixture = Fixture::new(EndpointMode::Complete);
+    let coordinator = fixture.coordinator();
+    let key = fixture.target("retired").key;
+    let AcquisitionResult::Pending(attachment) = fixture
+        .store
+        .attach_pending_resource(&key, Arc::new(AtomicU64::new(0)), None)
+        .expect("a pending handoff")
+    else {
+        panic!("the fresh resource is pending");
+    };
+    let (_, lease, writer) = attachment.into();
+    coordinator.worker.state.lock().taken_set.push_back(Taken {
+        key: key.clone(),
+        lease: Some(lease),
+        generation: Some(2),
+        cancel: None,
+    });
+    coordinator
+        .worker
+        .prefetch(key, 1, fixture.resource("retired"), fixture.cancel.child())
+        .await;
+    assert!(coordinator.worker.state.lock().taken_set[0].lease.is_some());
+    assert!(fixture.endpoint.requests.lock().is_empty());
+    drop(writer);
 }

@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 use super::profile::{LinuxHost, LinuxRunner};
 
@@ -44,6 +44,30 @@ pub(super) fn assignments(host: &LinuxHost, cores: usize) -> Result<Vec<String>>
             "Linux CI ordinary CPU requests do not fit the {ordinary} CPUs left after reserving {reserved} stress CPUs"
         );
     }
+    for runner in &host.runners {
+        if !runner.cpu_affinity.is_empty() {
+            ensure!(
+                !is_stress(runner),
+                "stress runners require dedicated CPU sets"
+            );
+            let set: std::collections::BTreeSet<_> = runner.cpu_affinity.iter().copied().collect();
+            ensure!(
+                set.len() == runner.cpu_affinity.len(),
+                "runner {} repeats a CPU",
+                runner.name
+            );
+            ensure!(
+                set.len() >= runner.cpus as usize,
+                "runner {} affinity is smaller than its quota",
+                runner.name
+            );
+            ensure!(
+                set.iter().all(|cpu| *cpu < cores && *cpu >= reserved),
+                "runner {} affinity crosses the host or stress reservation",
+                runner.name
+            );
+        }
+    }
     let mut stress_cpus = (0..reserved).cycle();
     let mut ordinary_cpus = (reserved..cores).cycle();
     Ok(host
@@ -56,8 +80,17 @@ pub(super) fn assignments(host: &LinuxHost, cores: usize) -> Result<Vec<String>>
             } else {
                 &mut ordinary_cpus
             };
-            pool.take(cpus)
-                .map(|cpu| cpu.to_string())
+            // Consume the same allocation even with an override. A later
+            // runner must retain its old placement during an idle-slot update.
+            let assigned: Vec<_> = pool.take(cpus).collect();
+            let affinity = if runner.cpu_affinity.is_empty() {
+                &assigned
+            } else {
+                &runner.cpu_affinity
+            };
+            affinity
+                .iter()
+                .map(usize::to_string)
                 .collect::<Vec<_>>()
                 .join(",")
         })
@@ -91,6 +124,29 @@ mod tests {
             .split(',')
             .map(|cpu| cpu.parse().expect("CPU index"))
             .collect()
+    }
+
+    #[test]
+    fn broadened_affinity_keeps_the_quota_and_other_runner_placements() {
+        let mut host = ordinary_host([4, 4, 4]);
+        host.runners.push(stress(&host, "stress", 8));
+        let before = assignments(&host, 32).unwrap();
+        host.runners[0].cpu_affinity = (8..32).collect();
+        host.runners[3].cpu_affinity = (0..8).collect();
+        assert!(assignments(&host, 32).is_err());
+        host.runners[3].cpu_affinity.clear();
+        let after = assignments(&host, 32).unwrap();
+        assert_eq!(set(&after[0]), (8..32).collect());
+        assert_eq!(before[1..], after[1..]);
+        for invalid in [
+            vec![0, 8, 9, 10],
+            vec![8, 8, 9, 10],
+            vec![8, 9],
+            vec![8, 9, 10, 32],
+        ] {
+            host.runners[0].cpu_affinity = invalid;
+            assert!(assignments(&host, 32).is_err());
+        }
     }
 
     #[test]

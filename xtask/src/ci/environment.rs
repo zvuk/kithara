@@ -216,6 +216,11 @@ impl CiEnvironment {
         if let Some(dir) = target.cargo_dir() {
             insert(&mut vars, "CARGO_TARGET_DIR", dir);
         }
+        if cfg!(target_os = "linux")
+            && let Target::Alias { alias, build } = &target
+        {
+            super::native_build::configure(&mut vars, build.path(), alias, &process_var)?;
+        }
         // Same reasoning as the justfile's: the system git fetches a large
         // git history far faster, but it fetches with the machine's
         // credentials, and a Linux container has none for the challenge

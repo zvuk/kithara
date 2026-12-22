@@ -64,6 +64,9 @@ pub(crate) fn matches_expected_panic_patterns(message: &str) -> bool {
 pub fn install_panic_dump() {
     static INSTALL: OnceLock<()> = OnceLock::new();
     INSTALL.get_or_init(|| {
+        // Windows allocates when it reads an environment variable. Resolve the
+        // run-wide budget before a watchdog enters an allocation-free scope.
+        let _ = super::platform::env_timeout();
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
             previous(info);

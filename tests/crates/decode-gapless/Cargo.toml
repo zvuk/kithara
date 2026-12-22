@@ -22,7 +22,7 @@ no-block = ["kithara/no-block", "kithara-integration-tests/no-block"]
 apple-fused-src = ["kithara/apple-fused-src", "kithara-integration-tests/apple-fused-src"]
 
 [dependencies]
-kithara = { workspace = true, default-features = false, features = ["test", "usdt", "audio", "bufpool", "decode", "encode", "file", "hls", "mock", "offline", "play", "resample-rubato", "resampler", "signal", "stream", "tokio-net", "tokio-rt-multi-thread"] }
+kithara = { workspace = true, default-features = false, features = ["test", "usdt", "audio", "bufpool", "decode", "file", "hls", "mock", "offline", "play", "resample-rubato", "resampler", "signal", "stream", "tokio-net", "tokio-rt-multi-thread"] }
 kithara-integration-tests = { workspace = true, features = ["all"] }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["encoded", "packaged", "signal", "wav"] }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock", "temp-dir"] }
@@ -38,7 +38,7 @@ kithara = { workspace = true, features = ["test", "apple", "client-wreq"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 
-kithara = { workspace = true, features = ["test", "symphonia", "fdk-aac"] }
+kithara = { workspace = true, features = ["test", "encode", "symphonia", "fdk-aac"] }
 kithara-test-dylib = { workspace = true }
 
 [lints]

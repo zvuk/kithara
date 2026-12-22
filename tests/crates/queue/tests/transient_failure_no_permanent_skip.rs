@@ -7,7 +7,7 @@ use kithara::{
     events::TrackId,
     hls::{AbrMode, HlsConfigPatch},
     host::HostConfig,
-    net::{HttpClient, NetOptions, RetryPolicy},
+    net::{NetOptions, RetryPolicy},
     platform::{CancelToken, sync::Arc, time::Duration},
     play::{ResourceConfig, ResourceSrc},
     queue::{Queue, QueueConfig, QueueControl, QueueEvent, TrackSource, Transition},
@@ -68,7 +68,7 @@ async fn transient_failure_does_not_kill_the_track(
         )
         .build();
     let downloader = Downloader::new(
-        DownloaderConfig::for_client(HttpClient::new(net, pools.clone(), CancelToken::never()))
+        DownloaderConfig::for_client(server.helper().modeled_client(net, CancelToken::never()))
             .runtime(kithara::platform::tokio::runtime::Handle::current())
             .build(),
     );

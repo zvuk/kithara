@@ -132,6 +132,12 @@ fn lane_quantum(
 }
 
 #[kithara::test]
+fn watchdog_timeout_lookup_is_allocation_free() {
+    let timeout = assert_no_alloc(kithara_test_utils::hang::default_timeout);
+    assert!(!timeout.is_zero());
+}
+
+#[kithara::test]
 fn test_pool_get_put_allocation_free() {
     let pools = eager_pools(16, 4_096);
 

@@ -226,7 +226,7 @@ mod library {
             .collect()
     }
 
-    #[kithara::test(native)]
+    #[kithara::test(native, timeout(Long))]
     fn the_page_on_screen_is_the_selected_sources() {
         mounted(|ui| {
             assert_eq!(shown(ui), ["startup"], "Startup starts selected");

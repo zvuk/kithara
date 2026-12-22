@@ -343,6 +343,9 @@ impl SeleniumHarness {
             "build",
             "-p",
             "kithara-integration-tests",
+            "--no-default-features",
+            "--features",
+            "audio",
             "--bin",
             "test_server",
         ]);
@@ -360,6 +363,9 @@ impl SeleniumHarness {
                 "run",
                 "-p",
                 "kithara-integration-tests",
+                "--no-default-features",
+                "--features",
+                "audio",
                 "--bin",
                 "test_server",
             ])
