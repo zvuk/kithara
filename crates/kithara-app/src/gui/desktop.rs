@@ -13,7 +13,10 @@ use kithara_app_library::Registration;
 
 #[cfg(feature = "masonry")]
 use super::frontend::retained;
-use super::frontend::{Boot, FrontendError, immediate};
+use super::{
+    frontend::{Boot, FrontendError, immediate},
+    media,
+};
 use crate::{
     config::AppConfig,
     engine::{self, EngineSnapshot},
@@ -123,13 +126,6 @@ pub fn run(
     media_result?;
     Ok(())
 }
-
-#[cfg(all(not(target_os = "ios"), not(target_os = "android")))]
-#[path = "desktop_media.rs"]
-mod media;
-#[cfg(any(target_os = "ios", target_os = "android"))]
-#[path = "mobile_media.rs"]
-mod media;
 
 #[cfg(test)]
 mod tests {

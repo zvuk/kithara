@@ -32,12 +32,12 @@ pub(crate) enum PlaybackStatus {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MediaMetadata {
-    pub(crate) title: String,
-    pub(crate) artist: Option<String>,
-    pub(crate) album: Option<String>,
-    pub(crate) duration_secs: Option<f64>,
     pub(crate) artwork: Option<Arc<Vec<u8>>>,
+    pub(crate) album: Option<String>,
+    pub(crate) artist: Option<String>,
+    pub(crate) duration_secs: Option<f64>,
     pub(crate) artwork_digest: Option<u64>,
+    pub(crate) title: String,
 }
 
 impl PartialEq for MediaMetadata {
@@ -55,8 +55,8 @@ pub(crate) type TrackKey = (u64, u64, usize);
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ProjectedMediaState {
     pub(crate) deck_id: DeckId,
-    pub(crate) track_key: Option<TrackKey>,
     pub(crate) metadata: MediaMetadata,
+    pub(crate) track_key: Option<TrackKey>,
     pub(crate) status: PlaybackStatus,
     pub(crate) position_secs: f64,
     pub(crate) rate: f64,
@@ -113,17 +113,17 @@ impl UiWake {
         Self::default()
     }
 
+    #[cfg(feature = "masonry")]
+    pub(crate) fn set_waker(&self, waker: UiWaker) {
+        *self.waker.lock() = Some(waker);
+    }
+
     pub(crate) fn wake(&self) {
         self.notify.notify_one();
         let callback = self.waker.lock().clone();
         if let Some(callback) = callback {
             callback();
         }
-    }
-
-    #[cfg(feature = "masonry")]
-    pub(crate) fn set_waker(&self, waker: UiWaker) {
-        *self.waker.lock() = Some(waker);
     }
 }
 
@@ -153,8 +153,8 @@ pub(crate) fn project_state(
     let (status, rate) = playback_state(deck, track);
     Some(ProjectedMediaState {
         deck_id: deck.id,
-        track_key: deck_track_key(deck),
         metadata: project_metadata(deck, track, cached_artwork),
+        track_key: deck_track_key(deck),
         status,
         position_secs: deck.position,
         rate,
@@ -185,50 +185,41 @@ pub(crate) fn should_publish(
 #[derive(bon::Builder)]
 pub(crate) struct MediaSessionBridge<A> {
     adapter: A,
-    snapshots: watch::Receiver<Arc<EngineSnapshot>>,
-    remote_rx: UnboundedReceiver<MediaRemoteEvent>,
-    commands: UnboundedSender<Envelope>,
-    ui_wake: UiWake,
     cancel: CancelToken,
-    #[builder(skip)]
-    published: Option<ProjectedMediaState>,
     #[builder(skip)]
     published_at: Option<Instant>,
     #[builder(skip)]
     active_deck: Option<DeckId>,
-    #[builder(default)]
-    acked_remote_seq: u64,
+    #[builder(skip)]
+    published: Option<ProjectedMediaState>,
+    ui_wake: UiWake,
+    remote_rx: UnboundedReceiver<MediaRemoteEvent>,
+    commands: UnboundedSender<Envelope>,
     #[builder(default = true)]
     remote_open: bool,
+    #[builder(default)]
+    acked_remote_seq: u64,
+    snapshots: watch::Receiver<Arc<EngineSnapshot>>,
 }
 
 impl<A: MediaSessionAdapter> MediaSessionBridge<A> {
-    pub(crate) async fn run(&mut self) {
-        self.acked_remote_seq = self.snapshots.borrow().remote_seq;
-        self.publish_latest();
-        loop {
-            tokio::select! {
-                biased;
-                () = self.cancel.cancelled() => break,
-                changed = self.snapshots.changed() => {
-                    if changed.is_err() {
-                        break;
-                    }
-                    self.publish_latest();
-                }
-                event = self.remote_rx.recv(), if self.remote_open => {
-                    match event {
-                        Some(event) => self.dispatch(event),
-                        None => self.remote_open = false,
-                    }
-                }
+    fn dispatch(&mut self, event: MediaRemoteEvent) {
+        let snapshot = Arc::clone(&self.snapshots.borrow());
+        if let Some(deck) = select_active_deck(&snapshot, self.active_deck) {
+            self.active_deck = Some(deck.id);
+            if let Some(cmd) = deck_cmd(deck, &event)
+                && self
+                    .commands
+                    .send(Envelope {
+                        command: Command::Deck { deck: deck.id, cmd },
+                        seq: 0,
+                    })
+                    .is_err()
+            {
+                warn!("the engine stopped taking media-session commands");
             }
         }
-        if let Some(task) = self.adapter.shutdown()
-            && let Err(error) = task.await
-        {
-            warn!(%error, "media session shutdown failed");
-        }
+        self.ui_wake.wake();
     }
 
     fn publish_latest(&mut self) {
@@ -258,23 +249,32 @@ impl<A: MediaSessionAdapter> MediaSessionBridge<A> {
         }
     }
 
-    fn dispatch(&mut self, event: MediaRemoteEvent) {
-        let snapshot = Arc::clone(&self.snapshots.borrow());
-        if let Some(deck) = select_active_deck(&snapshot, self.active_deck) {
-            self.active_deck = Some(deck.id);
-            if let Some(cmd) = deck_cmd(deck, &event)
-                && self
-                    .commands
-                    .send(Envelope {
-                        command: Command::Deck { deck: deck.id, cmd },
-                        seq: 0,
-                    })
-                    .is_err()
-            {
-                warn!("the engine stopped taking media-session commands");
+    pub(crate) async fn run(&mut self) {
+        self.acked_remote_seq = self.snapshots.borrow().remote_seq;
+        self.publish_latest();
+        loop {
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => break,
+                changed = self.snapshots.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    self.publish_latest();
+                }
+                event = self.remote_rx.recv(), if self.remote_open => {
+                    match event {
+                        Some(event) => self.dispatch(event),
+                        None => self.remote_open = false,
+                    }
+                }
             }
         }
-        self.ui_wake.wake();
+        if let Some(task) = self.adapter.shutdown()
+            && let Err(error) = task.await
+        {
+            warn!(%error, "media session shutdown failed");
+        }
     }
 }
 
@@ -306,12 +306,12 @@ fn project_metadata(
             .map_or_else(|| hash_of(bytes.as_ref()), |(_, digest)| digest)
     });
     MediaMetadata {
-        title,
-        artist: metadata.and_then(|meta| meta.artist.clone()),
+        artwork,
         album: metadata.and_then(|meta| meta.album.clone()),
+        artist: metadata.and_then(|meta| meta.artist.clone()),
         duration_secs: (deck.duration > 0.0).then_some(deck.duration),
         artwork_digest,
-        artwork,
+        title,
     }
 }
 
@@ -345,7 +345,7 @@ pub(super) fn deck_cmd(deck: &DeckSnapshot, event: &MediaRemoteEvent) -> Option<
             position_secs,
         } => {
             let current = deck_track_key(deck);
-            if track_key.is_some() && *track_key != current {
+            if *track_key != current {
                 None
             } else {
                 Some(DeckCmd::SeekPosition {

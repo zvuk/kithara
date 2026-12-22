@@ -1,3 +1,4 @@
+use kithara_platform::sync::Arc;
 use thiserror::Error;
 
 use crate::{
@@ -32,6 +33,11 @@ pub trait App {
         let _ = (width, height);
     }
 
+    /// Registers a cross-thread wake callback that requests an immediate redraw.
+    fn set_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        let _ = wake;
+    }
+
     /// The skin to paint the state the application is in now.
     ///
     /// A skin is the application's, not the host's: which one it wears is part
@@ -41,11 +47,6 @@ pub trait App {
 
     /// Advances anything that moves on its own. Called once per frame.
     fn tick(&mut self) {}
-
-    /// Registers a cross-thread wake callback that requests an immediate redraw.
-    fn set_waker(&mut self, wake: kithara_platform::sync::Arc<dyn Fn() + Send + Sync>) {
-        let _ = wake;
-    }
 
     /// Told what the document turned for itself, after every turn.
     ///

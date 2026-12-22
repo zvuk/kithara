@@ -39,6 +39,10 @@ pub struct DeckRecord {
 }
 
 impl DeckRecord {
+    pub(crate) fn bump_queue_rev(&mut self) {
+        self.queue_rev = self.queue_rev.wrapping_add(1);
+    }
+
     /// `None` when the gains do not fit `current`.
     pub(super) fn eq_mode_change(&self, current: EqMode, next: EqMode) -> Option<EqModeChange> {
         let Some(gains) = current.remap(next, &self.eq_bands) else {
@@ -70,10 +74,6 @@ impl DeckRecord {
             .load_onto_resolved(&queue, track, resolved, config)?;
         self.bump_queue_rev();
         Ok(())
-    }
-
-    pub(crate) fn bump_queue_rev(&mut self) {
-        self.queue_rev = self.queue_rev.wrapping_add(1);
     }
 
     /// Registers a new queue with the Host.

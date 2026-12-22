@@ -7,6 +7,8 @@ mod desktop;
 mod drop;
 mod frontend;
 mod library;
+#[cfg(not(target_arch = "wasm32"))]
+mod media;
 mod message;
 mod open_url;
 mod overlay;

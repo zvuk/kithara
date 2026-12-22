@@ -19,9 +19,9 @@ pub(crate) fn transcode_webp_to_png(bytes: &[u8]) -> Result<Vec<u8>, MediaAdapte
 }
 
 pub(crate) trait SmtcBackend {
+    fn clear_thumbnail(&mut self) -> Result<(), MediaAdapterError>;
     fn set_metadata(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError>;
     fn set_thumbnail_png(&mut self, png_bytes: &[u8]) -> Result<(), MediaAdapterError>;
-    fn clear_thumbnail(&mut self) -> Result<(), MediaAdapterError>;
     fn update(&mut self) -> Result<(), MediaAdapterError>;
 }
 
@@ -57,9 +57,8 @@ mod smtc {
     use std::fmt::Display;
 
     use kithara::platform::{
-        CancelToken,
         sync::{Arc, Mutex},
-        tokio::sync::mpsc::UnboundedSender,
+        tokio::{sync::mpsc::UnboundedSender, task::JoinHandle},
     };
     use num_traits::cast::AsPrimitive;
     use windows::{
@@ -93,19 +92,18 @@ mod smtc {
 
     /// Windows `SystemMediaTransportControls` media-session adapter.
     pub(crate) struct WindowsSmtcAdapter {
-        _cancel: CancelToken,
-        _player: MediaPlayer,
-        controls: SystemMediaTransportControls,
+        published_track_key: Arc<Mutex<Option<TrackKey>>>,
+        thumbnail_stream: Option<InMemoryRandomAccessStream>,
+        player: MediaPlayer,
         button_token: Option<i64>,
         seek_token: Option<i64>,
-        thumbnail_stream: Option<InMemoryRandomAccessStream>,
-        published_track_key: Arc<Mutex<Option<TrackKey>>>,
+        last_artwork_digest: Option<u64>,
+        controls: SystemMediaTransportControls,
     }
 
     impl WindowsSmtcAdapter {
         pub(crate) fn new(
             remote: UnboundedSender<MediaRemoteEvent>,
-            cancel: CancelToken,
         ) -> Result<Self, MediaAdapterError> {
             let player = MediaPlayer::new().map_err(win_err)?;
             player
@@ -164,18 +162,27 @@ mod smtc {
                 .map_err(win_err)?;
 
             Ok(Self {
-                _cancel: cancel,
-                _player: player,
-                controls,
+                published_track_key,
+                thumbnail_stream: None,
+                player,
                 button_token: Some(button_token),
                 seek_token: Some(seek_token),
-                thumbnail_stream: None,
-                published_track_key,
+                last_artwork_digest: None,
+                controls,
             })
         }
     }
 
     impl SmtcBackend for WindowsSmtcAdapter {
+        fn clear_thumbnail(&mut self) -> Result<(), MediaAdapterError> {
+            self.controls
+                .DisplayUpdater()
+                .and_then(|u| u.SetThumbnail(None::<&RandomAccessStreamReference>))
+                .map_err(win_err)?;
+            self.thumbnail_stream = None;
+            Ok(())
+        }
+
         fn set_metadata(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
             let status = match state.status {
                 PlaybackStatus::Playing => MediaPlaybackStatus::Playing,
@@ -228,15 +235,6 @@ mod smtc {
             Ok(())
         }
 
-        fn clear_thumbnail(&mut self) -> Result<(), MediaAdapterError> {
-            self.controls
-                .DisplayUpdater()
-                .and_then(|u| u.SetThumbnail(None::<&RandomAccessStreamReference>))
-                .map_err(win_err)?;
-            self.thumbnail_stream = None;
-            Ok(())
-        }
-
         fn update(&mut self) -> Result<(), MediaAdapterError> {
             self.controls
                 .DisplayUpdater()
@@ -249,11 +247,27 @@ mod smtc {
     impl MediaSessionAdapter for WindowsSmtcAdapter {
         fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
             *self.published_track_key.lock() = state.track_key;
-            publish_smtc(self, state)
+            if state.metadata.artwork.is_some()
+                && state.metadata.artwork_digest.is_some()
+                && state.metadata.artwork_digest == self.last_artwork_digest
+            {
+                self.set_metadata(state)?;
+                return self.update();
+            }
+            let result = publish_smtc(self, state);
+            if result.is_ok() {
+                self.last_artwork_digest = state
+                    .metadata
+                    .artwork
+                    .as_ref()
+                    .and(state.metadata.artwork_digest);
+            }
+            result
         }
 
-        fn shutdown(&mut self) -> Option<::kithara::platform::tokio::task::JoinHandle<()>> {
+        fn shutdown(&mut self) -> Option<JoinHandle<()>> {
             *self.published_track_key.lock() = None;
+            self.last_artwork_digest = None;
             let _ = self
                 .button_token
                 .take()
@@ -268,7 +282,7 @@ mod smtc {
             let _ = self.controls.SetPlaybackStatus(MediaPlaybackStatus::Closed);
             let _ = self.controls.SetIsEnabled(false);
             self.thumbnail_stream = None;
-            let _ = self._player.Close();
+            let _ = self.player.Close();
             None
         }
     }

@@ -1,11 +1,14 @@
 use std::rc::Rc;
 
 use iced::{Size, window::Id};
-use kithara::ui::{
-    app,
-    app::{App, Config, RunError},
-    render::{Reads, Skin, UiEvent, Walk},
-    source::UiConfig,
+use kithara::{
+    platform::sync::Arc,
+    ui::{
+        app,
+        app::{App, Config, RunError},
+        render::{Reads, Skin, UiEvent, Walk},
+        source::UiConfig,
+    },
 };
 use num_traits::cast::AsPrimitive;
 
@@ -56,6 +59,10 @@ impl App for Studio {
         ));
     }
 
+    fn set_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.state.ui_wake.set_waker(wake);
+    }
+
     fn skin(&self) -> &Skin {
         self.state.ui.package.skin()
     }
@@ -68,10 +75,6 @@ impl App for Studio {
         self.state
             .settings
             .stand(crate::gui::settings::node::selected(view));
-    }
-
-    fn set_waker(&mut self, wake: kithara::platform::sync::Arc<dyn Fn() + Send + Sync>) {
-        self.state.ui_wake.set_waker(wake);
     }
 
     fn update(&mut self, event: UiEvent) {

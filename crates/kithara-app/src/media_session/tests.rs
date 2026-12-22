@@ -1,21 +1,13 @@
-#[cfg(feature = "mock")]
-use std::convert::Infallible;
-use std::{
-    future::poll_fn,
-    io::Cursor,
-    pin::pin,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-    task::Poll,
-};
+use std::{future::poll_fn, io::Cursor, pin::pin, task::Poll};
 
 use ::kithara::{
     host::DeckId,
     platform::{
         CancelScope,
-        sync::Mutex,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
         time::{self, Duration},
         tokio::{
             sync::{mpsc, watch},
@@ -25,8 +17,6 @@ use ::kithara::{
     play::TrackSettings,
 };
 use image::{DynamicImage, ImageFormat, RgbaImage};
-#[cfg(feature = "mock")]
-use kithara_test_utils::off_thread::OffThread;
 use kithara_test_utils::{TestBudget, kithara};
 
 use super::{
@@ -39,7 +29,7 @@ use super::{
     windows::{SmtcBackend, publish_smtc, transcode_webp_to_png},
 };
 #[cfg(feature = "mock")]
-use crate::{analysis::fixtures::tone_mp3, gui::rig::Rig};
+use crate::gui::rig::Rig;
 use crate::{
     deck::TempoPercent,
     engine::{Command, DeckCmd, DeckSnapshot, EngineSnapshot, Envelope},
@@ -260,4 +250,18 @@ fn windows_webp_transcodes_to_png_and_publishes_without_cover_on_failure() {
     let mut backend = MockSmtcBackend(0, 0, 0);
     publish_smtc(&mut backend, &state).expect("publish");
     assert_eq!((backend.0, backend.1, backend.2), (1, 1, 1));
+}
+
+#[kithara::test]
+fn set_position_without_track_key_is_rejected_when_a_track_is_active() {
+    let mut deck = bare_deck("a");
+    deck.current_track_index = Some(0);
+    let cmd = super::bridge::deck_cmd(
+        &deck,
+        &MediaRemoteEvent::SetPosition {
+            track_key: None,
+            position_secs: 12.0,
+        },
+    );
+    assert_eq!(cmd, None);
 }

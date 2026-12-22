@@ -220,6 +220,12 @@ where
         }
     }
 
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+        if let Some(live) = &mut self.live {
+            live.request_redraw();
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         if matches!(event, WindowEvent::CloseRequested) {
             event_loop.exit();
@@ -271,12 +277,6 @@ where
         }
         if live.obey(event_loop) {
             event_loop.exit();
-        }
-    }
-
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
-        if let Some(live) = &mut self.live {
-            live.request_redraw();
         }
     }
 }

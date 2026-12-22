@@ -2,7 +2,11 @@ use std::collections::HashMap;
 
 use kithara::platform::{time::Instant, tokio::sync::mpsc::UnboundedSender};
 use num_traits::cast::AsPrimitive;
-use zbus::{ObjectPath, Variant, object_server::SignalEmitter};
+use zbus::{
+    ObjectPath, Variant,
+    fdo::{self, Error},
+    object_server::SignalEmitter,
+};
 
 use super::{
     bridge::{MediaRemoteEvent, PlaybackStatus, ProjectedMediaState},
@@ -19,70 +23,94 @@ pub(super) struct MprisRoot;
 
 #[zbus::interface(name = "org.mpris.MediaPlayer2")]
 impl MprisRoot {
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "const"))]
     fn can_quit(&self) -> bool {
         let _ = self;
         false
     }
 
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "const"))]
     fn can_raise(&self) -> bool {
         let _ = self;
         false
     }
 
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "const"))]
+    fn desktop_entry(&self) -> &'static str {
+        let _ = self;
+        "kithara"
+    }
+
+    #[zbus(property(emits_changed_signal = "const"))]
     fn has_track_list(&self) -> bool {
         let _ = self;
         false
     }
 
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "const"))]
     fn identity(&self) -> &'static str {
         let _ = self;
         "Kithara"
     }
-
-    #[zbus(property)]
-    fn desktop_entry(&self) -> &'static str {
-        let _ = self;
-        "kithara"
-    }
 }
 
 pub(super) struct MprisPlayer {
-    remote: UnboundedSender<MediaRemoteEvent>,
-    playback_status: String,
-    rate: f64,
     pub(super) position_us: i64,
-    track_id: String,
-    title: String,
-    artist: Option<String>,
-    album: Option<String>,
-    duration_us: Option<i64>,
-    art_url: Option<String>,
-    seek_seq: u64,
-    has_track: bool,
     last_updated: Instant,
+    duration_us: Option<i64>,
+    album: Option<String>,
+    art_url: Option<String>,
+    artist: Option<String>,
+    playback_status: String,
+    title: String,
+    track_id: String,
+    remote: UnboundedSender<MediaRemoteEvent>,
+    has_track: bool,
+    rate: f64,
+    seek_seq: u64,
 }
 
 impl MprisPlayer {
     pub(super) fn new(remote: UnboundedSender<MediaRemoteEvent>) -> Self {
         Self {
-            remote,
-            playback_status: "Stopped".to_owned(),
-            rate: 0.0,
             position_us: 0,
-            track_id: consts::NO_TRACK.to_owned(),
-            title: String::new(),
-            artist: None,
-            album: None,
-            duration_us: None,
-            art_url: None,
-            seek_seq: 0,
-            has_track: false,
             last_updated: Instant::now(),
+            duration_us: None,
+            album: None,
+            art_url: None,
+            artist: None,
+            playback_status: "Stopped".to_owned(),
+            title: String::new(),
+            track_id: consts::NO_TRACK.to_owned(),
+            remote,
+            has_track: false,
+            rate: 0.0,
+            seek_seq: 0,
         }
+    }
+
+    fn current_position_us(&self) -> i64 {
+        let pos = if self.playback_status == "Playing" && self.rate > 0.0 {
+            let dt = self.last_updated.elapsed().as_secs_f64();
+            secs_to_us(dt.mul_add(self.rate, us_to_secs(self.position_us)))
+        } else {
+            self.position_us
+        };
+        self.duration_us.map_or(pos, |dur| pos.min(dur)).max(0)
+    }
+
+    fn dispatch(&self, event: MediaRemoteEvent) -> fdo::Result<()> {
+        self.remote
+            .send(event)
+            .map_err(|_| Error::Failed("media session closed".to_owned()))
+    }
+
+    pub(super) async fn emit_cap_changes(&self, emitter: &SignalEmitter<'_>) -> zbus::Result<()> {
+        self.can_play_changed(emitter).await?;
+        self.can_pause_changed(emitter).await?;
+        self.can_seek_changed(emitter).await?;
+        self.can_go_next_changed(emitter).await?;
+        self.can_go_previous_changed(emitter).await
     }
 
     pub(super) fn replace(
@@ -141,96 +169,14 @@ impl MprisPlayer {
         self.last_updated = now;
         changes
     }
-
-    pub(super) async fn emit_cap_changes(&self, emitter: &SignalEmitter<'_>) -> zbus::Result<()> {
-        self.can_play_changed(emitter).await?;
-        self.can_pause_changed(emitter).await?;
-        self.can_seek_changed(emitter).await?;
-        self.can_go_next_changed(emitter).await?;
-        self.can_go_previous_changed(emitter).await
-    }
-
-    fn dispatch(&self, event: MediaRemoteEvent) -> zbus::fdo::Result<()> {
-        self.remote
-            .send(event)
-            .map_err(|_| zbus::fdo::Error::Failed("media session closed".to_owned()))
-    }
-
-    fn current_position_us(&self) -> i64 {
-        let pos = if self.playback_status == "Playing" && self.rate > 0.0 {
-            let dt = self.last_updated.elapsed().as_secs_f64();
-            secs_to_us(dt.mul_add(self.rate, us_to_secs(self.position_us)))
-        } else {
-            self.position_us
-        };
-        self.duration_us.map_or(pos, |dur| pos.min(dur)).max(0)
-    }
 }
 
 #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
 impl MprisPlayer {
-    fn next(&self) -> zbus::fdo::Result<()> {
-        self.dispatch(MediaRemoteEvent::Next)
-    }
-
-    fn previous(&self) -> zbus::fdo::Result<()> {
-        self.dispatch(MediaRemoteEvent::Previous)
-    }
-
-    fn pause(&self) -> zbus::fdo::Result<()> {
-        self.dispatch(MediaRemoteEvent::Pause)
-    }
-
-    fn play_pause(&self) -> zbus::fdo::Result<()> {
-        self.dispatch(MediaRemoteEvent::PlayPause)
-    }
-
-    fn stop(&self) -> zbus::fdo::Result<()> {
-        self.dispatch(MediaRemoteEvent::Pause)
-    }
-
-    fn play(&self) -> zbus::fdo::Result<()> {
-        self.dispatch(MediaRemoteEvent::Play)
-    }
-
-    fn seek(&self, offset_us: i64) -> zbus::fdo::Result<()> {
-        self.dispatch(MediaRemoteEvent::SeekBy(us_to_secs(offset_us)))
-    }
-
-    fn set_position(&self, track_id: ObjectPath<'_>, position_us: i64) -> zbus::fdo::Result<()> {
-        if position_us < 0 {
-            return Ok(());
-        }
-        let Some(track_key) = parse_track_id(track_id.into_owned().as_str()) else {
-            return Ok(());
-        };
-        self.dispatch(MediaRemoteEvent::SetPosition {
-            track_key: Some(track_key),
-            position_secs: us_to_secs(position_us),
-        })
-    }
-
-    #[zbus(signal)]
-    pub(super) async fn seeked(emitter: &SignalEmitter<'_>, position: i64) -> zbus::Result<()>;
-
-    #[zbus(property)]
-    fn playback_status(&self) -> &str {
-        &self.playback_status
-    }
-
-    #[zbus(property)]
-    fn rate(&self) -> f64 {
-        self.rate
-    }
-
-    #[zbus(property)]
-    fn metadata(&self) -> zbus::fdo::Result<HashMap<String, Variant<'_>>> {
-        metadata_map(self)
-    }
-
     #[zbus(property(emits_changed_signal = "false"))]
-    fn position(&self) -> i64 {
-        self.current_position_us()
+    fn can_control(&self) -> bool {
+        let _ = self.has_track;
+        true
     }
 
     #[zbus(property)]
@@ -244,12 +190,12 @@ impl MprisPlayer {
     }
 
     #[zbus(property)]
-    fn can_play(&self) -> bool {
+    fn can_pause(&self) -> bool {
         self.has_track
     }
 
     #[zbus(property)]
-    fn can_pause(&self) -> bool {
+    fn can_play(&self) -> bool {
         self.has_track
     }
 
@@ -258,16 +204,74 @@ impl MprisPlayer {
         self.has_track
     }
 
+    #[zbus(property)]
+    fn metadata(&self) -> fdo::Result<HashMap<String, Variant<'_>>> {
+        metadata_map(self)
+    }
+
+    fn next(&self) -> fdo::Result<()> {
+        self.dispatch(MediaRemoteEvent::Next)
+    }
+
+    fn pause(&self) -> fdo::Result<()> {
+        self.dispatch(MediaRemoteEvent::Pause)
+    }
+
+    fn play(&self) -> fdo::Result<()> {
+        self.dispatch(MediaRemoteEvent::Play)
+    }
+
+    fn play_pause(&self) -> fdo::Result<()> {
+        self.dispatch(MediaRemoteEvent::PlayPause)
+    }
+
+    #[zbus(property)]
+    fn playback_status(&self) -> &str {
+        &self.playback_status
+    }
+
     #[zbus(property(emits_changed_signal = "false"))]
-    fn can_control(&self) -> bool {
-        let _ = self.has_track;
-        true
+    fn position(&self) -> i64 {
+        self.current_position_us()
+    }
+
+    fn previous(&self) -> fdo::Result<()> {
+        self.dispatch(MediaRemoteEvent::Previous)
+    }
+
+    #[zbus(property)]
+    fn rate(&self) -> f64 {
+        self.rate
+    }
+
+    fn seek(&self, offset_us: i64) -> fdo::Result<()> {
+        self.dispatch(MediaRemoteEvent::SeekBy(us_to_secs(offset_us)))
+    }
+
+    #[zbus(signal)]
+    pub(super) async fn seeked(emitter: &SignalEmitter<'_>, position: i64) -> zbus::Result<()>;
+
+    fn set_position(&self, track_id: ObjectPath<'_>, position_us: i64) -> fdo::Result<()> {
+        if position_us < 0 {
+            return Ok(());
+        }
+        let Some(track_key) = parse_track_id(track_id.into_owned().as_str()) else {
+            return Ok(());
+        };
+        self.dispatch(MediaRemoteEvent::SetPosition {
+            track_key: Some(track_key),
+            position_secs: us_to_secs(position_us),
+        })
+    }
+
+    fn stop(&self) -> fdo::Result<()> {
+        self.dispatch(MediaRemoteEvent::Pause)
     }
 }
 
-fn metadata_map(p: &MprisPlayer) -> zbus::fdo::Result<HashMap<String, Variant<'_>>> {
+fn metadata_map(p: &MprisPlayer) -> fdo::Result<HashMap<String, Variant<'_>>> {
     let track_id = ObjectPath::try_from(p.track_id.as_str())
-        .map_err(|e| zbus::fdo::Error::Failed(format!("invalid mpris track id: {e}")))?;
+        .map_err(|e| Error::Failed(format!("invalid mpris track id: {e}")))?;
     let mut metadata = HashMap::from([("mpris:trackid".to_owned(), Variant::from(track_id))]);
     for (k, v) in [
         (!p.title.is_empty()).then(|| ("xesam:title", Variant::from(p.title.as_str()))),

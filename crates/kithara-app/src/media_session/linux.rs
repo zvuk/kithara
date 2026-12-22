@@ -1,9 +1,5 @@
 mod consts {
     pub(super) const TRACK_ID_PREFIX: &str = "/io/kithara/track/";
-    #[cfg(target_os = "linux")]
-    pub(super) const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
-    #[cfg(target_os = "linux")]
-    pub(super) const MPRIS_NAME: &str = "org.mpris.MediaPlayer2.kithara";
 }
 
 #[must_use]
@@ -26,7 +22,7 @@ pub(crate) fn parse_track_id(path: &str) -> Option<(u64, u64, usize)> {
 mod adapter {
     use std::{
         fmt::Display,
-        fs::{self, OpenOptions},
+        fs::{self, OpenOptions, Permissions},
         hash::{DefaultHasher, Hash, Hasher},
         io::Write,
         os::unix::fs::PermissionsExt,
@@ -41,18 +37,20 @@ mod adapter {
             task::{self, JoinHandle},
         },
     };
+    use tempfile::Builder;
     use tracing::warn;
-    use zbus::connection;
+    use url::Url;
+    use zbus::{Connection, connection::Builder as ConnectionBuilder};
 
-    use super::{
-        super::{
-            bridge::{
-                MediaAdapterError, MediaRemoteEvent, MediaSessionAdapter, ProjectedMediaState,
-            },
-            mpris::{MprisPlayer, MprisRoot},
-        },
-        consts,
+    use super::super::{
+        bridge::{MediaAdapterError, MediaRemoteEvent, MediaSessionAdapter, ProjectedMediaState},
+        mpris::{MprisPlayer, MprisRoot},
     };
+
+    mod consts {
+        pub(super) const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
+        pub(super) const MPRIS_NAME: &str = "org.mpris.MediaPlayer2.kithara";
+    }
 
     fn detect_image_ext(bytes: &[u8]) -> &'static str {
         if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
@@ -79,10 +77,10 @@ mod adapter {
     }
 
     pub(crate) struct LinuxMprisAdapter {
-        commands: UnboundedSender<BusCmd>,
-        task: Option<JoinHandle<()>>,
         artwork_dir: Option<tempfile::TempDir>,
         artwork: Option<PathBuf>,
+        task: Option<JoinHandle<()>>,
+        commands: UnboundedSender<BusCmd>,
     }
 
     impl LinuxMprisAdapter {
@@ -90,7 +88,7 @@ mod adapter {
             remote: UnboundedSender<MediaRemoteEvent>,
             cancel: CancelToken,
         ) -> Result<Self, MediaAdapterError> {
-            let builder = connection::Builder::session()
+            let builder = ConnectionBuilder::session()
                 .name(consts::MPRIS_NAME)
                 .serve_at(consts::MPRIS_PATH, MprisRoot)
                 .serve_at(consts::MPRIS_PATH, MprisPlayer::new(remote));
@@ -102,10 +100,10 @@ mod adapter {
             let (commands, command_rx) = tokio_mpsc::unbounded_channel();
             let task = task::spawn(run_bus(connection, cancel, command_rx));
             Ok(Self {
-                commands,
-                task: Some(task),
                 artwork_dir: None,
                 artwork: None,
+                task: Some(task),
+                commands,
             })
         }
 
@@ -127,9 +125,9 @@ mod adapter {
             let dir = if let Some(d) = self.artwork_dir.as_ref() {
                 d.path()
             } else {
-                let tmp_dir = tempfile::Builder::new()
+                let tmp_dir = Builder::new()
                     .prefix("kithara-mpris-")
-                    .permissions(fs::Permissions::from_mode(0o700))
+                    .permissions(Permissions::from_mode(0o700))
                     .tempdir()
                     .map_err(backend_err)?;
                 self.artwork_dir.insert(tmp_dir).path()
@@ -152,7 +150,7 @@ mod adapter {
                     let _ = fs::remove_file(prev);
                 }
             }
-            url::Url::from_file_path(&dest)
+            Url::from_file_path(&dest)
                 .map(|u| Some(u.to_string()))
                 .map_err(|()| backend_err(format!("invalid cover path: {}", dest.display())))
         }
@@ -181,7 +179,7 @@ mod adapter {
     }
 
     async fn run_bus(
-        connection: zbus::Connection,
+        connection: Connection,
         cancel: CancelToken,
         mut commands: UnboundedReceiver<BusCmd>,
     ) {
@@ -209,7 +207,7 @@ mod adapter {
     }
 
     async fn apply_publish(
-        connection: &zbus::Connection,
+        connection: &Connection,
         state: ProjectedMediaState,
         art_url: Option<String>,
     ) -> zbus::Result<()> {

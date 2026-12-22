@@ -2,9 +2,8 @@ use std::ptr::NonNull;
 
 use block2::RcBlock;
 use kithara::platform::{
-    CancelToken,
     sync::{Arc, Mutex},
-    tokio::sync::mpsc::UnboundedSender,
+    tokio::{sync::mpsc::UnboundedSender, task::JoinHandle},
 };
 use objc2::{AnyThread, Message, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::NSImage;
@@ -28,23 +27,19 @@ type CommandHandler =
 type ArtworkHandler = RcBlock<dyn Fn(NSSize) -> NonNull<NSImage>>;
 
 struct CommandTarget {
-    command: Retained<MPRemoteCommand>,
     token: Retained<AnyObject>,
+    command: Retained<MPRemoteCommand>,
     _handler: CommandHandler,
 }
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct ArtworkKey(Option<u64>, Option<TrackKey>, PlaybackStatus, u64);
 
 type CachedArtwork = (Retained<MPMediaItemArtwork>, ArtworkHandler);
 
 /// macOS `MPNowPlayingInfoCenter` and `MPRemoteCommandCenter` media-session adapter.
 pub(crate) struct MacOsMediaAdapter {
-    _cancel: CancelToken,
-    targets: Vec<CommandTarget>,
-    last_artwork_key: Option<ArtworkKey>,
-    cached_artwork: Option<CachedArtwork>,
     published_track_key: Arc<Mutex<Option<TrackKey>>>,
+    cached_artwork: Option<CachedArtwork>,
+    last_artwork_digest: Option<u64>,
+    targets: Vec<CommandTarget>,
 }
 
 // SAFETY: `MPNowPlayingInfoCenter` and `MPRemoteCommandCenter` are thread-safe
@@ -54,16 +49,25 @@ pub(crate) struct MacOsMediaAdapter {
 unsafe impl Send for MacOsMediaAdapter {}
 
 impl MacOsMediaAdapter {
-    pub(crate) fn new(remote: UnboundedSender<MediaRemoteEvent>, cancel: CancelToken) -> Self {
+    pub(crate) fn new(remote: UnboundedSender<MediaRemoteEvent>) -> Self {
         let mut adapter = Self {
-            _cancel: cancel,
-            targets: Vec::with_capacity(6),
-            last_artwork_key: None,
-            cached_artwork: None,
             published_track_key: Arc::new(Mutex::new(None)),
+            cached_artwork: None,
+            last_artwork_digest: None,
+            targets: Vec::with_capacity(6),
         };
         adapter.register_commands(remote);
         adapter
+    }
+
+    fn bind_handler(&mut self, cmd: &MPRemoteCommand, handler: CommandHandler) {
+        // SAFETY: `addTargetWithHandler` copies the block and returns an opaque token.
+        let token = unsafe { cmd.addTargetWithHandler(&handler) };
+        self.targets.push(CommandTarget {
+            token,
+            command: cmd.retain(),
+            _handler: handler,
+        });
     }
 
     fn register_commands(&mut self, remote: UnboundedSender<MediaRemoteEvent>) {
@@ -84,20 +88,6 @@ impl MacOsMediaAdapter {
             }
             self.register_seek(&center.changePlaybackPositionCommand(), remote);
         }
-    }
-
-    fn register_simple(
-        &mut self,
-        cmd: &MPRemoteCommand,
-        remote: UnboundedSender<MediaRemoteEvent>,
-        event: MediaRemoteEvent,
-    ) {
-        // SAFETY: `setEnabled` is a MediaPlayer command property write.
-        unsafe { cmd.setEnabled(true) };
-        let handler = RcBlock::new(move |_: NonNull<MPRemoteCommandEvent>| {
-            send_status(remote.send(event).is_ok())
-        });
-        self.bind_handler(cmd, handler);
     }
 
     fn register_seek(&mut self, cmd: &MPRemoteCommand, remote: UnboundedSender<MediaRemoteEvent>) {
@@ -122,28 +112,27 @@ impl MacOsMediaAdapter {
         self.bind_handler(cmd, handler);
     }
 
-    fn bind_handler(&mut self, cmd: &MPRemoteCommand, handler: CommandHandler) {
-        // SAFETY: `addTargetWithHandler` copies the block and returns an opaque token.
-        let token = unsafe { cmd.addTargetWithHandler(&handler) };
-        self.targets.push(CommandTarget {
-            command: cmd.retain(),
-            token,
-            _handler: handler,
+    fn register_simple(
+        &mut self,
+        cmd: &MPRemoteCommand,
+        remote: UnboundedSender<MediaRemoteEvent>,
+        event: MediaRemoteEvent,
+    ) {
+        // SAFETY: `setEnabled` is a MediaPlayer command property write.
+        unsafe { cmd.setEnabled(true) };
+        let handler = RcBlock::new(move |_: NonNull<MPRemoteCommandEvent>| {
+            send_status(remote.send(event).is_ok())
         });
+        self.bind_handler(cmd, handler);
     }
 
     fn resolve_artwork(
         &mut self,
         state: &ProjectedMediaState,
     ) -> Option<Retained<MPMediaItemArtwork>> {
-        let key = ArtworkKey(
-            state.metadata.artwork_digest,
-            state.track_key,
-            state.status,
-            state.seek_seq,
-        );
-        if self.last_artwork_key != Some(key) {
-            self.last_artwork_key = Some(key);
+        let digest = state.metadata.artwork_digest;
+        if self.last_artwork_digest != digest {
+            self.last_artwork_digest = digest;
             self.cached_artwork = state
                 .metadata
                 .artwork
@@ -213,7 +202,7 @@ impl MediaSessionAdapter for MacOsMediaAdapter {
         Ok(())
     }
 
-    fn shutdown(&mut self) -> Option<::kithara::platform::tokio::task::JoinHandle<()>> {
+    fn shutdown(&mut self) -> Option<JoinHandle<()>> {
         for target in self.targets.drain(..) {
             // SAFETY: `token` was returned by this command's `addTargetWithHandler:`.
             unsafe {
@@ -228,7 +217,7 @@ impl MediaSessionAdapter for MacOsMediaAdapter {
             info_center.setPlaybackState(MPNowPlayingPlaybackState::Stopped);
         }
         self.cached_artwork = None;
-        self.last_artwork_key = None;
+        self.last_artwork_digest = None;
         *self.published_track_key.lock() = None;
         None
     }

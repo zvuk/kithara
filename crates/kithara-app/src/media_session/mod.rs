@@ -6,7 +6,7 @@ mod macos;
 #[cfg(target_os = "linux")]
 mod mpris;
 mod platform;
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 #[cfg(any(target_os = "windows", test))]
 pub(crate) mod windows;

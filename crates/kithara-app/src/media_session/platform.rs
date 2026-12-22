@@ -10,21 +10,34 @@ use kithara::platform::{
     },
 };
 
-use super::bridge::{MediaSessionAdapter, MediaSessionBridge, UiWake};
+#[cfg(not(target_os = "macos"))]
+use super::bridge::{MediaAdapterError, ProjectedMediaState};
+use super::bridge::{MediaRemoteEvent, MediaSessionAdapter, MediaSessionBridge, UiWake};
 use crate::engine::{EngineSnapshot, Envelope};
+
+#[cfg(not(target_os = "macos"))]
+struct NoopAdapter;
+
+#[cfg(not(target_os = "macos"))]
+impl MediaSessionAdapter for NoopAdapter {
+    fn publish(&mut self, _: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
+        Ok(())
+    }
+
+    fn shutdown(&mut self) -> Option<JoinHandle<()>> {
+        None
+    }
+}
 
 #[cfg(target_os = "macos")]
 mod backend {
     use super::*;
-    use crate::media_session::bridge::MediaRemoteEvent;
 
     pub(super) async fn make_adapter(
         remote_tx: UnboundedSender<MediaRemoteEvent>,
-        cancel: CancelToken,
+        _cancel: CancelToken,
     ) -> Box<dyn MediaSessionAdapter> {
-        Box::new(super::super::macos::MacOsMediaAdapter::new(
-            remote_tx, cancel,
-        ))
+        Box::new(super::super::macos::MacOsMediaAdapter::new(remote_tx))
     }
 }
 
@@ -33,19 +46,6 @@ mod backend {
     use tracing::warn;
 
     use super::*;
-    use crate::media_session::bridge::{MediaAdapterError, MediaRemoteEvent, ProjectedMediaState};
-
-    struct NoopAdapter;
-
-    impl MediaSessionAdapter for NoopAdapter {
-        fn publish(&mut self, _: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
-            Ok(())
-        }
-
-        fn shutdown(&mut self) -> Option<JoinHandle<()>> {
-            None
-        }
-    }
 
     pub(super) async fn make_adapter(
         remote_tx: UnboundedSender<MediaRemoteEvent>,
@@ -66,25 +66,12 @@ mod backend {
     use tracing::warn;
 
     use super::*;
-    use crate::media_session::bridge::{MediaAdapterError, MediaRemoteEvent, ProjectedMediaState};
-
-    struct NoopAdapter;
-
-    impl MediaSessionAdapter for NoopAdapter {
-        fn publish(&mut self, _: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
-            Ok(())
-        }
-
-        fn shutdown(&mut self) -> Option<JoinHandle<()>> {
-            None
-        }
-    }
 
     pub(super) async fn make_adapter(
         remote_tx: UnboundedSender<MediaRemoteEvent>,
-        cancel: CancelToken,
+        _cancel: CancelToken,
     ) -> Box<dyn MediaSessionAdapter> {
-        match super::super::windows::WindowsSmtcAdapter::new(remote_tx, cancel) {
+        match super::super::windows::WindowsSmtcAdapter::new(remote_tx) {
             Ok(a) => Box::new(a),
             Err(error) => {
                 warn!(%error, "Windows SMTC adapter unavailable");
@@ -97,19 +84,6 @@ mod backend {
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 mod backend {
     use super::*;
-    use crate::media_session::bridge::{MediaAdapterError, MediaRemoteEvent, ProjectedMediaState};
-
-    struct NoopAdapter;
-
-    impl MediaSessionAdapter for NoopAdapter {
-        fn publish(&mut self, _: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
-            Ok(())
-        }
-
-        fn shutdown(&mut self) -> Option<JoinHandle<()>> {
-            None
-        }
-    }
 
     pub(super) async fn make_adapter(
         _remote_tx: UnboundedSender<MediaRemoteEvent>,

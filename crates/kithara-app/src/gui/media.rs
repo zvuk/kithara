@@ -8,19 +8,19 @@ use kithara::platform::{
     },
 };
 
-use super::{Boot, FrontendError};
+use super::{FrontendError, frontend::Boot};
 use crate::{
     engine::{Engine, EngineSnapshot, Envelope},
     media_session::{self, UiWake},
 };
 
 pub(super) struct Session {
-    snapshots: watch::Receiver<Arc<EngineSnapshot>>,
-    snapshot_tx: watch::Sender<Arc<EngineSnapshot>>,
-    commands: UnboundedSender<Envelope>,
-    wake: UiWake,
     cancel: CancelToken,
     task: Option<JoinHandle<()>>,
+    wake: UiWake,
+    commands: UnboundedSender<Envelope>,
+    snapshots: watch::Receiver<Arc<EngineSnapshot>>,
+    snapshot_tx: watch::Sender<Arc<EngineSnapshot>>,
 }
 
 impl Session {
@@ -31,13 +31,24 @@ impl Session {
     ) -> Self {
         let (snapshot_tx, snapshots) = watch::channel(snapshot);
         Self {
-            snapshots,
-            snapshot_tx,
-            commands,
-            wake: UiWake::new(),
             cancel,
             task: None,
+            wake: UiWake::new(),
+            commands,
+            snapshots,
+            snapshot_tx,
         }
+    }
+
+    pub(super) fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    pub(super) fn finish(&mut self, runtime: &Handle) -> Result<(), FrontendError> {
+        if let Some(task) = self.task.take() {
+            runtime.block_on(task)?;
+        }
+        Ok(())
     }
 
     pub(super) fn mount(&self, mut boot: Boot) -> Boot {
@@ -57,17 +68,6 @@ impl Session {
             self.wake.clone(),
             self.cancel.child(),
         ));
-    }
-
-    pub(super) fn cancel(&self) {
-        self.cancel.cancel();
-    }
-
-    pub(super) fn finish(&mut self, runtime: &Handle) -> Result<(), FrontendError> {
-        if let Some(task) = self.task.take() {
-            runtime.block_on(task)?;
-        }
-        Ok(())
     }
 }
 

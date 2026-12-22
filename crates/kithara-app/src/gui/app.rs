@@ -192,13 +192,11 @@ impl Kithara {
     }
 }
 
-#[cfg(all(
-    not(target_arch = "wasm32"),
-    not(target_os = "ios"),
-    not(target_os = "android")
-))]
 pub(super) mod wake {
-    use std::hash::{Hash, Hasher};
+    use std::{
+        hash::{Hash, Hasher},
+        ptr,
+    };
 
     use iced::{
         Subscription,
@@ -213,7 +211,7 @@ pub(super) mod wake {
 
     impl Hash for WakeKey {
         fn hash<H: Hasher>(&self, state: &mut H) {
-            std::ptr::from_ref(self.0.notify()).hash(state);
+            ptr::from_ref(self.0.notify()).hash(state);
         }
     }
 
@@ -232,25 +230,6 @@ pub(super) mod wake {
 
     pub(super) fn subscription(ui_wake: &UiWake) -> Subscription<Message> {
         Subscription::run_with(WakeKey(ui_wake.clone()), ticks)
-    }
-}
-
-#[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
-pub(super) mod wake {
-    use iced::Subscription;
-
-    use super::Message;
-
-    #[derive(Default)]
-    pub(crate) struct UiWake;
-
-    impl UiWake {
-        #[cfg(feature = "masonry")]
-        pub(crate) fn set_waker(&self, _: ::kithara::platform::sync::Arc<dyn Fn() + Send + Sync>) {}
-    }
-
-    pub(super) fn subscription(_: &UiWake) -> Subscription<Message> {
-        Subscription::none()
     }
 }
 
