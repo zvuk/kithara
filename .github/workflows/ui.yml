@@ -38,6 +38,11 @@ jobs:
       # nothing selects it - and this is the one caller that runs it.
       - name: Run every UI test and photograph both hosts
         env:
+          KITHARA_TEST_FLASH_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_FLASH_TIMEOUT_SECS }}
+          KITHARA_TEST_QUICK_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_QUICK_TIMEOUT_SECS }}
+          KITHARA_TEST_LONG_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_LONG_TIMEOUT_SECS }}
+          KITHARA_TEST_HEAVY_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_HEAVY_TIMEOUT_SECS }}
+          KITHARA_TEST_NETWORK_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_NETWORK_TIMEOUT_SECS }}
           NEXTEST_RETRIES: "0"
         run: |
           KITHARA_HANG_DUMP_DIR=$(mktemp -d "${RUNNER_TEMP:?}/kithara-ui-hang.XXXXXX")

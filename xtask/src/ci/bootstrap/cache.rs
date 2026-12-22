@@ -322,13 +322,9 @@ pub(super) fn finish_bootstrap(runtime: &Path) -> io::Result<()> {
     verified.and(stopped)
 }
 
-/// Windows names a handle that another process still holds a sharing violation.
-/// Other platforms reuse the number for an unrelated fault.
-const SHARING_VIOLATION: i32 = 32;
-
 /// Report whether a cleanup error only means that the daemon still holds a handle.
 fn handle_releasing(error: &io::Error) -> bool {
-    cfg!(windows) && error.raw_os_error() == Some(SHARING_VIOLATION)
+    cfg!(windows) && error.raw_os_error() == Some(consts::SHARING_VIOLATION)
 }
 
 /// Retry a cleanup while the stopped daemon releases its runtime handles.
@@ -393,7 +389,7 @@ mod tests {
     use super::*;
 
     fn sharing(error: &io::Error) -> bool {
-        error.raw_os_error() == Some(SHARING_VIOLATION)
+        error.raw_os_error() == Some(consts::SHARING_VIOLATION)
     }
 
     #[test]
@@ -418,7 +414,7 @@ mod tests {
             || {
                 attempts.set(attempts.get() + 1);
                 if attempts.get() < 3 {
-                    return Err(io::Error::from_raw_os_error(SHARING_VIOLATION));
+                    return Err(io::Error::from_raw_os_error(consts::SHARING_VIOLATION));
                 }
                 fs::remove_dir_all(&runtime)
             },
@@ -474,7 +470,7 @@ mod tests {
         let error = cleanup_while_releasing(
             || {
                 attempts.set(attempts.get() + 1);
-                Err(io::Error::from_raw_os_error(SHARING_VIOLATION))
+                Err(io::Error::from_raw_os_error(consts::SHARING_VIOLATION))
             },
             sharing,
             {
@@ -488,7 +484,7 @@ mod tests {
             t0 + Duration::from_millis(250),
         )
         .unwrap_err();
-        assert_eq!(error.raw_os_error(), Some(SHARING_VIOLATION));
+        assert_eq!(error.raw_os_error(), Some(consts::SHARING_VIOLATION));
         assert_eq!(attempts.get(), 3);
         assert_eq!(clock.get(), t0 + Duration::from_millis(250));
     }
@@ -500,7 +496,7 @@ mod tests {
         let error = cleanup_while_releasing(
             || {
                 attempts.set(attempts.get() + 1);
-                Err(io::Error::from_raw_os_error(SHARING_VIOLATION))
+                Err(io::Error::from_raw_os_error(consts::SHARING_VIOLATION))
             },
             sharing,
             || t0,
@@ -515,7 +511,7 @@ mod tests {
     #[test]
     fn only_windows_waits_for_a_sharing_violation() {
         assert_eq!(
-            handle_releasing(&io::Error::from_raw_os_error(SHARING_VIOLATION)),
+            handle_releasing(&io::Error::from_raw_os_error(consts::SHARING_VIOLATION)),
             cfg!(windows)
         );
         assert!(!handle_releasing(&io::Error::from_raw_os_error(2)));

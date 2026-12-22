@@ -7,6 +7,9 @@ pub(crate) const STATS_REQUEST: &[u8] = b"{\"stats\":{\"include_entries\":false,
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// How long a stopped daemon may keep its runtime handles before cleanup fails.
 pub(crate) const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
+/// Windows names a handle that another process still holds a sharing violation.
+/// Other platforms reuse the number for an unrelated fault.
+pub(super) const SHARING_VIOLATION: i32 = 32;
 pub(crate) const DAEMON_IDLE_TIMEOUT: &str = "180";
 pub(crate) const LEASE_FILE: &str = ".kithara-job-lease";
 pub(crate) const HEARTBEAT_FILE: &str = ".kithara-job-heartbeat";

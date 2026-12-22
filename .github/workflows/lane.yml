@@ -179,6 +179,11 @@ jobs:
       - name: Run the lane
         id: lane
         env:
+          KITHARA_TEST_FLASH_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_FLASH_TIMEOUT_SECS }}
+          KITHARA_TEST_QUICK_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_QUICK_TIMEOUT_SECS }}
+          KITHARA_TEST_LONG_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_LONG_TIMEOUT_SECS }}
+          KITHARA_TEST_HEAVY_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_HEAVY_TIMEOUT_SECS }}
+          KITHARA_TEST_NETWORK_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_NETWORK_TIMEOUT_SECS }}
           GITHUB_FETCH_TOKEN: ${{ github.token }}
           # Where this lane's declared inputs were extracted, or empty when it
           # declared none. The value is set whenever a download was declared,

@@ -187,6 +187,11 @@ jobs:
       - name: Execute the stress run
         working-directory: .
         env:
+          KITHARA_TEST_FLASH_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_FLASH_TIMEOUT_SECS }}
+          KITHARA_TEST_QUICK_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_QUICK_TIMEOUT_SECS }}
+          KITHARA_TEST_LONG_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_LONG_TIMEOUT_SECS }}
+          KITHARA_TEST_HEAVY_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_HEAVY_TIMEOUT_SECS }}
+          KITHARA_TEST_NETWORK_TIMEOUT_SECS: ${{ vars.KITHARA_TEST_NETWORK_TIMEOUT_SECS }}
           CONTROLLER_SHA: ${{ job.workflow_sha }}
           COUNT: ${{ inputs.count || vars.KITHARA_STRESS_COUNT }}
           FILTER: ${{ inputs.filter }}
