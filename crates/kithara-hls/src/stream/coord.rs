@@ -1525,9 +1525,27 @@ pub(super) mod tests {
         writer(&[2; 93]).expect("remaining header bytes");
         command.take_on_complete().expect("completion handler")(100, None, None);
         assert!(
-            VariantControl::transition_demand_in_flight(coord.as_ref(), transition),
-            "completed InitOnly header must not look unbacked before handover"
+            !VariantControl::transition_demand_in_flight(coord.as_ref(), transition),
+            "ready bytes do not represent a serviced source demand"
         );
+        assert!(matches!(
+            coord
+                .take_prepared_variant_reader(transition)
+                .expect("ready reader"),
+            VariantReaderTake::Ready(_)
+        ));
+        coord.abr.lock();
+        for _ in 0..2 {
+            assert_eq!(
+                coord.promote_planned_variant(transition),
+                VariantPromotion::Deferred
+            );
+            assert!(!VariantControl::transition_demand_in_flight(
+                coord.as_ref(),
+                transition
+            ));
+        }
+        coord.abr.unlock();
     }
 
     #[kithara::test(tokio)]

@@ -266,10 +266,12 @@ where
             }
             demanded
         });
-        if walked && waiting_on_demand {
+        if !walked {
+            SourcePhase::Waiting
+        } else if waiting_on_demand {
             SourcePhase::WaitingDemand
         } else {
-            SourcePhase::Waiting
+            SourcePhase::Ready
         }
     }
 

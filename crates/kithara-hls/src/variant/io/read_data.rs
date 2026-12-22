@@ -3,7 +3,7 @@ use std::{num::NonZeroUsize, ops::Range};
 use kithara_bufpool::HasPool;
 use kithara_platform::time::Duration;
 use kithara_storage::WaitOutcome;
-use kithara_stream::{PendingReason, ReadOutcome, StreamError, StreamResult};
+use kithara_stream::{PendingReason, ReadOutcome, SourcePhase, StreamError, StreamResult};
 use kithara_test_utils::kithara;
 use tracing::trace;
 
@@ -161,13 +161,23 @@ where
         self.wait_range_with(range, |planned| self.note_fetch_demand(planned))
     }
 
-    #[kithara::hang_watchdog]
     fn wait_range_with(
         &self,
         range: Range<u64>,
         on_demand: impl FnMut(PlannedFetch),
     ) -> StreamResult<WaitOutcome> {
-        let stable_pending = match self.range_gate(&range) {
+        let gate = self.range_gate(&range);
+        self.wait_range_from_gate(range, on_demand, gate)
+    }
+
+    #[kithara::hang_watchdog]
+    fn wait_range_from_gate(
+        &self,
+        range: Range<u64>,
+        on_demand: impl FnMut(PlannedFetch),
+        gate: Option<RangeGate>,
+    ) -> StreamResult<WaitOutcome> {
+        let stable_pending = match gate {
             Some(RangeGate::Eof) => {
                 self.flow.reader.clear_wait();
                 return Ok(WaitOutcome::Eof);
@@ -186,6 +196,11 @@ where
         }
         self.flow.reader.note_wait(range.end);
         let phase = self.range_wait_phase_with(&range, on_demand);
+        if matches!(gate, Some(RangeGate::Pending)) && phase == SourcePhase::Ready {
+            hang_reset!();
+            self.flow.reader.clear_wait();
+            return Ok(WaitOutcome::Ready);
+        }
         trace!(
             variant = self.variant,
             start = range.start,
@@ -201,5 +216,69 @@ where
             ReadOutcome::Pending(PendingReason::Retry),
             ReadOutcome::Bytes,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_platform::{CancelToken, sync::Arc};
+    use kithara_storage::WaitOutcome;
+    use kithara_stream::{SourceError, SourcePhase, StreamError};
+    use kithara_test_utils::kithara;
+
+    use super::RangeGate;
+    use crate::variant::{
+        PlaylistTail, VariantParts,
+        tests::{make_seg, test_ctx},
+    };
+
+    #[kithara::test(tokio)]
+    #[case::byte_gate(false)]
+    #[case::metadata_gate(true)]
+    async fn completion_between_pending_gate_and_demand_probe_preserves_gate(
+        #[case] metadata_pending: bool,
+    ) {
+        let ctx = test_ctx(1);
+        let variant = VariantParts {
+            init: None,
+            segments: vec![make_seg(0, 100, &ctx.scope)],
+            codec: None,
+            container: None,
+        }
+        .into_variant(0, &ctx, PlaylistTail::Complete);
+        variant.rebuild(&ctx, 0);
+        let session = crate::stream::HlsSession::active(
+            CancelToken::never(),
+            ctx.signal.clone(),
+            0,
+            Arc::clone(&variant),
+            0,
+        );
+        let mut command = session.dispatch(&ctx, 1).pop().expect("body fetch");
+        let range = 0..100;
+        let gate = variant.range_gate(&range);
+        assert!(matches!(gate, Some(RangeGate::Pending)));
+        let gate = if metadata_pending {
+            Some(RangeGate::Metadata(SourcePhase::WaitingDemand))
+        } else {
+            gate
+        };
+
+        command.take_writer().expect("body writer")(&[7; 100]).expect("body bytes");
+        command.take_on_complete().expect("completion handler")(100, None, None);
+
+        assert_eq!(
+            variant.range_wait_phase_with(&range, |_| {}),
+            SourcePhase::Ready
+        );
+        let outcome = variant.wait_range_from_gate(range, |_| {}, gate);
+        if metadata_pending {
+            assert!(matches!(
+                outcome,
+                Err(StreamError::Source(SourceError::WaitBudgetExceeded))
+            ));
+        } else {
+            assert!(matches!(outcome, Ok(WaitOutcome::Ready)));
+        }
     }
 }

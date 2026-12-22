@@ -1917,12 +1917,17 @@ async fn retained_preparing_with_outgoing_eof_and_active_demand_is_not_aborted(
 }
 
 #[kithara::test(tokio)]
+#[case::during_demand_probe(false)]
+#[case::after_preparing_poll(true)]
 async fn retained_preparing_with_outgoing_eof_recovers_when_reader_becomes_ready_before_abort_check(
     route_pcm: RoutePcm,
+    #[case] complete_after_preparing: bool,
 ) {
     struct ReadyAfterPreparingPollControl {
         inner: Arc<crate::pipeline::source::tests::rebuild::TestControl>,
+        demand_probed: std::sync::atomic::AtomicBool,
         ready_after_poll: std::sync::atomic::AtomicBool,
+        complete_after_preparing: bool,
     }
 
     impl kithara_stream::VariantControl for ReadyAfterPreparingPollControl {
@@ -1966,13 +1971,30 @@ async fn retained_preparing_with_outgoing_eof_recovers_when_reader_becomes_ready
             &self,
             transition: VariantTransition,
         ) -> kithara_stream::StreamResult<kithara_stream::VariantReaderTake> {
-            self.inner.take_prepared_variant_reader(transition)
+            assert!(
+                self.demand_probed
+                    .load(std::sync::atomic::Ordering::Acquire),
+                "demand must be observed before the readiness decision"
+            );
+            let result = self.inner.take_prepared_variant_reader(transition);
+            if self.complete_after_preparing {
+                self.inner.set_exact_reader_ready();
+                self.ready_after_poll
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            result
         }
 
         fn transition_demand_in_flight(&self, _transition: VariantTransition) -> bool {
-            self.ready_after_poll
+            self.demand_probed
                 .store(true, std::sync::atomic::Ordering::Release);
-            true
+            if !self.complete_after_preparing {
+                self.inner.set_exact_reader_ready();
+            }
+            self.complete_after_preparing
+                && !self
+                    .ready_after_poll
+                    .load(std::sync::atomic::Ordering::Acquire)
         }
     }
 
@@ -1988,7 +2010,9 @@ async fn retained_preparing_with_outgoing_eof_recovers_when_reader_becomes_ready
     fixture.control.set_promotion(VariantPromotion::Promoted);
     let control = Arc::new(ReadyAfterPreparingPollControl {
         inner: Arc::clone(&fixture.control),
+        demand_probed: std::sync::atomic::AtomicBool::new(false),
         ready_after_poll: std::sync::atomic::AtomicBool::new(false),
+        complete_after_preparing,
     });
     fixture.source.variant_control = Some(control.clone());
     fixture.source.decode.mark_source_exhausted();
@@ -1997,7 +2021,7 @@ async fn retained_preparing_with_outgoing_eof_recovers_when_reader_becomes_ready
     fixture.source.finish_deferred();
     assert!(
         control
-            .ready_after_poll
+            .demand_probed
             .load(std::sync::atomic::Ordering::Acquire)
     );
     assert_eq!(fixture.control.aborted_transition(), None);
@@ -2006,7 +2030,15 @@ async fn retained_preparing_with_outgoing_eof_recovers_when_reader_becomes_ready
         Some(transition)
     );
 
-    fixture.control.set_exact_reader_ready();
+    assert_eq!(
+        fixture.source.transition_wait_reason(),
+        crate::WaitingReason::Waiting
+    );
+    assert_eq!(
+        fixture.control.take_calls(),
+        1,
+        "one readiness decision per pass"
+    );
     fixture.source.prepare_deferred();
     fixture.source.finish_deferred();
     assert!(!fixture.source.decode.incoming_is_preparing(transition));
