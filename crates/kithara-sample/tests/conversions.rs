@@ -1,4 +1,4 @@
-//! Independent D1/D2 conversion contracts for default `From` and explicit quantization.
+//! Independent conversion contracts for default `From` and explicit quantization.
 #![forbid(unsafe_code)]
 use kithara_sample::{
     Bounded, ConvertFrom, FullScale, I24, IntOffset, RatioBound, RoundNearest, Sample,
