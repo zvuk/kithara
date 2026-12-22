@@ -26,6 +26,12 @@ pub(crate) struct DispatchTokens<'a> {
     pub(crate) lookahead: &'a Mutex<BTreeMap<u32, CancelToken>>,
 }
 
+type DispatchClaim<S> = (
+    PlannedFetch,
+    PlanRevision,
+    Option<FetchClaim<Downloading, S>>,
+);
+
 /// What a dispatch-side get failure does to the slot.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum AcquireSettle {
@@ -88,16 +94,31 @@ impl PrefetchWindow {
 
     fn pop_next<S>(
         &self,
-        variant: &HlsVariant<S>,
+        variant: &Arc<HlsVariant<S>>,
         ctx: &PlanCtx<S>,
-    ) -> Result<(PlannedFetch, PlanRevision), Option<u64>>
+    ) -> Result<DispatchClaim<S>, Option<u64>>
     where
         S: HasPool<u8> + Send + Sync + 'static,
     {
+        let catalogue = variant.segments();
+        let claim = |planned, revision| {
+            let entry = match planned {
+                PlannedFetch::Init => variant.init(),
+                PlannedFetch::Segment(index) => {
+                    catalogue.segment(index as usize).map(AsRef::as_ref)
+                }
+            }?;
+            entry.state().try_claim(
+                planned,
+                revision,
+                Arc::downgrade(variant),
+                ctx.signal.clone(),
+            )
+        };
         let mut queue = variant.flow.queue.lock();
         match queue.front().copied() {
             None => Err(None),
-            Some(PlannedFetch::Init) => queue.pop_front().ok_or(None),
+            Some(PlannedFetch::Init) => queue.pop_front_with(claim).ok_or(None),
             Some(PlannedFetch::Segment(seg_idx)) => {
                 if self
                     .construction_end
@@ -118,7 +139,7 @@ impl PrefetchWindow {
                 {
                     return Err(variant.segment_window_entry_byte(ctx, seg_idx));
                 }
-                queue.pop_front().ok_or(None)
+                queue.pop_front_with(claim).ok_or(None)
             }
         }
     }
@@ -223,7 +244,7 @@ where
         let mut resume_at: Option<u64> = None;
         while remaining > 0 {
             hang_tick!();
-            let (planned, plan_revision) = match window.pop_next(self, ctx) {
+            let (planned, plan_revision, handle) = match window.pop_next(self, ctx) {
                 Ok(item) => item,
                 Err(defer_at) => {
                     resume_at = defer_at;
@@ -241,12 +262,7 @@ where
             let Some(entry) = entry else {
                 continue;
             };
-            let Some(handle) = entry.state().try_claim(
-                planned,
-                plan_revision,
-                Arc::downgrade(self),
-                ctx.signal.clone(),
-            ) else {
+            let Some(handle) = handle else {
                 if should_defer(entry) {
                     deferred.push((planned, plan_revision));
                 }
@@ -420,6 +436,55 @@ mod tests {
     use std::{io, path::PathBuf};
 
     use super::*;
+
+    #[kithara::test(tokio)]
+    async fn dispatch_claim_keeps_demand_owned_through_queue_removal() {
+        use crate::variant::{
+            PlaylistTail, VariantParts,
+            tests::{make_seg, test_ctx},
+        };
+        use kithara_stream::SourcePhase;
+
+        let ctx = test_ctx(1);
+        let variant = VariantParts {
+            init: None,
+            segments: vec![make_seg(0, 100, &ctx.scope)],
+            codec: None,
+            container: None,
+        }
+        .into_variant(0, &ctx, PlaylistTail::Complete);
+        variant.rebuild(&ctx, 0);
+        let catalogue = variant.segments();
+        let entry = catalogue.segment(0).expect("segment");
+        let (_, _, handle) = variant
+            .flow
+            .queue
+            .lock()
+            .pop_front_with(|planned, revision| {
+                assert!(!entry.state().is_downloading());
+                assert_eq!(
+                    variant.phase_at(0..1),
+                    SourcePhase::WaitingDemand,
+                    "queue removal must retain demand until the slot claim"
+                );
+                let handle = entry
+                    .state()
+                    .try_claim(
+                        planned,
+                        revision,
+                        Arc::downgrade(&variant),
+                        ctx.signal.clone(),
+                    )
+                    .expect("claim");
+                assert_eq!(variant.phase_at(0..1), SourcePhase::WaitingDemand);
+                handle
+            })
+            .expect("planned entry");
+        assert!(!variant.fetch_is_planned(PlannedFetch::Segment(0)));
+        assert!(variant.segment_has_demand(0));
+        assert_eq!(variant.phase_at(0..1), SourcePhase::WaitingDemand);
+        let _ = handle.into_failed(None);
+    }
 
     fn tmp_claimed() -> AssetsError {
         AssetsError::Storage(StorageError::TmpClaimed(PathBuf::from("seg.m4s.tmp")))

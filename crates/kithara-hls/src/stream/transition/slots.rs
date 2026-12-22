@@ -550,7 +550,7 @@ where
                         if claim == slot.claim
                             && self.variant_index() == transition.active_variant().get() =>
                     {
-                        Ok(VariantReaderTake::Preparing)
+                        Ok(VariantReaderTake::Deferred)
                     }
                     PendingAbrClaim::Locked(_) | PendingAbrClaim::Absent => {
                         self.discard_incoming(&mut state, true);

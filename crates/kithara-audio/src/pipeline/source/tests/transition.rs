@@ -1855,6 +1855,50 @@ async fn abandoning_incoming_transition_wakes_parked_worker_for_exhausted_source
 }
 
 #[kithara::test(tokio)]
+async fn locked_ready_transition_survives_outgoing_eof_until_unlock(route_pcm: RoutePcm) {
+    use std::sync::atomic::Ordering;
+
+    let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
+    let wake = PreparationWake::install(&mut fixture.source);
+    assert!(matches!(
+        fixture.source.step_track(),
+        TrackStep::Produced(_)
+    ));
+    let plan = incoming_plan();
+    let transition = plan.transition();
+    fixture.control.set_exact_plan(plan);
+    fixture.control.set_exact_reader_ready();
+    fixture
+        .control
+        .exact_reader_deferred
+        .store(true, Ordering::Release);
+    fixture.control.set_promotion(VariantPromotion::Promoted);
+    fixture.source.decode.mark_source_exhausted();
+
+    for _ in 0..2 {
+        fixture.source.prepare_deferred();
+        fixture.source.finish_deferred();
+        assert_eq!(fixture.control.aborted_transition(), None);
+        assert!(fixture.source.decode.incoming_is_preparing(transition));
+        assert_eq!(
+            fixture.source.transition_wait_reason(),
+            crate::WaitingReason::Waiting
+        );
+    }
+
+    fixture
+        .control
+        .exact_reader_deferred
+        .store(false, Ordering::Release);
+    fixture.source.prepare_deferred();
+    fixture.source.finish_deferred();
+    assert!(!fixture.source.decode.incoming_is_preparing(transition));
+    wait_for_promotion_attempt(&mut fixture, &wake, transition, 1).await;
+    assert_eq!(fixture.control.aborted_transition(), None);
+    assert_eq!(fixture.source.decode.incoming_transition(), None);
+}
+
+#[kithara::test(tokio)]
 async fn retained_preparing_with_outgoing_eof_and_no_demand_aborts_and_wakes(route_pcm: RoutePcm) {
     let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
     let wake = PreparationWake::install(&mut fixture.source);

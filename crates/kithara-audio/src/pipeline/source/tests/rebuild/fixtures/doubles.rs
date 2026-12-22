@@ -383,6 +383,7 @@ pub(in crate::pipeline::source) struct TestControl {
     pub(in crate::pipeline::source) byte_map_enabled: AtomicBool,
     pub(in crate::pipeline::source) demand_in_flight: AtomicBool,
     pub(in crate::pipeline::source) exact_reader_ready: AtomicBool,
+    pub(in crate::pipeline::source) exact_reader_deferred: AtomicBool,
     pub(in crate::pipeline::source) exact_reader_taken: AtomicBool,
     pub(in crate::pipeline::source) plan_calls: AtomicU64,
     pub(in crate::pipeline::source) prepare_calls: AtomicU64,
@@ -405,6 +406,7 @@ impl TestControl {
             demand_in_flight: AtomicBool::new(false),
             exact_plan: Mutex::new(None),
             exact_reader_ready: AtomicBool::new(false),
+            exact_reader_deferred: AtomicBool::new(false),
             exact_reader_taken: AtomicBool::new(false),
             landing: Mutex::new(None),
             media_info: Mutex::new(Some(media_info)),
@@ -454,6 +456,7 @@ impl TestControl {
         *self.exact_plan.lock() = Some(plan);
         *self.prepared_profile.lock() = None;
         self.exact_reader_ready.store(false, Ordering::Release);
+        self.exact_reader_deferred.store(false, Ordering::Release);
         self.exact_reader_taken.store(false, Ordering::Release);
     }
 
@@ -553,6 +556,9 @@ impl VariantControl for TestControl {
         else {
             return Ok(VariantReaderTake::Stale);
         };
+        if self.exact_reader_deferred.load(Ordering::Acquire) {
+            return Ok(VariantReaderTake::Deferred);
+        }
         if !self.exact_reader_ready.load(Ordering::Acquire) {
             return Ok(VariantReaderTake::Preparing);
         }

@@ -237,7 +237,7 @@ impl<T: StreamType> StreamAudioSource<T> {
                 );
                 self.abort_local_incoming(control, transition);
             }
-            Ok(VariantReaderTake::Preparing) => {}
+            Ok(VariantReaderTake::Preparing | VariantReaderTake::Deferred) => {}
             Ok(VariantReaderTake::Ready(reader)) => {
                 self.start_incoming_build(control, transition, reader);
             }

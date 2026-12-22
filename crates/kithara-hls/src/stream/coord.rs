@@ -1528,6 +1528,20 @@ pub(super) mod tests {
             !VariantControl::transition_demand_in_flight(coord.as_ref(), transition),
             "ready bytes do not represent a serviced source demand"
         );
+        coord.abr.lock();
+        for _ in 0..2 {
+            assert!(matches!(
+                coord
+                    .take_prepared_variant_reader(transition)
+                    .expect("locked reader"),
+                VariantReaderTake::Deferred
+            ));
+            assert!(!VariantControl::transition_demand_in_flight(
+                coord.as_ref(),
+                transition
+            ));
+        }
+        coord.abr.unlock();
         assert!(matches!(
             coord
                 .take_prepared_variant_reader(transition)

@@ -141,7 +141,7 @@ where
             | (u64::from(self.fetch_is_planned(PlannedFetch::Segment(seg_idx))) << 3)
     )]
     pub(in crate::variant) fn segment_has_demand(&self, seg_idx: u32) -> bool {
-        self.segment_downloading(seg_idx) || self.fetch_is_planned(PlannedFetch::Segment(seg_idx))
+        self.fetch_is_planned(PlannedFetch::Segment(seg_idx)) || self.segment_downloading(seg_idx)
     }
 
     fn unmapped_read(&self, range: Range<u64>, written: usize) -> StreamResult<ReadOutcome> {
