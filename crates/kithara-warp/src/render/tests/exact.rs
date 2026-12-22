@@ -494,9 +494,21 @@ fn projected_packet_cache_advances_output_frontier(#[case] backend: StretchKind)
     );
     let mut source = 0;
     renderer.prepare_engine_latency(spec()).expect("engine");
-    let latency = renderer.engine_latency().get();
+    let prepared_latency = renderer
+        .engine
+        .as_ref()
+        .expect("engine")
+        .capabilities()
+        .latency()
+        .second()
+        .saturating_mul(renderer.projection_stages().expect("stages"));
+    let meta = AudioChunkInfo {
+        spec: spec(),
+        frame_offset: source,
+        ..AudioChunkInfo::default()
+    };
     renderer
-        .prepare_source_window(chunk_meta(source), 64, 5)
+        .prepare_source_window(meta, 64, 5)
         .expect("prepared 5-frame quantum");
     let prepared_frontier = renderer
         .prepared_output_frontier()
@@ -504,18 +516,22 @@ fn projected_packet_cache_advances_output_frontier(#[case] backend: StretchKind)
         .get();
     assert_eq!(
         prepared_frontier,
-        latency + 8,
+        prepared_latency + 8,
         "preparing 5 frames at stretch-3 packet 8 must reserve latency + 8"
     );
     assert!(
         renderer
-            .validate_speed_at(&SpeedCurve::Constant(0.5), (latency + 7) as u64)
-            .is_err(),
-        "speed step inside prepared stretch-3 packet must be rejected"
+            .validate_speed_at(
+                &SpeedCurve::Constant(0.5),
+                u64::try_from(prepared_latency + 7).expect("lead"),
+            )
+            .is_ok(),
+        "planning reserves prepared_output_frontier without committing validate_speed_at"
     );
 
     let output = mapped_render(&mut renderer, &mut source, 5);
     assert_eq!(output.frames(), 5);
+    let latency = renderer.engine_latency().get();
     let frontier = renderer
         .prepared_output_frontier()
         .expect("output frontier")
@@ -527,13 +543,19 @@ fn projected_packet_cache_advances_output_frontier(#[case] backend: StretchKind)
     );
     assert!(
         renderer
-            .validate_speed_at(&SpeedCurve::Constant(0.5), (latency + 2) as u64)
+            .validate_speed_at(
+                &SpeedCurve::Constant(0.5),
+                u64::try_from(latency + 2).expect("lead"),
+            )
             .is_err(),
         "speed step inside leftover packet cache must be rejected"
     );
     assert!(
         renderer
-            .validate_speed_at(&SpeedCurve::Constant(0.5), (latency + 3) as u64)
+            .validate_speed_at(
+                &SpeedCurve::Constant(0.5),
+                u64::try_from(latency + 3).expect("lead"),
+            )
             .is_ok(),
         "speed step at leftover packet boundary must be accepted"
     );
@@ -549,11 +571,53 @@ fn mapped_drain_clears_leftover_packet_cache(#[case] backend: StretchKind) {
             .speed(0.05)
             .build(),
     );
-    let mut source = 0;
-    let output = mapped_render(&mut renderer, &mut source, 73);
-    assert_eq!(output.frames(), 73);
-    renderer.finish_input();
-    while renderer.drain(64).expect("drain").is_some() {}
+    let meta = AudioChunkInfo {
+        spec: spec(),
+        frame_offset: 0,
+        ..AudioChunkInfo::default()
+    };
+    renderer.prepare(spec());
+    renderer
+        .prepare_source_window(meta, 64, 1)
+        .expect("quantum");
+    renderer
+        .prepare_terminal_quantum(1)
+        .expect("terminal input");
+    let pools = renderer.pools.clone();
+    let mut input = chunk(&pools, &[0.25, 0.25]);
+    input.meta = AudioChunkInfo { frames: 1, ..meta };
+    let first = renderer
+        .render_quantum(input)
+        .continue_value()
+        .expect("input");
+    let mut drained = first.map_or(0, |chunk| chunk.frames());
+    while drained < 20 {
+        renderer.prepare(spec());
+        let chunk = renderer
+            .drain(20 - drained)
+            .expect("drain")
+            .expect("remaining mapped tail");
+        drained += chunk.frames();
+    }
+    assert_eq!(drained, 20);
+    assert!(
+        renderer
+            .projection
+            .as_ref()
+            .expect("projection")
+            .has_cached_output(),
+        "20 % 8 == 4 leftover cached frames must remain at EOF before terminal drain"
+    );
+    renderer.prepare(spec());
+    assert!(renderer.drain(64).expect("terminal drain").is_none());
+    assert!(
+        !renderer
+            .projection
+            .as_ref()
+            .expect("projection")
+            .has_cached_output(),
+        "terminal drain must clear leftover packet cache"
+    );
     assert_eq!(
         renderer
             .prepared_output_frontier()

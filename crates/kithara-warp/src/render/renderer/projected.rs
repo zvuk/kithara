@@ -464,6 +464,41 @@ fn packet_speed(
 }
 
 impl<S: HasPool<f32>> WarpRenderer<S> {
+    pub(super) fn projected_frontier_bound(
+        &self,
+        capabilities: ElasticCapabilities,
+        frames: usize,
+        cached: usize,
+    ) -> Result<usize, crate::WarpRenderError> {
+        let Some((_, maximum)) =
+            self.native_projection_rates(capabilities, self.pitch_controls().keylock())?
+        else {
+            if self.current_pitch_engine && !self.keylocked_unity() && frames > cached {
+                let (_, stretch_stages) = self.projection_cascade(capabilities)?;
+                let packet = 1_usize << stretch_stages;
+                return cached
+                    .checked_add(
+                        (frames - cached)
+                            .div_ceil(packet)
+                            .checked_mul(packet)
+                            .ok_or(crate::WarpRenderError::InvalidSourceGeometry)?,
+                    )
+                    .ok_or(crate::WarpRenderError::InvalidSourceGeometry);
+            }
+            return Ok(frames.max(cached));
+        };
+        if frames > cached {
+            frames
+                .checked_add(
+                    self.native_projection_packet(maximum, capabilities)?
+                        .saturating_sub(1),
+                )
+                .ok_or(crate::WarpRenderError::InvalidSourceGeometry)
+        } else {
+            Ok(cached)
+        }
+    }
+
     pub(super) fn projected_cascade_lookahead(
         &self,
         capabilities: ElasticCapabilities,

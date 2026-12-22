@@ -11,7 +11,7 @@ mod target;
 mod transition;
 
 pub use core::WarpRenderer;
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(in crate::render) use projected::max_prime_history;
 
 #[cfg(test)]

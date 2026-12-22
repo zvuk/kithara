@@ -361,7 +361,7 @@ fn residency_measures_only_selected_backend(#[case] backend: StretchKind) {
     let expected = capabilities
         .latency()
         .first()
-        .saturating_mul(crate::consts::LEAD_HISTORY_FACTOR)
+        .saturating_mul(consts::LEAD_HISTORY_FACTOR)
         .max(max_prime_history(capabilities))
         .max(32);
 
