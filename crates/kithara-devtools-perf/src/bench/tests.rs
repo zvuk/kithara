@@ -480,6 +480,84 @@ fn assert_builds_before_measurements(log: &str, builds: usize) {
 }
 
 #[test]
+fn multiple_bench_targets_share_an_arm_and_keep_their_executables() {
+    let (temp, ctx, _) = fixture("group/a", "group/a");
+    let manifest = ctx.root.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, format!("{text}\n[[bench]]\nname = 'alternate'\nharness = false\nrequired-features = ['portable']\n")).unwrap();
+    let identities = temp.path().join("identities");
+    let source = KERNEL_SOURCE.replace("EVENTS", &format!("{:?}", temp.path().join("events")))
+        .replace("fn main() {", &format!(r#"fn main() {{
+    let mut identities = OpenOptions::new().create(true).append(true).open({identities:?}).unwrap();
+    writeln!(identities, "{{}}|{{}}", env::var("CARGO_TARGET_DIR").unwrap(), env::current_exe().unwrap().display()).unwrap();
+"#));
+    for bench in ["kernel", "alternate"] {
+        fs::write(ctx.root.join(format!("benches/{bench}.rs")), &source).unwrap();
+    }
+    let mut all = request("");
+    all.target.clear();
+    all.filter.clear();
+    execute(&ctx, &all, true, None).unwrap();
+    let log = fs::read_to_string(ctx.root.join("bench-results.txt")).unwrap();
+    let builds: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("\"--no-run\""))
+        .collect();
+    assert_eq!(builds.len(), 2, "every target is still built");
+    for (bench, features) in [("kernel", "portable,spectrum"), ("alternate", "portable")] {
+        let build = builds
+            .iter()
+            .find(|line| line.contains(&format!("\"--bench\" \"{bench}\"")))
+            .unwrap();
+        assert!(build.contains(&format!("\"--features\" \"{features}\"")));
+        assert!(build.contains("\"--locked\"") && build.contains("\"--message-format=json\""));
+    }
+    let raw = fs::read_to_string(&identities).unwrap();
+    let invocations: Vec<_> = raw
+        .lines()
+        .map(|line| line.split_once('|').unwrap())
+        .collect();
+    let targets: BTreeSet<_> = invocations.iter().map(|(target, _)| *target).collect();
+    let executables: BTreeSet<_> = invocations
+        .iter()
+        .map(|(_, executable)| *executable)
+        .collect();
+    assert_eq!(
+        targets.len(),
+        1,
+        "one source arm shares its target directory"
+    );
+    assert_eq!(
+        executables.len(),
+        2,
+        "each bench keeps its executable identity"
+    );
+    for executable in executables {
+        assert!(Path::new(executable).starts_with(targets.first().unwrap()));
+    }
+
+    // Comparisons select one target. Both arms still need separate builds.
+    let base = command(&ctx.root, "git", &["rev-parse", "HEAD"]);
+    let mut paired = request(&base);
+    paired.filter.clear();
+    execute(&ctx, &paired, false, None).unwrap();
+    let log = fs::read_to_string(ctx.root.join("bench-results.txt")).unwrap();
+    let directories: BTreeSet<_> = log
+        .lines()
+        .filter(|line| line.contains("\"--no-run\""))
+        .map(|line| {
+            line.split_once("CARGO_TARGET_DIR=\"")
+                .unwrap()
+                .1
+                .split('"')
+                .next()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(directories.len(), 2, "base and head targets stay separate");
+}
+
+#[test]
 fn bench_allocation_mode_retains_raw_and_canonical_case_results() {
     let (temp, ctx, _) = fixture("group/a", "group/a");
     let mut request = request("");
