@@ -180,89 +180,6 @@ impl AppleAudioFileDemuxer {
         })
     }
 
-    fn resolve_asbd(
-        file: &AppleAudioFile,
-        codec: AudioCodec,
-        mut asbd: AudioStreamBasicDescription,
-        total_packets: Option<u64>,
-    ) -> DecodeResult<ResolvedAsbd> {
-        let extra_data = match codec {
-            AudioCodec::Pcm => pod_to_vec(&asbd),
-            _ => file.magic_cookie().unwrap_or_default(),
-        };
-
-        if matches!(
-            codec,
-            AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2
-        ) && !extra_data.is_empty()
-        {
-            asbd = derive_aac_asbd_from_esds(&extra_data)?;
-        }
-        let frames_per_packet = if asbd.frames_per_packet > 0 {
-            asbd.frames_per_packet
-        } else {
-            4096
-        };
-
-        let flac_info = (codec == AudioCodec::Flac)
-            .then(|| StreamInfo::parse(&extra_data).ok())
-            .flatten();
-
-        let channels =
-            u16::try_from(asbd.channels_per_frame).map_err(|_| DecodeError::InvalidData {
-                detail: "apple.audio_file: invalid channel count",
-            })?;
-        if channels == 0 {
-            return Err(DecodeError::InvalidData {
-                detail: "apple.audio_file: invalid zero channel count",
-            });
-        }
-        let Some(sample_rate) = sample_rate_from_asbd(asbd.sample_rate) else {
-            return Err(DecodeError::InvalidSampleRate {
-                resource: "apple.audio_file",
-            });
-        };
-        let spec = checked_audio_spec(
-            ChannelLayout::unspecified(channels),
-            sample_rate,
-            "apple.audio_file",
-        )?;
-        let flac_duration = flac_info.filter(|info| info.total_samples > 0).map(|info| {
-            spec.duration_for(info.total_samples)
-                .unwrap_or(Duration::from_nanos(u64::MAX))
-        });
-        let duration = if codec == AudioCodec::Alac {
-            Some(
-                spec.duration_for(file.valid_frames()?)
-                    .map_err(DecodeError::backend)?,
-            )
-        } else {
-            total_packets
-                .filter(|count| *count > 0)
-                .map(|total_packets| {
-                    let frames = total_packets.saturating_mul(u64::from(frames_per_packet));
-                    spec.duration_for(frames)
-                        .unwrap_or(Duration::from_nanos(u64::MAX))
-                })
-                .or(flac_duration)
-        };
-
-        Ok(ResolvedAsbd {
-            track_info: TrackInfo {
-                codec,
-                extra_data,
-                channels,
-                sample_rate,
-                packet_tick: Duration::ZERO,
-                duration: duration.map(crate::DecoderDuration::RawLength),
-                gapless: None,
-            },
-            asbd,
-            flac_info,
-            frames_per_packet,
-        })
-    }
-
     fn open_file<S: HasPool<u8>>(
         source: BoxedSource,
         origin: u64,
@@ -385,6 +302,89 @@ impl AppleAudioFileDemuxer {
                 Some(packets),
                 usize::try_from(bytes).map_err(DecodeError::backend)?,
             )
+        })
+    }
+
+    fn resolve_asbd(
+        file: &AppleAudioFile,
+        codec: AudioCodec,
+        mut asbd: AudioStreamBasicDescription,
+        total_packets: Option<u64>,
+    ) -> DecodeResult<ResolvedAsbd> {
+        let extra_data = match codec {
+            AudioCodec::Pcm => pod_to_vec(&asbd),
+            _ => file.magic_cookie().unwrap_or_default(),
+        };
+
+        if matches!(
+            codec,
+            AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2
+        ) && !extra_data.is_empty()
+        {
+            asbd = derive_aac_asbd_from_esds(&extra_data)?;
+        }
+        let frames_per_packet = if asbd.frames_per_packet > 0 {
+            asbd.frames_per_packet
+        } else {
+            4096
+        };
+
+        let flac_info = (codec == AudioCodec::Flac)
+            .then(|| StreamInfo::parse(&extra_data).ok())
+            .flatten();
+
+        let channels =
+            u16::try_from(asbd.channels_per_frame).map_err(|_| DecodeError::InvalidData {
+                detail: "apple.audio_file: invalid channel count",
+            })?;
+        if channels == 0 {
+            return Err(DecodeError::InvalidData {
+                detail: "apple.audio_file: invalid zero channel count",
+            });
+        }
+        let Some(sample_rate) = sample_rate_from_asbd(asbd.sample_rate) else {
+            return Err(DecodeError::InvalidSampleRate {
+                resource: "apple.audio_file",
+            });
+        };
+        let spec = checked_audio_spec(
+            ChannelLayout::unspecified(channels),
+            sample_rate,
+            "apple.audio_file",
+        )?;
+        let flac_duration = flac_info.filter(|info| info.total_samples > 0).map(|info| {
+            spec.duration_for(info.total_samples)
+                .unwrap_or(Duration::from_nanos(u64::MAX))
+        });
+        let duration = if codec == AudioCodec::Alac {
+            Some(
+                spec.duration_for(file.valid_frames()?)
+                    .map_err(DecodeError::backend)?,
+            )
+        } else {
+            total_packets
+                .filter(|count| *count > 0)
+                .map(|total_packets| {
+                    let frames = total_packets.saturating_mul(u64::from(frames_per_packet));
+                    spec.duration_for(frames)
+                        .unwrap_or(Duration::from_nanos(u64::MAX))
+                })
+                .or(flac_duration)
+        };
+
+        Ok(ResolvedAsbd {
+            track_info: TrackInfo {
+                codec,
+                extra_data,
+                channels,
+                sample_rate,
+                packet_tick: Duration::ZERO,
+                duration: duration.map(crate::DecoderDuration::RawLength),
+                gapless: None,
+            },
+            asbd,
+            flac_info,
+            frames_per_packet,
         })
     }
 
@@ -548,9 +548,9 @@ struct PacketChunk {
 }
 
 struct ResolvedAsbd {
-    track_info: TrackInfo,
     asbd: AudioStreamBasicDescription,
     flac_info: Option<StreamInfo>,
+    track_info: TrackInfo,
     frames_per_packet: u32,
 }
 

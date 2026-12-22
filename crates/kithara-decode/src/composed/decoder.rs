@@ -27,11 +27,11 @@ enum Step<'frame> {
 }
 
 struct DecodedFrame {
+    duration: Duration,
+    pts: Duration,
+    metadata: PacketMetadata,
     buf: SampleBuffer,
     frames: u32,
-    pts: Duration,
-    duration: Duration,
-    metadata: PacketMetadata,
 }
 
 fn pending_after_progress(
@@ -232,70 +232,6 @@ where
         }
     }
 
-    fn decode_prepared(&mut self) -> DecodeResult<DecoderChunkOutcome> {
-        let output = self.output.take().ok_or(DecodeError::InvalidData {
-            detail: "decoder output was not prepared",
-        })??;
-        self.output = Some(Ok(output));
-        self.next_chunk_inner()
-    }
-
-    fn emit_chunk_signal(&mut self, outcome: &DecoderChunkOutcome) {
-        let Some(signal) = outcome.reader_signal() else {
-            return;
-        };
-        if let Some(hooks) = self.hooks.as_mut() {
-            hooks.on_chunk(signal);
-        }
-    }
-
-    fn emit_seek_signal(&mut self, outcome: &DecoderSeekOutcome) {
-        let signal = match outcome {
-            DecoderSeekOutcome::Pending(_) => return,
-            DecoderSeekOutcome::Landed {
-                landed_byte,
-                preroll,
-                ..
-            } => ReaderSeekSignal::Landed {
-                landed_byte: *landed_byte,
-                preroll: *preroll,
-            },
-            DecoderSeekOutcome::PastEof { .. } => ReaderSeekSignal::PastEof,
-        };
-        if let Some(hooks) = self.hooks.as_mut() {
-            hooks.on_seek(signal);
-        }
-    }
-
-    fn pull_frame<'a>(
-        demuxer: &'a mut D,
-        codec: &C,
-        spec: AudioSpec,
-        frame_offset: u64,
-    ) -> DecodeResult<Step<'a>> {
-        let needs_eof_drain = codec.needs_eof_drain(demuxer.track_info().sample_rate);
-        if codec.has_output() {
-            return Ok(Step::Output);
-        }
-        let Poll::Ready((outcome, metadata)) = demuxer.next_packet_prepared()? else {
-            return Ok(Step::Unpublished);
-        };
-        Ok(match outcome {
-            DemuxOutcome::Frame(frame) => Step::Frame(frame, metadata),
-            DemuxOutcome::Pending(reason) => Step::Pending(reason, metadata),
-            DemuxOutcome::Eof if !needs_eof_drain => Step::Eof,
-            DemuxOutcome::Eof => Step::Drain(
-                Frame {
-                    data: &[],
-                    packet_desc: &[],
-                    duration: Duration::ZERO,
-                    pts: spec.duration_for(frame_offset)?,
-                },
-                metadata,
-            ),
-        })
-    }
-
     fn decode_frame(
         codec: &mut C,
         origin: &mut PcmOriginState,
@@ -350,6 +286,128 @@ where
         }))
     }
 
+    fn decode_prepared(&mut self) -> DecodeResult<DecoderChunkOutcome> {
+        let output = self.output.take().ok_or(DecodeError::InvalidData {
+            detail: "decoder output was not prepared",
+        })??;
+        self.output = Some(Ok(output));
+        self.next_chunk_inner()
+    }
+
+    fn emit_chunk_signal(&mut self, outcome: &DecoderChunkOutcome) {
+        let Some(signal) = outcome.reader_signal() else {
+            return;
+        };
+        if let Some(hooks) = self.hooks.as_mut() {
+            hooks.on_chunk(signal);
+        }
+    }
+
+    fn emit_seek_signal(&mut self, outcome: &DecoderSeekOutcome) {
+        let signal = match outcome {
+            DecoderSeekOutcome::Pending(_) => return,
+            DecoderSeekOutcome::Landed {
+                landed_byte,
+                preroll,
+                ..
+            } => ReaderSeekSignal::Landed {
+                landed_byte: *landed_byte,
+                preroll: *preroll,
+            },
+            DecoderSeekOutcome::PastEof { .. } => ReaderSeekSignal::PastEof,
+        };
+        if let Some(hooks) = self.hooks.as_mut() {
+            hooks.on_seek(signal);
+        }
+    }
+
+    #[kithara::hang_watchdog]
+    fn next_chunk_inner(&mut self) -> DecodeResult<DecoderChunkOutcome> {
+        let mut advanced = false;
+        loop {
+            hang_tick!();
+            let step =
+                Self::pull_frame(&mut self.demuxer, &self.codec, self.spec, self.frame_offset)?;
+            let step = match step {
+                Step::Pending(reason, packet) => {
+                    return Ok(pending_after_progress(
+                        reason,
+                        advanced,
+                        packet,
+                        self.frame_offset,
+                    ));
+                }
+                Step::Unpublished => return Ok(DecoderChunkOutcome::Advanced),
+                Step::Eof => return Ok(DecoderChunkOutcome::Eof),
+                step => step,
+            };
+            hang_reset!();
+            let Some(decoded) =
+                Self::decode_frame(&mut self.codec, &mut self.origin, &mut self.output, step)?
+            else {
+                return Ok(DecoderChunkOutcome::Eof);
+            };
+            advanced = true;
+            if let Some(outcome) = self.trim_and_budget(decoded)? {
+                return Ok(outcome);
+            }
+        }
+    }
+
+    fn pull_frame<'a>(
+        demuxer: &'a mut D,
+        codec: &C,
+        spec: AudioSpec,
+        frame_offset: u64,
+    ) -> DecodeResult<Step<'a>> {
+        let needs_eof_drain = codec.needs_eof_drain(demuxer.track_info().sample_rate);
+        if codec.has_output() {
+            return Ok(Step::Output);
+        }
+        let Poll::Ready((outcome, metadata)) = demuxer.next_packet_prepared()? else {
+            return Ok(Step::Unpublished);
+        };
+        Ok(match outcome {
+            DemuxOutcome::Frame(frame) => Step::Frame(frame, metadata),
+            DemuxOutcome::Pending(reason) => Step::Pending(reason, metadata),
+            DemuxOutcome::Eof if !needs_eof_drain => Step::Eof,
+            DemuxOutcome::Eof => Step::Drain(
+                Frame {
+                    data: &[],
+                    packet_desc: &[],
+                    duration: Duration::ZERO,
+                    pts: spec.duration_for(frame_offset)?,
+                },
+                metadata,
+            ),
+        })
+    }
+
+    fn seek_selected(
+        &mut self,
+        pos: Duration,
+        prefix: bool,
+        wait: PrepareWait,
+    ) -> DecodeResult<DecoderSeekOutcome> {
+        if !pos.is_zero() && matches!(self.origin, PcmOriginState::Observing(_)) {
+            self.origin = PcmOriginState::Sealed;
+        }
+        let priming = self.codec.priming(self.demuxer.track_info().codec);
+        let outcome = self.demuxer.seek_with_wait(pos, priming, wait)?;
+        self.codec.flush()?;
+        self.head_strip = HeadStrip::default();
+        self.zero_frame_count = 0;
+        self.pending_seek_target = Some(if prefix {
+            SeekTrim::Prefix(pos)
+        } else {
+            SeekTrim::Nearest(pos)
+        });
+        if matches!(self.output, Some(Err(_))) {
+            self.output = None;
+        }
+        Ok(self.apply_seek_outcome(outcome))
+    }
+
     /// A head-trimmed packet keeps its end time, so the missing prefix precedes its PCM. Duration
     /// rounding can leave the frame's end past the target even when the packet is fully pre-target
     /// in sample space.
@@ -388,64 +446,6 @@ where
         }
         let chunk = self.build_chunk(buf, frames, chunk_pts, metadata);
         Ok(Some(DecoderChunkOutcome::Chunk(Box::new(chunk))))
-    }
-
-    #[kithara::hang_watchdog]
-    fn next_chunk_inner(&mut self) -> DecodeResult<DecoderChunkOutcome> {
-        let mut advanced = false;
-        loop {
-            hang_tick!();
-            let step =
-                Self::pull_frame(&mut self.demuxer, &self.codec, self.spec, self.frame_offset)?;
-            let step = match step {
-                Step::Pending(reason, packet) => {
-                    return Ok(pending_after_progress(
-                        reason,
-                        advanced,
-                        packet,
-                        self.frame_offset,
-                    ));
-                }
-                Step::Unpublished => return Ok(DecoderChunkOutcome::Advanced),
-                Step::Eof => return Ok(DecoderChunkOutcome::Eof),
-                step => step,
-            };
-            hang_reset!();
-            let Some(decoded) =
-                Self::decode_frame(&mut self.codec, &mut self.origin, &mut self.output, step)?
-            else {
-                return Ok(DecoderChunkOutcome::Eof);
-            };
-            advanced = true;
-            if let Some(outcome) = self.trim_and_budget(decoded)? {
-                return Ok(outcome);
-            }
-        }
-    }
-
-    fn seek_selected(
-        &mut self,
-        pos: Duration,
-        prefix: bool,
-        wait: PrepareWait,
-    ) -> DecodeResult<DecoderSeekOutcome> {
-        if !pos.is_zero() && matches!(self.origin, PcmOriginState::Observing(_)) {
-            self.origin = PcmOriginState::Sealed;
-        }
-        let priming = self.codec.priming(self.demuxer.track_info().codec);
-        let outcome = self.demuxer.seek_with_wait(pos, priming, wait)?;
-        self.codec.flush()?;
-        self.head_strip = HeadStrip::default();
-        self.zero_frame_count = 0;
-        self.pending_seek_target = Some(if prefix {
-            SeekTrim::Prefix(pos)
-        } else {
-            SeekTrim::Nearest(pos)
-        });
-        if matches!(self.output, Some(Err(_))) {
-            self.output = None;
-        }
-        Ok(self.apply_seek_outcome(outcome))
     }
 }
 

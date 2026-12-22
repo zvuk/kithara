@@ -590,13 +590,13 @@ fn refusal_from_attributes(
 
 #[derive(Default)]
 struct Flags {
-    skip: bool,
     deserialize: Option<Path>,
-    nested: bool,
-    fallible: bool,
-    wire: Option<Type>,
     from: Option<Path>,
+    wire: Option<Type>,
     added: Vec<TokenStream2>,
+    fallible: bool,
+    nested: bool,
+    skip: bool,
 }
 
 fn read_flags(field: &Field, defaults: &[Attribute]) -> Result<Flags> {

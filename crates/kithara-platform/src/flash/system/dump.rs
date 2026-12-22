@@ -136,6 +136,11 @@ fn write_pending_sets(f: &mut fmt::Formatter<'_>, core: &Core) -> fmt::Result {
 }
 
 impl FlashInner {
+    fn write_holders(&self, f: &mut fmt::Formatter<'_>, core: &Core) -> fmt::Result {
+        write_async_holders(f, core)?;
+        self.write_sync_holders(f)
+    }
+
     fn write_sync_holders(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Ok(holders) = self.sync_holders.try_lock() else {
             return Ok(());
@@ -156,11 +161,6 @@ impl FlashInner {
             }
         }
         Ok(())
-    }
-
-    fn write_holders(&self, f: &mut fmt::Formatter<'_>, core: &Core) -> fmt::Result {
-        write_async_holders(f, core)?;
-        self.write_sync_holders(f)
     }
 }
 

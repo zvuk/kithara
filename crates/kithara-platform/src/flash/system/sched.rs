@@ -130,6 +130,65 @@ impl WakeBatch {
 }
 
 impl Core {
+    /// Bounds how far the paced clock can trail real time when a deadline is
+    /// registered. A timer's overshoot carries to the next deadline, keeping
+    /// short timers at real pace under coarse OS quanta. Real time banked
+    /// earlier (from a long-running op) would otherwise fire the deadline early.
+    fn bound_pace_lag(&mut self, clock: &Clock) {
+        let Some((real, virt)) = self.sched.pace_anchor else {
+            return;
+        };
+        let now = clock.now_nanos();
+        let elapsed = u64::try_from(real.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        if elapsed.saturating_sub(now.saturating_sub(virt)) <= consts::MAX_PACE_LAG_NANOS {
+            return;
+        }
+        if let Some(real) =
+            RealInstant::now().checked_sub(StdDuration::from_nanos(consts::MAX_PACE_LAG_NANOS))
+        {
+            self.sched.pace_anchor = Some((real, now));
+        }
+    }
+
+    fn drain_timed_until(&mut self, min: u64) -> (Vec<Wake>, Vec<Wake>) {
+        let mut woken: Vec<Wake> = Vec::new();
+        let mut polls: Vec<Wake> = Vec::new();
+        while let Some((&(d, _), _)) = self.sched.timed.iter().next() {
+            if d > min {
+                break;
+            }
+            if let Some((_, entry)) = self.sched.timed.pop_first() {
+                match entry.role {
+                    ParkRole::Poll(_) => polls.push(entry.wake),
+                    ParkRole::Deadline | ParkRole::Backstop => woken.push(entry.wake),
+                }
+            }
+        }
+        (woken, polls)
+    }
+
+    /// Real nanoseconds the deadline `min` still owes while an op is in flight.
+    fn pace_owed(&self, min: u64) -> u64 {
+        self.sched.pace_anchor.map_or(0, |(real, virt)| {
+            let elapsed = u64::try_from(real.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            min.saturating_sub(virt).saturating_sub(elapsed)
+        })
+    }
+
+    /// No `pinning_async` veto: a paced target exists only while a real I/O op is in flight, where
+    /// the pin must not suppress it (see `try_advance`).
+    pub(super) fn pace_target(&self, _clock: &Clock) -> Option<StdDuration> {
+        if self.registry.active != 0 || self.registry.pinning_grants() != 0 {
+            return None;
+        }
+        if self.sched.real_io == 0 {
+            return None;
+        }
+        self.sched.pace_anchor?;
+        let (&(min, _), _) = self.sched.timed.iter().next()?;
+        Some(StdDuration::from_nanos(self.pace_owed(min)))
+    }
+
     /// Where the next advance lands. Picks the earliest deadline when paced or
     /// when a yielder waits for the first due item. Otherwise picks the first
     /// owed stop, or else the earliest deadline. Return `None` when no deadline
@@ -162,48 +221,6 @@ impl Core {
         Some(min)
     }
 
-    /// Bounds how far the paced clock can trail real time when a deadline is
-    /// registered. A timer's overshoot carries to the next deadline, keeping
-    /// short timers at real pace under coarse OS quanta. Real time banked
-    /// earlier (from a long-running op) would otherwise fire the deadline early.
-    fn bound_pace_lag(&mut self, clock: &Clock) {
-        let Some((real, virt)) = self.sched.pace_anchor else {
-            return;
-        };
-        let now = clock.now_nanos();
-        let elapsed = u64::try_from(real.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        if elapsed.saturating_sub(now.saturating_sub(virt)) <= consts::MAX_PACE_LAG_NANOS {
-            return;
-        }
-        if let Some(real) =
-            RealInstant::now().checked_sub(StdDuration::from_nanos(consts::MAX_PACE_LAG_NANOS))
-        {
-            self.sched.pace_anchor = Some((real, now));
-        }
-    }
-
-    /// Real nanoseconds the deadline `min` still owes while an op is in flight.
-    fn pace_owed(&self, min: u64) -> u64 {
-        self.sched.pace_anchor.map_or(0, |(real, virt)| {
-            let elapsed = u64::try_from(real.elapsed().as_nanos()).unwrap_or(u64::MAX);
-            min.saturating_sub(virt).saturating_sub(elapsed)
-        })
-    }
-
-    /// No `pinning_async` veto: a paced target exists only while a real I/O op is in flight, where
-    /// the pin must not suppress it (see `try_advance`).
-    pub(super) fn pace_target(&self, _clock: &Clock) -> Option<StdDuration> {
-        if self.registry.active != 0 || self.registry.pinning_grants() != 0 {
-            return None;
-        }
-        if self.sched.real_io == 0 {
-            return None;
-        }
-        self.sched.pace_anchor?;
-        let (&(min, _), _) = self.sched.timed.iter().next()?;
-        Some(StdDuration::from_nanos(self.pace_owed(min)))
-    }
-
     /// Decrement the async slot count under a held `core` lock and return the
     /// advance the quiescent edge can unblock. The caller fires it after
     /// releasing the lock.
@@ -214,23 +231,6 @@ impl Core {
         );
         self.registry.active_async -= 1;
         self.try_advance(clock)
-    }
-
-    fn drain_timed_until(&mut self, min: u64) -> (Vec<Wake>, Vec<Wake>) {
-        let mut woken: Vec<Wake> = Vec::new();
-        let mut polls: Vec<Wake> = Vec::new();
-        while let Some((&(d, _), _)) = self.sched.timed.iter().next() {
-            if d > min {
-                break;
-            }
-            if let Some((_, entry)) = self.sched.timed.pop_first() {
-                match entry.role {
-                    ParkRole::Poll(_) => polls.push(entry.wake),
-                    ParkRole::Deadline | ParkRole::Backstop => woken.push(entry.wake),
-                }
-            }
-        }
-        (woken, polls)
     }
 
     /// Pop every timed waiter due at `min` plus all yielders and account
