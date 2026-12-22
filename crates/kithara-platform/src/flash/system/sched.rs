@@ -206,8 +206,7 @@ impl Core {
                 .timed
                 .iter()
                 .find(|(_, e)| e.role.owes_stop(posts))
-                .map(|(&(deadline, _), _)| deadline)
-                .unwrap_or(earliest)
+                .map_or(earliest, |(&(deadline, _), _)| deadline)
         };
         if paced && self.pace_owed(min) > 0 {
             if let Some(t) = &self.sched.pacer_wake
