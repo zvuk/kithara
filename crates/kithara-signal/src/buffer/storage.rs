@@ -22,18 +22,8 @@ pub trait PlaneStorage: sealed::Sealed + DerefMut<Target = [Self::Element]> {
     /// Keep a front trim as an active range instead of moving samples.
     const ACTIVE_RANGE: bool;
 
-    /// Get checked physical silence.
-    /// # Errors
-    /// Returns an error if the policy rejects silence.
-    fn silence() -> Result<Self::Element, SignalError>;
-
     /// Get allocated element capacity.
     fn capacity(&self) -> usize;
-
-    /// Reserve and initialize storage under the pool budget.
-    /// # Errors
-    /// Returns an error if capacity cannot grow.
-    fn grow(&mut self, len: usize, silence: Self::Element) -> Result<(), PoolError>;
 
     /// Initialize frames exposed within a retained stride.
     fn expose(
@@ -43,25 +33,35 @@ pub trait PlaneStorage: sealed::Sealed + DerefMut<Target = [Self::Element]> {
         range: Range<usize>,
         silence: Self::Element,
     );
+
+    /// Reserve and initialize storage under the pool budget.
+    /// # Errors
+    /// Returns an error if capacity cannot grow.
+    fn grow(&mut self, len: usize, silence: Self::Element) -> Result<(), PoolError>;
+
+    /// Get checked physical silence.
+    /// # Errors
+    /// Returns an error if the policy rejects silence.
+    fn silence() -> Result<Self::Element, SignalError>;
 }
 
 impl PlaneStorage for SampleBuffer {
     type Element = f32;
     const ACTIVE_RANGE: bool = false;
 
-    fn silence() -> Result<f32, SignalError> {
-        Ok(0.0)
-    }
-
     fn capacity(&self) -> usize {
         self.capacity()
     }
+
+    fn expose(&mut self, _: usize, _: usize, _: Range<usize>, _: f32) {}
 
     fn grow(&mut self, len: usize, _: f32) -> Result<(), PoolError> {
         self.ensure_len(len)
     }
 
-    fn expose(&mut self, _: usize, _: usize, _: Range<usize>, _: f32) {}
+    fn silence() -> Result<f32, SignalError> {
+        Ok(0.0)
+    }
 }
 
 impl<T: SampleRepr, P: SamplePolicy<T>, const N: usize> PlaneStorage
@@ -70,18 +70,8 @@ impl<T: SampleRepr, P: SamplePolicy<T>, const N: usize> PlaneStorage
     type Element = Sample<T, P>;
     const ACTIVE_RANGE: bool = true;
 
-    fn silence() -> Result<Self::Element, SignalError> {
-        Sample::silence().map_err(SignalError::Sample)
-    }
-
     fn capacity(&self) -> usize {
         self.capacity()
-    }
-
-    fn grow(&mut self, len: usize, silence: Self::Element) -> Result<(), PoolError> {
-        let additional = len.saturating_sub(self.len());
-        self.try_reserve(additional)?;
-        self.try_extend(std::iter::repeat_n(silence, additional))
     }
 
     fn expose(
@@ -94,5 +84,15 @@ impl<T: SampleRepr, P: SamplePolicy<T>, const N: usize> PlaneStorage
         for channel in 0..channels {
             self[channel * stride + range.start..channel * stride + range.end].fill(silence);
         }
+    }
+
+    fn grow(&mut self, len: usize, silence: Self::Element) -> Result<(), PoolError> {
+        let additional = len.saturating_sub(self.len());
+        self.try_reserve(additional)?;
+        self.try_extend(std::iter::repeat_n(silence, additional))
+    }
+
+    fn silence() -> Result<Self::Element, SignalError> {
+        Sample::silence().map_err(SignalError::Sample)
     }
 }

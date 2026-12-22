@@ -15,6 +15,7 @@ type Unit = Bounded<RatioBound<1>>;
 struct I20 {
     raw: i32,
 }
+
 impl SampleRepr for I20 {
     type Raw = i32;
     type Storage = Self;
@@ -23,28 +24,35 @@ impl SampleRepr for I20 {
     const BIT_DEPTH: u16 = 20;
     const EQUILIBRIUM: Self = Self { raw: 0 };
     const ALL_RAW_VALID: bool = false;
+
     fn try_from_raw(raw: i32) -> Result<Self, E> {
         ((-(1 << 19)..=(1 << 19) - 1).contains(&raw))
             .then_some(Self { raw })
             .ok_or(E::InvalidRawCarrier)
     }
+
     fn to_raw(s: Self) -> i32 {
         s.raw
     }
+
     fn sanitize_raw(raw: i32) -> Self {
         Self {
             raw: raw.clamp(-(1 << 19), (1 << 19) - 1),
         }
     }
 }
+
 impl SamplePolicy<I20> for FullScale {
     const IS_FULL_SCALE_COMPATIBLE: bool = true;
+
     fn validate() -> Result<(), E> {
         Ok(())
     }
+
     fn check(_: I20) -> Result<(), E> {
         Ok(())
     }
+
     fn clip(s: I20) -> Result<I20, E> {
         Ok(s)
     }
@@ -55,41 +63,48 @@ enum Code {
     F(f64),
     I(i128),
 }
+
 trait Probe: SampleRepr {
     fn code(raw: Self::Raw) -> Code;
     fn raw(code: Code) -> Self::Raw;
     fn bits_eq(a: Self::Raw, b: Self::Raw) -> bool;
 }
+
 macro_rules! probe_i {
     ($t:ty, $raw:ty) => {
         impl Probe for $t {
             fn code(raw: $raw) -> Code {
                 Code::I(i128::from(raw))
             }
+
             fn raw(code: Code) -> $raw {
                 match code {
                     Code::I(v) => <$raw>::try_from(v).expect("PCM conversion contract"),
                     Code::F(_) => unreachable!(),
                 }
             }
+
             fn bits_eq(a: $raw, b: $raw) -> bool {
                 a == b
             }
         }
     };
 }
+
 macro_rules! probe_f {
     ($t:ty) => {
         impl Probe for $t {
             fn code(raw: $t) -> Code {
                 Code::F(f64::from(raw))
             }
+
             fn raw(code: Code) -> $t {
                 match code {
                     Code::F(v) => num_traits::cast(v).expect("PCM conversion contract"),
                     Code::I(_) => unreachable!(),
                 }
             }
+
             fn bits_eq(a: $t, b: $t) -> bool {
                 a.to_bits() == b.to_bits()
             }
@@ -112,6 +127,7 @@ probe_i!(U24, u32);
 fn is_int<T: SampleRepr>() -> bool {
     T::DOMAIN != SampleDomain::Float
 }
+
 fn centered<T: SampleRepr>(raw: i128) -> i128 {
     raw - if T::DOMAIN == SampleDomain::UnsignedInt {
         1 << (T::BIT_DEPTH - 1)
@@ -119,6 +135,7 @@ fn centered<T: SampleRepr>(raw: i128) -> i128 {
         0
     }
 }
+
 fn rebias<T: SampleRepr>(code: i128) -> i128 {
     code + if T::DOMAIN == SampleDomain::UnsignedInt {
         1 << (T::BIT_DEPTH - 1)
@@ -126,9 +143,11 @@ fn rebias<T: SampleRepr>(code: i128) -> i128 {
         0
     }
 }
+
 fn sat(bits: u16, code: i128) -> i128 {
     code.clamp(-(1 << (bits - 1)), (1 << (bits - 1)) - 1)
 }
+
 fn round_shift(mag: u128, drop: u32) -> u128 {
     if drop == 0 {
         return mag;
@@ -138,6 +157,7 @@ fn round_shift(mag: u128, drop: u32) -> u128 {
     let sticky = mag & ((1_u128 << (drop - 1)) - 1);
     kept + u128::from(rnd == 1 && (sticky != 0 || kept & 1 == 1))
 }
+
 fn nearest_ieee(code: i128, k: u32, mant: u32, bias: i32, sign_shift: u32) -> u64 {
     if code == 0 {
         return 0;
@@ -242,6 +262,7 @@ where
         oracle::<Src, Dst>(raw, false).expect("PCM conversion contract")
     ));
 }
+
 macro_rules! dsts {
     ($src:ty, $raw:expr) => {
         check_near::<$src, f32>($raw);
@@ -272,23 +293,29 @@ macro_rules! dsts {
 trait AmbiguousIfFrom<A, Src> {
     const CHECK: bool = true;
 }
+
 impl<Dst, Src> AmbiguousIfFrom<(), Src> for Dst {}
 impl<Dst: From<Src>, Src> AmbiguousIfFrom<u8, Src> for Dst {}
+
 trait AmbiguousIfConvert<A, Src, Mode> {
     const CHECK: bool = true;
 }
+
 impl<Dst, Src, Mode> AmbiguousIfConvert<(), Src, Mode> for Dst {}
 impl<Dst: ConvertFrom<Src, Mode>, Src, Mode> AmbiguousIfConvert<u8, Src, Mode> for Dst {}
+
 macro_rules! not_from {
     ($dst:ty, $src:ty) => {
         const _: bool = <$dst as AmbiguousIfFrom<_, $src>>::CHECK;
     };
 }
+
 macro_rules! not_cvt {
     ($dst:ty, $src:ty, $mode:ty) => {
         const _: bool = <$dst as AmbiguousIfConvert<_, $src, $mode>>::CHECK;
     };
 }
+
 macro_rules! no_from {
     ($src:ty => $($dst:ty),+) => { $(not_from!(S<$dst>, S<$src>);)+ };
 }
@@ -321,6 +348,7 @@ macro_rules! matrix_src {
         }
     };
 }
+
 macro_rules! exact_row {
     ($dst:ty; $($src:ty),+) => {
         $(assert_eq!(
@@ -329,6 +357,7 @@ macro_rules! exact_row {
         );)+
     };
 }
+
 #[kithara::test(native)]
 fn exact_matrix_has_infallible_bounds() {
     exact_row!(i8; i8, u8);

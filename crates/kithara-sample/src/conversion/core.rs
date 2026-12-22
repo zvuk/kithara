@@ -1,10 +1,3 @@
-//! Exact PCM pairs and explicit destination quantization.
-
-mod exact;
-mod integer;
-
-pub use integer::{pcm16_to_f32, quantize_pcm16, round_pcm16_scaled};
-
 use crate::{Sample, SampleError, SamplePolicy, SampleRepr};
 
 /// Truncate integer destination codes toward zero, then saturate.

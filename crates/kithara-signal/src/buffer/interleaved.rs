@@ -12,13 +12,13 @@ mod sealed {
 
 /// Borrowed storage used by interleaved signal views.
 pub trait FrameSamples: sealed::Sealed + Copy {
-    /// Get the stored sample count.
-    fn len(self) -> usize;
-
     /// Check if the sample extent is empty.
     fn is_empty(self) -> bool {
         self.len() == 0
     }
+
+    /// Get the stored sample count.
+    fn len(self) -> usize;
 
     /// Select a checked sample range with the same lifetime and policy.
     fn subslice(self, range: Range<usize>) -> Option<Self>;
@@ -54,7 +54,7 @@ pub struct InterleavedStorage<B> {
 }
 
 /// Raw numerical float view for existing callers.
-pub type InterleavedView<'a> = InterleavedStorage<&'a [f32]>;
+pub type InterleavedView<'samples> = InterleavedStorage<&'samples [f32]>;
 
 /// Borrowed interleaved PCM with a fixed representation and policy.
 ///
@@ -67,8 +67,8 @@ pub type InterleavedView<'a> = InterleavedStorage<&'a [f32]>;
 ///     let _ = view.samples();
 /// }
 /// ```
-pub type Interleaved<'a, T, P = <T as SampleRepr>::DefaultPolicy> =
-    InterleavedStorage<SampleSlice<'a, T, P>>;
+pub type Interleaved<'samples, T, P = <T as SampleRepr>::DefaultPolicy> =
+    InterleavedStorage<SampleSlice<'samples, T, P>>;
 
 impl<B: FrameSamples> InterleavedStorage<B> {
     /// Check borrowed storage against an explicit signal shape.

@@ -6,23 +6,29 @@ use crate::{
 };
 
 trait IntegerRounding {
-    fn integer(code: i128, divisor: i128) -> i128;
     fn float(code: f64) -> f64;
+
+    fn integer(code: i128, divisor: i128) -> i128;
 }
 
 impl IntegerRounding for Truncate {
     #[inline]
-    fn integer(code: i128, divisor: i128) -> i128 {
-        code / divisor
+    fn float(code: f64) -> f64 {
+        code.trunc()
     }
 
     #[inline]
-    fn float(code: f64) -> f64 {
-        code.trunc()
+    fn integer(code: i128, divisor: i128) -> i128 {
+        code / divisor
     }
 }
 
 impl IntegerRounding for RoundNearest {
+    #[inline]
+    fn float(code: f64) -> f64 {
+        code.round()
+    }
+
     #[inline]
     fn integer(code: i128, divisor: i128) -> i128 {
         let quotient = code / divisor;
@@ -33,11 +39,6 @@ impl IntegerRounding for RoundNearest {
             } else {
                 0
             }
-    }
-
-    #[inline]
-    fn float(code: f64) -> f64 {
-        code.round()
     }
 }
 

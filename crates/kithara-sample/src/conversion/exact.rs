@@ -5,7 +5,9 @@ macro_rules! exact_pairs {
         $(impl From<Sample<$src>> for Sample<$dst> {
             #[inline]
             fn from(source: Sample<$src>) -> Self {
-                source.try_convert(RoundNearest).expect("exact default-policy PCM pair")
+                source
+                    .try_convert(RoundNearest)
+                    .expect("invariant: exact default-policy PCM pair")
             }
         })+
     };

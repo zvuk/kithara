@@ -67,22 +67,16 @@ impl<T: SampleRepr, P: SamplePolicy<T>, const N: usize> Chunk<T, P, N> {
         })
     }
 
-    /// Get timeline and source metadata.
-    #[must_use]
-    pub const fn meta(&self) -> AudioChunkInfo {
-        self.meta
-    }
-
-    /// Get the signal format and channel layout.
-    #[must_use]
-    pub const fn spec(&self) -> AudioSpec {
-        self.meta.spec
-    }
-
     /// Get the logical frame count.
     #[must_use]
     pub const fn frames(&self) -> FrameCount {
         FrameCount::new(self.meta.frames as usize)
+    }
+
+    /// Get timeline and source metadata.
+    #[must_use]
+    pub const fn meta(&self) -> AudioChunkInfo {
+        self.meta
     }
 
     /// Borrow active admitted samples without scanning elements.
@@ -93,11 +87,10 @@ impl<T: SampleRepr, P: SamplePolicy<T>, const N: usize> Chunk<T, P, N> {
             .map_err(SignalError::Samples)
     }
 
-    /// Borrow the active interleaved frame range.
-    /// # Errors
-    /// Returns an error for an invalid signal shape.
-    pub fn view(&self) -> Result<Interleaved<'_, T, P>, SignalError> {
-        Interleaved::new(self.samples()?, self.spec(), self.frames())
+    /// Get the signal format and channel layout.
+    #[must_use]
+    pub const fn spec(&self) -> AudioSpec {
+        self.meta.spec
     }
 
     /// Drop leading frames and advance the existing source mapping once.
@@ -117,5 +110,12 @@ impl<T: SampleRepr, P: SamplePolicy<T>, const N: usize> Chunk<T, P, N> {
         self.active.start += samples;
         self.meta = meta;
         Ok(())
+    }
+
+    /// Borrow the active interleaved frame range.
+    /// # Errors
+    /// Returns an error for an invalid signal shape.
+    pub fn view(&self) -> Result<Interleaved<'_, T, P>, SignalError> {
+        Interleaved::new(self.samples()?, self.spec(), self.frames())
     }
 }

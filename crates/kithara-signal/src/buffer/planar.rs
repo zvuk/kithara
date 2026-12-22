@@ -31,9 +31,6 @@ pub type PlanarBuffer = PlanarStorage<SampleBuffer>;
 pub type Planar<T, P = <T as SampleRepr>::DefaultPolicy, const N: usize = 8> =
     PlanarStorage<PooledVec<Sample<T, P>, N>>;
 
-/// Borrowed PCM planes with their original channel stride.
-pub type PlanarRef<'a, T, P = <T as SampleRepr>::DefaultPolicy> = PlanarView<'a, Sample<T, P>>;
-
 impl PlanarBuffer {
     /// Get raw numerical storage from the caller's region.
     /// # Errors
@@ -44,6 +41,24 @@ impl PlanarBuffer {
         frames: FrameCount,
     ) -> Result<Self, SignalError> {
         Self::with_storage(pools.get::<f32>(), spec, frames)
+    }
+
+    /// Compact channel stride and release pooled capacity beyond the logical frames.
+    /// This can reallocate and must run outside real-time rendering.
+    pub fn shrink_to_fit(&mut self) {
+        let frames = self.frames.get();
+        let channels = usize::from(self.spec.channels());
+        if self.stride != self.frames || self.start != 0 {
+            for channel in 0..channels {
+                let start = channel * self.stride.get() + self.start;
+                self.samples
+                    .copy_within(start..start + frames, channel * frames);
+            }
+            self.start = 0;
+            self.stride = self.frames;
+        }
+        self.samples.truncate(channels * frames);
+        self.samples.shrink_to_fit();
     }
 }
 
@@ -64,20 +79,6 @@ where
 }
 
 impl<B: PlaneStorage> PlanarStorage<B> {
-    fn with_storage(samples: B, spec: AudioSpec, frames: FrameCount) -> Result<Self, SignalError> {
-        spec.sample_count(frames)?;
-        B::silence()?;
-        let mut buffer = Self {
-            spec,
-            frames: FrameCount::new(0),
-            stride: FrameCount::new(0),
-            start: 0,
-            samples,
-        };
-        buffer.resize_frames(frames)?;
-        Ok(buffer)
-    }
-
     /// Complete channel-major storage, including reserved stride.
     #[must_use]
     pub fn as_samples(&self) -> &[B::Element] {
@@ -278,25 +279,19 @@ impl<B: PlaneStorage> PlanarStorage<B> {
             stride: self.stride,
         }
     }
-}
 
-impl PlanarBuffer {
-    /// Compact channel stride and release pooled capacity beyond the logical frames.
-    /// This can reallocate and must run outside real-time rendering.
-    pub fn shrink_to_fit(&mut self) {
-        let frames = self.frames.get();
-        let channels = usize::from(self.spec.channels());
-        if self.stride != self.frames || self.start != 0 {
-            for channel in 0..channels {
-                let start = channel * self.stride.get() + self.start;
-                self.samples
-                    .copy_within(start..start + frames, channel * frames);
-            }
-            self.start = 0;
-            self.stride = self.frames;
-        }
-        self.samples.truncate(channels * frames);
-        self.samples.shrink_to_fit();
+    fn with_storage(samples: B, spec: AudioSpec, frames: FrameCount) -> Result<Self, SignalError> {
+        spec.sample_count(frames)?;
+        B::silence()?;
+        let mut buffer = Self {
+            spec,
+            samples,
+            frames: FrameCount::new(0),
+            stride: FrameCount::new(0),
+            start: 0,
+        };
+        buffer.resize_frames(frames)?;
+        Ok(buffer)
     }
 }
 
