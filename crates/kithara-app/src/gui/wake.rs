@@ -7,10 +7,13 @@ use iced::{
     Subscription,
     futures::{SinkExt, StreamExt, stream::BoxStream},
 };
-use kithara::platform::sync::{Arc, Mutex, Notify};
+#[cfg(feature = "masonry")]
+use kithara::platform::sync::Mutex;
+use kithara::platform::sync::{Arc, Notify};
 
 use super::message::Message;
 
+#[cfg(feature = "masonry")]
 type UiWaker = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Clone, Default, fieldwork::Fieldwork)]
@@ -18,6 +21,7 @@ type UiWaker = Arc<dyn Fn() + Send + Sync>;
 pub(crate) struct UiWake {
     #[field(get)]
     notify: Arc<Notify>,
+    #[cfg(feature = "masonry")]
     waker: Arc<Mutex<Option<UiWaker>>>,
 }
 
@@ -32,13 +36,22 @@ impl UiWake {
         *self.waker.lock() = Some(waker);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn wake(&self) {
         self.notify.notify_one();
+        self.wake_waker();
+    }
+
+    #[cfg(all(feature = "masonry", not(target_arch = "wasm32")))]
+    fn wake_waker(&self) {
         let callback = self.waker.lock().clone();
         if let Some(callback) = callback {
             callback();
         }
     }
+
+    #[cfg(all(not(feature = "masonry"), not(target_arch = "wasm32")))]
+    fn wake_waker(&self) {}
 }
 
 /// Clones share one notify allocation, which is the subscription identity.

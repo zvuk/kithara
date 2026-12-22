@@ -86,10 +86,11 @@ impl DeckSet {
         };
 
         match cmd {
-            DeckCmd::Play | DeckCmd::TogglePlay if !record.queue().is_playing() => {
-                record.queue().play();
-            }
+            DeckCmd::TogglePlay if !record.queue().is_playing() => record.queue().play(),
+            #[cfg(not(target_arch = "wasm32"))]
+            DeckCmd::Play if !record.queue().is_playing() => record.queue().play(),
             DeckCmd::Pause | DeckCmd::TogglePlay => record.queue().pause(),
+            #[cfg(not(target_arch = "wasm32"))]
             DeckCmd::Play => {}
             DeckCmd::Next => {
                 if let Err(error) = record.queue().next(Transition::Crossfade) {
@@ -102,7 +103,9 @@ impl DeckSet {
                 }
             }
             DeckCmd::SeekFraction(fraction) => record.seek(fraction),
+            #[cfg(not(target_arch = "wasm32"))]
             DeckCmd::SeekBy(delta) => record.seek_by(delta),
+            #[cfg(not(target_arch = "wasm32"))]
             DeckCmd::SeekPosition {
                 queue_rev,
                 track_index,

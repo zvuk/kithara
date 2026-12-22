@@ -34,15 +34,13 @@ pub struct DeckRecord {
     tempo: TempoPercent,
     synced: bool,
     pub(super) catalogue: Catalog,
+    #[cfg(not(target_arch = "wasm32"))]
     queue_rev: u64,
+    #[cfg(not(target_arch = "wasm32"))]
     seek_seq: u64,
 }
 
 impl DeckRecord {
-    pub(crate) fn bump_queue_rev(&mut self) {
-        self.queue_rev = self.queue_rev.wrapping_add(1);
-    }
-
     /// `None` when the gains do not fit `current`.
     pub(super) fn eq_mode_change(&self, current: EqMode, next: EqMode) -> Option<EqModeChange> {
         let Some(gains) = current.remap(next, &self.eq_bands) else {
@@ -141,7 +139,9 @@ impl DeckRecord {
             tempo: TempoPercent::DEFAULT,
             synced: false,
             catalogue: Catalog::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             queue_rev: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             seek_seq: 0,
         })
     }
@@ -162,36 +162,7 @@ impl DeckRecord {
         if let Err(e) = self.queue().seek(target) {
             error!("seek failed: {e:?}");
         }
-        self.seek_seq = self.seek_seq.wrapping_add(1);
-    }
-
-    pub(super) fn seek_by(&mut self, delta: f64) {
-        if let Some(position) = self.queue().position_seconds() {
-            self.seek_seconds(position + delta);
-        }
-    }
-
-    pub(super) fn seek_position(&mut self, queue_rev: u64, track_index: usize, seconds: f64) {
-        if self.queue_rev == queue_rev && self.queue().current_index() == Some(track_index) {
-            self.seek_seconds(seconds);
-        }
-    }
-
-    /// Absolute seek in seconds. A known duration clamps the target; otherwise a
-    /// finite non-negative position is used.
-    pub(super) fn seek_seconds(&mut self, seconds: f64) {
-        let target = if let Some(duration) = self.queue().duration_seconds() {
-            seconds.clamp(0.0, duration.max(0.0))
-        } else if seconds.is_finite() && seconds >= 0.0 {
-            seconds
-        } else {
-            return;
-        };
-
-        if let Err(e) = self.queue().seek(target) {
-            error!("seek failed: {e:?}");
-        }
-        self.seek_seq = self.seek_seq.wrapping_add(1);
+        self.bump_seek_seq();
     }
 
     pub(super) fn set_eq_gain(&mut self, band: usize, gain: GainDb) {
@@ -272,7 +243,7 @@ impl DeckRecord {
             } else {
                 self.tempo
             };
-            DeckSnapshot::builder()
+            let mut snap = DeckSnapshot::builder()
                 .id(self.id())
                 .letter(self.letter)
                 .strip(self.strip)
@@ -288,9 +259,9 @@ impl DeckRecord {
                         .and_then(|index| state.tracks.get(index))
                         .and_then(|track| self.catalogue.get(track.id)),
                 )
-                .queue_rev(self.queue_rev)
-                .seek_seq(self.seek_seq)
-                .build()
+                .build();
+            self.attach_media_seq(&mut snap);
+            snap
         })
     }
 
@@ -323,6 +294,60 @@ impl Drop for DeckRecord {
     fn drop(&mut self) {
         self.cancel.cancel();
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl DeckRecord {
+    fn attach_media_seq(&self, snap: &mut DeckSnapshot) {
+        snap.queue_rev = self.queue_rev;
+        snap.seek_seq = self.seek_seq;
+    }
+
+    pub(crate) fn bump_queue_rev(&mut self) {
+        self.queue_rev = self.queue_rev.wrapping_add(1);
+    }
+
+    fn bump_seek_seq(&mut self) {
+        self.seek_seq = self.seek_seq.wrapping_add(1);
+    }
+
+    pub(super) fn seek_by(&mut self, delta: f64) {
+        if let Some(position) = self.queue().position_seconds() {
+            self.seek_seconds(position + delta);
+        }
+    }
+
+    pub(super) fn seek_position(&mut self, queue_rev: u64, track_index: usize, seconds: f64) {
+        if self.queue_rev == queue_rev && self.queue().current_index() == Some(track_index) {
+            self.seek_seconds(seconds);
+        }
+    }
+
+    /// Absolute seek in seconds. A known duration clamps the target; otherwise a
+    /// finite non-negative position is used.
+    pub(super) fn seek_seconds(&mut self, seconds: f64) {
+        let target = if let Some(duration) = self.queue().duration_seconds() {
+            seconds.clamp(0.0, duration.max(0.0))
+        } else if seconds.is_finite() && seconds >= 0.0 {
+            seconds
+        } else {
+            return;
+        };
+
+        if let Err(e) = self.queue().seek(target) {
+            error!("seek failed: {e:?}");
+        }
+        self.bump_seek_seq();
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl DeckRecord {
+    fn attach_media_seq(&self, _: &mut DeckSnapshot) {}
+
+    pub(crate) fn bump_queue_rev(&mut self) {}
+
+    fn bump_seek_seq(&mut self) {}
 }
 
 pub(super) struct EqModeChange {

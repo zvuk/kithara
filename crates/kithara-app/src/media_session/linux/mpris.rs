@@ -15,9 +15,7 @@ use super::{
 use crate::engine::DeckCmd;
 
 mod consts {
-    pub(super) const NO_TRACK: &str = "/org/mpris/MediaPlayer2/TrackList/NoTrack";
     pub(super) const USEC_PER_SEC: f64 = 1_000_000.0;
-    pub(super) const POSITION_JUMP_US: u64 = 1_500_000;
 }
 
 pub(super) struct MprisRoot;
@@ -72,6 +70,8 @@ pub(super) struct MprisPlayer {
 }
 
 impl MprisPlayer {
+    const NO_TRACK: &str = "/org/mpris/MediaPlayer2/TrackList/NoTrack";
+
     pub(super) fn new(remote: UnboundedSender<MediaRemoteEvent>) -> Self {
         Self {
             position_us: 0,
@@ -82,7 +82,7 @@ impl MprisPlayer {
             duration_us: None,
             playback_status: "Stopped".to_owned(),
             title: String::new(),
-            track_id: consts::NO_TRACK.to_owned(),
+            track_id: Self::NO_TRACK.to_owned(),
             remote,
             has_track: false,
             rate: 0.0,
@@ -119,6 +119,7 @@ impl MprisPlayer {
         state: ProjectedMediaState,
         art_url: Option<String>,
     ) -> (bool, bool, bool, bool, bool) {
+        const POSITION_JUMP_US: u64 = 1_500_000;
         let now = Instant::now();
         let elapsed_secs = now
             .saturating_duration_since(self.last_updated)
@@ -137,7 +138,7 @@ impl MprisPlayer {
         let next_position = secs_to_us(state.position_secs);
         let expected_us = secs_to_us(elapsed_secs.mul_add(self.rate, us_to_secs(self.position_us)));
         let next_track = state.track_key.map_or_else(
-            || consts::NO_TRACK.to_owned(),
+            || Self::NO_TRACK.to_owned(),
             |(deck_tag, queue_rev, idx)| format_track_id(deck_tag, queue_rev, idx),
         );
         let next_has_track = state.track_key.is_some();
@@ -154,7 +155,7 @@ impl MprisPlayer {
             self.has_track != next_has_track,
             self.seek_seq != state.seek_seq
                 || self.track_id != next_track
-                || next_position.abs_diff(expected_us) > consts::POSITION_JUMP_US,
+                || next_position.abs_diff(expected_us) > POSITION_JUMP_US,
         );
         self.playback_status = next_status;
         self.rate = next_rate;

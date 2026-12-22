@@ -43,7 +43,7 @@ pub struct EngineSnapshot {
     /// Durable offline entries and their currently projected status.
     pub offline: Vec<OfflinePinView>,
     pub(crate) applied_seq: u64,
-    pub(crate) remote_seq: u64,
+    pub remote_seq: u64,
 }
 
 impl EngineSnapshot {
@@ -132,7 +132,11 @@ pub(crate) struct DeckSnapshot {
     pub(crate) duration: f64,
     pub(crate) position: f64,
     pub(crate) catalogue: Option<kithara_app_library::Playable>,
+    #[cfg(not(target_arch = "wasm32"))]
+    #[builder(default)]
     pub(crate) queue_rev: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    #[builder(default)]
     pub(crate) seek_seq: u64,
 }
 

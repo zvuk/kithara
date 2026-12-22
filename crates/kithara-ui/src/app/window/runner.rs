@@ -1,6 +1,6 @@
 use futures_lite::future;
 use kithara_platform::{
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant, WallInstant},
 };
 use masonry::vello::{
@@ -58,9 +58,9 @@ where
         .build()
         .map_err(|error| RunError::Host(error.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Wait);
-    let proxy = event_loop.create_proxy();
+    let proxy = Mutex::new(event_loop.create_proxy());
     app.set_waker(Arc::new(move || {
-        let _ = proxy.send_event(());
+        let _ = proxy.lock().send_event(());
     }));
     let mut runner = Runner {
         config,

@@ -19,7 +19,7 @@ mod engine;
 pub mod logging;
 #[cfg(feature = "gui")]
 pub(crate) mod master_outputs;
-#[cfg(feature = "gui")]
+#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
 mod media_session;
 pub mod memory;
 #[cfg(feature = "gui")]

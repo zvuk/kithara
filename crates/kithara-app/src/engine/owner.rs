@@ -113,7 +113,7 @@ impl Engine {
     pub(crate) fn apply(&mut self, envelope: Envelope) {
         match envelope.command {
             Command::Deck { deck, cmd } => {
-                self.session.apply(deck, cmd, self.eq_mode, &self.config)
+                self.session.apply(deck, cmd, self.eq_mode, &self.config);
             }
             Command::Mix(cmd) => self.apply_mix(cmd),
             Command::LoadOntoDeck {
@@ -236,29 +236,6 @@ impl Engine {
             if record {
                 self.persist_eq_mode(mode);
             }
-        }
-    }
-
-    pub(crate) fn set_snapshot_tx(&mut self, tx: watch::Sender<Arc<EngineSnapshot>>) {
-        let _ = tx.send(self.snapshots.load_full());
-        self.snapshot_tx = tx;
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn persist_eq_mode(&self, mode: EqMode) {
-        let Some(preferences) = &self.config.preferences else {
-            return;
-        };
-        let val = serde_yaml_ng::Value::from(mode.bands().len());
-        match preferences.set("app.eq_bands", val) {
-            Ok(result) => drop(task::spawn(async move {
-                match result.await {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => error!(%error, "EQ preference write failed"),
-                    Err(error) => error!(%error, "EQ preference writer stopped"),
-                }
-            })),
-            Err(error) => error!(%error, "EQ preference write refused"),
         }
     }
 
@@ -392,6 +369,31 @@ impl Drop for Engine {
     fn drop(&mut self) {
         self.stop_recording_sync();
         self.broadcast.release(&mut self.master_outputs);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Engine {
+    fn persist_eq_mode(&self, mode: EqMode) {
+        let Some(preferences) = &self.config.preferences else {
+            return;
+        };
+        let val = serde_yaml_ng::Value::from(mode.bands().len());
+        match preferences.set("app.eq_bands", val) {
+            Ok(result) => drop(task::spawn(async move {
+                match result.await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => error!(%error, "EQ preference write failed"),
+                    Err(error) => error!(%error, "EQ preference writer stopped"),
+                }
+            })),
+            Err(error) => error!(%error, "EQ preference write refused"),
+        }
+    }
+
+    pub(crate) fn set_snapshot_tx(&mut self, tx: watch::Sender<Arc<EngineSnapshot>>) {
+        let _ = tx.send(self.snapshots.load_full());
+        self.snapshot_tx = tx;
     }
 }
 

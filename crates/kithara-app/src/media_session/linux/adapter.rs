@@ -29,7 +29,6 @@ use super::{
 
 mod consts {
     pub(super) const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
-    pub(super) const MPRIS_NAME: &str = "org.mpris.MediaPlayer2.kithara";
 }
 
 fn detect_image_ext(bytes: &[u8]) -> &'static str {
@@ -65,8 +64,9 @@ impl LinuxMprisAdapter {
         remote: UnboundedSender<MediaRemoteEvent>,
         cancel: CancelToken,
     ) -> Result<Self, MediaAdapterError> {
+        const MPRIS_NAME: &str = "org.mpris.MediaPlayer2.kithara";
         let builder = ConnectionBuilder::session()
-            .name(consts::MPRIS_NAME)
+            .name(MPRIS_NAME)
             .serve_at(consts::MPRIS_PATH, MprisRoot)
             .serve_at(consts::MPRIS_PATH, MprisPlayer::new(remote));
         let connection = tokio::select! {

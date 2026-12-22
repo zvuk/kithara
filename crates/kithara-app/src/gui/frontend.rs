@@ -140,7 +140,7 @@ impl Boot {
             ui_config: ui_config.clone(),
             config_path: config_path
                 .map_or_else(Default::default, |path| path.display().to_string()),
-            ui_wake: super::wake::UiWake::default(),
+            ui_wake: super::wake::UiWake::new(),
         })
     }
 }
