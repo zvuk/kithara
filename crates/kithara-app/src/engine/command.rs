@@ -37,6 +37,8 @@ pub(crate) enum DeckCmd {
     #[cfg(not(target_arch = "wasm32"))]
     Play,
     Pause,
+    #[cfg(not(target_arch = "wasm32"))]
+    Stop,
     Next,
     Prev,
     SeekFraction(f64),

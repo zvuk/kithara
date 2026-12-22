@@ -146,6 +146,7 @@ pub(crate) mod media {
     pub(crate) struct DeckMediaSeq {
         pub(crate) queue_rev: u64,
         pub(crate) seek_seq: u64,
+        pub(crate) stopped: bool,
     }
 }
 

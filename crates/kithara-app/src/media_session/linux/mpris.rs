@@ -12,7 +12,7 @@ use super::{
     super::bridge::{MediaRemoteEvent, PlaybackStatus, ProjectedMediaState},
     format_track_id, parse_track_id,
 };
-use crate::engine::DeckCmd;
+use crate::{deck::TempoPercent, engine::DeckCmd};
 
 mod consts {
     pub(super) const USEC_PER_SEC: f64 = 1_000_000.0;
@@ -85,7 +85,7 @@ impl MprisPlayer {
             track_id: Self::NO_TRACK.to_owned(),
             remote,
             has_track: false,
-            rate: 0.0,
+            rate: 1.0,
             seek_seq: 0,
         }
     }
@@ -121,9 +121,6 @@ impl MprisPlayer {
     ) -> (bool, bool, bool, bool, bool) {
         const POSITION_JUMP_US: u64 = 1_500_000;
         let now = Instant::now();
-        let elapsed_secs = now
-            .saturating_duration_since(self.last_updated)
-            .as_secs_f64();
         let next_status = match state.status {
             PlaybackStatus::Playing => "Playing",
             PlaybackStatus::Paused | PlaybackStatus::Waiting => "Paused",
@@ -133,10 +130,10 @@ impl MprisPlayer {
         let next_rate = if state.rate.is_finite() && state.rate > 0.0 {
             state.rate
         } else {
-            0.0
+            self.rate
         };
         let next_position = secs_to_us(state.position_secs);
-        let expected_us = secs_to_us(elapsed_secs.mul_add(self.rate, us_to_secs(self.position_us)));
+        let expected_us = self.current_position_us();
         let next_track = state.track_key.map_or_else(
             || Self::NO_TRACK.to_owned(),
             |(deck_tag, queue_rev, idx)| format_track_id(deck_tag, queue_rev, idx),
@@ -206,6 +203,18 @@ impl MprisPlayer {
         self.has_track
     }
 
+    #[zbus(property(emits_changed_signal = "const"))]
+    fn minimum_rate(&self) -> f64 {
+        let _ = self;
+        f64::from(TempoPercent::MIN.speed())
+    }
+
+    #[zbus(property(emits_changed_signal = "const"))]
+    fn maximum_rate(&self) -> f64 {
+        let _ = self;
+        f64::from(TempoPercent::MAX.speed())
+    }
+
     #[zbus(property)]
     fn metadata(&self) -> fdo::Result<HashMap<String, Variant<'_>>> {
         metadata_map(self)
@@ -257,7 +266,11 @@ impl MprisPlayer {
     pub(super) async fn seeked(emitter: &SignalEmitter<'_>, position: i64) -> zbus::Result<()>;
 
     fn set_position(&self, track_id: ObjectPath<'_>, position_us: i64) -> fdo::Result<()> {
-        if position_us < 0 {
+        if position_us < 0
+            || self
+                .duration_us
+                .is_some_and(|duration| position_us > duration)
+        {
             return Ok(());
         }
         let Some(track_key) = parse_track_id(track_id.into_owned().as_str()) else {
@@ -270,7 +283,7 @@ impl MprisPlayer {
     }
 
     fn stop(&self) -> fdo::Result<()> {
-        self.dispatch(MediaRemoteEvent::Deck(DeckCmd::Pause))
+        self.dispatch(MediaRemoteEvent::Deck(DeckCmd::Stop))
     }
 }
 
@@ -311,3 +324,6 @@ fn us_to_secs(us: i64) -> f64 {
     let us: f64 = us.as_();
     us / consts::USEC_PER_SEC
 }
+
+#[cfg(test)]
+mod tests;

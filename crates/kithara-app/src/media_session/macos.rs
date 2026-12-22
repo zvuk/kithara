@@ -186,7 +186,7 @@ impl MediaSessionAdapter for MacOsMediaAdapter {
             );
             info.insert(
                 MPNowPlayingInfoPropertyPlaybackRate,
-                NSNumber::new_f64(state.rate).as_ref(),
+                NSNumber::new_f64(state.elapsed_rate()).as_ref(),
             );
             if let Some(art) = artwork.as_deref() {
                 info.insert(MPMediaItemPropertyArtwork, art.as_ref());

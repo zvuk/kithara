@@ -7,7 +7,7 @@ use kithara::{
     play::{
         Pitch, PitchStep, PlayError, ResourcePrep, TrackSettings, TrackSettingsChange, WarpControls,
     },
-    queue::{QueueConfig, QueueConfigPatch},
+    queue::{QueueConfig, QueueConfigPatch, Transition},
 };
 use kithara_app_library::{Playable, ResolvedStream};
 use kithara_config::Configure;
@@ -151,6 +151,9 @@ impl DeckRecord {
 
     /// Seeks by the queue's own duration: the UI copy lags a tick behind.
     pub(super) fn seek(&mut self, fraction: f64) {
+        if !fraction.is_finite() {
+            return;
+        }
         let Some(duration) = self.queue().duration_seconds() else {
             debug!(fraction, "seek dropped: the track has no duration yet");
             return;
@@ -158,10 +161,37 @@ impl DeckRecord {
 
         let target = fraction.clamp(0.0, 1.0) * duration.max(0.0);
 
-        if let Err(e) = self.queue().seek(target) {
-            error!("seek failed: {e:?}");
+        self.seek_to(target);
+    }
+
+    fn seek_to(&mut self, target: f64) -> bool {
+        if let Err(error) = self.queue().seek(target) {
+            error!(%error, "seek failed");
+            return false;
         }
+        self.refresh();
         media_seq::bump_seek_seq(&mut self.media_seq);
+        true
+    }
+
+    pub(super) fn play(&mut self) {
+        media_seq::clear_stop(&mut self.media_seq);
+        self.queue().play();
+        self.refresh();
+    }
+
+    pub(super) fn pause(&mut self) {
+        media_seq::clear_stop(&mut self.media_seq);
+        self.queue().pause();
+        self.refresh();
+    }
+
+    pub(super) fn advance(&self) {
+        if let Err(error) = self.queue().next(Transition::Crossfade) {
+            error!(%error, "advance to next track failed");
+        } else {
+            self.refresh();
+        }
     }
 
     pub(super) fn set_eq_gain(&mut self, band: usize, gain: GainDb) {
@@ -298,74 +328,52 @@ impl Drop for DeckRecord {
 #[cfg(not(target_arch = "wasm32"))]
 impl DeckRecord {
     pub(super) fn seek_by(&mut self, delta: f64) {
+        if !delta.is_finite() {
+            return;
+        }
         if let Some(position) = self.queue().position_seconds() {
-            self.seek_seconds(position + delta);
+            let target = (position + delta).max(0.0);
+            if self
+                .queue()
+                .duration_seconds()
+                .is_some_and(|duration| target > duration)
+            {
+                self.advance();
+            } else {
+                self.seek_to(target);
+            }
         }
     }
 
     pub(super) fn seek_position(&mut self, queue_rev: u64, track_index: usize, seconds: f64) {
         if self.media_seq.queue_rev == queue_rev
             && self.queue().current_index() == Some(track_index)
+            && seconds.is_finite()
+            && seconds >= 0.0
+            && self
+                .queue()
+                .duration_seconds()
+                .is_none_or(|duration| seconds <= duration)
         {
-            self.seek_seconds(seconds);
+            self.seek_to(seconds);
         }
     }
 
-    /// Absolute seek in seconds. A known duration clamps the target; otherwise a
-    /// finite non-negative position is used.
-    pub(super) fn seek_seconds(&mut self, seconds: f64) {
-        let target = if let Some(duration) = self.queue().duration_seconds() {
-            seconds.clamp(0.0, duration.max(0.0))
-        } else if seconds.is_finite() && seconds >= 0.0 {
-            seconds
-        } else {
-            return;
-        };
-
-        if let Err(e) = self.queue().seek(target) {
-            error!("seek failed: {e:?}");
+    pub(super) fn stop(&mut self) {
+        if self.seek_to(0.0) {
+            self.queue().pause();
+            self.refresh();
+            self.media_seq.stopped_track = self.queue().current().map(|track| track.id);
         }
-        media_seq::bump_seek_seq(&mut self.media_seq);
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-mod media_seq {
-    use super::DeckSnapshot;
-
-    #[derive(Default)]
-    pub(super) struct MediaSeq {
-        pub(super) queue_rev: u64,
-        pub(super) seek_seq: u64,
-    }
-
-    pub(super) fn attach(seq: &MediaSeq, snap: &mut DeckSnapshot) {
-        snap.media.queue_rev = seq.queue_rev;
-        snap.media.seek_seq = seq.seek_seq;
-    }
-
-    pub(super) fn bump_queue_rev(seq: &mut MediaSeq) {
-        seq.queue_rev = seq.queue_rev.wrapping_add(1);
-    }
-
-    pub(super) fn bump_seek_seq(seq: &mut MediaSeq) {
-        seq.seek_seq = seq.seek_seq.wrapping_add(1);
-    }
-}
-
+#[path = "record/media.rs"]
+mod media_seq;
 #[cfg(target_arch = "wasm32")]
-mod media_seq {
-    use super::DeckSnapshot;
-
-    #[derive(Default)]
-    pub(super) struct MediaSeq;
-
-    pub(super) fn attach(_: &MediaSeq, _: &mut DeckSnapshot) {}
-
-    pub(super) fn bump_queue_rev(_: &mut MediaSeq) {}
-
-    pub(super) fn bump_seek_seq(_: &mut MediaSeq) {}
-}
+#[path = "record/web.rs"]
+mod media_seq;
 
 pub(super) struct EqModeChange {
     pub(super) gains: Vec<GainDb>,

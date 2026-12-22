@@ -87,17 +87,15 @@ impl DeckSet {
         };
 
         match cmd {
-            DeckCmd::TogglePlay if !record.queue().is_playing() => record.queue().play(),
+            DeckCmd::TogglePlay if !record.queue().is_playing() => record.play(),
             #[cfg(not(target_arch = "wasm32"))]
-            DeckCmd::Play if !record.queue().is_playing() => record.queue().play(),
-            DeckCmd::Pause | DeckCmd::TogglePlay => record.queue().pause(),
+            DeckCmd::Play if !record.queue().is_playing() => record.play(),
+            DeckCmd::Pause | DeckCmd::TogglePlay => record.pause(),
             #[cfg(not(target_arch = "wasm32"))]
             DeckCmd::Play => {}
-            DeckCmd::Next => {
-                if let Err(error) = record.queue().next(Transition::Crossfade) {
-                    error!(%error, "advance to next track failed");
-                }
-            }
+            #[cfg(not(target_arch = "wasm32"))]
+            DeckCmd::Stop => record.stop(),
+            DeckCmd::Next => record.advance(),
             DeckCmd::Prev => {
                 if let Err(error) = record.queue().previous(Transition::Crossfade) {
                     error!(%error, "return to previous track failed");

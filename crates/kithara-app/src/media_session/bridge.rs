@@ -64,6 +64,16 @@ pub(crate) struct ProjectedMediaState {
     pub(crate) seek_seq: u64,
 }
 
+impl ProjectedMediaState {
+    pub(crate) fn elapsed_rate(&self) -> f64 {
+        if self.status == PlaybackStatus::Playing {
+            self.rate
+        } else {
+            0.0
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum MediaRemoteEvent {
     Deck(DeckCmd),
@@ -125,7 +135,9 @@ pub(crate) fn should_publish(
     let Some(prev) = prev else {
         return true;
     };
-    let expected_pos = elapsed.as_secs_f64().mul_add(prev.rate, prev.position_secs);
+    let expected_pos = elapsed
+        .as_secs_f64()
+        .mul_add(prev.elapsed_rate(), prev.position_secs);
     prev.deck_id != next.deck_id
         || prev.track_key != next.track_key
         || prev.metadata != next.metadata
@@ -273,14 +285,20 @@ fn playback_state(deck: &DeckSnapshot, track: Option<&TrackEntry>) -> (PlaybackS
         .is_some_and(|e| matches!(e.status, TrackStatus::Loading | TrackStatus::Slow))
         || deck.stream.busy
         || deck.stream.awaiting_ladder;
-    if deck.playing && waiting {
-        (PlaybackStatus::Waiting, 0.0)
-    } else if deck.playing {
-        (PlaybackStatus::Playing, f64::from(deck.speed))
-    } else if deck.current_track_index.is_some() {
-        (PlaybackStatus::Paused, 0.0)
+    let rate = f64::from(deck.speed);
+    let rate = if rate.is_finite() && rate > 0.0 {
+        rate
     } else {
-        (PlaybackStatus::Stopped, 0.0)
+        1.0
+    };
+    if deck.playing && waiting {
+        (PlaybackStatus::Waiting, rate)
+    } else if deck.playing {
+        (PlaybackStatus::Playing, rate)
+    } else if deck.media.stopped || deck.current_track_index.is_none() {
+        (PlaybackStatus::Stopped, rate)
+    } else {
+        (PlaybackStatus::Paused, rate)
     }
 }
 
