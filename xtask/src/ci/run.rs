@@ -476,7 +476,7 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
         )?;
     let ci_config = CiConfig::load(&host_config, &ctx.root.join(&ext.ci.pins))?;
     ci_config.pins.validate_tool_pins(&ctx.config.tools)?;
-    let environment = CiEnvironment::prepare(
+    let mut environment = CiEnvironment::prepare(
         ctx,
         &ci_config,
         lane.cache_group(),
@@ -516,6 +516,22 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
         vars.extend(report.env());
     }
     let process = Process::new(&ctx.root, vars).with_toolchain(&ci_config.pins.stable_toolchain);
+    let snapshot_key = match &lane {
+        Lane::Declared { name, .. } => ext
+            .ci
+            .lanes
+            .get(name)
+            .and_then(|lane| lane.target_snapshot.as_deref()),
+        _ => None,
+    };
+    let target_snapshot_to_publish = environment.claim_after(&ctx.root, || {
+        snapshot_key
+            .map(|key| {
+                super::lane::declared::restore_target_layer(&process, &ctx.config.tools, key)
+            })
+            .transpose()
+            .map(Option::flatten)
+    })?;
     // sccache is a daemon, and a running one keeps the cache directory it was
     // started with - a client inherits the server's configuration, not its
     // own. An executor that outlives a job therefore carries the previous
@@ -530,35 +546,49 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
             &ctx.config.tools,
             Some(environment.kache()),
             &args.lane,
-            || match lane {
-                Lane::ReleaseXcframework => super::release::xcframework(
-                    &process,
-                    ctx,
-                    &ext,
-                    &temp,
-                    &args.package,
-                    args.kind,
-                ),
-                Lane::ReleaseDocs => super::release::docs(&process, ctx, &ext),
-                Lane::ReleaseWasm => super::release::wasm(&process, ctx, &ext),
-                Lane::ReleaseAndroid => super::release::build_android(&process, ctx, &ext),
-                Lane::ReleasePublish => super::release::publish(&process, ctx, &ext, &args.channel),
-                Lane::Verdict => verdict::lane(
-                    &ctx.root,
-                    environment.shared_root(),
-                    args.kind,
-                    &ext.ci,
-                    &ctx.config.test,
-                ),
-                ref lane => command_lane(
-                    lane,
-                    args.kind,
-                    &process,
-                    &ci_config,
-                    &ctx.config,
-                    &swiftpm_cache,
-                    &ext.ci.lanes,
-                ),
+            || {
+                match lane {
+                    Lane::ReleaseXcframework => super::release::xcframework(
+                        &process,
+                        ctx,
+                        &ext,
+                        &temp,
+                        &args.package,
+                        args.kind,
+                    ),
+                    Lane::ReleaseDocs => super::release::docs(&process, ctx, &ext),
+                    Lane::ReleaseWasm => super::release::wasm(&process, ctx, &ext),
+                    Lane::ReleaseAndroid => super::release::build_android(&process, ctx, &ext),
+                    Lane::ReleasePublish => {
+                        super::release::publish(&process, ctx, &ext, &args.channel)
+                    }
+                    Lane::Verdict => verdict::lane(
+                        &ctx.root,
+                        environment.shared_root(),
+                        args.kind,
+                        &ext.ci,
+                        &ctx.config.test,
+                    ),
+                    ref lane => command_lane(
+                        lane,
+                        args.kind,
+                        &process,
+                        &ci_config,
+                        &ctx.config,
+                        &swiftpm_cache,
+                        &ext.ci.lanes,
+                    ),
+                }
+                .and_then(|()| {
+                    if let Some(fingerprint) = target_snapshot_to_publish.as_deref() {
+                        super::lane::declared::publish_target_layer(
+                            &process,
+                            &ctx.config.tools,
+                            fingerprint,
+                        )?;
+                    }
+                    Ok(())
+                })
             },
         )
     };

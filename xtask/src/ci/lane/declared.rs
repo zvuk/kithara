@@ -84,14 +84,6 @@ pub(crate) fn run(
         None
     };
     let reviewed = Value::try_from(pins).context("render the reviewed CI pins")?;
-    let target_snapshot_to_publish = if process.is_recording() || consume {
-        None
-    } else {
-        lane.target_snapshot
-            .as_deref()
-            .map(|key| restore_target_layer(process, tools, key))
-            .transpose()?
-    };
     if !process.is_recording() && !consume {
         restore_source_layer(process, tools);
     }
@@ -176,9 +168,6 @@ pub(crate) fn run(
                 nextest_bin.as_deref(),
             )?;
         }
-    }
-    if let Some(fingerprint) = target_snapshot_to_publish.flatten() {
-        publish_target_layer(process, tools, &fingerprint)?;
     }
     if phase == prebuilt::Phase::Produce && !process.is_recording() {
         if native_prebuilt::splits(name) {
@@ -331,7 +320,7 @@ fn rebuilt(transcript: &str) -> Vec<&str> {
 ///
 /// A fingerprint comes back when nothing was restored: that is the lane which
 /// has to publish its own artifacts once the steps pass.
-pub(super) fn restore_target_layer(
+pub(crate) fn restore_target_layer(
     process: &Process,
     tools: &ToolsConfig,
     key: &str,
@@ -369,14 +358,15 @@ pub(super) fn restore_target_layer(
 }
 
 /// Publish the outputs of a successful lane in its own credential scope.
-pub(super) fn publish_target_layer(
+pub(crate) fn publish_target_layer(
     process: &Process,
     tools: &ToolsConfig,
     fingerprint: &str,
 ) -> Result<()> {
     let rc = process.resolve_program(tools.program("rc"))?;
     let started = Instant::now();
-    let published = snapshot::publish_for_lane(&process.target_dir(), fingerprint, &rc);
+    let published =
+        snapshot::publish_for_lane(&process.target_dir(), fingerprint, &rc, process.root());
     let took = format!("{:.1} s", started.elapsed().as_secs_f64());
     match published {
         Ok(()) => process.note_cache(

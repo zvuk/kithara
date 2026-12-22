@@ -12,6 +12,9 @@ use tracing::{info, warn};
 
 use crate::{ci::environment::ci_in, consts};
 
+/// Publisher stamps committed after complete target restoration, never a live claim.
+pub(crate) const SNAPSHOT_SOURCES: &str = "snapshot-sources.tsv";
+
 /// The checkout's files by path, each named by its git blob id.
 type Contents = BTreeMap<String, String>;
 
@@ -44,7 +47,14 @@ pub(crate) struct Claim {
 pub(crate) fn claim(checkout: &Path, dir: &Path) -> Result<Claim> {
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let record = dir.join(consts::SOURCES_RECORD);
-    let recorded = trusted(dir, &record)?;
+    let provenance = dir.join(SNAPSHOT_SOURCES);
+    let recorded = if provenance.is_file() {
+        let recorded = trusted(dir, &provenance)?;
+        fs::remove_file(&provenance)?;
+        recorded
+    } else {
+        trusted(dir, &record)?
+    };
     let now = SystemTime::now();
     let mut stamped = BTreeMap::new();
     let mut before = BTreeMap::new();
@@ -82,6 +92,36 @@ pub(crate) fn claim(checkout: &Path, dir: &Path) -> Result<Claim> {
         stamped,
         before,
     })
+}
+
+/// Writes publisher content and stamps without exporting its live ownership.
+///
+/// # Errors
+///
+/// Fails if source content or the stamp record cannot be read or written.
+pub(crate) fn snapshot_provenance(checkout: &Path, dir: &Path, destination: &Path) -> Result<bool> {
+    let record = dir.join(consts::SOURCES_RECORD);
+    let text = match fs::read_to_string(&record) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context("read snapshot publisher stamps"),
+    };
+    let (settled, mut recorded) = parse(&text)?;
+    if settled {
+        recorded = trusted(dir, &record)?;
+    } else {
+        recorded.retain(|path, entry| {
+            fs::metadata(checkout.join(path))
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|mtime| mtime == entry.mtime)
+        });
+    }
+    if !recorded.is_empty() {
+        let contents = list(checkout)?;
+        recorded.retain(|path, entry| contents.get(path) == Some(&entry.blob));
+    }
+    write(destination, &recorded, false)?;
+    Ok(true)
 }
 
 /// Claims `dir` when it is a CI build directory beside its root's alias. Only

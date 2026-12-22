@@ -21,6 +21,7 @@ use tracing::info;
 use super::{current_client_environment, require_success};
 use crate::{
     child::{self, Cancel},
+    ci::build_dir::{SNAPSHOT_SOURCES, snapshot_provenance},
     consts,
     digest::file_sha256,
 };
@@ -28,10 +29,12 @@ use crate::{
 struct Snapshot;
 
 impl Snapshot {
-    const SCHEMA: &str = "kithara-target-snapshot-v6";
+    const SCHEMA: &str = "kithara-target-snapshot-v7";
     const PREFIX: &str = "target-snapshots";
     /// Local provenance, established only by restore or successful publication.
     const MARKER: &str = ".kithara-target-snapshot";
+    /// Archive stamps stay pending until extraction succeeds.
+    const PROVENANCE: &str = "snapshot-sources.pending.tsv";
 
     fn object(fingerprint: &str, checksum: &str) -> String {
         format!("{}/{fingerprint}/{checksum}.tar", Self::PREFIX)
@@ -123,7 +126,7 @@ pub(super) fn run(args: &SnapshotArgs) -> Result<()> {
         SnapshotCommand::Publish {
             target,
             fingerprint,
-        } => publish(target, fingerprint, Path::new("rc")),
+        } => publish(target, fingerprint, Path::new("rc"), &env::current_dir()?),
         SnapshotCommand::PublishSources {
             cargo_home,
             build,
@@ -172,8 +175,13 @@ fn snapshot_to_publish(fingerprint: String, restored: bool) -> Option<String> {
     (!restored).then_some(fingerprint)
 }
 
-pub(crate) fn publish_for_lane(target: &Path, fingerprint: &str, rc: &Path) -> Result<()> {
-    publish(target, fingerprint, rc)?;
+pub(crate) fn publish_for_lane(
+    target: &Path,
+    fingerprint: &str,
+    rc: &Path,
+    checkout: &Path,
+) -> Result<()> {
+    publish(target, fingerprint, rc, checkout)?;
     write_marker(target, Snapshot::MARKER, fingerprint)
 }
 
@@ -592,9 +600,16 @@ fn build_pin(key: &str) -> bool {
     .any(|prefix| key.starts_with(prefix))
 }
 
-fn publish(target: &Path, fingerprint: &str, rc: &Path) -> Result<()> {
+fn publish(target: &Path, fingerprint: &str, rc: &Path, checkout: &Path) -> Result<()> {
     validate_fingerprint(fingerprint)?;
     require_target(target, false)?;
+    let provenance = tempfile::TempPath::try_from_path(target.join(Snapshot::PROVENANCE))?;
+    match fs::remove_file(&provenance) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("remove stale publisher source provenance"),
+    }
+    snapshot_provenance(checkout, target, &provenance)?;
     let archive = staged_archive(target)?;
     let mut staged = OsString::from("--exclude=");
     staged.push(
@@ -603,27 +618,27 @@ fn publish(target: &Path, fingerprint: &str, rc: &Path) -> Result<()> {
             .file_name()
             .context("a staged archive has a file name")?,
     );
-    run_command(
-        Command::new("tar")
-            .args(["--create", "--format=pax"])
-            .args(zstd_create_args()?)
-            .arg("--file")
-            .arg(archive.path())
-            .arg(staged)
-            .arg(format!("--exclude={}", lease::FILE))
-            .arg(format!(
-                "--exclude={heartbeat}",
-                heartbeat = lease::HEARTBEAT
-            ))
-            .arg(format!("--exclude={}", consts::SOURCES_RECORD))
-            .arg(format!("--exclude={}", consts::IOS_BUILD_RETENTION_MARKER))
-            .arg(format!("--exclude={}", consts::CARGO_TIMINGS_DIR))
-            .arg(format!("--exclude={}", Snapshot::MARKER))
-            .arg("--directory")
-            .arg(target)
-            .arg("."),
-        "archive target snapshot",
-    )?;
+    let mut command = Command::new("tar");
+    command
+        .args(["--create", "--format=pax"])
+        .args(zstd_create_args()?)
+        .arg("--file")
+        .arg(archive.path())
+        .arg(staged)
+        .arg(format!("--exclude={}", lease::FILE))
+        .arg(format!(
+            "--exclude={heartbeat}",
+            heartbeat = lease::HEARTBEAT
+        ))
+        .arg(format!("--exclude={}", consts::SOURCES_RECORD))
+        .arg(format!("--exclude={SNAPSHOT_SOURCES}"))
+        .arg(format!("--exclude={}", consts::IOS_BUILD_RETENTION_MARKER))
+        .arg(format!("--exclude={}", consts::CARGO_TIMINGS_DIR))
+        .arg(format!("--exclude={}", Snapshot::MARKER))
+        .arg("--directory")
+        .arg(target)
+        .arg(".");
+    run_command(&mut command, "archive target snapshot")?;
     let checksum = file_sha256(archive.path())?;
     let object = Snapshot::object(fingerprint, &checksum);
     let client = Client::load(rc)?;
@@ -660,6 +675,19 @@ fn restore(target: &Path, fingerprint: &str, rc: &Path) -> Result<bool> {
             .arg(target),
         "restore target snapshot",
     )?;
+    let provenance = target.join(Snapshot::PROVENANCE);
+    match fs::symlink_metadata(&provenance) {
+        Ok(metadata) => {
+            ensure!(
+                metadata.is_file(),
+                "snapshot source provenance is not a file"
+            );
+            fs::rename(&provenance, target.join(SNAPSHOT_SOURCES))
+                .context("commit restored source provenance")?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("read restored source provenance"),
+    }
     write_marker(target, Snapshot::MARKER, fingerprint)?;
     info!(%fingerprint, object, "restored immutable target snapshot");
     Ok(true)
@@ -767,6 +795,7 @@ fn verify_archive(archive: &Path, kind: ArchiveKind) -> Result<()> {
                 lease::FILE,
                 lease::HEARTBEAT,
                 consts::SOURCES_RECORD,
+                SNAPSHOT_SOURCES,
                 consts::IOS_BUILD_RETENTION_MARKER,
                 Snapshot::MARKER,
             ]
@@ -926,6 +955,32 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unfinished_restore_cannot_seed_a_source_claim() {
+        use crate::ci::build_dir::{claim_sources, fixture::git_checkout};
+
+        let checkout = git_checkout(&[("lib.rs", "same")]);
+        let publisher_dir = tempfile::tempdir().unwrap();
+        let publisher = claim_sources(checkout.path(), publisher_dir.path()).unwrap();
+        let file = checkout.path().join("lib.rs");
+        let published = fs::metadata(&file).unwrap().modified().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let pending = target.path().join(Snapshot::PROVENANCE);
+        assert!(snapshot_provenance(checkout.path(), publisher_dir.path(), &pending).unwrap());
+        drop(publisher);
+
+        let started = std::time::SystemTime::now();
+        let _claim = claim_sources(checkout.path(), target.path()).unwrap();
+        let claimed = fs::metadata(file).unwrap().modified().unwrap();
+        assert!(claimed >= started);
+        assert_ne!(claimed, published);
+        assert!(
+            pending.is_file(),
+            "only a complete restore can commit archive stamps"
+        );
+        assert!(!target.path().join(SNAPSHOT_SOURCES).exists());
+    }
 
     #[test]
     fn non_build_pins_do_not_invalidate_target_layers() {
@@ -1311,6 +1366,7 @@ mod tests {
             lease::FILE,
             lease::HEARTBEAT,
             consts::SOURCES_RECORD,
+            SNAPSHOT_SOURCES,
             consts::IOS_BUILD_RETENTION_MARKER,
             Snapshot::MARKER,
         ] {
@@ -1863,6 +1919,120 @@ exec '{tar}' "$@"
     }
 
     #[test]
+    fn restored_target_claim_keeps_only_matching_publisher_stamps() {
+        use crate::ci::build_dir::{
+            claim_sources,
+            fixture::{cargo_build, git_checkout},
+        };
+
+        const CHILD: &str = "KITHARA_SNAPSHOT_STAMPS_TEST";
+        let Some(directory) = env::var_os(CHILD).map(PathBuf::from) else {
+            let directory = tempfile::tempdir().unwrap();
+            let output = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "ci::cache::snapshot::client_tests::restored_target_claim_keeps_only_matching_publisher_stamps", "--nocapture"])
+                .env(CHILD, directory.path())
+                .env("SCCACHE_BUCKET", "kithara-review")
+                .env("SCCACHE_ENDPOINT", "http://cache:9000")
+                .env("AWS_ACCESS_KEY_ID", "key")
+                .env("AWS_SECRET_ACCESS_KEY", "secret")
+                .output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+        let checkout = git_checkout(&[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = ['kept', 'changed']\nresolver = '2'\n",
+            ),
+            (
+                "kept/Cargo.toml",
+                "[package]\nname = 'kept'\nversion = '0.1.0'\nedition = '2024'\n",
+            ),
+            ("kept/src/lib.rs", "pub fn kept() {}"),
+            (
+                "changed/Cargo.toml",
+                "[package]\nname = 'changed'\nversion = '0.1.0'\nedition = '2024'\n",
+            ),
+            ("changed/src/lib.rs", "pub fn changed() {}"),
+        ]);
+        let root = checkout.path();
+        let target = directory.join("target");
+        let rc = rc(&directory);
+        let fingerprint = "a".repeat(64);
+        let modified = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
+        let one = root.join("kept/src/lib.rs");
+        let two = root.join("changed/src/lib.rs");
+        let publisher = claim_sources(root, &target).unwrap();
+        let stamps = [modified(&one), modified(&two)];
+        let compiled = cargo_build(root, &target);
+        assert!(compiled.status.success(), "{compiled:?}");
+        publish_for_lane(&target, &fingerprint, &rc, root).unwrap();
+        drop(publisher);
+
+        for changed in [false, true] {
+            fs::remove_dir_all(&target).unwrap();
+            fs::create_dir_all(&target).unwrap();
+            let lease_guard = lease::hold(&target).unwrap();
+            let lease_bytes = fs::read(target.join(lease::FILE)).unwrap();
+            if changed {
+                fs::write(target.join(consts::SOURCES_RECORD), "held\n").unwrap();
+                fs::write(&two, "pub fn changed() { let _ = 1; }").unwrap();
+            }
+            for path in [&one, &two] {
+                filetime::set_file_mtime(
+                    path,
+                    filetime::FileTime::from_unix_time(1_600_000_000, 0),
+                )
+                .unwrap();
+            }
+            let before = [modified(&one), modified(&two)];
+            assert!(restore(&target, &fingerprint, &rc).unwrap());
+            if changed {
+                assert_eq!(
+                    fs::read(target.join(consts::SOURCES_RECORD)).unwrap(),
+                    b"held\n"
+                );
+            } else {
+                assert!(!target.join(consts::SOURCES_RECORD).exists());
+            }
+            assert_eq!(fs::read(target.join(lease::FILE)).unwrap(), lease_bytes);
+            assert!(lease::evict(&target).unwrap().is_none());
+            let claim = claim_sources(root, &target).unwrap();
+            assert_eq!(modified(&one), stamps[0]);
+            if changed {
+                assert!(modified(&two) > stamps[1]);
+            } else {
+                assert_eq!(modified(&two), stamps[1]);
+            }
+            assert!(
+                fs::read_to_string(target.join(consts::SOURCES_RECORD))
+                    .unwrap()
+                    .starts_with("held\n")
+            );
+            let compiled = cargo_build(root, &target);
+            assert!(compiled.status.success(), "{compiled:?}");
+            let rebuilt: Vec<String> = String::from_utf8_lossy(&compiled.stdout)
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter(|message| {
+                    message["reason"] == "compiler-artifact" && message["fresh"] == false
+                })
+                .map(|message| message["target"]["name"].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(rebuilt, if changed { vec!["changed"] } else { vec![] });
+            drop(claim);
+            assert_eq!([modified(&one), modified(&two)], before);
+            assert!(lease::evict(&target).unwrap().is_none());
+            drop(lease_guard);
+        }
+    }
+
+    #[test]
     fn an_evicted_lane_restores_its_outputs_and_keeps_its_live_lease() {
         const CHILD: &str = "KITHARA_TARGET_LAYER_TEST";
         let Some(directory) = env::var_os(CHILD).map(PathBuf::from) else {
@@ -1891,7 +2061,7 @@ exec '{tar}' "$@"
         let target = directory.join("target");
         fs::create_dir_all(&target).unwrap();
         let home = directory.join("cargo");
-        fs::write(target.join(consts::SOURCES_RECORD), "initial claim").unwrap();
+        fs::write(target.join(consts::SOURCES_RECORD), "held\n").unwrap();
         let partial = target.join("partial-output");
         fs::write(&partial, "unrelated partial build").unwrap();
         assert_eq!(
@@ -1932,7 +2102,7 @@ exec '{tar}' "$@"
             fs::create_dir_all(report.parent().unwrap()).unwrap();
             fs::write(report, "another job's timing evidence").unwrap();
         }
-        publish_for_lane(&target, &fingerprint, &rc).unwrap();
+        publish_for_lane(&target, &fingerprint, &rc, &root).unwrap();
         assert_eq!(
             fs::read_to_string(target.join(Snapshot::MARKER)).unwrap(),
             fingerprint

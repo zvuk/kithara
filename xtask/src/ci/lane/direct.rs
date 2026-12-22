@@ -136,7 +136,7 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
         );
         return Ok(());
     }
-    let target = Target::enter_admitted(
+    let mut target = Target::enter_admitted(
         &ctx.root,
         LaneTarget {
             name: &args.lane,
@@ -175,6 +175,13 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
         vars.extend(report.env());
     }
     let process = Process::new(&ctx.root, vars).with_toolchain(&pins.stable_toolchain);
+    let layer = target.claim_after(&ctx.root, || {
+        lane.target_snapshot
+            .as_deref()
+            .map(|key| declared::restore_target_layer(&process, &ctx.config.tools, key))
+            .transpose()
+            .map(Option::flatten)
+    })?;
     let result = crate::ci::run::journalled(&process, &args.lane, || {
         let result = (|| {
             if let Some(kache) = &kache {
@@ -188,7 +195,11 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
                 &ctx.config.tools,
                 args.kind,
                 narrow,
-            )
+            )?;
+            if let Some(fingerprint) = layer.as_deref() {
+                declared::publish_target_layer(&process, &ctx.config.tools, fingerprint)?;
+            }
+            Ok(())
         })();
         if wrapped {
             let on_github = crate::job::github_in(&text);

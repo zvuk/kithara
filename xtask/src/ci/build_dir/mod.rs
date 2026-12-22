@@ -15,5 +15,7 @@ mod timings;
 
 pub(crate) use entry::BuildDir;
 pub(crate) use garbage::{collect as collect_garbage, path_evicting};
-pub(crate) use sources::{Claim, claim as claim_sources, claim_beside_alias};
+pub(crate) use sources::{
+    Claim, SNAPSHOT_SOURCES, claim as claim_sources, claim_beside_alias, snapshot_provenance,
+};
 pub(crate) use target::{LaneTarget, Target};
