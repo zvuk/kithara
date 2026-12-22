@@ -1458,6 +1458,39 @@ mod tests {
     }
 
     #[kithara::test]
+    fn observation_only_archive_rejects_observed_frames_past_known_extent() {
+        let extent = 4_000;
+        let within = PercussionObservations::new(
+            vec![PercussionEvent::from_raw(100, [1_000, 0, 0])],
+            extent,
+            true,
+        );
+        let doc = beat_doc(
+            Some(extent),
+            std::iter::once(0..extent).collect(),
+            snap_obs(
+                BeatArtifact::new(0.0, Vec::new(), Vec::new()),
+                Vec::new(),
+                within.clone(),
+            ),
+        );
+        assert!(doc.grid().is_none());
+        assert!(doc.beat().and_then(BeatSnapshot::period_witness).is_none());
+        let decoded = decode(&encode(&doc)).expect("window at the known extent decodes");
+        assert_eq!(decoded.extent(), Some(extent));
+        assert_eq!(
+            decoded.beat().and_then(BeatSnapshot::observations),
+            Some(&within)
+        );
+        let past = PercussionObservations::new(
+            vec![PercussionEvent::from_raw(100, [1_000, 0, 0])],
+            extent + 1,
+            true,
+        );
+        assert_bad_ev(&strip_tlv_9(&kad_body(&doc)), &[], Some(&past), None);
+    }
+
+    #[kithara::test]
     fn builder_clears_stale_evidence_on_projection_failure_and_custom_grid() {
         let stale_beat = extrapolated_beat_doc().beat().expect("beat exists").clone();
         assert!(stale_beat.evidence().is_some());

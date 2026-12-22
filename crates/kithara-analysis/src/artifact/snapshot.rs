@@ -50,13 +50,6 @@ impl BeatEvidence {
     }
 }
 
-#[cfg(test)]
-impl BeatEvidence {
-    pub(crate) const fn from_extrapolated(extrapolated: Vec<Range<i64>>) -> Self {
-        Self::new(extrapolated, None)
-    }
-}
-
 /// The beat artifact of one snapshot.
 #[derive(Clone, Debug, fieldwork::Fieldwork)]
 #[fieldwork(opt_in)]

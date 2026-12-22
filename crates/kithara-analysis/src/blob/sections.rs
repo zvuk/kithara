@@ -264,7 +264,22 @@ impl TrackAnalysis {
     pub(super) fn validate_archive(&self) -> Result<(), BlobError> {
         self.validate_metrics()?;
         self.validate_weighted()?;
+        self.validate_observed_extent()?;
         self.validate_period_witness()
+    }
+
+    fn validate_observed_extent(&self) -> Result<(), BlobError> {
+        let Some(frames) = self
+            .beat()
+            .and_then(BeatSnapshot::observations)
+            .map(PercussionObservations::observed_frames)
+        else {
+            return Ok(());
+        };
+        if self.extent().is_some_and(|end| frames > end) {
+            return Err(BlobError::Corrupt);
+        }
+        Ok(())
     }
 
     fn validate_period_witness(&self) -> Result<(), BlobError> {

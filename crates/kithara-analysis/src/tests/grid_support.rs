@@ -479,8 +479,9 @@ fn generated_extrapolation_keeps_support_measured_only_and_excludes_synthetic_or
 
     let synthetic_only = build_colliding(
         "synthetic-match-excluded",
-        Some(crate::artifact::BeatEvidence::from_extrapolated(
+        Some(crate::artifact::BeatEvidence::new(
             std::iter::once(0..1).collect(),
+            None,
         )),
     );
     let excluded_support = synthetic_only.grid_support();
