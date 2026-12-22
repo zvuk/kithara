@@ -79,8 +79,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         self.native_boundary_at(&warm, start, 0)
     }
 
-    /// Largest output span that the prepared source and output limits admit.
-    /// The packet planner still selects the shortest valid control packet.
     pub(in crate::render) fn native_projection_packet(
         &self,
         speed: f64,
@@ -91,15 +89,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             .source_block_frames
             .get()
             .min(capabilities.max_source_frames());
-        let output = self
-            .projection
-            .as_ref()
-            .ok_or(ElasticError::PoolCapacity)?
-            .buffers[0]
-            .capacity()
-            .checked_div(usize::from(self.spec.channels()))
-            .ok_or(ElasticError::SampleCountOverflow)?
-            .min(capabilities.max_output_frames());
+        let output = crate::consts::NATIVE_PACKET_FRAMES.min(capabilities.max_output_frames());
         if let Some(boundary) = [
             envelope.min_source_frames_per_output(),
             envelope.max_source_frames_per_output(),

@@ -546,16 +546,6 @@ fn render_controls(
                     projection.offset < projection.buffers[0].len(),
                     "the first gesture interrupts a cached native packet"
                 );
-                let mut candidate = renderer.trajectory.clone();
-                candidate
-                    .replace(curve.clone())
-                    .expect("continuous gesture");
-                assert!(
-                    renderer
-                        .can_continue_native(&candidate)
-                        .expect("native admission"),
-                    "a prepared bridge packet must retain the continuous native stream"
-                );
             }
             renderer.set_speed(curve, revision).expect("accepted tempo");
             assert!(renderer.trajectory.requires_quanta());

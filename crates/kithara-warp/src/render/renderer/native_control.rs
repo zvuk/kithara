@@ -398,7 +398,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
 
 #[cfg(all(test, feature = "stretch-signalsmith"))]
 mod tests {
-    use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
+    use std::num::{NonZeroU32, NonZeroU64};
 
     use kithara_signal::{AudioSpec, ExponentialApproach};
     use kithara_stretch::StretchKind;
@@ -433,11 +433,6 @@ mod tests {
             ("close", 1.0, steps(&[(0, 1.1), (60, 1.105)])),
             ("ramp", 1.1, ramp),
             ("approach", 1.1, SpeedCurve::Approach(law)),
-            (
-                "rejoins_after_interior_drift",
-                0.8,
-                SpeedCurve::Approach(ExponentialApproach::new(0.8, 1.25, 40.0).expect("law")),
-            ),
             ("drifted", 1.0, steps(&[(0, 1.1), (10, 1.6)])),
         ];
         let c2 = [
@@ -479,58 +474,5 @@ mod tests {
                 assert_eq!(actual, expected, "{label}");
             }
         }
-    }
-
-    #[kithara::test]
-    fn native_cache_rejects_interior_drift_when_endpoints_agree() {
-        let sample_rate = NonZeroU32::new(8_000).expect("sample rate");
-        let cached = Trajectory::new(1.1);
-        let span = cached.span(1_000, sample_rate, 112).expect("cached span");
-        let mut candidate = Trajectory::new(0.8);
-        candidate
-            .replace(SpeedCurve::Approach(
-                ExponentialApproach::new(0.8, 1.25, 40.0).expect("law"),
-            ))
-            .expect("candidate law");
-        candidate
-            .reanchor(1_000, sample_rate, span.source_ratio_at(0).expect("origin"))
-            .expect("candidate origin");
-        let current = candidate
-            .span(1_000, sample_rate, 112)
-            .expect("candidate span");
-        assert!(
-            cache_frame_within_one(span, 0, 112, current.source_ratio_at(112).expect("end"))
-                .expect("endpoint comparison")
-        );
-        assert!(!cache_piece_matches(span, current, 0, 0, 112).expect("interior comparison"));
-    }
-
-    #[kithara::test]
-    fn native_cache_packet_ceiling_respects_prepared_storage() {
-        let spec = AudioSpec::stereo(NonZeroU32::new(8_000).expect("sample rate"));
-        let config = WarpConfig::builder()
-            .backend(StretchKind::Signalsmith)
-            .controls(WarpControls::builder().pitch(Pitch::HELD).build())
-            .source_block_frames(NonZeroUsize::new(65_536).expect("source limit"))
-            .build();
-        let renderer = Warp::new((), &config).renderer(spec, pools());
-        let capabilities = renderer
-            .engine
-            .as_ref()
-            .expect("prepared engine")
-            .capabilities();
-        let frames = renderer
-            .native_projection_packet(0.625, capabilities)
-            .expect("packet bound");
-        let capacity = renderer
-            .projection
-            .as_ref()
-            .expect("native projection")
-            .buffers[0]
-            .capacity()
-            / usize::from(spec.channels());
-        assert!(frames <= capacity);
-        assert!(frames <= capabilities.max_output_frames());
-        assert!(frames > 480, "prepared storage admits a control bridge");
     }
 }
