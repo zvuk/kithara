@@ -116,9 +116,14 @@ pub(crate) const BIQUAD_IDENTITY: Coefficients<f64> = Coefficients {
     b2: 0.0,
 };
 /// Distance of an `f64` biquad design from the stability edge that rounding
-/// its coefficients to `f32` cannot cross: 2⁻²¹, more than the five times 2⁻²⁴
-/// that the rounded stability check can lose.
+/// its coefficients to `f32` cannot cross: 2^-21, more than the five times
+/// 2^-24 that the rounded stability check can lose.
 pub(crate) const BIQUAD_ROUNDING_MARGIN: f64 = 1.0 / 2_097_152.0;
+
+/// Largest share of a design's DC or Nyquist gain that rounding its
+/// coefficients to `f32` may move. The sums of the coefficients set these
+/// gains, and a design whose sums cancel in `f32` loses the gain it states.
+pub(crate) const BIQUAD_RESPONSE_MARGIN: f64 = 1.0 / 32.0;
 
 /// Maximum frames per chorus processing span and stack LFO scratch size.
 pub(crate) const CHORUS_CHUNK_FRAMES: usize = 128;

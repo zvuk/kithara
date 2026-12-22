@@ -190,3 +190,115 @@ fn graphic_eq_glides_alike_in_any_block_size() {
         assert!(drift <= 1e-6, "{block}-frame blocks drift by {drift}");
     }
 }
+
+/// A preamp change, then silence that retires the filter history and a resumed
+/// signal give the same output in blocks of any size. A second preamp change
+/// glides while the tail is exhausted, so a block that ends there must not end
+/// the glide. Only the 513-frame block spans resumption without such an end.
+#[kithara::test]
+fn graphic_eq_glides_alike_across_silence_in_any_block_size() {
+    const FRAMES: usize = 8_000;
+    const SILENCE: usize = 1_100;
+    const SILENCE_FRAMES: usize = 3_200;
+    let changes: [(usize, Curve); 2] = [(1_000, &[(0, 12.0)]), (3_000, &[(0, -12.0)])];
+    let mut left = tone(1_000.0, RATE, FRAMES);
+    let mut right = tone(8_000.0, RATE, FRAMES);
+    left[SILENCE..SILENCE + SILENCE_FRAMES].fill(0.0);
+    right[SILENCE..SILENCE + SILENCE_FRAMES].fill(0.0);
+    let render_in = |block: usize| {
+        let slot = GraphicEqConfig::default();
+        let mut eq = slot.prepare(RATE, MAX_RATE, &pools()).expect("prepared");
+        let mut out = [vec![0.0; FRAMES], vec![0.0; FRAMES]];
+        let [out_left, out_right] = &mut out;
+        let mut pending = changes.iter().peekable();
+        let mut start = 0;
+        let mut exhausted = false;
+        while start < FRAMES {
+            while let Some((_, curve)) = pending.next_if(|(at, _)| *at == start) {
+                set(&mut *eq, curve);
+            }
+            let due = pending.peek().map_or(FRAMES, |(at, _)| *at);
+            let end = FRAMES.min(start + block).min(due);
+            let span = start..end;
+            let input = [&left[span.clone()], &right[span.clone()]];
+            eq.process(input, [&mut out_left[span.clone()], &mut out_right[span]]);
+            if end > SILENCE && end <= SILENCE + SILENCE_FRAMES {
+                exhausted |= eq.tail_exhausted();
+            }
+            start = end;
+        }
+        (out, exhausted)
+    };
+    let (reference, exhausted) = render_in(1);
+    assert!(exhausted, "the tail is not exhausted during the silence");
+    for block in [7, 16, 17, 64, 513] {
+        let (output, _) = render_in(block);
+        let pairs = reference.iter().flatten().zip(output.iter().flatten());
+        let drift = pairs.fold(0.0_f32, |drift, (a, b)| drift.max((a - b).abs()));
+        assert!(drift <= 1e-6, "{block}-frame blocks drift by {drift}");
+    }
+}
+
+/// At 192 kHz the 31 Hz shelf cannot hold its design in `f32`: the sums of
+/// its coefficients cancel, so a raised band loses the gain it states. The
+/// band passes a 31 Hz tone and a steady level unchanged at every gain.
+#[kithara::test]
+fn graphic_eq_passes_the_lowest_band_unchanged_at_192_khz() {
+    let rate = NonZeroU32::new(192_000).expect("a nonzero rate");
+    let settle = frames(rate, 0.1);
+    let rms = |plane: &[f32]| {
+        let power: f32 = plane.iter().map(|s| s * s).sum();
+        (power / plane.len().to_f32().expect("frames")).sqrt()
+    };
+    for value in [12.0, -12.0] {
+        let mut eq = GraphicEqConfig::default()
+            .prepare(rate, MAX_RATE, &pools())
+            .expect("prepared");
+        set(&mut *eq, &[(1, value)]);
+        let input = tone(31.0, rate, settle + frames(rate, 0.2));
+        let silence = vec![0.0; input.len()];
+        let [left, right] = render(&mut *eq, [&input, &silence]);
+        let lifted = db(rms(&left[settle..]) / rms(&input[settle..]));
+        assert!(
+            lifted.abs() <= 0.3,
+            "31 Hz at {rate} from {value} dB: {lifted} dB"
+        );
+        assert!(right.iter().all(|s| *s == 0.0), "31 Hz stays left");
+        let level = vec![AMPLITUDE.to_f32().expect("bounded"); settle + frames(rate, 0.2)];
+        let [steady, _] = render(&mut *eq, [&level, &level]);
+        let gained = db(rms(&steady[settle..]) / AMPLITUDE.to_f32().expect("bounded"));
+        assert!(
+            gained.abs() <= 0.25,
+            "a level at {rate} from {value} dB: {gained} dB"
+        );
+    }
+}
+
+/// A band that was raised and then returns to its flat gain keeps the design
+/// of that gain, so its section never drops its history and no sample steps.
+/// The level is high so that a dropped history shows as a step.
+#[kithara::test]
+fn graphic_eq_returns_a_raised_band_to_flat_without_a_step() {
+    for rate in [44_100, 48_000, 96_000, 192_000, 384_000] {
+        let rate = NonZeroU32::new(rate).expect("a nonzero rate");
+        let steady = vec![0.4_f32; frames(rate, 0.1)];
+        for index in 1..=10 {
+            for value in [12.0, -12.0] {
+                let mut eq = GraphicEqConfig::default()
+                    .prepare(rate, MAX_RATE, &pools())
+                    .expect("prepared");
+                set(&mut *eq, &[(index, value)]);
+                let _ = render(&mut *eq, [&steady, &steady]);
+                set(&mut *eq, &[(index, 0.0)]);
+                let [flat, _] = render(&mut *eq, [&steady, &steady]);
+                let step = flat
+                    .windows(2)
+                    .fold(0.0_f32, |step, pair| step.max((pair[1] - pair[0]).abs()));
+                assert!(
+                    step <= 0.005,
+                    "{rate} Hz band {index} from {value} dB: a sample moved by {step}"
+                );
+            }
+        }
+    }
+}
