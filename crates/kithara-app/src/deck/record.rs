@@ -26,11 +26,11 @@ use crate::{
 
 /// One deck on the engine thread. Dropping it cancels the deck's tasks.
 pub struct DeckRecord {
+    pub(super) letter: &'static str,
     pub(super) catalogue: Catalog,
     pub(super) queue: HostOwned<AppQueue>,
     pub(super) strip: MixStrip,
     pub(super) eq_bands: Vec<GainDb>,
-    pub(super) letter: &'static str,
     cancel: CancelToken,
     media_seq: MediaSeq,
     controller: StateController,
@@ -132,14 +132,14 @@ impl DeckRecord {
         let eq_bands = vec![GainDb::default(); config.eq_bands];
 
         Ok(Self {
-            catalogue: Catalog::default(),
+            letter,
             queue,
             strip,
             eq_bands,
-            letter,
             cancel,
-            media_seq: MediaSeq::default(),
             controller,
+            catalogue: Catalog::default(),
+            media_seq: MediaSeq::default(),
             tempo: TempoPercent::DEFAULT,
             synced: false,
         })

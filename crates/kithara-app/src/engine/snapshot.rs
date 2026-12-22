@@ -135,9 +135,11 @@ pub(crate) struct DeckSnapshot {
     pub(crate) position: f64,
     pub(crate) catalogue: Option<kithara_app_library::Playable>,
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) media: media::DeckMediaSeq,
+    pub(crate) media: DeckMediaSeq,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+use media::DeckMediaSeq;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod media {
     #[derive(Clone, Copy, Default)]
@@ -206,7 +208,7 @@ impl DeckSnapshot {
             playing: state.playing,
             catalogue: catalogue.cloned(),
             #[cfg(not(target_arch = "wasm32"))]
-            media: media::DeckMediaSeq::default(),
+            media: DeckMediaSeq::default(),
         }
     }
 }

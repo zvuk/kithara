@@ -18,6 +18,7 @@ use kithara::{
     worker::{Worker, WorkerConfig},
 };
 use kithara_config::ConfigOwner;
+use remote::RemoteSeq;
 use tracing::{error, info};
 
 use super::{
@@ -54,7 +55,7 @@ pub(crate) struct Engine {
     drain: Option<UnboundedReceiver<Option<Duration>>>,
     recording_drain: Option<UnboundedReceiver<RecordingStopOutcome>>,
     applied_seq: u64,
-    remote_seq: remote::RemoteSeq,
+    remote_seq: RemoteSeq,
     accepted_tempo: Tempo,
 }
 
@@ -95,7 +96,7 @@ impl Engine {
             drain: None,
             recording_drain: None,
             applied_seq: 0,
-            remote_seq: remote::RemoteSeq::default(),
+            remote_seq: RemoteSeq::default(),
         };
 
         engine.publish();
