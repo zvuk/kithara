@@ -334,8 +334,8 @@ fn handle_releasing(error: &io::Error) -> bool {
 /// Retry a cleanup while the stopped daemon releases its runtime handles.
 ///
 /// # Errors
-/// Returns the first error that is not a releasing handle, or the last such
-/// error once the deadline passes.
+/// Returns `TimedOut` if the deadline has already elapsed, the first error that
+/// is not a releasing handle, or the last such error once the deadline passes.
 fn cleanup_while_releasing<F, P, N, S>(
     mut remove: F,
     mut releasing: P,
@@ -349,6 +349,12 @@ where
     N: FnMut() -> Instant,
     S: FnMut(Duration),
 {
+    if now() >= deadline {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "runtime cleanup deadline elapsed",
+        ));
+    }
     loop {
         let error = match remove() {
             Ok(()) => return Ok(()),
@@ -502,8 +508,8 @@ mod tests {
             t0,
         )
         .unwrap_err();
-        assert_eq!(error.raw_os_error(), Some(SHARING_VIOLATION));
-        assert_eq!(attempts.get(), 1);
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(attempts.get(), 0);
     }
 
     #[test]
