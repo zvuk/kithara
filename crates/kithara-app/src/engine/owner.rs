@@ -1,3 +1,5 @@
+use std::future::Future;
+
 use arc_swap::ArcSwap;
 use kithara::{
     assets::OfflinePinKey,
@@ -69,15 +71,13 @@ impl Engine {
         probe_output_devices: fn() -> Vec<kithara::host::OutputDeviceInfo>,
     ) -> Self {
         let accepted_tempo = session.host().tempo();
-        let event_bus = config.store.config().event_bus.clone().unwrap_or_default();
         let offline = OfflineDownloadManager::new(
             config.store.clone(),
             config.downloader.clone(),
-            event_bus,
+            config.store.config().event_bus.clone().unwrap_or_default(),
             &config.shutdown,
         );
         let eq_mode = EqMode::from(config.eq_bands);
-        let (snapshot_tx, _) = watch::channel(snapshots.load_full());
         let recording = RecordingController::new(
             config.worker.pools().clone(),
             config
@@ -96,8 +96,8 @@ impl Engine {
             config,
             offline,
             session,
+            snapshot_tx: watch::channel(snapshots.load_full()).0,
             snapshots,
-            snapshot_tx,
             eq_mode,
             has_shut_down: false,
             drain: None,
@@ -112,7 +112,9 @@ impl Engine {
 
     pub(crate) fn apply(&mut self, envelope: Envelope) {
         match envelope.command {
-            Command::Deck { deck, cmd } => self.apply_deck(deck, cmd),
+            Command::Deck { deck, cmd } => {
+                self.session.apply(deck, cmd, self.eq_mode, &self.config)
+            }
             Command::Mix(cmd) => self.apply_mix(cmd),
             Command::LoadOntoDeck {
                 deck,
@@ -141,10 +143,9 @@ impl Engine {
             AppCmd::StepTempo(steps) => self.step_tempo(steps),
             AppCmd::BroadcastToggle => self.change_broadcast(None),
             AppCmd::SetBroadcastBindMode(mode) => self.change_broadcast(Some(mode)),
-            AppCmd::StartRecording => {
-                self.recording
-                    .start(self.session.host(), &mut self.master_outputs);
-            }
+            AppCmd::StartRecording => self
+                .recording
+                .start(self.session.host(), &mut self.master_outputs),
             AppCmd::StopRecording => self.stop_recording(),
             AppCmd::CutRecording => self.recording.cut(),
             AppCmd::SetRecordingGain(gain) => self.recording.set_pre_gain(gain),
@@ -170,19 +171,14 @@ impl Engine {
         });
     }
 
-    fn apply_deck(&mut self, id: DeckId, cmd: DeckCmd) {
-        self.session.apply(id, cmd, self.eq_mode, &self.config);
-    }
-
     fn apply_mix(&mut self, cmd: MixCmd) {
-        let result = match cmd {
+        if let Err(error) = match cmd {
             MixCmd::Crossfader(position) => self.session.set_crossfader(position),
             MixCmd::CrossfadeDuration(length) => self.session.set_crossfade_duration(length),
             MixCmd::Gain(id, gain) => self.session.set_gain(id, gain),
             MixCmd::Fader(id, fader) => self.session.set_fader(id, fader),
             MixCmd::MasterVolume(volume) => self.session.set_master_volume(volume),
-        };
-        if let Err(error) = result {
+        } {
             error!(?cmd, %error, "mix edit rejected");
         }
     }
@@ -190,12 +186,10 @@ impl Engine {
     pub(super) fn cadence(&self) -> Duration {
         const ACTIVE: Duration = Duration::from_millis(16);
         const IDLE: Duration = Duration::from_millis(500);
-        let playing = self.snapshots.load().decks.iter().any(|deck| deck.playing);
-        if playing || self.broadcast.is_pending() || self.recording.is_active() {
-            ACTIVE
-        } else {
-            IDLE
-        }
+        let active = self.snapshots.load().decks.iter().any(|d| d.playing)
+            || self.broadcast.is_pending()
+            || self.recording.is_active();
+        if active { ACTIVE } else { IDLE }
     }
 
     fn complete_stop(&mut self, elapsed: Option<Duration>) {
@@ -209,37 +203,21 @@ impl Engine {
     }
 
     fn finish_drain(&mut self) {
-        let Some(drain) = self.drain.as_mut() else {
-            return;
-        };
-        let elapsed = match drain.try_recv() {
-            Err(TryRecvError::Empty) => return,
-            Ok(elapsed) => elapsed,
-            Err(TryRecvError::Disconnected) => None,
-        };
-        self.drain = None;
-        self.complete_stop(elapsed);
+        if let Some(elapsed) = poll_drain(&mut self.drain) {
+            self.complete_stop(elapsed.flatten());
+        }
     }
 
     fn finish_recording_drain(&mut self) {
-        if let Some(drain) = self.recording_drain.as_mut() {
-            match drain.try_recv() {
-                Err(TryRecvError::Empty) => {}
-                Ok(outcome) => {
-                    self.recording_drain = None;
-                    self.recording.complete_stop(outcome);
-                }
-                Err(TryRecvError::Disconnected) => self.recording_drain = None,
-            }
+        if let Some(Some(outcome)) = poll_drain(&mut self.recording_drain) {
+            self.recording.complete_stop(outcome);
         }
     }
 
     fn load(&mut self, id: DeckId, track: &Playable, resolved: Option<ResolvedStream>) {
-        let Some(record) = self.session.record_mut(id) else {
-            return;
-        };
-
-        if let Err(e) = record.load(track, resolved, &self.config) {
+        if let Some(record) = self.session.record_mut(id)
+            && let Err(e) = record.load(track, resolved, &self.config)
+        {
             error!(deck = %id, error = %e, "load onto deck failed");
         }
     }
@@ -250,9 +228,7 @@ impl Engine {
         let _ = self.snapshot_tx.send(snap);
     }
 
-    /// Applies a mode the session accepts. An ordinary change is recorded as a
-    /// preference; the settings window's RESET puts the startup mode back and
-    /// records nothing, because it has just cleared the preference.
+    /// Applies `mode` if accepted, persisting ordinary changes.
     fn set_eq_mode(&mut self, mode: EqMode, record: bool) {
         if self.eq_mode != mode && self.session.set_eq_mode(self.eq_mode, mode) {
             self.eq_mode = mode;
@@ -270,20 +246,18 @@ impl Engine {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn persist_eq_mode(&self, mode: EqMode) {
-        let bands = mode.bands().len();
         let Some(preferences) = &self.config.preferences else {
             return;
         };
-        match preferences.set("app.eq_bands", serde_yaml_ng::Value::from(bands)) {
-            Ok(result) => {
-                drop(task::spawn(async move {
-                    match result.await {
-                        Ok(Ok(_)) => {}
-                        Ok(Err(error)) => error!(%error, "EQ preference write failed"),
-                        Err(error) => error!(%error, "EQ preference writer stopped"),
-                    }
-                }));
-            }
+        let val = serde_yaml_ng::Value::from(mode.bands().len());
+        match preferences.set("app.eq_bands", val) {
+            Ok(result) => drop(task::spawn(async move {
+                match result.await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => error!(%error, "EQ preference write failed"),
+                    Err(error) => error!(%error, "EQ preference writer stopped"),
+                }
+            })),
             Err(error) => error!(%error, "EQ preference write refused"),
         }
     }
@@ -304,13 +278,9 @@ impl Engine {
 
     fn shut_down(&mut self) {
         if let Some(stop) = self.broadcast.shut_down(&mut self.master_outputs) {
-            let elapsed = stop.drain();
-            self.complete_stop(Some(elapsed));
+            self.complete_stop(Some(stop.drain()));
         }
-        if let Some(stop) = self.recording.stop(&mut self.master_outputs) {
-            self.recording.complete_stop(stop.drain());
-        }
-        self.finish_recording_drain();
+        self.stop_recording_sync();
         self.master_outputs.detach(self.session.host());
 
         self.session.close();
@@ -347,16 +317,15 @@ impl Engine {
         self.offline
             .list()
             .into_iter()
-            .map(|entry| {
-                let status = self.offline.status(&entry.key);
-                OfflinePinView { entry, status }
+            .map(|entry| OfflinePinView {
+                status: self.offline.status(&entry.key),
+                entry,
             })
             .collect()
     }
 
     fn step_tempo(&mut self, steps: f32) {
         const STEP_BPM: f64 = 0.1;
-
         let bpm = f64::from(steps).mul_add(STEP_BPM, f64::from(self.accepted_tempo));
         if let Ok(tempo) = Tempo::new(bpm) {
             self.set_tempo(tempo);
@@ -364,14 +333,16 @@ impl Engine {
     }
 
     fn stop_recording(&mut self) {
-        let Some(stop) = self.recording.stop(&mut self.master_outputs) else {
-            return;
-        };
-        let (done, drain) = mpsc::unbounded_channel();
-        task::spawn(async move {
-            let _ = done.send(stop.run().await);
-        });
-        self.recording_drain = Some(drain);
+        if let Some(stop) = self.recording.stop(&mut self.master_outputs) {
+            self.recording_drain = Some(spawn_stop(stop.run()));
+        }
+    }
+
+    fn stop_recording_sync(&mut self) {
+        if let Some(stop) = self.recording.stop(&mut self.master_outputs) {
+            self.recording.complete_stop(stop.drain());
+        }
+        self.finish_recording_drain();
     }
 
     pub(crate) fn tick(&mut self) {
@@ -381,33 +352,45 @@ impl Engine {
         self.finish_drain();
         self.recording.poll(&mut self.master_outputs);
         self.finish_recording_drain();
-
         for record in self.session.records() {
             record.refresh();
         }
     }
 
     fn change_broadcast(&mut self, mode: Option<crate::broadcast::BroadcastBindMode>) {
-        let stop = match mode {
-            Some(mode) => self.broadcast.set_bind_mode(&mut self.master_outputs, mode),
-            None => self.broadcast.toggle(&mut self.master_outputs),
-        };
+        let stop = mode.map_or_else(
+            || self.broadcast.toggle(&mut self.master_outputs),
+            |m| self.broadcast.set_bind_mode(&mut self.master_outputs, m),
+        );
         if let Some(stop) = stop {
-            let (done, drain) = mpsc::unbounded_channel();
-            task::spawn(async move {
-                let _ = done.send(stop.run().await);
-            });
-            self.drain = Some(drain);
+            self.drain = Some(spawn_stop(stop.run()));
         }
     }
 }
 
+fn poll_drain<T>(slot: &mut Option<UnboundedReceiver<T>>) -> Option<Option<T>> {
+    match slot.as_mut()?.try_recv() {
+        Err(TryRecvError::Empty) => None,
+        res => {
+            *slot = None;
+            Some(res.ok())
+        }
+    }
+}
+
+fn spawn_stop<T: Send + 'static>(
+    fut: impl Future<Output = T> + Send + 'static,
+) -> UnboundedReceiver<T> {
+    let (done, drain) = mpsc::unbounded_channel();
+    task::spawn(async move {
+        let _ = done.send(fut.await);
+    });
+    drain
+}
+
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.finish_recording_drain();
-        if let Some(stop) = self.recording.stop(&mut self.master_outputs) {
-            self.recording.complete_stop(stop.drain());
-        }
+        self.stop_recording_sync();
         self.broadcast.release(&mut self.master_outputs);
     }
 }

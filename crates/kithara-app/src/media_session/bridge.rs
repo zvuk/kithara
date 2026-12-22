@@ -156,11 +156,11 @@ pub(crate) struct MediaSessionBridge<A> {
 }
 
 impl<A: MediaSessionAdapter> MediaSessionBridge<A> {
-    fn dispatch(&mut self, event: MediaRemoteEvent) {
+    fn dispatch(&mut self, event: &MediaRemoteEvent) {
         let snapshot = Arc::clone(&self.snapshots.borrow());
         if let Some(deck) = select_active_deck(&snapshot, self.active_deck) {
             self.active_deck = Some(deck.id);
-            if let Some(cmd) = deck_cmd(deck, &event)
+            if let Some(cmd) = deck_cmd(deck, event)
                 && self
                     .commands
                     .send(Envelope {
@@ -217,7 +217,7 @@ impl<A: MediaSessionAdapter> MediaSessionBridge<A> {
                 }
                 event = self.remote_rx.recv(), if self.remote_open => {
                     match event {
-                        Some(event) => self.dispatch(event),
+                        Some(event) => self.dispatch(&event),
                         None => self.remote_open = false,
                     }
                 }

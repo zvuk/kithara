@@ -10,7 +10,7 @@ use zbus::{
 
 use super::{
     super::bridge::{MediaRemoteEvent, PlaybackStatus, ProjectedMediaState},
-    track_id::{format_track_id, parse_track_id},
+    format_track_id, parse_track_id,
 };
 use crate::engine::DeckCmd;
 

@@ -19,10 +19,7 @@ mod engine;
 pub mod logging;
 #[cfg(feature = "gui")]
 pub(crate) mod master_outputs;
-#[cfg(all(
-    feature = "gui",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
+#[cfg(feature = "gui")]
 mod media_session;
 pub mod memory;
 #[cfg(feature = "gui")]
