@@ -229,7 +229,7 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::{BusCmd, LinuxMprisAdapter, ProjectedMediaState, UnboundedReceiver, tokio_mpsc};
-    use super::super::bridge::{MediaMetadata, MediaSessionAdapter, PlaybackStatus};
+    use crate::media_session::bridge::{MediaMetadata, MediaSessionAdapter, PlaybackStatus};
 
     const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 

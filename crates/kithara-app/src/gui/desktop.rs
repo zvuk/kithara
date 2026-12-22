@@ -224,6 +224,7 @@ mod tests {
             analysis,
             Vec::new,
         );
+        drop(_guard);
         (runtime, config, engine, snapshots)
     }
 
@@ -333,11 +334,11 @@ mod tests {
                 driver.finish().map_err(Into::into)
             });
             returned
-                .send((finished.map_err(|error| error.to_string()), media))
+                .send((finished.map_err(|error| error.to_string()), media, owner))
                 .expect("finish reports");
         });
 
-        let (finished, media) = returned_rx
+        let (finished, media, owner) = returned_rx
             .recv_timeout(Instant::now() + Duration::from_secs(2))
             .expect("retained close must join the engine while the session holds its sender");
         closer.join().expect("finish thread exits");

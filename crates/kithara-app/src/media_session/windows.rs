@@ -277,12 +277,8 @@ mod smtc {
         fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
             let published_track_key = Arc::clone(&self.published_track_key);
             let mut last_artwork_digest = self.last_artwork_digest;
-            let result = publish_smtc_session(
-                self,
-                &published_track_key,
-                &mut last_artwork_digest,
-                state,
-            );
+            let result =
+                publish_smtc_session(self, &published_track_key, &mut last_artwork_digest, state);
             self.last_artwork_digest = last_artwork_digest;
             result
         }
@@ -365,9 +361,9 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::{
+        super::bridge::{MediaMetadata, PlaybackStatus},
         MediaAdapterError, Mutex, ProjectedMediaState, SmtcBackend, TrackKey, publish_smtc_session,
     };
-    use super::super::bridge::{MediaMetadata, PlaybackStatus};
 
     const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 
