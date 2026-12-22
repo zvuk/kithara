@@ -4,8 +4,15 @@ use cargo_metadata::MetadataCommand;
 use kithara_devtools_context::common::scope::Scope;
 use kithara_devtools_ratchet::{SharedIndexes, scan::Scan, violation::Violation};
 
-use super::{FacadeBypass, check::*, consts};
-use crate::config::ArchConfig;
+use super::{
+    FacadeBypass,
+    check::{bypass_hits, collect_items},
+    consts,
+};
+use crate::{
+    checks::{Check, Context},
+    config::ArchConfig,
+};
 
 fn parse_exports(source: &str) -> BTreeMap<String, String> {
     let file = syn::parse_file(source).expect("facade fixture parses");

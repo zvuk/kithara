@@ -2629,4 +2629,14 @@ mod tests {
         assert_eq!(second.writes, 0);
         Ok(())
     }
+
+    #[test]
+    fn bare_set_and_with_prefix_methods_stay_manual() -> Result<()> {
+        let source = "struct Request {\n    url: String,\n}\nimpl Request {\n    pub fn set_(&mut self, url: String) { self.url = url; }\n    pub fn with_(mut self, url: String) -> Self { self.url = url; self }\n}\n";
+        let (fixed, outcome, findings) = fix(source)?;
+        assert_eq!(fixed, source);
+        assert_eq!(outcome.writes, 0);
+        assert!(findings.is_empty());
+        Ok(())
+    }
 }

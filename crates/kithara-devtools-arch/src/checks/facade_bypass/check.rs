@@ -421,6 +421,9 @@ impl<'ast> Visit<'ast> for BypassVisitor<'_> {
 
     fn visit_type_path(&mut self, node: &'ast syn::TypePath) {
         if let Some(qself) = &node.qself {
+            for attr in &node.attrs {
+                self.visit_attribute(attr);
+            }
             self.visit_qself_path(qself, &node.path);
         } else {
             visit::visit_type_path(self, node);
