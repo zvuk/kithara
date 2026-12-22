@@ -47,8 +47,8 @@ impl EndpointRegistry for SelectRegistry {
     }
 }
 
-struct SelectState<'a> {
-    value: &'a Cell<&'static str>,
+struct SelectState<'state> {
+    value: &'state Cell<&'static str>,
 }
 
 impl Reads for SelectState<'_> {

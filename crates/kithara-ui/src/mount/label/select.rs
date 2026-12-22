@@ -7,19 +7,18 @@ pub(crate) struct Select;
 pub(crate) mod host {
     use bon::Builder;
 
-    use crate::ids::InternId;
-
-    #[derive(Builder)]
-    pub(crate) struct Select<'a> {
-        pub(crate) label: InternId,
-        pub(crate) options: &'a [InternId],
-    }
-
     use crate::{
         atoms::design::select::{Select as Face, SelectData},
         hosts::controls::{Draws, Reading},
+        ids::InternId,
         render::{ReadValue, Skin},
     };
+
+    #[derive(Builder)]
+    pub(crate) struct Select<'options> {
+        pub(crate) options: &'options [InternId],
+        pub(crate) label: InternId,
+    }
 
     impl Draws for Select<'_> {
         type Painter = Face;

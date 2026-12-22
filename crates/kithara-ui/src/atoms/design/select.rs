@@ -145,9 +145,6 @@ mod tests {
         ));
     }
 
-    /// The box is the longest option, whichever of them is on show. A shorter
-    /// word is not a narrower box, and the shown word is not measured at all
-    /// once options are declared.
     #[kithara::test]
     fn width_follows_the_longest_option_regardless_of_active_value() {
         let skin = builtin::skin();
@@ -172,10 +169,18 @@ mod tests {
             &mut text,
             &SelectData {
                 label: "Scarlett 4i4 USB".to_owned(),
-                options: owned,
+                options: owned.clone(),
             },
         );
+        let wider = SelectData {
+            label: "Built-in Audio Output (Aggregate)".to_owned(),
+            options: owned,
+        };
         assert_eq!(short_active.width, longest);
         assert_eq!(long_active.width, longest);
+        assert_eq!(
+            select.measure(&mut text, &wider).width,
+            select.width(&mut text, [wider.label.as_str()])
+        );
     }
 }

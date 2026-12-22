@@ -4911,7 +4911,7 @@ mod size_stability {
         out: &mut BTreeMap<String, Rect>,
     ) {
         match node {
-            ExpandedNode::Optional { child, .. } if hidden(node, ctx) => {}
+            ExpandedNode::Optional { .. } if hidden(node, ctx) => {}
             ExpandedNode::Optional { child, .. }
             | ExpandedNode::Object { child, .. }
             | ExpandedNode::Reveal { child, .. } => {
@@ -5247,23 +5247,33 @@ mod size_stability {
     async fn deck_size_stability_holds_when_tempo_and_bpm_change() {
         let renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
-        let bounds = Size::new(466.0, 280.0);
         let view = ViewState::new();
-        let before = lay_out_module(
-            &ui,
-            &renderer,
-            "deck-a",
-            bounds,
-            &LiveReads::compact(),
-            &view,
-        );
-        let after = lay_out_module(&ui, &renderer, "deck-a", bounds, &LiveReads::wide(), &view);
-        assert!(
-            before.contains_key("deck-a/tempo-value") && before.contains_key("deck-a/bpm-value"),
-            "the deck must lay out tempo and bpm: {:?}",
-            before.keys().collect::<Vec<_>>()
-        );
-        assert_same_boxes(&before, &after, "deck-a");
+        for width in [466.0, 528.0, 660.0] {
+            let bounds = Size::new(width, 280.0);
+            let before = lay_out_module(
+                &ui,
+                &renderer,
+                "deck-a",
+                bounds,
+                &LiveReads::compact(),
+                &view,
+            );
+            let after = lay_out_module(&ui, &renderer, "deck-a", bounds, &LiveReads::wide(), &view);
+            assert!(
+                before.contains_key("deck-a/tempo-value")
+                    && before.contains_key("deck-a/bpm-value"),
+                "the deck must lay out tempo and bpm at width {width}: {:?}",
+                before.keys().collect::<Vec<_>>()
+            );
+            if width >= 630.0 {
+                assert!(
+                    before.contains_key("deck-a/stream/value"),
+                    "the deck must lay out stream quality at width {width}: {:?}",
+                    before.keys().collect::<Vec<_>>()
+                );
+            }
+            assert_same_boxes(&before, &after, &format!("deck-a@{width}"));
+        }
     }
 
     #[::kithara::test(native, tokio, timeout(Long))]

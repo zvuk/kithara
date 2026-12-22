@@ -1,5 +1,3 @@
-//! Control and container boxes stay put while gallery readings change length.
-
 use std::collections::BTreeMap;
 
 use iced::{
@@ -42,9 +40,9 @@ enum Held {
 }
 
 /// Answers a fixed set of endpoints and delegates every other one.
-struct SteppedReads<'a> {
-    held: &'a [(&'static str, Held)],
-    inner: &'a DemoReads,
+struct SteppedReads<'reads> {
+    held: &'reads [(&'static str, Held)],
+    inner: &'reads DemoReads,
 }
 
 impl Reads for SteppedReads<'_> {
@@ -61,7 +59,7 @@ impl Reads for SteppedReads<'_> {
     }
 }
 
-type Step<'a> = (&'a str, &'a [(&'a str, Held)]);
+type Step<'step> = (&'step str, &'step [(&'step str, Held)]);
 
 /// Named readings the size-stability walk steps through, including the
 /// endpoints whose glyphs change width as their values move.
@@ -575,10 +573,10 @@ struct GroupWrappers {
 }
 
 #[derive(Clone, Copy)]
-struct AdaptiveBranch<'a> {
-    measure: &'a MeasureSpec,
-    base: &'a ExpandedNode,
-    steps: &'a [(f32, ExpandedNode)],
+struct AdaptiveBranch<'node> {
+    measure: &'node MeasureSpec,
+    base: &'node ExpandedNode,
+    steps: &'node [(f32, ExpandedNode)],
 }
 
 fn walk_adaptive(
