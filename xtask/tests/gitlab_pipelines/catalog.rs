@@ -89,7 +89,7 @@ fn frozen_plan_admission_precedes_ordinary_kind_rules() {
         .as_sequence()
         .unwrap()
         .iter()
-        .filter_map(serde_yaml_ng::Value::as_str)
+        .filter_map(Value::as_str)
         .collect();
     assert_eq!(stages, ["verify", "dispatch"]);
     assert_eq!(dispatch["verify:plan"]["stage"].as_str(), Some("verify"));
@@ -420,7 +420,7 @@ fn needs_never_reference_a_later_stage() {
             .get(&job_stage)
             .unwrap_or_else(|| panic!("`{job}` uses unknown stage `{job_stage}`"));
 
-        let mut need_lists: Vec<Vec<serde_yaml_ng::Value>> = Vec::new();
+        let mut need_lists: Vec<Vec<Value>> = Vec::new();
         if let Some(needs) = config
             .effective_value(job, "needs")
             .and_then(|value| value.as_sequence().cloned())
@@ -429,10 +429,7 @@ fn needs_never_reference_a_later_stage() {
         }
         if let Some(owner) = config.rules_owner(job) {
             for rule in flatten_job_rules(&config, &owner, &mut Vec::new()) {
-                if let Some(needs) = rule
-                    .get("needs")
-                    .and_then(serde_yaml_ng::Value::as_sequence)
-                {
+                if let Some(needs) = rule.get("needs").and_then(Value::as_sequence) {
                     need_lists.push(needs.clone());
                 }
             }
@@ -442,7 +439,7 @@ fn needs_never_reference_a_later_stage() {
             for need in needs {
                 let dep = need
                     .as_str()
-                    .or_else(|| need.get("job").and_then(serde_yaml_ng::Value::as_str))
+                    .or_else(|| need.get("job").and_then(Value::as_str))
                     .unwrap_or_else(|| panic!("`{job}` has malformed need: {need:?}"));
                 let dep_stage = config
                     .effective_value(dep, "stage")
