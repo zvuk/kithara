@@ -363,10 +363,15 @@ where
         Arc::clone(&self.variant)
     }
 
-    /// Demand-aware phase at the session's own read position. Names what the
-    /// session's next byte is waiting on -`WaitingDemand` means a planned or
-    /// in-flight fetch is servicing it, `Waiting` means nothing is.
+    /// Demand-aware phase at the session's full readiness range (or current
+    /// read position once the construction reader is ready).
     pub(crate) fn wait_phase(&self) -> SourcePhase {
+        if let SessionReadiness::Profiled { preparation, .. } = &self.readiness {
+            let preparation = preparation.lock();
+            if !self.variant.reader_is_ready(&preparation).unwrap_or(false) {
+                return self.variant.reader_wait_phase(&preparation);
+            }
+        }
         let byte = self.projected_position().byte;
         self.variant.phase_at(byte..byte.saturating_add(1))
     }

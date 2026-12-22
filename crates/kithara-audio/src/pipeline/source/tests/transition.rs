@@ -1887,6 +1887,36 @@ async fn retained_preparing_with_outgoing_eof_and_no_demand_aborts_and_wakes(rou
 }
 
 #[kithara::test(tokio)]
+async fn retained_preparing_with_outgoing_eof_and_active_demand_is_not_aborted(
+    route_pcm: RoutePcm,
+) {
+    let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
+    let plan = incoming_plan();
+    let transition = plan.transition();
+    fixture.control.set_exact_plan(plan);
+    fixture.control.set_demand_in_flight(true);
+    drop(
+        fixture
+            .source
+            .decode
+            .begin_incoming(transition, OutgoingFrontier::Awaiting),
+    );
+    fixture.source.decode.mark_source_exhausted();
+
+    fixture.source.prepare_deferred();
+    fixture.source.finish_deferred();
+    assert_eq!(
+        fixture.source.decode.incoming_transition(),
+        Some(transition)
+    );
+    assert_eq!(fixture.control.aborted_transition(), None);
+    assert!(matches!(
+        fixture.source.step_track(),
+        TrackStep::Blocked(crate::WaitingReason::WaitingDemand)
+    ));
+}
+
+#[kithara::test(tokio)]
 async fn retained_building_with_outgoing_eof_completes_when_build_delivers(route_pcm: RoutePcm) {
     let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
     let preparation_wake = PreparationWake::install(&mut fixture.source);

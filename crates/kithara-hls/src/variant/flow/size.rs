@@ -205,10 +205,7 @@ where
             .published(|| self.exact_byte_demand_published(byte));
         match demand {
             None => {
-                if self.seek.exact_byte_seek.clear_if(byte) && self.seek.exact_seek.load().is_none()
-                {
-                    self.clear_queued_size_demands();
-                }
+                let _ = self.seek.exact_byte_seek.clear_if(byte);
             }
             Some(demand) => {
                 if self.seek.exact_byte_seek.load() == Some(byte) {
@@ -325,6 +322,33 @@ where
         self.request_exact_prefix_through(segment);
         self.complete_exact_seek_if_ready();
     }
+
+    pub(in crate::variant) fn size_demand_is_active(&self, demand: SizeDemand) -> bool {
+        let seek_active = self
+            .seek
+            .exact_seek
+            .load()
+            .is_some_and(|entry| match demand {
+                SizeDemand::Init => true,
+                SizeDemand::Segment(idx) => idx <= entry.segment,
+            });
+        if seek_active {
+            return true;
+        }
+        let Some(byte) = self.seek.exact_byte_seek.load() else {
+            return false;
+        };
+        self.layout
+            .try_published(|| match self.exact_byte_demand_published(byte) {
+                None => Some(false),
+                Some(ExactByteDemand::Init) => Some(matches!(demand, SizeDemand::Init)),
+                Some(ExactByteDemand::PrefixBefore(segment)) => Some(match demand {
+                    SizeDemand::Init => true,
+                    SizeDemand::Segment(idx) => idx < segment,
+                }),
+            })
+            .unwrap_or(true)
+    }
 }
 
 #[cfg(test)]
@@ -368,6 +392,53 @@ mod tests {
         assert!(
             !variant.fetch_is_planned(body),
             "a resolved metadata request must not become a body fetch"
+        );
+    }
+
+    #[kithara::test(tokio)]
+    #[case::reader_clears_first(true)]
+    #[case::peer_refreshes_first(false)]
+    async fn stale_placeholder_probes_never_starve_waiting_body_fetch(
+        #[case] reader_clears_first: bool,
+    ) {
+        use std::collections::BTreeMap;
+
+        use kithara_platform::sync::Mutex;
+        use kithara_stream::{AudioCodec, ContainerFormat};
+
+        use crate::variant::io::dispatch::DispatchTokens;
+
+        let ctx = test_ctx(4);
+        let variant = VariantParts {
+            init: None,
+            segments: (0..10)
+                .map(|index| make_placeholder_seg(index, 256, &ctx.scope))
+                .collect(),
+            codec: Some(AudioCodec::Pcm),
+            container: Some(ContainerFormat::Wav),
+        }
+        .into_variant(0, &ctx, crate::variant::PlaylistTail::Complete);
+        variant.rebuild(&ctx, 0);
+
+        variant.flow.reader.note_wait(1025);
+        variant.set_exact_byte_seek_demand(1024);
+        assert!(variant.apply_resolved_size(SizeDemand::Segment(0), 1024));
+
+        if reader_clears_first {
+            assert!(variant.exact_byte_metadata_phase().is_none());
+        }
+
+        let lookahead = Mutex::new(BTreeMap::new());
+        let tokens = DispatchTokens {
+            metadata: CancelToken::never(),
+            fetch: CancelToken::never(),
+            lookahead: &lookahead,
+        };
+        let cmds = variant.dispatch_from(&ctx, 1, || 1024, None, false, tokens);
+        assert_eq!(cmds.len(), 1, "budget=1 must dispatch one command");
+        assert!(
+            variant.segment_downloading(1),
+            "waiting segment 1 body fetch must not be starved by stale placeholder probes"
         );
     }
 }

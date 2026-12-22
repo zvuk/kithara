@@ -4,7 +4,8 @@ use kithara_bufpool::HasPool;
 use kithara_platform::time::Duration;
 use kithara_storage::WaitOutcome;
 use kithara_stream::{
-    ReaderInput, ReaderProfile, SourceError, SourceSeekAnchor, StreamError, StreamResult,
+    ReaderInput, ReaderProfile, SourceError, SourcePhase, SourceSeekAnchor, StreamError,
+    StreamResult,
 };
 use tracing::{debug, trace};
 
@@ -191,6 +192,22 @@ where
             Ok(WaitOutcome::Interrupted)
             | Err(StreamError::Source(SourceError::WaitBudgetExceeded)) => Ok(false),
             Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn reader_wait_phase(&self, preparation: &VariantReaderPreparation) -> SourcePhase {
+        match preparation.input {
+            ReaderInput::InitOnly => {
+                let Ok(header) = self.header_byte_range() else {
+                    return SourcePhase::Waiting;
+                };
+                if header.is_empty() {
+                    SourcePhase::Waiting
+                } else {
+                    self.phase_at(header)
+                }
+            }
+            ReaderInput::Incremental | _ => SourcePhase::Ready,
         }
     }
 }
