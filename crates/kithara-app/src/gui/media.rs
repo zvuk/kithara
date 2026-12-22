@@ -10,7 +10,7 @@ use kithara::platform::{
 
 use super::{FrontendError, frontend::Boot, wake::UiWake};
 use crate::{
-    engine::{Engine, EngineSnapshot, Envelope},
+    engine::{AppCmd, Command, Engine, EngineSnapshot, Envelope},
     media_session,
 };
 
@@ -42,6 +42,16 @@ impl Session {
 
     pub(super) fn cancel(&self) {
         self.cancel.cancel();
+    }
+
+    /// Asks the engine to shut down while this session still holds its sender.
+    pub(super) fn shutdown_engine(&self) {
+        self.commands
+            .send(Envelope {
+                command: Command::App(AppCmd::Shutdown),
+                seq: 0,
+            })
+            .ok();
     }
 
     pub(super) fn finish(&mut self, runtime: &Handle) -> Result<(), FrontendError> {

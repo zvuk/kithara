@@ -109,7 +109,7 @@ impl Boot {
             registered.push(explorer);
             picker
         };
-        let registered: Vec<_> = registered.into_iter().chain(plugins).collect();
+        registered.extend(plugins);
         let plugin_head = registered
             .iter()
             .find(|registration| {

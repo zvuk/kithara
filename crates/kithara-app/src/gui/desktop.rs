@@ -115,11 +115,31 @@ pub fn run(
         Host::Retained => retained(boot),
     };
 
+    finish_after_host(result, &mut media, &owner, runtime, || {
+        driver.finish().map_err(Into::into)
+    })
+}
+
+/// Ends the studio after the host returns.
+///
+/// If the host returns success, submit `AppCmd::Shutdown` before the engine
+/// join. The retained host leaves on close without that command. The media
+/// session still holds the engine command sender after cancel.
+fn finish_after_host(
+    result: Result<(), FrontendError>,
+    media: &mut media::Session,
+    owner: &AppOwner,
+    runtime: &Handle,
+    finish_engine: impl FnOnce() -> Result<(), FrontendError>,
+) -> Result<(), FrontendError> {
+    if result.is_ok() {
+        media.shutdown_engine();
+    }
     media.cancel();
     if result.is_err() {
         owner.shutdown.cancel();
     }
-    let finished = driver.finish();
+    let finished = finish_engine();
     let media_result = media.finish(runtime);
     result?;
     finished?;
@@ -130,17 +150,82 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use ::kithara::{
+        host::HostConfig,
         platform::{
             CancelScope,
-            sync::mpsc,
+            sync::{Arc, mpsc},
             thread,
             time::{Duration, Instant},
+            tokio::{
+                runtime::Runtime,
+                sync::{mpsc as tokio_mpsc, watch},
+            },
         },
         worker::{DispatcherConfig, Event, Observer, TaskConfig, TaskError, WorkerConfig},
     };
+    use arc_swap::ArcSwap;
     use kithara_test_utils::kithara;
 
-    use super::{AppOwner, Worker};
+    use super::{AppOwner, Worker, finish_after_host, media};
+    use crate::{
+        analysis::AnalysisHandle,
+        broadcast::Broadcaster,
+        config::{AppBroadcastConfig, AppConfig},
+        deck::DeckSet,
+        engine::{self, Engine, EngineSnapshot},
+        gui::{rig::Rig, test_fixture},
+        pools,
+        state::StateController,
+    };
+
+    #[cfg(feature = "broadcast")]
+    fn idle_broadcast(config: &AppConfig) -> AppBroadcastConfig {
+        AppBroadcastConfig::builder(
+            Worker::new(WorkerConfig::new()),
+            config.worker.pools().clone(),
+        )
+        .cancel(config.shutdown.child())
+        .build()
+    }
+
+    #[cfg(not(feature = "broadcast"))]
+    fn idle_broadcast(_config: &AppConfig) -> AppBroadcastConfig {
+        AppBroadcastConfig::default()
+    }
+
+    fn offline_engine() -> (Runtime, AppConfig, Engine, Arc<ArcSwap<EngineSnapshot>>) {
+        let (runtime, config) = test_fixture::runtime_and_config();
+        let _guard = runtime.enter();
+        let host = pools::host(
+            HostConfig::offline(config.worker.pools().clone())
+                .max_block_frames(Rig::DEVICE_BLOCK_FRAMES)
+                .build(),
+        )
+        .expect("test host");
+        let analysis = AnalysisHandle::channel(watch::channel(Arc::default()).1).0;
+        let session = DeckSet::new(&config, host, {
+            let analysis = analysis.clone();
+            move |queue, cancel, grids| {
+                StateController::new(
+                    queue.control().clone(),
+                    cancel.child(),
+                    analysis.clone(),
+                    grids,
+                )
+            }
+        })
+        .expect("host accepts the test decks");
+        let snapshots = Arc::new(ArcSwap::from_pointee(EngineSnapshot::unpublished()));
+        let engine = Engine::new(
+            session,
+            config.clone(),
+            Broadcaster::new(idle_broadcast(&config)),
+            Arc::clone(&snapshots),
+            analysis,
+            Vec::new,
+        );
+        (runtime, config, engine, snapshots)
+    }
 
     struct HeldCleanup {
         entered: mpsc::Sender<()>,
@@ -211,5 +296,58 @@ mod tests {
             dispatcher.reserve(TaskConfig::new()),
             Err(TaskError::Stopped)
         ));
+    }
+
+    #[kithara::test(native, flash(false), timeout(Long))]
+    fn retained_close_finishes_the_engine_while_the_session_holds_its_sender() {
+        let (runtime, config, engine, snapshots) = offline_engine();
+        let (commands, receiver) = tokio_mpsc::unbounded_channel();
+        let mut media = media::Session::new(
+            snapshots.load_full(),
+            commands.clone(),
+            config.shutdown.child(),
+        );
+        let snapshot_tx = media.snapshot_tx();
+        let driver = engine::spawn(
+            runtime.handle(),
+            move || {
+                let mut engine = engine;
+                media::attach(&mut engine, snapshot_tx);
+                Ok(engine)
+            },
+            receiver,
+            config.shutdown.child(),
+        )
+        .expect("engine starts");
+        media.start(runtime.handle());
+        drop(commands);
+
+        let owner = AppOwner {
+            worker: config.base_worker.clone(),
+            shutdown: config.shutdown.clone(),
+        };
+        let (returned, returned_rx) = mpsc::channel();
+        let handle = runtime.handle().clone();
+        let closer = thread::spawn(move || {
+            let finished = finish_after_host(Ok(()), &mut media, &owner, &handle, || {
+                driver.finish().map_err(Into::into)
+            });
+            returned
+                .send((finished.map_err(|error| error.to_string()), media))
+                .expect("finish reports");
+        });
+
+        let (finished, media) = returned_rx
+            .recv_timeout(Instant::now() + Duration::from_secs(2))
+            .expect("retained close must join the engine while the session holds its sender");
+        closer.join().expect("finish thread exits");
+        finished.expect("studio finish succeeds");
+        assert!(
+            !config.shutdown.is_cancelled(),
+            "a successful close must not cancel the engine to unblock the join"
+        );
+        drop(media);
+        drop(owner);
+        drop(runtime);
     }
 }
