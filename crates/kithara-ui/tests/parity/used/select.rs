@@ -73,7 +73,7 @@ impl App for SelectState<'_> {
     fn update(&mut self, _: UiEvent) {}
 }
 
-fn documents() -> MemResolver {
+fn documents(options: &str) -> MemResolver {
     let mut resolver = MemResolver::default();
     resolver.insert(
         "select.klayout.ron",
@@ -82,7 +82,8 @@ fn documents() -> MemResolver {
     );
     resolver.insert(
         "select.kmodule.ron",
-        r#"(schema: "kithara.module", version: 1, id: "select", chrome: Plain,
+        format!(
+            r#"(schema: "kithara.module", version: 1, id: "select", chrome: Plain,
             root: Row(
                 size: (w: Fill, h: Fixed(26.0)),
                 gap: 8.0,
@@ -90,7 +91,8 @@ fn documents() -> MemResolver {
                 children: [
                     Select(
                         id: "picker",
-                        options: ["A", "Scarlett 4i4 USB"],
+                        size: (w: Shrink, h: Fixed(26.0)),
+                        {options}
                         read: Model(id: "demo.select"),
                     ),
                     Button(
@@ -100,6 +102,7 @@ fn documents() -> MemResolver {
                     ),
                 ],
             ))"#,
+        ),
     );
     resolver
 }
@@ -163,7 +166,85 @@ fn assert_same_rect(label: &str, before: Rect, after: Rect) {
 #[kithara::test]
 fn a_select_keeps_its_box_and_sibling_position_across_options_on_both_hosts() {
     let endpoints = SelectRegistry::new();
-    let resolver = documents();
+    let resolver = documents(r#"options: ["A", "Scarlett 4i4 USB"],"#);
+    let skin = builtin::skin();
+    let value = Cell::new("A");
+
+    let mut retained = Ui::new(
+        SelectState { value: &value },
+        Config::builder()
+            .endpoints(&endpoints)
+            .resolver(&resolver)
+            .text(builtin::text_doc())
+            .build(),
+        WINDOW,
+        1.0,
+    )
+    .unwrap_or_else(|error| panic!("retained select layout must mount: {error}"));
+    let ret_picker_short = retained
+        .rect_of(PICKER)
+        .unwrap_or_else(|| panic!("missing retained {PICKER}"));
+    let ret_neighbour_short = retained
+        .rect_of(NEIGHBOUR)
+        .unwrap_or_else(|| panic!("missing retained {NEIGHBOUR}"));
+    assert!(
+        ret_picker_short.w < 200.0,
+        "shrink select must size to content, got {}",
+        ret_picker_short.w
+    );
+    assert!(
+        (ret_neighbour_short.x - (ret_picker_short.x + ret_picker_short.w + 8.0)).abs() <= EPS,
+        "neighbour must sit right after select: {ret_picker_short:?} -> {ret_neighbour_short:?}"
+    );
+
+    let compiled = compile(
+        "select.klayout.ron",
+        &resolver,
+        &endpoints,
+        builtin::skin_doc(),
+        builtin::text_doc(),
+        &UiConfig::default(),
+        &view::EMPTY,
+    )
+    .unwrap_or_else(|error| panic!("select layout must compile: {error}"));
+    let (imm_picker_short, imm_neighbour_short) =
+        immediate_row_boxes(&compiled, &SelectState { value: &value }, skin);
+
+    value.set("Scarlett 4i4 USB");
+    retained.frame(Duration::from_millis(16));
+    let ret_picker_long = retained
+        .rect_of(PICKER)
+        .unwrap_or_else(|| panic!("missing retained {PICKER}"));
+    let ret_neighbour_long = retained
+        .rect_of(NEIGHBOUR)
+        .unwrap_or_else(|| panic!("missing retained {NEIGHBOUR}"));
+    let (imm_picker_long, imm_neighbour_long) =
+        immediate_row_boxes(&compiled, &SelectState { value: &value }, skin);
+
+    assert_same_rect("retained select", ret_picker_short, ret_picker_long);
+    assert_same_rect(
+        "retained neighbour",
+        ret_neighbour_short,
+        ret_neighbour_long,
+    );
+    assert_same_rect("immediate select", imm_picker_short, imm_picker_long);
+    assert_same_rect(
+        "immediate neighbour",
+        imm_neighbour_short,
+        imm_neighbour_long,
+    );
+    assert_same_rect("host parity select", ret_picker_short, imm_picker_short);
+    assert_same_rect(
+        "host parity neighbour",
+        ret_neighbour_short,
+        imm_neighbour_short,
+    );
+}
+
+#[kithara::test]
+fn a_shrink_select_without_options_relayouts_when_its_value_grows_on_both_hosts() {
+    let endpoints = SelectRegistry::new();
+    let resolver = documents("");
     let skin = builtin::skin();
     let value = Cell::new("A");
 
@@ -209,22 +290,23 @@ fn a_select_keeps_its_box_and_sibling_position_across_options_on_both_hosts() {
     let (imm_picker_long, imm_neighbour_long) =
         immediate_row_boxes(&compiled, &SelectState { value: &value }, skin);
 
-    assert_same_rect("retained select", ret_picker_short, ret_picker_long);
+    assert!(
+        ret_picker_long.w > ret_picker_short.w + 20.0,
+        "retained select without options must grow: {ret_picker_short:?} -> {ret_picker_long:?}"
+    );
+    assert!(
+        ret_neighbour_long.x > ret_neighbour_short.x + 20.0,
+        "retained neighbour must shift right: {ret_neighbour_short:?} -> {ret_neighbour_long:?}"
+    );
     assert_same_rect(
-        "retained neighbour",
-        ret_neighbour_short,
+        "host parity short select",
+        ret_picker_short,
+        imm_picker_short,
+    );
+    assert_same_rect("host parity long select", ret_picker_long, imm_picker_long);
+    assert_same_rect(
+        "host parity long neighbour",
         ret_neighbour_long,
-    );
-    assert_same_rect("immediate select", imm_picker_short, imm_picker_long);
-    assert_same_rect(
-        "immediate neighbour",
-        imm_neighbour_short,
         imm_neighbour_long,
-    );
-    assert_same_rect("host parity select", ret_picker_short, imm_picker_short);
-    assert_same_rect(
-        "host parity neighbour",
-        ret_neighbour_short,
-        imm_neighbour_short,
     );
 }

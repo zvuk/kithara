@@ -15,7 +15,7 @@ use kithara_ui::{
     compile::{CompiledNode, CompiledUi, SplitCell, compile},
     draw::Rect,
     expand::{ControlSpec, ExpandedNode, MeasureSpec},
-    module::{ChromeStyle, MeasureAxis},
+    module::ChromeStyle,
     render::{Clock, Ctx, ReadValue, Reads, tree},
     view::ViewState,
 };
@@ -98,7 +98,7 @@ const STEPS: &[Step<'_>] = &[
             ("clock.source", Held::Text("MIDI")),
             ("clock.warning", Held::Text("ALL SOURCES STABLE")),
             ("deck.playback.tempo", Held::Text("-100.0%")),
-            ("deck.stream.quality", Held::Text("FLAC")),
+            ("deck.stream.quality", Held::Text("AUTO\u{b7}320k")),
             ("engine.latency", Held::Text("100.0 MS")),
             ("engine.load", Held::Number(1.00)),
             ("pivot.master.label", Held::Text("180.00")),
@@ -155,7 +155,7 @@ const STEPS: &[Step<'_>] = &[
     ),
     (
         "deck-quality-flac",
-        &[("deck.stream.quality", Held::Text("FLAC"))],
+        &[("deck.stream.quality", Held::Text("AUTO\u{b7}320k"))],
     ),
 ];
 
@@ -310,24 +310,6 @@ fn selected_adaptive<'a>(
         .map_or(base, |(_, node)| node)
 }
 
-fn selected_compiled<'a>(
-    axis: MeasureAxis,
-    base: &'a CompiledNode,
-    steps: &'a [(f32, CompiledNode)],
-    layout: Layout<'_>,
-) -> &'a CompiledNode {
-    let value = match axis {
-        MeasureAxis::Width => layout.bounds().width,
-        MeasureAxis::Height => layout.bounds().height,
-        _ => return base,
-    };
-    steps
-        .iter()
-        .rev()
-        .find(|(from, _)| *from <= value)
-        .map_or(base, |(_, node)| node)
-}
-
 fn drawn_branch(layout: Layout<'_>) -> usize {
     layout
         .children()
@@ -350,9 +332,7 @@ fn walk_compiled(
                 walk_compiled(child, ui, ctx, layout, parent, position, out);
             }
         }
-        CompiledNode::Adaptive {
-            axis, base, steps, ..
-        } => {
+        CompiledNode::Adaptive { base, steps, .. } => {
             let path = positional_path(parent, "adaptive", position);
             out.insert(path.clone(), bounds_rect(layout));
             let drawn = drawn_branch(layout);
@@ -360,8 +340,11 @@ fn walk_compiled(
                 .get(drawn)
                 .copied()
                 .unwrap_or_else(|| panic!("adaptive `{path}` is missing branch {drawn}"));
-            let branch = selected_compiled(*axis, base, steps, layout);
-            let _ = drawn;
+            let branch = if drawn == 0 {
+                base
+            } else {
+                &steps[drawn - 1].1
+            };
             walk_compiled(branch, ui, ctx, branch_layout, &path, 0, out);
         }
         CompiledNode::Split {

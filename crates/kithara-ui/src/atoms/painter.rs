@@ -189,15 +189,17 @@ impl ControlPainter for Select {
         self.paint(list, text, &data.label, bounds);
     }
 
-    /// As wide as every declared option, so swapping the shown word for a longer
-    /// one cannot change the box. With nothing declared, the shown word is the
-    /// only length there is.
-    fn measure(&self, text: &mut TextContext, data: &SelectData) -> Size {
-        let width = if data.options.is_empty() {
-            self.width(text, std::iter::once(data.label.as_str()))
-        } else {
-            self.width(text, data.options.iter().map(String::as_str))
-        };
+    /// As wide as every declared option and the shown word, so swapping
+    /// between declared options cannot change the box while an undeclared
+    /// word still clears the chevron.
+    fn measure(&self, text: &mut TextContext, data: &Self::Data) -> Size {
+        let width = self.width(
+            text,
+            data.options
+                .iter()
+                .map(String::as_str)
+                .chain(std::iter::once(data.label.as_str())),
+        );
         Size::new(width, 0.0)
     }
 }

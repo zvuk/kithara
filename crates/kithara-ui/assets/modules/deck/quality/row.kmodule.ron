@@ -34,7 +34,7 @@
                 Text(
                     id: "sub",
                     style: MicroLabel,
-                    size: (w: Fixed(56.0), h: Fill),
+                    size: (w: Fixed(76.0), h: Fill),
                     read: Telemetry(id: "deck.stream.variant_sub", with: { "deck": "$deck", "variant": "$variant" }),
                 ),
             ],

@@ -19,10 +19,10 @@ split[0] 0.000 0.000 1280.000 720.000
         deck-a/transport/loop 260.000 337.000 74.000 30.000
         deck-a/transport/jump-back 334.000 337.000 52.000 30.000
         deck-a/transport/jump-forward 386.000 337.000 52.000 30.000
-        deck-a/column[0]/row[1]/spacer 438.000 337.000 578.200 30.000
-        deck-a/transport/zoom-out 1016.200 337.000 36.000 30.000
-        deck-a/transport/zoom-in 1052.200 337.000 36.000 30.000
-        deck-a/transport/stream/pop 1088.200 337.000 86.000 30.000
+        deck-a/column[0]/row[1]/spacer 438.000 337.000 562.200 30.000
+        deck-a/transport/zoom-out 1000.200 337.000 36.000 30.000
+        deck-a/transport/zoom-in 1036.200 337.000 36.000 30.000
+        deck-a/transport/stream/pop 1072.200 337.000 102.000 30.000
         deck-a/column[0]/row[1]/tempo 1174.200 337.000 105.800 30.000
           deck-a/transport/tempo-label 1185.200 343.000 28.800 18.000
           deck-a/transport/tempo-value 1221.000 343.000 48.000 18.000
@@ -51,10 +51,10 @@ split[0] 0.000 0.000 960.000 600.000
         deck-a/transport/loop 260.000 276.000 74.000 30.000
         deck-a/transport/jump-back 334.000 276.000 52.000 30.000
         deck-a/transport/jump-forward 386.000 276.000 52.000 30.000
-        deck-a/column[0]/row[1]/spacer 438.000 276.000 258.200 30.000
-        deck-a/transport/zoom-out 696.200 276.000 36.000 30.000
-        deck-a/transport/zoom-in 732.200 276.000 36.000 30.000
-        deck-a/transport/stream/pop 768.200 276.000 86.000 30.000
+        deck-a/column[0]/row[1]/spacer 438.000 276.000 242.200 30.000
+        deck-a/transport/zoom-out 680.200 276.000 36.000 30.000
+        deck-a/transport/zoom-in 716.200 276.000 36.000 30.000
+        deck-a/transport/stream/pop 752.200 276.000 102.000 30.000
         deck-a/column[0]/row[1]/tempo 854.200 276.000 105.800 30.000
           deck-a/transport/tempo-label 865.200 282.000 28.800 18.000
           deck-a/transport/tempo-value 901.000 282.000 48.000 18.000

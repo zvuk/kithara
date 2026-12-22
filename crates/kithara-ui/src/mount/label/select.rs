@@ -121,11 +121,21 @@ pub(crate) mod host {
             let width = painter.width(&mut text, [fallback]);
             assert!(width > painter.width(&mut text, ["A", "USB"]));
 
-            for value in [None, Some(ReadValue::Text("A")), Some(ReadValue::Text("USB"))] {
+            for value in [
+                None,
+                Some(ReadValue::Text("A")),
+                Some(ReadValue::Text("USB")),
+            ] {
                 let Some(data) = select.data(Reading {
                     skin,
                     scope: "",
-                    ctx: Ctx::new(&ui, &Silent, &view::EMPTY, skin.document(), Clock::default()),
+                    ctx: Ctx::new(
+                        &ui,
+                        &Silent,
+                        &view::EMPTY,
+                        skin.document(),
+                        Clock::default(),
+                    ),
                     value: value.as_ref(),
                 }) else {
                     panic!("a select must have data");

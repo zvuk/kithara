@@ -32,7 +32,7 @@
                         id: "value",
                         style: Mono,
                         color: TextDim,
-                        size: (w: Fixed(44.0), h: Shrink),
+                        size: (w: Fixed(60.0), h: Shrink),
                         read: Model(id: "deck.stream.quality", with: { "deck": "$deck" }),
                     ),
                     Glyph(id: "chevron", icon: ChevronDown, style: MenuCell, color: Muted),

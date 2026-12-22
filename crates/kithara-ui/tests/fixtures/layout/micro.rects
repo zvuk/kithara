@@ -10,12 +10,12 @@ deck-a 0.000 0.000 1280.000 720.000
         deck-a/bar/summary 78.000 0.000 109.041 44.000
       deck-a/column[0]/row[0]/drag-cell -
         deck-a/bar/drag -
-      deck-a/column[0]/row[0]/wave-cell 187.041 0.000 341.959 44.000
-        deck-a/bar/wave 187.041 0.000 341.959 44.000
-      deck-a/column[0]/row[0]/volume-cell 529.000 0.000 99.000 44.000
-        deck-a/bar/speaker 538.000 0.000 11.000 44.000
-        deck-a/bar/vu 555.000 11.000 64.000 22.000
-      deck-a/bar/stream/pop 628.000 0.000 86.000 44.000
+      deck-a/column[0]/row[0]/wave-cell 187.041 0.000 325.959 44.000
+        deck-a/bar/wave 187.041 0.000 325.959 44.000
+      deck-a/column[0]/row[0]/volume-cell 513.000 0.000 99.000 44.000
+        deck-a/bar/speaker 522.000 0.000 11.000 44.000
+        deck-a/bar/vu 539.000 11.000 64.000 22.000
+      deck-a/bar/stream/pop 612.000 0.000 102.000 44.000
       deck-a/column[0]/row[0]/telemetry-cell 714.000 0.000 168.000 44.000
         deck-a/column[0]/row[0]/telemetry-cell/cpu 726.000 0.000 58.000 44.000
           deck-a/bar/cpu-label 726.000 15.400 18.000 13.200
@@ -40,10 +40,10 @@ deck-a 0.000 0.000 1280.000 720.000
         deck-a/deck/transport/loop 260.000 351.000 74.000 30.000
         deck-a/deck/transport/jump-back 334.000 351.000 52.000 30.000
         deck-a/deck/transport/jump-forward 386.000 351.000 52.000 30.000
-        deck-a/column[0]/column[1]/row[1]/spacer 438.000 351.000 578.200 30.000
-        deck-a/deck/transport/zoom-out 1016.200 351.000 36.000 30.000
-        deck-a/deck/transport/zoom-in 1052.200 351.000 36.000 30.000
-        deck-a/deck/transport/stream/pop 1088.200 351.000 86.000 30.000
+        deck-a/column[0]/column[1]/row[1]/spacer 438.000 351.000 562.200 30.000
+        deck-a/deck/transport/zoom-out 1000.200 351.000 36.000 30.000
+        deck-a/deck/transport/zoom-in 1036.200 351.000 36.000 30.000
+        deck-a/deck/transport/stream/pop 1072.200 351.000 102.000 30.000
         deck-a/column[0]/column[1]/row[1]/tempo 1174.200 351.000 105.800 30.000
           deck-a/deck/transport/tempo-label 1185.200 357.000 28.800 18.000
           deck-a/deck/transport/tempo-value 1221.000 357.000 48.000 18.000
@@ -62,12 +62,12 @@ deck-a 0.000 0.000 960.000 600.000
         deck-a/bar/summary 78.000 0.000 109.041 44.000
       deck-a/column[0]/row[0]/drag-cell -
         deck-a/bar/drag -
-      deck-a/column[0]/row[0]/wave-cell 187.041 0.000 189.959 44.000
-        deck-a/bar/wave 187.041 0.000 189.959 44.000
-      deck-a/column[0]/row[0]/volume-cell 377.000 0.000 99.000 44.000
-        deck-a/bar/speaker 386.000 0.000 11.000 44.000
-        deck-a/bar/vu 403.000 11.000 64.000 22.000
-      deck-a/bar/stream/pop 476.000 0.000 86.000 44.000
+      deck-a/column[0]/row[0]/wave-cell 187.041 0.000 173.959 44.000
+        deck-a/bar/wave 187.041 0.000 173.959 44.000
+      deck-a/column[0]/row[0]/volume-cell 361.000 0.000 99.000 44.000
+        deck-a/bar/speaker 370.000 0.000 11.000 44.000
+        deck-a/bar/vu 387.000 11.000 64.000 22.000
+      deck-a/bar/stream/pop 460.000 0.000 102.000 44.000
       deck-a/column[0]/row[0]/telemetry-cell -
         deck-a/column[0]/row[0]/telemetry-cell/cpu -
           deck-a/bar/cpu-label -
@@ -92,10 +92,10 @@ deck-a 0.000 0.000 960.000 600.000
         deck-a/deck/transport/loop 260.000 291.000 74.000 30.000
         deck-a/deck/transport/jump-back 334.000 291.000 52.000 30.000
         deck-a/deck/transport/jump-forward 386.000 291.000 52.000 30.000
-        deck-a/column[0]/column[1]/row[1]/spacer 438.000 291.000 258.200 30.000
-        deck-a/deck/transport/zoom-out 696.200 291.000 36.000 30.000
-        deck-a/deck/transport/zoom-in 732.200 291.000 36.000 30.000
-        deck-a/deck/transport/stream/pop 768.200 291.000 86.000 30.000
+        deck-a/column[0]/column[1]/row[1]/spacer 438.000 291.000 242.200 30.000
+        deck-a/deck/transport/zoom-out 680.200 291.000 36.000 30.000
+        deck-a/deck/transport/zoom-in 716.200 291.000 36.000 30.000
+        deck-a/deck/transport/stream/pop 752.200 291.000 102.000 30.000
         deck-a/column[0]/column[1]/row[1]/tempo 854.200 291.000 105.800 30.000
           deck-a/deck/transport/tempo-label 865.200 297.000 28.800 18.000
           deck-a/deck/transport/tempo-value 901.000 297.000 48.000 18.000

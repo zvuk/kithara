@@ -102,7 +102,7 @@
                         write: Command(id: "deck.view.zoom_in", with: { "deck": "$deck" }),
                     ),
                     Reveal(
-                        from: 614.0,
+                        from: 630.0,
                         child: Row(
                             gap: 0.0,
                             size: (w: Shrink, h: Fill),
