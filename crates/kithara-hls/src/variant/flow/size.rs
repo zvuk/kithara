@@ -205,7 +205,10 @@ where
             .published(|| self.exact_byte_demand_published(byte));
         match demand {
             None => {
-                let _ = self.seek.exact_byte_seek.clear_if(byte);
+                if self.seek.exact_byte_seek.clear_if(byte) && self.seek.exact_seek.load().is_none()
+                {
+                    self.clear_queued_size_demands();
+                }
             }
             Some(demand) => {
                 if self.seek.exact_byte_seek.load() == Some(byte) {

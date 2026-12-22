@@ -154,6 +154,24 @@ impl<T: StreamType> StreamAudioSource<T> {
             return;
         };
         self.take_prepared_incoming(control.as_ref(), transition);
+        self.abort_unbacked_exhausted_preparing(control.as_ref(), transition);
+    }
+
+    fn abort_unbacked_exhausted_preparing(
+        &mut self,
+        control: &dyn VariantControl,
+        transition: VariantTransition,
+    ) {
+        if self.decode.active().is_source_exhausted()
+            && self.decode.incoming_is_preparing(transition)
+            && !control.transition_demand_in_flight(transition)
+        {
+            debug!(
+                ?transition,
+                "outgoing exhausted with unbacked preparing transition: aborting"
+            );
+            self.abort_local_incoming(control, transition);
+        }
     }
 
     pub(super) fn promote_ready_incoming(&mut self, control: &dyn VariantControl) -> bool {

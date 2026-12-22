@@ -28,6 +28,11 @@ pub(in crate::variant) struct SizeDemandState {
 }
 
 impl SizeDemandState {
+    fn clear_queued(&mut self) {
+        self.queued.clear();
+        self.queue.clear();
+    }
+
     fn enqueue(&mut self, demand: SizeDemand) {
         if self.queued.contains(&demand) || self.inflight.contains(&demand) {
             return;
@@ -280,6 +285,8 @@ where
 
     delegate::delegate! {
         to self.seek.size_demand.lock() {
+            #[call(clear_queued)]
+            pub(in crate::variant) fn clear_queued_size_demands(&self);
             #[call(pop_dispatchable)]
             fn dispatchable_size_demand(&self) -> Option<SizeDemand>;
             #[call(enqueue)]

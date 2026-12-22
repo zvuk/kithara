@@ -1854,6 +1854,72 @@ async fn abandoning_incoming_transition_wakes_parked_worker_for_exhausted_source
     );
 }
 
+#[kithara::test(tokio)]
+async fn retained_preparing_with_outgoing_eof_and_no_demand_aborts_and_wakes(route_pcm: RoutePcm) {
+    let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
+    let wake = PreparationWake::install(&mut fixture.source);
+    let plan = incoming_plan();
+    let transition = plan.transition();
+    fixture.control.set_exact_plan(plan);
+    drop(
+        fixture
+            .source
+            .decode
+            .begin_incoming(transition, OutgoingFrontier::Awaiting),
+    );
+    fixture.source.decode.mark_source_exhausted();
+    assert!(matches!(fixture.source.step_track(), TrackStep::Blocked(_)));
+
+    let notified = wake.notified();
+    fixture.source.prepare_deferred();
+    fixture.source.finish_deferred();
+    assert!(
+        timeout(Duration::from_millis(50), notified).await.is_ok(),
+        "aborting an unbacked preparing transition at outgoing EOF must wake the parked worker"
+    );
+    assert_eq!(fixture.source.decode.incoming_transition(), None);
+    assert_eq!(fixture.control.aborted_transition(), Some(transition));
+    assert!(matches!(
+        fixture.source.step_track(),
+        TrackStep::StateChanged
+    ));
+    assert!(matches!(fixture.source.step_track(), TrackStep::Eof));
+}
+
+#[kithara::test(tokio)]
+async fn retained_building_with_outgoing_eof_completes_when_build_delivers(route_pcm: RoutePcm) {
+    let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
+    let preparation_wake = PreparationWake::install(&mut fixture.source);
+    assert!(matches!(
+        fixture.source.step_track(),
+        TrackStep::Produced(_)
+    ));
+    let plan = incoming_plan();
+    let transition = plan.transition();
+    fixture.control.set_exact_plan(plan);
+    fixture.control.set_exact_reader_ready();
+    fixture.control.set_promotion(VariantPromotion::Promoted);
+    fixture.control.set_demand_in_flight(true);
+
+    fixture.source.prepare_deferred();
+    fixture.source.finish_deferred();
+    assert_eq!(
+        fixture.source.decode.incoming_transition(),
+        Some(transition)
+    );
+    assert!(!fixture.source.decode.incoming_is_preparing(transition));
+
+    fixture.source.decode.mark_source_exhausted();
+    assert!(matches!(
+        fixture.source.step_track(),
+        TrackStep::Blocked(crate::WaitingReason::WaitingDemand)
+    ));
+
+    wait_for_promotion_attempt(&mut fixture, &preparation_wake, transition, 1).await;
+    assert_eq!(fixture.source.decode.incoming_transition(), None);
+    assert_eq!(fixture.control.promote_calls(), 1);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod platform {
     use kithara_platform::tokio::sync::mpsc;
