@@ -216,8 +216,8 @@
 # Four general registrations share the one Mac mini, so overlapping them still
 # needs a load qualification. On 2026-12-09 seven `apple:test` processes hit
 # their one-second watchdogs within 52 ms while `apple:ios-test` was the only
-# other job on the host. `apple:test-flash-off` and `apple:safari` still take
-# this group for the whole job. `apple:test`, `apple:ios-test`,
-# `apple:ios-test-build`, and `apple:net-units` do not.
+# other job on the host. `apple:test`, `apple:test-flash-off`,
+# `apple:ios-test`, and `apple:safari` take this group for the whole job.
+# `apple:ios-test-build` and `apple:net-units` do not.
 .measured-on-mac:
   resource_group: kithara-mac-measured

@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use serde_yaml::Value;
+
 use super::{
     GitlabConfig, effective_rule_decision, flatten_job_rules, lane_catalog, workspace_root,
 };
@@ -189,7 +191,15 @@ fn scheduled_devices_wait_for_shared_mac_work_and_run_in_sequence() {
             assert_eq!(producer_needs.len(), 1);
             assert_eq!(producer_needs[0]["artifacts"].as_bool(), Some(true));
         }
-        assert!(config.effective_value(job, "resource_group").is_none());
+        let expected_group = (job == "apple:ios-test").then_some("kithara-mac-measured");
+        assert_eq!(
+            config
+                .effective_value(job, "resource_group")
+                .as_ref()
+                .and_then(Value::as_str),
+            expected_group,
+            "{job}"
+        );
     }
 }
 

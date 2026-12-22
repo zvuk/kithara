@@ -63,7 +63,8 @@ apple:xcframework:
 
 # Compiles the simulator suite on `.macos-job`, off `kithara-mac-measured`.
 # The consumer checks out this job's absolute path and only runs the built
-# tests, on `.macos-job` and off that group as well.
+# tests on `.macos-job` while holding `kithara-mac-measured` so Apple test
+# suites do not overlap on the Mac mini.
 #
 # The consumer blocks rather than reports, and it runs wherever a change is
 # judged in full, quarantine included; a branch or a draft pull request is
@@ -102,6 +103,7 @@ apple:ios-test:
   extends:
     - .macos-job
     - .rules-verify
+    - .measured-on-mac
   stage: device-tail
   timeout: 60 minutes
   variables:
@@ -147,6 +149,7 @@ apple:test:
     - .apple-job
     - .judged
     - .rules-verify
+    - .measured-on-mac
   needs:
     - job: catalog:manual
       optional: true
