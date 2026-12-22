@@ -299,12 +299,10 @@ fn resolve_existing_override(
     is_valid: impl Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
     let raw_os = raw?;
-    let raw_lossy = raw_os.to_string_lossy();
-    let trimmed = raw_lossy.trim();
-    if trimmed.is_empty() {
+    if raw_os.to_string_lossy().trim().is_empty() {
         return None;
     }
-    let candidate = PathBuf::from(trimmed);
+    let candidate = PathBuf::from(raw_os);
     let resolved = if candidate.is_absolute() {
         candidate
     } else {
