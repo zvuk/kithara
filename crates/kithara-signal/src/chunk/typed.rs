@@ -7,6 +7,7 @@ use crate::{AudioChunkInfo, AudioSpec, FrameCount, Interleaved, SignalError};
 
 /// Owned interleaved PCM with a fixed representation, policy, and active range.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Chunk<T: SampleRepr, P = <T as SampleRepr>::DefaultPolicy, const N: usize = 8> {
     meta: AudioChunkInfo,
     samples: PooledVec<Sample<T, P>, N>,

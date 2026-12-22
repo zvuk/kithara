@@ -40,7 +40,7 @@ impl<T: SampleRepr, P: SamplePolicy<T>> FrameSamples for SampleSlice<'_, T, P> {
     }
 
     fn subslice(self, range: Range<usize>) -> Option<Self> {
-        SampleSlice::subslice(self, range)
+        Self::subslice(self, range)
     }
 }
 
@@ -109,7 +109,6 @@ impl<B: FrameSamples> InterleavedStorage<B> {
             return Err(error);
         }
         let channels = self.spec.channel_count()?.get();
-        // The constructor checks the entire extent, so these products fit.
         let samples = self
             .samples
             .subslice(range.start * channels..range.end * channels)

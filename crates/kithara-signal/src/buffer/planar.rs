@@ -157,30 +157,32 @@ impl<B: PlaneStorage> PlanarStorage<B> {
 
     fn reserve_frames(&mut self, frames: FrameCount) -> Result<(), SignalError> {
         let silence = B::silence()?;
-        if frames.get() <= self.stride.get().saturating_sub(self.start) {
+        let old_stride = self.stride.get();
+        if frames.get() <= old_stride.saturating_sub(self.start) {
             return Ok(());
         }
         let channels = self.spec.channel_count()?.get();
-        let requested = self.spec.sample_count(frames)?.get();
-        self.samples
-            .grow(requested, silence)
-            .map_err(|_| SignalError::PoolCapacity {
-                required_samples: requested,
+        let stride = if frames.get() <= old_stride {
+            old_stride
+        } else {
+            let requested = self.spec.sample_count(frames)?.get();
+            self.samples
+                .grow(requested, silence)
+                .map_err(|_| SignalError::PoolCapacity {
+                    required_samples: requested,
+                })?;
+            let available = self.samples.capacity() / channels;
+            let stride = old_stride
+                .saturating_mul(2)
+                .max(frames.get())
+                .min(available);
+            self.samples.grow(channels * stride, silence).map_err(|_| {
+                SignalError::PoolCapacity {
+                    required_samples: channels * stride,
+                }
             })?;
-        // Use only capacity already charged by the owner. Never request speculative growth.
-        let available = self.samples.capacity() / channels;
-        let stride = self
-            .stride
-            .get()
-            .saturating_mul(2)
-            .max(frames.get())
-            .min(available);
-        self.samples
-            .grow(channels * stride, silence)
-            .map_err(|_| SignalError::PoolCapacity {
-                required_samples: channels * stride,
-            })?;
-        let old_stride = self.stride.get();
+            stride
+        };
         let logical = self.frames.get();
         if stride == old_stride {
             for channel in 0..channels {

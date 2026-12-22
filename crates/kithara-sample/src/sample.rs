@@ -81,7 +81,7 @@ impl<T: SampleRepr, P: SamplePolicy<T>> Sample<T, P> {
     }
 
     #[inline]
-    pub(crate) fn into_storage(self) -> T::Storage {
+    pub(crate) fn into_inner(self) -> T::Storage {
         self.value
     }
 

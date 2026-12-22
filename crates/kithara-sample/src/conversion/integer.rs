@@ -43,7 +43,7 @@ impl IntegerRounding for RoundNearest {
 
 #[inline]
 fn centered<S: IntSample, P: SamplePolicy<S>>(source: Sample<S, P>) -> i128 {
-    S::to_i128(source.into_storage()) - S::EQUILIBRIUM_I128
+    S::to_i128(source.into_inner()) - S::EQUILIBRIUM_I128
 }
 
 #[inline]

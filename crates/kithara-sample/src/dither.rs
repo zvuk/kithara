@@ -48,7 +48,8 @@ impl TpdfDither {
         value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         value ^= value >> 31;
-        f64::from(u32::try_from(value >> 40).expect("high 24 bits fit u32")) * (1.0 / 16_777_216.0)
+        f64::from(u32::try_from(value >> 40).expect("invariant: high 24 bits fit u32"))
+            * (1.0 / 16_777_216.0)
     }
 }
 
