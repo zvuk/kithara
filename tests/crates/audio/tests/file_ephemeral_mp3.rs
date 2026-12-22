@@ -235,6 +235,7 @@ async fn streamed_mp3_plays_to_the_length_it_was_built_to(
         kithara_integration_tests::mock::load_audio(&worker, (config, TrackConfig::default()))
             .await
             .expect("open the streamed track");
+    let audio = kithara_integration_tests::mock::with_blocking_reads(audio);
 
     let position = read_to_end(audio).await;
 
