@@ -124,7 +124,9 @@ similarity *ARGS:
 
 [positional-arguments]
 deadlock *ARGS:
-    exec cargo "+${KITHARA_LOCKBUD_TOOLCHAIN:-nightly}" lockbud -k deadlock --workspace "$@"
+    toolchain="${KITHARA_LOCKBUD_TOOLCHAIN:-$(sed -nE 's/^lockbud_toolchain = "([^"]+)"$/\1/p' .config/ci-pins.toml)}"; \
+    test -n "$toolchain"; \
+    exec cargo "+$toolchain" lockbud -k deadlock -- --workspace "$@"
 
 unused-pub:
     cargo workspace-unused-pub

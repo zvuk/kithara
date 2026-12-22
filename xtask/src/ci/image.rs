@@ -193,6 +193,7 @@ pub(crate) fn linux_build_args(pins: &CiPins) -> Result<Vec<(&'static str, Strin
         ("MSRV_TOOLCHAIN", &pins.msrv_toolchain),
         ("NIGHTLY_TOOLCHAIN", &pins.nightly_toolchain),
         ("LOCKBUD_TOOLCHAIN", &pins.lockbud_toolchain),
+        ("LOCKBUD_REPO", &pins.lockbud_repo),
         ("LOCKBUD_REV", &pins.lockbud_rev),
         ("MONKEYS_AUDIO_SOURCE_URL", &pins.monkeys_audio_source_url),
         (

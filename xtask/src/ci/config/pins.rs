@@ -83,6 +83,7 @@ pub(crate) struct CiPins {
     /// lockbud is a rustc driver rather than a crates.io package, so it is
     /// pinned by commit and by the nightly it links `rustc_driver` against.
     /// That nightly also has to compile the workspace it reads.
+    pub(crate) lockbud_repo: String,
     pub(crate) lockbud_rev: String,
     pub(crate) lockbud_toolchain: String,
     /// Build the guest macOS must report. The CI VM is built locally from the
@@ -178,6 +179,7 @@ impl CiPins {
             ("linux_image", self.linux_image.as_str()),
             ("linux_runner_image", self.linux_runner_image.as_str()),
             ("llvm_version", self.llvm_version.as_str()),
+            ("lockbud_repo", self.lockbud_repo.as_str()),
             ("lockbud_rev", self.lockbud_rev.as_str()),
             ("lockbud_toolchain", self.lockbud_toolchain.as_str()),
             ("macos_guest_build", self.macos_guest_build.as_str()),
