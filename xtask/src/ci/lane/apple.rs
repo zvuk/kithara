@@ -447,14 +447,6 @@ fn ios_sim_runner(xcrun: &str, uuid: &str, core_simctl: &Path, is_recording: boo
 }
 
 /// Shared Simulator SDK lookup, bindgen/env setup, and `JUnit` verdict for
-const IOS_TIMEOUT_ENV_VARS: [&str; 5] = [
-    "KITHARA_TEST_FLASH_TIMEOUT_SECS",
-    "KITHARA_TEST_QUICK_TIMEOUT_SECS",
-    "KITHARA_TEST_LONG_TIMEOUT_SECS",
-    "KITHARA_TEST_HEAVY_TIMEOUT_SECS",
-    "KITHARA_TEST_NETWORK_TIMEOUT_SECS",
-];
-
 /// iOS Rust tests. Removes `SDKROOT` because Cargo builds host dependencies
 /// beside the simulator target.
 fn run_ios_rust_command(
@@ -489,7 +481,7 @@ fn run_ios_rust_command(
         )
         .env("SIMCTL_CHILD_KITHARA_TEST_SERVER_URL", server_url)
         .env_remove("SDKROOT");
-    for name in IOS_TIMEOUT_ENV_VARS {
+    for name in consts::IOS_TIMEOUT_ENV_VARS {
         if let Some(value) = process.job_text(name) {
             command.env(format!("SIMCTL_CHILD_{name}"), value);
         }
