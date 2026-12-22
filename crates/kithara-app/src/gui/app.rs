@@ -141,9 +141,10 @@ impl Kithara {
     /// drag, and keyboard. Tick interval scales with playback state to save
     /// CPU while idle.
     pub(crate) fn subscription(&self) -> Subscription<Message> {
+        const SUBSCRIPTION_CAPACITY: usize = 5;
         let playing = self.snapshot.decks.iter().any(|deck| deck.playing);
         let cfg = subscription_config(playing);
-        let mut subs: Vec<Subscription<Message>> = Vec::with_capacity(5);
+        let mut subs: Vec<Subscription<Message>> = Vec::with_capacity(SUBSCRIPTION_CAPACITY);
         subs.push(
             iced_time::every(Duration::from_millis(cfg.tick_interval_ms)).map(|_| Message::Tick),
         );
