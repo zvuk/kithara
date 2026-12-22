@@ -172,6 +172,41 @@ where
         ))
     }
 
+    fn advance(
+        &self,
+        position: &mut u64,
+        until: u64,
+        cancel: &CancelToken,
+        mut sink: Option<&mut dyn RenderSink>,
+    ) -> Result<u64, OfflineRenderError> {
+        let mut rendered_frames = 0;
+        while *position < until {
+            if cancel.is_cancelled() {
+                return Err(OfflineRenderError::Cancelled { rendered_frames });
+            }
+            let remaining = until - *position;
+            let frames = remaining.min(u64::from(self.max_block_frames.get()));
+            let frames = u32::try_from(frames).map_err(OfflineRenderError::backend)?;
+            let block = self.render_at(*position, frames)?;
+            if let Some(sink) = sink.as_mut() {
+                if cancel.is_cancelled() {
+                    return Err(OfflineRenderError::Cancelled { rendered_frames });
+                }
+                sink.write(&block)
+                    .map_err(|error| OfflineRenderError::sink(rendered_frames, error))?;
+            }
+            *position = position
+                .checked_add(u64::from(frames))
+                .ok_or_else(|| OfflineRenderError::backend(TimelineOverflow))?;
+            if sink.is_some() {
+                rendered_frames = rendered_frames
+                    .checked_add(u64::from(frames))
+                    .ok_or_else(|| OfflineRenderError::backend(TimelineOverflow))?;
+            }
+        }
+        Ok(rendered_frames)
+    }
+
     /// Renders `request` block by block, the Host's decks ticking ahead of
     /// each block.
     fn render(
@@ -207,41 +242,6 @@ where
         }
         debug_assert_eq!(rendered_frames, requested_frames);
         Ok(OfflineRenderReport::new(rendered_frames))
-    }
-
-    fn advance(
-        &self,
-        position: &mut u64,
-        until: u64,
-        cancel: &CancelToken,
-        mut sink: Option<&mut dyn RenderSink>,
-    ) -> Result<u64, OfflineRenderError> {
-        let mut rendered_frames = 0;
-        while *position < until {
-            if cancel.is_cancelled() {
-                return Err(OfflineRenderError::Cancelled { rendered_frames });
-            }
-            let remaining = until - *position;
-            let frames = remaining.min(u64::from(self.max_block_frames.get()));
-            let frames = u32::try_from(frames).map_err(OfflineRenderError::backend)?;
-            let block = self.render_at(*position, frames)?;
-            if let Some(sink) = sink.as_mut() {
-                if cancel.is_cancelled() {
-                    return Err(OfflineRenderError::Cancelled { rendered_frames });
-                }
-                sink.write(&block)
-                    .map_err(|error| OfflineRenderError::sink(rendered_frames, error))?;
-            }
-            *position = position
-                .checked_add(u64::from(frames))
-                .ok_or_else(|| OfflineRenderError::backend(TimelineOverflow))?;
-            if sink.is_some() {
-                rendered_frames = rendered_frames
-                    .checked_add(u64::from(frames))
-                    .ok_or_else(|| OfflineRenderError::backend(TimelineOverflow))?;
-            }
-        }
-        Ok(rendered_frames)
     }
 
     fn render_at(

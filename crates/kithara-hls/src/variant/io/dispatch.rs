@@ -62,34 +62,6 @@ struct PrefetchWindow {
 }
 
 impl PrefetchWindow {
-    fn queue_caps<S>(
-        variant: &HlsVariant<S>,
-        ctx: &PlanCtx<S>,
-        construction_end: Option<PlannedFetch>,
-        prefetch_base: u64,
-    ) -> Self
-    where
-        S: HasPool<u8> + Send + Sync + 'static,
-    {
-        let byte_window = ctx
-            .config
-            .look_ahead_bytes
-            .unwrap_or(consts::DEFAULT_LOOK_AHEAD_BYTES);
-        let byte_cap = construction_end
-            .is_none()
-            .then(|| prefetch_base.saturating_add(byte_window));
-        let segment_cap = construction_end
-            .is_none()
-            .then(|| variant.prefetch_segment_cap(ctx, prefetch_base))
-            .flatten();
-        Self {
-            byte_cap,
-            construction_end,
-            segment_cap,
-            byte_window,
-        }
-    }
-
     fn pop_next<S>(
         &self,
         variant: &Arc<HlsVariant<S>>,
@@ -139,6 +111,34 @@ impl PrefetchWindow {
                 }
                 queue.pop_front_with(claim).ok_or(None)
             }
+        }
+    }
+
+    fn queue_caps<S>(
+        variant: &HlsVariant<S>,
+        ctx: &PlanCtx<S>,
+        construction_end: Option<PlannedFetch>,
+        prefetch_base: u64,
+    ) -> Self
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        let byte_window = ctx
+            .config
+            .look_ahead_bytes
+            .unwrap_or(consts::DEFAULT_LOOK_AHEAD_BYTES);
+        let byte_cap = construction_end
+            .is_none()
+            .then(|| prefetch_base.saturating_add(byte_window));
+        let segment_cap = construction_end
+            .is_none()
+            .then(|| variant.prefetch_segment_cap(ctx, prefetch_base))
+            .flatten();
+        Self {
+            byte_cap,
+            construction_end,
+            segment_cap,
+            byte_window,
         }
     }
 }
@@ -277,6 +277,40 @@ where
         out
     }
 
+    #[kithara::probe(
+        segment_index = u64::from(seg_idx),
+        variant = self.variant as u64
+    )]
+    fn emit_fetch_cmd(
+        self: &Arc<Self>,
+        ctx: &PlanCtx<S>,
+        seg_idx: u32,
+        handle: FetchClaim<Downloading, S>,
+        cancel: CancelToken,
+    ) -> Option<FetchCmd> {
+        let catalogue = self.segments();
+        let entry = catalogue.segment(seg_idx as usize)?;
+        self.build_fetch_cmd(ctx, entry, handle, cancel)
+    }
+
+    fn prefetch_segment_cap(&self, ctx: &PlanCtx<S>, prefetch_base: u64) -> Option<u32> {
+        let window = look_ahead_segments(ctx)?;
+        let base = self.descriptor_after_byte(prefetch_base)?.segment_index;
+        Some(base.saturating_add(window.saturating_sub(1)))
+    }
+
+    fn prioritize_waiting_segment(&self, wait_segment: Option<u32>) {
+        if let Some(segment) = wait_segment
+            && let Some(entry) = self.segments().segment(segment as usize)
+            && !entry.state().is_loaded()
+            && !entry.state().is_failed()
+            && !entry.state().is_downloading()
+            && !entry.state().is_unpublished()
+        {
+            self.flow.queue.lock().prioritize_segment(segment);
+        }
+    }
+
     fn segment_command(
         self: &Arc<Self>,
         ctx: &PlanCtx<S>,
@@ -325,40 +359,6 @@ where
             cmd.set_priority(RequestPriority::High);
         }
         SegmentCommand::Emit(cmd)
-    }
-
-    #[kithara::probe(
-        segment_index = u64::from(seg_idx),
-        variant = self.variant as u64
-    )]
-    fn emit_fetch_cmd(
-        self: &Arc<Self>,
-        ctx: &PlanCtx<S>,
-        seg_idx: u32,
-        handle: FetchClaim<Downloading, S>,
-        cancel: CancelToken,
-    ) -> Option<FetchCmd> {
-        let catalogue = self.segments();
-        let entry = catalogue.segment(seg_idx as usize)?;
-        self.build_fetch_cmd(ctx, entry, handle, cancel)
-    }
-
-    fn prefetch_segment_cap(&self, ctx: &PlanCtx<S>, prefetch_base: u64) -> Option<u32> {
-        let window = look_ahead_segments(ctx)?;
-        let base = self.descriptor_after_byte(prefetch_base)?.segment_index;
-        Some(base.saturating_add(window.saturating_sub(1)))
-    }
-
-    fn prioritize_waiting_segment(&self, wait_segment: Option<u32>) {
-        if let Some(segment) = wait_segment
-            && let Some(entry) = self.segments().segment(segment as usize)
-            && !entry.state().is_loaded()
-            && !entry.state().is_failed()
-            && !entry.state().is_downloading()
-            && !entry.state().is_unpublished()
-        {
-            self.flow.queue.lock().prioritize_segment(segment);
-        }
     }
 
     fn segment_window_entry_byte(&self, ctx: &PlanCtx<S>, seg_idx: u32) -> Option<u64> {

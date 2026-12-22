@@ -56,6 +56,13 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    fn chunk_present(&self, fetch: PlannedFetch, local: Range<u64>) -> bool {
+        match fetch {
+            PlannedFetch::Init => self.init_contains(local),
+            PlannedFetch::Segment(seg_idx) => self.segment_contains(seg_idx, local),
+        }
+    }
+
     /// Reads the membership mirror instead of the queue lock.
     /// Runs inside `phase_at` on the produce core, where blocking locks spin into `sched_yield`.
     pub(in crate::variant) fn fetch_is_planned(&self, planned: PlannedFetch) -> bool {
@@ -83,28 +90,6 @@ where
             && !needs_exact_byte_sizes(self.profile.codec, self.profile.container)
             && self.eof_ready();
         (uses_seek_alias, clamp_alias_to_eof)
-    }
-
-    pub(in crate::variant) fn range_gate(&self, range: &Range<u64>) -> Option<RangeGate> {
-        self.layout.try_published(|published| {
-            let uses_seek_alias = self.seek_alias_at(range.start).is_some();
-            let total = self.total_bytes();
-            let eof = !uses_seek_alias && self.eof_at_published(range.start, total, published);
-            if eof {
-                return Some(RangeGate::Eof);
-            }
-            if let Some(phase) = self.exact_seek_metadata_phase() {
-                return Some(RangeGate::Metadata(phase));
-            }
-            if let Some(phase) = self.exact_byte_metadata_phase() {
-                return Some(RangeGate::Metadata(phase));
-            }
-            Some(if self.range_ready_published(range, published) {
-                RangeGate::Ready
-            } else {
-                RangeGate::Pending
-            })
-        })
     }
 
     /// The terminal error covering `range`, once settled.
@@ -167,49 +152,26 @@ where
         }
     }
 
-    /// Walks `[start, end)` over published init and segments.
-    /// `visit` sees each overlapping piece and can stop the walk.
-    fn walk_published(
-        &self,
-        start: u64,
-        end: u64,
-        mut visit: impl FnMut(PlannedFetch, Range<u64>) -> ControlFlow<()>,
-    ) -> WalkEnd {
-        if start >= end {
-            return WalkEnd::Covered;
-        }
-        let mut cursor = start;
-        while let Some(init_range) = self.init_descriptor_at(cursor) {
-            if cursor >= init_range.end {
-                break;
+    pub(in crate::variant) fn range_gate(&self, range: &Range<u64>) -> Option<RangeGate> {
+        self.layout.try_published(|published| {
+            let uses_seek_alias = self.seek_alias_at(range.start).is_some();
+            let total = self.total_bytes();
+            let eof = !uses_seek_alias && self.eof_at_published(range.start, total, published);
+            if eof {
+                return Some(RangeGate::Eof);
             }
-            let (local, slice_end) = coverage_slice(cursor, end, init_range.start, init_range.end);
-            if visit(PlannedFetch::Init, local).is_break() {
-                return WalkEnd::Stopped;
+            if let Some(phase) = self.exact_seek_metadata_phase() {
+                return Some(RangeGate::Metadata(phase));
             }
-            cursor = slice_end;
-            if cursor >= end {
-                return WalkEnd::Covered;
+            if let Some(phase) = self.exact_byte_metadata_phase() {
+                return Some(RangeGate::Metadata(phase));
             }
-        }
-        while cursor < end {
-            let Some((seg_idx, seg_off, seg_size)) = self.find_at_offset(cursor) else {
-                return WalkEnd::Unmapped(cursor);
-            };
-            let (local, slice_end) = coverage_slice(cursor, end, seg_off, seg_off + seg_size);
-            if visit(PlannedFetch::Segment(seg_idx), local).is_break() {
-                return WalkEnd::Stopped;
-            }
-            cursor = slice_end;
-        }
-        WalkEnd::Covered
-    }
-
-    fn chunk_present(&self, fetch: PlannedFetch, local: Range<u64>) -> bool {
-        match fetch {
-            PlannedFetch::Init => self.init_contains(local),
-            PlannedFetch::Segment(seg_idx) => self.segment_contains(seg_idx, local),
-        }
+            Some(if self.range_ready_published(range, published) {
+                RangeGate::Ready
+            } else {
+                RangeGate::Pending
+            })
+        })
     }
 
     /// Treats an incomplete total as only a lower bound: treating it as EOF would admit a
@@ -313,6 +275,44 @@ where
                 Some(self.range_wait_phase_published(range, on_demand, published))
             })
             .unwrap_or(SourcePhase::WaitingDemand)
+    }
+
+    /// Walks `[start, end)` over published init and segments.
+    /// `visit` sees each overlapping piece and can stop the walk.
+    fn walk_published(
+        &self,
+        start: u64,
+        end: u64,
+        mut visit: impl FnMut(PlannedFetch, Range<u64>) -> ControlFlow<()>,
+    ) -> WalkEnd {
+        if start >= end {
+            return WalkEnd::Covered;
+        }
+        let mut cursor = start;
+        while let Some(init_range) = self.init_descriptor_at(cursor) {
+            if cursor >= init_range.end {
+                break;
+            }
+            let (local, slice_end) = coverage_slice(cursor, end, init_range.start, init_range.end);
+            if visit(PlannedFetch::Init, local).is_break() {
+                return WalkEnd::Stopped;
+            }
+            cursor = slice_end;
+            if cursor >= end {
+                return WalkEnd::Covered;
+            }
+        }
+        while cursor < end {
+            let Some((seg_idx, seg_off, seg_size)) = self.find_at_offset(cursor) else {
+                return WalkEnd::Unmapped(cursor);
+            };
+            let (local, slice_end) = coverage_slice(cursor, end, seg_off, seg_off + seg_size);
+            if visit(PlannedFetch::Segment(seg_idx), local).is_break() {
+                return WalkEnd::Stopped;
+            }
+            cursor = slice_end;
+        }
+        WalkEnd::Covered
     }
 }
 

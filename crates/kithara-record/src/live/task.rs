@@ -136,6 +136,19 @@ where
         Ok(())
     }
 
+    fn next_take(&mut self, pcm: &[f32], cut_at: u64) -> usize {
+        let cut_bound = (cut_at != consts::NO_CUT).then(|| cut_at - self.frames);
+        let rotation_bound = self
+            .rotation_frames
+            .map(|rotation| rotation.get() - self.part_frames);
+        let bound = cut_bound
+            .into_iter()
+            .chain(rotation_bound)
+            .min()
+            .and_then(NonZeroU64::new);
+        self.formats.next_span(pcm, self.frames, bound).len()
+    }
+
     fn open_part(&mut self) -> Result<(), LiveRecordingError> {
         if self.core.is_some() {
             return Ok(());
@@ -159,19 +172,6 @@ where
         })?;
         self.core = Some(core);
         Ok(())
-    }
-
-    fn next_take(&mut self, pcm: &[f32], cut_at: u64) -> usize {
-        let cut_bound = (cut_at != consts::NO_CUT).then(|| cut_at - self.frames);
-        let rotation_bound = self
-            .rotation_frames
-            .map(|rotation| rotation.get() - self.part_frames);
-        let bound = cut_bound
-            .into_iter()
-            .chain(rotation_bound)
-            .min()
-            .and_then(NonZeroU64::new);
-        self.formats.next_span(pcm, self.frames, bound).len()
     }
 
     fn process(&mut self, samples: &[f32]) -> Result<(), LiveRecordingError> {
