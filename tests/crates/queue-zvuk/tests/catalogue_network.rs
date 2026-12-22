@@ -2,7 +2,7 @@ use std::slice;
 
 use ::kithara::{
     host::HostConfig,
-    net::{HttpClient, RetryPolicy},
+    net::HttpClient,
     platform::{
         CancelToken,
         time::{Duration, Instant, sleep},
@@ -20,8 +20,15 @@ use kithara_integration_tests::{kithara, offline::OfflineQueue};
 use kithara_test_utils::{TestTempDir, wait_until};
 use url::Url;
 
+/// Wall allowance for one live source to reach audible playback.
+///
+/// A transient Zvuk CDN or keyserver stall can take the 30 s inactivity
+/// timeout plus one retry. The allowance stays inside the 600 s
+/// `timeout(Network)` budget for every track this file plays.
+const AUDIBLE_DEADLINE: Duration = Duration::from_secs(60);
+
 async fn audible(queue: &OfflineQueue<pools::AppPools>, expected: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + AUDIBLE_DEADLINE;
     loop {
         let pcm = queue.render(1024).await;
         if queue.control().current().is_some_and(|track| {
@@ -34,7 +41,8 @@ async fn audible(queue: &OfflineQueue<pools::AppPools>, expected: &str) {
         }
         assert!(
             Instant::now() < deadline,
-            "resolved catalogue source produced no audio"
+            "resolved catalogue source produced no audio for {expected}: {:?}",
+            queue.control().current()
         );
         sleep(Duration::from_millis(5)).await;
     }
@@ -173,7 +181,7 @@ async fn playlist_resolution_plays_drm2_and_streamhq_through_the_app_catalogue()
     queue.close().await;
 }
 
-#[kithara::test(native, tokio, timeout(Network), tracing("off"))]
+#[kithara::test(native, tokio, timeout(Network), tracing("warn"))]
 async fn shipped_zvuk_startup_tracks_decrypt_and_render() {
     let cache = TestTempDir::new();
     let overlay = cache.path().join("app.yaml");
@@ -181,8 +189,7 @@ async fn shipped_zvuk_startup_tracks_decrypt_and_render() {
     let document = Config::load(Some(&overlay), None).expect("the shipped app document loads");
     let cancel = CancelToken::root();
     let pools = pools::build(&pools::PoolsSection::default()).unwrap();
-    let net = AppConfig::client(&document, &pools, &cancel, false)
-        .with_retry_policy(RetryPolicy::builder().max_retries(0).build());
+    let net = AppConfig::client(&document, &pools, &cancel, false);
     let registered = register(&document, net.clone(), &cancel);
     let grant = registered.granted().expect("source key access").clone();
     let config = AppConfig::assemble()
