@@ -2,11 +2,6 @@
 //! Preparation, source allocation, and returned-buffer release stay outside
 //! each checked call. Render, reset, and drain are separate `RTSan` entries.
 //! The `render_context` binary supplies the allocation-checking allocator.
-//! CI also needs this scoped route; `offline_harness` excludes this binary.
-//! ```text
-//! just test _rtsan "-p kithara-warp-tests --test render_context" "stretch-signalsmith" \
-//!   admitted_render_reset_and_drain_use_prepared_memory
-//! ```
 
 use std::ops::ControlFlow;
 

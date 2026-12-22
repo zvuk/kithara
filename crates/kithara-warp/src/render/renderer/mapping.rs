@@ -95,7 +95,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         self.trajectory.span(start, rate, frames)
     }
 
-    pub(in crate::render) fn projection_cascade(
+    pub(super) fn projection_cascade(
         &self,
         capabilities: ElasticCapabilities,
     ) -> Result<(usize, usize), ElasticError> {

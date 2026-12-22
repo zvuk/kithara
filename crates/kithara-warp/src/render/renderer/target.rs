@@ -42,7 +42,12 @@ where
         let latency = capabilities.latency();
         bounds.history_frames = bounds
             .history_frames
-            .max(latency.first().saturating_mul(12));
+            .max(
+                latency
+                    .first()
+                    .saturating_mul(super::projected::LEAD_HISTORY_FACTOR),
+            )
+            .max(super::projected::max_prime_history(capabilities));
         let source_tail = Self::latency_source_tail(capabilities);
         bounds.replacement_frames = bounds
             .replacement_frames
@@ -160,16 +165,8 @@ where
             .max(config.source_block_frames().get())
             .checked_mul(usize::from(spec.channels().max(1)))
             .ok_or(ElasticError::SampleCountOverflow)?;
-        let mut first_buffer = Self::prepare_buffer(pools, None, samples)?;
-        let mut second_buffer = Self::prepare_buffer(pools, None, samples)?;
-        first_buffer
-            .ensure_len(samples)
-            .map_err(|_| ElasticError::PoolCapacity)?;
-        first_buffer.clear();
-        second_buffer
-            .ensure_len(samples)
-            .map_err(|_| ElasticError::PoolCapacity)?;
-        second_buffer.clear();
+        let first_buffer = Self::prepare_buffer(pools, None, samples)?;
+        let second_buffer = Self::prepare_buffer(pools, None, samples)?;
         Ok(super::projected::Projection {
             engines: [first, second],
             buffers: [first_buffer, second_buffer],

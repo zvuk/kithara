@@ -354,14 +354,17 @@ fn residency_measures_only_selected_backend(#[case] backend: StretchKind) {
         .render_quantum_frames(NonZeroUsize::new(128).expect("quantum"))
         .build();
     let keylock = Warp::new((), &keylock_config).renderer(spec, pools());
-    let latency_first = keylock
+    let capabilities = keylock
         .engine
         .as_ref()
         .expect("selected keylock engine")
-        .capabilities()
+        .capabilities();
+    let expected = capabilities
         .latency()
-        .first();
-    let expected = latency_first.saturating_mul(12).max(32);
+        .first()
+        .saturating_mul(projected::LEAD_HISTORY_FACTOR)
+        .max(max_prime_history(capabilities))
+        .max(32);
 
     assert_eq!(
         varispeed

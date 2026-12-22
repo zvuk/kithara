@@ -266,9 +266,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             projection.feed = None;
             projection.audible = None;
             projection.cached_span = None;
-            projection.buffers[0].clear();
-            projection.buffers[1].clear();
-            projection.offset = 0;
+            projection.discard_output();
         }
         self.last_input_meta = None;
         self.output_start_meta = None;
@@ -568,7 +566,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         let cached = self
             .projection
             .as_ref()
-            .filter(|projection| projection.feed.is_some())
+            .filter(|projection| projection.has_cached_output())
             .map_or(Ok(0), |projection| self.native_cached_frames(projection))?;
         let latency = if self.active && self.current_pitch_engine {
             self.engine_latency().get()

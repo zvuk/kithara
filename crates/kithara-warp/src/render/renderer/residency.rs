@@ -337,20 +337,21 @@ impl SourceResidency {
         Ok(())
     }
 
+    /// Source frames the residency must hold. History counts output frames;
+    /// the maximum speed spans four source frames per output frame.
+    /// Interpolation taps extend the window at both edges.
     pub(in crate::render) fn required_frames(
         history: usize,
         latency: ElasticLatency,
         source: usize,
     ) -> Result<usize, ElasticError> {
-        // Mappings count output frames. At the maximum speed, each can span
-        // four source frames. Keep interpolation taps at both window edges.
         let history = history
             .checked_mul(4)
             .ok_or(ElasticError::SampleCountOverflow)?;
         latency
             .first()
             .checked_add(latency.second())
-            .and_then(|lead| lead.checked_mul(12))
+            .and_then(|lead| lead.checked_mul(super::projected::LEAD_HISTORY_FACTOR))
             .and_then(|lead| lead.checked_add(history))
             .and_then(|frames| frames.checked_add(source))
             .and_then(|frames| frames.checked_add(2 * crate::consts::SOURCE_RADIUS))

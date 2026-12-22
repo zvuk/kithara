@@ -20,7 +20,7 @@ fn copy_cached_tail(
 ) -> usize {
     if mapped_render
         && let Some(projection) = projection
-        && (projection.feed.is_some() || projection.offset < projection.buffers[0].len())
+        && projection.has_cached_output()
     {
         let cached = (projection.buffers[0].len() - projection.offset).min(sample_limit - start);
         scratch[start..start + cached]
@@ -739,11 +739,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         let cached_frames = self
             .projection
             .as_ref()
-            .filter(|projection| {
-                self.mapped_render
-                    && (projection.feed.is_some()
-                        || projection.offset < projection.buffers[0].len())
-            })
+            .filter(|projection| self.mapped_render && projection.has_cached_output())
             .map(|projection| {
                 projection.buffers[0]
                     .len()

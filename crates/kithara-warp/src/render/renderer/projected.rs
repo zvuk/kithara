@@ -15,6 +15,8 @@ use super::{
 #[path = "tests/projected_tests.rs"]
 mod tests;
 
+pub(in crate::render) const LEAD_HISTORY_FACTOR: usize = 12;
+
 pub(in crate::render) struct Projection {
     pub(in crate::render) engines: [Box<dyn ElasticEngine>; 2],
     pub(in crate::render) buffers: [SampleBuffer; 2],
@@ -26,6 +28,18 @@ pub(in crate::render) struct Projection {
     /// law inside it on, with the packet frame that geometry starts at.
     pub(in crate::render) cached_span: Option<(usize, SourceSpan)>,
     pub(in crate::render) offset: usize,
+}
+
+impl Projection {
+    pub(in crate::render) fn has_cached_output(&self) -> bool {
+        self.feed.is_some() || self.offset < self.buffers[0].len()
+    }
+
+    pub(in crate::render) fn discard_output(&mut self) {
+        self.buffers[0].clear();
+        self.buffers[1].clear();
+        self.offset = 0;
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -59,6 +73,36 @@ fn resize_buffer(buffer: &mut SampleBuffer, samples: usize) -> Result<(), Elasti
     Ok(())
 }
 
+pub(in crate::render) fn max_prime_history(capabilities: ElasticCapabilities) -> usize {
+    let latency = capabilities.latency();
+    if latency.first() == 0
+        || latency.second() < 2
+        || !capabilities.functions().contains(BackendCapabilities::RATE)
+        || !capabilities.rate_envelope().contains_rate(0.5)
+    {
+        return 0;
+    }
+    let max_lookahead = latency
+        .first()
+        .saturating_add(latency.second())
+        .saturating_mul(LEAD_HISTORY_FACTOR)
+        .min(latency.first().saturating_mul(24));
+    let mut max_history = 0;
+    for stretch in 1..=3 {
+        for stages in stretch..=3 {
+            let plans = stage_plans(latency, stages, stretch);
+            if plans[0]
+                .post
+                .checked_mul(1_usize << stretch)
+                .is_some_and(|lookahead| lookahead <= max_lookahead)
+            {
+                max_history = max_history.max(plans[0].pre.saturating_mul(1_usize << stretch));
+            }
+        }
+    }
+    max_history
+}
+
 pub(super) fn cascade_for(
     capabilities: ElasticCapabilities,
     correction: (f64, f64),
@@ -78,8 +122,12 @@ pub(super) fn cascade_for(
     let max_lookahead = latency
         .first()
         .saturating_add(latency.second())
-        .saturating_mul(12)
+        .saturating_mul(LEAD_HISTORY_FACTOR)
         .min(latency.first().saturating_mul(24));
+    let max_history = latency
+        .first()
+        .saturating_mul(LEAD_HISTORY_FACTOR)
+        .max(max_prime_history(capabilities));
     let mut stages = raw_stages;
     let mut stretch_stages = 0;
     while stretch_stages < raw_stages && fastest * f64::from(1_u32 << (stretch_stages + 1)) <= 1.0 {
@@ -89,13 +137,14 @@ pub(super) fn cascade_for(
             break;
         };
         let next_stages = next_stages.max(next);
-        let Some(lookahead) = stage_plans(latency, next_stages, next)[0]
-            .post
-            .checked_mul(1_usize << next)
-        else {
+        let plans = stage_plans(latency, next_stages, next);
+        let Some(lookahead) = plans[0].post.checked_mul(1_usize << next) else {
             break;
         };
-        if lookahead > max_lookahead {
+        let Some(prime_history) = plans[0].pre.checked_mul(1_usize << next) else {
+            break;
+        };
+        if lookahead > max_lookahead || prime_history > max_history {
             break;
         }
         stages = next_stages;
@@ -333,9 +382,7 @@ fn prime_projection_followers(
             plans[2],
         )?;
     }
-    first.clear();
-    second.clear();
-    projection.offset = 0;
+    projection.discard_output();
     Ok(())
 }
 
@@ -419,7 +466,7 @@ fn packet_speed(
 }
 
 impl<S: HasPool<f32>> WarpRenderer<S> {
-    pub(in crate::render) fn projected_cascade_lookahead(
+    pub(super) fn projected_cascade_lookahead(
         &self,
         capabilities: ElasticCapabilities,
     ) -> Result<usize, ElasticError> {
@@ -757,10 +804,10 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         stages: usize,
     ) -> Result<(), ElasticError> {
         let channels = usize::from(self.spec.channels());
-        let lookahead = capabilities
-            .latency()
+        let latency = capabilities.latency();
+        let lookahead = latency
             .first()
-            .checked_add(capabilities.latency().second())
+            .checked_add(latency.second())
             .and_then(|frames| frames.checked_mul(stages))
             .ok_or(ElasticError::SampleCountOverflow)?;
         let frames = self.prepare_projected_output(span, lookahead, channels)?;

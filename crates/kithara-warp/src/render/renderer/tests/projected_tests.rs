@@ -7,7 +7,7 @@ use kithara_test_utils::kithara;
 use super::*;
 use crate::{
     Pitch, Warp, WarpConfig, WarpControls,
-    render::renderer::residency::SourceResidency,
+    render::{renderer::residency::SourceResidency, trajectory::SourceTrajectory},
     test_pools::{TestPools, pools},
 };
 
@@ -271,12 +271,12 @@ fn affine_speed_keeps_scalar_bits_at_full_width_boundaries() {
 #[kithara::test]
 fn prime_source_history_uses_the_future_cascade_stride() {
     let mut renderer = renderer();
-    renderer.trajectory = crate::render::trajectory::SourceTrajectory::new(1.0);
+    renderer.trajectory = SourceTrajectory::new(1.0);
     let span = SourceSpan::try_from((64, 1, NonZeroU128::MIN, renderer.spec.sample_rate, 32))
         .expect("continuation of retained history");
     let plan = StagePlan {
-        pre: 3,
         post: 3,
+        pre: 3,
         ..StagePlan::default()
     };
     for stages in 1..=3 {
@@ -311,4 +311,31 @@ fn prime_source_history_uses_the_future_cascade_stride() {
             "history and future must share stride {step}"
         );
     }
+}
+
+#[kithara::test]
+fn production_cascade_prime_history_fits_residency_budget() {
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("sample rate"));
+    let config = WarpConfig::builder()
+        .backend(StretchKind::Signalsmith)
+        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+        .speed(0.05)
+        .build();
+    let mut renderer = Warp::new((), &config).renderer(spec, pools());
+    renderer.prepare_engine_latency(spec).expect("prepared DSP");
+    let capabilities = renderer
+        .engine
+        .as_ref()
+        .expect("prepared engine")
+        .capabilities();
+    let (stages, stretch) = renderer.projection_cascade(capabilities).expect("cascade");
+    assert_eq!(stretch, 3);
+    let plans = stage_plans(capabilities.latency(), stages, stretch);
+    let prime_history = plans[0].pre << stretch;
+    let resident = renderer.residency.as_ref().expect("residency");
+    assert!(
+        resident.history_frames >= prime_history,
+        "history_frames {} must cover stretch-{stretch} prime history {prime_history}",
+        resident.history_frames
+    );
 }

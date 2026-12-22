@@ -46,7 +46,10 @@ async fn capture(temp: &TestTempDir, backend: StretchKind, warped: bool) -> Take
     let harness = playing_deck(temp, backend, true).await;
     let queue = harness.player();
     let mut pcm = Vec::with_capacity(BLOCKS * BLOCK * CHANNELS);
-    let period = Duration::from_secs_f64(512.0 / 48_000.0);
+    let period = Duration::from_secs_f64(
+        f64::from(u32::try_from(BLOCK).expect("block fits u32"))
+            / f64::from(u32::try_from(SAMPLE_RATE).expect("rate fits u32")),
+    );
     let mut warmed = None;
     let mut playback_start = None;
     for block in 0..BLOCKS {
@@ -127,11 +130,11 @@ fn revision(take: &Take, speed: f32) -> u64 {
         .expect("requested region revision")
 }
 
-fn boundary(take: &Take, from: u64, revision: u64) -> usize {
+fn boundary(take: &Take, from: u64, to: u64) -> usize {
     let at = take
         .consumed
         .iter()
-        .position(|event| event.field("render_revision") == Some(revision))
+        .position(|event| event.field("render_revision") == Some(to))
         .expect("region reached the device");
     let previous = &take.consumed[at.checked_sub(1).expect("preceding warped region")];
     let next = &take.consumed[at];

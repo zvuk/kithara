@@ -11,6 +11,8 @@ mod target;
 mod transition;
 
 pub use core::WarpRenderer;
+#[cfg(test)]
+pub(in crate::render) use projected::max_prime_history;
 
 #[cfg(test)]
 mod tests;

@@ -454,23 +454,19 @@ fn a_tighter_budget_replans_a_cached_quantum_before_rendering() {
 fn switching_to_keylock_retains_the_full_reprime_history(#[case] backend: StretchKind) {
     let mut renderer = renderer(&WarpConfig::builder().backend(backend).speed(4.0).build());
     let mut source = 0;
-    for _ in 0..64 {
+    for _ in 0..128 {
         mapped_render(&mut renderer, &mut source, 512);
     }
     renderer.apply(WarpControlsChange::Pitch(Pitch::HELD));
     renderer
-        .set_speed(SpeedCurve::Constant(0.05), 2)
+        .set_speed(SpeedCurve::Constant(0.05), 65_536)
         .expect("speed");
     renderer.prepare_engine_latency(spec()).expect("engine");
-    let latency = renderer
-        .engine
-        .as_ref()
-        .expect("engine")
-        .capabilities()
-        .latency();
-    let needed = latency.first() * 3;
+    let capabilities = renderer.engine.as_ref().expect("engine").capabilities();
+    let needed = crate::render::renderer::max_prime_history(capabilities)
+        .max(capabilities.latency().first() * 3);
     let resident = renderer.residency.as_ref().expect("history");
-    assert!(resident.history_frames >= needed * 4);
+    assert!(resident.history_frames >= needed);
     let (numerator, denominator) = resident
         .history_position(needed as u64)
         .expect("mapped history");
@@ -480,9 +476,39 @@ fn switching_to_keylock_retains_the_full_reprime_history(#[case] backend: Stretc
     );
     let output = mapped_render(&mut renderer, &mut source, 7);
     assert_positions(&output, 0, |frame| {
-        131_072.0 + frame_f64(frame) * f64::from(0.05f32)
+        262_144.0 + frame_f64(frame) * f64::from(0.05f32)
     });
     assert!(output.samples.iter().all(|sample| sample.is_finite()));
+    assert!(output.samples.iter().any(|sample| sample.abs() > 1e-4));
+}
+
+#[kithara::test]
+#[case::signalsmith(StretchKind::Signalsmith)]
+fn projected_packet_cache_advances_output_frontier(#[case] backend: StretchKind) {
+    let mut renderer = renderer(
+        &WarpConfig::builder()
+            .backend(backend)
+            .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+            .speed(0.05)
+            .build(),
+    );
+    let mut source = 0;
+    let output = mapped_render(&mut renderer, &mut source, 5);
+    assert_eq!(output.frames(), 5);
+    let frontier = renderer
+        .prepared_output_frontier()
+        .expect("output frontier")
+        .get();
+    assert!(
+        frontier > 5,
+        "packet cache must advance frontier past 5, got {frontier}"
+    );
+    assert!(
+        renderer
+            .validate_speed_at(&SpeedCurve::Constant(0.5), 5)
+            .is_err(),
+        "speed step inside leftover packet cache must be rejected"
+    );
 }
 
 #[kithara::test]
