@@ -1566,7 +1566,10 @@ runner.cargo.name_filters = ["selenium"]
 runner.cargo.no_capture = true
 default_features = ["kithara-ffi-web-tests/selenium"]
 default_flash = false
-env = { KITHARA_SELENIUM_BROWSER = "firefox" }
+# The first test in the process builds the harness artifacts the whole suite
+# shares: a cold `test_server` build plus the trunk release dist. That one-time
+# cost is longer than a `Heavy` wall budget, and every later test reuses it.
+env = { KITHARA_SELENIUM_BROWSER = "firefox", KITHARA_TEST_HEAVY_TIMEOUT_SECS = "300" }
 
 [perf]
 primary_lane = "flash-on-wreq"
