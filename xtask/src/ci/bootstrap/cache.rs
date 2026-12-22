@@ -6,7 +6,7 @@ use std::{
     path::Path,
     process::{Command, ExitStatus, Stdio},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -336,24 +336,33 @@ fn handle_releasing(error: &io::Error) -> bool {
 /// # Errors
 /// Returns the first error that is not a releasing handle, or the last such
 /// error once the deadline passes.
-fn cleanup_while_releasing<F, P>(
+fn cleanup_while_releasing<F, P, N, S>(
     mut remove: F,
     mut releasing: P,
+    mut now: N,
+    mut sleep: S,
     deadline: Instant,
 ) -> io::Result<()>
 where
     F: FnMut() -> io::Result<()>,
     P: FnMut(&io::Error) -> bool,
+    N: FnMut() -> Instant,
+    S: FnMut(Duration),
 {
     loop {
-        let outcome = remove();
-        let pending = outcome
-            .as_ref()
-            .is_err_and(|error| releasing(error) && Instant::now() < deadline);
-        if !pending {
-            return outcome;
+        let error = match remove() {
+            Ok(()) => return Ok(()),
+            Err(error) if releasing(&error) => error,
+            Err(error) => return Err(error),
+        };
+        let current = now();
+        if current >= deadline {
+            return Err(error);
         }
-        thread::sleep(consts::POLL_INTERVAL);
+        sleep(consts::POLL_INTERVAL.min(deadline.saturating_duration_since(current)));
+        if now() >= deadline {
+            return Err(error);
+        }
     }
 }
 
@@ -365,13 +374,15 @@ fn remove_runtime(runtime: &Path) -> io::Result<()> {
     cleanup_while_releasing(
         || fs::remove_dir_all(runtime),
         handle_releasing,
+        Instant::now,
+        thread::sleep,
         Instant::now() + consts::CLEANUP_TIMEOUT,
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, time::Duration};
+    use std::{cell::Cell, rc::Rc, time::Duration};
 
     use super::*;
 
@@ -394,6 +405,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let runtime = directory.path().join("kithara-bootstrap.test");
         fs::create_dir(&runtime).unwrap();
+        let t0 = Instant::now();
+        let clock = Rc::new(Cell::new(t0));
         let attempts = Cell::new(0);
         cleanup_while_releasing(
             || {
@@ -404,7 +417,15 @@ mod tests {
                 fs::remove_dir_all(&runtime)
             },
             sharing,
-            Instant::now() + consts::CLEANUP_TIMEOUT,
+            {
+                let clock = Rc::clone(&clock);
+                move || clock.get()
+            },
+            {
+                let clock = Rc::clone(&clock);
+                move |step| clock.set(clock.get() + step)
+            },
+            t0 + consts::CLEANUP_TIMEOUT,
         )
         .unwrap();
         assert_eq!(attempts.get(), 3);
@@ -415,6 +436,8 @@ mod tests {
     fn a_real_cleanup_error_is_reported_without_a_retry() {
         let directory = tempfile::tempdir().unwrap();
         let missing = directory.path().join("missing");
+        let t0 = Instant::now();
+        let clock = Rc::new(Cell::new(t0));
         let attempts = Cell::new(0);
         let error = cleanup_while_releasing(
             || {
@@ -422,7 +445,15 @@ mod tests {
                 fs::remove_dir_all(&missing)
             },
             sharing,
-            Instant::now() + consts::CLEANUP_TIMEOUT,
+            {
+                let clock = Rc::clone(&clock);
+                move || clock.get()
+            },
+            {
+                let clock = Rc::clone(&clock);
+                move |step| clock.set(clock.get() + step)
+            },
+            t0 + consts::CLEANUP_TIMEOUT,
         )
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
@@ -431,6 +462,8 @@ mod tests {
 
     #[test]
     fn a_handle_that_stays_open_fails_at_its_deadline() {
+        let t0 = Instant::now();
+        let clock = Rc::new(Cell::new(t0));
         let attempts = Cell::new(0);
         let error = cleanup_while_releasing(
             || {
@@ -438,11 +471,39 @@ mod tests {
                 Err(io::Error::from_raw_os_error(SHARING_VIOLATION))
             },
             sharing,
-            Instant::now() + Duration::from_millis(250),
+            {
+                let clock = Rc::clone(&clock);
+                move || clock.get()
+            },
+            {
+                let clock = Rc::clone(&clock);
+                move |step| clock.set(clock.get() + step)
+            },
+            t0 + Duration::from_millis(250),
         )
         .unwrap_err();
         assert_eq!(error.raw_os_error(), Some(SHARING_VIOLATION));
-        assert!(attempts.get() > 1);
+        assert_eq!(attempts.get(), 3);
+        assert_eq!(clock.get(), t0 + Duration::from_millis(250));
+    }
+
+    #[test]
+    fn an_expired_deadline_does_not_retry() {
+        let t0 = Instant::now();
+        let attempts = Cell::new(0);
+        let error = cleanup_while_releasing(
+            || {
+                attempts.set(attempts.get() + 1);
+                Err(io::Error::from_raw_os_error(SHARING_VIOLATION))
+            },
+            sharing,
+            || t0,
+            |_| unreachable!("sleep must not be called after deadline"),
+            t0,
+        )
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(SHARING_VIOLATION));
+        assert_eq!(attempts.get(), 1);
     }
 
     #[test]
