@@ -493,21 +493,80 @@ fn projected_packet_cache_advances_output_frontier(#[case] backend: StretchKind)
             .build(),
     );
     let mut source = 0;
+    renderer.prepare_engine_latency(spec()).expect("engine");
+    let latency = renderer.engine_latency().get();
+    renderer
+        .prepare_source_window(chunk_meta(source), 64, 5)
+        .expect("prepared 5-frame quantum");
+    let prepared_frontier = renderer
+        .prepared_output_frontier()
+        .expect("prepared output frontier")
+        .get();
+    assert_eq!(
+        prepared_frontier,
+        latency + 8,
+        "preparing 5 frames at stretch-3 packet 8 must reserve latency + 8"
+    );
+    assert!(
+        renderer
+            .validate_speed_at(&SpeedCurve::Constant(0.5), (latency + 7) as u64)
+            .is_err(),
+        "speed step inside prepared stretch-3 packet must be rejected"
+    );
+
     let output = mapped_render(&mut renderer, &mut source, 5);
     assert_eq!(output.frames(), 5);
     let frontier = renderer
         .prepared_output_frontier()
         .expect("output frontier")
         .get();
-    assert!(
-        frontier > 5,
-        "packet cache must advance frontier past 5, got {frontier}"
+    assert_eq!(
+        frontier,
+        latency + 3,
+        "remaining 3 frames of 8-frame stretch-3 packet must advance frontier"
     );
     assert!(
         renderer
-            .validate_speed_at(&SpeedCurve::Constant(0.5), 5)
+            .validate_speed_at(&SpeedCurve::Constant(0.5), (latency + 2) as u64)
             .is_err(),
         "speed step inside leftover packet cache must be rejected"
+    );
+    assert!(
+        renderer
+            .validate_speed_at(&SpeedCurve::Constant(0.5), (latency + 3) as u64)
+            .is_ok(),
+        "speed step at leftover packet boundary must be accepted"
+    );
+}
+
+#[kithara::test]
+#[case::signalsmith(StretchKind::Signalsmith)]
+fn mapped_drain_clears_leftover_packet_cache(#[case] backend: StretchKind) {
+    let mut renderer = renderer(
+        &WarpConfig::builder()
+            .backend(backend)
+            .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+            .speed(0.05)
+            .build(),
+    );
+    let mut source = 0;
+    let output = mapped_render(&mut renderer, &mut source, 73);
+    assert_eq!(output.frames(), 73);
+    renderer.finish_input();
+    while renderer.drain(64).expect("drain").is_some() {}
+    assert_eq!(
+        renderer
+            .prepared_output_frontier()
+            .expect("frontier after drain")
+            .get(),
+        0,
+        "completed mapped drain must clear leftover packet cache"
+    );
+    assert!(
+        renderer
+            .validate_speed_at(&SpeedCurve::Constant(0.5), 0)
+            .is_ok(),
+        "speed step at 0 after completed drain must be accepted"
     );
 }
 

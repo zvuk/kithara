@@ -1,10 +1,12 @@
 //! Queue corpus: `rhythm_wav_deck_b_120bpm_48k`, fixed stereo 48 kHz pulses.
 //! Asset ids are content addresses in the fixture manifest. The same asset
-//! and product decoder supply an independent unity control. Commands request
-//! 0.8, 1.0, then 1.25; assertions use consumed source/output coordinates,
-//! not command submission time or an assumed render-ahead depth.
-//! Settled body PCM is bit-exact. Boundary gaps are at most one frame.
-//! Three held-out control beats must land within 15 ms in the unity body.
+//! and product decoder supply an independent unity control.
+//!
+//! Commands request 0.8, 1.0, then 1.25; assertions use consumed
+//! source/output coordinates, not command submission time or an assumed
+//! render-ahead depth. Settled body PCM is bit-exact. Boundary gaps are at
+//! most one frame. Three held-out control beats must land within 15 ms in
+//! the unity body.
 
 use ::kithara::{
     platform::time::{self, Duration},

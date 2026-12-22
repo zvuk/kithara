@@ -45,7 +45,7 @@ where
             .max(
                 latency
                     .first()
-                    .saturating_mul(super::projected::LEAD_HISTORY_FACTOR),
+                    .saturating_mul(crate::consts::LEAD_HISTORY_FACTOR),
             )
             .max(super::projected::max_prime_history(capabilities));
         let source_tail = Self::latency_source_tail(capabilities);

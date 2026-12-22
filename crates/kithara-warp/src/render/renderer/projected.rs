@@ -15,8 +15,6 @@ use super::{
 #[path = "tests/projected_tests.rs"]
 mod tests;
 
-pub(in crate::render) const LEAD_HISTORY_FACTOR: usize = 12;
-
 pub(in crate::render) struct Projection {
     pub(in crate::render) engines: [Box<dyn ElasticEngine>; 2],
     pub(in crate::render) buffers: [SampleBuffer; 2],
@@ -85,7 +83,7 @@ pub(in crate::render) fn max_prime_history(capabilities: ElasticCapabilities) ->
     let max_lookahead = latency
         .first()
         .saturating_add(latency.second())
-        .saturating_mul(LEAD_HISTORY_FACTOR)
+        .saturating_mul(crate::consts::LEAD_HISTORY_FACTOR)
         .min(latency.first().saturating_mul(24));
     let mut max_history = 0;
     for stretch in 1..=3 {
@@ -122,11 +120,11 @@ pub(super) fn cascade_for(
     let max_lookahead = latency
         .first()
         .saturating_add(latency.second())
-        .saturating_mul(LEAD_HISTORY_FACTOR)
+        .saturating_mul(crate::consts::LEAD_HISTORY_FACTOR)
         .min(latency.first().saturating_mul(24));
     let max_history = latency
         .first()
-        .saturating_mul(LEAD_HISTORY_FACTOR)
+        .saturating_mul(crate::consts::LEAD_HISTORY_FACTOR)
         .max(max_prime_history(capabilities));
     let mut stages = raw_stages;
     let mut stretch_stages = 0;

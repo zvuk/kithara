@@ -2,11 +2,12 @@
 //! sampled at the fixture spec. Source frame zero is the signal origin.
 //! No encoded file, random seed, network input, or detector estimate sets the
 //! expected pitch. Output coordinates exclude priming; analysis starts after
-//! the reported output latency plus one second. The next second is measured.
+//! the reported output latency plus one second and measures the next second.
+//!
 //! Rates include the effective extrema, unity, and the retained product rates
 //! 0.8, 0.94, 1.07, 1.08, 1.2, and 1.25. Keylock needs support; masked
 //! controls use the declared vinyl or Identity law. Pitch tolerance is five
-//! cents, source-coordinate tolerance is 1e-6 frame, and drain must terminate.
+//! cents, source-coordinate tolerance is 1e-6 frame, and drain must stop.
 
 use kithara_signal::{AudioChunk, AudioChunkInfo};
 use kithara_stretch::{BackendCapabilities, StretchKind};
@@ -257,9 +258,6 @@ fn admitted_extrema_keep_transients_on_the_source_clock(#[case] backend: Stretch
     }
 }
 
-/// A short terminal source exercises partial quanta at both admitted extrema.
-/// Zero-budget calls cannot emit; seven-frame drains cannot exceed that budget
-/// or emit samples starting past EOF. A repeated drain stays complete.
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]

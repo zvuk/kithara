@@ -351,7 +351,7 @@ impl SourceResidency {
         latency
             .first()
             .checked_add(latency.second())
-            .and_then(|lead| lead.checked_mul(super::projected::LEAD_HISTORY_FACTOR))
+            .and_then(|lead| lead.checked_mul(crate::consts::LEAD_HISTORY_FACTOR))
             .and_then(|lead| lead.checked_add(history))
             .and_then(|frames| frames.checked_add(source))
             .and_then(|frames| frames.checked_add(2 * crate::consts::SOURCE_RADIUS))

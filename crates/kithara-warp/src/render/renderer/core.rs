@@ -262,12 +262,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             scratch.clear();
         }
         self.clear_pending_source();
-        if let Some(projection) = self.projection.as_mut() {
-            projection.feed = None;
-            projection.audible = None;
-            projection.cached_span = None;
-            projection.discard_output();
-        }
+        self.clear_projection_cache();
         self.last_input_meta = None;
         self.output_start_meta = None;
         self.applied_pitch = f64::NAN;
@@ -573,18 +568,36 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         } else {
             0
         };
-        let retained = frames
-            .max(cached)
-            .checked_add(latency)
-            .ok_or(WarpRenderError::InvalidSourceGeometry)?;
         let Some(engine) = self.engine.as_ref() else {
+            let retained = frames
+                .max(cached)
+                .checked_add(latency)
+                .ok_or(WarpRenderError::InvalidSourceGeometry)?;
             return Ok(FrameCount::new(retained));
         };
         let capabilities = engine.capabilities();
         let Some((_, maximum)) =
             self.native_projection_rates(capabilities, self.pitch_controls().keylock())?
         else {
-            return Ok(FrameCount::new(retained));
+            let bound = if self.current_pitch_engine && !self.keylocked_unity() && frames > cached {
+                let (_, stretch_stages) = self.projection_cascade(capabilities)?;
+                let packet = 1_usize << stretch_stages;
+                cached
+                    .checked_add(
+                        (frames - cached)
+                            .div_ceil(packet)
+                            .checked_mul(packet)
+                            .ok_or(WarpRenderError::InvalidSourceGeometry)?,
+                    )
+                    .ok_or(WarpRenderError::InvalidSourceGeometry)?
+            } else {
+                frames.max(cached)
+            };
+            return Ok(FrameCount::new(
+                bound
+                    .checked_add(latency)
+                    .ok_or(WarpRenderError::InvalidSourceGeometry)?,
+            ));
         };
         let bound = if frames > cached {
             frames

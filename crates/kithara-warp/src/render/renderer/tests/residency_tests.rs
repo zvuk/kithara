@@ -338,9 +338,8 @@ fn glide_residency_does_not_measure_unrelated_keylock_backends() {
 }
 
 #[kithara::test]
-#[cfg(all(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[case::signalsmith(StretchKind::Signalsmith)]
-#[case::bungee(StretchKind::Bungee)]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn residency_measures_only_selected_backend(#[case] backend: StretchKind) {
     let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let varispeed_config = WarpConfig::builder()
@@ -362,7 +361,7 @@ fn residency_measures_only_selected_backend(#[case] backend: StretchKind) {
     let expected = capabilities
         .latency()
         .first()
-        .saturating_mul(projected::LEAD_HISTORY_FACTOR)
+        .saturating_mul(crate::consts::LEAD_HISTORY_FACTOR)
         .max(max_prime_history(capabilities))
         .max(32);
 
