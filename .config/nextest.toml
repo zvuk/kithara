@@ -87,9 +87,9 @@ retries = 1
 [profile.ci.junit]
 path = "junit.xml"
 
-# Instrumented coverage lane. Profiles inherit `default`; the only difference is
-# the `sync_product_matrix::queue::*` deadline below. That deadline is calibrated
-# for uninstrumented runs, where the slowest case needs ~5 s; llvm-cov
+# Instrumented coverage lane. Profiles inherit `default`; the differences are
+# the two deadlines below. The `sync_product_matrix::queue::*` deadline is
+# calibrated for uninstrumented runs, where the slowest case needs ~5 s; llvm-cov
 # instrumentation multiplies the same work to ~27 s, which leaves the inherited
 # 30 s without headroom. 120 s is ~4x the slowest instrumented case observed.
 [profile.coverage]
@@ -97,6 +97,14 @@ path = "junit.xml"
 [[profile.coverage.overrides]]
 filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)'
 slow-timeout = { period = "120s", terminate-after = 1 }
+
+# The Draft admission qualification starts real Cargo and Nextest processes in
+# a fixture workspace. Uninstrumented lanes finish it in about 2 s. The
+# instrumented lane took 57 to 110 s when it passed and once outgrew the
+# inherited 120 s backstop. 300 s is ~2.7x the slowest instrumented pass seen.
+[[profile.coverage.overrides]]
+filter = 'package(=kithara-devtools-test) and test(=package_build_workspace_tests::an_admitted_lane_compares_only_its_draft_selection)'
+slow-timeout = { period = "300s", terminate-after = 1 }
 
 # Manual endurance runs use the bounded radio override below; CI stays short.
 [profile.radio-soak]

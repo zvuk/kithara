@@ -1334,9 +1334,11 @@ fn assert_callback_within_budget(
         ?budget,
         "production rack callback phase medians"
     );
+    // RTSan and llvm-cov instrumentation multiply the callback's CPU cost, so an
+    // instrumented build cannot qualify a realtime deadline.
     for (phase, median_callback) in [("loaded", loaded_median), ("muted", muted_median)] {
         assert!(
-            cfg!(rtsan) || median_callback < budget,
+            cfg!(any(coverage, rtsan)) || median_callback < budget,
             "{phase} median callback {median_callback:?} >= {budget:?} at {rate_hz} Hz / {block_frames} frames"
         );
     }
