@@ -1773,18 +1773,23 @@ async fn shared_build(
 }
 
 fn build_test_server() -> Result<PathBuf, String> {
+    let target_dir = selenium_target_dir();
     println!("[selenium] building test server");
     let mut build = Command::new("cargo");
-    build.current_dir(repo_root()).args([
-        "build",
-        "-p",
-        "kithara-integration-tests",
-        "--no-default-features",
-        "--features",
-        "audio",
-        "--bin",
-        "test_server",
-    ]);
+    build
+        .current_dir(repo_root())
+        .args([
+            "build",
+            "-p",
+            "kithara-integration-tests",
+            "--no-default-features",
+            "--features",
+            "audio",
+            "--bin",
+            "test_server",
+            "--target-dir",
+        ])
+        .arg(&target_dir);
     let status = build
         .status()
         .map_err(|err| format!("failed to build test server: {err}"))?;
@@ -1792,7 +1797,9 @@ fn build_test_server() -> Result<PathBuf, String> {
         return Err(format!("test server build failed: {status}"));
     }
 
-    Ok(selenium_target_dir().join("debug").join("test_server"))
+    Ok(target_dir
+        .join("debug")
+        .join(format!("test_server{}", std::env::consts::EXE_SUFFIX)))
 }
 
 fn build_trunk_dist() -> Result<PathBuf, String> {
