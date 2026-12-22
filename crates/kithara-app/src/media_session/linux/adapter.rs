@@ -135,7 +135,13 @@ impl LinuxMprisAdapter {
 
 impl MediaSessionAdapter for LinuxMprisAdapter {
     fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
-        let art_url = self.sync_artwork(state)?;
+        let art_url = match self.sync_artwork(state) {
+            Ok(url) => url,
+            Err(error) => {
+                warn!(%error, "Linux MPRIS artwork sync failed; publishing without cover");
+                None
+            }
+        };
         self.commands
             .send(BusCmd::Publish(Box::new(state.clone()), art_url))
             .map_err(|_| backend_err("mpris task stopped"))
@@ -213,4 +219,76 @@ async fn apply_publish(
         MprisPlayer::seeked(emitter, pos_us).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use kithara::{host::DeckId, platform::sync::Arc};
+    use kithara_test_utils::kithara;
+
+    use super::{BusCmd, LinuxMprisAdapter, ProjectedMediaState, UnboundedReceiver, tokio_mpsc};
+    use super::super::bridge::{MediaMetadata, MediaSessionAdapter, PlaybackStatus};
+
+    const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    fn channel_adapter() -> (LinuxMprisAdapter, UnboundedReceiver<BusCmd>) {
+        let (commands, rx) = tokio_mpsc::unbounded_channel();
+        (
+            LinuxMprisAdapter {
+                artwork: None,
+                artwork_dir: None,
+                task: None,
+                commands,
+            },
+            rx,
+        )
+    }
+
+    fn projected(artwork_digest: u64) -> ProjectedMediaState {
+        ProjectedMediaState {
+            deck_id: DeckId::allocate().expect("deck id"),
+            metadata: MediaMetadata {
+                artwork: Some(Arc::new(PNG_MAGIC.to_vec())),
+                artwork_digest: Some(artwork_digest),
+                title: "track".to_owned(),
+                ..MediaMetadata::default()
+            },
+            track_key: Some((0xabc, 1, 0)),
+            status: PlaybackStatus::Playing,
+            position_secs: 1.0,
+            rate: 1.0,
+            seek_seq: 0,
+        }
+    }
+
+    fn published_art_url(rx: &mut UnboundedReceiver<BusCmd>) -> Option<String> {
+        match rx.try_recv().expect("publish command") {
+            BusCmd::Publish(_, art_url) => art_url,
+            BusCmd::Stop => panic!("expected publish"),
+        }
+    }
+
+    #[kithara::test]
+    fn artwork_write_failure_still_publishes_without_cover() {
+        let (mut adapter, mut rx) = channel_adapter();
+        adapter
+            .publish(&projected(1))
+            .expect("first publish with cover");
+        assert!(
+            published_art_url(&mut rx)
+                .expect("cover url")
+                .starts_with("file:")
+        );
+
+        let dir = adapter.artwork_dir.as_ref().expect("artwork dir").path();
+        let blocked = dir.join("cover-0000000000000002.png.tmp");
+        fs::create_dir(&blocked).expect("block cover tmp path");
+
+        adapter
+            .publish(&projected(2))
+            .expect("metadata publish after artwork failure");
+        assert_eq!(published_art_url(&mut rx), None);
+    }
 }

@@ -1,9 +1,10 @@
 use std::io::Cursor;
 
 use image::{ImageFormat, ImageReader};
+use kithara::platform::sync::Mutex;
 use tracing::warn;
 
-use super::bridge::{MediaAdapterError, ProjectedMediaState};
+use super::bridge::{MediaAdapterError, ProjectedMediaState, TrackKey};
 
 pub(crate) fn transcode_webp_to_png(bytes: &[u8]) -> Result<Vec<u8>, MediaAdapterError> {
     let image = ImageReader::new(Cursor::new(bytes))
@@ -52,6 +53,30 @@ pub(crate) fn publish_smtc<B: SmtcBackend>(
     backend.update()
 }
 
+fn publish_smtc_session<B: SmtcBackend>(
+    backend: &mut B,
+    published_track_key: &Mutex<Option<TrackKey>>,
+    last_artwork_digest: &mut Option<u64>,
+    state: &ProjectedMediaState,
+) -> Result<(), MediaAdapterError> {
+    let reuse_artwork = state.metadata.artwork.is_some()
+        && state.metadata.artwork_digest.is_some()
+        && state.metadata.artwork_digest == *last_artwork_digest;
+    if reuse_artwork {
+        backend.set_metadata(state)?;
+        backend.update()?;
+    } else {
+        publish_smtc(backend, state)?;
+        *last_artwork_digest = state
+            .metadata
+            .artwork
+            .as_ref()
+            .and(state.metadata.artwork_digest);
+    }
+    *published_track_key.lock() = state.track_key;
+    Ok(())
+}
+
 #[cfg(target_os = "windows")]
 mod smtc {
     use std::fmt::Display;
@@ -79,7 +104,7 @@ mod smtc {
             MediaAdapterError, MediaRemoteEvent, MediaSessionAdapter, PlaybackStatus,
             ProjectedMediaState, TrackKey,
         },
-        SmtcBackend, publish_smtc,
+        SmtcBackend, publish_smtc_session,
     };
     use crate::engine::DeckCmd;
 
@@ -193,7 +218,9 @@ mod smtc {
                 PlaybackStatus::Stopped => MediaPlaybackStatus::Stopped,
             };
             self.controls.SetPlaybackStatus(status).map_err(win_err)?;
-            self.controls.SetPlaybackRate(state.rate).map_err(win_err)?;
+            self.controls
+                .SetPlaybackRate(state.elapsed_rate())
+                .map_err(win_err)?;
 
             let updater = self.controls.DisplayUpdater().map_err(win_err)?;
             updater.SetType(MediaPlaybackType::Music).map_err(win_err)?;
@@ -248,22 +275,15 @@ mod smtc {
 
     impl MediaSessionAdapter for WindowsSmtcAdapter {
         fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
-            *self.published_track_key.lock() = state.track_key;
-            if state.metadata.artwork.is_some()
-                && state.metadata.artwork_digest.is_some()
-                && state.metadata.artwork_digest == self.last_artwork_digest
-            {
-                self.set_metadata(state)?;
-                return self.update();
-            }
-            let result = publish_smtc(self, state);
-            if result.is_ok() {
-                self.last_artwork_digest = state
-                    .metadata
-                    .artwork
-                    .as_ref()
-                    .and(state.metadata.artwork_digest);
-            }
+            let published_track_key = Arc::clone(&self.published_track_key);
+            let mut last_artwork_digest = self.last_artwork_digest;
+            let result = publish_smtc_session(
+                self,
+                &published_track_key,
+                &mut last_artwork_digest,
+                state,
+            );
+            self.last_artwork_digest = last_artwork_digest;
             result
         }
 
@@ -338,3 +358,126 @@ mod smtc {
 
 #[cfg(target_os = "windows")]
 pub(crate) use smtc::WindowsSmtcAdapter;
+
+#[cfg(test)]
+mod tests {
+    use kithara::{host::DeckId, platform::sync::Arc};
+    use kithara_test_utils::kithara;
+
+    use super::{
+        MediaAdapterError, Mutex, ProjectedMediaState, SmtcBackend, TrackKey, publish_smtc_session,
+    };
+    use super::super::bridge::{MediaMetadata, PlaybackStatus};
+
+    const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    struct MockSmtcBackend {
+        fail_metadata: bool,
+        fail_update: bool,
+    }
+
+    impl SmtcBackend for MockSmtcBackend {
+        fn clear_thumbnail(&mut self) -> Result<(), MediaAdapterError> {
+            Ok(())
+        }
+
+        fn set_metadata(&mut self, _: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
+            if self.fail_metadata {
+                Err("synthetic metadata error".to_owned())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn set_thumbnail_png(&mut self, png_bytes: &[u8]) -> Result<(), MediaAdapterError> {
+            assert!(png_bytes.starts_with(PNG_MAGIC));
+            Ok(())
+        }
+
+        fn update(&mut self) -> Result<(), MediaAdapterError> {
+            if self.fail_update {
+                Err("synthetic update error".to_owned())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn projected(track_key: TrackKey, artwork_digest: Option<u64>) -> ProjectedMediaState {
+        ProjectedMediaState {
+            deck_id: DeckId::allocate().expect("deck id"),
+            metadata: MediaMetadata {
+                artwork: artwork_digest.map(|_| Arc::new(PNG_MAGIC.to_vec())),
+                artwork_digest,
+                title: "track".to_owned(),
+                ..MediaMetadata::default()
+            },
+            track_key: Some(track_key),
+            status: PlaybackStatus::Playing,
+            position_secs: 1.0,
+            rate: 1.0,
+            seek_seq: 0,
+        }
+    }
+
+    #[kithara::test]
+    fn failed_smtc_publish_keeps_previous_track_anchor() {
+        let published_track_key = Mutex::new(None);
+        let mut last_artwork_digest = None;
+        let mut backend = MockSmtcBackend {
+            fail_metadata: false,
+            fail_update: false,
+        };
+        let first = projected((1, 1, 0), None);
+        publish_smtc_session(
+            &mut backend,
+            &published_track_key,
+            &mut last_artwork_digest,
+            &first,
+        )
+        .expect("first publish");
+        assert_eq!(*published_track_key.lock(), Some((1, 1, 0)));
+
+        backend.fail_metadata = true;
+        let second = projected((2, 1, 0), None);
+        publish_smtc_session(
+            &mut backend,
+            &published_track_key,
+            &mut last_artwork_digest,
+            &second,
+        )
+        .expect_err("failed publish");
+        assert_eq!(*published_track_key.lock(), Some((1, 1, 0)));
+    }
+
+    #[kithara::test]
+    fn failed_smtc_artwork_reuse_keeps_previous_track_anchor() {
+        let published_track_key = Mutex::new(None);
+        let mut last_artwork_digest = None;
+        let mut backend = MockSmtcBackend {
+            fail_metadata: false,
+            fail_update: false,
+        };
+        let first = projected((1, 1, 0), Some(7));
+        publish_smtc_session(
+            &mut backend,
+            &published_track_key,
+            &mut last_artwork_digest,
+            &first,
+        )
+        .expect("first publish");
+        assert_eq!(last_artwork_digest, Some(7));
+
+        backend.fail_update = true;
+        let second = projected((2, 1, 0), Some(7));
+        publish_smtc_session(
+            &mut backend,
+            &published_track_key,
+            &mut last_artwork_digest,
+            &second,
+        )
+        .expect_err("failed reuse publish");
+        assert_eq!(*published_track_key.lock(), Some((1, 1, 0)));
+        assert_eq!(last_artwork_digest, Some(7));
+    }
+}
