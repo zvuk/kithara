@@ -23,6 +23,7 @@ use crate::{
     expand::ExpandedNode,
     iced::{
         controls::sync_tree_scroll,
+        immediate::Pressed,
         picker::{hosted_picker_overlay, sync_picker},
         table::sync_table_scroll,
         text_input::sync_text_input,
@@ -477,6 +478,16 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
                 &mut unfocus,
             );
         }
+        if captured.event
+            && let Some(mut pressed) = Pressed::of(input, cursor)
+        {
+            self.child.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                &mut pressed,
+            );
+        }
         if !captured.event && !child_first {
             self.child.as_widget_mut().update(
                 &mut tree.children[0],
@@ -660,7 +671,12 @@ fn captures_event(
     let routed_answered = answered
         && matches!(
             input,
-            Some(Input::InputMethod(_) | Input::KeyPressed { .. } | Input::KeyReleased { .. })
+            Some(
+                Input::InputMethod(_)
+                    | Input::KeyPressed { .. }
+                    | Input::KeyReleased { .. }
+                    | Input::Wheel(_)
+            )
         );
     let pointer_retained = pointer_captured && matches!(input, Some(Input::Pointer(_)));
     scroll_answered || routed_answered || control_pointer_answered || pointer_retained
@@ -5071,10 +5087,14 @@ mod tests {
             &Rectangle::with_size(viewport),
         );
         assert!(
-            !shell.is_event_captured(),
-            "a knob wheel emission does not retain the engine capture slot"
+            shell.is_event_captured(),
+            "a knob wheel emission is taken from the scroll around it"
         );
         drop(shell);
+        assert!(
+            !tree.state.downcast_ref::<State>().engine.captures_pointer(),
+            "a knob wheel emission does not retain the engine pointer slot"
+        );
         assert_eq!(
             messages.len(),
             1,

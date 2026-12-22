@@ -60,6 +60,7 @@ pub enum ExpandedNode {
         children: Vec<Self>,
     },
     Scroll {
+        /// The viewport's document path, which its skin override names.
         id: InternId,
         size: Option<SizeSpec>,
         child: Box<Self>,

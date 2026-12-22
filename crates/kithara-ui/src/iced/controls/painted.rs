@@ -1655,10 +1655,7 @@ mod indexed {
         let cancel = Input::Pointer(crate::interact::mouse(PointerPhase::Cancel, None));
         let hit = Hit::new(None, bounds().into());
         let (_, cancelled) = gesture.indexed_input(&mut state, cancel, &hit, 2, map);
-        assert_eq!(
-            cancelled.propagation(),
-            crate::interact::Propagation::Captured
-        );
+        assert!(!cancelled.is_captured());
         assert_eq!(cancelled.ownership(), PointerOwnership::Release);
         assert_eq!(cancelled.value(), None);
         assert_eq!(state.index.visual().pressed_origin, None);

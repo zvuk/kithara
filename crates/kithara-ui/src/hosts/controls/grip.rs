@@ -182,9 +182,8 @@ impl IndexPress {
                 Some(_) => Outcome::captured().with_ownership(PointerOwnership::Release),
                 None => Outcome::IGNORED,
             },
-            PointerPhase::Cancel | PointerPhase::DoubleClick | PointerPhase::Leave
-                if pressed_origin.is_some() =>
-            {
+            PointerPhase::Cancel => Outcome::IGNORED.with_ownership(PointerOwnership::Release),
+            PointerPhase::DoubleClick | PointerPhase::Leave if pressed_origin.is_some() => {
                 Outcome::captured().with_ownership(PointerOwnership::Release)
             }
             PointerPhase::LongPress | PointerPhase::Move | PointerPhase::MoveLongPress
@@ -193,7 +192,6 @@ impl IndexPress {
                 Outcome::captured()
             }
             PointerPhase::Down
-            | PointerPhase::Cancel
             | PointerPhase::DoubleClick
             | PointerPhase::Leave
             | PointerPhase::LongPress

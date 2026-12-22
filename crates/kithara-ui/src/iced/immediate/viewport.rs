@@ -1,3 +1,5 @@
+use std::any::Any;
+
 use iced::{
     Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{
@@ -8,21 +10,27 @@ use iced::{
         mouse::Interaction,
         overlay, renderer,
         widget::{
-            Operation, Tree,
+            Id, Operation, Tree,
             tree::{State, Tag},
         },
     },
     widget::canvas::Frame,
 };
-use kithara_platform::time::Instant;
 
 use crate::{
     backends::{finish, replay_ordered},
     draw::{DrawListBuilder, Rect},
     hosts::scroll::{Bar, Window},
-    interact::iced as iced_interact,
+    interact::{CursorShape, Hit, Input, Outcome, PointerOwnership, iced as iced_interact},
     render::{Published, Skin},
 };
+
+/// The window a viewport keeps between frames, and whether the last press
+/// landed inside it. Keys reach a rack only after such a press.
+struct Held {
+    focused: bool,
+    window: Window,
+}
 
 /// A window over a child taller than itself.
 ///
@@ -87,7 +95,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
             );
         });
         let mut list = DrawListBuilder::default();
-        tree.state.downcast_ref::<Window>().indicate(
+        tree.state.downcast_ref::<Held>().window.indicate(
             Rect {
                 h: bounds.height,
                 w: bounds.width,
@@ -129,7 +137,8 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
             .layout(&mut tree.children[0], renderer, &inner);
         let offset = tree
             .state
-            .downcast_mut::<Window>()
+            .downcast_mut::<Held>()
+            .window
             .measured(child.size().height, size.height);
         child.move_to_mut(Point::new(0.0, -offset));
         Node::with_children(size, vec![child])
@@ -144,6 +153,11 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         renderer: &Renderer,
     ) -> Interaction {
         let bounds = layout.bounds();
+        let window = &tree.state.downcast_ref::<Held>().window;
+        let shape = window.cursor(&iced_interact::hit(bounds, cursor), Bar::new(self.skin));
+        if shape != CursorShape::None {
+            return shape.into();
+        }
         layout
             .children()
             .next()
@@ -171,6 +185,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         };
         operation.container(None, bounds);
         operation.traverse(&mut |operation| {
+            operation.custom(None, bounds, tree.state.downcast_mut::<Held>());
             self.child
                 .as_widget_mut()
                 .operate(&mut tree.children[0], child, renderer, operation);
@@ -200,15 +215,19 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
     }
 
     fn state(&self) -> State {
-        State::new(Window::new())
+        State::new(Held {
+            focused: false,
+            window: Window::new(),
+        })
     }
 
     fn tag(&self) -> Tag {
-        Tag::of::<Window>()
+        Tag::of::<Held>()
     }
 
-    /// The window consumes wheel events while it can scroll. At either travel
-    /// limit, events pass to the enclosing container.
+    /// The window hears its own gesture before the child does, and the child
+    /// then hears the event as one outside itself. A plain window also takes
+    /// the wheel first. A rack takes only what its child left.
     fn update(
         &mut self,
         tree: &mut Tree,
@@ -221,50 +240,149 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        let bar = Bar::new(self.skin);
+        let held = tree.state.downcast_mut::<Held>();
         if matches!(
             event,
             Event::Window(iced::window::Event::RedrawRequested(_))
-        ) && tree
-            .state
-            .downcast_ref::<Window>()
-            .thumb_use(false, Instant::now())
-            .animating()
+        ) && held.window.animating(bar)
         {
             shell.request_redraw();
         }
-        if let Some(input) = iced_interact::input_at(event, cursor) {
-            let hit = iced_interact::hit(bounds, cursor);
-            let window = tree.state.downcast_mut::<Window>();
-            if window.pointer(input, &hit, Bar::new(self.skin)) {
-                shell.capture_event();
-                shell.invalidate_layout();
-                shell.request_redraw();
-                return;
-            }
-        }
-        if cursor.is_over(bounds)
-            && let Some(input) = iced_interact::input(event)
-            && tree.state.downcast_mut::<Window>().wheel(input)
-        {
-            shell.capture_event();
-            shell.invalidate_layout();
-            shell.request_redraw();
-            return;
-        }
+        let input = iced_interact::input_at(event, cursor);
+        let hit = iced_interact::hit(bounds, cursor);
+        let taken = input.is_some_and(|input| settle(held.first(input, &hit, bar), shell));
+        let within = if taken || (starts_gesture(event) && bar.covers(&hit)) {
+            mouse::Cursor::Unavailable
+        } else if starts_gesture(event) {
+            clipped(cursor, bounds)
+        } else {
+            cursor
+        };
         let Some(child) = layout.children().next() else {
             return;
         };
+        let shown = bounds.intersection(viewport);
         self.child.as_widget_mut().update(
             &mut tree.children[0],
             event,
             child,
-            cursor,
+            within,
             renderer,
             clipboard,
             shell,
-            viewport,
+            &shown.unwrap_or_default(),
         );
+        if let Some(input) = input
+            && bar.rack()
+            && shown.is_some()
+            && !shell.is_event_captured()
+        {
+            let held = tree.state.downcast_mut::<Held>();
+            settle(held.unclaimed(input, &hit, bar), shell);
+        }
     }
+}
+
+impl Held {
+    /// Offers the window what it hears before its child. A primary press gives
+    /// it the keys or takes them away.
+    fn first(&mut self, input: Input<'_>, hit: &Hit, bar: Bar) -> Outcome<f32> {
+        match input {
+            Input::Wheel(_) if !bar.rack() => self.unclaimed(input, hit, bar),
+            Input::Pointer(pointer) => {
+                if pointer.presses_primary() {
+                    self.focused = hit.over();
+                }
+                self.window.pointer(input, hit, bar)
+            }
+            _ => Outcome::IGNORED,
+        }
+    }
+
+    /// Offers the window an input that no control took. A key reaches it only
+    /// while it holds the keys, any other input only over it.
+    fn unclaimed(&mut self, input: Input<'_>, hit: &Hit, bar: Bar) -> Outcome<f32> {
+        let reaches = match input {
+            Input::KeyPressed { .. } => self.focused,
+            _ => hit.over(),
+        };
+        if reaches {
+            self.window.unclaimed(input, hit, bar)
+        } else {
+            Outcome::IGNORED
+        }
+    }
+}
+
+/// Tells every window about a primary press that a control above them took.
+/// A window under the press takes the keys, and any other gives them up. A
+/// gesture whose lift never came ends.
+pub(crate) struct Pressed {
+    /// Where the press landed, or `None` outside the window that holds the
+    /// widgets under visit.
+    at: Option<Point>,
+}
+
+impl Pressed {
+    /// The notice of `input`, if that is a primary press.
+    pub(crate) fn of(input: Option<Input<'_>>, cursor: mouse::Cursor) -> Option<Self> {
+        let pressed = matches!(input, Some(Input::Pointer(pointer)) if pointer.presses_primary());
+        pressed.then(|| Self {
+            at: cursor.position(),
+        })
+    }
+}
+
+impl Operation for Pressed {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        let at = self.at;
+        operate(self);
+        self.at = at;
+    }
+
+    fn custom(&mut self, _id: Option<&Id>, bounds: Rectangle, state: &mut dyn Any) {
+        if let Some(held) = state.downcast_mut::<Held>() {
+            self.at = self.at.filter(|at| bounds.contains(*at));
+            held.focused = self.at.is_some();
+            held.window.let_go();
+        }
+    }
+}
+
+/// Whether `event` starts a gesture. A gesture already under way keeps its
+/// pointer when that pointer leaves the window.
+const fn starts_gesture(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. })
+            | Event::Touch(iced::touch::Event::FingerPressed { .. })
+    )
+}
+
+/// The pointer as the children of one box see it: itself while it is inside
+/// that box, and nothing at all while it is outside. A child laid out past the
+/// edge of a viewport is not under a pointer that never entered it, whatever
+/// the child's own layout still says its box is.
+pub(crate) fn clipped(cursor: mouse::Cursor, bounds: Rectangle) -> mouse::Cursor {
+    match cursor.position() {
+        Some(point) if bounds.contains(point) => cursor,
+        Some(_) | None => mouse::Cursor::Unavailable,
+    }
+}
+
+/// Shows what the window did with an input, and answers whether it took it.
+fn settle(outcome: Outcome<f32>, shell: &mut Shell<'_, Published>) -> bool {
+    if outcome.is_captured() {
+        shell.capture_event();
+    }
+    if outcome.has_value() {
+        shell.invalidate_layout();
+    }
+    if outcome.has_value() || outcome.ownership() != PointerOwnership::Unchanged {
+        shell.request_redraw();
+    }
+    outcome.is_captured()
 }
 
 impl<'a> From<Viewport<'a>> for Element<'a, Published> {

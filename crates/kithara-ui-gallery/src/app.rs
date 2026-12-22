@@ -97,7 +97,7 @@ impl Gallery {
     pub fn mounted() -> Self {
         let resolver = resolver();
         let endpoints = crate::demo::registry();
-        let skin = builtin::skin().document();
+        let skin = crate::demo::reads::skins()[0].document();
         let view = ViewState::default();
         Self {
             screens: Screens::new(

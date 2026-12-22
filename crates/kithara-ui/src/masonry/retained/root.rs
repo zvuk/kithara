@@ -32,12 +32,12 @@ use crate::{
     draw::{Pt, Rect},
     hosts::drag::DragSession,
     interact::{
-        CursorShape,
-        masonry::{changes_modifiers, cursor_icon},
+        CursorShape, Input,
+        masonry::{changes_modifiers, cursor_icon, portable_text_input},
     },
     masonry::{
-        external::ExternalImageDeclaration, poses::placements, shader::ShaderDeclaration,
-        vis::VisDeclaration,
+        external::ExternalImageDeclaration, poses::placements, rack::Racks,
+        shader::ShaderDeclaration, vis::VisDeclaration,
     },
     render::{Published, document::Ctx},
 };
@@ -52,11 +52,12 @@ pub struct MasonryRoot<Action> {
     root: RenderRoot,
     actions: Vec<Action>,
     blocks: Vec<Within<BlockRegistration>>,
-    boxes: Vec<NodeBox>,
+    boxes: Vec<Rc<NodeBox>>,
     engines: Vec<Within<Rc<HostedEngine>>>,
     native: Vec<WidgetId>,
     platform: Vec<RenderRootSignal>,
     popovers: Vec<Within<PopoverRegistration>>,
+    racks: Racks,
     watched: Vec<Within<Watched>>,
     /// The document this root holds draws a different picture at a later
     /// moment, so a frame it finished has to be followed by another.
@@ -119,6 +120,7 @@ where
             blocks,
             mut popovers,
             engines,
+            racks,
             ..
         } = registrations;
         stack_modals_on_top(&mut layers, &mut popovers, window.as_ref());
@@ -145,6 +147,7 @@ where
             animates: false,
             moved: false,
             platform: Vec::new(),
+            racks: Racks::new(racks),
             double_click: false,
             drag: DragSession::default(),
         };
@@ -215,14 +218,17 @@ where
         );
         let kept = !matches!(event, TextEvent::WindowFocusChange(_))
             && !changes_modifiers(&event)
-            && self.modal_keeps_keys();
-        let handled = if kept {
+            && self.modal_shuts_out(self.root.focused_widget());
+        let mut handled = if kept {
             Handled::No
         } else {
-            let handled = self.root.handle_text_event(event);
-            self.sync()?;
-            handled
+            self.root.handle_text_event(event.clone())
         };
+        if handled == Handled::No && self.offer_rack(&event) {
+            handled = Handled::Yes;
+        }
+        self.sync_popovers();
+        self.sync()?;
         if handled == Handled::No
             && dismiss
             && let Some(action) = self
@@ -284,25 +290,38 @@ where
         self.read_widget(id, Node::ink)
     }
 
-    /// Whether a modal stands while the keyboard focus is outside it, so a
-    /// key pressed there is the modal's.
-    fn modal_keeps_keys(&self) -> bool {
+    /// Whether a modal stands and `target` is not in it, so a key for that
+    /// widget is the modal's.
+    fn modal_shuts_out(&self, target: Option<WidgetId>) -> bool {
         let Some(modal) = self.popovers.iter().rev().find(|popover| {
             matches!(popover.item.state.kind(), SurfaceKind::Modal)
                 && popover.item.state.standing().is_some()
         }) else {
             return false;
         };
-        !self.root.focused_widget().is_some_and(|focused| {
-            self.root
-                .get_widget(modal.item.layer)
-                .is_some_and(|layer| layer.find_widget_by_id(focused).is_some())
-        })
+        !target.is_some_and(|target| modal.item.holds(&self.root, target))
     }
 
     /// Reports whether Masonry requested another paint or animation frame.
     pub fn needs_frame(&self) -> bool {
         frame_requested(&self.platform) || self.animates || self.moved
+    }
+
+    /// Offers a key to the rack that holds the keys, and answers whether the
+    /// rack took it.
+    fn offer_rack(&mut self, event: &TextEvent) -> bool {
+        let Some(key @ Input::KeyPressed { .. }) = portable_text_input(event) else {
+            return false;
+        };
+        let rack = self.racks.holder();
+        if self.modal_shuts_out(rack) {
+            return false;
+        }
+        rack.is_some_and(|rack| {
+            self.root.edit_widget(rack, |mut widget| {
+                Node::take_key(&mut widget.downcast::<Node>(), key)
+            })
+        })
     }
 
     fn push_action(&mut self, action: ErasedAction) -> Result<(), MasonryRootError> {
@@ -414,12 +433,15 @@ where
         }
     }
 
-    fn sync_popovers(&self) {
-        for popover in &self.popovers {
-            popover
-                .item
-                .state
-                .set_anchor(self.anchor_box(popover.item.anchor));
+    /// Hangs every surface on where its anchor stands now. A surface whose
+    /// anchor moved, for example in a rack that scrolled, is placed again.
+    fn sync_popovers(&mut self) {
+        for Within { item: surface, .. } in &self.popovers {
+            let moved = surface.state.set_anchor(self.anchor_box(surface.anchor));
+            if moved && self.root.has_widget(surface.layer) {
+                self.root
+                    .edit_widget(surface.layer, |mut layer| layer.ctx.request_compose());
+            }
         }
     }
 
@@ -586,6 +608,12 @@ where
         event: PointerEvent,
     ) -> Result<Handled, MasonryRootError> {
         self.observe_pointer(&event);
+        if let Some(at) = picker::pressed_at(&event) {
+            let over = self
+                .covering_surface(Some(at))
+                .map(|index| &self.popovers[index].item);
+            self.racks.press(&self.root, at, over);
+        }
         if self.root.pointer_capture_target().is_some() || self.window_answers_first(&event) {
             return self.route_root_pointer(event);
         }

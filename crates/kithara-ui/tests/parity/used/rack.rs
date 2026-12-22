@@ -1,0 +1,631 @@
+use std::sync::LazyLock;
+
+use iced::{
+    keyboard::key::{Code, Named},
+    time::Instant,
+    window::Event::RedrawRequested,
+};
+use kithara_test_utils::kithara;
+use kithara_ui::{
+    builtin,
+    draw::{Pt, Rect},
+    ids::SourceUri,
+    interact::Key,
+    render::{Skin, UiEvent, WriteValue},
+    skin::parse_skin_over,
+    source::MemResolver,
+};
+
+use super::{
+    modal::{
+        Holds, Page, Step, WINDOW, both, centre, compiled, laid, modal, page, play_retained, query,
+        with_retained,
+    },
+    press::trigger,
+};
+use crate::immediate::Immediate;
+
+/// A strip that stays fixed above a rack and a page that stays fixed below
+/// it. The rack holds free space, a knob and five rows. The last two rows
+/// collapse once a query is typed. `{modal}` stands first.
+const RACK: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+    {modal}
+    Row(size: (w: Fill, h: Fixed(40.0)), gap: 0.0, pad: 0.0, children: [
+        Pressable(id: "header", press: Command(id: "fixture.shut"),
+            child: Spacer(id: "header-face", size: Some((w: Fixed(200.0), h: Fixed(40.0))))),
+        Search(id: "query", size: (w: Fixed(160.0), h: Fixed(26.0)),
+            read: Model(id: "fixture.query"), write: Command(id: "fixture.query")),
+    ]),
+    Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
+        child: Column(gap: 0.0, pad: 0.0, children: [
+            Spacer(id: "free", size: Some((w: Fill, h: Fixed(40.0)))),
+            Knob(id: "dial", size: (w: Fixed(38.0), h: Fixed(49.0)),
+                read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")),
+            Pressable(id: "row0", press: Command(id: "fixture.row0"),
+                child: Spacer(id: "row0-face", size: Some((w: Fill, h: Fixed(40.0))))),
+            Pressable(id: "row1", press: Command(id: "fixture.row1"),
+                child: Spacer(id: "row1-face", size: Some((w: Fill, h: Fixed(40.0))))),
+            Pressable(id: "row2", press: Command(id: "fixture.row2"),
+                child: Spacer(id: "row2-face", size: Some((w: Fill, h: Fixed(40.0))))),
+            Optional(id: "tail", hidden: Model(id: "fixture.open"),
+                child: Column(gap: 0.0, pad: 0.0, children: [
+                    Pressable(id: "row3", press: Command(id: "fixture.row3"),
+                        child: Spacer(id: "row3-face", size: Some((w: Fill, h: Fixed(40.0))))),
+                    Pressable(id: "row4", press: Command(id: "fixture.row4"),
+                        child: Spacer(id: "row4-face", size: Some((w: Fill, h: Fixed(40.0))))),
+                ])),
+        ])),
+    Pressable(id: "page", press: Command(id: "fixture.page"),
+        child: Spacer(id: "page-face", size: Some((w: Fill, h: Fill)))),
+])"#;
+
+const END: Step = Step::Key(Key::End, Named::End, Code::End);
+const HOME: Step = Step::Key(Key::Home, Named::Home, Code::Home);
+const PAGE_DOWN: Step = Step::Key(Key::PageDown, Named::PageDown, Code::PageDown);
+const PAGE_UP: Step = Step::Key(Key::PageUp, Named::PageUp, Code::PageUp);
+
+pub(super) const fn pt(x: f32, y: f32) -> Pt {
+    Pt { x, y }
+}
+
+/// The shipped skin with the list dressed as a rack.
+fn racked() -> &'static Skin {
+    static SKIN: LazyLock<Skin> = LazyLock::new(|| {
+        let origin = SourceUri("racked.kskin.ron".to_owned());
+        let text = r#"(schema: "kithara.skin", version: 1, id: "racked",
+            overrides: {"demo/list": (scroll: (style: Rack))})"#;
+        let document = parse_skin_over(builtin::skin_doc(), text, &origin)
+            .unwrap_or_else(|error| panic!("the rack patch parses: {error}"));
+        Skin::resolve(document, builtin::text_doc(), &origin, &builtin::resolver())
+            .unwrap_or_else(|error| panic!("the rack skin resolves: {error}"))
+    });
+    &SKIN
+}
+
+/// The rack page with no modal over it, in a module of this id.
+pub(super) fn rack_page(module: &str, resize_edges: bool) -> MemResolver {
+    page(module, &RACK.replace("{modal}", ""), resize_edges)
+}
+
+pub(super) fn documents() -> MemResolver {
+    rack_page("page", false)
+}
+
+pub(super) fn app() -> Page {
+    Page {
+        skin: Some(racked()),
+        ..Page::default()
+    }
+}
+
+/// The same application with its modal or menu open.
+fn opened() -> Page {
+    Page {
+        open: true,
+        shuts: true,
+        ..app()
+    }
+}
+
+/// The rack's box on the retained host: under the strip, over the page, as
+/// wide as the page.
+pub(super) fn list() -> Rect {
+    with_retained(&documents(), app(), |ui| {
+        let strip = laid(ui, "demo/header-face");
+        let page = laid(ui, "demo/page-face");
+        let y = strip.y + strip.h;
+        Rect {
+            x: page.x,
+            y,
+            w: page.w,
+            h: page.y - y,
+        }
+    })
+}
+
+/// Ten points below the top of the rack, midway across: the probe that says
+/// which row the rack shows at its top.
+pub(super) fn probe(list: Rect) -> Pt {
+    pt(list.x + list.w / 2.0, list.y + 10.0)
+}
+
+/// Both hosts published `expected` for the steps.
+pub(super) fn assert_both(
+    resolver: &MemResolver,
+    steps: &[Step],
+    expected: &[UiEvent],
+    what: &str,
+) {
+    assert_both_from(app, resolver, steps, expected, what);
+}
+
+/// The same from the page `start` builds.
+fn assert_both_from(
+    start: impl Fn() -> Page,
+    resolver: &MemResolver,
+    steps: &[Step],
+    expected: &[UiEvent],
+    what: &str,
+) {
+    let [retained, immediate] = both(resolver, start, steps);
+    assert_eq!(retained, expected, "the retained host: {what}");
+    assert_eq!(immediate, expected, "the immediate host: {what}");
+}
+
+/// Wheel, either rail, page keys and boundary keys move the rack the same
+/// way on both hosts. The strip above and the page below stay where they are,
+/// and content scrolled out of the rack takes no press.
+#[kithara::test]
+fn both_hosts_move_the_rack_alike_and_keep_its_siblings_fixed() {
+    let resolver = documents();
+    let list = list();
+    let top = probe(list);
+    let header = pt(100.0, 20.0);
+    let below = pt(top.x, list.y + list.h + 10.0);
+    let under = pt(list.x + 2.0, top.y);
+    let rail = |x: f32| Step::Drag(pt(x, list.y + 5.0), pt(x, list.y + 35.0));
+    for (steps, expected, what) in [
+        (
+            [
+                vec![Step::Wheel(top, -2.0); 12],
+                vec![Step::Click(top), Step::Click(below)],
+            ]
+            .concat(),
+            vec![trigger("fixture.row3"), trigger("fixture.page")],
+            "the wheel to the end, then the page below",
+        ),
+        (
+            vec![Step::Click(top), END, Step::Click(top), Step::Click(header)],
+            vec![trigger("fixture.row3"), trigger("fixture.shut")],
+            "End, then the strip over a row scrolled away",
+        ),
+        (
+            vec![
+                Step::Click(top),
+                END,
+                HOME,
+                PAGE_DOWN,
+                PAGE_DOWN,
+                PAGE_UP,
+                Step::Click(top),
+            ],
+            vec![trigger("fixture.row0")],
+            "Home, two pages down and one up",
+        ),
+        (
+            vec![rail(list.x + 2.0), END, Step::Click(top)],
+            vec![trigger("fixture.row3")],
+            "End after a press on the left rail",
+        ),
+        (
+            vec![Step::Click(top), Step::Click(header), END, Step::Click(top)],
+            vec![trigger("fixture.shut")],
+            "End after a press outside the rack",
+        ),
+        (
+            vec![rail(list.x + list.w - 2.0), Step::Click(top)],
+            vec![trigger("fixture.row0")],
+            "the right rail",
+        ),
+        (
+            [
+                vec![Step::Click(top), END, Step::Click(under)],
+                vec![Step::Wheel(under, 2.0); 12],
+                vec![PAGE_DOWN, Step::Click(top)],
+            ]
+            .concat(),
+            vec![trigger("fixture.row0")],
+            "a click and a wheel on the rail over a row",
+        ),
+    ] {
+        assert_both(&resolver, &steps, &expected, what);
+    }
+}
+
+/// A collapse below a scrolled rack pulls it back to its new end.
+#[kithara::test]
+fn a_collapse_pulls_the_rack_back_to_its_new_end() {
+    let resolver = documents();
+    let top = probe(list());
+    let field = with_retained(&resolver, app(), |ui| centre(laid(ui, "demo/query")));
+    assert_both(
+        &resolver,
+        &[
+            Step::Click(top),
+            END,
+            Step::Click(field),
+            Step::Type("x", Code::KeyX),
+            Step::Click(top),
+        ],
+        &[query("x"), trigger("fixture.row1")],
+        "the tail collapsed while the rack stood at its end",
+    );
+}
+
+/// The rack page with a modal over it. Its first row opens the modal.
+fn guarded() -> MemResolver {
+    let root = RACK
+        .replace("{modal}", &modal(100.0, 60.0))
+        .replace("fixture.row0", "fixture.burger");
+    page("page", &root, false)
+}
+
+/// A press on the scrim over a rack does not give the rack the keys.
+#[kithara::test]
+fn a_press_on_a_scrim_gives_the_rack_below_no_keys() {
+    let top = probe(list());
+    assert_both_from(
+        opened,
+        &guarded(),
+        &[Step::Click(top), Step::Escape, END, Step::Click(top)],
+        &[trigger("fixture.close")],
+        "End after a press on the scrim",
+    );
+}
+
+/// A modal keeps the wheel and the keys from the rack that opened it. The rack
+/// has the keys again after the modal closes, also after a press on the scrim.
+#[kithara::test]
+fn a_rack_has_its_keys_again_after_a_modal() {
+    let top = probe(list());
+    let wheel = Step::Wheel(top, -1.0);
+    let press = Step::Click(top);
+    let closed = || Page {
+        shuts: true,
+        ..app()
+    };
+    for (under, after, what) in [
+        ([wheel, END, Step::Escape], "burger", "under the modal"),
+        ([press, Step::Escape, END], "row3", "after the modal"),
+    ] {
+        let steps = [&[wheel, wheel, press][..], &under, &[press]].concat();
+        let expected = ["burger", "close", after].map(|name| trigger(&format!("fixture.{name}")));
+        assert_both_from(closed, &guarded(), &steps, &expected, what);
+    }
+}
+
+/// A rack in a modal takes the keys while the modal stands. After it closed
+/// the rack takes none, so it opens again where it stood.
+#[kithara::test]
+fn a_rack_in_a_modal_takes_keys_only_while_it_stands() {
+    let resolver = Holds::Listing.documents();
+    let row = with_retained(&resolver, opened(), |ui| centre(laid(ui, "demo/row0-face")));
+    let field = with_retained(&resolver, app(), |ui| centre(laid(ui, "demo/query")));
+    assert_both_from(
+        opened,
+        &resolver,
+        &[
+            Step::Click(row),
+            END,
+            Step::Click(row),
+            HOME,
+            Step::Escape,
+            END,
+            Step::Click(field),
+            Step::Type("x", Code::KeyX),
+            Step::Click(row),
+        ],
+        &[
+            trigger("fixture.row0"),
+            trigger("fixture.row3"),
+            trigger("fixture.close"),
+            query("x"),
+            trigger("fixture.row0"),
+        ],
+        "End in the open modal, then after it closed",
+    );
+}
+
+/// A larger window pulls the rack back to its new end. A smaller window and
+/// another skin at the same path leave it where it stands.
+#[kithara::test]
+fn a_resize_and_a_skin_change_keep_a_valid_position() {
+    let tall = RACK.replace("h: Fixed(80.0)", "h: Fill");
+    let resolver = page("page", &tall.replace("{modal}", ""), false);
+    let top = probe(list());
+    let dressed = || Page {
+        redress: Some(builtin::skin()),
+        ..app()
+    };
+    let steps = [
+        Step::Click(top),
+        END,
+        Step::Click(top),
+        Step::Resize((WINDOW.0, WINDOW.1 + 100)),
+        Step::Click(top),
+        Step::Resize(WINDOW),
+        Step::Click(top),
+        Step::Click(pt(100.0, 20.0)),
+        Step::Click(top),
+    ];
+    let expected =
+        ["row1", "row0", "row0", "shut", "row0"].map(|name| trigger(&format!("fixture.{name}")));
+    let what = "the row at the top after each change";
+    assert_both_from(dressed, &resolver, &steps, &expected, what);
+}
+
+/// A Search at the root of a module that is a rack keeps its own keys, and
+/// the rack takes the keys that the Search leaves.
+#[kithara::test]
+fn a_rack_takes_only_the_keys_its_controls_leave() {
+    let rooted = r#"Scroll(id: "list", size: (w: Fill, h: Fill),
+        child: Column(gap: 0.0, pad: 0.0, children: [
+            Search(id: "query", size: (w: Fixed(160.0), h: Fixed(26.0)),
+                read: Model(id: "fixture.query"), write: Command(id: "fixture.query")),
+            Pressable(id: "row0", press: Command(id: "fixture.row0"),
+                child: Spacer(id: "row0-face", size: Some((w: Fill, h: Fixed(40.0))))),
+            Spacer(id: "tail", size: Some((w: Fill, h: Fixed(2000.0)))),
+        ]))"#;
+    let resolver = page("app-bar", rooted, false);
+    let (field, row) = with_retained(&resolver, app(), |ui| {
+        (
+            centre(laid(ui, "demo/query")),
+            centre(laid(ui, "demo/row0-face")),
+        )
+    });
+    assert_both(
+        &resolver,
+        &[
+            Step::Click(field),
+            Step::Type("a", Code::KeyA),
+            HOME,
+            Step::Type("z", Code::KeyZ),
+            END,
+            Step::Click(row),
+            Step::Click(field),
+            PAGE_DOWN,
+            Step::Click(row),
+        ],
+        &[query("a"), query("za"), trigger("fixture.row0")],
+        "Home and End in the Search, then PageDown in the rack",
+    );
+}
+
+/// A window of an engine-owned module over a picker near its bottom edge.
+const PICKER: &str = r#"Column(gap: 0.0, pad: 0.0, children: [
+    Scroll(id: "list", size: (w: Fill, h: Fixed(60.0)),
+        child: Column(gap: 0.0, pad: 0.0, children: [
+            Spacer(id: "free", size: Some((w: Fill, h: Fixed(30.0)))),
+            ContextBar(id: "bar", read: Model(id: "fixture.query"), scope_items: ["ALL", "MINE"],
+                scope: Model(id: "fixture.dial"), write: Command(id: "fixture.scope")),
+            Spacer(id: "tail", size: Some((w: Fill, h: Fixed(200.0)))),
+        ]))])"#;
+
+/// The box of the picker in [`PICKER`], and the point that opens its menu.
+fn picker(resolver: &MemResolver) -> (Rect, Pt) {
+    let bar = with_retained(resolver, Page::default(), |ui| laid(ui, "demo/bar"));
+    (bar, pt(bar.x + 40.0, bar.y + bar.h / 2.0))
+}
+
+/// A window clips its content, not the menu that a control in it opened.
+#[kithara::test]
+fn a_menu_item_past_the_edge_of_a_window_takes_a_press() {
+    let resolver = page("app-bar", PICKER, false);
+    let (bar, face) = picker(&resolver);
+    let item = pt(face.x, bar.y + bar.h + 27.0);
+    let picked = UiEvent::Write {
+        key: "fixture.scope".to_owned(),
+        value: WriteValue::Index(1),
+    };
+    assert_both(
+        &resolver,
+        &[Step::Click(face), Step::Click(item)],
+        &[picked],
+        "an item past the edge",
+    );
+}
+
+/// The menu layer of the retained host stands outside the window, so the
+/// window alone does not move it.
+#[kithara::test]
+fn an_open_menu_is_drawn_where_its_rack_moved_it() {
+    let resolver = page("app-bar", PICKER, false);
+    let (_, face) = picker(&resolver);
+    let wheel = Step::Wheel(pt(20.0, 10.0), -1.0);
+    let drawn = |steps: [Step; 2]| {
+        with_retained(&resolver, app(), |ui| {
+            let [_, last] = steps.map(|step| {
+                play_retained(ui, &[step]);
+                let scene = ui.scene();
+                let scene = scene.unwrap_or_else(|error| panic!("the page paints: {error}"));
+                scene.encoding().transforms.clone()
+            });
+            last
+        })
+    };
+
+    let moved = drawn([Step::Click(face), wheel]);
+    let opened = drawn([wheel, Step::Click(pt(face.x, face.y - 40.0))]);
+    assert_eq!(moved, opened);
+}
+
+/// A modal whose window holds an engine-driven button `{inside}` down.
+const BURIED: &str = r#"Modal(id: "settings", open: Model(id: "fixture.open"),
+    close: Command(id: "fixture.close"),
+    content: Column(id: "surface", size: (w: Fixed(200.0), h: Fixed(100.0)), gap: 0.0, pad: 0.0,
+        children: [
+            Scroll(id: "inner", size: (w: Fill, h: Fixed(40.0)),
+                child: Column(gap: 0.0, pad: 0.0, children: [
+                    Spacer(id: "inside", size: Some((w: Fill, h: Fixed({inside})))),
+                    Button(id: "save", label: "SAVE", write: Command(id: "fixture.save"),
+                        size: (w: Fill, h: Fixed(26.0))),
+                    Spacer(id: "below", size: Some((w: Fill, h: Fixed(80.0)))),
+                ])),
+            Pressable(id: "pick", press: Command(id: "fixture.pick"),
+                child: Spacer(id: "pick-face", size: Some((w: Fill, h: Fixed(60.0))))),
+        ])),"#;
+
+/// A button takes a press where its window shows it, and not where the window
+/// hides it.
+#[kithara::test]
+#[case::shown("4.0", "fixture.save")]
+#[case::hidden("40.0", "fixture.pick")]
+fn a_button_that_its_window_hides_takes_no_press(#[case] inside: &str, #[case] expected: &str) {
+    let modal = BURIED.replace("{inside}", inside);
+    let resolver = page("app-bar", &RACK.replace("{modal}", &modal), false);
+    let save = with_retained(&resolver, opened(), |ui| centre(laid(ui, "demo/save")));
+    assert_both_from(
+        opened,
+        &resolver,
+        &[Step::Click(save)],
+        &[trigger(expected)],
+        "a press where the button is laid out",
+    );
+}
+
+/// A rack whose last rows hang the menu `{menu}` from a control. The menu opens
+/// below the control.
+const MENUED: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+    Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
+        child: Column(gap: 0.0, pad: 0.0, children: [
+            Spacer(id: "free", size: Some((w: Fill, h: Fixed(200.0)))),
+            Popover(id: "menu", open: Model(id: "fixture.open"), align: Start,
+                anchor: Pressable(id: "burger", press: Command(id: "fixture.burger"),
+                    child: Spacer(id: "anchor", size: Some((w: Fixed(40.0), h: Fixed(20.0))))),
+                content: {menu}),
+            Spacer(id: "tail", size: Some((w: Fill, h: Fixed(60.0)))),
+        ])),
+    Pressable(id: "page", press: Command(id: "fixture.page"),
+        child: Spacer(id: "page-face", size: Some((w: Fill, h: Fill)))),
+])"#;
+
+/// A rack hides a button of its own past its edge, not one in a menu that hangs
+/// over the edge.
+#[kithara::test]
+fn a_menu_button_past_the_edge_of_a_rack_takes_a_press() {
+    let menu = r#"Button(id: "save", label: "SAVE", write: Command(id: "fixture.save"),
+        size: (w: Fixed(100.0), h: Fixed(40.0)))"#;
+    let resolver = page("app-bar", &MENUED.replace("{menu}", menu), false);
+    let past = pt(58.0, 90.0);
+    let steps = [
+        &[Step::Wheel(pt(240.0, 40.0), -1.0); 4][..],
+        &[Step::Click(past)],
+    ];
+    assert_both_from(
+        opened,
+        &resolver,
+        &steps.concat(),
+        &[trigger("fixture.save")],
+        "a menu button past the edge",
+    );
+}
+
+/// A menu follows the control the rack moves. After the wheel its row answers
+/// where it now stands on both hosts. After a key the retained host moves it
+/// at once, before the pointer stirs.
+#[kithara::test]
+fn a_menu_follows_its_anchor_through_the_rack() {
+    let menu = r#"Pressable(id: "menu-row", press: Command(id: "fixture.pick"),
+        child: Spacer(id: "menu-face", size: Some((w: Fixed(100.0), h: Fixed(40.0)))))"#;
+    let resolver = page("page", &MENUED.replace("{menu}", menu), false);
+    let row = pt(58.0, 40.0);
+    let free = pt(240.0, 40.0);
+    assert_both_from(
+        opened,
+        &resolver,
+        &[vec![Step::Wheel(free, -2.0); 12], vec![Step::Click(row)]].concat(),
+        &[trigger("fixture.pick")],
+        "a menu row after the wheel",
+    );
+
+    with_retained(&resolver, app(), |ui| {
+        let burger = pt(20.0, 50.0);
+        play_retained(
+            ui,
+            &[Step::Click(free), PAGE_DOWN, PAGE_DOWN, Step::Click(burger)],
+        );
+        let opened = laid(ui, "demo/menu-face").y;
+        play_retained(ui, &[END]);
+        let moved = centre(laid(ui, "demo/menu-face"));
+        assert!(moved.y < opened, "End left the menu at {opened}");
+        play_retained(ui, &[Step::Click(moved)]);
+        assert_eq!(ui.app().published.last(), Some(&trigger("fixture.pick")));
+    });
+}
+
+/// A window over a text field, between a knob and a page that stay fixed.
+const FIELDED: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+    Knob(id: "dial", size: (w: Fixed(38.0), h: Fixed(49.0)),
+        read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")),
+    Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
+        child: Column(gap: 0.0, pad: 0.0, children: [
+            Search(id: "query", size: (w: Fixed(160.0), h: Fixed(26.0)),
+                read: Model(id: "fixture.query"), write: Command(id: "fixture.query")),
+            Spacer(id: "tail", size: Some((w: Fill, h: Fixed(200.0)))),
+        ])),
+    Pressable(id: "page", press: Command(id: "fixture.page"),
+        child: Spacer(id: "page-face", size: Some((w: Fill, h: Fill)))),
+])"#;
+
+/// A press outside a window takes the keys from a field inside it, also when
+/// a control before the window took that press.
+#[kithara::test]
+fn a_press_outside_a_window_blurs_the_field_inside_it() {
+    let resolver = page("page", FIELDED, false);
+    let [field, dial, below] = with_retained(&resolver, Page::default(), |ui| {
+        ["demo/query", "demo/dial", "demo/page-face"].map(|path| centre(laid(ui, path)))
+    });
+    for (outside, pressed) in [(dial, None), (below, Some(trigger("fixture.page")))] {
+        let expected: Vec<UiEvent> = std::iter::once(query("a")).chain(pressed).collect();
+        assert_both_from(
+            Page::default,
+            &resolver,
+            &[
+                Step::Click(field),
+                Step::Type("a", Code::KeyA),
+                Step::Click(outside),
+                Step::Type("b", Code::KeyB),
+            ],
+            &expected,
+            "a field after a press outside its window",
+        );
+    }
+}
+
+/// A rack takes no keys after a press on a control that stands over its
+/// hidden part, nor while the window around it hides all of it.
+#[kithara::test]
+fn a_hidden_rack_takes_no_keys() {
+    let nested = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+        Scroll(id: "outer", size: (w: Fill, h: Fixed(80.0)), child: Column(gap: 0.0, pad: 0.0, children: [
+            Spacer(id: "lead", size: Some((w: Fill, h: Fixed(40.0)))),
+            Scroll(id: "list", size: (w: Fixed(200.0), h: Fixed(80.0)), child: Column(gap: 0.0, pad: 0.0, children: [
+                Pressable(id: "row0", press: Command(id: "fixture.row0"),
+                    child: Spacer(id: "row0-face", size: Some((w: Fill, h: Fixed(40.0))))),
+                Spacer(id: "tail", size: Some((w: Fill, h: Fixed(400.0)))),
+            ])),
+            Spacer(id: "rest", size: Some((w: Fill, h: Fixed(200.0)))),
+        ])),
+        Search(id: "query", size: (w: Fixed(160.0), h: Fixed(26.0)),
+            read: Model(id: "fixture.query"), write: Command(id: "fixture.query")),
+    ])"#;
+    let resolver = page("app-bar", nested, false);
+    let field = with_retained(&resolver, app(), |ui| centre(laid(ui, "demo/query")));
+    let (row, free) = (Step::Click(pt(100.0, 60.0)), pt(400.0, 60.0));
+    let steps = [
+        &[Step::Click(field), PAGE_DOWN, row][..],
+        &[Step::Wheel(free, -1.0); 4],
+        &[END],
+        &[Step::Wheel(free, 1.0); 4],
+        &[row],
+    ];
+    let row = trigger("fixture.row0");
+    let what = "PageDown over the hidden part, then End while hidden";
+    assert_both(&resolver, &steps.concat(), &[row.clone(), row], what);
+}
+
+/// A rack that has settled asks for no more frames.
+#[kithara::test]
+fn a_settled_rack_asks_for_no_frames() {
+    let resolver = documents();
+    let top = probe(list());
+    let ui = compiled(&resolver);
+    let mut host = Immediate::mount(app(), &ui, racked(), WINDOW);
+    host.wheel_at(top, -2.0);
+    let settled = host.frames();
+
+    host.hover_at(top);
+    host.window_at(top, RedrawRequested(Instant::now()));
+
+    assert_eq!(host.frames(), settled);
+}

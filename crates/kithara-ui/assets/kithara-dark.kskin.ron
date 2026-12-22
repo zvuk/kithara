@@ -82,10 +82,20 @@
         grid_pad: 0.0,
     ),
     scroll: (
+        style: Plain,
         width: 3.0,
         inset: 1.0,
         min_length: 16.0,
         thumb: LineHi,
+        rack: (
+            thumb: Line,
+            tick: LineInner,
+            lane: 7.0,
+            min_length: 18.0,
+            tick_height: 4.0,
+            tick_step: 7.0,
+            tick_width: 2.0,
+        ),
     ),
     chrome: (
         frame: (radius: 0.0, border_width: 1.0, border: Line),

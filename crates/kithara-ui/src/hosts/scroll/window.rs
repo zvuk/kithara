@@ -4,7 +4,10 @@ use super::Bar;
 use crate::{
     atoms::scroll_thumb::ThumbUse,
     draw::{DrawListBuilder, Rect},
-    interact::{Hit, Input, PointerInput, PointerPhase, recognizers::wheel},
+    interact::{
+        CursorShape, Hit, Input, Key, MOUSE, Outcome, PointerInput, PointerOwnership, PointerPhase,
+        recognizers::wheel,
+    },
 };
 
 mod consts {
@@ -13,8 +16,10 @@ mod consts {
     pub(super) const STEP: f32 = 40.0;
 }
 
-/// A thumb held by the pointer: where the pointer pressed, the offset then,
-/// and how much offset one pixel of travel is worth.
+/// A window held by the pointer: where the pointer pressed, the offset then,
+/// and how much offset one pixel of travel is worth. The scale is positive for
+/// a thumb, which moves with the pointer, and negative for a pan, which takes
+/// the content along.
 #[derive(Clone, Copy)]
 struct Grab {
     offset: f32,
@@ -67,10 +72,15 @@ impl Window {
         }
     }
 
-    /// Draws the thumb over the window's own right edge, only while the window
-    /// is in use.
+    /// Whether the indicator still has frames to draw. A rack does not fade,
+    /// so it has none.
+    pub(crate) fn animating(&self, bar: Bar) -> bool {
+        !bar.rack() && self.thumb_use(false, Instant::now()).animating()
+    }
+
+    /// Draws the indicator over the window's own edges.
     ///
-    /// A window with nothing hidden below draws nothing. A full-height thumb
+    /// A window with nothing hidden below draws no thumb. A full-height thumb
     /// shows no travel and would add a bar beside static content.
     pub(crate) fn indicate(
         &self,
@@ -79,82 +89,141 @@ impl Window {
         list: &mut DrawListBuilder,
     ) {
         let travel = self.travel();
-        if travel <= 0.0 {
-            return;
-        }
-        bar.draw(
-            bounds,
-            (self.extent / self.content, self.offset / travel),
-            self.thumb_use(over, Instant::now()),
-            list,
-        );
+        let position = (travel > 0.0).then(|| (self.extent / self.content, self.offset / travel));
+        bar.draw(bounds, position, self.thumb_use(over, Instant::now()), list);
     }
 
-    /// Whether the thumb is held by the pointer.
-    #[cfg(any(feature = "masonry", test))]
-    pub(crate) const fn held(&self) -> bool {
-        self.grab.is_some()
+    /// Ends a gesture whose lift never came, and keeps the offset.
+    pub(crate) const fn let_go(&mut self) {
+        self.grab = None;
     }
 
-    /// Takes the pointer for a thumb drag: pressing the thumb's lane holds it,
-    /// moving scrolls in proportion wherever the pointer is, releasing lets go.
-    /// Answers whether the input was this window's.
-    pub(crate) fn pointer(&mut self, input: Input<'_>, hit: &Hit, bar: Bar) -> bool {
+    /// Takes the gesture of the window itself: a press on a rail holds it,
+    /// moving scrolls in proportion wherever the pointer is, and releasing lets
+    /// go. A press beside a plain thumb brings the thumb to the pointer. A host
+    /// offers this before the children of the window.
+    pub(crate) fn pointer(&mut self, input: Input<'_>, hit: &Hit, bar: Bar) -> Outcome<f32> {
         let Input::Pointer(pointer) = input else {
-            return false;
+            return Outcome::IGNORED;
+        };
+        if pointer.presses_primary() {
+            self.let_go();
+            return self.press(pointer, hit, bar);
+        }
+        let Some(grab) = self.grab else {
+            return Outcome::IGNORED;
         };
         match pointer.phase {
-            PointerPhase::Down if pointer.presses_primary() => self.press(pointer, hit, bar),
             PointerPhase::Move | PointerPhase::MoveLongPress => {
-                let (Some(grab), Some(at)) = (self.grab, pointer.at) else {
-                    return false;
-                };
-                self.move_to(grab.offset + (at.y - grab.origin) * grab.scale);
-                true
+                pointer.at.map_or(Outcome::IGNORED, |at| {
+                    self.move_to(grab.offset + (at.y - grab.origin) * grab.scale)
+                })
             }
-            PointerPhase::Up | PointerPhase::Cancel | PointerPhase::DoubleClick => {
-                self.grab.take().is_some()
+            PointerPhase::Up | PointerPhase::DoubleClick => {
+                self.let_go();
+                Outcome::captured().with_ownership(PointerOwnership::Release)
             }
-            PointerPhase::Down | PointerPhase::Leave | PointerPhase::LongPress => false,
+            PointerPhase::Cancel => {
+                self.let_go();
+                Outcome::IGNORED.with_ownership(PointerOwnership::Release)
+            }
+            PointerPhase::Down | PointerPhase::Leave | PointerPhase::LongPress => Outcome::IGNORED,
         }
     }
 
-    fn move_to(&mut self, offset: f32) {
+    /// Takes the input that no child claimed. A plain window takes only a wheel
+    /// that moves it. A rack also keeps the vertical wheel at its limits, moves
+    /// on arrow, page and boundary keys, and pans with a finger that presses
+    /// free content.
+    pub(crate) fn unclaimed(&mut self, input: Input<'_>, hit: &Hit, bar: Bar) -> Outcome<f32> {
+        match input {
+            Input::Wheel(scroll) => {
+                if self.wheel(input) {
+                    Outcome::set(self.offset)
+                } else if bar.rack() && scroll.y() != 0.0 {
+                    Outcome::captured()
+                } else {
+                    Outcome::IGNORED
+                }
+            }
+            Input::KeyPressed { key, .. } if bar.rack() => self.key(key),
+            Input::Pointer(pointer) if bar.rack() && pointer.presses_primary() && hit.over() => {
+                self.pan(pointer)
+            }
+            _ => Outcome::IGNORED,
+        }
+    }
+
+    fn key(&mut self, key: Key<'_>) -> Outcome<f32> {
+        let next = match key {
+            Key::ArrowDown => self.offset + consts::STEP,
+            Key::ArrowUp => self.offset - consts::STEP,
+            Key::PageDown => self.offset + self.extent,
+            Key::PageUp => self.offset - self.extent,
+            Key::Home => 0.0,
+            Key::End => self.travel(),
+            _ => return Outcome::IGNORED,
+        };
+        self.move_to(next)
+    }
+
+    /// Takes the input that asked for `offset`, and answers with the new offset
+    /// when the window moved.
+    fn move_to(&mut self, offset: f32) -> Outcome<f32> {
         let next = offset.clamp(0.0, self.travel());
-        if next != self.offset {
-            self.offset = next;
-            self.moved = Some(Instant::now());
+        if next == self.offset {
+            return Outcome::captured();
         }
+        self.offset = next;
+        self.moved = Some(Instant::now());
+        Outcome::set(next)
     }
 
-    fn press(&mut self, pointer: PointerInput, hit: &Hit, bar: Bar) -> bool {
+    /// Holds the content under a finger. The mouse has the wheel and the rails
+    /// to scroll with, so its press stays free.
+    fn pan(&mut self, pointer: PointerInput) -> Outcome<f32> {
+        let Some(at) = pointer.at.filter(|_| pointer.id != MOUSE) else {
+            return Outcome::IGNORED;
+        };
+        self.hold(at.y, -1.0);
+        Outcome::captured().with_ownership(PointerOwnership::Claim)
+    }
+
+    fn hold(&mut self, origin: f32, scale: f32) {
+        self.grab = Some(Grab {
+            origin,
+            scale,
+            offset: self.offset,
+        });
+    }
+
+    fn press(&mut self, pointer: PointerInput, hit: &Hit, bar: Bar) -> Outcome<f32> {
         let travel = self.travel();
         let (Some(point), Some(at)) = (hit.inside(), pointer.at) else {
-            return false;
+            return Outcome::IGNORED;
         };
         let area = hit.area();
-        if travel <= 0.0 || point.x < bar.lane_start(area) {
-            return false;
+        if travel <= 0.0 || !bar.on_rail(area, point) {
+            return Outcome::IGNORED;
         }
         let Some((track, thumb)) =
             bar.geometry(area, self.extent / self.content, self.offset / travel)
         else {
-            return false;
+            return Outcome::IGNORED;
         };
         let room = track.h - thumb.h;
         if room <= 0.0 {
-            return false;
+            return Outcome::IGNORED;
         }
         let scale = travel / room;
-        if point.y < thumb.y || point.y > thumb.y + thumb.h {
-            self.move_to((point.y - thumb.h / 2.0 - track.y).clamp(0.0, room) * scale);
-        }
-        self.grab = Some(Grab {
-            offset: self.offset,
-            origin: at.y,
-            scale,
-        });
-        true
+        let beside = point.y < thumb.y || point.y > thumb.y + thumb.h;
+        let outcome = if beside && !bar.rack() {
+            self.move_to((point.y - thumb.h / 2.0 - track.y).clamp(0.0, room) * scale)
+        } else {
+            Outcome::captured()
+        };
+        self.hold(at.y, scale);
+        outcome.with_ownership(PointerOwnership::Claim)
     }
 
     /// Takes the measured content and window, and answers where the content
@@ -167,6 +236,15 @@ impl Window {
         self.offset
     }
 
+    /// The cursor over a rail of a rack, also while a rail is held.
+    pub(crate) fn cursor(&self, hit: &Hit, bar: Bar) -> CursorShape {
+        if bar.covers(hit) || (bar.rack() && self.grab.is_some()) {
+            CursorShape::ResizeV
+        } else {
+            CursorShape::None
+        }
+    }
+
     const fn travel(&self) -> f32 {
         let travel = self.content - self.extent;
         if travel > 0.0 { travel } else { 0.0 }
@@ -176,7 +254,7 @@ impl Window {
     ///
     /// Wheel events at travel limits are not consumed. They pass to the
     /// enclosing viewport instead of stopping at a window that cannot scroll.
-    pub(crate) fn wheel(&mut self, input: Input<'_>) -> bool {
+    fn wheel(&mut self, input: Input<'_>) -> bool {
         let Input::Wheel(scroll) = input else {
             return false;
         };
@@ -184,26 +262,27 @@ impl Window {
         if steps == 0.0 {
             return false;
         }
-        let next = steps
-            .mul_add(consts::STEP, self.offset)
-            .clamp(0.0, self.travel());
-        let moved = std::mem::replace(&mut self.offset, next) != next;
-        if moved {
-            self.moved = Some(Instant::now());
-        }
-        moved
+        let before = self.offset;
+        self.move_to(steps.mul_add(consts::STEP, before));
+        self.offset != before
     }
 }
 
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
+    use num_traits::cast::AsPrimitive;
 
     use super::{Bar, Window, consts::STEP};
     use crate::{
         builtin,
-        draw::{DrawCmd, DrawListBuilder, Geom, Pt, Rect},
-        interact::{Hit, Input, MOUSE, PointerButton, PointerInput, PointerPhase, Scroll},
+        draw::{DrawCmd, DrawListBuilder, Geom, Paint, Pt, Rect},
+        interact::{
+            CursorShape, Hit, Input, Key, MOUSE, Modifiers, Outcome, PointerButton, PointerInput,
+            PointerOwnership, PointerPhase, Scroll,
+        },
+        render::Skin,
+        skin::{ColorRole, ScrollStyle},
     };
 
     fn viewport(content: f32, extent: f32) -> Window {
@@ -379,12 +458,15 @@ mod tests {
         let bar = Bar::new(builtin::skin());
         let hit = Hit::new(Some(Pt { x: 197.0, y: 5.0 }), window());
 
-        assert!(view.pointer(press(PointerPhase::Down, 197.0, 5.0), &hit, bar));
-        assert!(view.held());
-        assert!(view.pointer(press(PointerPhase::Move, 197.0, 15.0), &hit, bar));
+        let pressed = view.pointer(press(PointerPhase::Down, 197.0, 5.0), &hit, bar);
+        assert_eq!(pressed.ownership(), PointerOwnership::Claim);
+        let moved = view.pointer(press(PointerPhase::Move, 197.0, 15.0), &hit, bar);
+        assert!(moved.has_value());
         assert!(view.measured(400.0, 100.0) > 0.0);
-        assert!(view.pointer(press(PointerPhase::Up, 197.0, 15.0), &hit, bar));
-        assert!(!view.held());
+        let lifted = view.pointer(press(PointerPhase::Up, 197.0, 15.0), &hit, bar);
+        assert_eq!(lifted.ownership(), PointerOwnership::Release);
+        let after = view.pointer(press(PointerPhase::Move, 197.0, 25.0), &hit, bar);
+        assert_eq!(after, Outcome::IGNORED);
     }
 
     #[kithara::test]
@@ -392,11 +474,194 @@ mod tests {
         let mut view = viewport(400.0, 100.0);
         let hit = Hit::new(Some(Pt { x: 50.0, y: 5.0 }), window());
 
-        assert!(!view.pointer(
+        let pressed = view.pointer(
             press(PointerPhase::Down, 50.0, 5.0),
             &hit,
-            Bar::new(builtin::skin())
-        ));
-        assert!(!view.held());
+            Bar::new(builtin::skin()),
+        );
+        assert_eq!(pressed, Outcome::IGNORED);
+    }
+
+    fn rack() -> Bar {
+        let mut skin: Skin = builtin::skin().clone();
+        skin.scroll.style = ScrollStyle::Rack;
+        Bar::new(&skin)
+    }
+
+    /// The boxes `view` draws in one colour of the skin.
+    fn painted(view: &Window, bar: Bar, role: ColorRole) -> Vec<Rect> {
+        let mut list = DrawListBuilder::default();
+        view.indicate(window(), (bar, false), &mut list);
+        let ink = builtin::skin().rgba(role);
+        list.finish()
+            .commands()
+            .iter()
+            .filter_map(|command| match command {
+                DrawCmd::Fill {
+                    geom: Geom::Rect(rect),
+                    paint: Paint::Solid(color),
+                } if *color == ink => Some(*rect),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn racked(view: &Window) -> Vec<Rect> {
+        painted(view, rack(), builtin::skin().scroll.rack.thumb)
+    }
+
+    fn key(key: Key<'static>) -> Input<'static> {
+        Input::KeyPressed {
+            key,
+            modifiers: Modifiers::default(),
+            text: None,
+        }
+    }
+
+    /// Both rails light the same rows, and only the third of the travel that
+    /// the window shows: at the top, on the way, where it ends inside a tick,
+    /// and at the end.
+    #[kithara::test]
+    #[case::top(0, 0.0)]
+    #[case::inside_a_tick(3, 40.0)]
+    #[case::end(20, 67.0)]
+    fn both_rack_indicators_light_what_the_window_shows(#[case] detents: usize, #[case] top: f32) {
+        let mut view = viewport(300.0, 100.0);
+        for _ in 0..detents {
+            view.wheel(lines(-1.0));
+        }
+        let (left, right): (Vec<_>, Vec<_>) = racked(&view)
+            .into_iter()
+            .partition(|lit| lit.x < window().w / 2.0);
+        let rows = |rail: &[Rect]| {
+            rail.iter()
+                .map(|lit| (lit.y, lit.y + lit.h))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&left), rows(&right));
+        assert!(left.iter().all(|lit| lit.x >= 0.0));
+        assert!(right.iter().all(|lit| lit.x + lit.w <= window().w));
+
+        let bottom = top + 33.0;
+        let step = builtin::skin().scroll.rack.tick_step;
+        let (first, last) = (rows(&right)[0].0, rows(&right)[right.len() - 1].1);
+        assert!(first >= top && first < top + step, "lit from {first}");
+        assert!(last <= bottom && last > bottom - step, "lit to {last}");
+    }
+
+    /// A press on a rail beside its indicator takes the rail where it stands,
+    /// and the drag then moves the content by the share it covers. The cursor
+    /// tells of both.
+    #[kithara::test]
+    fn a_rail_is_held_where_it_is_pressed() {
+        let mut view = viewport(400.0, 100.0);
+        let hit = Hit::new(Some(Pt { x: 2.0, y: 90.0 }), window());
+
+        let pressed = view.pointer(press(PointerPhase::Down, 2.0, 90.0), &hit, rack());
+        assert!(pressed.is_captured() && !pressed.has_value());
+        view.pointer(press(PointerPhase::Move, 2.0, 80.0), &hit, rack());
+        assert_eq!(view.measured(400.0, 100.0), 0.0);
+        view.pointer(press(PointerPhase::Move, 2.0, 100.0), &hit, rack());
+        assert_eq!(view.measured(400.0, 100.0), 40.0);
+
+        let beside = Hit::new(Some(Pt { x: 50.0, y: 90.0 }), window());
+        assert_eq!(view.cursor(&beside, rack()), CursorShape::ResizeV);
+        view.pointer(press(PointerPhase::Up, 2.0, 100.0), &hit, rack());
+        assert_eq!(view.cursor(&beside, rack()), CursorShape::None);
+        assert_eq!(view.cursor(&hit, rack()), CursorShape::ResizeV);
+    }
+
+    /// A rack with nothing hidden keeps its ticks and draws no indicator.
+    #[kithara::test]
+    fn a_rack_that_fits_keeps_its_ticks_and_hides_its_indicators() {
+        let view = viewport(80.0, 100.0);
+
+        assert!(racked(&view).is_empty());
+        assert!(!painted(&view, rack(), builtin::skin().scroll.rack.tick).is_empty());
+    }
+
+    /// Ticks cover the track at any step and stay in it, also when a tick
+    /// rounds down past the edge. No row takes more than one.
+    #[kithara::test]
+    #[case::fine(0.25)]
+    #[case::fractional(7.5)]
+    #[case::flush(10.0)]
+    #[case::rounded(98.5)]
+    fn ticks_cover_the_track_at_any_step(#[case] step: f32) {
+        let mut skin: Skin = builtin::skin().clone();
+        skin.scroll.style = ScrollStyle::Rack;
+        skin.scroll.rack.tick_step = step;
+        skin.scroll.rack.tick_height = 1.5;
+        let ticks = painted(
+            &viewport(80.0, 100.0),
+            Bar::new(&skin),
+            skin.scroll.rack.tick,
+        );
+        let rows = ticks
+            .iter()
+            .filter(|tick| tick.x < 100.0)
+            .map(|tick| tick.y);
+        let Some((track, _)) = Bar::new(&skin).geometry(window(), 1.0, 0.0) else {
+            panic!("test window has room for a rail");
+        };
+        let last = rows.clone().fold(f32::MIN, f32::max);
+        let end = track.y + track.h - skin.scroll.rack.tick_height;
+
+        assert!(
+            last >= end - step.max(1.0) - 0.5 && last <= end,
+            "the ticks reach {last}"
+        );
+        let count: f32 = rows.count().as_();
+        assert!(count <= track.h + 1.0, "{count} ticks");
+    }
+
+    /// At either limit the rack keeps the wheel for itself, while a plain
+    /// window lets it go.
+    #[kithara::test]
+    fn a_rack_keeps_the_wheel_at_both_limits() {
+        let hit = Hit::new(Some(Pt { x: 100.0, y: 50.0 }), window());
+        let mut view = viewport(140.0, 100.0);
+
+        assert!(view.unclaimed(lines(1.0), &hit, rack()).is_captured());
+        assert!(view.unclaimed(lines(-1.0), &hit, rack()).has_value());
+        assert!(view.unclaimed(lines(-1.0), &hit, rack()).is_captured());
+        assert!(
+            !view
+                .unclaimed(lines(-1.0), &hit, Bar::new(builtin::skin()))
+                .is_captured()
+        );
+        assert!(
+            !view
+                .unclaimed(Input::Wheel(Scroll::Lines { x: 1.0, y: 0.0 }), &hit, rack())
+                .is_captured(),
+            "a sideways wheel is not the rack's"
+        );
+    }
+
+    /// Page keys move one viewport, boundary keys reach either end, and no key
+    /// moves the rack past its limits.
+    #[kithara::test]
+    fn page_and_boundary_keys_stay_within_the_travel() {
+        let hit = Hit::new(None, window());
+        let mut view = viewport(250.0, 100.0);
+
+        for (pressed, offset) in [
+            (Key::PageDown, 100.0),
+            (Key::ArrowDown, 100.0 + STEP),
+            (Key::PageDown, 150.0),
+            (Key::PageDown, 150.0),
+            (Key::Home, 0.0),
+            (Key::PageUp, 0.0),
+            (Key::End, 150.0),
+            (Key::ArrowUp, 150.0 - STEP),
+        ] {
+            assert!(view.unclaimed(key(pressed), &hit, rack()).is_captured());
+            assert_eq!(view.offset, offset, "after {pressed:?}");
+        }
+        assert!(
+            !view
+                .unclaimed(key(Key::End), &hit, Bar::new(builtin::skin()))
+                .is_captured()
+        );
     }
 }

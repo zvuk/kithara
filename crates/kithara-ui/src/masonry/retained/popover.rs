@@ -97,9 +97,9 @@ impl PopoverState {
     }
 
     /// Takes up where the node this surface hangs on stands, or nothing when
-    /// it stands nowhere.
-    pub(crate) fn set_anchor(&self, anchor: Option<MasonryRect>) {
-        self.anchor.set(anchor);
+    /// it stands nowhere. Answers whether that changed.
+    pub(crate) fn set_anchor(&self, anchor: Option<MasonryRect>) -> bool {
+        self.anchor.replace(anchor) != anchor
     }
 
     /// The box this surface hangs on while it stands, and nothing when it does

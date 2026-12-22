@@ -1,11 +1,15 @@
-use std::{cell::Cell, marker::PhantomData, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    marker::PhantomData,
+    rc::Rc,
+};
 
 use kithara_platform::sync::Arc;
 use kithara_test_macros as kithara;
 use masonry::{
     app::RenderRoot,
     core::{NewWidget, Widget, WidgetId, WidgetPod},
-    kurbo::Rect as MasonryRect,
+    kurbo::{Point, Rect as MasonryRect},
 };
 
 use super::{mount::NodeLayout, spot::Spot};
@@ -148,6 +152,8 @@ pub(crate) struct Registrations {
     pub(crate) popovers: Vec<Within<PopoverRegistration>>,
     pub(crate) engines: Vec<Within<Rc<HostedEngine>>>,
     pub(crate) engine_targets: Vec<Within<EngineTarget>>,
+    /// Every rack. A rack inside another one stands before it.
+    pub(crate) racks: Vec<Rc<NodeBox>>,
 }
 
 impl Registrations {
@@ -157,6 +163,7 @@ impl Registrations {
         self.popovers.extend(other.popovers);
         self.engines.extend(other.engines);
         self.engine_targets.extend(other.engine_targets);
+        self.racks.extend(other.racks);
     }
 
     fn hides(&mut self, flow: WidgetId, blocks: Vec<(Binding, Rc<BlockState>)>) {
@@ -228,6 +235,14 @@ pub(crate) struct PopoverRegistration {
     pub(crate) anchor: WidgetId,
     /// The layer the surface is drawn in.
     pub(crate) layer: WidgetId,
+}
+
+impl PopoverRegistration {
+    /// Whether `node` stands in this surface.
+    pub(crate) fn holds(&self, root: &RenderRoot, node: WidgetId) -> bool {
+        root.get_widget(self.layer)
+            .is_some_and(|layer| layer.find_widget_by_id(node).is_some())
+    }
 }
 
 /// The window layer one tree mounted, and what a root needs to keep it in step
@@ -374,6 +389,37 @@ fn show_node(
 pub(crate) struct NodeBox {
     pub(crate) area: Rc<Cell<MasonryRect>>,
     pub(crate) node: WidgetId,
+    /// Whether the node stands in a surface, above every viewport of the page.
+    floats: Cell<bool>,
+    /// The viewports the node stands in, each with the width of its rails. A
+    /// viewport hides what is outside its box and under its rails.
+    viewports: RefCell<Vec<(Rc<Cell<MasonryRect>>, f64)>>,
+}
+
+impl NodeBox {
+    fn new(node: WidgetId) -> Self {
+        Self {
+            node,
+            area: Rc::default(),
+            floats: Cell::default(),
+            viewports: RefCell::default(),
+        }
+    }
+
+    /// The part of the box that the viewports around it leave visible.
+    pub(crate) fn shown(&self) -> MasonryRect {
+        self.viewports
+            .borrow()
+            .iter()
+            .fold(self.area.get(), |shown, (viewport, rail)| {
+                shown.intersect(viewport.get().inset((-rail, 0.0)))
+            })
+    }
+
+    /// Whether the node is visible at this point.
+    pub(crate) fn shows(&self, at: Pt) -> bool {
+        self.shown().contains(Point::new(at.x.into(), at.y.into()))
+    }
 }
 
 pub(crate) type LayerParts = (
@@ -381,7 +427,7 @@ pub(crate) type LayerParts = (
     solve::Size<solve::Length>,
     Vec<NewWidget<dyn Widget>>,
     Registrations,
-    Vec<NodeBox>,
+    Vec<Rc<NodeBox>>,
     Vec<WidgetId>,
     Option<WindowTracker>,
 );
@@ -389,7 +435,7 @@ pub(crate) type RootParts = (
     NewWidget<dyn Widget>,
     Vec<NewWidget<dyn Widget>>,
     Registrations,
-    Vec<NodeBox>,
+    Vec<Rc<NodeBox>>,
     Vec<WidgetId>,
     Option<WindowTracker>,
 );
@@ -409,8 +455,8 @@ pub struct MasonryNode<Action> {
     /// The cell holding this node's box, allocated on first ask. Only
     /// interactive nodes need one. One node can back many surfaces, so they
     /// share the cell once created.
-    geometry: Option<Rc<Cell<MasonryRect>>>,
-    boxes: Vec<NodeBox>,
+    geometry: Option<Rc<NodeBox>>,
+    boxes: Vec<Rc<NodeBox>>,
     native: Vec<WidgetId>,
     window: Option<WindowTracker>,
 }
@@ -421,8 +467,7 @@ impl<Action> MasonryNode<Action> {
         plan: HostedControlPlan<MasonryHostedState>,
         prepend: bool,
     ) {
-        let node = self.widget.id();
-        let Some(target) = EngineTarget::new(node, self.geometry(), plan) else {
+        let Some(target) = EngineTarget::new(self.node_box(), plan) else {
             return;
         };
         let targets = &mut self.registrations.engine_targets;
@@ -468,7 +513,7 @@ impl<Action> MasonryNode<Action> {
         let mut child_widgets: Vec<WidgetPod<Node>> = Vec::with_capacity(children.len());
         let mut layers: Vec<NewWidget<dyn Widget>> = Vec::new();
         let mut registrations = Registrations::default();
-        let mut boxes: Vec<NodeBox> = Vec::new();
+        let mut boxes: Vec<Rc<NodeBox>> = Vec::new();
         let mut native: Vec<WidgetId> = Vec::new();
         let mut window = None;
         let mut blocks: Vec<(Binding, Rc<BlockState>)> = Vec::new();
@@ -568,20 +613,6 @@ impl<Action> MasonryNode<Action> {
             native: Vec::new(),
             window: None,
         }
-    }
-
-    /// The cell the root fills with the box this node stands in.
-    pub(crate) fn geometry(&mut self) -> Rc<Cell<MasonryRect>> {
-        if let Some(area) = &self.geometry {
-            return Rc::clone(area);
-        }
-        let area = Rc::new(Cell::new(MasonryRect::ZERO));
-        self.geometry = Some(Rc::clone(&area));
-        self.boxes.push(NodeBox {
-            area: Rc::clone(&area),
-            node: self.widget.id(),
-        });
-        area
     }
 
     pub(crate) fn hidden_by(&mut self, hidden: Binding, state: &Rc<BlockState>) {
@@ -789,14 +820,57 @@ impl<Action> MasonryNode<Action> {
             #[call(extend)]
             pub(crate) fn append_registrations(&mut self, registrations: Registrations);
         }
-        to self.boxes {
-            #[call(extend)]
-            pub(crate) fn append_boxes(&mut self, boxes: Vec<NodeBox>);
-        }
         to self.native {
             #[call(extend)]
             pub(crate) fn append_native(&mut self, native: Vec<WidgetId>);
         }
+    }
+}
+
+/// Where the node stands, and what hides it there.
+impl<Action> MasonryNode<Action> {
+    /// Takes over the boxes of a surface that hangs on this node.
+    pub(crate) fn append_floating(&mut self, boxes: Vec<Rc<NodeBox>>) {
+        for stood in &boxes {
+            stood.floats.set(true);
+        }
+        self.boxes.extend(boxes);
+    }
+
+    /// The cell the root fills with the box this node stands in.
+    pub(crate) fn geometry(&mut self) -> Rc<Cell<MasonryRect>> {
+        Rc::clone(&self.node_box().area)
+    }
+
+    fn node_box(&mut self) -> Rc<NodeBox> {
+        if let Some(stood) = &self.geometry {
+            return Rc::clone(stood);
+        }
+        let stood = Rc::new(NodeBox::new(self.widget.id()));
+        self.geometry = Some(Rc::clone(&stood));
+        self.boxes.push(Rc::clone(&stood));
+        stood
+    }
+
+    /// Makes this node a viewport with rails this wide: what stands in it is
+    /// hidden outside its box and under the rails. A surface that hangs on a
+    /// node inside stands above it.
+    pub(crate) fn hide_overflow(&mut self, rail: f32) {
+        let viewport = self.geometry();
+        for stood in &self.boxes {
+            if !Rc::ptr_eq(&stood.area, &viewport) && !stood.floats.get() {
+                stood
+                    .viewports
+                    .borrow_mut()
+                    .push((Rc::clone(&viewport), rail.into()));
+            }
+        }
+    }
+
+    /// Makes this node a rack, which holds the keys after a press in it.
+    pub(crate) fn hold_keys(&mut self) {
+        let rack = self.node_box();
+        self.registrations.racks.push(rack);
     }
 }
 

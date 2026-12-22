@@ -25,7 +25,7 @@ use super::{
 mod consts {
     use super::*;
 
-    pub(super) const NAMED_KEYS: [(NamedKey, Key<'static>); 10] = [
+    pub(super) const NAMED_KEYS: [(NamedKey, Key<'static>); 12] = [
         (NamedKey::ArrowDown, Key::ArrowDown),
         (NamedKey::ArrowLeft, Key::ArrowLeft),
         (NamedKey::ArrowRight, Key::ArrowRight),
@@ -36,6 +36,8 @@ mod consts {
         (NamedKey::Enter, Key::Enter),
         (NamedKey::Escape, Key::Escape),
         (NamedKey::Home, Key::Home),
+        (NamedKey::PageDown, Key::PageDown),
+        (NamedKey::PageUp, Key::PageUp),
     ];
 
     pub(super) const LETTERS: [(Code, char); 26] = crate::letters!(Code);

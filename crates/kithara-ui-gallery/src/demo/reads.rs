@@ -1,11 +1,16 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 
 use kithara_ui::{
     builtin,
+    ids::SourceUri,
     render::{
         ReadValue, Reads, Scope, Skin, StereoLevels, TreeRow, WaveBands, WaveBucket, WaveformView,
         WriteValue,
     },
+    skin::ScrollStyle,
 };
 use num_traits::cast::AsPrimitive;
 
@@ -116,7 +121,7 @@ pub struct DemoReads {
     /// choice outlives the page it was made on.
     active_font: usize,
     /// Which shipped skin the gallery wears, as an index into
-    /// [`builtin::skins`]. It lives beside the page rather than on it, so a
+    /// [`skins`]. It lives beside the page rather than on it, so a
     /// skin chosen here outlives every page turned afterwards.
     #[field(get, vis = "pub(crate)", copy)]
     active_skin: usize,
@@ -335,7 +340,7 @@ impl DemoReads {
     /// Turns to the shipped skin of that name. A name no shipped skin answers
     /// to leaves the gallery in the one it is wearing.
     fn select_skin(&mut self, id: &str) {
-        if let Some(index) = builtin::skins().iter().position(|skin| skin.id() == id) {
+        if let Some(index) = skins().iter().position(|skin| skin.id() == id) {
             self.active_skin = index;
         }
     }
@@ -394,9 +399,7 @@ impl DemoReads {
 
     fn shell(&self, endpoint: &str) -> Option<ReadValue<'_>> {
         if let Some(skin) = endpoint.strip_prefix("gallery.skin.") {
-            return Some(ReadValue::Bool(
-                builtin::skins()[self.active_skin].id() == skin,
-            ));
+            return Some(ReadValue::Bool(skins()[self.active_skin].id() == skin));
         }
         let rest = endpoint.strip_prefix("gallery.font.")?;
         let active = FONT_FAMILIES[self.active_font];
@@ -429,7 +432,7 @@ impl DemoReads {
     /// page turn touches.
     #[must_use]
     pub fn skin(&self) -> &'static Skin {
-        &builtin::skins()[self.active_skin]
+        &skins()[self.active_skin]
     }
 
     pub fn tick(&mut self) {
@@ -844,4 +847,30 @@ fn label_at(labels: &'static [&str], index: usize) -> &'static str {
     labels
         .first()
         .map_or("", |first| labels.get(index).copied().unwrap_or(first))
+}
+
+/// Every shipped skin, with the assets page dressed as a rack. The page shows
+/// the rack rails, and the nav keeps the plain bar.
+///
+/// # Panics
+/// Panics when a shipped skin does not resolve again, which is a broken
+/// checkout rather than a runtime condition.
+#[must_use]
+pub fn skins() -> &'static [Skin] {
+    static SKINS: LazyLock<Vec<Skin>> = LazyLock::new(|| {
+        builtin::skins()
+            .iter()
+            .zip(builtin::SKIN_PATHS)
+            .map(|(skin, path)| {
+                let mut document = skin.document().clone();
+                let page = document.overrides.entry("assets/page".to_owned());
+                let scroll = &mut page.or_default().scroll;
+                scroll.get_or_insert_default().style = Some(ScrollStyle::Rack);
+                let origin = SourceUri(path.to_owned());
+                Skin::resolve(document, builtin::text_doc(), &origin, &builtin::resolver())
+                    .unwrap_or_else(|error| panic!("shipped skin {path} must resolve: {error}"))
+            })
+            .collect()
+    });
+    &SKINS
 }

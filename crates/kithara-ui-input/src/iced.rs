@@ -6,11 +6,13 @@ use iced::{
         key::{Code, Key as IcedKey, Named, Physical},
     },
     mouse::{Button, Cursor, Event as MouseEvent, ScrollDelta},
+    touch::{Event as TouchEvent, Finger},
+    window,
 };
 use input_method::Event as InputMethodEvent;
 
 use super::{
-    Hit, Input, InputMethod, InputMethodRequest, Key, MOUSE, Modifiers, PointerButton,
+    Hit, Input, InputMethod, InputMethodRequest, Key, MOUSE, Modifiers, PointerButton, PointerId,
     PointerInput, PointerPhase, Scroll, mouse as mouse_input,
 };
 
@@ -78,6 +80,10 @@ pub fn input(event: &Event) -> Option<Input<'_>> {
             ScrollDelta::Lines { x, y } => Scroll::Lines { x: *x, y: *y },
             ScrollDelta::Pixels { x, y } => Scroll::Pixels { x: *x, y: *y },
         })),
+        Event::Touch(event) => Some(Input::Pointer(finger(*event))),
+        Event::Window(window::Event::Unfocused) => {
+            Some(Input::Pointer(PointerInput::cancel_every()))
+        }
         _ => None,
     }
 }
@@ -96,6 +102,18 @@ pub fn input_at(event: &Event, cursor: Cursor) -> Option<Input<'_>> {
     })
 }
 
+/// Each finger is a pointer of its own.
+fn finger(event: TouchEvent) -> PointerInput {
+    let (Finger(number), phase, position) = match event {
+        TouchEvent::FingerPressed { id, position } => (id, PointerPhase::Down, position),
+        TouchEvent::FingerMoved { id, position } => (id, PointerPhase::Move, position),
+        TouchEvent::FingerLifted { id, position } => (id, PointerPhase::Up, position),
+        TouchEvent::FingerLost { id, position } => (id, PointerPhase::Cancel, position),
+    };
+    let id = PointerId::finger(number);
+    PointerInput::new(id, None, phase, Some(position.into()), 1)
+}
+
 const fn secondary(phase: PointerPhase) -> PointerInput {
     PointerInput::new(MOUSE, Some(PointerButton::Secondary), phase, None, 1)
 }
@@ -112,6 +130,8 @@ fn portable_key(key: &IcedKey, physical: Physical) -> Key<'_> {
         IcedKey::Named(Named::Enter) => Key::Enter,
         IcedKey::Named(Named::Escape) => Key::Escape,
         IcedKey::Named(Named::Home) => Key::Home,
+        IcedKey::Named(Named::PageDown) => Key::PageDown,
+        IcedKey::Named(Named::PageUp) => Key::PageUp,
         IcedKey::Named(Named::Space) => Key::Space,
         IcedKey::Character(character) => Key::character(character.as_str(), letter(physical)),
         IcedKey::Named(_) | IcedKey::Unidentified => Key::Other,

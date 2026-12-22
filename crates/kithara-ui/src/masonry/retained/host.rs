@@ -120,14 +120,17 @@ impl MasonryState {
     /// Where a window scrolls belongs to the host, not the document. This
     /// host builds a new tree when the application turns to a new document.
     /// Keeping scroll state only in the tree resets the list to the top on
-    /// every swap, throwing the hand back to the first row.
+    /// every swap, throwing the hand back to the first row. The gesture does
+    /// not carry over, because a new tree captures no pointer.
     fn window(&self, path: &str) -> Rc<RefCell<Window>> {
-        Rc::clone(
+        let window = Rc::clone(
             self.windows
                 .borrow_mut()
                 .entry(path.to_owned())
                 .or_insert_with(|| Rc::new(RefCell::new(Window::new()))),
-        )
+        );
+        window.borrow_mut().let_go();
+        window
     }
 
     delegate::delegate! {
@@ -536,7 +539,7 @@ where
         output.add_popover(layer.id(), flag, state, dismiss, held);
         output.append_layers(layers);
         output.append_registrations(registrations);
-        output.append_boxes(boxes);
+        output.append_floating(boxes);
         output.append_native(native);
         if let Some(window) = window {
             output.set_window_tracker(window);
@@ -801,15 +804,22 @@ where
         size: Option<SizeSpec>,
     ) -> Self::Output {
         let declared = size.map_or_else(|| child.declared(), declared);
-        let view = self.state.window(self.ctx.ui.resolve(id));
-        MasonryNode::document(
-            NodeLayout::Scroll(Viewport::new(Bar::new(self.skin), view)),
+        let path = self.ctx.ui.resolve(id);
+        let view = self.state.window(path);
+        let bar = Bar::new(self.skin.at(path));
+        let mut output = MasonryNode::document(
+            NodeLayout::Scroll(Viewport::new(bar, view)),
             declared,
             vec![child],
             false,
             None,
             None,
-        )
+        );
+        output.hide_overflow(bar.rail());
+        if bar.rack() {
+            output.hold_keys();
+        }
+        output
     }
 
     fn slot(

@@ -7,6 +7,7 @@ pub(crate) mod grip;
 pub(crate) mod hosted;
 pub(crate) mod paint;
 pub(crate) mod poses;
+pub(crate) mod rack;
 pub(crate) mod refresh;
 pub mod retained;
 pub mod shader;

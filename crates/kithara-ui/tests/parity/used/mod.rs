@@ -6,6 +6,8 @@ mod hand;
 mod key_lock;
 mod modal;
 mod press;
+mod rack;
 mod run;
 mod select;
 mod stepper;
+mod touch;

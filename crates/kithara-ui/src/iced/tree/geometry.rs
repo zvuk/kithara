@@ -19,7 +19,7 @@ use crate::{
         solve,
     },
     iced::{
-        immediate::{corner_radius, frame_overlay},
+        immediate::{clipped, corner_radius, frame_overlay},
         skin::IcedSkin,
     },
     interact::iced as iced_interact,
@@ -654,17 +654,6 @@ fn sized_child(layout: Layout<'_>, sized: bool) -> Option<Layout<'_>> {
 
 pub(super) fn first_child(layout: Layout<'_>) -> Option<Layout<'_>> {
     layout.children().next()
-}
-
-/// The pointer as the children of one box see it: itself while it is inside
-/// that box, and nothing at all while it is outside. A child laid out past the
-/// edge of a viewport is not under a pointer that never entered it, whatever
-/// the child's own layout still says its box is.
-pub(super) fn clipped(cursor: Cursor, bounds: Rectangle) -> Cursor {
-    match cursor.position() {
-        Some(point) if bounds.contains(point) => cursor,
-        Some(_) | None => Cursor::Unavailable,
-    }
 }
 
 #[cfg(test)]

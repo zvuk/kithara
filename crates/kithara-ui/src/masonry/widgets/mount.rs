@@ -1,6 +1,5 @@
 use std::{cell::RefCell, rc::Rc};
 
-use kithara_platform::time::Instant;
 use masonry::{
     core::{BoxConstraints, LayoutCtx, WidgetPod},
     kurbo::{Point, Rect, Size as MasonrySize},
@@ -19,7 +18,7 @@ use crate::{
         solve::{Alignment, Length, Limits, Size},
         window::{controls::ControlsProgram, title::TitleProgram},
     },
-    interact::{Hit, Input},
+    interact::{CursorShape, Hit, Input, Outcome},
     masonry::{
         custom::Respoken,
         hosted::MasonryHostedState,
@@ -217,19 +216,24 @@ impl Viewport {
         Self { bar, view }
     }
 
-    pub(crate) fn held(&self) -> bool {
-        self.view.borrow().held()
-    }
-
-    pub(crate) fn pointer(&mut self, input: Input<'_>, hit: &Hit) -> bool {
-        self.view.borrow_mut().pointer(input, hit, self.bar)
-    }
-
     pub(crate) fn animating(&self) -> bool {
-        self.view
-            .borrow()
-            .thumb_use(false, Instant::now())
-            .animating()
+        self.view.borrow().animating(self.bar)
+    }
+
+    /// Masonry asks the children first, so both offers of the window come at
+    /// once: its own gesture, then what the children left.
+    pub(crate) fn input(&mut self, input: Input<'_>, hit: &Hit) -> Outcome<f32> {
+        let mut view = self.view.borrow_mut();
+        let gesture = view.pointer(input, hit, self.bar);
+        if gesture == Outcome::IGNORED {
+            view.unclaimed(input, hit, self.bar)
+        } else {
+            gesture
+        }
+    }
+
+    pub(crate) fn cursor(&self, hit: &Hit) -> CursorShape {
+        self.view.borrow().cursor(hit, self.bar)
     }
 
     pub(crate) fn indicate(&self, bounds: DrawRect, over: bool, list: &mut DrawListBuilder) {
@@ -256,6 +260,8 @@ impl Viewport {
         });
         let offset = self.view.borrow_mut().measured(content, size.height);
         if let Some(child) = children.first_mut() {
+            let rail = self.bar.rail();
+            Node::set_clear(ctx, child, rail..size.width - rail);
             ctx.place_child(child, Point::new(0.0, f64::from(-offset)));
         }
         ctx.set_clip_path(Rect::from_origin_size(
@@ -263,10 +269,6 @@ impl Viewport {
             MasonrySize::new(f64::from(size.width), f64::from(size.height)),
         ));
         size
-    }
-
-    pub(crate) fn wheel(&mut self, input: Input<'_>) -> bool {
-        self.view.borrow_mut().wheel(input)
     }
 }
 
@@ -338,22 +340,6 @@ impl NodeLayout {
         matches!(self, Self::Leaf(leaf) if leaf.reads_pointer())
     }
 
-    /// Takes a pointer input for a window's thumb, answering whether the window
-    /// took it.
-    pub(crate) fn thumb_pointer(&mut self, input: Input<'_>, hit: &Hit) -> bool {
-        match self {
-            Self::Scroll(viewport) => viewport.pointer(input, hit),
-            Self::Flex(_) | Self::Leaf(_) | Self::Measured(_) | Self::Stack | Self::Stage(_) => {
-                false
-            }
-        }
-    }
-
-    /// Whether a window's thumb is held by the pointer.
-    pub(crate) fn thumb_held(&self) -> bool {
-        matches!(self, Self::Scroll(viewport) if viewport.held())
-    }
-
     /// Whether a window's thumb still has frames to draw, or `None` for a node
     /// that is no window.
     pub(crate) fn thumb_animating(&self) -> Option<bool> {
@@ -365,12 +351,12 @@ impl NodeLayout {
         }
     }
 
-    /// Moves a bounded window under the pointer, answering whether it did.
-    pub(crate) fn wheel(&mut self, input: Input<'_>) -> bool {
+    /// Offers a window an input. Every other node leaves it.
+    pub(crate) fn scroll(&mut self, input: Input<'_>, hit: &Hit) -> Outcome<f32> {
         match self {
-            Self::Scroll(viewport) => viewport.wheel(input),
+            Self::Scroll(viewport) => viewport.input(input, hit),
             Self::Flex(_) | Self::Leaf(_) | Self::Measured(_) | Self::Stack | Self::Stage(_) => {
-                false
+                Outcome::IGNORED
             }
         }
     }
