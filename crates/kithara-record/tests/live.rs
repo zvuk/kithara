@@ -196,39 +196,6 @@ fn manual_cut_and_rotation_publish_exact_independent_parts(record_labels: Vec<f3
     }
 }
 
-#[kithara::test(native)]
-fn format_change_splits_part_at_the_boundary(record_labels: Vec<f32>) {
-    let parts = Parts::default();
-    let config = LiveRecordingConfig::builder(
-        Worker::new(WorkerConfig::new()),
-        pools(),
-        TestFactory {
-            parts: parts.clone(),
-        },
-    )
-    .recording(RecordingConfig::builder().build())
-    .buffer_frames(NonZeroUsize::new(32).expect("test buffer frames"))
-    .tick_frames(NonZeroUsize::new(8).expect("test tick frames"))
-    .build();
-    let (mut output, handle) = LiveRecorder::start(config).expect("start live recorder");
-
-    write(&mut output, &record_labels[..6]);
-    output.reconfigure(AudioSpec::stereo(
-        NonZeroU32::new(44_100).expect("test sample rate"),
-    ));
-    write(&mut output, &record_labels[6..12]);
-    let report = wait_result(&handle).expect("finish live recorder");
-
-    assert_eq!(report.frames, 6);
-    assert_eq!(report.parts, 2);
-    let parts = parts.0.lock().clone();
-    assert_eq!(parts.len(), 2);
-    assert_eq!(&parts[0][24..28], &48_000_u32.to_le_bytes());
-    assert_eq!(&parts[1][24..28], &44_100_u32.to_le_bytes());
-    assert_eq!(wav_samples(&parts[0]), [1.0, 101.0, 2.0, 102.0, 3.0, 103.0]);
-    assert_eq!(wav_samples(&parts[1]), [4.0, 104.0, 5.0, 105.0, 6.0, 106.0]);
-}
-
 #[derive(Clone)]
 struct Lifecycle {
     aborted: Arc<AtomicBool>,

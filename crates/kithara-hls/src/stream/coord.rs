@@ -1721,6 +1721,16 @@ pub(super) mod tests {
                         if error.kind() == ErrorKind::InvalidInput
                 ));
                 assert!(coord.has_incoming());
+                if !locked {
+                    let VariantReaderTake::Ready(reader) = coord
+                        .take_prepared_variant_reader(transition)
+                        .expect("a rejected mismatch leaves the transition live")
+                    else {
+                        panic!("the exact Incremental reader must remain transferable");
+                    };
+                    assert_eq!(reader.transition(), transition);
+                    assert!(coord.abort_variant(transition));
+                }
             }
         }
     }

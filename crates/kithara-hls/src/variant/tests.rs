@@ -2636,6 +2636,12 @@ async fn exact_seek_metadata_gate_publishes_the_resolved_alias_before_opening() 
         v.apply_loaded_size(PlannedFetch::Segment(2), 100);
         v.init_route_size()
     });
+    let published = v.layout.try_published(|_| {
+        v.segments()
+            .segment(2)
+            .map(|segment| (segment.size().is_exact(), segment.size().get()))
+    });
+    assert_eq!(published, Some((true, 100)));
     assert_eq!(session.position(), stale_anchor);
     assert_eq!(v.exact_seek_metadata_phase(), None);
     assert_eq!(session.position(), 200);
