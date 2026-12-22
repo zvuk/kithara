@@ -158,6 +158,8 @@ impl Consumer {
             built,
             "consumer DerivedData was reclaimed before ownership could be acquired"
         );
+        // Both leases now replace the shared queue marker without a reclaim gap.
+        build_cache::release_ios_build(&self.slot)?;
         Ok(held)
     }
 
@@ -582,6 +584,28 @@ mod tests {
         let admitted = Consumer::read(&fixture(), &process).unwrap().unwrap();
         assert_eq!(admitted.slot, consumer.slot);
         let _holds = admitted.hold().unwrap();
+    }
+
+    #[test]
+    fn claiming_a_handoff_retires_its_marker_after_leasing_both_trees() {
+        let root = tempfile::tempdir().unwrap();
+        let consumer = fixture_consumer(root.path()).unwrap();
+        build_cache::retain_ios_build(&consumer.slot).unwrap();
+        let holds = consumer.hold().unwrap();
+        assert!(
+            !consumer
+                .slot
+                .join(consts::IOS_BUILD_RETENTION_MARKER)
+                .exists()
+        );
+        let roots = [consumer.slot.parent().unwrap().to_path_buf()];
+        build_cache::enforce_budget(&roots, 0).unwrap();
+        assert!(consumer.slot.is_dir());
+        assert!(consumer.derived.is_dir());
+        drop(holds);
+        build_cache::enforce_budget(&roots, 0).unwrap();
+        assert!(!consumer.slot.exists());
+        assert!(!consumer.derived.exists());
     }
 
     #[test]

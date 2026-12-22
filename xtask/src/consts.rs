@@ -857,11 +857,10 @@ pub(crate) const REMEMBERED_RUNS: usize = 5;
 pub(crate) const REPORT_DIR: &str = ".ci-artifacts/junit";
 pub(crate) const IOS_ARTIFACTS_DIR: &str = ".ci-artifacts/ios";
 pub(crate) const IOS_BUILD_RETENTION_MARKER: &str = ".kithara-ios-build-retained";
-/// How long a published iOS build stays for a consumer that has not released
-/// it. A successful consumer releases the retention early. Failed, cancelled,
-/// or still-queued builds expire after two hours. Reclamation respects this
-/// handoff even when ordinary caches cannot cover an admission shortfall.
-pub(crate) const IOS_BUILD_RETENTION: Duration = Duration::from_secs(2 * 60 * 60);
+/// Queue deadline for a published iOS build. A consumer releases the marker
+/// after it takes both leases. Unclaimed builds expire after 24 hours.
+/// Reclamation preserves this handoff even under admission pressure.
+pub(crate) const IOS_BUILD_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a native or Safari producer checkout stays after the pipeline ends.
 pub(crate) const PREBUILT_TEST_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 pub(crate) const APPLE_DERIVED_DATA_DIR: &str = "apple-derived-data";
