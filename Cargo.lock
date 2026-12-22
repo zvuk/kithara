@@ -7120,6 +7120,7 @@ name = "kithara-test-utils"
 version = "0.0.1-alpha5"
 dependencies = [
  "arrayvec",
+ "assert_no_alloc",
  "axum",
  "fieldwork",
  "js-sys",

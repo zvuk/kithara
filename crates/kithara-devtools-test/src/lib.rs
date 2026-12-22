@@ -4,6 +4,7 @@ mod command;
 mod configuration;
 mod consts;
 mod draft;
+mod flash_timeout;
 mod inventory;
 mod package_build;
 mod readme;

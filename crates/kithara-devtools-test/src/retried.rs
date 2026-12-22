@@ -209,7 +209,7 @@ fn report_path(root: &Path, profile: &str, relative: &str) -> PathBuf {
 /// `--profile` names the Cargo profile to `cargo test` and the runner profile
 /// to `cargo nextest`, so it is only read past the `nextest` subcommand. The
 /// last one wins over the command environment, as on nextest's command line.
-fn nextest_profile(command: &Command) -> Option<String> {
+pub(super) fn nextest_profile(command: &Command) -> Option<String> {
     let args = command
         .get_args()
         .map(|arg| arg.to_string_lossy().into_owned())

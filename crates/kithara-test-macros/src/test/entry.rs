@@ -948,7 +948,7 @@ mod tests {
         ] {
             let (_, source) = tests.iter().find(|(test, _)| test == name).expect(name);
             assert!(
-                source.contains(&format!("TestBudget :: {budget} . timeout")),
+                source.contains(&format!("TestBudget :: {budget} . wall_timeout")),
                 "{name}: {source}"
             );
         }

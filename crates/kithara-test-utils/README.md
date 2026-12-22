@@ -57,16 +57,18 @@ fn main() {
 
 Probe sites are no-ops without `usdt`. On macOS, `usdt` emits DTrace probes; elsewhere it emits records through `tracing`.
 
-`TestBudget` sets wall-time limits for real, Flash, and Miri runs. `timeout(...)` takes `Quick`, `Long`, `Heavy`, or `Network` (with `test` enabled); legacy durations and untimed `#[kithara::test]` still compile during migration.
+`TestBudget` sets wall-time limits for real, Flash, and Miri runs. `timeout(...)` takes `Quick`, `Long`, `Heavy`, or `Network` (with `test` enabled); durations must use one of these names.
 
 | Level | Real clock | Flash | Coverage / RTSan / Android | Miri |
 | --- | --- | --- | --- | --- |
-| `Quick` | 1 s (5 s Win) | 1 s (5 s Win) | 10 s floor | 1 min |
-| `Long` | 30 s | 1 s (5 s Win) | 30 s | 8 min |
-| `Heavy` | 90 s | 1 s (5 s Win) | 90 s | 8 min |
-| `Network` | 600 s | 1 s (5 s Win) | 600 s | 8 min |
+| `Quick` | 1 s | 1 s | 10 s floor | 1 min |
+| `Long` | 30 s | 1 s | 30 s | 8 min |
+| `Heavy` | 90 s | 1 s | 90 s | 8 min |
+| `Network` | 600 s | 1 s | 600 s | 8 min |
 
 Flash cannot speed up instrumented CPU work or emulated codecs, so Coverage, RTSan, and Android use real-clock tiers for both clocks. Set `KITHARA_TEST_CLOCK_MEASUREMENT=1` for per-body clock receipts (read at run time on native, build time on Wasm).
+
+Wall budgets accept positive integer seconds from `KITHARA_TEST_FLASH_TIMEOUT_SECS`, `KITHARA_TEST_QUICK_TIMEOUT_SECS`, `KITHARA_TEST_LONG_TIMEOUT_SECS`, `KITHARA_TEST_HEAVY_TIMEOUT_SECS`, and `KITHARA_TEST_NETWORK_TIMEOUT_SECS`. Values are cached before the test body. Invalid and zero values use the defaults. Miri keeps its own limits. Flash scenario-clock limits stay constant. Set `KITHARA_TEST_FLASH_TIMEOUT_SECS=3` in the runner environment before `just test run` to give both the watchdog and nextest a three-second Flash deadline.
 
 ## Key Types
 

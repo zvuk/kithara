@@ -6,6 +6,7 @@ use std::{
 
 use kithara_platform::{
     flash::AVAILABLE,
+    sync::OnceLock,
     time::{Duration, Instant, TimeoutError},
 };
 
@@ -22,11 +23,7 @@ pub enum TestBudget {
 }
 
 impl TestBudget {
-    /// Minimum wall-time floor for Quick and Flash runs.
-    ///
-    /// Windows CI VMs carry ~150-300 ms per-process CreateProcess/NTFS overhead
-    /// and slower thread scheduling, so a 1 s ceiling trips on healthy tests.
-    const FLASH_FLOOR_SECS: u64 = if cfg!(windows) { 5 } else { 1 };
+    const FLASH_FLOOR_SECS: u64 = 1;
 
     /// Resolve the wall-time allowance for the selected clock and compiled mode.
     #[must_use]
@@ -51,6 +48,56 @@ impl TestBudget {
             real
         })
     }
+
+    /// Resolve a cached process wall budget. Miri keeps its built-in limits.
+    /// Positive integer seconds override the default. Invalid values do not.
+    #[must_use]
+    pub fn wall_timeout(self, flash: bool) -> Duration {
+        if cfg!(miri) {
+            return self.timeout(flash);
+        }
+        let budgets = wall_budgets();
+        let configured = if flash && !cfg!(any(coverage, rtsan, target_os = "android")) {
+            budgets.flash
+        } else {
+            match self {
+                Self::Quick => budgets.quick,
+                Self::Long => budgets.long,
+                Self::Heavy => budgets.heavy,
+                Self::Network => budgets.network,
+            }
+        };
+        configured.unwrap_or_else(|| self.timeout(flash))
+    }
+}
+
+pub(super) struct WallBudgets {
+    flash: Option<Duration>,
+    quick: Option<Duration>,
+    long: Option<Duration>,
+    heavy: Option<Duration>,
+    network: Option<Duration>,
+}
+
+// Resolve all environment values before the test enters an allocation-free scope.
+pub(super) fn wall_budgets() -> &'static WallBudgets {
+    static CACHED: OnceLock<WallBudgets> = OnceLock::new();
+    CACHED.get_or_init(|| {
+        let read = |name| {
+            std::env::var(name)
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|secs| *secs > 0)
+                .map(Duration::from_secs)
+        };
+        WallBudgets {
+            flash: read("KITHARA_TEST_FLASH_TIMEOUT_SECS"),
+            quick: read("KITHARA_TEST_QUICK_TIMEOUT_SECS"),
+            long: read("KITHARA_TEST_LONG_TIMEOUT_SECS"),
+            heavy: read("KITHARA_TEST_HEAVY_TIMEOUT_SECS"),
+            network: read("KITHARA_TEST_NETWORK_TIMEOUT_SECS"),
+        }
+    })
 }
 
 impl FromStr for TestBudget {
@@ -116,7 +163,7 @@ mod tests {
         const FLASH: Duration = TestBudget::Long.timeout(true);
         const SELECTED: Duration = timeout_for_clock(REAL, FLASH, true);
 
-        let floor = if cfg!(windows) { 5 } else { 1 };
+        let floor = 1;
         let real_expected = if cfg!(miri) { 480 } else { 30 };
         let flash_expected = if cfg!(miri) {
             480
@@ -139,7 +186,7 @@ mod tests {
 
     #[kithara::test]
     fn every_budget_keeps_its_mode_contract() {
-        let floor = if cfg!(windows) { 5 } else { 1 };
+        let floor = 1;
         for (budget, real, instrumented, miri) in [
             (TestBudget::Quick, floor, 10, 60),
             (TestBudget::Long, 30, 30, 480),

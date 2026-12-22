@@ -1,17 +1,22 @@
 use kithara_test_args::TestArgs;
-use syn::{Expr, Ident, parse_quote};
+use syn::{Expr, parse_quote};
 
-/// The scenario deadline: the tier's allowance on the test's own clock.
+/// The scenario deadline: constant under Flash, configurable on the real clock.
 pub(crate) fn resolve(args: &TestArgs) -> Expr {
     let budget = args
         .timeout()
         .clone()
         .unwrap_or_else(|| parse_quote!(Quick));
-    resolve_budget(&budget)
+    let flash = args.flash().unwrap_or(true);
+    parse_quote!(::kithara_test_utils::test::timeout_for_clock(
+        ::kithara_test_utils::TestBudget::#budget.wall_timeout(false),
+        ::kithara_test_utils::TestBudget::#budget.timeout(false),
+        #flash,
+    ))
 }
 
 /// The real time a test can take: the tier's allowance on the real clock,
-/// one second under Flash for every tier.
+/// the cached Flash allowance for every tier.
 pub(crate) fn resolve_wall(args: &TestArgs) -> Expr {
     let budget = args
         .timeout()
@@ -19,21 +24,12 @@ pub(crate) fn resolve_wall(args: &TestArgs) -> Expr {
         .unwrap_or_else(|| parse_quote!(Quick));
     let flash = args.flash().unwrap_or(true);
     parse_quote!({
-        const __TIMEOUT: ::std::time::Duration =
-            ::kithara_test_utils::TestBudget::#budget.timeout(false);
         ::kithara_test_utils::test::timeout_for_clock(
-            __TIMEOUT,
-            ::kithara_test_utils::TestBudget::#budget.timeout(true),
+            ::kithara_test_utils::TestBudget::#budget.wall_timeout(false),
+            ::kithara_test_utils::TestBudget::#budget.wall_timeout(true),
             #flash,
         )
     })
-}
-
-/// The tier's allowance bounds the scenario on the test's own clock: virtual
-/// seconds under Flash, as real seconds on the real clock. Real time is
-/// bounded separately by [`resolve_wall`].
-fn resolve_budget(budget: &Ident) -> Expr {
-    parse_quote!(::kithara_test_utils::TestBudget::#budget.timeout(false))
 }
 
 #[cfg(test)]
@@ -61,7 +57,7 @@ mod tests {
                 "{tier} must not collapse to the one-second flash allowance: {resolved}"
             );
             assert!(
-                !resolved.contains("timeout_for_clock"),
+                resolved.contains("wall_timeout (false)"),
                 "{tier}: {resolved}"
             );
         }
@@ -110,15 +106,15 @@ mod tests {
     }
 
     #[test]
-    fn flash_wall_time_is_one_second_whatever_the_tier() -> syn::Result<()> {
+    fn flash_wall_time_uses_the_cached_budget_for_every_tier() -> syn::Result<()> {
         for tier in ["Quick", "Long", "Heavy", "Network"] {
             let args = syn::parse_str::<TestArgs>(&format!("timeout({tier})"))?;
             let wall = resolve_wall(&args).to_token_stream().to_string();
             assert!(
                 wall.contains(&format!(
-                    "timeout_for_clock (__TIMEOUT , :: kithara_test_utils :: TestBudget :: {tier} . timeout (true) , true ,)"
+                    "timeout_for_clock (:: kithara_test_utils :: TestBudget :: {tier} . wall_timeout (false) , :: kithara_test_utils :: TestBudget :: {tier} . wall_timeout (true) , true ,)"
                 )),
-                "{tier} must spend one second of wall time under Flash: {wall}"
+                "{tier} must use the runtime Flash wall budget: {wall}"
             );
         }
         Ok(())
@@ -131,15 +127,14 @@ mod tests {
             let wall = resolve_wall(&real).to_token_stream().to_string();
             assert!(
                 wall.contains(&format!(
-                    "timeout_for_clock (__TIMEOUT , :: kithara_test_utils :: TestBudget :: {tier} . timeout (true) , false ,)"
+                    "timeout_for_clock (:: kithara_test_utils :: TestBudget :: {tier} . wall_timeout (false) , :: kithara_test_utils :: TestBudget :: {tier} . wall_timeout (true) , false ,)"
                 )),
                 "{tier} must spend its own allowance of real time: {wall}"
             );
-            let flash = syn::parse_str::<TestArgs>(&format!("timeout({tier})"))?;
-            assert_eq!(
-                resolve(&real).to_token_stream().to_string(),
-                resolve(&flash).to_token_stream().to_string(),
-                "{tier}: the scenario deadline does not depend on the clock"
+            let scenario = resolve(&real).to_token_stream().to_string();
+            assert!(
+                scenario.contains(&format!("TestBudget :: {tier} . wall_timeout (false)")),
+                "{tier}: real scenario deadlines must honor the tier override: {scenario}"
             );
         }
         Ok(())

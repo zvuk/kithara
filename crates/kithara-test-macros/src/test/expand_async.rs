@@ -392,7 +392,9 @@ mod tests {
             "{expanded}"
         );
         // The backstop counts real seconds, so it follows the wall budget.
-        assert!(expanded.contains("__wall_dur + :: std :: time :: Duration :: from_secs (3)"));
+        assert!(expanded.contains("const HARD_TIMEOUT_SHUTDOWN_GRACE_SECS : u64 = 3"));
+        assert!(expanded.contains("__wall_dur . saturating_add"));
+        assert!(expanded.contains("Duration :: from_secs (HARD_TIMEOUT_SHUTDOWN_GRACE_SECS"));
         Ok(())
     }
 
