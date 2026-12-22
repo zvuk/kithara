@@ -1,8 +1,7 @@
 //! Drives one headless browser session through a local `WebDriver` binary.
 
 use std::{
-    env, fs,
-    io::{self, Read},
+    env, fs, io,
     net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -14,6 +13,10 @@ use anyhow::{Context, Result, bail};
 use kithara_platform::time::{Duration, Instant, sleep, timeout};
 use kithara_test_utils::free_loopback_port;
 use serde_json::{Map, Value, json};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    sync::oneshot,
+};
 
 /// How long a freshly spawned driver gets to bind its port.
 const DRIVER_START: Duration = Duration::from_secs(5);
@@ -211,13 +214,13 @@ impl Session {
     ) -> Result<Self> {
         let port = free_loopback_port()?;
         arguments.push(format!("--port={port}"));
-        let mut driver = Command::new(&path)
+        let (stdout_capture, stdout) = DriverOutput::start()?;
+        let driver = Command::new(&path)
             .args(&arguments)
-            .stdout(Stdio::piped())
+            .stdout(stdout)
             .stderr(Stdio::inherit())
             .spawn()
             .with_context(|| format!("starting {}", path.display()))?;
-        let stdout_capture = DriverOutput::capture(&mut driver)?;
         let pid = driver.id();
         let address = SocketAddr::from(([127, 0, 0, 1], port));
         let mut session = Self {
@@ -285,6 +288,7 @@ impl Session {
     fn stop(&mut self) {
         let _ = self.driver.kill();
         let _ = self.driver.wait();
+        self.stdout_capture.shutdown();
     }
 
     /// Record the driver port failure. The caller then stops the child.
@@ -378,32 +382,140 @@ struct StartupFailure<'a> {
     log: &'a str,
 }
 
+#[cfg(unix)]
+mod capture_pipe {
+    use std::{
+        fs::File,
+        io,
+        os::{fd::OwnedFd, unix::net::UnixStream},
+    };
+
+    pub(super) async fn open() -> io::Result<(tokio::net::UnixStream, File, ())> {
+        let (reader, writer) = UnixStream::pair()?;
+        reader.set_nonblocking(true)?;
+        Ok((
+            tokio::net::UnixStream::from_std(reader)?,
+            File::from(OwnedFd::from(writer)),
+            (),
+        ))
+    }
+}
+
+#[cfg(windows)]
+mod capture_pipe {
+    use std::{fs::File, io};
+
+    use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+
+    pub(super) async fn open() -> io::Result<(NamedPipeServer, File, tempfile::TempDir)> {
+        let name_guard = tempfile::Builder::new()
+            .prefix("kithara-stdout-")
+            .tempdir()?;
+        let name = format!(
+            r"\\.\pipe\{}",
+            name_guard
+                .path()
+                .file_name()
+                .expect("temporary directory has a name")
+                .to_string_lossy()
+        );
+        let reader = ServerOptions::new()
+            .first_pipe_instance(true)
+            .access_inbound(true)
+            .access_outbound(false)
+            .create(&name)?;
+        let writer = File::options().write(true).open(&name)?;
+        reader.connect().await?;
+        Ok((reader, writer, name_guard))
+    }
+}
+
 struct DriverOutput {
+    capture: DriverPrefix,
+    cancel: Option<oneshot::Sender<()>>,
+    reader: Option<thread::JoinHandle<()>>,
+}
+
+impl DriverOutput {
+    fn start() -> Result<(Self, fs::File)> {
+        let (sender, receiver) = sync_channel(DRIVER_OUTPUT_LIMIT + 1);
+        let (ready, opened) = sync_channel(1);
+        let (cancel, shutdown) = oneshot::channel();
+        let reader = thread::Builder::new()
+            .name("webdriver-stdout".to_owned())
+            .spawn(move || read_driver_output(ready, sender, shutdown))
+            .context("starting the driver stdout reader")?;
+        let stdout = match opened.recv() {
+            Ok(Ok(stdout)) => stdout,
+            Ok(Err(error)) => {
+                let _ = reader.join();
+                return Err(error).context("opening driver stdout");
+            }
+            Err(error) => {
+                let _ = reader.join();
+                return Err(error).context("waiting for the stdout reader");
+            }
+        };
+        Ok((
+            Self {
+                capture: DriverPrefix::new(receiver),
+                cancel: Some(cancel),
+                reader: Some(reader),
+            },
+            stdout,
+        ))
+    }
+
+    fn text(&mut self) -> String {
+        self.capture.text()
+    }
+
+    fn shutdown(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            let _ = cancel.send(());
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+impl Drop for DriverOutput {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn read_driver_output(
+    ready: SyncSender<io::Result<fs::File>>,
+    sender: SyncSender<io::Result<u8>>,
+    shutdown: oneshot::Receiver<()>,
+) {
+    let run = || -> io::Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()?;
+        runtime.block_on(async {
+            let (mut input, stdout, _name_guard) = capture_pipe::open().await?;
+            if ready.send(Ok(stdout)).is_ok() {
+                drain_driver_stdout(&mut input, sender, shutdown).await;
+            }
+            Ok(())
+        })
+    };
+    if let Err(error) = run() {
+        let _ = ready.send(Err(error));
+    }
+    drop(ready);
+}
+
+struct DriverPrefix {
     receiver: Receiver<io::Result<u8>>,
     prefix: Vec<u8>,
     deadline: Instant,
 }
 
-impl DriverOutput {
-    fn capture(driver: &mut Child) -> Result<Self> {
-        let capture = (|| {
-            let mut stdout = driver.stdout.take().context("driver stdout is not piped")?;
-            let (sender, receiver) = sync_channel(DRIVER_OUTPUT_LIMIT + 1);
-            drop(
-                thread::Builder::new()
-                    .name("webdriver-stdout".to_owned())
-                    .spawn(move || drain_driver_stdout(&mut stdout, sender))
-                    .context("starting the driver stdout reader")?,
-            );
-            Ok(Self::new(receiver))
-        })();
-        if capture.is_err() {
-            let _ = driver.kill();
-            let _ = driver.wait();
-        }
-        capture
-    }
-
+impl DriverPrefix {
     fn new(receiver: Receiver<io::Result<u8>>) -> Self {
         Self {
             receiver,
@@ -440,12 +552,21 @@ impl DriverOutput {
     }
 }
 
-/// Retain a bounded prefix and drain the pipe until EOF, even without a receiver.
-fn drain_driver_stdout(input: &mut impl Read, sender: SyncSender<io::Result<u8>>) {
+/// Retain a bounded prefix while draining until EOF or explicit shutdown.
+async fn drain_driver_stdout(
+    input: &mut (impl AsyncRead + Unpin),
+    sender: SyncSender<io::Result<u8>>,
+    mut shutdown: oneshot::Receiver<()>,
+) {
     let mut remaining = DRIVER_OUTPUT_LIMIT;
     let mut buffer = [0; 4096];
     loop {
-        match input.read(&mut buffer) {
+        let read = tokio::select! {
+            biased;
+            _ = &mut shutdown => break,
+            read = input.read(&mut buffer) => read,
+        };
+        match read {
             Ok(0) => break,
             Ok(count) => {
                 let retained = count.min(remaining);
@@ -597,11 +718,7 @@ fn new_session(browser: Browser, mut capabilities: Map<String, Value>) -> Value 
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs, io,
-        path::Path,
-        process::{Command, Stdio},
-    };
+    use std::{fs, io, path::Path, process::Command};
 
     use axum::{Router, routing::post};
     use kithara_platform::{time::sleep, tokio::sync::mpsc::unbounded_channel};
@@ -610,12 +727,12 @@ mod tests {
     use super::*;
 
     fn test_session(server: &TestHttpServer) -> Session {
-        let mut driver = Command::new(env::current_exe().unwrap())
+        let (stdout_capture, stdout) = DriverOutput::start().unwrap();
+        let driver = Command::new(env::current_exe().unwrap())
             .arg("--list")
-            .stdout(Stdio::piped())
+            .stdout(stdout)
             .spawn()
             .unwrap();
-        let stdout_capture = DriverOutput::capture(&mut driver).unwrap();
         Session {
             http: reqwest::Client::new(),
             base: server.base_url().as_str().trim_end_matches('/').to_owned(),
@@ -798,14 +915,15 @@ mod tests {
         assert!(!started);
     }
 
-    #[kithara::test(native)]
-    fn startup_diagnostic_bounds_output_and_redacts_secret_args() {
+    #[kithara::test(native, tokio)]
+    async fn startup_diagnostic_bounds_output_and_redacts_secret_args() {
         let mut bytes = b"lead".to_vec();
         bytes.extend(std::iter::repeat_n(b's', DRIVER_OUTPUT_LIMIT));
         let mut input = io::Cursor::new(bytes);
         let (sender, receiver) = sync_channel(DRIVER_OUTPUT_LIMIT + 1);
-        drain_driver_stdout(&mut input, sender);
-        let mut capture = DriverOutput::new(receiver);
+        let (_cancel, shutdown) = oneshot::channel();
+        drain_driver_stdout(&mut input, sender, shutdown).await;
+        let mut capture = DriverPrefix::new(receiver);
         let captured = capture.text();
         assert!(captured.starts_with("lead"), "{captured}");
         assert!(captured.ends_with(" (output limit reached)"), "{captured}");
@@ -852,23 +970,25 @@ mod tests {
         assert!(argv.len() < DRIVER_ARGV_LIMIT + 20, "{argv}");
     }
 
-    #[kithara::test(native)]
-    fn startup_stdout_capture_drains_beyond_the_retained_limit() {
+    #[kithara::test(native, tokio)]
+    async fn startup_stdout_capture_drains_beyond_the_retained_limit() {
         let mut input = io::Cursor::new(vec![b'x'; DRIVER_OUTPUT_LIMIT * 128]);
         let (sender, receiver) = sync_channel(DRIVER_OUTPUT_LIMIT + 1);
-        drain_driver_stdout(&mut input, sender);
+        let (_cancel, shutdown) = oneshot::channel();
+        drain_driver_stdout(&mut input, sender, shutdown).await;
         assert_eq!(input.position(), (DRIVER_OUTPUT_LIMIT * 128) as u64);
-        let mut capture = DriverOutput::new(receiver);
+        let mut capture = DriverPrefix::new(receiver);
         capture.text();
         assert_eq!(capture.prefix.len(), DRIVER_OUTPUT_LIMIT);
     }
 
-    #[kithara::test(native)]
-    fn startup_stdout_capture_drains_after_receiver_drops() {
+    #[kithara::test(native, tokio)]
+    async fn startup_stdout_capture_drains_after_receiver_drops() {
         let mut input = io::Cursor::new(vec![b'x'; DRIVER_OUTPUT_LIMIT * 128]);
         let (sender, receiver) = sync_channel(DRIVER_OUTPUT_LIMIT + 1);
         drop(receiver);
-        drain_driver_stdout(&mut input, sender);
+        let (_cancel, shutdown) = oneshot::channel();
+        drain_driver_stdout(&mut input, sender, shutdown).await;
         assert_eq!(input.position(), (DRIVER_OUTPUT_LIMIT * 128) as u64);
     }
 
@@ -964,6 +1084,63 @@ mod tests {
                 .and_then(|rest| rest.split_whitespace().next())
                 .and_then(|pid| pid.parse().ok())
                 .unwrap_or_else(|| panic!("pid line in {message}"))
+        }
+
+        struct HeldStdout {
+            pid: u32,
+            _directory: tempfile::TempDir,
+        }
+
+        impl Drop for HeldStdout {
+            fn drop(&mut self) {
+                let _ = Command::new("/bin/kill")
+                    .args(["-TERM", &self.pid.to_string()])
+                    .status();
+            }
+        }
+
+        #[kithara::test(native, tokio, flash(false), timeout(Long))]
+        async fn startup_reader_shutdown_interrupts_an_inherited_open_writer() {
+            use std::io::Write;
+
+            let (stdout_capture, stdout) = DriverOutput::start().unwrap();
+            let mut probe = stdout.try_clone().unwrap();
+            let directory = tempfile::tempdir().unwrap();
+            let pid_path = directory.path().join("descendant.pid");
+            // The orphan inherits stdout. Its alarm bounds cleanup even if the test fails.
+            let mut driver = Command::new("/usr/bin/perl")
+                .args([
+                    "-e",
+                    "my $pid = fork(); die $! unless defined $pid; if ($pid == 0) { alarm 30; sleep 30; exit 0; } open my $out, '>', $ARGV[0] or die $!; print {$out} $pid; close $out or die $!; exit 0;",
+                ])
+                .arg(&pid_path)
+                .stdout(stdout)
+                .spawn()
+                .unwrap();
+            assert!(driver.wait().unwrap().success());
+            let holder = HeldStdout {
+                pid: fs::read_to_string(pid_path).unwrap().parse().unwrap(),
+                _directory: directory,
+            };
+            assert!(pid_alive(holder.pid).unwrap());
+            probe.write_all(b"open").unwrap();
+            let mut session = Session {
+                http: reqwest::Client::new(),
+                base: String::new(),
+                id: String::new(),
+                driver,
+                stdout_capture,
+            };
+            let started = Instant::now();
+            session.stop();
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert!(session.stdout_capture.reader.is_none());
+            assert!(pid_alive(holder.pid).unwrap());
+            let error = probe.write_all(b"closed").unwrap_err();
+            assert!(matches!(
+                error.kind(),
+                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+            ));
         }
 
         #[kithara::test(native, tokio, flash(false), timeout(Long))]
