@@ -21,15 +21,16 @@ use super::bridge::{
     MediaAdapterError, MediaRemoteEvent, MediaSessionAdapter, PlaybackStatus, ProjectedMediaState,
     TrackKey,
 };
+use crate::engine::DeckCmd;
 
 type CommandHandler =
     RcBlock<dyn Fn(NonNull<MPRemoteCommandEvent>) -> MPRemoteCommandHandlerStatus>;
 type ArtworkHandler = RcBlock<dyn Fn(NSSize) -> NonNull<NSImage>>;
 
 struct CommandTarget {
-    token: Retained<AnyObject>,
-    command: Retained<MPRemoteCommand>,
     _handler: CommandHandler,
+    command: Retained<MPRemoteCommand>,
+    token: Retained<AnyObject>,
 }
 
 type CachedArtwork = (Retained<MPMediaItemArtwork>, ArtworkHandler);
@@ -64,9 +65,9 @@ impl MacOsMediaAdapter {
         // SAFETY: `addTargetWithHandler` copies the block and returns an opaque token.
         let token = unsafe { cmd.addTargetWithHandler(&handler) };
         self.targets.push(CommandTarget {
-            token,
-            command: cmd.retain(),
             _handler: handler,
+            command: cmd.retain(),
+            token,
         });
     }
 
@@ -77,14 +78,14 @@ impl MacOsMediaAdapter {
         // SAFETY: Command accessors return retained `MPRemoteCommand` objects.
         unsafe {
             let pairs = [
-                (center.playCommand(), MediaRemoteEvent::Play),
-                (center.pauseCommand(), MediaRemoteEvent::Pause),
-                (center.togglePlayPauseCommand(), MediaRemoteEvent::PlayPause),
-                (center.nextTrackCommand(), MediaRemoteEvent::Next),
-                (center.previousTrackCommand(), MediaRemoteEvent::Previous),
+                (center.playCommand(), DeckCmd::Play),
+                (center.pauseCommand(), DeckCmd::Pause),
+                (center.togglePlayPauseCommand(), DeckCmd::TogglePlay),
+                (center.nextTrackCommand(), DeckCmd::Next),
+                (center.previousTrackCommand(), DeckCmd::Prev),
             ];
-            for (cmd, event) in pairs {
-                self.register_simple(&cmd, remote.clone(), event);
+            for (cmd, deck_cmd) in pairs {
+                self.register_simple(&cmd, remote.clone(), MediaRemoteEvent::Deck(deck_cmd));
             }
             self.register_seek(&center.changePlaybackPositionCommand(), remote);
         }
@@ -101,11 +102,14 @@ impl MacOsMediaAdapter {
             else {
                 return MPRemoteCommandHandlerStatus::CommandFailed;
             };
+            let Some(key) = *published_track_key.lock() else {
+                return MPRemoteCommandHandlerStatus::CommandFailed;
+            };
             // SAFETY: `positionTime` reads the live seek event.
-            let position_secs = unsafe { pos_event.positionTime() };
-            let ev = MediaRemoteEvent::SetPosition {
-                track_key: *published_track_key.lock(),
-                position_secs,
+            let seconds = unsafe { pos_event.positionTime() };
+            let ev = MediaRemoteEvent::Seek {
+                anchor: Some(key),
+                seconds,
             };
             send_status(remote.send(ev).is_ok())
         });
@@ -121,7 +125,7 @@ impl MacOsMediaAdapter {
         // SAFETY: `setEnabled` is a MediaPlayer command property write.
         unsafe { cmd.setEnabled(true) };
         let handler = RcBlock::new(move |_: NonNull<MPRemoteCommandEvent>| {
-            send_status(remote.send(event).is_ok())
+            send_status(remote.send(event.clone()).is_ok())
         });
         self.bind_handler(cmd, handler);
     }

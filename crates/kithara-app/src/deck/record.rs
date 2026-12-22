@@ -165,7 +165,6 @@ impl DeckRecord {
         self.seek_seq = self.seek_seq.wrapping_add(1);
     }
 
-    #[cfg(any(target_os = "linux", test))]
     pub(super) fn seek_by(&mut self, delta: f64) {
         if let Some(position) = self.queue().position_seconds() {
             self.seek_seconds(position + delta);

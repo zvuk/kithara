@@ -82,7 +82,7 @@ pub(crate) struct Boot {
     pub(super) ui_config: UiConfig,
     pub(super) commands: UnboundedSender<Envelope>,
     pub(super) config_path: String,
-    pub(super) ui_wake: super::app::wake::UiWake,
+    pub(super) ui_wake: super::wake::UiWake,
 }
 
 #[bon::bon]
@@ -140,7 +140,7 @@ impl Boot {
             ui_config: ui_config.clone(),
             config_path: config_path
                 .map_or_else(Default::default, |path| path.display().to_string()),
-            ui_wake: super::app::wake::UiWake::default(),
+            ui_wake: super::wake::UiWake::default(),
         })
     }
 }

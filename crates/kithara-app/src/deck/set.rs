@@ -102,7 +102,6 @@ impl DeckSet {
                 }
             }
             DeckCmd::SeekFraction(fraction) => record.seek(fraction),
-            #[cfg(any(target_os = "linux", test))]
             DeckCmd::SeekBy(delta) => record.seek_by(delta),
             DeckCmd::SeekPosition {
                 queue_rev,

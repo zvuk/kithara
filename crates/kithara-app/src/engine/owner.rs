@@ -121,10 +121,9 @@ impl Engine {
             } => self.load(deck, &track, resolved),
             Command::App(cmd) => self.apply_app(cmd),
         }
-        if envelope.seq > 0 {
-            self.applied_seq = envelope.seq;
-        } else {
-            self.remote_seq = self.remote_seq.wrapping_add(1);
+        match envelope.seq {
+            0 => self.remote_seq = self.remote_seq.wrapping_add(1),
+            seq => self.applied_seq = seq,
         }
     }
 
@@ -157,8 +156,7 @@ impl Engine {
     }
 
     fn pin_offline(&self, source: Url, variant: Option<String>) {
-        let request = OfflinePinRequest { source, variant };
-        if let Err(error) = self.offline.pin(request) {
+        if let Err(error) = self.offline.pin(OfflinePinRequest { source, variant }) {
             error!(%error, "offline pin failed");
         }
     }
@@ -252,11 +250,6 @@ impl Engine {
         let _ = self.snapshot_tx.send(snap);
     }
 
-    pub(crate) fn set_snapshot_tx(&mut self, tx: watch::Sender<Arc<EngineSnapshot>>) {
-        let _ = tx.send(self.snapshots.load_full());
-        self.snapshot_tx = tx;
-    }
-
     /// Applies a mode the session accepts. An ordinary change is recorded as a
     /// preference; the settings window's RESET puts the startup mode back and
     /// records nothing, because it has just cleared the preference.
@@ -268,6 +261,11 @@ impl Engine {
                 self.persist_eq_mode(mode);
             }
         }
+    }
+
+    pub(crate) fn set_snapshot_tx(&mut self, tx: watch::Sender<Arc<EngineSnapshot>>) {
+        let _ = tx.send(self.snapshots.load_full());
+        self.snapshot_tx = tx;
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -39,7 +39,6 @@ pub(crate) enum DeckCmd {
     Next,
     Prev,
     SeekFraction(f64),
-    #[cfg(any(target_os = "linux", test))]
     SeekBy(f64),
     SeekPosition {
         queue_rev: u64,

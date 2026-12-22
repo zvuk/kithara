@@ -12,8 +12,11 @@ use kithara::platform::{
 
 #[cfg(not(target_os = "macos"))]
 use super::bridge::{MediaAdapterError, ProjectedMediaState};
-use super::bridge::{MediaRemoteEvent, MediaSessionAdapter, MediaSessionBridge, UiWake};
-use crate::engine::{EngineSnapshot, Envelope};
+use super::bridge::{MediaRemoteEvent, MediaSessionAdapter, MediaSessionBridge};
+use crate::{
+    engine::{EngineSnapshot, Envelope},
+    gui::wake::UiWake,
+};
 
 #[cfg(not(target_os = "macos"))]
 struct NoopAdapter;

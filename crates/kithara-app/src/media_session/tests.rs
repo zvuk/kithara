@@ -22,17 +22,16 @@ use kithara_test_utils::{TestBudget, kithara};
 use super::{
     bridge::{
         MediaAdapterError, MediaMetadata, MediaRemoteEvent, MediaSessionAdapter,
-        MediaSessionBridge, PlaybackStatus, ProjectedMediaState, UiWake, project_state,
+        MediaSessionBridge, PlaybackStatus, ProjectedMediaState, deck_cmd, project_state,
         should_publish,
     },
     linux::{format_track_id, parse_track_id},
     windows::{SmtcBackend, publish_smtc, transcode_webp_to_png},
 };
-#[cfg(feature = "mock")]
-use crate::gui::rig::Rig;
 use crate::{
     deck::TempoPercent,
     engine::{Command, DeckCmd, DeckSnapshot, EngineSnapshot, Envelope},
+    gui::wake::UiWake,
     mix::MixStrip,
     state::UiState,
 };
@@ -57,6 +56,11 @@ impl MediaSessionAdapter for MockMediaAdapter {
 struct MockSmtcBackend(usize, usize, usize);
 
 impl SmtcBackend for MockSmtcBackend {
+    fn clear_thumbnail(&mut self) -> Result<(), MediaAdapterError> {
+        self.1 += 1;
+        Ok(())
+    }
+
     fn set_metadata(&mut self, _: &ProjectedMediaState) -> Result<(), MediaAdapterError> {
         Ok(())
     }
@@ -64,12 +68,7 @@ impl SmtcBackend for MockSmtcBackend {
     fn set_thumbnail_png(&mut self, png: &[u8]) -> Result<(), MediaAdapterError> {
         self.0 += 1;
         assert!(png.starts_with(PNG_MAGIC));
-        Err(MediaAdapterError::Backend("synthetic WinRT error".into()))
-    }
-
-    fn clear_thumbnail(&mut self) -> Result<(), MediaAdapterError> {
-        self.1 += 1;
-        Ok(())
+        Err("synthetic WinRT error".to_owned())
     }
 
     fn update(&mut self) -> Result<(), MediaAdapterError> {
@@ -99,8 +98,8 @@ fn state_at(
 ) -> ProjectedMediaState {
     ProjectedMediaState {
         deck_id,
-        track_key: Some((0xabc, 1, 0)),
         metadata: MediaMetadata::default(),
+        track_key: Some((0xabc, 1, 0)),
         status,
         position_secs,
         rate: f64::from(u8::from(status == PlaybackStatus::Playing)),
@@ -109,8 +108,151 @@ fn state_at(
 }
 
 #[cfg(feature = "mock")]
-#[path = "seek_contracts.rs"]
-mod seek_contracts;
+mod seek_contracts {
+    use std::convert::Infallible;
+
+    use ::kithara::queue::Transition;
+    use kithara_test_utils::off_thread::OffThread;
+
+    use super::*;
+    use crate::{analysis::fixtures::tone_mp3, gui::rig::Rig};
+
+    #[::kithara::test(native, tokio)]
+    async fn laba_595_play_and_pause_commands_are_idempotent_unlike_toggle(tone_mp3: String) {
+        let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
+            .await
+            .expect("rig");
+        rig.call(move |rig| {
+            rig.queues[0].append(tone_mp3.as_str()).expect("tone");
+            let deck = rig.deck("a");
+            for (seq, cmd, playing) in [
+                (1, DeckCmd::Pause, false),
+                (2, DeckCmd::Pause, false),
+                (3, DeckCmd::Play, true),
+                (4, DeckCmd::Play, true),
+                (5, DeckCmd::TogglePlay, false),
+                (6, DeckCmd::TogglePlay, true),
+            ] {
+                rig.engine.apply(Envelope {
+                    command: Command::Deck { deck, cmd },
+                    seq,
+                });
+                rig.until(
+                    "deck A settles into the commanded playback state",
+                    Rig::DEADLINE,
+                    |_| {},
+                    |rig| rig.queues[0].is_playing() == playing,
+                );
+                assert_eq!(rig.queues[0].is_playing(), playing);
+            }
+        })
+        .await;
+        rig.close().await;
+    }
+
+    #[::kithara::test(native, tokio)]
+    async fn absolute_seek_is_rejected_if_the_track_changes_after_dispatch(tone_mp3: String) {
+        let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
+            .await
+            .expect("rig");
+        rig.call(move |rig| {
+            rig.queues[0].append(tone_mp3.as_str()).expect("first tone");
+            rig.queues[0]
+                .append(tone_mp3.as_str())
+                .expect("second tone");
+            rig.until(
+                "first track is current",
+                Rig::DEADLINE,
+                |_| {},
+                |rig| {
+                    rig.queues[0].current_index() == Some(0)
+                        && rig.queues[0]
+                            .duration_seconds()
+                            .is_some_and(|duration| duration > 1.5)
+                        && rig.queues[0].position_seconds().is_some()
+                },
+            );
+            rig.engine.publish();
+            let snapshot = rig.snapshots.load_full();
+            let deck = &snapshot.decks[0];
+            let state = project_state(&snapshot, Some(deck.id), None).expect("state");
+            let cmd = deck_cmd(
+                deck,
+                &MediaRemoteEvent::Seek {
+                    anchor: state.track_key,
+                    seconds: 1.0,
+                },
+            )
+            .expect("seek queued");
+            rig.queues[0].next(Transition::None).expect("next");
+            rig.until(
+                "second track is current",
+                Rig::DEADLINE,
+                |_| {},
+                |rig| {
+                    rig.queues[0].current_index() == Some(1)
+                        && rig.queues[0].position_seconds().is_some()
+                },
+            );
+            let before = rig.queues[0].position_seconds().expect("position");
+            rig.engine.apply(Envelope {
+                command: Command::Deck { deck: deck.id, cmd },
+                seq: 0,
+            });
+            assert_eq!(rig.queues[0].position_seconds(), Some(before));
+        })
+        .await;
+        rig.close().await;
+    }
+
+    #[::kithara::test(native, tokio)]
+    async fn relative_seeks_accumulate_without_a_new_bridge_snapshot(tone_mp3: String) {
+        let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
+            .await
+            .expect("rig");
+        rig.call(move |rig| {
+            rig.queues[0].append(tone_mp3.as_str()).expect("tone");
+            rig.until(
+                "track is current",
+                Rig::DEADLINE,
+                |_| {},
+                |rig| {
+                    rig.queues[0].current_index() == Some(0)
+                        && rig.queues[0]
+                            .duration_seconds()
+                            .is_some_and(|duration| duration > 1.5)
+                        && rig.queues[0].position_seconds().is_some()
+                },
+            );
+            rig.queues[0].pause();
+            rig.engine.publish();
+            let snapshot = rig.snapshots.load_full();
+            let deck = &snapshot.decks[0];
+            let before = rig.queues[0].position_seconds().expect("position");
+            for _ in 0..2 {
+                let cmd = deck_cmd(
+                    deck,
+                    &MediaRemoteEvent::Seek {
+                        anchor: None,
+                        seconds: 0.25,
+                    },
+                )
+                .expect("relative seek");
+                rig.engine.apply(Envelope {
+                    command: Command::Deck { deck: deck.id, cmd },
+                    seq: 0,
+                });
+            }
+            let after = rig.queues[0].position_seconds().expect("position");
+            assert!(
+                (after - before - 0.5).abs() < 0.001,
+                "both relative seeks apply: {before} -> {after}"
+            );
+        })
+        .await;
+        rig.close().await;
+    }
+}
 
 #[kithara::test]
 fn should_publish_ignores_smooth_playback_and_fires_on_diffs_or_seeks() {
@@ -171,7 +313,9 @@ async fn bridge_tracks_active_deck_across_pause_and_wakes_ui_with_zero_seq() {
     let mut armed = pin!(ui_wake.notify().notified());
     assert!(poll_fn(|cx| Poll::Ready(armed.as_mut().poll(cx).is_pending())).await);
 
-    remote_tx.send(MediaRemoteEvent::Play).expect("send");
+    remote_tx
+        .send(MediaRemoteEvent::Deck(DeckCmd::Play))
+        .expect("send");
     time::timeout(budget, armed).await.expect("enqueue wake");
     let env = time::timeout(budget, cmd_rx.recv())
         .await
@@ -253,14 +397,14 @@ fn windows_webp_transcodes_to_png_and_publishes_without_cover_on_failure() {
 }
 
 #[kithara::test]
-fn set_position_without_track_key_is_rejected_when_a_track_is_active() {
+fn seek_with_stale_anchor_is_rejected_when_a_track_is_active() {
     let mut deck = bare_deck("a");
     deck.current_track_index = Some(0);
-    let cmd = super::bridge::deck_cmd(
+    let cmd = deck_cmd(
         &deck,
-        &MediaRemoteEvent::SetPosition {
-            track_key: None,
-            position_secs: 12.0,
+        &MediaRemoteEvent::Seek {
+            anchor: Some((0xdead, 99, 0)),
+            seconds: 12.0,
         },
     );
     assert_eq!(cmd, None);

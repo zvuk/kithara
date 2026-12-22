@@ -158,7 +158,7 @@ pub(super) fn mounted(package: Rc<Package>, library: Library, runtime: &Handle) 
         ui_config: UiConfig::default(),
         commands,
         config_path: String::new(),
-        ui_wake: super::app::wake::UiWake::default(),
+        ui_wake: super::wake::UiWake::default(),
     };
     Kithara::mounted(boot, Id::unique())
 }

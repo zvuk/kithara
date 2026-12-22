@@ -29,6 +29,7 @@ mod theme;
 mod ui;
 mod update;
 mod view;
+mod wake;
 #[cfg(all(test, feature = "zvuk", not(target_arch = "wasm32")))]
 mod zvuk_tests;
 

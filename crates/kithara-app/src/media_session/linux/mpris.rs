@@ -9,9 +9,10 @@ use zbus::{
 };
 
 use super::{
-    bridge::{MediaRemoteEvent, PlaybackStatus, ProjectedMediaState},
-    linux::{format_track_id, parse_track_id},
+    super::bridge::{MediaRemoteEvent, PlaybackStatus, ProjectedMediaState},
+    track_id::{format_track_id, parse_track_id},
 };
+use crate::engine::DeckCmd;
 
 mod consts {
     pub(super) const NO_TRACK: &str = "/org/mpris/MediaPlayer2/TrackList/NoTrack";
@@ -57,10 +58,10 @@ impl MprisRoot {
 pub(super) struct MprisPlayer {
     pub(super) position_us: i64,
     last_updated: Instant,
-    duration_us: Option<i64>,
     album: Option<String>,
     art_url: Option<String>,
     artist: Option<String>,
+    duration_us: Option<i64>,
     playback_status: String,
     title: String,
     track_id: String,
@@ -75,10 +76,10 @@ impl MprisPlayer {
         Self {
             position_us: 0,
             last_updated: Instant::now(),
-            duration_us: None,
             album: None,
             art_url: None,
             artist: None,
+            duration_us: None,
             playback_status: "Stopped".to_owned(),
             title: String::new(),
             track_id: consts::NO_TRACK.to_owned(),
@@ -210,19 +211,19 @@ impl MprisPlayer {
     }
 
     fn next(&self) -> fdo::Result<()> {
-        self.dispatch(MediaRemoteEvent::Next)
+        self.dispatch(MediaRemoteEvent::Deck(DeckCmd::Next))
     }
 
     fn pause(&self) -> fdo::Result<()> {
-        self.dispatch(MediaRemoteEvent::Pause)
+        self.dispatch(MediaRemoteEvent::Deck(DeckCmd::Pause))
     }
 
     fn play(&self) -> fdo::Result<()> {
-        self.dispatch(MediaRemoteEvent::Play)
+        self.dispatch(MediaRemoteEvent::Deck(DeckCmd::Play))
     }
 
     fn play_pause(&self) -> fdo::Result<()> {
-        self.dispatch(MediaRemoteEvent::PlayPause)
+        self.dispatch(MediaRemoteEvent::Deck(DeckCmd::TogglePlay))
     }
 
     #[zbus(property)]
@@ -236,7 +237,7 @@ impl MprisPlayer {
     }
 
     fn previous(&self) -> fdo::Result<()> {
-        self.dispatch(MediaRemoteEvent::Previous)
+        self.dispatch(MediaRemoteEvent::Deck(DeckCmd::Prev))
     }
 
     #[zbus(property)]
@@ -245,7 +246,10 @@ impl MprisPlayer {
     }
 
     fn seek(&self, offset_us: i64) -> fdo::Result<()> {
-        self.dispatch(MediaRemoteEvent::SeekBy(us_to_secs(offset_us)))
+        self.dispatch(MediaRemoteEvent::Seek {
+            anchor: None,
+            seconds: us_to_secs(offset_us),
+        })
     }
 
     #[zbus(signal)]
@@ -258,14 +262,14 @@ impl MprisPlayer {
         let Some(track_key) = parse_track_id(track_id.into_owned().as_str()) else {
             return Ok(());
         };
-        self.dispatch(MediaRemoteEvent::SetPosition {
-            track_key: Some(track_key),
-            position_secs: us_to_secs(position_us),
+        self.dispatch(MediaRemoteEvent::Seek {
+            anchor: Some(track_key),
+            seconds: us_to_secs(position_us),
         })
     }
 
     fn stop(&self) -> fdo::Result<()> {
-        self.dispatch(MediaRemoteEvent::Pause)
+        self.dispatch(MediaRemoteEvent::Deck(DeckCmd::Pause))
     }
 }
 

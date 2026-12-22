@@ -4,7 +4,7 @@ use kithara::{
     host::DeckId,
     platform::{
         CancelToken,
-        sync::{Arc, Mutex, Notify},
+        sync::Arc,
         time::{Duration, Instant},
         tokio::{
             self,
@@ -18,9 +18,10 @@ use kithara::{
 };
 use tracing::warn;
 
-use crate::engine::{Command, DeckCmd, DeckSnapshot, EngineSnapshot, Envelope};
-
-type UiWaker = Arc<dyn Fn() + Send + Sync>;
+use crate::{
+    engine::{Command, DeckCmd, DeckSnapshot, EngineSnapshot, Envelope},
+    gui::wake::UiWake,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlaybackStatus {
@@ -32,11 +33,11 @@ pub(crate) enum PlaybackStatus {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MediaMetadata {
-    pub(crate) artwork: Option<Arc<Vec<u8>>>,
     pub(crate) album: Option<String>,
     pub(crate) artist: Option<String>,
-    pub(crate) duration_secs: Option<f64>,
+    pub(crate) artwork: Option<Arc<Vec<u8>>>,
     pub(crate) artwork_digest: Option<u64>,
+    pub(crate) duration_secs: Option<f64>,
     pub(crate) title: String,
 }
 
@@ -63,68 +64,20 @@ pub(crate) struct ProjectedMediaState {
     pub(crate) seek_seq: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum MediaRemoteEvent {
-    Play,
-    Pause,
-    PlayPause,
-    Next,
-    Previous,
-    #[cfg(any(target_os = "linux", test))]
-    SeekBy(f64),
-    SetPosition {
-        track_key: Option<TrackKey>,
-        position_secs: f64,
+    Deck(DeckCmd),
+    Seek {
+        anchor: Option<TrackKey>,
+        seconds: f64,
     },
 }
 
-#[derive(Debug)]
-pub(crate) enum MediaAdapterError {
-    #[cfg(any(target_os = "linux", target_os = "windows", test))]
-    Backend(String),
-}
-
-impl std::fmt::Display for MediaAdapterError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let _ = f;
-        match *self {
-            #[cfg(any(target_os = "linux", target_os = "windows", test))]
-            Self::Backend(ref msg) => f.write_str(msg),
-        }
-    }
-}
+pub(crate) type MediaAdapterError = String;
 
 pub(crate) trait MediaSessionAdapter: Send {
     fn publish(&mut self, state: &ProjectedMediaState) -> Result<(), MediaAdapterError>;
     fn shutdown(&mut self) -> Option<tokio::task::JoinHandle<()>>;
-}
-
-#[derive(Clone, Default, fieldwork::Fieldwork)]
-#[fieldwork(opt_in, get, vis = "pub(crate)")]
-pub(crate) struct UiWake {
-    #[field(get)]
-    notify: Arc<Notify>,
-    waker: Arc<Mutex<Option<UiWaker>>>,
-}
-
-impl UiWake {
-    #[must_use]
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
-    #[cfg(feature = "masonry")]
-    pub(crate) fn set_waker(&self, waker: UiWaker) {
-        *self.waker.lock() = Some(waker);
-    }
-
-    pub(crate) fn wake(&self) {
-        self.notify.notify_one();
-        let callback = self.waker.lock().clone();
-        if let Some(callback) = callback {
-            callback();
-        }
-    }
 }
 
 #[must_use]
@@ -187,11 +140,12 @@ pub(crate) struct MediaSessionBridge<A> {
     adapter: A,
     cancel: CancelToken,
     #[builder(skip)]
-    published_at: Option<Instant>,
-    #[builder(skip)]
     active_deck: Option<DeckId>,
     #[builder(skip)]
     published: Option<ProjectedMediaState>,
+    #[builder(skip)]
+    published_at: Option<Instant>,
+    snapshots: watch::Receiver<Arc<EngineSnapshot>>,
     ui_wake: UiWake,
     remote_rx: UnboundedReceiver<MediaRemoteEvent>,
     commands: UnboundedSender<Envelope>,
@@ -199,7 +153,6 @@ pub(crate) struct MediaSessionBridge<A> {
     remote_open: bool,
     #[builder(default)]
     acked_remote_seq: u64,
-    snapshots: watch::Receiver<Arc<EngineSnapshot>>,
 }
 
 impl<A: MediaSessionAdapter> MediaSessionBridge<A> {
@@ -306,11 +259,11 @@ fn project_metadata(
             .map_or_else(|| hash_of(bytes.as_ref()), |(_, digest)| digest)
     });
     MediaMetadata {
-        artwork,
         album: metadata.and_then(|meta| meta.album.clone()),
         artist: metadata.and_then(|meta| meta.artist.clone()),
-        duration_secs: (deck.duration > 0.0).then_some(deck.duration),
+        artwork,
         artwork_digest,
+        duration_secs: (deck.duration > 0.0).then_some(deck.duration),
         title,
     }
 }
@@ -333,28 +286,24 @@ fn playback_state(deck: &DeckSnapshot, track: Option<&TrackEntry>) -> (PlaybackS
 
 pub(super) fn deck_cmd(deck: &DeckSnapshot, event: &MediaRemoteEvent) -> Option<DeckCmd> {
     match event {
-        MediaRemoteEvent::Play => Some(DeckCmd::Play),
-        MediaRemoteEvent::Pause => Some(DeckCmd::Pause),
-        MediaRemoteEvent::PlayPause => Some(DeckCmd::TogglePlay),
-        MediaRemoteEvent::Next => Some(DeckCmd::Next),
-        MediaRemoteEvent::Previous => Some(DeckCmd::Prev),
-        #[cfg(any(target_os = "linux", test))]
-        MediaRemoteEvent::SeekBy(delta) => Some(DeckCmd::SeekBy(*delta)),
-        MediaRemoteEvent::SetPosition {
-            track_key,
-            position_secs,
+        MediaRemoteEvent::Deck(cmd) => Some(cmd.clone()),
+        MediaRemoteEvent::Seek {
+            anchor: Some(key),
+            seconds,
         } => {
-            let current = deck_track_key(deck);
-            if *track_key != current {
-                None
-            } else {
-                Some(DeckCmd::SeekPosition {
-                    queue_rev: deck.queue_rev,
-                    track_index: deck.current_track_index?,
-                    seconds: *position_secs,
-                })
+            if deck_track_key(deck) != Some(*key) {
+                return None;
             }
+            Some(DeckCmd::SeekPosition {
+                queue_rev: deck.queue_rev,
+                track_index: deck.current_track_index?,
+                seconds: *seconds,
+            })
         }
+        MediaRemoteEvent::Seek {
+            anchor: None,
+            seconds,
+        } => Some(DeckCmd::SeekBy(*seconds)),
     }
 }
 

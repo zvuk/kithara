@@ -1,56 +1,34 @@
+use std::{
+    fmt::Display,
+    fs::{self, OpenOptions, Permissions},
+    hash::{DefaultHasher, Hash, Hasher},
+    io::Write,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+};
+
+use kithara::platform::{
+    CancelToken,
+    tokio::{
+        self,
+        sync::mpsc::{self as tokio_mpsc, UnboundedReceiver, UnboundedSender},
+        task::{self, JoinHandle},
+    },
+};
+use tempfile::Builder;
+use tracing::warn;
+use url::Url;
+use zbus::{Connection, connection::Builder as ConnectionBuilder};
+
+use super::{
+    super::bridge::{MediaAdapterError, MediaRemoteEvent, MediaSessionAdapter, ProjectedMediaState},
+    mpris::{MprisPlayer, MprisRoot},
+};
+
 mod consts {
-    pub(super) const TRACK_ID_PREFIX: &str = "/io/kithara/track/";
+    pub(super) const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
+    pub(super) const MPRIS_NAME: &str = "org.mpris.MediaPlayer2.kithara";
 }
-
-#[must_use]
-pub(crate) fn format_track_id(deck_tag: u64, queue_rev: u64, idx: usize) -> String {
-    let prefix = consts::TRACK_ID_PREFIX;
-    format!("{prefix}{deck_tag:016x}/{queue_rev}/{idx}")
-}
-
-#[must_use]
-pub(crate) fn parse_track_id(path: &str) -> Option<(u64, u64, usize)> {
-    let rest = path.strip_prefix(consts::TRACK_ID_PREFIX)?;
-    let mut parts = rest.split('/');
-    let deck_tag = u64::from_str_radix(parts.next()?, 16).ok()?;
-    let queue_rev = parts.next()?.parse().ok()?;
-    let idx = parts.next()?.parse().ok()?;
-    parts.next().is_none().then_some((deck_tag, queue_rev, idx))
-}
-
-#[cfg(target_os = "linux")]
-mod adapter {
-    use std::{
-        fmt::Display,
-        fs::{self, OpenOptions, Permissions},
-        hash::{DefaultHasher, Hash, Hasher},
-        io::Write,
-        os::unix::fs::PermissionsExt,
-        path::PathBuf,
-    };
-
-    use kithara::platform::{
-        CancelToken,
-        tokio::{
-            self,
-            sync::mpsc::{self as tokio_mpsc, UnboundedReceiver, UnboundedSender},
-            task::{self, JoinHandle},
-        },
-    };
-    use tempfile::Builder;
-    use tracing::warn;
-    use url::Url;
-    use zbus::{Connection, connection::Builder as ConnectionBuilder};
-
-    use super::super::{
-        bridge::{MediaAdapterError, MediaRemoteEvent, MediaSessionAdapter, ProjectedMediaState},
-        mpris::{MprisPlayer, MprisRoot},
-    };
-
-    mod consts {
-        pub(super) const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
-        pub(super) const MPRIS_NAME: &str = "org.mpris.MediaPlayer2.kithara";
-    }
 
     fn detect_image_ext(bytes: &[u8]) -> &'static str {
         if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
@@ -73,12 +51,12 @@ mod adapter {
     }
 
     fn backend_err(error: impl Display) -> MediaAdapterError {
-        MediaAdapterError::Backend(error.to_string())
+        error.to_string()
     }
 
     pub(crate) struct LinuxMprisAdapter {
-        artwork_dir: Option<tempfile::TempDir>,
         artwork: Option<PathBuf>,
+        artwork_dir: Option<tempfile::TempDir>,
         task: Option<JoinHandle<()>>,
         commands: UnboundedSender<BusCmd>,
     }
@@ -100,8 +78,8 @@ mod adapter {
             let (commands, command_rx) = tokio_mpsc::unbounded_channel();
             let task = task::spawn(run_bus(connection, cancel, command_rx));
             Ok(Self {
-                artwork_dir: None,
                 artwork: None,
+                artwork_dir: None,
                 task: Some(task),
                 commands,
             })
@@ -237,7 +215,3 @@ mod adapter {
         }
         Ok(())
     }
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) use adapter::LinuxMprisAdapter;

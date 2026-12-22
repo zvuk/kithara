@@ -8,13 +8,13 @@ use super::bridge::{MediaAdapterError, ProjectedMediaState};
 pub(crate) fn transcode_webp_to_png(bytes: &[u8]) -> Result<Vec<u8>, MediaAdapterError> {
     let image = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
-        .map_err(|e| MediaAdapterError::Backend(e.to_string()))?
+        .map_err(|e| e.to_string())?
         .decode()
-        .map_err(|e| MediaAdapterError::Backend(e.to_string()))?;
+        .map_err(|e| e.to_string())?;
     let mut png = Vec::new();
     image
         .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
-        .map_err(|e| MediaAdapterError::Backend(e.to_string()))?;
+        .map_err(|e| e.to_string())?;
     Ok(png)
 }
 
@@ -81,23 +81,24 @@ mod smtc {
         },
         SmtcBackend, publish_smtc,
     };
+    use crate::engine::DeckCmd;
 
     mod consts {
         pub(super) const TICKS_PER_SEC: f64 = 10_000_000.0;
     }
 
     fn win_err(error: impl Display) -> MediaAdapterError {
-        MediaAdapterError::Backend(error.to_string())
+        error.to_string()
     }
 
     /// Windows `SystemMediaTransportControls` media-session adapter.
     pub(crate) struct WindowsSmtcAdapter {
         published_track_key: Arc<Mutex<Option<TrackKey>>>,
-        thumbnail_stream: Option<InMemoryRandomAccessStream>,
         player: MediaPlayer,
         button_token: Option<i64>,
-        seek_token: Option<i64>,
         last_artwork_digest: Option<u64>,
+        seek_token: Option<i64>,
+        thumbnail_stream: Option<InMemoryRandomAccessStream>,
         controls: SystemMediaTransportControls,
     }
 
@@ -124,10 +125,10 @@ mod smtc {
                         && let Ok(button) = args.Button()
                     {
                         let event = match button {
-                            SmtcBtn::Play => Some(MediaRemoteEvent::Play),
-                            SmtcBtn::Pause => Some(MediaRemoteEvent::Pause),
-                            SmtcBtn::Next => Some(MediaRemoteEvent::Next),
-                            SmtcBtn::Previous => Some(MediaRemoteEvent::Previous),
+                            SmtcBtn::Play => Some(MediaRemoteEvent::Deck(DeckCmd::Play)),
+                            SmtcBtn::Pause => Some(MediaRemoteEvent::Deck(DeckCmd::Pause)),
+                            SmtcBtn::Next => Some(MediaRemoteEvent::Deck(DeckCmd::Next)),
+                            SmtcBtn::Previous => Some(MediaRemoteEvent::Deck(DeckCmd::Prev)),
                             _ => None,
                         };
                         if let Some(event) = event {
@@ -148,10 +149,11 @@ mod smtc {
                 move |_, args: Ref<PlaybackPositionChangeRequestedEventArgs>| {
                     if let Some(args) = args.as_ref()
                         && let Ok(pos) = args.RequestedPlaybackPosition()
+                        && let Some(key) = *seek_track_key.lock()
                     {
-                        let _ = remote.send(MediaRemoteEvent::SetPosition {
-                            track_key: *seek_track_key.lock(),
-                            position_secs: ticks_to_secs(pos.Duration),
+                        let _ = remote.send(MediaRemoteEvent::Seek {
+                            anchor: Some(key),
+                            seconds: ticks_to_secs(pos.Duration),
                         });
                     }
                     Ok(())
@@ -163,11 +165,11 @@ mod smtc {
 
             Ok(Self {
                 published_track_key,
-                thumbnail_stream: None,
                 player,
                 button_token: Some(button_token),
-                seek_token: Some(seek_token),
                 last_artwork_digest: None,
+                seek_token: Some(seek_token),
+                thumbnail_stream: None,
                 controls,
             })
         }
