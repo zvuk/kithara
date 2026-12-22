@@ -447,6 +447,14 @@ fn ios_sim_runner(xcrun: &str, uuid: &str, core_simctl: &Path, is_recording: boo
 }
 
 /// Shared Simulator SDK lookup, bindgen/env setup, and `JUnit` verdict for
+const IOS_TIMEOUT_ENV_VARS: [&str; 5] = [
+    "KITHARA_TEST_FLASH_TIMEOUT_SECS",
+    "KITHARA_TEST_QUICK_TIMEOUT_SECS",
+    "KITHARA_TEST_LONG_TIMEOUT_SECS",
+    "KITHARA_TEST_HEAVY_TIMEOUT_SECS",
+    "KITHARA_TEST_NETWORK_TIMEOUT_SECS",
+];
+
 /// iOS Rust tests. Removes `SDKROOT` because Cargo builds host dependencies
 /// beside the simulator target.
 fn run_ios_rust_command(
@@ -481,6 +489,11 @@ fn run_ios_rust_command(
         )
         .env("SIMCTL_CHILD_KITHARA_TEST_SERVER_URL", server_url)
         .env_remove("SDKROOT");
+    for name in IOS_TIMEOUT_ENV_VARS {
+        if let Some(value) = process.job_text(name) {
+            command.env(format!("SIMCTL_CHILD_{name}"), value);
+        }
+    }
     let report = process.root().join(consts::IOS_RUST_JUNIT);
     if process.is_recording() {
         return run_owned(process, command, "iOS Rust tests", cancel);
@@ -1570,6 +1583,90 @@ deployment-target = "17.3"
         assert_eq!(last.program, "xcrun");
         assert_eq!(last.args, ["simctl", "delete", UUID]);
         assert!(rust < steps.len() - 1);
+    }
+
+    #[test]
+    fn ios_rust_tests_forward_timeout_env_vars_across_simctl_on_both_paths() {
+        let _signals = signals();
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("Cargo.toml"), APPLE_MANIFEST).unwrap();
+        let config = fixture();
+        let timeout_values = [
+            ("KITHARA_TEST_FLASH_TIMEOUT_SECS", "3"),
+            ("KITHARA_TEST_QUICK_TIMEOUT_SECS", "7"),
+            ("KITHARA_TEST_LONG_TIMEOUT_SECS", "15"),
+            ("KITHARA_TEST_HEAVY_TIMEOUT_SECS", "45"),
+            ("KITHARA_TEST_NETWORK_TIMEOUT_SECS", "120"),
+        ];
+
+        for phase in [None, Some("consume")] {
+            let mut recording_with = Recording::default()
+                .with_reply(
+                    &["xcodebuild", "-version"],
+                    "Xcode 99.1\nBuild version 99A1",
+                )
+                .with_reply(&["xcrun", "simctl", "create"], UUID);
+            if let Some(phase) = phase {
+                recording_with = recording_with.with_env("KITHARA_CI_PHASE", phase);
+            }
+            for (name, value) in timeout_values {
+                recording_with = recording_with.with_env(name, value);
+            }
+            let process_with = Process::recording(directory.path(), recording_with);
+            ios_test(
+                &process_with,
+                &config,
+                &ToolsConfig::default(),
+                "project-lane",
+            )
+            .unwrap();
+            let recorded_with = process_with.recorded().unwrap();
+            let rust_with = recorded_with
+                .steps()
+                .iter()
+                .find(|step| step.label == "iOS Rust tests")
+                .unwrap();
+            for (name, value) in timeout_values {
+                assert_eq!(
+                    rust_with
+                        .env
+                        .get(&format!("SIMCTL_CHILD_{name}"))
+                        .map(String::as_str),
+                    Some(value)
+                );
+            }
+
+            let mut recording_without = Recording::default()
+                .with_reply(
+                    &["xcodebuild", "-version"],
+                    "Xcode 99.1\nBuild version 99A1",
+                )
+                .with_reply(&["xcrun", "simctl", "create"], UUID);
+            if let Some(phase) = phase {
+                recording_without = recording_without.with_env("KITHARA_CI_PHASE", phase);
+            }
+            let process_without = Process::recording(directory.path(), recording_without);
+            ios_test(
+                &process_without,
+                &config,
+                &ToolsConfig::default(),
+                "project-lane",
+            )
+            .unwrap();
+            let recorded_without = process_without.recorded().unwrap();
+            let rust_without = recorded_without
+                .steps()
+                .iter()
+                .find(|step| step.label == "iOS Rust tests")
+                .unwrap();
+            for (name, _) in timeout_values {
+                assert!(
+                    !rust_without
+                        .env
+                        .contains_key(&format!("SIMCTL_CHILD_{name}"))
+                );
+            }
+        }
     }
 
     const SWIFT_PASS: &str =
